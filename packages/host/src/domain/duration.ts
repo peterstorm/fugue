@@ -1,22 +1,43 @@
-// Skeleton written by Loom from packages/host/src/domain/run-authority-contract.ts (CT-1). Make these signatures work; keep each name and its type.
-import type { AddDurationFn, DurationOfMsFn, DurationOfSecondsFn, EpochMsOfFn, RemainingUntilFn } from "./run-authority-contract.js";
+/**
+ * The ONLY EpochMs and DurationMs builders and the only instant arithmetic of
+ * the identity subsystem (CT-1). Pure: no clock is read here; a clock is a
+ * `() => EpochMs` its caller builds with epochMsOf.
+ *
+ * Both brands are finite, non-negative numbers of ms. A value outside that
+ * domain is a defect in the caller (a NaN from bad arithmetic, an overflow, a
+ * negative span), never an expected outcome, so every builder throws a
+ * RangeError rather than returning one. Arithmetic that would leave the domain
+ * (an instant past Number.MAX_VALUE) re-enters through a builder and throws too.
+ */
 
-export const epochMsOf: EpochMsOfFn = () => {
-  throw new Error("unimplemented: epochMsOf");
+import type {
+  AddDurationFn,
+  DurationMs,
+  DurationOfMsFn,
+  DurationOfSecondsFn,
+  EpochMs,
+  EpochMsOfFn,
+  RemainingUntilFn,
+} from "./run-authority-contract.js";
+
+const MS_PER_SECOND = 1000;
+
+/** The brands' shared invariant: finite and ≥ 0, else a defect named after its builder. */
+const finiteNonNegative = (builder: string, value: number): number => {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new RangeError(`${builder}: expected a finite number >= 0, got ${value}`);
+  }
+  return value;
 };
 
-export const durationOfSeconds: DurationOfSecondsFn = () => {
-  throw new Error("unimplemented: durationOfSeconds");
-};
+export const epochMsOf: EpochMsOfFn = (ms) => finiteNonNegative("epochMsOf", ms) as EpochMs;
 
-export const durationOfMs: DurationOfMsFn = () => {
-  throw new Error("unimplemented: durationOfMs");
-};
+export const durationOfMs: DurationOfMsFn = (ms) => finiteNonNegative("durationOfMs", ms) as DurationMs;
 
-export const addDuration: AddDurationFn = () => {
-  throw new Error("unimplemented: addDuration");
-};
+export const durationOfSeconds: DurationOfSecondsFn = (seconds) =>
+  durationOfMs(finiteNonNegative("durationOfSeconds", seconds) * MS_PER_SECOND);
 
-export const remainingUntil: RemainingUntilFn = () => {
-  throw new Error("unimplemented: remainingUntil");
-};
+export const addDuration: AddDurationFn = (at, duration) => epochMsOf(at + duration);
+
+/** max(0, deadline − now): a passed deadline leaves no time, never negative time. */
+export const remainingUntil: RemainingUntilFn = (deadline, now) => durationOfMs(Math.max(0, deadline - now));

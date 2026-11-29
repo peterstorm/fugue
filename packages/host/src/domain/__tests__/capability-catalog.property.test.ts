@@ -1,0 +1,262 @@
+/**
+ * Capability catalog (AD-2, INV-2 owner): property tests.
+ *
+ *   - Round trip: parse(serialize(c)) = c for every parsed catalog.
+ *   - Any entry lacking an authority, or with one outside app | delegated, is
+ *     refused, the fault naming that capability, whatever the other entries.
+ *   - classifyCapability: brokered iff the name is a key; unknown iff it is in
+ *     brokeredNamespacesOf(catalog) without a key; not-brokered otherwise. A
+ *     catalog without any msgraph: (dynamics:) key still classifies msgraph:x
+ *     (dynamics:x) unknown.
+ *   - A case or whitespace variant of a brokered namespace classifies unknown,
+ *     never not-brokered, whether or not the original spelling is a key; so
+ *     does one with invisible (format, control, default-ignorable) characters
+ *     anywhere in its namespace; and no name outside the catalog's keys ever
+ *     classifies brokered.
+ *   - authorityOf(scope) equals the parsed entry's mode for every minted scope.
+ *   - A parsed catalog is immutable: no set, delete, clear or property write
+ *     on the catalog, a scope or a definition changes any scope or its mode.
+ *   - Only a plain object parses: an object source with any other prototype is
+ *     refused catalog-not-a-record whatever entries it carries.
+ */
+
+import { describe, expect, it } from "bun:test";
+import * as fc from "fast-check";
+import {
+  BUILT_IN_BROKERED_NAMESPACES,
+  authorityOf,
+  brokeredNamespacesOf,
+  classifyCapability,
+  parseCapabilityCatalog,
+  resourceOf,
+  type CapabilityClass,
+} from "../capability-catalog.js";
+import type { AuthorityMode, CapabilityCatalog, CapabilityResource } from "../run-authority-contract.js";
+
+// ── Arbitraries (valid domain values only, parsed through the production parser) ──
+
+const modeArb: fc.Arbitrary<AuthorityMode> = fc.constantFrom("app", "delegated");
+const resourceArb: fc.Arbitrary<CapabilityResource> = fc.constantFrom("graph", "dynamics");
+const namespaceArb = fc.oneof(
+  fc.constantFrom(...BUILT_IN_BROKERED_NAMESPACES),
+  fc.stringMatching(/^[a-z][a-z0-9-]{0,8}$/),
+);
+const operationArb = fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9._-]{0,10}$/);
+const capabilityNameArb = fc.tuple(namespaceArb, operationArb).map(([ns, op]) => `${ns}:${op}`);
+const definitionArb = fc.record({ authority: modeArb, resource: resourceArb });
+
+type RawCatalog = Readonly<Record<string, { readonly authority: AuthorityMode; readonly resource: CapabilityResource }>>;
+
+const rawCatalogArb: fc.Arbitrary<RawCatalog> = fc
+  .uniqueArray(fc.tuple(capabilityNameArb, definitionArb), { selector: ([name]) => name, maxLength: 12 })
+  .map((entries) => Object.fromEntries(entries));
+
+const parsed = (raw: unknown): CapabilityCatalog => {
+  const result = parseCapabilityCatalog(raw);
+  if (!result.ok) throw new Error(`generator produced an invalid catalog: ${JSON.stringify(result.error)}`);
+  return result.value;
+};
+
+/** The data form of a parsed catalog, read only through the owner's readers. */
+const serialize = (catalog: CapabilityCatalog): RawCatalog =>
+  Object.fromEntries([...catalog].map(([name, scope]) => [name, { authority: authorityOf(scope), resource: resourceOf(scope) }]));
+
+// ── Properties ───────────────────────────────────────────────────────────────
+
+describe("capability catalog properties", () => {
+  it("round trip: parse(serialize(c)) = c", () => {
+    fc.assert(
+      fc.property(rawCatalogArb, (raw) => {
+        const catalog = parsed(raw);
+        expect(parsed(serialize(catalog))).toEqual(catalog);
+        expect(serialize(catalog)).toEqual(raw);
+      }),
+    );
+  });
+
+  it("authorityOf(scope) equals the parsed entry's mode for every minted scope", () => {
+    fc.assert(
+      fc.property(rawCatalogArb, (raw) => {
+        const catalog = parsed(raw);
+        expect(catalog.size).toBe(Object.keys(raw).length);
+        for (const [name, definition] of Object.entries(raw)) {
+          const scope = catalog.get(name);
+          expect(scope?.name).toBe(name);
+          expect(scope && authorityOf(scope)).toBe(definition.authority);
+          expect(scope && resourceOf(scope)).toBe(definition.resource);
+        }
+      }),
+    );
+  });
+
+  it("no mutation attempt on a parsed catalog, its scopes or their definitions changes any mode", () => {
+    fc.assert(
+      fc.property(rawCatalogArb, capabilityNameArb, definitionArb, (raw, name, definition) => {
+        const catalog = parsed(raw);
+        const before = serialize(catalog);
+        const writable = catalog as unknown as Map<string, unknown>;
+        expect(() => writable.set(name, { name, definition })).toThrow(TypeError);
+        expect(() => writable.delete(name)).toThrow(TypeError);
+        expect(() => writable.clear()).toThrow(TypeError);
+        expect(Reflect.set(catalog, "get", () => undefined)).toBe(false);
+        for (const scope of catalog.values()) {
+          expect(Reflect.set(scope.definition, "authority", definition.authority === "app" ? "delegated" : "app")).toBe(false);
+          expect(Reflect.set(scope, "definition", definition)).toBe(false);
+        }
+        expect(serialize(catalog)).toEqual(before);
+        expect(before).toEqual(raw);
+      }),
+    );
+  });
+
+  it("an object source with a prototype other than Object.prototype or null is refused catalog-not-a-record", () => {
+    const foreignArb = fc.oneof(
+      rawCatalogArb.map((raw) => new Map(Object.entries(raw))),
+      rawCatalogArb.map((raw) => Object.create(raw)),
+      rawCatalogArb.map((raw) => Object.assign(Object.create({ kind: "custom" }), raw)),
+      fc.date().map((date) => Object.assign(date, {})),
+    );
+    fc.assert(
+      fc.property(foreignArb, (raw) => {
+        expect(parseCapabilityCatalog(raw)).toEqual({ ok: false, error: [{ kind: "catalog-not-a-record" }] });
+      }),
+    );
+  });
+
+  it("any entry lacking an authority, or with an unknown one, is refused naming that capability", () => {
+    const badAuthorityArb = fc.oneof(
+      fc.constant({ kind: "authority-missing" as const, entry: (resource: CapabilityResource) => ({ resource }) }),
+      fc
+        .oneof(fc.string(), fc.integer(), fc.boolean(), fc.constant(null))
+        .filter((value) => value !== "app" && value !== "delegated")
+        .map((authority) => ({ kind: "authority-unknown" as const, entry: (resource: CapabilityResource) => ({ authority, resource }) })),
+    );
+    fc.assert(
+      fc.property(rawCatalogArb, capabilityNameArb, badAuthorityArb, resourceArb, (raw, name, bad, resource) => {
+        const result = parseCapabilityCatalog({ ...raw, [name]: bad.entry(resource) });
+        expect(result.ok).toBe(false);
+        if (!result.ok) expect(result.error).toEqual([{ kind: bad.kind, capability: name }]);
+      }),
+    );
+  });
+
+  it("classifyCapability: brokered iff a key, unknown iff in a brokered namespace without the key, else not-brokered", () => {
+    // Grammar-valid and colon-free names: the spellings whose namespace reads as written.
+    const probeArb = fc.oneof(capabilityNameArb, fc.stringMatching(/^[a-z]{1,8}$/), fc.string().filter((s) => !s.includes(":")));
+    fc.assert(
+      fc.property(rawCatalogArb, fc.array(probeArb, { maxLength: 8 }), (raw, probes) => {
+        const catalog = parsed(raw);
+        const namespaces = [...brokeredNamespacesOf(catalog)];
+        const keys = Object.keys(raw);
+        for (const name of [...keys, ...probes]) {
+          const inNamespace = namespaces.some((ns) => name.startsWith(`${ns}:`));
+          const scope = catalog.get(name);
+          const expected: CapabilityClass = keys.includes(name) && scope !== undefined
+            ? { kind: "brokered", scope }
+            : inNamespace
+              ? { kind: "unknown", capability: name }
+              : { kind: "not-brokered" };
+          expect(keys.includes(name)).toBe(scope !== undefined);
+          expect(classifyCapability(catalog, name)).toEqual(expected);
+        }
+      }),
+    );
+  });
+
+  it("a case or whitespace variant of a brokered namespace classifies unknown, never not-brokered", () => {
+    const whitespaceArb = fc.stringMatching(/^[ \t\n 　]{0,2}$/);
+    const variantArb = fc
+      .tuple(rawCatalogArb, capabilityNameArb)
+      .chain(([raw, name]) => {
+        const catalog = parsed(raw);
+        const colon = name.indexOf(":");
+        const namespace = name.slice(0, colon);
+        const operation = name.slice(colon + 1);
+        return fc
+          .tuple(whitespaceArb, fc.array(fc.boolean(), { minLength: namespace.length, maxLength: namespace.length }), whitespaceArb)
+          .map(([before, upper, after]) => ({
+            catalog,
+            original: name,
+            brokered: brokeredNamespacesOf(catalog).has(namespace),
+            variant: `${before}${[...namespace].map((c, i) => (upper[i] ? c.toUpperCase() : c)).join("")}${after}:${operation}`,
+          }));
+      })
+      .filter(({ original, variant }) => original !== variant);
+    fc.assert(
+      fc.property(variantArb, ({ catalog, brokered, variant }) => {
+        expect(classifyCapability(catalog, variant)).toEqual(
+          brokered ? { kind: "unknown", capability: variant } : { kind: "not-brokered" },
+        );
+      }),
+    );
+  });
+
+  it("invisible characters anywhere in a namespace leave its classification as the visible spelling's", () => {
+    // Format (Cf), control (Cc) and default-ignorable code points: none renders, so none may move a name out of a brokered namespace.
+    const invisibleArb = fc
+      .oneof(
+        fc.constantFrom(
+          ...[0xad, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2060, 0x2061, 0x2064, 0x202a, 0x202e, 0x2066, 0x2069, 0xfeff], // format (Cf)
+          ...[0x600, 0x61c, 0x180e], // format (Cf): Arabic number sign, Arabic letter mark, Mongolian vowel separator
+          ...[0x34f, 0xfe00, 0xfe0f, 0x115f, 0x1160, 0x3164, 0xffa0], // default-ignorable marks and fillers
+          ...[0x0, 0x7, 0x1f, 0x7f, 0x85, 0x9f], // control (Cc) outside \s
+        ),
+        fc.integer({ min: 0xe0000, max: 0xe007f }), // tags (Cf)
+        fc.integer({ min: 0xe0100, max: 0xe01ef }), // variation selectors supplement
+      )
+      .map((point) => String.fromCodePoint(point));
+    const variantArb = fc
+      .tuple(rawCatalogArb, capabilityNameArb)
+      .chain(([raw, name]) => {
+        const colon = name.indexOf(":");
+        const namespace = name.slice(0, colon);
+        return fc
+          .array(fc.array(invisibleArb, { maxLength: 2 }), { minLength: namespace.length + 1, maxLength: namespace.length + 1 })
+          .filter((gaps) => gaps.some((gap) => gap.length > 0))
+          .map((gaps) => ({
+            catalog: parsed(raw),
+            namespace,
+            variant: `${[...namespace].map((c, i) => `${gaps[i]!.join("")}${c}`).join("")}${gaps[namespace.length]!.join("")}${name.slice(colon)}`,
+          }));
+      });
+    fc.assert(
+      fc.property(variantArb, ({ catalog, namespace, variant }) => {
+        expect(classifyCapability(catalog, variant)).toEqual(
+          brokeredNamespacesOf(catalog).has(namespace) ? { kind: "unknown", capability: variant } : { kind: "not-brokered" },
+        );
+      }),
+    );
+  });
+
+  it("no name outside the catalog's keys classifies brokered", () => {
+    fc.assert(
+      fc.property(rawCatalogArb, fc.array(fc.oneof(fc.string(), capabilityNameArb), { maxLength: 8 }), (raw, probes) => {
+        const catalog = parsed(raw);
+        for (const name of probes) {
+          expect([name, classifyCapability(catalog, name).kind === "brokered"]).toEqual([name, Object.hasOwn(raw, name)]);
+        }
+      }),
+    );
+  });
+
+  it("brokeredNamespacesOf is the built-ins plus every key's prefix", () => {
+    fc.assert(
+      fc.property(rawCatalogArb, (raw) => {
+        const prefixes = Object.keys(raw).map((key) => key.split(":")[0]);
+        expect([...brokeredNamespacesOf(parsed(raw))].sort()).toEqual(
+          [...new Set([...BUILT_IN_BROKERED_NAMESPACES, ...prefixes])].sort(),
+        );
+      }),
+    );
+  });
+
+  it("a catalog without any msgraph: (dynamics:) key still classifies msgraph:x (dynamics:x) unknown", () => {
+    fc.assert(
+      fc.property(rawCatalogArb, fc.constantFrom(...BUILT_IN_BROKERED_NAMESPACES), operationArb, (raw, builtIn, op) => {
+        const without = Object.fromEntries(Object.entries(raw).filter(([key]) => !key.startsWith(`${builtIn}:`)));
+        const name = `${builtIn}:${op}`;
+        expect(classifyCapability(parsed(without), name)).toEqual({ kind: "unknown", capability: name });
+      }),
+    );
+  });
+});
