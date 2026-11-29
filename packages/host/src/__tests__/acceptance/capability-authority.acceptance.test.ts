@@ -95,7 +95,10 @@ import {
   createClockControl,
   createIdentityTransports,
   createInMemoryRedis,
+  ENTRA_EXPIRES_IN_SEC,
+  entraTokenAnswer,
   identityDeploymentEnv,
+  stringClaim,
 } from "./support/identity-fakes.js";
 import type {
   CapturedFormPost,
@@ -105,6 +108,7 @@ import type {
   IdentityDeployment,
   IdentityTransportFakes,
   InMemoryRedis,
+  IssuedToken,
 } from "./support/identity-fakes.js";
 import {
   assertCustodyCiphertextOnly,
@@ -243,17 +247,6 @@ type Leg = { readonly kind: "wired"; readonly model: Model } | { readonly kind: 
 /** A scripted token-endpoint answer, a transport rejection, or undefined for the default answer. */
 type Responder = (request: CapturedFormPost) => HttpPostResponse | { readonly reject: "timeout" | "network" } | undefined;
 
-/** What the fake Entra endpoint issued a token for. */
-type IssuedToken = {
-  readonly value: string;
-  readonly kind: CredentialKind;
-  readonly grant: "client_credentials" | "on-behalf-of" | "refresh";
-  readonly client: string;
-  readonly scope?: string;
-  readonly fmiPath?: string;
-  readonly oid?: string;
-};
-
 type World = {
   readonly leg: Leg;
   readonly model: Model;
@@ -341,62 +334,6 @@ const instrumented = (
     return response;
   },
 });
-
-const stringClaim = (claims: Readonly<Record<string, unknown>>, name: string): string | undefined => {
-  const value = claims[name];
-  return typeof value === "string" ? value : undefined;
-};
-
-/** The `expires_in` every credential the fake Entra token endpoint issues carries. */
-const ENTRA_EXPIRES_IN_SEC = 3600;
-
-/**
- * The Entra token endpoint: each credential a sentinel tagged with its issue,
- * recorded in the ledger and the issued map. Client credentials with fmi_path
- * yield T1; without, an app access token for the client and scope; on-behalf-of
- * an access and a refresh credential for the assertion's user; refresh an access
- * credential for the refresh credential's user and a new refresh credential.
- */
-const entraTokenAnswer = (ledger: CredentialLedger, issued: Map<string, IssuedToken>) => {
-  let serial = 0;
-  const issue = (token: Omit<IssuedToken, "value">): string => {
-    const value = `${ledger.sentinels[token.kind]}.${++serial}`;
-    ledger.record(token.kind, value);
-    issued.set(value, { ...token, value });
-    return value;
-  };
-  return (request: CapturedFormPost): HttpPostResponse => {
-    const { form } = request;
-    const client = form.client_id ?? "";
-    const answer = (json: Record<string, unknown>): HttpPostResponse => ({
-      status: 200,
-      json: { token_type: "Bearer", expires_in: ENTRA_EXPIRES_IN_SEC, ...json },
-    });
-    if (form.grant_type === "client_credentials" && form.fmi_path !== undefined) {
-      return answer({ access_token: issue({ kind: "t1-token", grant: "client_credentials", client, fmiPath: form.fmi_path }) });
-    }
-    if (form.grant_type === "client_credentials") {
-      return answer({
-        access_token: issue({ kind: "entra-app-access-token", grant: "client_credentials", client, scope: form.scope }),
-      });
-    }
-    if (form.grant_type === ON_BEHALF_OF_GRANT && form.requested_token_use === "on_behalf_of") {
-      const oid = stringClaim(decodeJwt(form.assertion ?? ""), "oid");
-      return answer({
-        access_token: issue({ kind: "obo-access-token", grant: "on-behalf-of", client, scope: form.scope, oid }),
-        refresh_token: issue({ kind: "refresh-token", grant: "on-behalf-of", client, oid }),
-      });
-    }
-    if (form.grant_type === "refresh_token") {
-      const oid = issued.get(form.refresh_token ?? "")?.oid;
-      return answer({
-        access_token: issue({ kind: "obo-access-token", grant: "refresh", client, scope: form.scope, oid }),
-        refresh_token: issue({ kind: "redeem-refresh-token", grant: "refresh", client, oid }),
-      });
-    }
-    return { status: 400, json: { error: "invalid_request" } };
-  };
-};
 
 const createWorld = async (leg: Leg, envOverrides: Readonly<Record<string, string>> = {}): Promise<World> => {
   const { composeRunAuthorityWiring } = await import("../../adapters/run-authority-wiring.js");

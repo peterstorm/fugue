@@ -3,7 +3,8 @@
  * and clock edges ONLY.
  *
  * Here: zero-latency realm-token, Entra-token, Entra-JWKS and Graph transports
- * with request capture; a JWKS signer for realm and Entra user tokens; a fake
+ * with request capture; a tagged Entra token endpoint script (entraTokenAnswer)
+ * recording what each credential was issued for; a JWKS signer for realm and Entra user tokens; a fake
  * realm signature verifier; setSystemTime clock control; an in-process UDS
  * transport into the worker app; an in-memory RedisPort / HitlRedisPort with
  * SharedInfra; an in-process QueueBackend; recording Bot Framework and webhook
@@ -23,7 +24,7 @@
  */
 
 import { setSystemTime } from "bun:test";
-import { SignJWT, exportJWK, generateKeyPair, jwtVerify } from "jose";
+import { SignJWT, decodeJwt, exportJWK, generateKeyPair, jwtVerify } from "jose";
 import type { CryptoKey, JWK } from "jose";
 import { err, ok } from "@fuguejs/framework";
 import type { Result, Tracer } from "@fuguejs/framework";
@@ -165,7 +166,7 @@ const realmTokenAnswer =
   };
 
 /** An Entra token endpoint issuing a sentinel per grant: app or T1 client credentials, on-behalf-of, refresh redeem. */
-const entraTokenAnswer =
+const sentinelEntraTokenAnswer =
   (sentinels: CredentialLedger["sentinels"]) =>
   (request: CapturedFormPost): HttpPostResponse => {
     const issue = (kind: CredentialKind): string => sentinels[kind];
@@ -221,7 +222,7 @@ export const createIdentityTransports = (options: IdentityTransportOptions): Ide
 
   const transports: IdentityTransports = {
     realmToken: capturingTokenEndpoint(realmToken, options.script?.realmToken, realmTokenAnswer(options)),
-    entraToken: capturingTokenEndpoint(entraToken, options.script?.entraToken, entraTokenAnswer(options.ledger.sentinels)),
+    entraToken: capturingTokenEndpoint(entraToken, options.script?.entraToken, sentinelEntraTokenAnswer(options.ledger.sentinels)),
     entraJwks: capturingEntraJwks(entraJwks, options.entra),
     graph: capturingGraph(graph),
   };
@@ -231,6 +232,98 @@ export const createIdentityTransports = (options: IdentityTransportOptions): Ide
     requests: { realmToken, entraToken, entraJwks, graph },
     onBehalfOfExchanges: () => entraToken.filter((r) => r.form.requested_token_use === "on_behalf_of"),
     tokenEgress: () => realmToken.length + entraToken.length + graph.length,
+  };
+};
+
+// ── The tagged Entra token endpoint: each credential names what it was issued for ──
+
+/** What the fake Entra endpoint issued a token for. */
+export type IssuedToken = {
+  readonly value: string;
+  readonly kind: CredentialKind;
+  readonly grant: "client_credentials" | "on-behalf-of" | "refresh";
+  readonly client: string;
+  readonly scope?: string;
+  readonly fmiPath?: string;
+  readonly oid?: string;
+  /** The user assertion an on-behalf-of credential was issued for. */
+  readonly assertion?: string;
+};
+
+/** A string claim of decoded JWT claims, or undefined when absent or not a string. */
+export const stringClaim = (claims: Readonly<Record<string, unknown>>, name: string): string | undefined => {
+  const value = claims[name];
+  return typeof value === "string" ? value : undefined;
+};
+
+/** The `expires_in` every credential the tagged Entra token endpoint issues carries. */
+export const ENTRA_EXPIRES_IN_SEC = 3600;
+
+/** The credential kinds a refresh grant accepts: the refresh credentials this endpoint issued. */
+const REFRESH_KINDS: ReadonlySet<CredentialKind> = new Set<CredentialKind>(["refresh-token", "redeem-refresh-token"]);
+
+/** Entra's answer to a refresh credential it never issued (AADSTS70000): settled, nothing issued. */
+const INVALID_REFRESH_TOKEN: HttpPostResponse = {
+  status: 400,
+  json: {
+    error: "invalid_grant",
+    error_description: "AADSTS70000: The provided value for the 'refresh_token' is not valid.",
+    error_codes: [70000],
+  },
+};
+
+/**
+ * The Entra token endpoint script (IdentityTransportOptions.script.entraToken):
+ * each credential a sentinel tagged with its issue, recorded in the ledger and
+ * the issued map. Client credentials with fmi_path yield T1; without, an app
+ * access token for the client and scope; on-behalf-of an access and a refresh
+ * credential for the assertion's user; refresh an access credential for the
+ * refresh credential's user and a new refresh credential. A refresh presenting
+ * anything but a refresh credential this endpoint issued is refused
+ * `invalid_grant` (AADSTS70000) and issues nothing, so a host presenting the
+ * wrong credential cannot pass.
+ */
+export const entraTokenAnswer = (ledger: CredentialLedger, issued: Map<string, IssuedToken>) => {
+  let serial = 0;
+  const issue = (token: Omit<IssuedToken, "value">): string => {
+    const value = `${ledger.sentinels[token.kind]}.${++serial}`;
+    ledger.record(token.kind, value);
+    issued.set(value, { ...token, value });
+    return value;
+  };
+  return (request: CapturedFormPost): HttpPostResponse => {
+    const { form } = request;
+    const client = form.client_id ?? "";
+    const answer = (json: Record<string, unknown>): HttpPostResponse => ({
+      status: 200,
+      json: { token_type: "Bearer", expires_in: ENTRA_EXPIRES_IN_SEC, ...json },
+    });
+    if (form.grant_type === "client_credentials" && form.fmi_path !== undefined) {
+      return answer({ access_token: issue({ kind: "t1-token", grant: "client_credentials", client, fmiPath: form.fmi_path }) });
+    }
+    if (form.grant_type === "client_credentials") {
+      return answer({
+        access_token: issue({ kind: "entra-app-access-token", grant: "client_credentials", client, scope: form.scope }),
+      });
+    }
+    if (form.grant_type === ON_BEHALF_OF_GRANT && form.requested_token_use === "on_behalf_of") {
+      const assertion = form.assertion ?? "";
+      const oid = stringClaim(decodeJwt(assertion), "oid");
+      return answer({
+        access_token: issue({ kind: "obo-access-token", grant: "on-behalf-of", client, scope: form.scope, oid, assertion }),
+        refresh_token: issue({ kind: "refresh-token", grant: "on-behalf-of", client, oid, assertion }),
+      });
+    }
+    if (form.grant_type === "refresh_token") {
+      const presented = issued.get(form.refresh_token ?? "");
+      if (presented === undefined || !REFRESH_KINDS.has(presented.kind)) return INVALID_REFRESH_TOKEN;
+      const { oid } = presented;
+      return answer({
+        access_token: issue({ kind: "obo-access-token", grant: "refresh", client, scope: form.scope, oid }),
+        refresh_token: issue({ kind: "redeem-refresh-token", grant: "refresh", client, oid }),
+      });
+    }
+    return { status: 400, json: { error: "invalid_request" } };
   };
 };
 

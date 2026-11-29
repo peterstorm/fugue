@@ -38,6 +38,8 @@ import type { AgentClientCredentials } from "../agent-client-credentials.js";
 import type { EntraWifExchange, WifExchangeRequest } from "../entra-wif.js";
 import type { GraphHttp, GraphRequest } from "../graph-capability.js";
 import { scopeName, audienceForScope } from "../../domain/capability-scope.js";
+import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
+import type { CapabilityCatalog } from "../../domain/run-authority-contract.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import { collectLogs } from "./fixtures/log-capture.js";
 
@@ -216,32 +218,57 @@ describe("keycloak-broker — fail closed before any Entra call (SC-006/FR-303)"
     expect(wifCount()).toBe(0);
   });
 
-  it("PASSES THROUGH an unrecognised scope-shaped name — provides() is false, so run-start validation owns it (A1)", async () => {
+  it("REFUSES a brokered-namespace name without a catalog key (unknown) with ZERO egress, never passing it through (NFR-010)", async () => {
     const { endpoint, egressCount } = recordingEndpoint();
+    const { wif, wifCount } = recordingWif();
     const { logger, logs } = collectLogs();
     const broker = mkBroker({
       endpoint,
-      assignedScopes: () => new Set<string>(["whatever:thing"]),
+      entraWif: wif,
+      assignedScopes: () => new Set<string>(["msgraph:nonexistent"]),
       tracer: passTracer,
       logger,
       now: () => 0,
     });
 
-    // Scope-shaped (`<provider>:<operation>`) but not a name the broker
-    // `provides()`. mintFor skips EXACTLY the `parseScope(...) === undefined`
-    // set, so the
-    // two predicates agree: the broker mints precisely what `provides()` claims,
-    // and an unparseable name is run-start-validated against the base context
-    // (`missing-capability` there if unwired) — never policy-refused at dispatch.
+    // `msgraph` is a brokered namespace, but the catalog has no
+    // `msgraph:nonexistent` key. provides() is false, so run-start validation
+    // reports it `missing-capability` first; should it reach dispatch anyway
+    // (a static client wired under that name), the broker refuses it rather
+    // than letting it pass as an unbrokered capability.
     const result = await broker.mintFor(invocationFor(agentOrigin("fugue-agent-mail")), [cap("msgraph:nonexistent")]);
 
-    expect(result.ok).toBe(true);
-    if (!result.ok) throw new Error("expected pass-through, got refusal");
-    expect(Object.keys(result.value)).toEqual([]);
+    expect(result).toEqual({
+      ok: false,
+      error: { kind: "policy-refusal", scope: "msgraph:nonexistent", agentClientId: "fugue-agent-mail" },
+    });
     expect(egressCount()).toBe(0);
+    expect(wifCount()).toBe(0);
     expect(broker.provides?.("msgraph:nonexistent" as Capability)).toBe(false);
-    // No refusal record either — a pass-through is not a policy decision.
-    expect(logs.filter((l) => l.data?.result === "refusal").length).toBe(0);
+    const refusals = logs.filter((l) => l.data?.result === "refusal");
+    expect(refusals.length).toBe(1);
+    expect(refusals[0]?.data?.reason).toBe("capability-unknown");
+    expect(refusals[0]?.data?.scope).toBe("msgraph:nonexistent");
+  });
+
+  it("REFUSES a case variant of a brokered namespace (MSGRAPH:mail.send) as unknown, even when that variant is assigned", async () => {
+    const { endpoint, egressCount } = recordingEndpoint();
+    const { logger, logs } = collectLogs();
+    const broker = mkBroker({
+      endpoint,
+      assignedScopes: () => new Set<string>(["MSGRAPH:mail.send", "msgraph:mail.send"]),
+      tracer: passTracer,
+      logger,
+      now: () => 0,
+    });
+
+    const result = await broker.mintFor(invocationFor(agentOrigin("fugue-agent-mail")), [cap("MSGRAPH:mail.send")]);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected refusal");
+    expect(result.error).toEqual({ kind: "policy-refusal", scope: "MSGRAPH:mail.send", agentClientId: "fugue-agent-mail" });
+    expect(egressCount()).toBe(0);
+    expect(logs.find((l) => l.data?.result === "refusal")?.data?.reason).toBe("capability-unknown");
   });
 
   it("PASSES THROUGH a colon-named CUSTOM capability wired statically (ADR-0051) — the static client survives a live broker", async () => {
@@ -304,6 +331,178 @@ describe("keycloak-broker — fail closed before any Entra call (SC-006/FR-303)"
     expect(egressCount()).toBe(0);
     expect(broker.provides?.("http" as Capability)).toBe(false);
     expect(broker.provides?.("msgraph:mail.send" as Capability)).toBe(true);
+  });
+});
+
+// ── The capability catalog decides what the broker mints ────────────────────
+
+const catalogOf = (raw: unknown): CapabilityCatalog => {
+  const parsed = parseCapabilityCatalog(raw);
+  if (!parsed.ok) throw new Error(`fixture catalog refused: ${JSON.stringify(parsed.error)}`);
+  return parsed.value;
+};
+
+describe("keycloak-broker — the boot-parsed capability catalog decides what is brokered (FR-005)", () => {
+  it("a data catalog omitting dynamics:read refuses it as unknown with ZERO egress, and provides() disowns it", async () => {
+    const { endpoint, egressCount } = recordingEndpoint();
+    const { logger, logs } = collectLogs();
+    const broker = mkBroker({
+      endpoint,
+      catalog: catalogOf({ "msgraph:mail.send": { authority: "app", resource: "graph" } }),
+      assignedScopes: () => new Set<string>(["dynamics:read", "msgraph:mail.send"]),
+      dynamicsOrgHost: "org.crm4.dynamics.com",
+      tracer: passTracer,
+      logger,
+      now: () => 0,
+    });
+
+    const result = await broker.mintFor(invocationFor(agentOrigin("fugue-agent-crm")), [cap("dynamics:read")]);
+
+    expect(result).toEqual({
+      ok: false,
+      error: { kind: "policy-refusal", scope: "dynamics:read", agentClientId: "fugue-agent-crm" },
+    });
+    expect(egressCount()).toBe(0);
+    expect(logs.find((l) => l.data?.result === "refusal")?.data?.reason).toBe("capability-unknown");
+    expect(broker.provides?.("dynamics:read" as Capability)).toBe(false);
+    expect(broker.provides?.("msgraph:mail.send" as Capability)).toBe(true);
+  });
+
+  it("a catalog key this broker has no handle for is refused with ZERO egress, and provides() disowns it", async () => {
+    const { endpoint, egressCount } = recordingEndpoint();
+    const { wif, wifCount } = recordingWif();
+    const { logger, logs } = collectLogs();
+    const broker = mkBroker({
+      endpoint,
+      entraWif: wif,
+      catalog: catalogOf({
+        "msgraph:mail.send": { authority: "app", resource: "graph" },
+        "msgraph:calendar.read": { authority: "app", resource: "graph" },
+      }),
+      assignedScopes: () => new Set<string>(["msgraph:calendar.read"]),
+      tracer: passTracer,
+      logger,
+      now: () => 0,
+    });
+
+    const result = await broker.mintFor(invocationFor(agentOrigin("fugue-agent-mail")), [cap("msgraph:calendar.read")]);
+
+    expect(result).toEqual({
+      ok: false,
+      error: { kind: "policy-refusal", scope: "msgraph:calendar.read", agentClientId: "fugue-agent-mail" },
+    });
+    expect(egressCount()).toBe(0);
+    expect(wifCount()).toBe(0);
+    const refusals = logs.filter((l) => l.data?.result === "refusal");
+    expect(refusals.length).toBe(1);
+    expect(refusals[0]?.data?.reason).toBe("capability-without-handle");
+    expect(refusals[0]?.data?.scope).toBe("msgraph:calendar.read");
+    expect(broker.provides?.("msgraph:calendar.read" as Capability)).toBe(false);
+  });
+
+  it.each([
+    { name: "msgraph:mail.send", resource: "dynamics" },
+    { name: "msgraph:sites.read", resource: "dynamics" },
+    { name: "dynamics:read", resource: "graph" },
+  ] as const)(
+    "a catalog key whose resource ($resource) is not the one its handle calls ($name) is refused with ZERO egress, and provides() disowns it",
+    async ({ name, resource }) => {
+      // The catalog narrows the token to its resource's audience, but the
+      // narrowed handle for this key calls the other resource: minting would
+      // hand the node a handle whose every call carries a token for the wrong
+      // audience. The broker has no handle for this key AS THE CATALOG STATES
+      // IT, so it refuses the same way it refuses a key without a handle.
+      const { endpoint, egressCount } = recordingEndpoint();
+      const { wif, wifCount } = recordingWif();
+      const { logger, logs } = collectLogs();
+      const broker = mkBroker({
+        endpoint,
+        entraWif: wif,
+        catalog: catalogOf({ [name]: { authority: "app", resource } }),
+        assignedScopes: () => new Set<string>([name]),
+        dynamicsOrgHost: "org.crm4.dynamics.com",
+        tracer: passTracer,
+        logger,
+        now: () => 0,
+      });
+
+      const result = await broker.mintFor(invocationFor(agentOrigin("fugue-agent-mail")), [cap(name)]);
+
+      expect(result).toEqual({
+        ok: false,
+        error: { kind: "policy-refusal", scope: name, agentClientId: "fugue-agent-mail" },
+      });
+      expect(egressCount()).toBe(0);
+      expect(wifCount()).toBe(0);
+      const refusals = logs.filter((l) => l.data?.result === "refusal");
+      expect(refusals.length).toBe(1);
+      expect(refusals[0]?.data?.reason).toBe("capability-without-handle");
+      expect(refusals[0]?.data?.scope).toBe(name);
+      expect(broker.provides?.(name as Capability)).toBe(false);
+    },
+  );
+
+  it("an UNASSIGNED catalog key without a handle reports scope-not-assigned: the gate runs first", async () => {
+    const { endpoint } = recordingEndpoint();
+    const { logger, logs } = collectLogs();
+    const broker = mkBroker({
+      endpoint,
+      catalog: catalogOf({ "msgraph:calendar.read": { authority: "app", resource: "graph" } }),
+      assignedScopes: () => new Set<string>(),
+      tracer: passTracer,
+      logger,
+      now: () => 0,
+    });
+
+    const result = await broker.mintFor(invocationFor(agentOrigin("fugue-agent-mail")), [cap("msgraph:calendar.read")]);
+
+    expect(result.ok).toBe(false);
+    expect(logs.find((l) => l.data?.result === "refusal")?.data?.reason).toBe("scope-not-assigned");
+  });
+
+  it("a catalog-introduced namespace is brokered: another name in it is refused unknown, not passed through", async () => {
+    const { endpoint, egressCount } = recordingEndpoint();
+    const { logger, logs } = collectLogs();
+    const broker = mkBroker({
+      endpoint,
+      catalog: catalogOf({
+        "msgraph:mail.send": { authority: "app", resource: "graph" },
+        "mycorp:widget": { authority: "app", resource: "graph" },
+      }),
+      assignedScopes: () => new Set<string>(["mycorp:gadget"]),
+      tracer: passTracer,
+      logger,
+      now: () => 0,
+    });
+
+    const result = await broker.mintFor(invocationFor(agentOrigin("fugue-agent-mail")), [cap("mycorp:gadget")]);
+
+    expect(result.ok).toBe(false);
+    expect(egressCount()).toBe(0);
+    expect(logs.find((l) => l.data?.result === "refusal")?.data?.reason).toBe("capability-unknown");
+  });
+
+  it("a key in the handed catalog mints exactly as the code catalog would", async () => {
+    const { endpoint, egressCount } = recordingEndpoint();
+    const { wif, calls } = recordingWif();
+    const { logger } = collectLogs();
+    const broker = mkBroker({
+      endpoint,
+      entraWif: wif,
+      catalog: catalogOf({ "msgraph:mail.send": { authority: "app", resource: "graph" } }),
+      assignedScopes: () => new Set<string>(["msgraph:mail.send"]),
+      tracer: passTracer,
+      logger,
+      now: () => 0,
+    });
+
+    const result = await broker.mintFor(invocationFor(agentOrigin("fugue-agent-mail")), [cap("msgraph:mail.send")]);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected a minted handle");
+    expect(Object.keys(result.value)).toEqual(["msgraph:mail.send"]);
+    expect(egressCount()).toBe(1);
+    expect(calls[0]?.audience).toBe("https://graph.microsoft.com");
   });
 });
 

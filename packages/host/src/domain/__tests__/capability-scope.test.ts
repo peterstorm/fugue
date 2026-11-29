@@ -8,18 +8,112 @@
  */
 
 import { describe, it, expect } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import * as fc from "fast-check";
 import { match } from "ts-pattern";
 import {
   parseScope,
   scopeName,
   audienceForScope,
   handleKindForScope,
+  handleScopeOf,
+  type CatalogHandles,
   type DownstreamScope,
   type HandleKind,
   type MailSendHandle,
   type SitesReadHandle,
   type DynamicsReadHandle,
 } from "../capability-scope.js";
+import { CAPABILITY_CATALOG, parseCapabilityCatalog, type CatalogScope } from "../capability-catalog.js";
+import type { CapabilityCatalog, CapabilityResource } from "../run-authority-contract.js";
+
+const CATALOG_KEYS = Object.keys(CAPABILITY_CATALOG) as readonly CatalogScope[];
+
+describe("parseScope — derived from the code catalog's keys", () => {
+  it("recognises exactly the code catalog's keys", () => {
+    fc.assert(
+      fc.property(fc.oneof(fc.constantFrom(...CATALOG_KEYS), fc.string()), (name) => {
+        expect(parseScope(name) !== undefined).toBe(Object.hasOwn(CAPABILITY_CATALOG, name));
+      }),
+    );
+  });
+
+  it("every catalog key round-trips through scopeName", () => {
+    for (const name of CATALOG_KEYS) {
+      const scope = parseScope(name);
+      expect(scope !== undefined && scopeName(scope)).toBe(name);
+    }
+  });
+
+  it.each(["__proto__", "constructor", "toString", "hasOwnProperty", "msgraph:__proto__", "msgraph:constructor"])(
+    "reads the inherited-property name %p as absence, never as a catalog key",
+    (name) => {
+      expect(parseScope(name)).toBeUndefined();
+    },
+  );
+
+  it("each scope's audience follows its catalog resource (graph → Microsoft Graph, dynamics → the org host)", () => {
+    for (const name of CATALOG_KEYS) {
+      const scope = parseScope(name);
+      if (scope === undefined) throw new Error(`catalog key ${name} did not parse`);
+      const expected =
+        CAPABILITY_CATALOG[name].resource === "graph" ? "https://graph.microsoft.com" : "https://org.crm4.dynamics.com";
+      expect(audienceForScope(scope, "org.crm4.dynamics.com")).toBe(expected);
+    }
+  });
+});
+
+const catalogOf = (raw: unknown): CapabilityCatalog => {
+  const parsed = parseCapabilityCatalog(raw);
+  if (!parsed.ok) throw new Error(`fixture catalog refused: ${JSON.stringify(parsed.error)}`);
+  return parsed.value;
+};
+
+/** Names the catalogs below draw from: the code keys, a new msgraph key and a catalog-introduced namespace. */
+const NAME_POOL = [...CATALOG_KEYS, "msgraph:calendar.read", "mycorp:widget"] as const;
+
+describe("handleScopeOf — the narrowed handle a catalog scope can be served by", () => {
+  it("is the parsed scope exactly when the name is a code-catalog key whose handle calls the scope's resource", () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom(...NAME_POOL),
+        fc.constantFrom<CapabilityResource>("graph", "dynamics"),
+        (name, resource) => {
+          const scope = catalogOf({ [name]: { authority: "app", resource } }).get(name);
+          if (scope === undefined) throw new Error(`fixture: ${name} did not parse`);
+          const servable = Object.hasOwn(CAPABILITY_CATALOG, name) && CAPABILITY_CATALOG[name as CatalogScope].resource === resource;
+          expect(handleScopeOf(scope)).toEqual(servable ? parseScope(name) : undefined);
+        },
+      ),
+    );
+  });
+
+  it("serves every code-catalog scope as the code catalog states it", () => {
+    const catalog = catalogOf(CAPABILITY_CATALOG);
+    for (const name of CATALOG_KEYS) {
+      const scope = catalog.get(name);
+      if (scope === undefined) throw new Error(`fixture: ${name} did not parse`);
+      expect(handleScopeOf(scope)).toEqual(parseScope(name));
+    }
+  });
+
+  it.each([
+    ["msgraph:mail.send", "dynamics"],
+    ["msgraph:sites.read", "dynamics"],
+    ["dynamics:read", "graph"],
+  ] as const)("does not serve %p stated against the %p resource: its handle calls the other one", (name, resource) => {
+    const scope = catalogOf({ [name]: { authority: "app", resource } }).get(name);
+    if (scope === undefined) throw new Error(`fixture: ${name} did not parse`);
+    expect(handleScopeOf(scope)).toBeUndefined();
+  });
+
+  it("does not serve a catalog key outside the code catalog (msgraph:calendar.read): no handle exists for it", () => {
+    const scope = catalogOf({ "msgraph:calendar.read": { authority: "app", resource: "graph" } }).get("msgraph:calendar.read");
+    if (scope === undefined) throw new Error("fixture: msgraph:calendar.read did not parse");
+    expect(handleScopeOf(scope)).toBeUndefined();
+  });
+});
 
 describe("parseScope — parse-don't-validate", () => {
   it("round-trips msgraph:mail.send into a typed scope", () => {
@@ -63,7 +157,7 @@ describe("scopeName / audienceForScope — scope → canonical name and audience
       const parsed = parseScope(name);
       expect(parsed).toBeDefined();
       if (parsed === undefined) continue;
-      expect(scopeName(parsed)).toBe(name);
+      expect<string>(scopeName(parsed)).toBe(name);
     }
   });
 
@@ -120,6 +214,10 @@ type _MailKeysExact = _Expect<_Equal<keyof MailSendHandle, "sendMail">>;
 type _SitesKeysExact = _Expect<_Equal<keyof SitesReadHandle, "readSite">>;
 // DynamicsReadHandle exposes EXACTLY `read`.
 type _DynamicsKeysExact = _Expect<_Equal<keyof DynamicsReadHandle, "read">>;
+// The handle table is keyed by exactly the code catalog's keys: a catalog key
+// without a handle, or a handle without a catalog key, fails to compile.
+type _HandlesCoverCatalog = _Expect<_Equal<keyof CatalogHandles, CatalogScope>>;
+const _handlesOk: _HandlesCoverCatalog = true;
 
 // Reference the type aliases so the compiler keeps them (and so an unused
 // lint, if any, stays quiet). A `true` value only assigns if the assertions hold.
@@ -131,7 +229,7 @@ describe("SC-007 — narrowed handle exposes no raw client / no token / no key",
   it("type-level: handle key sets are exactly the named operation", () => {
     // The compile-time assertions above carry the guarantee; these runtime
     // `true`s exist only to anchor the test and prove the file type-checked.
-    expect(_mailOk && _sitesOk && _dynamicsOk).toBe(true);
+    expect(_mailOk && _sitesOk && _dynamicsOk && _handlesOk).toBe(true);
   });
 
   it("type-level: accessing .client / .token / .apiKey on a handle is a compile error", () => {
@@ -150,5 +248,24 @@ describe("SC-007 — narrowed handle exposes no raw client / no token / no key",
 
     // The named operation IS reachable (sanity: the surface is not empty).
     expect(typeof mail.sendMail).toBe("function");
+  });
+});
+
+describe("CapabilityRegistry augmentation — derived from the catalog's handle table", () => {
+  // The augmentation is types-only and this package excludes `src/__tests__`
+  // from `tsc`, so the derivation is pinned on the module's code (comments
+  // stripped): the registry must extend `CatalogHandles`, never restate a
+  // catalog key, so a key added to the catalog and its handle-table row is
+  // registered with no edit to the registry.
+  const REGISTRY_CODE = readFileSync(join(__dirname, "..", "capability-registry.ts"), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/.*$/gm, "");
+
+  it("extends CatalogHandles, the record of every catalog key's narrowed handle", () => {
+    expect(REGISTRY_CODE).toMatch(/interface\s+CapabilityRegistry\s+extends\s+CatalogHandles\s*\{\s*\}/);
+  });
+
+  it.each([...CATALOG_KEYS])("keeps no list of its own: the catalog key %p is never restated", (key) => {
+    expect(REGISTRY_CODE.includes(`"${key}"`)).toBe(false);
   });
 });

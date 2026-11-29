@@ -66,98 +66,55 @@
  * missing each testcase fails on its import, never collection.
  */
 
-import { afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { Hono } from "hono";
+import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import {
   DAG_INPUT,
   createTransformNode,
   dagId as makeDagId,
   defineDag,
-  fromJson,
   gitSha,
   ok,
-  runId as makeRunId,
   withHumanReview,
 } from "@fuguejs/framework";
-import type { DagId, QueueBackend, WorkerHandle } from "@fuguejs/framework";
-import { proxyToWorker } from "../../supervisor/uds-proxy.js";
-import { createAuthMiddleware } from "../../http/middleware/auth.js";
-import { createRunDagHandler } from "../../http/handlers/run-dag.js";
-import type { RunDagDeps } from "../../http/handlers/run-dag.js";
-import { createApproveRunHandler, createGetRunHandler } from "../../http/handlers/runs.js";
-import { errorResponse } from "../../http/response.js";
-import { createErrorHandler } from "../../http/middleware/error-handler.js";
-import type { HostEnv } from "../../http/env.js";
-import { handleBotActivity } from "../../hitl/adapters/bot/messages-handler.js";
-import { createBotFrameworkNotifier } from "../../hitl/adapters/bot/notifier.js";
-import { createRedisConversationStore } from "../../hitl/adapters/bot/conversation-store.js";
-import { REVIEW_VERB } from "../../hitl/adapters/bot/card.js";
-import { createWebhookNotifier } from "../../hitl/adapters/webhook-notifier.js";
-import type { HumanReviewNotifierPort } from "../../hitl/ports.js";
-import { freeze } from "../../domain/registry.js";
 import type { RegisteredDag } from "../../domain/registry.js";
-import type { HostState } from "../../domain/host-state.js";
-import { initConcurrency } from "../../domain/concurrency.js";
-import type { ConcurrencyState } from "../../domain/concurrency.js";
-import { initCircuit } from "../../domain/circuit-breaker.js";
-import type { CircuitState } from "../../domain/circuit-breaker.js";
-import { parseHostConfig } from "../../domain/config.js";
-import type { HostConfig } from "../../domain/config.js";
-import { createRedisTokenStore } from "../../adapters/token-store.js";
-import { markTenant } from "../../domain/tenant.js";
-import type { Tenant } from "../../domain/tenant.js";
-import { TENANT_HEADER_NAME, verifyTenantHeader } from "../../domain/tenant-header.js";
-import type { AuthenticatedUser, Team } from "../../domain/auth.js";
-import { epochMsOf } from "../../domain/duration.js";
-import type { HitlRedisPort, LogPort, RedisPort, SharedInfra } from "../../ports.js";
-import type {
-  CapabilityCatalog,
-  ComposeRunAuthorityWiringFn,
-  RunStartWiring,
-} from "../../domain/run-authority-contract.js";
-import {
-  createCapturingAuditSink,
-  createCapturingLogger,
-  createCapturingTracer,
-  createFakeRealmVerifier,
-  createFakeVerifyBotToken,
-  createIdentityTransports,
-  createInMemoryRedis,
-  createInProcessQueueBackend,
-  createInProcessUdsTransport,
-  createRecordingBotConnector,
-  createRecordingWebhookHttp,
-  createSharedInfra,
-  identityDeploymentEnv,
-} from "./support/identity-fakes.js";
-import type {
-  AuditCall,
-  CapturingLogger,
-  IdentityDeployment,
-  InMemoryRedis,
-  InProcessUdsTransport,
-  RecordingBotConnector,
-  RecordingWebhookHttp,
-} from "./support/identity-fakes.js";
-import { createCredentialLedger } from "./support/credential-sentinel.js";
-import type { CredentialLedger } from "./support/credential-sentinel.js";
+import type { HitlRedisPort, LogPort, RedisPort } from "../../ports.js";
+import { createCapturingAuditSink, createInMemoryRedis } from "./support/identity-fakes.js";
+import type { AuditCall, IdentityDeployment, InMemoryRedis } from "./support/identity-fakes.js";
 import {
   AGENT_CLIENT,
-  ALLOWED_CLIENT,
-  BLUEPRINT,
-  DELEGATED_HEADER,
   ENTRA_TENANT,
-  SUPERVISOR_HMAC_KEY,
   TEAM_A,
   TENANT_ID,
   USER_OID,
   USER_SUB,
-  createAcceptanceSigners,
   identityDeploymentOf,
-  nowSec,
 } from "./support/acceptance-world.js";
-import type { AcceptanceSigners } from "./support/acceptance-world.js";
+import {
+  APPROVER,
+  OUTSIDER,
+  TEAMS_APPROVER,
+  TEAM_A_GROUP,
+  actionOnCard,
+  awaitReview,
+  awaitStatus,
+  buildHitlWorld,
+  decodeStored,
+  eventually,
+  initiatorEntraToken,
+  isRecord,
+  mentionsRun,
+  parseOrFail,
+  realmUserRef,
+  startedRunId,
+  statusOf,
+  teamsUserRef,
+  useWorldScope,
+} from "./support/hitl-world.js";
+import type { Exchange, HitlWorld, RealmUser, TeamsUser } from "./support/hitl-world.js";
+
+/** Closes every world after its testcase (the shared world scope). */
+const scope = useWorldScope();
 
 // ── Deployment ───────────────────────────────────────────────────────────────
 
@@ -173,31 +130,8 @@ const TEST_CATALOG = {
 /** The gated node every acceptance DAG parks at. */
 const GATE = "review";
 
-const SOCKET_PATH = "/run/fugue/acme.sock";
-const FRONTEND_CLIENT = "leaddesk-frontend";
-
-const BOT_TOKEN = "bot-framework-acceptance-token";
-const BOT_ID = "28:fugue-review-bot";
-const TEAMS_SERVICE_URL = "https://smba.trafficmanager.net/emea/";
-const TEAMS_CONVERSATION = "19:team-a-review-channel@thread.tacv2";
-/** The Teams team (aadGroupId) whose channel HITL_TEAM_CHANNELS routes team-a's cards to. */
-const TEAM_A_GROUP = "6a7b8c9d-0e1f-4a2b-9c3d-5e6f7a8b9c0d";
-
-const WEBHOOK_URL = "https://hooks.acceptance.test/workflows/review";
-const APPROVAL_BASE_URL = "https://fugue.acceptance.test";
-
-type RealmUser = { readonly sub: string; readonly oid: string; readonly teams: readonly string[] };
-
-/** The submitting user: team-a, the realm and Entra identity every run is initiated by. */
-const INITIATOR_USER: RealmUser = { sub: USER_SUB, oid: USER_OID, teams: ["team-a"] };
-const APPROVER: RealmUser = { sub: "realm-approver-4b21", oid: "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f", teams: ["team-a"] };
 const SECOND_APPROVER: RealmUser = { sub: "realm-approver-9d07", oid: "3d4e5f6a-7b8c-4d9e-8f0a-2b3c4d5e6f7a", teams: ["team-a"] };
-/** A realm user of team-b only: canAccessDag refuses them every team-a run. */
-const OUTSIDER: RealmUser = { sub: "realm-outsider-e5a8", oid: "4e5f6a7b-8c9d-4e0f-9a1b-3c4d5e6f7a8b", teams: ["team-b"] };
 
-type TeamsUser = { readonly aadObjectId: string; readonly name: string };
-
-const TEAMS_APPROVER: TeamsUser = { aadObjectId: "5f6a7b8c-9d0e-4f1a-8b2c-4d5e6f7a8b9c", name: "Teams Approver" };
 const TEAMS_SECOND_APPROVER: TeamsUser = { aadObjectId: "6a7b8c9d-0e1f-4a2b-8c3d-5e6f7a8b9c0e", name: "Teams Second" };
 /** Mapped by HITL_APPROVER_TEAMS to team-b only: canAccessDag refuses them every team-a run. */
 const TEAMS_OUTSIDER: TeamsUser = { aadObjectId: "7b8c9d0e-1f2a-4b3c-9d4e-6f7a8b9c0d1f", name: "Teams Outsider" };
@@ -227,9 +161,6 @@ const EXECUTES_AS: Readonly<Record<RunKind, unknown>> = {
     onBehalfOf: { initiator: INITIATOR, capabilities: [CALENDAR_READ] },
   },
 };
-
-const realmUserRef = (u: RealmUser) => ({ kind: "realm-user" as const, realmSub: u.sub, entra: { oid: u.oid, tid: ENTRA_TENANT } });
-const teamsUserRef = (u: TeamsUser) => ({ kind: "teams-user" as const, aadObjectId: u.aadObjectId });
 
 // ── DAGs (built per world: a defineDag failure fails a testcase, never collection) ──
 
@@ -339,38 +270,16 @@ const hitlDecisionAuditSchema = z.union([
 ]);
 type HitlDecisionAudit = z.infer<typeof hitlDecisionAuditSchema>;
 
-const jsonObjectSchema = z.record(z.string(), z.unknown());
 const approveSuccessSchema = z.object({
   ok: z.literal(true),
   data: z.object({ outcome: attemptOutcomeSchema, executesAs: z.unknown() }).passthrough(),
 });
 const refusalSchema = z.object({ ok: z.literal(false), error: z.string(), message: z.string() }).passthrough();
-const runStatusSchema = z.object({ ok: z.literal(true), data: z.object({ status: z.string() }).passthrough() });
 const reviewBlockSchema = z.object({
   ok: z.literal(true),
   data: z.object({ status: z.literal("suspended"), review: z.object({ nodeId: z.string(), executesAs: z.unknown() }).passthrough() }).passthrough(),
 });
 const notificationSchema = z.object({ runId: z.string(), executesAs: z.unknown() }).passthrough();
-
-const parseOrFail = <T>(schema: z.ZodType<T>, raw: unknown, what: string): T => {
-  const parsed = schema.safeParse(raw);
-  if (!parsed.success) {
-    throw new Error(`${what} does not have the decided shape: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}\n${JSON.stringify(raw)}`);
-  }
-  return parsed.data;
-};
-
-/** A stored value as the HITL adapters encode it (framework toJson), read back as unknown. */
-const decodeStored = (raw: string): unknown => {
-  try {
-    return fromJson(raw);
-  } catch {
-    const parsed: unknown = JSON.parse(raw);
-    return parsed;
-  }
-};
-
-const isRecord = (v: unknown): v is Readonly<Record<string, unknown>> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // ── The decisions approvers submit ───────────────────────────────────────────
 
@@ -400,9 +309,6 @@ const HTTP_DECISIONS: Readonly<Record<HumanActionKind, HttpDecision>> = {
     action: { kind: "reroute", targetNodeId: GATE, reason: REROUTE_REASON },
   },
 };
-
-/** The decisions on the Teams review card. */
-type CardDecision = "approve" | "reject";
 
 // ── Keys (the production HITL keyspace under the routed tenant) ──────────────
 
@@ -514,480 +420,47 @@ const observeAudit = (history: readonly DecisionKeyChange[]): ObservedAudit => {
   return { sink, emissions };
 };
 
-type HeldQueue = {
-  readonly backend: QueueBackend;
-  readonly hold: () => void;
-  readonly isHeld: () => boolean;
-  readonly release: () => Promise<void>;
-};
-
-/** The in-process QueueBackend with a delivery gate: while held, enqueues wait and are delivered on release. */
-const createHeldQueue = (): HeldQueue => {
-  const inner = createInProcessQueueBackend();
-  let held: (() => Promise<void>)[] | undefined;
-  const backend: QueueBackend = {
-    createQueue: (name, opts) => {
-      const handle = inner.createQueue(name, opts);
-      return {
-        ...handle,
-        enqueue: async (id, data, enqueueOpts) => {
-          if (held === undefined) return handle.enqueue(id, data, enqueueOpts);
-          held.push(() => handle.enqueue(id, data, enqueueOpts));
-        },
-        drain: () => handle.drain(),
-        close: () => handle.close(),
-      };
-    },
-    createWorker: (name, process, opts) => inner.createWorker(name, process, opts),
-    close: () => inner.close(),
-  };
-  return {
-    backend,
-    hold: () => {
-      held ??= [];
-    },
-    isHeld: () => held !== undefined,
-    release: async () => {
-      const pending = held ?? [];
-      held = undefined;
-      for (const deliver of pending) await deliver();
-    },
-  };
-};
-
-/**
- * Both production renderers behind the one notifier the composition takes:
- * each port method the renderers implement is called on both, its notification
- * recorded as handed over; the first renderer's failure, if any, is the answer.
- * Only the renderers' own methods are answered, so the notifier is never
- * mistaken for a promise.
- */
-const fanOutNotifier = (
-  renderers: readonly [HumanReviewNotifierPort, ...HumanReviewNotifierPort[]],
-  notifications: unknown[],
-): HumanReviewNotifierPort =>
-  new Proxy(renderers[0], {
-    get: (target, property, receiver) => {
-      if (typeof Reflect.get(target, property, receiver) !== "function") return undefined;
-      return async (...args: unknown[]) => {
-        if (args.length > 0) notifications.push(args[0]);
-        const results: unknown[] = [];
-        for (const renderer of renderers) {
-          const member: unknown = Reflect.get(renderer, property);
-          if (typeof member === "function") results.push(await Reflect.apply(member, renderer, args));
-        }
-        return results.find((r) => isRecord(r) && r.ok === false) ?? results[0];
-      };
-    },
-  });
-
-// ── The production seams, loaded per world ───────────────────────────────────
-
-/** The HITL service as the queue worker and the reconciliation timer use it. */
-type HitlServiceSeam = {
-  processRun(lease: never): Promise<unknown>;
-  reconcileActiveRuns(): Promise<unknown>;
-};
-
-/** composeHitlRunService's arguments: host.ts's HitlWiringArgs over the one wiring (runAuthority) and the audit channel. */
-type HitlCompositionArgs = {
-  readonly config: HostConfig;
-  readonly sharedInfra: SharedInfra;
-  readonly routedTenant: typeof TENANT_ID;
-  readonly logger: LogPort;
-  readonly runAuthority: RunStartWiring;
-  readonly queueBackend: QueueBackend;
-  readonly getHostState: () => HostState;
-  readonly audit: LogPort;
-};
-
-type ComposeHitlRunService = (
-  args: HitlCompositionArgs,
-  queueBackend: QueueBackend,
-  notifier: HumanReviewNotifierPort,
-) => {
-  readonly service: HitlServiceSeam;
-  readonly runQueue: { startWorker(processRun: HitlServiceSeam["processRun"], opts?: { readonly concurrency?: number }): WorkerHandle };
-};
-
-type CompositionSeams = {
-  readonly composeRunAuthorityWiring: ComposeRunAuthorityWiringFn;
-  readonly composeHitlRunService: ComposeHitlRunService;
-};
-
-/** The two compositions: missing modules fail each testcase on import, not collection. */
-const compositionSeams = async (): Promise<CompositionSeams> => {
-  const { composeRunAuthorityWiring } = await import("../../adapters/run-authority-wiring.js");
-  const { composeHitlRunService } = await import("../../adapters/run-composition.js");
-  return { composeRunAuthorityWiring, composeHitlRunService: composeHitlRunService as unknown as ComposeHitlRunService };
-};
-
 // ── The world ────────────────────────────────────────────────────────────────
 
-let signers: AcceptanceSigners;
-
-beforeAll(async () => {
-  signers = await createAcceptanceSigners();
-});
-
-type Exchange = { readonly status: number; readonly json: Readonly<Record<string, unknown>> };
-type BotReply = { readonly status: number; readonly body?: unknown };
-
-type World = {
+/** The shared HITL world (buildHitlWorld) with this file's observed Redis and audit, and its two run kinds. */
+type World = Omit<HitlWorld, "approve"> & {
   readonly dags: Readonly<Record<RunKind, RegisteredDag>>;
   readonly redis: ObservedRedis;
-  readonly storage: InMemoryRedis;
   readonly audit: ObservedAudit;
-  readonly bot: RecordingBotConnector;
-  readonly webhook: RecordingWebhookHttp;
-  readonly notifications: readonly unknown[];
-  readonly queue: HeldQueue;
-  readonly service: HitlServiceSeam;
   readonly start: (kind: RunKind) => Promise<string>;
-  readonly getRun: (runId: string, as: RealmUser) => Promise<Exchange>;
   /** POST /runs/:runId/approve with `decision`'s body (an approve unless given). */
   readonly approveOverHttp: (runId: string, as: RealmUser, decision?: HttpDecision) => Promise<Exchange>;
-  readonly clickInTeams: (data: unknown, from: TeamsUser, activityId: string) => Promise<BotReply>;
-  readonly close: () => Promise<void>;
-};
-
-const openWorlds: World[] = [];
-
-afterEach(async () => {
-  for (const world of openWorlds.splice(0)) await world.close();
-});
-
-const unwrap = <T, E>(r: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: E }, what: string): T => {
-  if (!r.ok) throw new Error(`${what}: ${JSON.stringify(r.error)}`);
-  return r.value;
 };
 
 const deploymentOf = (dags: Readonly<Record<RunKind, RegisteredDag>>): IdentityDeployment =>
   identityDeploymentOf({ mappedDags: Object.values(dags).map((d) => d.id) });
 
-const realmUserTokens = (deployment: IdentityDeployment, ledger: CredentialLedger) => async (user: RealmUser): Promise<string> => {
-  const realm = deployment.realm;
-  if (realm === undefined) throw new Error("the CT-5 deployment is brokered");
-  const token = await signers.realm.sign({
-    iss: realm.issuer,
-    aud: [realm.audience],
-    azp: FRONTEND_CLIENT,
-    sub: user.sub,
-    teams: user.teams,
-    entra_oid: user.oid,
-    entra_tid: ENTRA_TENANT,
-    iat: nowSec(),
-    exp: nowSec() + 300,
-    jti: ledger.sentinels["realm-user-token"],
-  });
-  ledger.record("realm-user-token", token);
-  return token;
-};
-
-/** The initiator's Entra user token for a delegated run: bound to the realm user, carrying the delegated scope. */
-const initiatorEntraToken = async (deployment: IdentityDeployment, ledger: CredentialLedger): Promise<string> => {
-  const token = await signers.entra.sign({
-    iss: `https://login.microsoftonline.com/${ENTRA_TENANT}/v2.0`,
-    tid: ENTRA_TENANT,
-    aud: BLUEPRINT,
-    azp: ALLOWED_CLIENT,
-    oid: USER_OID,
-    sub: "entra-pairwise-subject",
-    scp: `User.Read ${deployment.delegation?.scope ?? ""}`,
-    ver: "2.0",
-    iat: nowSec(),
-    nbf: nowSec() - 30,
-    exp: nowSec() + 3600,
-    jti: ledger.sentinels["entra-user-token"],
-  });
-  ledger.record("entra-user-token", token);
-  return token;
-};
-
-const circuitStore = (): RunDagDeps["circuit"] => {
-  const circuits = new Map<DagId, CircuitState>();
-  return {
-    get: (id: DagId) => circuits.get(id) ?? initCircuit(Date.now()),
-    set: (id: DagId, s: CircuitState) => {
-      circuits.set(id, s);
-    },
-  };
-};
-
-/** The sync path's two hops: a HITL DAG never takes them, so reaching either fails the testcase. */
-const syncPathUnreached = (): Pick<RunDagDeps, "createContext" | "executeDag"> => {
-  const unreached = async (): Promise<never> => {
-    throw new Error("CT-5: a HITL DAG must fork to the HITL run service, never the sync path");
-  };
-  return { createContext: unreached, executeDag: unreached } as unknown as Pick<RunDagDeps, "createContext" | "executeDag">;
-};
-
-/** The worker's fail-closed tenant-header check (host.ts), in front of the app. */
-const tenantCheckedWorker = (app: Hono<HostEnv>) => (req: Request): Response | Promise<Response> => {
-  const outcome = verifyTenantHeader(SUPERVISOR_HMAC_KEY, TENANT_ID, req.headers.get(TENANT_HEADER_NAME) ?? undefined);
-  if (outcome.kind === "ok") return app.fetch(req);
-  return new Response(JSON.stringify({ error: "tenant principal verification failed", reason: outcome.kind }), { status: 401 });
-};
-
 const buildWorld = async (): Promise<World> => {
-  const seams = await compositionSeams();
-  const { parseCapabilityCatalog } = await import("../../domain/capability-catalog.js");
   const dags = acceptanceDags();
   const deployment = deploymentOf(dags);
-  const config = unwrap(parseHostConfig({ ...identityDeploymentEnv(deployment), ...HITL_ENV }), "host config");
-  const catalog: CapabilityCatalog = unwrap(parseCapabilityCatalog(TEST_CATALOG), "test catalog");
-  const ledger = createCredentialLedger();
-  const fakes = createIdentityTransports({
-    ledger,
-    realm: { issuer: deployment.realm?.issuer ?? "", signer: signers.realm },
-    entra: { tenants: [ENTRA_TENANT], signer: signers.entra },
-  });
   const storage = createInMemoryRedis();
   const redis = observeRedis(storage);
-  const logger: CapturingLogger = createCapturingLogger();
-  const tracer = createCapturingTracer();
   const audit = observeAudit(redis.decisionHistory);
-
-  const wiring = unwrap(
-    seams.composeRunAuthorityWiring({
-      config,
-      catalog,
-      redis: redis.redis,
-      routedTenant: TENANT_ID,
-      transports: fakes.transports,
-      logger,
-      tracer,
-      audit: audit.sink,
-      now: () => epochMsOf(Date.now()),
-    }),
-    "composeRunAuthorityWiring",
-  );
-
-  const registry = freeze(Object.values(dags), sha, Date.now());
-  const hostState: HostState = { phase: "ready", registry, lastSyncAt: Date.now(), lastSyncSha: sha };
-
-  const conversations = createRedisConversationStore(redis.redis, TENANT_ID, logger);
-  const bot = createRecordingBotConnector();
-  const webhook = createRecordingWebhookHttp();
-  const notifications: unknown[] = [];
-  const notifier = fanOutNotifier(
-    [
-      createBotFrameworkNotifier({ connector: bot, conversations }),
-      createWebhookNotifier({ webhookUrl: WEBHOOK_URL, approvalBaseUrl: APPROVAL_BASE_URL }, webhook),
-    ],
-    notifications,
-  );
-
-  const queue = createHeldQueue();
-  const sharedInfra = createSharedInfra({ redis: redis.redis, logger, tracer });
-  const { service, runQueue } = seams.composeHitlRunService(
-    {
-      config,
-      sharedInfra,
-      routedTenant: TENANT_ID,
-      logger,
-      runAuthority: wiring,
-      queueBackend: queue.backend,
-      getHostState: () => hostState,
-      audit: audit.sink,
-    },
-    queue.backend,
-    notifier,
-  );
-  const worker = runQueue.startWorker(service.processRun, { concurrency: 2 });
-
-  // The composition is loaded per world (compositionSeams), so this file can name its
-  // service only as HitlServiceSeam: the processRun and reconcileActiveRuns the worker
-  // and the timer call. Each handler's dependency record wants hitl/service.ts's whole
-  // HitlRunService, so the composed service is cast to it once per record: routeDeps
-  // (RunDagDeps, with the sync-path stubs), runsDeps (the GET and approve handlers'
-  // deps) and botDeps (handleBotActivity's deps), the last built further below.
-  let concurrency: ConcurrencyState = initConcurrency(50, 10);
-  let runCounter = 0;
-  const routeDeps = {
-    hitl: service,
-    admitRunAuthority: wiring.admitRunAuthority,
-    runAuthority: wiring.lifecycle,
-    ...syncPathUnreached(),
-    getConcurrency: () => concurrency,
-    setConcurrency: (next: ConcurrencyState) => {
-      concurrency = next;
-    },
-    circuit: circuitStore(),
-    circuitConfig: { threshold: 5, windowMs: 60_000 },
-    clock: () => Date.now(),
-    newRunId: () => makeRunId(`ct5-run-${++runCounter}`),
-    logger,
-  } as unknown as RunDagDeps;
-  const runsDeps = { hitl: service } as unknown as Parameters<typeof createGetRunHandler>[0];
-
-  const app = new Hono<HostEnv>();
-  app.onError(createErrorHandler(logger));
-  app.use("*", async (c, next) => {
-    c.set("hostState", hostState);
-    await next();
+  const base = await buildHitlWorld(scope, {
+    dags: Object.values(dags),
+    catalog: TEST_CATALOG,
+    deployment,
+    env: HITL_ENV,
+    audit: audit.sink,
+    storage,
+    redis: redis.redis,
+    syncPath: "unreached",
+    runIdPrefix: "ct5-run",
   });
-  const realm = deployment.realm;
-  app.use(
-    "*",
-    createAuthMiddleware({
-      adminToken: deployment.adminToken,
-      tokenStore: createRedisTokenStore(redis.redis, TENANT_ID, logger),
-      logger,
-      ...(realm === undefined
-        ? {}
-        : {
-            realmJwt: {
-              verify: createFakeRealmVerifier(signers.realm),
-              expectedIss: realm.issuer,
-              expectedAud: realm.audience,
-              authorizeUserRun: (user: AuthenticatedUser, dagTeam: Team) => user.teams.includes(dagTeam),
-            },
-          }),
-    }),
-  );
-  app.post("/dags/:id/run", createRunDagHandler(routeDeps));
-  app.get("/runs/:runId", createGetRunHandler(runsDeps));
-  app.post("/runs/:runId/approve", createApproveRunHandler(runsDeps));
-  app.notFound((c) => errorResponse(c, 404, "not-found", "No route"));
-
-  const uds: InProcessUdsTransport = createInProcessUdsTransport(tenantCheckedWorker(app));
-  const proxyLogger = createCapturingLogger();
-  const tenant: Tenant = markTenant(TENANT_ID, TEAM_A);
-  const realmToken = realmUserTokens(deployment, ledger);
-
-  const forward = async (inbound: Request): Promise<Exchange> => {
-    const proxied = await proxyToWorker({ hmacKey: SUPERVISOR_HMAC_KEY, transport: uds.transport, logger: proxyLogger }, inbound, tenant, SOCKET_PATH);
-    if (!proxied.ok) throw new Error(`proxyToWorker failed: ${JSON.stringify(proxied.error)}`);
-    const text = await proxied.value.text();
-    const raw: unknown = text.length > 0 ? JSON.parse(text) : {};
-    return { status: proxied.value.status, json: parseOrFail(jsonObjectSchema, raw, "an HTTP response body") };
-  };
-
-  const botDeps = {
-    verify: createFakeVerifyBotToken(BOT_TOKEN),
-    hitl: service,
-    conversations,
-    approverTeams: config.HITL_APPROVER_TEAMS,
-    teamChannels: config.HITL_TEAM_CHANNELS,
-    logger,
-  } as unknown as Parameters<typeof handleBotActivity>[0];
-  const toBot = async (activity: unknown): Promise<BotReply> =>
-    handleBotActivity(botDeps, { authHeader: `Bearer ${BOT_TOKEN}`, activity });
-
-  // The bot joins team-a's channel: the production handler stores the reference the notifier routes team-a's cards to.
-  const joined = await toBot({
-    type: "conversationUpdate",
-    serviceUrl: TEAMS_SERVICE_URL,
-    channelId: "msteams",
-    conversation: { id: TEAMS_CONVERSATION },
-    recipient: { id: BOT_ID },
-    channelData: { team: { aadGroupId: TEAM_A_GROUP } },
-  });
-  expect(joined.status).toBe(200);
-
-  const world: World = {
+  return {
+    ...base,
     dags,
     redis,
-    storage,
     audit,
-    bot,
-    webhook,
-    notifications,
-    queue,
-    service,
-    start: async (kind) => {
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${await realmToken(INITIATOR_USER)}`,
-      };
-      if (kind === "delegated") headers[DELEGATED_HEADER] = await initiatorEntraToken(deployment, ledger);
-      const started = await forward(
-        new Request(`${APPROVAL_BASE_URL}/dags/${dags[kind].id}/run`, { method: "POST", headers, body: JSON.stringify({ query: "acceptance" }) }),
-      );
-      expect(started.status).toBe(202);
-      const data = parseOrFail(z.object({ data: z.object({ runId: z.string() }).passthrough() }).passthrough(), started.json, "the run start response");
-      return data.data.runId;
-    },
-    getRun: async (runId, as) =>
-      forward(new Request(`${APPROVAL_BASE_URL}/runs/${runId}`, { method: "GET", headers: { Authorization: `Bearer ${await realmToken(as)}` } })),
-    approveOverHttp: async (runId, as, decision = HTTP_DECISIONS.approve) =>
-      forward(
-        new Request(`${APPROVAL_BASE_URL}/runs/${runId}/approve`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${await realmToken(as)}` },
-          body: JSON.stringify(decision.body),
-        }),
-      ),
-    clickInTeams: async (data, from, activityId) =>
-      toBot({
-        type: "invoke",
-        name: "adaptiveCard/action",
-        id: activityId,
-        channelId: "msteams",
-        serviceUrl: TEAMS_SERVICE_URL,
-        conversation: { id: TEAMS_CONVERSATION },
-        recipient: { id: BOT_ID },
-        from: { id: `29:${from.aadObjectId}`, aadObjectId: from.aadObjectId, name: from.name },
-        value: { action: { type: "Action.Execute", verb: REVIEW_VERB, data } },
-      }),
-    close: async () => {
-      await queue.release();
-      await worker.close();
-      await queue.backend.close();
-    },
+    start: async (kind) =>
+      startedRunId(await base.startRun(dags[kind].id, kind === "delegated" ? await initiatorEntraToken(deployment, base.ledger) : undefined)),
+    approveOverHttp: (runId, as, decision = HTTP_DECISIONS.approve) => base.approve(runId, as, decision.body),
   };
-  openWorlds.push(world);
-  return world;
-};
-
-// ── Waiting on the queue worker ──────────────────────────────────────────────
-
-const eventually = async (what: string, ready: () => Promise<boolean> | boolean, onEach?: () => Promise<unknown>, timeoutMs = 15_000): Promise<void> => {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    if (await ready()) return;
-    if (Date.now() > deadline) throw new Error(`timed out waiting until ${what}`);
-    if (onEach !== undefined) await onEach();
-    await Bun.sleep(10);
-  }
-};
-
-const statusOf = async (world: World, runId: string): Promise<string> => {
-  const polled = await world.getRun(runId, INITIATOR_USER);
-  return polled.status === 200 ? parseOrFail(runStatusSchema, polled.json, "the run status").data.status : `http-${polled.status}`;
-};
-
-const mentionsRun = (value: unknown, runId: string): boolean => JSON.stringify(value).includes(runId);
-
-/** Parked at the gate, with the review card delivered on both transports. */
-const awaitReview = async (world: World, runId: string): Promise<void> =>
-  eventually(`run ${runId} is suspended and its review card is delivered on both transports`, async () =>
-    (await statusOf(world, runId)) === "suspended" &&
-    world.bot.sent.some((s) => mentionsRun(s.activity, runId)) &&
-    world.webhook.posted.some((p) => mentionsRun(p.body, runId)),
-  );
-
-/** Settled past its gate: `completed` after an approve, `failed` after a reject. */
-const awaitStatus = async (world: World, runId: string, status: "completed" | "failed", onEach?: () => Promise<unknown>): Promise<void> =>
-  eventually(`run ${runId} is ${status} past its gate`, async () => (await statusOf(world, runId)) === status, onEach);
-
-/** The `decision` action data on the review card the Bot Framework renderer delivered for `runId`, as Teams posts it back. */
-const actionOnCard = (world: World, runId: string, decision: CardDecision): Readonly<Record<string, unknown>> => {
-  const delivered = world.bot.sent.find((s) => mentionsRun(s.activity, runId));
-  if (delivered === undefined) throw new Error(`no review card was delivered for ${runId}`);
-  const found: Readonly<Record<string, unknown>>[] = [];
-  const walk = (node: unknown): void => {
-    if (Array.isArray(node)) node.forEach(walk);
-    else if (isRecord(node)) {
-      if (node.verb === REVIEW_VERB && node.decision === decision && node.runId === runId) found.push(node);
-      Object.values(node).forEach(walk);
-    }
-  };
-  walk(delivered.activity);
-  const action = found[0];
-  if (action === undefined) throw new Error(`the delivered card for ${runId} carries no ${decision} action`);
-  return action;
 };
 
 // ── Reading the authoritative records ────────────────────────────────────────

@@ -12,10 +12,14 @@
  * exchange is performed for any origin.
  *
  * THE HEADLINE INVARIANT — fail closed BEFORE any Entra call. The pure capability
- * gate (`domain/capability-gate.ts`) refuses an unassigned scope (`policy-refusal`)
- * BEFORE the token endpoint is ever asked to reach Entra, and before either cache
- * is read. The no-egress test proves the endpoint's mint method was never called
- * on a refusal (SC-006 / FR-303).
+ * gate (`domain/capability-gate.ts`) classifies each requirement against the
+ * boot-parsed capability catalog and refuses (`policy-refusal`) a name in a
+ * brokered namespace without a catalog key (`capability-unknown`, never passed
+ * through) and an unassigned scope, BEFORE the token endpoint is ever asked to
+ * reach Entra, and before either cache is read. A catalog key no narrowed
+ * handle serves as the catalog states it (no handle, or a handle calling
+ * another resource) is refused the same way. The no-egress test proves the
+ * endpoint's mint method was never called on a refusal (SC-006 / FR-303).
  *
  * Caching: two single-flight token cells (`token-cell.ts`), one per egress — the
  * Keycloak SA token and the Entra app-only token — both keyed on the
@@ -43,26 +47,26 @@ import type {
   ScopedNonLlmCapability,
 } from "@fuguejs/framework";
 import type { Tracer } from "@fuguejs/framework";
+import { match } from "ts-pattern";
 import type { LogPort } from "../ports.js";
 import {
-  parseScope,
+  handleScopeOf,
   scopeName,
+  type DownstreamScope,
   type OperationNarrowedHandle,
 } from "../domain/capability-scope.js";
-import { decideGate, type GateRefusal, type GatedScope } from "../domain/capability-gate.js";
+import { decideGate, type GateDecision, type GateRefusalReason } from "../domain/capability-gate.js";
+import { CAPABILITY_CATALOG, classifyCapability, parseCapabilityCatalog } from "../domain/capability-catalog.js";
+import type { CapabilityCatalog } from "../domain/run-authority-contract.js";
 import { agentClientIdFromFrameworkOrigin, type AgentClientId } from "../domain/auth.js";
 // Side-channel: importing the registry augmentation keeps it in this module's
 // graph, so any consumer of the broker also sees the `"<provider>:<operation>"`
-// scope keys on `CapabilityRegistry` AND the C6 soundness assertions that make
-// the `handleRecord` cast below sound by construction.
+// scope keys on `CapabilityRegistry` AND the C6 soundness assertion that makes
+// the `handleRecord as ScopedCapabilityHandle` cast below sound by construction.
+// DO NOT REMOVE the exported reference: it pins the import, so no "remove unused
+// import" cleanup can drop the assertion and leave that cast unchecked (a scope
+// key augmented with the wrong handle type would then compile and crash a node).
 import type { CapabilityRegistryWired } from "../domain/capability-registry.js";
-// DO NOT REMOVE — referencing `CapabilityRegistryWired` in an exported type-level
-// position pins the side-channel import above into this module's compile graph.
-// Without a reference, a "remove unused import" cleanup could silently drop it,
-// taking the C6 `_Equal` soundness assertions out of the broker's compilation and
-// leaving the `handleRecord as ScopedCapabilityHandle` cast (below) unchecked —
-// a scope key augmented with the wrong handle type would then compile and crash a
-// node at runtime. The reference makes the guarantee un-droppable, not advisory.
 export type _BrokerHandleCastSoundness = CapabilityRegistryWired;
 import { cacheKey } from "../domain/token-cache.js";
 import type { KeycloakTokenEndpoint } from "./keycloak-token-endpoint.js";
@@ -94,6 +98,13 @@ import { createTokenCell, type FreshToken, type TokenCell } from "./token-cell.j
 export type AssignedScopes = (agentClientId: AgentClientId) => ReadonlySet<string>;
 
 interface KeycloakBrokerDeps {
+  /**
+   * The boot-parsed capability catalog the gate classifies every requirement
+   * against: which names are brokered, which are unknown, and each brokered
+   * capability's resource. Absent → the code catalog (`CAPABILITY_CATALOG`),
+   * the same catalog the host boots with when it is handed none.
+   */
+  readonly catalog?: CapabilityCatalog;
   /** The injected Keycloak token endpoint — the FIRST egress (records calls in tests). */
   readonly endpoint: KeycloakTokenEndpoint;
   /**
@@ -210,6 +221,7 @@ const freshToken = (t: { readonly accessToken: string; readonly expiresInSec: nu
  */
 interface BrokerContext {
   readonly deps: KeycloakBrokerDeps;
+  readonly catalog: CapabilityCatalog;
   readonly audit: BrokerAudit;
   readonly saTokens: TokenCell<MintVia, FrameworkError>;
   readonly appOnlyTokens: TokenCell<MintVia, FrameworkError>;
@@ -231,8 +243,16 @@ const brokerTokenCell = (now: () => number, label: string): TokenCell<MintVia, F
       ),
   });
 
+/** The code catalog, parsed once per broker. It always parses (capability-catalog.test.ts proves it). */
+const codeCatalog = (): CapabilityCatalog => {
+  const parsed = parseCapabilityCatalog(CAPABILITY_CATALOG);
+  if (!parsed.ok) throw new Error("internal-invariant-violated: the code capability catalog does not parse");
+  return parsed.value;
+};
+
 const createBrokerContext = (deps: KeycloakBrokerDeps): BrokerContext => ({
   deps,
+  catalog: deps.catalog ?? codeCatalog(),
   audit: createBrokerAudit(deps.tracer, deps.logger),
   saTokens: brokerTokenCell(deps.now, "SA-token"),
   appOnlyTokens: brokerTokenCell(deps.now, "app-token"),
@@ -246,6 +266,16 @@ const createBrokerContext = (deps: KeycloakBrokerDeps): BrokerContext => ({
 type ResolvedCapability = {
   readonly capability: Capability;
   readonly handle: OperationNarrowedHandle;
+};
+
+/**
+ * What the broker mints for one gated capability: the parsed scope its narrowed
+ * handle is built for, and the downstream audience the gate derived from the
+ * capability's catalog resource.
+ */
+type MintTarget = {
+  readonly scope: DownstreamScope;
+  readonly audience: string;
 };
 
 /**
@@ -271,10 +301,10 @@ const auditFields = (inv: Invocation, scopeStr: string): BrokerAuditFields => {
 const mintSaToken = (
   ctx: BrokerContext,
   inv: Invocation,
-  gated: GatedScope,
+  target: MintTarget,
 ): Promise<Result<FreshToken<MintVia>, FrameworkError>> =>
   callPort(SA_HOP, async () => {
-    const { scope, audience } = gated;
+    const { scope, audience } = target;
     const minted = await ctx.deps.endpoint.mintClientCredentials({
       agentClientId: inv.origin.agentClientId,
       scope,
@@ -293,12 +323,12 @@ const mintSaToken = (
 const acquireAppOnlyToken = async (
   ctx: BrokerContext,
   inv: Invocation,
-  gated: GatedScope,
+  target: MintTarget,
   key: string,
 ): Promise<Result<FreshToken<MintVia>, FrameworkError>> => {
-  const sa = await ctx.saTokens.obtain(key, () => mintSaToken(ctx, inv, gated));
+  const sa = await ctx.saTokens.obtain(key, () => mintSaToken(ctx, inv, target));
   if (!sa.ok) return sa;
-  const { scope, audience } = gated;
+  const { scope, audience } = target;
   const wif = await callPort(WIF_HOP, () =>
     ctx.deps.entraWif.exchange({ clientAssertion: sa.value.token, scope, audience }),
   );
@@ -318,11 +348,11 @@ const mintCapabilityHandle = async (
   ctx: BrokerContext,
   inv: Invocation,
   capability: Capability,
-  gated: GatedScope,
+  target: MintTarget,
 ): Promise<Result<ResolvedCapability, FrameworkError>> => {
-  const scopeStr = scopeName(gated.scope);
-  const key = cacheKey(inv.origin.agentClientId, gated.audience, scopeStr);
-  const acquired = await ctx.appOnlyTokens.obtain(key, () => acquireAppOnlyToken(ctx, inv, gated, key));
+  const scopeStr = scopeName(target.scope);
+  const key = cacheKey(inv.origin.agentClientId, target.audience, scopeStr);
+  const acquired = await ctx.appOnlyTokens.obtain(key, () => acquireAppOnlyToken(ctx, inv, target, key));
   if (!acquired.ok) {
     await ctx.audit.refusal(auditFields(inv, scopeStr), `mint-failed:${acquired.error.kind}`);
     return err(acquired.error);
@@ -330,19 +360,26 @@ const mintCapabilityHandle = async (
   await ctx.audit.mint(auditFields(inv, scopeStr), MINT_VIA, acquired.value.acquisition);
   return ok({
     capability,
-    handle: buildGraphHandle(gated.scope, acquired.value.token, ctx.deps.graphHttp, ctx.deps.dynamicsOrgHost),
+    handle: buildGraphHandle(target.scope, acquired.value.token, ctx.deps.graphHttp, ctx.deps.dynamicsOrgHost),
   });
 };
 
-/** Audit a gate refusal and return it as the `policy-refusal` it is. */
+/**
+ * Why the broker refused a capability with zero egress: a gate refusal, a
+ * brokered-namespace name without a catalog key, or a catalog key no narrowed
+ * handle serves (`handleScopeOf`). Each is one audit refusal reason.
+ */
+type BrokerRefusalReason = GateRefusalReason | "capability-unknown" | "capability-without-handle";
+
+/** Audit a refusal of `capability` and return it as the `policy-refusal` it is. */
 const refuse = async (
   ctx: BrokerContext,
   inv: Invocation,
-  refusal: GateRefusal,
+  capability: string,
+  reason: BrokerRefusalReason,
 ): Promise<Result<never, FrameworkError>> => {
-  const scopeStr = scopeName(refusal.scope);
-  await ctx.audit.refusal(auditFields(inv, scopeStr), refusal.reason);
-  return err({ kind: "policy-refusal", scope: scopeStr, agentClientId: inv.origin.agentClientId });
+  await ctx.audit.refusal(auditFields(inv, capability), reason);
+  return err({ kind: "policy-refusal", scope: capability, agentClientId: inv.origin.agentClientId });
 };
 
 /**
@@ -352,31 +389,26 @@ const refuse = async (
  * it is SOUND by construction (C6): `buildGraphHandle` returns exactly
  * `HandleForScope<scope>` — its `HANDLE_BUILDERS` mapped record pins each
  * scope key's builder to that scope's handle type at compile time (a
- * swapped builder fails compilation there) — and the per-scope
- * `_Equal` assertions in `capability-registry.ts` (witnessed by the
- * `CapabilityRegistryWired` marker imported above) pin each registry entry to
- * that same handle type — so a scope key can never be augmented with a
- * mismatched client without failing compilation there. This stays the SINGLE
- * broker-side trust-boundary cast (the other is `extractClients`).
+ * swapped builder fails compilation there) — and the single mapped-record
+ * `_Equal` assertion in `capability-registry.ts` (witnessed by the
+ * `CapabilityRegistryWired` marker imported above) pins every catalog key's
+ * registry entry to that same handle type — so a scope key can never be
+ * augmented with a mismatched client without failing compilation there. It is
+ * one of exactly two trust-boundary casts on the broker side; the other is
+ * `extractClients`.
  */
 const buildHandleRecord = (resolved: readonly ResolvedCapability[]): ScopedCapabilityHandle => {
-  const handleRecord: Record<
-    string,
-    ScopedNonLlmCapability<OperationNarrowedHandle>
-  > = {};
-  for (const r of resolved) {
-    handleRecord[r.capability] = {
-      clientKind: "non-llm",
-      client: r.handle,
-    };
-  }
+  const handleRecord: Record<string, ScopedNonLlmCapability<OperationNarrowedHandle>> = Object.fromEntries(
+    resolved.map((r) => [r.capability, { clientKind: "non-llm", client: r.handle }]),
+  );
   return handleRecord as ScopedCapabilityHandle;
 };
 
 /**
- * Resolve `requires` in order: the pure gate decides each capability (pass
- * through, refuse, or mint), and the first refusal or mint failure ends the
- * resolution. The gate runs before any cache read or egress for its capability.
+ * Resolve `requires` in order: the pure gate decides each capability against
+ * the catalog (pass through, refuse an unknown or ungranted one, or mint), and
+ * the first refusal or mint failure ends the resolution. The gate runs before
+ * any cache read or egress for its capability.
  */
 const doMintFor = async (
   ctx: BrokerContext,
@@ -390,16 +422,38 @@ const doMintFor = async (
   const assigned = ctx.deps.assignedScopes(agentClientIdFromFrameworkOrigin(inv.origin.agentClientId));
 
   for (const capability of requires) {
-    const decision = decideGate(capability, assigned, ctx.deps.dynamicsOrgHost);
-    if (decision.kind === "pass-through") continue;
-    if (decision.kind === "refused") return refuse(ctx, inv, decision);
-    const minted = await mintCapabilityHandle(ctx, inv, capability, decision);
-    if (!minted.ok) return minted;
-    resolved.push(minted.value);
+    const step = await resolveCapability(ctx, inv, capability, assigned);
+    if (!step.ok) return step;
+    if (step.value !== undefined) resolved.push(step.value);
   }
 
   return ok(buildHandleRecord(resolved));
 };
+
+/**
+ * Act on the gate's verdict for one capability: nothing to mint for a
+ * pass-through (`undefined`), an audited refusal for an unknown or ungranted
+ * one or for a gated scope no narrowed handle serves, else the minted handle.
+ */
+const resolveCapability = (
+  ctx: BrokerContext,
+  inv: Invocation,
+  capability: Capability,
+  assigned: ReadonlySet<string>,
+): Promise<Result<ResolvedCapability | undefined, FrameworkError>> =>
+  match<GateDecision, Promise<Result<ResolvedCapability | undefined, FrameworkError>>>(
+    decideGate(ctx.catalog, capability, assigned, ctx.deps.dynamicsOrgHost),
+  )
+    .with({ kind: "pass-through" }, () => Promise.resolve(ok(undefined)))
+    .with({ kind: "unknown" }, (d) => refuse(ctx, inv, d.capability, "capability-unknown"))
+    .with({ kind: "refused" }, (d) => refuse(ctx, inv, d.scope.name, d.reason))
+    .with({ kind: "gated" }, (d) => {
+      const scope = handleScopeOf(d.scope);
+      return scope === undefined
+        ? refuse(ctx, inv, d.scope.name, "capability-without-handle")
+        : mintCapabilityHandle(ctx, inv, capability, { scope, audience: d.audience });
+    })
+    .exhaustive();
 
 /**
  * The port contract is "errors flow on the Result channel, never thrown". The
@@ -439,18 +493,19 @@ const mintForFenced = async (
 export const createKeycloakBroker = (deps: KeycloakBrokerDeps): CapabilityBroker => {
   const ctx = createBrokerContext(deps);
 
-  const mintFor = (
-    inv: Invocation,
-    requires: readonly Capability[],
-  ): Promise<Result<ScopedCapabilityHandle, FrameworkError>> => mintForFenced(ctx, inv, requires);
-
   // `provides` tells run-start validation which capabilities the broker mints
   // per-node (so they are NOT demanded on the boot-scoped base context). Exactly
-  // the well-formed downstream scope names: a plain capability (`http`) parses to
-  // `false` → still validated against the base context; a malformed scope name
-  // (`msgraph:bogus`) also parses to `false` → caught at run-start as
-  // `missing-capability` rather than silently deferred to a dispatch refusal.
-  const provides = (cap: Capability): boolean => parseScope(cap) !== undefined;
+  // the catalog keys a narrowed handle serves as the catalog states them — what
+  // `mintFor` mints once the scope is assigned: a plain capability (`http`) is
+  // `false` → still validated against the base context; a brokered-namespace
+  // name without a catalog key (`msgraph:bogus`), or a key no handle serves (no
+  // handle at all, or one calling another resource), is also `false` → caught
+  // at run-start as `missing-capability` rather than deferred to the dispatch
+  // refusal `mintFor` would give it.
+  const provides = (cap: Capability): boolean => {
+    const cls = classifyCapability(ctx.catalog, cap);
+    return cls.kind === "brokered" && handleScopeOf(cls.scope) !== undefined;
+  };
 
-  return { mintFor, provides };
+  return { mintFor: (inv, requires) => mintForFenced(ctx, inv, requires), provides };
 };
