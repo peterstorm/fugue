@@ -28,6 +28,7 @@ import {
   type CapabilityDefinitionInput,
   type CatalogFault,
 } from "../capability-catalog.js";
+import { formatHostError, httpStatusFor, type HostError } from "../host-error.js";
 import type { CapabilityCatalog } from "../run-authority-contract.js";
 
 const parsed = (raw: unknown): CapabilityCatalog => {
@@ -298,6 +299,21 @@ describe("loadCapabilityCatalog", () => {
         ],
       },
     });
+  });
+
+  it("AS-009: the refusal is the HostError the host returns, rendered naming every capability and never a value", () => {
+    const loaded = loadCapabilityCatalog({
+      "msgraph:files.read": { resource: "graph" },
+      "msgraph:files.write": { authority: "owner", resource: "graph" },
+    });
+    if (loaded.ok) throw new Error("expected the catalog to be refused");
+    // Compile face of the boot entry: its Err is a HostError createHost returns as is.
+    const refusal: HostError = loaded.error;
+    expect(httpStatusFor(refusal)).toBe(500);
+    const line = formatHostError(refusal);
+    expect(line).toContain("'msgraph:files.read'");
+    expect(line).toContain("'msgraph:files.write'");
+    expect(line).not.toContain("owner");
   });
 });
 

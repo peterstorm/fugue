@@ -9,7 +9,20 @@
 import { match, P } from "ts-pattern";
 import type { z } from "zod";
 import type { DagId, RunId } from "@fuguejs/framework";
-import { tryDagId, tryRunId } from "@fuguejs/framework";
+import { tryDagId, tryNodeId, tryRunId } from "@fuguejs/framework";
+import type { CapabilityCatalogInvalid, CatalogFault } from "./capability-catalog.js";
+import { parseEntraClientId } from "./entra-guid.js";
+import type {
+  DelegatedAuthorizationHeaderName,
+  DelegatedTokenInvalidReason,
+  DelegationNotEstablishedReason,
+  DelegationUnavailableKey,
+  NonEmptyArray,
+  RequirementRef,
+  RunAuthorityRefusal,
+  RunAuthorityRefusalHttpStatus,
+  RunAuthorityRefusalStatus,
+} from "./run-authority-contract.js";
 import { tenantId, type TenantId } from "./tenant-id.js";
 
 // Zod 4 re-exports $ZodIssue as the canonical issue type
@@ -112,7 +125,18 @@ export type HostError =
   // outage, so anything alerting on `redis-unavailable` must not be tripped by an
   // fs failure. 500 (a local IO fault is a host-side error, not a downstream
   // unavailability). Best-effort: collected into the purge's `failedSteps`.
-  | { readonly kind: "fs-purge-failed"; readonly message: string };
+  | { readonly kind: "fs-purge-failed"; readonly message: string }
+  // The boot refusal of a capability catalog arriving as data (AS-009, FR-005):
+  // every fault, never a value. Each entry fault names its capability (the key
+  // as given); a catalog that is not a record names none. 500: a host
+  // configuration fault, returned by createHost before anything connects,
+  // routes or binds.
+  | CapabilityCatalogInvalid
+  // A run refused its authority (CT-1), at one status per refusal kind (and per
+  // reason for `delegation-not-established`). The refusal names only checks,
+  // keys, nodes and capabilities, so it is curated at EVERY status: a 503
+  // `capability-unknown` keeps its message and details (`SERVER_STATUS_DISCLOSURE`).
+  | { readonly kind: "run-authority-refused"; readonly refusal: RunAuthorityRefusal };
 
 export type HostErrorKind = HostError["kind"];
 
@@ -160,6 +184,8 @@ export const HOST_ERROR_KINDS = Object.freeze({
   "worker-unavailable": true,
   "internal-invariant-violated": true,
   "fs-purge-failed": true,
+  "capability-catalog-invalid": true,
+  "run-authority-refused": true,
 } satisfies Record<HostErrorKind, true>);
 
 const hostErrorKindOf = (value: string): HostErrorKind | undefined =>
@@ -534,6 +560,197 @@ const parseWorkerUnavailable: KindParser<"worker-unavailable"> = (snapshot) => {
     : frozenHostError({ kind: "worker-unavailable", tenant });
 };
 
+// ── capability-catalog-invalid / run-authority-refused parsers ───────────────
+
+/** A typed array predicate: `Array.isArray` alone would widen `unknown` to `any[]`. */
+const isUnknownArray = (value: unknown): value is readonly unknown[] => Array.isArray(value);
+
+/** A closed string union as data: every member, keyed by and mapped to itself. */
+type MemberTable<T extends string> = { readonly [K in T]: K };
+
+/** A member of a closed union, answered with the table's own canonical literal, never the wire string. */
+const memberOf = <T extends string>(members: MemberTable<T>) => {
+  const table: Readonly<Record<string, T>> = members;
+  return (value: unknown): T | undefined =>
+    isString(value) && Object.hasOwn(table, value) ? table[value] : undefined;
+};
+
+/** Every item parsed, at least one; a fresh frozen array. */
+const parseNonEmpty = <T>(
+  value: unknown,
+  parseItem: (item: unknown) => T | undefined,
+): NonEmptyArray<T> | undefined => {
+  if (!isUnknownArray(value)) return undefined;
+  const parsed = value.map(parseItem);
+  if (!parsed.every((item): item is T => item !== undefined)) return undefined;
+  const [first, ...rest] = parsed;
+  return first === undefined ? undefined : Object.freeze([first, ...rest]);
+};
+
+const parseNodeId = parseBranded(tryNodeId);
+
+/** A refusal's audience: an Entra application (client) id, parsed by the one Entra GUID owner. */
+const parseAudience = parseBranded(parseEntraClientId);
+
+const catalogEntryFaultKindOf = memberOf<Exclude<CatalogFault["kind"], "catalog-not-a-record">>({
+  "scope-malformed": "scope-malformed",
+  "authority-missing": "authority-missing",
+  "authority-unknown": "authority-unknown",
+  "resource-missing": "resource-missing",
+  "resource-unknown": "resource-unknown",
+});
+
+/** A catalog fault names its capability and nothing else (never a value); not-a-record names none. */
+const parseCatalogFault = (value: unknown): CatalogFault | undefined => {
+  if (!isRecord(value)) return undefined;
+  if (value.kind === "catalog-not-a-record") {
+    return hasExactOwnStringKeys(value, ["kind"]) ? Object.freeze({ kind: "catalog-not-a-record" }) : undefined;
+  }
+  const kind = catalogEntryFaultKindOf(value.kind);
+  return kind !== undefined && hasExactOwnStringKeys(value, ["kind", "capability"]) && isString(value.capability)
+    ? Object.freeze({ kind, capability: value.capability })
+    : undefined;
+};
+
+const parseCapabilityCatalogInvalid: KindParser<"capability-catalog-invalid"> = (snapshot) => {
+  if (!hasExactOwnStringKeys(snapshot, ["kind", "faults"])) return undefined;
+  const faults = parseNonEmpty(snapshot.faults, parseCatalogFault);
+  return faults === undefined ? undefined : frozenHostError({ kind: "capability-catalog-invalid", faults });
+};
+
+const parseRequirementRef = (value: unknown): RequirementRef | undefined => {
+  if (!isRecord(value) || !hasExactOwnStringKeys(value, ["nodeId", "capability"])) return undefined;
+  const nodeId = parseNodeId(value.nodeId);
+  return nodeId === undefined || !isString(value.capability)
+    ? undefined
+    : Object.freeze({ nodeId, capability: value.capability });
+};
+
+const tokenInvalidReasonOf = memberOf<DelegatedTokenInvalidReason>({
+  malformed: "malformed",
+  signature: "signature",
+  issuer: "issuer",
+  tenant: "tenant",
+  audience: "audience",
+  client: "client",
+  expired: "expired",
+  "not-yet-valid": "not-yet-valid",
+  "not-delegated": "not-delegated",
+  scope: "scope",
+  version: "version",
+});
+
+const notEstablishedReasonOf = memberOf<DelegationNotEstablishedReason>({
+  refused: "refused",
+  "federation-rejected": "federation-rejected",
+  "grant-missing": "grant-missing",
+  unreachable: "unreachable",
+  unconfigured: "unconfigured",
+  defect: "defect",
+  "window-closed": "window-closed",
+});
+
+const unavailableKeyOf = memberOf<DelegationUnavailableKey>({
+  ENTRA_TENANT_ID: "ENTRA_TENANT_ID",
+  ENTRA_AGENT_IDENTITIES: "ENTRA_AGENT_IDENTITIES",
+  DELEGATED_CUSTODY_KEYS: "DELEGATED_CUSTODY_KEYS",
+  DELEGATED_CLIENT_APPS: "DELEGATED_CLIENT_APPS",
+  DELEGATED_SCOPE: "DELEGATED_SCOPE",
+});
+
+const bindingFieldOf = memberOf<"oid" | "tid">({ oid: "oid", tid: "tid" });
+const initiatorFieldOf = memberOf<"identity" | "oid" | "tid">({ identity: "identity", oid: "oid", tid: "tid" });
+
+type RefusalKind = RunAuthorityRefusal["kind"];
+type RefusalOf<K extends RefusalKind> = Extract<RunAuthorityRefusal, { readonly kind: K }>;
+type RefusalParser<K extends RefusalKind> = (snapshot: Snapshot) => RefusalOf<K> | undefined;
+
+const frozenRefusal = <R extends RunAuthorityRefusal>(refusal: R): R => Object.freeze(refusal);
+
+/** A refusal whose only field is its kind: one frozen value answers every parse. */
+const kindOnlyRefusal = <K extends RefusalKind>(refusal: RefusalOf<K>): RefusalParser<K> => {
+  const frozen = frozenRefusal(refusal);
+  return (snapshot) => (hasExactOwnStringKeys(snapshot, ["kind"]) ? frozen : undefined);
+};
+
+/** A refusal with one field drawn from a closed union. */
+const oneFieldRefusal = <K extends RefusalKind, F extends string, V>(
+  field: F,
+  parseValue: (value: unknown) => V | undefined,
+  build: (value: V) => RefusalOf<K>,
+): RefusalParser<K> => (snapshot) => {
+  if (!hasExactOwnStringKeys(snapshot, ["kind", field])) return undefined;
+  const value = parseValue(snapshot[field]);
+  return value === undefined ? undefined : frozenRefusal(build(value));
+};
+
+const parseDelegatedCapabilityRequiresUser: RefusalParser<"delegated-capability-requires-user"> = (snapshot) => {
+  if (!hasExactOwnStringKeys(snapshot, ["kind", "nodeId", "capability"])) return undefined;
+  const nodeId = parseNodeId(snapshot.nodeId);
+  return nodeId === undefined || !isString(snapshot.capability)
+    ? undefined
+    : Object.freeze({ kind: "delegated-capability-requires-user", nodeId, capability: snapshot.capability });
+};
+
+const parseDelegatedTokenRequired: RefusalParser<"delegated-token-required"> = (snapshot) => {
+  if (!hasExactOwnStringKeys(snapshot, ["kind", "requirements", "audience"])) return undefined;
+  const requirements = parseNonEmpty(snapshot.requirements, parseRequirementRef);
+  const audience = parseAudience(snapshot.audience);
+  return requirements === undefined || audience === undefined
+    ? undefined
+    : Object.freeze({ kind: "delegated-token-required", requirements, audience });
+};
+
+/** One parser per RunAuthorityRefusal kind; the mapped type makes the table total at compile time. */
+const REFUSAL_PARSERS = Object.freeze({
+  "capability-unknown": oneFieldRefusal(
+    "capabilities",
+    (value) => parseNonEmpty(value, parseRequirementRef),
+    (capabilities) => ({ kind: "capability-unknown", capabilities }),
+  ),
+  "delegated-capability-requires-user": parseDelegatedCapabilityRequiresUser,
+  "delegated-token-required": parseDelegatedTokenRequired,
+  "delegated-token-invalid": oneFieldRefusal("reason", tokenInvalidReasonOf, (reason) => ({
+    kind: "delegated-token-invalid",
+    reason,
+  })),
+  "identity-binding-mismatch": oneFieldRefusal("field", bindingFieldOf, (field) => ({
+    kind: "identity-binding-mismatch",
+    field,
+  })),
+  "reauthorization-initiator-mismatch": oneFieldRefusal("field", initiatorFieldOf, (field) => ({
+    kind: "reauthorization-initiator-mismatch",
+    field,
+  })),
+  "reauthorization-window-closed": kindOnlyRefusal({ kind: "reauthorization-window-closed" }),
+  "reauthorization-agent-unmapped": kindOnlyRefusal({ kind: "reauthorization-agent-unmapped" }),
+  "reauthorization-token-required": oneFieldRefusal("audience", parseAudience, (audience) => ({
+    kind: "reauthorization-token-required",
+    audience,
+  })),
+  "delegated-token-unexpected": kindOnlyRefusal({ kind: "delegated-token-unexpected" }),
+  "delegation-unconfigured": oneFieldRefusal(
+    "missing",
+    (value) => parseNonEmpty(value, unavailableKeyOf),
+    (missing) => ({ kind: "delegation-unconfigured", missing }),
+  ),
+  "agent-client-unmapped": oneFieldRefusal("dagId", parseDagId, (dagId) => ({ kind: "agent-client-unmapped", dagId })),
+  "delegation-not-established": oneFieldRefusal("reason", notEstablishedReasonOf, (reason) => ({
+    kind: "delegation-not-established",
+    reason,
+  })),
+} satisfies { readonly [K in RefusalKind]: RefusalParser<K> });
+
+const refusalKindOf = (value: unknown): RefusalKind | undefined =>
+  isString(value) && Object.hasOwn(REFUSAL_PARSERS, value) ? value as RefusalKind : undefined;
+
+const parseRunAuthorityRefused: KindParser<"run-authority-refused"> = (snapshot) => {
+  if (!hasExactOwnStringKeys(snapshot, ["kind", "refusal"]) || !isRecord(snapshot.refusal)) return undefined;
+  const kind = refusalKindOf(snapshot.refusal.kind);
+  const refusal = kind === undefined ? undefined : REFUSAL_PARSERS[kind](snapshot.refusal);
+  return refusal === undefined ? undefined : frozenHostError({ kind: "run-authority-refused", refusal });
+};
+
 /**
  * One parser per HostError kind. The mapped type makes the table total at
  * compile time: a new kind without a parser fails `tsc`. Each parser requires
@@ -619,6 +836,8 @@ const HOST_ERROR_PARSERS = Object.freeze({
         })
       : undefined,
   "fs-purge-failed": messageOnly((message) => ({ kind: "fs-purge-failed", message })),
+  "capability-catalog-invalid": parseCapabilityCatalogInvalid,
+  "run-authority-refused": parseRunAuthorityRefused,
 } satisfies { readonly [K in HostErrorKind]: KindParser<K> });
 
 /**
@@ -636,6 +855,40 @@ export const parseHostError = (value: unknown): HostError | undefined => {
   const kind = hostErrorKindOf(snapshot.kind);
   return kind === undefined ? undefined : HOST_ERROR_PARSERS[kind](snapshot);
 };
+
+/**
+ * Each run-authority refusal's HTTP status (CT-1), typed against the
+ * contract's RunAuthorityRefusalHttpStatus: a wrong, missing or stale row
+ * fails to compile. Rows are grouped by status.
+ */
+const RUN_AUTHORITY_REFUSAL_STATUS: RunAuthorityRefusalHttpStatus = Object.freeze({
+  "delegated-token-unexpected": 400,
+  "delegated-token-required": 401,
+  "delegated-token-invalid": 401,
+  "reauthorization-token-required": 401,
+  "delegated-capability-requires-user": 403,
+  "identity-binding-mismatch": 403,
+  "reauthorization-initiator-mismatch": 403,
+  "reauthorization-window-closed": 410,
+  "capability-unknown": 503,
+  "reauthorization-agent-unmapped": 503,
+  "delegation-unconfigured": 503,
+  "agent-client-unmapped": 503,
+  "delegation-not-established": Object.freeze({
+    refused: 403,
+    "grant-missing": 403,
+    defect: 500,
+    "federation-rejected": 502,
+    unreachable: 503,
+    unconfigured: 503,
+    "window-closed": 503,
+  }),
+});
+
+const runAuthorityRefusalStatus = (refusal: RunAuthorityRefusal): RunAuthorityRefusalStatus =>
+  refusal.kind === "delegation-not-established"
+    ? RUN_AUTHORITY_REFUSAL_STATUS[refusal.kind][refusal.reason]
+    : RUN_AUTHORITY_REFUSAL_STATUS[refusal.kind];
 
 /**
  * Maps each HostError kind to its corresponding HTTP status code.
@@ -690,6 +943,7 @@ export const httpStatusFor = (error: HostError): number =>
           "discovery-failed",
           "internal-invariant-violated",
           "fs-purge-failed",
+          "capability-catalog-invalid",
         ),
       },
       () => 500,
@@ -699,6 +953,49 @@ export const httpStatusFor = (error: HostError): number =>
     .with({ kind: "notification-failed" }, () => 502)
     .with({ kind: "unauthorized" }, () => 401)
     .with({ kind: "forbidden" }, () => 403)
+    .with({ kind: "run-authority-refused" }, (e) => runAuthorityRefusalStatus(e.refusal))
+    .exhaustive();
+
+/** The delegated-token header a refusal names; typed by the contract, so it cannot drift from the parser's. */
+const DELEGATED_AUTHORIZATION_HEADER: DelegatedAuthorizationHeaderName = "X-Fugue-Delegated-Authorization";
+
+/** One catalog fault, naming its capability and never a value, with what the entry must declare. */
+const describeCatalogFault = (fault: CatalogFault): string =>
+  match(fault)
+    .with({ kind: "catalog-not-a-record" }, () => "the catalog is not a record of capability definitions")
+    .with({ kind: "scope-malformed" }, (f) => `'${f.capability}' is not a <namespace>:<operation> capability name`)
+    .with({ kind: "authority-missing" }, (f) => `'${f.capability}' declares no authority mode (app or delegated)`)
+    .with({ kind: "authority-unknown" }, (f) => `'${f.capability}' declares an authority mode other than app or delegated`)
+    .with({ kind: "resource-missing" }, (f) => `'${f.capability}' declares no resource (graph or dynamics)`)
+    .with({ kind: "resource-unknown" }, (f) => `'${f.capability}' declares a resource other than graph or dynamics`)
+    .exhaustive();
+
+const describeRequirements = (requirements: NonEmptyArray<RequirementRef>): string =>
+  requirements.map((r) => `node '${r.nodeId}' requires '${r.capability}'`).join(", ");
+
+/** One refusal, naming only checks, keys, fields, nodes, capabilities and the audience: never a claim value. */
+const describeRunAuthorityRefusal = (refusal: RunAuthorityRefusal): string =>
+  match(refusal)
+    .with({ kind: "capability-unknown" }, (r) =>
+      `the DAG requires capabilities this host's catalog does not declare: ${describeRequirements(r.capabilities)}`)
+    .with({ kind: "delegated-capability-requires-user" }, (r) =>
+      `node '${r.nodeId}' requires the delegated capability '${r.capability}', which only a user-initiated run holds`)
+    .with({ kind: "delegated-token-required" }, (r) =>
+      `a delegated user token for audience '${r.audience}' is required in the ${DELEGATED_AUTHORIZATION_HEADER} header (${describeRequirements(r.requirements)})`)
+    .with({ kind: "delegated-token-invalid" }, (r) => `the delegated user token failed the '${r.reason}' check`)
+    .with({ kind: "identity-binding-mismatch" }, (r) =>
+      `the delegated user token's '${r.field}' does not match the authenticated user`)
+    .with({ kind: "reauthorization-initiator-mismatch" }, (r) =>
+      `only the run's initiator may re-authorize it: the presenter's '${r.field}' differs`)
+    .with({ kind: "reauthorization-window-closed" }, () => "the run's re-authorization window has closed")
+    .with({ kind: "reauthorization-agent-unmapped" }, () => "the run's agent no longer has an Entra identity")
+    .with({ kind: "reauthorization-token-required" }, (r) =>
+      `re-authorization requires a delegated user token for audience '${r.audience}' in the ${DELEGATED_AUTHORIZATION_HEADER} header`)
+    .with({ kind: "delegated-token-unexpected" }, () =>
+      `this run requires no delegation: send no ${DELEGATED_AUTHORIZATION_HEADER} header`)
+    .with({ kind: "delegation-unconfigured" }, (r) => `delegation is not configured on this host: ${r.missing.join(", ")} unset`)
+    .with({ kind: "agent-client-unmapped" }, (r) => `DAG '${r.dagId}' has no agent client mapping`)
+    .with({ kind: "delegation-not-established" }, (r) => `delegated authority could not be established: '${r.reason}'`)
     .exhaustive();
 
 /**
@@ -753,6 +1050,9 @@ export const formatHostError = (error: HostError): string =>
     .with({ kind: "worker-unavailable" }, (e) => `worker for tenant '${e.tenant}' is unavailable`)
     .with({ kind: "internal-invariant-violated" }, (e) => `internal invariant violated: ${e.message}`)
     .with({ kind: "fs-purge-failed" }, (e) => `filesystem purge failed: ${e.message}`)
+    .with({ kind: "capability-catalog-invalid" }, (e) =>
+      `capability catalog invalid: ${e.faults.map(describeCatalogFault).join("; ")}`)
+    .with({ kind: "run-authority-refused" }, (e) => `run authority refused: ${describeRunAuthorityRefusal(e.refusal)}`)
     .exhaustive();
 
 // ── Smart Constructors ─────────────────────────────────────────────────────
@@ -886,6 +1186,8 @@ const RETRY_AFTER_POLICY = Object.freeze({
   "worker-unavailable": 5,
   "internal-invariant-violated": undefined,
   "fs-purge-failed": undefined,
+  "capability-catalog-invalid": undefined,
+  "run-authority-refused": undefined,
 } satisfies Record<HostErrorKind, RetryAfterPolicy>);
 
 /**
@@ -924,8 +1226,62 @@ export type HostErrorDisclosure =
       readonly detail: string;
     };
 
-/** The generic text every 5xx HostError shows the caller. */
+/** The generic text a `redacted` HostError shows the caller at a 5xx status. */
 export const GENERIC_SERVER_FAULT_MESSAGE = "An unexpected error occurred";
+
+/**
+ * How each kind discloses itself at a 5xx status, one explicit row per kind:
+ * a new kind fails `tsc` until it chooses.
+ *
+ * - `redacted`: the caller sees `GENERIC_SERVER_FAULT_MESSAGE`; the formatted
+ *   line travels as `detail`, for the server-side log alone. A kind that never
+ *   answers 5xx is `redacted` too, the safe treatment should it ever do so.
+ * - `curated`: the formatted line is the message at every status.
+ *   `run-authority-refused` alone (CT-1): a refusal names only checks, keys,
+ *   fields, nodes, capabilities and the audience, so a 503
+ *   `capability-unknown` or a 500 `delegation-not-established{defect}` keeps
+ *   its precise message like a 4xx refusal does.
+ */
+export const SERVER_STATUS_DISCLOSURE = Object.freeze({
+  "git-clone-failed": "redacted",
+  "git-pull-failed": "redacted",
+  "git-timeout": "redacted",
+  "git-spawn-failed": "redacted",
+  "import-failed": "redacted",
+  "validation-failed": "redacted",
+  "no-default-export": "redacted",
+  "dag-not-found": "redacted",
+  "dag-disabled": "redacted",
+  "circuit-open": "redacted",
+  "global-concurrency-exceeded": "redacted",
+  "dag-concurrency-exceeded": "redacted",
+  timeout: "redacted",
+  "redis-unavailable": "redacted",
+  "spend-ledger-unavailable": "redacted",
+  "bun-install-failed": "redacted",
+  "config-invalid": "redacted",
+  "tenant-config-invalid": "redacted",
+  "input-validation-failed": "redacted",
+  "dag-validation-failed": "redacted",
+  "body-parse-failed": "redacted",
+  "discovery-failed": "redacted",
+  "async-result-expired": "redacted",
+  "run-not-found": "redacted",
+  "run-lease-lost": "redacted",
+  "run-not-suspended": "redacted",
+  "notification-failed": "redacted",
+  unauthorized: "redacted",
+  forbidden: "redacted",
+  "team-already-exists": "redacted",
+  "team-not-found": "redacted",
+  "tenant-unknown": "redacted",
+  "tenant-over-quota": "redacted",
+  "worker-unavailable": "redacted",
+  "internal-invariant-violated": "redacted",
+  "fs-purge-failed": "redacted",
+  "capability-catalog-invalid": "redacted",
+  "run-authority-refused": "curated",
+} satisfies Record<HostErrorKind, "redacted" | "curated">);
 
 /**
  * THE 4xx/5xx disclosure decision, owned by the domain so every HTTP surface
@@ -943,6 +1299,9 @@ export const GENERIC_SERVER_FAULT_MESSAGE = "An unexpected error occurred";
  *     tenant-over-quota names only the caller's OWN tenant; validation echoes the
  *     caller's own input). They keep their precise messages.
  *
+ *   - Which kinds keep their curated line at a 5xx is `SERVER_STATUS_DISCLOSURE`,
+ *     one explicit row per kind.
+ *
  * This lived inside the error-handler middleware, which meant the HITL branch of
  * the run-dag handler — the one path that renders a HostError without passing
  * through that middleware — rendered 5xx text verbatim to the client.
@@ -950,7 +1309,7 @@ export const GENERIC_SERVER_FAULT_MESSAGE = "An unexpected error occurred";
 export const discloseHostError = (error: HostError): HostErrorDisclosure => {
   const status = httpStatusFor(error);
   const formatted = formatHostError(error);
-  return status >= 500
+  return status >= 500 && SERVER_STATUS_DISCLOSURE[error.kind] === "redacted"
     ? { kind: "server-fault", status, message: GENERIC_SERVER_FAULT_MESSAGE, detail: formatted }
     : { kind: "client-safe", status, message: formatted };
 };

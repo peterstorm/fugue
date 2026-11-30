@@ -1,0 +1,431 @@
+/**
+ * INV-8 matrix: the run deadline is fixed at establishment and never extended.
+ *
+ * This file covers the owner, `domain/delegated-custody.ts`, through its own
+ * entry points. It generates establishments, re-authorization times and
+ * custody maxima, and asserts:
+ *
+ *   - establishment: `openDelegationWindow` sets deadline = t + window and
+ *     custody expiry = `custodyExpiryFor(t, max, deadline)`, the one expiry rule
+ *   - re-authorization: `renewDelegationWindow` and `renewedAuthority` (the only
+ *     builder of a re-established authority) keep the deadline through any
+ *     sequence of re-authorizations and bound every custody expiry by it and by
+ *     now + custodySecondsToMs(max); the reestablish guard and
+ *     `reauthorizationOpen` agree on when the window is open
+ *   - the custody max: `parseCustodySeconds` admits only whole seconds up to
+ *     the run TTL
+ *   - the record TTL: `parseRecordTtlSeconds` admits only whole seconds > 0, so
+ *     the TTL a re-authorized custody is bounded by is never zero or unbounded
+ *   - redeem: from the custody expiry on, `beginRedeem` reads nothing and
+ *     `reauthorizationReasonOf` answers custody-expired
+ *   - the run-store boundary: `parseDelegationWindow` refuses an expiry past
+ *     its deadline; `planReauthorizedRecord` (IN-23) persists only a renewal
+ *     that keeps the record's deadline, and refuses a moved deadline, another
+ *     run, custody sealed under any binding but the re-established authority's,
+ *     a closed window and custody outliving the record
+ *
+ * A mutant owner adding time to the deadline, or deriving the expiry from
+ * now + max alone, fails here. The sibling entry points,
+ * `adapters/delegation-establishment.ts` (`establishDelegation`,
+ * `reestablishDelegation`) and `hitl/adapters/run-store.ts` (its
+ * re-authorization commit, markReauthorized), are not exercised by this file.
+ */
+
+import { describe, expect, test } from "bun:test";
+import * as fc from "fast-check";
+import { runId as runIdOf, type Result } from "@fuguejs/framework";
+import type { AgentClientId } from "../domain/auth.js";
+import type { CustodyBinding, HeldFor, RecordVersion, Reestablished, SealedFor } from "../domain/delegated-custody-contract.js";
+import {
+  beginRedeem,
+  custodyBindingOf,
+  custodyExpiryFor,
+  custodySecondsToMs,
+  custodyTtlSecOf,
+  openDelegationWindow,
+  parseCustodySeconds,
+  parseDelegationWindow,
+  parseRecordTtlSeconds,
+  planReauthorizedRecord,
+  reauthorizationOpen,
+  reauthorizationReasonOf,
+  renewDelegationWindow,
+  renewedAuthority,
+  transitionCustody,
+  type RecordTtlSeconds,
+} from "../domain/delegated-custody.js";
+import { addDuration, durationOfMs, epochMsOf } from "../domain/duration.js";
+import type {
+  BoundAuthority,
+  CustodySeconds,
+  DelegatingAccess,
+  DelegationWindow,
+  EntraObjectId,
+  EntraTenantId,
+  EpochMs,
+  RealmSubject,
+  UserDelegatedAuthority,
+} from "../domain/run-authority-contract.js";
+
+// ── Generated establishments and re-authorizations ───────────────────────────
+
+const RUN_TTL_SEC = 604_800;
+
+const unwrap = <T, E>(r: Result<T, E>): T => {
+  if (!r.ok) throw new Error(`expected Ok, got ${JSON.stringify(r.error)}`);
+  return r.value;
+};
+
+const capOf = (seconds: number): CustodySeconds => unwrap(parseCustodySeconds(seconds, RUN_TTL_SEC));
+const recordTtlOf = (seconds: number): RecordTtlSeconds => unwrap(parseRecordTtlSeconds(seconds));
+
+/** Stands in for the BoundAuthority establishDelegation returns; its window is the owner's openDelegationWindow. */
+const boundOf = (delegation: DelegationWindow, id = "run-1"): BoundAuthority<UserDelegatedAuthority> =>
+  ({
+    runId: runIdOf(id),
+    authority: {
+      kind: "user-delegated",
+      agentClientId: "agent-a" as AgentClientId,
+      initiator: {
+        realmSub: "realm-user-1" as RealmSubject,
+        entra: { oid: "00000000-0000-4000-8000-000000000001" as EntraObjectId, tid: "00000000-0000-4000-8000-0000000000aa" as EntraTenantId },
+      },
+      access: { kind: "delegating", passThrough: new Set<string>() } as unknown as DelegatingAccess,
+      delegation,
+    },
+  }) as BoundAuthority<UserDelegatedAuthority>;
+
+/** Stands in for CustodyCipher.seal: ciphertext only, under the binding. */
+const sealedFor = (bound: BoundAuthority<UserDelegatedAuthority>): SealedFor =>
+  ({ binding: custodyBindingOf(bound), credential: { kid: "k1", iv: "aXY", ciphertext: "Y2lwaGVy" } }) as SealedFor;
+
+const instantArb = fc.integer({ min: 1_600_000_000_000, max: 2_000_000_000_000 });
+const capSecondsArb = fc.oneof(fc.integer({ min: 1, max: RUN_TTL_SEC }), fc.constantFrom(1, 60, 3600, RUN_TTL_SEC));
+const capArb = capSecondsArb.map(capOf);
+/** Run windows from zero to twice the run TTL, so the deadline lands both before and after now + max. */
+const windowArb = fc.oneof(fc.integer({ min: 0, max: 2 * RUN_TTL_SEC * 1000 }), fc.constantFrom(0, 999, 1000, RUN_TTL_SEC * 1000));
+/** Re-authorization offsets from the previous instant, some past the deadline. */
+const reauthorizationsArb = fc.array(fc.tuple(fc.integer({ min: 0, max: 3 * 24 * 3_600_000 }), capArb), { minLength: 1, maxLength: 6 });
+
+const establishmentArb = fc.record({ t: instantArb, windowMs: windowArb, cap: capArb });
+
+type Establishment = { readonly t: number; readonly windowMs: number; readonly cap: CustodySeconds };
+const establish = ({ t, windowMs, cap }: Establishment): DelegationWindow => openDelegationWindow(epochMsOf(t), durationOfMs(windowMs), cap);
+
+/** The custody expiry INV-8 allows at `now` under `max`: never past the deadline, never past now + max. */
+const expectBounded = (w: DelegationWindow, now: EpochMs, max: CustodySeconds, deadline: EpochMs): void => {
+  expect(w.runDeadlineMs).toBe(deadline);
+  expect(w.custodyExpiresAtMs).toBeLessThanOrEqual(deadline);
+  expect(w.custodyExpiresAtMs).toBeLessThanOrEqual(addDuration(now, custodySecondsToMs(max)));
+  expect(w.custodyExpiresAtMs).toBe(epochMsOf(Math.min(now + max * 1000, deadline)));
+};
+
+// ── Owner rows ───────────────────────────────────────────────────────────────
+
+describe("INV-8 owner: establishment fixes the deadline", () => {
+  test("openDelegationWindow: deadline = t + window, custody expiry = min(t + max, deadline)", () => {
+    fc.assert(
+      fc.property(establishmentArb, (e) => {
+        const w = establish(e);
+        expectBounded(w, epochMsOf(e.t), e.cap, epochMsOf(e.t + e.windowMs));
+      }),
+    );
+  });
+
+  test("the window clamps the expiry to the deadline: a max reaching past it, at establishment or any later renewal, lands exactly on it", () => {
+    fc.assert(
+      fc.property(instantArb, capArb, fc.integer({ min: 1, max: 3_600_000 }), fc.integer({ min: 0, max: 3 * RUN_TTL_SEC * 1000 }), (t, max, short, later) => {
+        const deadline = t + Math.max(0, max * 1000 - short);
+        const w = openDelegationWindow(epochMsOf(t), durationOfMs(deadline - t), max);
+        expect<number>(w.custodyExpiresAtMs).toBe(deadline);
+        // A renewal at or past where now + max meets the deadline: the deadline, never later.
+        const at = epochMsOf(Math.max(t + later, deadline - max * 1000));
+        expect<number>(renewDelegationWindow(w, at, max).custodyExpiresAtMs).toBe(deadline);
+        expect<number>(renewedAuthority(boundOf(w), at, max).authority.delegation.custodyExpiresAtMs).toBe(deadline);
+      }),
+    );
+  });
+
+  test("custodyExpiryFor is the one expiry rule: the bound is the deadline whenever it is the nearer one", () => {
+    fc.assert(
+      fc.property(instantArb, capArb, fc.integer({ min: 0, max: 2 * RUN_TTL_SEC * 1000 }), (now, max, ahead) => {
+        const deadline = epochMsOf(now + ahead);
+        const expiry = custodyExpiryFor(epochMsOf(now), max, deadline);
+        expect(expiry).toBe(epochMsOf(ahead < max * 1000 ? now + ahead : now + max * 1000));
+      }),
+    );
+  });
+});
+
+describe("INV-8 owner: re-authorization never moves the deadline", () => {
+  test("renewDelegationWindow and renewedAuthority keep the deadline across any sequence of re-authorizations", () => {
+    fc.assert(
+      fc.property(establishmentArb, reauthorizationsArb, (e, steps) => {
+        const deadline = epochMsOf(e.t + e.windowMs);
+        let bound = boundOf(establish(e));
+        let window = bound.authority.delegation;
+        let now = e.t;
+        for (const [elapsed, max] of steps) {
+          now += elapsed;
+          const at = epochMsOf(now);
+          window = renewDelegationWindow(window, at, max);
+          bound = renewedAuthority(bound, at, max);
+          expectBounded(window, at, max, deadline);
+          expectBounded(bound.authority.delegation, at, max, deadline);
+          expect(bound.authority.delegation).toEqual(window);
+          expect(bound.runId).toBe(runIdOf("run-1"));
+        }
+      }),
+    );
+  });
+
+  test("a re-established custody's TTL never reaches past the deadline", () => {
+    fc.assert(
+      fc.property(establishmentArb, fc.integer({ min: 0, max: 3 * RUN_TTL_SEC * 1000 }), capArb, (e, elapsed, max) => {
+        const at = epochMsOf(e.t + elapsed);
+        const renewed = renewedAuthority(boundOf(establish(e)), at, max);
+        const ttl = custodyTtlSecOf(custodyBindingOf(renewed).expiresAtMs, at);
+        expect(at + ttl * 1000).toBeLessThanOrEqual(e.t + e.windowMs);
+      }),
+    );
+  });
+
+  test("the reestablish guard accepts exactly the renewals with at least a second left before the deadline", () => {
+    fc.assert(
+      fc.property(establishmentArb, fc.integer({ min: 0, max: 3 * RUN_TTL_SEC * 1000 }), capArb, (e, elapsed, max) => {
+        const at = epochMsOf(e.t + elapsed);
+        const renewed = renewedAuthority(boundOf(establish(e)), at, max);
+        const held = transitionCustody({ kind: "revoked", reason: "refused" }, { kind: "reestablish", sealed: sealedFor(renewed), nowMs: at, cap: max });
+        // The renewed expiry is min(at + max, deadline) and max ≥ 1 s, so the guard passes iff the window is open.
+        expect(held.ok).toBe(reauthorizationOpen(renewed.authority.delegation, at));
+        expect(held.ok).toBe(e.t + e.windowMs - at >= 1000);
+      }),
+    );
+  });
+
+  test("the reestablish guard refuses cap-exceeded exactly when the sealed expiry reaches past now + the guard's max", () => {
+    fc.assert(
+      fc.property(establishmentArb, fc.integer({ min: 0, max: RUN_TTL_SEC * 1000 }), capArb, capArb, (e, elapsed, sealedMax, guardMax) => {
+        const at = epochMsOf(e.t + elapsed);
+        const renewed = renewedAuthority(boundOf(establish(e)), at, sealedMax);
+        const expiry = renewed.authority.delegation.custodyExpiresAtMs;
+        const held = transitionCustody({ kind: "absent" }, { kind: "reestablish", sealed: sealedFor(renewed), nowMs: at, cap: guardMax });
+        if (custodyTtlSecOf(expiry, at) < 1) expect(held).toEqual({ ok: false, error: { kind: "past-expiry" } });
+        else if (expiry > addDuration(at, custodySecondsToMs(guardMax))) expect(held).toEqual({ ok: false, error: { kind: "cap-exceeded" } });
+        else expect(held.ok).toBe(true);
+      }),
+    );
+  });
+
+  test("reauthorizationOpen reads the deadline, never the custody expiry", () => {
+    fc.assert(
+      fc.property(establishmentArb, fc.integer({ min: -2000, max: 2000 }), (e, offset) => {
+        const w = establish(e);
+        const at = epochMsOf(Math.max(0, w.runDeadlineMs + offset));
+        expect(reauthorizationOpen(w, at)).toBe(w.runDeadlineMs - at >= 1000);
+      }),
+    );
+  });
+});
+
+describe("INV-8 owner: the custody max that bounds every expiry", () => {
+  test("parseCustodySeconds admits exactly the whole seconds 0 < s ≤ the run TTL, so no max reaches past the run record", () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 60, max: 2 * RUN_TTL_SEC }), fc.integer({ min: -5, max: 3 * RUN_TTL_SEC }), (runTtlSec, s) => {
+        const parsed = parseCustodySeconds(s, runTtlSec);
+        if (s <= 0) expect(parsed).toEqual({ ok: false, error: { kind: "custody-max-invalid", maxSec: s } });
+        else if (s > runTtlSec) expect(parsed).toEqual({ ok: false, error: { kind: "custody-max-exceeds-run-ttl", maxSec: s, runTtlSec } });
+        else expect(parsed).toEqual({ ok: true, value: s as CustodySeconds });
+      }),
+    );
+  });
+
+  test("a fractional or non-finite max is refused: the expiry bound is whole seconds", () => {
+    for (const s of [0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(parseCustodySeconds(s, RUN_TTL_SEC)).toEqual({ ok: false, error: { kind: "custody-max-invalid", maxSec: s } });
+    }
+  });
+});
+
+describe("INV-8 owner: the record TTL that bounds a re-authorized custody", () => {
+  test("parseRecordTtlSeconds admits exactly the whole seconds > 0, unchanged", () => {
+    fc.assert(
+      fc.property(fc.oneof(fc.integer({ min: -5, max: 3 * RUN_TTL_SEC }), fc.double()), (s) => {
+        const parsed = parseRecordTtlSeconds(s);
+        if (Number.isInteger(s) && s > 0) expect<number>(unwrap(parsed)).toBe(s);
+        else expect(parsed).toEqual({ ok: false, error: { kind: "record-ttl-invalid", ttlSec: s } });
+      }),
+    );
+  });
+
+  test("zero, negative, fractional and non-finite record TTLs are refused; one second is admitted", () => {
+    for (const s of [0, -1, 0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(parseRecordTtlSeconds(s)).toEqual({ ok: false, error: { kind: "record-ttl-invalid", ttlSec: s } });
+    }
+    expect<number>(unwrap(parseRecordTtlSeconds(1))).toBe(1);
+  });
+});
+
+describe("INV-8 owner: no redeem outlives the custody expiry the deadline bounds", () => {
+  test("from the renewed custody expiry on, a redeem reads nothing and an absent custody reads custody-expired", () => {
+    fc.assert(
+      fc.property(establishmentArb, fc.integer({ min: 0, max: 3 * RUN_TTL_SEC * 1000 }), capArb, fc.integer({ min: -3000, max: 3000 }), (e, elapsed, max, offset) => {
+        const renewed = renewedAuthority(boundOf(establish(e)), epochMsOf(e.t + elapsed), max);
+        const binding = custodyBindingOf(renewed);
+        const at = epochMsOf(Math.max(0, binding.expiresAtMs + offset));
+        const expired = at >= binding.expiresAtMs;
+        expect(beginRedeem({ binding, nowMs: at })).toEqual(
+          expired
+            ? { kind: "finish", result: { kind: "fault", fault: { kind: "reauthorization-required", reason: "custody-expired" } }, log: [] }
+            : { kind: "perform", context: { binding, nowMs: at }, progress: { kind: "read" } },
+        );
+        expect(reauthorizationReasonOf({ kind: "absent" }, binding, at)).toBe(expired ? "custody-expired" : "custody-absent");
+        // Past the run deadline the custody expiry has always passed.
+        if (at >= e.t + e.windowMs) expect(expired).toBe(true);
+      }),
+    );
+  });
+});
+
+describe("INV-8 owner: the run-store boundary", () => {
+  test("parseDelegationWindow accepts a persisted window iff its expiry is not after its deadline, and keeps both", () => {
+    fc.assert(
+      fc.property(instantArb, fc.integer({ min: -RUN_TTL_SEC * 1000, max: 10_000 }), (deadline, offset) => {
+        const parsed = parseDelegationWindow({ runDeadlineMs: deadline, custodyExpiresAtMs: deadline + offset });
+        if (offset > 0) {
+          expect(parsed).toEqual({ ok: false, error: "authority-corrupt" });
+          return;
+        }
+        expect(parsed).toEqual({ ok: true, value: { runDeadlineMs: deadline, custodyExpiresAtMs: deadline + offset } as DelegationWindow });
+      }),
+    );
+  });
+
+  test("planReauthorizedRecord persists a renewal with the record's deadline and refuses every moved one", () => {
+    const RECORD_TTL_SEC = RUN_TTL_SEC;
+    const version = { runId: runIdOf("run-1"), key: "fugue:t:run:run-1", raw: "{}" } as RecordVersion;
+    fc.assert(
+      fc.property(
+        establishmentArb,
+        fc.integer({ min: 0, max: RUN_TTL_SEC * 1000 }),
+        capArb,
+        fc.integer({ min: -3_600_000, max: 3_600_000 }),
+        (e, elapsed, max, shift) => {
+          const recorded = boundOf(establish(e));
+          const at = epochMsOf(e.t + elapsed);
+          const renewed = renewedAuthority(recorded, at, max);
+          const moved =
+            shift === 0
+              ? renewed
+              : boundOf(
+                  unwrap(
+                    parseDelegationWindow({
+                      runDeadlineMs: Math.max(0, renewed.authority.delegation.runDeadlineMs + shift),
+                      custodyExpiresAtMs: Math.min(
+                        renewed.authority.delegation.custodyExpiresAtMs,
+                        Math.max(0, renewed.authority.delegation.runDeadlineMs + shift),
+                      ),
+                    }),
+                  ),
+                );
+          const reestablished = { bound: moved, held: { kind: "held", sealed: sealedFor(moved) } as HeldFor } as Reestablished;
+          const planned = planReauthorizedRecord(
+            { version, authority: recorded.authority, ttlSec: recordTtlOf(RECORD_TTL_SEC), encodeWith: (authority) => JSON.stringify(authority.delegation) },
+            reestablished,
+            at,
+          );
+          if (shift !== 0) {
+            expect(planned).toEqual({ ok: false, error: { kind: "deadline-changed" } });
+            return;
+          }
+          if (!reauthorizationOpen(renewed.authority.delegation, at)) {
+            expect(planned).toEqual({ ok: false, error: { kind: "window-closed" } });
+            return;
+          }
+          expect(planned.ok).toBe(true);
+          if (planned.ok) {
+            const persisted = unwrap(parseDelegationWindow(JSON.parse(planned.value.value)));
+            expect(persisted.runDeadlineMs).toBe(recorded.authority.delegation.runDeadlineMs);
+          }
+        },
+      ),
+    );
+  });
+
+  describe("planReauthorizedRecord's other refusals write nothing either", () => {
+    const T = 1_900_000_000_000;
+    const recorded = boundOf(openDelegationWindow(epochMsOf(T), durationOfMs(RUN_TTL_SEC * 1000), capOf(3600)));
+    const versionOf = (id: string) => ({ runId: runIdOf(id), key: `fugue:t:run:${id}`, raw: "{}" }) as RecordVersion;
+    const recordOf = (ttlSec = RUN_TTL_SEC, id = "run-1") => ({
+      version: versionOf(id),
+      authority: recorded.authority,
+      ttlSec: recordTtlOf(ttlSec),
+      encodeWith: (authority: UserDelegatedAuthority) => JSON.stringify(authority.delegation),
+    });
+    const reestablishedOf = (bound: BoundAuthority<UserDelegatedAuthority>, sealedUnder = bound) =>
+      ({ bound, held: { kind: "held", sealed: sealedFor(sealedUnder) } as HeldFor }) as Reestablished;
+
+    test("a Reestablished of another run, by its bound alone or by its sealed binding alone: run-mismatch", () => {
+      const at = epochMsOf(T + 1000);
+      const renewed = renewedAuthority(recorded, at, capOf(3600));
+      const otherRun = boundOf(renewed.authority.delegation, "run-2");
+      const mismatch = { ok: false, error: { kind: "invariant-violated", check: "run-mismatch" } } as const;
+      expect(planReauthorizedRecord(recordOf(), reestablishedOf(otherRun, renewed), at)).toEqual(mismatch);
+      expect(planReauthorizedRecord(recordOf(), reestablishedOf(renewed, otherRun), at)).toEqual(mismatch);
+      expect(planReauthorizedRecord(recordOf(RUN_TTL_SEC, "run-2"), reestablishedOf(renewed), at)).toEqual(mismatch);
+      expect(planReauthorizedRecord(recordOf(), reestablishedOf(renewed), at).ok).toBe(true);
+    });
+
+    test("a held sealed under any binding but the re-established authority's (agent, initiator or expiry): custody-binding-mismatch", () => {
+      fc.assert(
+        fc.property(fc.integer({ min: 1, max: 3_600_000 }), fc.boolean(), capArb, (shift, later, max) => {
+          const at = epochMsOf(T + 1000);
+          const renewed = renewedAuthority(recorded, at, max);
+          const binding = custodyBindingOf(renewed);
+          const mismatch = { ok: false, error: { kind: "custody-binding-mismatch" } } as const;
+          const sealedUnder = (b: CustodyBinding) =>
+            ({ bound: renewed, held: { kind: "held", sealed: { binding: b, credential: sealedFor(renewed).credential } as SealedFor } as HeldFor }) as Reestablished;
+          // An expiry the re-established authority does not carry, nearer or farther: the deadline-bounded one is the only one committed.
+          const moved = epochMsOf(later ? binding.expiresAtMs + shift : binding.expiresAtMs - shift);
+          expect(planReauthorizedRecord(recordOf(), sealedUnder({ ...binding, expiresAtMs: moved } as CustodyBinding), at)).toEqual(mismatch);
+          expect(planReauthorizedRecord(recordOf(), sealedUnder({ ...binding, agentClientId: "agent-b" } as CustodyBinding), at)).toEqual(mismatch);
+          expect(
+            planReauthorizedRecord(recordOf(), sealedUnder({ ...binding, entra: { ...binding.entra, oid: "00000000-0000-4000-8000-000000000002" } } as CustodyBinding), at),
+          ).toEqual(mismatch);
+          expect(
+            planReauthorizedRecord(recordOf(), sealedUnder({ ...binding, entra: { ...binding.entra, tid: "00000000-0000-4000-8000-0000000000bb" } } as CustodyBinding), at),
+          ).toEqual(mismatch);
+          expect(planReauthorizedRecord(recordOf(), sealedUnder(binding), at).ok).toBe(true);
+        }),
+      );
+    });
+
+    test("under one second of custody TTL left at the commit's own clock: window-closed", () => {
+      fc.assert(
+        fc.property(fc.integer({ min: 0, max: 5000 }), capArb, (late, max) => {
+          const at = epochMsOf(T + 1000);
+          const renewed = renewedAuthority(recorded, at, max);
+          const commitAt = epochMsOf(renewed.authority.delegation.custodyExpiresAtMs - 1000 + late);
+          const planned = planReauthorizedRecord(recordOf(), reestablishedOf(renewed), commitAt);
+          if (late === 0) expect(planned.ok).toBe(true);
+          else expect(planned).toEqual({ ok: false, error: { kind: "window-closed" } });
+        }),
+      );
+    });
+
+    test("custody whose TTL exceeds the record's: custody-outlives-record", () => {
+      fc.assert(
+        fc.property(capArb, fc.integer({ min: -3, max: 3 }), (max, delta) => {
+          const at = epochMsOf(T + 1000);
+          const renewed = renewedAuthority(recorded, at, max);
+          const custodyTtl = custodyTtlSecOf(renewed.authority.delegation.custodyExpiresAtMs, at);
+          // A record TTL is whole seconds > 0 (parseRecordTtlSeconds), so the smallest record is one second.
+          const recordTtl = Math.max(1, custodyTtl + delta);
+          const planned = planReauthorizedRecord(recordOf(recordTtl), reestablishedOf(renewed), at);
+          if (recordTtl >= custodyTtl) expect(planned.ok).toBe(true);
+          else expect(planned).toEqual({ ok: false, error: { kind: "invariant-violated", check: "custody-outlives-record" } });
+        }),
+      );
+    });
+  });
+});

@@ -11,6 +11,7 @@ import type { Context } from "hono";
 import { isFrameworkErrorKind, safeErrorMessage } from "@fuguejs/framework";
 import type { FrameworkErrorKind } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
+import type { RunAuthorityRefusalDetails } from "../../domain/run-authority-contract.js";
 import {
   discloseHostError,
   parseHostError,
@@ -118,6 +119,13 @@ const rawDetailsFor = (error: HostError): unknown =>
     .with({ kind: "worker-unavailable" }, (e) => ({ scope: "tenant", tenant: e.tenant }))
     .with({ kind: "internal-invariant-violated" }, () => undefined)
     .with({ kind: "fs-purge-failed" }, () => undefined)
+    // A boot refusal: createHost returns it before any handler exists, so it
+    // never reaches this middleware. The row exists for `.exhaustive()`, and
+    // returns undefined so nothing leaks should it ever answer a 500.
+    .with({ kind: "capability-catalog-invalid" }, () => undefined)
+    // The typed refusal itself, at every status: it names only checks, keys,
+    // fields, nodes, capabilities and the audience (CT-1).
+    .with({ kind: "run-authority-refused" }, (e): RunAuthorityRefusalDetails => ({ refusal: e.refusal }))
     .exhaustive();
 
 const detailsFor = (error: HostError): JsonSafeTree | undefined => {
@@ -180,8 +188,9 @@ const respondWithHostError = (
         headers: headersFor(hostErr),
       });
     })
-    // 4xx — curated, safe, caller-facing messages + details. NOT logged: they
-    // are expected, caller-driven outcomes, not faults.
+    // 4xx, and a `curated` kind (SERVER_STATUS_DISCLOSURE) at any status —
+    // safe, caller-facing messages + details. NOT logged: they are expected,
+    // caller-driven outcomes, not faults.
     .with({ kind: "client-safe" }, (disclosure) =>
       errorResponse(c, disclosure.status, hostErr.kind, disclosure.message, {
         details: detailsFor(hostErr),

@@ -146,6 +146,11 @@ describe("retryAfterSecondsFor", () => {
     "worker-unavailable": 5,
     "internal-invariant-violated": undefined,
     "fs-purge-failed": undefined,
+    // A boot configuration fault: no retry fixes it until the catalog changes.
+    "capability-catalog-invalid": undefined,
+    // A run's authority refusal (CT-1): the refusal names what failed, and no
+    // fixed wait can be promised to clear it.
+    "run-authority-refused": undefined,
     // Derived from the error's own field, not a constant — asserted separately
     // below because a fixed expectation here would not prove the derivation.
     "circuit-open": "from-error",

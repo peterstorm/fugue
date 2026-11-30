@@ -72,7 +72,7 @@ import { cacheKey } from "../domain/token-cache.js";
 import type { KeycloakTokenEndpoint } from "./keycloak-token-endpoint.js";
 import type { EntraWifExchange } from "./entra-wif.js";
 import { buildGraphHandle, type GraphHttp } from "./graph-capability.js";
-import { createBrokerAudit, type BrokerAudit, type BrokerAuditFields } from "./broker-audit.js";
+import { createBrokerAudit, type BrokerAudit, type ClientCredentialsAuditFields } from "./broker-audit.js";
 import { createTokenCell, type FreshToken, type TokenCell } from "./token-cell.js";
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -279,17 +279,19 @@ type MintTarget = {
 };
 
 /**
- * Build the audit correlation fields for one hop. `sub` is present only for a
+ * Build the audit correlation fields for one hop, on the client-credentials
+ * path (the only path this broker takes). `sub` is present only for a
  * user-initiated origin (an agent hop has no end-user subject): it attributes the
  * run to its initiator and is the only place the broker uses it.
  */
-const auditFields = (inv: Invocation, scopeStr: string): BrokerAuditFields => {
+const auditFields = (inv: Invocation, scopeStr: string): ClientCredentialsAuditFields => {
   const base = {
+    path: MINT_VIA,
     azp: inv.origin.agentClientId,
     runId: inv.runId,
     nodeId: inv.nodeId,
     scope: scopeStr,
-  } satisfies Omit<BrokerAuditFields, "sub">;
+  } satisfies Omit<ClientCredentialsAuditFields, "sub">;
   return inv.origin.kind === "user" ? { ...base, sub: inv.origin.sub } : base;
 };
 
@@ -357,7 +359,7 @@ const mintCapabilityHandle = async (
     await ctx.audit.refusal(auditFields(inv, scopeStr), `mint-failed:${acquired.error.kind}`);
     return err(acquired.error);
   }
-  await ctx.audit.mint(auditFields(inv, scopeStr), MINT_VIA, acquired.value.acquisition);
+  await ctx.audit.mint(auditFields(inv, scopeStr), acquired.value.acquisition);
   return ok({
     capability,
     handle: buildGraphHandle(target.scope, acquired.value.token, ctx.deps.graphHttp, ctx.deps.dynamicsOrgHost),

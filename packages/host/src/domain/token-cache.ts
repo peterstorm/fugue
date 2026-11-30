@@ -22,40 +22,84 @@
  *   window: a key resolves to the same cached token for every lookup inside its
  *   freshness window, so the broker mints at most once per window (property-
  *   tested in token-cache.test.ts).
+ * Contributes to FR-014: `cacheKeyOf` keys a credential per agent identity,
+ *   per authority mode and, for `delegated`, per user, injectively.
  */
 
-/**
- * Delimiter for the composite cache key. U+001F (UNIT SEPARATOR) is a C0
- * control character that cannot appear in an OIDC identity (`sub`/client id),
- * an audience URI, or a scope name — all of which are printable ASCII/URI
- * tokens — so it can NEVER collide a delimiter with key material. (A plain `:`
- * would collide: a scope like `msgraph:mail.send` already contains one, so
- * `a:b` + `c` and `a` + `b:c` would otherwise alias.)
- */
-const KEY_DELIMITER = "\u001f";
+import { match } from "ts-pattern";
+import type { EntraIdentityRef, GatedCapability } from "./capability-authority-contract.js";
+import type { EntraObjectId } from "./run-authority-contract.js";
 
 /**
- * Join identity/key parts into one composite key, injectively. This is the ONLY
- * place the delimiter (and its injectivity argument) lives: every caller
- * composing a security-relevant identity — `cacheKey` below, the broker's
- * `(sub, agentClientId)` dedup identity — goes through here, so the "delimiter
- * never appears in key material" invariant has a single owner. Injective for
- * delimiter-free parts: part counts and boundaries are unambiguous, so distinct
- * part lists never produce the same composite.
+ * Join key parts into one composite key, injectively WHATEVER the parts
+ * contain. Each part is written as its length, a `:`, then the part itself, so
+ * a reader takes the digits up to the first `:` and then exactly that many
+ * code units: the encoding is prefix-free, and part counts and boundaries are
+ * recoverable from the string alone. Distinct part lists therefore never
+ * compose alike, even when a part carries a separator-like character
+ * (`msgraph:mail.send`, a configured host with U+001F in it) or is empty.
+ * This is the ONLY place the encoding (and its injectivity argument) lives:
+ * `cacheKey` and `cacheKeyOf` below both go through here.
  */
-export const compositeKey = (...parts: readonly string[]): string => parts.join(KEY_DELIMITER);
+export const compositeKey = (...parts: readonly string[]): string =>
+  parts.map((part) => `${part.length}:${part}`).join("");
 
 /**
  * Deterministic composite cache key for one (identity, audience, scope) triple.
  *
  * The triple is exactly the SC-008 mint-deduplication unit: two invocations
  * that share identity + audience + scope must hit the SAME cache entry so the
- * second reuses the first's token. Order is fixed and the separator is
- * collision-proof (see `KEY_DELIMITER`), so the mapping is injective: distinct
- * triples never produce the same key.
+ * second reuses the first's token. Order is fixed and `compositeKey` is
+ * injective, so distinct triples never produce the same key.
  */
 export const cacheKey = (identity: string, audience: string, scope: string): string =>
   compositeKey(identity, audience, scope);
+
+/**
+ * The isolation unit of one cached downstream credential (FR-014): the agent's
+ * own Entra identity, the authority mode, the user for a `delegated`
+ * credential, and the capability. A `delegated` key cannot be written without
+ * the user's `oid` and an `app` key cannot carry one, so no credential is keyed
+ * so as to be shared across users of one mode or across the two modes. The
+ * capability is the GatedCapability the mint path requests with, so a
+ * credential is keyed by the very audience it was narrowed to, and the realm,
+ * the policy decision point, is consulted per capability (AD-4).
+ */
+export type CredentialCacheKey =
+  | { readonly mode: "app"; readonly identity: EntraIdentityRef; readonly capability: GatedCapability }
+  | {
+      readonly mode: "delegated";
+      readonly identity: EntraIdentityRef;
+      readonly oid: EntraObjectId;
+      readonly capability: GatedCapability;
+    };
+
+/** Every component of an Entra identity, so two identities share an entry only when they are the same identity under the same model. */
+const identityParts = (ref: EntraIdentityRef): readonly string[] =>
+  match(ref)
+    .with({ model: "agent-id" }, (r) => [r.model, r.tenant, r.blueprint, r.identity])
+    .with({ model: "app-registration" }, (r) => [r.model, r.tenant, r.identity])
+    .exhaustive();
+
+const capabilityParts = (gated: GatedCapability): readonly string[] => [
+  gated.capability.name,
+  gated.capability.resource,
+  gated.audience,
+];
+
+/**
+ * Encode a credential cache key as the string `token-cell.ts` takes. Injective:
+ * the leading mode and model tags fix which components the parts that follow
+ * are, and `compositeKey` is injective over part lists, so distinct keys never
+ * encode alike (property-tested in token-cache.test.ts).
+ */
+export const cacheKeyOf = (key: CredentialCacheKey): string =>
+  match(key)
+    .with({ mode: "app" }, (k) => compositeKey(k.mode, ...identityParts(k.identity), ...capabilityParts(k.capability)))
+    .with({ mode: "delegated" }, (k) =>
+      compositeKey(k.mode, ...identityParts(k.identity), k.oid, ...capabilityParts(k.capability)),
+    )
+    .exhaustive();
 
 /**
  * A minted token together with its absolute expiry. `expiresAt` is an absolute

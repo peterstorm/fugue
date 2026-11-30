@@ -51,6 +51,8 @@ import type {
   InvocationOrigin,
   ScopedLlmMeter,
 } from "@fuguejs/framework";
+import { CAPABILITY_CATALOG, loadCapabilityCatalog, type CapabilityCatalogInvalid } from "./domain/capability-catalog.js";
+import type { CapabilityCatalog } from "./domain/run-authority-contract.js";
 import { createKeycloakBroker } from "./adapters/keycloak-broker.js";
 import type { AssignedScopes } from "./adapters/keycloak-broker.js";
 import { createSubjectTokenRegistry } from "./adapters/subject-token-registry.js";
@@ -174,6 +176,17 @@ export interface HostDeps {
   readonly queueBackend?: QueueBackend;
   /** Optional embedder/test authority; production defaults to config selection. */
   readonly capabilityBroker?: CapabilityBroker;
+  /**
+   * A capability catalog arriving as data (AS-009, FR-005), parsed once at
+   * boot by `loadCapabilityCatalog` exactly as the code catalog is. UNSET
+   * boots with the code catalog `CAPABILITY_CATALOG`; a set value that does
+   * not parse (an entry without an authority mode, a mode outside
+   * `app | delegated`, or not a record at all, `null` included) refuses the
+   * boot with `capability-catalog-invalid` naming every offending capability.
+   * There is no fallback to the code catalog. The parsed catalog is the one
+   * the capability gate classifies every requirement against.
+   */
+  readonly capabilityCatalog?: unknown;
   /** Called during graceful shutdown to clean up infrastructure (e.g., close Redis). */
   readonly onShutdown?: () => Promise<void>;
   /**
@@ -389,11 +402,17 @@ const assignedScopesFor = (config: HostConfig): AssignedScopes => (agentClientId
  * The decision is the pure `planAuthorityLegs` (`domain/authority-legs.ts`);
  * this shell only builds the adapters each leg's plan names and emits that one
  * warning (`unwiredLegsWarning`).
+ *
+ * `catalog` is the boot-parsed capability catalog (`createHost` always passes
+ * the one `loadCapabilityCatalog` returned); the broker's gate classifies
+ * every requirement against it. A caller selecting directly may omit it, and
+ * the broker then gates against the code catalog.
  */
 export const selectCapabilityBroker = (
   config: HostConfig,
   sharedInfra: Pick<SharedInfra, "tracer" | "logger">,
   logger: SyncLogger,
+  catalog?: CapabilityCatalog,
   now: () => number = Date.now,
 ): CapabilityBroker | undefined => {
   if (config.REALM_JWT_ISSUER === undefined) {
@@ -414,6 +433,9 @@ export const selectCapabilityBroker = (
     entraWif: entra.entraWif,
     graphHttp: entra.graphHttp,
     assignedScopes: assignedScopesFor(config),
+    // The boot-parsed catalog the gate classifies every requirement against;
+    // absent (an embedder selecting directly) → the broker's code catalog.
+    ...(catalog !== undefined ? { catalog } : {}),
     // Per-org Dynamics/Dataverse host (FR-042) — the `dynamics:read` audience +
     // read URL target `https://<host>/api/data/v9.2`. Unset → that scope fails
     // closed at the broker (zero egress); `msgraph` scopes are unaffected.
@@ -1589,8 +1611,19 @@ const createShutdown = (
 
 // ── Host factory ─────────────────────────────────────────────────────────
 
-/** The host-side `SubjectTokenRegistry` and the capability broker every run executes under. */
-const selectRunAuthority = (deps: HostDeps, routedTenant: TenantId): RunAuthority => {
+/**
+ * The boot capability catalog, parsed once (AS-009, FR-005): the data catalog
+ * the embedder hands, else the code catalog `CAPABILITY_CATALOG` through the
+ * same parser. A refusal names every offending capability. `undefined` alone
+ * selects the code catalog: a `null` data catalog is refused, never replaced.
+ */
+export const bootCapabilityCatalog = (
+  deps: Pick<HostDeps, "capabilityCatalog">,
+): Result<CapabilityCatalog, CapabilityCatalogInvalid> =>
+  loadCapabilityCatalog(deps.capabilityCatalog === undefined ? CAPABILITY_CATALOG : deps.capabilityCatalog);
+
+/** The host-side `SubjectTokenRegistry` and the capability broker every run executes under, gating against the boot catalog. */
+const selectRunAuthority = (deps: HostDeps, routedTenant: TenantId, catalog: CapabilityCatalog): RunAuthority => {
   // The run-context factory still binds a user run's verified token here and the
   // DAG executor releases it, but nothing reads it: the broker mints the agent's
   // own client_credentials assertion for every origin (INV-1). The registry and
@@ -1600,7 +1633,7 @@ const selectRunAuthority = (deps: HostDeps, routedTenant: TenantId): RunAuthorit
   // A live Keycloak broker is returned when `REALM_JWT_ISSUER` is set, `undefined`
   // otherwise (no minting authority wired — the zero-regression static path).
   const broker: CapabilityBroker | undefined = deps.capabilityBroker ??
-    selectCapabilityBroker(deps.config, deps.sharedInfra, deps.logger);
+    selectCapabilityBroker(deps.config, deps.sharedInfra, deps.logger, catalog);
   return { broker, subjectTokens, routedTenant };
 };
 
@@ -1649,24 +1682,26 @@ const hostInstanceOf = (
  * Create and boot the Fugue host.
  *
  * This is the imperative shell — it constructs mutable state, wires subsystems,
- * and manages lifecycle, in a fixed order: startup → capabilities → ready →
+ * and manages lifecycle, in a fixed order: startup → capability catalog → capabilities → ready →
  * authority + HITL → router → HTTP server → sync loop → Redis probe → signals.
+ * A capability catalog refusal stops the boot before any capability connects,
+ * any route is built or any socket is bound.
  */
 export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, HostError>> => {
   const { config, git, loader, redis, sharedInfra, logger } = deps;
 
-  // The tenant every per-tenant Redis key/ACL namespace is scoped under. T6: a
-  // worker passes its resolved `Tenant.id`; the legacy single-tenant entrypoint
-  // (and main.ts) omit it and keep the constant `default` namespace (FR-035).
+  // The per-tenant Redis key/ACL namespace: a worker passes its resolved `Tenant.id`; the
+  // legacy single-tenant entrypoint (and main.ts) omit it for the `default` namespace (FR-035).
   const routedTenant: TenantId = deps.tenant ?? DEFAULT_TENANT_ID;
   const runtime = createHostRuntime(config);
   const resources = createHostResources();
 
   const startupResult = await executeStartup({ config, redis, git, loader, logger });
-  if (!startupResult.ok) {
-    return startupResult as Result<never, HostError>;
-  }
+  if (!startupResult.ok) return startupResult as Result<never, HostError>;
   const { registry, sha, syncConfig } = startupResult.value;
+
+  const catalog = bootCapabilityCatalog(deps);
+  if (!catalog.ok) return catalog;
 
   const connected = await connectCapabilities(deps);
   if (!connected.ok) return connected;
@@ -1676,7 +1711,7 @@ export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, H
 
   foldRegistryConcurrency(runtime.concurrency, registry);
 
-  const authority = selectRunAuthority(deps, routedTenant);
+  const authority = selectRunAuthority(deps, routedTenant, catalog.value);
   const realmJwt = buildRealmJwtDeps(config);
   const hitl = await wireHitlRunEngine({
     config,

@@ -172,6 +172,28 @@ describe("error-handler middleware", () => {
         expect(perDag.body.details).toEqual({ scope: "dag", dagId: "slow" });
       });
 
+      it("run-authority-refused carries the typed refusal as its details", async () => {
+        const refusal = { kind: "identity-binding-mismatch", field: "oid" } as const;
+        const { status, body } = await dispatch({ kind: "run-authority-refused", refusal });
+        expect(status).toBe(403);
+        expect(body.error).toBe("run-authority-refused");
+        expect(body.details).toEqual({ refusal });
+      });
+
+      it("AS-022: a delegated-token-required refusal answers 401 naming the header and the audience", async () => {
+        const audience = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
+        const refusal = {
+          kind: "delegated-token-required",
+          requirements: [{ nodeId: "read", capability: "msgraph:calendar.read" }],
+          audience,
+        };
+        const { status, body } = await dispatch({ kind: "run-authority-refused", refusal } as never);
+        expect(status).toBe(401);
+        expect((body as { message: string }).message).toContain("X-Fugue-Delegated-Authorization");
+        expect((body as { message: string }).message).toContain(audience);
+        expect(body.details).toEqual({ refusal });
+      });
+
       it("tenant-unknown discloses NOTHING (FR-040)", async () => {
         const { status, body } = await dispatch({ kind: "tenant-unknown" });
         expect(status).toBe(404);
@@ -213,6 +235,44 @@ describe("error-handler middleware", () => {
         expect(status).toBe(503);
         expect(body.details).toBeUndefined();
         expect(retryAfter).toBe("5");
+      });
+    });
+
+    describe("run-authority-refused: curated at every status, so a >=500 refusal keeps its message and details", () => {
+      it("capability-unknown answers 503 naming every node and capability, unlogged", async () => {
+        const { logger, logs } = createTestLogger();
+        const refusal = {
+          kind: "capability-unknown",
+          capabilities: [{ nodeId: "read", capability: "msgraph:files.write" }],
+        };
+        const app = createApp(logger, () => { throw new Error("refused", { cause: { kind: "run-authority-refused", refusal } }); });
+        const res = await app.request("/throw");
+        const body = await res.json() as { error: string; message: string; details?: unknown };
+        expect(res.status).toBe(503);
+        expect(body.error).toBe("run-authority-refused");
+        expect(body.message).toContain("'msgraph:files.write'");
+        expect(body.message).toContain("'read'");
+        expect(body.details).toEqual({ refusal });
+        expect(res.headers.get("Retry-After")).toBeNull();
+        expect(logs).toEqual([]);
+      });
+
+      it("every delegation-not-established reason keeps its details at its own status", async () => {
+        const statuses = {
+          refused: 403,
+          "federation-rejected": 502,
+          "grant-missing": 403,
+          unreachable: 503,
+          unconfigured: 503,
+          defect: 500,
+          "window-closed": 503,
+        } as const;
+        for (const [reason, expected] of Object.entries(statuses)) {
+          const refusal = { kind: "delegation-not-established", reason };
+          const { status, body } = await dispatch({ kind: "run-authority-refused", refusal } as never);
+          expect([reason, status]).toEqual([reason, expected]);
+          expect(body.details).toEqual({ refusal });
+        }
       });
     });
   });
@@ -360,6 +420,32 @@ describe("error-handler middleware", () => {
       expect(logs[0].data?.kind).toBe("worker-unavailable");
       expect(logs[0].data?.detail).toContain("acme-secret-tenant");
     });
+
+    it("AS-009: capability-catalog-invalid → 500 with generic message, no details; logs every named capability", async () => {
+      const { logger, logs } = createTestLogger();
+      const hostErr = {
+        kind: "capability-catalog-invalid",
+        faults: [
+          { kind: "authority-missing", capability: "msgraph:files.read" },
+          { kind: "authority-unknown", capability: "crm:accounts.read" },
+        ],
+      };
+      const app = createApp(logger, () => { throw new Error("boot", { cause: hostErr }); });
+
+      const res = await app.request("/throw");
+      const raw = await res.text();
+      const body = JSON.parse(raw);
+
+      expect(res.status).toBe(500);
+      expect(body.error).toBe("capability-catalog-invalid");
+      expect(body.message).toBe("An unexpected error occurred");
+      expect(body.details).toBeUndefined();
+      expect(raw).not.toContain("msgraph:files.read");
+      expect(logs.length).toBe(1);
+      expect(logs[0].data?.kind).toBe("capability-catalog-invalid");
+      expect(logs[0].data?.detail).toContain("'msgraph:files.read'");
+      expect(logs[0].data?.detail).toContain("'crm:accounts.read'");
+    });
   });
 
   describe("first-party HostError smart constructors", () => {
@@ -453,9 +539,14 @@ describe("error-handler middleware", () => {
       { kind: "tenant-unknown" },
       { kind: "tenant-over-quota", tenant: "tenant" as never, retryAfterSeconds: 7 as never },
       { kind: "worker-unavailable", tenant: "tenant" as never },
+      { kind: "capability-catalog-invalid", faults: [{ kind: "authority-missing", capability: "msgraph:a" }] },
+      {
+        kind: "run-authority-refused",
+        refusal: { kind: "capability-unknown", capabilities: [{ nodeId: "a" as never, capability: "msgraph:x" }] },
+      },
       { kind: "internal-invariant-violated", message: "failed", context: { nested: { value: [1] } } },
       { kind: "fs-purge-failed", message: "failed" },
-    ];
+    ] as readonly HostError[];
 
     it("parses every valid variant into a fresh deeply immutable snapshot", () => {
       for (const source of validVariants) {
@@ -521,6 +612,14 @@ describe("error-handler middleware", () => {
       ["tenant-over-quota.tenant reserved", { kind: "tenant-over-quota", tenant: "tenants", retryAfterSeconds: 7 }],
       ["worker-unavailable.tenant malformed", { kind: "worker-unavailable", tenant: "bad id" }],
       ["worker-unavailable.tenant reserved", { kind: "worker-unavailable", tenant: "supervisor" }],
+      ["run-authority-refused.refusal.capabilities[].nodeId", {
+        kind: "run-authority-refused",
+        refusal: { kind: "capability-unknown", capabilities: [{ nodeId: "bad id", capability: "msgraph:x" }] },
+      }],
+      ["run-authority-refused.refusal.dagId", {
+        kind: "run-authority-refused",
+        refusal: { kind: "agent-client-unmapped", dagId: "bad id" },
+      }],
     ])("rejects an invalid identifier-bearing variant: %s", (_field, candidate) => {
       expect(parseHostError(candidate)).toBeUndefined();
     });

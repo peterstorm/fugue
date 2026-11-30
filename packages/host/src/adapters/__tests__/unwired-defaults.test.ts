@@ -1,6 +1,12 @@
 /**
  * Direct tests of the SHIPPED unwired defaults (review gap, 3/10):
- * `unwired-token-endpoint.ts` and `unwired-entra-wif.ts`.
+ * `unwired-token-endpoint.ts`, `unwired-entra-wif.ts` and
+ * `unwired-realm-assertion-mint.ts`.
+ *
+ * The unwired realm assertion mint is the redesigned mint path's stand-in,
+ * selected by the wiring when the combined mint-leg decision is dark (either leg, AD-11): it
+ * answers `unconfigured{why: "absent"}` naming the missing keys, with no
+ * transport to reach, so a dark leg makes zero realm and Entra egress.
  *
  * These are the fail-closed stand-ins the host boots with until the live
  * Keycloak/Entra adapters are wired. The contract under test: every method
@@ -18,7 +24,11 @@
 import { describe, it, expect } from "bun:test";
 import { createUnwiredTokenEndpoint } from "../unwired-token-endpoint.js";
 import { createUnwiredEntraWifExchange, createUnwiredGraphHttp } from "../unwired-entra-wif.js";
+import { createUnwiredRealmAssertionMint } from "../unwired-realm-assertion-mint.js";
+import { agentClientIdFromFrameworkOrigin } from "../../domain/auth.js";
+import { admittedCapabilityOf, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { parseScope, type DownstreamScope } from "../../domain/capability-scope.js";
+import type { AdmittedCapability } from "../../domain/run-authority-contract.js";
 
 const mailScope = (): DownstreamScope => {
   const r = parseScope("msgraph:mail.send");
@@ -72,6 +82,41 @@ describe("unwired-entra-wif — the WIF hop fails closed with operation 'federat
       expect(r.error.hop).toBe("entra-wif");
       expect(r.error.message).toContain("not wired");
     }
+  });
+});
+
+describe("unwired-realm-assertion-mint — a dark mint leg fails closed unconfigured{absent}, with zero egress", () => {
+  const capability = (): AdmittedCapability => {
+    const catalog = parseCapabilityCatalog({ "msgraph:mail.send": { authority: "app", resource: "graph" } });
+    const scope = catalog.ok ? catalog.value.get("msgraph:mail.send") : undefined;
+    if (scope === undefined) throw new Error("fixture: catalog parse failed");
+    return admittedCapabilityOf(scope);
+  };
+  const agent = agentClientIdFromFrameworkOrigin("fugue-agent-mail");
+
+  it("AS-003: mintFederationAssertion → err unconfigured{why: absent} naming every missing key of the dark legs", async () => {
+    const mint = createUnwiredRealmAssertionMint(["ENTRA_TENANT_ID", "ENTRA_AGENT_IDENTITIES"]);
+
+    const r = await mint.mintFederationAssertion(agent, capability(), new AbortController().signal);
+
+    expect(r).toEqual({
+      ok: false,
+      error: { kind: "unconfigured", why: "absent", keys: ["ENTRA_TENANT_ID", "ENTRA_AGENT_IDENTITIES"] },
+    });
+  });
+
+  it("names exactly the keys the wiring passed, a dark Keycloak leg included", async () => {
+    const mint = createUnwiredRealmAssertionMint(["KEYCLOAK_AGENT_CLIENT_CREDENTIALS"]);
+
+    const r = await mint.mintFederationAssertion(agent, capability(), new AbortController().signal);
+
+    expect(r).toEqual({ ok: false, error: { kind: "unconfigured", why: "absent", keys: ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS"] } });
+  });
+
+  it("FR-003: exposes only the federation-assertion mint — no token exchange method", () => {
+    const mint = createUnwiredRealmAssertionMint(["ENTRA_TENANT_ID"]);
+
+    expect(Object.keys(mint)).toEqual(["mintFederationAssertion"]);
   });
 });
 

@@ -1,0 +1,504 @@
+/**
+ * HostError's two identity-redesign variants and every exhaustive table they
+ * extend (host-error.ts):
+ *
+ * - `capability-catalog-invalid{faults}` (AS-009, FR-005 boot face): the boot
+ *   refusal of a catalog arriving as data. 500, a server fault; its rendered
+ *   line names every offending capability and its fault, never a value.
+ * - `run-authority-refused{refusal}` (CT-1): one HTTP status per
+ *   RunAuthorityRefusal kind, and per reason for `delegation-not-established`;
+ *   disclosed client-safe at every status, since a refusal names only checks,
+ *   keys, nodes and capabilities; the 401s name the delegated header and
+ *   audience.
+ * - Both are recognised at the throwing seam (`parseHostError`) as fresh,
+ *   deeply frozen snapshots, and a malformed one is refused.
+ */
+
+import { describe, expect, test } from "bun:test";
+import * as fc from "fast-check";
+import { dagId, nodeId } from "@fuguejs/framework";
+import { loadCapabilityCatalog, type CatalogFault } from "../capability-catalog.js";
+import {
+  discloseHostError,
+  formatHostError,
+  GENERIC_SERVER_FAULT_MESSAGE,
+  HOST_ERROR_KINDS,
+  httpStatusFor,
+  parseHostError,
+  retryAfterSecondsFor,
+  SERVER_STATUS_DISCLOSURE,
+  type HostError,
+} from "../host-error.js";
+import { tenantId } from "../tenant-id.js";
+import type {
+  DelegatedTokenInvalidReason,
+  DelegationNotEstablishedReason,
+  DelegationUnavailableKey,
+  EntraClientId,
+  NonEmptyArray,
+  RequirementRef,
+  RunAuthorityRefusal,
+} from "../run-authority-contract.js";
+
+// ── Fixtures ─────────────────────────────────────────────────────────────────
+
+const HEADER = "X-Fugue-Delegated-Authorization";
+const AUDIENCE = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6" as EntraClientId;
+
+const TOKEN_INVALID_REASONS = [
+  "malformed",
+  "signature",
+  "issuer",
+  "tenant",
+  "audience",
+  "client",
+  "expired",
+  "not-yet-valid",
+  "not-delegated",
+  "scope",
+  "version",
+] as const satisfies readonly DelegatedTokenInvalidReason[];
+
+/** Every refusal kind, keyed by the contract union: a new kind fails to compile here until a case pins its status. */
+const REFUSAL_KINDS = {
+  "capability-unknown": true,
+  "delegated-capability-requires-user": true,
+  "delegated-token-required": true,
+  "delegated-token-invalid": true,
+  "identity-binding-mismatch": true,
+  "reauthorization-initiator-mismatch": true,
+  "reauthorization-window-closed": true,
+  "reauthorization-agent-unmapped": true,
+  "reauthorization-token-required": true,
+  "delegated-token-unexpected": true,
+  "delegation-unconfigured": true,
+  "agent-client-unmapped": true,
+  "delegation-not-established": true,
+} as const satisfies Record<RunAuthorityRefusal["kind"], true>;
+
+/** Every establishment reason, keyed by the contract union. */
+const NOT_ESTABLISHED = {
+  refused: true,
+  "federation-rejected": true,
+  "grant-missing": true,
+  unreachable: true,
+  unconfigured: true,
+  defect: true,
+  "window-closed": true,
+} as const satisfies Record<DelegationNotEstablishedReason, true>;
+const NOT_ESTABLISHED_REASONS = Object.keys(NOT_ESTABLISHED) as readonly DelegationNotEstablishedReason[];
+
+const UNAVAILABLE_KEYS = [
+  "ENTRA_TENANT_ID",
+  "ENTRA_AGENT_IDENTITIES",
+  "DELEGATED_CUSTODY_KEYS",
+  "DELEGATED_CLIENT_APPS",
+  "DELEGATED_SCOPE",
+] as const satisfies readonly DelegationUnavailableKey[];
+
+const ref = (node: string, capability: string): RequirementRef => ({ nodeId: nodeId(node), capability });
+
+type Case = readonly [RunAuthorityRefusal, number];
+
+/**
+ * One refusal of every kind, every token-invalid reason and every
+ * not-established reason, each with the status CT-1's table gives it.
+ */
+const CASES: readonly Case[] = [
+  [{ kind: "capability-unknown", capabilities: [ref("read", "msgraph:files.write"), ref("crm", "dynamics:write")] }, 503],
+  [{ kind: "delegated-capability-requires-user", nodeId: nodeId("read"), capability: "msgraph:calendar.read" }, 403],
+  [{ kind: "delegated-token-required", requirements: [ref("read", "msgraph:calendar.read")], audience: AUDIENCE }, 401],
+  ...TOKEN_INVALID_REASONS.map((reason): Case => [{ kind: "delegated-token-invalid", reason }, 401]),
+  [{ kind: "identity-binding-mismatch", field: "oid" }, 403],
+  [{ kind: "identity-binding-mismatch", field: "tid" }, 403],
+  [{ kind: "reauthorization-initiator-mismatch", field: "identity" }, 403],
+  [{ kind: "reauthorization-initiator-mismatch", field: "oid" }, 403],
+  [{ kind: "reauthorization-initiator-mismatch", field: "tid" }, 403],
+  [{ kind: "reauthorization-window-closed" }, 410],
+  [{ kind: "reauthorization-agent-unmapped" }, 503],
+  [{ kind: "reauthorization-token-required", audience: AUDIENCE }, 401],
+  [{ kind: "delegated-token-unexpected" }, 400],
+  [{ kind: "delegation-unconfigured", missing: ["DELEGATED_CLIENT_APPS", "DELEGATED_SCOPE"] }, 503],
+  [{ kind: "agent-client-unmapped", dagId: dagId("mail-dag") }, 503],
+  [{ kind: "delegation-not-established", reason: "refused" }, 403],
+  [{ kind: "delegation-not-established", reason: "federation-rejected" }, 502],
+  [{ kind: "delegation-not-established", reason: "grant-missing" }, 403],
+  [{ kind: "delegation-not-established", reason: "unreachable" }, 503],
+  [{ kind: "delegation-not-established", reason: "unconfigured" }, 503],
+  [{ kind: "delegation-not-established", reason: "defect" }, 500],
+  [{ kind: "delegation-not-established", reason: "window-closed" }, 503],
+];
+
+const REFUSALS: readonly RunAuthorityRefusal[] = CASES.map(([refusal]) => refusal);
+
+/** The status a case pins for a refusal of this kind (and, for an establishment refusal, this reason). */
+const statusOf = (refusal: RunAuthorityRefusal): number => {
+  const pinned = CASES.find(([candidate]) =>
+    candidate.kind === refusal.kind &&
+    (candidate.kind !== "delegation-not-established" ||
+      (refusal.kind === "delegation-not-established" && candidate.reason === refusal.reason)));
+  if (pinned === undefined) throw new Error(`fixture: no status pinned for ${refusal.kind}`);
+  return pinned[1];
+};
+
+const refused = (refusal: RunAuthorityRefusal): HostError => ({ kind: "run-authority-refused", refusal });
+
+/** A boot refusal built the way the host builds one: a data catalog through loadCapabilityCatalog. */
+const catalogInvalid = (raw: unknown): HostError => {
+  const loaded = loadCapabilityCatalog(raw);
+  if (loaded.ok) throw new Error("fixture: expected the catalog to be refused");
+  return loaded.error;
+};
+
+const FAULTY_CATALOG = {
+  "msgraph:files.read": { resource: "graph" },
+  "msgraph:files.write": { authority: "owner-SENTINEL", resource: "graph" },
+  "crm:accounts.read": { authority: "app" },
+  "dynamics:write": { authority: "app", resource: "sharepoint-SENTINEL" },
+  "Bad Key": { authority: "app", resource: "graph" },
+  "msgraph:sites.read": { authority: "app", resource: "graph" },
+};
+
+// ── Arbitraries ──────────────────────────────────────────────────────────────
+
+const idArb = fc.stringMatching(/^[a-z][a-z0-9-]{0,10}$/);
+const nonEmpty = <T>(item: fc.Arbitrary<T>): fc.Arbitrary<NonEmptyArray<T>> =>
+  fc.tuple(item, fc.array(item, { maxLength: 3 })).map(([first, rest]): NonEmptyArray<T> => [first, ...rest]);
+const refArb = fc.tuple(idArb, fc.stringMatching(/^[a-z]{1,8}:[a-z.]{1,10}$/)).map(([n, c]) => ref(n, c));
+const audienceArb = fc.uuid().map((id) => id as EntraClientId);
+
+const refusalArb: fc.Arbitrary<RunAuthorityRefusal> = fc.oneof(
+  nonEmpty(refArb).map((capabilities): RunAuthorityRefusal => ({ kind: "capability-unknown", capabilities })),
+  refArb.map((r): RunAuthorityRefusal => ({
+    kind: "delegated-capability-requires-user",
+    nodeId: r.nodeId,
+    capability: r.capability,
+  })),
+  fc.tuple(nonEmpty(refArb), audienceArb).map(([requirements, audience]): RunAuthorityRefusal => ({
+    kind: "delegated-token-required",
+    requirements,
+    audience,
+  })),
+  fc.constantFrom(...TOKEN_INVALID_REASONS).map((reason): RunAuthorityRefusal => ({ kind: "delegated-token-invalid", reason })),
+  fc.constantFrom("oid" as const, "tid" as const).map((field): RunAuthorityRefusal => ({ kind: "identity-binding-mismatch", field })),
+  fc.constantFrom("identity" as const, "oid" as const, "tid" as const).map((field): RunAuthorityRefusal => ({
+    kind: "reauthorization-initiator-mismatch",
+    field,
+  })),
+  fc.constant<RunAuthorityRefusal>({ kind: "reauthorization-window-closed" }),
+  fc.constant<RunAuthorityRefusal>({ kind: "reauthorization-agent-unmapped" }),
+  audienceArb.map((audience): RunAuthorityRefusal => ({ kind: "reauthorization-token-required", audience })),
+  fc.constant<RunAuthorityRefusal>({ kind: "delegated-token-unexpected" }),
+  nonEmpty(fc.constantFrom(...UNAVAILABLE_KEYS)).map((missing): RunAuthorityRefusal => ({
+    kind: "delegation-unconfigured",
+    missing,
+  })),
+  idArb.map((id): RunAuthorityRefusal => ({ kind: "agent-client-unmapped", dagId: dagId(id) })),
+  fc.constantFrom(...NOT_ESTABLISHED_REASONS).map((reason): RunAuthorityRefusal => ({
+    kind: "delegation-not-established",
+    reason,
+  })),
+);
+
+// ── The kind table ───────────────────────────────────────────────────────────
+
+describe("HOST_ERROR_KINDS", () => {
+  test("holds both identity-redesign kinds", () => {
+    expect(HOST_ERROR_KINDS).toMatchObject({ "capability-catalog-invalid": true, "run-authority-refused": true });
+  });
+});
+
+// ── The 5xx disclosure policy ────────────────────────────────────────────────
+
+describe("SERVER_STATUS_DISCLOSURE", () => {
+  test("declares every kind's 5xx treatment explicitly: only run-authority-refused keeps its curated line", () => {
+    expect(new Set(Object.keys(SERVER_STATUS_DISCLOSURE))).toEqual(new Set(Object.keys(HOST_ERROR_KINDS)));
+    expect(
+      Object.entries(SERVER_STATUS_DISCLOSURE).filter(([, treatment]) => treatment === "curated").map(([kind]) => kind),
+    ).toEqual(["run-authority-refused"]);
+    expect(Object.isFrozen(SERVER_STATUS_DISCLOSURE)).toBe(true);
+  });
+
+  test("discloseHostError follows the kind's row at a 5xx status: redacted kinds hide their line, curated ones show it", () => {
+    const acme = tenantId("acme");
+    if (!acme.ok) throw new Error("fixture: tenant id");
+    const cases: ReadonlyArray<readonly [HostError, "server-fault" | "client-safe"]> = [
+      [catalogInvalid(FAULTY_CATALOG), "server-fault"],
+      [{ kind: "worker-unavailable", tenant: acme.value }, "server-fault"],
+      [{ kind: "internal-invariant-violated", message: "forged id SENTINEL", context: {} }, "server-fault"],
+      [refused({ kind: "capability-unknown", capabilities: [ref("read", "msgraph:files.write")] }), "client-safe"],
+      [refused({ kind: "delegation-not-established", reason: "defect" }), "client-safe"],
+    ];
+    for (const [error, disclosure] of cases) {
+      expect(httpStatusFor(error)).toBeGreaterThanOrEqual(500);
+      expect([error.kind, discloseHostError(error).kind]).toEqual([error.kind, disclosure]);
+      expect(disclosure === "client-safe").toBe(SERVER_STATUS_DISCLOSURE[error.kind] === "curated");
+    }
+    expect(JSON.stringify(discloseHostError(cases[2]![0]).message)).not.toContain("SENTINEL");
+  });
+});
+
+// ── capability-catalog-invalid ───────────────────────────────────────────────
+
+describe("capability-catalog-invalid (AS-009 boot refusal)", () => {
+  test("AS-009: is a 500 host fault with no Retry-After", () => {
+    const error = catalogInvalid(FAULTY_CATALOG);
+    expect(httpStatusFor(error)).toBe(500);
+    expect(retryAfterSecondsFor(error)).toBeUndefined();
+  });
+
+  test("AS-009: its line names every offending capability with its fault, and never a value", () => {
+    const line = formatHostError(catalogInvalid(FAULTY_CATALOG));
+    expect(line).toStartWith("capability catalog invalid: ");
+    for (const capability of ["msgraph:files.read", "msgraph:files.write", "crm:accounts.read", "dynamics:write", "Bad Key"]) {
+      expect(line).toContain(`'${capability}'`);
+    }
+    expect(line).not.toContain("msgraph:sites.read");
+    expect(line).not.toContain("SENTINEL");
+  });
+
+  test("each fault kind has its own actionable wording", () => {
+    const lines = new Map<CatalogFault["kind"], string>([
+      ["catalog-not-a-record", formatHostError(catalogInvalid(null))],
+      ["scope-malformed", formatHostError(catalogInvalid({ "Bad Key": { authority: "app", resource: "graph" } }))],
+      ["authority-missing", formatHostError(catalogInvalid({ "msgraph:a": { resource: "graph" } }))],
+      ["authority-unknown", formatHostError(catalogInvalid({ "msgraph:a": { authority: "user", resource: "graph" } }))],
+      ["resource-missing", formatHostError(catalogInvalid({ "msgraph:a": { authority: "app" } }))],
+      ["resource-unknown", formatHostError(catalogInvalid({ "msgraph:a": { authority: "app", resource: "files" } }))],
+    ]);
+    expect(new Set(lines.values()).size).toBe(lines.size);
+    expect(lines.get("catalog-not-a-record")).toContain("not a record");
+    expect(lines.get("scope-malformed")).toContain("<namespace>:<operation>");
+    expect(lines.get("authority-missing")).toContain("no authority mode");
+    expect(lines.get("authority-unknown")).toContain("app or delegated");
+    expect(lines.get("resource-missing")).toContain("no resource");
+    expect(lines.get("resource-unknown")).toContain("graph or dynamics");
+  });
+
+  test("is disclosed as a server fault: the generic message to the caller, the named faults to the log", () => {
+    const error = catalogInvalid(FAULTY_CATALOG);
+    expect(discloseHostError(error)).toEqual({
+      kind: "server-fault",
+      status: 500,
+      message: GENERIC_SERVER_FAULT_MESSAGE,
+      detail: formatHostError(error),
+    });
+  });
+
+  test("is recognised at the throwing seam as a fresh, deeply frozen snapshot", () => {
+    const error = catalogInvalid(FAULTY_CATALOG);
+    const parsed = parseHostError(error);
+    expect(parsed).toEqual(error);
+    expect(parsed).not.toBe(error);
+    expect(Object.isFrozen(parsed)).toBe(true);
+    if (parsed?.kind !== "capability-catalog-invalid") throw new Error("expected capability-catalog-invalid");
+    expect(Object.isFrozen(parsed.faults)).toBe(true);
+    expect(parsed.faults.every((fault) => Object.isFrozen(fault))).toBe(true);
+    expect(parseHostError(catalogInvalid([]))).toEqual({
+      kind: "capability-catalog-invalid",
+      faults: [{ kind: "catalog-not-a-record" }],
+    });
+  });
+
+  test.each([
+    ["no faults", { kind: "capability-catalog-invalid", faults: [] }],
+    ["faults not an array", { kind: "capability-catalog-invalid", faults: { kind: "catalog-not-a-record" } }],
+    ["missing faults", { kind: "capability-catalog-invalid" }],
+    ["an extra field", { kind: "capability-catalog-invalid", faults: [{ kind: "catalog-not-a-record" }], extra: 1 }],
+    ["an unknown fault kind", { kind: "capability-catalog-invalid", faults: [{ kind: "authority-default", capability: "msgraph:a" }] }],
+    ["an entry fault without its capability", { kind: "capability-catalog-invalid", faults: [{ kind: "authority-missing" }] }],
+    ["a non-string capability", { kind: "capability-catalog-invalid", faults: [{ kind: "authority-missing", capability: 1 }] }],
+    ["a fault carrying a value", {
+      kind: "capability-catalog-invalid",
+      faults: [{ kind: "authority-unknown", capability: "msgraph:a", value: "user" }],
+    }],
+    ["not-a-record naming a capability", {
+      kind: "capability-catalog-invalid",
+      faults: [{ kind: "catalog-not-a-record", capability: "msgraph:a" }],
+    }],
+  ])("refuses a malformed capability-catalog-invalid: %s", (_case, candidate) => {
+    expect(parseHostError(candidate)).toBeUndefined();
+  });
+});
+
+// ── run-authority-refused ────────────────────────────────────────────────────
+
+describe("run-authority-refused (CT-1)", () => {
+  test("the cases cover every refusal kind and every establishment reason", () => {
+    expect(new Set<string>(REFUSALS.map((r) => r.kind))).toEqual(new Set(Object.keys(REFUSAL_KINDS)));
+    expect(
+      new Set(REFUSALS.flatMap((r) => (r.kind === "delegation-not-established" ? [r.reason] : []))),
+    ).toEqual(new Set(NOT_ESTABLISHED_REASONS));
+  });
+
+  test("answers each refusal at the contract's status", () => {
+    for (const [refusal, status] of CASES) {
+      expect([refusal, httpStatusFor(refused(refusal))]).toEqual([refusal, status]);
+    }
+  });
+
+  test("advertises no Retry-After", () => {
+    for (const refusal of REFUSALS) expect(retryAfterSecondsFor(refused(refusal))).toBeUndefined();
+  });
+
+  test("is disclosed client-safe at every status, its curated line the message", () => {
+    for (const [refusal, status] of CASES) {
+      const error = refused(refusal);
+      expect(discloseHostError(error)).toEqual({ kind: "client-safe", status, message: formatHostError(error) });
+    }
+  });
+
+  test("every refusal has its own line", () => {
+    const lines = REFUSALS.map((refusal) => formatHostError(refused(refusal)));
+    for (const line of lines) expect(line).toStartWith("run authority refused: ");
+    expect(new Set(lines).size).toBe(REFUSALS.length);
+  });
+
+  test("AS-022: delegated-token-required names the header, the audience and every requirement", () => {
+    const line = formatHostError(refused({
+      kind: "delegated-token-required",
+      requirements: [ref("read", "msgraph:calendar.read"), ref("write", "msgraph:calendar.write")],
+      audience: AUDIENCE,
+    }));
+    expect(line).toContain(HEADER);
+    expect(line).toContain(AUDIENCE);
+    for (const part of ["'read'", "'msgraph:calendar.read'", "'write'", "'msgraph:calendar.write'"]) expect(line).toContain(part);
+  });
+
+  test("reauthorization-token-required names the header and the audience", () => {
+    const line = formatHostError(refused({ kind: "reauthorization-token-required", audience: AUDIENCE }));
+    expect(line).toContain(HEADER);
+    expect(line).toContain(AUDIENCE);
+  });
+
+  test("capability-unknown names every node and capability", () => {
+    const line = formatHostError(refused({
+      kind: "capability-unknown",
+      capabilities: [ref("read", "msgraph:files.write"), ref("crm", "dynamics:write")],
+    }));
+    for (const part of ["'read'", "'msgraph:files.write'", "'crm'", "'dynamics:write'"]) expect(line).toContain(part);
+  });
+
+  test("names the failed check, the key, the field, the node and the DAG: never a claim value", () => {
+    for (const reason of TOKEN_INVALID_REASONS) {
+      expect(formatHostError(refused({ kind: "delegated-token-invalid", reason }))).toContain(`'${reason}'`);
+    }
+    expect(formatHostError(refused({ kind: "identity-binding-mismatch", field: "tid" }))).toContain("'tid'");
+    expect(formatHostError(refused({ kind: "reauthorization-initiator-mismatch", field: "identity" }))).toContain("'identity'");
+    expect(formatHostError(refused({ kind: "delegated-token-unexpected" }))).toContain(HEADER);
+    const unconfigured = formatHostError(refused({
+      kind: "delegation-unconfigured",
+      missing: ["DELEGATED_CLIENT_APPS", "DELEGATED_SCOPE"],
+    }));
+    expect(unconfigured).toContain("DELEGATED_CLIENT_APPS");
+    expect(unconfigured).toContain("DELEGATED_SCOPE");
+    expect(formatHostError(refused({ kind: "agent-client-unmapped", dagId: dagId("mail-dag") }))).toContain("'mail-dag'");
+    const requiresUser = formatHostError(refused({
+      kind: "delegated-capability-requires-user",
+      nodeId: nodeId("read"),
+      capability: "msgraph:calendar.read",
+    }));
+    expect(requiresUser).toContain("'read'");
+    expect(requiresUser).toContain("'msgraph:calendar.read'");
+    for (const reason of NOT_ESTABLISHED_REASONS) {
+      expect(formatHostError(refused({ kind: "delegation-not-established", reason }))).toContain(`'${reason}'`);
+    }
+  });
+
+  test("is recognised at the throwing seam as a fresh, deeply frozen snapshot", () => {
+    for (const refusal of REFUSALS) {
+      const source = refused(refusal);
+      const parsed = parseHostError(source);
+      expect(parsed).toEqual(source);
+      expect(parsed).not.toBe(source);
+      expect(Object.isFrozen(parsed)).toBe(true);
+      if (parsed?.kind !== "run-authority-refused") throw new Error("expected run-authority-refused");
+      expect(parsed.refusal).not.toBe(refusal);
+      expect(Object.isFrozen(parsed.refusal)).toBe(true);
+      for (const nested of Object.values(parsed.refusal)) {
+        if (typeof nested === "object" && nested !== null) {
+          expect(Object.isFrozen(nested)).toBe(true);
+          for (const element of Object.values(nested)) {
+            if (typeof element === "object" && element !== null) expect(Object.isFrozen(element)).toBe(true);
+          }
+        }
+      }
+    }
+  });
+
+  test.each([
+    ["no refusal", { kind: "run-authority-refused" }],
+    ["an extra field", { kind: "run-authority-refused", refusal: { kind: "delegated-token-unexpected" }, dagId: "mail-dag" }],
+    ["a refusal that is not an object", { kind: "run-authority-refused", refusal: "delegated-token-unexpected" }],
+    ["an unknown refusal kind", { kind: "run-authority-refused", refusal: { kind: "delegated-token-expired" } }],
+    ["an extra refusal field", { kind: "run-authority-refused", refusal: { kind: "delegated-token-unexpected", token: "eyJ" } }],
+    ["no unknown capability", { kind: "run-authority-refused", refusal: { kind: "capability-unknown", capabilities: [] } }],
+    ["a malformed node id", {
+      kind: "run-authority-refused",
+      refusal: { kind: "capability-unknown", capabilities: [{ nodeId: "bad id", capability: "msgraph:x" }] },
+    }],
+    ["a requirement with an extra field", {
+      kind: "run-authority-refused",
+      refusal: { kind: "capability-unknown", capabilities: [{ nodeId: "a", capability: "msgraph:x", mode: "app" }] },
+    }],
+    ["a non-string capability", {
+      kind: "run-authority-refused",
+      refusal: { kind: "delegated-capability-requires-user", nodeId: "a", capability: 7 },
+    }],
+    ["a malformed requiring node", {
+      kind: "run-authority-refused",
+      refusal: { kind: "delegated-capability-requires-user", nodeId: "bad id", capability: "msgraph:x" },
+    }],
+    ["a non-GUID audience", {
+      kind: "run-authority-refused",
+      refusal: { kind: "delegated-token-required", requirements: [{ nodeId: "a", capability: "msgraph:x" }], audience: "not-a-client" },
+    }],
+    ["no requirement", {
+      kind: "run-authority-refused",
+      refusal: { kind: "delegated-token-required", requirements: [], audience: AUDIENCE },
+    }],
+    ["a token-required refusal carrying the token", {
+      kind: "run-authority-refused",
+      refusal: {
+        kind: "delegated-token-required",
+        requirements: [{ nodeId: "a", capability: "msgraph:x" }],
+        audience: AUDIENCE,
+        token: "eyJ",
+      },
+    }],
+    ["a requires-user refusal with an extra field", {
+      kind: "run-authority-refused",
+      refusal: { kind: "delegated-capability-requires-user", nodeId: "a", capability: "msgraph:x", mode: "delegated" },
+    }],
+    ["an unknown token check", { kind: "run-authority-refused", refusal: { kind: "delegated-token-invalid", reason: "nonce" } }],
+    ["an unknown binding field", { kind: "run-authority-refused", refusal: { kind: "identity-binding-mismatch", field: "identity" } }],
+    ["an unknown initiator field", { kind: "run-authority-refused", refusal: { kind: "reauthorization-initiator-mismatch", field: "sub" } }],
+    ["a re-authorization audience that is no GUID", {
+      kind: "run-authority-refused",
+      refusal: { kind: "reauthorization-token-required", audience: "aud" },
+    }],
+    ["no missing key", { kind: "run-authority-refused", refusal: { kind: "delegation-unconfigured", missing: [] } }],
+    ["an unknown missing key", {
+      kind: "run-authority-refused",
+      refusal: { kind: "delegation-unconfigured", missing: ["ENTRA_CLIENT_ID"] },
+    }],
+    ["a malformed DAG id", { kind: "run-authority-refused", refusal: { kind: "agent-client-unmapped", dagId: "bad:dag" } }],
+    ["an unknown establishment reason", {
+      kind: "run-authority-refused",
+      refusal: { kind: "delegation-not-established", reason: "timeout" },
+    }],
+  ])("refuses a malformed run-authority-refused: %s", (_case, candidate) => {
+    expect(parseHostError(candidate)).toBeUndefined();
+  });
+
+  test("property: every refusal round-trips the throwing seam and answers at its status, client-safe", () => {
+    fc.assert(
+      fc.property(refusalArb, (refusal) => {
+        const error = refused(refusal);
+        expect(parseHostError(error)).toEqual(error);
+        expect(httpStatusFor(error)).toBe(statusOf(refusal));
+        expect(discloseHostError(error).kind).toBe("client-safe");
+      }),
+    );
+  });
+});

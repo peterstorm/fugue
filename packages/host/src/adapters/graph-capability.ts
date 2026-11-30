@@ -28,7 +28,9 @@
 
 import type { Result, FrameworkError } from "@fuguejs/framework";
 import { ok, err } from "@fuguejs/framework";
+import type { CatalogScope } from "../domain/capability-catalog.js";
 import type {
+  CatalogHandles,
   DownstreamScope,
   HandleForScope,
   MailSendHandle,
@@ -273,40 +275,18 @@ export const buildDynamicsReadHandle = (
   },
 });
 
-/** Distribute one provider's operation union into singleton scope variants. */
-type SingletonScopesOf<P extends string, O extends string> = O extends unknown
-  ? { readonly provider: P; readonly operation: O }
-  : never;
-
 /**
- * `DownstreamScope` distributed into one variant per legal `(provider,
- * operation)` pair. The ADT's members carry a per-provider operation UNION
- * (`{ provider: "msgraph"; operation: "mail.send" | "sites.read" }`), which
- * `HandleForScope` deliberately maps to `never` — the singleton split below is
- * what lets the builder record pin one handle type per concrete pair.
- */
-type SingletonScope<S extends DownstreamScope = DownstreamScope> = S extends unknown
-  ? SingletonScopesOf<S["provider"], S["operation"]>
-  : never;
-
-/**
- * Singleton scopes re-keyed by canonical `"<provider>:<operation>"` name.
- * Derived from the ADT, so exactly the legal pairs become keys — there is no
- * `"msgraph:read"` key to mis-dispatch through.
- */
-type ScopeByName = {
-  readonly [S in SingletonScope as `${S["provider"]}:${S["operation"]}`]: S;
-};
-
-/**
- * Builder dispatch, compile-pinned: each entry's return type is
- * `HandleForScope` of exactly that key's scope, so swapping two builders (e.g.
- * wiring `buildSitesReadHandle` under `"msgraph:mail.send"`) is a compile
- * error, not a node crashing on an undefined method. This record is what makes
- * the broker's `ScopedCapabilityHandle` cast sound by construction (C6) — the
- * scope→handle correspondence is checked HERE, not asserted in a comment.
- * Adding a scope to `KNOWN_SCOPES` without an entry here is also a compile
- * error (missing key).
+ * Builder dispatch, keyed by the code catalog's keys (`CatalogScope`) and
+ * compile-pinned: each entry's return type is exactly that key's catalog
+ * handle (`CatalogHandles[K]`), so swapping two builders (e.g. wiring
+ * `buildSitesReadHandle` under `"msgraph:mail.send"`) is a compile error, not
+ * a node crashing on an undefined method. With `capability-registry.ts`'s
+ * assertion (every key's registry entry is `HandleForScope` of its scope, and
+ * the registry is `CatalogHandles`), this record is what makes the broker's
+ * `ScopedCapabilityHandle` cast sound by construction (C6) — the
+ * catalog-key→handle correspondence is checked HERE, not asserted in a
+ * comment. Adding a key to `CAPABILITY_CATALOG` without an entry here is also
+ * a compile error (missing key).
  *
  * Every builder takes `(token, http, dynamicsOrgHost)`. Only the Dataverse
  * builder consults `dynamicsOrgHost` (FR-042 — the per-org Dataverse host); the
@@ -322,11 +302,11 @@ type ScopeByName = {
  * future wiring regression — never the normal path.
  */
 const HANDLE_BUILDERS: {
-  readonly [K in keyof ScopeByName]: (
+  readonly [K in CatalogScope]: (
     token: string,
     http: GraphHttp,
     dynamicsOrgHost: string | undefined,
-  ) => HandleForScope<ScopeByName[K]>;
+  ) => CatalogHandles[K];
 } = {
   "msgraph:mail.send": (token, http) => buildMailSendHandle(token, http),
   "msgraph:sites.read": (token, http) => buildSitesReadHandle(token, http),
@@ -362,9 +342,10 @@ export const buildGraphHandle = <S extends DownstreamScope>(
   dynamicsOrgHost: string | undefined,
 ): HandleForScope<S> => {
   // The key cast is tautological: the parser is the scope ADT's only
-  // constructor, so `${provider}:${operation}` is always one of the three legal
-  // keys. The return cast cannot select a mismatched handle — the mapped record
-  // above pins each key's builder to that scope's handle type at compile time.
-  const key = `${scope.provider}:${scope.operation}` as keyof ScopeByName;
+  // constructor, and it builds a scope only from a code-catalog key, so
+  // `${provider}:${operation}` is always a `CatalogScope`. The return cast
+  // cannot select a mismatched handle — the mapped record above pins each
+  // catalog key's builder to that key's handle type at compile time.
+  const key = `${scope.provider}:${scope.operation}` as CatalogScope;
   return HANDLE_BUILDERS[key](token, http, dynamicsOrgHost) as HandleForScope<S>;
 };
