@@ -151,6 +151,9 @@ describe("retryAfterSecondsFor", () => {
     // A run's authority refusal (CT-1): the refusal names what failed, and no
     // fixed wait can be promised to clear it.
     "run-authority-refused": undefined,
+    // A boot identity-topology fault (Entra/Keycloak wiring): no retry fixes
+    // it until the configuration changes.
+    "identity-config-invalid": undefined,
     // Derived from the error's own field, not a constant — asserted separately
     // below because a fixed expectation here would not prove the derivation.
     "circuit-open": "from-error",

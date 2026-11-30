@@ -11,12 +11,14 @@ import type { z } from "zod";
 import type { DagId, RunId } from "@fuguejs/framework";
 import { tryDagId, tryNodeId, tryRunId } from "@fuguejs/framework";
 import type { CapabilityCatalogInvalid, CatalogFault } from "./capability-catalog.js";
+import type { AgentClientId } from "./auth.js";
 import { parseEntraClientId } from "./entra-guid.js";
 import type {
   DelegatedAuthorizationHeaderName,
   DelegatedTokenInvalidReason,
   DelegationNotEstablishedReason,
   DelegationUnavailableKey,
+  IdentityConfigFault,
   NonEmptyArray,
   RequirementRef,
   RunAuthorityRefusal,
@@ -132,6 +134,12 @@ export type HostError =
   // configuration fault, returned by createHost before anything connects,
   // routes or binds.
   | CapabilityCatalogInvalid
+  // The boot refusal of the identity topology (AS-013, AS-033, FR-019): a
+  // configured Entra leg that is incomplete or inconsistent, or the removed
+  // ENTRA_CLIENT_ID, with every fault, naming keys and agent clients, never a
+  // secret. 500: a host configuration fault, returned by createHost before
+  // anything connects, routes or binds.
+  | { readonly kind: "identity-config-invalid"; readonly faults: NonEmptyArray<IdentityConfigFault> }
   // A run refused its authority (CT-1), at one status per refusal kind (and per
   // reason for `delegation-not-established`). The refusal names only checks,
   // keys, nodes and capabilities, so it is curated at EVERY status: a 503
@@ -185,6 +193,7 @@ export const HOST_ERROR_KINDS = Object.freeze({
   "internal-invariant-violated": true,
   "fs-purge-failed": true,
   "capability-catalog-invalid": true,
+  "identity-config-invalid": true,
   "run-authority-refused": true,
 } satisfies Record<HostErrorKind, true>);
 
@@ -618,6 +627,62 @@ const parseCapabilityCatalogInvalid: KindParser<"capability-catalog-invalid"> = 
   return faults === undefined ? undefined : frozenHostError({ kind: "capability-catalog-invalid", faults });
 };
 
+// ── identity-config-invalid parser ───────────────────────────────────────────
+
+/**
+ * Re-narrow an agent client id a snapshot carries back to its brand: the value
+ * was minted by planAuthorityLegs and only widened by the throwing seam.
+ */
+const restoreAgentClientId = (id: string): AgentClientId => id as AgentClientId;
+
+/** At least one agent client id, every one a string; a fresh frozen array. */
+const parseAgentClientIds = (value: unknown): NonEmptyArray<AgentClientId> | undefined =>
+  parseNonEmpty(value, (item) => (isString(item) ? restoreAgentClientId(item) : undefined));
+
+const isWholeSeconds = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value);
+
+/** One identity fault, exact keys per kind; frozen. */
+const parseIdentityFault = (value: unknown): IdentityConfigFault | undefined => {
+  if (!isRecord(value)) return undefined;
+  const exact = (...keys: readonly string[]): boolean => hasExactOwnStringKeys(value, ["kind", ...keys]);
+  const fault: IdentityConfigFault | undefined = match(value.kind)
+    .with(P.union("identity-model-missing", "blueprint-missing"), (kind) => (exact() ? { kind } : undefined))
+    .with("identity-model-unknown", (kind) =>
+      exact("value") && isString(value.value) ? { kind, value: value.value } : undefined)
+    .with("blueprint-forbidden", (kind) =>
+      exact("model") && value.model === "app-registration" ? { kind, model: "app-registration" as const } : undefined)
+    .with("agent-identity-missing", (kind) => {
+      const agentClientIds = exact("agentClientIds") ? parseAgentClientIds(value.agentClientIds) : undefined;
+      return agentClientIds === undefined ? undefined : { kind, agentClientIds };
+    })
+    .with("agent-identity-orphan", (kind) => {
+      const agentClientIds = exact("agentClientIds") ? parseNonEmpty(value.agentClientIds, (id) => (isString(id) ? id : undefined)) : undefined;
+      return agentClientIds === undefined ? undefined : { kind, agentClientIds };
+    })
+    .with("agent-identity-shared", (kind) => {
+      const agentClientIds = exact("entraClientId", "agentClientIds") ? parseAgentClientIds(value.agentClientIds) : undefined;
+      return agentClientIds === undefined || !isString(value.entraClientId)
+        ? undefined
+        : { kind, entraClientId: value.entraClientId, agentClientIds };
+    })
+    .with("removed-key", (kind) =>
+      exact("key", "replacement") && value.key === "ENTRA_CLIENT_ID" && isString(value.replacement)
+        ? { kind, key: "ENTRA_CLIENT_ID" as const, replacement: value.replacement }
+        : undefined)
+    .with("custody-max-exceeds-run-ttl", (kind) =>
+      exact("maxSec", "runTtlSec") && isWholeSeconds(value.maxSec) && isWholeSeconds(value.runTtlSec)
+        ? { kind, maxSec: value.maxSec, runTtlSec: value.runTtlSec }
+        : undefined)
+    .otherwise(() => undefined);
+  return fault === undefined ? undefined : Object.freeze(fault);
+};
+
+const parseIdentityConfigInvalid: KindParser<"identity-config-invalid"> = (snapshot) => {
+  if (!hasExactOwnStringKeys(snapshot, ["kind", "faults"])) return undefined;
+  const faults = parseNonEmpty(snapshot.faults, parseIdentityFault);
+  return faults === undefined ? undefined : frozenHostError({ kind: "identity-config-invalid", faults });
+};
+
 const parseRequirementRef = (value: unknown): RequirementRef | undefined => {
   if (!isRecord(value) || !hasExactOwnStringKeys(value, ["nodeId", "capability"])) return undefined;
   const nodeId = parseNodeId(value.nodeId);
@@ -837,6 +902,7 @@ const HOST_ERROR_PARSERS = Object.freeze({
       : undefined,
   "fs-purge-failed": messageOnly((message) => ({ kind: "fs-purge-failed", message })),
   "capability-catalog-invalid": parseCapabilityCatalogInvalid,
+  "identity-config-invalid": parseIdentityConfigInvalid,
   "run-authority-refused": parseRunAuthorityRefused,
 } satisfies { readonly [K in HostErrorKind]: KindParser<K> });
 
@@ -944,6 +1010,7 @@ export const httpStatusFor = (error: HostError): number =>
           "internal-invariant-violated",
           "fs-purge-failed",
           "capability-catalog-invalid",
+          "identity-config-invalid",
         ),
       },
       () => 500,
@@ -968,6 +1035,28 @@ const describeCatalogFault = (fault: CatalogFault): string =>
     .with({ kind: "authority-unknown" }, (f) => `'${f.capability}' declares an authority mode other than app or delegated`)
     .with({ kind: "resource-missing" }, (f) => `'${f.capability}' declares no resource (graph or dynamics)`)
     .with({ kind: "resource-unknown" }, (f) => `'${f.capability}' declares a resource other than graph or dynamics`)
+    .exhaustive();
+
+const quotedList = (ids: readonly string[]): string => ids.map((id) => `'${id}'`).join(", ");
+
+/** One identity fault, naming the key an operator sets and every offender, never a secret. */
+const describeIdentityFault = (fault: IdentityConfigFault): string =>
+  match(fault)
+    .with({ kind: "removed-key" }, (f) => `${f.key} was removed: ${f.replacement}`)
+    .with({ kind: "identity-model-missing" }, () =>
+      "ENTRA_IDENTITY_MODEL is not set: declare agent-id or app-registration (there is no default)")
+    .with({ kind: "identity-model-unknown" }, (f) =>
+      `ENTRA_IDENTITY_MODEL '${f.value}' is unknown: declare agent-id or app-registration`)
+    .with({ kind: "blueprint-missing" }, () => "the agent-id model requires ENTRA_BLUEPRINT_CLIENT_ID")
+    .with({ kind: "blueprint-forbidden" }, (f) => `the ${f.model} model takes no ENTRA_BLUEPRINT_CLIENT_ID: unset it`)
+    .with({ kind: "agent-identity-missing" }, (f) =>
+      `mapped agent client(s) ${quotedList(f.agentClientIds)} have no Entra identity in ENTRA_AGENT_IDENTITIES`)
+    .with({ kind: "agent-identity-orphan" }, (f) =>
+      `ENTRA_AGENT_IDENTITIES names agent client(s) ${quotedList(f.agentClientIds)} that no DAG maps in AGENT_CLIENT_MAP`)
+    .with({ kind: "agent-identity-shared" }, (f) =>
+      `Entra identity '${f.entraClientId}' is shared by agent clients ${quotedList(f.agentClientIds)}: each needs its own`)
+    .with({ kind: "custody-max-exceeds-run-ttl" }, (f) =>
+      `DELEGATED_CUSTODY_MAX_SEC ${f.maxSec} exceeds HITL_RUN_TTL_SEC ${f.runTtlSec}`)
     .exhaustive();
 
 const describeRequirements = (requirements: NonEmptyArray<RequirementRef>): string =>
@@ -1052,6 +1141,8 @@ export const formatHostError = (error: HostError): string =>
     .with({ kind: "fs-purge-failed" }, (e) => `filesystem purge failed: ${e.message}`)
     .with({ kind: "capability-catalog-invalid" }, (e) =>
       `capability catalog invalid: ${e.faults.map(describeCatalogFault).join("; ")}`)
+    .with({ kind: "identity-config-invalid" }, (e) =>
+      `identity configuration invalid: ${e.faults.map(describeIdentityFault).join("; ")}`)
     .with({ kind: "run-authority-refused" }, (e) => `run authority refused: ${describeRunAuthorityRefusal(e.refusal)}`)
     .exhaustive();
 
@@ -1187,6 +1278,7 @@ const RETRY_AFTER_POLICY = Object.freeze({
   "internal-invariant-violated": undefined,
   "fs-purge-failed": undefined,
   "capability-catalog-invalid": undefined,
+  "identity-config-invalid": undefined,
   "run-authority-refused": undefined,
 } satisfies Record<HostErrorKind, RetryAfterPolicy>);
 
@@ -1280,6 +1372,7 @@ export const SERVER_STATUS_DISCLOSURE = Object.freeze({
   "internal-invariant-violated": "redacted",
   "fs-purge-failed": "redacted",
   "capability-catalog-invalid": "redacted",
+  "identity-config-invalid": "redacted",
   "run-authority-refused": "curated",
 } satisfies Record<HostErrorKind, "redacted" | "curated">);
 

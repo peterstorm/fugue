@@ -17,7 +17,7 @@
  */
 
 import { match } from "ts-pattern";
-import { ok, err, runId as makeRunId, safeErrorMessage } from "@fuguejs/framework";
+import { ok, err, mapErr, runId as makeRunId, safeErrorMessage } from "@fuguejs/framework";
 import type { Result, DagId, NodeContext, DagDef, FrameworkError, RunId, CapabilityHandle, FanConcurrencyCap, RunOptions, GitSha } from "@fuguejs/framework";
 import { runDag } from "@fuguejs/framework";
 import type { HostConfig } from "./domain/config.js";
@@ -60,14 +60,10 @@ import type { SubjectTokenRegistry } from "./adapters/subject-token-registry.js"
 import { createUnwiredTokenEndpoint } from "./adapters/unwired-token-endpoint.js";
 import { createUnwiredEntraWifExchange, createUnwiredGraphHttp } from "./adapters/unwired-entra-wif.js";
 import { createKeycloakTokenEndpoint } from "./adapters/keycloak-token-endpoint-http.js";
-import { createEntraWifExchange } from "./adapters/entra-wif.js";
-import type { EntraWifExchange } from "./adapters/entra-wif.js";
-import { planAuthorityLegs, unwiredLegsWarning } from "./domain/authority-legs.js";
-import type { EntraLeg, KeycloakLeg } from "./domain/authority-legs.js";
+import { brokeringOf, planAuthorityLegs, unbrokeredIdentityWarning, unwiredLegsWarning } from "./domain/authority-legs.js";
+import type { AuthorityLegs, BrokeringNow, KeycloakLeg } from "./domain/run-authority-contract.js";
 import type { KeycloakTokenEndpoint } from "./adapters/keycloak-token-endpoint.js";
-import type { GraphHttp } from "./adapters/graph-capability.js";
 import { createFetchHttpPost } from "./adapters/fetch-http-post.js";
-import { createFetchGraphHttp } from "./adapters/fetch-graph-http.js";
 import { createAgentClientCredentials } from "./adapters/agent-client-credentials.js";
 import { createRouter } from "./http/router.js";
 import type { RouterDeps } from "./http/router.js";
@@ -338,25 +334,6 @@ const buildKeycloakEndpoint = (leg: KeycloakLeg): KeycloakTokenEndpoint =>
     .exhaustive();
 
 /**
- * Build the Entra leg from its plan. The WIF exchange and the Graph transport are
- * wired TOGETHER (the app-only token from WIF is what the Graph transport
- * presents). The SA token is the only credential (SC-011): no static Entra secret.
- */
-const buildEntraAuthority = (
-  leg: EntraLeg,
-): { readonly entraWif: EntraWifExchange; readonly graphHttp: GraphHttp } =>
-  match(leg)
-    .with({ kind: "wired" }, (wired) => ({
-      entraWif: createEntraWifExchange({ tenantId: wired.tenantId, clientId: wired.clientId }, createFetchHttpPost()),
-      graphHttp: createFetchGraphHttp(),
-    }))
-    .with({ kind: "unwired" }, () => ({
-      entraWif: createUnwiredEntraWifExchange(),
-      graphHttp: createUnwiredGraphHttp(),
-    }))
-    .exhaustive();
-
-/**
  * Own-property lookup only — never resolve an inherited Object.prototype key
  * (`constructor`, `toString`, …) to a scope set; an unknown agent client
  * resolves to NO scopes (fail-closed), matching the sibling guards in
@@ -388,54 +365,54 @@ const assignedScopesFor = (config: HostConfig): AssignedScopes => (agentClientId
  * today (SC-005), zero regression. Pools stay boot-scoped either way
  * (FR-205); only authority resolution moves behind the broker.
  *
- * AD-3 config-presence gating (FR-011): each authority leg is wired LIVE only
- * when ITS OWN config is present — there is no single global enable flag.
- *   - live Keycloak token endpoint  ⟸ `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` present;
- *   - live Entra WIF exchange + live Graph transport ⟸ `ENTRA_TENANT_ID` AND
- *     `ENTRA_CLIENT_ID` present (validated as an inseparable pair at boot);
- *   - otherwise EACH leg retains its fail-closed unwired stub.
- * When a leg is partially/unwired, EXACTLY ONE boot warning is emitted naming the
- * unwired leg(s) (FR-011). An assigned-but-not-yet-wired scope still surfaces
- * `infra-unreachable` (retriable), never a silent success — and an un-granted
- * scope is refused at the local gate BEFORE either leg (zero Entra egress, FR-012).
+ * AD-3 config-presence gating (FR-011, NFR-020): each authority leg is wired
+ * LIVE only when ITS OWN keys are present; there is no global enable flag. The
+ * legs are planned ONCE by createHost (`planAuthorityLegs`, which also refuses
+ * a misconfigured identity topology before this runs) and passed in, with the
+ * one `BrokeringNow` `brokeringOf` built from them at the boot seam: whether
+ * this host brokers, and the catalog it gates against, are read from that
+ * value, never re-derived here from REALM_JWT_ISSUER (IN-21). When any leg is
+ * dark, EXACTLY ONE boot warning names the keys that would wire it
+ * (`unwiredLegsWarning`); an unbrokered host instead warns once naming every
+ * set ENTRA_* and DELEGATED_* key it ignores (`unbrokeredIdentityWarning`,
+ * NFR-020). An assigned-but-not-yet-wired scope still
+ * surfaces `infra-unreachable` (retriable), never a silent success, and an
+ * un-granted scope is refused at the local gate BEFORE either leg (zero Entra
+ * egress, FR-012).
  *
- * The decision is the pure `planAuthorityLegs` (`domain/authority-legs.ts`);
- * this shell only builds the adapters each leg's plan names and emits that one
- * warning (`unwiredLegsWarning`).
+ * The Entra hop stays on its fail-closed unwired stub in every leg state: the
+ * per-agent Entra identity exchange is composed by the run-authority wiring,
+ * not by this legacy broker.
  *
- * `catalog` is the boot-parsed capability catalog (`createHost` always passes
- * the one `loadCapabilityCatalog` returned); the broker's gate classifies
- * every requirement against it. A caller selecting directly may omit it, and
- * the broker then gates against the code catalog.
+ * A brokered `brokering` carries the boot-parsed capability catalog
+ * (`bootCapabilityCatalog`); the broker's gate classifies every requirement
+ * against it.
  */
 export const selectCapabilityBroker = (
   config: HostConfig,
+  legs: AuthorityLegs,
+  brokering: BrokeringNow,
   sharedInfra: Pick<SharedInfra, "tracer" | "logger">,
   logger: SyncLogger,
-  catalog?: CapabilityCatalog,
   now: () => number = Date.now,
 ): CapabilityBroker | undefined => {
-  if (config.REALM_JWT_ISSUER === undefined) {
+  if (brokering.kind === "unbrokered") {
     warnInertScopePolicy(config, logger);
+    const ignoredIdentity = unbrokeredIdentityWarning(config);
+    if (ignoredIdentity !== undefined) logger.warn(ignoredIdentity);
     return undefined;
   }
   warnEmptyScopePolicy(config, logger);
-
-  // ── AD-3 config-presence gating (FR-011): the pure plan decides each leg from
-  //    its own config; this shell builds the adapters and emits the ONE warning.
-  const legs = planAuthorityLegs(config, config.REALM_JWT_ISSUER);
   const unwiredWarning = unwiredLegsWarning(legs);
   if (unwiredWarning !== undefined) logger.warn(unwiredWarning);
-  const entra = buildEntraAuthority(legs.entra);
 
   return createKeycloakBroker({
     endpoint: buildKeycloakEndpoint(legs.keycloak),
-    entraWif: entra.entraWif,
-    graphHttp: entra.graphHttp,
+    entraWif: createUnwiredEntraWifExchange(),
+    graphHttp: createUnwiredGraphHttp(),
     assignedScopes: assignedScopesFor(config),
-    // The boot-parsed catalog the gate classifies every requirement against;
-    // absent (an embedder selecting directly) → the broker's code catalog.
-    ...(catalog !== undefined ? { catalog } : {}),
+    // The boot-parsed catalog the gate classifies every requirement against.
+    catalog: brokering.catalog,
     // Per-org Dynamics/Dataverse host (FR-042) — the `dynamics:read` audience +
     // read URL target `https://<host>/api/data/v9.2`. Unset → that scope fails
     // closed at the broker (zero egress); `msgraph` scopes are unaffected.
@@ -1622,18 +1599,46 @@ export const bootCapabilityCatalog = (
 ): Result<CapabilityCatalog, CapabilityCatalogInvalid> =>
   loadCapabilityCatalog(deps.capabilityCatalog === undefined ? CAPABILITY_CATALOG : deps.capabilityCatalog);
 
-/** The host-side `SubjectTokenRegistry` and the capability broker every run executes under, gating against the boot catalog. */
-const selectRunAuthority = (deps: HostDeps, routedTenant: TenantId, catalog: CapabilityCatalog): RunAuthority => {
+/**
+ * The boot identity topology (AS-013, AS-033, FR-019): the authority legs
+ * planned once from the config, or every identity fault as the
+ * `identity-config-invalid` boot refusal.
+ */
+const bootAuthorityLegs = (
+  config: HostConfig,
+): Result<AuthorityLegs, Extract<HostError, { readonly kind: "identity-config-invalid" }>> =>
+  mapErr(planAuthorityLegs(config, config.REALM_JWT_ISSUER), (faults) => ({ kind: "identity-config-invalid" as const, faults }));
+
+/** The boot authority topology: the planned legs and the one `BrokeringNow` built from them. */
+type AuthorityTopology = Readonly<{ legs: AuthorityLegs; brokering: BrokeringNow }>;
+
+/**
+ * The boot authority topology, in order: the capability catalog, then the
+ * identity topology. The first refusal is the boot's. The `BrokeringNow` is
+ * built here, once (IN-21), and every consumer is handed this value.
+ */
+const bootAuthorityTopology = (
+  deps: Pick<HostDeps, "capabilityCatalog" | "config">,
+): Result<AuthorityTopology, HostError> => {
+  const catalog = bootCapabilityCatalog(deps);
+  if (!catalog.ok) return catalog;
+  const legs = bootAuthorityLegs(deps.config);
+  if (!legs.ok) return legs;
+  return ok({ legs: legs.value, brokering: brokeringOf(deps.config.REALM_JWT_ISSUER, legs.value, catalog.value) });
+};
+
+/** The host-side `SubjectTokenRegistry` and the capability broker every run executes under, brokering as the boot topology says. */
+const selectRunAuthority = (deps: HostDeps, routedTenant: TenantId, topology: AuthorityTopology): RunAuthority => {
   // The run-context factory still binds a user run's verified token here and the
   // DAG executor releases it, but nothing reads it: the broker mints the agent's
   // own client_credentials assertion for every origin (INV-1). The registry and
   // its bind/release wiring are removed by the later subject-token demolition.
   const subjectTokens = createSubjectTokenRegistry();
   // Capability Broker selection (T8 / per-node minting): see `selectCapabilityBroker`.
-  // A live Keycloak broker is returned when `REALM_JWT_ISSUER` is set, `undefined`
+  // A live Keycloak broker is returned when the host is brokered, `undefined`
   // otherwise (no minting authority wired — the zero-regression static path).
   const broker: CapabilityBroker | undefined = deps.capabilityBroker ??
-    selectCapabilityBroker(deps.config, deps.sharedInfra, deps.logger, catalog);
+    selectCapabilityBroker(deps.config, topology.legs, topology.brokering, deps.sharedInfra, deps.logger);
   return { broker, subjectTokens, routedTenant };
 };
 
@@ -1682,10 +1687,10 @@ const hostInstanceOf = (
  * Create and boot the Fugue host.
  *
  * This is the imperative shell — it constructs mutable state, wires subsystems,
- * and manages lifecycle, in a fixed order: startup → capability catalog → capabilities → ready →
- * authority + HITL → router → HTTP server → sync loop → Redis probe → signals.
- * A capability catalog refusal stops the boot before any capability connects,
- * any route is built or any socket is bound.
+ * and manages lifecycle, in a fixed order: startup → capability catalog → identity topology →
+ * capabilities → ready → authority + HITL → router → HTTP server → sync loop → Redis probe → signals.
+ * A capability catalog or identity topology refusal stops the boot before any
+ * capability connects, any route is built or any socket is bound.
  */
 export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, HostError>> => {
   const { config, git, loader, redis, sharedInfra, logger } = deps;
@@ -1700,8 +1705,8 @@ export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, H
   if (!startupResult.ok) return startupResult as Result<never, HostError>;
   const { registry, sha, syncConfig } = startupResult.value;
 
-  const catalog = bootCapabilityCatalog(deps);
-  if (!catalog.ok) return catalog;
+  const topology = bootAuthorityTopology(deps);
+  if (!topology.ok) return topology;
 
   const connected = await connectCapabilities(deps);
   if (!connected.ok) return connected;
@@ -1711,7 +1716,7 @@ export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, H
 
   foldRegistryConcurrency(runtime.concurrency, registry);
 
-  const authority = selectRunAuthority(deps, routedTenant, catalog.value);
+  const authority = selectRunAuthority(deps, routedTenant, topology.value);
   const realmJwt = buildRealmJwtDeps(config);
   const hitl = await wireHitlRunEngine({
     config,

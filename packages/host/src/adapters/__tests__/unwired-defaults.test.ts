@@ -1,10 +1,11 @@
 /**
  * Direct tests of the SHIPPED unwired defaults (review gap, 3/10):
- * `unwired-token-endpoint.ts`, `unwired-entra-wif.ts` and
- * `unwired-realm-assertion-mint.ts`.
+ * `unwired-token-endpoint.ts`, `unwired-entra-wif.ts`,
+ * `unwired-realm-assertion-mint.ts` and `unwired-entra-agent-authority.ts`.
  *
- * The unwired realm assertion mint is the redesigned mint path's stand-in,
- * selected by the wiring when the combined mint-leg decision is dark (either leg, AD-11): it
+ * The unwired realm assertion mint and the unwired Entra agent authority are
+ * the redesigned mint path's stand-ins, selected together by the wiring when
+ * the combined mint-leg decision is dark (either leg, AD-11): every method
  * answers `unconfigured{why: "absent"}` naming the missing keys, with no
  * transport to reach, so a dark leg makes zero realm and Entra egress.
  *
@@ -25,10 +26,17 @@ import { describe, it, expect } from "bun:test";
 import { createUnwiredTokenEndpoint } from "../unwired-token-endpoint.js";
 import { createUnwiredEntraWifExchange, createUnwiredGraphHttp } from "../unwired-entra-wif.js";
 import { createUnwiredRealmAssertionMint } from "../unwired-realm-assertion-mint.js";
+import { createUnwiredEntraAgentAuthority } from "../unwired-entra-agent-authority.js";
 import { agentClientIdFromFrameworkOrigin } from "../../domain/auth.js";
+import type {
+  EntraIdentityRef,
+  FederatedAssertion,
+  ResourceAudience,
+} from "../../domain/capability-authority-contract.js";
 import { admittedCapabilityOf, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { parseScope, type DownstreamScope } from "../../domain/capability-scope.js";
-import type { AdmittedCapability } from "../../domain/run-authority-contract.js";
+import { redactSecret } from "../../domain/redacted-secret.js";
+import type { AdmittedCapability, VerifiedDelegationGrant } from "../../domain/run-authority-contract.js";
 
 const mailScope = (): DownstreamScope => {
   const r = parseScope("msgraph:mail.send");
@@ -117,6 +125,51 @@ describe("unwired-realm-assertion-mint — a dark mint leg fails closed unconfig
     const mint = createUnwiredRealmAssertionMint(["ENTRA_TENANT_ID"]);
 
     expect(Object.keys(mint)).toEqual(["mintFederationAssertion"]);
+  });
+});
+
+describe("unwired-entra-agent-authority — a dark mint leg fails every Entra grant closed unconfigured{absent}, with zero egress", () => {
+  // The resolver, gateAdmitted, the inspection and admission mint these brands;
+  // the unwired authority reads none of them, which is the point.
+  const identity = { model: "agent-id", tenant: "t", blueprint: "b", identity: "i" } as unknown as EntraIdentityRef;
+  const assertion = { token: redactSecret("realm-assertion"), capability: {} } as unknown as FederatedAssertion;
+  const resource = "https://graph.microsoft.com" as ResourceAudience;
+  const user = { token: redactSecret("user-token"), claims: {} } as unknown as VerifiedDelegationGrant;
+  const signal = (): AbortSignal => new AbortController().signal;
+  const missing = ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS", "ENTRA_TENANT_ID", "ENTRA_AGENT_IDENTITIES"] as const;
+  const absent = { ok: false, error: { kind: "unconfigured", why: "absent", keys: missing } };
+
+  it("AS-011/AS-012: acquireApp → err unconfigured{why: absent} naming every missing key of the dark legs", async () => {
+    const entra = createUnwiredEntraAgentAuthority(missing);
+
+    expect<unknown>(await entra.acquireApp(identity, assertion, resource, signal())).toEqual(absent);
+  });
+
+  it("establishDelegation → the same unconfigured{why: absent}, never a delegation and never an app fallback", async () => {
+    const entra = createUnwiredEntraAgentAuthority(missing);
+
+    expect<unknown>(await entra.establishDelegation(identity, assertion, user, resource, signal())).toEqual(absent);
+  });
+
+  it("redeemDelegation → the same unconfigured{why: absent}", async () => {
+    const entra = createUnwiredEntraAgentAuthority(missing);
+
+    expect<unknown>(await entra.redeemDelegation(identity, assertion, redactSecret("refresh"), resource, signal())).toEqual(absent);
+  });
+
+  it("names exactly the keys the wiring passed", async () => {
+    const entra = createUnwiredEntraAgentAuthority(["ENTRA_TENANT_ID"]);
+
+    expect<unknown>(await entra.acquireApp(identity, assertion, resource, signal())).toEqual({
+      ok: false,
+      error: { kind: "unconfigured", why: "absent", keys: ["ENTRA_TENANT_ID"] },
+    });
+  });
+
+  it("exposes exactly the port's three grants", () => {
+    const entra = createUnwiredEntraAgentAuthority(missing);
+
+    expect(Object.keys(entra).sort()).toEqual(["acquireApp", "establishDelegation", "redeemDelegation"]);
   });
 });
 

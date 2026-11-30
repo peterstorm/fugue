@@ -19,6 +19,8 @@ import type { Capability, Invocation, Tracer } from "@fuguejs/framework";
 import type { LogPort } from "../ports.js";
 import { parseHostConfig } from "../domain/config.js";
 import type { HostConfig } from "../domain/config.js";
+import { brokeringOf, planAuthorityLegs } from "../domain/authority-legs.js";
+import { CAPABILITY_CATALOG, loadCapabilityCatalog } from "../domain/capability-catalog.js";
 import { selectCapabilityBroker } from "../host.js";
 
 const passTracer: Tracer = { withSpan: async (_n, _t, fn) => fn() };
@@ -46,6 +48,23 @@ const configFrom = (env: Record<string, string>): HostConfig => {
   return parsed.value;
 };
 
+const bootCatalog = loadCapabilityCatalog(CAPABILITY_CATALOG);
+if (!bootCatalog.ok) throw new Error("the code catalog must parse");
+const CATALOG = bootCatalog.value;
+
+const legsFor = (config: HostConfig, issuer: string | undefined = config.REALM_JWT_ISSUER) => {
+  const legs = planAuthorityLegs(config, issuer);
+  if (!legs.ok) throw new Error(`test legs refused: ${JSON.stringify(legs.error)}`);
+  return legs.value;
+};
+
+/** Select exactly as createHost does: the legs planned once from the config, and the one BrokeringNow built from them (IN-21). */
+const select = (config: HostConfig, logger: LogPort) => {
+  const legs = legsFor(config);
+  const brokering = brokeringOf(config.REALM_JWT_ISSUER, legs, CATALOG);
+  return selectCapabilityBroker(config, legs, brokering, { tracer: passTracer, logger }, logger);
+};
+
 const invocationFor = (agentClientId: string): Invocation => ({
   origin: { kind: "agent", agentClientId },
   runId: makeRunId("run-boot"),
@@ -57,7 +76,7 @@ describe("selectCapabilityBroker (boot wiring, C7.5)", () => {
   it("returns undefined when REALM_JWT_ISSUER is unset — no minting authority, the static path", () => {
     const { logger, logs } = collectLogs();
     const config = configFrom({});
-    const broker = selectCapabilityBroker(config, { tracer: passTracer, logger }, logger);
+    const broker = select(config, logger);
     expect(broker).toBeUndefined();
     expect(logs.filter((l) => l.level === "warn")).toHaveLength(0);
   });
@@ -68,7 +87,7 @@ describe("selectCapabilityBroker (boot wiring, C7.5)", () => {
       REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
       AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }),
     });
-    const broker = selectCapabilityBroker(config, { tracer: passTracer, logger }, logger);
+    const broker = select(config, logger);
     expect(broker).toBeDefined();
     if (!broker) return;
 
@@ -107,7 +126,7 @@ describe("selectCapabilityBroker (boot wiring, C7.5)", () => {
     const config = configFrom({
       REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
     });
-    const broker = selectCapabilityBroker(config, { tracer: passTracer, logger }, logger);
+    const broker = select(config, logger);
     expect(broker).toBeDefined();
     expect(logs.some((l) => l.level === "warn" && l.msg.includes("empty scope policy"))).toBe(true);
   });
@@ -122,7 +141,7 @@ describe("selectCapabilityBroker (boot wiring, C7.5)", () => {
       REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
       AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }),
     });
-    const broker = selectCapabilityBroker(config, { tracer: passTracer, logger }, logger);
+    const broker = select(config, logger);
     expect(broker).toBeDefined();
     if (!broker) return;
     expect(logs.some((l) => l.msg.includes("subject-token"))).toBe(false);
@@ -151,7 +170,7 @@ describe("selectCapabilityBroker (boot wiring, C7.5)", () => {
     const config = configFrom({
       AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }),
     });
-    const broker = selectCapabilityBroker(config, { tracer: passTracer, logger }, logger);
+    const broker = select(config, logger);
     // No broker is selected (static path) …
     expect(broker).toBeUndefined();
     // … but the operator configured a scope policy that nothing will enforce —
@@ -165,9 +184,15 @@ describe("selectCapabilityBroker (boot wiring, C7.5)", () => {
 const credsFor = (clientId: string, secret = "sekret-value") =>
   JSON.stringify({ "dag-mail": { clientId, clientSecret: secret } });
 
-// A GUID-shaped tenant: createEntraWifExchange validates the tenant at
-// construction and throws on a hostile value, so the live leg needs a valid one.
+// The Entra leg's presence keys and a complete app-registration directory for
+// the one agent client these tests mint for.
 const VALID_TENANT = "0f8fad5b-d9cb-469f-a165-70867728950e";
+const WIRED_ENTRA = {
+  AGENT_CLIENT_MAP: JSON.stringify({ "mail-dag": "dag-mail" }),
+  ENTRA_TENANT_ID: VALID_TENANT,
+  ENTRA_AGENT_IDENTITIES: JSON.stringify({ "dag-mail": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d" }),
+  ENTRA_IDENTITY_MODEL: "app-registration",
+};
 
 const unwiredLegWarnings = (logs: { level: string; msg: string }[]) =>
   logs.filter((l) => l.level === "warn" && l.msg.includes("authority leg(s) not wired"));
@@ -176,7 +201,7 @@ describe("selectCapabilityBroker — AD-3 config-presence gating (FR-011/SC-001)
   it("SC-001: no security config → no broker, NO unwired-leg warning (byte-identical baseline)", () => {
     const { logger, logs } = collectLogs();
     const config = configFrom({});
-    const broker = selectCapabilityBroker(config, { tracer: passTracer, logger }, logger);
+    const broker = select(config, logger);
     expect(broker).toBeUndefined();
     // The unwired-leg warning is leg-specific and must NOT fire on the no-config path.
     expect(unwiredLegWarnings(logs)).toHaveLength(0);
@@ -190,11 +215,98 @@ describe("selectCapabilityBroker — AD-3 config-presence gating (FR-011/SC-001)
       REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
       AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }),
     });
-    selectCapabilityBroker(config, { tracer: passTracer, logger }, logger);
+    select(config, logger);
     const warnings = unwiredLegWarnings(logs);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]?.msg).toContain("KEYCLOAK_AGENT_CLIENT_CREDENTIALS");
     expect(warnings[0]?.msg).toContain("ENTRA_TENANT_ID");
+    expect(warnings[0]?.msg).toContain("ENTRA_AGENT_IDENTITIES");
+  });
+
+  it("NFR-020: a partial Entra leg (tenant only) is dark: the one warning names the missing presence key", () => {
+    const { logger, logs } = collectLogs();
+    const config = configFrom({
+      REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
+      KEYCLOAK_AGENT_CLIENT_CREDENTIALS: credsFor("kc-client"),
+      ENTRA_TENANT_ID: VALID_TENANT,
+    });
+    expect(select(config, logger)).toBeDefined();
+    const warnings = unwiredLegWarnings(logs);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.msg).toContain("ENTRA_AGENT_IDENTITIES");
+    expect(warnings[0]?.msg).not.toContain(VALID_TENANT);
+  });
+
+  it("Keycloak and Entra wired with the delegation leg dark → ONE warning naming only the delegation keys", () => {
+    const { logger, logs } = collectLogs();
+    const config = configFrom({
+      REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
+      KEYCLOAK_AGENT_CLIENT_CREDENTIALS: credsFor("kc-client"),
+      ...WIRED_ENTRA,
+    });
+    expect(select(config, logger)).toBeDefined();
+    const warnings = unwiredLegWarnings(logs);
+    expect(warnings).toHaveLength(1);
+    for (const key of ["DELEGATED_CUSTODY_KEYS", "DELEGATED_CLIENT_APPS", "DELEGATED_SCOPE"]) expect(warnings[0]?.msg).toContain(key);
+    expect(warnings[0]?.msg).not.toContain("KEYCLOAK_AGENT_CLIENT_CREDENTIALS");
+    expect(warnings[0]?.msg).not.toContain("ENTRA_TENANT_ID");
+  });
+
+  it("NFR-020: complete legs with no realm issuer select no broker and warn ONCE naming every ENTRA_*/DELEGATED_* key ignored", () => {
+    const { logger, logs } = collectLogs();
+    const config = configFrom({
+      KEYCLOAK_AGENT_CLIENT_CREDENTIALS: credsFor("kc-client"),
+      ...WIRED_ENTRA,
+      DELEGATED_SCOPE: "access_agent",
+    });
+    expect(select(config, logger)).toBeUndefined();
+    expect(unwiredLegWarnings(logs)).toHaveLength(0);
+    const warnings = logs.filter((l) => l.level === "warn");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.msg).toBe(
+      "REALM_JWT_ISSUER is unset, so this host brokers no capability authority: ignoring ENTRA_TENANT_ID, " +
+        "ENTRA_AGENT_IDENTITIES, ENTRA_IDENTITY_MODEL, DELEGATED_SCOPE (set REALM_JWT_ISSUER to use them)",
+    );
+    expect(warnings[0]?.msg).not.toContain(VALID_TENANT);
+    expect(logs.every((l) => !l.msg.includes("sekret-value"))).toBe(true);
+  });
+
+  it("an unbrokered host with an inert scope policy and an identity key warns each once", () => {
+    const { logger, logs } = collectLogs();
+    const config = configFrom({
+      AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }),
+      ENTRA_TENANT_ID: VALID_TENANT,
+    });
+    expect(select(config, logger)).toBeUndefined();
+    const warnings = logs.filter((l) => l.level === "warn");
+    expect(warnings).toHaveLength(2);
+    expect(warnings.filter((l) => l.msg.includes("inert"))).toHaveLength(1);
+    expect(warnings.filter((l) => l.msg.includes("ignoring ENTRA_TENANT_ID"))).toHaveLength(1);
+  });
+
+  it("IN-21: the broker follows the BrokeringNow it is handed, never REALM_JWT_ISSUER: unbrokered with an issuer set selects none", () => {
+    const { logger, logs } = collectLogs();
+    const config = configFrom({
+      REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
+      KEYCLOAK_AGENT_CLIENT_CREDENTIALS: credsFor("kc-client"),
+    });
+    const broker = selectCapabilityBroker(config, legsFor(config), { kind: "unbrokered" }, { tracer: passTracer, logger }, logger);
+    expect(broker).toBeUndefined();
+    expect(unwiredLegWarnings(logs)).toHaveLength(0);
+  });
+
+  it("IN-21: brokered with no issuer in the config still selects the live broker, gating against the BrokeringNow's catalog", async () => {
+    const { logger } = collectLogs();
+    const issuer = "https://kc.example.com/realms/fugue-platform";
+    const config = configFrom({ AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }) });
+    const legs = legsFor(config, issuer);
+    const broker = selectCapabilityBroker(config, legs, brokeringOf(issuer, legs, CATALOG), { tracer: passTracer, logger }, logger);
+    expect(broker).toBeDefined();
+    if (!broker) return;
+    expect(broker.provides?.("msgraph:mail.send" as Capability)).toBe(true);
+    const refused = await broker.mintFor(invocationFor("dag-other"), ["msgraph:mail.send" as Capability]);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.error.kind).toBe("policy-refusal");
   });
 
   it("Keycloak wired, Entra unwired → exactly ONE warning naming only the Entra leg", () => {
@@ -204,7 +316,7 @@ describe("selectCapabilityBroker — AD-3 config-presence gating (FR-011/SC-001)
       AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }),
       KEYCLOAK_AGENT_CLIENT_CREDENTIALS: credsFor("kc-client"),
     });
-    selectCapabilityBroker(config, { tracer: passTracer, logger }, logger);
+    select(config, logger);
     const warnings = unwiredLegWarnings(logs);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]?.msg).not.toContain("KEYCLOAK_AGENT_CLIENT_CREDENTIALS");
@@ -213,16 +325,18 @@ describe("selectCapabilityBroker — AD-3 config-presence gating (FR-011/SC-001)
     expect(logs.every((l) => !l.msg.includes("sekret-value"))).toBe(true);
   });
 
-  it("BOTH legs wired → NO unwired-leg warning at all", () => {
+  it("every leg wired, delegation included → NO unwired-leg warning at all", () => {
     const { logger, logs } = collectLogs();
     const config = configFrom({
       REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
       AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }),
       KEYCLOAK_AGENT_CLIENT_CREDENTIALS: credsFor("kc-client"),
-      ENTRA_TENANT_ID: VALID_TENANT,
-      ENTRA_CLIENT_ID: "fugue-agents",
+      ...WIRED_ENTRA,
+      DELEGATED_CUSTODY_KEYS: JSON.stringify({ active: "k1", keys: { k1: Buffer.alloc(32, 7).toString("base64") } }),
+      DELEGATED_CLIENT_APPS: "c0ffee00-1234-4abc-8def-0123456789ab",
+      DELEGATED_SCOPE: "access_agent",
     });
-    const broker = selectCapabilityBroker(config, { tracer: passTracer, logger }, logger);
+    const broker = select(config, logger);
     expect(broker).toBeDefined();
     expect(unwiredLegWarnings(logs)).toHaveLength(0);
   });
@@ -233,10 +347,9 @@ describe("selectCapabilityBroker — AD-3 config-presence gating (FR-011/SC-001)
       REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
       AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }),
       KEYCLOAK_AGENT_CLIENT_CREDENTIALS: credsFor("kc-client"),
-      ENTRA_TENANT_ID: VALID_TENANT,
-      ENTRA_CLIENT_ID: "fugue-agents",
+      ...WIRED_ENTRA,
     });
-    const broker = selectCapabilityBroker(config, { tracer: passTracer, logger }, logger);
+    const broker = select(config, logger);
     expect(broker).toBeDefined();
     if (!broker) return;
     // dag-other has no assigned scopes → refused BEFORE any egress. No live HTTP

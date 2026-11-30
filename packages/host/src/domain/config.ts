@@ -22,12 +22,21 @@
  */
 
 import { z } from "zod";
+import { match } from "ts-pattern";
 import { ok, err, fanConcurrencyCap } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "./host-error.js";
 import type { TenantId } from "./tenant.js";
 import { LlmBudgetDeclarationSchema } from "./llm-budget.js";
-import { parseScope } from "./capability-scope.js";
+import { CAPABILITY_CATALOG } from "./capability-catalog.js";
+import { parseEntraClientId, parseEntraTenantId } from "./entra-guid.js";
+import type {
+  CustodyKeyring,
+  DelegatedScope,
+  EntraClientId,
+  EntraTenantId,
+  NonEmptyArray,
+} from "./run-authority-contract.js";
 
 // ---------------------------------------------------------------------------
 // Sensitive config sub-shapes
@@ -60,28 +69,127 @@ const credentialEndpointIssue = (raw: string): CredentialEndpointIssue => {
   }
 };
 
+/** JSON text as an untyped value, or `invalid` when it is not JSON. */
+const readJson = (raw: string): { readonly kind: "json"; readonly value: unknown } | { readonly kind: "invalid" } => {
+  try {
+    const value: unknown = JSON.parse(raw);
+    return { kind: "json", value };
+  } catch {
+    return { kind: "invalid" };
+  }
+};
+
 /** Parse an optional JSON-object env value once, with field-owned diagnostics. */
 const jsonObjectEnv = <T>(
   schema: z.ZodType<T>,
   invalidJsonMessage: string,
   invalidShapeMessage: string,
 ) => z.string().optional().transform((raw, ctx): T => {
-  let parsed: unknown = {};
-  if (raw !== undefined && raw.trim() !== "") {
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      ctx.addIssue({ code: "custom", message: invalidJsonMessage });
-      return z.NEVER;
-    }
+  const json = raw === undefined || raw.trim() === "" ? { kind: "json" as const, value: {} } : readJson(raw);
+  if (json.kind === "invalid") {
+    ctx.addIssue({ code: "custom", message: invalidJsonMessage });
+    return z.NEVER;
   }
-  const shape = schema.safeParse(parsed);
+  const shape = schema.safeParse(json.value);
   if (!shape.success) {
     ctx.addIssue({ code: "custom", message: invalidShapeMessage });
     return z.NEVER;
   }
   return shape.data;
 });
+
+/**
+ * Parse an optional JSON env value whose PRESENCE matters (an identity-leg
+ * key): unset stays `undefined`; a set value, blank included, must be JSON of
+ * `schema`'s shape and then pass `refine`, which mints the domain value or
+ * answers the diagnostic. No diagnostic echoes the value: these keys carry
+ * key material.
+ */
+const presentJsonEnv = <S, T>(
+  schema: z.ZodType<S>,
+  invalidJsonMessage: string,
+  invalidShapeMessage: string,
+  refine: (shape: S) => Result<T, string>,
+) => z.string().optional().transform((raw, ctx): T | undefined => {
+  if (raw === undefined) return undefined;
+  const json = readJson(raw);
+  if (json.kind === "invalid") {
+    ctx.addIssue({ code: "custom", message: invalidJsonMessage });
+    return z.NEVER;
+  }
+  const shape = schema.safeParse(json.value);
+  const refined = shape.success ? refine(shape.data) : err(invalidShapeMessage);
+  if (!refined.ok) {
+    ctx.addIssue({ code: "custom", message: refined.error });
+    return z.NEVER;
+  }
+  return refined.value;
+});
+
+/** An optional Entra GUID key, minted by the one Entra GUID owner (lowercased). */
+const optionalEntraId = <B>(
+  parse: (raw: unknown) => Result<B, string>,
+) => z.string().optional().transform((raw, ctx): B | undefined => {
+  if (raw === undefined) return undefined;
+  const parsed = parse(raw);
+  if (parsed.ok) return parsed.value;
+  ctx.addIssue({ code: "custom", message: "must be an Entra GUID (8-4-4-4-12 hex)" });
+  return z.NEVER;
+});
+
+// ---------------------------------------------------------------------------
+// Identity topology keys (AD-3, D4): parsed here, gated by planAuthorityLegs
+// ---------------------------------------------------------------------------
+
+/** Agent client id → its Entra identity (application) id, every id a GUID. */
+const parseAgentIdentities = (
+  identities: Readonly<Record<string, string>>,
+): Result<Readonly<Record<string, EntraClientId>>, string> => {
+  const parsed = Object.entries(identities).map(([agent, id]) => [agent, parseEntraClientId(id)] as const);
+  const bad = parsed.filter(([, id]) => !id.ok).map(([agent]) => agent);
+  return bad.length > 0
+    ? err(`ENTRA_AGENT_IDENTITIES must map each agent client to an Entra GUID (not one for: ${bad.join(", ")})`)
+    : ok(Object.freeze(Object.fromEntries(parsed.flatMap(([agent, id]) => (id.ok ? [[agent, id.value]] : [])))));
+};
+
+/** An AES-256 key: exactly 32 bytes. */
+const CUSTODY_KEY_BYTES = 32;
+
+/** Canonical base64 of exactly 32 bytes, decoded; anything else (wrong length, not base64, non-canonical) is undefined. */
+const decodeCustodyKey = (encoded: string): Uint8Array | undefined => {
+  const bytes = Buffer.from(encoded, "base64");
+  return bytes.length === CUSTODY_KEY_BYTES && bytes.toString("base64") === encoded ? new Uint8Array(bytes) : undefined;
+};
+
+/** The only CustodyKeyring builder: every key 32 bytes and `active` one of them. Names kids, never key material. */
+const parseCustodyKeyring = (
+  shape: { readonly active: string; readonly keys: Readonly<Record<string, string>> },
+): Result<CustodyKeyring, string> => {
+  const decoded = Object.entries(shape.keys).map(([kid, encoded]) => [kid, decodeCustodyKey(encoded)] as const);
+  const bad = decoded.filter(([, key]) => key === undefined).map(([kid]) => kid);
+  if (decoded.length === 0) return err("DELEGATED_CUSTODY_KEYS must hold at least one key");
+  if (bad.length > 0) return err(`DELEGATED_CUSTODY_KEYS keys must each be base64 of exactly 32 bytes (not: ${bad.join(", ")})`);
+  if (!Object.hasOwn(shape.keys, shape.active)) {
+    return err(`DELEGATED_CUSTODY_KEYS active kid '${shape.active}' is not one of its keys`);
+  }
+  const keys: ReadonlyMap<string, Uint8Array> = new Map(decoded.flatMap(([kid, key]) => (key === undefined ? [] : [[kid, key]])));
+  return ok(Object.freeze({ active: shape.active, keys }) as CustodyKeyring);
+};
+
+/** DELEGATED_CLIENT_APPS: comma-separated Entra GUIDs, at least one, no empty entry. */
+const delegatedClientApps = () =>
+  z.string().optional().transform((raw, ctx): NonEmptyArray<EntraClientId> | undefined => {
+    if (raw === undefined) return undefined;
+    const [first, ...rest] = raw.split(",").map((entry) => parseEntraClientId(entry.trim()));
+    if (first?.ok === true && rest.every((id) => id.ok)) {
+      return [first.value, ...rest.flatMap((id) => (id.ok ? [id.value] : []))];
+    }
+    ctx.addIssue({ code: "custom", message: "must be comma-separated Entra GUIDs (at least one, no empty entry)" });
+    return z.NEVER;
+  });
+
+/** One OAuth scope token (RFC 6749 §3.3 scope-token: no space, no quote, no backslash). */
+const SCOPE_TOKEN = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
 
 // ---------------------------------------------------------------------------
 // Host Config — parsed from environment variables
@@ -98,68 +206,11 @@ const booleanEnvFlag = () =>
     .transform((v) => v === true || v === "true" || v === "1")
     .default(false);
 
-// ---------------------------------------------------------------------------
-// Boot-validation helpers — the two shapes this schema's cross-field rules take
-// ---------------------------------------------------------------------------
-
 /**
- * Just the slice of Zod's refinement context these helpers use. Structural
- * rather than `z.core.$RefinementCtx<T>` so the helpers state exactly what they
- * need and do not couple this module to a zod internal type name.
+ * The host config's fields, each parsed on its own. The cross-field rules over
+ * them are the pure checks below; `HostConfigSchema` composes the two.
  */
-interface ConfigIssueSink {
-  readonly addIssue: (issue: {
-    readonly code: "custom";
-    // Mutable, matching zod's own `path: PropertyKey[]`: a `readonly string[]`
-    // here would not be assignable to it, and the real refinement context
-    // would stop satisfying this interface.
-    readonly path: string[];
-    readonly message: string;
-  }) => void;
-}
-
-/**
- * "These fields are required now that some gate is set."
- *
- * The same three lines — test falsy, `addIssue`, `path: [field]` — were written
- * out roughly ten times, once per required field, which is how one of them ends
- * up with a copy-pasted `path` naming the wrong variable and reporting a boot
- * failure against something the operator did not set. This is the same
- * table-driven shape the credential-endpoint checks already use: the caller
- * keeps the gate (`if (c.X !== undefined)`), the table keeps the fields.
- */
-const requireFields = (
-  ctx: ConfigIssueSink,
-  required: readonly (readonly [field: string, value: unknown, message: string])[],
-): void => {
-  for (const [field, value, message] of required) {
-    if (!value) ctx.addIssue({ code: "custom", path: [field], message });
-  }
-};
-
-/**
- * "These two fields are only meaningful together: both set, or both unset."
- *
- * Spelled out three times as `(a !== undefined) !== (b !== undefined)` plus a
- * ternary picking the missing one for `path`. Both halves are easy to get
- * subtly wrong — an `===` for the `!==`, or a ternary that names the field that
- * IS set — and neither mistake is visible without reading the whole expression.
- * Both-unset stays valid, which is the zero-regression baseline every one of
- * these pairs depends on.
- */
-const requirePairedFields = (
-  ctx: ConfigIssueSink,
-  a: readonly [field: string, value: unknown],
-  b: readonly [field: string, value: unknown],
-  message: string,
-): void => {
-  const [aField, aValue] = a;
-  const [bField, bValue] = b;
-  if ((aValue !== undefined) === (bValue !== undefined)) return;
-  ctx.addIssue({ code: "custom", path: [aValue === undefined ? aField : bField], message });
-};
-
-export const HostConfigSchema = z.object({
+const HostConfigFieldsSchema = z.object({
   /** Git URL for the DAGs repository */
   DAGS_REPO_URL: z.string(),
   /** Branch to track in the DAGs repo */
@@ -265,7 +316,7 @@ export const HostConfigSchema = z.object({
   // (`realmJwksUri`) and, with agent creds, the Keycloak token URL — a malformed
   // value must fail at boot, not at first verify (parse-don't-validate, matching
   // the parallel REALM_JWKS_URL). The https-only gate for the secret-bearing
-  // token-URL derivation is applied additionally in superRefine below.
+  // token-URL derivation is applied additionally by `realmIssuerIssues` below.
   REALM_JWT_ISSUER: z.string().url().optional(),
   /**
    * Audience the host must appear in within an accepted realm JWT (FR-306).
@@ -309,11 +360,12 @@ export const HostConfigSchema = z.object({
   ).transform((scopesByClient, ctx): Readonly<Record<string, readonly string[]>> => {
     // Validate every scope NAME, not just the JSON shape: a typo'd scope
     // (`msgrpah:mail.send`) otherwise passes boot and then fail-closes EVERY
-    // mint for that client at runtime.
+    // mint for that client at runtime. A name is valid iff it is a key of the
+    // code capability catalog (own property only: `constructor` is no scope).
     const badScopes: string[] = [];
     for (const [clientId, scopes] of Object.entries(scopesByClient)) {
       for (const scope of scopes) {
-        if (parseScope(scope) === undefined) badScopes.push(`${clientId} → "${scope}"`);
+        if (!Object.hasOwn(CAPABILITY_CATALOG, scope)) badScopes.push(`${clientId} → "${scope}"`);
       }
     }
     if (badScopes.length > 0) {
@@ -346,22 +398,70 @@ export const HostConfigSchema = z.object({
     "AGENT_CLIENT_MAP must be valid JSON",
     "AGENT_CLIENT_MAP must be a JSON object of dagId → non-empty Keycloak client id",
   ),
-  // ── Entra / Keycloak agent-client wiring (Phase 0 — config-presence gating) ──
+  // ── Identity topology (AD-3, D4): parsed here, gated by planAuthorityLegs ──
+  //
+  // Every key below is optional and has NO default. A malformed value fails
+  // loadConfig naming its key, whatever the leg state. Whether a leg is wired,
+  // dark or refused is decided from these parsed values by the pure
+  // `planAuthorityLegs` (`authority-legs.ts`): the Entra leg is configured iff
+  // ENTRA_TENANT_ID and ENTRA_AGENT_IDENTITIES are both set (NFR-020), and the
+  // delegation leg iff the three DELEGATED_* presence keys are.
+  /** The Entra tenant (a GUID) every agent identity lives in; an Entra leg presence key. */
+  ENTRA_TENANT_ID: optionalEntraId<EntraTenantId>(parseEntraTenantId),
   /**
-   * Microsoft Entra (Azure AD) tenant id the host's workload-identity-federation
-   * (WIF) hop targets. Validated together with ENTRA_CLIENT_ID. Under AD-3 config-
-   * presence gating, setting BOTH this and ENTRA_CLIENT_ID wires the live Entra WIF
-   * exchange + Graph transport NOW (`host.ts` `selectCapabilityBroker`); leaving
-   * them unset keeps the fail-closed unwired stubs, preserving the zero-Entra-egress
-   * baseline (SC-001). Tenant and client are an inseparable pair — one without the
-   * other is rejected at boot by the superRefine below (FR-001).
+   * The deployment's per-agent identity model: `agent-id` (Entra Agent ID, one
+   * blueprint) or `app-registration` (one app per agent client). Kept raw: an
+   * unset or unknown model on a configured leg is the leg plan's
+   * `identity-model-missing` / `identity-model-unknown` refusal (AS-033).
    */
-  ENTRA_TENANT_ID: z.string().optional(),
+  ENTRA_IDENTITY_MODEL: z.string().optional(),
+  /** The Agent ID blueprint's client id (a GUID); required under agent-id, forbidden under app-registration. */
+  ENTRA_BLUEPRINT_CLIENT_ID: optionalEntraId<EntraClientId>(parseEntraClientId),
   /**
-   * The Entra application (client) id the host federates AS over WIF. Paired with
-   * ENTRA_TENANT_ID — see that field. One without the other fails boot (FR-001).
+   * Agent client id → its Entra identity (application) id, as a JSON object of
+   * GUIDs; an Entra leg presence key. Unset stays `undefined` (presence
+   * matters); set, it must be a JSON object of non-empty keys to GUIDs.
+   */
+  ENTRA_AGENT_IDENTITIES: presentJsonEnv(
+    z.record(z.string().min(1), z.string()),
+    "ENTRA_AGENT_IDENTITIES must be valid JSON",
+    "ENTRA_AGENT_IDENTITIES must be a JSON object of agentClientId → Entra application id",
+    parseAgentIdentities,
+  ),
+  /**
+   * REMOVED (the single shared `fugue-agents` app, ADR-0055). Parsed only so
+   * `planAuthorityLegs` refuses it by name with a migration hint in every leg
+   * state (`removed-key`): a leftover key would otherwise go silently dark.
    */
   ENTRA_CLIENT_ID: z.string().optional(),
+  /**
+   * The custody keyring, JSON `{ "active": "<kid>", "keys": { "<kid>": "<base64 32 bytes>" } }`;
+   * a delegation leg presence key. SENSITIVE: key material, never logged and
+   * never echoed by a diagnostic. Rotation adds a kid and switches `active`.
+   */
+  DELEGATED_CUSTODY_KEYS: presentJsonEnv(
+    z.object({ active: z.string().min(1), keys: z.record(z.string().min(1), z.string()) }).strict(),
+    "DELEGATED_CUSTODY_KEYS must be valid JSON",
+    "DELEGATED_CUSTODY_KEYS must be a JSON object { active, keys: { kid: base64 key } }",
+    parseCustodyKeyring,
+  ),
+  /**
+   * The client applications (comma-separated Entra GUIDs) whose delegated user
+   * tokens the host accepts (`azp`, D4); a delegation leg presence key.
+   */
+  DELEGATED_CLIENT_APPS: delegatedClientApps(),
+  /** The one scope a delegated user token must carry (`scp`, D4); a delegation leg presence key. */
+  DELEGATED_SCOPE: z
+    .string()
+    .regex(SCOPE_TOKEN, "must be one OAuth scope token (no whitespace)")
+    .optional()
+    .transform((scope) => scope as DelegatedScope | undefined),
+  /**
+   * How long one delegated custody may last, in whole seconds (FR-017).
+   * Unset → the leg plan's min(604800, HITL_RUN_TTL_SEC); above
+   * HITL_RUN_TTL_SEC → its `custody-max-exceeds-run-ttl` refusal.
+   */
+  DELEGATED_CUSTODY_MAX_SEC: z.coerce.number().int().positive().optional(),
   /**
    * Override the Keycloak token endpoint URL the agent-client legs POST to
    * (client-credentials mint + RFC 8693 exchange). Optional; must be https — an
@@ -666,7 +766,7 @@ export const HostConfigSchema = z.object({
    * WORKER MODE selector (T6, FR-007): the tenant id this worker process is
    * bound to. A worker runs EXACTLY ONE tenant's DAGs and holds exactly one
    * tenant's config/secrets/fs/state. Set together with FUGUE_SECRETS_REF (the
-   * superRefine below rejects one without the other). UNSET = the legacy
+   * `workerModeIssues` check below rejects one without the other). UNSET = the legacy
    * single-tenant / supervisor process (FR-035 extend-not-replace): nothing here
    * changes the existing `createHost` port-bind path.
    *
@@ -828,214 +928,264 @@ export const HostConfigSchema = z.object({
    * bootstrap.
    */
   TEAM_TOKENS_BOOTSTRAP: z.string().optional(),
-}).refine(
-  (c) => c.DEFAULT_DAG_TIMEOUT_MS <= c.MAX_DAG_TIMEOUT_MS,
-  { message: "DEFAULT_DAG_TIMEOUT_MS must not exceed MAX_DAG_TIMEOUT_MS" },
-).superRefine((c, ctx) => {
-  if (c.LLM_PROVIDER === "anthropic" && !c.ANTHROPIC_API_KEY) {
-    ctx.addIssue({ code: "custom", path: ["ANTHROPIC_API_KEY"], message: "Required when LLM_PROVIDER is 'anthropic'" });
-  }
-  if (c.LLM_PROVIDER === "openai" && !c.OPENAI_API_KEY) {
-    ctx.addIssue({ code: "custom", path: ["OPENAI_API_KEY"], message: "Required when LLM_PROVIDER is 'openai'" });
-  }
-  if (
-    c.LLM_PROVIDER === "azure" &&
-    (!c.AZURE_OPENAI_ENDPOINT ||
-      !c.AZURE_OPENAI_API_KEY ||
-      !c.AZURE_OPENAI_DEPLOYMENT ||
-      !c.AZURE_OPENAI_MODEL)
-  ) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["AZURE_OPENAI_ENDPOINT"],
-      message:
+});
+
+// ---------------------------------------------------------------------------
+// Cross-field checks — each a pure function of the parsed fields
+// ---------------------------------------------------------------------------
+
+type HostConfigFields = z.infer<typeof HostConfigFieldsSchema>;
+
+/** A field of the host config, so an issue can only be reported at a real one. */
+type ConfigField = keyof HostConfigFields & string;
+
+/** One cross-field finding: the field it is reported at, and why. */
+export type ConfigIssue = Readonly<{ field: ConfigField; message: string }>;
+
+/** The one issue `field` gets when `refused`, else none. */
+const issueWhen = (refused: boolean, field: ConfigField, message: string): readonly ConfigIssue[] =>
+  refused ? [{ field, message }] : [];
+
+/**
+ * "These fields are required now that some gate is set." Table-driven so no
+ * issue can name a field other than the one whose value was missing; the caller
+ * keeps the gate, the table keeps the fields. A blank value is missing.
+ */
+const missingFields = (
+  required: readonly (readonly [field: ConfigField, value: unknown, message: string])[],
+): readonly ConfigIssue[] => required.flatMap(([field, value, message]) => issueWhen(!value, field, message));
+
+/**
+ * "These two fields are only meaningful together: both set, or both unset."
+ * The issue names the missing one. Both-unset stays valid, the zero-regression
+ * baseline every one of these pairs depends on.
+ */
+const unpairedField = (
+  [aField, aValue]: readonly [field: ConfigField, value: unknown],
+  [bField, bValue]: readonly [field: ConfigField, value: unknown],
+  message: string,
+): readonly ConfigIssue[] =>
+  issueWhen((aValue !== undefined) !== (bValue !== undefined), aValue === undefined ? aField : bField, message);
+
+/** The selected LLM provider's credentials are all present. */
+export const llmProviderIssues = (
+  c: Pick<
+    HostConfigFields,
+    | "LLM_PROVIDER" | "ANTHROPIC_API_KEY" | "OPENAI_API_KEY"
+    | "AZURE_OPENAI_ENDPOINT" | "AZURE_OPENAI_API_KEY" | "AZURE_OPENAI_DEPLOYMENT" | "AZURE_OPENAI_MODEL"
+  >,
+): readonly ConfigIssue[] =>
+  match(c.LLM_PROVIDER)
+    .with("anthropic", () =>
+      missingFields([["ANTHROPIC_API_KEY", c.ANTHROPIC_API_KEY, "Required when LLM_PROVIDER is 'anthropic'"]]))
+    .with("openai", () => missingFields([["OPENAI_API_KEY", c.OPENAI_API_KEY, "Required when LLM_PROVIDER is 'openai'"]]))
+    .with("azure", () =>
+      missingFields([[
+        "AZURE_OPENAI_ENDPOINT",
+        c.AZURE_OPENAI_ENDPOINT && c.AZURE_OPENAI_API_KEY && c.AZURE_OPENAI_DEPLOYMENT && c.AZURE_OPENAI_MODEL,
         "AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_API_KEY, AZURE_OPENAI_DEPLOYMENT, and AZURE_OPENAI_MODEL required when LLM_PROVIDER is 'azure'",
-    });
+      ]]))
+    .exhaustive();
+
+/** The selected documents adapter has what it needs to open. */
+export const documentsAdapterIssues = (
+  c: Pick<
+    HostConfigFields,
+    "DOCUMENTS_ADAPTER" | "DOCUMENTS_FS_ROOT" | "MSGRAPH_TENANT_ID" | "MSGRAPH_CLIENT_ID" | "MSGRAPH_CLIENT_SECRET"
+  >,
+): readonly ConfigIssue[] => {
+  if (c.DOCUMENTS_ADAPTER === "fs") {
+    return missingFields([["DOCUMENTS_FS_ROOT", c.DOCUMENTS_FS_ROOT, "Required when DOCUMENTS_ADAPTER is 'fs'"]]);
   }
-  if (c.DOCUMENTS_ADAPTER === "fs" && !c.DOCUMENTS_FS_ROOT) {
-    ctx.addIssue({ code: "custom", path: ["DOCUMENTS_FS_ROOT"], message: "Required when DOCUMENTS_ADAPTER is 'fs'" });
+  if (c.DOCUMENTS_ADAPTER === "ms-graph") {
+    return missingFields([[
+      "MSGRAPH_TENANT_ID",
+      c.MSGRAPH_TENANT_ID && c.MSGRAPH_CLIENT_ID && c.MSGRAPH_CLIENT_SECRET,
+      "MSGRAPH_TENANT_ID, MSGRAPH_CLIENT_ID, and MSGRAPH_CLIENT_SECRET required when DOCUMENTS_ADAPTER is 'ms-graph'",
+    ]]);
   }
-  if (c.DOCUMENTS_ADAPTER === "ms-graph" && (!c.MSGRAPH_TENANT_ID || !c.MSGRAPH_CLIENT_ID || !c.MSGRAPH_CLIENT_SECRET)) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["MSGRAPH_TENANT_ID"],
-      message: "MSGRAPH_TENANT_ID, MSGRAPH_CLIENT_ID, and MSGRAPH_CLIENT_SECRET required when DOCUMENTS_ADAPTER is 'ms-graph'",
-    });
-  }
-  // EVERY secret-bearing endpoint is classified by the SINGLE canonical
-  // `credentialEndpointIssue`, so the two checks it encodes — non-HTTPS and
-  // embedded URL credentials — can never drift apart per field. Each entry
-  // carries only its own bespoke not-https diagnostic (what secret this
-  // endpoint receives); the embedded-credentials diagnostic is uniform.
-  // Splitting this table would reintroduce the gap where a field was guarded
-  // by a hand-rolled `startsWith("https://")` that silently accepted
-  // `https://user:secret@host` — all of these parse as `z.string().url()`, so
-  // such a value reaches the endpoint (and its logs) intact.
-  for (const [field, value, notHttpsMessage] of [
-    ["MSGRAPH_BASE_URL", c.MSGRAPH_BASE_URL,
-      "must be an https:// URL (the bearer access token is sent to this endpoint)"],
-    ["MSGRAPH_TOKEN_URL", c.MSGRAPH_TOKEN_URL,
-      "must be an https:// URL (the MS Graph client secret is sent to this endpoint)"],
-    // The operator password and the optional client-id/secret HTTP Basic header
-    // are POSTed here; an http:// token URL would leak them in cleartext.
-    ["CDRATOR_AUTH_URL", c.CDRATOR_AUTH_URL,
-      "must be an https:// URL (the operator password is POSTed to this endpoint)"],
-    // The minted bearer token is sent as `Authorization: Bearer` to this core
-    // API base URL on EVERY request.
-    ["CDRATOR_URL", c.CDRATOR_URL,
-      "must be an https:// URL (the minted bearer token is sent here on every request)"],
-    // The review card embeds the output-under-review and an approval deep-link.
-    ["TEAMS_WEBHOOK_URL", c.TEAMS_WEBHOOK_URL,
-      "must be an https:// URL (HITL review content must not be sent over cleartext http)"],
-    // The bot app password is POSTed to the token endpoint.
-    ["BOT_TOKEN_URL", c.BOT_TOKEN_URL,
-      "must be an https:// URL (the bot app password is sent to this endpoint)"],
-    // The agent client secret is POSTed to the Keycloak token endpoint
-    // (client-credentials mint + RFC 8693 exchange).
-    ["KEYCLOAK_TOKEN_URL", c.KEYCLOAK_TOKEN_URL,
-      "must be an https:// URL (the agent client secret is sent to this endpoint)"],
-  ] as const) {
-    if (value === undefined) continue;
-    const issue = credentialEndpointIssue(value);
-    if (issue === "not-https") {
-      ctx.addIssue({ code: "custom", path: [field], message: notHttpsMessage });
-    } else if (issue === "embedded-credentials") {
-      ctx.addIssue({
-        code: "custom",
-        path: [field],
-        message: "must not contain embedded URL credentials",
-      });
-    }
-  }
-  // ── CDRator `authedHttp` capability (FR-060/NFR-010) ───────────────────────
-  // The capability is gated on CDRATOR_URL: once it is set the operator credentials,
-  // brand key and token endpoint are ALL mandatory — a half-wired capability would
-  // either fail-close every request or (worse) mint with missing fields. Reject the
-  // mismatch at boot rather than fail on the first `authedHttp` call. Unset is the
-  // valid zero-regression baseline (the capability is simply not registered).
-  if (c.CDRATOR_URL !== undefined) {
-    requireFields(ctx, [
-      ["CDRATOR_AUTH_URL", c.CDRATOR_AUTH_URL, "Required when CDRATOR_URL is set"],
-      ["CDRATOR_BRAND_KEY", c.CDRATOR_BRAND_KEY, "Required when CDRATOR_URL is set"],
-    ]);
-    // The required token-grant fields depend on the grant flavour. operator_password
-    // (default) needs the resource-owner username/password; client_credentials needs
-    // the OAuth client id/secret (the HTTP Basic client) and NO username/password.
-    if (c.CDRATOR_GRANT_TYPE === "client_credentials") {
-      requireFields(ctx, [
+  return [];
+};
+
+/**
+ * EVERY secret-bearing endpoint, each with its own not-https diagnostic (what
+ * secret it receives). They are classified by the SINGLE canonical
+ * `credentialEndpointIssue`, so the two checks it encodes — non-HTTPS and
+ * embedded URL credentials — can never drift apart per field. Splitting this
+ * table would reintroduce the gap where a field was guarded by a hand-rolled
+ * `startsWith("https://")` that silently accepted `https://user:secret@host` —
+ * all of these parse as `z.string().url()`, so such a value reaches the
+ * endpoint (and its logs) intact.
+ */
+const SECRET_BEARING_ENDPOINTS = [
+  ["MSGRAPH_BASE_URL", "must be an https:// URL (the bearer access token is sent to this endpoint)"],
+  ["MSGRAPH_TOKEN_URL", "must be an https:// URL (the MS Graph client secret is sent to this endpoint)"],
+  // The operator password and the optional client-id/secret HTTP Basic header
+  // are POSTed here; an http:// token URL would leak them in cleartext.
+  ["CDRATOR_AUTH_URL", "must be an https:// URL (the operator password is POSTed to this endpoint)"],
+  // The minted bearer token is sent as `Authorization: Bearer` to this core
+  // API base URL on EVERY request.
+  ["CDRATOR_URL", "must be an https:// URL (the minted bearer token is sent here on every request)"],
+  // The review card embeds the output-under-review and an approval deep-link.
+  ["TEAMS_WEBHOOK_URL", "must be an https:// URL (HITL review content must not be sent over cleartext http)"],
+  // The bot app password is POSTed to the token endpoint.
+  ["BOT_TOKEN_URL", "must be an https:// URL (the bot app password is sent to this endpoint)"],
+  // The agent client secret is POSTed to the Keycloak token endpoint
+  // (client-credentials mint + RFC 8693 exchange).
+  ["KEYCLOAK_TOKEN_URL", "must be an https:// URL (the agent client secret is sent to this endpoint)"],
+] as const satisfies readonly (readonly [ConfigField, string])[];
+
+type SecretBearingEndpoint = (typeof SECRET_BEARING_ENDPOINTS)[number][0];
+
+/** Every secret-bearing endpoint set is https and carries no embedded credentials, in table order. */
+export const secretBearingEndpointIssues = (c: Pick<HostConfigFields, SecretBearingEndpoint>): readonly ConfigIssue[] =>
+  SECRET_BEARING_ENDPOINTS.flatMap(([field, notHttpsMessage]): readonly ConfigIssue[] => {
+    const value = c[field];
+    const issue = value === undefined ? null : credentialEndpointIssue(value);
+    return [
+      ...issueWhen(issue === "not-https", field, notHttpsMessage),
+      ...issueWhen(issue === "embedded-credentials", field, "must not contain embedded URL credentials"),
+    ];
+  });
+
+/**
+ * CDRator `authedHttp` capability (FR-060/NFR-010), gated on CDRATOR_URL: once
+ * it is set the token endpoint, brand key and the grant's credentials are ALL
+ * mandatory — a half-wired capability would fail-close every request or (worse)
+ * mint with missing fields. Unset is the valid zero-regression baseline (the
+ * capability is simply not registered). operator_password (default) needs the
+ * resource-owner username/password; client_credentials needs the OAuth client
+ * id/secret (the HTTP Basic client) and NO username/password.
+ */
+export const cdratorCapabilityIssues = (
+  c: Pick<
+    HostConfigFields,
+    | "CDRATOR_URL" | "CDRATOR_AUTH_URL" | "CDRATOR_BRAND_KEY" | "CDRATOR_GRANT_TYPE"
+    | "CDRATOR_CLIENT_ID" | "CDRATOR_CLIENT_SECRET" | "CDRATOR_USERNAME" | "CDRATOR_PASSWORD"
+  >,
+): readonly ConfigIssue[] => {
+  if (c.CDRATOR_URL === undefined) return [];
+  const grant: readonly (readonly [ConfigField, unknown, string])[] = c.CDRATOR_GRANT_TYPE === "client_credentials"
+    ? [
         ["CDRATOR_CLIENT_ID", c.CDRATOR_CLIENT_ID, "Required when CDRATOR_GRANT_TYPE is 'client_credentials'"],
         ["CDRATOR_CLIENT_SECRET", c.CDRATOR_CLIENT_SECRET, "Required when CDRATOR_GRANT_TYPE is 'client_credentials'"],
-      ]);
-    } else {
-      requireFields(ctx, [
+      ]
+    : [
         ["CDRATOR_USERNAME", c.CDRATOR_USERNAME, "Required when CDRATOR_URL is set (operator_password grant)"],
         ["CDRATOR_PASSWORD", c.CDRATOR_PASSWORD, "Required when CDRATOR_URL is set (operator_password grant)"],
-      ]);
-    }
-  }
-  // ── Oracle `oracle` capability (FR-033/FR-040/FR-041) ──────────────────────
-  // The capability is gated on ORACLE_CONNECT_STRING: once it is set the DB
-  // credentials are BOTH mandatory — a half-wired capability would fail to open a
-  // pool and fail-close every query. Reject the mismatch at boot rather than on the
-  // first `oracle` query. Unset is the valid zero-regression baseline (FR-033): the
-  // capability is simply not registered and all ORACLE_* fields may be absent.
-  if (c.ORACLE_CONNECT_STRING !== undefined) {
-    requireFields(ctx, [
-      ["ORACLE_USER", c.ORACLE_USER, "Required when ORACLE_CONNECT_STRING is set"],
-      ["ORACLE_PASSWORD", c.ORACLE_PASSWORD, "Required when ORACLE_CONNECT_STRING is set"],
-    ]);
-  }
-  // ORACLE_POOL_MIN and ORACLE_POOL_MAX are bounded individually (min 0 / min 1)
-  // but nothing rejects min > max — that spec parses OK here and then hands
-  // oracledb an invalid pool, failing at pool-open instead of boot. Mirror the
-  // DEFAULT_DAG_TIMEOUT_MS <= MAX_DAG_TIMEOUT_MS cross-field precedent and reject
-  // an inverted pool range at boot.
-  if (
-    c.ORACLE_POOL_MIN !== undefined &&
-    c.ORACLE_POOL_MAX !== undefined &&
-    c.ORACLE_POOL_MIN > c.ORACLE_POOL_MAX
-  ) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["ORACLE_POOL_MIN"],
-      message: "ORACLE_POOL_MIN must not exceed ORACLE_POOL_MAX",
-    });
-  }
-  // Client id and secret are an inseparable pair: HTTP Basic on the token request
-  // needs BOTH. One without the other is an internally-inconsistent config that
-  // would silently half-build the Basic header. Reject the mismatch at boot.
-  requirePairedFields(
-    ctx,
+      ];
+  return missingFields([
+    ["CDRATOR_AUTH_URL", c.CDRATOR_AUTH_URL, "Required when CDRATOR_URL is set"],
+    ["CDRATOR_BRAND_KEY", c.CDRATOR_BRAND_KEY, "Required when CDRATOR_URL is set"],
+    ...grant,
+  ]);
+};
+
+/**
+ * Oracle `oracle` capability (FR-033/FR-040/FR-041), gated on
+ * ORACLE_CONNECT_STRING: once set, the DB credentials are BOTH mandatory (a
+ * half-wired capability would fail to open a pool). The pool bounds are each
+ * checked by their field, but nothing else rejects min > max, which would hand
+ * oracledb an invalid pool and fail at pool-open instead of boot.
+ */
+export const oracleCapabilityIssues = (
+  c: Pick<HostConfigFields, "ORACLE_CONNECT_STRING" | "ORACLE_USER" | "ORACLE_PASSWORD" | "ORACLE_POOL_MIN" | "ORACLE_POOL_MAX">,
+): readonly ConfigIssue[] => [
+  ...(c.ORACLE_CONNECT_STRING === undefined ? [] : missingFields([
+    ["ORACLE_USER", c.ORACLE_USER, "Required when ORACLE_CONNECT_STRING is set"],
+    ["ORACLE_PASSWORD", c.ORACLE_PASSWORD, "Required when ORACLE_CONNECT_STRING is set"],
+  ])),
+  ...issueWhen(
+    c.ORACLE_POOL_MIN !== undefined && c.ORACLE_POOL_MAX !== undefined && c.ORACLE_POOL_MIN > c.ORACLE_POOL_MAX,
+    "ORACLE_POOL_MIN",
+    "ORACLE_POOL_MIN must not exceed ORACLE_POOL_MAX",
+  ),
+];
+
+/** HTTP Basic on the CDRator token request needs BOTH the client id and secret: one alone would half-build the header. */
+export const cdratorBasicClientIssues = (
+  c: Pick<HostConfigFields, "CDRATOR_CLIENT_ID" | "CDRATOR_CLIENT_SECRET">,
+): readonly ConfigIssue[] =>
+  unpairedField(
     ["CDRATOR_CLIENT_ID", c.CDRATOR_CLIENT_ID],
     ["CDRATOR_CLIENT_SECRET", c.CDRATOR_CLIENT_SECRET],
     "CDRATOR_CLIENT_ID and CDRATOR_CLIENT_SECRET must be set together (HTTP Basic on the token request needs both)",
   );
-  // The in-Teams (Bot Framework) transport needs both the app id AND the app
-  // password to mint a connector token. Enforce the pair at boot rather than
-  // failing on the first review when the connector tries to authenticate.
-  if (c.BOT_APP_ID !== undefined && !c.BOT_APP_PASSWORD) {
-    ctx.addIssue({ code: "custom", path: ["BOT_APP_PASSWORD"], message: "Required when BOT_APP_ID is set" });
-  }
-  // NFR-014 (derived token URL): when KEYCLOAK_TOKEN_URL is UNSET the live
-  // Keycloak endpoint DERIVES its URL from REALM_JWT_ISSUER
-  // (`<issuer>/protocol/openid-connect/token`, see selectCapabilityBroker). An
-  // http:// issuer therefore yields an http:// token URL over which the agent
-  // client secret is POSTed in cleartext — the same leak we close above for the
-  // explicit override. Guard it ONLY when the secret would actually be sent:
-  // agent creds present AND no explicit (already-https-guarded) KEYCLOAK_TOKEN_URL.
-  // An http:// issuer with NO agent creds POSTs no secret (JWKS-only use, e.g.
-  // local/test) and stays allowed — no regression.
-  if (
+
+/** The in-Teams (Bot Framework) transport mints its connector token with the app id AND the app password. */
+export const botTransportIssues = (c: Pick<HostConfigFields, "BOT_APP_ID" | "BOT_APP_PASSWORD">): readonly ConfigIssue[] =>
+  issueWhen(c.BOT_APP_ID !== undefined && !c.BOT_APP_PASSWORD, "BOT_APP_PASSWORD", "Required when BOT_APP_ID is set");
+
+/**
+ * The realm issuer's two cross-field rules.
+ *
+ * NFR-014 (derived token URL): with KEYCLOAK_TOKEN_URL unset, the Keycloak
+ * endpoint derives `<issuer>/protocol/openid-connect/token`, so an http://
+ * issuer would POST the agent client secret in cleartext. Refused only when a
+ * secret would actually be sent: agent creds present and no explicit (already
+ * https-guarded) token URL. An http:// issuer with no agent creds (JWKS-only,
+ * local/test) stays allowed.
+ *
+ * REALM_JWKS_URL only overrides the key fetch of the realm JWT path, which the
+ * issuer enables: set alone it would be a silent no-op, so it is refused
+ * (FR-001). Issuer-only is valid (the verifier derives the /certs endpoint).
+ */
+export const realmIssuerIssues = (
+  c: Pick<HostConfigFields, "KEYCLOAK_AGENT_CLIENT_CREDENTIALS" | "KEYCLOAK_TOKEN_URL" | "REALM_JWT_ISSUER" | "REALM_JWKS_URL">,
+): readonly ConfigIssue[] => [
+  ...issueWhen(
     Object.keys(c.KEYCLOAK_AGENT_CLIENT_CREDENTIALS).length > 0 &&
-    c.KEYCLOAK_TOKEN_URL === undefined &&
-    c.REALM_JWT_ISSUER !== undefined &&
-    !c.REALM_JWT_ISSUER.startsWith("https://")
-  ) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["REALM_JWT_ISSUER"],
-      message:
-        "must be an https:// URL when KEYCLOAK_AGENT_CLIENT_CREDENTIALS is set and KEYCLOAK_TOKEN_URL is unset (the agent client secret is POSTed to the token URL derived from this issuer)",
-    });
-  }
-  // REALM_JWKS_URL is meaningful ONLY as a key-fetch override for the realm JWT
-  // path, and that path is gated on REALM_JWT_ISSUER (host.ts): with the issuer
-  // unset the verifier is never built and the JWKS override is silently dropped.
-  // An operator who sets REALM_JWKS_URL alone believes they wired split-horizon
-  // key fetch but got a no-op. Reject the half-set pair at boot (FR-001), matching
-  // every other paired field here, rather than silently ignoring it. Issuer-only
-  // is valid (the verifier derives the /certs endpoint from the issuer).
-  if (c.REALM_JWKS_URL !== undefined && c.REALM_JWT_ISSUER === undefined) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["REALM_JWKS_URL"],
-      message:
-        "REALM_JWKS_URL requires REALM_JWT_ISSUER (the JWKS override only takes effect when the realm JWT path is enabled by the issuer)",
-    });
-  }
-  // Entra tenant and client are an inseparable pair: the WIF hop needs BOTH to
-  // federate, and either one alone is an internally-inconsistent config that
-  // would silently half-wire the Entra leg. Reject the mismatch at boot (FR-001)
-  // rather than fail-close every Entra mint at runtime. Both-unset is the valid
-  // zero-regression baseline (SC-001).
-  requirePairedFields(
-    ctx,
-    ["ENTRA_TENANT_ID", c.ENTRA_TENANT_ID],
-    ["ENTRA_CLIENT_ID", c.ENTRA_CLIENT_ID],
-    "ENTRA_TENANT_ID and ENTRA_CLIENT_ID must be set together (tenant present iff client present)",
-  );
-  // WORKER MODE (FR-007): a worker is bound to exactly one tenant AND must know
-  // where to resolve that tenant's secrets. TENANT_ID without FUGUE_SECRETS_REF
-  // is a half-wired worker that could boot with no secrets (fail-open); the
-  // reverse is a secrets ref with no tenant to scope keys/ACL under. Reject the
-  // mismatch at boot rather than fail at first resolution. Both-unset is the
-  // valid legacy single-tenant / supervisor process (FR-035).
-  requirePairedFields(
-    ctx,
+      c.KEYCLOAK_TOKEN_URL === undefined &&
+      c.REALM_JWT_ISSUER !== undefined &&
+      !c.REALM_JWT_ISSUER.startsWith("https://"),
+    "REALM_JWT_ISSUER",
+    "must be an https:// URL when KEYCLOAK_AGENT_CLIENT_CREDENTIALS is set and KEYCLOAK_TOKEN_URL is unset (the agent client secret is POSTed to the token URL derived from this issuer)",
+  ),
+  ...issueWhen(
+    c.REALM_JWKS_URL !== undefined && c.REALM_JWT_ISSUER === undefined,
+    "REALM_JWKS_URL",
+    "REALM_JWKS_URL requires REALM_JWT_ISSUER (the JWKS override only takes effect when the realm JWT path is enabled by the issuer)",
+  ),
+];
+
+/**
+ * WORKER MODE (FR-007): a worker is bound to exactly one tenant AND must know
+ * where to resolve that tenant's secrets. TENANT_ID alone could boot with no
+ * secrets (fail-open); the reverse has no tenant to scope keys/ACL under.
+ * Both-unset is the legacy single-tenant / supervisor process (FR-035).
+ */
+export const workerModeIssues = (c: Pick<HostConfigFields, "TENANT_ID" | "FUGUE_SECRETS_REF">): readonly ConfigIssue[] =>
+  unpairedField(
     ["TENANT_ID", c.TENANT_ID],
     ["FUGUE_SECRETS_REF", c.FUGUE_SECRETS_REF],
     "TENANT_ID and FUGUE_SECRETS_REF must be set together (worker mode requires both: the bound tenant and where to resolve its secrets)",
   );
+
+/**
+ * Every cross-field check, in the order their issues are reported. The Entra
+ * identity keys have none here: a partial Entra leg is dark with a warning, not
+ * refused (AS-013, NFR-020); presence gating and the configured leg's
+ * consistency belong to `planAuthorityLegs`.
+ */
+const HOST_CONFIG_CHECKS: readonly ((c: HostConfigFields) => readonly ConfigIssue[])[] = [
+  llmProviderIssues,
+  documentsAdapterIssues,
+  secretBearingEndpointIssues,
+  cdratorCapabilityIssues,
+  oracleCapabilityIssues,
+  cdratorBasicClientIssues,
+  botTransportIssues,
+  realmIssuerIssues,
+  workerModeIssues,
+];
+
+export const HostConfigSchema = HostConfigFieldsSchema.refine(
+  (c) => c.DEFAULT_DAG_TIMEOUT_MS <= c.MAX_DAG_TIMEOUT_MS,
+  { message: "DEFAULT_DAG_TIMEOUT_MS must not exceed MAX_DAG_TIMEOUT_MS" },
+).superRefine((c, ctx) => {
+  for (const { field, message } of HOST_CONFIG_CHECKS.flatMap((check) => check(c))) {
+    ctx.addIssue({ code: "custom", path: [field], message });
+  }
 });
 
 // ---------------------------------------------------------------------------

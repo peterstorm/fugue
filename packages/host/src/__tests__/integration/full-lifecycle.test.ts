@@ -13,7 +13,7 @@
 
 import { describe, test, expect, afterEach } from "bun:test";
 import { createInMemorySpendLedger } from "../../adapters/spend-ledger-memory.js";
-import { ok, err, noopTracer, gitSha, DEFAULT_FAN_CONCURRENCY_CAP } from "@fuguejs/framework";
+import { ok, err, noopTracer, gitSha } from "@fuguejs/framework";
 import type { Result, DagId, DagDef, NodeContext, FrameworkError, RunOptions } from "@fuguejs/framework";
 import { z } from "zod";
 import type { GitPort } from "../../ports.js";
@@ -22,6 +22,7 @@ import type { SharedInfra, RedisPort } from "../../ports.js";
 import type { RedisConnectivityPort } from "../../lifecycle/startup.js";
 import type { SyncLogger } from "../../sync/sync-loop.js";
 import type { HostConfig } from "../../domain/config.js";
+import { parseHostConfig } from "../../domain/config.js";
 import type { HostInstance } from "../../host.js";
 import { createHost } from "../../host.js";
 import type { DagRegistration } from "../../domain/dag-registration.js";
@@ -29,36 +30,51 @@ import { testLogger } from "../fixtures/host-boot-fakes.js";
 
 // ── Test Helpers ───────────────────────────────────────────────────────────
 
-const testConfig = (overrides?: Partial<HostConfig>): HostConfig => ({
-  DAGS_REPO_URL: "https://github.com/test/dags.git",
-  DAGS_REPO_BRANCH: "main",
-  DAGS_POLL_INTERVAL_MS: 60_000, // Long interval — we trigger manually
-  REDIS_PROBE_INTERVAL_MS: 60_000, // Long interval — probe shouldn't fire mid-test
-  DAGS_LOCAL_PATH: "/tmp/test-dags",
-  REDIS_URL: "redis://localhost:6379",
-  PORT: 0, // Let Bun pick a random port
-  MAX_GLOBAL_CONCURRENCY: 50,
-  DEFAULT_DAG_CONCURRENCY: 10,
-  DEFAULT_DAG_TIMEOUT_MS: 30_000,
-  MAX_DAG_TIMEOUT_MS: 120_000,
-  DRAIN_TIMEOUT_MS: 5_000,
-  LLM_PROVIDER: "anthropic" as const,
-  ANTHROPIC_API_KEY: "test-key",
-  ADMIN_TOKEN: "test-admin-token-long-enough",
-  OTEL_EXPORTER_OTLP_ENDPOINT: undefined,
-  MLFLOW_TRACKING_URI: undefined,
-  MLFLOW_EXPERIMENT_ID: undefined,
-  OPENAI_API_KEY: undefined,
-  AZURE_OPENAI_ENDPOINT: undefined,
-  AZURE_OPENAI_API_KEY: undefined,
-  AZURE_OPENAI_DEPLOYMENT: undefined,
-  CIRCUIT_BREAKER_THRESHOLD: 5,
-  CIRCUIT_BREAKER_WINDOW_MS: 60_000,
-  DEFAULT_CACHE_TTL_MS: 300_000,
-  DEFAULT_CHECKPOINT_TTL_MS: 86_400_000,
-  FAN_CHILD_CONCURRENCY_MAX: DEFAULT_FAN_CONCURRENCY_CAP,
-  ...overrides,
-});
+/**
+ * The config every test boots with, built through `parseHostConfig` so it
+ * carries every schema default `createHost` reads (identity topology, HITL
+ * retention, ...) instead of a hand-written literal that drifts as the schema
+ * grows. `PORT: 0` (let Bun pick a free port) is below the schema's minimum,
+ * so it is applied after parsing, together with each test's overrides.
+ */
+const baseTestConfig = ((): HostConfig => {
+  const parsed = parseHostConfig({
+    DAGS_REPO_URL: "https://github.com/test/dags.git",
+    DAGS_REPO_BRANCH: "main",
+    DAGS_POLL_INTERVAL_MS: "60000", // Long interval — we trigger manually
+    REDIS_PROBE_INTERVAL_MS: "60000", // Long interval — probe shouldn't fire mid-test
+    DAGS_LOCAL_PATH: "/tmp/test-dags",
+    REDIS_URL: "redis://localhost:6379",
+    MAX_GLOBAL_CONCURRENCY: "50",
+    DEFAULT_DAG_CONCURRENCY: "10",
+    DEFAULT_DAG_TIMEOUT_MS: "30000",
+    MAX_DAG_TIMEOUT_MS: "120000",
+    DRAIN_TIMEOUT_MS: "5000",
+    LLM_PROVIDER: "anthropic",
+    ANTHROPIC_API_KEY: "test-key",
+    ADMIN_TOKEN: "test-admin-token-long-enough",
+  });
+  if (!parsed.ok) throw new Error(`bad test config: ${JSON.stringify(parsed.error)}`);
+  return parsed.value;
+})();
+
+/**
+ * Only the scalar keys these tests vary. A Pick (not an Omit) keeps every
+ * provider key out of reach, so an override cannot break the LLM-provider union.
+ */
+type TestConfigOverrides = Partial<
+  Pick<
+    HostConfig,
+    | "PORT"
+    | "DAGS_LOCAL_PATH"
+    | "REDIS_PROBE_INTERVAL_MS"
+    | "MAX_GLOBAL_CONCURRENCY"
+    | "DEFAULT_DAG_CONCURRENCY"
+  >
+>;
+
+const testConfig = (overrides?: TestConfigOverrides): HostConfig =>
+  ({ ...baseTestConfig, PORT: 0, ...overrides });
 
 const fakeDag = (id: string): DagDef => ({
   id,

@@ -1,6 +1,10 @@
 /**
- * HostError's two identity-redesign variants and every exhaustive table they
+ * HostError's identity-redesign variants and every exhaustive table they
  * extend (host-error.ts):
+ *
+ * - `identity-config-invalid{faults}` (AS-013, AS-033, FR-019): the boot
+ *   refusal of a configured Entra leg that is incomplete or inconsistent, or of
+ *   a removed key. 500, a server fault; its line names every offender.
  *
  * - `capability-catalog-invalid{faults}` (AS-009, FR-005 boot face): the boot
  *   refusal of a catalog arriving as data. 500, a server fault; its rendered
@@ -35,6 +39,7 @@ import type {
   DelegationNotEstablishedReason,
   DelegationUnavailableKey,
   EntraClientId,
+  IdentityConfigFault,
   NonEmptyArray,
   RequirementRef,
   RunAuthorityRefusal,
@@ -317,6 +322,123 @@ describe("capability-catalog-invalid (AS-009 boot refusal)", () => {
       faults: [{ kind: "catalog-not-a-record", capability: "msgraph:a" }],
     }],
   ])("refuses a malformed capability-catalog-invalid: %s", (_case, candidate) => {
+    expect(parseHostError(candidate)).toBeUndefined();
+  });
+});
+
+// ── identity-config-invalid ──────────────────────────────────────────────────
+
+/** One of every identity configuration fault, as planAuthorityLegs returns them. */
+const EVERY_IDENTITY_FAULT: NonEmptyArray<IdentityConfigFault> = [
+  { kind: "removed-key", key: "ENTRA_CLIENT_ID", replacement: "ENTRA_IDENTITY_MODEL and ENTRA_AGENT_IDENTITIES" },
+  { kind: "identity-model-missing" },
+  { kind: "identity-model-unknown", value: "per-tenant" },
+  { kind: "blueprint-missing" },
+  { kind: "blueprint-forbidden", model: "app-registration" },
+  { kind: "agent-identity-missing", agentClientIds: ["fugue-agent-mail", "fugue-agent-ops"] as never },
+  { kind: "agent-identity-orphan", agentClientIds: ["fugue-agent-gone"] },
+  {
+    kind: "agent-identity-shared",
+    entraClientId: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+    agentClientIds: ["fugue-agent-x", "fugue-agent-y"] as never,
+  },
+  { kind: "custody-max-exceeds-run-ttl", maxSec: 86_401, runTtlSec: 86_400 },
+];
+
+const identityInvalid = (faults: NonEmptyArray<IdentityConfigFault>): HostError => ({ kind: "identity-config-invalid", faults });
+
+describe("identity-config-invalid (AS-013, AS-033 boot refusal)", () => {
+  test("is a kind of its own, a 500 host fault with no Retry-After", () => {
+    expect(HOST_ERROR_KINDS).toMatchObject({ "identity-config-invalid": true });
+    const error = identityInvalid(EVERY_IDENTITY_FAULT);
+    expect(httpStatusFor(error)).toBe(500);
+    expect(retryAfterSecondsFor(error)).toBeUndefined();
+  });
+
+  test("AS-013: its line names every offending agent client", () => {
+    const line = formatHostError(identityInvalid(EVERY_IDENTITY_FAULT));
+    expect(line).toStartWith("identity configuration invalid: ");
+    for (const offender of ["fugue-agent-mail", "fugue-agent-ops", "fugue-agent-gone", "fugue-agent-x", "fugue-agent-y"]) {
+      expect(line).toContain(`'${offender}'`);
+    }
+    expect(line).toContain("a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d");
+  });
+
+  test("AS-033: a missing model names the key and both models, and states there is no default", () => {
+    const line = formatHostError(identityInvalid([{ kind: "identity-model-missing" }]));
+    expect(line).toContain("ENTRA_IDENTITY_MODEL");
+    expect(line).toContain("agent-id");
+    expect(line).toContain("app-registration");
+    expect(line).toContain("no default");
+  });
+
+  test("each fault kind has its own actionable wording, naming the key an operator sets", () => {
+    const lineOf = (fault: IdentityConfigFault): string => formatHostError(identityInvalid([fault]));
+    const lines = new Map(EVERY_IDENTITY_FAULT.map((fault) => [fault.kind, lineOf(fault)]));
+    expect(new Set(lines.values()).size).toBe(lines.size);
+    expect(lines.get("removed-key")).toContain("ENTRA_CLIENT_ID");
+    expect(lines.get("removed-key")).toContain("ENTRA_IDENTITY_MODEL and ENTRA_AGENT_IDENTITIES");
+    expect(lines.get("identity-model-unknown")).toContain("'per-tenant'");
+    expect(lines.get("blueprint-missing")).toContain("ENTRA_BLUEPRINT_CLIENT_ID");
+    expect(lines.get("blueprint-forbidden")).toContain("ENTRA_BLUEPRINT_CLIENT_ID");
+    expect(lines.get("agent-identity-missing")).toContain("ENTRA_AGENT_IDENTITIES");
+    expect(lines.get("agent-identity-orphan")).toContain("AGENT_CLIENT_MAP");
+    expect(lines.get("custody-max-exceeds-run-ttl")).toContain("DELEGATED_CUSTODY_MAX_SEC");
+    expect(lines.get("custody-max-exceeds-run-ttl")).toContain("86401");
+    expect(lines.get("custody-max-exceeds-run-ttl")).toContain("86400");
+  });
+
+  test("is disclosed as a server fault: the generic message to the caller, the named faults to the log", () => {
+    const error = identityInvalid(EVERY_IDENTITY_FAULT);
+    expect(SERVER_STATUS_DISCLOSURE["identity-config-invalid"]).toBe("redacted");
+    expect(discloseHostError(error)).toEqual({
+      kind: "server-fault",
+      status: 500,
+      message: GENERIC_SERVER_FAULT_MESSAGE,
+      detail: formatHostError(error),
+    });
+  });
+
+  test("is recognised at the throwing seam as a fresh, deeply frozen snapshot", () => {
+    const error = identityInvalid(EVERY_IDENTITY_FAULT);
+    const parsed = parseHostError(error);
+    expect(parsed).toEqual(error);
+    expect(parsed).not.toBe(error);
+    expect(Object.isFrozen(parsed)).toBe(true);
+    if (parsed?.kind !== "identity-config-invalid") throw new Error("expected identity-config-invalid");
+    expect(Object.isFrozen(parsed.faults)).toBe(true);
+    expect(parsed.faults.every((fault) => Object.isFrozen(fault))).toBe(true);
+  });
+
+  test.each([
+    ["no faults", { kind: "identity-config-invalid", faults: [] }],
+    ["missing faults", { kind: "identity-config-invalid" }],
+    ["an extra field", { kind: "identity-config-invalid", faults: [{ kind: "blueprint-missing" }], extra: 1 }],
+    ["an unknown fault kind", { kind: "identity-config-invalid", faults: [{ kind: "identity-model-default" }] }],
+    ["a fault with an extra field", { kind: "identity-config-invalid", faults: [{ kind: "blueprint-missing", value: "x" }] }],
+    ["an unknown model with no value", { kind: "identity-config-invalid", faults: [{ kind: "identity-model-unknown" }] }],
+    ["a forbidden blueprint under agent-id", {
+      kind: "identity-config-invalid",
+      faults: [{ kind: "blueprint-forbidden", model: "agent-id" }],
+    }],
+    ["agent ids that are not strings", {
+      kind: "identity-config-invalid",
+      faults: [{ kind: "agent-identity-missing", agentClientIds: [1] }],
+    }],
+    ["no agent ids", { kind: "identity-config-invalid", faults: [{ kind: "agent-identity-orphan", agentClientIds: [] }] }],
+    ["a shared identity without its id", {
+      kind: "identity-config-invalid",
+      faults: [{ kind: "agent-identity-shared", agentClientIds: ["a", "b"] }],
+    }],
+    ["a removed key other than ENTRA_CLIENT_ID", {
+      kind: "identity-config-invalid",
+      faults: [{ kind: "removed-key", key: "ENTRA_TENANT_ID", replacement: "x" }],
+    }],
+    ["a custody max that is not a number", {
+      kind: "identity-config-invalid",
+      faults: [{ kind: "custody-max-exceeds-run-ttl", maxSec: "7d", runTtlSec: 60 }],
+    }],
+  ])("refuses a malformed identity-config-invalid: %s", (_case, candidate) => {
     expect(parseHostError(candidate)).toBeUndefined();
   });
 });

@@ -24,18 +24,47 @@
  *     run, custody sealed under any binding but the re-established authority's,
  *     a closed window and custody outliving the record
  *
+ * The establishment row drives the sibling `adapters/delegation-establishment.ts`
+ * over fake transports (realm mint, Entra on-behalf-of), the real custody
+ * cipher and the in-memory custody store:
+ *
+ *   - `establishDelegation` sets the deadline once, through
+ *     `openDelegationWindow(t, window, max)` at its one post-exchange clock
+ *     read, so however long the exchange takes the deadline is t + window
+ *   - `reestablishDelegation` returns the same deadline through any sequence of
+ *     re-authorizations, and a custody expiry of `custodyExpiryFor(t, max,
+ *     deadline)`, never past the deadline nor t + max
+ *
  * A mutant owner adding time to the deadline, or deriving the expiry from
- * now + max alone, fails here. The sibling entry points,
- * `adapters/delegation-establishment.ts` (`establishDelegation`,
- * `reestablishDelegation`) and `hitl/adapters/run-store.ts` (its
- * re-authorization commit, markReauthorized), are not exercised by this file.
+ * now + max alone, fails here. The run-store sibling,
+ * `hitl/adapters/run-store.ts` (its re-authorization commit,
+ * markReauthorized), lands with the Phase 5 re-authorization Task.
  */
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { runId as runIdOf, type Result } from "@fuguejs/framework";
-import type { AgentClientId } from "../domain/auth.js";
-import type { CustodyBinding, HeldFor, RecordVersion, Reestablished, SealedFor } from "../domain/delegated-custody-contract.js";
+import { dagId as dagIdOf, ok, runId as runIdOf, type Result } from "@fuguejs/framework";
+import { createCustodyCipher } from "../adapters/custody-cipher.js";
+import { establishDelegation, reestablishDelegation } from "../adapters/delegation-establishment.js";
+import type { AgentClientId, Team } from "../domain/auth.js";
+import type {
+  AcquiredCredential,
+  EntraAgentAuthority,
+  EntraIdentityRef,
+  FederatedAssertion,
+  RealmAssertionMint,
+} from "../domain/capability-authority-contract.js";
+import type {
+  CustodyBinding,
+  EstablishDelegationDeps,
+  HeldFor,
+  RecordVersion,
+  Reestablished,
+  ReestablishDelegationDeps,
+  SealedFor,
+} from "../domain/delegated-custody-contract.js";
+import { redactSecret } from "../domain/redacted-secret.js";
+import { createDelegatedCustodyStoreFake } from "./fixtures/delegated-custody-store-fake.js";
 import {
   beginRedeem,
   custodyBindingOf,
@@ -56,16 +85,24 @@ import {
 } from "../domain/delegated-custody.js";
 import { addDuration, durationOfMs, epochMsOf } from "../domain/duration.js";
 import type {
+  AdmittedCapability,
+  AdmittedRun,
   BoundAuthority,
+  CustodyKeyring,
   CustodySeconds,
   DelegatingAccess,
+  DelegatingEntraLeg,
   DelegationWindow,
+  EntraClientId,
   EntraObjectId,
   EntraTenantId,
   EpochMs,
+  PendingPlan,
   RealmSubject,
   UserDelegatedAuthority,
+  VerifiedDelegationGrant,
 } from "../domain/run-authority-contract.js";
+import type { TenantId } from "../domain/tenant-id.js";
 
 // ── Generated establishments and re-authorizations ───────────────────────────
 
@@ -427,5 +464,135 @@ describe("INV-8 owner: the run-store boundary", () => {
         }),
       );
     });
+  });
+});
+
+// ── Sibling row: establishment (adapters/delegation-establishment.ts) ────────
+
+/**
+ * Fake transports and a controllable clock: the realm mint and Entra answer at
+ * once, the on-behalf-of exchange advancing the clock, so the
+ * post-exchange read is observable. Custody is the real cipher over the
+ * in-memory store.
+ */
+const establishmentWorld = (start: number, cap: CustodySeconds, exchangeMs: number) => {
+  let nowMs = start;
+  const clock = (): EpochMs => epochMsOf(nowMs);
+  const capability = { name: "msgraph:sites.read", resource: "graph" } as AdmittedCapability;
+  const identity = { model: "app-registration", tenant: "00000000-0000-4000-8000-0000000000aa", identity: "11111111-1111-4111-8111-111111111111" } as EntraIdentityRef;
+  const keys = { active: "k1", keys: new Map([["k1", crypto.getRandomValues(new Uint8Array(32))]]) } as unknown as CustodyKeyring;
+  const leg = {
+    kind: "wired",
+    directory: { model: "app-registration", tenant: identity.tenant, agents: new Map([["agent-a", identity.identity as EntraClientId]]) },
+    delegation: { kind: "wired", keys, maxSec: cap, clients: new Set(), scope: "access_as_user" },
+  } as unknown as DelegatingEntraLeg;
+  const mint: RealmAssertionMint = {
+    mintFederationAssertion: async (_agent, admitted) => ok({ token: redactSecret("assertion"), capability: admitted } as FederatedAssertion),
+  };
+  const credential = { accessToken: redactSecret("access"), expiresInSec: 3600 } as unknown as AcquiredCredential;
+  let issued = 0;
+  const entra: EntraAgentAuthority = {
+    acquireApp: async () => {
+      throw new Error("establishment never acquires app authority");
+    },
+    establishDelegation: async () => {
+      nowMs += exchangeMs;
+      issued += 1;
+      return ok({ access: credential, refresh: redactSecret(`refresh-${issued}`) });
+    },
+    redeemDelegation: async () => {
+      throw new Error("establishment never redeems");
+    },
+  };
+  const store = createDelegatedCustodyStoreFake({ tenant: "acme" as TenantId, now: clock });
+  const shared = {
+    identityOf: () => ok(identity),
+    assignedScopes: () => new Set([capability.name]),
+    mint,
+    entra,
+    cipher: createCustodyCipher(keys),
+    leg,
+    now: clock,
+  };
+  const establishDeps: EstablishDelegationDeps = { ...shared, custody: store };
+  const reestablishDeps: ReestablishDelegationDeps = { ...shared, custody: store };
+  const admitted = {
+    runId: runIdOf("run-1"),
+    dagId: dagIdOf("dag-1"),
+    ownerTeam: "team-a" as Team,
+    plan: {
+      kind: "user-delegated-pending",
+      agentClientId: "agent-a" as AgentClientId,
+      initiator: boundOf(openDelegationWindow(epochMsOf(start), durationOfMs(1000), cap)).authority.initiator,
+      access: {
+        kind: "delegating",
+        delegated: new Map([[capability.name, { mode: "delegated", capability }]]),
+        app: new Map(),
+        passThrough: new Set<string>(),
+      } as unknown as DelegatingAccess,
+      grant: { token: redactSecret("user-token") } as unknown as VerifiedDelegationGrant,
+    },
+  } as AdmittedRun<PendingPlan>;
+  return {
+    establishDeps,
+    reestablishDeps,
+    admitted,
+    grant: admitted.plan.grant,
+    now: () => nowMs,
+    advance: (ms: number) => {
+      nowMs += ms;
+    },
+  };
+};
+
+describe("INV-8 sibling: establishment sets the deadline once, re-establishment keeps it", () => {
+  test("establishDelegation: deadline = t + window at its post-exchange read t, through openDelegationWindow, however long the exchange", async () => {
+    await fc.assert(
+      fc.asyncProperty(establishmentArb, fc.integer({ min: 0, max: 30_000 }), async (e, exchangeMs) => {
+        const world = establishmentWorld(e.t, e.cap, exchangeMs);
+        const result = await establishDelegation(world.establishDeps, world.admitted, durationOfMs(e.windowMs));
+        const t = epochMsOf(e.t + exchangeMs);
+        if (e.windowMs < 1000) {
+          expect(result).toEqual({ ok: false, error: { kind: "window-closed" } });
+          return;
+        }
+        const bound = unwrap(result);
+        expect(bound.runId).toBe(world.admitted.runId);
+        expect(bound.authority.delegation).toEqual(openDelegationWindow(t, durationOfMs(e.windowMs), e.cap));
+        expectBounded(bound.authority.delegation, t, e.cap, epochMsOf(t + e.windowMs));
+        // A deadline taken before the exchange would be exchangeMs earlier: never.
+        expect(bound.authority.delegation.runDeadlineMs - e.windowMs).toBe(t);
+      }),
+      { numRuns: 60 },
+    );
+  });
+
+  test("reestablishDelegation returns the established deadline through any sequence of re-authorizations, the expiry custodyExpiryFor(t, max, deadline)", async () => {
+    await fc.assert(
+      fc.asyncProperty(establishmentArb, reauthorizationsArb, fc.integer({ min: 0, max: 5_000 }), async (e, steps, exchangeMs) => {
+        fc.pre(e.windowMs >= 1000);
+        const world = establishmentWorld(e.t, e.cap, exchangeMs);
+        const established = unwrap(await establishDelegation(world.establishDeps, world.admitted, durationOfMs(e.windowMs)));
+        const deadline = established.authority.delegation.runDeadlineMs;
+        let bound = established;
+        for (const [elapsed] of steps) {
+          world.advance(elapsed);
+          const result = await reestablishDelegation(world.reestablishDeps, bound, world.grant);
+          const t = epochMsOf(world.now());
+          if (deadline - t < 1000) {
+            expect(result).toEqual({ ok: false, error: { kind: "window-closed" } });
+            continue;
+          }
+          const { bound: renewed, held } = unwrap(result);
+          expect(renewed.runId).toBe(established.runId);
+          expectBounded(renewed.authority.delegation, t, e.cap, deadline);
+          expect(renewed.authority.delegation.custodyExpiresAtMs).toBe(custodyExpiryFor(t, e.cap, deadline));
+          expect(renewed.authority.delegation).toEqual(renewDelegationWindow(bound.authority.delegation, t, e.cap));
+          expect(held.sealed.binding).toEqual(custodyBindingOf(renewed));
+          bound = renewed;
+        }
+      }),
+      { numRuns: 40 },
+    );
   });
 });

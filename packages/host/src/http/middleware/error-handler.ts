@@ -119,10 +119,11 @@ const rawDetailsFor = (error: HostError): unknown =>
     .with({ kind: "worker-unavailable" }, (e) => ({ scope: "tenant", tenant: e.tenant }))
     .with({ kind: "internal-invariant-violated" }, () => undefined)
     .with({ kind: "fs-purge-failed" }, () => undefined)
-    // A boot refusal: createHost returns it before any handler exists, so it
-    // never reaches this middleware. The row exists for `.exhaustive()`, and
-    // returns undefined so nothing leaks should it ever answer a 500.
+    // Boot refusals: createHost returns them before any handler exists, so they
+    // never reach this middleware. The rows exist for `.exhaustive()`, and
+    // return undefined so nothing leaks should one ever answer a 500.
     .with({ kind: "capability-catalog-invalid" }, () => undefined)
+    .with({ kind: "identity-config-invalid" }, () => undefined)
     // The typed refusal itself, at every status: it names only checks, keys,
     // fields, nodes, capabilities and the audience (CT-1).
     .with({ kind: "run-authority-refused" }, (e): RunAuthorityRefusalDetails => ({ refusal: e.refusal }))

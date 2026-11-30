@@ -446,6 +446,33 @@ describe("error-handler middleware", () => {
       expect(logs[0].data?.detail).toContain("'msgraph:files.read'");
       expect(logs[0].data?.detail).toContain("'crm:accounts.read'");
     });
+
+    it("AS-013: identity-config-invalid → 500 with generic message, no details; logs every named agent client", async () => {
+      const { logger, logs } = createTestLogger();
+      const hostErr = {
+        kind: "identity-config-invalid",
+        faults: [
+          { kind: "identity-model-missing" },
+          { kind: "agent-identity-missing", agentClientIds: ["fugue-agent-mail", "fugue-agent-ops"] },
+        ],
+      };
+      const app = createApp(logger, () => { throw new Error("boot", { cause: hostErr }); });
+
+      const res = await app.request("/throw");
+      const raw = await res.text();
+      const body = JSON.parse(raw);
+
+      expect(res.status).toBe(500);
+      expect(body.error).toBe("identity-config-invalid");
+      expect(body.message).toBe("An unexpected error occurred");
+      expect(body.details).toBeUndefined();
+      expect(raw).not.toContain("fugue-agent-mail");
+      expect(logs.length).toBe(1);
+      expect(logs[0].data?.kind).toBe("identity-config-invalid");
+      expect(logs[0].data?.detail).toContain("ENTRA_IDENTITY_MODEL");
+      expect(logs[0].data?.detail).toContain("'fugue-agent-mail'");
+      expect(logs[0].data?.detail).toContain("'fugue-agent-ops'");
+    });
   });
 
   describe("first-party HostError smart constructors", () => {
@@ -540,6 +567,7 @@ describe("error-handler middleware", () => {
       { kind: "tenant-over-quota", tenant: "tenant" as never, retryAfterSeconds: 7 as never },
       { kind: "worker-unavailable", tenant: "tenant" as never },
       { kind: "capability-catalog-invalid", faults: [{ kind: "authority-missing", capability: "msgraph:a" }] },
+      { kind: "identity-config-invalid", faults: [{ kind: "identity-model-unknown", value: "per-tenant" }] },
       {
         kind: "run-authority-refused",
         refusal: { kind: "capability-unknown", capabilities: [{ nodeId: "a" as never, capability: "msgraph:x" }] },
