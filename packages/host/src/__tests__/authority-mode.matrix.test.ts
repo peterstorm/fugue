@@ -3,12 +3,13 @@
  *
  * The owner is `domain/capability-catalog.ts`: `authorityOf` over a
  * `CapabilityScope` that only the catalog mints, from a key of a parsed
- * `CapabilityCatalog`. These are the owner rows (Phase 1). The siblings join
+ * `CapabilityCatalog`. The owner rows landed in Phase 1; the siblings join
  * this file in the Wave that adds each one:
  *
- *   - the run-authority module: admission's access and the drift row (its
- *     admitted-authority check reports mode-changed for exactly the entries
- *     whose owner answer changed between two catalogs)
+ *   - the run-authority module (here): admission's access, the mint-path
+ *     route over it, and the drift row (its admitted-authority check reports
+ *     mode-changed, and resource-changed (IN-22), for exactly the entries whose
+ *     owner answer changed between two catalogs)
  *   - the capability-authority adapter: the mint path over a run the real
  *     admission admitted
  *   - `http/handlers/manifest.ts`: the published per-capability modes
@@ -25,7 +26,12 @@
 
 import { describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
-import { nodeId } from "@fuguejs/framework";
+import { dagId, nodeId } from "@fuguejs/framework";
+import type { AgentClientId } from "../domain/auth.js";
+import { brokeringOf, planAuthorityLegs } from "../domain/authority-legs.js";
+import { parseHostConfig } from "../domain/config.js";
+import { redactSecret } from "../domain/redacted-secret.js";
+import { accessOf, checkAdmittedAuthority, planRunAuthority, routeRequirement } from "../domain/run-authority.js";
 import {
   BUILT_IN_BROKERED_NAMESPACES,
   CAPABILITY_CATALOG,
@@ -40,10 +46,16 @@ import {
   resourceOf,
 } from "../domain/capability-catalog.js";
 import type {
+  AdmittedAccess,
+  AuthorityLegs,
   AuthorityMode,
   CapabilityCatalog,
   CapabilityResource,
+  EntraObjectId,
+  EntraTenantId,
   RawCapabilityRequirement,
+  RealmSubject,
+  RunAccess,
 } from "../domain/run-authority-contract.js";
 
 // ── Generated catalogs: delegated entries and catalogs omitting a built-in namespace ──
@@ -93,7 +105,7 @@ const expectClassified = (
     expect([name, classifyCapability(catalog, name).kind]).toEqual([name, kind]);
   }
   const requirements = requirementsOf(rows.map(([name]) => name));
-  expect(classifyCapabilities(catalog, requirements)).toEqual({
+  expect<unknown>(classifyCapabilities(catalog, requirements)).toEqual({
     ok: false,
     error: requirements.filter((_, i) => rows[i]![1] === "unknown"),
   });
@@ -349,6 +361,187 @@ describe("INV-2 owner: the one brokered-namespace rule", () => {
         for (const variant of [`${before}${builtIn.toUpperCase()}${after}:${op}`, `${before} ${builtIn}${after}:${op}`]) {
           expect(classifyCapability(catalog, variant)).toEqual({ kind: "unknown", capability: variant });
         }
+      }),
+    );
+  });
+});
+
+// ── Sibling rows: run-authority.ts (admission's access, the route, the drift check) ──
+
+const ISSUER = "https://kc.example.com/realms/fugue-platform";
+const TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
+const AGENT = "fugue-agent-0" as AgentClientId;
+const DAG = dagId("dag-0");
+
+/** A delegating topology, planned the way the host plans it: env strings through parseHostConfig, then planAuthorityLegs. */
+const LEGS: AuthorityLegs = (() => {
+  const config = parseHostConfig({
+    DAGS_REPO_URL: "https://example.com/dags.git",
+    REDIS_URL: "redis://localhost:6379",
+    ADMIN_TOKEN: "0123456789abcdef-admin-token",
+    ANTHROPIC_API_KEY: "sk-ant-test",
+    AGENT_CLIENT_MAP: JSON.stringify({ "dag-0": AGENT }),
+    ENTRA_TENANT_ID: TENANT,
+    ENTRA_AGENT_IDENTITIES: JSON.stringify({ [AGENT]: "a1a1a1a1-0000-4000-8000-000000000002" }),
+    ENTRA_IDENTITY_MODEL: "app-registration",
+    DELEGATED_CUSTODY_KEYS: JSON.stringify({ active: "k1", keys: { k1: Buffer.from(new Uint8Array(32).fill(3)).toString("base64") } }),
+    DELEGATED_CLIENT_APPS: "c0ffee00-1234-4abc-8def-0123456789ab",
+    DELEGATED_SCOPE: "access_agent",
+  });
+  if (!config.ok) throw new Error(`fixture config invalid: ${JSON.stringify(config.error)}`);
+  const legs = planAuthorityLegs(config.value, ISSUER);
+  if (!legs.ok) throw new Error(`fixture legs refused: ${JSON.stringify(legs.error)}`);
+  return legs.value;
+})();
+
+const USER = {
+  kind: "user",
+  sub: "realm-user-0" as RealmSubject,
+  azp: "fugue-portal",
+  entra: { oid: "0b0b0b0b-0000-4000-8000-000000000004" as EntraObjectId, tid: TENANT as EntraTenantId },
+} as const;
+
+/** Whether a generated catalog declares any of `names` delegated, read from the generated entries. */
+const declaresDelegated = (raw: RawCatalog, names: readonly string[]): boolean =>
+  names.some((name) => raw[name]?.authority === "delegated");
+
+/** The access the real admission (pass 1) admits for `names` under `raw`: a user run, presenting a token exactly when a mode is delegated. */
+const admittedAccess = (raw: RawCatalog, names: readonly string[]): RunAccess => {
+  const step = planRunAuthority({
+    dagId: DAG,
+    identity: USER,
+    agent: { kind: "mapped", agentClientId: AGENT },
+    requirements: requirementsOf(names),
+    brokering: brokeringOf(ISSUER, LEGS, parsed(raw)),
+    header: declaresDelegated(raw, names) ? { kind: "present", token: redactSecret("t") } : { kind: "absent" },
+  });
+  if (!step.ok) throw new Error(`expected admission: ${JSON.stringify(step.error)}`);
+  const access: AdmittedAccess = step.value.kind === "decided" ? step.value.plan.access : step.value.pending.access;
+  if (access.kind === "unbrokered") throw new Error("a brokered host admitted unbrokered access");
+  return access;
+};
+
+/** Every admitted entry of an access, by name. */
+const entriesOf = (access: RunAccess): ReadonlyMap<string, { readonly mode: AuthorityMode; readonly resource: CapabilityResource }> =>
+  new Map(
+    [...access.app, ...(access.kind === "delegating" ? access.delegated : [])].map(([name, entry]) => [
+      name,
+      { mode: entry.mode, resource: entry.capability.resource },
+    ]),
+  );
+
+describe("INV-2 sibling: run-start admission resolves every mode through the owner", () => {
+  it("admission's access holds every brokered requirement under the owner's mode, delegating exactly when the owner answers delegated for one", () => {
+    fc.assert(
+      fc.property(catalogOmittingArb, ({ raw }) => {
+        const catalog = parsed(raw);
+        const names = [...Object.keys(raw), "http", "mycorp:widget"];
+        const access = admittedAccess(raw, names);
+        const entries = entriesOf(access);
+        expect([...entries.keys()].sort()).toEqual(Object.keys(raw).sort());
+        for (const [name, entry] of Object.entries(raw)) {
+          const scope = catalog.get(name)!;
+          expect([name, entries.get(name)]).toEqual([name, { mode: authorityOf(scope), resource: resourceOf(scope) }]);
+          expect([name, entries.get(name)?.mode]).toEqual([name, entry.authority]);
+        }
+        expect(access.kind).toBe(Object.values(raw).some((e) => e.authority === "delegated") ? "delegating" : "app");
+        expect([...access.passThrough].sort()).toEqual(["http", "mycorp:widget"]);
+      }),
+    );
+  });
+
+  it("a requirement in a built-in namespace the catalog omits is refused capability-unknown at admission, never admitted or passed through", () => {
+    fc.assert(
+      fc.property(catalogOmittingArb, operationArb, ({ raw, omitted }, op) => {
+        const missing = `${omitted}:${op}`;
+        const requirements = requirementsOf([...Object.keys(raw), missing, "http"]);
+        const step = planRunAuthority({
+          dagId: DAG,
+          identity: USER,
+          agent: { kind: "mapped", agentClientId: AGENT },
+          requirements,
+          brokering: brokeringOf(ISSUER, LEGS, parsed(raw)),
+          header: { kind: "absent" },
+        });
+        expect(step).toEqual({ ok: false, error: { kind: "capability-unknown", capabilities: [requirements[Object.keys(raw).length]!] } });
+      }),
+    );
+  });
+
+  it("accessOf over the owner's classification keys each scope under the owner's mode", () => {
+    fc.assert(
+      fc.property(catalogArb, (raw) => {
+        const catalog = parsed(raw);
+        const classified = classifyCapabilities(catalog, requirementsOf(Object.keys(raw)));
+        if (!classified.ok) throw new Error("a catalog's own keys must classify brokered");
+        const entries = entriesOf(accessOf(classified.value));
+        for (const [name, entry] of Object.entries(raw)) {
+          expect([name, entries.get(name)?.mode]).toEqual([name, authorityOf(catalog.get(name)!)]);
+          expect([name, entries.get(name)?.mode]).toEqual([name, entry.authority]);
+        }
+      }),
+    );
+  });
+
+  it("routeRequirement routes each admitted capability by the mode the owner answered at admission, and refuses a brokered name outside the access", () => {
+    fc.assert(
+      fc.property(catalogOmittingArb, operationArb, ({ raw, omitted }, op) => {
+        const catalog = parsed(raw);
+        const access = admittedAccess(raw, Object.keys(raw));
+        const namespaces = brokeredNamespacesOf(catalog);
+        for (const [name, entry] of Object.entries(raw)) {
+          const route = routeRequirement(access, namespaces, name);
+          expect([name, route.kind]).toEqual([name, authorityOf(catalog.get(name)!)]);
+          expect([name, route.kind]).toEqual([name, entry.authority]);
+        }
+        expect(routeRequirement(access, namespaces, `${omitted}:${op}`)).toEqual({ kind: "refused-not-admitted", capability: `${omitted}:${op}` });
+        expect(routeRequirement(access, namespaces, "http")).toEqual({ kind: "pass-through" });
+      }),
+    );
+  });
+});
+
+describe("INV-2 sibling: the drift check reads every current mode through the owner (AD-12)", () => {
+  /** A generated catalog and a second one with the chosen entries' mode or resource flipped. */
+  const driftArb = catalogArb.chain((raw) =>
+    fc.record({
+      raw: fc.constant(raw),
+      flipped: fc.subarray(Object.keys(raw)),
+      field: fc.constantFrom("authority" as const, "resource" as const),
+    }),
+  );
+
+  const flip = (raw: RawCatalog, names: readonly string[], field: "authority" | "resource"): RawCatalog =>
+    Object.fromEntries(
+      Object.entries(raw).map(([name, entry]) => {
+        if (!names.includes(name)) return [name, entry];
+        return field === "authority"
+          ? [name, { ...entry, authority: entry.authority === "app" ? "delegated" : "app" }]
+          : [name, { ...entry, resource: entry.resource === "graph" ? "dynamics" : "graph" }];
+      }),
+    );
+
+  it("admitted under one catalog, a second flipping modes reports mode-changed for exactly the entries whose owner answer changed; resource-changed likewise (IN-22)", () => {
+    fc.assert(
+      fc.property(driftArb, ({ raw, flipped, field }) => {
+        const names = [...Object.keys(raw), "http"];
+        const access = admittedAccess(raw, names);
+        const before = parsed(raw);
+        const after = parsed(flip(raw, flipped, field));
+        const result = checkAdmittedAuthority(access, brokeringOf(ISSUER, LEGS, after), requirementsOf(names));
+        const changedModes = Object.keys(raw).filter((name) => authorityOf(after.get(name)!) !== authorityOf(before.get(name)!)).sort();
+        const changedResources = Object.keys(raw).filter((name) => resourceOf(after.get(name)!) !== resourceOf(before.get(name)!)).sort();
+        expect(field === "authority" ? changedModes : changedResources).toEqual([...flipped].sort());
+        const expected = [
+          ...changedModes.map((capability) => ({ capability, change: "mode-changed" })),
+          ...changedResources.map((capability) => ({
+            capability,
+            change: "resource-changed",
+            from: resourceOf(before.get(capability)!),
+            to: resourceOf(after.get(capability)!),
+          })),
+        ];
+        expect(result).toEqual(expected.length === 0 ? { ok: true, value: undefined } : { ok: false, error: { kind: "authority-changed", changes: expected as never } });
       }),
     );
   });

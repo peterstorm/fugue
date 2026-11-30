@@ -1,0 +1,586 @@
+/**
+ * Run authority (CT-1; AD-5, AD-9, AD-12, AD-13): the pure two-pass run-start
+ * planner and the run's access, the per-run mode resolution it admits.
+ *
+ * Pass 1 (planRunAuthority) classifies first and decides every refusal that
+ * needs no signature or claim check, in one total order:
+ *
+ *   capability-unknown → agent-client-unmapped →
+ *   delegated-capability-requires-user → delegated-token-unexpected →
+ *   delegation-unconfigured → delegated-token-required →
+ *   delegated-token-invalid{malformed}
+ *
+ * Only its verify-delegated step sends the shell to the signature check, and
+ * that step exists only with a wired directory, a mapped agent and no unknown
+ * capability. Pass 2 (admitDelegatedPresentation) then decides the signature,
+ * the claims (AD-7's order) and the binding, in that order, and builds the
+ * grant from the step's own token. Every pass-1 refusal outranks every pass-2
+ * one, as their types state.
+ *
+ * Two rules are read here and never re-derived:
+ *
+ *   - INV-2: every mode comes from authorityOf on a scope the catalog minted
+ *     (accessOf at admission, checkAdmittedAuthority at a resume slice); the
+ *     mint path reads the admitted access only, through routeRequirement.
+ *   - INV-5: every delegated audience comes from delegatedAudienceFor, through
+ *     the one expectation builder pass 1 and planReauthorization share.
+ *
+ * The run's access is built only here (accessOf, unbrokeredAccessOf and the
+ * run-store parser parseRunAccess) and keeps its three name sets disjoint:
+ * the app map, the delegated map and the names passed through. The run
+ * store's wire form of an authority is serializeRunAuthority's, read back only
+ * by parseRunAuthority, which refuses every record no admission could build.
+ *
+ * Brokering is the BrokeringNow brokeringOf built (IN-21), never re-derived
+ * from REALM_JWT_ISSUER or the leg keys. Pass 1 needs no mint decision: a dark
+ * mint leg is the mint path's authority-unconfigured, so none is read here.
+ */
+
+import { err, ok, runtimeNodeInventory, type DagDef, type Result, type RunId } from "@fuguejs/framework";
+import { match } from "ts-pattern";
+import { z } from "zod";
+import type { AgentClientId } from "./auth.js";
+import { delegatedAudienceFor, delegationOf } from "./authority-legs.js";
+import {
+  admittedCapabilityOf,
+  authorityOf,
+  classifyCapabilities,
+  classifyCapability,
+  inBrokeredNamespace,
+  resourceOf,
+  type CapabilityClass,
+} from "./capability-catalog.js";
+import type { AgentUnmapped } from "./delegated-custody-contract.js";
+import { parseDelegationWindow, reauthorizationOpen } from "./delegated-custody.js";
+import { parseEntraObjectId, parseEntraTenantId } from "./entra-guid.js";
+import { validateEntraUserTokenClaims } from "./entra-user-token.js";
+import type {
+  AccessEntry,
+  AccessOfFn,
+  AdmissionStep,
+  AdmitDelegatedPresentationFn,
+  AdmittedAccess,
+  AdmittedCapability,
+  AdmittedRun,
+  AppAccess,
+  AuthorityChange,
+  AuthorityMode,
+  BindDelegatedPrincipalFn,
+  BoundAuthority,
+  BrokeredNamespaces,
+  BrokeringNow,
+  CapabilityRequirement,
+  CapabilityScope,
+  CheckAdmittedAuthorityFn,
+  DelegatedHeader,
+  DelegatedTokenExpectation,
+  DelegatingAccess,
+  DelegatingEntraLeg,
+  EntraLeg,
+  ExecutesAsOfFn,
+  Initiator,
+  NonEmptyArray,
+  NonEmptyReadonlyMap,
+  OriginOfFn,
+  ParseRunAccessFn,
+  PendingPlan,
+  PlanReauthorizationFn,
+  PlanRefusal,
+  PlanRunAuthorityFn,
+  RawCapabilityRequirement,
+  RealmSubject,
+  RedactedSecret,
+  RequirementRoute,
+  RouteRequirementFn,
+  RunAccess,
+  RunAuthority,
+  RunAuthorityIdentity,
+  RunAuthorityInput,
+  UnbrokeredAccess,
+  UnbrokeredAccessOfFn,
+  UserDelegatedAuthority,
+  VerifiedDelegationGrant,
+  VerifyDelegatedStep,
+} from "./run-authority-contract.js";
+
+// ── Small shared pieces ──────────────────────────────────────────────────────
+
+/** `xs`, which its caller's type proves non-empty; an empty one is a defect. */
+const atLeastOne = <T>(xs: readonly T[]): NonEmptyArray<T> => {
+  const [first, ...rest] = xs;
+  if (first === undefined) throw new Error("invariant: a list its type proves non-empty is empty");
+  return [first, ...rest];
+};
+
+/** Code-unit order: the same on every host, unlike a locale comparison. */
+const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+const sortedNames = (entries: ReadonlyMap<string, unknown>): string[] => [...entries.keys()].sort(byCodeUnit);
+
+/** The human who started a user-origin run: attribution only, never authority. */
+const initiatorOf = (identity: Extract<RunAuthorityIdentity, { readonly kind: "user" }>): Initiator => ({
+  realmSub: identity.sub,
+  entra: identity.entra,
+});
+
+// ── The run's access (built and read only here) ──────────────────────────────
+
+type AppEntries = ReadonlyMap<string, AccessEntry<"app">>;
+type DelegatedEntries = ReadonlyMap<string, AccessEntry<"delegated">>;
+
+/**
+ * The one RunAccess constructor: delegating iff a delegated entry exists, so
+ * the delegated map of a delegating access is never empty. Its callers keep
+ * the three name sets disjoint.
+ */
+const runAccessOf = (app: AppEntries, delegated: DelegatedEntries, passThrough: ReadonlySet<string>): RunAccess =>
+  delegated.size === 0
+    ? ({ kind: "app", app, passThrough } as RunAccess)
+    : ({ kind: "delegating", delegated: delegated as NonEmptyReadonlyMap<string, AccessEntry<"delegated">>, app, passThrough } as RunAccess);
+
+/** The entries of every requirement whose scope the owner answers `mode` for, keyed by name. */
+const entriesUnder = <M extends AuthorityMode>(
+  requirements: readonly CapabilityRequirement[],
+  mode: M,
+): ReadonlyMap<string, AccessEntry<M>> =>
+  new Map(
+    requirements
+      .filter(({ scope }) => authorityOf(scope) === mode)
+      .map(({ scope }) => [scope.name, { mode, capability: admittedCapabilityOf(scope) }] as const),
+  );
+
+/** Pass 1's per-run mode resolution: each brokered name once, under authorityOf's mode (INV-2), beside the names passed through. */
+const resolvedAccess = (requirements: readonly CapabilityRequirement[], passThrough: ReadonlySet<string>): RunAccess =>
+  runAccessOf(entriesUnder(requirements, "app"), entriesUnder(requirements, "delegated"), passThrough);
+
+/** Pass 1's per-run mode resolution, passing nothing through. */
+export const accessOf: AccessOfFn = (requirements) => resolvedAccess(requirements, new Set());
+
+/** An unbrokered host brokers nothing: every requirement name passes through. */
+export const unbrokeredAccessOf: UnbrokeredAccessOfFn = (requirements) =>
+  unbrokeredAccessWith(new Set(requirements.map(({ capability }) => capability)));
+
+/** The one UnbrokeredAccess constructor. */
+const unbrokeredAccessWith = (passThrough: ReadonlySet<string>): UnbrokeredAccess =>
+  ({ kind: "unbrokered", passThrough }) as UnbrokeredAccess;
+
+/** The names of `requirements` the owner's classification did not hand a scope: the not-brokered ones. */
+const notBrokeredNames = (
+  requirements: readonly RawCapabilityRequirement[],
+  brokered: readonly CapabilityRequirement[],
+): ReadonlySet<string> => {
+  const scoped = new Set(brokered.map(({ scope }) => scope.name));
+  return new Set(requirements.map(({ capability }) => capability).filter((name) => !scoped.has(name)));
+};
+
+/** The admitted entry for `name`, under either mode, or undefined when the access does not hold it. */
+const admittedEntryOf = (access: AdmittedAccess, name: string): AccessEntry<AuthorityMode> | undefined => {
+  if (access.kind === "unbrokered") return undefined;
+  return access.app.get(name) ?? (access.kind === "delegating" ? access.delegated.get(name) : undefined);
+};
+
+// ── The delegated-token expectation (INV-5) ──────────────────────────────────
+
+/**
+ * The one builder of a DelegatedTokenExpectation, shared by pass 1 and
+ * planReauthorization: the audience from delegatedAudienceFor (INV-5), the
+ * clients and scope from the wired delegation leg (D4).
+ */
+const expectationFor = (leg: DelegatingEntraLeg, agent: AgentClientId): Result<DelegatedTokenExpectation, AgentUnmapped> => {
+  const audience = delegatedAudienceFor(leg.directory, agent);
+  if (!audience.ok) return audience;
+  const { clients, scope } = leg.delegation;
+  return ok({ tenant: leg.directory.tenant, audience: audience.value, clients, scope } as DelegatedTokenExpectation);
+};
+
+type MalformedHeader = { readonly kind: "delegated-token-invalid"; readonly reason: "malformed" };
+
+/** The token a run needing delegation presents: `required` when absent, malformed when unparseable. */
+const presentedToken = <R>(header: DelegatedHeader, required: R): Result<RedactedSecret, R | MalformedHeader> =>
+  match<DelegatedHeader, Result<RedactedSecret, R | MalformedHeader>>(header)
+    .with({ kind: "absent" }, () => err(required))
+    .with({ kind: "malformed" }, () => err({ kind: "delegated-token-invalid", reason: "malformed" }))
+    .with({ kind: "present" }, ({ token }) => ok(token))
+    .exhaustive();
+
+/** The one step the signature check takes, from pass 1 or re-authorization alike. */
+const verifyStepOf = (
+  token: RedactedSecret,
+  expect: DelegatedTokenExpectation,
+  pending: VerifyDelegatedStep["pending"],
+): VerifyDelegatedStep => ({ kind: "verify-delegated", token, expect, pending });
+
+// ── Pass 1 ───────────────────────────────────────────────────────────────────
+
+type Planned = Result<AdmissionStep, PlanRefusal>;
+type DecidedPlan = Extract<AdmissionStep, { readonly kind: "decided" }>["plan"];
+
+const decided = (plan: DecidedPlan): Planned => ok({ kind: "decided", plan });
+
+/** A run needing no delegation: decided, or refused for carrying a delegated token anyway (FR-036). */
+const decideWithoutDelegation = (header: DelegatedHeader, plan: DecidedPlan): Planned =>
+  header.kind === "absent" ? decided(plan) : err({ kind: "delegated-token-unexpected" });
+
+/** An unbrokered host (FR-018): no catalog, no agent, every requirement passed through. */
+const planUnbrokered = ({ identity, requirements, header }: RunAuthorityInput): Planned =>
+  decideWithoutDelegation(header, {
+    kind: "unbrokered",
+    principal: identity.kind === "user" ? { kind: "user", initiator: initiatorOf(identity) } : { kind: "agent" },
+    access: unbrokeredAccessOf(requirements),
+  });
+
+/** An app-only run acts as the agent, attributed to its initiator when a user started it (FR-020). */
+const planApp = ({ identity, header }: RunAuthorityInput, agentClientId: AgentClientId, access: AppAccess): Planned =>
+  decideWithoutDelegation(
+    header,
+    identity.kind === "user"
+      ? { kind: "user-app", agentClientId, initiator: initiatorOf(identity), access }
+      : { kind: "agent", agentClientId, access },
+  );
+
+/** A run whose access delegates: only a user, only over a wired delegation leg, only with a token to verify. */
+const planDelegating = (input: RunAuthorityInput, entra: EntraLeg, agentClientId: AgentClientId, access: DelegatingAccess): Planned => {
+  const { identity, header, dagId } = input;
+  const delegated = atLeastOne(input.requirements.filter(({ capability }) => access.delegated.has(capability)));
+  if (identity.kind !== "user") return err({ kind: "delegated-capability-requires-user", ...delegated[0] });
+  const delegation = delegationOf(entra);
+  if (delegation.kind === "unavailable") return err({ kind: "delegation-unconfigured", missing: delegation.missing });
+  const expect = expectationFor(delegation.leg, agentClientId);
+  if (!expect.ok) return err({ kind: "agent-client-unmapped", dagId });
+  const token = presentedToken(header, { kind: "delegated-token-required", requirements: delegated, audience: expect.value.audience } as const);
+  if (!token.ok) return token;
+  return ok(verifyStepOf(token.value, expect.value, { agentClientId, initiator: initiatorOf(identity), access }));
+};
+
+/** A brokered host: classify first (capability-unknown outranks all), then the agent, then the access decides. */
+const planBrokered = (input: RunAuthorityInput, brokering: Extract<BrokeringNow, { readonly kind: "brokered" }>): Planned => {
+  const classified = classifyCapabilities(brokering.catalog, input.requirements);
+  if (!classified.ok) return err({ kind: "capability-unknown", capabilities: classified.error });
+  if (input.agent.kind === "unmapped") return err({ kind: "agent-client-unmapped", dagId: input.dagId });
+  const { agentClientId } = input.agent;
+  const access = resolvedAccess(classified.value, notBrokeredNames(input.requirements, classified.value));
+  return access.kind === "app"
+    ? planApp(input, agentClientId, access)
+    : planDelegating(input, brokering.entra, agentClientId, access);
+};
+
+/** Pass 1 (AD-5), pure and total: every static refusal, or the decided plan, or the one verify step. */
+export const planRunAuthority: PlanRunAuthorityFn = (input) =>
+  input.brokering.kind === "unbrokered" ? planUnbrokered(input) : planBrokered(input, input.brokering);
+
+// ── Pass 2 ───────────────────────────────────────────────────────────────────
+
+/** FR-009: the same person iff the realm token's Entra oid and tid equal the verified token's. */
+export const bindDelegatedPrincipal: BindDelegatedPrincipalFn = (realm, verified) => {
+  if (verified.principal.oid !== realm.oid) return err({ kind: "identity-binding-mismatch", field: "oid" });
+  if (verified.principal.tid !== realm.tid) return err({ kind: "identity-binding-mismatch", field: "tid" });
+  return ok(realm);
+};
+
+/** Pass 2 (AD-5), pure: the signature outcome, the claims in AD-7's order, then the binding. */
+export const admitDelegatedPresentation: AdmitDelegatedPresentationFn = (step, presentation, nowMs) => {
+  if (presentation.kind === "signature-rejected") return err({ kind: "delegated-token-invalid", reason: presentation.reason });
+  const claims = validateEntraUserTokenClaims(presentation.claims, step.expect, nowMs);
+  if (!claims.ok) return claims;
+  const bound = bindDelegatedPrincipal(step.pending.initiator.entra, claims.value);
+  if (!bound.ok) return bound;
+  const grant = { token: step.token, claims: claims.value } as VerifiedDelegationGrant;
+  return ok({ kind: "user-delegated-pending", ...step.pending, grant });
+};
+
+// ── Binding a run id ─────────────────────────────────────────────────────────
+
+/** An admitted run split by its plan: a decided plan is its own authority, a pending one awaits establishment. */
+export type AdmissionBinding =
+  | { readonly kind: "bound"; readonly bound: BoundAuthority<Exclude<RunAuthority, { readonly kind: "user-delegated" }>> }
+  | { readonly kind: "pending"; readonly admitted: AdmittedRun<PendingPlan> };
+
+/** IN-6: the record's authority, bound to the record's own run id where it is used. */
+export const boundAuthorityOf = <A extends RunAuthority>(record: {
+  readonly runId: RunId;
+  readonly authority: A;
+}): BoundAuthority<A> => ({ runId: record.runId, authority: record.authority }) as BoundAuthority<A>;
+
+/** The lifecycle's one split of an admitted run. */
+export const bindAdmission = (admitted: AdmittedRun): AdmissionBinding => {
+  const { plan, runId } = admitted;
+  // The plan just read as pending is the admitted run's own plan: the narrowing the brand cannot carry.
+  if (plan.kind === "user-delegated-pending") return { kind: "pending", admitted: admitted as AdmittedRun<PendingPlan> };
+  return { kind: "bound", bound: boundAuthorityOf({ runId, authority: plan }) };
+};
+
+/** An awaiting record's one narrowing: Err is a corrupt record, never a cast. */
+export const delegatedBoundOf = (record: {
+  readonly runId: RunId;
+  readonly authority: RunAuthority;
+}): Result<BoundAuthority<UserDelegatedAuthority>, { readonly kind: "record-not-delegated" }> => {
+  const { runId, authority } = record;
+  return authority.kind === "user-delegated" ? ok(boundAuthorityOf({ runId, authority })) : err({ kind: "record-not-delegated" });
+};
+
+// ── Execution views ──────────────────────────────────────────────────────────
+
+/** The only RunAuthority → InvocationOrigin derivation (CT-4). */
+export const originOf: OriginOfFn = (run) =>
+  run.kind === "agent"
+    ? { kind: "agent", agentClientId: run.agentClientId }
+    : { kind: "user", sub: run.initiator.realmSub, agentClientId: run.agentClientId };
+
+/** AD-9: who a run acts as, per capability; delegating exactly when the access is. */
+export const executesAsOf: ExecutesAsOfFn = (authority) => {
+  if (authority.kind === "unbrokered") return { kind: "unbrokered" };
+  const agent = authority.agentClientId;
+  const asAgent = sortedNames(authority.access.app);
+  if (authority.kind !== "user-delegated") return { kind: "app", agent, asAgent };
+  const capabilities = atLeastOne(sortedNames(authority.access.delegated));
+  return { kind: "delegating", agent, asAgent, onBehalfOf: { initiator: authority.initiator, capabilities } };
+};
+
+/** The runtime inventory's requirements, as it gives them: outer nodes, then each map's children. */
+export const requirementsOf = (dag: Pick<DagDef, "nodes">): readonly RawCapabilityRequirement[] =>
+  runtimeNodeInventory(dag).nodes.flatMap((node) => node.requires.map((capability): RawCapabilityRequirement => ({ nodeId: node.id, capability })));
+
+// ── The mint path's routing ──────────────────────────────────────────────────
+
+function route(access: AppAccess, brokered: BrokeredNamespaces, name: string): Exclude<RequirementRoute, { readonly kind: "delegated" }>;
+function route(access: RunAccess, brokered: BrokeredNamespaces, name: string): RequirementRoute;
+function route(access: RunAccess, brokered: BrokeredNamespaces, name: string): RequirementRoute {
+  const entry = admittedEntryOf(access, name);
+  if (entry !== undefined) return { kind: entry.mode, capability: entry.capability };
+  return inBrokeredNamespace(brokered, name) ? { kind: "refused-not-admitted", capability: name } : { kind: "pass-through" };
+}
+
+/** The mint path's one routing rule: by the admitted access only, failing closed on a brokered name it lacks (NFR-010). */
+export const routeRequirement: RouteRequirementFn = route;
+
+// ── The resume-slice drift check (AD-12, IN-22) ──────────────────────────────
+
+const NOT_BROKERED: CapabilityClass = { kind: "not-brokered" };
+
+/** How `name` classifies under the boot brokering state: nothing classifies brokered on an unbrokered host. */
+const classifiedNow = (now: BrokeringNow, name: string): CapabilityClass =>
+  now.kind === "unbrokered" ? NOT_BROKERED : classifyCapability(now.catalog, name);
+
+/** An admitted entry against the boot catalog's scope: its mode through authorityOf, its resource through resourceOf. */
+const driftOf = (name: string, entry: AccessEntry<AuthorityMode>, scope: CapabilityScope): readonly AuthorityChange[] => {
+  const from = entry.capability.resource;
+  const to = resourceOf(scope);
+  return [
+    ...(authorityOf(scope) === entry.mode ? [] : [{ capability: name, change: "mode-changed" } as const]),
+    ...(to === from ? [] : [{ capability: name, change: "resource-changed", from, to } as const]),
+  ];
+};
+
+/** What changed for one current requirement name; a name neither admitted nor passed through is routeRequirement's. */
+const changesOf = (access: AdmittedAccess, now: BrokeringNow, name: string): readonly AuthorityChange[] => {
+  const current = classifiedNow(now, name);
+  const entry = admittedEntryOf(access, name);
+  if (entry !== undefined) {
+    return current.kind === "brokered" ? driftOf(name, entry, current.scope) : [{ capability: name, change: "removed" }];
+  }
+  return access.passThrough.has(name) && current.kind !== "not-brokered" ? [{ capability: name, change: "newly-brokered" }] : [];
+};
+
+/** AD-12: Ok iff every current requirement classifies under `now` as it was admitted; changes sorted by capability. */
+export const checkAdmittedAuthority: CheckAdmittedAuthorityFn = (access, now, requirements) => {
+  const names = [...new Set(requirements.map(({ capability }) => capability))].sort(byCodeUnit);
+  const [first, ...rest] = names.flatMap((name) => changesOf(access, now, name));
+  return first === undefined ? ok(undefined) : err({ kind: "authority-changed", changes: [first, ...rest] });
+};
+
+// ── Re-authorization (AD-13) ─────────────────────────────────────────────────
+
+/** The recorded initiator must present again: a user, with the same Entra oid and tid. */
+const initiatorMismatchOf = (initiator: Initiator, identity: RunAuthorityIdentity): "identity" | "oid" | "tid" | undefined => {
+  if (identity.kind !== "user") return "identity";
+  if (identity.entra.oid !== initiator.entra.oid) return "oid";
+  return identity.entra.tid === initiator.entra.tid ? undefined : "tid";
+};
+
+/** AD-13, pure: every refusal before any JWKS egress, else pass 1's expectation for the recorded agent. */
+export const planReauthorization: PlanReauthorizationFn = (bound, identity, header, legs, nowMs) => {
+  const { agentClientId, initiator, access, delegation: window } = bound.authority;
+  const mismatch = initiatorMismatchOf(initiator, identity);
+  if (mismatch !== undefined) return err({ kind: "reauthorization-initiator-mismatch", field: mismatch });
+  if (!reauthorizationOpen(window, nowMs)) return err({ kind: "reauthorization-window-closed" });
+  const delegation = delegationOf(legs.entra);
+  if (delegation.kind === "unavailable") return err({ kind: "delegation-unconfigured", missing: delegation.missing });
+  const expect = expectationFor(delegation.leg, agentClientId);
+  if (!expect.ok) return err({ kind: "reauthorization-agent-unmapped" });
+  const token = presentedToken(header, { kind: "reauthorization-token-required", audience: expect.value.audience } as const);
+  if (!token.ok) return token;
+  return ok({ kind: "verify", step: verifyStepOf(token.value, expect.value, { agentClientId, initiator, access }) });
+};
+
+// ── The run-store boundary: wire form and parsers ────────────────────────────
+
+const capabilityWireSchema = z.strictObject({ name: z.string(), resource: z.enum(["graph", "dynamics"]) });
+
+const entryWireSchema = <M extends AuthorityMode>(mode: M) =>
+  z.tuple([z.string(), z.strictObject({ mode: z.literal(mode), capability: capabilityWireSchema })]);
+
+const appEntriesSchema = z.array(entryWireSchema("app"));
+const delegatedEntriesSchema = z.array(entryWireSchema("delegated"));
+const passThroughSchema = z.array(z.string());
+
+const accessWireSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("unbrokered"), passThrough: passThroughSchema }),
+  z.strictObject({ kind: z.literal("app"), app: appEntriesSchema, passThrough: passThroughSchema }),
+  z.strictObject({ kind: z.literal("delegating"), app: appEntriesSchema, delegated: delegatedEntriesSchema.min(1), passThrough: passThroughSchema }),
+]);
+
+/** A run's access as the run store holds it: entries as [name, entry] pairs, names as arrays. */
+export type RunAccessWire = z.input<typeof accessWireSchema>;
+type AccessWire = z.output<typeof accessWireSchema>;
+type EntryWire<M extends AuthorityMode> = z.output<ReturnType<typeof entryWireSchema<M>>>;
+
+const entriesWireOf = <M extends AuthorityMode>(entries: ReadonlyMap<string, AccessEntry<M>>): EntryWire<M>[] =>
+  [...entries].map(([name, { mode, capability }]) => [name, { mode, capability: { name: capability.name, resource: capability.resource } }]);
+
+/** The run store's form of an access; parseRunAccess reads it back. */
+export const serializeRunAccess = (access: AdmittedAccess): RunAccessWire => {
+  const passThrough = [...access.passThrough];
+  if (access.kind === "unbrokered") return { kind: "unbrokered", passThrough };
+  const app = entriesWireOf(access.app);
+  return access.kind === "app"
+    ? { kind: "app", app, passThrough }
+    : { kind: "delegating", app, delegated: entriesWireOf(access.delegated), passThrough };
+};
+
+/** IN-4 and AD-12: every entry keyed by its own capability's name, and no name twice, in or across maps. */
+const isConsistent = (wire: AccessWire): boolean => {
+  const keyed = wire.kind === "unbrokered" ? [] : [...wire.app, ...(wire.kind === "delegating" ? wire.delegated : [])];
+  const names = [...keyed.map(([name]) => name), ...wire.passThrough];
+  return new Set(names).size === names.length && keyed.every(([name, entry]) => entry.capability.name === name);
+};
+
+/** The parser's builder of AdmittedCapability, beside admittedCapabilityOf: a name and a resource it read. */
+const entriesFromWire = <M extends AuthorityMode>(entries: readonly EntryWire<M>[]): ReadonlyMap<string, AccessEntry<M>> =>
+  new Map(entries.map(([name, { mode, capability }]) => [name, { mode, capability: capability as AdmittedCapability }] as const));
+
+/** The run-store boundary: a duplicate name, an empty delegated map, a key unequal to its capability, an unknown mode or resource → Err. */
+export const parseRunAccess: ParseRunAccessFn = (raw) => {
+  const parsed = accessWireSchema.safeParse(raw);
+  if (!parsed.success || !isConsistent(parsed.data)) return err("access-corrupt");
+  const wire = parsed.data;
+  const passThrough = new Set(wire.passThrough);
+  if (wire.kind === "unbrokered") return ok(unbrokeredAccessWith(passThrough));
+  const delegated = wire.kind === "delegating" ? entriesFromWire(wire.delegated) : new Map<string, AccessEntry<"delegated">>();
+  return ok(runAccessOf(entriesFromWire(wire.app), delegated, passThrough));
+};
+
+const initiatorWireSchema = z.strictObject({
+  realmSub: z.string().min(1),
+  entra: z.strictObject({ oid: z.string(), tid: z.string() }),
+});
+
+const authorityWireSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("unbrokered"),
+    principal: z.discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("agent") }),
+      z.strictObject({ kind: z.literal("user"), initiator: initiatorWireSchema }),
+    ]),
+    access: z.unknown(),
+  }),
+  z.strictObject({ kind: z.literal("agent"), agentClientId: z.string().min(1), access: z.unknown() }),
+  z.strictObject({ kind: z.literal("user-app"), agentClientId: z.string().min(1), initiator: initiatorWireSchema, access: z.unknown() }),
+  z.strictObject({
+    kind: z.literal("user-delegated"),
+    agentClientId: z.string().min(1),
+    initiator: initiatorWireSchema,
+    access: z.unknown(),
+    delegation: z.unknown(),
+  }),
+]);
+
+/** A run's authority as the run store holds it; parseRunAuthority reads it back. */
+export type RunAuthorityWire = z.input<typeof authorityWireSchema>;
+type AuthorityWire = z.output<typeof authorityWireSchema>;
+type InitiatorWire = z.output<typeof initiatorWireSchema>;
+
+const initiatorWireOf = ({ realmSub, entra }: Initiator): InitiatorWire => ({ realmSub, entra: { oid: entra.oid, tid: entra.tid } });
+
+/** The run store's form of an authority; parseRunAuthority reads it back. */
+export const serializeRunAuthority = (authority: RunAuthority): RunAuthorityWire => {
+  const access = serializeRunAccess(authority.access);
+  return match<RunAuthority, RunAuthorityWire>(authority)
+    .with({ kind: "unbrokered" }, ({ principal }) => ({
+      kind: "unbrokered",
+      principal: principal.kind === "user" ? { kind: "user", initiator: initiatorWireOf(principal.initiator) } : { kind: "agent" },
+      access,
+    }))
+    .with({ kind: "agent" }, ({ agentClientId }) => ({ kind: "agent", agentClientId, access }))
+    .with({ kind: "user-app" }, ({ agentClientId, initiator }) => ({ kind: "user-app", agentClientId, initiator: initiatorWireOf(initiator), access }))
+    .with({ kind: "user-delegated" }, ({ agentClientId, initiator, delegation }) => ({
+      kind: "user-delegated",
+      agentClientId,
+      initiator: initiatorWireOf(initiator),
+      access,
+      delegation: { runDeadlineMs: delegation.runDeadlineMs, custodyExpiresAtMs: delegation.custodyExpiresAtMs },
+    }))
+    .exhaustive();
+};
+
+type AuthorityCorrupt = "authority-corrupt";
+const CORRUPT: Result<never, AuthorityCorrupt> = err("authority-corrupt");
+
+/**
+ * A persisted initiator: its Entra ids through their one parser. The realm
+ * subject was verified when the run was admitted; this record is the run's
+ * own, so it is re-narrowed here, at the store boundary, never re-verified.
+ */
+const initiatorFromWire = ({ realmSub, entra }: InitiatorWire): Result<Initiator, AuthorityCorrupt> => {
+  const oid = parseEntraObjectId(entra.oid);
+  const tid = parseEntraTenantId(entra.tid);
+  return oid.ok && tid.ok ? ok({ realmSub: realmSub as RealmSubject, entra: { oid: oid.value, tid: tid.value } }) : CORRUPT;
+};
+
+/** The agent client the run was admitted under, minted by agentClientIdForDag at admission and re-narrowed here. */
+const agentClientIdFromWire = (agentClientId: string): AgentClientId => agentClientId as AgentClientId;
+
+const unbrokeredFromWire = (wire: Extract<AuthorityWire, { readonly kind: "unbrokered" }>, access: AdmittedAccess): Result<RunAuthority, AuthorityCorrupt> => {
+  if (access.kind !== "unbrokered") return CORRUPT;
+  if (wire.principal.kind === "agent") return ok({ kind: "unbrokered", principal: { kind: "agent" }, access });
+  const initiator = initiatorFromWire(wire.principal.initiator);
+  return initiator.ok ? ok({ kind: "unbrokered", principal: { kind: "user", initiator: initiator.value }, access }) : initiator;
+};
+
+const userAppFromWire = (wire: Extract<AuthorityWire, { readonly kind: "user-app" }>, access: AdmittedAccess): Result<RunAuthority, AuthorityCorrupt> => {
+  if (access.kind !== "app") return CORRUPT;
+  const initiator = initiatorFromWire(wire.initiator);
+  return initiator.ok
+    ? ok({ kind: "user-app", agentClientId: agentClientIdFromWire(wire.agentClientId), initiator: initiator.value, access })
+    : initiator;
+};
+
+const userDelegatedFromWire = (
+  wire: Extract<AuthorityWire, { readonly kind: "user-delegated" }>,
+  access: AdmittedAccess,
+): Result<RunAuthority, AuthorityCorrupt> => {
+  if (access.kind !== "delegating") return CORRUPT;
+  const initiator = initiatorFromWire(wire.initiator);
+  const delegation = parseDelegationWindow(wire.delegation);
+  if (!initiator.ok || !delegation.ok) return CORRUPT;
+  const agentClientId = agentClientIdFromWire(wire.agentClientId);
+  return ok({ kind: "user-delegated", agentClientId, initiator: initiator.value, access, delegation: delegation.value });
+};
+
+/** Each authority kind over exactly its access kind: no agent over delegating access, no unbrokered over a RunAccess. */
+const authorityFromWire = (wire: AuthorityWire, access: AdmittedAccess): Result<RunAuthority, AuthorityCorrupt> =>
+  match<AuthorityWire, Result<RunAuthority, AuthorityCorrupt>>(wire)
+    .with({ kind: "unbrokered" }, (w) => unbrokeredFromWire(w, access))
+    .with({ kind: "agent" }, (w) =>
+      access.kind === "app" ? ok({ kind: "agent", agentClientId: agentClientIdFromWire(w.agentClientId), access }) : CORRUPT,
+    )
+    .with({ kind: "user-app" }, (w) => userAppFromWire(w, access))
+    .with({ kind: "user-delegated" }, (w) => userDelegatedFromWire(w, access))
+    .exhaustive();
+
+/** The run store's one parser of a run's authority: refuses every record no admission could build. */
+export const parseRunAuthority = (raw: unknown): Result<RunAuthority, AuthorityCorrupt> => {
+  const wire = authorityWireSchema.safeParse(raw);
+  if (!wire.success) return CORRUPT;
+  const access = parseRunAccess(wire.data.access);
+  return access.ok ? authorityFromWire(wire.data, access.value) : CORRUPT;
+};

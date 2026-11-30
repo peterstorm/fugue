@@ -13,8 +13,9 @@
  * through `parseHostConfig`, then `planAuthorityLegs`. So every row reads the
  * directory the host would boot with, never a hand-assembled one.
  *
- * Owner rows (Phase 2). The sibling entry points join in the Waves that add
- * them: the run-authority planner (pass 1's expectation), the manifest
+ * Owner rows (Phase 2), then the sibling entry points in the Waves that add
+ * them: the run-authority planner (here: pass 1's expectation driven through
+ * pass 2, and re-authorization's shared expectation), then the manifest
  * handler, the run-authority wiring's delegated audience, the HITL service's
  * awaiting view and the runs handler's awaiting block.
  */
@@ -32,8 +33,26 @@ import {
   unbrokeredIdentityWarning,
   unwiredLegsWarning,
 } from "../domain/authority-legs.js";
+import { dagId, nodeId, runId } from "@fuguejs/framework";
 import type { AgentClientId } from "../domain/auth.js";
-import type { AuthorityLegs, EntraDirectory } from "../domain/run-authority-contract.js";
+import { openDelegationWindow, parseCustodySeconds } from "../domain/delegated-custody.js";
+import { durationOfSeconds, epochMsOf } from "../domain/duration.js";
+import { issuerFor } from "../domain/entra-user-token.js";
+import { redactSecret } from "../domain/redacted-secret.js";
+import { admitDelegatedPresentation, boundAuthorityOf, planReauthorization, planRunAuthority } from "../domain/run-authority.js";
+import type {
+  AgentMapping,
+  AuthorityLegs,
+  DelegatedHeader,
+  DelegatedPresentation,
+  EntraDirectory,
+  EntraObjectId,
+  EntraTenantId,
+  RealmSubject,
+  RunAuthorityIdentity,
+  RunAuthorityInput,
+  VerifyDelegatedStep,
+} from "../domain/run-authority-contract.js";
 
 const ISSUER = "https://kc.example.com/realms/fugue-platform";
 const TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
@@ -322,5 +341,150 @@ describe("INV-5: the directory the owner reads is the one the boot legs carry", 
     const legs = legsOf({ ...BASE_ENV, ENTRA_TENANT_ID: TENANT });
     expect(legs.entra.kind).toBe("dark");
     expect(delegationOf(legs.entra)).toEqual({ kind: "unavailable", missing: ["ENTRA_AGENT_IDENTITIES"] });
+  });
+});
+
+// ── Sibling rows: run-authority.ts (pass 1 builds the expectation, re-authorization shares it) ──
+
+describe("INV-5 sibling: run-start admission verifies against the owner's audience", () => {
+  const DELEGATION_KEYS = {
+    DELEGATED_CUSTODY_KEYS: CUSTODY_KEYS,
+    DELEGATED_CLIENT_APPS: "c0ffee00-1234-4abc-8def-0123456789ab",
+    DELEGATED_SCOPE: "access_agent",
+  };
+  const CLIENT = "c0ffee00-1234-4abc-8def-0123456789ab";
+  const FILES_READ = "msgraph:files.read";
+  const DAG = dagId("dag-under-test");
+  const NOW_SEC = 1_800_000_000;
+  const NOW = epochMsOf(NOW_SEC * 1000);
+  const USER_OID = "0b0b0b0b-0000-4000-8000-000000000004";
+  const USER: RunAuthorityIdentity = {
+    kind: "user",
+    sub: "realm-user-0" as RealmSubject,
+    azp: "fugue-portal",
+    entra: { oid: USER_OID as EntraObjectId, tid: TENANT as EntraTenantId },
+  };
+  const delegatingCatalog = (() => {
+    const loaded = loadCapabilityCatalog({ [FILES_READ]: { authority: "delegated", resource: "graph" } });
+    if (!loaded.ok) throw new Error("delegated test catalog must parse");
+    return loaded.value;
+  })();
+
+  const delegatingLegsOf = (d: GeneratedDirectory): AuthorityLegs => legsOf(envOf(d, DELEGATION_KEYS));
+
+  const inputFor = (legs: AuthorityLegs, mapping: AgentMapping, header: DelegatedHeader): RunAuthorityInput => ({
+    dagId: DAG,
+    identity: USER,
+    agent: mapping,
+    requirements: [{ nodeId: nodeId("read"), capability: FILES_READ }],
+    brokering: brokeringOf(ISSUER, legs, delegatingCatalog),
+    header,
+  });
+
+  const mapped = (id: string): AgentMapping => ({ kind: "mapped", agentClientId: agent(id) });
+
+  /** pass 1 for a mapped agent presenting a token: the verify step (or a test failure). */
+  const verifyStepOf = (legs: AuthorityLegs, id: string): VerifyDelegatedStep => {
+    const step = planRunAuthority(inputFor(legs, mapped(id), { kind: "present", token: redactSecret("t") }));
+    if (!step.ok || step.value.kind !== "verify-delegated") throw new Error(`expected a verify step: ${JSON.stringify(step)}`);
+    return step.value;
+  };
+
+  /** A claim set every check but possibly the audience accepts at NOW. */
+  const presentedTo = (aud: string): DelegatedPresentation => ({
+    kind: "signature-verified",
+    claims: {
+      ver: "2.0",
+      iss: issuerFor(TENANT as EntraTenantId),
+      tid: TENANT,
+      aud,
+      azp: CLIENT,
+      oid: USER_OID,
+      scp: "access_agent",
+      nbf: NOW_SEC - 30,
+      exp: NOW_SEC + 3600,
+    },
+  });
+
+  test("for every mapped agent pass 1 expects the owner's audience; admission accepts a token audienced to it and refuses any other delegated-token-invalid{audience}", () => {
+    fc.assert(
+      fc.property(directoryArb, fc.uuid(), (d, stranger) => {
+        const legs = delegatingLegsOf(d);
+        const directory = directoryOf(legs);
+        const candidates = [d.blueprint, ...d.identities.values(), stranger.toLowerCase()];
+        for (const mappedAgent of d.identities.keys()) {
+          const owner = delegatedAudienceFor(directory, agent(mappedAgent));
+          if (!owner.ok) throw new Error("a mapped agent must have an audience");
+          expect(owner.value).toBe(expectedAudience(d, mappedAgent) as never);
+          const step = verifyStepOf(legs, mappedAgent);
+          expect(step.expect.audience).toBe(owner.value);
+          expect(admitDelegatedPresentation(step, presentedTo(owner.value), NOW).ok).toBe(true);
+          for (const other of candidates.filter((c) => c !== owner.value)) {
+            expect(admitDelegatedPresentation(step, presentedTo(other), NOW)).toEqual({
+              ok: false,
+              error: { kind: "delegated-token-invalid", reason: "audience" },
+            });
+          }
+          expect(planRunAuthority(inputFor(legs, mapped(mappedAgent), { kind: "absent" }))).toEqual({
+            ok: false,
+            error: {
+              kind: "delegated-token-required",
+              requirements: [{ nodeId: nodeId("read"), capability: FILES_READ }],
+              audience: owner.value,
+            },
+          });
+        }
+      }),
+      { numRuns: 60 },
+    );
+  });
+
+  test("an agent the DAG does not map, or one outside the directory, is refused agent-client-unmapped with no audience", () => {
+    fc.assert(
+      fc.property(directoryArb, (d) => {
+        const legs = delegatingLegsOf(d);
+        const unmapped = { ok: false, error: { kind: "agent-client-unmapped", dagId: DAG } };
+        expect(planRunAuthority(inputFor(legs, { kind: "unmapped" }, { kind: "present", token: redactSecret("t") }))).toEqual(unmapped as never);
+        for (const outsider of d.outsiders) {
+          expect(delegatedAudienceFor(directoryOf(legs), agent(outsider)).ok).toBe(false);
+          for (const header of [{ kind: "absent" }, { kind: "present", token: redactSecret("t") }] as const) {
+            expect(planRunAuthority(inputFor(legs, mapped(outsider), header))).toEqual(unmapped as never);
+          }
+        }
+      }),
+      { numRuns: 60 },
+    );
+  });
+
+  test("re-authorization expects exactly pass 1's audience for the recorded agent, and refuses reauthorization-agent-unmapped once the directory dropped it", () => {
+    const custodyMax = parseCustodySeconds(300, 3600);
+    if (!custodyMax.ok) throw new Error("custody max fixture invalid");
+    fc.assert(
+      fc.property(directoryArb.filter((dir) => dir.identities.size > 1), (d) => {
+        const legs = delegatingLegsOf(d);
+        const [recorded] = [...d.identities.keys()];
+        if (recorded === undefined) return;
+        const step = verifyStepOf(legs, recorded);
+        const pending = admitDelegatedPresentation(step, presentedTo(step.expect.audience), NOW);
+        if (!pending.ok) throw new Error(`expected a pending plan: ${JSON.stringify(pending.error)}`);
+        const { agentClientId, initiator, access } = pending.value;
+        const delegation = openDelegationWindow(NOW, durationOfSeconds(600), custodyMax.value);
+        const bound = boundAuthorityOf({ runId: runId("parked-run"), authority: { kind: "user-delegated", agentClientId, initiator, access, delegation } });
+
+        const again = planReauthorization(bound, USER, { kind: "present", token: redactSecret("again") }, legs, NOW);
+        expect(again.ok && again.value.step.expect).toEqual(step.expect);
+        expect(planReauthorization(bound, USER, { kind: "absent" }, legs, NOW)).toEqual({
+          ok: false,
+          error: { kind: "reauthorization-token-required", audience: step.expect.audience },
+        });
+
+        const dropped = delegatingLegsOf({ ...d, identities: new Map([...d.identities].filter(([a]) => a !== recorded)) });
+        expect(planReauthorization(bound, USER, { kind: "present", token: redactSecret("again") }, dropped, NOW)).toEqual({
+          ok: false,
+          error: { kind: "reauthorization-agent-unmapped" },
+        });
+      }),
+      { numRuns: 60 },
+    );
   });
 });
