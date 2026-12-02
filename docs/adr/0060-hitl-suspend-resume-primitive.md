@@ -299,7 +299,7 @@ consumption. Clear failures no longer add another path into that residual.
 One narrow, recoverable race is accepted rather than fixed; recorded here so it
 is a conscious decision, not an oversight.
 
-- **Transient `running`-window 409 at the approve pre-checks.** `recordDecision`
+- **Transient `running`-window 409 at the approve pre-checks.** recordDecision
   is the authority and gates on the decision-store *pending marker* (present for
   the whole window a reviewer can respond), so the engine never drops an approval
   that lands after `notify` but before `processRun` folds `suspended` back into
@@ -314,7 +314,7 @@ is a conscious decision, not an oversight.
   "list pending markers for run" store/port operation), disproportionate to a
   sub-second recoverable window. Deferred to a dedicated design cycle.
 
-- **Duplicate approval → redundant resume slice.** `recordDecision` is a
+- **Duplicate approval → redundant resume slice.** recordDecision is a
   read-check-write (isPending → putDecision → `enqueue`) that is not a single
   atomic compare-and-set. Two valid approvals racing the *same* open gate (e.g. an
   HTTP call and a Teams click landing together) can both pass isPending and both

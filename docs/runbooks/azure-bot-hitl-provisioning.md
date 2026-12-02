@@ -4,14 +4,14 @@
 **Owner of the live steps:** operator (Peter Hansen).
 **Tracking:** GitHub issue [#24](https://github.com/peterstorm/fugue/issues/24) — must be completed before production HITL go-live.
 **Scope:** the *in-Teams interactive* HITL transport (Bot Framework Approve/Reject Adaptive Cards). This is the operator-executed half of **Phase 1′ — HITL go-live** in
-[`docs/team-security-and-capabilities.md` §7](../team-security-and-capabilities.md#7-implementation-plan--phases-files-data-flow-testing).
+[`docs/team-security-and-capabilities.md` §7](../team-security-and-capabilities.md#7-human-in-the-loop-approvals).
 
-> **What this runbook is NOT.** It is *not* the `fugue-agents` Entra app +
-> Workload-Identity-Federation runbook for the **capability broker** (LLM/Graph
-> token minting). That is a separate Entra app and a separate deliverable —
-> [`docs/team-security-and-capabilities.md` Appendix A](../team-security-and-capabilities.md#appendix-a--fugue-agents-entra-provisioning-runbook).
+> **What this runbook is NOT.** It is *not* the runbook for the agents' own Entra
+> identities (the per-agent identities capabilities mint with). That is a separate
+> deliverable —
+> [`docs/runbooks/entra-fugue-agents-provisioning.md`](entra-fugue-agents-provisioning.md).
 > The Azure Bot below uses its **own** Entra app registration (the bot's app id /
-> password), unrelated to `fugue-agents`. Do not conflate the two.
+> password), unrelated to the agents' identities. Do not conflate the two.
 
 ---
 
@@ -26,12 +26,12 @@ against `main` at authoring time):
 | Inbound messaging endpoint | `packages/host/src/http/router.ts:86` mounts `app.post("/teams/messages", …)` | Registered **before** the team-token auth middleware (Teams authenticates with a Bot Framework JWT, not a `fug_` token). Only mounted when `deps.teamsBot` is wired, i.e. when `BOT_APP_ID`/`BOT_APP_PASSWORD` are set. |
 | Inbound auth (fail-closed) | `packages/host/src/hitl/adapters/bot/verify.ts` | Verifies the inbound `Authorization: Bearer <jwt>` against the Bot Framework JWKS; enforces issuer `https://api.botframework.com` and **audience = the bot's app id** (`BOT_APP_ID`), RS256 only. Any failure → 401; JWKS fetch failure → 503. |
 | Activity handling | `packages/host/src/hitl/adapters/bot/messages-handler.ts` | `conversationUpdate` (bot added) → persist conversation reference (default + per-team via `HITL_TEAM_CHANNELS`); `invoke adaptiveCard/action` with our verb → **authorize the clicker against the run's team** (see below), then record the decision and refresh the card. |
-| **In-Teams approver authz (per-team)** | `messages-handler.ts` + `packages/host/src/hitl/identity.ts` (`approverTeamIdentity`) | The button click carries the clicker's `from.aadObjectId`; it is resolved through `HITL_APPROVER_TEAMS` (fail-closed on an unknown id) and gated on the SAME `canAccessDag` predicate the HTTP approve path uses, against the run's DAG-owning team. A non-member's (or unknown user's) click is refused and `recordDecision` is never called (SC-006). |
+| **In-Teams approver authz (per-team)** | `messages-handler.ts` + `packages/host/src/hitl/identity.ts` (`approverTeamIdentity`) | The button click carries the clicker's `from.aadObjectId`; it is resolved through `HITL_APPROVER_TEAMS` (fail-closed on an unknown id) and gated on the SAME `canAccessDag` predicate the HTTP approve path uses, against the run's DAG-owning team. A non-member's (or unknown user's) click is refused and `recordApproval` is never called (SC-006). |
 | Adaptive Card | `packages/host/src/hitl/adapters/bot/card.ts` | AdaptiveCard v1.4, Approve/Reject `Action.Execute` (verb `fugue.review`) with a required reason on reject. |
 | Proactive send | `packages/host/src/hitl/adapters/bot/connector.ts` | Mints an app-only connector token via `client_credentials` using `BOT_APP_ID` + `BOT_APP_PASSWORD`; default token endpoint `https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token`, scope `https://api.botframework.com/.default`. Single-tenant bots override via `BOT_TOKEN_URL`. |
 | `serviceUrl` allowlist | `packages/host/src/hitl/adapters/bot/trusted-host.ts` | The connector only ever sends its bearer token to `*.botframework.com` / `*.skype.com` / `smba.trafficmanager.net` (SSRF / credential-leak defence). |
 | Suspend → 202 → poll | `packages/host/src/http/handlers/run-dag.ts:185` (`startRun`), returns `202 {runId}` | A DAG with a `humanReview` gate runs on the durable HITL engine instead of inline. |
-| Approve (HTTP parity path) | `packages/host/src/http/handlers/runs.ts` — `POST /runs/:runId/approve`, `GET /runs/:runId` | The button path mirrors this; both end in `HitlRunService.recordDecision` (`packages/host/src/hitl/service.ts`). |
+| Approve (HTTP parity path) | `packages/host/src/http/handlers/runs.ts` — `POST /runs/:runId/approve`, `GET /runs/:runId` | The button path mirrors this; both end in `HitlRunService.recordApproval` (`packages/host/src/hitl/service.ts`). |
 | Boot-time config pairing | `packages/host/src/domain/config.ts` (`superRefine`) | `BOT_APP_ID` set ⇒ `BOT_APP_PASSWORD` **required**; `BOT_TOKEN_URL` must be `https://`. The pair is enforced at startup, not on first review. |
 
 > **In-Teams approver authorization (now enforced — read before installing).**
@@ -175,12 +175,12 @@ a `humanReview` gate so the run parks instead of completing inline.
    `invoke adaptiveCard/action` to `https://<host>/teams/messages`; the handler
    verifies the Bot Framework JWT (`verify.ts`), parses the run/node ids
    (parse-don't-validate), confirms the gate is still open at that node, and calls
-   `HitlRunService.recordDecision` (`messages-handler.ts` → `service.ts`). The card
+   `HitlRunService.recordApproval` (`messages-handler.ts` → `service.ts`). The card
    refreshes in place to "Approved by …".
    - *(Optional parity check: the same decision can be made out-of-band via
      `POST /runs/:runId/approve` `{ "decision": "approve" }` — `runs.ts`. Use this
      to sanity-check the engine independently of Teams.)*
-4. **Resume.** `recordDecision` re-enqueues the run; the worker resumes it from its
+4. **Resume.** `recordApproval` re-enqueues the run; the worker resumes it from its
    checkpoint and drives it to completion. Poll `GET /runs/:runId` until
    `status: "completed"` (with `output`). That transition — suspended → approved →
    completed — is the PASS condition.

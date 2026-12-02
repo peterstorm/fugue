@@ -12,10 +12,15 @@ const Message = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("epoch-committed"), epoch: z.number() }),
   z.object({ kind: z.literal("outcome"), outcome: z.unknown() }),
 ]);
-const Envelope = z.object({
+/** The framework checkpoint a slice saved. */
+const FrameworkCheckpoint = z.object({
   state: z.object({ kind: z.string() }).passthrough(),
   context: z.object({ freshnessExecutionEpoch: z.number() }).passthrough(),
 });
+/** The checkpoint key holds the CT-5 envelope: the framework checkpoint as a JSON string, and the run's approvals. */
+const CheckpointEnvelope = z.object({ checkpoint: z.string(), approvals: z.array(z.unknown()) });
+const savedCheckpoint = (stored: string) =>
+  FrameworkCheckpoint.parse(fromJson(CheckpointEnvelope.parse(fromJson(stored)).checkpoint));
 const spawnWorker = (tenant: string, id: string, scenario: string, mode: "interrupt" | "finish") => {
   const received = Promise.withResolvers<z.infer<typeof Message>>();
   const worker = Bun.spawn([process.execPath, new URL("../fixtures/mapped-resume-worker.ts", import.meta.url).pathname, tenant, id, scenario, mode], {
@@ -82,7 +87,7 @@ describe.skipIf(!redisUrl)("mapped host process-kill/resume — real Redis + cre
         expect(metaBefore).not.toBeNull();
         const checkpointBefore = await redis.get(checkpointKey);
         expect(checkpointBefore).not.toBeNull();
-        const saved = Envelope.parse(fromJson(checkpointBefore!));
+        const saved = savedCheckpoint(checkpointBefore!);
         expect(saved.state).toMatchObject({ kind: "running", wave: 1 });
         expect(saved.context.freshnessExecutionEpoch).toBe(epoch);
         const callsBefore = await redis.hgetall(`${prefix}:calls`);
@@ -164,7 +169,7 @@ describe.skipIf(!redisUrl)("mapped host process-kill/resume — real Redis + cre
       expect(await interrupted.message).toEqual({ kind: "epoch-committed", epoch: 1 });
       const checkpoint = await redis.get(`fugue:${tenant}:hitl:ckpt:${id}`);
       expect(checkpoint).not.toBeNull();
-      const envelope = Envelope.parse(fromJson(checkpoint!));
+      const envelope = savedCheckpoint(checkpoint!);
       expect(envelope.state).toMatchObject({ kind: "running", wave: 0 });
       expect(envelope.context.freshnessExecutionEpoch).toBe(1);
       const oldCompletions = await redis.hgetall(nodesKey);

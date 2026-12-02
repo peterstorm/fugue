@@ -209,9 +209,8 @@ type DagKey = (typeof DAG_KEYS)[number];
 const both = (capability: string) => ({ first: [capability], later: [capability] });
 
 /**
- * `syncDelegatedLate` acquires its one delegated capability at `later`, so a
- * hook on `first` changes custody before that acquisition. `syncDelegatedSlow`
- * keeps a whole-second window: a window under one second is past-expiry and
+ * The late DAG acquires its one delegated capability at `later`, so a hook on
+ * `first` changes custody before that acquisition. The slow DAG keeps a whole-second window: a window under one second is past-expiry and
  * refused at start (whole-second TTLs), so it would never reach the timeout.
  */
 const acceptanceDags = (observe: NodeObservation): Readonly<Record<DagKey, RegisteredDag>> => ({

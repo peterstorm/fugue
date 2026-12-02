@@ -14,8 +14,9 @@
  *      READER will apply, not merely to round-trip structurally.
  *   4. Any failure becomes a typed `internal-invariant-violated`, never a throw.
  *
- * ONE definition: `serializeHumanAction`, `serializeRunMeta` and
- * `serializeRunCreationIntent` each open-coded this identical four-step protocol.
+ * ONE definition: the decision store's `serializeDecision` and the run store's
+ * `serializeRunMeta` and `serializeRunCreationIntent` all run this four-step
+ * protocol, which earlier serializers each open-coded.
  * A copy that skipped step 3 would be indistinguishable at the call site while
  * silently removing the proof the whole protocol exists for.
  */

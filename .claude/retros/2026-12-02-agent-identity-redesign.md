@@ -76,6 +76,19 @@ Attempt failure kinds:
 - **Fix tier:** 1.
 - **Destination:** extended peterstorm/loom#257.
 
+### HIGH: the Wave Gates' completion suite never ran the Redis-gated tests
+- **Evidence:** After the run, `scripts/verify.sh` against a real Redis failed 6 host tests that every Wave Gate had passed:
+  - `pr53-repair-regression.test.ts` booted the host with a hand-written `HostConfig` literal that lacked the identity fields, so `planKeycloakLeg` read an undefined `KEYCLOAK_AGENT_CLIENT_CREDENTIALS`.
+  - `integration/mapped-process-resume.test.ts` (5 tests) parsed the checkpoint key as the bare framework checkpoint, not the CT-5 `{checkpoint, approvals}` envelope.
+
+  Both are `describe.skipIf(!REDIS_URL)`. The gates ran without `REDIS_URL`, so they skipped silently in all 18 Waves. CI provides Redis and would have failed on the PR.
+- **Class:** The gate's verification is weaker than CI's when a test category depends on infrastructure the gate does not provision. A skip counts as a pass.
+- **Prevention test:** a completion suite that runs `bun run check:verification-prerequisites` first, which refuses an empty `REDIS_URL` (as `verify.sh` does), or that starts a disposable Redis as `verify.yml` does, would have caught both in the Waves that broke them (W5 config contract, W14 CT-5 envelope).
+- **Fix tier:** 2.
+- **Destination:**
+  - project change, applied: both tests fixed, the config now built through `parseHostConfig` and the checkpoint read through the envelope;
+  - the Verification Manifest should include the prerequisite check, or provision Redis, before the next orchestration.
+
 ### LOW: the project-wide lint baseline has drifted, so `scripts/verify.sh` fails as a whole
 - **Evidence:** `bun run lint` reports 35 violations and 30 stale baseline entries.
   - The violations are in ADRs 0053–0060, 0073 and 0074, `azure-bot-hitl-provisioning.md`, `lossless-json.ts` and `delegated-continuation.acceptance.test.ts`.
@@ -94,3 +107,14 @@ Attempt failure kinds:
 - Opened Loom issues #298 (red-then-green feedback), #299 (prior-Finding omission), #300 (pinning test missing from file list) and #301 (reservation liveness).
 - Extended #257 (blocking start and resume).
 - Project changes (ADR link lint, doc-fact pinning tests, lint baseline refresh) are proposed, not applied. They wait for the user's approval.
+
+## Post-run follow-up (2026-12-02)
+
+- The lint findings are fixed. The 17 violations were dangling references to deleted or renamed code:
+  - historical ADRs 0053, 0054, 0057, 0060, 0073 and 0074 now mention them as prose;
+  - the HITL runbook now names `recordApproval` and the current section anchors;
+  - comments in `lossless-json.ts` and the CT-3 acceptance test were corrected.
+- 15 stale duplicate-block baseline entries and 15 stale `docReferences.externalNames` were pruned.
+- `bun run lint` is clean.
+- The two Redis-gated test files are fixed (HIGH finding above).
+- `scripts/verify.sh` passes in full against a disposable Redis.

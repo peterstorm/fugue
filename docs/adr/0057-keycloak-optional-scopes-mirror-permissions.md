@@ -94,7 +94,7 @@ Concretely:
   `FuguePlatformRealmGoldenTest` (SC-012), and merged only through PR review — the
   same gate the agent's own code passes through.
 - **Broker enforcement (the gate).** The host broker
-  (`packages/host/src/adapters/keycloak-broker.ts`) holds an injected
+  (packages/host/src/adapters/keycloak-broker.ts) holds an injected
   `assignedScopes(agentClientId): ReadonlySet<string>` resolved from the realm
   policy. For each declared capability it (1) `parseScope`s the name into a typed
   `DownstreamScope` (`packages/host/src/domain/capability-scope.ts`) — a name
@@ -113,7 +113,7 @@ Concretely:
   parsed scope, so Keycloak itself also refuses an unassigned scope at the
   `client_credentials` / token-exchange hop — defense in depth at both the local
   gate and the issuer.
-- **Shared vocabulary.** `scopeName(scope)` in `keycloak-broker.ts` round-trips
+- **Shared vocabulary.** `scopeName(scope)` in keycloak-broker.ts round-trips
   `parseScope`, so the node's `requires` string, the Keycloak scope name, the
   cache key, and the audit `scope` field are one and the same token — no mapping
   table to drift.
