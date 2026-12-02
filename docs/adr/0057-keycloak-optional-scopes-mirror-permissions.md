@@ -4,7 +4,20 @@
 
 ## Status
 
-Accepted
+Accepted. Amended by [ADR 0098 — every realm mint requests `entra-exchange <capability>`, and the assertion is inspected before Entra egress](0098-every-realm-mint-requests-entra-exchange-capability-and-the-assertion-is-inspected-before-entra-egress.md) (2026-12-02).
+
+> **Successor pointer.** The decision below is the historical record. Its wording is unchanged; the only edit is that identifiers which no longer exist in the code (deleted files) lost their code formatting, so they no longer read as live references. Read it with these changes.
+>
+> **Amended:**
+>
+> - **The token request.** Every realm mint is `client_credentials` as the agent's own realm client, requesting the `entra-exchange` scope together with exactly the capability's scope, with no `audience` parameter. The minted assertion is inspected for the Entra-exchange audience and both grants (`inspectFederatedAssertion`) before any Entra egress ([ADR 0098](0098-every-realm-mint-requests-entra-exchange-capability-and-the-assertion-is-inspected-before-entra-egress.md)). A grant the realm rejects or silently drops is `authority-unavailable{federation-grant-missing}` ([ADR 0101](0101-extend-the-capability-failure-taxonomy-with-authority-unavailable.md)). No token-exchange hop exists ([ADR 0094](0094-per-capability-authority-mode-no-user-exchange.md)).
+> - **Where the gate runs.** packages/host/src/adapters/keycloak-broker.ts was deleted. The local gate is `gateAdmitted` (`packages/host/src/domain/capability-gate.ts`), applied per requirement by the run's broker in `packages/host/src/adapters/capability-authority.ts` ([ADR 0097](0097-run-bound-authority-replaces-the-process-global-subject-token-side-channel.md)). `parseScope` and `scopeName` live in `packages/host/src/domain/capability-scope.ts`.
+>
+> **Still in force:**
+>
+> - One optional client scope per downstream operation, named `<provider>:<operation>`. Assigning it to an agent client in the realm's config-as-code is the grant, and the realm is the policy decision point.
+> - The local gate refuses a parseable scope missing from the agent's `AGENT_CLIENT_SCOPES` assignment as `policy-refusal`, with zero egress.
+> - One shared vocabulary: the `requires` string, the realm scope name and the audit `scope` field are the same token.
 
 ## Context
 

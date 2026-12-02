@@ -1,6 +1,8 @@
 // Tests for the identity doc-lint (plan AD-10, FR-042, SC-009). The lint is a
 // pure function of (path, text), so every rule is driven here with plain
-// markdown strings; the last block runs it over the real issue #42 doc set.
+// markdown strings. The real issue #42 doc set is linted by its one gate,
+// `bun run check:identity-docs`; the last block checks only what that gate
+// does not.
 
 import { describe, expect, it } from "bun:test";
 import { resolve } from "node:path";
@@ -33,6 +35,24 @@ const DELEGATED_STATEMENT =
 // A doc that passes every generic rule. Each extra block becomes its own paragraph.
 const compliantDoc = (...extra: readonly string[]): string =>
   ["# Identity", APP_STATEMENT, DELEGATED_STATEMENT, MATRIX, ...extra].join("\n\n");
+
+// A status matrix with the four axes and the given data rows.
+const statusMatrix = (...rows: readonly string[]): string =>
+  ["| Leg | Implemented | Configured | Deployed | Live-verified |", "|---|---|---|---|---|", ...rows].join("\n");
+
+// A doc whose only status matrix holds `rows`, beside both path statements.
+const statusDoc = (...rows: readonly string[]): string =>
+  [APP_STATEMENT, DELEGATED_STATEMENT, statusMatrix(...rows)].join("\n\n");
+
+// The Agent row: Implemented and Configured Yes, then the two gated cells.
+const statusRow = (deployed: string, liveVerified: string): string =>
+  `| Agent | Yes | Yes | ${deployed} | ${liveVerified} |`;
+
+type GatedColumn = "Deployed" | "Live-verified";
+
+// The Agent row with `cell` in `column` and "No" in the other gated column.
+const rowClaiming = (column: GatedColumn, cell: string): string =>
+  column === "Deployed" ? statusRow(cell, "No") : statusRow("No", cell);
 
 const lineOf = (text: string, needle: string): number => {
   const at = text.indexOf(needle);
@@ -148,12 +168,7 @@ describe("FR-042: evidence gating", () => {
   });
 
   it("gates each table cell on its own: the link must sit in the cell that is pending", () => {
-    const table = [
-      "| Leg | Implemented | Configured | Deployed | Live-verified |",
-      "|---|---|---|---|---|",
-      `| Agent | Yes ${EVIDENCE_LINK} | No | No | No: PENDING-LIVE-VERIFICATION |`,
-    ].join("\n");
-    const doc = [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n");
+    const doc = statusDoc(`| Agent | Yes ${EVIDENCE_LINK} | No | No | No: PENDING-LIVE-VERIFICATION |`);
     expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
       { kind: "pending-without-evidence", path: AUTH_DOC, line: lineOf(doc, "| Agent |") },
     ]);
@@ -168,9 +183,7 @@ describe("FR-042: evidence gating", () => {
 
   for (const column of ["Deployed", "Live-verified"] as const) {
     it(`refuses a "Yes" in the ${column} column without an evidence link`, () => {
-      const row = column === "Deployed" ? "| Agent | Yes | Yes | **Yes** | No |" : "| Agent | Yes | Yes | No | Yes, 2026-11-30 |";
-      const table = ["| Leg | Implemented | Configured | Deployed | Live-verified |", "|---|---|---|---|---|", row].join("\n");
-      const doc = [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n");
+      const doc = statusDoc(rowClaiming(column, column === "Deployed" ? "**Yes**" : "Yes, 2026-11-30"));
       expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
         { kind: "status-claim-without-evidence", path: AUTH_DOC, line: lineOf(doc, "| Agent |"), column },
       ]);
@@ -179,12 +192,7 @@ describe("FR-042: evidence gating", () => {
 
   it("accepts a Deployed or Live-verified Yes that links its evidence record", () => {
     const evidence = "[evidence](../runbooks/identity-live-verification-evidence-2026-11-30.md)";
-    const table = [
-      "| Leg | Implemented | Configured | Deployed | Live-verified |",
-      "|---|---|---|---|---|",
-      `| Agent | Yes | Yes | Yes, ${evidence} | Yes, ${evidence} |`,
-    ].join("\n");
-    expect(lintIdentityDoc(AUTH_DOC, [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n"))).toEqual([]);
+    expect(lintIdentityDoc(AUTH_DOC, statusDoc(statusRow(`Yes, ${evidence}`, `Yes, ${evidence}`)))).toEqual([]);
   });
 
   // A Deployed or Live-verified cell parses into No or Yes(evidence link); any
@@ -192,10 +200,7 @@ describe("FR-042: evidence gating", () => {
   for (const column of ["Deployed", "Live-verified"] as const) {
     for (const cell of ["Done", "✓", "✅", "Live", "Verified 2026-11-30", "Partially", "N/A", "Nope", "**Done**", ""]) {
       it(`refuses the ${column} cell "${cell}", which is neither No nor Yes`, () => {
-        const cells = { Deployed: "No", "Live-verified": "No", [column]: cell };
-        const row = `| Agent | Yes | Yes | ${cells.Deployed} | ${cells["Live-verified"]} |`;
-        const table = ["| Leg | Implemented | Configured | Deployed | Live-verified |", "|---|---|---|---|---|", row].join("\n");
-        const doc = [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n");
+        const doc = statusDoc(rowClaiming(column, cell));
         expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
           { kind: "invalid-status-cell", path: AUTH_DOC, line: lineOf(doc, "| Agent |"), column, text: cell },
         ]);
@@ -218,10 +223,7 @@ describe("FR-042: evidence gating", () => {
   ]) {
     for (const column of ["Deployed", "Live-verified"] as const) {
       it(`refuses a ${column} "Yes" whose only link is not a filled, dated evidence record: ${target}`, () => {
-        const cells = { Deployed: "No", "Live-verified": "No", [column]: `Yes, see [evidence](${target})` };
-        const row = `| Agent | Yes | Yes | ${cells.Deployed} | ${cells["Live-verified"]} |`;
-        const table = ["| Leg | Implemented | Configured | Deployed | Live-verified |", "|---|---|---|---|---|", row].join("\n");
-        const doc = [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n");
+        const doc = statusDoc(rowClaiming(column, `Yes, see [evidence](${target})`));
         expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
           { kind: "status-claim-without-evidence", path: AUTH_DOC, line: lineOf(doc, "| Agent |"), column },
         ]);
@@ -235,20 +237,13 @@ describe("FR-042: evidence gating", () => {
     "identity-live-verification-evidence-2026-12-31.md",
   ]) {
     it(`accepts a Yes that links the filled, dated evidence record ${target}`, () => {
-      const table = [
-        "| Leg | Implemented | Configured | Deployed | Live-verified |",
-        "|---|---|---|---|---|",
-        `| Agent | Yes | Yes | Yes, [record](${target}) | Yes, [record](${target}) |`,
-      ].join("\n");
-      expect(lintIdentityDoc(AUTH_DOC, [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n"))).toEqual([]);
+      const record = `Yes, [record](${target})`;
+      expect(lintIdentityDoc(AUTH_DOC, statusDoc(statusRow(record, record)))).toEqual([]);
     });
   }
 
   it("refuses a status row too short to have a Live-verified cell", () => {
-    const table = ["| Leg | Implemented | Configured | Deployed | Live-verified |", "|---|---|---|---|---|", "| Agent | Yes | Yes | No |"].join(
-      "\n",
-    );
-    const doc = [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n");
+    const doc = statusDoc("| Agent | Yes | Yes | No |");
     expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
       { kind: "invalid-status-cell", path: AUTH_DOC, line: lineOf(doc, "| Agent |"), column: "Live-verified", text: "" },
     ]);
@@ -256,12 +251,7 @@ describe("FR-042: evidence gating", () => {
 
   it("refuses a Done cell even when it links an evidence record: only Yes claims a status", () => {
     const evidence = "[evidence](../runbooks/identity-live-verification-evidence-2026-11-30.md)";
-    const table = [
-      "| Leg | Implemented | Configured | Deployed | Live-verified |",
-      "|---|---|---|---|---|",
-      `| Agent | Yes | Yes | No | Done, ${evidence} |`,
-    ].join("\n");
-    const doc = [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n");
+    const doc = statusDoc(statusRow("No", `Done, ${evidence}`));
     expect(kinds(lintIdentityDoc(AUTH_DOC, doc))).toEqual(["invalid-status-cell"]);
   });
 
@@ -277,22 +267,12 @@ describe("FR-042: evidence gating", () => {
     "**No**",
   ]) {
     it(`accepts the No cell "${cell}" in both gated columns`, () => {
-      const table = [
-        "| Leg | Implemented | Configured | Deployed | Live-verified |",
-        "|---|---|---|---|---|",
-        `| Agent | Yes | Yes | ${cell} | ${cell} |`,
-      ].join("\n");
-      expect(lintIdentityDoc(AUTH_DOC, [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n"))).toEqual([]);
+      expect(lintIdentityDoc(AUTH_DOC, statusDoc(statusRow(cell, cell)))).toEqual([]);
     });
   }
 
   it("does not gate Implemented or Configured, which this repository can show without live evidence", () => {
-    const table = [
-      "| Leg | Implemented | Configured | Deployed | Live-verified |",
-      "|---|---|---|---|---|",
-      "| Agent | Yes | Yes | No | No evidence recorded |",
-    ].join("\n");
-    expect(lintIdentityDoc(AUTH_DOC, [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n"))).toEqual([]);
+    expect(lintIdentityDoc(AUTH_DOC, statusDoc(statusRow("No", "No evidence recorded")))).toEqual([]);
   });
 });
 
@@ -542,6 +522,24 @@ describe("AS-032: per-hop token table", () => {
       const doc = sequenceDoc({ ...CHAIN_SECTIONS, [chain]: "## Something else" });
       expect(lintIdentityDoc(SEQUENCE_DOC, doc)).toEqual([{ kind: "missing-hop-token-table", path: SEQUENCE_DOC, chain }]);
     });
+
+    // A hop table with the six token columns and no hop row documents no hop:
+    // it is refused at the line its header starts on, like an empty status matrix.
+    it(`AS-032: refuses a header-only hop table in the ${chain} chain`, () => {
+      const heading = CHAIN_SECTIONS[chain].split("\n")[0]!;
+      const doc = sequenceDoc({ ...CHAIN_SECTIONS, [chain]: `${heading}\n\n${HOP_HEADER}\n${HOP_SEPARATOR}` });
+      expect(lintIdentityDoc(SEQUENCE_DOC, doc)).toEqual([
+        { kind: "empty-hop-token-table", path: SEQUENCE_DOC, line: lineOf(doc, heading) + 2, chain },
+      ]);
+    });
+
+    it(`AS-032: refuses a header-only hop table in the ${chain} chain even beside a hop table that has rows`, () => {
+      const doc = sequenceDoc({ ...CHAIN_SECTIONS, [chain]: `${CHAIN_SECTIONS[chain]}\n\nMore hops.\n\n${HOP_HEADER}\n${HOP_SEPARATOR}` });
+      const headerOnly = lineOf(doc, `More hops.\n\n${HOP_HEADER}`) + 2;
+      expect(lintIdentityDoc(SEQUENCE_DOC, doc)).toEqual([
+        { kind: "empty-hop-token-table", path: SEQUENCE_DOC, line: headerOnly, chain },
+      ]);
+    });
   }
 
   for (const field of ["Issuer", "Subject", "Authorized party", "Audience", "Holder", "Verifier"] as const) {
@@ -605,37 +603,29 @@ describe("lintIdentityDocSet", () => {
 const cleanDocSet = (path: string): string => (path === SEQUENCE_DOC ? sequenceDoc(CHAIN_SECTIONS) : compliantDoc());
 
 describe("runCli", () => {
-  it("exits 0 for a clean doc set, reports the count on stdout and writes nothing to stderr", () => {
+  it("exits 0 for a clean doc set with the count as its one stdout line", () => {
     expect(runCli(cleanDocSet)).toEqual({
       exitCode: 0,
-      stdout: [`✓ checked ${IDENTITY_DOCS.length} identity doc(s): status matrices present, statuses evidenced, no banned claims.`],
-      stderr: [],
+      stdout: `✓ checked ${IDENTITY_DOCS.length} identity doc(s): status matrices present, statuses evidenced, no banned claims.`,
     });
   });
 
-  it("exits 1 for a broken doc set and describes every problem on stderr, one line each, nothing on stdout", () => {
+  it("exits 1 for a broken doc set and describes every problem on stderr, one line each", () => {
     const broken = (path: string): string | undefined =>
       path === AUTH_DOC ? undefined : path === SEQUENCE_DOC ? cleanDocSet(path) : compliantDoc("It calls exchangeV2.");
     const expected = lintIdentityDocSet(broken);
     expect(expected.length).toBe(IDENTITY_DOCS.length - 1);
 
     const outcome = runCli(broken);
-    expect(outcome.exitCode).toBe(1);
-    expect(outcome.stdout).toEqual([]);
-    expect(outcome.stderr).toEqual([
-      `✗ ${expected.length} identity doc problem(s):`,
-      ...expected.map((problem) => `  ${describeProblem(problem)}`),
-    ]);
-    expect(outcome.stderr.join("\n")).toContain(`${AUTH_DOC}: identity doc is missing`);
+    expect(outcome).toEqual({
+      exitCode: 1,
+      stderr: [`✗ ${expected.length} identity doc problem(s):`, ...expected.map((problem) => `  ${describeProblem(problem)}`)],
+    });
+    expect(outcome.exitCode === 1 ? outcome.stderr.join("\n") : "").toContain(`${AUTH_DOC}: identity doc is missing`);
   });
 
   it("exits 1 on a single problem: a Done cell in one doc", () => {
-    const doneMatrix = [
-      "| Leg | Implemented | Configured | Deployed | Live-verified |",
-      "|---|---|---|---|---|",
-      "| Agent | Yes | Yes | Done | No |",
-    ].join("\n");
-    const authDoc = compliantDoc(doneMatrix);
+    const authDoc = compliantDoc(statusMatrix(statusRow("Done", "No")));
     const outcome = runCli((path) => (path === AUTH_DOC ? authDoc : cleanDocSet(path)));
     const problem: Problem = {
       kind: "invalid-status-cell",
@@ -646,16 +636,22 @@ describe("runCli", () => {
     };
     expect(outcome).toEqual({
       exitCode: 1,
-      stdout: [],
       stderr: ["✗ 1 identity doc problem(s):", `  ${describeProblem(problem)}`],
     });
   });
 
-  it("the script itself exits 0 over the real doc set, through its import.meta.main shell", () => {
+  // The shell's contract, not the doc gate: whatever the real doc set's
+  // outcome is, the script prints exactly what runCli decided, on the stream
+  // it names, and exits with its code. Whether the real docs are clean is
+  // `bun run check:identity-docs`'s job alone (scripts/verify.sh).
+  it("the import.meta.main shell prints the outcome runCli decides for the real doc set and exits with its code", () => {
     const child = Bun.spawnSync(["bun", resolve(import.meta.dir, "../check-identity-docs.ts")], { stdout: "pipe", stderr: "pipe" });
-    expect(child.stderr.toString()).toBe("");
-    expect(child.exitCode).toBe(0);
-    expect(child.stdout.toString()).toContain(`checked ${IDENTITY_DOCS.length} identity doc(s)`);
+    const outcome = runCli(readRepoDoc);
+    expect({ exitCode: child.exitCode, stdout: child.stdout.toString(), stderr: child.stderr.toString() }).toEqual(
+      outcome.exitCode === 0
+        ? { exitCode: 0, stdout: `${outcome.stdout}\n`, stderr: "" }
+        : { exitCode: 1, stdout: "", stderr: `${outcome.stderr.join("\n")}\n` },
+    );
   });
 });
 
@@ -698,6 +694,10 @@ describe("describeProblem", () => {
       mentions: [AUTH_DOC, "AS-031", "`delegated`", "through the agent identity"],
     },
     { problem: { kind: "missing-hop-token-table", path: SEQUENCE_DOC, chain: "delegated" }, mentions: [SEQUENCE_DOC, "AS-032", "delegated", "Verifier"] },
+    {
+      problem: { kind: "empty-hop-token-table", path: SEQUENCE_DOC, line: 20, chain: "app" },
+      mentions: [`${SEQUENCE_DOC}:20`, "AS-032", "app", "no hop row", "documents no hop"],
+    },
     { problem: { kind: "hop-missing-field", path: SEQUENCE_DOC, line: 12, field: "Holder" }, mentions: [`${SEQUENCE_DOC}:12`, "AS-032", "Holder"] },
     { problem: { kind: "missing-doc", path: AUTH_DOC }, mentions: [AUTH_DOC, "missing"] },
   ];
@@ -710,27 +710,20 @@ describe("describeProblem", () => {
   }
 });
 
-// The real issue #42 doc set. A failure here is a doc that does not
-// meet FR-042: report it against the doc, never weaken a rule to pass.
-describe("the real issue #42 doc set", () => {
-  it("FR-042: every identity doc exists, carries a status matrix and evidences every status it claims", () => {
-    expect(lintIdentityDocSet(readRepoDoc).map(describeProblem)).toEqual([]);
-  });
-
-  it("AS-031: every identity doc states the `app` downstream principal and attribution, and the delegated authorization through the agent identity", () => {
+// The lint's rules are run over the real issue #42 doc set once, by
+// `bun run check:identity-docs` in scripts/verify.sh; a failure there is a doc
+// that does not meet FR-042, to be fixed in the doc, never by weakening a rule.
+// What stays here are facts about the real docs that no lint rule checks.
+describe("the real issue #42 doc set: what the lint does not check", () => {
+  it("AS-031: every identity doc describes the `app` and `delegated` paths, so the path-statement rule binds each of them", () => {
     for (const path of IDENTITY_DOCS) {
       const text = readRepoDoc(path) ?? "";
-      expect(text).toContain("`app`");
-      expect(text).toContain("`delegated`");
-      expect(lintIdentityDoc(path, text).filter((p) => p.kind === "missing-path-statement")).toEqual([]);
+      expect(text, `${path} never describes the \`app\` path`).toContain("`app`");
+      expect(text, `${path} never describes the \`delegated\` path`).toContain("`delegated`");
     }
   });
 
-  it("AS-032: the real sequence doc gives every hop of the agent, `app` and `delegated` chains its issuer, subject, authorized party, audience, holder and verifier", () => {
-    const text = readRepoDoc(SEQUENCE_DOC) ?? "";
-    expect(text).toContain(HOP_HEADER);
-    expect(
-      lintIdentityDoc(SEQUENCE_DOC, text).filter((p) => p.kind === "missing-hop-token-table" || p.kind === "hop-missing-field"),
-    ).toEqual([]);
+  it("AS-032: the real sequence doc's hop tables carry the Hop, Boundary and Token columns beside the six token fields", () => {
+    expect(readRepoDoc(SEQUENCE_DOC) ?? "").toContain(HOP_HEADER);
   });
 });

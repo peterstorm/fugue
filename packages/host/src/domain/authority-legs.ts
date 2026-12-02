@@ -27,7 +27,7 @@
  */
 
 import { err, ok, type Result } from "@fuguejs/framework";
-import { agentClientIdForDag, type AgentClientId } from "./auth.js";
+import { agentClientIdForDag, parseAgentClientId, type AgentClientId } from "./auth.js";
 import type { HostConfig } from "./config.js";
 import type { AgentUnmapped } from "./delegated-custody-contract.js";
 import { parseCustodySeconds } from "./delegated-custody.js";
@@ -95,16 +95,29 @@ const REMOVED_ENTRA_CLIENT_ID: IdentityConfigFault = {
     "with ENTRA_BLUEPRINT_CLIENT_ID under agent-id",
 };
 
-/** `xs`, which the caller's own check proves non-empty; an empty one is a defect. */
-const atLeastOne = <T>(xs: readonly T[]): NonEmptyArray<T> => {
-  const [first, ...rest] = xs;
-  if (first === undefined) throw new Error("invariant: a list its caller proved non-empty is empty");
-  return [first, ...rest];
+/**
+ * Two parts, or every fault of both in order. The faults fold head and tail,
+ * so the NonEmptyArray is non-empty by construction: no "proved non-empty"
+ * check, no throw.
+ */
+const both = <A, B, E1, E2>(
+  a: Result<A, NonEmptyArray<E1>>,
+  b: Result<B, NonEmptyArray<E2>>,
+): Result<readonly [A, B], NonEmptyArray<E1 | E2>> => {
+  if (!a.ok) {
+    const [first, ...rest] = a.error;
+    const faults: NonEmptyArray<E1 | E2> = [first, ...rest, ...(b.ok ? [] : b.error)];
+    return err(faults);
+  }
+  return b.ok ? ok([a.value, b.value] as const) : b;
 };
 
-/** The unset keys of a leg whose presence check failed. */
-const unsetKeys = <K extends string>(presence: ReadonlyArray<readonly [K, unknown]>): NonEmptyArray<K> =>
-  atLeastOne(presence.filter(([, value]) => value === undefined).map(([key]) => key));
+/** A presence key's value when set, else the key as the one missing. */
+const present = <K extends string, V>(key: K, value: V | undefined): Result<V, NonEmptyArray<K>> =>
+  value === undefined ? err([key] as const) : ok(value);
+
+/** The NonEmptyReadonlySet a leg holds, built from a NonEmptyArray: the argument's type is the brand's proof. */
+const nonEmptySetOf = <T>(xs: NonEmptyArray<T>): NonEmptyReadonlySet<T> => new Set(xs) as ReadonlySet<T> as NonEmptyReadonlySet<T>;
 
 /** A planned part of the topology, or every fault it has. */
 type Planned<T> = Result<T, NonEmptyArray<IdentityConfigFault>>;
@@ -115,6 +128,13 @@ type Planned<T> = Result<T, NonEmptyArray<IdentityConfigFault>>;
  * Wired iff credentials are present and a token endpoint resolves. With no
  * explicit KEYCLOAK_TOKEN_URL and no realm issuer (an unbrokered host) there is
  * no endpoint, so the leg stays unwired.
+ *
+ * KeycloakLeg's unwired variant can name only KEYCLOAK_AGENT_CLIENT_CREDENTIALS
+ * (KeycloakLegKey, CT-1), so the unbrokered no-endpoint state names that key
+ * even when it is set. That state never reaches an operator: a brokered host
+ * always has a realm issuer, so its endpoint resolves and its leg is unwired
+ * only for absent credentials; an unbrokered host mints nothing, and host.ts
+ * warns it with unbrokeredIdentityWarning, never unwiredLegsWarning.
  */
 const planKeycloakLeg = (config: LegConfig, realmIssuer: string | undefined): KeycloakLeg => {
   const tokenUrl =
@@ -145,16 +165,11 @@ const planModel = (
 };
 
 /**
- * The ENTRA_AGENT_IDENTITIES key as the agent client id it is declared to be.
- * Used only to NAME an identity no DAG maps in a shared-identity fault; every
- * directory key comes from `agentClientIdForDag` instead.
- */
-const declaredAgentClientId = (key: string): AgentClientId => key as AgentClientId;
-
-/**
  * The directory's agents: exactly one Entra identity per mapped agent client
  * (AS-013), none for an agent client no DAG maps, and no identity shared.
  * Every offender is named, sorted; the map keeps the identities' entry order.
+ * Every agent client id, mapped or only declared, is minted by
+ * parseAgentClientId (agentClientIdForDag reads through it).
  */
 const planAgents = (
   agentClientMap: Readonly<Record<string, string>>,
@@ -170,20 +185,26 @@ const planAgents = (
   const entries = Object.entries(identities);
   const missing = [...mapped.values()].filter((agent) => !Object.hasOwn(identities, agent)).sort();
   const orphans = entries.map(([agent]) => agent).filter((agent) => !mapped.has(agent)).sort();
-  const holders = new Map<EntraClientId, readonly string[]>();
-  for (const [agent, id] of entries) holders.set(id, [...(holders.get(id) ?? []), agent]);
+  // Every declared holder through the brand's parser. A key it refuses is no
+  // mapped agent (each mapped id parsed), so it is already named an orphan.
+  const declared = entries.flatMap(([key, id]) => {
+    const agent = parseAgentClientId(key);
+    return agent.ok ? [[agent.value, id] as const] : [];
+  });
+  const holders = new Map<EntraClientId, readonly AgentClientId[]>();
+  for (const [agent, id] of declared) holders.set(id, [...(holders.get(id) ?? []), agent]);
   // Holder keys are distinct, so the comparator never meets an equal pair.
   const shared = [...holders].filter(([, agents]) => agents.length > 1).sort(([a], [b]) => (a < b ? -1 : 1));
-  const faults: IdentityConfigFault[] = [
+  const [first, ...rest]: readonly IdentityConfigFault[] = [
     ...(missing.length > 0 ? [{ kind: "agent-identity-missing" as const, agentClientIds: missing }] : []),
     ...(orphans.length > 0 ? [{ kind: "agent-identity-orphan" as const, agentClientIds: orphans }] : []),
     ...shared.map(([entraClientId, agents]) => ({
       kind: "agent-identity-shared" as const,
       entraClientId,
-      agentClientIds: [...agents].sort().map(declaredAgentClientId),
+      agentClientIds: [...agents].sort(),
     })),
   ];
-  if (faults.length > 0) return err(atLeastOne(faults));
+  if (first !== undefined) return err([first, ...rest]);
   return ok(
     new Map(entries.flatMap(([name, id]) => {
       const agent = mapped.get(name);
@@ -198,24 +219,22 @@ const planAgents = (
  * refusal (custody-max-exceeds-run-ttl), never dark (FR-017).
  */
 const planDelegationLeg = (config: LegConfig): Planned<DelegationLeg> => {
-  const { DELEGATED_CUSTODY_KEYS: keys, DELEGATED_CLIENT_APPS: apps, DELEGATED_SCOPE: scope } = config;
-  if (keys === undefined || apps === undefined || scope === undefined) {
-    const missing: NonEmptyArray<DelegationLegKey> = unsetKeys([
-      ["DELEGATED_CUSTODY_KEYS", keys],
-      ["DELEGATED_CLIENT_APPS", apps],
-      ["DELEGATED_SCOPE", scope],
-    ]);
+  const presence = both(
+    both(present("DELEGATED_CUSTODY_KEYS", config.DELEGATED_CUSTODY_KEYS), present("DELEGATED_CLIENT_APPS", config.DELEGATED_CLIENT_APPS)),
+    present("DELEGATED_SCOPE", config.DELEGATED_SCOPE),
+  );
+  if (!presence.ok) {
+    const missing: NonEmptyArray<DelegationLegKey> = presence.error;
     return ok({ kind: "dark", missing });
   }
+  const [[keys, apps], scope] = presence.value;
   const maxSec = parseCustodySeconds(config.DELEGATED_CUSTODY_MAX_SEC, config.HITL_RUN_TTL_SEC);
   if (!maxSec.ok) {
     // loadConfig admits only a positive whole DELEGATED_CUSTODY_MAX_SEC and a HITL_RUN_TTL_SEC ≥ 60.
     if (maxSec.error.kind === "custody-max-invalid") throw new Error("invariant: loadConfig admitted an invalid custody max");
     return err([maxSec.error]);
   }
-  // The brand's one builder (its holder's): `apps` is a NonEmptyArray, so the set has ≥ 1 member.
-  const clients = new Set(apps) as ReadonlySet<EntraClientId> as NonEmptyReadonlySet<EntraClientId>;
-  return ok({ kind: "wired", keys, maxSec: maxSec.value, clients, scope });
+  return ok({ kind: "wired", keys, maxSec: maxSec.value, clients: nonEmptySetOf(apps), scope });
 };
 
 /** A configured Entra leg (tenant and identities both set): wired, or every fault it has. */
@@ -224,27 +243,27 @@ const planConfiguredEntraLeg = (
   tenant: EntraTenantId,
   identities: Readonly<Record<string, EntraClientId>>,
 ): Planned<EntraLeg> => {
-  const model = planModel(config.ENTRA_IDENTITY_MODEL, config.ENTRA_BLUEPRINT_CLIENT_ID);
-  const agents = planAgents(config.AGENT_CLIENT_MAP, identities);
-  const delegation = planDelegationLeg(config);
-  if (!model.ok || !agents.ok || !delegation.ok) {
-    return err(atLeastOne([model, agents, delegation].flatMap((part) => (part.ok ? [] : part.error))));
-  }
+  const parts = both(
+    both(planModel(config.ENTRA_IDENTITY_MODEL, config.ENTRA_BLUEPRINT_CLIENT_ID), planAgents(config.AGENT_CLIENT_MAP, identities)),
+    planDelegationLeg(config),
+  );
+  if (!parts.ok) return parts;
+  const [[model, agents], delegation] = parts.value;
   const directory: EntraDirectory =
-    model.value.model === "agent-id"
-      ? { model: "agent-id", tenant, blueprint: model.value.blueprint, agents: agents.value }
-      : { model: "app-registration", tenant, agents: agents.value };
-  return ok({ kind: "wired", directory, delegation: delegation.value });
+    model.model === "agent-id"
+      ? { model: "agent-id", tenant, blueprint: model.blueprint, agents }
+      : { model: "app-registration", tenant, agents };
+  return ok({ kind: "wired", directory, delegation });
 };
 
 /** The Entra leg: configured iff ENTRA_TENANT_ID and ENTRA_AGENT_IDENTITIES are both set (NFR-020). */
 const planEntraLeg = (config: LegConfig): Planned<EntraLeg> => {
-  const { ENTRA_TENANT_ID: tenant, ENTRA_AGENT_IDENTITIES: identities } = config;
-  if (tenant !== undefined && identities !== undefined) return planConfiguredEntraLeg(config, tenant, identities);
-  const missing: NonEmptyArray<EntraLegKey> = unsetKeys([
-    ["ENTRA_TENANT_ID", tenant],
-    ["ENTRA_AGENT_IDENTITIES", identities],
-  ]);
+  const presence = both(present("ENTRA_TENANT_ID", config.ENTRA_TENANT_ID), present("ENTRA_AGENT_IDENTITIES", config.ENTRA_AGENT_IDENTITIES));
+  if (presence.ok) {
+    const [tenant, identities] = presence.value;
+    return planConfiguredEntraLeg(config, tenant, identities);
+  }
+  const missing: NonEmptyArray<EntraLegKey> = presence.error;
   return ok({ kind: "dark", missing, ignored: setIdentityKeys(config) });
 };
 
@@ -328,6 +347,8 @@ export const unbrokeredIdentityWarning = (config: Pick<LegConfig, IdentityKey>):
  * The ONE boot warning naming every dark leg by the keys that would wire it
  * (and a dark Entra leg's ignored keys), or `undefined` when every leg,
  * delegation included, is wired (NFR-020). Keys only, never a value (NFR-014).
+ * A brokered host's only: there an unwired Keycloak leg means absent
+ * credentials (planKeycloakLeg), so the key it names is the one to set.
  */
 export const unwiredLegsWarning = (legs: AuthorityLegs): string | undefined => {
   const { keycloak, entra } = legs;

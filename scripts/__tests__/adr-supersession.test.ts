@@ -71,8 +71,9 @@ describe("ADR supersession pointers (AS-029)", () => {
   });
 
   for (const { predecessor, successor, saysBack } of SUCCESSIONS) {
+    // statusOf reads the successor through adrFileOf, which throws unless
+    // exactly one docs/adr/<successor>-*.md exists: that is the existence check.
     it(`AS-029: successor ADR ${successor} exists and its Status says "${saysBack}" ADR ${predecessor}, linked`, () => {
-      expect(existsSync(resolve(ADR_DIR, adrFileOf(successor)))).toBe(true);
       const status = statusOf(successor);
       expect(status).toContain(saysBack);
       expect(adrLinksOf(status).map(({ target }) => target)).toContain(adrFileOf(predecessor));

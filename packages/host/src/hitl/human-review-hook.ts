@@ -102,6 +102,7 @@ const deliverAndCommitNotification = async (
     );
   }
   const delivered = await notifier.notify({
+    kind: "review",
     runId,
     dagId,
     ownerTeam,

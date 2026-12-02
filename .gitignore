@@ -26,10 +26,13 @@ __pycache__/
 .loom/completion-reports/
 
 # Ephemeral run evidence. These directories hold the events, checkpoints,
-# contexts, transcripts, and receipts of individual Wave Gate, panel, and
-# orchestration runs. They are audit data for a run in flight, not source:
+# contexts, transcripts, and receipts of individual Wave Gate, panel, review,
+# disposition and orchestration runs. They are audit data for a run in flight, not source:
 # committing them would fold a run's own evidence into the change it audits.
 .claude/reviews/review-and-fix-runs/
+.claude/reviews/standalone-review-runs/
+.claude/reviews/standalone-disposition-runs/
+.claude/reviews/disposition-runs/
 .claude/reviews/packets/
 .claude/reviews/panel-runs/
 .claude/specs/*/panel-runs/
@@ -48,3 +51,6 @@ __pycache__/
 # Hi3G OAM CA bundle at deploy time via NODE_EXTRA_CA_CERTS (see host/.env.example).
 *.pem
 certs/
+
+# Impeccable editor-hook cache (machine-local tool state, regenerated per session)
+.impeccable/

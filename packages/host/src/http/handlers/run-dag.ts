@@ -253,7 +253,7 @@ export const createRunDagHandler = (
 
     const isHitlDag = registered.dag.nodes.some((n) => n.humanReview !== undefined);
     if (isHitlDag) return startHitlRun(c, deps, dagId, admission.value, input.value);
-    return runSync({ c, deps, registered, input: input.value, runId: requestRunId }, dagId, admission.value);
+    return runSync({ c, deps, registered, input: input.value, runId: requestRunId }, admission.value);
   };
 };
 
@@ -362,7 +362,7 @@ type SyncRequest = {
 };
 
 /** The sync path: admission to execution, then the one sync bracket. */
-const runSync = async (request: SyncRequest, dagId: DagId, admitted: AdmittedRun): Promise<Response> => {
+const runSync = async (request: SyncRequest, admitted: AdmittedRun): Promise<Response> => {
   const { deps, registered } = request;
   // 4. Acquire per-DAG concurrency token BEFORE consuming the circuit probe.
   //
@@ -373,14 +373,14 @@ const runSync = async (request: SyncRequest, dagId: DagId, admitted: AdmittedRun
   // it forward — wedged until the next git sync force-reset. So admission first.
   const now = deps.clock();
   const circuitConfig = effectiveCircuitConfig(registered, deps.circuitConfig);
-  const slot = admitExecution(request, dagId, now, circuitConfig);
+  const slot = admitExecution(request, now, circuitConfig);
   if (!slot.ok) return slot.response;
   const { token, permit } = slot.value;
 
   // 6. Execute DAG inside the one sync bracket. INVARIANT: the outer finally
   // releases the concurrency token on every path, a rejected body included.
   try {
-    return await bracketedAnswer({ ...request, permit, circuitConfig }, dagId, admitted);
+    return await bracketedAnswer({ ...request, permit, circuitConfig }, admitted);
   } finally {
     // INVARIANT: This read-transform-write MUST remain synchronous (no await).
     // Single-threaded event loop guarantees atomicity within a tick.
@@ -394,11 +394,11 @@ type ExecutionSlot = { readonly token: AcquireToken; readonly permit: CircuitPer
 
 /** Steps 4 and 5: the concurrency token, then the circuit check; a denied circuit gives the token back. */
 const admitExecution = (
-  { c, deps }: SyncRequest,
-  dagId: DagId,
+  { c, deps, registered }: SyncRequest,
   now: number,
   circuitConfig: CircuitConfig,
 ): RouteStep<ExecutionSlot> => {
+  const dagId = registered.id;
   const acquireResult = acquire(deps.getConcurrency(), dagId, now);
   if (!acquireResult.ok) {
     // ONE test of the capacity scope: the error kind and the `scope` detail
@@ -473,7 +473,7 @@ const failingProbeOnThrow = async <T>(run: SyncRun, bracket: () => Promise<T>): 
  * answers, its verdict decided by its status. A thrown bracket resolves it as
  * a failure before the throw propagates.
  */
-const bracketedAnswer = async (run: SyncRun, dagId: DagId, admitted: AdmittedRun): Promise<Response> => {
+const bracketedAnswer = async (run: SyncRun, admitted: AdmittedRun): Promise<Response> => {
   const { c, deps, registered } = run;
   const timeoutMs = registered.config.timeout;
   const bracketed = await failingProbeOnThrow(run, () =>
@@ -486,7 +486,7 @@ const bracketedAnswer = async (run: SyncRun, dagId: DagId, admitted: AdmittedRun
     return bracketed.value.response;
   }
   resolveProbe(run, refusalVerdict(bracketed.error));
-  return refusedResponse(c, dagId, bracketed.error, deps.logger);
+  return refusedResponse(c, registered.id, bracketed.error, deps.logger);
 };
 
 /** Everything one sync run's body reads beyond the bracket's run and deadline. */
@@ -567,12 +567,13 @@ const failureDetailsOf = (error: FrameworkError): Pick<AuthorityUnavailableError
 const resultAnswer = (run: SyncRun, { built, result }: PipelineSettlement, durationMs: number): BodyAnswer => {
   const { c, registered } = run;
   const runId = built.ctx.runId;
+  const ending = endingOf(result);
   if (result.ok) {
-    return { ending: endingOf(result), value: { response: successResponse(c, result.value, { runId, durationMs }), verdict: "success" } };
+    return { ending, value: { response: successResponse(c, result.value, { runId, durationMs }), verdict: "success" } };
   }
   const cls = classifyFrameworkError(result.error);
   return {
-    ending: endingOf(result),
+    ending,
     value: {
       response: errorResponse(c, cls.status, result.error.kind, formatFrameworkError(result.error), {
         details: failureDetailsOf(result.error),

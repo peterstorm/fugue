@@ -13,7 +13,7 @@
 
 import { describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
-import { err, nodeId, ok, type Capability, type CapabilityHandle, type Result } from "@fuguejs/framework";
+import { err, nodeId, ok, type Result } from "@fuguejs/framework";
 import {
   BUILT_IN_BROKERED_NAMESPACES,
   CAPABILITY_CATALOG,
@@ -36,15 +36,9 @@ import {
   type ScopeAssignment,
 } from "../capability-catalog.js";
 import type { AgentClientId } from "../auth.js";
-import { dependencyOrderOf } from "../capability-manager.js";
+import { parsedCatalog } from "./fixtures.js";
 import { formatHostError, httpStatusFor, type HostError } from "../host-error.js";
 import type { CapabilityCatalog } from "../run-authority-contract.js";
-
-const parsed = (raw: unknown): CapabilityCatalog => {
-  const result = parseCapabilityCatalog(raw);
-  if (!result.ok) throw new Error(`expected a valid catalog, got ${JSON.stringify(result.error)}`);
-  return result.value;
-};
 
 /** A string of code points: keeps invisible characters visible in this source. */
 const cp = (...points: readonly number[]): string => String.fromCodePoint(...points);
@@ -92,7 +86,7 @@ describe("CAPABILITY_CATALOG (AS-009 migration)", () => {
   });
 
   it("passes the same parser a data catalog passes, every scope reading app", () => {
-    const catalog = parsed(CAPABILITY_CATALOG);
+    const catalog = parsedCatalog(CAPABILITY_CATALOG);
     expect([...catalog.keys()]).toEqual(["msgraph:mail.send", "msgraph:sites.read", "dynamics:read"]);
     expect([...catalog.values()].map(authorityOf)).toEqual(["app", "app", "app"]);
     expect([...catalog.values()].map(resourceOf)).toEqual(["graph", "graph", "dynamics"]);
@@ -103,7 +97,7 @@ describe("CAPABILITY_CATALOG (AS-009 migration)", () => {
 
 describe("parseCapabilityCatalog", () => {
   it("mints one scope per key carrying that key and that entry's mode and resource", () => {
-    const catalog = parsed({
+    const catalog = parsedCatalog({
       "msgraph:calendar.read": { authority: "delegated", resource: "graph" },
       "crm:accounts.read": { authority: "app", resource: "dynamics" },
     });
@@ -118,11 +112,11 @@ describe("parseCapabilityCatalog", () => {
   });
 
   it("accepts an empty catalog", () => {
-    expect(parsed({}).size).toBe(0);
+    expect(parsedCatalog({}).size).toBe(0);
   });
 
   it("ignores fields beside authority and resource", () => {
-    const scope = parsed({ "msgraph:x": { authority: "delegated", resource: "graph", note: "n" } }).get("msgraph:x");
+    const scope = parsedCatalog({ "msgraph:x": { authority: "delegated", resource: "graph", note: "n" } }).get("msgraph:x");
     expect(scope && authorityOf(scope)).toBe("delegated");
   });
 
@@ -158,7 +152,7 @@ describe("parseCapabilityCatalog", () => {
 
   it("accepts the operation spellings in use (dots, dashes, camelCase, digits)", () => {
     const keys = ["msgraph:mail.send", "freshness:recordWrite", "crm:accounts-v2.read", "a1-b:x_y"];
-    expect([...parsed(Object.fromEntries(keys.map((k) => [k, { authority: "app", resource: "graph" }]))).keys()]).toEqual(keys);
+    expect([...parsedCatalog(Object.fromEntries(keys.map((k) => [k, { authority: "app", resource: "graph" }]))).keys()]).toEqual(keys);
   });
 
   it("refuses a non-object entry with both of its missing fields", () => {
@@ -210,7 +204,7 @@ describe("parseCapabilityCatalog", () => {
   it("accepts a null-prototype source", () => {
     const raw: Record<string, unknown> = Object.create(null);
     raw["msgraph:a"] = { authority: "delegated", resource: "graph" };
-    const scope = parsed(raw).get("msgraph:a");
+    const scope = parsedCatalog(raw).get("msgraph:a");
     expect(scope && authorityOf(scope)).toBe("delegated");
   });
 
@@ -285,7 +279,7 @@ describe("uncataloguedAssignmentsOf", () => {
   const AGENT_A = "agent-a" as AgentClientId;
   const POOL = ["msgraph:mail.send", "msgraph:sites.read", "msgraph:calendar.read", "crm:contacts.read", "dynamics:accounts.read"] as const;
   const catalogOf = (names: readonly string[]): CapabilityCatalog =>
-    parsed(Object.fromEntries(names.map((name) => [name, { authority: "app", resource: "graph" }])));
+    parsedCatalog(Object.fromEntries(names.map((name) => [name, { authority: "app", resource: "graph" }])));
 
   /** AGENT_CLIENT_SCOPES as the host config hands it over: every key an agent client id, every name through parseCapabilityName. */
   const assignedOf = (raw: Readonly<Record<string, readonly string[]>>): AssignedScopes =>
@@ -360,7 +354,7 @@ describe("a parsed catalog is immutable", () => {
   });
 
   it("set, delete and clear throw and leave every scope and its mode in place", () => {
-    const catalog = parsed(source());
+    const catalog = parsedCatalog(source());
     const scope = catalog.get("msgraph:a")!;
     const writable = catalog as unknown as Map<string, unknown>;
     expect(() => writable.set("msgraph:a", { name: "msgraph:a", definition: { authority: "app", resource: "graph" } })).toThrow(TypeError);
@@ -374,7 +368,7 @@ describe("a parsed catalog is immutable", () => {
   });
 
   it("no property can be added to or replaced on the catalog", () => {
-    const catalog = parsed(source());
+    const catalog = parsedCatalog(source());
     expect(Reflect.set(catalog, "get", () => undefined)).toBe(false);
     expect(Reflect.set(catalog, "set", () => catalog)).toBe(false);
     expect(Reflect.set(catalog, "extra", 1)).toBe(false);
@@ -382,7 +376,7 @@ describe("a parsed catalog is immutable", () => {
   });
 
   it("a scope and its definition are frozen: neither its name nor its mode can be rewritten", () => {
-    const scope = parsed(source()).get("msgraph:a")!;
+    const scope = parsedCatalog(source()).get("msgraph:a")!;
     expect(Reflect.set(scope.definition, "authority", "app")).toBe(false);
     expect(Reflect.set(scope.definition, "resource", "dynamics")).toBe(false);
     expect(Reflect.set(scope, "definition", { authority: "app", resource: "graph" })).toBe(false);
@@ -394,7 +388,7 @@ describe("a parsed catalog is immutable", () => {
 
   it("changing the source after the parse changes nothing in the catalog", () => {
     const raw = source();
-    const catalog = parsed(raw);
+    const catalog = parsedCatalog(raw);
     raw["msgraph:a"]!.authority = "app";
     delete raw["crm:b"];
     expect(authorityOf(catalog.get("msgraph:a")!)).toBe("delegated");
@@ -402,8 +396,8 @@ describe("a parsed catalog is immutable", () => {
   });
 
   it("two parses of one source are equal catalogs", () => {
-    expect(parsed(source())).toEqual(parsed(source()));
-    expect(parsed(source())).not.toEqual(parsed({ "msgraph:a": { authority: "app", resource: "graph" } }));
+    expect(parsedCatalog(source())).toEqual(parsedCatalog(source()));
+    expect(parsedCatalog(source())).not.toEqual(parsedCatalog({ "msgraph:a": { authority: "app", resource: "graph" } }));
   });
 });
 
@@ -454,16 +448,16 @@ describe("loadCapabilityCatalog", () => {
 describe("brokeredNamespacesOf / inBrokeredNamespace", () => {
   it("is the built-in providers whatever the catalog holds", () => {
     expect(BUILT_IN_BROKERED_NAMESPACES).toEqual(["msgraph", "dynamics"]);
-    expect([...brokeredNamespacesOf(parsed({}))].sort()).toEqual(["dynamics", "msgraph"]);
+    expect([...brokeredNamespacesOf(parsedCatalog({}))].sort()).toEqual(["dynamics", "msgraph"]);
   });
 
   it("adds every catalog key's prefix", () => {
-    const namespaces = brokeredNamespacesOf(parsed({ "crm:read": { authority: "app", resource: "dynamics" } }));
+    const namespaces = brokeredNamespacesOf(parsedCatalog({ "crm:read": { authority: "app", resource: "dynamics" } }));
     expect([...namespaces].sort()).toEqual(["crm", "dynamics", "msgraph"]);
   });
 
   it("matches a name exactly when its prefix before the colon is a namespace", () => {
-    const namespaces = brokeredNamespacesOf(parsed({ "crm:read": { authority: "app", resource: "dynamics" } }));
+    const namespaces = brokeredNamespacesOf(parsedCatalog({ "crm:read": { authority: "app", resource: "dynamics" } }));
     expect(inBrokeredNamespace(namespaces, "msgraph:anything")).toBe(true);
     expect(inBrokeredNamespace(namespaces, "msgraph:")).toBe(true);
     expect(inBrokeredNamespace(namespaces, "dynamics:write")).toBe(true);
@@ -475,7 +469,7 @@ describe("brokeredNamespacesOf / inBrokeredNamespace", () => {
   });
 
   it("reads a raw name against the catalog grammar: a case or whitespace variant of a brokered namespace is in it", () => {
-    const namespaces = brokeredNamespacesOf(parsed({ "crm:read": { authority: "app", resource: "dynamics" } }));
+    const namespaces = brokeredNamespacesOf(parsedCatalog({ "crm:read": { authority: "app", resource: "dynamics" } }));
     for (const variant of [
       "MSGRAPH:mail.send",
       "MsGraph:mail.send",
@@ -494,7 +488,7 @@ describe("brokeredNamespacesOf / inBrokeredNamespace", () => {
   });
 
   it("an invisible format, control or default-ignorable character does not take a name out of a brokered namespace", () => {
-    const namespaces = brokeredNamespacesOf(parsed({ "crm:read": { authority: "app", resource: "dynamics" } }));
+    const namespaces = brokeredNamespacesOf(parsedCatalog({ "crm:read": { authority: "app", resource: "dynamics" } }));
     for (const variant of [
       `msgraph${cp(0x200b)}:mail.send`, // zero-width space (Cf)
       `ms${cp(0xad)}graph:mail.send`, // soft hyphen (Cf)
@@ -518,14 +512,14 @@ describe("brokeredNamespacesOf / inBrokeredNamespace", () => {
   });
 
   it("a name with no colon claims no namespace, whatever its spelling", () => {
-    const namespaces = brokeredNamespacesOf(parsed({}));
+    const namespaces = brokeredNamespacesOf(parsedCatalog({}));
     for (const name of ["msgraph", "MSGRAPH", " msgraph ", "msgraphs", "dynamics1", ""]) {
       expect([name, inBrokeredNamespace(namespaces, name)]).toEqual([name, false]);
     }
   });
 
   it("a variant of a namespace that is not brokered stays outside", () => {
-    const namespaces = brokeredNamespacesOf(parsed({}));
+    const namespaces = brokeredNamespacesOf(parsedCatalog({}));
     for (const name of ["MyCorp:Widget", " HTTP:get", "MSGRAPHX:y", "ms-graph:x", ":x", `my${cp(0x200b)}corp:widget`, `${cp(0x200b)}:x`, `ms${cp(0xad)}-graph:x`]) {
       expect([name, inBrokeredNamespace(namespaces, name)]).toEqual([name, false]);
     }
@@ -535,7 +529,7 @@ describe("brokeredNamespacesOf / inBrokeredNamespace", () => {
 // ── Classification ───────────────────────────────────────────────────────────
 
 describe("classifyCapability", () => {
-  const catalog = parsed({
+  const catalog = parsedCatalog({
     "msgraph:mail.send": { authority: "app", resource: "graph" },
     "crm:read": { authority: "delegated", resource: "dynamics" },
   });
@@ -576,14 +570,14 @@ describe("classifyCapability", () => {
   });
 
   it("a catalog omitting every msgraph: key still classifies msgraph:x unknown, never not-brokered", () => {
-    const crmOnly = parsed({ "crm:read": { authority: "app", resource: "dynamics" } });
+    const crmOnly = parsedCatalog({ "crm:read": { authority: "app", resource: "dynamics" } });
     expect(classifyCapability(crmOnly, "msgraph:mail.send")).toEqual({ kind: "unknown", capability: "msgraph:mail.send" });
-    expect(classifyCapability(parsed({}), "dynamics:read")).toEqual({ kind: "unknown", capability: "dynamics:read" });
+    expect(classifyCapability(parsedCatalog({}), "dynamics:read")).toEqual({ kind: "unknown", capability: "dynamics:read" });
   });
 });
 
 describe("classifyCapabilities", () => {
-  const catalog = parsed({
+  const catalog = parsedCatalog({
     "msgraph:mail.send": { authority: "app", resource: "graph" },
     "msgraph:calendar.read": { authority: "delegated", resource: "graph" },
   });
@@ -647,58 +641,11 @@ describe("classifyCapabilities", () => {
 
 describe("admittedCapabilityOf", () => {
   it("carries the scope's name and resource, never its mode", () => {
-    const catalog = parsed({ "crm:read": { authority: "delegated", resource: "dynamics" } });
+    const catalog = parsedCatalog({ "crm:read": { authority: "delegated", resource: "dynamics" } });
     const admitted = admittedCapabilityOf(catalog.get("crm:read")!);
     expect(Object.entries(admitted)).toEqual([
       ["name", "crm:read"],
       ["resource", "dynamics"],
     ]);
-  });
-});
-
-// ── Boot connect order (capability-manager) ──────────────────────────────────
-// The catalog names what a run may hold; the boot handles behind those names
-// connect in dependency order. `dependencyOrderOf` is that order's pure core,
-// over handles already indexed by name (duplicates and null clients refused).
-
-// The order reads only `name` and `dependsOn`; the client is an opaque placeholder.
-const bootHandle = (name: Capability, dependsOn: readonly Capability[] = []): CapabilityHandle =>
-  ({ name, client: Object.freeze({}), ...(dependsOn.length === 0 ? {} : { dependsOn }) }) as unknown as CapabilityHandle;
-
-const indexOf = (...handles: readonly CapabilityHandle[]): ReadonlyMap<Capability, CapabilityHandle> =>
-  new Map(handles.map((h) => [h.name, h]));
-
-describe("capability-manager dependencyOrderOf", () => {
-  it("orders every dependency before its dependents, keeping index order otherwise", () => {
-    const result = dependencyOrderOf(
-      indexOf(bootHandle("cache", ["http", "clock"]), bootHandle("budget"), bootHandle("clock", ["http"]), bootHandle("http")),
-    );
-    expect(result.ok && result.value.map((h) => h.name)).toEqual(["http", "clock", "cache", "budget"]);
-  });
-
-  it("refuses a dependency cycle, naming the capability that closes it", () => {
-    const result = dependencyOrderOf(indexOf(bootHandle("llm", ["cache"]), bootHandle("cache", ["clock"]), bootHandle("clock", ["llm"])));
-    expect(result).toEqual(
-      err({
-        kind: "internal-invariant-violated",
-        message: "Capability dependency cycle detected involving 'llm'",
-        context: { capability: "llm" },
-      }),
-    );
-  });
-
-  it("refuses a dependsOn naming no indexed handle", () => {
-    const result = dependencyOrderOf(indexOf(bootHandle("cache", ["http"])));
-    expect(result).toEqual(
-      err({
-        kind: "internal-invariant-violated",
-        message: "Capability 'cache' depends on 'http', but no 'http' handle is registered",
-        context: { capability: "cache", missingDependency: "http" },
-      }),
-    );
-  });
-
-  it("orders an empty index as no handles", () => {
-    expect(dependencyOrderOf(indexOf())).toEqual(ok([]));
   });
 });

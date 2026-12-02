@@ -22,7 +22,8 @@ const BEARER_PREFIX = /^bearer /i;
 /** The header's value as the request carries it; `undefined` when the header is not sent. */
 export const parseDelegatedTokenHeader = (value: string | undefined): DelegatedHeader => {
   if (value === undefined) return { kind: "absent" };
-  if (!BEARER_PREFIX.test(value)) return { kind: "malformed" };
-  const token = value.replace(BEARER_PREFIX, "");
+  const scheme = BEARER_PREFIX.exec(value);
+  if (scheme === null) return { kind: "malformed" };
+  const token = value.slice(scheme[0].length);
   return isJwtShape(token) ? { kind: "present", token: redactSecret(token) } : { kind: "malformed" };
 };

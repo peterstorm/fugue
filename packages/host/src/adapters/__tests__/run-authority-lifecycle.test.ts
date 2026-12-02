@@ -213,12 +213,18 @@ const fakes = (script: Script = {}) => {
   };
 };
 
-/** Records each run and deadline the body was given, and settles with `outcome`. */
-const recordingBody = (into: { run: AuthorizedRun; deadlineMs: EpochMs }[], outcome: "completed" | "failed" | "aborted" = "completed") =>
-  async (run: AuthorizedRun, deadlineMs: EpochMs) => {
-    into.push({ run, deadlineMs });
+/** One run and deadline a body was given. */
+type Seen = { readonly run: AuthorizedRun; readonly deadlineMs: EpochMs };
+
+/** A body that records each run and deadline it is given in `seen`, and settles with `outcome`. */
+const recordingBody = (outcome: "completed" | "failed" | "aborted" = "completed") => {
+  const seen: Seen[] = [];
+  const body = async (run: AuthorizedRun, deadlineMs: EpochMs) => {
+    seen.push({ run, deadlineMs });
     return { ending: { outcome }, value: outcome.length };
   };
+  return { body, seen };
+};
 
 /** A delegated run's bound, established for its record (custody held). */
 const delegatedRecord = async (world: ReturnType<typeof fakes>, id = "recorded"): Promise<BoundAuthority<UserDelegatedAuthority>> => {
@@ -242,8 +248,8 @@ const firstOf = <T>(items: readonly T[]): T => {
 describe("withEstablishedAuthority", () => {
   test("a pending plan is established; the body runs to the established runDeadlineMs, not now + window", async () => {
     const world = fakes();
-    const seen: { run: AuthorizedRun; deadlineMs: EpochMs }[] = [];
-    const result = await world.lifecycle.withEstablishedAuthority(admitted("user-delegated"), SPAN, recordingBody(seen));
+    const { body, seen } = recordingBody();
+    const result = await world.lifecycle.withEstablishedAuthority(admitted("user-delegated"), SPAN, body);
 
     expect(result).toEqual(ok("completed".length));
     expect(world.established).toEqual([runId("user-delegated")]);
@@ -256,8 +262,8 @@ describe("withEstablishedAuthority", () => {
 
   test.each(["user-app", "agent", "unbrokered"] as const)("a %s plan is bound, never established; its deadline is the one clock read after bind + window", async (kind) => {
     const world = fakes();
-    const seen: { run: AuthorizedRun; deadlineMs: EpochMs }[] = [];
-    await world.lifecycle.withEstablishedAuthority(admitted(kind), SPAN, recordingBody(seen));
+    const { body, seen } = recordingBody();
+    await world.lifecycle.withEstablishedAuthority(admitted(kind), SPAN, body);
 
     expect(world.established).toEqual([]);
     expect(world.clockReads).toHaveLength(1);
@@ -267,8 +273,8 @@ describe("withEstablishedAuthority", () => {
 
   test.each(["user-delegated", "user-app", "agent"] as const)("a %s bracket builds exactly one handle over its own bound, and the body holds it", async (kind) => {
     const world = fakes();
-    const seen: { run: AuthorizedRun; deadlineMs: EpochMs }[] = [];
-    await world.lifecycle.withEstablishedAuthority(admitted(kind), SPAN, recordingBody(seen));
+    const { body, seen } = recordingBody();
+    await world.lifecycle.withEstablishedAuthority(admitted(kind), SPAN, body);
 
     const handle = firstOf(world.handles);
     const { run } = firstOf(seen);
@@ -281,8 +287,8 @@ describe("withEstablishedAuthority", () => {
 
   test("an unbrokered bracket builds no handle", async () => {
     const world = fakes();
-    const seen: { run: AuthorizedRun; deadlineMs: EpochMs }[] = [];
-    await world.lifecycle.withEstablishedAuthority(admitted("unbrokered"), SPAN, recordingBody(seen));
+    const { body, seen } = recordingBody();
+    await world.lifecycle.withEstablishedAuthority(admitted("unbrokered"), SPAN, body);
 
     expect(world.handles).toEqual([]);
     expect<unknown>(firstOf(seen).run).toEqual({ kind: "unbrokered", authority: decided.unbrokered });
@@ -305,7 +311,7 @@ describe("withEstablishedAuthority", () => {
 
   test.each(["user-app", "agent", "unbrokered"] as const)("a %s run, which never held custody, still costs one delete", async (kind) => {
     const world = fakes();
-    await world.lifecycle.withEstablishedAuthority(admitted(kind), SPAN, recordingBody([], "aborted"));
+    await world.lifecycle.withEstablishedAuthority(admitted(kind), SPAN, recordingBody("aborted").body);
 
     expect(world.deleted).toEqual([runId(kind)]);
     expect(world.released()).toEqual([{ kind: "sync-ended", outcome: "aborted" }]);
@@ -338,8 +344,8 @@ describe("withEstablishedAuthority", () => {
   test("a failed establishment: no body, no handle, released abandoned{sync, establish}, answered and logged with the run id", async () => {
     const fault: EstablishmentFault = { kind: "unreachable", hop: "entra", cause: { kind: "timeout" } };
     const world = fakes({ establishFault: fault });
-    const seen: { run: AuthorizedRun; deadlineMs: EpochMs }[] = [];
-    const result = await world.lifecycle.withEstablishedAuthority(admitted("user-delegated"), SPAN, recordingBody(seen));
+    const { body, seen } = recordingBody();
+    const result = await world.lifecycle.withEstablishedAuthority(admitted("user-delegated"), SPAN, body);
 
     expect(result).toEqual(err({ kind: "delegation-not-established", reason: "unreachable" }));
     expect(seen).toEqual([]);
@@ -353,7 +359,7 @@ describe("withEstablishedAuthority", () => {
   test("an establishment custody-defect is answered 500 and logged once, at error, with the run id", async () => {
     const fault: EstablishmentFault = { kind: "custody-defect", fault: "cap-exceeded" };
     const world = fakes({ establishFault: fault });
-    const result = await world.lifecycle.withEstablishedAuthority(admitted("user-delegated"), SPAN, recordingBody([]));
+    const result = await world.lifecycle.withEstablishedAuthority(admitted("user-delegated"), SPAN, recordingBody().body);
 
     const refusal = { kind: "delegation-not-established", reason: "defect" } as const;
     expect(result).toEqual(err(refusal));
@@ -366,7 +372,7 @@ describe("withEstablishedAuthority", () => {
     const thrown = new Error("transport threw");
     const world = fakes({ establishThrows: thrown });
 
-    await expect(world.lifecycle.withEstablishedAuthority(admitted("user-delegated"), SPAN, recordingBody([]))).rejects.toBe(thrown);
+    await expect(world.lifecycle.withEstablishedAuthority(admitted("user-delegated"), SPAN, recordingBody().body)).rejects.toBe(thrown);
     expect(world.deleted).toEqual([runId("user-delegated")]);
     expect(world.released()).toEqual([{ kind: "establishment-abandoned", path: "sync", step: "establish" }]);
   });
@@ -374,8 +380,8 @@ describe("withEstablishedAuthority", () => {
   test("a failed establishment whose release delete also fails still answers its refusal: one error log for the release, one warn for the fault", async () => {
     const fault: EstablishmentFault = { kind: "unreachable", hop: "entra", cause: { kind: "timeout" } };
     const world = fakes({ establishFault: fault, deleteFails: true });
-    const seen: { run: AuthorizedRun; deadlineMs: EpochMs }[] = [];
-    const result = await world.lifecycle.withEstablishedAuthority(admitted("user-delegated"), SPAN, recordingBody(seen));
+    const { body, seen } = recordingBody();
+    const result = await world.lifecycle.withEstablishedAuthority(admitted("user-delegated"), SPAN, body);
 
     expect(result).toEqual(err({ kind: "delegation-not-established", reason: "unreachable" }));
     expect(seen).toEqual([]);
@@ -390,7 +396,7 @@ describe("withEstablishedAuthority", () => {
 
   test("a failing delete never fails the run: the body's value is answered and one error log names runId, cause and error kind", async () => {
     const world = fakes({ deleteFails: true });
-    const result = await world.lifecycle.withEstablishedAuthority(admitted("user-delegated"), SPAN, recordingBody([], "failed"));
+    const result = await world.lifecycle.withEstablishedAuthority(admitted("user-delegated"), SPAN, recordingBody("failed").body);
 
     expect(result).toEqual(ok("failed".length));
     expect(world.at("error").map(({ data }) => data)).toEqual([
@@ -559,6 +565,23 @@ describe("withRecordedAuthority", () => {
     expect<unknown>(runs).toEqual([{ kind: "unbrokered", authority: decided.unbrokered }]);
   });
 
+  test("a rejected slice body propagates its rejection; custody is not released and the record not deleted (endRun owns release)", async () => {
+    const world = fakes();
+    const bound = await delegatedRecord(world);
+    const thrown = new Error("slice failed");
+
+    await expect(
+      world.lifecycle.withRecordedAuthority(bound, [CALENDARS], async () => {
+        throw thrown;
+      }),
+    ).rejects.toBe(thrown);
+
+    expect(world.handles).toHaveLength(1);
+    expect(world.deleted).toEqual([]);
+    expect([...world.custody]).toEqual([[bound.runId, "held"]]);
+    expect(world.released()).toEqual([]);
+  });
+
   test("every slice builds its own handle", async () => {
     const world = fakes();
     const bound = recordOf("agent");
@@ -668,8 +691,8 @@ describe("mintingAuthorityOf", () => {
 
   test("a brokered run mints through its one handle, with the run's meter", async () => {
     const world = fakes();
-    const seen: { run: AuthorizedRun; deadlineMs: EpochMs }[] = [];
-    await world.lifecycle.withEstablishedAuthority(admitted("agent"), SPAN, recordingBody(seen));
+    const { body, seen } = recordingBody();
+    await world.lifecycle.withEstablishedAuthority(admitted("agent"), SPAN, body);
     const { minting } = firstOf(world.handles);
     const authority = mintingAuthorityOf(firstOf(seen).run, meter);
 
@@ -679,8 +702,8 @@ describe("mintingAuthorityOf", () => {
 
   test("an unbrokered run has no minting authority", async () => {
     const world = fakes();
-    const seen: { run: AuthorizedRun; deadlineMs: EpochMs }[] = [];
-    await world.lifecycle.withEstablishedAuthority(admitted("unbrokered"), SPAN, recordingBody(seen));
+    const { body, seen } = recordingBody();
+    await world.lifecycle.withEstablishedAuthority(admitted("unbrokered"), SPAN, body);
 
     expect(mintingAuthorityOf(firstOf(seen).run, meter)).toBeUndefined();
   });

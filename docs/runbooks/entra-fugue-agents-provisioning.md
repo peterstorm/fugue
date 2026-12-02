@@ -550,7 +550,7 @@ Run these after [§5](#5-deploy-order) steps 1 to 4, against the deployed host, 
 4. **Agent-origin run**: a granted capability succeeds. An ungranted one is refused before any realm or Entra egress, and no sign-in record exists for it.
 5. **User-origin `app` run**: succeeds under the agent identity. The mint audit record carries the initiator's `oid` and `tid`, and no log line, audit record or response contains a bearer token (search the window's logs for the JWT prefix eyJ; the expected count is 0). A HITL run resumed after the user's realm token expired still succeeds.
 6. **Delegated run** (if configured): establishment, a HITL suspend and resume through custody, the cut-offs in [§15](#15-delegated-cut-offs) (disable the user, revoke sessions), the password-reset control (a password reset does NOT revoke: the redeem still succeeds), and the re-authorization in [§14](#14-re-authorization-procedure).
-7. **Latency**: cold acquisition p95 against the live targets, 1500 ms (fallback), 2000 ms (Agent ID) and 2500 ms (delegated on-behalf-of including binding), measured as the evidence template's §11 describes.
+7. **Latency**: cold acquisition p95 per path (fallback, Agent ID, delegated on-behalf-of including binding) against the live targets stated in the evidence template's §11, measured as that section describes.
 
 Update the [§1](#1-status) status rows to Live-verified only after the matching evidence sections are filled in and signed.
 

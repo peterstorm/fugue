@@ -286,16 +286,13 @@ describe("authenticateIdentity — JWT user path (FR-306) + auth-infra failures"
     expect(judged).toEqual([`user-1:${ENTRA_OID}:acme-team`, `user-1:${ENTRA_OID}:other-team`]);
   });
 
-  it.each([
-    ["entra_oid", "entra_oid"],
-    ["entra_tid", "entra_tid"],
-  ] as const)("FR-009: a realm JWT without %s → 401 unauthorized naming the claim", async (claim, named) => {
+  it.each(["entra_oid", "entra_tid"] as const)("FR-009: a realm JWT without %s → 401 unauthorized naming the claim", async (claim) => {
     const { [claim]: _omitted, ...rest } = baseClaims();
     const auth = authWith(realmJwtOf({ verify: async () => ok(rest as unknown as SignatureVerifiedClaims) }));
     const r = await authenticateIdentity(auth, `Bearer ${JWT}`);
     expect(r).toEqual({
       ok: false,
-      error: { kind: "unauthorized", reason: `Realm token lacks a valid Entra principal: ${named}` },
+      error: { kind: "unauthorized", reason: `Realm token lacks a valid Entra principal: ${claim}` },
     });
   });
 
@@ -305,6 +302,15 @@ describe("authenticateIdentity — JWT user path (FR-306) + auth-infra failures"
     expect(r).toEqual({
       ok: false,
       error: { kind: "unauthorized", reason: "Realm token lacks a valid Entra principal: entra_tid" },
+    });
+  });
+
+  it("FR-009: a realm JWT whose entra_oid is not a GUID → 401 naming it, never a user", async () => {
+    const auth = authWith(realmJwtOf({ verify: async () => ok(baseClaims({ entra_oid: "not-a-guid" })) }));
+    const r = await authenticateIdentity(auth, `Bearer ${JWT}`);
+    expect(r).toEqual({
+      ok: false,
+      error: { kind: "unauthorized", reason: "Realm token lacks a valid Entra principal: entra_oid" },
     });
   });
 

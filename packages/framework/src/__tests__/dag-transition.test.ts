@@ -1716,8 +1716,8 @@ describe("dagTransition — parked (LC-3 park seam)", () => {
     agentClientId: "agent-a",
     cause: { kind: "reauthorization-required", reason: "refused" },
   };
-  const parkedAt = (nodeId: string, wave = 1): Extract<DagPhase, { kind: "parked" }> =>
-    ({ kind: "parked", wave, nodeId: N(nodeId), error: parkable });
+  const parkedAt = (nodeId: string, wave = 1, episode = 1): Extract<DagPhase, { kind: "parked" }> =>
+    ({ kind: "parked", wave, nodeId: N(nodeId), error: parkable, episode });
   const nodeParked = (
     nodeId: string,
     extra: Partial<Extract<DagEvent, { type: "node-parked" }>> = {},
@@ -1726,14 +1726,14 @@ describe("dagTransition — parked (LC-3 park seam)", () => {
   it("running + node-parked => parked at the event's node on the running wave, carrying its error", () => {
     const ctx = makeCtx();
     const result = dagTransition(running(1), nodeParked("b"), ctx);
-    expect(result.state).toEqual({ kind: "parked", wave: 1, nodeId: N("b"), error: parkable });
+    expect(result.state).toEqual({ kind: "parked", wave: 1, nodeId: N("b"), error: parkable, episode: 1 });
   });
 
   it("retrying + node-parked => parked on the retrying wave", () => {
     const ctx = makeCtx();
     const retrying: DagPhase = { kind: "retrying", wave: 2, nodeId: N("c"), attempt: 1, nextDelayMs: 100 };
     const result = dagTransition(retrying, nodeParked("c"), ctx);
-    expect(result.state).toEqual({ kind: "parked", wave: 2, nodeId: N("c"), error: parkable });
+    expect(result.state).toEqual({ kind: "parked", wave: 2, nodeId: N("c"), error: parkable, episode: 1 });
   });
 
   it("node-parked merges the siblings' partial outputs and leaves every retry count unchanged, co-failed included", () => {
@@ -1779,10 +1779,18 @@ describe("dagTransition — parked (LC-3 park seam)", () => {
     expect(dagTransition(parkedAt("b"), failed, ctx).state).toEqual({ kind: "failed", error: parkable });
   });
 
-  it("parked + node-parked re-parks (a resume that is still refused), on the parked wave", () => {
+  it("parked + node-parked re-parks (a resume that is still refused), on the parked wave, as the next episode", () => {
     const ctx = makeCtx();
-    const result = dagTransition(parkedAt("b", 1), nodeParked("c"), ctx);
-    expect(result.state).toEqual({ kind: "parked", wave: 1, nodeId: N("c"), error: parkable });
+    const result = dagTransition(parkedAt("b", 1, 2), nodeParked("c"), ctx);
+    expect(result.state).toEqual({ kind: "parked", wave: 1, nodeId: N("c"), error: parkable, episode: 3 });
+  });
+
+  it("a park reached through a retry starts a fresh episode", () => {
+    const ctx = makeCtx({ defaultRetryLimit: 2 });
+    const failed: DagEvent = { type: "node-failed", nodeId: N("b"), error: { ...nodeFailedError, nodeId: N("b") } };
+    const retrying = dagTransition(parkedAt("b", 1, 4), failed, ctx);
+    expect(dagTransition(retrying.state, nodeParked("b"), retrying.context).state)
+      .toMatchObject({ kind: "parked", episode: 1 });
   });
 
   it("parked + executor-error fails the run", () => {
@@ -1828,7 +1836,7 @@ describe("dagTransition — parked (LC-3 park seam)", () => {
 });
 
 describe("compileDagToMachine — parked predicates (LC-3)", () => {
-  it("parked is a durable halt: not terminal, not failed, not a retry; keyed by wave and node", async () => {
+  it("parked is a durable halt: not terminal, not failed, not a retry; keyed by wave, node and episode", async () => {
     const { compileDagToMachine } = await import("../dag-runtime/machine.js");
     const dag = defineDagFromArray({ id: "d", nodes: [makeNode("a")], edges: [{ from: DAG_INPUT, to: "a" }] });
     const compiled = compileDagToMachine(dag, null);
@@ -1839,13 +1847,16 @@ describe("compileDagToMachine — parked predicates (LC-3)", () => {
       wave: 3,
       nodeId: N("a"),
       error: { kind: "aborted", reason: "x" },
+      episode: 2,
     };
     expect(machine.isHalted?.(phase)).toBe(true);
     expect(machine.isTerminal(phase)).toBe(false);
     expect(machine.isFailed(phase)).toBe(false);
     expect(machine.isRetryTransition?.(running(3), phase)).toBe(false);
     expect(machine.stateProgress(phase)).toBe(10);
-    expect(machine.stateKey?.(phase)).toBe("parked:3:a");
+    expect(machine.stateKey?.(phase)).toBe("parked:3:a:2");
+    // Each episode is its own state key, so a re-park is never a replay of the last one.
+    expect(machine.stateKey?.({ ...phase, episode: 3 })).not.toBe(machine.stateKey?.(phase));
     // The other halted phase keeps its meaning; running is never halted.
     expect(machine.isHalted?.(running(0))).toBe(false);
   });

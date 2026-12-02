@@ -5,15 +5,17 @@
 import { describe, it, expect, mock } from "bun:test";
 import { nonEmptyString, ok, err } from "@fuguejs/framework";
 import type { DagId, RunId, NodeId, Result } from "@fuguejs/framework";
-import type { ReviewNotification } from "../../../types.js";
+import type { ReauthorizationNotice, ReviewNotification } from "../../../types.js";
 import { tryRunTimestampMs } from "../../../types.js";
 import type { ApprovalAttempt, ApprovalRequest, DecideAttempt, RunMetadata, RunTimestampMs, RunView } from "../../../types.js";
-import { runViewOf } from "../../../service.js";
+import { runViewOf } from "../../../run-view.js";
 import type { ApprovalAnswer, HitlRunService } from "../../../service.js";
 import { approvalAttemptOf } from "../../../decision.js";
+import { parseApproverTeams } from "../../../identity.js";
+import type { ApproverTeamMap, ApproverTeams } from "../../../identity.js";
 import type { LogPort } from "../../../../ports.js";
 import { buildReviewCard, buildReviewActivity, REVIEW_VERB } from "../card.js";
-import { buildReviewMessage, createBotFrameworkNotifier } from "../notifier.js";
+import { buildReauthorizationMessage, buildReviewMessage, createBotFrameworkNotifier } from "../notifier.js";
 import type { AgentClientId } from "../../../../domain/auth.js";
 import { createInMemoryConversationStore, createRedisConversationStore } from "../conversation-store.js";
 import type { BotConnectorPort, VerifyBotToken } from "../ports.js";
@@ -41,6 +43,7 @@ const OTHER_TENANT = mkTenant("tenant-b");
 const TRUSTED_SERVICE_URL = "https://smba.trafficmanager.net/amer/";
 
 const notification: ReviewNotification = {
+  kind: "review",
   runId: "run-1" as RunId,
   dagId: "lead-desk" as DagId,
   ownerTeam: markTeam("sales"),
@@ -114,11 +117,50 @@ describe("bot notifier", () => {
     expect(sent[0]!.activity).toEqual(buildReviewMessage(notification));
   });
 
+  it("FR-028: the review card itself states the principal the gated step acts as, so no caller of buildReviewCard drops it", () => {
+    const card = buildReviewCard(notification) as { body: { text?: string }[] };
+    expect(card.body.map((b) => b.text)).toContain("Acts as agent agent-mail with its own permissions: mail.send.");
+  });
+
   it("AS-043: the review message states the principal the gated step acts as, above the review card", () => {
     const message = buildReviewMessage(notification) as { type: string; text: string; attachments: { contentType: string; content: unknown }[] };
     expect(message.type).toBe("message");
     expect(message.text).toBe("Acts as agent agent-mail with its own permissions: mail.send.");
     expect(message.attachments).toEqual([{ contentType: "application/vnd.microsoft.card.adaptive", content: buildReviewCard(notification) }]);
+  });
+
+  it("AS-034: a re-authorization notice is sent to the owner team's channel as its own message: a summary line and a card with no buttons naming what to present, where and until when", async () => {
+    const UNTIL = 1_950_003_600_000;
+    const notice: ReauthorizationNotice = {
+      kind: "reauthorization-required",
+      runId: "run-77" as RunId,
+      dagId: "lead-desk" as DagId,
+      ownerTeam: markTeam("sales"),
+      status: { kind: "awaiting-reauthorization", nodeId: "read-sites" as NodeId, capability: "msgraph:sites.read", reason: "custody-expired" },
+      view: { until: epochMsOf(UNTIL), window: "open", audience: { kind: "delegation-unconfigured" }, header: "X-Fugue-Delegated-Authorization", endpoint: "/runs/run-77/delegation" },
+    };
+    const sent: { ref: { conversationId: string }; activity: unknown }[] = [];
+    const connector: BotConnectorPort = { sendToConversation: async (ref, activity) => { sent.push({ ref: ref as { conversationId: string }, activity }); return ok(undefined); } };
+    const conversations = createInMemoryConversationStore();
+    await conversations.saveTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
+
+    const res = await createBotFrameworkNotifier({ connector, conversations }).notify(notice);
+
+    expect(res.ok).toBe(true);
+    expect(sent.map((s) => s.ref.conversationId)).toEqual(["19:sales"]);
+    expect(sent[0]!.activity).toEqual(buildReauthorizationMessage(notice));
+    const message = sent[0]!.activity as { type: string; text: string; attachments: { contentType: string; content: { body: { type: string; text?: string }[]; actions?: unknown } }[] };
+    expect(message.type).toBe("message");
+    expect(message.text).toBe("Run run-77 is awaiting re-authorization at node read-sites.");
+    expect(message.attachments.map((a) => a.contentType)).toEqual(["application/vnd.microsoft.card.adaptive"]);
+    const card = message.attachments[0]!.content;
+    // The presentation is the initiator's own call: no button on the notice.
+    expect(card.actions).toBeUndefined();
+    expect(JSON.stringify(card)).not.toContain("Action.");
+    const texts = card.body.map((b) => b.text ?? "").join("\n");
+    for (const field of ["Re-authorization required", "/runs/run-77/delegation", "X-Fugue-Delegated-Authorization", new Date(UNTIL).toISOString(), String(UNTIL)]) {
+      expect(texts).toContain(field);
+    }
   });
 
   it("fails closed instead of disclosing to the default channel when the owner has no team reference", async () => {
@@ -163,8 +205,11 @@ const suspendedRecord = (overrides: Partial<RunMetadata> = {}): RunMetadata => (
  * The service's view of a run: through its one issuer, `runViewOf`. The runs
  * here are suspended at a gate, so no re-authorization view is presented.
  */
-const viewOf = (record: RunMetadata): RunView =>
-  runViewOf(record, { audienceOf: () => ({ kind: "delegation-unconfigured" }), nowMs: epochMsOf(1) });
+const viewOf = (record: RunMetadata): RunView => {
+  const view = runViewOf(record, { audienceOf: () => ({ kind: "delegation-unconfigured" }), nowMs: epochMsOf(1) });
+  if (!view.ok) throw new Error(`fixture has no view: ${view.error.kind}`);
+  return view.value;
+};
 
 /**
  * The service's answer to an attempt against `record`, as the decision store
@@ -227,7 +272,9 @@ const decideAttemptsOf = (hitl: HitlRunService): DecideAttempt[] =>
 const ALICE_OID = "aaaaaaaa-0000-4000-8000-00000000000a";
 const MALLORY_OID = "dddddddd-0000-4000-8000-00000000000d";
 const UNKNOWN_OID = "99999999-0000-4000-8000-000000000009";
-const APPROVER_TEAMS = { [ALICE_OID]: ["sales"], [MALLORY_OID]: ["marketing"] };
+/** The approvers of a config map, parsed as the composition root parses them once at boot. */
+const approversOf = (raw: ApproverTeamMap): ApproverTeams => parseApproverTeams(raw).approvers;
+const APPROVER_TEAMS = approversOf({ [ALICE_OID]: ["sales"], [MALLORY_OID]: ["marketing"] });
 // The Teams team `aadGroupId` → fugue team map (HITL_TEAM_CHANNELS).
 const TEAM_CHANNELS: Record<string, string> = { "grp-sales": "sales" };
 /** Build the bot deps with the FR-041 approver-map authz wiring. */
@@ -407,14 +454,31 @@ describe("bot messages handler", () => {
     ["missing", "missing"],
     ["empty", ""],
     ["not a string", 7],
-  ])("AS-043: a click whose activity id is %s is no attempt: 'Malformed review action.', nothing recorded or audited", async (_label, id) => {
+  ])("AS-043: a click whose activity id is %s is no attempt: 'Malformed review action.', nothing recorded or audited, and a warning names the run and node", async (_label, id) => {
+    const warnings: { readonly message: string; readonly data?: Readonly<Record<string, unknown>> }[] = [];
+    const logger: LogPort = { info: () => {}, warn: (message, data) => { warnings.push({ message, data }); }, error: () => {} };
     const hitl = fakeHitl();
     const { id: _dropped, ...withoutId } = invokeActivity(approveCard);
     const activity = id === "missing" ? withoutId : invokeActivity(approveCard, undefined, id);
-    const res = await handleBotActivity(botDeps(hitl), { authHeader: "Bearer x", activity });
+    const res = await handleBotActivity(botDeps(hitl, undefined, { logger }), { authHeader: "Bearer x", activity });
     expect(res.status).toBe(200);
     expect((res.body as { type: string; value: string }).value).toBe("Malformed review action.");
     expect(attemptsOf(hitl)).toHaveLength(0);
+    expect(warnings).toEqual([
+      { message: "hitl/bot: malformed review action refused", data: { reason: "missing-activity-id", runId: "run-1", nodeId: "review" } },
+    ]);
+  });
+
+  it.each([
+    ["runId/nodeId are missing", { verb: REVIEW_VERB, decision: "approve" }, "missing-run-or-node-id"],
+    ["the runId is malformed", { ...approveCard, runId: "../secret" }, "invalid-run-id"],
+    ["the nodeId is malformed", { ...approveCard, nodeId: "../secret" }, "invalid-node-id"],
+  ])("a malformed review action (%s) is logged with why it was refused", async (_label, data, reason) => {
+    const warnings: { readonly message: string; readonly data?: Readonly<Record<string, unknown>> }[] = [];
+    const logger: LogPort = { info: () => {}, warn: (message, data) => { warnings.push({ message, data }); }, error: () => {} };
+    const res = await handleBotActivity(botDeps(fakeHitl(), undefined, { logger }), { authHeader: "Bearer x", activity: invokeActivity(data) });
+    expect((res.body as { value: string }).value).toBe("Malformed review action.");
+    expect(warnings.map((w) => [w.message, w.data?.reason])).toEqual([["hitl/bot: malformed review action refused", reason]]);
   });
 
   it("AS-043: an approve click is one decide attempt at the card's gate, naming the clicker by object id and the activity id, and refreshes the card", async () => {
@@ -615,15 +679,6 @@ describe("bot messages handler — approver authorization (FR-041, SC-006)", () 
     expect(warnings).toEqual([{ message: "hitl/bot: decision refused — approver not authorized for the run's team", data: { runId: "run-1" } }]);
   });
 
-  it("AS-043: the approver-team map is parsed once and reused, so a later click reads the same parse", async () => {
-    // One config map object across clicks, as the host passes its boot config.
-    const approverTeams = { [ALICE_OID]: ["sales"] };
-    const first = fakeHitl();
-    const second = fakeHitl();
-    expectCard(await clickApprove(first, { name: "Alice", aadObjectId: ALICE_OID }, { approverTeams }), first, 1);
-    expectCard(await clickApprove(second, { name: "Alice", aadObjectId: ALICE_OID }, { approverTeams }), second, 1);
-  });
-
   it.each([
     ["a non-GUID string", "aad-alice"],
     ["an empty string", ""],
@@ -633,7 +688,7 @@ describe("bot messages handler — approver authorization (FR-041, SC-006)", () 
     // Even a key the map happens to hold must not match an unparsed id.
     const hitl = fakeHitl();
     const res = await clickApprove(hitl, { name: "Alice", aadObjectId: malformed as string }, {
-      approverTeams: { ...APPROVER_TEAMS, "aad-alice": ["sales"] },
+      approverTeams: approversOf({ [ALICE_OID]: ["sales"], [MALLORY_OID]: ["marketing"], "aad-alice": ["sales"] }),
     });
     expectRefusedUnrecorded(res, hitl);
   });
@@ -698,8 +753,9 @@ describe("bot messages handler — approver authorization (FR-041, SC-006)", () 
     // Authorized users keep getting the informative resolved card — the reorder
     // gates disclosure on authz, it does not suppress it for members.
     const hitl = fakeHitl(suspendedRecord({ status: { kind: "completed", output: 1 } }));
-    expectCard(await clickApprove(hitl, { name: "Alice", aadObjectId: ALICE_OID }), hitl, 1);
-    expect(JSON.stringify((await clickApprove(fakeHitl(suspendedRecord({ status: { kind: "completed", output: 1 } })), { name: "Alice", aadObjectId: ALICE_OID })).body)).toContain("already completed");
+    const res = await clickApprove(hitl, { name: "Alice", aadObjectId: ALICE_OID });
+    expectCard(res, hitl, 1);
+    expect(JSON.stringify(res.body)).toContain("already completed");
   });
 });
 

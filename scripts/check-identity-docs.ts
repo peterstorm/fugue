@@ -20,7 +20,8 @@
 //      identity reaches the resource (AS-031);
 //   5. and, for the sequence doc, give every hop of the agent, `app` and
 //      `delegated` chains a token row naming issuer, subject, authorized
-//      party, audience, holder and verifier (AS-032).
+//      party, audience, holder and verifier, and give every hop table at
+//      least one hop row (a header alone documents no hop) (AS-032).
 //
 // The lint reads markdown the way it renders: a hard-wrapped paragraph or list
 // item is one block, so a claim split across source lines is still found. A
@@ -117,6 +118,7 @@ export type Problem =
   | Readonly<{ kind: "invalid-status-cell"; path: string; line: number; column: StatusColumn; text: string }>
   | Readonly<{ kind: "missing-path-statement"; path: string; authorityPath: AuthorityPath }>
   | Readonly<{ kind: "missing-hop-token-table"; path: string; chain: Chain }>
+  | Readonly<{ kind: "empty-hop-token-table"; path: string; line: number; chain: Chain }>
   | Readonly<{ kind: "hop-missing-field"; path: string; line: number; field: TokenField }>
   | Readonly<{ kind: "missing-doc"; path: string }>;
 
@@ -130,9 +132,9 @@ const EVIDENCE_TEMPLATE_LINK = /\]\((?:[^)\s]*\/)?identity-live-verification-evi
 // A link to an evidence record: a filled copy of the template, which the
 // template names identity-live-verification-evidence-<deployment>-<YYYY-MM-DD>.md
 // (the deployment part may be left out). The bare template is the blank form
-// and evidences nothing. Group 1 is the link target, group 2 the record's date.
+// and evidences nothing. Group 1 is the record's date.
 const EVIDENCE_RECORD_LINK =
-  /\]\(((?:[^)\s]*\/)?identity-live-verification-evidence-(?:[^)\s/#]+-)?(\d{4}-\d{2}-\d{2})\.md(?:#[^)\s]*)?)\)/;
+  /\]\((?:[^)\s]*\/)?identity-live-verification-evidence-(?:[^)\s/#]+-)?(\d{4}-\d{2}-\d{2})\.md(?:#[^)\s]*)?\)/;
 const FILLED_RECORD_HINT =
   "a filled copy of the evidence template named identity-live-verification-evidence-<deployment>-<YYYY-MM-DD>.md; the bare template evidences nothing";
 const SAYS_NO = /^not?\b/i;
@@ -283,7 +285,8 @@ type Result<T, E> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; err
 const ok = <T>(value: T): Result<T, never> => ({ ok: true, value });
 const err = <E>(error: E): Result<never, E> => ({ ok: false, error });
 
-type StatusCell = Readonly<{ status: "no" }> | Readonly<{ status: "yes"; evidence: string }>;
+/** "yes" is minted only for a cell that links a dated evidence record; no rule reads the link itself. */
+type StatusCell = "no" | "yes";
 
 type StatusCellError = "yes-without-evidence" | "neither-yes-nor-no";
 
@@ -295,10 +298,10 @@ const isCalendarDay = (date: string): boolean => {
 
 const parseStatusCell = (cell: string): Result<StatusCell, StatusCellError> => {
   const text = plain(cell);
-  if (SAYS_NO.test(text)) return ok({ status: "no" });
+  if (SAYS_NO.test(text)) return ok("no");
   if (!SAYS_YES.test(text)) return err("neither-yes-nor-no");
-  const evidence = matchesOf(EVIDENCE_RECORD_LINK, cell).find(([, , date]) => isCalendarDay(date ?? ""))?.[1];
-  return evidence === undefined ? err("yes-without-evidence") : ok({ status: "yes", evidence });
+  const evidenced = matchesOf(EVIDENCE_RECORD_LINK, cell).some(([, date]) => isCalendarDay(date ?? ""));
+  return evidenced ? ok("yes") : err("yes-without-evidence");
 };
 
 // ---------------------------------------------------------------------------
@@ -368,17 +371,20 @@ const sectionUnder = (blocks: readonly Block[], heading: RegExp): readonly Block
   return end < 0 ? body : body.slice(0, end);
 };
 
+/** Each chain needs a hop table; a hop table needs a hop row, since a header alone documents no hop. */
 const hopTableProblems = (path: string, blocks: readonly Block[]): readonly Problem[] => {
   if (path !== SEQUENCE_DOC) return [];
   return CHAIN_HEADINGS.flatMap(({ chain, heading }): readonly Problem[] => {
     const hopTables = tablesOf(sectionUnder(blocks, heading)).filter((table) => hasColumns(table, TOKEN_FIELDS));
     if (hopTables.length === 0) return [{ kind: "missing-hop-token-table", path, chain }];
-    return hopTables.flatMap((table) =>
-      table.rows.flatMap((row) =>
-        TOKEN_FIELDS.filter((field) => (row.cells[columnOf(table, field)] ?? "") === "").map(
-          (field): Problem => ({ kind: "hop-missing-field", path, line: row.line, field }),
-        ),
-      ),
+    return hopTables.flatMap((table): readonly Problem[] =>
+      table.rows.length === 0
+        ? [{ kind: "empty-hop-token-table", path, line: table.line, chain }]
+        : table.rows.flatMap((row) =>
+            TOKEN_FIELDS.filter((field) => (row.cells[columnOf(table, field)] ?? "") === "").map(
+              (field): Problem => ({ kind: "hop-missing-field", path, line: row.line, field }),
+            ),
+          ),
     );
   });
 };
@@ -443,12 +449,23 @@ export const describeProblem = (problem: Problem): string =>
       { kind: "missing-hop-token-table" },
       (p) => `${p.path}: the ${p.chain} chain has no per-hop token table with the columns ${TOKEN_FIELDS.join(", ")} (AS-032)`,
     )
+    .with(
+      { kind: "empty-hop-token-table" },
+      (p) =>
+        `${p.path}:${p.line}: this hop token table of the ${p.chain} chain has no hop row, so it documents no hop. Add a row per hop with its ${TOKEN_FIELDS.join(", ")} (AS-032)`,
+    )
     .with({ kind: "hop-missing-field" }, (p) => `${p.path}:${p.line}: this hop leaves ${p.field} empty (AS-032)`)
     .with({ kind: "missing-doc" }, (p) => `${p.path}: identity doc is missing`)
     .exhaustive();
 
-/** What the CLI prints, line by line, and how it exits. */
-export type CliOutcome = Readonly<{ exitCode: 0 | 1; stdout: readonly string[]; stderr: readonly string[] }>;
+/**
+ * What the CLI prints and how it exits. A clean doc set exits 0 with one line
+ * on stdout; a doc set with problems exits 1 with its report on stderr, a
+ * count line then one line per problem. Neither prints on the other stream.
+ */
+export type CliOutcome =
+  | Readonly<{ exitCode: 0; stdout: string }>
+  | Readonly<{ exitCode: 1; stderr: readonly [string, ...string[]] }>;
 
 /** Pure: lints the doc set `readDoc` serves and decides the CLI's output and exit code. */
 export const runCli = (readDoc: (path: string) => string | undefined): CliOutcome => {
@@ -456,14 +473,10 @@ export const runCli = (readDoc: (path: string) => string | undefined): CliOutcom
   return problems.length === 0
     ? {
         exitCode: 0,
-        stdout: [
-          `✓ checked ${IDENTITY_DOCS.length} identity doc(s): status matrices present, statuses evidenced, no banned claims.`,
-        ],
-        stderr: [],
+        stdout: `✓ checked ${IDENTITY_DOCS.length} identity doc(s): status matrices present, statuses evidenced, no banned claims.`,
       }
     : {
         exitCode: 1,
-        stdout: [],
         stderr: [`✗ ${problems.length} identity doc problem(s):`, ...problems.map((problem) => `  ${describeProblem(problem)}`)],
       };
 };
@@ -481,7 +494,9 @@ export const readRepoDoc = (path: string): string | undefined => {
 // `import.meta.main` is false when a test imports this module.
 if (import.meta.main) {
   const outcome = runCli(readRepoDoc);
-  for (const line of outcome.stdout) process.stdout.write(`${line}\n`);
-  for (const line of outcome.stderr) process.stderr.write(`${line}\n`);
+  match(outcome)
+    .with({ exitCode: 0 }, ({ stdout }) => process.stdout.write(`${stdout}\n`))
+    .with({ exitCode: 1 }, ({ stderr }) => process.stderr.write(`${stderr.join("\n")}\n`))
+    .exhaustive();
   process.exit(outcome.exitCode);
 }

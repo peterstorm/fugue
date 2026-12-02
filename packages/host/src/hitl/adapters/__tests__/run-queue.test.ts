@@ -24,6 +24,7 @@ import type { TenantId } from "../../../domain/tenant.js";
 import { createRunLeaseAuthority } from "../../ports.js";
 import type { RunLease } from "../../ports.js";
 import { createRunQueue as createRunQueueAdapter, hitlQueueName, parseRunTrigger } from "../run-queue.js";
+import { mapGuardedWrites } from "./fixtures/map-guarded-writes.js";
 
 /** Build a `TenantId` for a test from a known-good literal via the canonical constructor. */
 const mkTenant = (s: string): TenantId => {
@@ -60,18 +61,11 @@ const fakeRedis = (preset: Record<string, string> = {}) => {
     async setNx(k, v, opts) { calls.setNx.push({ key: k, value: v, opts }); if (m.has(k)) return ok(false); m.set(k, v); return ok(true); },
     async compareAndDelete(k, expected) { calls.compareAndDelete.push({ key: k, expected }); if (m.get(k) !== expected) return ok(false); m.delete(k); return ok(true); },
     async compareAndExpire(k, expected, ttlSec) { calls.compareAndExpire.push({ key: k, expected, ttlSec }); return ok(m.get(k) === expected); },
-    async setIfValue(guard, expected, key, value) { if (m.get(guard) !== expected) return ok(false); m.set(key, value); return ok(true); },
-    async setIfValues(guards, key, value) { if (guards.some((guard) => m.get(guard.key) !== guard.expectedValue)) return ok(false); m.set(key, value); return ok(true); },
+    ...mapGuardedWrites(m),
     async setNxIfPresent(guard, key, value) { if (!m.has(guard)) return ok("not-present"); if (m.has(key)) return ok("exists"); m.set(key, value); return ok("created"); },
     async sAdd() { return ok(1); },
     async sRem() { return ok(1); },
     async sMembers() { return ok([]); },
-    // The queue never commits a re-authorization; the capability is present because composition requires it.
-    async setAllIfValues(guards, writes) {
-      const current = guards.every(({ key, expectedValue }) => m.get(key) === expectedValue);
-      if (current) writes.forEach(({ key, value }) => m.set(key, value));
-      return ok(current);
-    },
   };
   return { redis, calls, m };
 };

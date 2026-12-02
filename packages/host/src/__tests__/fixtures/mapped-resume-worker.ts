@@ -29,7 +29,13 @@ const unwrap = <T, E>(result: Result<T, E>): T => {
   if (!result.ok) throw new Error(JSON.stringify(result.error));
   return result.value;
 };
-const url = z.string().min(1).parse(process.env.REDIS_URL);
+const redisUrl = z.string().min(1).safeParse(process.env.REDIS_URL);
+if (!redisUrl.success) {
+  // The harness's named refusal (mapped-process-resume.test.ts pins this line and code): never a substitute store.
+  console.error("mapped-resume-worker: REDIS_URL is unset; refusing to run without a real Redis");
+  process.exit(78);
+}
+const url = redisUrl.data;
 const tenant = unwrap(tenantId(tenantName));
 const id = runId(rawRun);
 const connected = unwrap(await createRedisConnectivity(url));

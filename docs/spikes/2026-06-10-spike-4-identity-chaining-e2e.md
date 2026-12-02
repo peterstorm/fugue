@@ -47,8 +47,10 @@ and no Entra tenant was provisioned.
   subject, so the Entra principal at the end of the chain was always the agent.
   Running the user's token through the realm added no user authority at Entra.
   It only added a hop that had to be secured: a user-subject assertion cannot
-  match an agent-pinned federated credential, it is capped at a 5-minute
-  lifetime, and its audience does not match (spec 2026-11-24, US1).
+  match an agent-pinned federated credential, and its audience does not match.
+  [ADR 0094](../adr/0094-per-capability-authority-mode-no-user-exchange.md)
+  (Context) records the full case against the exchange, including its 5-minute
+  lifetime, which a resumed HITL run outlives.
 - **The exchange is deleted.** The RFC 8693 user exchange, the subject-token
   registry and the subject-token side channel were removed from the host with no
   shims (ADR 0094). The INV-1 lint rule
@@ -126,17 +128,14 @@ every hop is in
 
 ## 4. Status matrix
 
-As of 2026-12-02. "Implemented" means code and tests in this repository. No
-row is claimed live, because no live evidence exists.
+This matrix records the status of this spike only. The status of the chains
+that replaced it (§3) is kept in one place, the
+[provisioning runbook's §1 status table](../runbooks/entra-fugue-agents-provisioning.md#1-status),
+which is updated from signed live evidence. It is not repeated here.
 
-| Chain or component | Implemented | Configured | Deployed | Live-verified |
+| Item | Implemented | Configured | Deployed | Live-verified |
 |---|---|---|---|---|
-| Agent-origin `app` path (`agent`) | Yes: `capability-authority.ts`, `realm-assertion-mint-http.ts`, both Entra authority adapters; CT-2 acceptance | No deployment in this repository sets the Entra leg (`ENTRA_TENANT_ID`, `ENTRA_AGENT_IDENTITIES`, `ENTRA_IDENTITY_MODEL`). The path is live on configuration: once those keys and `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` are set, the wiring selects the HTTP adapters (`mintLegsOf`). Without them, every acquisition fails closed `authority-unconfigured` | No | No. PENDING-LIVE-VERIFICATION, recorded in the [evidence template](../runbooks/identity-live-verification-evidence.md) |
-| User-origin `app` path (`user-app`, attribution only) | Yes: `run-authority.ts` planner, initiator on the run record and audit; CT-1 and CT-4 acceptance | As the agent-origin row. The realm must also issue `entra_oid`/`entra_tid` on user tokens (realm item R1). The host refuses a user token without them | No | No. PENDING-LIVE-VERIFICATION, recorded in the [evidence template](../runbooks/identity-live-verification-evidence.md) |
-| Delegated path (`user-delegated`: on-behalf-of, custody) | Yes: `entra-user-token-verifier.ts`, `delegation-establishment.ts`, `run-custody-cell.ts`, `custody-cipher.ts`, `delegated-custody-store-redis.ts`; CT-1 and CT-3 acceptance. The catalog declares no `delegated` capability yet | No: the delegation leg (`DELEGATED_CUSTODY_KEYS`, `DELEGATED_CLIENT_APPS`, `DELEGATED_SCOPE`) is unset everywhere. A delegating run is refused `delegation-unconfigured`, naming the key | No | No. Spike items D8 (a) to (d) are open. PENDING-LIVE-VERIFICATION, recorded in the [evidence template](../runbooks/identity-live-verification-evidence.md) |
-| Re-authorization (`POST /runs/:runId/delegation`) | Yes: `reauthorizeRun`, `createReauthorizeRunHandler`; CT-3 `run-reauthorization.acceptance.test.ts` | Needs the delegated path's configuration | No | No. PENDING-LIVE-VERIFICATION, recorded in the [evidence template](../runbooks/identity-live-verification-evidence.md) |
-| Realm side (`fugue-platform`, cross-repo items R1 to R6) | Partial: the realm package has the `entra-exchange` scope and its audience mapper on Keycloak 26.8.2. R1 to R6 are not implemented: the realm has no `entra_oid` mapper | No | Not evidenced | No |
-| Entra Agent ID model vs fallback model | Both adapters implemented and tested over injected transports (`entra-agent-id-authority.test.ts`, `entra-app-registration-authority.test.ts`) | No tenant is provisioned. Which model a tenant uses is the runbook's Agent ID spike's decision | No | No. PENDING-LIVE-VERIFICATION, recorded in the [evidence template](../runbooks/identity-live-verification-evidence.md) |
+| Spike #4 user-token chaining (H1 to H4) | No: the user token exchange the chain needed was deleted from the host (ADR 0094) | No | No | No: never executed, and it will not be |
 
 ## 5. References
 

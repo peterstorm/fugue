@@ -20,7 +20,7 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { admittedCapabilityOf, parseCapabilityCatalog } from "../capability-catalog.js";
+import { admitted } from "./fixtures/capabilities.js";
 import type {
   AppAcquisitionFault,
   DelegatedGrantFault,
@@ -29,18 +29,10 @@ import type {
   TokenEndpointErrorResponse,
   TokenEndpointFailure,
 } from "../capability-authority-contract.js";
-import type { AdmittedCapability, NonEmptyArray } from "../run-authority-contract.js";
+import type { NonEmptyArray } from "../run-authority-contract.js";
 import { classifyTokenEndpointError } from "../token-endpoint-error.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
-
-/** An admitted capability built the way production builds one: through the parsed catalog. */
-const admitted = (name: string): AdmittedCapability => {
-  const catalog = parseCapabilityCatalog({ [name]: { authority: "app", resource: "graph" } });
-  const scope = catalog.ok ? catalog.value.get(name) : undefined;
-  if (scope === undefined) throw new Error(`fixture: '${name}' is not a catalog name`);
-  return admittedCapabilityOf(scope);
-};
 
 const MAIL_SEND = admitted("msgraph:mail.send");
 const BOTH_GRANTS: NonEmptyArray<FederationGrant> = [{ kind: "entra-exchange" }, { kind: "capability", capability: MAIL_SEND }];
@@ -399,18 +391,14 @@ describe("classifyTokenEndpointError — Entra rows", () => {
 
 // ── Totality and closure ─────────────────────────────────────────────────────
 
-/** Every string leaf of a value, depth first. */
-const stringLeaves = (value: unknown): readonly string[] => {
-  if (typeof value === "string") return [value];
+/** Every leaf of a value that the predicate selects, depth first: one walk for every leaf type. */
+const leavesOf = <T>(value: unknown, isLeaf: (v: unknown) => v is T): readonly T[] => {
+  if (isLeaf(value)) return [value];
   if (typeof value !== "object" || value === null) return [];
-  return Object.values(value).flatMap(stringLeaves);
+  return Object.values(value).flatMap((child) => leavesOf(child, isLeaf));
 };
-/** Every number leaf of a value, depth first. */
-const numberLeaves = (value: unknown): readonly number[] => {
-  if (typeof value === "number") return [value];
-  if (typeof value !== "object" || value === null) return [];
-  return Object.values(value).flatMap(numberLeaves);
-};
+const isStringLeaf = (v: unknown): v is string => typeof v === "string";
+const isNumberLeaf = (v: unknown): v is number => typeof v === "number";
 
 /** The fault vocabulary: kinds, whys, reasons, hops, closed keys and grant kinds. */
 const CLOSED_WORDS: ReadonlySet<string> = new Set([
@@ -468,12 +456,12 @@ describe("classifyTokenEndpointError — totality and closure", () => {
           "app" in response && response.app.hop === "realm"
             ? response.app.requested.flatMap((grant) => (grant.kind === "capability" ? [grant.capability.name] : []))
             : [];
-        for (const leaf of stringLeaves(fault)) {
+        for (const leaf of leavesOf(fault, isStringLeaf)) {
           expect(CLOSED_WORDS.has(leaf) || requestedNames.includes(leaf)).toBe(true);
         }
         const failure = "app" in response ? response.app.failure : response.delegated.failure;
         const copied = failure.kind === "status" ? [failure.status, ...failure.errorCodes] : [];
-        for (const leaf of numberLeaves(fault)) expect(copied).toContain(leaf);
+        for (const leaf of leavesOf(fault, isNumberLeaf)) expect(copied).toContain(leaf);
       }),
       { numRuns: 500 },
     );

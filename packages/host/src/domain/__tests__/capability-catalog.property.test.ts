@@ -32,6 +32,7 @@ import {
   type CapabilityClass,
 } from "../capability-catalog.js";
 import type { AuthorityMode, CapabilityCatalog, CapabilityResource } from "../run-authority-contract.js";
+import { parsedCatalog } from "./fixtures.js";
 
 // ── Arbitraries (valid domain values only, parsed through the production parser) ──
 
@@ -51,12 +52,6 @@ const rawCatalogArb: fc.Arbitrary<RawCatalog> = fc
   .uniqueArray(fc.tuple(capabilityNameArb, definitionArb), { selector: ([name]) => name, maxLength: 12 })
   .map((entries) => Object.fromEntries(entries));
 
-const parsed = (raw: unknown): CapabilityCatalog => {
-  const result = parseCapabilityCatalog(raw);
-  if (!result.ok) throw new Error(`generator produced an invalid catalog: ${JSON.stringify(result.error)}`);
-  return result.value;
-};
-
 /** The data form of a parsed catalog, read only through the owner's readers. */
 const serialize = (catalog: CapabilityCatalog): RawCatalog =>
   Object.fromEntries([...catalog].map(([name, scope]) => [name, { authority: authorityOf(scope), resource: resourceOf(scope) }]));
@@ -67,8 +62,8 @@ describe("capability catalog properties", () => {
   it("round trip: parse(serialize(c)) = c", () => {
     fc.assert(
       fc.property(rawCatalogArb, (raw) => {
-        const catalog = parsed(raw);
-        expect(parsed(serialize(catalog))).toEqual(catalog);
+        const catalog = parsedCatalog(raw);
+        expect(parsedCatalog(serialize(catalog))).toEqual(catalog);
         expect(serialize(catalog)).toEqual(raw);
       }),
     );
@@ -77,7 +72,7 @@ describe("capability catalog properties", () => {
   it("authorityOf(scope) equals the parsed entry's mode for every minted scope", () => {
     fc.assert(
       fc.property(rawCatalogArb, (raw) => {
-        const catalog = parsed(raw);
+        const catalog = parsedCatalog(raw);
         expect(catalog.size).toBe(Object.keys(raw).length);
         for (const [name, definition] of Object.entries(raw)) {
           const scope = catalog.get(name);
@@ -92,7 +87,7 @@ describe("capability catalog properties", () => {
   it("no mutation attempt on a parsed catalog, its scopes or their definitions changes any mode", () => {
     fc.assert(
       fc.property(rawCatalogArb, capabilityNameArb, definitionArb, (raw, name, definition) => {
-        const catalog = parsed(raw);
+        const catalog = parsedCatalog(raw);
         const before = serialize(catalog);
         const writable = catalog as unknown as Map<string, unknown>;
         expect(() => writable.set(name, { name, definition })).toThrow(TypeError);
@@ -145,7 +140,7 @@ describe("capability catalog properties", () => {
     const probeArb = fc.oneof(capabilityNameArb, fc.stringMatching(/^[a-z]{1,8}$/), fc.string().filter((s) => !s.includes(":")));
     fc.assert(
       fc.property(rawCatalogArb, fc.array(probeArb, { maxLength: 8 }), (raw, probes) => {
-        const catalog = parsed(raw);
+        const catalog = parsedCatalog(raw);
         const namespaces = [...brokeredNamespacesOf(catalog)];
         const keys = Object.keys(raw);
         for (const name of [...keys, ...probes]) {
@@ -168,7 +163,7 @@ describe("capability catalog properties", () => {
     const variantArb = fc
       .tuple(rawCatalogArb, capabilityNameArb)
       .chain(([raw, name]) => {
-        const catalog = parsed(raw);
+        const catalog = parsedCatalog(raw);
         const colon = name.indexOf(":");
         const namespace = name.slice(0, colon);
         const operation = name.slice(colon + 1);
@@ -214,7 +209,7 @@ describe("capability catalog properties", () => {
           .array(fc.array(invisibleArb, { maxLength: 2 }), { minLength: namespace.length + 1, maxLength: namespace.length + 1 })
           .filter((gaps) => gaps.some((gap) => gap.length > 0))
           .map((gaps) => ({
-            catalog: parsed(raw),
+            catalog: parsedCatalog(raw),
             namespace,
             variant: `${[...namespace].map((c, i) => `${gaps[i]!.join("")}${c}`).join("")}${gaps[namespace.length]!.join("")}${name.slice(colon)}`,
           }));
@@ -231,7 +226,7 @@ describe("capability catalog properties", () => {
   it("no name outside the catalog's keys classifies brokered", () => {
     fc.assert(
       fc.property(rawCatalogArb, fc.array(fc.oneof(fc.string(), capabilityNameArb), { maxLength: 8 }), (raw, probes) => {
-        const catalog = parsed(raw);
+        const catalog = parsedCatalog(raw);
         for (const name of probes) {
           expect([name, classifyCapability(catalog, name).kind === "brokered"]).toEqual([name, Object.hasOwn(raw, name)]);
         }
@@ -243,7 +238,7 @@ describe("capability catalog properties", () => {
     fc.assert(
       fc.property(rawCatalogArb, (raw) => {
         const prefixes = Object.keys(raw).map((key) => key.split(":")[0]);
-        expect([...brokeredNamespacesOf(parsed(raw))].sort()).toEqual(
+        expect([...brokeredNamespacesOf(parsedCatalog(raw))].sort()).toEqual(
           [...new Set([...BUILT_IN_BROKERED_NAMESPACES, ...prefixes])].sort(),
         );
       }),
@@ -255,7 +250,7 @@ describe("capability catalog properties", () => {
       fc.property(rawCatalogArb, fc.constantFrom(...BUILT_IN_BROKERED_NAMESPACES), operationArb, (raw, builtIn, op) => {
         const without = Object.fromEntries(Object.entries(raw).filter(([key]) => !key.startsWith(`${builtIn}:`)));
         const name = `${builtIn}:${op}`;
-        expect(classifyCapability(parsed(without), name)).toEqual({ kind: "unknown", capability: name });
+        expect(classifyCapability(parsedCatalog(without), name)).toEqual({ kind: "unknown", capability: name });
       }),
     );
   });

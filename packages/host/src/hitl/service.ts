@@ -41,9 +41,12 @@
  * store's `markReauthorized`.
  *
  * The acting principal and the re-authorization view are derived in one
- * place, `runViewOf`, from the stored authority: the review notification, the
+ * place, the pure run view core (run-view.ts: `actingPrincipalOf`,
+ * `runViewOf`), from the stored authority: the review notification, the
  * re-authorization notice, the status poll, the approve response and the
- * accepted audit record all state those values.
+ * accepted audit record all state those values. A record parked awaiting
+ * re-authorization while holding no delegated authority has no view: it is an
+ * internal invariant breach, and if woken it settles failed as one.
  *
  * The service owns the run-store-backed `JobLike` and the `onHumanReview` hook;
  * the `RunExecutorPort` owns the framework call + NodeContext. Everything is
@@ -72,15 +75,13 @@ import type {
 import type {
   AdmittedRun,
   BoundAuthority,
-  DelegatedAuthorizationHeaderName,
+  BrokeredRunAuthority,
   DelegatedHeader,
   DurationMs,
   EpochMs,
-  RunAuthority,
   RunAuthorityIdentity,
 } from "../domain/run-authority-contract.js";
-import { boundAuthorityOf, delegatedBoundOf, executesAsOf } from "../domain/run-authority.js";
-import { reauthorizationOpen } from "../domain/delegated-custody.js";
+import { boundAuthorityOf, delegatedBoundOf } from "../domain/run-authority.js";
 import { epochMsOf } from "../domain/duration.js";
 import type { LogPort } from "../ports.js";
 import type {
@@ -106,6 +107,8 @@ import type {
   RunTimestampMs,
   RunView,
 } from "./types.js";
+import { actingPrincipalOf, delegatedRunOf, reauthorizationViewOf, reauthorizationWindowOpen, runViewOf } from "./run-view.js";
+import type { ReauthorizationPresenter } from "./run-view.js";
 import { createDeliveredDecisions, makeRunStoreJobLike } from "./run-store-job.js";
 import type { DeliveredDecisions, RunStoreJob } from "./run-store-job.js";
 import { makeOnHumanReview, makeOnDecisionConsumed } from "./human-review-hook.js";
@@ -120,6 +123,28 @@ import {
 import type { AttemptResolution } from "./decision.js";
 import { logWithoutThrowing } from "./diagnostic-logging.js";
 
+/**
+ * What the service needs of the run-authority owner (AD-13, INV-4 sibling),
+ * as one seam: the run-continuity wiring narrowed to the HITL operations.
+ *
+ *   lifecycle              — `startRun` persists a run's record inside one
+ *                            `establishForRecord`, `reauthorizeRun`
+ *                            re-establishes a parked run's custody with
+ *                            `reauthorize` (writing nothing; the run store
+ *                            commits it), and `processRun` ends a run it
+ *                            folded to `ended` with one `endRun`. The service
+ *                            releases nothing itself.
+ *   verifyReauthorization  — every refusal, then the Entra user token checked
+ *                            as at run start.
+ *   delegatedAudience      — the agent's delegated audience (INV-5 sibling):
+ *                            what a parked run's view and notice name.
+ */
+export type HitlRunAuthority = {
+  readonly lifecycle: Pick<RunAuthorityLifecycle, "establishForRecord" | "endRun" | "reauthorize">;
+  readonly verifyReauthorization: VerifyReauthorizationFn;
+  readonly delegatedAudience: (agent: AgentClientId) => DelegatedAudienceAnswer;
+};
+
 interface HitlRunServiceDeps {
   readonly runStore: RunStorePort;
   readonly runQueue: RunQueuePort;
@@ -127,18 +152,8 @@ interface HitlRunServiceDeps {
   readonly notifier: HumanReviewNotifierPort;
   readonly executor: RunExecutorPort;
   readonly clock: () => number;
-  /**
-   * The run-authority lifecycle's HITL operations (INV-4 sibling): `startRun`
-   * persists a run's record inside one `establishForRecord`, `reauthorizeRun`
-   * re-establishes a parked run's custody with `reauthorize` (writing
-   * nothing; the run store commits it), and `processRun` ends a run it folded
-   * to `ended` with one `endRun`. The service releases nothing itself.
-   */
-  readonly runAuthority: Pick<RunAuthorityLifecycle, "establishForRecord" | "endRun" | "reauthorize">;
-  /** The wiring's re-authorization verifier (AD-13): every refusal, then the Entra user token checked as at run start. */
-  readonly verifyReauthorization: VerifyReauthorizationFn;
-  /** The wiring's delegated audience for an agent (INV-5 sibling): what a parked run's view and notice name. */
-  readonly delegatedAudience: (agent: AgentClientId) => DelegatedAudienceAnswer;
+  /** The run-authority owner's HITL seam: one collaborator for establishment, re-authorization and ending. */
+  readonly runAuthority: HitlRunAuthority;
   /** The establishment window of a durable run: its record's retention (`HITL_RUN_TTL_SEC`). */
   readonly runTtl: DurationMs;
   /**
@@ -243,9 +258,9 @@ interface HitlRunContext {
   readonly notifier: HumanReviewNotifierPort;
   readonly executor: RunExecutorPort;
   readonly clock: () => number;
-  readonly runAuthority: HitlRunServiceDeps["runAuthority"];
+  readonly runAuthority: HitlRunAuthority["lifecycle"];
   readonly verifyReauthorization: VerifyReauthorizationFn;
-  readonly delegatedAudience: HitlRunServiceDeps["delegatedAudience"];
+  readonly delegatedAudience: HitlRunAuthority["delegatedAudience"];
   readonly runTtl: DurationMs;
   readonly admission: QueuedRunAdmission;
   /** Diagnostics only; `logWithoutThrowing` treats an absent logger as silent. */
@@ -326,72 +341,6 @@ export interface HitlRunService {
 /** Who presents for a parked run, and the delegated header they present (parsed, never verified). */
 export type ReauthorizationPresentation = { readonly identity: RunAuthorityIdentity; readonly header: DelegatedHeader };
 
-/** What a parked run's view is computed from: the owner's delegated audience for an agent, and the instant it is viewed at. */
-export type ReauthorizationPresenter = {
-  readonly audienceOf: (agent: AgentClientId) => DelegatedAudienceAnswer;
-  readonly nowMs: EpochMs;
-};
-
-const DELEGATED_HEADER = "X-Fugue-Delegated-Authorization" satisfies DelegatedAuthorizationHeaderName;
-
-/**
- * The awaiting view `GET /runs/:runId` shows for a run parked awaiting
- * re-authorization, and the re-authorization notice names (AD-13, AS-034,
- * pure): what its initiator presents and until when. Open while ≥ 1 s of the
- * run deadline is left, `until` the run deadline, naming the agent's
- * delegated audience, the header and the endpoint; closed past it, `until`
- * still the run deadline, naming nothing. A parked record holding no
- * delegated authority could never be re-authorized and has no run deadline:
- * its view is closed, and its `until` is the record's `updatedAtMs`.
- */
-export const reauthorizationViewOf = (record: RunMetadata, presenter: ReauthorizationPresenter): ReauthorizationView => {
-  const { authority } = record;
-  if (authority.kind !== "user-delegated") return { until: epochMsOf(record.updatedAtMs), window: "closed" };
-  const until = authority.delegation.runDeadlineMs;
-  return reauthorizationOpen(authority.delegation, presenter.nowMs)
-    ? {
-        until,
-        window: "open",
-        audience: presenter.audienceOf(authority.agentClientId),
-        header: DELEGATED_HEADER,
-        endpoint: `/runs/${record.runId}/delegation`,
-      }
-    : { until, window: "closed" };
-};
-
-/**
- * A run as every reader sees it: its metadata, the one acting principal its
- * stored authority states (AD-9) and, parked awaiting re-authorization, its
- * view at `presenter.nowMs`. The only issuer of a `RunView`, and the only
- * `executesAsOf` call: the review notification, the re-authorization notice,
- * the status poll, the approve response and the accepted audit record all
- * state these values.
- */
-export const runViewOf = (record: RunMetadata, presenter: ReauthorizationPresenter): RunView => {
-  const executesAs = executesAsOf(record.authority);
-  const { status } = record;
-  if (status.kind === "awaiting-reauthorization") {
-    return issueRunView<AwaitingRunView>({
-      executesAs,
-      record: { ...record, status },
-      reauthorization: reauthorizationViewOf(record, presenter),
-    });
-  }
-  return issueRunView<NotAwaitingRunView>({ executesAs, record: { ...record, status } });
-};
-
-/** `RunView`'s brand key: the one property no variant literal below spells. */
-type RunViewBrandKey = Exclude<keyof RunView, "executesAs" | "record">;
-type AwaitingRunView = Extract<RunView, { readonly reauthorization: ReauthorizationView }>;
-type NotAwaitingRunView = Exclude<RunView, AwaitingRunView>;
-
-/**
- * Brand one variant `runViewOf` built. The variant's shape, its status and
- * whether it carries a re-authorization view, is checked against `V`; only
- * the brand, module-private to `types.ts`, is asserted.
- */
-const issueRunView = <V extends RunView>(view: Omit<V, RunViewBrandKey>): V => view as V;
-
 /** The presenter a context's clock reading yields. */
 const presenterAt = (ctx: Pick<HitlRunContext, "delegatedAudience">, nowMs: EpochMs): ReauthorizationPresenter => ({
   audienceOf: ctx.delegatedAudience,
@@ -399,17 +348,43 @@ const presenterAt = (ctx: Pick<HitlRunContext, "delegatedAudience">, nowMs: Epoc
 });
 
 /**
+ * A run's view at `nowMs`. A record the view core refuses (parked awaiting
+ * re-authorization while holding no delegated authority) is an internal
+ * invariant breach: no admission or settle writes one.
+ */
+const runViewAt = (ctx: Pick<HitlRunContext, "delegatedAudience">, record: RunMetadata, nowMs: EpochMs): Result<RunView, HostError> => {
+  const view = runViewOf(record, presenterAt(ctx, nowMs));
+  return view.ok ? view : err(awaitingWithoutDelegation(view.error.runId));
+};
+
+/** The invariant breach of a run awaiting re-authorization that holds no delegated authority. */
+const awaitingWithoutDelegation = (runId: RunId): HostError =>
+  internalInvariantViolated("a run awaiting re-authorization holds no delegated authority", { runId });
+
+/**
  * The failure a parked run settles with once its window has closed: the
  * capability's delegated credential stays unavailable, for the reason it
- * parked. Names the run's agent client (none for an authority that brokers
- * no agent).
+ * parked, naming the run's agent client.
  */
-const reauthorizationExpiredFailure = (authority: RunAuthority, status: AwaitingReauthorizationStatus): FrameworkError => ({
+const reauthorizationExpiredFailure = (authority: BrokeredRunAuthority, status: AwaitingReauthorizationStatus): FrameworkError => ({
   kind: "authority-unavailable",
-  agentClientId: authority.kind === "unbrokered" ? "" : authority.agentClientId,
+  agentClientId: authority.agentClientId,
   scope: status.capability,
   cause: { kind: "reauthorization-required", reason: status.reason },
 });
+
+/**
+ * What a run that brokers no agent settles with if found parked: only a
+ * brokered credential can go missing, so no slice parks one. The record is
+ * corrupt or hand-edited, and settles as that broken invariant, never as an
+ * authority failure naming a blank agent client.
+ */
+const UNBROKERED_PARK_FAILURE: FrameworkError = {
+  kind: "node-crash",
+  retriability: "non-retriable",
+  nodeId: EXECUTOR_NODE_ID,
+  message: "host invariant violated: a run that brokers no agent was parked awaiting re-authorization",
+};
 
 /** Map a host infra failure to a `FrameworkError` so it can settle a run's `failed` status. */
 const asRunFailure = (hostError: HostError): FrameworkError => ({
@@ -438,6 +413,24 @@ const readRunTimestamp = (clock: () => number): Result<RunTimestampMs, HostError
       context: { error: detail },
     });
   }
+};
+
+/**
+ * How a best-effort port call failed, for its log line: its Err's kind, a
+ * throw's safe message, or `undefined` when it succeeded.
+ */
+const failureOfCall = (call: () => Promise<Result<unknown, { readonly kind: string }>>): Promise<string | undefined> =>
+  Promise.resolve()
+    .then(call)
+    .then(
+      (result): string | undefined => (result.ok ? undefined : result.error.kind),
+      (thrown: unknown): string => safeErrorMessage(thrown),
+    );
+
+/** The clock's reading as the instant a view, a window or a decision is judged at. */
+const readEpochMs = (clock: () => number): Result<EpochMs, HostError> => {
+  const timestamp = readRunTimestamp(clock);
+  return timestamp.ok ? ok(epochMsOf(timestamp.value)) : timestamp;
 };
 
 /**
@@ -619,7 +612,6 @@ const executeRun = async (
   record: RunRecord,
   job: RunStoreJob,
   delivered: DeliveredDecisions,
-  presenter: ReauthorizationPresenter,
 ): Promise<Result<ProcessRunOutcome, HostError>> => {
   const { decisions, notifier, executor, logger } = ctx;
   const runId = lease.runId;
@@ -630,7 +622,7 @@ const executeRun = async (
     dagId: record.dagId,
     ownerTeam: record.ownerTeam,
     // The approval request states the principal the gated step acts as.
-    executesAs: runViewOf(record, presenter).executesAs,
+    executesAs: actingPrincipalOf(record),
     delivered,
     logger,
   });
@@ -661,10 +653,10 @@ const executeRun = async (
 };
 
 /** One delegation-reauthorization audit record (AD-13): the run and what the call, or the expiry settle, came to. */
+const DELEGATION_REAUTHORIZATION = "delegation-reauthorization";
+
 const auditReauthorization = (ctx: Pick<HitlRunContext, "audit">, runId: RunId, outcome: DelegationReauthorizationOutcome): void =>
   logWithoutThrowing(ctx.audit, "info", DELEGATION_REAUTHORIZATION, { runId, ...outcome });
-
-const DELEGATION_REAUTHORIZATION = "delegation-reauthorization";
 
 /**
  * A parked run whose window has closed (FR-027): settled failed with its
@@ -672,12 +664,17 @@ const DELEGATION_REAUTHORIZATION = "delegation-reauthorization";
  * ended, so the lifecycle releases its custody.
  */
 const expireParkedRun = async (
-  ctx: Pick<ExecuteCtx, "runStore" | "audit">,
+  ctx: Pick<ExecuteCtx, "runStore" | "audit" | "logger">,
   lease: RunLease,
   record: RunMetadata,
   status: AwaitingReauthorizationStatus,
 ): Promise<Result<ProcessRunOutcome, HostError>> => {
-  const settled = await ctx.runStore.setStatus(lease, { kind: "failed", error: reauthorizationExpiredFailure(record.authority, status) });
+  const { authority } = record;
+  if (authority.kind === "unbrokered") {
+    logWithoutThrowing(ctx.logger, "error", "hitl: a run that brokers no agent was found parked — settling it failed", { runId: lease.runId });
+  }
+  const error = authority.kind === "unbrokered" ? UNBROKERED_PARK_FAILURE : reauthorizationExpiredFailure(authority, status);
+  const settled = await ctx.runStore.setStatus(lease, { kind: "failed", error });
   if (!settled.ok) return settled;
   auditReauthorization(ctx, lease.runId, { outcome: "expired" });
   return ok(endedAs("failed"));
@@ -702,12 +699,7 @@ const notifyReauthorization = async (
     status,
     view,
   };
-  const failure = await Promise.resolve()
-    .then(() => ctx.notifier.notify(notice))
-    .then(
-      (delivered): string | undefined => (delivered.ok ? undefined : delivered.error.kind),
-      (thrown: unknown): string => safeErrorMessage(thrown),
-    );
+  const failure = await failureOfCall(() => ctx.notifier.notify(notice));
   if (failure !== undefined) {
     logWithoutThrowing(ctx.logger, "error", "hitl: re-authorization notice delivery failed — the run stays parked", {
       runId: record.runId,
@@ -727,10 +719,11 @@ const settlePark = async (
   record: RunMetadata,
   status: AwaitingReauthorizationStatus,
 ): Promise<Result<ProcessRunOutcome, HostError>> => {
-  const now = readRunTimestamp(ctx.clock);
+  const now = readEpochMs(ctx.clock);
   if (!now.ok) return now;
-  const view = reauthorizationViewOf(record, presenterAt(ctx, epochMsOf(now.value)));
-  if (view.window === "closed") return expireParkedRun(ctx, lease, record, status);
+  const delegated = delegatedRunOf(record);
+  const view = delegated === undefined ? undefined : reauthorizationViewOf(delegated, presenterAt(ctx, now.value));
+  if (view === undefined || view.window === "closed") return expireParkedRun(ctx, lease, record, status);
   const settled = await settleRunOutcome(ctx.runStore, lease, status);
   if (!settled.ok) return settled;
   await notifyReauthorization(ctx, record, status, view);
@@ -793,7 +786,7 @@ type Slice =
   | { readonly kind: "ignore"; readonly warning: string }
   | { readonly kind: "expire"; readonly status: AwaitingReauthorizationStatus };
 
-const sliceOf = (record: RunMetadata, presenter: ReauthorizationPresenter): Slice =>
+const sliceOf = (record: RunMetadata, nowMs: EpochMs): Slice =>
   match(record.status)
     .with({ kind: "queued" }, { kind: "running" }, { kind: "suspended" }, { kind: "reauthorized" }, (): Slice => ({ kind: "execute" }))
     // Terminal runs are never re-processed (a double-enqueue after completion).
@@ -804,7 +797,7 @@ const sliceOf = (record: RunMetadata, presenter: ReauthorizationPresenter): Slic
     // Parked: while its window is open only its initiator's re-authorization
     // moves it on, so a spurious wake does nothing; once closed, the wake expires it.
     .with({ kind: "awaiting-reauthorization" }, (status): Slice =>
-      reauthorizationViewOf(record, presenter).window === "open"
+      reauthorizationWindowOpen(record, nowMs)
         ? { kind: "ignore", warning: "hitl: processRun for a run awaiting re-authorization — ignoring" }
         : { kind: "expire", status },
     )
@@ -824,11 +817,10 @@ const processLeasedRun = async (ctx: ExecuteCtx, lease: RunLease): Promise<Resul
     logWithoutThrowing(logger, "warn", "hitl: processRun for unknown run — ending it as evicted", { runId });
     return ok(endedAs("record-evicted"));
   }
-  const now = readRunTimestamp(ctx.clock);
+  const now = readEpochMs(ctx.clock);
   if (!now.ok) return now;
-  const presenter = presenterAt(ctx, epochMsOf(now.value));
 
-  const slice = sliceOf(record, presenter);
+  const slice = sliceOf(record, now.value);
   if (slice.kind === "ignore") {
     logWithoutThrowing(logger, "warn", slice.warning, { runId, status: record.status.kind });
     return ok(CONTINUING);
@@ -856,7 +848,7 @@ const processLeasedRun = async (ctx: ExecuteCtx, lease: RunLease): Promise<Resul
     const settled = await runStore.setStatus(lease, { kind: "failed", error: asRunFailure(jobLikeResult.error) });
     return settled.ok ? ok(endedAs("corrupt-checkpoint")) : settled;
   }
-  return executeRun(ctx, lease, record, jobLikeResult.value, delivered, presenter);
+  return executeRun(ctx, lease, record, jobLikeResult.value, delivered);
 };
 
 /** The failure a run whose processing was abandoned settles with. */
@@ -877,12 +869,7 @@ const abandonedFailure = (thrown: unknown): FrameworkError => ({
 const abandonProcessing = async (ctx: ExecuteCtx, lease: RunLease, thrown: unknown): Promise<Result<ProcessRunOutcome, HostError>> => {
   const runId = lease.runId;
   logWithoutThrowing(ctx.logger, "error", "hitl: run processing threw — abandoning the run", { runId, error: safeErrorMessage(thrown) });
-  const settled = await Promise.resolve()
-    .then(() => ctx.runStore.setStatus(lease, { kind: "failed", error: abandonedFailure(thrown) }))
-    .then(
-      (result): string | undefined => (result.ok ? undefined : result.error.kind),
-      (settleThrown: unknown): string => safeErrorMessage(settleThrown),
-    );
+  const settled = await failureOfCall(() => ctx.runStore.setStatus(lease, { kind: "failed", error: abandonedFailure(thrown) }));
   if (settled !== undefined) {
     logWithoutThrowing(ctx.logger, "error", "hitl: abandoned run could not be settled failed", { runId, error: settled });
   }
@@ -948,12 +935,12 @@ const answerOf = (resolution: AttemptResolution): ApprovalAnswer =>
 const viewRun = async (ctx: ViewCtx, runId: RunId, nowMs: EpochMs): Promise<Result<RunView | null, HostError>> => {
   const fetched = await ctx.runStore.getMetadata(runId);
   if (!fetched.ok) return fetched;
-  return ok(fetched.value === null ? null : runViewOf(fetched.value, presenterAt(ctx, nowMs)));
+  return fetched.value === null ? ok(null) : runViewAt(ctx, fetched.value, nowMs);
 };
 
 const getRun = async (ctx: ViewCtx, runId: RunId): Promise<Result<RunView | null, HostError>> => {
-  const now = readRunTimestamp(ctx.clock);
-  return now.ok ? viewRun(ctx, runId, epochMsOf(now.value)) : now;
+  const now = readEpochMs(ctx.clock);
+  return now.ok ? viewRun(ctx, runId, now.value) : now;
 };
 
 /**
@@ -966,9 +953,9 @@ const resolveRequest = async (
   runId: RunId,
   request: ApprovalRequest,
 ): Promise<Result<{ readonly resolution: AttemptResolution; readonly atMs: EpochMs }, HostError>> => {
-  const now = readRunTimestamp(ctx.clock);
+  const now = readEpochMs(ctx.clock);
   if (!now.ok) return now;
-  const atMs = epochMsOf(now.value);
+  const atMs = now.value;
   const fetched = await viewRun(ctx, runId, atMs);
   if (!fetched.ok) return fetched;
   const view = fetched.value ?? undefined;
@@ -1020,7 +1007,7 @@ type ActiveRunInspection =
 const inspectActiveRun = async (
   ctx: InspectCtx,
   runId: RunId,
-  presenter: ReauthorizationPresenter,
+  nowMs: EpochMs,
 ): Promise<ActiveRunInspection> => {
   const run = await ctx.runStore.get(runId);
   if (!run.ok) return { kind: "inspection-failed", error: run.error };
@@ -1043,7 +1030,7 @@ const inspectActiveRun = async (
     })
     // Parked until its initiator re-authorizes; once its window closed, the wake expires it (AS-027).
     .with({ kind: "awaiting-reauthorization" }, async () =>
-      reauthorizationViewOf(record, presenter).window === "open" ? { kind: "skip" } : { kind: "wake" },
+      reauthorizationWindowOpen(record, nowMs) ? { kind: "skip" } : { kind: "wake" },
     )
     // Settled: nothing to wake.
     .with({ kind: "completed" }, { kind: "failed" }, async () => ({ kind: "skip" }))
@@ -1056,13 +1043,12 @@ const reconcileActiveRuns = async (
   const { runStore, runQueue, logger } = ctx;
   const active = await runStore.listActiveRunIds();
   if (!active.ok) return active;
-  const now = readRunTimestamp(ctx.clock);
+  const now = readEpochMs(ctx.clock);
   if (!now.ok) return now;
-  const presenter = presenterAt(ctx, epochMsOf(now.value));
 
   const attempts: ReconciliationAttempt[] = [];
   for (const runId of active.value) {
-    const inspection = await inspectActiveRun(ctx, runId, presenter);
+    const inspection = await inspectActiveRun(ctx, runId, now.value);
     if (inspection.kind === "skip") continue;
     if (inspection.kind === "inspection-failed") {
       attempts.push({ kind: "inspection-failed", runId, error: inspection.error });
@@ -1111,7 +1097,7 @@ const decideReauthorization = async (
   if (read.value === undefined || read.value.record.status.kind !== "awaiting-reauthorization") return ok(NOT_AWAITING);
   const { record, version } = read.value;
   const bound = delegatedBoundOf(record);
-  if (!bound.ok) return err(internalInvariantViolated("a run awaiting re-authorization holds no delegated authority", { runId }));
+  if (!bound.ok) return err(awaitingWithoutDelegation(runId));
   const verified = await ctx.verifyReauthorization(bound.value, identity, header);
   if (!verified.ok) return ok({ outcome: "refused", refusal: verified.error });
   const reestablished = await ctx.runAuthority.reauthorize(bound.value, verified.value);
@@ -1198,9 +1184,9 @@ const resolveContext = (deps: HitlRunServiceDeps): HitlRunContext => ({
   notifier: deps.notifier,
   executor: deps.executor,
   clock: deps.clock,
-  runAuthority: deps.runAuthority,
-  verifyReauthorization: deps.verifyReauthorization,
-  delegatedAudience: deps.delegatedAudience,
+  runAuthority: deps.runAuthority.lifecycle,
+  verifyReauthorization: deps.runAuthority.verifyReauthorization,
+  delegatedAudience: deps.runAuthority.delegatedAudience,
   runTtl: deps.runTtl,
   admission: queuedRunAdmission(deps),
   logger: deps.logger,

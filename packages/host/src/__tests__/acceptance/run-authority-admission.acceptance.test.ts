@@ -36,19 +36,18 @@
  */
 
 import { beforeAll, describe, expect, test } from "bun:test";
+import { z } from "zod";
+import { nodeId as makeNodeId } from "@fuguejs/framework";
 import { proxyToWorker } from "../../supervisor/uds-proxy.js";
+import { parseEntraClientId } from "../../domain/entra-guid.js";
 import { createAuthMiddleware } from "../../http/middleware/auth.js";
 import { createRunDagHandler } from "../../http/handlers/run-dag.js";
 import { errorResponse } from "../../http/response.js";
 import { canonicalTeam, formatToken } from "../../domain/auth.js";
 import { TENANT_HEADER_NAME, signTenantHeader } from "../../domain/tenant-header.js";
-import type {
-  DelegatedTokenInvalidReason,
-  RunAuthorityRefusal,
-  RunAuthorityRefusalHttpStatus,
-} from "../../domain/run-authority-contract.js";
-import type { JwtClaims } from "./support/identity-fakes.js";
+import type { RunAuthorityRefusal, RunAuthorityRefusalHttpStatus } from "../../domain/run-authority-contract.js";
 import { assertNoCredentialMaterial, capturedSurfaces } from "./support/credential-sentinel.js";
+import { parseOrFail, unwrap } from "./support/parse.js";
 import {
   ADMIN_TOKEN,
   AGENT_CLIENT,
@@ -57,9 +56,12 @@ import {
   BLUEPRINT,
   DELEGATED_HEADER,
   ENTRA_TENANT,
+  FOREIGN_TENANT,
+  INVALID_ENTRA_TOKEN_CASES,
   SUPERVISOR_HMAC_KEY,
   TEAM_A,
   TENANT_ID,
+  UNLISTED_CLIENT,
   USER_OID,
   USER_SUB,
   acceptanceDag,
@@ -79,9 +81,9 @@ import type {
 
 // ── Deployment constants ─────────────────────────────────────────────────────
 
-const FOREIGN_TENANT = "9e8d7c6b-5a49-4382-a716-0f1e2d3c4b5a";
-const UNLISTED_CLIENT = "deadbeef-4321-4cba-8fed-ba9876543210";
 const OTHER_OID = "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e";
+/** The blueprint as the delegated-token-required refusal names it: its audience, parsed as an Entra client id. */
+const BLUEPRINT_CLIENT_ID = unwrap(parseEntraClientId(BLUEPRINT), "the blueprint client id");
 const TEAM_B = canonicalTeam("team-b");
 
 /** The parsed test catalog (OOS-004): msgraph:files.write is deliberately absent, so it is unknown. */
@@ -178,10 +180,28 @@ const REFUSAL_STATUS: RunAuthorityRefusalHttpStatus = {
   },
 };
 
-const statusOf = (refusal: RunAuthorityRefusal): number =>
-  refusal.kind === "delegation-not-established"
-    ? REFUSAL_STATUS["delegation-not-established"][refusal.reason]
-    : REFUSAL_STATUS[refusal.kind];
+/** A refusal as errorResponse serves it in `details.refusal`: a kind RunAuthorityRefusal names, its other fields as sent. */
+type ServedRefusal = { readonly kind: RunAuthorityRefusal["kind"] } & Readonly<Record<string, unknown>>;
+
+const isRefusalKind = (kind: unknown): kind is RunAuthorityRefusal["kind"] => typeof kind === "string" && Object.hasOwn(REFUSAL_STATUS, kind);
+
+const refusedBodySchema = z.object({
+  details: z.object({ refusal: z.object({ kind: z.custom<RunAuthorityRefusal["kind"]>(isRefusalKind) }).passthrough() }),
+});
+
+/** The refusal a refused submission served, parsed (never cast). */
+const refusalOf = (submitted: Submitted): ServedRefusal =>
+  parseOrFail(refusedBodySchema, submitted.json, "the refused submission's details").details.refusal;
+
+/** The status the refusal table gives: by kind, and for delegation-not-established by its reason. */
+const statusOf = (refusal: ServedRefusal): number => {
+  const status = REFUSAL_STATUS[refusal.kind];
+  if (typeof status === "number") return status;
+  const byReason = new Map<unknown, number>(Object.entries(status));
+  const reasoned = byReason.get(refusal.reason);
+  if (reasoned === undefined) throw new Error(`a ${refusal.kind} refusal with no reason the table knows: ${JSON.stringify(refusal)}`);
+  return reasoned;
+};
 
 const bearer = (token: string): string => `Bearer ${token}`;
 
@@ -342,22 +362,22 @@ describe("CT-1 refusals", () => {
       {
         kind: "capability-unknown",
         capabilities: [
-          { nodeId: "write", capability: FILES_WRITE },
-          { nodeId: "share", capability: FILES_SHARE },
+          { nodeId: makeNodeId("write"), capability: FILES_WRITE },
+          { nodeId: makeNodeId("share"), capability: FILES_SHARE },
         ],
-      } as unknown as RunAuthorityRefusal,
+      },
       "unknown",
     );
     const admin = await world.submit({ dag: "unknown", authorization: bearer(ADMIN_TOKEN) });
     expect(admin.status).toBe(503);
-    expect((admin.json.details as { readonly refusal: Recorded }).refusal.kind).toBe("capability-unknown");
+    expect(refusalOf(admin).kind).toBe("capability-unknown");
     expectNothingPastAdmission(world);
   });
 
   test("FR-006: a run of a DAG with no agent client mapping is refused agent-client-unmapped", async () => {
     const world = await buildWorld();
     const res = await world.submit({ dag: "unmapped", authorization: bearer(ADMIN_TOKEN) });
-    expectRefused(world, res, { kind: "agent-client-unmapped", dagId: DAGS.unmapped.id } as RunAuthorityRefusal, "unmapped");
+    expectRefused(world, res, { kind: "agent-client-unmapped", dagId: DAGS.unmapped.id }, "unmapped");
   });
 
   test("AS-010: an admin run requiring a delegated capability is refused naming the node and capability, before any slot or egress", async () => {
@@ -366,7 +386,7 @@ describe("CT-1 refusals", () => {
     expectRefused(
       world,
       res,
-      { kind: "delegated-capability-requires-user", nodeId: "read", capability: CALENDAR_READ } as unknown as RunAuthorityRefusal,
+      { kind: "delegated-capability-requires-user", nodeId: makeNodeId("read"), capability: CALENDAR_READ },
       "delegated",
     );
     expectNoJwksRequest(world);
@@ -382,7 +402,7 @@ describe("CT-1 refusals", () => {
     expectRefused(
       world,
       res,
-      { kind: "delegated-capability-requires-user", nodeId: "read", capability: CALENDAR_READ } as unknown as RunAuthorityRefusal,
+      { kind: "delegated-capability-requires-user", nodeId: makeNodeId("read"), capability: CALENDAR_READ },
       "delegated",
     );
     expectNoJwksRequest(world);
@@ -394,7 +414,7 @@ describe("CT-1 refusals", () => {
     expectRefused(
       world,
       res,
-      { kind: "delegated-capability-requires-user", nodeId: "read", capability: CALENDAR_READ } as unknown as RunAuthorityRefusal,
+      { kind: "delegated-capability-requires-user", nodeId: makeNodeId("read"), capability: CALENDAR_READ },
       "hitlDelegated",
     );
   });
@@ -440,9 +460,9 @@ describe("CT-1 refusals", () => {
       res,
       {
         kind: "delegated-token-required",
-        requirements: [{ nodeId: "read", capability: CALENDAR_READ }],
-        audience: BLUEPRINT,
-      } as unknown as RunAuthorityRefusal,
+        requirements: [{ nodeId: makeNodeId("read"), capability: CALENDAR_READ }],
+        audience: BLUEPRINT_CLIENT_ID,
+      },
       "delegated",
     );
     expect(res.json.message as string).toContain(DELEGATED_HEADER);
@@ -462,63 +482,25 @@ describe("CT-1 refusals", () => {
     }
   });
 
-  const invalidTokens: readonly {
-    readonly requirement: string;
-    readonly reason: DelegatedTokenInvalidReason;
-    readonly claims: JwtClaims;
-    readonly rogue?: boolean;
-  }[] = [
-    { requirement: "AS-023", reason: "signature", claims: {}, rogue: true },
-    { requirement: "AS-023", reason: "issuer", claims: { iss: "https://sts.windows.net/" + ENTRA_TENANT + "/" } },
-    {
-      requirement: "AS-023",
-      reason: "tenant",
-      claims: { tid: FOREIGN_TENANT },
-    },
-    { requirement: "AS-023", reason: "audience", claims: { aud: AGENT_ENTRA_ID } },
-    { requirement: "AS-023", reason: "expired", claims: { exp: nowSec() - 3600, nbf: nowSec() - 7200, iat: nowSec() - 7200 } },
-    { requirement: "AS-023", reason: "not-delegated", claims: { scp: undefined, roles: ["Mail.Send"] } },
-    { requirement: "AS-023", reason: "version", claims: { ver: "1.0" } },
-    { requirement: "FR-008", reason: "not-yet-valid", claims: { nbf: nowSec() + 3600 } },
-  ];
-
-  for (const row of invalidTokens) {
-    test(`${row.requirement}: an Entra token failing the ${row.reason} check is refused delegated-token-invalid{${row.reason}} with no on-behalf-of exchange`, async () => {
+  // The run-start verifier's claim checks (support/acceptance-world.ts), shared with re-authorization:
+  // every DelegatedTokenInvalidReason but the header's own `malformed` (above).
+  for (const row of Object.values(INVALID_ENTRA_TOKEN_CASES)) {
+    const withheld = row.withheld === undefined ? "" : `, naming the check and never the claim value`;
+    test(`${row.requirement}: an Entra token failing the ${row.reason} check is refused delegated-token-invalid{${row.reason}} with no on-behalf-of exchange${withheld}`, async () => {
       const world = await buildWorld();
-      const token = await world.entraUserToken(row.claims, row.rogue === true ? signers.rogue : signers.entra);
+      const token = await world.entraUserToken(row.claims(), signers[row.signer]);
       const res = await world.submit({
         dag: "delegated",
         authorization: bearer(await world.realmUserToken()),
         delegated: bearer(token),
       });
       expectRefused(world, res, { kind: "delegated-token-invalid", reason: row.reason }, "delegated");
+      if (row.withheld !== undefined) {
+        expect(res.text).not.toContain(row.withheld);
+        expect(JSON.stringify(world.workerLogger.lines)).not.toContain(row.withheld);
+      }
     });
   }
-
-  test("AS-040: a token obtained by a client not on DELEGATED_CLIENT_APPS is refused {client}, naming the check and never the azp value", async () => {
-    const world = await buildWorld();
-    const res = await world.submit({
-      dag: "delegated",
-      authorization: bearer(await world.realmUserToken()),
-      delegated: bearer(await world.entraUserToken({ azp: UNLISTED_CLIENT })),
-    });
-    expectRefused(world, res, { kind: "delegated-token-invalid", reason: "client" }, "delegated");
-    expect(res.text).not.toContain(UNLISTED_CLIENT);
-    expect(JSON.stringify(world.workerLogger.lines)).not.toContain(UNLISTED_CLIENT);
-  });
-
-  test("AS-040: a token whose scp lacks DELEGATED_SCOPE is refused {scope}, naming the check and never the scp value", async () => {
-    const world = await buildWorld();
-    const scp = "User.Read Calendars.ReadWrite.Unlisted";
-    const res = await world.submit({
-      dag: "delegated",
-      authorization: bearer(await world.realmUserToken()),
-      delegated: bearer(await world.entraUserToken({ scp })),
-    });
-    expectRefused(world, res, { kind: "delegated-token-invalid", reason: "scope" }, "delegated");
-    expect(res.text).not.toContain("Calendars.ReadWrite.Unlisted");
-    expect(JSON.stringify(world.workerLogger.lines)).not.toContain("Calendars.ReadWrite.Unlisted");
-  });
 
   test("AS-021: an Entra token of another oid is refused identity-binding-mismatch{oid} before any node, with no token in the audit", async () => {
     const world = await buildWorld();
@@ -548,13 +530,13 @@ describe("CT-1 laws", () => {
   test("FR-006: refusal precedence — capability-unknown outranks requires-user, token checks and binding", async () => {
     const world = await buildWorld();
     const admin = await world.submit({ dag: "unknown", authorization: bearer(ADMIN_TOKEN), delegated: "Bearer not-a-jwt" });
-    expect((admin.json.details as { readonly refusal: Recorded }).refusal.kind).toBe("capability-unknown");
+    expect(refusalOf(admin).kind).toBe("capability-unknown");
     const user = await world.submit({
       dag: "unknown",
       authorization: bearer(await world.realmUserToken({ entra_oid: OTHER_OID })),
       delegated: bearer(await world.entraUserToken({ aud: AGENT_ENTRA_ID })),
     });
-    expect((user.json.details as { readonly refusal: Recorded }).refusal.kind).toBe("capability-unknown");
+    expect(refusalOf(user).kind).toBe("capability-unknown");
     expectNothingPastAdmission(world);
     expectNoJwksRequest(world);
   });
@@ -562,13 +544,13 @@ describe("CT-1 laws", () => {
   test("FR-006: refusal precedence — agent-client-unmapped outranks delegated-capability-requires-user", async () => {
     const world = await buildWorld();
     const res = await world.submit({ dag: "unmappedDelegated", authorization: bearer(ADMIN_TOKEN) });
-    expectRefused(world, res, { kind: "agent-client-unmapped", dagId: DAGS.unmappedDelegated.id } as RunAuthorityRefusal, "unmappedDelegated");
+    expectRefused(world, res, { kind: "agent-client-unmapped", dagId: DAGS.unmappedDelegated.id }, "unmappedDelegated");
   });
 
   test("FR-008: refusal precedence — a dark delegation leg outranks token-required and every token check, with zero JWKS requests", async () => {
     const world = await buildWorld({ delegation: { clients: undefined, scope: undefined } });
     const noToken = await world.submit({ dag: "delegated", authorization: bearer(await world.realmUserToken()) });
-    expect((noToken.json.details as { readonly refusal: Recorded }).refusal).toEqual({
+    expect(refusalOf(noToken)).toEqual({
       kind: "delegation-unconfigured",
       missing: ["DELEGATED_CLIENT_APPS", "DELEGATED_SCOPE"],
     });
@@ -577,7 +559,7 @@ describe("CT-1 laws", () => {
       authorization: bearer(await world.realmUserToken()),
       delegated: bearer(await world.entraUserToken({}, signers.rogue)),
     });
-    expect((badToken.json.details as { readonly refusal: Recorded }).refusal.kind).toBe("delegation-unconfigured");
+    expect(refusalOf(badToken).kind).toBe("delegation-unconfigured");
     expectNothingPastAdmission(world);
     expectNoJwksRequest(world);
   });
@@ -594,7 +576,7 @@ describe("CT-1 laws", () => {
     ];
     for (const c of cases) {
       const res = await world.submit({ dag: "delegated", authorization: realm, delegated: bearer(c.token) });
-      expect((res.json.details as { readonly refusal: Recorded }).refusal).toEqual({ kind: "delegated-token-invalid", reason: c.reason });
+      expect(refusalOf(res)).toEqual({ kind: "delegated-token-invalid", reason: c.reason });
     }
     expectNothingPastAdmission(world);
   });
@@ -613,7 +595,7 @@ describe("CT-1 laws", () => {
     ];
     for (const s of submissions) {
       const res = await world.submit(s);
-      const refusal = (res.json.details as { readonly refusal: RunAuthorityRefusal }).refusal;
+      const refusal = refusalOf(res);
       expect(res.status).toBe(statusOf(refusal));
       expect(res.json.error).toBe("run-authority-refused");
     }
@@ -695,7 +677,7 @@ describe("CT-1 through proxyToWorker", () => {
     const exchange = world.uds.exchanges[0];
     expect(exchange?.status).toBe(res.status);
     expect(exchange?.body).toBe(res.text);
-    expect((res.json.details as { readonly refusal: Recorded }).refusal.kind).toBe("delegated-token-required");
+    expect(refusalOf(res).kind).toBe("delegated-token-required");
   });
 
   test("FR-036: no proxy log line carries the delegated token, also when the worker is unreachable", async () => {

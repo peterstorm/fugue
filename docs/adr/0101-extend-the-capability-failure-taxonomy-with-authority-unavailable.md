@@ -55,7 +55,7 @@ Name lists are non-empty. The kind is added together with `FRAMEWORK_ERROR_KINDS
 - `EstablishmentFault`: adds the custody-store hop, plus `window-closed` (the run window closed before custody could be written) and `custody-defect`.
 - `AcquisitionFault`: the full set, produced only by the custody cell.
 
-The unwired adapters (`packages/host/src/adapters/unwired-realm-assertion-mint.ts`, `packages/host/src/adapters/unwired-entra-agent-authority.ts`) are selected together from one `mintLegsOf` decision. They return `unconfigured{why: absent}`, so a dark leg is `authority-unconfigured` with zero egress, and a dark Entra leg also means zero realm egress.
+The unwired realm mint and Entra authority (`packages/host/src/adapters/unwired-mint-path.ts`) are built together by one `createUnwiredMintPath` from one `mintLegsOf` decision. They return `unconfigured{why: absent}`, so a dark leg is `authority-unconfigured` with zero egress, and a dark Entra leg also means zero realm egress.
 
 **Two projections** (`packages/host/src/domain/acquisition-fault.ts`), each `.exhaustive()` and each applied in one module:
 

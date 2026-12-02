@@ -95,7 +95,7 @@ grant shape the tenant may not support.
 - **Selection.** `packages/host/src/adapters/run-authority-wiring.ts` matches
   exhaustively on the directory's `model` to build the one adapter. Capability
   and DAG definitions never see the model. A dark Entra leg gets
-  `createUnwiredEntraAgentAuthority`, which holds no transport and fails every
+  `createUnwiredMintPath`'s Entra authority, which holds no transport and fails every
   grant closed.
 - **Per-identity separation.** The token cache key
   (`packages/host/src/domain/token-cache.ts`) includes every component of the

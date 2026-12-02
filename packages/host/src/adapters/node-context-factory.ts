@@ -149,17 +149,18 @@ const serializeCacheValue = (value: unknown): Result<string, string> => {
 type GuardedReport = ReturnType<typeof guardedReporter>;
 type FailureEscalator = ReturnType<typeof failureEscalator>;
 
-/** The tenant + DAG key namespace one cache adapter reads and writes under. */
-interface CacheNamespace {
-  readonly redis: RedisPort;
-  readonly tenant: TenantId;
-  readonly dagId: DagId;
-  readonly report: GuardedReport;
-}
-
 /**
  * Create a ContextCacheAdapter that prefixes all keys with the tenant + DAG
  * namespace. Applies per-DAG TTL override when set is called without an explicit TTL.
+ * Reads degrade to a miss on any Redis failure or corrupted entry.
+ *
+ * DESIGN: Cache writes are best-effort. Failures are logged but never propagated
+ * to callers via the Result return. Returning err() would abort the DAG run for
+ * a non-critical cache failure — worse than stale data.
+ *
+ * The return type `Promise<Result<void, FrameworkError>>` is dictated by the
+ * framework's ContextCacheAdapter interface — we cannot narrow it to `Promise<void>`.
+ * Callers should NOT pattern-match on the error branch; it is never populated.
  *
  * @satisfies FR-013 — Keys prefixed with tenant + DAG namespace
  * @satisfies FR-041 — Per-DAG TTL override applied
@@ -171,27 +172,19 @@ export const createNamespacedCache = (
   defaultTtlSec: number | undefined,
   logger: LogPort,
 ): ContextCacheAdapter => {
-  const namespace: CacheNamespace = { redis, tenant, dagId, report: guardedReporter(logger) };
-  return {
-    get: namespacedCacheGet(namespace, failureEscalator({
-      warnMessage: "Cache get failed — graceful degradation to miss",
-      errorMessage: "Cache get failures exceeded threshold — Redis may be degraded",
-      report: namespace.report,
-    })),
-    set: namespacedCacheSet(namespace, defaultTtlSec, failureEscalator({
-      warnMessage: "Cache set failed — Redis error",
-      errorMessage: "Cache set failures exceeded threshold — Redis may be degraded",
-      report: namespace.report,
-    })),
-  };
-};
+  const report = guardedReporter(logger);
+  const getFailures = failureEscalator({
+    warnMessage: "Cache get failed — graceful degradation to miss",
+    errorMessage: "Cache get failures exceeded threshold — Redis may be degraded",
+    report,
+  });
+  const setFailures = failureEscalator({
+    warnMessage: "Cache set failed — Redis error",
+    errorMessage: "Cache set failures exceeded threshold — Redis may be degraded",
+    report,
+  });
 
-/** Cache reads degrade to a miss on any Redis failure or corrupted entry. */
-const namespacedCacheGet = (
-  { redis, tenant, dagId, report }: CacheNamespace,
-  getFailures: FailureEscalator,
-) =>
-  async (key: string): Promise<CacheLookup> => {
+  const get = async (key: string): Promise<CacheLookup> => {
     const fullKey = buildCacheKey(tenant, dagId, key);
     let result: Awaited<ReturnType<RedisPort["get"]>>;
     try {
@@ -221,25 +214,7 @@ const namespacedCacheGet = (
     }
   };
 
-/**
- * DESIGN: Cache writes are best-effort. Failures are logged but never propagated
- * to callers via the Result return. Returning err() would abort the DAG run for
- * a non-critical cache failure — worse than stale data.
- *
- * The return type `Promise<Result<void, FrameworkError>>` is dictated by the
- * framework's ContextCacheAdapter interface — we cannot narrow it to `Promise<void>`.
- * Callers should NOT pattern-match on the error branch; it is never populated.
- */
-const namespacedCacheSet = (
-  { redis, tenant, dagId, report }: CacheNamespace,
-  defaultTtlSec: number | undefined,
-  setFailures: FailureEscalator,
-) =>
-  async (
-    key: string,
-    value: unknown,
-    ttlSec?: number,
-  ): Promise<Result<void, FrameworkError>> => {
+  const set = async (key: string, value: unknown, ttlSec?: number): Promise<Result<void, FrameworkError>> => {
     const fullKey = buildCacheKey(tenant, dagId, key);
     const serialized = serializeCacheValue(value);
     if (!serialized.ok) {
@@ -267,6 +242,9 @@ const namespacedCacheSet = (
     }
     return ok(undefined);
   };
+
+  return { get, set };
+};
 
 /**
  * Create a CheckpointWriter that prefixes all keys with the tenant + DAG + run
@@ -299,8 +277,8 @@ export const createNamespacedCheckpointWriter = (
   };
 };
 
-/** The tenant + DAG + run key namespace one checkpoint writer is scoped to. */
-interface CheckpointRunNamespace {
+/** The tenant + DAG + run key namespace a run's storage (cache, checkpoint writer, checkpointer) is built under. */
+interface RunKeyspace {
   readonly tenant: TenantId;
   readonly dagId: DagId;
   readonly runId: RunId;
@@ -323,7 +301,7 @@ const checkpointPersister = (
 };
 
 const namespacedCheckpointWrite = (
-  { tenant, dagId, runId }: CheckpointRunNamespace,
+  { tenant, dagId, runId }: RunKeyspace,
   persist: CheckpointCommit,
   report: GuardedReport,
   writeFailures: FailureEscalator,
@@ -732,7 +710,7 @@ export const createNodeContextForDag = async (
  */
 const createRunStorage = (
   shared: SharedInfra,
-  { tenant, dagId, runId }: CheckpointRunNamespace,
+  { tenant, dagId, runId }: RunKeyspace,
   ttl: ResolvedTtl,
   checkpointCommit: CheckpointCommit | undefined,
 ) => {

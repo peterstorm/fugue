@@ -8,11 +8,13 @@ import { describe, expect, test } from "bun:test";
 import {
   CREDENTIAL_KINDS,
   SURFACE_NAMES,
+  assertCustodyCiphertextOnly,
   assertNoCredentialMaterial,
   capturedSurfaces,
   createCredentialLedger,
+  findCredentialMaterial,
 } from "./credential-sentinel.js";
-import type { CredentialKind, CredentialLedger, SurfaceName } from "./credential-sentinel.js";
+import type { CredentialKind, CredentialLedger, CustodyOpenCheck, CustodyRecordAtRest, SurfaceName } from "./credential-sentinel.js";
 
 const b64url = (text: string): string => Buffer.from(text, "utf8").toString("base64url");
 
@@ -89,7 +91,17 @@ const thrownBy = (run: () => void): Error => {
     if (e instanceof Error) return e;
     throw new Error(`threw a non-Error: ${String(e)}`);
   }
-  throw new Error("expected assertNoCredentialMaterial to throw, and it did not");
+  throw new Error("expected the call to throw, and it did not");
+};
+
+const rejectionOf = async (run: () => Promise<void>): Promise<Error> => {
+  try {
+    await run();
+  } catch (e) {
+    if (e instanceof Error) return e;
+    throw new Error(`rejected with a non-Error: ${String(e)}`);
+  }
+  throw new Error("expected the call to reject, and it resolved");
 };
 
 describe("assertNoCredentialMaterial", () => {
@@ -135,5 +147,188 @@ describe("assertNoCredentialMaterial", () => {
     expect(() =>
       assertNoCredentialMaterial(capturedSurfaces({ logs: [`segment ${shortSegment}`] }), ledger.needles()),
     ).not.toThrow();
+  });
+});
+
+// ── The three renderings and their fallbacks ─────────────────────────────────
+
+describe("findCredentialMaterial renderings", () => {
+  test("a sentinel JSON.stringify cannot see (a Map entry, a toJSON that drops the field) is still found, under the string or inspect rendering", () => {
+    const ledger = createCredentialLedger();
+    const sentinel = ledger.sentinels["refresh-token"];
+    const inMap = new Map([["credential", sentinel]]);
+    const hiddenFromJson = { credential: sentinel, toJSON: () => ({}) };
+    const stringOnly = { toString: () => `carrier ${sentinel}`, toJSON: () => ({}) };
+
+    const leaks = findCredentialMaterial(capturedSurfaces({ logs: [inMap, hiddenFromJson, stringOnly] }), ledger.needles());
+    const renderingsAt = (index: number): readonly string[] =>
+      leaks.filter((l) => l.index === index && l.kind === "refresh-token" && l.form === "raw").map((l) => l.rendering);
+
+    // JSON renders a Map as {} and honours toJSON, so these leaks are reachable only through the other two renderings.
+    expect(renderingsAt(0)).not.toContain("json");
+    expect(renderingsAt(0)).toContain("inspect");
+    expect(renderingsAt(1)).not.toContain("json");
+    expect(renderingsAt(1)).toContain("inspect");
+    expect(renderingsAt(2)).not.toContain("json");
+    expect(renderingsAt(2)).toContain("string");
+  });
+
+  test("a circular value, a bigint and a throwing toJSON are scanned without the scan throwing, and a sentinel inside each is still found", () => {
+    const ledger = createCredentialLedger();
+    const sentinel = ledger.sentinels["t1-token"];
+    const circular: { self?: unknown; readonly credential: string } = { credential: sentinel };
+    circular.self = circular;
+    const withBigint = { size: 10n ** 30n, credential: sentinel };
+    const throwingToJson = {
+      credential: sentinel,
+      toJSON: (): never => {
+        throw new TypeError("not serializable");
+      },
+    };
+    const values: readonly unknown[] = [circular, withBigint, throwingToJson, 42n];
+
+    const leaks = findCredentialMaterial(capturedSurfaces({ errors: values }), ledger.needles());
+    const renderingsAt = (index: number): readonly string[] =>
+      leaks.filter((l) => l.index === index && l.kind === "t1-token" && l.form === "raw").map((l) => l.rendering);
+
+    expect(leaks.some((l) => l.index === 3)).toBe(false);
+    // The circular reference and the bigint still render as JSON, so their leak is found there too.
+    expect(renderingsAt(0)).toContain("json");
+    expect(renderingsAt(1)).toContain("json");
+    // The throwing toJSON leaves its JSON rendering as a placeholder, so its leak is found by inspect.
+    expect(renderingsAt(2)).not.toContain("json");
+    expect(renderingsAt(2)).toContain("inspect");
+  });
+});
+
+// ── The ledger ───────────────────────────────────────────────────────────────
+
+describe("createCredentialLedger", () => {
+  test("records a concrete credential once under its kind; recording it again under the same kind is a no-op", () => {
+    const ledger = createCredentialLedger();
+    ledger.record("obo-access-token", "issued-credential-1");
+    ledger.record("obo-access-token", "issued-credential-1");
+    expect(ledger.needles().filter((n) => n.value === "issued-credential-1")).toEqual([{ kind: "obo-access-token", value: "issued-credential-1" }]);
+  });
+
+  test("refuses an empty value: its raw form would match every rendering and fail every scan with a false leak", () => {
+    const ledger = createCredentialLedger();
+    const error = thrownBy(() => ledger.record("refresh-token", ""));
+    expect(error.message).toContain("refresh-token");
+    expect(ledger.needles()).toHaveLength(CREDENTIAL_KINDS.length);
+  });
+
+  test("refuses a value already recorded under another kind, naming both kinds and never the value", () => {
+    const ledger = createCredentialLedger();
+    ledger.record("obo-access-token", "shared-credential-value");
+    const error = thrownBy(() => ledger.record("refresh-token", "shared-credential-value"));
+    expect(error.message).toContain("refresh-token");
+    expect(error.message).toContain("obo-access-token");
+    expect(error.message).not.toContain("shared-credential-value");
+    expect(ledger.needles().filter((n) => n.value === "shared-credential-value")).toEqual([{ kind: "obo-access-token", value: "shared-credential-value" }]);
+  });
+
+  test("refuses a value that is another kind's sentinel, and takes a kind's own sentinel as a no-op", () => {
+    const ledger = createCredentialLedger();
+    const error = thrownBy(() => ledger.record("t1-token", ledger.sentinels["entra-app-access-token"]));
+    expect(error.message).toContain("t1-token");
+    expect(error.message).toContain("entra-app-access-token");
+    expect(error.message).not.toContain(ledger.sentinels["entra-app-access-token"]);
+    ledger.record("t1-token", ledger.sentinels["t1-token"]);
+    expect(ledger.needles()).toHaveLength(CREDENTIAL_KINDS.length);
+  });
+});
+
+// ── Custody at rest ──────────────────────────────────────────────────────────
+
+const SEALED = { kid: "k1", iv: "aXYtYnl0ZXM", ciphertext: "c2VhbGVkLWJ5dGVz" } as const;
+
+const heldRecord = (key: string): CustodyRecordAtRest => ({ key, value: JSON.stringify({ kind: "held", sealed: SEALED }) });
+
+type OpenVerdict = { readonly ownBinding: boolean; readonly foreignBinding: boolean };
+
+const OPENS_ONLY_OWN: OpenVerdict = { ownBinding: true, foreignBinding: false };
+
+/** An opens() check answering `verdicts[key]` (a record opening only under its own binding otherwise), recording each key it was asked to open. */
+const opensWith = (verdicts: Readonly<Record<string, OpenVerdict>> = {}): { readonly opens: CustodyOpenCheck; readonly asked: readonly string[] } => {
+  const asked: string[] = [];
+  const opens: CustodyOpenCheck = async (record, sealed) => {
+    asked.push(record.key);
+    expect(sealed).toEqual(SEALED);
+    return verdicts[record.key] ?? OPENS_ONLY_OWN;
+  };
+  return { opens, asked };
+};
+
+type RejectedCustodyRow = {
+  readonly name: string;
+  readonly record: CustodyRecordAtRest;
+  readonly verdict: OpenVerdict;
+  readonly problem: string;
+};
+
+const REJECTED_CUSTODY: readonly RejectedCustodyRow[] = [
+  {
+    name: "a record that is not JSON",
+    record: { key: "custody:not-json", value: "held:k1:c2VhbGVk" },
+    verdict: OPENS_ONLY_OWN,
+    problem: "custody:not-json: not a sealed refresh credential or a revoked marker",
+  },
+  {
+    name: "a sealed record with an extra key beside the sealed bytes",
+    record: { key: "custody:extra-key", value: JSON.stringify({ kind: "held", sealed: SEALED, oid: "user-oid" }) },
+    verdict: OPENS_ONLY_OWN,
+    problem: "custody:extra-key: not a sealed refresh credential or a revoked marker",
+  },
+  {
+    name: "a revoked marker that kept its sealed bytes",
+    record: { key: "custody:revoked-sealed", value: JSON.stringify({ kind: "revoked", reason: "refused", sealed: SEALED }) },
+    verdict: OPENS_ONLY_OWN,
+    problem: "custody:revoked-sealed: not a sealed refresh credential or a revoked marker",
+  },
+  {
+    name: "a sealed record that does not open under its own binding",
+    record: heldRecord("custody:own-closed"),
+    verdict: { ownBinding: false, foreignBinding: false },
+    problem: "custody:own-closed: does not open under its own binding",
+  },
+  {
+    name: "a sealed record that opens under a foreign binding",
+    record: heldRecord("custody:foreign-open"),
+    verdict: { ownBinding: true, foreignBinding: true },
+    problem: "custody:foreign-open: opens under a foreign binding",
+  },
+];
+
+describe("assertCustodyCiphertextOnly", () => {
+  test("passes a sealed record that opens only under its own binding, and a revoked marker, which it never opens", async () => {
+    const check = opensWith();
+    const records = [heldRecord("custody:run-1"), { key: "custody:run-2", value: JSON.stringify({ kind: "revoked", reason: "refused" }) }];
+    await assertCustodyCiphertextOnly(records, createCredentialLedger().needles(), check.opens);
+    expect(check.asked).toEqual(["custody:run-1"]);
+  });
+
+  for (const row of REJECTED_CUSTODY) {
+    test(`throws on ${row.name}, naming the key and the problem, never the stored bytes`, async () => {
+      const error = await rejectionOf(() =>
+        assertCustodyCiphertextOnly([heldRecord("custody:clean"), row.record], createCredentialLedger().needles(), opensWith({ [row.record.key]: row.verdict }).opens),
+      );
+      expect(error.message).toContain(row.problem);
+      expect(error.message).not.toContain("custody:clean:");
+      expect(error.message).not.toContain(row.record.value);
+    });
+  }
+
+  test("throws on a record holding the raw refresh credential, naming the surface, kind and form and never the value, before opening anything", async () => {
+    const ledger = createCredentialLedger();
+    const refresh = ledger.sentinels["refresh-token"];
+    const plaintext = { key: "custody:plaintext", value: JSON.stringify({ kind: "held", refreshToken: refresh }) };
+    const check = opensWith();
+    const error = await rejectionOf(() => assertCustodyCiphertextOnly([heldRecord("custody:clean"), plaintext], ledger.needles(), check.opens));
+    expect(error.message).toContain("custodyAtRest[1]");
+    expect(error.message).toContain("refresh-token as raw");
+    expect(error.message).not.toContain("custodyAtRest[0]");
+    expect(error.message).not.toContain(refresh);
+    expect(check.asked).toEqual([]);
   });
 });

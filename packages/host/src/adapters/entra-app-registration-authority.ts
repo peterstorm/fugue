@@ -20,20 +20,21 @@ import type {
   EntraIdentityRef,
   FederatedAssertion,
 } from "../domain/capability-authority-contract.js";
-import type { EntraDirectory, TokenEndpointTransport } from "../domain/run-authority-contract.js";
+import type { EntraDirectory } from "../domain/run-authority-contract.js";
 import {
   requestClientCredentials,
   requestOnBehalfOf,
   requestRefresh,
   type EntraClient,
+  type EntraTokenEndpoint,
 } from "./entra-token-endpoint.js";
 
 export type AppRegistrationAuthorityDeps = {
   readonly directory: Extract<EntraDirectory, { readonly model: "app-registration" }>;
-  readonly http: TokenEndpointTransport;
+  readonly endpoint: EntraTokenEndpoint;
 };
 
-export const createAppRegistrationAuthority = ({ directory, http }: AppRegistrationAuthorityDeps): EntraAgentAuthority => {
+export const createAppRegistrationAuthority = ({ directory, endpoint }: AppRegistrationAuthorityDeps): EntraAgentAuthority => {
   /** The agent's own app, authenticating with its realm assertion. */
   const asAgentApp = (identity: EntraIdentityRef, assertion: FederatedAssertion): EntraClient => ({
     tenant: directory.tenant,
@@ -43,10 +44,10 @@ export const createAppRegistrationAuthority = ({ directory, http }: AppRegistrat
 
   return {
     acquireApp: (identity, assertion, resource, signal) =>
-      requestClientCredentials(http, { kind: "resource", client: asAgentApp(identity, assertion), resource }, signal),
+      requestClientCredentials(endpoint, { kind: "resource", client: asAgentApp(identity, assertion), resource }, signal),
     establishDelegation: (identity, assertion, user, resource, signal) =>
-      requestOnBehalfOf(http, asAgentApp(identity, assertion), user, resource, signal),
+      requestOnBehalfOf(endpoint, asAgentApp(identity, assertion), user, resource, signal),
     redeemDelegation: (identity, assertion, refresh, resource, signal) =>
-      requestRefresh(http, asAgentApp(identity, assertion), refresh, resource, signal),
+      requestRefresh(endpoint, asAgentApp(identity, assertion), refresh, resource, signal),
   };
 };

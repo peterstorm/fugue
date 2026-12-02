@@ -3,8 +3,9 @@
  * and clock edges ONLY.
  *
  * Here: zero-latency realm-token, Entra-token, Entra-JWKS and Graph transports
- * with request capture; a tagged Entra token endpoint script (entraTokenAnswer)
- * recording what each credential was issued for; a JWKS signer for realm and Entra user tokens; a fake
+ * with request capture; one Entra token endpoint (entraTokenAnswer) recording
+ * what each credential was issued for, its values tagged per issue unless a
+ * world opts into bare sentinels; a JWKS signer for realm and Entra user tokens; a fake
  * realm signature verifier; setSystemTime clock control; an in-process UDS
  * transport into the worker app; an in-memory RedisPort / HitlRedisPort with
  * SharedInfra; an in-process QueueBackend; recording Bot Framework and webhook
@@ -26,6 +27,7 @@
 import { setSystemTime } from "bun:test";
 import { SignJWT, decodeJwt, exportJWK, generateKeyPair, jwtVerify } from "jose";
 import type { CryptoKey, JWK } from "jose";
+import { match } from "ts-pattern";
 import { createInMemoryBackend, err, ok } from "@fuguejs/framework";
 import type { CapabilityHandle, QueueBackend, Result, Tracer } from "@fuguejs/framework";
 import { markSignatureVerified } from "../../../domain/auth.js";
@@ -33,13 +35,13 @@ import type { RealmJwtClaims, VerifyRealmJwt } from "../../../domain/auth.js";
 import { epochMsOf } from "../../../domain/duration.js";
 import type { EpochMs, IdentityTransports, JwksTransport } from "../../../domain/run-authority-contract.js";
 import type { HttpPost, HttpPostResponse } from "../../../adapters/fetch-http-post.js";
-import type { GraphHttp, GraphRequest } from "../../../adapters/graph-capability.js";
+import type { GraphHttp, GraphRequest, GraphResponse } from "../../../adapters/graph-capability.js";
 import type { HitlRedisPort, LogPort, RedisExpiry, RedisPort, RedisValueGuard, SharedInfra } from "../../../ports.js";
 import type { UdsTransport } from "../../../supervisor/uds-proxy.js";
 import type { BotConnectorPort, ConversationReference, VerifyBotToken } from "../../../hitl/adapters/bot/ports.js";
 import type { WebhookHttp } from "../../../hitl/adapters/webhook-notifier.js";
 import { fakeInfra } from "../../fixtures/host-boot-fakes.js";
-import type { CredentialKind, CredentialLedger } from "./credential-sentinel.js";
+import type { CredentialLedger } from "./credential-sentinel.js";
 
 /**
  * The in-process QueueBackend: delivers each enqueued job to the started
@@ -158,6 +160,8 @@ export type IdentityTransportFakes = {
   /** The transports composeRunAuthorityWiring takes, as instantly-answering fakes. */
   readonly transports: IdentityTransports;
   readonly requests: IdentityRequests;
+  /** Every credential the Entra token endpoint issued, keyed by its value: what it was issued for. */
+  readonly issued: IssuedTokens;
   /** The Entra requests that were on-behalf-of exchanges. */
   readonly onBehalfOfExchanges: () => readonly CapturedFormPost[];
   /** Realm-token, Entra-token and Graph requests: every token or resource egress (JWKS excluded). */
@@ -175,6 +179,16 @@ export type IdentityTransportOptions = {
   readonly realm: { readonly issuer: string; readonly signer: JwtSigner };
   /** The Entra tenants whose JWKS URL publishes this signer's keys. */
   readonly entra: { readonly tenants: readonly string[]; readonly signer: JwtSigner };
+  /**
+   * The issued-credential store the Entra token endpoint writes and redeems
+   * refresh credentials against: a fresh one unless a rebooted host shares an
+   * earlier host's, so a refresh credential issued before the reboot still redeems.
+   */
+  readonly issued?: IssuedTokens;
+  /** The values the Entra token endpoint issues: tagged per issue (the default), or each kind's bare sentinel. */
+  readonly entraCredentials?: EntraCredentialValues;
+  /** How the Graph transport answers each request; 200 with an empty body unless given. */
+  readonly graphAnswer?: (request: GraphRequest) => GraphResponse;
   readonly script?: { readonly realmToken?: TokenEndpointScript; readonly entraToken?: TokenEndpointScript };
 };
 
@@ -224,26 +238,6 @@ const realmTokenAnswer =
     return tokenResponse({ access_token: assertion, expires_in: 300, scope });
   };
 
-/** An Entra token endpoint issuing a sentinel per grant: app or T1 client credentials, on-behalf-of, refresh redeem. */
-const sentinelEntraTokenAnswer =
-  (sentinels: CredentialLedger["sentinels"]) =>
-  (request: CapturedFormPost): HttpPostResponse => {
-    const issue = (kind: CredentialKind): string => sentinels[kind];
-    const { form } = request;
-    if (form.grant_type === "client_credentials") {
-      // The agent-id blueprint step names the agent identity in fmi_path and yields T1.
-      return tokenResponse({ access_token: issue(form.fmi_path !== undefined ? "t1-token" : "entra-app-access-token") });
-    }
-    if (form.grant_type === ON_BEHALF_OF_GRANT && form.requested_token_use === "on_behalf_of") {
-      return tokenResponse({ access_token: issue("obo-access-token"), refresh_token: issue("refresh-token") });
-    }
-    if (form.grant_type === "refresh_token") {
-      // A redeem answers with a new refresh credential that custody must drop unread (D1).
-      return tokenResponse({ access_token: issue("obo-access-token"), refresh_token: issue("redeem-refresh-token") });
-    }
-    return { status: 400, json: { error: "invalid_request" } };
-  };
-
 /** A form-POST transport that captures each request, then answers it by script or, failing that, by default. */
 const capturingTokenEndpoint = (
   captured: CapturedFormPost[],
@@ -266,48 +260,107 @@ const capturingEntraJwks =
     return published ? { status: 200, json: entra.signer.jwks } : { status: 404, json: {} };
   };
 
-const capturingGraph = (captured: GraphRequest[]): GraphHttp => ({
+/** The Graph transport: captures each request, then answers it by `answer`. */
+const capturingGraph = (captured: GraphRequest[], answer: (request: GraphRequest) => GraphResponse): GraphHttp => ({
   request: async (req) => {
     captured.push(req);
-    return { status: 200, json: {} };
+    return answer(req);
   },
 });
+
+const EMPTY_GRAPH_ANSWER = (): GraphResponse => ({ status: 200, json: {} });
 
 export const createIdentityTransports = (options: IdentityTransportOptions): IdentityTransportFakes => {
   const realmToken: CapturedFormPost[] = [];
   const entraToken: CapturedFormPost[] = [];
   const entraJwks: string[] = [];
   const graph: GraphRequest[] = [];
+  const issued = options.issued ?? createIssuedTokens();
 
   const transports: IdentityTransports = {
     realmToken: capturingTokenEndpoint(realmToken, options.script?.realmToken, realmTokenAnswer(options)),
-    entraToken: capturingTokenEndpoint(entraToken, options.script?.entraToken, sentinelEntraTokenAnswer(options.ledger.sentinels)),
+    entraToken: capturingTokenEndpoint(
+      entraToken,
+      options.script?.entraToken,
+      entraTokenAnswer(options.ledger, issued, options.entraCredentials ?? "tagged"),
+    ),
     entraJwks: capturingEntraJwks(entraJwks, options.entra),
-    graph: capturingGraph(graph),
+    graph: capturingGraph(graph, options.graphAnswer ?? EMPTY_GRAPH_ANSWER),
   };
 
   return {
     transports,
     requests: { realmToken, entraToken, entraJwks, graph },
+    issued,
     onBehalfOfExchanges: () => entraToken.filter((r) => r.form.requested_token_use === "on_behalf_of"),
     tokenEgress: () => realmToken.length + entraToken.length + graph.length,
   };
 };
 
-// ── The tagged Entra token endpoint: each credential names what it was issued for ──
+// ── The Entra token endpoint: each credential names what it was issued for ───
 
-/** What the fake Entra endpoint issued a token for. */
-export type IssuedToken = {
-  readonly value: string;
-  readonly kind: CredentialKind;
-  readonly grant: "client_credentials" | "on-behalf-of" | "refresh";
-  readonly client: string;
-  readonly scope?: string;
-  readonly fmiPath?: string;
-  readonly oid?: string;
-  /** The user assertion an on-behalf-of credential was issued for. */
-  readonly assertion?: string;
-};
+/**
+ * What the fake Entra endpoint issued a credential for: one variant per grant
+ * and credential kind, each carrying only what that issue names. Client
+ * credentials name the client and either the agent identity (fmi_path, T1) or
+ * the scope (an app access token); on-behalf-of names the user assertion and
+ * its oid; a refresh redeem names the oid of the refresh credential it redeemed.
+ */
+export type IssuedToken =
+  | { readonly grant: "client_credentials"; readonly kind: "t1-token"; readonly value: string; readonly client: string; readonly fmiPath: string }
+  | {
+      readonly grant: "client_credentials";
+      readonly kind: "entra-app-access-token";
+      readonly value: string;
+      readonly client: string;
+      readonly scope: string | undefined;
+    }
+  | {
+      readonly grant: "on-behalf-of";
+      readonly kind: "obo-access-token";
+      readonly value: string;
+      readonly client: string;
+      readonly scope: string | undefined;
+      readonly oid: string | undefined;
+      /** The user assertion the credential was issued for. */
+      readonly assertion: string;
+    }
+  | {
+      readonly grant: "on-behalf-of";
+      readonly kind: "refresh-token";
+      readonly value: string;
+      readonly client: string;
+      readonly oid: string | undefined;
+      /** The user assertion the credential was issued for. */
+      readonly assertion: string;
+    }
+  | {
+      readonly grant: "refresh";
+      readonly kind: "obo-access-token";
+      readonly value: string;
+      readonly client: string;
+      readonly scope: string | undefined;
+      readonly oid: string | undefined;
+    }
+  | { readonly grant: "refresh"; readonly kind: "redeem-refresh-token"; readonly value: string; readonly client: string; readonly oid: string | undefined };
+
+/** The credential kinds the Entra endpoint issues. */
+export type IssuedKind = IssuedToken["kind"];
+
+/** Every credential the Entra endpoint issued, by value. The endpoint is its only writer. */
+export type IssuedTokens = Map<string, IssuedToken>;
+
+export const createIssuedTokens = (): IssuedTokens => new Map<string, IssuedToken>();
+
+/** The credentials of `kind` the Entra endpoint issued to a world, in issue order, narrowed to that kind's variants. */
+export const issuedOfKind = <K extends IssuedKind>(
+  world: { readonly issued: ReadonlyMap<string, IssuedToken> },
+  kind: K,
+): readonly Extract<IssuedToken, { readonly kind: K }>[] =>
+  [...world.issued.values()].filter((t): t is Extract<IssuedToken, { readonly kind: K }> => t.kind === kind);
+
+/** The values the Entra endpoint issues: `tagged` (`<sentinel>.<serial>`, one per issue) or `bare` (the kind's sentinel itself). */
+export type EntraCredentialValues = "tagged" | "bare";
 
 /** A string claim of decoded JWT claims, or undefined when absent or not a string. */
 export const stringClaim = (claims: Readonly<Record<string, unknown>>, name: string): string | undefined => {
@@ -315,11 +368,8 @@ export const stringClaim = (claims: Readonly<Record<string, unknown>>, name: str
   return typeof value === "string" ? value : undefined;
 };
 
-/** The `expires_in` every credential the tagged Entra token endpoint issues carries. */
+/** The `expires_in` every credential the Entra token endpoint issues carries. */
 export const ENTRA_EXPIRES_IN_SEC = 3600;
-
-/** The credential kinds a refresh grant accepts: the refresh credentials this endpoint issued. */
-const REFRESH_KINDS: ReadonlySet<CredentialKind> = new Set<CredentialKind>(["refresh-token", "redeem-refresh-token"]);
 
 /** Entra's answer to a refresh credential it never issued (AADSTS70000): settled, nothing issued. */
 const INVALID_REFRESH_TOKEN: HttpPostResponse = {
@@ -331,58 +381,85 @@ const INVALID_REFRESH_TOKEN: HttpPostResponse = {
   },
 };
 
+/** An Entra token request, classified by its grant: the one grant dispatch the endpoint answers by. */
+export type EntraGrantRequest =
+  /** Client credentials naming an agent identity in fmi_path: the agent-id blueprint step, yielding T1. */
+  | { readonly grant: "t1"; readonly client: string; readonly fmiPath: string }
+  /** Client credentials without fmi_path: an app access token for the client and scope. */
+  | { readonly grant: "app"; readonly client: string; readonly scope: string | undefined }
+  | { readonly grant: "on-behalf-of"; readonly client: string; readonly scope: string | undefined; readonly assertion: string }
+  | { readonly grant: "refresh"; readonly client: string; readonly scope: string | undefined; readonly refreshToken: string };
+
+/** The grant a form asks for, or undefined for a request the endpoint answers `invalid_request`. */
+export const classifyEntraGrant = (form: CapturedFormPost["form"]): EntraGrantRequest | undefined => {
+  const client = form.client_id ?? "";
+  if (form.grant_type === "client_credentials") {
+    return form.fmi_path !== undefined ? { grant: "t1", client, fmiPath: form.fmi_path } : { grant: "app", client, scope: form.scope };
+  }
+  if (form.grant_type === ON_BEHALF_OF_GRANT && form.requested_token_use === "on_behalf_of") {
+    return { grant: "on-behalf-of", client, scope: form.scope, assertion: form.assertion ?? "" };
+  }
+  if (form.grant_type === "refresh_token") return { grant: "refresh", client, scope: form.scope, refreshToken: form.refresh_token ?? "" };
+  return undefined;
+};
+
+type RefreshCredential = Extract<IssuedToken, { readonly kind: "refresh-token" | "redeem-refresh-token" }>;
+
+const isRefreshCredential = (token: IssuedToken | undefined): token is RefreshCredential =>
+  token?.kind === "refresh-token" || token?.kind === "redeem-refresh-token";
+
+type Unissued = IssuedToken extends infer T ? (T extends IssuedToken ? Omit<T, "value"> : never) : never;
+
 /**
- * The Entra token endpoint script (IdentityTransportOptions.script.entraToken):
- * each credential a sentinel tagged with its issue, recorded in the ledger and
- * the issued map. Client credentials with fmi_path yield T1; without, an app
- * access token for the client and scope; on-behalf-of an access and a refresh
- * credential for the assertion's user; refresh an access credential for the
- * refresh credential's user and a new refresh credential. A refresh presenting
- * anything but a refresh credential this endpoint issued is refused
- * `invalid_grant` (AADSTS70000) and issues nothing, so a host presenting the
- * wrong credential cannot pass.
+ * The Entra token endpoint: each credential recorded in the ledger and the
+ * issued store under what it was issued for. T1 for a blueprint step, an app
+ * access token for client credentials, an access and a refresh credential for
+ * the assertion's user on an on-behalf-of exchange, and an access credential
+ * plus a new refresh credential (which custody must drop unread, D1) for the
+ * refresh credential's user on a redeem. A refresh presenting anything but a
+ * refresh credential this endpoint issued is refused `invalid_grant`
+ * (AADSTS70000) and issues nothing, so a host presenting the wrong credential
+ * cannot pass. `values` picks only what each issue's value is.
  */
-export const entraTokenAnswer = (ledger: CredentialLedger, issued: Map<string, IssuedToken>) => {
+export const entraTokenAnswer = (ledger: CredentialLedger, issued: IssuedTokens, values: EntraCredentialValues = "tagged") => {
   let serial = 0;
-  const issue = (token: Omit<IssuedToken, "value">): string => {
-    const value = `${ledger.sentinels[token.kind]}.${++serial}`;
+  const issue = (token: Unissued): string => {
+    const value = values === "tagged" ? `${ledger.sentinels[token.kind]}.${++serial}` : ledger.sentinels[token.kind];
     ledger.record(token.kind, value);
     issued.set(value, { ...token, value });
     return value;
   };
+  const answer = (json: Readonly<Record<string, unknown>>): HttpPostResponse => ({
+    status: 200,
+    json: { token_type: "Bearer", expires_in: ENTRA_EXPIRES_IN_SEC, ...json },
+  });
   return (request: CapturedFormPost): HttpPostResponse => {
-    const { form } = request;
-    const client = form.client_id ?? "";
-    const answer = (json: Record<string, unknown>): HttpPostResponse => ({
-      status: 200,
-      json: { token_type: "Bearer", expires_in: ENTRA_EXPIRES_IN_SEC, ...json },
-    });
-    if (form.grant_type === "client_credentials" && form.fmi_path !== undefined) {
-      return answer({ access_token: issue({ kind: "t1-token", grant: "client_credentials", client, fmiPath: form.fmi_path }) });
-    }
-    if (form.grant_type === "client_credentials") {
-      return answer({
-        access_token: issue({ kind: "entra-app-access-token", grant: "client_credentials", client, scope: form.scope }),
-      });
-    }
-    if (form.grant_type === ON_BEHALF_OF_GRANT && form.requested_token_use === "on_behalf_of") {
-      const assertion = form.assertion ?? "";
-      const oid = stringClaim(decodeJwt(assertion), "oid");
-      return answer({
-        access_token: issue({ kind: "obo-access-token", grant: "on-behalf-of", client, scope: form.scope, oid, assertion }),
-        refresh_token: issue({ kind: "refresh-token", grant: "on-behalf-of", client, oid, assertion }),
-      });
-    }
-    if (form.grant_type === "refresh_token") {
-      const presented = issued.get(form.refresh_token ?? "");
-      if (presented === undefined || !REFRESH_KINDS.has(presented.kind)) return INVALID_REFRESH_TOKEN;
-      const { oid } = presented;
-      return answer({
-        access_token: issue({ kind: "obo-access-token", grant: "refresh", client, scope: form.scope, oid }),
-        refresh_token: issue({ kind: "redeem-refresh-token", grant: "refresh", client, oid }),
-      });
-    }
-    return { status: 400, json: { error: "invalid_request" } };
+    const classified = classifyEntraGrant(request.form);
+    if (classified === undefined) return { status: 400, json: { error: "invalid_request" } };
+    return match(classified)
+      .with({ grant: "t1" }, ({ client, fmiPath }) =>
+        answer({ access_token: issue({ grant: "client_credentials", kind: "t1-token", client, fmiPath }) }),
+      )
+      .with({ grant: "app" }, ({ client, scope }) =>
+        answer({ access_token: issue({ grant: "client_credentials", kind: "entra-app-access-token", client, scope }) }),
+      )
+      .with({ grant: "on-behalf-of" }, ({ client, scope, assertion }) => {
+        const oid = stringClaim(decodeJwt(assertion), "oid");
+        return answer({
+          access_token: issue({ grant: "on-behalf-of", kind: "obo-access-token", client, scope, oid, assertion }),
+          refresh_token: issue({ grant: "on-behalf-of", kind: "refresh-token", client, oid, assertion }),
+        });
+      })
+      .with({ grant: "refresh" }, ({ client, scope, refreshToken }) => {
+        const presented = issued.get(refreshToken);
+        if (!isRefreshCredential(presented)) return INVALID_REFRESH_TOKEN;
+        const { oid } = presented;
+        return answer({
+          access_token: issue({ grant: "refresh", kind: "obo-access-token", client, scope, oid }),
+          refresh_token: issue({ grant: "refresh", kind: "redeem-refresh-token", client, oid }),
+        });
+      })
+      .exhaustive();
   };
 };
 
@@ -555,7 +632,6 @@ type GuardedWrite =
   | "compareAndDelete"
   | "compareAndExpire"
   | "setIfValue"
-  | "setIfValues"
   | "setAllIfValues"
   | "setNxIfPresent";
 
@@ -577,11 +653,6 @@ const guardedWriteCommands = ({ strings, live, put }: RedisKeyspace): Pick<Redis
   },
   setIfValue: async (guardKey, expected, key, value, opts) => {
     if (live(guardKey) !== expected) return ok(false);
-    put(key, value, opts);
-    return ok(true);
-  },
-  setIfValues: async (guards: readonly RedisValueGuard[], key, value, opts) => {
-    if (!guards.every((guard) => live(guard.key) === guard.expectedValue)) return ok(false);
     put(key, value, opts);
     return ok(true);
   },
@@ -635,6 +706,55 @@ export const createInMemoryRedis = (): InMemoryRedis => {
     ttlSecOf: (key) => {
       const stored = live(key) === undefined ? undefined : strings.get(key);
       return stored?.expiresAtMs === undefined ? undefined : Math.round((stored.expiresAtMs - Date.now()) / 1000);
+    },
+  };
+};
+
+// ── Storage: an observed Redis edge ──────────────────────────────────────────
+
+/** One call through an observed Redis: its method name and arguments, as passed. */
+export type RedisCall = { readonly method: string; readonly args: readonly unknown[] };
+
+/**
+ * Runs around every call through an observed Redis: `proceed` makes the call
+ * on the inner port and resolves to its result, which the interceptor returns
+ * (or a fault acts on the inner port before or after it).
+ */
+export type RedisInterceptor = (call: RedisCall, proceed: () => Promise<unknown>) => Promise<unknown>;
+
+/**
+ * `inner` behind an interceptor: every method call goes through the interceptor,
+ * in call order, with the inner port's own result; every other member is the
+ * inner port's. One seam for each acceptance file's call log or one-shot fault.
+ */
+export const observeRedis = (inner: RedisPort & HitlRedisPort, intercept: RedisInterceptor): RedisPort & HitlRedisPort =>
+  new Proxy(inner, {
+    get: (target, property, receiver) => {
+      const member: unknown = Reflect.get(target, property, receiver);
+      if (typeof member !== "function") return member;
+      return (...args: unknown[]) =>
+        intercept({ method: String(property), args }, async () => Reflect.apply(member, target, args) as unknown);
+    },
+  });
+
+/** A fault armed for one target and spent by the first call it matches. */
+export type OneShotFault<T> = {
+  readonly arm: (target: T) => void;
+  /** The armed target when `matches` holds for it, which disarms the fault; undefined otherwise. */
+  readonly fire: (matches: (target: T) => boolean) => T | undefined;
+};
+
+export const oneShotFault = <T>(): OneShotFault<T> => {
+  let armed: { readonly target: T } | undefined;
+  return {
+    arm: (target) => {
+      armed = { target };
+    },
+    fire: (matches) => {
+      if (armed === undefined || !matches(armed.target)) return undefined;
+      const { target } = armed;
+      armed = undefined;
+      return target;
     },
   };
 };
@@ -772,6 +892,29 @@ export const createCapturingAuditSink = (): CapturingAuditSink => {
         : undefined,
   });
   return { sink, records };
+};
+
+const isObject = (v: unknown): v is Readonly<Record<string, unknown>> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** A kebab-case audit tag's camelCase method name: hitl-decision becomes hitlDecision. */
+const methodNameOf = (tag: string): string => tag.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+
+/**
+ * The structured payload of an audit call tagged `tag`, or undefined for any
+ * other call. A call is tagged when its method is the tag or the tag's
+ * camelCase method name, when an argument is the tag, or when a top-level value
+ * of an object argument is the tag. Its payload is the first object argument
+ * carrying an `outcome`, else the first object argument, else `{}`.
+ */
+export const auditPayloadTagged = (call: AuditCall, tag: string): Readonly<Record<string, unknown>> | undefined => {
+  const objects = call.args.filter(isObject);
+  const tagged =
+    call.method === tag ||
+    call.method === methodNameOf(tag) ||
+    call.args.includes(tag) ||
+    objects.some((o) => Object.values(o).includes(tag));
+  if (!tagged) return undefined;
+  return objects.find((o) => "outcome" in o) ?? objects[0] ?? {};
 };
 
 // ── Deployment configuration ─────────────────────────────────────────────────

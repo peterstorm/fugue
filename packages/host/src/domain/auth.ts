@@ -17,7 +17,7 @@
 
 import { base64url } from "./base64url.js";
 import { match, P } from "ts-pattern";
-import type { Result } from "@fuguejs/framework";
+import { err, ok, type Result } from "@fuguejs/framework";
 import type { EntraObjectId, EntraPrincipal, RealmSubject } from "./run-authority-contract.js";
 
 // ── Branded Types ──────────────────────────────────────────────────────────
@@ -104,9 +104,9 @@ export const canonicalTeam = (s: string): Team => markTeam(canonicalizeTeamName(
  * passthrough), so a node can never mint as the wrong/absent client.
  *
  * The brand keeps an arbitrary string (e.g. the user's `sub`, or the frontend
- * `azp`) out of every agent-client-keyed lookup: the value is minted by
- * `agentClientIdForDag` below at run admission and carried on the run's
- * authority from there. It cannot be load-bearing at the FRAMEWORK seam
+ * `azp`) out of every agent-client-keyed lookup: the value is minted only by
+ * `parseAgentClientId` below (through `agentClientIdForDag` at run admission)
+ * and carried on the run's authority from there. It cannot be load-bearing at the FRAMEWORK seam
  * (`InvocationOrigin.agentClientId` is a framework type and stays plain
  * `string` — the framework port must not depend on this host-only
  * Keycloak-client brand), so host code reads the agent client from the run's
@@ -124,6 +124,19 @@ export type AgentClientId = string & { readonly __brand: "AgentClientId" };
  * closed (see `agentClientIdForDag`).
  */
 export type AgentClientMap = Readonly<Record<string, string>>;
+
+/** Why a string is no agent client id: it is empty. */
+export type AgentClientIdInvalid = { readonly kind: "agent-client-id-invalid" };
+
+/**
+ * THE one parser of `AgentClientId`: a non-empty Keycloak client id (the one
+ * invariant an `AGENT_CLIENT_MAP` value carries). Every brand on the type is
+ * minted here: `agentClientIdForDag` at admission, and the run store, the
+ * HostError snapshot and the identity topology reading an id back, so the
+ * brand means the same thing on every path.
+ */
+export const parseAgentClientId = (raw: string): Result<AgentClientId, AgentClientIdInvalid> =>
+  raw.length > 0 ? ok(raw as AgentClientId) : err({ kind: "agent-client-id-invalid" });
 
 /**
  * THE source producer of `AgentClientId` (the inbound boundary): resolves a DAG
@@ -143,9 +156,10 @@ export const agentClientIdForDag = (
   // Own-property lookup only — never resolve an inherited Object.prototype key
   // (`__proto__`, `constructor`, `toString`, …) to a client id; an unmapped DAG
   // resolves to first-class ABSENCE (fail-closed), keeping the `AgentClientId`
-  // brand honest. Matches the sibling guard in `approverTeamIdentity`.
+  // brand honest. Matches the sibling guard in `parseApproverTeams` (hitl/identity.ts).
   const clientId = Object.hasOwn(map, dagId) ? map[dagId] : undefined;
-  return clientId === undefined ? undefined : (clientId as AgentClientId);
+  const parsed = clientId === undefined ? undefined : parseAgentClientId(clientId);
+  return parsed?.ok === true ? parsed.value : undefined;
 };
 
 // ── Token Grant (stored in Redis) ──────────────────────────────────────────
@@ -211,7 +225,7 @@ export type AuthIdentity =
  * is fabricated. `canRunDag` tests a DAG-owning team against the approver's
  * config-mapped membership (`HITL_APPROVER_TEAMS`); `canAccessDag` delegates to
  * it exactly as it does for a realm user, so both approval paths share one
- * authorization predicate. Built only by `approverTeamIdentity`.
+ * authorization predicate. Built only by `teamsApproverIn` (hitl/identity.ts).
  */
 export type TeamsApprover = {
   readonly kind: "teams-approver";

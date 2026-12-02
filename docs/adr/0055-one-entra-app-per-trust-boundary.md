@@ -6,7 +6,7 @@
 
 Superseded by [ADR 0093 — per-agent Entra identity](0093-per-agent-entra-identity.md) (2026-12-02). Accepted until then.
 
-> **Successor pointer.** The decision below no longer describes the system. It is the historical record. Its wording is unchanged; the only edit is that identifiers which no longer exist in the code (deleted files, functions and constants) lost their code formatting, so they no longer read as live references. [ADR 0093](0093-per-agent-entra-identity.md) replaces it:
+> **Successor pointer.** The decision below no longer describes the system. It is the historical record. Its wording is unchanged, with two edits only: identifiers which no longer exist in the code (deleted files, functions and constants) lost their code formatting, so they no longer read as live references, and a marked historical note follows the stale runbook reference. [ADR 0093](0093-per-agent-entra-identity.md) replaces it:
 >
 > - **One Entra identity per agent client, not one shared app.** The `fugue-agents` app, its union of application permissions and the `ENTRA_CLIENT_ID` key are removed. A host that still sets `ENTRA_CLIENT_ID` refuses boot with a migration hint. Each agent client maps to its own Entra identity in `ENTRA_AGENT_IDENTITIES`, under one of two models chosen by `ENTRA_IDENTITY_MODEL`, which has no default. Under `agent-id`, each agent is an agent identity under one blueprint per host deployment (`packages/host/src/adapters/entra-agent-id-authority.ts`). Under `app-registration`, each agent is its own app registration with exactly one federated credential (`packages/host/src/adapters/entra-app-registration-authority.ts`).
 > - **The blast-radius unit is still one host deployment.** The app boundary no longer sits there. Under `agent-id` the blueprint is per deployment. Under `app-registration` each agent's app additionally confines its own assertion.
@@ -135,9 +135,11 @@ the deployed host process, not the agent.**
 - **Provisioning of this single app is human-executed and gated.** The Azure-portal
   steps — register `fugue-agents`, add the union, admin-consent once, add the
   variant-A FICs, apply `Sites.Selected` and Exchange access policies, confirm
-  zero secrets/certs — live in
-  `docs/team-security-and-capabilities.md (Appendix A)` (FR-406), each
+  zero secrets/certs — live in Appendix A of
+  [`docs/team-security-and-capabilities.md`](../team-security-and-capabilities.md) (FR-406), each
   step with an explicit, checkable acceptance and gated by the Wave 4 spikes.
+  *(Historical: Appendix A no longer exists. The current provisioning procedure is
+  [`docs/runbooks/entra-fugue-agents-provisioning.md`](../runbooks/entra-fugue-agents-provisioning.md).)*
 
 ### Escalation rule
 

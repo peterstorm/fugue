@@ -39,22 +39,21 @@ import { fakeRedis, testLogger } from "../fixtures/host-boot-fakes.js";
  * so it is applied after parsing, together with each test's overrides.
  */
 const BASE_ENV = {
-    DAGS_REPO_URL: "https://github.com/test/dags.git",
-    DAGS_REPO_BRANCH: "main",
-    DAGS_POLL_INTERVAL_MS: "60000", // Long interval — we trigger manually
-    REDIS_PROBE_INTERVAL_MS: "60000", // Long interval — probe shouldn't fire mid-test
-    DAGS_LOCAL_PATH: "/tmp/test-dags",
-    REDIS_URL: "redis://localhost:6379",
-    MAX_GLOBAL_CONCURRENCY: "50",
-    DEFAULT_DAG_CONCURRENCY: "10",
-    DEFAULT_DAG_TIMEOUT_MS: "30000",
-    MAX_DAG_TIMEOUT_MS: "120000",
-    DRAIN_TIMEOUT_MS: "5000",
-    LLM_PROVIDER: "anthropic",
-    ANTHROPIC_API_KEY: "test-key",
-    ADMIN_TOKEN: "test-admin-token-long-enough",
+  DAGS_REPO_URL: "https://github.com/test/dags.git",
+  DAGS_REPO_BRANCH: "main",
+  DAGS_POLL_INTERVAL_MS: "60000", // Long interval — we trigger manually
+  REDIS_PROBE_INTERVAL_MS: "60000", // Long interval — probe shouldn't fire mid-test
+  DAGS_LOCAL_PATH: "/tmp/test-dags",
+  REDIS_URL: "redis://localhost:6379",
+  MAX_GLOBAL_CONCURRENCY: "50",
+  DEFAULT_DAG_CONCURRENCY: "10",
+  DEFAULT_DAG_TIMEOUT_MS: "30000",
+  MAX_DAG_TIMEOUT_MS: "120000",
+  DRAIN_TIMEOUT_MS: "5000",
+  LLM_PROVIDER: "anthropic",
+  ANTHROPIC_API_KEY: "test-key",
+  ADMIN_TOKEN: "test-admin-token-long-enough",
 } as const;
-
 const baseTestConfig = ((): HostConfig => {
   const parsed = parseHostConfig(BASE_ENV);
   if (!parsed.ok) throw new Error(`bad test config: ${JSON.stringify(parsed.error)}`);

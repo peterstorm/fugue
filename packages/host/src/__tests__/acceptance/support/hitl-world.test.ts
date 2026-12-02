@@ -1,0 +1,66 @@
+/**
+ * Self-test of the HITL world's per-testcase teardown: a world whose close
+ * rejects must not leave the other worlds open or the clock frozen for every
+ * later testcase in the process, and its failure must still be reported.
+ */
+
+import { describe, expect, test } from "bun:test";
+import { closeWorldsAndRestoreClock } from "./hitl-world.js";
+
+type Teardown = {
+  readonly events: readonly string[];
+  readonly record: (event: string) => void;
+  readonly closable: (name: string, fails?: Error) => { readonly close: () => Promise<void> } };
+
+const recordingTeardown = (): Teardown => {
+  const events: string[] = [];
+  return {
+    events,
+    record: (event) => {
+      events.push(event);
+    },
+    closable: (name, fails) => ({
+      close: async () => {
+        events.push(`close ${name}`);
+        if (fails !== undefined) throw fails;
+      },
+    }),
+  };
+};
+
+const rejectionOf = async (run: () => Promise<void>): Promise<unknown> => {
+  try {
+    await run();
+  } catch (e) {
+    return e;
+  }
+  throw new Error("expected the teardown to reject, and it resolved");
+};
+
+describe("closeWorldsAndRestoreClock", () => {
+  test("closes every world in order, then restores the clock", async () => {
+    const t = recordingTeardown();
+    const clock = { restore: () => t.record("restore") };
+    await closeWorldsAndRestoreClock([t.closable("a"), t.closable("b")], clock);
+    expect(t.events).toEqual(["close a", "close b", "restore"]);
+  });
+
+  test("a rejecting close leaves no world open and the clock restored, and the first failure is rethrown", async () => {
+    const t = recordingTeardown();
+    const first = new Error("world a failed to close");
+    const second = new Error("world c failed to close");
+    const clock = { restore: () => t.record("restore") };
+    const thrown = await rejectionOf(() =>
+      closeWorldsAndRestoreClock([t.closable("a", first), t.closable("b"), t.closable("c", second)], clock),
+    );
+    expect(thrown).toBe(first);
+    expect(t.events).toEqual(["close a", "close b", "close c", "restore"]);
+  });
+
+  test("with no controlled clock, every world is still closed", async () => {
+    const t = recordingTeardown();
+    const failure = new Error("world a failed to close");
+    expect(await rejectionOf(() => closeWorldsAndRestoreClock([t.closable("a", failure), t.closable("b")], undefined))).toBe(failure);
+    expect(t.events).toEqual(["close a", "close b"]);
+  });
+});

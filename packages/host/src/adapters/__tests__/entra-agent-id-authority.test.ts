@@ -32,6 +32,8 @@ import type {
   VerifiedDelegationGrant,
 } from "../../domain/run-authority-contract.js";
 import { createAgentIdAuthority } from "../entra-agent-id-authority.js";
+import { collectLogs } from "./fixtures/log-capture.js";
+import { liveSignal, scriptedTransport, type EndpointAnswer, type Posted } from "./fixtures/scripted-transport.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -74,22 +76,8 @@ const ROTATED_REFRESH = "rotated-refresh-sentinel-d2c4";
 // the adapter reads only its token.
 const USER = { token: redactSecret(USER_TOKEN), claims: {} } as unknown as VerifiedDelegationGrant;
 
-type EndpointAnswer = Awaited<ReturnType<TokenEndpointTransport["post"]>>;
-type Call = { readonly url: string; readonly form: Readonly<Record<string, string>> };
-
-/** A call-recording transport answering with the scripted responses in order, the last one repeating. */
-const scripted = (...responses: readonly EndpointAnswer[]) => {
-  const calls: Call[] = [];
-  const http: TokenEndpointTransport = {
-    post: async (url, body) => {
-      calls.push({ url, form: Object.fromEntries(new URLSearchParams(body)) });
-      const next = responses[Math.min(calls.length - 1, responses.length - 1)];
-      if (next === undefined) throw new Error("fixture: no scripted response");
-      return next;
-    },
-  };
-  return { http, calls };
-};
+const scripted = scriptedTransport;
+const signal = liveSignal;
 
 const T1_ANSWER: EndpointAnswer = { status: 200, json: { access_token: T1_TOKEN, expires_in: 3600 } };
 const ACCESS_ANSWER: EndpointAnswer = { status: 200, json: { access_token: ACCESS_TOKEN, expires_in: 3599 } };
@@ -106,12 +94,22 @@ const FEDERATION_REFUSED: EndpointAnswer = {
   json: { error: "invalid_client", error_codes: [700213], error_description: "AADSTS700213: subject mismatch" },
 };
 
-const signal = (): AbortSignal => new AbortController().signal;
+/** The blueprint answers T1, and the caller's signal aborts as that answer arrives: between the two steps. */
+const abortingAfterT1 = () => {
+  const controller = new AbortController();
+  const { http, calls } = scripted(async () => {
+    controller.abort();
+    return T1_ANSWER;
+  });
+  return { http, calls, signal: controller.signal };
+};
 
-const authorityOver = (http: TokenEndpointTransport) => createAgentIdAuthority({ directory: DIRECTORY, http });
+const TIMED_OUT = { ok: false, error: { kind: "unreachable", hop: "entra", cause: { kind: "timeout" } } };
+
+const authorityOver = (http: TokenEndpointTransport) => createAgentIdAuthority({ directory: DIRECTORY, endpoint: { http, logger: collectLogs().logger } });
 
 /** Step 1: the blueprint presents the realm assertion for the agent identity (fmi_path). */
-const expectBlueprintExchange = (call: Call | undefined, agentIdentity: EntraClientId = AGENT_IDENTITY): void => {
+const expectBlueprintExchange = (call: Posted | undefined, agentIdentity: EntraClientId = AGENT_IDENTITY): void => {
   expect(call?.url).toBe(TOKEN_URL);
   expect(call?.form).toEqual({
     grant_type: "client_credentials",
@@ -124,7 +122,7 @@ const expectBlueprintExchange = (call: Call | undefined, agentIdentity: EntraCli
 };
 
 /** No client secret, certificate or user token as client authentication, in any request (FR-002, FR-012). */
-const expectNoStaticCredential = (calls: readonly Call[]): void => {
+const expectNoStaticCredential = (calls: readonly Posted[]): void => {
   for (const { form } of calls) {
     expect(Object.keys(form)).not.toContain("client_secret");
     expect(Object.keys(form).some((name) => name.includes("certificate"))).toBe(false);
@@ -175,20 +173,13 @@ describe("createAgentIdAuthority — acquireApp", () => {
   });
 
   test("an abort after T1 sends no second request: the grant is unreachable{timeout}", async () => {
-    const controller = new AbortController();
-    const calls: string[] = [];
-    const http: TokenEndpointTransport = {
-      post: async (_url, body) => {
-        calls.push(body);
-        controller.abort();
-        return T1_ANSWER;
-      },
-    };
+    const { http, calls, signal: aborting } = abortingAfterT1();
 
-    const acquired = await authorityOver(http).acquireApp(IDENTITY, REALM_ASSERTION, GRAPH, controller.signal);
+    const acquired = await authorityOver(http).acquireApp(IDENTITY, REALM_ASSERTION, GRAPH, aborting);
 
     expect(calls).toHaveLength(1);
-    expect<unknown>(acquired).toEqual({ ok: false, error: { kind: "unreachable", hop: "entra", cause: { kind: "timeout" } } });
+    expectBlueprintExchange(calls[0]);
+    expect<unknown>(acquired).toEqual(TIMED_OUT);
   });
 
   test("the credential is issued to the identity ref's agent identity: fmi_path and the second client_id are that identity", async () => {
@@ -241,6 +232,17 @@ describe("createAgentIdAuthority — establishDelegation", () => {
     expect(calls).toHaveLength(1);
     expect(JSON.stringify(calls)).not.toContain(USER_TOKEN);
     expect<unknown>(established).toEqual({ ok: false, error: { kind: "federation-rejected", reason: "subject", aadsts: 700213 } });
+  });
+
+  test("an abort after T1 sends no second request: the user's token never leaves, and establishment is unreachable{timeout}", async () => {
+    const { http, calls, signal: aborting } = abortingAfterT1();
+
+    const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, aborting);
+
+    expect(calls).toHaveLength(1);
+    expectBlueprintExchange(calls[0]);
+    expect(JSON.stringify(calls)).not.toContain(USER_TOKEN);
+    expect<unknown>(established).toEqual(TIMED_OUT);
   });
 
   test("Entra's refusal of the on-behalf-of grant is reauthorization-required{refused}", async () => {
@@ -297,6 +299,17 @@ describe("createAgentIdAuthority — redeemDelegation", () => {
     expect(calls).toHaveLength(1);
     expect(JSON.stringify(calls)).not.toContain(REFRESH_TOKEN);
     expect<unknown>(redeemed).toEqual({ ok: false, error: { kind: "unreachable", hop: "entra", cause: { kind: "status", status: 503 } } });
+  });
+
+  test("an abort after T1 sends no second request: the refresh credential never leaves, and the redeem is unreachable{timeout}", async () => {
+    const { http, calls, signal: aborting } = abortingAfterT1();
+
+    const redeemed = await authorityOver(http).redeemDelegation(IDENTITY, REALM_ASSERTION, redactSecret(REFRESH_TOKEN), GRAPH, aborting);
+
+    expect(calls).toHaveLength(1);
+    expectBlueprintExchange(calls[0]);
+    expect(JSON.stringify(calls)).not.toContain(REFRESH_TOKEN);
+    expect<unknown>(redeemed).toEqual(TIMED_OUT);
   });
 
   test("Entra's refusal of the refresh is reauthorization-required{refused}", async () => {

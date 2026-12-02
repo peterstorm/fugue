@@ -114,7 +114,11 @@ const stateKey = (phase: DagPhase): string =>
     .with({ kind: "retrying-hook" }, (p) => `retrying-hook:${p.nodeId}:${p.attempt}`)
     .with({ kind: "awaiting-human" }, (p) => `awaiting-human:${p.nodeId}:${p.wave}`)
     .with({ kind: "suspended" }, (p) => `suspended:${p.nodeId}:${p.wave}`)
-    .with({ kind: "parked" }, (p) => `parked:${p.wave}:${p.nodeId}`)
+    // The episode keeps a resume's re-park distinct from the previous one: the
+    // runner derives each event's dedup key from the PRIOR state key, and a
+    // fresh run call restarts its attempt counter, so without it two re-parks
+    // would share one key and the second `node-parked` would be deduplicated.
+    .with({ kind: "parked" }, (p) => `parked:${p.wave}:${p.nodeId}:${p.episode}`)
     .with({ kind: "succeeded" }, () => "succeeded")
     .with({ kind: "failed" }, (p) => `failed:${p.error.kind}`)
     .exhaustive();

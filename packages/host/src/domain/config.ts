@@ -23,16 +23,16 @@
 
 import { z } from "zod";
 import { match } from "ts-pattern";
-import { ok, err, fanConcurrencyCap } from "@fuguejs/framework";
+import { ok, err, mapErr, fanConcurrencyCap } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "./host-error.js";
 import type { TenantId } from "./tenant.js";
 import { LlmBudgetDeclarationSchema } from "./llm-budget.js";
 import { parseEntraClientId, parseEntraTenantId } from "./entra-guid.js";
 import { parseCapabilityName, type AssignedScopes } from "./capability-catalog.js";
+import { parseCustodyKeyring } from "./custody-keyring.js";
 import type { AgentClientId } from "./auth.js";
 import type {
-  CustodyKeyring,
   DelegatedScope,
   EntraClientId,
   EntraTenantId,
@@ -80,23 +80,33 @@ const readJson = (raw: string): { readonly kind: "json"; readonly value: unknown
   }
 };
 
-/** Parse an optional JSON-object env value once, with field-owned diagnostics. */
+/** `json`'s value when it is JSON of `schema`'s shape, else the diagnostic naming which of the two it is not. */
+const jsonOfShape = <S>(
+  json: ReturnType<typeof readJson>,
+  schema: z.ZodType<S>,
+  invalidJsonMessage: string,
+  invalidShapeMessage: string,
+): Result<S, string> => {
+  if (json.kind === "invalid") return err(invalidJsonMessage);
+  const shape = schema.safeParse(json.value);
+  return shape.success ? ok(shape.data) : err(invalidShapeMessage);
+};
+
+/** A field's parsed value, or its diagnostic added to the field and the parse refused. */
+const valueOrIssue = <T>(parsed: Result<T, string>, ctx: z.RefinementCtx): T => {
+  if (parsed.ok) return parsed.value;
+  ctx.addIssue({ code: "custom", message: parsed.error });
+  return z.NEVER;
+};
+
+/** Parse an optional JSON-object env value once, with field-owned diagnostics; unset or blank is `{}`. */
 const jsonObjectEnv = <T>(
   schema: z.ZodType<T>,
   invalidJsonMessage: string,
   invalidShapeMessage: string,
 ) => z.string().optional().transform((raw, ctx): T => {
   const json = raw === undefined || raw.trim() === "" ? { kind: "json" as const, value: {} } : readJson(raw);
-  if (json.kind === "invalid") {
-    ctx.addIssue({ code: "custom", message: invalidJsonMessage });
-    return z.NEVER;
-  }
-  const shape = schema.safeParse(json.value);
-  if (!shape.success) {
-    ctx.addIssue({ code: "custom", message: invalidShapeMessage });
-    return z.NEVER;
-  }
-  return shape.data;
+  return valueOrIssue(jsonOfShape(json, schema, invalidJsonMessage, invalidShapeMessage), ctx);
 });
 
 /**
@@ -113,18 +123,8 @@ const presentJsonEnv = <S, T>(
   refine: (shape: S) => Result<T, string>,
 ) => z.string().optional().transform((raw, ctx): T | undefined => {
   if (raw === undefined) return undefined;
-  const json = readJson(raw);
-  if (json.kind === "invalid") {
-    ctx.addIssue({ code: "custom", message: invalidJsonMessage });
-    return z.NEVER;
-  }
-  const shape = schema.safeParse(json.value);
-  const refined = shape.success ? refine(shape.data) : err(invalidShapeMessage);
-  if (!refined.ok) {
-    ctx.addIssue({ code: "custom", message: refined.error });
-    return z.NEVER;
-  }
-  return refined.value;
+  const shape = jsonOfShape(readJson(raw), schema, invalidJsonMessage, invalidShapeMessage);
+  return valueOrIssue(shape.ok ? refine(shape.value) : shape, ctx);
 });
 
 /** An optional Entra GUID key, minted by the one Entra GUID owner (lowercased). */
@@ -132,73 +132,65 @@ const optionalEntraId = <B>(
   parse: (raw: unknown) => Result<B, string>,
 ) => z.string().optional().transform((raw, ctx): B | undefined => {
   if (raw === undefined) return undefined;
-  const parsed = parse(raw);
-  if (parsed.ok) return parsed.value;
-  ctx.addIssue({ code: "custom", message: "must be an Entra GUID (8-4-4-4-12 hex)" });
-  return z.NEVER;
+  return valueOrIssue(mapErr(parse(raw), () => "must be an Entra GUID (8-4-4-4-12 hex)"), ctx);
 });
+
+/**
+ * Parse every entry once: all of them parsed, in entry order, or the key of
+ * every entry that did not parse, in entry order. "Every entry parsed" is then
+ * one fact, stated here, instead of a filter its caller repeats to narrow.
+ */
+const parseEvery = <K, T>(
+  entries: readonly (readonly [K, Result<T, unknown>])[],
+): Result<readonly (readonly [K, T])[], NonEmptyArray<K>> => {
+  const parsed: (readonly [K, T])[] = [];
+  const failed: K[] = [];
+  for (const [key, entry] of entries) {
+    if (entry.ok) parsed.push([key, entry.value]);
+    else failed.push(key);
+  }
+  const [first, ...rest] = failed;
+  return first === undefined ? ok(parsed) : err([first, ...rest]);
+};
 
 // ---------------------------------------------------------------------------
 // Identity topology keys (AD-3, D4): parsed here, gated by planAuthorityLegs
 // ---------------------------------------------------------------------------
 
+/**
+ * An AGENT_CLIENT_SCOPES or ENTRA_AGENT_IDENTITIES key as the agent client id
+ * it names: each key schema has already refused an empty one, the one
+ * invariant an `AGENT_CLIENT_MAP` value (an agent's client id) carries. The
+ * brand keeps a DAG id from standing in for it.
+ */
+const agentClientIdOfKey = (key: string): AgentClientId => key as AgentClientId;
+
 /** Agent client id → its Entra identity (application) id, every id a GUID. */
 const parseAgentIdentities = (
   identities: Readonly<Record<string, string>>,
-): Result<Readonly<Record<string, EntraClientId>>, string> => {
-  const parsed = Object.entries(identities).map(([agent, id]) => [agent, parseEntraClientId(id)] as const);
-  const bad = parsed.filter(([, id]) => !id.ok).map(([agent]) => agent);
-  return bad.length > 0
-    ? err(`ENTRA_AGENT_IDENTITIES must map each agent client to an Entra GUID (not one for: ${bad.join(", ")})`)
-    : ok(Object.freeze(Object.fromEntries(parsed.flatMap(([agent, id]) => (id.ok ? [[agent, id.value]] : [])))));
-};
-
-/** An AES-256 key: exactly 32 bytes. */
-const CUSTODY_KEY_BYTES = 32;
-
-/** Canonical base64 of exactly 32 bytes, decoded; anything else (wrong length, not base64, non-canonical) is undefined. */
-const decodeCustodyKey = (encoded: string): Uint8Array | undefined => {
-  const bytes = Buffer.from(encoded, "base64");
-  return bytes.length === CUSTODY_KEY_BYTES && bytes.toString("base64") === encoded ? new Uint8Array(bytes) : undefined;
-};
-
-/** The only CustodyKeyring builder: every key 32 bytes and `active` one of them. Names kids, never key material. */
-const parseCustodyKeyring = (
-  shape: { readonly active: string; readonly keys: Readonly<Record<string, string>> },
-): Result<CustodyKeyring, string> => {
-  const decoded = Object.entries(shape.keys).map(([kid, encoded]) => [kid, decodeCustodyKey(encoded)] as const);
-  const bad = decoded.filter(([, key]) => key === undefined).map(([kid]) => kid);
-  if (decoded.length === 0) return err("DELEGATED_CUSTODY_KEYS must hold at least one key");
-  if (bad.length > 0) return err(`DELEGATED_CUSTODY_KEYS keys must each be base64 of exactly 32 bytes (not: ${bad.join(", ")})`);
-  if (!Object.hasOwn(shape.keys, shape.active)) {
-    return err(`DELEGATED_CUSTODY_KEYS active kid '${shape.active}' is not one of its keys`);
-  }
-  const keys: ReadonlyMap<string, Uint8Array> = new Map(decoded.flatMap(([kid, key]) => (key === undefined ? [] : [[kid, key]])));
-  return ok(Object.freeze({ active: shape.active, keys }) as CustodyKeyring);
+): Result<Readonly<Record<AgentClientId, EntraClientId>>, string> => {
+  const parsed = parseEvery(
+    Object.entries(identities).map(([agent, id]) => [agentClientIdOfKey(agent), parseEntraClientId(id)] as const),
+  );
+  return parsed.ok
+    ? ok(Object.freeze(Object.fromEntries(parsed.value)))
+    : err(`ENTRA_AGENT_IDENTITIES must map each agent client to an Entra GUID (not one for: ${parsed.error.join(", ")})`);
 };
 
 /** DELEGATED_CLIENT_APPS: comma-separated Entra GUIDs, at least one, no empty entry. */
 const delegatedClientApps = () =>
   z.string().optional().transform((raw, ctx): NonEmptyArray<EntraClientId> | undefined => {
     if (raw === undefined) return undefined;
-    const [first, ...rest] = raw.split(",").map((entry) => parseEntraClientId(entry.trim()));
-    if (first?.ok === true && rest.every((id) => id.ok)) {
-      return [first.value, ...rest.flatMap((id) => (id.ok ? [id.value] : []))];
-    }
+    const parsed = parseEvery(raw.split(",").map((entry) => [entry, parseEntraClientId(entry.trim())] as const));
+    // `split` answers at least one entry, so an all-parsed list is never empty.
+    const [first, ...rest] = parsed.ok ? parsed.value.map(([, id]) => id) : [];
+    if (first !== undefined) return [first, ...rest];
     ctx.addIssue({ code: "custom", message: "must be comma-separated Entra GUIDs (at least one, no empty entry)" });
     return z.NEVER;
   });
 
 /** One OAuth scope token (RFC 6749 §3.3 scope-token: no space, no quote, no backslash). */
 const SCOPE_TOKEN = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
-
-/**
- * An AGENT_CLIENT_SCOPES key as the agent client id it names: the key schema
- * has already refused an empty one, the one invariant an `AGENT_CLIENT_MAP`
- * value (an agent's client id) carries. The brand keeps a DAG id from
- * standing in for it.
- */
-const agentClientIdOfKey = (key: string): AgentClientId => key as AgentClientId;
 
 // ---------------------------------------------------------------------------
 // Host Config — parsed from environment variables

@@ -5,13 +5,14 @@ import {
   gitSha,
   ok,
   err,
+  frameworkError,
   runId,
   defineDagFromArray,
   createFetchNode,
   makeNodeContext,
   DAG_INPUT,
 } from "@fuguejs/framework";
-import type { NodeContext, FrameworkError, DagId, Capability, CapabilityBroker, RunId, ScopedLlmMeter } from "@fuguejs/framework";
+import type { NodeContext, FrameworkError, DagId, Capability, CapabilityBroker } from "@fuguejs/framework";
 import { z } from "zod";
 import { createRunDagHandler } from "../../http/handlers/run-dag.js";
 import { settleBeforeDeadline } from "../../domain/settle-before-deadline.js";
@@ -26,25 +27,22 @@ import { initCircuit } from "../../domain/circuit-breaker.js";
 import type { CircuitState } from "../../domain/circuit-breaker.js";
 import type { AuthIdentity } from "../../domain/auth.js";
 import type {
-  AdmittedRun,
   BrokeringNow,
-  EntraLeg,
   EntraObjectId,
   EntraPrincipal,
   EntraTenantId,
   RealmSubject,
   RunAuthority,
   RunAuthorityIdentity,
-  RunAuthorityPlan,
 } from "../../domain/run-authority-contract.js";
-import { createRunAuthorityLifecycle } from "../../adapters/run-authority-lifecycle.js";
 import { createDagExecutor } from "../../adapters/run-composition.js";
 import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { parseHostConfig } from "../../domain/config.js";
-import { epochMsOf } from "../../domain/duration.js";
-import { accessOf, originOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
+import { accessOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
 import type { HitlRunService } from "../../hitl/service.js";
 import type { HostError } from "../../domain/host-error.js";
+import { agentOf, DARK_ENTRA_LEG } from "../fixtures/delegation-fixtures.js";
+import { admittedOf, handlesThrough, lifecycleFake, UNMETERED } from "../fixtures/run-authority-fakes.js";
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -103,42 +101,21 @@ const unbrokeredPlanFor = (identity: RunAuthorityIdentity): Extract<RunAuthority
   access: unbrokeredAccessOf([]),
 });
 
-/** Test-only: the AdmittedRun admitRunAuthority answers for `registered` under `id`. */
-const admittedFor = (registered: RegisteredDag, id: RunId, plan: RunAuthorityPlan): AdmittedRun =>
-  ({ runId: id, dagId: registered.id, ownerTeam: registered.team, plan }) as unknown as AdmittedRun;
-
 /** Unbrokered admission: every run is admitted, deciding `unbrokeredPlanFor` its identity. */
 const unbrokeredAdmission: RunDagDeps["admitRunAuthority"] = async (identity, registered, _header, id) =>
-  ok(admittedFor(registered, id, unbrokeredPlanFor(identity)));
+  ok(admittedOf(registered, id, unbrokeredPlanFor(identity)));
 
 /**
  * The real run-authority lifecycle under `brokering`, every handle carrying
  * `broker`. A decided plan never establishes, and a sync run's release is a
  * no-op delete here: the custody rows live in custody-release.matrix.test.ts.
  */
-const ownerOver = (brokering: BrokeringNow, broker: CapabilityBroker = { mintFor: async () => ok({}), provides: () => false }) =>
-  createRunAuthorityLifecycle({
-    establish: async () => {
-      throw new Error("a decided plan never establishes");
-    },
-    reestablish: async () => {
-      throw new Error("a sync run never re-establishes");
-    },
-    brokering,
-    capabilityAuthority: { forRun: (bound) => ({ broker, origin: originOf(bound.authority) }) },
-    custody: { delete: async () => ok(undefined) },
-    logger: { info: () => {}, warn: () => {}, error: () => {} },
-    now: () => epochMsOf(Date.now()),
-  });
+const ownerOver = (brokering: BrokeringNow, broker: CapabilityBroker) => lifecycleFake({ brokering, capabilityAuthority: handlesThrough(broker) });
 
-const UNBROKERED_OWNER = ownerOver({ kind: "unbrokered" });
-
-/** The context's minted-LLM meter: no fake executor here mints an LLM. */
-const UNMETERED: ScopedLlmMeter = (_capability, _binding, nodeId) =>
-  err({ kind: "validation", nodeId, message: "no LLM is minted in the route tests" });
+const UNBROKERED_OWNER = lifecycleFake();
 
 const successExecuteDag = (async () => ok({ result: "success" })) as RunDagDeps["executeDag"];
-const failExecuteDag = (async () => err({ kind: "node-crash", message: "boom", nodeId: "n", retriability: "non-retriable" } as unknown as FrameworkError)) as RunDagDeps["executeDag"];
+const failExecuteDag = (async () => err(frameworkError.nodeCrash("n", "boom", { retriability: "non-retriable" }))) as RunDagDeps["executeDag"];
 
 const defaultDeps = (overrides?: Partial<RunDagDeps>): RunDagDeps => {
   let concurrency = initConcurrency(50, 10);
@@ -939,10 +916,10 @@ describe("run-dag handler", () => {
       ANTHROPIC_API_KEY: "sk-ant-test-key",
     });
     if (!catalog.ok || !config.ok || access.kind !== "app") throw new Error("fixtures");
-    const brokering: BrokeringNow = { kind: "brokered", catalog: catalog.value, entra: { kind: "dark" } as unknown as EntraLeg };
+    const brokering: BrokeringNow = { kind: "brokered", catalog: catalog.value, entra: DARK_ENTRA_LEG };
     const deps = defaultDeps({
       admitRunAuthority: async (_identity, admittedDag, _header, id) =>
-        ok(admittedFor(admittedDag, id, { kind: "agent", agentClientId: "minting-dag" as never, access })),
+        ok(admittedOf(admittedDag, id, { kind: "agent", agentClientId: agentOf("minting-dag"), access })),
       runAuthority: ownerOver(brokering, refusingBroker),
       createContext: async (_registered, id, _signal, authority) => ({
         ctx: makeNodeContext({ runId: id, dagId: "minting-dag" }),

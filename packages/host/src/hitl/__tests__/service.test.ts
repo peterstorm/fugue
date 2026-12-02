@@ -66,9 +66,10 @@ import { accessOf, bindAdmission, unbrokeredAccessOf } from "../../domain/run-au
 import type { AgentClientId } from "../../domain/auth.js";
 import { classifyCapabilities, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { openDelegationWindow, parseCustodySeconds } from "../../domain/delegated-custody.js";
-import type { AdmittedRun, DurationMs, RunAuthority } from "../../domain/run-authority-contract.js";
-import type { HitlRunEnding } from "../../domain/delegated-custody-contract.js";
+import type { AdmittedRun, DurationMs, EstablishmentRefusal, RunAuthority } from "../../domain/run-authority-contract.js";
+import type { EstablishForRecordFailure, HitlRunEnding } from "../../domain/delegated-custody-contract.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
+import { admittedOf } from "../../domain/__tests__/fixtures/admitted-run.js";
 
 // ---------------------------------------------------------------------------
 // In-memory fakes
@@ -252,50 +253,52 @@ const RUN_TTL: DurationMs = durationOfSeconds(3_600);
 
 /** The admission the route hands startRun: the admin's run of `dagId` under `runId`, decided unbrokered. */
 const admittedRun = (runId: RunId, dagId = "test-dag" as DagId, ownerTeam = OWNER_TEAM): AdmittedRun =>
-  ({ runId, dagId, ownerTeam, plan: UNBROKERED }) as AdmittedRun;
+  admittedOf({ id: dagId, team: ownerTeam }, runId, UNBROKERED);
+
+/** What every re-authorization stub here does: no run here is re-authorized. */
+const neverReauthorized = async (): Promise<never> => {
+  throw new Error("no run here is re-authorized (reauthorize-run.test.ts drives re-authorization)");
+};
 
 /**
  * A recording run-authority owner. establishForRecord binds the decided plan
  * (the real bindAdmission) and persists it, as the lifecycle does for a
- * decided plan; every establishment and every endRun is recorded.
+ * decided plan; every establishment and every endRun is recorded. No run here
+ * is re-authorized, and a parked run's view names an unconfigured delegation
+ * leg.
  */
 const recordingRunAuthority = () => {
   const established: { readonly runId: RunId; readonly window: DurationMs }[] = [];
   const endings: { readonly runId: RunId; readonly ending: HitlRunEnding }[] = [];
   const port: HitlRunServiceDeps["runAuthority"] = {
-    async establishForRecord(run, window, persist) {
-      established.push({ runId: run.runId, window });
-      const binding = bindAdmission(run);
-      if (binding.kind !== "bound") throw new Error("the service tests admit decided plans only");
-      const persisted = await persist(binding.bound);
-      return persisted.ok ? persisted : err({ kind: "persist-failed", error: persisted.error });
+    lifecycle: {
+      async establishForRecord(run, window, persist) {
+        established.push({ runId: run.runId, window });
+        const binding = bindAdmission(run);
+        if (binding.kind !== "bound") throw new Error("the service tests admit decided plans only");
+        const persisted = await persist(binding.bound);
+        return persisted.ok ? persisted : err({ kind: "persist-failed", error: persisted.error });
+      },
+      async endRun(runId, ending) {
+        endings.push({ runId, ending });
+        return { kind: "released" };
+      },
+      reauthorize: neverReauthorized,
     },
-    async endRun(runId, ending) {
-      endings.push({ runId, ending });
-      return { kind: "released" };
-    },
-    async reauthorize() {
-      throw new Error("no run here is re-authorized (reauthorize-run.test.ts drives re-authorization)");
-    },
+    verifyReauthorization: neverReauthorized,
+    delegatedAudience: () => ({ kind: "delegation-unconfigured" }),
   };
   return { port, established, endings };
 };
 
 /**
  * What a test builds a service from: the service's deps, with the route's
- * run-id source in place of the owner, and the wiring's re-authorization
- * halves optional (no run here is re-authorized; a parked run's view names
- * an unconfigured delegation leg unless a test says otherwise).
+ * run-id source in place of the owner, and the run-authority owner optional
+ * (the recording one unless a test says otherwise).
  */
-type TestServiceDeps = Omit<HitlRunServiceDeps, "runAuthority" | "runTtl" | "verifyReauthorization" | "delegatedAudience"> & {
+type TestServiceDeps = Omit<HitlRunServiceDeps, "runAuthority" | "runTtl"> & {
   readonly newRunId: () => RunId;
   readonly runAuthority?: HitlRunServiceDeps["runAuthority"];
-  readonly verifyReauthorization?: HitlRunServiceDeps["verifyReauthorization"];
-  readonly delegatedAudience?: HitlRunServiceDeps["delegatedAudience"];
-};
-
-const NEVER_VERIFIED: HitlRunServiceDeps["verifyReauthorization"] = async () => {
-  throw new Error("no run here is re-authorized (reauthorize-run.test.ts drives re-authorization)");
 };
 
 const fixture = <T, E>(r: Result<T, E>): T => {
@@ -333,12 +336,10 @@ type TestService = HitlRunService & {
   readonly decide: (runId: RunId, nodeId: NodeId, action: HumanAction, identity?: AuthIdentity) => ReturnType<HitlRunService["recordApproval"]>;
 };
 
-const createTestService = ({ newRunId, runAuthority, verifyReauthorization, delegatedAudience, ...deps }: TestServiceDeps): TestService => {
+const createTestService = ({ newRunId, runAuthority, ...deps }: TestServiceDeps): TestService => {
   const service = createHitlRunService({
     ...deps,
     runAuthority: runAuthority ?? recordingRunAuthority().port,
-    verifyReauthorization: verifyReauthorization ?? NEVER_VERIFIED,
-    delegatedAudience: delegatedAudience ?? (() => ({ kind: "delegation-unconfigured" })),
     runTtl: RUN_TTL,
   });
   return {
@@ -368,7 +369,7 @@ const TENANT: TenantId = (() => {
   return t.value;
 })();
 
-const setupWith = (dag: DagDef, extra: { readonly logger?: LogPort; readonly audit?: LogPort } = {}) => {
+const setup = (dag: DagDef, extra: { readonly logger?: LogPort; readonly audit?: LogPort } = {}) => {
   const store = inMemoryRunStore();
   const queue = inMemoryRunQueue(store.acquireLease);
   const dec = inMemoryDecisionStore();
@@ -389,7 +390,6 @@ const setupWith = (dag: DagDef, extra: { readonly logger?: LogPort; readonly aud
   return { service, store, queue, dec, notif };
 };
 
-const setup = (dag: DagDef) => setupWith(dag);
 
 const AWAITING_REAUTHORIZATION: RunStatusUpdate = {
   kind: "awaiting-reauthorization",
@@ -797,7 +797,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     });
     const warns: { readonly msg: string; readonly data: unknown }[] = [];
     const logger: LogPort = { info: () => {}, warn: (msg, data) => { warns.push({ msg, data }); }, error: () => {} };
-    const { service, store, queue } = setupWith(dag, { logger });
+    const { service, store, queue } = setup(dag, { logger });
     const runId = await startRunOrThrow(service);
     queue.pending.length = 0;
     await parkAwaitingReauthorization(store, runId);
@@ -1297,7 +1297,7 @@ describe("HITL run service — approval attempts (AS-043)", () => {
   const parkedRun = async () => {
     let held = (): number => 0;
     const audit = recordingAudit(() => held());
-    const world = setupWith(twoWaveDag(), { audit: audit.port });
+    const world = setup(twoWaveDag(), { audit: audit.port });
     held = () => world.dec.decisions.size;
     const runId = await startRunOrThrow(world.service);
     await world.queue.drain();
@@ -1400,7 +1400,7 @@ describe("HITL run service — approval attempts (AS-043)", () => {
     let held = (): number => 0;
     const audit = recordingAudit(() => held());
     const diagnostics = recordingAudit(() => 0);
-    const world = setupWith(twoWaveDag(), { audit: audit.port, logger: diagnostics.port });
+    const world = setup(twoWaveDag(), { audit: audit.port, logger: diagnostics.port });
     held = () => world.dec.decisions.size;
     const runId = await startRunOrThrow(world.service);
     await world.queue.drain();
@@ -1419,7 +1419,7 @@ describe("HITL run service — approval attempts (AS-043)", () => {
 
   it("an attempt whose run cannot be loaded is not audited, and is logged with the Teams clicker it names", async () => {
     const diagnostics = recordingAudit(() => 0);
-    const world = setupWith(twoWaveDag(), { logger: diagnostics.port });
+    const world = setup(twoWaveDag(), { logger: diagnostics.port });
     world.store.port.getMetadata = async () => err({ kind: "redis-unavailable", operation: "GET run" });
     const runId = mkRunId("unloadable-run");
 
@@ -1434,7 +1434,7 @@ describe("HITL run service — approval attempts (AS-043)", () => {
 
   it("a recorded decision whose wakeup fails is kept, and the failure is logged for reconciliation — for a duplicate too", async () => {
     const diagnostics = recordingAudit(() => 0);
-    const world = setupWith(twoWaveDag(), { logger: diagnostics.port });
+    const world = setup(twoWaveDag(), { logger: diagnostics.port });
     const runId = await startRunOrThrow(world.service);
     await world.queue.drain();
     world.queue.port.enqueue = async () => err({ kind: "redis-unavailable", operation: "enqueue" });
@@ -1526,7 +1526,7 @@ describe("HITL run service — approval attempts (AS-043)", () => {
   it("AS-043: a reject's decision-cleanup failure is logged, and the failed run stands", async () => {
     const errors: string[] = [];
     const logger: LogPort = { info: () => {}, warn: () => {}, error: (m) => { errors.push(m); } };
-    const world = setupWith(twoWaveDag(), { logger });
+    const world = setup(twoWaveDag(), { logger });
     const runId = await startRunOrThrow(world.service);
     await world.queue.drain();
     await world.service.decide(runId, "review" as NodeId, { kind: "reject", reason: "wrong" }, BOB_IDENTITY);
@@ -1541,7 +1541,7 @@ describe("HITL run service — approval attempts (AS-043)", () => {
   it("AS-043: the hitl-decision record goes to the logger when no audit channel is given", async () => {
     const logged: string[] = [];
     const logger: LogPort = { info: (m) => { logged.push(m); }, warn: () => {}, error: () => {} };
-    const { service } = setupWith(twoWaveDag(), { logger });
+    const { service } = setup(twoWaveDag(), { logger });
 
     await service.decide(mkRunId("nope"), "review" as NodeId, { kind: "approve" });
 
@@ -1550,7 +1550,7 @@ describe("HITL run service — approval attempts (AS-043)", () => {
 
   it("AS-043: a decision-store failure decides no outcome: an error, no audit record, no wakeup", async () => {
     const audit = recordingAudit(() => 0);
-    const world = setupWith(twoWaveDag(), { audit: audit.port });
+    const world = setup(twoWaveDag(), { audit: audit.port });
     const runId = await startRunOrThrow(world.service);
     await world.queue.drain();
     world.queue.pending.length = 0;
@@ -1690,5 +1690,45 @@ describe("HitlRunService — per-tenant maxQueuedRuns gate (ADR-0074)", () => {
     for (let i = 0; i < 5; i++) {
       expect((await service.start()).ok).toBe(true);
     }
+  });
+});
+
+describe("HitlRunService — startRun when establishment does not establish", () => {
+  /** A service whose run-authority owner answers every establishment with `failure`, persisting nothing. */
+  const establishingAs = (failure: EstablishForRecordFailure) => {
+    const store = inMemoryRunStore();
+    const queue = inMemoryRunQueue(store.acquireLease);
+    const recording = recordingRunAuthority().port;
+    const service = createTestService({
+      runStore: store.port,
+      runQueue: queue.port,
+      decisions: inMemoryDecisionStore().port,
+      tenant: TENANT,
+      notifier: recordingNotifier().port,
+      executor: realExecutor(oneNodeDag()),
+      clock: () => 1_000,
+      newRunId: () => mkRunId("run-refused"),
+      runAuthority: { ...recording, lifecycle: { ...recording.lifecycle, establishForRecord: async () => err(failure) } },
+    });
+    return { service, store, queue };
+  };
+
+  it("a refused establishment answers run-authority-refused naming the refusal: no record created, no wakeup", async () => {
+    const refusal: EstablishmentRefusal = { kind: "delegation-not-established", reason: "refused" };
+    const { service, store, queue } = establishingAs({ kind: "refused", refusal });
+
+    expect(await service.start()).toEqual(err({ kind: "run-authority-refused", refusal }));
+    expect(store.runs.size).toBe(0);
+    expect(store.active.size).toBe(0);
+    expect(queue.pending).toEqual([]);
+  });
+
+  it("a failed persist answers the store's own error unchanged: no wakeup", async () => {
+    const storeError: HostError = { kind: "redis-unavailable", operation: "SET run" };
+    const { service, store, queue } = establishingAs({ kind: "persist-failed", error: storeError });
+
+    expect(await service.start()).toEqual(err(storeError));
+    expect(store.runs.size).toBe(0);
+    expect(queue.pending).toEqual([]);
   });
 });

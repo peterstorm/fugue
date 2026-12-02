@@ -277,7 +277,7 @@ Resource controls (positive AND negative):       ____
 Federation matching + sign-in attribution:       ____
 App path (agent-origin, user-origin, HITL resume): ____
 Delegated path (or N/A, leg dark):               ____
-Latency p95 (1500 / 2000 / 2500 ms targets):     ____ / ____ / ____
+Latency p95 (fallback / Agent ID / delegated; targets in §11): ____ / ____ / ____
 Overall:                   PASS / PASS-with-documented-exceptions / BLOCKED
 Exceptions and follow-ups: __________
 Runbook §1 status rows updated to Live-verified (list): __________

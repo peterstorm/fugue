@@ -18,6 +18,10 @@
  *     `timeout`, anything else `network`) → classifyTokenEndpointError;
  *   - the caller's signal, aborted before or during the request → `timeout`.
  *
+ * The request, its signal bound and its timeout/network classification are
+ * token-endpoint-call.ts's, shared with the Entra token endpoint so both hops
+ * classify a transport failure alike; this module supplies only the reader.
+ *
  * The transport's answer is wire data, read as `unknown`: a body that is no
  * JSON object has no fields, and an answer that cannot be read at all (no
  * numeric status, a throwing getter, a `post` that throws synchronously) is a
@@ -38,6 +42,7 @@ import type { RealmAssertionMint } from "../domain/port/realm-assertion-mint.js"
 import type { AdmittedCapability, NonEmptyArray, TokenEndpointTransport } from "../domain/run-authority-contract.js";
 import { classifyTokenEndpointError } from "../domain/token-endpoint-error.js";
 import type { AgentClientCredentials, KeycloakClientCredential } from "./agent-client-credentials.js";
+import { askTokenEndpoint, type Unanswered } from "./token-endpoint-call.js";
 
 type RealmAssertionMintHttpDeps = {
   /** The realm token endpoint (KEYCLOAK_TOKEN_URL, https-validated at boot, or derived from the realm issuer). */
@@ -75,7 +80,6 @@ type RealmAnswer =
   | { readonly kind: "failed"; readonly failure: TokenEndpointFailure };
 
 const NOT_MINTED: RealmAnswer = { kind: "not-minted" };
-const TIMED_OUT: RealmAnswer = { kind: "failed", failure: { kind: "timeout" } };
 const NETWORK_FAILED: RealmAnswer = { kind: "failed", failure: { kind: "network" } };
 
 /**
@@ -106,28 +110,8 @@ const realmAnswerOf = (response: unknown): RealmAnswer => {
   return { kind: "failed", failure };
 };
 
-/** No answer to read: the request deadline elapsed (or the request was aborted), else the network failed. */
-const transportFailureOf = (thrown: unknown): RealmAnswer =>
-  thrown instanceof DOMException && (thrown.name === "TimeoutError" || thrown.name === "AbortError") ? TIMED_OUT : NETWORK_FAILED;
-
-// ── The transport call, bounded by the caller's signal ───────────────────────
-
-/** One POST, or a timeout once the signal aborts; an already-aborted signal makes zero egress. Never rejects. */
-const askRealm = async (http: TokenEndpointTransport, url: string, body: string, signal: AbortSignal): Promise<RealmAnswer> => {
-  if (signal.aborted) return TIMED_OUT;
-  return new Promise<RealmAnswer>((resolve) => {
-    const onAbort = (): void => resolve(TIMED_OUT);
-    signal.addEventListener("abort", onAbort, { once: true });
-    // `post` runs inside `then`, so its synchronous throw rejects like its rejection does,
-    // and a throw while reading the answer lands in the same `catch`.
-    Promise.resolve()
-      .then(() => http.post(url, body))
-      .then(realmAnswerOf)
-      .catch(transportFailureOf)
-      .then(resolve)
-      .finally(() => signal.removeEventListener("abort", onAbort));
-  });
-};
+/** No answer to read: the classifier's timeout or network failure; what was thrown is dropped. */
+const unansweredAnswerOf = ({ kind }: Unanswered): RealmAnswer => ({ kind: "failed", failure: { kind } });
 
 // ── The mint ─────────────────────────────────────────────────────────────────
 
@@ -136,7 +120,8 @@ export const createHttpRealmAssertionMint = ({ tokenUrl, credentials, http }: Re
     const credential = credentials(agent);
     if (credential === undefined) return err({ kind: "unconfigured", why: "absent", keys: ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS"] });
     const requested = federationGrantsFor(capability);
-    const answer = await askRealm(http, tokenUrl, clientCredentialsBody(credential, requested), signal);
+    const asked = await askTokenEndpoint(http, tokenUrl, clientCredentialsBody(credential, requested), signal, realmAnswerOf);
+    const answer = asked.ok ? asked.value : unansweredAnswerOf(asked.error);
     return match(answer)
       .with({ kind: "minted" }, ({ assertion }) => inspectFederatedAssertion(assertion, capability))
       .with({ kind: "not-minted" }, () => err<AppAcquisitionFault>({ kind: "grant-missing", grants: requested }))

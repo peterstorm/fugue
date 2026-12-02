@@ -25,30 +25,35 @@ import type {
   AcquiredCredential,
   AppAcquisitionFault,
   DelegatedGrantFault,
-  FederatedAssertion,
   OAuthErrorCode,
-  ResourceAudience,
   TokenEndpointFailure,
 } from "../../domain/capability-authority-contract.js";
-import { admittedCapabilityOf, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
-import { gateAdmitted } from "../../domain/capability-gate.js";
-import { base64url } from "../../domain/base64url.js";
-import { inspectFederatedAssertion } from "../../domain/federated-assertion.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
-import type {
-  AdmittedCapability,
-  EntraClientId,
-  EntraTenantId,
-  TokenEndpointTransport,
-  VerifiedDelegationGrant,
-} from "../../domain/run-authority-contract.js";
+import type { EntraClientId, EntraTenantId, TokenEndpointTransport, VerifiedDelegationGrant } from "../../domain/run-authority-contract.js";
 import { classifyTokenEndpointError } from "../../domain/token-endpoint-error.js";
+import * as endpoint from "../entra-token-endpoint.js";
+import type { EntraClient } from "../entra-token-endpoint.js";
+import { collectLogs } from "./fixtures/log-capture.js";
 import {
-  requestClientCredentials,
-  requestOnBehalfOf,
-  requestRefresh,
-  type EntraClient,
-} from "../entra-token-endpoint.js";
+  hanging,
+  lawlessTransport,
+  liveSignal,
+  rejecting,
+  scriptedTransport,
+  type EndpointAnswer,
+  type Posted,
+} from "./fixtures/scripted-transport.js";
+import { GRAPH, REALM_ASSERTION, REALM_JWT } from "./fixtures/token-request.js";
+
+// The grants over a transport, their diagnostics discarded: entra-token-endpoint.diagnostics.test.ts asserts those.
+type Rest<F> = F extends (first: never, ...rest: infer R) => unknown ? R : never;
+const over = (http: TokenEndpointTransport): endpoint.EntraTokenEndpoint => ({ http, logger: collectLogs().logger });
+const requestClientCredentials = (http: TokenEndpointTransport, ...rest: Rest<typeof endpoint.requestClientCredentials>) =>
+  endpoint.requestClientCredentials(over(http), ...rest);
+const requestOnBehalfOf = (http: TokenEndpointTransport, ...rest: Rest<typeof endpoint.requestOnBehalfOf>) =>
+  endpoint.requestOnBehalfOf(over(http), ...rest);
+const requestRefresh = (http: TokenEndpointTransport, ...rest: Rest<typeof endpoint.requestRefresh>) =>
+  endpoint.requestRefresh(over(http), ...rest);
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -59,38 +64,6 @@ const BLUEPRINT = "1a2b3c4d-0000-4000-8000-000000000001" as EntraClientId;
 const AGENT_IDENTITY = "1a2b3c4d-0000-4000-8000-000000000002" as EntraClientId;
 const TOKEN_URL = `https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`;
 const JWT_BEARER_CLIENT_ASSERTION = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
-
-/** An admitted capability built the way production builds one: through the parsed catalog. */
-const admitted = (name: string): AdmittedCapability => {
-  const catalog = parseCapabilityCatalog({ [name]: { authority: "app", resource: "graph" } });
-  const scope = catalog.ok ? catalog.value.get(name) : undefined;
-  if (scope === undefined) throw new Error(`fixture: '${name}' is not a catalog name`);
-  return admittedCapabilityOf(scope);
-};
-
-const MAIL_SEND = admitted("msgraph:mail.send");
-
-/** The audience gateAdmitted derives for the capability: the only ResourceAudience builder. */
-const GRAPH: ResourceAudience = (() => {
-  const decision = gateAdmitted(MAIL_SEND, new Set([MAIL_SEND.name]), undefined);
-  if (decision.kind !== "gated") throw new Error("fixture: expected a gated capability");
-  return decision.gated.audience;
-})();
-
-const segment = (value: unknown): string => base64url(new TextEncoder().encode(JSON.stringify(value)));
-
-/** The agent's realm assertion, through the production inspection. */
-const REALM_JWT = `${segment({ alg: "RS256" })}.${segment({
-  aud: "api://AzureADTokenExchange",
-  scope: `entra-exchange ${MAIL_SEND.name}`,
-  sub: "service-account-agent",
-})}.cmVhbG0tc2lnbmF0dXJl`;
-
-const REALM_ASSERTION: FederatedAssertion = (() => {
-  const inspected = inspectFederatedAssertion(REALM_JWT, MAIL_SEND);
-  if (!inspected.ok) throw new Error("fixture: the realm assertion must federate");
-  return inspected.value;
-})();
 
 const USER_TOKEN = "user-token-sentinel-6f0c";
 const ACCESS_TOKEN = "access-token-sentinel-91aa";
@@ -112,33 +85,16 @@ const appClient: EntraClient = {
   assertion: { kind: "realm-assertion", assertion: REALM_ASSERTION },
 };
 
-type EndpointAnswer = Awaited<ReturnType<TokenEndpointTransport["post"]>>;
-
-type Call = { readonly url: string; readonly form: URLSearchParams };
-
-/** A call-recording HttpPost answering with the scripted responses in order, the last one repeating. */
-const scripted = (...responses: readonly (EndpointAnswer | (() => Promise<EndpointAnswer>))[]) => {
-  const calls: Call[] = [];
-  const http: TokenEndpointTransport = {
-    post: async (url, body) => {
-      calls.push({ url, form: new URLSearchParams(body) });
-      const next = responses[Math.min(calls.length - 1, responses.length - 1)];
-      if (next === undefined) throw new Error("fixture: no scripted response");
-      return typeof next === "function" ? next() : next;
-    },
-  };
-  return { http, calls };
-};
+const scripted = scriptedTransport;
+const signal = liveSignal;
 
 const issued = (json: Record<string, unknown>): EndpointAnswer => ({ status: 200, json });
 const ACCESS_BODY = { token_type: "Bearer", access_token: ACCESS_TOKEN, expires_in: 3599 };
 
-const signal = (): AbortSignal => new AbortController().signal;
-
-const formOf = (calls: readonly Call[], index = 0): Record<string, string> => {
+const formOf = (calls: readonly Posted[], index = 0): Readonly<Record<string, string>> => {
   const call = calls[index];
   if (call === undefined) throw new Error(`expected a request at ${index}`);
-  return Object.fromEntries(call.form.entries());
+  return call.form;
 };
 
 /** T1 as production obtains it: the blueprint exchange's credential. */
@@ -176,7 +132,11 @@ const GRANTS = {
 const GRANT_NAMES = ["client_credentials", "on-behalf-of", "refresh"] as const;
 type GrantName = (typeof GRANT_NAMES)[number];
 
-/** The classifier's answer for an Entra failure on `grant`: the oracle every failed request must agree with. */
+/**
+ * The classifier's answer for an Entra failure on `grant`: the oracle every failed request must agree with.
+ * The two arms read alike but are not one: ClassifyTokenEndpointErrorFn is overloaded per grant, and
+ * overload resolution takes no union, so narrowing `grant` is what selects each overload.
+ */
 const classified = (grant: GrantName, failure: TokenEndpointFailure): AppAcquisitionFault | DelegatedGrantFault =>
   grant === "client_credentials"
     ? classifyTokenEndpointError({ hop: "entra", grant, failure })
@@ -299,11 +259,10 @@ describe("form bodies", () => {
       signal(),
     );
     expect(calls).toHaveLength(7);
-    for (const call of calls) {
-      const keys = [...call.form.keys()];
-      expect(keys.filter((key) => /secret|certificate|x5t|x5c|password/i.test(key))).toEqual([]);
-      expect(call.form.get("client_assertion_type")).toBe(JWT_BEARER_CLIENT_ASSERTION);
-      expect([REALM_JWT, T1_TOKEN]).toContain(call.form.get("client_assertion") ?? "");
+    for (const { form } of calls) {
+      expect(Object.keys(form).filter((key) => /secret|certificate|x5t|x5c|password/i.test(key))).toEqual([]);
+      expect(form.client_assertion_type).toBe(JWT_BEARER_CLIENT_ASSERTION);
+      expect([REALM_JWT, T1_TOKEN]).toContain(form.client_assertion ?? "");
     }
   });
 });
@@ -532,19 +491,13 @@ describe("non-2xx answers", () => {
 // ── Transport failures ───────────────────────────────────────────────────────
 
 describe("transport failures", () => {
-  const rejecting = (error: unknown) => scripted(() => Promise.reject(error));
+  const rejectedWith = (error: unknown) => scripted(rejecting(error));
 
-  /** A transport whose post throws before returning any promise, counting its calls. */
-  const throwing = (error: unknown) => {
-    let calls = 0;
-    const http: TokenEndpointTransport = {
-      post: () => {
-        calls += 1;
-        throw error;
-      },
-    };
-    return { http, calls: () => calls };
-  };
+  /** A transport whose post throws before returning any promise. */
+  const throwing = (error: unknown) =>
+    lawlessTransport(() => {
+      throw error;
+    });
 
   for (const grant of GRANT_NAMES) {
     test(`${grant}: a transport that throws synchronously is the classifier's network fault, its text dropped`, async () => {
@@ -552,7 +505,7 @@ describe("transport failures", () => {
       const result = await GRANTS[grant](http, signal());
       expect(result).toEqual({ ok: false, error: classified(grant, { kind: "network" }) });
       expect(result).toEqual({ ok: false, error: { kind: "unreachable", hop: "entra", cause: { kind: "network" } } });
-      expect(calls()).toBe(1);
+      expect(calls).toHaveLength(1);
       expectNoMaterial(result, DESCRIPTION_SENTINEL);
     });
 
@@ -562,7 +515,7 @@ describe("transport failures", () => {
     });
 
     test(`${grant}: a request deadline is the classifier's timeout fault`, async () => {
-      const { http, calls } = rejecting(new DOMException("The operation timed out.", "TimeoutError"));
+      const { http, calls } = rejectedWith(new DOMException("The operation timed out.", "TimeoutError"));
       const result = await GRANTS[grant](http, signal());
       expect(result).toEqual({ ok: false, error: classified(grant, { kind: "timeout" }) });
       expect(result).toEqual({ ok: false, error: { kind: "unreachable", hop: "entra", cause: { kind: "timeout" } } });
@@ -570,12 +523,12 @@ describe("transport failures", () => {
     });
 
     test(`${grant}: an aborted request is the classifier's timeout fault`, async () => {
-      const { http } = rejecting(new DOMException("aborted", "AbortError"));
+      const { http } = rejectedWith(new DOMException("aborted", "AbortError"));
       expect(await GRANTS[grant](http, signal())).toEqual({ ok: false, error: classified(grant, { kind: "timeout" }) });
     });
 
     test(`${grant}: any other transport rejection is the classifier's network fault, its text dropped`, async () => {
-      const { http, calls } = rejecting(new TypeError(`fetch failed: ${DESCRIPTION_SENTINEL}`));
+      const { http, calls } = rejectedWith(new TypeError(`fetch failed: ${DESCRIPTION_SENTINEL}`));
       const result = await GRANTS[grant](http, signal());
       expect(result).toEqual({ ok: false, error: classified(grant, { kind: "network" }) });
       expect(result).toEqual({ ok: false, error: { kind: "unreachable", hop: "entra", cause: { kind: "network" } } });
@@ -593,7 +546,7 @@ describe("transport failures", () => {
     });
 
     test(`${grant}: an abort while the request is in flight settles it as a timeout`, async () => {
-      const { http, calls } = scripted(() => new Promise<EndpointAnswer>(() => {}));
+      const { http, calls } = scripted(hanging);
       const controller = new AbortController();
       const pending = GRANTS[grant](http, controller.signal);
       await Promise.resolve();
@@ -611,7 +564,7 @@ describe("transport failures", () => {
     });
 
     test(`${grant}: an abort with the caller's own reason is still a timeout, the reason dropped`, async () => {
-      const { http } = scripted(() => new Promise<EndpointAnswer>(() => {}));
+      const { http } = scripted(hanging);
       const controller = new AbortController();
       const pending = GRANTS[grant](http, controller.signal);
       await Promise.resolve();
@@ -627,7 +580,7 @@ describe("transport failures", () => {
 
 describe("a body that is no JSON object", () => {
   // The transport's type promises an object; wire data is unknown, so an out-of-contract fake resolves with anything.
-  const answering = (status: number, json: unknown): EndpointAnswer => ({ status, json }) as unknown as EndpointAnswer;
+  const answering = (status: number, json: unknown) => lawlessTransport(async () => ({ status, json }));
   const NON_OBJECTS: readonly (readonly [string, unknown])[] = [
     ["null", null],
     ["undefined", undefined],
@@ -638,12 +591,12 @@ describe("a body that is no JSON object", () => {
 
   for (const grant of GRANT_NAMES) {
     test.each(NON_OBJECTS)(`${grant}: a 2xx with %s is no answer, the classifier's network fault`, async (_, json) => {
-      const { http } = scripted(answering(200, json));
+      const { http } = answering(200, json);
       expect(await GRANTS[grant](http, signal())).toEqual({ ok: false, error: classified(grant, { kind: "network" }) });
     });
 
     test.each(NON_OBJECTS)(`${grant}: a settled 4xx with %s is classified by its status alone`, async (_, json) => {
-      const { http } = scripted(answering(400, json));
+      const { http } = answering(400, json);
       expect(await GRANTS[grant](http, signal())).toEqual({
         ok: false,
         error: classified(grant, { kind: "status", status: 400, errorCodes: [] }),
@@ -651,7 +604,7 @@ describe("a body that is no JSON object", () => {
     });
 
     test.each(NON_OBJECTS)(`${grant}: a 503 with %s is unreachable{status 503}`, async (_, json) => {
-      const { http } = scripted(answering(503, json));
+      const { http } = answering(503, json);
       expect<unknown>(await GRANTS[grant](http, signal())).toEqual({
         ok: false,
         error: { kind: "unreachable", hop: "entra", cause: { kind: "status", status: 503 } },

@@ -32,6 +32,8 @@ import type {
   VerifiedDelegationGrant,
 } from "../../domain/run-authority-contract.js";
 import { createAppRegistrationAuthority } from "../entra-app-registration-authority.js";
+import { collectLogs } from "./fixtures/log-capture.js";
+import { liveSignal, scriptedTransport, type EndpointAnswer } from "./fixtures/scripted-transport.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -59,18 +61,10 @@ const userJwt = "user-token-issued-to-agent-app-sentinel-11ef";
 const user = { token: redactSecret(userJwt), claims: {} } as unknown as VerifiedDelegationGrant;
 const storedRefresh = "stored-refresh-sentinel-5a5a";
 
-/** One request: what was posted, and the answer the transport gave. */
-type Posted = { readonly url: string; readonly form: Readonly<Record<string, string>> };
-
-const recordingTransport = (answer: Awaited<ReturnType<TokenEndpointTransport["post"]>>) => {
-  const posted: Posted[] = [];
-  const http: TokenEndpointTransport = {
-    post: async (url, body) => {
-      posted.push({ url, form: Object.fromEntries(new URLSearchParams(body)) });
-      return answer;
-    },
-  };
-  return { http, posted };
+/** A transport recording each request and answering every one with `answer`. */
+const recordingTransport = (answer: EndpointAnswer) => {
+  const { http, calls } = scriptedTransport(answer);
+  return { http, posted: calls };
 };
 
 const clientAuthenticationAs = (app: EntraClientId) => ({
@@ -83,7 +77,7 @@ const clientAuthenticationAs = (app: EntraClientId) => ({
 const GRANTS = {
   acquireApp: {
     invoke: (authority: EntraAgentAuthority, ref: EntraIdentityRef) =>
-      authority.acquireApp(ref, assertion, dataverse, new AbortController().signal),
+      authority.acquireApp(ref, assertion, dataverse, liveSignal()),
     form: (app: EntraClientId) => ({
       grant_type: "client_credentials",
       ...clientAuthenticationAs(app),
@@ -93,7 +87,7 @@ const GRANTS = {
   },
   establishDelegation: {
     invoke: (authority: EntraAgentAuthority, ref: EntraIdentityRef) =>
-      authority.establishDelegation(ref, assertion, user, dataverse, new AbortController().signal),
+      authority.establishDelegation(ref, assertion, user, dataverse, liveSignal()),
     form: (app: EntraClientId) => ({
       grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
       ...clientAuthenticationAs(app),
@@ -105,7 +99,7 @@ const GRANTS = {
   },
   redeemDelegation: {
     invoke: (authority: EntraAgentAuthority, ref: EntraIdentityRef) =>
-      authority.redeemDelegation(ref, assertion, redactSecret(storedRefresh), dataverse, new AbortController().signal),
+      authority.redeemDelegation(ref, assertion, redactSecret(storedRefresh), dataverse, liveSignal()),
     form: (app: EntraClientId) => ({
       grant_type: "refresh_token",
       ...clientAuthenticationAs(app),
@@ -116,10 +110,11 @@ const GRANTS = {
   },
 } as const;
 
-const GRANT_NAMES = Object.keys(GRANTS) as readonly (keyof typeof GRANTS)[];
+type GrantName = keyof typeof GRANTS;
+const GRANT_NAMES = Object.keys(GRANTS) as readonly GrantName[];
 
 const authorityOver = (http: TokenEndpointTransport): EntraAgentAuthority =>
-  createAppRegistrationAuthority({ directory, http });
+  createAppRegistrationAuthority({ directory, endpoint: { http, logger: collectLogs().logger } });
 
 // ── Every grant: one request, as the agent's own app, with the realm assertion ──
 
@@ -213,17 +208,20 @@ describe("createAppRegistrationAuthority — failures are the classified faults"
 
   test("a refused delegated grant is reauthorization-required{refused}; the same refusal of the app grant never is", async () => {
     const refused = { status: 400, json: { error: "invalid_grant" } };
-    const outcomes = await Promise.all(
-      GRANT_NAMES.map(async (name) => {
-        const { http } = recordingTransport(refused);
-        const result = await GRANTS[name].invoke(authorityOver(http), appRef(AGENT_APP));
-        return result.ok ? "ok" : result.error.kind;
-      }),
-    );
+    const outcomeOf = async (name: GrantName): Promise<string> => {
+      const { http } = recordingTransport(refused);
+      const result = await GRANTS[name].invoke(authorityOver(http), appRef(AGENT_APP));
+      return result.ok ? "ok" : result.error.kind;
+    };
+    const outcomes: Readonly<Record<GrantName, string>> = {
+      acquireApp: await outcomeOf("acquireApp"),
+      establishDelegation: await outcomeOf("establishDelegation"),
+      redeemDelegation: await outcomeOf("redeemDelegation"),
+    };
 
-    expect(outcomes[GRANT_NAMES.indexOf("establishDelegation")]).toBe("reauthorization-required");
-    expect(outcomes[GRANT_NAMES.indexOf("redeemDelegation")]).toBe("reauthorization-required");
-    expect(outcomes[GRANT_NAMES.indexOf("acquireApp")]).not.toBe("reauthorization-required");
+    expect(outcomes.establishDelegation).toBe("reauthorization-required");
+    expect(outcomes.redeemDelegation).toBe("reauthorization-required");
+    expect(outcomes.acquireApp).not.toBe("reauthorization-required");
   });
 
   test("a 503 is unreachable{entra, status 503}", async () => {

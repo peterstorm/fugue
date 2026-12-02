@@ -6,7 +6,7 @@
 
 Accepted; partially superseded by [ADR 0094 — per-capability authority mode, no user exchange](0094-per-capability-authority-mode-no-user-exchange.md) (2026-12-02). Where the credentials live follows [ADR 0093 — per-agent Entra identity](0093-per-agent-entra-identity.md).
 
-> **Successor pointer.** The decision below is the historical record. Its wording is unchanged, with two edits only: identifiers which no longer exist in the code (deleted files and functions) lost their code formatting, so they no longer read as live references, and a marked historical note follows the stale runtime-path sentence. Read it with these changes.
+> **Successor pointer.** The decision below is the historical record. Its wording is unchanged, with two edits only: identifiers which no longer exist in the code (deleted files and functions) lost their code formatting, so they no longer read as live references, and marked historical notes follow the stale runtime-path sentence and the stale runbook reference. Read it with these changes.
 >
 > **Superseded:**
 >
@@ -88,10 +88,12 @@ Concretely:
   Status and [ADR 0093](0093-per-agent-entra-identity.md) /
   [ADR 0094](0094-per-capability-authority-mode-no-user-exchange.md) for the current one.)*
 
-Spike outcomes that gate this decision (recorded in the wave-4 runbook
-`docs/team-security-and-capabilities.md (Appendix A)`, currently
+Spike outcomes that gate this decision (recorded in the wave-4 runbook, then
+Appendix A of [`docs/team-security-and-capabilities.md`](../team-security-and-capabilities.md), currently
 `PENDING-LIVE-VERIFICATION` against a live tenant + realm; the runbook's spike table
-carries the expected PASS criteria each step asserts):
+carries the expected PASS criteria each step asserts)
+*(Historical: Appendix A no longer exists. The provisioning procedure and its live-verification
+status moved to [`docs/runbooks/entra-fugue-agents-provisioning.md`](../runbooks/entra-fugue-agents-provisioning.md).)*:
 
 - **Spike #1** (`docs/spikes/2026-06-10-spike-1-fic-signin-attribution.md`) — expected PASS:
   the service-principal sign-in log surfaces the matched FIC via `federatedCredentialId`

@@ -306,6 +306,29 @@ describe("auth middleware", () => {
       expect(JSON.stringify(body)).not.toContain("not-a-guid");
     });
 
+    // Each Entra claim goes through the same GUID parse: a malformed value in
+    // either one is a 401 naming only that claim, never its value.
+    const MALFORMED_GUIDS = [
+      ["not a GUID", "not-a-guid"],
+      ["braced", `{${ENTRA_OID.toUpperCase()}}`],
+      ["one hex digit short", ENTRA_OID.slice(0, -1)],
+      ["one hex digit long", `${ENTRA_OID}0`],
+    ] as const;
+    it.each((["entra_oid", "entra_tid"] as const).flatMap((claim) => MALFORMED_GUIDS.map(([shape, value]) => [claim, shape, value] as const)))(
+      "FR-009: a realm JWT whose %s is malformed (%s) is a 401 naming only that claim",
+      async (claim, _shape, value) => {
+        const verify: VerifyRealmJwt = async () => ok(markSignatureVerified({ ...validClaims, [claim]: value }));
+        const res = await createApp(jwtDeps(verify)).request("/protected", { headers: { Authorization: `Bearer ${FAKE_JWT}` } });
+        expect(res.status).toBe(401);
+        expect(res.headers.get("WWW-Authenticate")).toContain("invalid_token");
+        const body = await res.json();
+        expect(body.error).toBe("unauthorized");
+        expect(body.message).toBe(`Realm token lacks a valid Entra principal: ${claim}`);
+        expect(body.identity).toBeUndefined();
+        expect(JSON.stringify(body)).not.toContain(value);
+      },
+    );
+
     it("keeps every other claim refusal generic (no claim name or value reaches the client)", async () => {
       const verify: VerifyRealmJwt = async () =>
         ok(markSignatureVerified({ ...validClaims, iss: "https://evil.example.com/realms/x" }));

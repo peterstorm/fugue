@@ -4,7 +4,7 @@
 
 Accepted. Amended by [ADR 0101 — extend the capability failure taxonomy with `authority-unavailable`](0101-extend-the-capability-failure-taxonomy-with-authority-unavailable.md) (2026-12-02).
 
-> **Successor pointer.** The decision below is the historical record. Its wording is unchanged; the only edit is that identifiers which no longer exist in the code (deleted files and functions) lost their code formatting, so they no longer read as live references. ADR 0101 amends it:
+> **Successor pointer.** The decision below is the historical record. Its wording is unchanged, with two edits only: identifiers which no longer exist in the code (deleted files and functions) lost their code formatting, so they no longer read as live references, and the 2026-06-12 amendment's hop mapping writes every historical hop name as a quoted value literal, as the hop field held it. ADR 0101 amends it:
 >
 > - **A fifth kind.** `authority-unavailable{scope, agentClientId, cause}` is non-retriable. Its causes are `federation-grant-missing`, `authority-unconfigured`, `federation-rejected`, `reauthorization-required`, `capability-not-admitted` and `authority-changed`.
 > - **Entra token-endpoint refusals are no longer `downstream-denied`.** `classifyTokenEndpointError` in `packages/host/src/domain/token-endpoint-error.ts` reads every realm and Entra token-endpoint error. A federation code (AADSTS 700211, 700212, 700213, 70021) is `federation-rejected`, missing consent is `authority-unconfigured`, and a refused delegated grant is `reauthorization-required`. `downstream-denied` remains the resource's own refusal.
@@ -243,8 +243,9 @@ preserved in the type, not the message).
 (`"client-credentials" | "token-exchange" | "entra-wif" | "graph"`) to role
 categories (`"mint" | "exchange" | "federation" | "downstream"`), with a new
 free-form `hop: string` field carrying the host-specific hop name for
-diagnostics. The mapping is: `client-credentials` → `mint`, `token-exchange` →
-`exchange`, entra-wif → `federation`, `graph` → `downstream`. This reconciles
+diagnostics. The mapping, from the historical hop-name values to role
+categories, is: `"client-credentials"` → `"mint"`, `"token-exchange"` →
+`"exchange"`, `"entra-wif"` → `"federation"`, `"graph"` → `"downstream"`. This reconciles
 this ADR with ADR-0054's provider-agnostic boundary (FR-204 — no vendor
 literal crosses into the framework): the framework union carries only role
 categories, and vendor hop names travel in the free-form `hop` field.

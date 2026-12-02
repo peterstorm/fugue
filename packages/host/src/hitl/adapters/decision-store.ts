@@ -52,12 +52,17 @@ const PersistedNodeIdSchema: z.ZodType<NodeId> = brandedId(tryNodeId);
  * corrupt decision. `targetNodeId` is refined through the same `tryNodeId` smart
  * constructor the ingress paths use, so a persisted reroute target outside
  * `ID_PATTERN` is rejected rather than flowing in as a branded `NodeId`.
+ *
+ * Strict, and with no `actor`: the decision names its approver (FR-028), the
+ * one statement of who decided, and the action the run resumes with takes its
+ * actor from that approver (`approverDisplayOf`). A stored action naming an
+ * actor of its own is corrupt, so the two can never disagree.
  */
 const HumanActionSchemaDefinition = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("approve"), actor: z.string().optional() }),
-  z.object({ kind: z.literal("approve-with-edit"), newOutput: z.unknown(), actor: z.string().optional() }),
-  z.object({ kind: z.literal("reject"), reason: z.string(), actor: z.string().optional() }),
-  z.object({ kind: z.literal("reroute"), targetNodeId: PersistedNodeIdSchema, reason: z.string().optional(), actor: z.string().optional() }),
+  z.strictObject({ kind: z.literal("approve") }),
+  z.strictObject({ kind: z.literal("approve-with-edit"), newOutput: z.unknown() }),
+  z.strictObject({ kind: z.literal("reject"), reason: z.string() }),
+  z.strictObject({ kind: z.literal("reroute"), targetNodeId: PersistedNodeIdSchema, reason: z.string().optional() }),
 ]);
 type MissingHumanActionKind = Exclude<
   HumanAction["kind"],
@@ -241,17 +246,17 @@ const resolvePending = async (
     keyspace.expiry,
   );
   if (!resolved.ok) return err(resolved.error);
+  // Another writer won: answer with its decision as stored. A gate consumed
+  // (and cleared) since that write has nothing pending.
+  if (resolved.value === "exists") {
+    const stored = await readDecision(keyspace, runId, nodeId);
+    if (!stored.ok) return stored;
+    return ok(stored.value === null ? { kind: "not-pending" } : { kind: "already-resolved", stored: stored.value });
+  }
   return match(resolved.value)
-    .returnType<Promise<Result<ResolvePendingResult, HostError>>>()
-    .with("created", async () => ok({ kind: "accepted" }))
-    .with("not-present", async () => ok({ kind: "not-pending" }))
-    // Another writer won: answer with its decision as stored. A gate
-    // consumed (and cleared) since that write has nothing pending.
-    .with("exists", async () => {
-      const stored = await readDecision(keyspace, runId, nodeId);
-      if (!stored.ok) return stored;
-      return ok(stored.value === null ? { kind: "not-pending" } : { kind: "already-resolved", stored: stored.value });
-    })
+    .returnType<Result<ResolvePendingResult, HostError>>()
+    .with("created", () => ok({ kind: "accepted" }))
+    .with("not-present", () => ok({ kind: "not-pending" }))
     .exhaustive();
 };
 

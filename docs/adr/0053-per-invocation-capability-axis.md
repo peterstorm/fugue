@@ -2,7 +2,21 @@
 
 ## Status
 
-Accepted — **amends [ADR-0051](./0051-extensible-capability-registry.md)** (Extensible Capability Registry).
+Accepted — **amends [ADR-0051](./0051-extensible-capability-registry.md)** (Extensible Capability Registry); partially superseded by [ADR 0097 — run-bound authority replaces the process-global subject-token side channel](0097-run-bound-authority-replaces-the-process-global-subject-token-side-channel.md) (2026-12-02).
+
+> **Successor pointer.** The decision below is the historical record. Its wording is unchanged; the only edit is that identifiers which no longer exist in the code (deleted files) lost their code formatting, so they no longer read as live references. Read it with these changes.
+>
+> **Superseded:**
+>
+> - **The host shell.** packages/host/src/adapters/keycloak-broker.ts was deleted with the legacy broker. The host's broker is now built per run: `createCapabilityAuthority` in `packages/host/src/adapters/capability-authority.ts` is boot-scoped, and its `forRun` returns a broker closed over the run's bound authority ([ADR 0097](0097-run-bound-authority-replaces-the-process-global-subject-token-side-channel.md)). The broker never reads `inv.origin`; the agent client and the initiator come only from that closure.
+> - **No Token Exchange V2.** No run, of any origin, is minted by exchanging a user's token ([ADR 0094](0094-per-capability-authority-mode-no-user-exchange.md)). Every realm mint is `client_credentials` as the agent's own realm client, requesting the `entra-exchange` scope and the capability ([ADR 0098](0098-every-realm-mint-requests-entra-exchange-capability-and-the-assertion-is-inspected-before-entra-egress.md)). Whose authority reaches a resource follows the capability's `app` or `delegated` mode, not the run's origin.
+> - **The token caches.** The Keycloak service-account cell and the Entra app-only cell are replaced by one boot-scoped app access cell keyed by Entra identity, mode and capability, plus a run-scoped delegated cell for a `user-delegated` run. A cache miss is still not an error.
+>
+> **Still in force:**
+>
+> - The three orthogonal axes: the registry, the boot-scoped lifecycle, and per-invocation authority through `CapabilityBroker.mintFor`. Connection pools stay boot-scoped (FR-205).
+> - The `extractClients` trust-boundary amendment: one boot-time correlation cast, and one per-invocation cast, now in `packages/host/src/adapters/capability-authority.ts`.
+> - The local fail-closed gate: an unassigned scope is `policy-refusal` with zero egress, before any cache read or endpoint call.
 
 ADR-0051 opened the capability system along the *registry* axis (capability name → client type) and the *lifecycle* axis (`CapabilityHandle.connect`/`close`/`healthCheck`, boot-scoped connection pools). This ADR adds a third, orthogonal axis — *authority*, resolved per node invocation — without touching either of the first two. It also authorizes the change to the `extractClients` trust-boundary doc-comment that ADR-0051's design left forbidden "for today's design."
 

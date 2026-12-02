@@ -10,8 +10,9 @@
  *   - adapters/realm-assertion-mint-http.ts      both legs wired: client_credentials
  *     with scope "entra-exchange <capability>", no audience; non-2xx through
  *     classifyTokenEndpointError; the 2xx assertion through inspectFederatedAssertion
- *   - adapters/unwired-realm-assertion-mint.ts   either leg dark: unconfigured{why: absent}
- *     naming the missing keys, zero egress
+ *   - adapters/unwired-mint-path.ts              either leg dark: unconfigured{why: absent}
+ *     naming the missing keys, zero egress, built with the dark Entra
+ *     authority and identity resolver by one createUnwiredMintPath
  *
  * Every outcome is an AppAcquisitionFault, so no re-authorization fault is
  * representable on the realm mint.

@@ -16,7 +16,7 @@
 
 import { err, ok } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
-import { addDuration, durationOfSeconds, epochMsOf } from "./duration.js";
+import { addDuration, durationOfSeconds, epochMsOf, MS_PER_SECOND } from "./duration.js";
 import { parseEntraObjectId, parseEntraTenantId } from "./entra-guid.js";
 import type {
   ClaimRefusal,
@@ -34,8 +34,6 @@ const TOKEN_VERSION = "2.0";
 
 /** The clock skew tolerated on both `exp` and `nbf`. */
 const CLOCK_SKEW = durationOfSeconds(60);
-
-const MS_PER_SECOND = 1000;
 
 export const issuerFor: IssuerForFn = (tenant) => `${ENTRA_AUTHORITY}/${tenant}/v2.0`;
 

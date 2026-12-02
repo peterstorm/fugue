@@ -2,7 +2,7 @@
  * adapters/run-composition.ts: the per-run factories host.ts wires into its
  * two run paths, composed over the run-authority wiring.
  *
- *   - createRunContextFactory(config, sharedInfra, routedTenant) hands the
+ *   - createRunContextFactory(sharedInfra, routedTenant) hands the
  *     bracket's authority through by identity and builds no origin.
  *   - createDagExecutor(config) mints only through mintingAuthorityOf(the
  *     bracket's AuthorizedRun): every node of a brokered run through its one
@@ -48,7 +48,7 @@ import {
 } from "@fuguejs/framework";
 import type { AgentClientId, Team } from "../../domain/auth.js";
 import { classifyCapabilities, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
-import type { HitlRunEnding } from "../../domain/delegated-custody-contract.js";
+import type { HitlRunEnding, RunAuthorityLifecycleDeps } from "../../domain/delegated-custody-contract.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import type { HostState } from "../../domain/host-state.js";
 import { freeze, type RegisteredDag } from "../../domain/registry.js";
@@ -71,11 +71,11 @@ import type {
 import type { DagDef } from "@fuguejs/framework";
 import { markTeam } from "../../domain/auth.js";
 import { parseHostConfig } from "../../domain/config.js";
-import type { HostError } from "../../domain/host-error.js";
 import { tenantId } from "../../domain/tenant.js";
 import type { HumanReviewNotifierPort } from "../../hitl/ports.js";
 import type { RedisPort, SharedInfra } from "../../ports.js";
 import { createInMemorySpendLedger } from "../spend-ledger-memory.js";
+import { createMemoryRedis } from "./fixtures/memory-redis.js";
 import { createRunAuthorityLifecycle, mintingAuthorityOf } from "../run-authority-lifecycle.js";
 import { composeRunAuthorityWiring, type RunAuthorityWiring } from "../run-authority-wiring.js";
 import { composeHitlRunService, createDagExecutor, createRunContextFactory } from "../run-composition.js";
@@ -134,61 +134,6 @@ const inertTransports = (): IdentityTransports => {
 
 const silent = { info: () => {}, warn: () => {}, error: () => {} };
 
-// ── The storage edge: an in-memory Redis (TTLs ignored) ──────────────────────
-
-const memoryRedis = (): { readonly redis: RedisPort } => {
-  const strings = new Map<string, string>();
-  const sets = new Map<string, Set<string>>();
-  const put = (key: string, value: string): Result<true, HostError> => {
-    strings.set(key, value);
-    return ok(true);
-  };
-  const guarded = async (live: boolean, key: string, value: string): Promise<Result<boolean, HostError>> => (live ? put(key, value) : ok(false));
-  const setOf = (key: string): Set<string> => {
-    const existing = sets.get(key);
-    if (existing !== undefined) return existing;
-    const created = new Set<string>();
-    sets.set(key, created);
-    return created;
-  };
-  return {
-    redis: {
-      get: async (key) => ok(strings.get(key) ?? null),
-      set: async (key, value) => {
-        put(key, value);
-        return ok("OK");
-      },
-      del: async (key, ...more) => ok([key, ...more].filter((k) => strings.delete(k)).length),
-      scan: async () => ok({ cursor: "0", keys: [] }),
-      sAdd: async (key, ...members) => {
-        const set = setOf(key);
-        const added = members.filter((m) => !set.has(m));
-        for (const m of added) set.add(m);
-        return ok(added.length);
-      },
-      sRem: async (key, ...members) => ok(members.filter((m) => setOf(key).delete(m)).length),
-      sMembers: async (key) => ok([...setOf(key)]),
-      setNx: async (key, value) => guarded(!strings.has(key), key, value),
-      compareAndDelete: async (key, expected) => ok(strings.get(key) === expected && strings.delete(key)),
-      compareAndExpire: async (key, expected) => ok(strings.get(key) === expected),
-      setIfValue: async (guardKey, expected, key, value) => guarded(strings.get(guardKey) === expected, key, value),
-      setIfValues: async (guards, key, value) => guarded(guards.every((g) => strings.get(g.key) === g.expectedValue), key, value),
-      // All-or-nothing, as the port promises: every guard holds, then every write lands.
-      setAllIfValues: async (guards, writes) => {
-        if (!guards.every((g) => strings.get(g.key) === g.expectedValue)) return ok(false);
-        for (const write of writes) put(write.key, write.value);
-        return ok(true);
-      },
-      setNxIfPresent: async (guardKey, key, value) => {
-        if (!strings.has(guardKey)) return ok("not-present" as const);
-        if (strings.has(key)) return ok("exists" as const);
-        put(key, value);
-        return ok("created" as const);
-      },
-    },
-  };
-};
-
 const sharedInfraOver = (redis: RedisPort): SharedInfra => ({
   redis,
   llm: {
@@ -221,13 +166,13 @@ const registeredMapDag = (dag: DagDef, team: string): RegisteredDag => ({
 
 /** The production wiring over an unbrokered deployment (no REALM_JWT_ISSUER). */
 const unbrokeredWiring = () => {
-  const memory = memoryRedis();
+  const memory = createMemoryRedis();
   const catalog = unwrap(parseCapabilityCatalog({}), "catalog");
   const wiring = unwrap(
     composeRunAuthorityWiring({
       config: CONFIG,
       catalog,
-      redis: memory.redis,
+      redis: memory.port,
       routedTenant: ROUTED_TENANT,
       transports: inertTransports(),
       logger: silent,
@@ -237,7 +182,7 @@ const unbrokeredWiring = () => {
     }),
     "composeRunAuthorityWiring",
   );
-  return { memory, wiring, sharedInfra: sharedInfraOver(memory.redis) };
+  return { memory, wiring, sharedInfra: sharedInfraOver(memory.port) };
 };
 
 /** An unbrokered admission of `registered` by the admin, through the wiring's own admitRunAuthority. */
@@ -274,10 +219,9 @@ const admittedBrokered = (kind: BrokeredKind, id: RunId, dag: string): AdmittedR
 
 type Mint = { readonly handle: number; readonly inv: Invocation; readonly requires: readonly Capability[] };
 
-const countingOwner = () => {
-  const handles: { readonly bound: BoundAuthority<BrokeredRunAuthority>; readonly broker: CapabilityBroker }[] = [];
-  const mints: Mint[] = [];
-  const lifecycle = createRunAuthorityLifecycle({
+/** The real lifecycle owner over BROKERING and `capabilityAuthority`; an app plan is never established nor re-authorized. */
+const lifecycleOver = (capabilityAuthority: RunAuthorityLifecycleDeps["capabilityAuthority"]) =>
+  createRunAuthorityLifecycle({
     establish: async () => {
       throw new Error("an app plan is never established");
     },
@@ -285,22 +229,27 @@ const countingOwner = () => {
       throw new Error("no re-authorization here");
     },
     brokering: BROKERING,
-    capabilityAuthority: {
-      forRun: (bound) => {
-        const handle = handles.length;
-        const broker: CapabilityBroker = {
-          mintFor: async (inv, requires) => {
-            mints.push({ handle, inv, requires });
-            return ok({});
-          },
-        };
-        handles.push({ bound, broker });
-        return { broker, origin: originOf(bound.authority) };
-      },
-    },
+    capabilityAuthority,
     custody: { delete: async () => ok(undefined) },
     logger: silent,
     now: () => epochMsOf(Date.now()),
+  });
+
+const countingOwner = () => {
+  const handles: { readonly bound: BoundAuthority<BrokeredRunAuthority>; readonly broker: CapabilityBroker }[] = [];
+  const mints: Mint[] = [];
+  const lifecycle = lifecycleOver({
+    forRun: (bound) => {
+      const handle = handles.length;
+      const broker: CapabilityBroker = {
+        mintFor: async (inv, requires) => {
+          mints.push({ handle, inv, requires });
+          return ok({});
+        },
+      };
+      handles.push({ bound, broker });
+      return { broker, origin: originOf(bound.authority) };
+    },
   });
   return { lifecycle, handles, mints };
 };
@@ -309,11 +258,11 @@ const WINDOW = durationOfSeconds(60);
 
 // ── The sync path ────────────────────────────────────────────────────────────
 
-describe("createRunContextFactory(config, sharedInfra, routedTenant)", () => {
+describe("createRunContextFactory(sharedInfra, routedTenant)", () => {
   test("AS-039: hands the bracket's authority through by identity and builds no origin", async () => {
     const { wiring, sharedInfra } = unbrokeredWiring();
     const registered = registeredMapDag(chainDag(1, "composition-context"), TEAM);
-    const createContext = createRunContextFactory(CONFIG, sharedInfra, ROUTED_TENANT);
+    const createContext = createRunContextFactory(sharedInfra, ROUTED_TENANT);
     const admitted = await admitUnbrokered(wiring, registered, "composition-context-run");
 
     const answered = await wiring.lifecycle.withEstablishedAuthority(admitted, WINDOW, async (run) => {
@@ -330,7 +279,7 @@ describe("createRunContextFactory(config, sharedInfra, routedTenant)", () => {
     const { sharedInfra } = unbrokeredWiring();
     const registered = registeredMapDag(chainDag(1, "composition-unmapped"), TEAM);
     const authority = { kind: "unbrokered", principal: { kind: "agent" }, access: { kind: "unbrokered", passThrough: new Set() } } as unknown as RunAuthority;
-    const built = await createRunContextFactory(CONFIG, sharedInfra, ROUTED_TENANT)(registered, runId("composition-unmapped-run"), new AbortController().signal, authority);
+    const built = await createRunContextFactory(sharedInfra, ROUTED_TENANT)(registered, runId("composition-unmapped-run"), new AbortController().signal, authority);
     expect(built.authority).toBe(authority);
   });
 });
@@ -344,7 +293,7 @@ describe("createDagExecutor(config): mints only through the bracket's handle", (
 
     const answered = await wiring.lifecycle.withEstablishedAuthority(admitted, WINDOW, async (run: AuthorizedRun) => {
       expect(run.kind).toBe("unbrokered");
-      const built = await createRunContextFactory(CONFIG, sharedInfra, ROUTED_TENANT)(registered, admitted.runId, new AbortController().signal, run.authority);
+      const built = await createRunContextFactory(sharedInfra, ROUTED_TENANT)(registered, admitted.runId, new AbortController().signal, run.authority);
       return { ending: { outcome: "completed" }, value: await createDagExecutor(CONFIG)<number, number>(dag, 0, built.ctx, run, built.meterMintedLlm) };
     });
     expect(answered).toEqual(ok(ok(3)));
@@ -357,10 +306,10 @@ describe("createDagExecutor(config): mints only through the bracket's handle", (
         const dag = chainDag(length, "composition-brokered");
         const registered = registeredMapDag(dag, TEAM);
         const id = runId(`composition-${kind}-${length}`);
-        const sharedInfra = sharedInfraOver(memoryRedis().redis);
+        const sharedInfra = sharedInfraOver(createMemoryRedis().port);
 
         const answered = await lifecycle.withEstablishedAuthority(admittedBrokered(kind, id, dag.id), WINDOW, async (run) => {
-          const built = await createRunContextFactory(CONFIG, sharedInfra, ROUTED_TENANT)(registered, id, new AbortController().signal, run.authority);
+          const built = await createRunContextFactory(sharedInfra, ROUTED_TENANT)(registered, id, new AbortController().signal, run.authority);
           return { ending: { outcome: "completed" }, value: await createDagExecutor(CONFIG)<number, number>(dag, 0, built.ctx, run, meter) };
         });
 
@@ -406,19 +355,7 @@ describe("createRunContextFactory + createDagExecutor: the run's spend meter rea
         ok({ compositionLlm: { clientKind: "llm", client: provider, pricingModel: { kind: "fixed", model: llmModelId("gpt-4o") }, runScopedOperations: {} } }),
       provides: (capability) => capability === "compositionLlm",
     };
-    const lifecycle = createRunAuthorityLifecycle({
-      establish: async () => {
-        throw new Error("an app plan is never established");
-      },
-      reestablish: async () => {
-        throw new Error("no re-authorization here");
-      },
-      brokering: BROKERING,
-      capabilityAuthority: { forRun: (bound) => ({ broker: minted, origin: originOf(bound.authority) }) },
-      custody: { delete: async () => ok(undefined) },
-      logger: silent,
-      now: () => epochMsOf(Date.now()),
-    });
+    const lifecycle = lifecycleOver({ forRun: (bound) => ({ broker: minted, origin: originOf(bound.authority) }) });
     const request = { system: "s", user: "u", model: "gpt-4o", schema: z.object({}), nodeId: nodeId("call-llm") };
     const node = createFetchNode({
       id: "call-llm",
@@ -439,7 +376,7 @@ describe("createRunContextFactory + createDagExecutor: the run's spend meter rea
     const id = runId("composition-meter-run");
 
     const answered = await lifecycle.withEstablishedAuthority(admittedBrokered("agent", id, dag.id), WINDOW, async (run) => {
-      const built = await createRunContextFactory(CONFIG, sharedInfra, ROUTED_TENANT)(registered, id, new AbortController().signal, run.authority);
+      const built = await createRunContextFactory(sharedInfra, ROUTED_TENANT)(registered, id, new AbortController().signal, run.authority);
       return { ending: { outcome: "failed" }, value: await createDagExecutor(CONFIG)<number, number>(dag, 0, built.ctx, run, built.meterMintedLlm) };
     });
 
@@ -554,7 +491,7 @@ describe("composeHitlRunService — the hitl-decision audit channel (FR-028)", (
   /** One approval attempt on a run no store holds: not-pending, nothing written, audited once. */
   const attemptOnUnknownRun = async (args: { readonly audit?: ReturnType<typeof recordingLog>["port"] }, logger = recordingLog()) => {
     const { wiring, memory } = unbrokeredWiring();
-    const sharedInfra = { ...sharedInfraOver(memory.redis), logger: logger.port };
+    const sharedInfra = { ...sharedInfraOver(memory.port), logger: logger.port };
     const hostState: HostState = { phase: "ready", registry: freeze([], gitSha("abc1234"), Date.now()), lastSyncAt: Date.now(), lastSyncSha: gitSha("abc1234") };
     const { service } = composeHitlRunService(
       { config: CONFIG, sharedInfra, routedTenant: ROUTED_TENANT, runAuthority: wiring, getHostState: () => hostState, ...args },

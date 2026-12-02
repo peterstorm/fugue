@@ -1,7 +1,10 @@
 /**
  * Tests for delegation-establishment.ts (AD-6, AD-13): establishDelegation and
  * reestablishDelegation over in-memory port fakes, the real custody cipher and
- * the in-memory custody store.
+ * the production Redis custody store on the shared in-memory Redis. The
+ * deployment's leg, the admitted capabilities and each pending plan (its
+ * access and verified grant) are built by the production builders
+ * (fixtures/delegation-deployment.ts), never hand-forged.
  *
  * establishDelegation:
  *   - every failure is a typed EstablishmentFault with zero custody writes and
@@ -31,15 +34,14 @@ import * as fc from "fast-check";
 import { dagId as dagIdOf, err, ok, runId as runIdOf, type Result, type RunId } from "@fuguejs/framework";
 import { establishDelegation, reestablishDelegation } from "../delegation-establishment.js";
 import { createCustodyCipher } from "../custody-cipher.js";
+import { createRedisDelegatedCustodyStore } from "../delegated-custody-store-redis.js";
 import type { AgentClientId, Team } from "../../domain/auth.js";
 import type {
-  AcquiredCredential,
   AppAcquisitionFault,
   DelegatedGrantFault,
   EntraAgentAuthority,
   EntraIdentityRef,
   EstablishmentFault,
-  ExpiresInSec,
   FederatedAssertion,
   RealmAssertionMint,
   ResourceAudience,
@@ -60,16 +62,13 @@ import {
   parseCustodySeconds,
 } from "../../domain/delegated-custody.js";
 import { addDuration, durationOfMs, epochMsOf } from "../../domain/duration.js";
-import { custodyKeyOf, establishmentOf, readCustody, revocationOf } from "../../domain/port/delegated-custody-store.js";
+import { custodyKeyOf, readCustody } from "../../domain/port/delegated-custody-store.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
 import type {
   AdmittedCapability,
   AdmittedRun,
   BoundAuthority,
-  CustodyKeyring,
   CustodySeconds,
-  DelegatingAccess,
-  DelegatingEntraLeg,
   EntraClientId,
   EntraObjectId,
   EntraTenantId,
@@ -79,9 +78,11 @@ import type {
   RedactedSecret,
   UserDelegatedAuthority,
   VerifiedDelegationGrant,
-  VerifiedEntraClaims,
 } from "../../domain/run-authority-contract.js";
 import type { TenantId } from "../../domain/tenant-id.js";
+import { credentialOf } from "./fixtures/capability-authority-kit.js";
+import { admittedCapabilityIn, delegationDeploymentOf, pendingPlanOf, verifiedGrantOf } from "./fixtures/delegation-deployment.js";
+import { createMemoryRedis } from "./fixtures/memory-redis.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -101,98 +102,60 @@ const unwrap = <T, E>(r: Result<T, E>): T => {
 };
 const capOf = (seconds: number): CustodySeconds => unwrap(parseCustodySeconds(seconds, RUN_TTL_SEC));
 
-/** Test-only: an AdmittedCapability as admittedCapabilityOf would mint it. */
-const capabilityOf = (name: string, resource: "graph" | "dynamics" = "graph"): AdmittedCapability =>
-  ({ name, resource }) as AdmittedCapability;
+/** The deployment, with custody held at most `maxSec`: its leg, catalog and brokering, each built as boot builds them. */
+const deploymentOf = (maxSec: number) =>
+  delegationDeploymentOf({
+    tenant: ENTRA_TENANT,
+    agent: AGENT,
+    agentApp: AGENT_ENTRA,
+    maxSec,
+    delegated: { "msgraph:sites.read": "graph", "msgraph:mail.send": "graph", "dynamics:accounts.read": "dynamics" },
+  });
 
-const SITES_READ = capabilityOf("msgraph:sites.read");
-const MAIL_SEND = capabilityOf("msgraph:mail.send");
-const DYNAMICS_READ = capabilityOf("dynamics:accounts.read", "dynamics");
+const DEPLOYMENT = deploymentOf(RUN_TTL_SEC);
 
-/** Test-only: a delegating access as accessOf would build it, delegated entries in admission order. */
-const accessOf = (delegated: readonly AdmittedCapability[]): DelegatingAccess =>
-  ({
-    kind: "delegating",
-    delegated: new Map(delegated.map((capability) => [capability.name, { mode: "delegated", capability }])),
-    app: new Map(),
-    passThrough: new Set<string>(),
-  }) as unknown as DelegatingAccess;
-
-/** Test-only: a verified grant as admitDelegatedPresentation would build it. */
-const grantOf = (token: string): VerifiedDelegationGrant =>
-  ({
-    token: redactSecret(token),
-    claims: { principal: USER, client: "22222222-2222-4222-8222-222222222222", expiresAtMs: epochMsOf(T0 + 3_600_000) } as unknown as VerifiedEntraClaims,
-  }) as VerifiedDelegationGrant;
+const SITES_READ = admittedCapabilityIn(DEPLOYMENT, "msgraph:sites.read");
+const MAIL_SEND = admittedCapabilityIn(DEPLOYMENT, "msgraph:mail.send");
+const DYNAMICS_READ = admittedCapabilityIn(DEPLOYMENT, "dynamics:accounts.read");
 
 const INITIATOR = { realmSub: "realm-user-1" as RealmSubject, entra: USER };
 
+/** The initiator's presentation of `token` for a DAG requiring `delegated`, admitted at T0 by both passes. */
+const presentation = (delegated: readonly AdmittedCapability[], token: string) => ({
+  sub: INITIATOR.realmSub,
+  oid: USER.oid,
+  requirements: delegated,
+  token,
+  nowMs: epochMsOf(T0),
+});
+
+/** The verified grant of the initiator's presentation of `token`. */
+const grantOf = (token: string): VerifiedDelegationGrant => verifiedGrantOf(DEPLOYMENT, presentation([SITES_READ], token));
+
+/** Test-only: the AdmittedRun brand over the pending plan admission built (admitRunAuthority is the shell around the two passes). */
 const admittedOf = (opts: { readonly runId?: string; readonly delegated?: readonly AdmittedCapability[]; readonly token?: string } = {}) =>
   ({
     runId: runIdOf(opts.runId ?? "run-1"),
     dagId: dagIdOf("dag-1"),
     ownerTeam: "team-a" as Team,
-    plan: {
-      kind: "user-delegated-pending",
-      agentClientId: AGENT,
-      initiator: INITIATOR,
-      access: accessOf(opts.delegated ?? [SITES_READ]),
-      grant: grantOf(opts.token ?? "user-token-1"),
-    },
+    plan: pendingPlanOf(DEPLOYMENT, presentation(opts.delegated ?? [SITES_READ], opts.token ?? "user-token-1")),
   }) as AdmittedRun<PendingPlan>;
 
-const keyringOf = (): CustodyKeyring =>
-  ({ active: "k1", keys: new Map([["k1", crypto.getRandomValues(new Uint8Array(32))]]) }) as unknown as CustodyKeyring;
-
-const legOf = (maxSec: number): DelegatingEntraLeg =>
-  ({
-    kind: "wired",
-    directory: { model: "app-registration", tenant: ENTRA_TENANT, agents: new Map([[AGENT, AGENT_ENTRA]]) },
-    delegation: { kind: "wired", keys: keyringOf(), maxSec: capOf(maxSec), clients: new Set(), scope: "access_as_user" },
-  }) as unknown as DelegatingEntraLeg;
-
 const IDENTITY = { model: "app-registration", tenant: ENTRA_TENANT, identity: AGENT_ENTRA } as EntraIdentityRef;
-
-const credentialOf = (token: string): AcquiredCredential =>
-  ({ accessToken: redactSecret(token), expiresInSec: 3600 as ExpiresInSec }) as AcquiredCredential;
 
 // ── The world: fakes that record every call ──────────────────────────────────
 
 /**
- * The custody store's semantics over a Map, from the port's shared half (key,
- * bytes, TTL, read), as the Redis store applies them: SET NX on put,
- * set-if-value on revoke, key expiry judged by the world's clock.
+ * The production Redis custody store over the shared in-memory Redis
+ * (fixtures/memory-redis.ts): SET NX on put, set-if-value on revoke, key
+ * expiry judged by the world's clock. No hand-written store semantics to drift.
  */
 const custodyStoreOver = (now: () => number) => {
-  const entries = new Map<string, { readonly value: string; readonly expiresAtMs: number }>();
-  const live = (key: string): string | undefined => {
-    const entry = entries.get(key);
-    return entry !== undefined && now() < entry.expiresAtMs ? entry.value : undefined;
-  };
-  const store: DelegatedCustodyStore = {
-    put: async (held, at) => {
-      const write = establishmentOf(TENANT, held, at);
-      if (!write.ok) return write;
-      if (live(write.value.key) !== undefined) return err({ kind: "internal-invariant-violated", message: "custody exists", context: {} });
-      entries.set(write.value.key, { value: write.value.value, expiresAtMs: now() + write.value.expiresInSec * 1000 });
-      return ok(undefined);
-    },
-    revoke: async (read, at) => {
-      const write = revocationOf(TENANT, read, at);
-      if (!write.ok || live(write.value.key) !== write.value.expected) return ok("not-current");
-      entries.set(write.value.key, { value: write.value.value, expiresAtMs: now() + write.value.expiresInMs });
-      return ok("revoked");
-    },
-    get: async (binding) => readCustody(binding, live(custodyKeyOf(TENANT, binding.runId))),
-    delete: async (runId) => {
-      entries.delete(custodyKeyOf(TENANT, runId));
-      return ok(undefined);
-    },
-  };
+  const memory = createMemoryRedis({ now });
   return {
-    ...store,
-    recordOf: (runId: RunId) => live(custodyKeyOf(TENANT, runId)),
-    liveCount: () => [...entries.keys()].filter((key) => live(key) !== undefined).length,
+    ...createRedisDelegatedCustodyStore(memory.port, TENANT),
+    recordOf: (runId: RunId) => memory.value(custodyKeyOf(TENANT, runId)),
+    liveCount: () => memory.keys().length,
   };
 };
 
@@ -222,7 +185,7 @@ const makeWorld = (opts: WorldOptions = {}) => {
   const gets: CustodyBinding[] = [];
   const refreshes: string[] = [];
 
-  const leg = legOf(opts.maxSec ?? RUN_TTL_SEC);
+  const { leg } = opts.maxSec === undefined ? DEPLOYMENT : deploymentOf(opts.maxSec);
   const cipher: CustodyCipher = createCustodyCipher(leg.delegation.keys);
   const store = custodyStoreOver(() => nowMs);
 
@@ -639,13 +602,16 @@ describe("reestablishDelegation: a fresh on-behalf-of, a fresh custody window, n
     const world = makeWorld();
     const bound = await establishedIn(world, admittedOf(), 60_000);
     const before = world.custodyValue(bound.runId);
-    for (const late of [59_001, 59_999, 60_000, 120_000]) {
-      world.setNow(T0 + late);
-      expect(await reestablish(world, bound)).toEqual(err({ kind: "window-closed" }));
-    }
+    // The clock only moves forward: the store judges expiry by it, as Redis does, and the record expires with the window at 60 s.
     world.setNow(T0 + 59_000);
     expect((await reestablish(world, bound)).ok).toBe(true);
     expect(world.custodyValue(bound.runId)).toBe(before);
+    for (const late of [59_001, 59_999, 60_000, 120_000]) {
+      world.setNow(T0 + late);
+      expect(await reestablish(world, bound)).toEqual(err({ kind: "window-closed" }));
+      if (late < 60_000) expect(world.custodyValue(bound.runId)).toBe(before);
+    }
+    expect(world.puts).toHaveLength(1);
   });
 
   test("a failed exchange leaves the record untouched and reads nothing", async () => {

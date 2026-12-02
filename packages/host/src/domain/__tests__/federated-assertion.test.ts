@@ -15,21 +15,13 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { base64url } from "../base64url.js";
-import { admittedCapabilityOf, parseCapabilityCatalog } from "../capability-catalog.js";
+import { admitted } from "./fixtures/capabilities.js";
 import type { FederationGrant } from "../capability-authority-contract.js";
 import { inspectFederatedAssertion } from "../federated-assertion.js";
 import { revealSecret } from "../redacted-secret.js";
 import type { AdmittedCapability } from "../run-authority-contract.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
-
-/** An admitted capability built the way production builds one: through the parsed catalog. */
-const admitted = (name: string): AdmittedCapability => {
-  const catalog = parseCapabilityCatalog({ [name]: { authority: "app", resource: "graph" } });
-  const scope = catalog.ok ? catalog.value.get(name) : undefined;
-  if (scope === undefined) throw new Error(`fixture: '${name}' is not a catalog name`);
-  return admittedCapabilityOf(scope);
-};
 
 const EXCHANGE_AUDIENCE = "api://AzureADTokenExchange";
 const MAIL_SEND = admitted("msgraph:mail.send");

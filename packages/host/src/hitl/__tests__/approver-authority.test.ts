@@ -12,32 +12,21 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { nodeId, runId as mkRunId } from "@fuguejs/framework";
-import type { DagId, Result } from "@fuguejs/framework";
+import type { DagId } from "@fuguejs/framework";
 import { markTeam } from "../../domain/auth.js";
-import type { AuthIdentity, Team, TeamsApprover } from "../../domain/auth.js";
+import type { AuthIdentity, TeamsApprover } from "../../domain/auth.js";
 import { parseEntraObjectId } from "../../domain/entra-guid.js";
-import { parseEntraPrincipal, parseRealmSubject } from "../../domain/jwt-validation.js";
 import { epochMsOf } from "../../domain/duration.js";
 import { unbrokeredAccessOf } from "../../domain/run-authority.js";
 import type { Initiator, RunAuthority } from "../../domain/run-authority-contract.js";
 import { tryRunTimestampMs, parseTeamsActivityId } from "../types.js";
 import type { ApprovalRequest, DecideAttempt, RunMetadata, RunView, UnauthorizedAttempt } from "../types.js";
-import { httpApproverOf, parseApproverTeams, teamsApproverIn } from "../identity.js";
+import { describeRejectedApproverKey, httpApproverOf, parseApproverTeams, teamsApproverIn } from "../identity.js";
 import { approvalAttemptOf, approvalAuditOf } from "../decision.js";
 import type { AttemptResolution } from "../decision.js";
-import { runViewOf } from "../service.js";
-import type { ReauthorizationPresenter } from "../service.js";
-
-const unwrap = <T, E>(r: Result<T, E>): T => {
-  if (!r.ok) throw new Error(`fixture is invalid: ${JSON.stringify(r.error)}`);
-  return r.value;
-};
-
-const guidArb = fc.uuid().map((u) => u.toLowerCase());
-const oidArb = guidArb.map((g) => unwrap(parseEntraObjectId(g)));
-const principalArb = fc.tuple(guidArb, guidArb).map(([oid, tid]) => unwrap(parseEntraPrincipal({ oid, tid })));
-const realmSubArb = fc.stringMatching(/^[a-z][a-z0-9-]{0,15}$/).map((s) => unwrap(parseRealmSubject(s)));
-const teamArb: fc.Arbitrary<Team> = fc.constantFrom("sales", "ops", "marketing").map(markTeam);
+import { runViewOf } from "../run-view.js";
+import type { ReauthorizationPresenter } from "../run-view.js";
+import { guidArb, oidArb, principalArb, realmSubArb, teamArb, unwrap } from "./fixtures/identity-generators.js";
 
 // ── The approver an identity names ───────────────────────────────────────────
 
@@ -65,8 +54,9 @@ describe("httpApproverOf — every AuthIdentity variant names its HTTP approver"
 describe("parseApproverTeams / teamsApproverIn — the approver-team map, parsed once", () => {
   test("AS-043: a mapped Teams user is an approver for exactly its mapped teams, keyed by its parsed object id", () => {
     fc.assert(fc.property(oidArb, fc.uniqueArray(teamArb), teamArb, (aadObjectId, teams, probe) => {
-      const approvers = parseApproverTeams({ [aadObjectId]: teams });
+      const { approvers, rejected } = parseApproverTeams({ [aadObjectId]: teams });
       const approver: TeamsApprover | undefined = teamsApproverIn(approvers, aadObjectId);
+      expect(rejected).toEqual([]);
       expect(approver?.aadObjectId).toBe(aadObjectId);
       expect(approver?.canRunDag(probe)).toBe(teams.includes(probe));
     }));
@@ -75,26 +65,49 @@ describe("parseApproverTeams / teamsApproverIn — the approver-team map, parsed
   test("AS-043: an object id the map does not hold is no approver (fail closed)", () => {
     fc.assert(fc.property(oidArb, oidArb, (mapped, other) => {
       fc.pre(mapped !== other);
-      expect(teamsApproverIn(parseApproverTeams({ [mapped]: ["sales"] }), other)).toBeUndefined();
+      expect(teamsApproverIn(parseApproverTeams({ [mapped]: ["sales"] }).approvers, other)).toBeUndefined();
     }));
   });
 
-  test("AS-043: a key that is no Entra object id names no approver, and an upper-case key is the same object id", () => {
+  test("AS-043: a key that is no Entra object id names no approver and is returned as rejected; an upper-case key is the same object id", () => {
     const oid = unwrap(parseEntraObjectId("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"));
-    const approvers = parseApproverTeams({ "not-a-guid": ["sales"], ["aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".toUpperCase()]: ["ops"] });
+    const { approvers, rejected } = parseApproverTeams({ "not-a-guid": ["sales"], ["aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".toUpperCase()]: ["ops"] });
     expect([...approvers.keys()]).toEqual([oid]);
     expect(teamsApproverIn(approvers, oid)?.canRunDag(markTeam("ops"))).toBe(true);
+    expect(rejected).toEqual([{ kind: "not-an-entra-object-id", key: "not-a-guid" }]);
   });
 
-  test("AS-043: two keys for one object id keep the first the config lists", () => {
+  test("AS-043: two keys for one object id keep the first the config lists, and the second is returned as a rejected duplicate", () => {
     const lower = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-    const approvers = parseApproverTeams({ [lower.toUpperCase()]: ["ops"], [lower]: ["sales"] });
+    const { approvers, rejected } = parseApproverTeams({ [lower.toUpperCase()]: ["ops"], [lower]: ["sales"] });
     expect([...approvers.values()]).toEqual([[markTeam("ops")]]);
+    expect(rejected).toEqual([
+      { kind: "duplicate-object-id", key: lower, objectId: unwrap(parseEntraObjectId(lower)), keptKey: lower.toUpperCase() },
+    ]);
+  });
+
+  test("every own key is either an approver or rejected: none is dropped silently", () => {
+    const keyArb = fc.oneof(guidArb, guidArb.map((g) => g.toUpperCase()), fc.string());
+    fc.assert(fc.property(fc.dictionary(keyArb, fc.array(fc.string())), (raw) => {
+      const { approvers, rejected } = parseApproverTeams(raw);
+      expect(approvers.size + rejected.length).toBe(Object.keys(raw).length);
+      expect(new Set(rejected.map((r) => r.key)).size).toBe(rejected.length);
+    }));
   });
 
   test("AS-043: an inherited key is not an approver: only the map's own keys are parsed", () => {
     const inherited = Object.create({ "11111111-2222-3333-4444-555555555555": ["sales"] }) as Record<string, readonly string[]>;
-    expect(parseApproverTeams(inherited).size).toBe(0);
+    expect(parseApproverTeams(inherited)).toEqual({ approvers: new Map(), rejected: [] });
+  });
+
+  test("a rejected key's description names the key and why it authorizes no one", () => {
+    const oid = unwrap(parseEntraObjectId("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"));
+    expect(describeRejectedApproverKey({ kind: "not-an-entra-object-id", key: "aad-alice" })).toBe(
+      "HITL_APPROVER_TEAMS key 'aad-alice' is not an Entra object id (a GUID): it names no approver, so no click can match it",
+    );
+    expect(describeRejectedApproverKey({ kind: "duplicate-object-id", key: "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE", objectId: oid, keptKey: String(oid) })).toBe(
+      "HITL_APPROVER_TEAMS key 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE' names object id aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee already mapped by key 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee': its teams are ignored",
+    );
   });
 });
 
@@ -125,16 +138,16 @@ const initiatorArb: fc.Arbitrary<Initiator> =fc.tuple(realmSubArb, principalArb)
 
 /**
  * A user's run (its initiator recorded, here on an unbrokered host's user
- * principal), viewed through the service's one `runViewOf`: approvalAuditOf
+ * principal), viewed through the view core's one `runViewOf`: approvalAuditOf
  * reads the initiator from the record's authority and the acting principal
  * from the view only.
  */
 const userViewArb: fc.Arbitrary<{ readonly view: RunView; readonly initiator: Initiator }> = initiatorArb.map((initiator) => {
   const authority: RunAuthority = { kind: "unbrokered", principal: { kind: "user", initiator }, access: unbrokeredAccessOf([]) };
-  return { view: runViewOf(metadataOf(authority), PRESENTER), initiator };
+  return { view: unwrap(runViewOf(metadataOf(authority), PRESENTER)), initiator };
 });
 
-const agentView: RunView = runViewOf(metadataOf({ kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) }), PRESENTER);
+const agentView: RunView = unwrap(runViewOf(metadataOf({ kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) }), PRESENTER));
 
 /** A decide attempt as the service obtains one: `approvalAttemptOf` over a caller the run's owner team admits. */
 const admitted = (request: ApprovalRequest): DecideAttempt => {

@@ -19,7 +19,7 @@
  */
 
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
-import { DAG_INPUT, createTransformNode, dagId, defineDag, err, nodeId, ok, runId, toJson, type CapabilityBroker, type RunId } from "@fuguejs/framework";
+import { DAG_INPUT, EXECUTOR_NODE_ID, createTransformNode, dagId, defineDag, err, nodeId, ok, runId, toJson, type CapabilityBroker, type RunId } from "@fuguejs/framework";
 import { compileDagToMachine, persistDagContext } from "@fuguejs/framework/advanced";
 import { z } from "zod";
 import { createCustodyCipher } from "../../adapters/custody-cipher.js";
@@ -42,7 +42,7 @@ import { parseCustodySeconds } from "../../domain/delegated-custody.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { custodyKeyOf } from "../../domain/port/delegated-custody-store.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
-import { accessOf, originOf } from "../../domain/run-authority.js";
+import { accessOf, originOf, serializeRunAuthority, unbrokeredAccessOf } from "../../domain/run-authority.js";
 import type {
   AdmittedRun,
   CustodyKeyring,
@@ -184,7 +184,6 @@ const createMemoryRedis = () => {
     compareAndDelete: async (key, expected) => ok(live(key) === expected && strings.delete(key)),
     compareAndExpire: (key, expectedValue, expiresInSec) => guarded([{ key, expectedValue }], [{ key, value: expectedValue, opts: { expiresInSec } }]),
     setIfValue: (guardKey, expectedValue, key, value, opts) => guarded([{ key: guardKey, expectedValue }], [{ key, value, opts }]),
-    setIfValues: (guards, key, value, opts) => guarded(guards, [{ key, value, opts }]),
     setAllIfValues: (guards, writes) => guarded(guards, writes),
     setNxIfPresent: async (guardKey, key, value, opts) => {
       if (live(guardKey) === undefined) return ok("not-present" as const);
@@ -321,16 +320,18 @@ const buildWorld = () => {
       },
     },
     clock: Date.now,
-    runAuthority: lifecycle,
+    runAuthority: {
+      lifecycle,
+      verifyReauthorization: async (_bound, identity) => {
+        if (scripted.verifyThrows) throw new Error("verifier defect");
+        verified.push({ identity });
+        return scripted.verify ?? ok(presented(SENTINEL.second));
+      },
+      delegatedAudience: (who): DelegatedAudienceAnswer =>
+        who === agent ? { kind: "audience", audience: agentEntra } : { kind: "agent-unmapped", agentClientId: who },
+    },
     runTtl: durationOfSeconds(RUN_TTL_SEC),
     tenant,
-    verifyReauthorization: async (_bound, identity) => {
-      if (scripted.verifyThrows) throw new Error("verifier defect");
-      verified.push({ identity });
-      return scripted.verify ?? ok(presented(SENTINEL.second));
-    },
-    delegatedAudience: (who): DelegatedAudienceAnswer =>
-      who === agent ? { kind: "audience", audience: agentEntra } : { kind: "agent-unmapped", agentClientId: who },
     logger,
     audit,
   });
@@ -377,6 +378,21 @@ const buildWorld = () => {
   const present = (id: RunId, identity: RunAuthorityIdentity = initiatorIdentity) =>
     service.reauthorizeRun(id, { identity, header: { kind: "present", token: redactSecret(SENTINEL.second) } });
 
+  /**
+   * Rewrite a parked run's stored authority, in place, as one that brokers
+   * no agent: a corrupt or hand-edited record, since no admission or settle
+   * parks a run that delegates nothing.
+   */
+  const strippedOfDelegation = async (id: RunId): Promise<void> => {
+    const key = `fugue:${tenant}:hitl:run:${id}`;
+    const raw = memory.entries(key)[0]?.value;
+    if (raw === undefined) throw new Error("no run record");
+    const unbrokered = serializeRunAuthority({ kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) });
+    const rewritten = JSON.stringify({ ...record(id), authority: unbrokered });
+    const written = await redis.setAllIfValues([{ key, expectedValue: raw }], [{ key, value: rewritten, opts: { expiresInSec: RUN_TTL_SEC } }]);
+    if (!written.ok || !written.value) throw new Error("could not rewrite the run record");
+  };
+
   return {
     memory,
     service,
@@ -399,6 +415,7 @@ const buildWorld = () => {
     custodyAtRest,
     reauthorizationAudits,
     present,
+    strippedOfDelegation,
   };
 };
 
@@ -674,6 +691,59 @@ describe("reauthorizeRun (AD-13)", () => {
     world.scripted.verifyThrows = false;
     expect(await world.present(id)).toEqual(ok(undefined));
     expect(world.statusOf(id)).toBe("reauthorized");
+  });
+
+  test("a parked record holding no delegated authority is an internal invariant breach: unaudited, logged once, nothing verified or written; its status poll refuses it the same way", async () => {
+    const world = buildWorld();
+    const id = await world.parked("reauth-undelegated");
+    await world.strippedOfDelegation(id);
+    const recordBefore = world.record(id);
+    const custodyBefore = world.custodyAtRest(id);
+    const auditsBefore = world.audit.lines.length;
+    const errorsBefore = world.logger.lines.length;
+    world.enqueued.length = 0;
+
+    const answered = await world.present(id);
+
+    expect(answered.ok ? undefined : answered.error.kind).toBe("internal-invariant-violated");
+    expect(world.verified).toEqual([]);
+    expect(world.record(id)).toEqual(recordBefore);
+    expect(world.custodyAtRest(id)).toEqual(custodyBefore);
+    expect(world.enqueued).toEqual([]);
+    expect(world.audit.lines.slice(auditsBefore)).toEqual([]);
+    expect(world.logger.lines.slice(errorsBefore)).toEqual([
+      { msg: "hitl: re-authorization failed before its outcome was decided — not audited", data: { runId: id, error: "internal-invariant-violated" } },
+    ]);
+
+    const polled = await world.service.getRun(id);
+    expect(polled.ok ? undefined : polled.error).toMatchObject({
+      kind: "internal-invariant-violated",
+      message: "a run awaiting re-authorization holds no delegated authority",
+    });
+  });
+
+  test("a woken parked record that brokers no agent settles failed as the broken invariant, never authority-unavailable naming a blank agent client", async () => {
+    const world = buildWorld();
+    const id = await world.parked("park-unbrokered");
+    await world.strippedOfDelegation(id);
+    const errorsBefore = world.logger.lines.length;
+
+    await world.pass(id);
+
+    expect(world.record(id).status).toEqual({
+      kind: "failed",
+      error: {
+        kind: "node-crash",
+        retriability: "non-retriable",
+        nodeId: EXECUTOR_NODE_ID,
+        message: "host invariant violated: a run that brokers no agent was parked awaiting re-authorization",
+      },
+    });
+    expect(world.logger.lines.slice(errorsBefore)).toContainEqual({
+      msg: "hitl: a run that brokers no agent was found parked — settling it failed",
+      data: { runId: id },
+    });
+    expect(world.releases).toContain(id);
   });
 
   test("FR-027: a presentation whose record was evicted after it parked is run-not-awaiting-reauthorization and writes no custody", async () => {

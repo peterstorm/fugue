@@ -4,7 +4,20 @@
 
 ## Status
 
-Accepted
+Accepted; partially superseded by [ADR 0097 — run-bound authority replaces the process-global subject-token side channel](0097-run-bound-authority-replaces-the-process-global-subject-token-side-channel.md) (2026-12-02).
+
+> **Successor pointer.** The decision below is the historical record. Its wording is unchanged; the only edit is that identifiers which no longer exist in the code (deleted files) lost their code formatting, so they no longer read as live references. Read it with these changes.
+>
+> **Superseded:**
+>
+> - **The live broker (host only).** packages/host/src/adapters/keycloak-broker.ts was deleted. The host's broker is the per-run broker that `forRun` on `createCapabilityAuthority` (`packages/host/src/adapters/capability-authority.ts`) builds, closed over the run's bound authority ([ADR 0097](0097-run-bound-authority-replaces-the-process-global-subject-token-side-channel.md)). It never reads `inv.origin` and does not dispatch on the origin's kind: per requirement, the pure `routeRequirement` over the run's admitted access chooses `app`, `delegated`, `pass-through` or `refused-not-admitted`.
+> - **No user token exchange.** No origin is minted through Token Exchange V2 ([ADR 0094](0094-per-capability-authority-mode-no-user-exchange.md)). Every realm mint is `client_credentials` as the agent's own realm client ([ADR 0098](0098-every-realm-mint-requests-entra-exchange-capability-and-the-assertion-is-inspected-before-entra-egress.md)).
+> - **The host broker's `provides`.** It claims every name the run's routing does not route `pass-through`, rather than every well-formed `<provider>:<operation>` name.
+>
+> **Still in force:**
+>
+> - The `CapabilityBroker` port and the pass-through default live in `@fuguejs/framework`; the live broker lives only in the host (FR-206), under the Rule of Three.
+> - The provider-agnostic boundary (FR-204). The framework's `InvocationOrigin` is unchanged ([ADR 0097](0097-run-bound-authority-replaces-the-process-global-subject-token-side-channel.md)).
 
 ## Context
 

@@ -10,6 +10,7 @@ import { match, P } from "ts-pattern";
 import type { DagPhase, DagEvent, DagMachineContextPersisted, HumanGatePayload } from "./types.js";
 import { handleWaveDone } from "./wave-resolution.js";
 import { handleNodeFailed, handleHookCrash } from "./retry-policy.js";
+import { withPartialOutputs } from "./partial-outputs.js";
 import { handleHumanResponse } from "./human-resolution.js";
 import { EXECUTOR_NODE_ID } from "./types.js";
 import type { Confidence } from "../types/confidence.js";
@@ -43,14 +44,13 @@ const asSuspended = (p: HumanGatePayload): Extract<DagPhase, { kind: "suspended"
 /** The phases that execute a wave: the LC-3 rows they share are written once. */
 const WAVE_PHASES = ["running", "retrying", "parked"] as const;
 
-/** Carry the outputs of siblings that completed in a parked wave. Pure. */
-const withPartialOutputs = (
-  ctx: DagMachineContextPersisted,
-  partialOutputs: ReadonlyMap<NodeId, unknown> | undefined,
-): DagMachineContextPersisted =>
-  partialOutputs === undefined || partialOutputs.size === 0
-    ? ctx
-    : { ...ctx, outputs: new Map([...ctx.outputs, ...partialOutputs]) };
+/**
+ * The park episode a `node-parked` event opens from a wave phase: a resumed
+ * `parked` wave that parks again is the next episode; any other wave phase
+ * starts the first. Pure.
+ */
+const nextParkEpisode = (phase: Extract<DagPhase, { kind: (typeof WAVE_PHASES)[number] }>): number =>
+  phase.kind === "parked" ? phase.episode + 1 : 1;
 
 /** Merge new confidence values into the context's accumulated map. Pure. */
 const mergeConfidence = (
@@ -166,7 +166,7 @@ export const dagTransition = (
     // AD-13: park at the node. Completed siblings are carried so a resume
     // does not re-run them; the retry budget is untouched (a park is not a retry).
     .with([{ kind: P.union(...WAVE_PHASES) }, { type: "node-parked" }], ([p, e]) => ({
-      state: { kind: "parked" as const, wave: p.wave, nodeId: e.nodeId, error: e.error },
+      state: { kind: "parked" as const, wave: p.wave, nodeId: e.nodeId, error: e.error, episode: nextParkEpisode(p) },
       context: withPartialOutputs(ctx, e.partialOutputs),
     }))
     .with(

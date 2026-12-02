@@ -118,10 +118,7 @@ const REFUSAL_REASON_OF: EstablishmentRefusalReasonOf = {
   "custody-defect": "defect",
 };
 
-const refusalReasonOf = <K extends EstablishmentFault["kind"]>(kind: K): EstablishmentRefusalReasonOf[K] =>
-  REFUSAL_REASON_OF[kind];
-
-export const runAuthorityRefusalOf: RunAuthorityRefusalOfFn = <F extends EstablishmentFault>(fault: F) => ({
-  kind: "delegation-not-established" as const,
-  reason: refusalReasonOf<F["kind"]>(fault.kind),
-});
+export const runAuthorityRefusalOf: RunAuthorityRefusalOfFn = <F extends EstablishmentFault>(fault: F) => {
+  const kind: F["kind"] = fault.kind;
+  return { kind: "delegation-not-established" as const, reason: REFUSAL_REASON_OF[kind] };
+};

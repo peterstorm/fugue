@@ -80,6 +80,7 @@ const VALID_PHASES: Record<DagPhase["kind"], DagPhase> = {
       agentClientId: "agent-park",
       cause: { kind: "reauthorization-required", reason: "refused" },
     },
+    episode: 1,
   },
   succeeded: { kind: "succeeded", output: null },
   failed: { kind: "failed", error: { kind: "aborted", reason: "test" } },
@@ -281,7 +282,7 @@ describe("makeRunStoreJobLike", () => {
     expect(reread.data).toEqual(parked);
   });
 
-  it("REJECTS a parked phase whose wave, node id or error is invalid", () => {
+  it("REJECTS a parked phase whose wave, node id, error or episode is invalid", () => {
     const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
     const invalidStates: readonly unknown[] = [
       { ...VALID_PHASES.parked, wave: -1 },
@@ -289,6 +290,9 @@ describe("makeRunStoreJobLike", () => {
       { ...VALID_PHASES.parked, nodeId: "not a node id" },
       { ...VALID_PHASES.parked, error: { kind: "totally-bogus" } },
       { ...VALID_PHASES.parked, error: undefined },
+      { ...VALID_PHASES.parked, episode: 0 },
+      { ...VALID_PHASES.parked, episode: 1.5 },
+      { ...VALID_PHASES.parked, episode: undefined },
     ];
 
     for (const state of invalidStates) {
@@ -391,6 +395,39 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
     await jobLike.updateData(envelope("succeeded"));
 
     expect(envelopes.map((e) => e.approvals)).toEqual([recorded, recorded]);
+  });
+
+  it("AS-043: an event appended between the consumed decision and its checkpoint write does not drop the staged record", async () => {
+    // The kernel today appends exactly one event before each updateData, but
+    // nothing in the JobLike contract says so: an event that lands between the
+    // human-responded event and the write that persists it must not discard
+    // the consumed decision's ApprovalRecord.
+    const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
+    const jobLike = await startJob(expectJob(jobOver(port, initial, delivering(GATE.nodeId, TEAMS_DECISION))));
+
+    await jobLike.appendEvent(RESPONDED, "k1");
+    await jobLike.appendEvent({ type: "node-started", nodeId: "next" }, "k2");
+    await jobLike.updateData(envelope("running"));
+
+    expect(envelopes.map((e) => e.approvals)).toEqual([[approvalRecordOf(GATE.nodeId, TEAMS_DECISION)]]);
+  });
+
+  it("AS-043: two gates consumed before one checkpoint write are both recorded, in the order consumed", async () => {
+    const second = "review-2" as NodeId;
+    const delivered = createDeliveredDecisions();
+    delivered.deliver(GATE.nodeId, TEAMS_DECISION);
+    delivered.deliver(second, { ...TEAMS_DECISION, action: { kind: "reject", reason: "no" } });
+    const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
+    const jobLike = await startJob(expectJob(jobOver(port, initial, delivered)));
+
+    await jobLike.appendEvent(RESPONDED, "k1");
+    await jobLike.appendEvent({ ...RESPONDED, nodeId: second }, "k2");
+    await jobLike.updateData(envelope("running"));
+
+    expect(envelopes.map((e) => e.approvals)).toEqual([[
+      approvalRecordOf(GATE.nodeId, TEAMS_DECISION),
+      approvalRecordOf(second, { ...TEAMS_DECISION, action: { kind: "reject", reason: "no" } }),
+    ]]);
   });
 
   it("AS-043: an event that consumed no decision writes the stored approvals as they were", async () => {

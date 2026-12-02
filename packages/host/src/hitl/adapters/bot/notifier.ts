@@ -18,75 +18,33 @@
 
 import { err, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
-import { match } from "ts-pattern";
-import type { DelegatedAudienceAnswer } from "../../../domain/delegated-custody-contract.js";
 import type { HostError } from "../../../domain/host-error.js";
 import type { HumanReviewNotifierPort } from "../../ports.js";
 import type { ReauthorizationNotice, ReviewNotification, RunNotification } from "../../types.js";
-import { describeActingPrincipal } from "../../decision.js";
+import { ADAPTIVE_CARD_CONTENT_TYPE, adaptiveCard, notificationContentOf } from "../notification-content.js";
 import { buildReviewCard } from "./card.js";
 import type { ConversationStorePort, BotConnectorPort } from "./ports.js";
 
-/**
- * The proactive review message: the interactive review card, with the
- * principal the gated step acts as stated in the message text above it
- * (FR-028), so the approver reads what their approval authorizes.
- */
-export const buildReviewMessage = (n: ReviewNotification): unknown => ({
+/** A proactive message: the notification's summary line above its card. */
+const proactiveMessage = (summary: string, card: unknown): unknown => ({
   type: "message",
-  text: describeActingPrincipal(n.executesAs),
-  attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content: buildReviewCard(n) }],
+  text: summary,
+  attachments: [{ contentType: ADAPTIVE_CARD_CONTENT_TYPE, content: card }],
 });
 
-/** Whom the initiator's delegated token must be issued to, or why the host names no audience. */
-const describeAudience = (answer: DelegatedAudienceAnswer): string =>
-  match(answer)
-    .with({ kind: "audience" }, ({ audience }) => `a delegated token issued to \`${audience}\``)
-    .with({ kind: "delegation-unconfigured" }, () => "a delegated token (delegation is not configured on this host)")
-    .with({ kind: "agent-unmapped" }, ({ agentClientId }) => `a delegated token (agent \`${agentClientId}\` has no delegated audience)`)
-    .exhaustive();
-
 /**
- * The re-authorization notice's content (AD-13, FR-017), shared by both
- * transports: the run, the node and capability it parked at and why, what to
- * present (audience and header) where (the endpoint), and until when, as an
- * ISO instant and epoch milliseconds. It names no credential.
+ * The proactive review message: the interactive review card, which states the
+ * principal the gated step acts as (FR-028), with that principal also as the
+ * message text above it, so the approver reads what their approval authorizes.
  */
-export const reauthorizationNoticeBody = (n: ReauthorizationNotice): readonly unknown[] => {
-  const { status, view } = n;
-  return [
-    { type: "TextBlock", size: "Large", weight: "Bolder", text: "Re-authorization required" },
-    { type: "TextBlock", isSubtle: true, wrap: true, text: `DAG \`${n.dagId}\` · node \`${status.nodeId}\` · run \`${n.runId}\`` },
-    {
-      type: "TextBlock",
-      wrap: true,
-      text: `The run is parked: capability \`${status.capability}\` needs its initiator's delegated credential (${status.reason}).`,
-    },
-    {
-      type: "TextBlock",
-      wrap: true,
-      text: `The initiator presents ${describeAudience(view.audience)} in the \`${view.header}\` header to POST \`${view.endpoint}\`.`,
-    },
-    { type: "TextBlock", wrap: true, text: `Until ${new Date(view.until).toISOString()} (${view.until} ms); past it the run fails.` },
-  ];
-};
+export const buildReviewMessage = (n: ReviewNotification): unknown =>
+  proactiveMessage(notificationContentOf(n).summary, buildReviewCard(n));
 
 /** The proactive re-authorization message: the notice as a card, no buttons (the presentation is the initiator's own call). */
-export const buildReauthorizationMessage = (n: ReauthorizationNotice): unknown => ({
-  type: "message",
-  text: `Run ${n.runId} is awaiting re-authorization at node ${n.status.nodeId}.`,
-  attachments: [
-    {
-      contentType: "application/vnd.microsoft.card.adaptive",
-      content: {
-        $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
-        type: "AdaptiveCard",
-        version: "1.4",
-        body: reauthorizationNoticeBody(n),
-      },
-    },
-  ],
-});
+export const buildReauthorizationMessage = (n: ReauthorizationNotice): unknown => {
+  const { summary, body } = notificationContentOf(n);
+  return proactiveMessage(summary, adaptiveCard(body));
+};
 
 /** The proactive message for any notification: a review card, or a re-authorization notice. */
 export const buildRunMessage = (n: RunNotification): unknown =>

@@ -193,38 +193,21 @@ export type ApprovalRecord = ApprovalChannel & {
   readonly decidedAtMs: EpochMs;
 };
 
-/** The principal a run acts as: `executesAsOf`'s result, computed once per view by the service's `runViewOf`. */
+/** The principal a run acts as: `executesAsOf`'s result, computed by the run view core's `actingPrincipalOf`. */
 export type ActingPrincipal = ExecutesAs | { readonly kind: "unbrokered" };
 
-declare const runViewBrand: unique symbol;
-/**
- * A run as the service shows it: its record and the principal it acts as
- * (AD-9), and, for a run parked awaiting re-authorization, the awaiting view
- * `GET /runs/:runId` shows: what to present and until when (AD-13, AS-034).
- * `until` is the run deadline, open or closed; a parked record with no
- * delegated authority has no run deadline, so its view is closed and its
- * `until` is the record's `updatedAtMs`. A union over `record.status`, so the
- * node and reason live once, in the status; the awaiting arm adds only the
- * view.
- * Branded: only the service's `runViewOf` issues one, so its `executesAs` is
- * always `executesAsOf(record.authority)` and its view the owner's.
- */
-export type RunView = (
-  | Readonly<{ executesAs: ActingPrincipal; record: RunMetadata & { readonly status: Exclude<RunStatus, AwaitingReauthorizationStatus> } }>
-  | Readonly<{ executesAs: ActingPrincipal; record: RunMetadata & { readonly status: AwaitingReauthorizationStatus }; reauthorization: ReauthorizationView }>
-) & {
-  readonly [runViewBrand]: "RunView";
-};
+/** A run as the service shows it; declared, branded and issued by the run view core (run-view.ts). */
+export type { RunView } from "./run-view.js";
 
 /**
  * What a reviewer is shown when a run parks at a human gate. The notifier
  * adapter (Teams webhook / Bot Framework / …) turns this into a message; the
- * `runId`/`nodeId` are what an approval posts back to resume the run. Its
- * `kind` is optional so the review hook's notification needs no tag; a
- * `RunNotification` without the re-authorization tag is a review.
+ * `runId`/`nodeId` are what an approval posts back to resume the run. Tagged
+ * `review`, so a `RunNotification` is a discriminated union every consumer
+ * can match exhaustively on `kind`.
  */
 export interface ReviewNotification {
-  readonly kind?: "review";
+  readonly kind: "review";
   readonly runId: RunId;
   readonly dagId: DagId;
   /** Immutable run owner; notification routing must never re-resolve live registry ownership. */

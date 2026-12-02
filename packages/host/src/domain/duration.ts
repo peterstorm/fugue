@@ -20,7 +20,8 @@ import type {
   RemainingUntilFn,
 } from "./run-authority-contract.js";
 
-const MS_PER_SECOND = 1000;
+/** The identity subsystem's one ms-per-second factor, for conversions that cannot go through a builder here. */
+export const MS_PER_SECOND = 1000;
 
 /** The brands' shared invariant: finite and ≥ 0, else a defect named after its builder. */
 const finiteNonNegative = (builder: string, value: number): number => {

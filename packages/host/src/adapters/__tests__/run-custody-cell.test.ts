@@ -1,8 +1,9 @@
 /**
  * Tests for the run's custody cell (adapters/run-custody-cell.ts): the
  * stateless sequencer that performs, in order, exactly the effects the pure
- * redeem protocol (beginRedeem, decideRedeemStep) names, over the in-memory
- * custody store fake, the real AES-256-GCM custody cipher, and plain fakes of
+ * redeem protocol (beginRedeem, decideRedeemStep) names, over the production
+ * Redis custody store on the shared in-memory Redis, the real AES-256-GCM
+ * custody cipher, and plain fakes of
  * the realm mint and the Entra agent authority.
  *
  * - the cell's effects and its answer are exactly the decision's, for every
@@ -30,6 +31,9 @@ import * as fc from "fast-check";
 import { err, ok, runId as runIdOf, type Result } from "@fuguejs/framework";
 import { createRunCustodyCell } from "../run-custody-cell.js";
 import { createCustodyCipher } from "../custody-cipher.js";
+import { createRedisDelegatedCustodyStore } from "../delegated-custody-store-redis.js";
+import { custodyKeyringOf } from "./fixtures/custody-keyring.js";
+import { createMemoryRedis } from "./fixtures/memory-redis.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import type {
   AcquiredCredential,
@@ -67,13 +71,11 @@ import type {
   RunCustodyCellDeps,
 } from "../../domain/delegated-custody-contract.js";
 import { durationOfMs, epochMsOf } from "../../domain/duration.js";
-import { internalInvariantViolated, redisUnavailable } from "../../domain/host-error.js";
-import { custodyKeyOf, establishmentOf, readCustody, revocationOf } from "../../domain/port/delegated-custody-store.js";
+import { redisUnavailable } from "../../domain/host-error.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
 import type {
   AdmittedCapability,
   BoundAuthority,
-  CustodyKeyring,
   DelegatingAccess,
   EntraClientId,
   EntraObjectId,
@@ -125,9 +127,6 @@ const boundOf = (id = "run-0001"): BoundAuthority<UserDelegatedAuthority> =>
 
 const EXPIRY = T0 + HOUR_MS;
 
-const keyringOf = (kid: string): CustodyKeyring =>
-  ({ active: kid, keys: new Map([[kid, crypto.getRandomValues(new Uint8Array(32))]]) }) as unknown as CustodyKeyring;
-
 const IDENTITY = {
   model: "app-registration",
   tenant: "00000000-0000-4000-8000-0000000071d0" as EntraTenantId,
@@ -171,48 +170,14 @@ type CustodyStoreFake = DelegatedCustodyStore & {
 };
 
 /**
- * An in-memory DelegatedCustodyStore over the port's shared half (key, bytes,
- * read and writes from domain/port/delegated-custody-store.ts, the functions
- * the Redis store and the src/__tests__ fixture use); the adapters' import
- * boundary keeps that fixture out of reach. Ciphertext only; expiry judged by
- * `now`, as Redis judges by its server clock.
+ * The production Redis custody store over the shared in-memory Redis
+ * (fixtures/memory-redis.ts): ciphertext only, expiry judged by `now`, as
+ * Redis judges by its server clock. No hand-written store semantics to drift.
  */
 const createCustodyStoreFake = (now: () => EpochMs): CustodyStoreFake => {
-  const entries = new Map<string, { readonly value: string; readonly expiresAtMs: number }>();
-  const liveValue = (key: string): string | undefined => {
-    const entry = entries.get(key);
-    if (entry !== undefined && now() < entry.expiresAtMs) return entry.value;
-    entries.delete(key);
-    return undefined;
-  };
-  return {
-    put: async (held, nowMs) => {
-      const write = establishmentOf(TENANT, held, nowMs);
-      if (!write.ok) return write;
-      if (liveValue(write.value.key) !== undefined) return err(internalInvariantViolated("custody already established", {}));
-      entries.set(write.value.key, { value: write.value.value, expiresAtMs: now() + write.value.expiresInSec * 1000 });
-      return ok(undefined);
-    },
-    revoke: async (read, nowMs) => {
-      const write = revocationOf(TENANT, read, nowMs);
-      if (!write.ok) return ok(write.error);
-      if (liveValue(write.value.key) !== write.value.expected) return ok("not-current");
-      entries.set(write.value.key, { value: write.value.value, expiresAtMs: now() + write.value.expiresInMs });
-      return ok("revoked");
-    },
-    get: async (binding) => readCustody(binding, liveValue(custodyKeyOf(TENANT, binding.runId))),
-    delete: async (runId) => {
-      entries.delete(custodyKeyOf(TENANT, runId));
-      return ok(undefined);
-    },
-    atRest: () =>
-      new Map(
-        [...entries.keys()].flatMap((key) => {
-          const value = liveValue(key);
-          return value === undefined ? [] : [[key, value] as const];
-        }),
-      ),
-  };
+  const memory = createMemoryRedis({ now });
+  // The Redis holds this store's keys alone: every live key is a custody record.
+  return { ...createRedisDelegatedCustodyStore(memory.port, TENANT), atRest: () => memory.entries("") };
 };
 
 // ── The world: every effect the cell performs, recorded in order ─────────────
@@ -266,7 +231,7 @@ const createWorld = async (options: WorldOptions = {}): Promise<World> => {
   const bound = boundOf();
   const binding = custodyBindingOf(bound);
   const store = createCustodyStoreFake(now);
-  const sealing = createCustodyCipher(keyringOf("k1"));
+  const sealing = createCustodyCipher(custodyKeyringOf("k1"));
 
   const putSealed = async (refresh: string): Promise<void> => {
     const sealed = await sealing.seal(binding, redactSecret(refresh));
@@ -282,7 +247,7 @@ const createWorld = async (options: WorldOptions = {}): Promise<World> => {
     expect(unwrap(await store.revoke(read, now()))).toBe("revoked");
   }
 
-  const opening = options.cellKid === undefined ? sealing : createCustodyCipher(keyringOf(options.cellKid));
+  const opening = options.cellKid === undefined ? sealing : createCustodyCipher(custodyKeyringOf(options.cellKid));
   const effects: Effect[] = [];
   const reads: CustodyBinding[] = [];
   const mintCalls: World["mintCalls"] = [];

@@ -30,20 +30,21 @@ import type {
   EntraIdentityRef,
   FederatedAssertion,
 } from "../domain/capability-authority-contract.js";
-import type { EntraDirectory, TokenEndpointTransport } from "../domain/run-authority-contract.js";
+import type { EntraDirectory } from "../domain/run-authority-contract.js";
 import {
   requestClientCredentials,
   requestOnBehalfOf,
   requestRefresh,
   type EntraClient,
+  type EntraTokenEndpoint,
 } from "./entra-token-endpoint.js";
 
 export type AgentIdAuthorityDeps = {
   readonly directory: Extract<EntraDirectory, { readonly model: "agent-id" }>;
-  readonly http: TokenEndpointTransport;
+  readonly endpoint: EntraTokenEndpoint;
 };
 
-export const createAgentIdAuthority = ({ directory, http }: AgentIdAuthorityDeps): EntraAgentAuthority => {
+export const createAgentIdAuthority = ({ directory, endpoint }: AgentIdAuthorityDeps): EntraAgentAuthority => {
   /**
    * Step 1, the blueprint exchanging the realm assertion for the agent
    * identity's T1, then step 2, `grant` as the agent identity authenticating
@@ -56,7 +57,7 @@ export const createAgentIdAuthority = ({ directory, http }: AgentIdAuthorityDeps
     grant: (client: EntraClient) => Promise<Result<T, E>>,
   ): Promise<Result<T, E | AppAcquisitionFault>> => {
     const t1 = await requestClientCredentials(
-      http,
+      endpoint,
       {
         kind: "blueprint-exchange",
         tenant: directory.tenant,
@@ -72,11 +73,11 @@ export const createAgentIdAuthority = ({ directory, http }: AgentIdAuthorityDeps
   return {
     acquireApp: (identity, assertion, resource, signal) =>
       asAgentIdentity(identity, assertion, signal, (client) =>
-        requestClientCredentials(http, { kind: "resource", client, resource }, signal),
+        requestClientCredentials(endpoint, { kind: "resource", client, resource }, signal),
       ),
     establishDelegation: (identity, assertion, user, resource, signal) =>
-      asAgentIdentity(identity, assertion, signal, (client) => requestOnBehalfOf(http, client, user, resource, signal)),
+      asAgentIdentity(identity, assertion, signal, (client) => requestOnBehalfOf(endpoint, client, user, resource, signal)),
     redeemDelegation: (identity, assertion, refresh, resource, signal) =>
-      asAgentIdentity(identity, assertion, signal, (client) => requestRefresh(http, client, refresh, resource, signal)),
+      asAgentIdentity(identity, assertion, signal, (client) => requestRefresh(endpoint, client, refresh, resource, signal)),
   };
 };

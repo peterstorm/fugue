@@ -38,6 +38,10 @@ import {
 } from "../adapters/node-context-factory.js";
 import { unbrokeredAccessOf } from "../domain/run-authority.js";
 import type { EntraObjectId, EntraPrincipal, EntraTenantId, RealmSubject, RunAuthority } from "../domain/run-authority-contract.js";
+// The wiring tests are authority-agnostic: the context hands whatever authority
+// it is given through untouched, so they run under the admin's run on an
+// unbrokered host.
+import { UNBROKERED_AUTHORITY } from "./fixtures/run-authority-fakes.js";
 import { createFileSpendLedger } from "../adapters/spend-ledger-file.js";
 import { applyRedisSpendAppend } from "./fixtures/redis-spend-fake.js";
 import { collectLogs } from "../adapters/__tests__/fixtures/log-capture.js";
@@ -59,12 +63,6 @@ declare module "@fuguejs/framework" {
     augmentedLlm: AugmentedLlmClient;
   }
 }
-
-/** Build a `TenantId` for a test from a known-good literal via the canonical constructor. */
-// The wiring tests are authority-agnostic: the context hands whatever authority
-// it is given through untouched, so they run under the admin's run on an
-// unbrokered host.
-const ADMIN_AUTHORITY: RunAuthority = { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) };
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -209,7 +207,7 @@ const createTestContext = (opts: TestContextOptions = {}) =>
     opts.dag ?? makeDag(),
     opts.run ?? testRunId,
     opts.signal ?? new AbortController().signal,
-    opts.authority ?? ADMIN_AUTHORITY,
+    opts.authority ?? UNBROKERED_AUTHORITY,
   );
 
 /**
@@ -886,7 +884,7 @@ describe("createNodeContextForDag — fail-closed tenant derivation (AD-4 / US2 
       evilTeamDag,
       testRunId,
       new AbortController().signal,
-      ADMIN_AUTHORITY,
+      UNBROKERED_AUTHORITY,
     );
     await expect(promise).rejects.toThrow(/invalid owning team/i);
   });
@@ -918,7 +916,7 @@ describe("createNodeContextForDag — routed-tenant key namespacing (ADR-0067 / 
       dag,
       testRunId,
       new AbortController().signal,
-      ADMIN_AUTHORITY,
+      UNBROKERED_AUTHORITY,
       { routedTenant: routed },
     );
 
@@ -939,7 +937,7 @@ describe("createNodeContextForDag — routed-tenant key namespacing (ADR-0067 / 
       dag,
       testRunId,
       new AbortController().signal,
-      ADMIN_AUTHORITY,
+      UNBROKERED_AUTHORITY,
     );
 
     await ctx.cache.set("k", { v: 1 });
@@ -963,7 +961,7 @@ describe("createNodeContextForDag — static client wiring (SC-005)", () => {
       makeDag(),
       testRunId,
       new AbortController().signal,
-      ADMIN_AUTHORITY,
+      UNBROKERED_AUTHORITY,
     );
 
     // `extractClients([httpHandle]).http === httpHandle.client` — the factory
@@ -1137,7 +1135,7 @@ describe("createNodeContextForDag — one authority across main/judge/custom LLM
       makeDag({ llmBudgetTokens: 45 }),
       testRunId,
       new AbortController().signal,
-      ADMIN_AUTHORITY,
+      UNBROKERED_AUTHORITY,
     );
     if (ctx.llm === null || ctx.judgeLlm === null || ctx.budget === null) {
       throw new Error("expected all built-in clients");
@@ -1315,7 +1313,7 @@ describe("createNodeContextForDag — one authority across main/judge/custom LLM
         dag,
         testRunId,
         new AbortController().signal,
-        ADMIN_AUTHORITY,
+        UNBROKERED_AUTHORITY,
       );
       if (first.ctx.llm === null || first.ctx.judgeLlm === null) throw new Error("expected LLMs");
       expect((await first.ctx.llm.sendStructured(structuredReq())).ok).toBe(true);
@@ -1328,7 +1326,7 @@ describe("createNodeContextForDag — one authority across main/judge/custom LLM
         dag,
         testRunId,
         new AbortController().signal,
-        ADMIN_AUTHORITY,
+        UNBROKERED_AUTHORITY,
       );
       if (resumed.ctx.llm === null || resumed.ctx.budget === null) throw new Error("expected context");
       expect(resumed.ctx.budget.spent().tokens).toBe(30);
@@ -1346,7 +1344,7 @@ describe("createNodeContextForDag — one authority across main/judge/custom LLM
       makeDag(),
       testRunId,
       new AbortController().signal,
-      ADMIN_AUTHORITY,
+      UNBROKERED_AUTHORITY,
     );
     if (ctx.llm === null || ctx.budget === null) throw new Error("expected metered context");
     expect(ctx.budget.remaining()).toEqual({ kind: "unbudgeted" });
@@ -1371,7 +1369,7 @@ const USER_AUTHORITY: RunAuthority = {
 };
 
 describe("createNodeContextForDag — the run's authority, handed through by identity (AS-039)", () => {
-  for (const [name, authority] of [["the admin's agent-principal", ADMIN_AUTHORITY], ["a realm user's", USER_AUTHORITY]] as const) {
+  for (const [name, authority] of [["the admin's agent-principal", UNBROKERED_AUTHORITY], ["a realm user's", USER_AUTHORITY]] as const) {
     it(`AS-039: ${name} authority reaches the context as the very same value`, async () => {
       const built = await createTestContext({ authority });
       expect(built.authority).toBe(authority);
@@ -1430,7 +1428,7 @@ describe("createNodeContextForDag — spend survives a park/resume (FR-B-006)", 
 
   const sliceFor = async (shared: SharedInfra, dag: RegisteredDag) => {
     const { ctx } = await createNodeContextForDag(
-      shared, dag, testRunId, new AbortController().signal, ADMIN_AUTHORITY,
+      shared, dag, testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
     );
     if (ctx.llm === null) throw new Error("expected wired llm");
     return ctx.llm;
@@ -1677,7 +1675,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
     const shared = sharedWithRedis(llm, ledgerIncapable, captured.logger);
 
     await createNodeContextForDag(
-      shared, makeDag(), testRunId, new AbortController().signal, ADMIN_AUTHORITY,
+      shared, makeDag(), testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
     );
 
     const line = captured.logs.find((l) => l.msg.includes("Spend ledger is NOT durable"));
@@ -1709,7 +1707,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       };
 
       const { ctx } = await createNodeContextForDag(
-        shared, makeDag(), testRunId, new AbortController().signal, ADMIN_AUTHORITY,
+        shared, makeDag(), testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
       );
       if (ctx.llm === null) throw new Error("expected wired llm");
       expect((await ctx.llm.sendStructured(structuredReq())).ok).toBe(true);
@@ -1740,7 +1738,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
     const shared = sharedWithRedis(llm, capable.redis, captured.logger);
 
     const { ctx } = await createNodeContextForDag(
-      shared, makeDag(), testRunId, new AbortController().signal, ADMIN_AUTHORITY,
+      shared, makeDag(), testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
     );
     if (ctx.llm === null) throw new Error("expected wired llm");
     await ctx.llm.sendStructured(structuredReq());
@@ -1773,7 +1771,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       makeDag({ checkpointTtlMs: 9_000 }),
       testRunId,
       new AbortController().signal,
-      ADMIN_AUTHORITY,
+      UNBROKERED_AUTHORITY,
       { resumableRunTtlSec: 60 },
     );
     if (ctx.checkpointWriter === null || ctx.llm === null) throw new Error("expected wired writer and LLM");
@@ -1810,7 +1808,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       makeDag({ checkpointTtlMs: 9_000 }),
       testRunId,
       new AbortController().signal,
-      ADMIN_AUTHORITY,
+      UNBROKERED_AUTHORITY,
       { resumableRunTtlSec: 60 },
     );
     if (ctx.llm === null || ctx.checkpointWriter === null) {
@@ -1842,7 +1840,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       makeDag({ checkpointTtlMs: 90_000 }),
       testRunId,
       new AbortController().signal,
-      ADMIN_AUTHORITY,
+      UNBROKERED_AUTHORITY,
       { resumableRunTtlSec: 30 },
     );
     if (ctx.llm === null || ctx.checkpointWriter === null) {
@@ -1870,7 +1868,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       makeDag({ checkpointTtlMs: 45_000 }),
       testRunId,
       new AbortController().signal,
-      ADMIN_AUTHORITY,
+      UNBROKERED_AUTHORITY,
       // resumableRunTtlSec omitted entirely — the `?? checkpointTtlSec` arm.
     );
     if (ctx.llm === null || ctx.checkpointWriter === null) {
@@ -1897,7 +1895,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       makeDag(),
       testRunId,
       new AbortController().signal,
-      ADMIN_AUTHORITY,
+      UNBROKERED_AUTHORITY,
       { resumableRunTtlSec: 60 },
     );
     if (ctx.checkpointWriter === null) throw new Error("expected checkpoint writer");
@@ -1920,7 +1918,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
 
     const slice = async () => {
       const { ctx } = await createNodeContextForDag(
-        shared, dag, testRunId, new AbortController().signal, ADMIN_AUTHORITY,
+        shared, dag, testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
       );
       if (ctx.llm === null) throw new Error("expected wired llm");
       return ctx.llm;
@@ -1961,7 +1959,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
 
     const { ctx } = await createNodeContextForDag(
       shared, makeDag({ checkpointTtlMs: 9_000 }), testRunId,
-      new AbortController().signal, ADMIN_AUTHORITY,
+      new AbortController().signal, UNBROKERED_AUTHORITY,
       { resumableRunTtlSec: 60 },
     );
     if (ctx.checkpointWriter === null) throw new Error("expected checkpoint writer");
@@ -1983,7 +1981,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
 
     const { ctx } = await createNodeContextForDag(
       shared, makeDag({ checkpointTtlMs: 9_000 }), testRunId,
-      new AbortController().signal, ADMIN_AUTHORITY,
+      new AbortController().signal, UNBROKERED_AUTHORITY,
       { resumableRunTtlSec: 60 },
     );
     if (ctx.checkpointWriter === null) throw new Error("expected checkpoint writer");
@@ -2009,7 +2007,7 @@ describe("createNodeContextForDag — prompt precedence", () => {
 
   const promptsOf = async (dag: RegisteredDag, shared: SharedInfra) => {
     const { ctx } = await createNodeContextForDag(
-      shared, dag, testRunId, new AbortController().signal, ADMIN_AUTHORITY,
+      shared, dag, testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
     );
     if (ctx.prompts === null) throw new Error("expected a prompt accessor");
     return ctx.prompts;

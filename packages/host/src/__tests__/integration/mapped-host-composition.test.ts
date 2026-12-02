@@ -18,31 +18,26 @@ import { createRedisConnectivity } from "../../adapters/redis-connectivity.js";
 import type { NodeContextForDag } from "../../domain/run-context.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import type {
-  AdmittedRun,
   BrokeredRunAuthority,
   EntraObjectId,
   EntraTenantId,
   IdentityTransports,
   RealmSubject,
-  RunAuthority,
 } from "../../domain/run-authority-contract.js";
-import { accessOf, originOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
+import { accessOf, originOf } from "../../domain/run-authority.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
-import { createRunAuthorityLifecycle } from "../../adapters/run-authority-lifecycle.js";
 import { composeRunAuthorityWiring } from "../../adapters/run-authority-wiring.js";
 import { buildCacheKey, buildCheckpointKey, buildCheckpointNodesKey, buildSpendKey } from "../../domain/cache-keys.js";
-import { parseHostConfig } from "../../domain/config.js";
-import type { RegisteredDag } from "../../domain/registry.js";
+import { parseHostConfig, type HostConfig } from "../../domain/config.js";
+import { freeze, type RegisteredDag } from "../../domain/registry.js";
 import { composeHitlRunService, createDagExecutor, syncRunOptions } from "../../adapters/run-composition.js";
 import { createInMemoryRedis } from "../acceptance/support/identity-fakes.js";
 import { fakeGit, fakeInfra, fakeLoader, fakeRedis, makeConfig, testLogger } from "../fixtures/host-boot-fakes.js";
 import { createHost, type HostDeps } from "../../host.js";
 import { CAPABILITY_CATALOG, loadCapabilityCatalog } from "../../domain/capability-catalog.js";
-import type { HostConfig } from "../../domain/config.js";
-import { booting } from "../../domain/host-state.js";
-import type { HostState } from "../../domain/host-state.js";
-import { freeze } from "../../domain/registry.js";
+import { booting, type HostState } from "../../domain/host-state.js";
 import { mappedTestTenant, mappedHostInfra, registeredMapDag, RUN_RETENTION_SEC, CHECKPOINT_TTL_SEC } from "../fixtures/mapped-host.js";
+import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY as UNBROKERED } from "../fixtures/run-authority-fakes.js";
 
 interface MappedReader { readonly read: (n: number) => Promise<number> }
 interface MappedLlm extends LlmClient { readonly critique: LlmClient["sendStructured"] }
@@ -64,9 +59,6 @@ const outerOf = (child: DagDef) => defineDag({
   id: "mapped-root", nodes: { fan: fanOf(child) }, edges: [{ from: DAG_INPUT, to: "fan" }], outputNodeId: "fan",
 });
 // ── The run's authority: the lifecycle decides it, the context hands it through ──
-
-/** The admin's run on an unbrokered host. */
-const UNBROKERED: RunAuthority = { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) };
 
 const ROOT_AGENT = "host-root-agent" as AgentClientId;
 const APP_ACCESS = (() => {
@@ -100,27 +92,10 @@ const UNREACHED_TRANSPORTS: IdentityTransports = (() => {
 })();
 
 /** The real lifecycle of an unbrokered host: a decided plan never establishes, and nothing is brokered. */
-const UNBROKERED_OWNER = createRunAuthorityLifecycle({
-  establish: async () => {
-    throw new Error("a decided plan never establishes");
-  },
-  reestablish: async () => {
-    throw new Error("an unbrokered run never re-establishes");
-  },
-  brokering: { kind: "unbrokered" },
-  capabilityAuthority: {
-    forRun: () => {
-      throw new Error("an unbrokered run has no capability authority");
-    },
-  },
-  custody: { delete: async () => ok(undefined) },
-  logger: { info: () => {}, warn: () => {}, error: () => {} },
-  now: () => epochMsOf(Date.now()),
-});
+const UNBROKERED_OWNER = lifecycleFake();
 
-/** Test-only: the admin's admission of `registered` on an unbrokered host, as admitRunAuthority answers it. */
-const admittedUnbrokered = (registered: RegisteredDag): AdmittedRun =>
-  ({ runId: runId(crypto.randomUUID()), dagId: registered.id, ownerTeam: registered.team, plan: UNBROKERED }) as unknown as AdmittedRun;
+/** The admin's admission of `registered` on an unbrokered host under a fresh run id, as admitRunAuthority answers it. */
+const admittedUnbrokered = (registered: Pick<RegisteredDag, "id" | "team">) => admittedOf(registered, runId(crypto.randomUUID()));
 
 const live = async (test: (resources: {
   readonly infra: ReturnType<typeof mappedHostInfra>;
@@ -582,7 +557,7 @@ describe("HITL run composition — composeHitlRunService resolves DAGs through t
     hostState = { phase: "ready", registry: freeze([registered], gitSha("abc1234"), Date.now()), lastSyncAt: Date.now(), lastSyncSha: gitSha("abc1234") };
     const admitted = admittedUnbrokered(registered);
     expect(await service.startRun(admitted, width(2))).toEqual(ok({ runId: admitted.runId }));
-    const unregistered = { ...admittedUnbrokered(registered), dagId: dagId("never-registered") } as AdmittedRun;
+    const unregistered = admittedUnbrokered({ id: dagId("never-registered"), team: registered.team });
     expect(await service.startRun(unregistered, width(2)))
       .toMatchObject({ ok: false, error: { kind: "dag-not-found", dagId: "never-registered" } });
   });

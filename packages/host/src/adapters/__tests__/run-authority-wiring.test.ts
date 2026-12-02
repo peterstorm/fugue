@@ -32,7 +32,6 @@ import { parseHostConfig } from "../../domain/config.js";
 import { openDelegationWindow } from "../../domain/delegated-custody.js";
 import { durationOfMs, durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { jwksUriFor } from "../../domain/entra-user-token.js";
-import type { HostError } from "../../domain/host-error.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
 import type { RegisteredDag } from "../../domain/registry.js";
 import { boundAuthorityOf, requirementsOf } from "../../domain/run-authority.js";
@@ -50,8 +49,9 @@ import type {
   UserDelegatedAuthority,
 } from "../../domain/run-authority-contract.js";
 import { tenantId } from "../../domain/tenant-id.js";
-import type { LogPort, RedisPort } from "../../ports.js";
+import type { LogPort } from "../../ports.js";
 import { composeRunAuthorityWiring, type RunAuthorityWiring } from "../run-authority-wiring.js";
+import { createMemoryRedis, type MemoryRedis } from "./fixtures/memory-redis.js";
 
 // ── The deployment ───────────────────────────────────────────────────────────
 
@@ -227,54 +227,6 @@ const recordingTransports = (signer: Signer): { readonly transports: IdentityTra
   };
 };
 
-// ── The storage edge: an in-memory Redis counting its writes ─────────────────
-
-type MemoryRedis = { readonly port: RedisPort; readonly keys: () => readonly string[]; readonly value: (key: string) => string | undefined; readonly writes: () => number };
-
-const memoryRedis = (): MemoryRedis => {
-  const store = new Map<string, string>();
-  let writes = 0;
-  const put = (key: string, value: string): Result<true, HostError> => {
-    writes += 1;
-    store.set(key, value);
-    return ok(true);
-  };
-  const guarded = async (live: boolean, key: string, value: string) => (live ? put(key, value) : ok(false));
-  return {
-    keys: () => [...store.keys()],
-    value: (key) => store.get(key),
-    writes: () => writes,
-    port: {
-      get: async (key) => ok(store.get(key) ?? null),
-      set: async (key, value) => {
-        put(key, value);
-        return ok("OK");
-      },
-      del: async (key, ...more) => ok([key, ...more].filter((k) => store.delete(k)).length),
-      scan: async () => ok({ cursor: "0", keys: [] }),
-      sAdd: async () => ok(1),
-      sRem: async () => ok(1),
-      sMembers: async () => ok([]),
-      setNx: async (key, value) => guarded(!store.has(key), key, value),
-      compareAndDelete: async (key, expected) => ok(store.get(key) === expected && store.delete(key)),
-      compareAndExpire: async (key, expected) => ok(store.get(key) === expected),
-      setIfValue: async (guardKey, expected, key, value) => guarded(store.get(guardKey) === expected, key, value),
-      setIfValues: async (guards, key, value) => guarded(guards.every((g) => store.get(g.key) === g.expectedValue), key, value),
-      setAllIfValues: async (guards, writes) => {
-        if (!guards.every((g) => store.get(g.key) === g.expectedValue)) return ok(false);
-        writes.forEach((w) => put(w.key, w.value));
-        return ok(true);
-      },
-      setNxIfPresent: async (guardKey, key, value) => {
-        if (!store.has(guardKey)) return ok("not-present" as const);
-        if (store.has(key)) return ok("exists" as const);
-        put(key, value);
-        return ok("created" as const);
-      },
-    },
-  };
-};
-
 // ── Signing keys for user tokens ─────────────────────────────────────────────
 
 type Signer = { readonly jwk: JWK; readonly key: CryptoKey };
@@ -316,7 +268,7 @@ type World = {
 const worldOf = (env: Env): World => {
   const config = unwrap(parseHostConfig({ ...env }), "host config");
   const { transports, recorded } = recordingTransports(signer);
-  const redis = memoryRedis();
+  const redis = createMemoryRedis();
   const logs: { readonly level: string; readonly msg: string }[] = [];
   const audit: unknown[] = [];
   const logger: LogPort = {

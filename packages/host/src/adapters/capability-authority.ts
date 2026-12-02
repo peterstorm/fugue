@@ -77,7 +77,7 @@ import type {
   RunCustodyCell,
 } from "../domain/capability-authority-contract.js";
 import { gateAdmitted, type GateRefusalReason } from "../domain/capability-gate.js";
-import { audienceForScope, parseScope, type DownstreamScope, type OperationNarrowedHandle } from "../domain/capability-scope.js";
+import { servingScopeOf, type DownstreamScope, type OperationNarrowedHandle } from "../domain/capability-scope.js";
 import { revealSecret } from "../domain/redacted-secret.js";
 import { boundAuthorityOf, originOf, routeRequirement } from "../domain/run-authority.js";
 import type {
@@ -133,12 +133,6 @@ const wouldBeGated = (capability: AdmittedCapability, dynamicsOrgHost: string | 
   return decision.kind === "gated" ? decision.gated : undefined;
 };
 
-/** The narrowed handle that serves the gated capability at exactly its audience; none for a key no handle serves so. */
-const servingScopeOf = (gated: GatedCapability, dynamicsOrgHost: string | undefined): DownstreamScope | undefined => {
-  const scope = parseScope(gated.capability.name);
-  return scope !== undefined && audienceForScope(scope, dynamicsOrgHost) === gated.audience ? scope : undefined;
-};
-
 const gateRefusal = (capability: AdmittedCapability, reason: GateRefusalReason, facts: MintFacts): AdmittedDecision => {
   if (!facts.identity.ok) return { kind: "unaudited-refusal", reason };
   const gated = wouldBeGated(capability, facts.dynamicsOrgHost);
@@ -157,7 +151,7 @@ export const decideAdmitted = (capability: AdmittedCapability, facts: MintFacts)
   if (gate.kind === "refused") return gateRefusal(capability, gate.reason, facts);
   if (!facts.identity.ok) return { kind: "identity-dark", fault: facts.identity.error };
   const subject: FederationSubject = { identity: facts.identity.value, gated: gate.gated };
-  const scope = servingScopeOf(gate.gated, facts.dynamicsOrgHost);
+  const scope = servingScopeOf(gate.gated);
   return scope === undefined ? { kind: "audited-refusal", reason: "capability-without-handle", subject } : { kind: "acquire", subject, scope };
 };
 
@@ -166,8 +160,16 @@ export const decideAdmitted = (capability: AdmittedCapability, facts: MintFacts)
 type Access = Result<TokenAcquisition<AuthorityMode>, AcquisitionFault>;
 type AccessCell = TokenCell<AuthorityMode, AcquisitionFault>;
 type Acquisition = () => Promise<Result<FreshToken<AuthorityMode>, AcquisitionFault>>;
-/** One path's acquisition of the credential for an audited subject, under the agent's own identity. */
-type Acquire = (fields: FederationAuditFields) => Promise<Access>;
+/**
+ * One path's acquisition of the credential for an audited subject, under the
+ * agent's own identity, together with the authority mode it acquires under.
+ * The path is the one source of the mode its requirement's audit records name,
+ * so no record can name one mode while its credential came from the other.
+ */
+type AcquisitionPath<M extends AuthorityMode = AuthorityMode> = {
+  readonly mode: M;
+  readonly acquire: (fields: FederationAuditFields) => Promise<Access>;
+};
 
 /**
  * The signal every acquisition is handed. An Invocation carries no signal, each
@@ -226,9 +228,9 @@ const freshOf = (credential: AcquiredCredential, mode: AuthorityMode): FreshToke
 });
 
 /** The app path: the bound agent's realm assertion for exactly this capability, then its Entra identity's own credential. */
-const appAcquire =
-  (deps: CapabilityAuthorityDeps, cell: AccessCell): Acquire =>
-  (fields) =>
+const appPath = (deps: CapabilityAuthorityDeps, cell: AccessCell): AcquisitionPath<"app"> => ({
+  mode: "app",
+  acquire: (fields) =>
     cell.obtain(
       cacheKeyOf({ mode: "app", identity: fields.entraIdentity, capability: fields.capability }),
       guarded(deps, "app", fields, async () => {
@@ -237,19 +239,26 @@ const appAcquire =
         const credential = await deps.entra.acquireApp(fields.entraIdentity, assertion.value, fields.capability.audience, NEVER_ABORTED);
         return credential.ok ? ok(freshOf(credential.value, "app")) : credential;
       }),
-    );
+    ),
+});
 
 /** The delegated path: the run's custody cell redeems for the initiator; never an app fallback (FR-010). */
-const delegatedAcquire =
-  (deps: CapabilityAuthorityDeps, cell: AccessCell, custody: RunCustodyCell, oid: EntraObjectId): Acquire =>
-  (fields) =>
+const delegatedPath = (
+  deps: CapabilityAuthorityDeps,
+  cell: AccessCell,
+  custody: RunCustodyCell,
+  oid: EntraObjectId,
+): AcquisitionPath<"delegated"> => ({
+  mode: "delegated",
+  acquire: (fields) =>
     cell.obtain(
       cacheKeyOf({ mode: "delegated", identity: fields.entraIdentity, oid, capability: fields.capability }),
       guarded(deps, "delegated", fields, async () => {
         const credential = await custody.redeem({ identity: fields.entraIdentity, gated: fields.capability }, NEVER_ABORTED);
         return credential.ok ? ok(freshOf(credential.value, "delegated")) : credential;
       }),
-    );
+    ),
+});
 
 // ── Routing: the run's access only (AD-2) ────────────────────────────────────
 
@@ -264,11 +273,11 @@ type Routed =
   | { readonly kind: "not-admitted"; readonly route: RefusedNotAdmittedRoute }
   | Admitted;
 
+/** An admitted requirement and the path it acquires on; its authority mode is that path's, never a field of its own. */
 type Admitted = {
   readonly kind: "admitted";
-  readonly mode: AuthorityMode;
   readonly capability: AdmittedCapability;
-  readonly acquire: Acquire;
+  readonly path: AcquisitionPath;
 };
 
 /** A run's routing: each requirement name to what its access makes of it. */
@@ -283,15 +292,15 @@ const routedOf = <R extends AdmittedRoute>(route: R | PassThroughRoute | Refused
   return admit(route);
 };
 
-const admittedOf = (route: AdmittedRoute, acquire: Acquire): Admitted => ({
+/** A route admitted under mode `M` takes only the path that acquires under `M`. */
+const admittedOf = <M extends AuthorityMode>(route: Extract<AdmittedRoute, { readonly kind: M }>, path: AcquisitionPath<M>): Admitted => ({
   kind: "admitted",
-  mode: route.kind,
   capability: route.capability,
-  acquire,
+  path,
 });
 
 /** The boot-scoped half every run shares. */
-type Boot = { readonly deps: CapabilityAuthorityDeps; readonly audit: BrokerAudit; readonly app: Acquire };
+type Boot = { readonly deps: CapabilityAuthorityDeps; readonly audit: BrokerAudit; readonly app: AcquisitionPath<"app"> };
 
 const appRouting = (boot: Boot, access: AppAccess): Routing => (name) =>
   routedOf<AppRoute>(routeRequirement(access, boot.deps.brokered, name), (route) => admittedOf(route, boot.app));
@@ -299,12 +308,11 @@ const appRouting = (boot: Boot, access: AppAccess): Routing => (name) =>
 /** The run's one custody cell and its delegated access cell are created here, once per forRun. */
 const delegatingRouting = (boot: Boot, bound: BoundAuthority<UserDelegatedAuthority>): Routing => {
   const { initiator, access } = bound.authority;
-  const paths: { readonly [M in AuthorityMode]: Acquire } = {
-    app: boot.app,
-    delegated: delegatedAcquire(boot.deps, accessCell(boot.deps, "delegated"), boot.deps.custodyCellOf(bound), initiator.entra.oid),
-  };
+  const delegated = delegatedPath(boot.deps, accessCell(boot.deps, "delegated"), boot.deps.custodyCellOf(bound), initiator.entra.oid);
   return (name) =>
-    routedOf<AdmittedRoute>(routeRequirement(access, boot.deps.brokered, name), (route) => admittedOf(route, paths[route.kind]));
+    routedOf<AdmittedRoute>(routeRequirement(access, boot.deps.brokered, name), (route) =>
+      route.kind === "app" ? admittedOf(route, boot.app) : admittedOf(route, delegated),
+    );
 };
 
 const routingOf = (boot: Boot, bound: BoundAuthority<BrokeredRunAuthority>): Routing => {
@@ -354,7 +362,6 @@ const notAdmitted = (run: Run, nodeId: NodeId, route: RefusedNotAdmittedRoute): 
 };
 
 const federationFields = (run: Run, nodeId: NodeId, mode: AuthorityMode, subject: FederationSubject): FederationAuditFields => ({
-  path: "entra-federation",
   runId: run.runId,
   nodeId,
   capability: subject.gated,
@@ -367,11 +374,11 @@ const federationFields = (run: Run, nodeId: NodeId, mode: AuthorityMode, subject
 const acquireHandle = async (
   run: Run,
   fields: FederationAuditFields,
-  acquire: Acquire,
+  path: AcquisitionPath,
   served: { readonly requirement: Capability; readonly scope: DownstreamScope },
 ): Promise<Step> => {
   const { deps, audit } = run.boot;
-  const access = await acquire(fields);
+  const access = await path.acquire(fields);
   if (!access.ok) {
     await audit.refusal(fields, `mint-failed:${access.error.kind}`);
     return err(frameworkErrorOf({ kind: "acquisition-failed", capability: fields.capability.capability, fault: access.error }, run.agent));
@@ -392,7 +399,7 @@ const mintAdmitted = (run: Run, nodeId: NodeId, requirement: Capability, admitte
   });
   return match<AdmittedDecision, Step | Promise<Step>>(decision)
     .with({ kind: "audited-refusal" }, async ({ reason, subject }) => {
-      await audit.refusal(federationFields(run, nodeId, admitted.mode, subject), reason);
+      await audit.refusal(federationFields(run, nodeId, admitted.path.mode, subject), reason);
       return policyRefusal(scope, run.agent);
     })
     .with({ kind: "unaudited-refusal" }, ({ reason }) => {
@@ -404,7 +411,7 @@ const mintAdmitted = (run: Run, nodeId: NodeId, requirement: Capability, admitte
       return err(frameworkErrorOf({ kind: "acquisition-failed", capability: admitted.capability, fault }, run.agent));
     })
     .with({ kind: "acquire" }, ({ subject, scope: served }) =>
-      acquireHandle(run, federationFields(run, nodeId, admitted.mode, subject), admitted.acquire, { requirement, scope: served }),
+      acquireHandle(run, federationFields(run, nodeId, admitted.path.mode, subject), admitted.path, { requirement, scope: served }),
     )
     .exhaustive();
 };
@@ -452,7 +459,7 @@ const brokerOf = (run: Run): CapabilityBroker => ({
 });
 
 export const createCapabilityAuthority: CreateCapabilityAuthorityFn = (deps) => {
-  const boot: Boot = { deps, audit: createBrokerAudit(deps.tracer, deps.audit), app: appAcquire(deps, accessCell(deps, "app")) };
+  const boot: Boot = { deps, audit: createBrokerAudit(deps.tracer, deps.audit), app: appPath(deps, accessCell(deps, "app")) };
   return {
     forRun: (bound) => ({ broker: brokerOf(runOf(boot, bound)), origin: originOf(bound.authority) }),
   };

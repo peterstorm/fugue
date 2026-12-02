@@ -165,17 +165,19 @@ describe("createHitlRunService — admission I/O", () => {
       clock: () => 1_000,
       // A decided plan is bound and persisted as it stands, as the lifecycle does.
       runAuthority: {
-        async establishForRecord(run, _window, persist) {
-          const binding = bindAdmission(run);
-          if (binding.kind !== "bound") throw new Error("an unbrokered admission is decided");
-          const persisted = await persist(binding.bound);
-          return persisted.ok ? persisted : err({ kind: "persist-failed", error: persisted.error });
+        lifecycle: {
+          async establishForRecord(run, _window, persist) {
+            const binding = bindAdmission(run);
+            if (binding.kind !== "bound") throw new Error("an unbrokered admission is decided");
+            const persisted = await persist(binding.bound);
+            return persisted.ok ? persisted : err({ kind: "persist-failed", error: persisted.error });
+          },
+          endRun: unused,
+          reauthorize: unused,
         },
-        endRun: unused,
-        reauthorize: unused,
+        verifyReauthorization: unused,
+        delegatedAudience: unused,
       },
-      verifyReauthorization: unused,
-      delegatedAudience: unused,
       runTtl: durationOfSeconds(3_600),
       tenant: TENANT,
       ...limits,

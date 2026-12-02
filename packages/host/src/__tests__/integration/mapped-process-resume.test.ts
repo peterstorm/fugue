@@ -6,6 +6,10 @@ import { compositeNodeKey, dagId, freshnessExecutionEpoch, fromJson, mapIndex, n
 import { buildCheckpointKey, buildCheckpointMetaKey, buildCheckpointNodesKey } from "../../domain/cache-keys.js";
 import { mappedTestTenant, CHECKPOINT_TTL_SEC, RUN_RETENTION_SEC } from "../fixtures/mapped-host.js";
 
+/** The worker's own refusal without REDIS_URL: one stderr line and a dedicated exit code, so no unrelated early crash passes for it. */
+const REDIS_URL_UNSET_REFUSAL = "mapped-resume-worker: REDIS_URL is unset; refusing to run without a real Redis";
+const REDIS_URL_UNSET_EXIT = 78;
+
 const redisUrl = process.env.REDIS_URL;
 const Message = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("prefix"), epoch: z.number() }),
@@ -48,14 +52,16 @@ const disposeWorkers = async (workers: readonly ReturnType<typeof spawnWorker>[]
 };
 
 describe("mapped host process-kill/resume — the worker harness", () => {
-  it("refuses to run without REDIS_URL: the worker exits before any barrier or outcome, never on a substitute store", async () => {
+  it("refuses to run without REDIS_URL: the worker exits naming REDIS_URL before any barrier or outcome, never on a substitute store", async () => {
     const { REDIS_URL: _unset, ...withoutRedis } = process.env;
     const messages: unknown[] = [];
     const worker = Bun.spawn(
       [process.execPath, new URL("../fixtures/mapped-resume-worker.ts", import.meta.url).pathname, "harness-tenant", "harness-run", "resume", "finish"],
-      { env: withoutRedis, stdout: "ignore", stderr: "ignore", ipc: (message) => void messages.push(message) },
+      { env: withoutRedis, stdout: "ignore", stderr: "pipe", ipc: (message) => void messages.push(message) },
     );
-    expect(await worker.exited).not.toBe(0);
+    const stderr = await new Response(worker.stderr).text();
+    expect(await worker.exited).toBe(REDIS_URL_UNSET_EXIT);
+    expect(stderr).toBe(`${REDIS_URL_UNSET_REFUSAL}\n`);
     expect(messages).toEqual([]);
   });
 });

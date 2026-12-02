@@ -20,17 +20,15 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { Hono } from "hono";
 import { z } from "zod";
-import { dagId, err, frameworkError, gitSha, mapIndex, ok, runId } from "@fuguejs/framework";
-import type { AuthorityUnavailableCause, DagId, FrameworkError, NodeContext, RunId, ScopedLlmMeter } from "@fuguejs/framework";
+import { dagId, err, frameworkError, gitSha, mapIndex, nodeId, ok, runId } from "@fuguejs/framework";
+import type { AuthorityUnavailableCause, DagId, FrameworkError, NodeContext, RunId } from "@fuguejs/framework";
 import type { AuthIdentity, Team } from "../../domain/auth.js";
 import { initCircuit, type CircuitState } from "../../domain/circuit-breaker.js";
 import { initConcurrency, type ConcurrencyState } from "../../domain/concurrency.js";
 import { epochMsOf } from "../../domain/duration.js";
 import type { HostState } from "../../domain/host-state.js";
 import { freeze, type RegisteredDag } from "../../domain/registry.js";
-import { unbrokeredAccessOf } from "../../domain/run-authority.js";
 import type {
   AdmissionRefusal,
   AdmittedRun,
@@ -41,10 +39,23 @@ import type {
   EstablishmentRefusal,
   RunAuthority,
   RunAuthorityIdentity,
+  RunAuthorityPlan,
   SyncRunEnding,
 } from "../../domain/run-authority-contract.js";
-import { createRunDagHandler, type RunDagDeps } from "../../http/handlers/run-dag.js";
-import { createRunAuthorityLifecycle } from "../../adapters/run-authority-lifecycle.js";
+import type { RunDagDeps } from "../../http/handlers/run-dag.js";
+import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
+import {
+  agentOf,
+  delegatingLegOf,
+  entraClientOf,
+  entraTenantOf,
+  initiatorOf,
+  NO_APP_ACCESS,
+  pendingPlanOf,
+  required,
+} from "../fixtures/delegation-fixtures.js";
+import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY, UNMETERED } from "../fixtures/run-authority-fakes.js";
+import { requestRun, runRouteApp } from "../fixtures/run-route.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -81,16 +92,8 @@ const hostState = (dags: readonly RegisteredDag[]): HostState => ({
   lastSyncSha: sha,
 });
 
-/** A decided unbrokered plan: the authority the admitted run carries and the bracket establishes as itself. */
-const PLAN: Extract<RunAuthority, { readonly kind: "unbrokered" }> = {
-  kind: "unbrokered",
-  principal: { kind: "agent" },
-  access: unbrokeredAccessOf([]),
-};
-
-/** Test-only: the AdmittedRun admitRunAuthority answers for `registered` under `id`. */
-const admittedOf = (registered: RegisteredDag, id: RunId, plan: unknown = PLAN): AdmittedRun =>
-  ({ runId: id, dagId: registered.id, ownerTeam: registered.team, plan }) as unknown as AdmittedRun;
+/** The run's failure when a node crashes: non-retriable, so the route answers it at once. */
+const CRASH: FrameworkError = frameworkError.nodeCrash("n", "boom", { retriability: "non-retriable" });
 
 /** A controllable route clock (`RunDagDeps.clock`); the route's timer itself is real. */
 const routeClock = () => {
@@ -129,8 +132,8 @@ type Options = {
   readonly deadlineAfterMs?: (window: number) => number;
   readonly execute?: (ctx: NodeContext, run: AuthorizedRun, signal: AbortSignal) => Promise<unknown>;
   readonly hitl?: boolean;
-  /** The plan admission decides; the unbrokered PLAN by default. */
-  readonly plan?: unknown;
+  /** The plan admission decides; UNBROKERED_AUTHORITY by default. */
+  readonly plan?: RunAuthorityPlan;
   /** The DAG's circuit before the request; closed by default. */
   readonly circuit?: CircuitState;
   /** A real sync bracket over the route clock, in place of the recording one. */
@@ -160,22 +163,25 @@ const routeOf = (options: Options = {}) => {
   const signals: AbortSignal[] = [];
   const log = (level: string) => (msg: string, data?: Record<string, unknown>) => void observed.logs.push({ level, msg, data });
 
+  /** The real lifecycle's bracket over the route clock, recording each call and ending; the deadline is the row's. */
+  const unbrokered = lifecycleFake({ now: () => epochMsOf(clock.now()) });
   const recordingBracket: RunDagDeps["runAuthority"] = {
     withEstablishedAuthority: async (admitted, window, body) => {
       observed.order.push("bracket");
       observed.brackets.push({ admitted, window });
       if (options.establishRefusal !== undefined) return err(options.establishRefusal);
       clock.advance(options.establishMs ?? 0);
-      const run = { kind: "unbrokered", authority: admitted.plan } as unknown as AuthorizedRun;
       const deadline: EpochMs = epochMsOf(clock.now() + (options.deadlineAfterMs?.(window) ?? window));
-      try {
-        const { ending, value } = await body(run, deadline);
-        observed.endings.push(ending);
-        return ok(value);
-      } catch (e: unknown) {
-        observed.endings.push("rejected");
-        throw e;
-      }
+      return unbrokered.withEstablishedAuthority(admitted, window, async (run) => {
+        try {
+          const settled = await body(run, deadline);
+          observed.endings.push(settled.ending);
+          return settled;
+        } catch (e: unknown) {
+          observed.endings.push("rejected");
+          throw e;
+        }
+      });
     },
   };
 
@@ -229,11 +235,8 @@ const routeOf = (options: Options = {}) => {
   return { deps, observed, clock, concurrency: () => concurrency };
 };
 
-// The context's minted-LLM meter: never called, since the fake executor mints nothing.
 /** The slots a concurrency state still holds: the global count and each registered DAG's own. */
 const slotsHeld = (state: ConcurrencyState) => ({ global: state.global.current, perDag: [...state.perDag.values()].map((dag) => dag.current) });
-
-const UNMETERED: ScopedLlmMeter =() => err({ kind: "unmetered" } as unknown as FrameworkError);
 
 const MINT_SCOPE = "msgraph:sites.read";
 const MINT_AGENT = "agent-authority";
@@ -252,24 +255,11 @@ const USER: AuthIdentity = {
   canRunDag: () => true,
 } as unknown as AuthIdentity;
 
-const appOf = (deps: RunDagDeps, dags: readonly RegisteredDag[], identity: AuthIdentity = { kind: "admin" }) => {
-  const app = new Hono();
-  const state = hostState(dags);
-  app.use("*", async (c, next) => {
-    (c as unknown as { set: (k: string, v: unknown) => void }).set("hostState", state);
-    (c as unknown as { set: (k: string, v: unknown) => void }).set("authIdentity", identity);
-    await next();
-  });
-  app.post("/dags/:id/run", createRunDagHandler(deps) as unknown as (c: unknown) => Promise<Response>);
-  return app;
-};
+const appOf = (deps: RunDagDeps, dags: readonly RegisteredDag[], identity: AuthIdentity = { kind: "admin" }) =>
+  runRouteApp(deps, hostState(dags), identity);
 
-const submit = async (app: Hono, dag: RegisteredDag, body: unknown, headers: Record<string, string> = {}) => {
-  const res = await app.request(`/dags/${dag.id}/run`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...headers },
-    body: typeof body === "string" ? body : JSON.stringify(body),
-  });
+const submit = async (app: ReturnType<typeof appOf>, dag: RegisteredDag, body: unknown, headers: Record<string, string> = {}) => {
+  const res = await requestRun(app, dag.id, body, headers);
   const json = (await res.json()) as Record<string, unknown>;
   return { status: res.status, json, retryAfter: res.headers.get("Retry-After") };
 };
@@ -430,13 +420,13 @@ describe("run-dag: one sync bracket per run", () => {
     expect(observed.brackets[0]?.admitted).toEqual(admittedOf(SYNC, observed.admits[0]?.runId as RunId));
     expect(observed.brackets[0]?.window).toBe(SYNC.config.timeout);
     const [run] = observed.executions;
-    expect(observed.contexts[0]).toBe((run as unknown as { readonly authority: RunAuthority }).authority);
+    expect(observed.contexts[0]).toBe(run?.authority);
     expect(observed.endings).toEqual([{ outcome: "completed" }]);
   });
 
   test("the body's ending is the run's: completed on Ok, failed on Err, aborted on the route's timeout", async () => {
     const failed = routeOf({
-      execute: async () => err({ kind: "node-crash", message: "boom", nodeId: "n", retriability: "non-retriable" } as unknown as FrameworkError),
+      execute: async () => err(CRASH),
     });
     expect((await submit(appOf(failed.deps, [SYNC]), SYNC, { query: "q" })).status).toBe(500);
     expect(failed.observed.endings).toEqual([{ outcome: "failed" }]);
@@ -448,10 +438,8 @@ describe("run-dag: one sync bracket per run", () => {
 
   test("a body whose pipeline throws is rejected through the bracket and the slot is given back", async () => {
     const { deps, observed, concurrency } = routeOf({ execute: async () => { throw new Error("pipeline exploded"); } });
-    const app = appOf(deps, [SYNC]);
-    app.onError((_e, c) => c.json({ ok: false }, 500));
-    const res = await app.request(`/dags/${SYNC.id}/run`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: "q" }) });
-    expect(res.status).toBe(500);
+    const { status } = await submitCatching(deps);
+    expect(status).toBe(500);
     expect(observed.endings).toEqual(["rejected"]);
     expect(slotsHeld(concurrency())).toEqual({ global: 0, perDag: [0] });
   });
@@ -490,12 +478,11 @@ describe("run-dag: one sync bracket per run", () => {
 
   test("FR-017, AS-034: a fan whose primary child was refused reauthorization-required answers 401 with that child's scope, agent client and cause as details, through nested fans", async () => {
     const cause = { kind: "reauthorization-required", reason: "custody-expired" } as const;
-    const crash = { kind: "node-crash", message: "boom", nodeId: "n", retriability: "non-retriable" } as unknown as FrameworkError;
     const fanOver = (primary: FrameworkError, secondary: FrameworkError): FrameworkError =>
       frameworkError.fanChildFailed("fan", { index: mapIndex(0), error: primary }, { kind: "secondaries", secondary: [{ index: mapIndex(1), error: secondary }] });
-    const fan = fanOver(authorityUnavailableOf(cause), crash);
+    const fan = fanOver(authorityUnavailableOf(cause), CRASH);
 
-    for (const failure of [fan, fanOver(fan, crash)]) {
+    for (const failure of [fan, fanOver(fan, CRASH)]) {
       const { deps, observed } = routeOf({ execute: async () => err(failure) });
       const res = await submit(appOf(deps, [SYNC]), SYNC, { query: "q" });
       expect(res.status).toBe(401);
@@ -505,7 +492,7 @@ describe("run-dag: one sync bracket per run", () => {
     }
 
     // The primary alone decides: an authority failure among the secondaries carries no details.
-    const { deps } = routeOf({ execute: async () => err(fanOver(crash, authorityUnavailableOf(cause))) });
+    const { deps } = routeOf({ execute: async () => err(fanOver(CRASH, authorityUnavailableOf(cause))) });
     const res = await submit(appOf(deps, [SYNC]), SYNC, { query: "q" });
     expect(res.status).toBe(500);
     expect(res.json).not.toHaveProperty("details");
@@ -526,7 +513,7 @@ describe("run-dag: one sync bracket per run", () => {
     }
 
     const crash = routeOf({
-      execute: async () => err({ kind: "node-crash", message: "boom", nodeId: "n", retriability: "non-retriable" } as unknown as FrameworkError),
+      execute: async () => err(CRASH),
     });
     const crashed = await submit(appOf(crash.deps, [SYNC]), SYNC, { query: "q" });
     expect(crashed.status).toBe(500);
@@ -621,7 +608,7 @@ describe("run-dag: the route's own answers around the bracket", () => {
     expect(unreachable.retryAfter).toBe("5");
 
     const crash = routeOf({
-      execute: async () => err({ kind: "node-crash", message: "boom", nodeId: "n", retriability: "non-retriable" } as unknown as FrameworkError),
+      execute: async () => err(CRASH),
     });
     const crashed = await submit(appOf(crash.deps, [SYNC]), SYNC, { query: "q" });
     expect(crashed.status).toBe(500);
@@ -700,25 +687,44 @@ describe("run-dag: the route's timer runs to the bracket's run deadline (IN-3)",
 /** Where the real owner's bracket throws: establishment, the minting handle's construction, or the custody release. */
 type ThrowSite = "establish" | "forRun" | "delete";
 
+const USER_OID = "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
+const USER_TID = "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9";
+
+/** A user's delegated run of MINT_AGENT reading MINT_SCOPE, as admission answers it before establishment. */
+const PENDING_PLAN: RunAuthorityPlan = (() => {
+  const catalog = required(parseCapabilityCatalog({ [MINT_SCOPE]: { authority: "delegated", resource: "graph" } }), "catalog");
+  return pendingPlanOf({
+    leg: delegatingLegOf({
+      agent: agentOf(MINT_AGENT),
+      agentEntra: entraClientOf("11111111-1111-4111-8111-111111111111"),
+      entraTenant: entraTenantOf(USER_TID),
+      maxSec: 3600,
+    }),
+    catalog,
+    requirements: [{ nodeId: nodeId("read"), capability: MINT_SCOPE }],
+    agent: agentOf(MINT_AGENT),
+    initiator: initiatorOf("realm-user-authority", USER_OID, USER_TID),
+    token: SENTINEL_TOKEN,
+    expiresAtMs: Date.now() + 3_600_000,
+    admittedAtMs: Date.now(),
+  });
+})();
+
 /** The plan that reaches each site: a pending delegation establishes, an agent run builds a handle, every run releases. */
-const PLAN_REACHING: Record<ThrowSite, unknown> = {
-  establish: { kind: "user-delegated-pending" },
-  forRun: { kind: "agent", agentClientId: "agent-authority", access: {} },
-  delete: PLAN,
+const PLAN_REACHING: Record<ThrowSite, RunAuthorityPlan> = {
+  establish: PENDING_PLAN,
+  forRun: { kind: "agent", agentClientId: agentOf(MINT_AGENT), access: NO_APP_ACCESS },
+  delete: UNBROKERED_AUTHORITY,
 };
 
 /** The real run-authority lifecycle over the route clock, throwing `thrown` at `site` and nowhere else. */
 const ownerThrowingAt =
   (site: ThrowSite, thrown: Error) =>
   (now: () => number): RunDagDeps["runAuthority"] =>
-    createRunAuthorityLifecycle({
+    lifecycleFake({
       establish: async () => {
         throw thrown;
       },
-      reestablish: async () => {
-        throw new Error("a sync run never re-establishes");
-      },
-      brokering: { kind: "unbrokered" },
       capabilityAuthority: {
         forRun: () => {
           throw thrown;
@@ -730,7 +736,6 @@ const ownerThrowingAt =
           return ok(undefined);
         },
       },
-      logger: { info: () => {}, warn: () => {}, error: () => {} },
       now: () => epochMsOf(now()),
     });
 
@@ -746,7 +751,7 @@ const submitCatching = async (deps: RunDagDeps) => {
     caught.push(e);
     return c.json({ ok: false }, 500);
   });
-  const res = await app.request(`/dags/${SYNC.id}/run`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: "q" }) });
+  const res = await requestRun(app, SYNC.id, { query: "q" });
   return { status: res.status, caught };
 };
 

@@ -230,7 +230,7 @@ export const buildSitesReadHandle = (token: string, http: GraphHttp): SitesReadH
  * the configured per-org Dataverse host (FR-042). `orgHost` is the bare host
  * (`DYNAMICS_ORG_HOST`, e.g. org.crm4.dynamics.com); the Dataverse Web API base
  * is `https://<orgHost>/api/data/v9.2`. The caller (the capability authority)
- * only ever reaches this for a `dynamics:read` scope AFTER `audienceForScope`
+ * only ever reaches this for a `dynamics:read` scope AFTER the scope gate (`gateAdmitted`)
  * resolved a non-undefined audience, so `orgHost` is always present here — an
  * UNSET host fails closed at the scope gate (zero egress) before construction.
  */
@@ -299,7 +299,7 @@ export const buildDynamicsReadHandle = (
  * `dynamicsOrgHost` is `string | undefined`: the msgraph builders ignore it, and
  * the dynamics builder FAILS CLOSED (throws an internal-invariant error) on
  * `undefined` rather than synthesising `https:///api/data/v9.2`. The capability
- * authority only reaches the dynamics builder AFTER `audienceForScope` resolved a non-undefined
+ * authority only reaches the dynamics builder AFTER the scope gate (`gateAdmitted`) resolved a non-undefined
  * audience (so the host is present), so the throw is defence-in-depth against a
  * future wiring regression — never the normal path.
  */
@@ -334,7 +334,7 @@ const HANDLE_BUILDERS: {
  * ONLY by the `dynamics:read` builder (the msgraph builders ignore it). It is a
  * REQUIRED `string | undefined` parameter — no empty-string default that could
  * silently produce `https:///api/data/v9.2`. The capability authority only
- * reaches the dynamics builder after `audienceForScope` resolved a non-undefined audience (so the host
+ * reaches the dynamics builder after the scope gate (`gateAdmitted`) resolved a non-undefined audience (so the host
  * is present); an `undefined`/empty host fails closed inside `HANDLE_BUILDERS`.
  */
 export const buildGraphHandle = <S extends DownstreamScope>(

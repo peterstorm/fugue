@@ -12,7 +12,8 @@
 import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
 import { audienceOfResource, gateAdmitted } from "../capability-gate.js";
-import { CAPABILITY_CATALOG, admittedCapabilityOf, parseCapabilityCatalog } from "../capability-catalog.js";
+import { CAPABILITY_CATALOG, admittedCapabilityOf } from "../capability-catalog.js";
+import { parsedCatalog } from "./fixtures.js";
 import type {
   AdmittedCapability,
   CapabilityCatalog,
@@ -22,13 +23,7 @@ import type {
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
-const parsed = (raw: unknown): CapabilityCatalog => {
-  const result = parseCapabilityCatalog(raw);
-  if (!result.ok) throw new Error(`fixture catalog refused: ${JSON.stringify(result.error)}`);
-  return result.value;
-};
-
-const CODE_CATALOG = parsed(CAPABILITY_CATALOG);
+const CODE_CATALOG = parsedCatalog(CAPABILITY_CATALOG);
 const DYN_HOST = "org.crm4.dynamics.com";
 
 const scopeIn = (catalog: CapabilityCatalog, name: string): CapabilityScope => {
@@ -64,7 +59,7 @@ const orgHostArb = fc.option(fc.domain(), { nil: undefined });
 
 const admittedArb: fc.Arbitrary<AdmittedCapability> = fc
   .tuple(fc.constantFrom(...KEY_POOL), fc.constantFrom<CapabilityResource>("graph", "dynamics"))
-  .map(([name, resource]) => admitted(name, parsed({ [name]: { authority: "app", resource } })));
+  .map(([name, resource]) => admitted(name, parsedCatalog({ [name]: { authority: "app", resource } })));
 
 // ── gateAdmitted ─────────────────────────────────────────────────────────────
 
@@ -160,7 +155,7 @@ describe("gateAdmitted — examples", () => {
   });
 
   it("the audience follows the catalog's resource, not the name's namespace", () => {
-    const capability = admitted("msgraph:mail.send", parsed({ "msgraph:mail.send": { authority: "app", resource: "dynamics" } }));
+    const capability = admitted("msgraph:mail.send", parsedCatalog({ "msgraph:mail.send": { authority: "app", resource: "dynamics" } }));
     const decision = gateAdmitted(capability, new Set(["msgraph:mail.send"]), DYN_HOST);
     expect<string | false>(decision.kind === "gated" && decision.gated.audience).toBe(`https://${DYN_HOST}`);
   });

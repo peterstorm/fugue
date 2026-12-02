@@ -1,7 +1,7 @@
 # ADR-0098: Every realm mint requests `entra-exchange <capability>`, and the assertion is inspected before Entra egress
 
 ## Status
-Accepted (2026-12-02)
+Accepted (2026-12-02). Amends [ADR-0057](0057-keycloak-optional-scopes-mirror-permissions.md): the token request and where its grants are checked.
 
 ## Context
 
@@ -77,7 +77,7 @@ capability (AS-003).
   `audience` and no subject token; no user token is ever exchanged (FR-003).
   An agent with no credential entry fails `unconfigured{absent}` with no
   egress. A dark Keycloak or Entra leg selects
-  `packages/host/src/adapters/unwired-realm-assertion-mint.ts`, which fails
+  the realm mint of `packages/host/src/adapters/unwired-mint-path.ts`, which fails
   `unconfigured{absent}` naming the missing keys.
 - **Inspection.** `inspectFederatedAssertion` in
   `packages/host/src/domain/federated-assertion.ts` is pure. It decodes the

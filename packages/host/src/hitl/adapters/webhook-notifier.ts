@@ -22,9 +22,7 @@ import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
 import type { HumanReviewNotifierPort } from "../ports.js";
 import type { RunNotification } from "../types.js";
-import { reviewCardBody } from "./bot/card.js";
-import { reauthorizationNoticeBody } from "./bot/notifier.js";
-import { describeActingPrincipal } from "../decision.js";
+import { ADAPTIVE_CARD_CONTENT_TYPE, adaptiveCard, notificationContentOf } from "./notification-content.js";
 
 /** A minimal JSON POST transport — injected so the notifier is fakeable. */
 export interface WebhookHttp {
@@ -48,38 +46,28 @@ export const approvalUrl = (approvalBaseUrl: string, runId: string): string =>
   `${approvalBaseUrl.replace(/\/$/, "")}/runs/${encodeURIComponent(runId)}`;
 
 /**
+ * The title of the card's one link out: a review links to the run to review
+ * it; a re-authorization notice links to the same run status, where the
+ * initiator reads the open window (the presentation itself is their POST).
+ */
+const linkTitleOf = (notification: RunNotification): string =>
+  notification.kind === "reauthorization-required" ? "View run" : "Review";
+
+/**
  * Build the Teams `attachments`-envelope Adaptive Card for a parked review, or
- * for a run's re-authorization notice (AD-13). PURE and exported so a test
- * asserts the prompt, the run/node identity, the principal the gated step acts
- * as (or what to present, where and until when), and the single
- * `Action.OpenUrl` deep-link without any network.
+ * for a run's re-authorization notice (AD-13): the shared notification content
+ * (which states the principal a gated step acts as, FR-028, or what to
+ * present, where and until when) with the single `Action.OpenUrl` deep-link.
+ * PURE and exported so a test asserts the card without any network.
  */
 export const buildAdaptiveCardPayload = (
   notification: RunNotification,
   approvalBaseUrl: string,
 ): unknown => {
-  const link = approvalUrl(approvalBaseUrl, notification.runId);
-  // A re-authorization notice deep-links to the same run status, where the
-  // initiator reads the open window; the presentation itself is their POST.
-  const [body, title] =
-    notification.kind === "reauthorization-required"
-      ? [reauthorizationNoticeBody(notification), "View run"]
-      : // The approval request states the principal the gated step acts as (FR-028).
-        [[...reviewCardBody(notification), { type: "TextBlock", wrap: true, text: describeActingPrincipal(notification.executesAs) }], "Review"];
+  const link = { type: "Action.OpenUrl", title: linkTitleOf(notification), url: approvalUrl(approvalBaseUrl, notification.runId) };
   return {
     type: "message",
-    attachments: [
-      {
-        contentType: "application/vnd.microsoft.card.adaptive",
-        content: {
-          $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
-          type: "AdaptiveCard",
-          version: "1.4",
-          body,
-          actions: [{ type: "Action.OpenUrl", title, url: link }],
-        },
-      },
-    ],
+    attachments: [{ contentType: ADAPTIVE_CARD_CONTENT_TYPE, content: adaptiveCard(notificationContentOf(notification).body, [link]) }],
   };
 };
 

@@ -74,7 +74,6 @@ const plain = <T extends object>(arb: fc.Arbitrary<T>): fc.Arbitrary<T> =>
 const statusArbOf = (kind: Kind): fc.Arbitrary<RunStatus> => {
   switch (kind) {
     case "queued":
-      return fc.constant({ kind });
     case "running":
       return fc.constant({ kind });
     case "suspended":

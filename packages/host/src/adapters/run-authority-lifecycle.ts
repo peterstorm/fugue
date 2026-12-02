@@ -39,17 +39,13 @@ import { addDuration } from "../domain/duration.js";
 import type {
   AdmittedRun,
   AuthorizedRun,
-  Brand,
   BoundAuthority,
   DurationMs,
   EpochMs,
   EstablishmentRefusal,
   RunAuthority,
 } from "../domain/run-authority-contract.js";
-import { bindAdmission, boundAuthorityOf, checkAdmittedAuthority } from "../domain/run-authority.js";
-
-/** A branded value minus its brand, arm by arm: a plain Omit over a union would merge the arms. */
-type Unbranded<T> = T extends unknown ? Omit<T, keyof Brand<object, string>> : never;
+import { bindAdmission, boundAuthorityOf, checkAdmittedAuthority, type Unbranded } from "../domain/run-authority.js";
 
 /**
  * IN-18: the module's one brand cast. Its argument is checked arm by arm, so an

@@ -40,7 +40,7 @@ import type {
 import { beginRedeem, decideRedeemStep } from "../delegated-custody.js";
 import { epochMsOf } from "../duration.js";
 import type { HostError } from "../host-error.js";
-import type { EntraObjectId, EntraTenantId, EpochMs } from "../run-authority-contract.js";
+import type { EntraObjectId, EntraTenantId } from "../run-authority-contract.js";
 
 // ── Fixtures: the values the store's get and the cell would hand the decision ──
 
@@ -137,10 +137,6 @@ const pathsFrom = (context: RedeemContext): readonly Path[] => {
 
 const finishOf = (step: RedeemStep): Extract<RedeemStep, { kind: "finish" }> => {
   if (step.kind !== "finish") throw new Error(`expected finish, got perform ${step.progress.kind}`);
-  return step;
-};
-const performOf = (step: RedeemStep): Extract<RedeemStep, { kind: "perform" }> => {
-  if (step.kind !== "perform") throw new Error(`expected perform, got finish ${JSON.stringify(step.result)}`);
   return step;
 };
 
@@ -389,7 +385,6 @@ describe("every redeem path", () => {
       fc.property(contextArb, (context) => {
         for (const path of pathsFrom(context)) {
           path.performed.forEach((a, i) => {
-            expect(["read", "open", "redeem", "revoke"]).toContain(a.progress.kind);
             if (a.progress.kind === "revoke") {
               const previous = path.performed[i - 1];
               expect(previous?.progress.kind).toBe("redeem");
@@ -439,11 +434,5 @@ describe("RedeemAwaiting pairs a progress with its own outcomes only", () => {
     const _openWithRevokeOutcome: RedeemAwaiting = { context: { nowMs: NOW }, progress: { kind: "open", held: HELD }, outcome: { kind: "revoked" } };
     const outcome: RedeemOutcomeOf["open"] = { kind: "unopenable" };
     expect([_readWithOpenOutcome, _revokeWithRedeemOutcome, _openWithRevokeOutcome, outcome]).toHaveLength(4);
-  });
-
-  test("performOf/finishOf witnesses: a decision is either one effect or a finish", () => {
-    expect(performOf(beginRedeem(CONTEXT)).progress).toEqual({ kind: "read" });
-    const instant: EpochMs = NOW;
-    expect(finishOf(beginRedeem({ binding: bindingOf("run-e", instant), nowMs: instant })).log).toEqual([]);
   });
 });

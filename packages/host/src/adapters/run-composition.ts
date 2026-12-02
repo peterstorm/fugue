@@ -102,14 +102,9 @@ export const syncRunOptions = (
  * Redis key the context produces is under `fugue:<routedTenant>:`. The run's
  * authority is handed through by identity; the factory derives no origin from
  * it (the lifecycle's handle carries `originOf` that same authority, CT-4).
- * `config` keeps the composition's one `(config, …)` shape; context building
- * reads nothing from it.
+ * Context building reads no host config.
  */
-export const createRunContextFactory = (
-  _config: HostConfig,
-  sharedInfra: SharedInfra,
-  routedTenant: TenantId,
-): CreateRunContext =>
+export const createRunContextFactory = (sharedInfra: SharedInfra, routedTenant: TenantId): CreateRunContext =>
   (registered: RegisteredDag, rid: RunId, signal: AbortSignal, authority: RunAuthority): Promise<NodeContextForDag> =>
     createNodeContextForDag(sharedInfra, registered, rid, signal, authority, { routedTenant });
 
@@ -224,9 +219,7 @@ export const composeHitlRunService = (
     notifier,
     executor,
     clock: Date.now,
-    runAuthority: runAuthority.lifecycle,
-    verifyReauthorization: runAuthority.verifyReauthorization,
-    delegatedAudience: runAuthority.delegatedAudience,
+    runAuthority,
     // The establishment window of a durable run is its record's retention.
     runTtl: durationOfSeconds(config.HITL_RUN_TTL_SEC),
     // ADR-0074: gate per-tenant outstanding HITL runs at `startRun`. `tenant` is

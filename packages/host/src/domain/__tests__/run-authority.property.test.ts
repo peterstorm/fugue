@@ -37,6 +37,7 @@ import { redactSecret } from "../redacted-secret.js";
 import {
   accessOf,
   admitDelegatedPresentation,
+  admitRunStart,
   agentMappingOf,
   bindAdmission,
   bindDelegatedPrincipal,
@@ -712,6 +713,13 @@ describe("accessOf and unbrokeredAccessOf", () => {
     );
   });
 
+  test("the access constructor holds its invariant: one capability under two modes is a defect, never a silently overlapping access", () => {
+    const name = "msgraph:mail.send";
+    const under = (authority: AuthorityMode) =>
+      must(classifyCapabilities(catalogOf({ [name]: { authority, resource: "graph" } }), requirementsFrom([name])));
+    expect(() => accessOf([...under("app"), ...under("delegated")])).toThrow("invariant");
+  });
+
   test("unbrokeredAccessOf passes every requirement name through", () => {
     fc.assert(
       fc.property(requirementsArb([...ALL_NAMES, "anything", "MSGRAPH:x"]), (requirements) => {
@@ -726,25 +734,26 @@ describe("accessOf and unbrokeredAccessOf", () => {
 // ── The composed admission: pass 1, the verifier on demand, pass 2 ───────────
 
 describe("the composed admission (pass 1, verifier, pass 2)", () => {
-  /** The composition run-authority-admission.ts performs, with a counting verifier. */
-  const admit = (
+  /** admitRunStart, the composition production runs, under a counting fake verifier that records each step it was given. */
+  const admit = async (
     input: RunAuthorityInput,
     presentation: (step: VerifyDelegatedStep) => DelegatedPresentation,
-  ): { readonly result: Result<RunAuthorityPlan, AdmissionRefusal>; readonly verifierCalls: number } => {
-    let verifierCalls = 0;
-    const step = planRunAuthority(input);
-    if (!step.ok) return { result: step, verifierCalls };
-    if (step.value.kind === "decided") return { result: { ok: true, value: step.value.plan }, verifierCalls };
-    verifierCalls += 1;
-    return { result: admitDelegatedPresentation(step.value, presentation(step.value), NOW), verifierCalls };
+  ): Promise<{ readonly result: Result<RunAuthorityPlan, AdmissionRefusal>; readonly verified: readonly VerifyDelegatedStep[] }> => {
+    const verified: VerifyDelegatedStep[] = [];
+    const verify = async (step: VerifyDelegatedStep): Promise<DelegatedPresentation> => {
+      verified.push(step);
+      return presentation(step);
+    };
+    return { result: await admitRunStart(input, verify, () => NOW), verified };
   };
 
-  test("FR-007, AS-023: no verifier call on any static refusal, and pass 2 decides signature, then claims, then binding", () => {
-    fc.assert(
-      fc.property(scenarioArb, presentationArb, (s, choice) => {
+  test("FR-007, AS-023: no verifier call on any static refusal, and pass 2 decides signature, then claims, then binding", async () => {
+    await fc.assert(
+      fc.asyncProperty(scenarioArb, presentationArb, async (s, choice) => {
         const token = redactSecret("compact.jwt.value");
         const input = inputOf(s, token);
-        const { result, verifierCalls } = admit(input, (step) => presentationOf(choice, step.expect));
+        const { result, verified } = await admit(input, (step) => presentationOf(choice, step.expect));
+        const verifierCalls = verified.length;
         const pass1 = expectedPass1(s);
         if (pass1.kind !== "verify") {
           expect(verifierCalls).toBe(0);
@@ -754,6 +763,7 @@ describe("the composed admission (pass 1, verifier, pass 2)", () => {
         expect(verifierCalls).toBe(1);
         const step = must(planRunAuthority(input));
         if (step.kind !== "verify-delegated") throw new Error("expected the verify step");
+        expect(verified[0]).toEqual(step);
         const presentation = presentationOf(choice, step.expect);
         if (presentation.kind === "signature-rejected") {
           expect(result).toEqual({ ok: false, error: { kind: "delegated-token-invalid", reason: presentation.reason } });
@@ -921,6 +931,20 @@ describe("parseRunAccess", () => {
       { numRuns: 30 },
     );
   });
+
+  test("a capability name outside the catalog's <namespace>:<operation> grammar is corrupt, though its key matches it", () => {
+    fc.assert(
+      fc.property(admittedArb, fc.constantFrom("no-colon", "MSGRAPH:mail.send", "msgraph:", ":send", "a:b:c", ""), ({ authority }, bad) => {
+        const wire = wireOf(authority.access);
+        const list = (["app", "delegated"] as const).find((key) => Array.isArray(wire[key]) && (wire[key] as unknown[]).length > 0);
+        if (list === undefined) return;
+        const [[, entry], ...rest] = wire[list] as [string, WireRecord][];
+        const capability = entry!["capability"] as WireRecord;
+        const renamed = [bad, { ...entry, capability: { ...capability, name: bad } }];
+        expect(parseRunAccess({ ...wire, [list]: [renamed, ...rest] })).toEqual({ ok: false, error: "access-corrupt" });
+      }),
+    );
+  });
 });
 
 describe("parseRunAuthority", () => {
@@ -966,6 +990,16 @@ describe("parseRunAuthority", () => {
         }
         expect(parseRunAuthority({ ...wire, kind: "user-delegated-pending" })).toEqual({ ok: false, error: "authority-corrupt" });
         expect(parseRunAuthority(null)).toEqual({ ok: false, error: "authority-corrupt" });
+      }),
+    );
+  });
+
+  test("a persisted agent client id parseAgentClientId refuses is corrupt, for every brokered authority kind", () => {
+    const brokered = admittedArb.filter(({ authority }) => authority.kind !== "unbrokered");
+    fc.assert(
+      fc.property(brokered, fc.constantFrom<unknown>("", 0, null), ({ authority }, agentClientId) => {
+        const wire = roundTrip(serializeRunAuthority(authority)) as WireRecord;
+        expect(parseRunAuthority({ ...wire, agentClientId })).toEqual({ ok: false, error: "authority-corrupt" });
       }),
     );
   });

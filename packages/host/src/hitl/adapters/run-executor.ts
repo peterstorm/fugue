@@ -284,15 +284,26 @@ export const sliceRunOptions = (
 });
 
 /**
- * The agent client an `authority-changed` failure names: the run's own for a
+ * What an `authority-changed` failure names in place of an agent client when
+ * the run has none to name: a run admitted unbrokered whose DAG this host maps
+ * to no agent client. The framework's failure carries the agent client as a
+ * required string, persisted as is, so the gap is stated by this explicit
+ * marker, never by a blank id an operator cannot tell from a lost value.
+ */
+export const UNMAPPED_AGENT_CLIENT = "<unmapped>";
+
+/**
+ * The agent client a drifted run's failure names: the run's own for a
  * brokered authority. A run admitted unbrokered acted as no agent client, so
  * the failure names the DAG's agent client on this host, the one a brokered
- * admission of the DAG would act as; empty when the DAG is unmapped.
+ * admission of the DAG would act as, or the unmapped marker.
  */
-const driftedAgentOf = (deps: RunExecutorDeps, req: RunExecutionRequest): string =>
-  req.authority.authority.kind === "unbrokered"
-    ? (agentClientIdForDag(deps.agentClientMap ?? {}, req.dagId) ?? "")
-    : req.authority.authority.agentClientId;
+const driftedAgentOf = (deps: RunExecutorDeps, req: RunExecutionRequest): string => {
+  const { authority } = req.authority;
+  return authority.kind === "unbrokered"
+    ? (agentClientIdForDag(deps.agentClientMap ?? {}, req.dagId) ?? UNMAPPED_AGENT_CLIENT)
+    : authority.agentClientId;
+};
 
 /**
  * A change as the run's failure names it: the capability and the change only.

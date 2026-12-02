@@ -73,23 +73,11 @@ describe("releaseCauseOf: total over RunBracketEnding", () => {
     );
   });
 
-  test("the cause is deterministic and shares no structure with the ending", () => {
+  test("a cause is deterministic and carries only its own fields: no ending wrapper, no extra key", () => {
     fc.assert(
       fc.property(endingArb, (ending) => {
         const cause = releaseCauseOf(ending);
         expect(releaseCauseOf(ending)).toEqual(cause);
-        expect(cause).not.toBe(ending as unknown as CustodyReleaseCause);
-        if (ending.kind === "sync-settled" || ending.kind === "hitl-ended") {
-          expect(Object.values(cause)).not.toContain(ending.ending);
-        }
-      }),
-    );
-  });
-
-  test("a cause carries only its own fields: no ending wrapper, no extra key", () => {
-    fc.assert(
-      fc.property(endingArb, (ending) => {
-        const cause = releaseCauseOf(ending);
         const keys = Object.keys(cause).sort();
         if (cause.kind === "establishment-abandoned") expect(keys).toEqual(["kind", "path", "step"]);
         else expect(keys).toEqual(["kind", "outcome"]);

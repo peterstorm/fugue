@@ -14,25 +14,28 @@
  *     it, nothing the broker is handed holding the bearer
  *
  * The framework seams stay token-free too: `InvocationOrigin` and
- * `ScopedCapabilityHandle` have no slot a bearer could ride in.
+ * `ScopedCapabilityHandle` have no slot a bearer could ride in. That is a
+ * fact about their types, so it is pinned at compile time (the all-tests
+ * typecheck), not asserted on values a row just built.
  */
 
 import { describe, expect, it } from "bun:test";
 import { z } from "zod";
 import { DAG_INPUT, createFetchNode, dagId, defineDag, ok, runId } from "@fuguejs/framework";
-import type { CapabilityBroker, Invocation, InvocationOrigin, ScopedCapabilityHandle } from "@fuguejs/framework";
+import type { Capability, CapabilityBroker, Invocation, InvocationOrigin, ScopedCapabilityHandle } from "@fuguejs/framework";
 import { createInMemoryTokenStore } from "../adapters/token-store.js";
-import { createRunAuthorityLifecycle } from "../adapters/run-authority-lifecycle.js";
 import { createDagExecutor, createRunContextFactory } from "../adapters/run-composition.js";
 import { agentClientIdForDag, canonicalTeam, markSignatureVerified } from "../domain/auth.js";
 import type { AgentClientId, AuthIdentity, RealmJwtClaims } from "../domain/auth.js";
 import { parseCapabilityCatalog } from "../domain/capability-catalog.js";
-import { durationOfSeconds, epochMsOf } from "../domain/duration.js";
+import { durationOfSeconds } from "../domain/duration.js";
 import { originOf, planRunAuthority, requirementsOf } from "../domain/run-authority.js";
-import type { AdmittedRun, BrokeringNow, EntraLeg, RunAuthority } from "../domain/run-authority-contract.js";
+import type { BrokeringNow, RunAuthority } from "../domain/run-authority-contract.js";
 import { authenticateIdentity } from "../http/authenticate-identity.js";
 import { fakeRedis, makeConfig } from "./fixtures/host-boot-fakes.js";
 import { mappedHostInfra, mappedTestTenant, registeredMapDag } from "./fixtures/mapped-host.js";
+import { DARK_ENTRA_LEG } from "./fixtures/delegation-fixtures.js";
+import { admittedOf, handlesThrough, lifecycleFake } from "./fixtures/run-authority-fakes.js";
 
 /** A JWT-shaped bearer: three base64url segments. The fake verifier decides, never real crypto. */
 const BEARER = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyLWZyMDA0In0.ZnIwMDQtc2lnbmF0dXJl";
@@ -111,7 +114,7 @@ describe("FR-004: authentication retains no user bearer token", () => {
 const BROKERING: BrokeringNow = (() => {
   const catalog = parseCapabilityCatalog({ "msgraph:users.read": { authority: "app", resource: "graph" } });
   if (!catalog.ok) throw new Error("catalog");
-  return { kind: "brokered", catalog: catalog.value, entra: { kind: "dark" } as unknown as EntraLeg };
+  return { kind: "brokered", catalog: catalog.value, entra: DARK_ENTRA_LEG };
 })();
 
 type UserAppAuthority = Extract<RunAuthority, { readonly kind: "user-app" }>;
@@ -146,18 +149,7 @@ const recordingLifecycle = (mints: Invocation[]) => {
       return ok({});
     },
   };
-  const unreached = async (): Promise<never> => {
-    throw new Error("a decided plan is never established");
-  };
-  return createRunAuthorityLifecycle({
-    establish: unreached,
-    reestablish: unreached,
-    brokering: BROKERING,
-    capabilityAuthority: { forRun: (bound) => ({ broker, origin: originOf(bound.authority) }) },
-    custody: { delete: async () => ok(undefined) },
-    logger: { info: () => {}, warn: () => {}, error: () => {} },
-    now: () => epochMsOf(Date.now()),
-  });
+  return lifecycleFake({ brokering: BROKERING, capabilityAuthority: handlesThrough(broker) });
 };
 
 describe("FR-004: a user-origin sync run binds no bearer token", () => {
@@ -171,8 +163,8 @@ describe("FR-004: a user-origin sync run binds no bearer token", () => {
 
     const rid = runId("fr004-run");
     const registered = registeredMapDag(chainDag, "fr004-team");
-    const admitted = { runId: rid, dagId: registered.id, ownerTeam: registered.team, plan } as unknown as AdmittedRun;
-    const createContext = createRunContextFactory(config, mappedHostInfra(fakeRedis().redis), mappedTestTenant("fr004-tenant"));
+    const admitted = admittedOf(registered, rid, plan);
+    const createContext = createRunContextFactory(mappedHostInfra(fakeRedis().redis), mappedTestTenant("fr004-tenant"));
     const mints: Invocation[] = [];
 
     const answered = await recordingLifecycle(mints).withEstablishedAuthority(admitted, durationOfSeconds(60), async (run) => {
@@ -199,18 +191,19 @@ describe("FR-004: a user-origin sync run binds no bearer token", () => {
   });
 });
 
-describe("FR-004: the framework seams have no slot a bearer could ride in", () => {
-  it("InvocationOrigin is string-only: an agent origin is kind + client, a user origin adds only the sub", () => {
-    const agent: InvocationOrigin = { kind: "agent", agentClientId: "dag-x" };
-    const user: InvocationOrigin = { kind: "user", sub: "user-1", agentClientId: "dag-x" };
+// ── FR-004 at the framework seams: pinned at compile time ────────────────────
 
-    expect(Object.keys(agent).sort()).toEqual(["agentClientId", "kind"]);
-    expect(Object.keys(user).sort()).toEqual(["agentClientId", "kind", "sub"]);
-  });
+/** `true` exactly when A and B are the same type; assigning `true` to it compiles only then. */
+type Exact<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 
-  it("ScopedCapabilityHandle is a capability-keyed map with no token key", () => {
-    const handle: ScopedCapabilityHandle = {};
-    expect(Object.keys(handle)).toHaveLength(0);
-    expect((handle as Record<string, unknown>)["subjectToken"]).toBeUndefined();
-  });
-});
+/** An agent origin is its kind and client id, nothing else. */
+export const AGENT_ORIGIN_KEYS: Exact<keyof Extract<InvocationOrigin, { readonly kind: "agent" }>, "kind" | "agentClientId"> = true;
+/** A user origin adds only the initiator's sub. */
+export const USER_ORIGIN_KEYS: Exact<keyof Extract<InvocationOrigin, { readonly kind: "user" }>, "kind" | "sub" | "agentClientId"> = true;
+/** Every non-kind origin field is a plain string: no slot holds a token object. */
+export const ORIGIN_FIELDS_ARE_STRINGS: Exact<
+  Extract<InvocationOrigin, { readonly kind: "user" }>["sub" | "agentClientId"] | Extract<InvocationOrigin, { readonly kind: "agent" }>["agentClientId"],
+  string
+> = true;
+/** A scoped handle is keyed by capability names alone: no subject-token or other non-capability key. */
+export const HANDLE_KEYS: Exact<keyof ScopedCapabilityHandle, Capability> = true;

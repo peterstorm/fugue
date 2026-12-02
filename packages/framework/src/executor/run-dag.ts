@@ -3,8 +3,9 @@
 // All DAG runs flow through this function (ADR-0021). Responsibilities:
 //   1. Pre-flight validation: HITL contract, durability advisory.
 //   2. Translate options into the kernel's internal DagRunOpts.
-//   3. Delegate to `runDagStateful` (in dag-runtime/run-dag-stateful.ts)
-//      for the state-machine kernel invocation.
+//   3. Delegate to the state-machine kernel (dag-runtime/run-dag-stateful.ts):
+//      `runDagStatefulUnparked` for an entry that cannot pause on a parked
+//      failure, `runDagStatefulOutcome` for a resumable run over a durable job.
 //
 // `runDagAsWorkerJob` (on the `/advanced` subpath) wraps this function,
 // rethrowing on Err so the queue layer sees the failure.
@@ -23,8 +24,10 @@ import type { NodeId } from "../types/ids.js";
 import { type Result, ok, err } from "../types/result.js";
 import { FrameworkAugmentedError } from "../types/errors.js";
 import {
-  runDagStatefulOutcome as runDagStatefulInternal,
+  runDagStatefulOutcome,
+  runDagStatefulUnparked,
   type BackgroundResult,
+  type DagRunOpts,
   type ParkedOutcome,
   type ParkOn,
   type StatefulOutcome,
@@ -165,18 +168,19 @@ export interface RunOptions<P extends FrameworkError = FrameworkError> {
 }
 
 /**
- * Shared pre-flight + kernel invocation, returning the full `StatefulOutcome`
- * (completed | suspended) on the `ok` channel. Both the synchronous `runDag` and
- * the resumable `runResumableDagJob` delegate here so the HITL contract and
- * durability advisory live in one place; they differ only in how they surface a
- * `suspended` outcome (ADR-0060).
+ * Shared pre-flight: the HITL contract and the durability advisory, then the
+ * caller's options translated into the kernel's `DagRunOpts`. Both the
+ * synchronous `runDag` and the resumable `runResumableDagJob` start here so the
+ * pre-flight lives in one place; they differ in which kernel entry they call —
+ * whether a park is a pause (`runDagStatefulOutcome`) or the run's error
+ * (`runDagStatefulUnparked`) — and in how they surface a `suspended` outcome
+ * (ADR-0060).
  */
-const runDagToOutcome = async <I, O, P extends FrameworkError>(
+const kernelOptionsOf = <P extends FrameworkError>(
   dag: DagDef,
-  input: I,
   ctx: NodeContext,
   opts?: RunOptions<P>,
-): Promise<Result<StatefulOutcome<O, P>, FrameworkError>> => {
+): Result<DagRunOpts<P>, FrameworkError> => {
   const hitlNodes = dag.nodes.filter((n) => n.humanReview !== undefined);
   const dagDeclaresHITL = hitlNodes.length > 0;
 
@@ -207,7 +211,7 @@ const runDagToOutcome = async <I, O, P extends FrameworkError>(
     );
   }
 
-  return runDagStatefulInternal<I, O, P>(dag, input, ctx, {
+  return ok({
     parkOn: opts?.parkOn,
     jobLike: opts?.jobLike,
     onHumanReview: opts?.onHumanReview,
@@ -226,13 +230,22 @@ const runDagToOutcome = async <I, O, P extends FrameworkError>(
   });
 };
 
+/**
+ * Run a DAG to completion. A synchronous run cannot pause: a run that parks on
+ * a failure `opts.parkOn` classified (AD-13) is failed closed by the kernel —
+ * the parked error is the `err`, exactly as it would be without `parkOn`, and
+ * the run's telemetry is closed as a failed run's. A durable `opts.jobLike`
+ * keeps the parked checkpoint, so a later run over the same job resumes it.
+ */
 export const runDag = async <I, O, P extends FrameworkError = FrameworkError>(
   dag: DagDef,
   input: I,
   ctx: NodeContext,
   opts?: RunOptions<P>,
 ): Promise<Result<O, FrameworkError>> => {
-  const outcome = await runDagToOutcome<I, O, P>(dag, input, ctx, opts);
+  const kernelOpts = kernelOptionsOf(dag, ctx, opts);
+  if (!kernelOpts.ok) return kernelOpts;
+  const outcome = await runDagStatefulUnparked<I, O, P>(dag, input, ctx, kernelOpts.value);
   if (!outcome.ok) return outcome;
   return match(outcome.value)
     .returnType<Result<O, FrameworkError>>()
@@ -247,9 +260,6 @@ export const runDag = async <I, O, P extends FrameworkError = FrameworkError>(
       nodeId: EXECUTOR_NODE_ID,
       message: `[runDag] DAG '${dag.id}' suspended at human gate '${s.nodeId}' — a synchronous runDag cannot pause; use runResumableDagJob with a durable jobLike for HITL runs.`,
     }))
-    // AD-13: nor can it wait for a parked failure's remedy — the parked error
-    // is the run's error, exactly as it would be without `parkOn`.
-    .with({ kind: "parked" }, (p) => err(p.error))
     .exhaustive();
 };
 
@@ -267,14 +277,38 @@ export type WorkerJobOutcome<O, P extends FrameworkError = FrameworkError> =
   | ParkedOutcome<P>;
 
 /**
+ * The resumable worker's kernel call: a park is a pause only over a durable
+ * `jobLike` a remedy can resume from; without one the run cannot park.
+ */
+const resumableOutcomeOf = async <I, O, P extends FrameworkError>(
+  dag: DagDef,
+  input: I,
+  ctx: NodeContext,
+  opts?: RunOptions<P>,
+): Promise<Result<StatefulOutcome<O, P>, FrameworkError>> => {
+  const kernelOpts = kernelOptionsOf(dag, ctx, opts);
+  if (!kernelOpts.ok) return kernelOpts;
+  if (kernelOpts.value.jobLike === undefined) {
+    return runDagStatefulUnparked<I, O, P>(dag, input, ctx, kernelOpts.value);
+  }
+  return runDagStatefulOutcome<I, O, P>(dag, input, ctx, kernelOpts.value);
+};
+
+/**
  * Worker entry for DURABLE, suspendable DAG runs (ADR-0060). Like
  * `runDagAsWorkerJob` it re-throws on a genuine `Err` so the queue (BullMQ) sees
  * the failure and applies its retry / DLQ policy — but it returns a `suspended`
  * or `parked` outcome WITHOUT throwing, so a paused run cleanly completes the job
  * (ack) and stays paused in its durable `jobLike` until an approval or a
- * re-authorization re-enqueues it. Requires a durable `opts.jobLike` for resume
- * to survive a worker restart; with an in-memory job the outcome is still
- * returned but the paused state is lost on process exit.
+ * re-authorization re-enqueues it.
+ *
+ * A `parked` outcome is returned only over a durable `opts.jobLike`: it is the
+ * promise that a remedy has a checkpoint to resume from. Without one a park
+ * would be acked and then lost, so the run fails closed instead — the parked
+ * error is rethrown like any other failure (the queue retries or dead-letters
+ * it) and the run's telemetry is closed as a failed run's. A `suspended`
+ * outcome is still returned under an in-memory job; its paused state is lost on
+ * process exit.
  */
 export const runResumableDagJob = async <I, O, P extends FrameworkError = FrameworkError>(
   dag: DagDef,
@@ -282,7 +316,7 @@ export const runResumableDagJob = async <I, O, P extends FrameworkError = Framew
   ctx: NodeContext,
   opts?: RunOptions<P>,
 ): Promise<WorkerJobOutcome<O, P>> => {
-  const result = await runDagToOutcome<I, O, P>(dag, input, ctx, opts);
+  const result = await resumableOutcomeOf<I, O, P>(dag, input, ctx, opts);
   if (!result.ok) {
     const detail =
       result.error.kind === "node-crash"

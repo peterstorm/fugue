@@ -8,30 +8,28 @@
 import { describe, it, expect } from "bun:test";
 import fc from "fast-check";
 import { canAccessDag, markTeam } from "../../domain/auth.js";
-import { parseEntraObjectId } from "../../domain/entra-guid.js";
 import type { EntraObjectId } from "../../domain/run-authority-contract.js";
-import { approverTeamIdentity } from "../identity.js";
-
-const oidOf = (raw: string): EntraObjectId => {
-  const parsed = parseEntraObjectId(raw);
-  if (!parsed.ok) throw new Error(`fixture oid ${raw} is not a GUID`);
-  return parsed.value;
-};
+import { parseApproverTeams, teamsApproverIn } from "../identity.js";
+import type { ApproverTeamMap } from "../identity.js";
+import { oidOf } from "./fixtures/identity-generators.js";
 
 const ALICE = oidOf("aaaaaaaa-0000-4000-8000-00000000000a");
 const BOB = oidOf("bbbbbbbb-0000-4000-8000-00000000000b");
 const EMPTY = oidOf("eeeeeeee-0000-4000-8000-00000000000e");
 const UNKNOWN = oidOf("99999999-0000-4000-8000-000000000009");
 
-// ── approverTeamIdentity (FR-041, US5, SC-006) ───────────────────────────────
+/** The approver a raw config map resolves `aadObjectId` to, as the bot handler resolves a click: the map parsed, then looked up. */
+const approverIn = (map: ApproverTeamMap, aadObjectId: EntraObjectId) => teamsApproverIn(parseApproverTeams(map).approvers, aadObjectId);
+
+// ── teamsApproverIn over a parsed map (FR-041, US5, SC-006) ──────────────────
 // Resolves a Teams approver's parsed aadObjectId to the TeamsApprover the HITL
 // button path authorizes against — at parity with the HTTP path
 // (`canAccessDag`), and never a fabricated realm principal.
-describe("approverTeamIdentity — HITL approver resolution (FR-041, SC-006)", () => {
+describe("teamsApproverIn(parseApproverTeams(map)) — HITL approver resolution (FR-041, SC-006)", () => {
   const MAP = { [ALICE]: ["sales", "ops"], [BOB]: ["marketing"], [EMPTY]: [] };
 
   it("resolves a mapped approver to a TeamsApprover whose canAccessDag clears ONLY their teams", () => {
-    const alice = approverTeamIdentity(MAP, ALICE);
+    const alice = approverIn(MAP, ALICE);
     expect(alice).toBeDefined();
     if (alice === undefined) throw new Error("expected an approver");
     expect(alice.kind).toBe("teams-approver");
@@ -41,7 +39,7 @@ describe("approverTeamIdentity — HITL approver resolution (FR-041, SC-006)", (
   });
 
   it("carries the approver's aadObjectId and NO realm principal (no sub, azp or entra)", () => {
-    const bob = approverTeamIdentity(MAP, BOB);
+    const bob = approverIn(MAP, BOB);
     if (bob === undefined) throw new Error("expected an approver");
     expect(bob.aadObjectId).toBe(BOB);
     expect(Object.keys(bob).sort()).toEqual(["aadObjectId", "canRunDag", "kind"]);
@@ -51,22 +49,22 @@ describe("approverTeamIdentity — HITL approver resolution (FR-041, SC-006)", (
 
   it("matches a config key spelled in upper case: GUIDs compare without regard to case", () => {
     const upper = { [ALICE.toUpperCase()]: ["sales"] };
-    const alice = approverTeamIdentity(upper, ALICE);
+    const alice = approverIn(upper, ALICE);
     if (alice === undefined) throw new Error("expected an approver");
     expect(alice.aadObjectId).toBe(ALICE);
     expect(canAccessDag(alice, markTeam("sales"))).toBe(true);
   });
 
   it("SC-006 fail-closed: an UNKNOWN aadObjectId resolves to undefined (authorizes nothing)", () => {
-    expect(approverTeamIdentity(MAP, UNKNOWN)).toBeUndefined();
+    expect(approverIn(MAP, UNKNOWN)).toBeUndefined();
   });
 
   it("a config key that is not a GUID never matches anyone", () => {
-    expect(approverTeamIdentity({ "aad-alice": ["sales"], toString: ["sales"] }, ALICE)).toBeUndefined();
+    expect(approverIn({ "aad-alice": ["sales"], toString: ["sales"] }, ALICE)).toBeUndefined();
   });
 
   it("a mapped approver with an EMPTY team set authorizes no team (fail-closed)", () => {
-    const empty = approverTeamIdentity(MAP, EMPTY);
+    const empty = approverIn(MAP, EMPTY);
     if (empty === undefined) throw new Error("expected an approver");
     expect(canAccessDag(empty, markTeam("sales"))).toBe(false);
     expect(canAccessDag(empty, markTeam(""))).toBe(false);
@@ -74,11 +72,11 @@ describe("approverTeamIdentity — HITL approver resolution (FR-041, SC-006)", (
 
   it("does NOT resolve inherited Object.prototype keys to a membership (fail-closed)", () => {
     const polluted = Object.create({ [ALICE]: ["sales"] }) as Record<string, readonly string[]>;
-    expect(approverTeamIdentity(polluted, ALICE)).toBeUndefined();
+    expect(approverIn(polluted, ALICE)).toBeUndefined();
   });
 
   it("an empty map refuses every approver (no mappings → nothing authorized)", () => {
-    expect(approverTeamIdentity({}, ALICE)).toBeUndefined();
+    expect(approverIn({}, ALICE)).toBeUndefined();
   });
 
   it("∀ approver, dagTeam ∉ teams ⇒ canAccessDag(resolved, dagTeam) === false (SC-006 parity property)", () => {
@@ -88,7 +86,7 @@ describe("approverTeamIdentity — HITL approver resolution (FR-041, SC-006)", (
         fc.string().map(markTeam),
         (teams, dagTeam) => {
           fc.pre(!teams.includes(dagTeam));
-          const id = approverTeamIdentity({ [ALICE]: teams }, ALICE);
+          const id = approverIn({ [ALICE]: teams }, ALICE);
           if (id === undefined) throw new Error("mapped approver must resolve");
           return canAccessDag(id, dagTeam) === false;
         },
@@ -101,7 +99,7 @@ describe("approverTeamIdentity — HITL approver resolution (FR-041, SC-006)", (
     fc.assert(
       fc.property(fc.array(fc.string(), { minLength: 1 }), fc.nat(), (teams, pick) => {
         const dagTeam = markTeam(teams[pick % teams.length] ?? "");
-        const id = approverTeamIdentity({ [ALICE]: teams }, ALICE);
+        const id = approverIn({ [ALICE]: teams }, ALICE);
         if (id === undefined) throw new Error("mapped approver must resolve");
         return canAccessDag(id, dagTeam) === true;
       }),

@@ -19,6 +19,7 @@ import {
 } from "../webhook-notifier.js";
 
 const notification: ReviewNotification = {
+  kind: "review",
   runId: "run-42" as RunId,
   dagId: "lead-desk" as DagId,
   ownerTeam: markTeam("sales"),

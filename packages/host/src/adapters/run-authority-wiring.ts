@@ -15,9 +15,11 @@
  *      and the lifecycle's drift check read that one value (IN-21).
  *   3. From one mintLegsOf decision, the mint path: wired, the HTTP realm mint
  *      and the Entra adapter of the directory's model, and the resolver of
- *      each agent's Entra identity; dark (either leg), the unwired mint and
- *      Entra authority and a resolver that answers unconfigured, each naming
- *      every missing key, with zero egress.
+ *      each agent's Entra identity; dark (either leg), createUnwiredMintPath's
+ *      mint, Entra authority and resolver, all answering unconfigured naming
+ *      every missing key, with zero egress. Establishment's custody store
+ *      failures are logged here (custodyFailuresLogged) before the fault drops
+ *      their cause, and the Entra endpoint logs on the wiring's logger.
  *   4. From one delegationOf decision, the delegated path: delegating, the
  *      custody cipher over the leg's keyring, establishDelegation and
  *      reestablishDelegation over the Redis custody store, and each run's
@@ -43,7 +45,6 @@ import type {
   EntraAgentAuthority,
   EntraIdentityRef,
   EntraIdentityResolver,
-  RealmAssertionMint,
   RunCustodyCellOf,
 } from "../domain/capability-authority-contract.js";
 import {
@@ -70,23 +71,24 @@ import type {
   IdentityConfigFault,
   IdentityTransports,
   MintLegs,
+  NonEmptyArray,
 } from "../domain/run-authority-contract.js";
 import type { LogPort } from "../ports.js";
 import { createAgentClientCredentials } from "./agent-client-credentials.js";
 import { createCapabilityAuthority } from "./capability-authority.js";
 import { createCustodyCipher } from "./custody-cipher.js";
 import { createRedisDelegatedCustodyStore } from "./delegated-custody-store-redis.js";
-import { establishDelegation, reestablishDelegation } from "./delegation-establishment.js";
+import { custodyFailuresLogged, establishDelegation, reestablishDelegation } from "./delegation-establishment.js";
 import { createAgentIdAuthority } from "./entra-agent-id-authority.js";
 import { createAppRegistrationAuthority } from "./entra-app-registration-authority.js";
+import type { EntraTokenEndpoint } from "./entra-token-endpoint.js";
 import { createEntraJwks } from "./entra-user-token-verifier.js";
 import { createHttpRealmAssertionMint } from "./realm-assertion-mint-http.js";
 import { requireHitlRedisPort } from "./redis-connectivity.js";
 import { createReauthorizationVerifier, createRunAuthorityAdmission } from "./run-authority-admission.js";
 import { createRunAuthorityLifecycle } from "./run-authority-lifecycle.js";
 import { createRunCustodyCell } from "./run-custody-cell.js";
-import { createUnwiredEntraAgentAuthority } from "./unwired-entra-agent-authority.js";
-import { createUnwiredRealmAssertionMint } from "./unwired-realm-assertion-mint.js";
+import { createUnwiredMintPath, type MintPath } from "./unwired-mint-path.js";
 
 /** The production wiring: the continuity view, plus the boot legs and BrokeringNow every consumer reads. */
 export type RunAuthorityWiring = RunContinuityWiring & {
@@ -95,12 +97,6 @@ export type RunAuthorityWiring = RunContinuityWiring & {
 };
 
 // ── The mint path: one mintLegsOf decision ───────────────────────────────────
-
-type MintPath = {
-  readonly mint: RealmAssertionMint;
-  readonly entra: EntraAgentAuthority;
-  readonly identityOf: EntraIdentityResolver;
-};
 
 type Absent = Extract<AcquisitionFault, { readonly kind: "unconfigured"; readonly why: "absent" }>;
 
@@ -121,13 +117,13 @@ const identityResolverOf =
     return identity === undefined ? err(absentOf(["ENTRA_AGENT_IDENTITIES"])) : ok(entraIdentityRefOf(directory, identity));
   };
 
-const entraAuthorityOf = (directory: EntraDirectory, http: IdentityTransports["entraToken"]): EntraAgentAuthority =>
+const entraAuthorityOf = (directory: EntraDirectory, endpoint: EntraTokenEndpoint): EntraAgentAuthority =>
   match(directory)
-    .with({ model: "agent-id" }, (agentId) => createAgentIdAuthority({ directory: agentId, http }))
-    .with({ model: "app-registration" }, (appRegistration) => createAppRegistrationAuthority({ directory: appRegistration, http }))
+    .with({ model: "agent-id" }, (agentId) => createAgentIdAuthority({ directory: agentId, endpoint }))
+    .with({ model: "app-registration" }, (appRegistration) => createAppRegistrationAuthority({ directory: appRegistration, endpoint }))
     .exhaustive();
 
-const mintPathOf = (legs: MintLegs, transports: IdentityTransports): MintPath =>
+const mintPathOf = (legs: MintLegs, transports: IdentityTransports, logger: LogPort): MintPath =>
   match(legs)
     .returnType<MintPath>()
     .with({ kind: "wired" }, ({ keycloak, entra }) => ({
@@ -136,14 +132,10 @@ const mintPathOf = (legs: MintLegs, transports: IdentityTransports): MintPath =>
         credentials: createAgentClientCredentials(keycloak.credentials),
         http: transports.realmToken,
       }),
-      entra: entraAuthorityOf(entra.directory, transports.entraToken),
+      entra: entraAuthorityOf(entra.directory, { http: transports.entraToken, logger }),
       identityOf: identityResolverOf(entra.directory),
     }))
-    .with({ kind: "dark" }, ({ missing }) => ({
-      mint: createUnwiredRealmAssertionMint(missing),
-      entra: createUnwiredEntraAgentAuthority(missing),
-      identityOf: () => err(absentOf(missing)),
-    }))
+    .with({ kind: "dark" }, ({ missing }) => createUnwiredMintPath(missing))
     .exhaustive();
 
 // ── The delegated path: one delegationOf decision ────────────────────────────
@@ -155,13 +147,18 @@ type DelegatedPath = {
   readonly audienceOf: (agent: AgentClientId) => DelegatedAudienceAnswer;
 };
 
-type DelegatedPathDeps = MintPath & {
+/** The gate both paths read alike: the realm-side scope assignment and the Dataverse host. */
+type Gate = {
   readonly assignedScopes: (agent: AgentClientId) => ReadonlySet<CapabilityName>;
   readonly dynamicsOrgHost?: string;
-  readonly custody: DelegatedCustodyStore;
-  readonly logger: LogPort;
-  readonly now: () => EpochMs;
 };
+
+type DelegatedPathDeps = MintPath &
+  Gate & {
+    readonly custody: DelegatedCustodyStore;
+    readonly logger: LogPort;
+    readonly now: () => EpochMs;
+  };
 
 /**
  * A non-delegating leg: every establishment and redemption answers unconfigured naming the unset keys; no egress, no
@@ -181,20 +178,17 @@ const delegatedPathOf = (delegation: DelegationAnswer, deps: DelegatedPathDeps):
   match(delegation)
     .returnType<DelegatedPath>()
     .with({ kind: "delegating" }, ({ leg }) => {
-      const { identityOf, assignedScopes, dynamicsOrgHost, mint, entra, custody, logger, now } = deps;
+      // The mint path, the gate and the clock pass through as they are; only custody and the log are the path's own.
+      const { custody, logger, ...exchange } = deps;
       const cipher = createCustodyCipher(leg.delegation.keys);
       // Both establishments read exactly these fields; each one's deps type narrows custody to put or get.
       const establishment: EstablishDelegationDeps & ReestablishDelegationDeps = {
-        identityOf,
-        assignedScopes,
-        ...(dynamicsOrgHost === undefined ? {} : { dynamicsOrgHost }),
-        mint,
-        entra,
+        ...exchange,
         cipher,
-        custody,
+        custody: custodyFailuresLogged(custody, logger),
         leg,
-        now,
       };
+      const { mint, entra, now } = exchange;
       return {
         establish: (admitted, window) => establishDelegation(establishment, admitted, window),
         reestablish: (bound, grant) => reestablishDelegation(establishment, bound, grant),
@@ -218,7 +212,7 @@ const assignedScopesOf = (scopes: AssignedScopes): ((agent: AgentClientId) => Re
 
 // ── The composition ──────────────────────────────────────────────────────────
 
-export const composeRunAuthorityWiring = (input: ComposeRunAuthorityWiringInput): Result<RunAuthorityWiring, readonly IdentityConfigFault[]> => {
+export const composeRunAuthorityWiring = (input: ComposeRunAuthorityWiringInput): Result<RunAuthorityWiring, NonEmptyArray<IdentityConfigFault>> => {
   const { config, catalog, redis, routedTenant, transports, logger, tracer, audit, now } = input;
   const planned = planAuthorityLegs(config, config.REALM_JWT_ISSUER);
   if (!planned.ok) return planned;
@@ -232,12 +226,11 @@ export const composeRunAuthorityWiring = (input: ComposeRunAuthorityWiringInput)
     );
   }
   const brokering = brokeringOf(config.REALM_JWT_ISSUER, legs, catalog);
-  const mintPath = mintPathOf(mintLegsOf(legs), transports);
+  const mintPath = mintPathOf(mintLegsOf(legs), transports, logger);
   const delegation = delegationOf(legs.entra);
   const custody = createRedisDelegatedCustodyStore(requireHitlRedisPort(redis), routedTenant);
   const { DYNAMICS_ORG_HOST: dynamicsOrgHost } = config;
-  // The gate both paths read alike: the realm-side scope assignment and the Dataverse host.
-  const gate = { assignedScopes: assignedScopesOf(assigned), ...(dynamicsOrgHost === undefined ? {} : { dynamicsOrgHost }) };
+  const gate: Gate = { assignedScopes: assignedScopesOf(assigned), ...(dynamicsOrgHost === undefined ? {} : { dynamicsOrgHost }) };
   const { establish, reestablish, custodyCellOf, audienceOf } = delegatedPathOf(delegation, { ...mintPath, ...gate, custody, logger, now });
   const capabilityAuthority = createCapabilityAuthority({
     ...mintPath,

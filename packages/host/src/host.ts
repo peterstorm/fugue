@@ -51,7 +51,7 @@ import { createRealmJwtVerifier } from "./adapters/realm-jwt-verifier.js";
 import type { RealmJwtDeps } from "./http/middleware/auth.js";
 import type { AuthenticatedUser, Team } from "./domain/auth.js";
 import { CAPABILITY_CATALOG, loadCapabilityCatalog, type CapabilityCatalogInvalid } from "./domain/capability-catalog.js";
-import type { CapabilityCatalog, IdentityConfigFault, IdentityTransports, JwksTransport } from "./domain/run-authority-contract.js";
+import type { CapabilityCatalog, IdentityTransports, JwksTransport } from "./domain/run-authority-contract.js";
 import { unbrokeredIdentityWarning, unwiredLegsWarning } from "./domain/authority-legs.js";
 import { createFetchHttpPost } from "./adapters/fetch-http-post.js";
 import { createRouter } from "./http/router.js";
@@ -67,6 +67,7 @@ import { createBotTokenVerifier } from "./hitl/adapters/bot/verify.js";
 import { createRedisConversationStore } from "./hitl/adapters/bot/conversation-store.js";
 import type { ConversationStorePort } from "./hitl/adapters/bot/ports.js";
 import { handleBotActivity } from "./hitl/adapters/bot/messages-handler.js";
+import { describeRejectedApproverKey, parseApproverTeams } from "./hitl/identity.js";
 import type { BotResponse } from "./hitl/adapters/bot/messages-handler.js";
 import { startSyncLoop } from "./sync/sync-loop.js";
 import type { SyncLoopHandle, SyncLogger, SyncConfig } from "./sync/sync-loop.js";
@@ -553,6 +554,10 @@ const connectInboundTransport = (
   const { config, sharedInfra, logger } = args;
   if (selection.kind === "bot-framework" && conversations !== undefined) {
     const verify = createBotTokenVerifier({ appId: selection.appId });
+    // FR-041: the approver-team map is parsed once, here; a key that names no
+    // approver (not an Entra object id, or a duplicate) is logged at boot.
+    const approvers = parseApproverTeams(config.HITL_APPROVER_TEAMS);
+    for (const rejected of approvers.rejected) logger.warn(describeRejectedApproverKey(rejected));
     logger.info("HITL durable run engine enabled (Bot Framework in-Teams transport)");
     return (input) =>
       handleBotActivity(
@@ -562,7 +567,7 @@ const connectInboundTransport = (
           conversations,
           // FR-041: authorize the Teams approver against the immutable owning
           // team persisted on the run, at parity with the HTTP path.
-          approverTeams: config.HITL_APPROVER_TEAMS,
+          approverTeams: approvers.approvers,
           // FR-041 (confidentiality routing): on `conversationUpdate` map the
           // Teams team `aadGroupId` to a fugue team so the captured reference is
           // stored per team and the notifier routes that team's cards to its own
@@ -826,7 +831,7 @@ const buildRouterDeps = (
     // under are the same instance the HITL composition holds.
     admitRunAuthority: wiring.admitRunAuthority,
     runAuthority: wiring.lifecycle,
-    createContext: createRunContextFactory(config, sharedInfra, routedTenant),
+    createContext: createRunContextFactory(sharedInfra, routedTenant),
     executeDag: createDagExecutor(config),
     clock: Date.now,
     newRunId: () => makeRunId(crypto.randomUUID()),
@@ -1352,14 +1357,6 @@ export const bootCapabilityCatalog = (
 ): Result<CapabilityCatalog, CapabilityCatalogInvalid> =>
   loadCapabilityCatalog(deps.capabilityCatalog === undefined ? CAPABILITY_CATALOG : deps.capabilityCatalog);
 
-/** The wiring's identity faults as the boot refusal; the wiring answers at least one on every Err. */
-const identityConfigInvalid = (faults: readonly IdentityConfigFault[]): HostError => {
-  const [first, ...rest] = faults;
-  return first === undefined
-    ? { kind: "internal-invariant-violated", message: "run-authority wiring refused with no identity fault", context: {} }
-    : { kind: "identity-config-invalid", faults: [first, ...rest] };
-};
-
 /**
  * The host's one run-authority wiring (AS-013, AS-033, FR-019), in boot order:
  * the capability catalog, then `composeRunAuthorityWiring` over it, the shared
@@ -1386,7 +1383,7 @@ const bootRunAuthorityWiring = (deps: HostDeps, routedTenant: TenantId): Result<
     audit: sharedInfra.logger,
     now: () => epochMsOf(Date.now()),
   });
-  if (!wiring.ok) return err(identityConfigInvalid(wiring.error));
+  if (!wiring.ok) return err({ kind: "identity-config-invalid", faults: wiring.error });
   warnIdentityTopology(config, wiring.value, deps.logger);
   return wiring;
 };

@@ -33,6 +33,7 @@ import { emitRoutingDecisions } from "./route-emission.js";
 import { type FreshnessIndex } from "./freshness-check.js";
 import { emitFreshnessWitnessEvents } from "./freshness-emission.js";
 import type { Witness } from "../types/witness.js";
+import { safeErrorMessage } from "../types/safe-error.js";
 
 /** Sentinel for wave-level invariant violations. */
 const WAVE_NODE_ID: NodeId = nodeId("__wave__");
@@ -72,14 +73,62 @@ interface WaveFailure {
   readonly error: FrameworkError;
 }
 
+/** How the run's park predicate classified one failure of the wave. */
+type ParkClassification =
+  | { readonly kind: "parkable"; readonly failure: WaveFailure }
+  | { readonly kind: "hard"; readonly failure: WaveFailure };
+
 /**
- * THE one consultation of the run's park predicate (AD-13, ADR 0096). Pure.
+ * Classify one failure. Total: the predicate is caller code, and a throw from
+ * it is a defect in the caller's classification, so — like a throwing
+ * `confidence.extract` in routing — it becomes a non-retriable `node-crash` at
+ * the failed node (naming the guard's throw and the failure it was
+ * classifying), never a rejection of `executeWave` and never a park. No
+ * `node-error` is emitted: the node already reported its own failure, and the
+ * contract is one `node-error` per failing node.
+ */
+const classifyFailure = (failure: WaveFailure, parkOn: ParkPredicate | undefined): ParkClassification => {
+  const { nodeId, error } = failure;
+  if (parkOn === undefined || retriabilityOf(error) !== "non-retriable") return { kind: "hard", failure };
+  try {
+    return { kind: parkOn(error) ? "parkable" : "hard", failure };
+  } catch (thrown) {
+    const crash: FrameworkError = {
+      kind: "node-crash",
+      nodeId,
+      retriability: "non-retriable",
+      message: `parkOn threw while classifying the ${error.kind} failure of node '${nodeId}' ` +
+        `(${messageOf(error)}): ${safeErrorMessage(thrown)}`,
+    };
+    return { kind: "hard", failure: { nodeId, error: crash } };
+  }
+};
+
+/**
+ * The first non-parkable failure in wave order, as `classifyFailure` makes it,
+ * or `undefined` when every failure is parkable. Stops at the first hard
+ * failure: the predicate is not consulted for the failures after it.
+ */
+const firstHardFailure = (
+  failures: readonly WaveFailure[],
+  parkOn: ParkPredicate | undefined,
+): WaveFailure | undefined => {
+  for (const failure of failures) {
+    const classified = classifyFailure(failure, parkOn);
+    if (classified.kind === "hard") return classified.failure;
+  }
+  return undefined;
+};
+
+/**
+ * THE one consultation of the run's park predicate (AD-13, ADR 0096).
  *
  * A failure is parkable only when it is non-retriable AND the predicate holds:
  * a retriable failure goes through the retry machinery and the predicate never
  * sees it. The wave parks only when EVERY failure is parkable, at the first in
  * wave order; otherwise it is `node-failed` with the first NON-parkable failure
  * in wave order, so `parked` never holds a hard failure a resume would retry.
+ * A predicate that throws makes that failure hard (see `classifyFailure`).
  * Without a predicate nothing is parkable and the first failure is primary,
  * exactly as before the seam. Every other failure is co-failed, in wave order.
  */
@@ -88,11 +137,11 @@ const waveFailureEvent = (
   partialOutputs: ReadonlyMap<NodeId, unknown>,
   parkOn: ParkPredicate | undefined,
 ): DagEvent => {
-  const isParkable = ({ error }: WaveFailure): boolean =>
-    parkOn !== undefined && retriabilityOf(error) === "non-retriable" && parkOn(error);
-  const hard = failures.find((failure) => !isParkable(failure));
+  const hard = firstHardFailure(failures, parkOn);
   const primary = hard ?? failures[0];
-  const coFailedNodeIds = failures.filter((failure) => failure !== primary).map((failure) => failure.nodeId);
+  // A wave names each node once, so the node id identifies the primary even
+  // when `classifyFailure` replaced its error.
+  const coFailedNodeIds = failures.map((failure) => failure.nodeId).filter((id) => id !== primary.nodeId);
   const failed = {
     nodeId: primary.nodeId,
     error: primary.error,
@@ -128,7 +177,7 @@ interface WaveResult {
 }
 
 // ---------------------------------------------------------------------------
-// executeWave — run all nodes in a wave concurrently; return wave-done or node-failed
+// executeWave — run all nodes in a wave concurrently; return wave-done, node-parked or node-failed
 // ---------------------------------------------------------------------------
 
 /**
@@ -160,10 +209,6 @@ export const executeWave = async (
   const allWaveNodeIds = machineCtx.waves[waveIndex] ?? [];
   const waveNodeIds = allWaveNodeIds.filter((id) => machineCtx.activeNodeIds.has(id));
 
-  // Durable resource→latest-witness projection. Freshness emission mutates this
-  // invocation-local copy; the resulting event moves it into the pure transition.
-  const priorWitnesses = new Map(machineCtx.priorWitnesses);
-
   // Run all wave nodes concurrently
   const dispatch = waveDispatchOf(config, machineCtx);
   const settled = await Promise.all(waveNodeIds.map((nodeId) => dispatchWaveNode(dispatch, nodeId)));
@@ -189,11 +234,15 @@ export const executeWave = async (
     };
   }
 
-  const postWaveCtx: PostWaveContext = {
+  const postWaveCtx: WitnessingPostWaveContext = {
     waveNodeIds, nodeMap, nodeCtx, machineCtx,
-    dagId: dag.id, nowFn, freshnessIndex, witnessAccumulator: priorWitnesses,
+    dagId: dag.id, nowFn, freshnessIndex,
+    // Durable resource→latest-witness projection. Freshness emission mutates
+    // this invocation-local copy; the resulting event moves it into the pure
+    // transition. `postWaveCtx` is its one owner.
+    witnessAccumulator: new Map(machineCtx.priorWitnesses),
   };
-  return { event: await postWaveEvent(waveIndex, postWaveCtx, newOutputs, priorWitnesses), outcomes };
+  return { event: await postWaveEvent(waveIndex, postWaveCtx, newOutputs), outcomes };
 };
 
 /** An out-of-bounds wave index: an invariant violation, logged and failed non-retriably. */
@@ -217,11 +266,14 @@ interface SettledNode {
   readonly outcome: NodeSpanOutcome;
 }
 
-/** What every node of one wave is dispatched against. */
+/**
+ * What every node of one wave is dispatched against. Prior-wave outputs are
+ * read from `machineCtx.outputs`, which is immutable for the wave: concurrent
+ * nodes cannot observe each other's results mid-execution.
+ */
 interface WaveDispatch {
   readonly config: WaveConfig;
   readonly machineCtx: DagMachineContext;
-  readonly priorOutputs: ReadonlyMap<NodeId, unknown>;
   readonly emitWaveNodeError: ReturnType<typeof nodeErrorEmitter>;
 }
 
@@ -230,9 +282,6 @@ const waveDispatchOf = (config: WaveConfig, machineCtx: DagMachineContext): Wave
   return {
     config,
     machineCtx,
-    // Snapshot prior-wave outputs so concurrent nodes in this wave can't
-    // observe each other's results mid-execution.
-    priorOutputs: machineCtx.outputs,
     /**
      * THE `node-error` emission for the two failures `executeWave` itself
      * produces — a wave naming an undefined node, and a thrown node defect its
@@ -248,7 +297,7 @@ const waveDispatchOf = (config: WaveConfig, machineCtx: DagMachineContext): Wave
 const dispatchWaveNode = async (dispatch: WaveDispatch, nodeId: NodeId): Promise<SettledNode> => {
   try {
     // Skip nodes already successfully completed in this wave
-    if (dispatch.priorOutputs.has(nodeId)) return carriedNode(dispatch, nodeId);
+    if (dispatch.machineCtx.outputs.has(nodeId)) return carriedNode(dispatch, nodeId);
 
     const node = dispatch.config.nodeMap.get(nodeId);
     if (!node) return missingNode(dispatch, nodeId);
@@ -259,7 +308,7 @@ const dispatchWaveNode = async (dispatch: WaveDispatch, nodeId: NodeId): Promise
     // THE safety net for a thrown node defect, so it must itself be total.
     // The emitter reads the clock as an ARGUMENT inside its own
     // `bestEffort`: unfenced, a hostile clock would throw again HERE,
-    // escape this `.map()` callback and reject the `Promise.all` —
+    // escape this function and reject the `Promise.all` in `executeWave` —
     // `executeWave` would reject instead of returning a `WaveResult`,
     // discarding every already-completed sibling's output and re-running
     // its side effects on the retry.
@@ -291,7 +340,7 @@ const carriedNode = (dispatch: WaveDispatch, nodeId: NodeId): SettledNode => {
   );
   return {
     nodeId,
-    result: ok(dispatch.priorOutputs.get(nodeId)) as Result<unknown, FrameworkError>,
+    result: ok(dispatch.machineCtx.outputs.get(nodeId)) as Result<unknown, FrameworkError>,
     outcome: EMPTY_OUTCOME,
   };
 };
@@ -323,14 +372,14 @@ const runWaveNode = async (
   nodeId: NodeId,
   node: DagDef["nodes"][number],
 ): Promise<SettledNode> => {
-  const { config, machineCtx, priorOutputs } = dispatch;
+  const { config, machineCtx } = dispatch;
   const { nodeCtx, dag, resumeCheckpoint, nowFn, minting } = config;
   const incoming = machineCtx.incomingByNode.get(nodeId) ?? { required: [], optional: [] };
   const { result, outcome } = await runNodeShared(
     node,
     nodeCtx,
     dag.id,
-    priorOutputs,
+    machineCtx.outputs,
     incoming,
     { scope: config.executionScope, executionEpoch: machineCtx.freshnessExecutionEpoch },
     { checkpoint: resumeCheckpoint, now: nowFn, minting },
@@ -354,17 +403,21 @@ const partitionSettled = (
   return { newOutputs, failures };
 };
 
+/** A post-wave context that owns the wave's witness accumulator. */
+type WitnessingPostWaveContext = PostWaveContext & { readonly witnessAccumulator: Map<string, Witness> };
+
 /**
  * The post-dispatch pipeline of a wave whose every node succeeded: freshness
- * witness emission (Phase 3), then routing decisions.
+ * witness emission (Phase 3), then routing decisions. The witnesses the
+ * resulting event carries are read from `postWaveCtx.witnessAccumulator`, the
+ * same map freshness emission fills — one name for one mutable value.
  */
 const postWaveEvent = async (
   waveIndex: number,
-  postWaveCtx: PostWaveContext,
+  postWaveCtx: WitnessingPostWaveContext,
   newOutputs: Map<NodeId, unknown>,
-  priorWitnesses: Map<string, Witness>,
 ): Promise<DagEvent> => {
-  const { machineCtx, waveNodeIds } = postWaveCtx;
+  const { machineCtx, waveNodeIds, witnessAccumulator: priorWitnesses } = postWaveCtx;
   // A node is owed NO witness emission only when this executor has proof that
   // its bookkeeping completed. A node-output checkpoint proves only that the
   // node result was persisted: `runNodeShared` writes it BEFORE this post-wave

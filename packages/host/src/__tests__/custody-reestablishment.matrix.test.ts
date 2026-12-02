@@ -28,15 +28,10 @@
  * refused: reauthorize re-establishes from `revoked` and the revoked marker
  * stays, so no store write but the fenced commit's re-opens custody.
  *
- * The store's own contract is one shared case table run over both stores, and
- * over a live Redis when REDIS_URL is set, so the fake the owner rows trust
- * cannot drift from the production store: the key under the tenant prefix from
- * binding.runId, ciphertext only at rest, put never overwrites, revoke guards
- * on the CustodyVersion bytes read and never creates nor overwrites a record
- * replaced after its read, delete idempotent. Beside it, INV-4's tenant-purge
- * cover: purgeTenantKeyspace reclaims every custody record of the tenant. They
- * live here because adapters/__tests__ may import neither the fake nor the
- * supervisor; the Redis-only rows stay in delegated-custody-store-redis.test.ts.
+ * The owner and its fakes are fixtures/custody-lifecycle-world.ts's, shared
+ * with INV-4's custody-release matrix. The store's own contract, which keeps
+ * the fake the owner rows trust from drifting from the production store, is
+ * custody-store.contract.test.ts's.
  *
  * A mutant owner that writes custody inside reauthorize, releases on it, or
  * skips the re-establishment fails here.
@@ -55,53 +50,18 @@
  * record a concurrent winner rewrote there each get 409 with zero keys written.
  */
 
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { dagId, err, nodeId, ok, runId, type CapabilityBroker, type RunId } from "@fuguejs/framework";
-import { createCustodyCipher } from "../adapters/custody-cipher.js";
-import { createRedisDelegatedCustodyStore } from "../adapters/delegated-custody-store-redis.js";
-import { establishDelegation, reestablishDelegation } from "../adapters/delegation-establishment.js";
-import { createRedisConnectivity, requireHitlRedisPort } from "../adapters/redis-connectivity.js";
-import { createRunAuthorityLifecycle } from "../adapters/run-authority-lifecycle.js";
-import type { AgentClientId, Team } from "../domain/auth.js";
-import type {
-  AcquiredCredential,
-  AppAcquisitionFault,
-  DelegatedGrantFault,
-  EntraAgentAuthority,
-  EntraIdentityRef,
-  ExpiresInSec,
-  FederatedAssertion,
-  RealmAssertionMint,
-} from "../domain/capability-authority-contract.js";
-import { classifyCapabilities, parseCapabilityCatalog } from "../domain/capability-catalog.js";
-import type { CustodyBinding, DelegatedCustodyStore, HeldFor, HeldRead } from "../domain/delegated-custody-contract.js";
-import { custodyBindingOf, custodyExpiryFor, custodyTtlSecOf, parseCustodySeconds, transitionCustody } from "../domain/delegated-custody.js";
+import { dagId, err, nodeId, ok, runId, type RunId } from "@fuguejs/framework";
+import { markTeam } from "../domain/auth.js";
+import { parseCapabilityCatalog } from "../domain/capability-catalog.js";
+import { custodyBindingOf, custodyExpiryFor, custodyTtlSecOf, parseCustodySeconds } from "../domain/delegated-custody.js";
 import { durationOfSeconds, epochMsOf } from "../domain/duration.js";
-import { custodyKeyOf, encodeCustody } from "../domain/port/delegated-custody-store.js";
-import { redactSecret } from "../domain/redacted-secret.js";
-import { accessOf, delegatedBoundOf, originOf } from "../domain/run-authority.js";
-import type {
-  AdmittedRun,
-  BoundAuthority,
-  CustodyKeyring,
-  CustodySeconds,
-  DelegatingEntraLeg,
-  EntraClientId,
-  EntraLeg,
-  EntraObjectId,
-  EntraTenantId,
-  EpochMs,
-  RealmSubject,
-  UserDelegatedAuthority,
-  VerifiedDelegationGrant,
-} from "../domain/run-authority-contract.js";
-import { tenantId, type TenantId } from "../domain/tenant-id.js";
-import type { RedisPort } from "../ports.js";
-import { purgeTenantKeyspace } from "../supervisor/lifecycle/purge-keyspace.js";
+import { custodyKeyOf } from "../domain/port/delegated-custody-store.js";
+import type { CustodySeconds, EpochMs, UserDelegatedAuthority, VerifiedDelegationGrant } from "../domain/run-authority-contract.js";
+import { tenantId } from "../domain/tenant-id.js";
 import { createClockControl, createInMemoryRedis } from "./acceptance/support/identity-fakes.js";
 import { Hono } from "hono";
-import { markTeam } from "../domain/auth.js";
 import { createRedisRunStore } from "../hitl/adapters/run-store.js";
 import { createRunLeaseAuthority, type RunLease } from "../hitl/ports.js";
 import { createHitlRunService } from "../hitl/service.js";
@@ -109,123 +69,58 @@ import { tryRunTimestampMs } from "../hitl/types.js";
 import type { HostEnv } from "../http/env.js";
 import { createApproveRunHandler, createGetRunHandler, createReauthorizeRunHandler } from "../http/handlers/runs.js";
 import { DELEGATED_AUTHORIZATION_HEADER } from "../http/delegated-token-header.js";
-import { createDelegatedCustodyStoreFake } from "./fixtures/delegated-custody-store-fake.js";
+import {
+  admittedDelegated,
+  custodyLifecycleWorld,
+  delegatedGrantOf,
+  fakeCustodyBackend,
+  inMemoryRedisCustodyBackend,
+  refreshSecretOf,
+  type CustodyBackend,
+  type CustodyFaults,
+  type DelegationParty,
+} from "./fixtures/custody-lifecycle-world.js";
+import { agentOf, appAccessFor, entraClientOf, entraTenantOf, initiatorOf, required } from "./fixtures/delegation-fixtures.js";
+import { admittedOf } from "./fixtures/run-authority-fakes.js";
 
 // ── One delegated run ────────────────────────────────────────────────────────
 
 const ESTABLISHED_AT = 1_950_000_000_000;
 const RUN_WINDOW_SEC = 3_600;
-const tenant = "reauth-tenant" as TenantId;
-const agent = "agent-reauth" as AgentClientId;
-const agentEntra = "5e5e5e5e-0000-4000-8000-00000000005e" as EntraClientId;
-const entraTenant = "5f5f5f5f-0000-4000-8000-00000000005f" as EntraTenantId;
-const person = { realmSub: "realm-sub-reauth" as RealmSubject, entra: { oid: "5d5d5d5d-0000-4000-8000-00000000005d" as EntraObjectId, tid: entraTenant } };
+const ENTRA_TENANT = "5f5f5f5f-0000-4000-8000-00000000005f";
 
-const catalog = (() => {
-  const parsed = parseCapabilityCatalog({ "msgraph:tasks.write": { authority: "delegated", resource: "graph" } });
-  if (!parsed.ok) throw new Error("catalog");
-  return parsed.value;
-})();
+const catalog = required(parseCapabilityCatalog({ "msgraph:tasks.write": { authority: "delegated", resource: "graph" } }), "catalog");
 const TASKS = { nodeId: nodeId("tasks"), capability: "msgraph:tasks.write" };
 
-const delegatingAccess = (() => {
-  const classified = classifyCapabilities(catalog, [TASKS]);
-  const access = classified.ok ? accessOf(classified.value) : undefined;
-  if (access?.kind !== "delegating") throw new Error("delegating access");
-  return access;
-})();
-
-const presented = (token: string): VerifiedDelegationGrant =>
-  ({ token: redactSecret(token), claims: { principal: person.entra, client: agentEntra, expiresAtMs: epochMsOf(ESTABLISHED_AT + 7_200_000) } }) as unknown as VerifiedDelegationGrant;
-
-/** Test-only: an AdmittedRun as admitRunAuthority would build it. */
-const delegatedRun = (id: string): AdmittedRun =>
-  ({
-    runId: runId(id),
-    dagId: dagId("reauth-dag"),
-    ownerTeam: "reauth-team" as Team,
-    plan: { kind: "user-delegated-pending", agentClientId: agent, initiator: person, access: delegatingAccess, grant: presented("first-token") },
-  }) as AdmittedRun;
-
-const custodySecondsOf = (seconds: number): CustodySeconds => {
-  const parsed = parseCustodySeconds(seconds, 604_800);
-  if (!parsed.ok) throw new Error("custody seconds");
-  return parsed.value;
+/** The one delegating party: a person delegating msgraph:tasks.write to the agent. */
+const PARTY: DelegationParty = {
+  tenant: required(tenantId("reauth-tenant"), "tenant"),
+  agent: agentOf("agent-reauth"),
+  agentEntra: entraClientOf("5e5e5e5e-0000-4000-8000-00000000005e"),
+  entraTenant: entraTenantOf(ENTRA_TENANT),
+  initiator: initiatorOf("realm-sub-reauth", "5d5d5d5d-0000-4000-8000-00000000005d", ENTRA_TENANT),
+  catalog,
+  requirements: [TASKS],
+  dag: { id: dagId("reauth-dag"), team: markTeam("reauth-team") },
+  admittedAtMs: ESTABLISHED_AT,
+  tokenExpiresAtMs: ESTABLISHED_AT + 7_200_000,
 };
+const { tenant, agent, agentEntra, initiator: person } = PARTY;
 
-const legWith = (max: CustodySeconds): DelegatingEntraLeg =>
-  ({
-    kind: "wired",
-    directory: { model: "app-registration", tenant: entraTenant, agents: new Map([[agent, agentEntra]]) },
-    delegation: {
-      kind: "wired",
-      maxSec: max,
-      scope: "access_as_user",
-      clients: new Set(),
-      keys: { active: "kr", keys: new Map([["kr", crypto.getRandomValues(new Uint8Array(32))]]) } as unknown as CustodyKeyring,
-    },
-  }) as unknown as DelegatingEntraLeg;
+/** A presentation of `token`, as the verifier answers it. */
+const presented = (token: string): VerifiedDelegationGrant => delegatedGrantOf(PARTY, token);
 
-// ── Transports the exchange crosses, each scriptable ─────────────────────────
+/** The person's delegated run `id`, as admission answers it for their first token. */
+const delegatedRun = (id: string) => admittedDelegated(PARTY, runId(id), "first-token");
 
-type Faults = { mint?: AppAcquisitionFault; exchange?: DelegatedGrantFault; read?: boolean; defect?: boolean; release?: boolean };
+const custodySecondsOf = (seconds: number): CustodySeconds => required(parseCustodySeconds(seconds, 604_800), "custody seconds");
 
-const issued = (token: string): AcquiredCredential => ({ accessToken: redactSecret(token), expiresInSec: 600 as ExpiresInSec }) as AcquiredCredential;
-
-const realmMint = (faults: Faults): RealmAssertionMint => ({
-  mintFederationAssertion: async (_who, capability) =>
-    faults.mint === undefined ? ok({ capability, token: redactSecret("federated") } as FederatedAssertion) : err(faults.mint),
-});
-
-const entraWith = (faults: Faults): EntraAgentAuthority => {
-  let issuedRefreshes = 0;
-  return {
-    establishDelegation: async () => {
-      if (faults.exchange !== undefined) return err(faults.exchange);
-      issuedRefreshes += 1;
-      return ok({ refresh: redactSecret(`reauth-refresh-${issuedRefreshes}`), access: issued("delegated-access") });
-    },
-    acquireApp: async () => ok(issued("never-app")),
-    redeemDelegation: async () => ok(issued("never-redeemed")),
-  };
-};
-
-/** Test-only: an agent run admitted with no brokered requirement. */
-const agentRun = (id: string): AdmittedRun => {
-  const classified = classifyCapabilities(catalog, []);
-  const access = classified.ok ? accessOf(classified.value) : undefined;
-  if (access?.kind !== "app") throw new Error("app access");
-  return { runId: runId(id), dagId: dagId("reauth-dag"), ownerTeam: "reauth-team" as Team, plan: { kind: "agent", agentClientId: agent, access } } as AdmittedRun;
-};
+/** An agent run admitted with no brokered requirement. */
+const agentRun = (id: string) => admittedOf(PARTY.dag, runId(id), { kind: "agent", agentClientId: agent, access: appAccessFor(catalog, []) });
 
 // ── The custody stores the owner runs over ───────────────────────────────────
 
-/** A custody store and a scan of every live custody record it holds, key → stored bytes. */
-type CustodyBackend = {
-  readonly name: string;
-  readonly open: (now: () => EpochMs) => { readonly store: DelegatedCustodyStore; readonly atRest: () => ReadonlyMap<string, string> };
-};
-
-const BACKENDS: readonly CustodyBackend[] = [
-  {
-    name: "the custody store fake",
-    open: (now) => {
-      const fake = createDelegatedCustodyStoreFake({ tenant, now });
-      return { store: fake, atRest: fake.atRest };
-    },
-  },
-  {
-    name: "the Redis custody store over the in-memory HitlRedisPort",
-    open: () => {
-      const memory = createInMemoryRedis();
-      const custodyPrefix = `fugue:${tenant}:authority:custody:`;
-      return {
-        store: createRedisDelegatedCustodyStore(memory.redis, tenant),
-        atRest: () => new Map(memory.entries(custodyPrefix).map(({ key, value }) => [key, value] as const)),
-      };
-    },
-  },
-];
+const BACKENDS: readonly CustodyBackend[] = [fakeCustodyBackend(tenant), inMemoryRedisCustodyBackend(tenant)];
 
 /** The one controlled clock: the owner, the store fake and the in-memory Redis's TTLs all read it. */
 const clock = createClockControl();
@@ -233,81 +128,14 @@ afterEach(() => clock.restore());
 
 // ── The owner over a custody store ───────────────────────────────────────────
 
+/** The shared custody world over `backend` on the controlled clock, established at ESTABLISHED_AT. */
 const runWorld = (backend: CustodyBackend, maxSec: number) => {
   clock.set(ESTABLISHED_AT);
-  const faults: Faults = {};
-  const writes: string[] = [];
-  const releases: RunId[] = [];
-  const handlesOver: BoundAuthority[] = [];
-  const diagnostics: [level: "info" | "warn" | "error", data: unknown][] = [];
-  const { store, atRest } = backend.open(clock.now);
-  const leg = legWith(custodySecondsOf(maxSec));
-  const shared = {
-    identityOf: () => ok({ model: "app-registration", tenant: entraTenant, identity: agentEntra } as EntraIdentityRef),
-    assignedScopes: () => new Set([TASKS.capability]),
-    mint: realmMint(faults),
-    entra: entraWith(faults),
-    cipher: createCustodyCipher(leg.delegation.keys),
-    leg,
-    now: clock.now,
-  };
-  const writing: Pick<DelegatedCustodyStore, "put"> = {
-    put: async (held, nowMs) => {
-      writes.push(held.sealed.binding.runId);
-      return store.put(held, nowMs);
-    },
-  };
-  const reading: Pick<DelegatedCustodyStore, "get"> = {
-    get: async (binding) => (faults.read === true ? err({ kind: "redis-unavailable", operation: "custody get" }) : store.get(binding)),
-  };
-  const lifecycle = createRunAuthorityLifecycle({
-    establish: (admitted, window) => establishDelegation({ ...shared, custody: writing }, admitted, window),
-    reestablish: async (bound, grant) =>
-      faults.defect === true ? err({ kind: "custody-defect", fault: "cap-exceeded" }) : reestablishDelegation({ ...shared, custody: reading }, bound, grant),
-    brokering: { kind: "brokered", catalog, entra: { kind: "dark" } as unknown as EntraLeg },
-    capabilityAuthority: {
-      forRun: (bound) => {
-        handlesOver.push(bound);
-        return { broker: {} as unknown as CapabilityBroker, origin: originOf(bound.authority) };
-      },
-    },
-    custody: {
-      delete: async (id) => {
-        releases.push(id);
-        return faults.release === true ? err({ kind: "redis-unavailable", operation: "custody del" }) : store.delete(id);
-      },
-    },
-    logger: {
-      info: (_m, data) => void diagnostics.push(["info", data]),
-      warn: (_m, data) => void diagnostics.push(["warn", data]),
-      error: (_m, data) => void diagnostics.push(["error", data]),
-    },
-    now: clock.now,
-  });
-
-  /** Establishes the run for its record through the owner: custody held, one write. */
-  const recorded = async (id: string): Promise<BoundAuthority<UserDelegatedAuthority>> => {
-    let bound: BoundAuthority | undefined;
-    const result = await lifecycle.establishForRecord(delegatedRun(id), durationOfSeconds(RUN_WINDOW_SEC), async (b) => {
-      bound = b;
-      return ok(undefined);
-    });
-    if (!result.ok || bound === undefined) throw new Error(`establishment failed: ${JSON.stringify(result)}`);
-    const delegated = delegatedBoundOf(bound);
-    if (!delegated.ok) throw new Error("not delegated");
-    return delegated.value;
-  };
-
+  const world = custodyLifecycleWorld({ party: PARTY, backend, maxSec, now: clock.now });
   return {
-    lifecycle,
-    store,
-    atRest,
-    faults,
-    writes,
-    releases,
-    handlesOver,
-    diagnostics,
-    recorded,
+    ...world,
+    /** Establishes the run `id` for its record through the owner: custody held, one write. */
+    recorded: (id: string) => world.recorded(runId(id), durationOfSeconds(RUN_WINDOW_SEC)),
     moveTo: clock.set,
   };
 };
@@ -365,7 +193,7 @@ for (const backend of BACKENDS) {
     // ── reauthorize: every Err leaves custody as it was ──────────────────────────
 
     describe("INV-7 owner rows: an Err from the re-establishment leaves custody untouched", () => {
-      const failures: readonly { readonly name: string; readonly arrange: (faults: Faults) => void; readonly reason: string }[] = [
+      const failures: readonly { readonly name: string; readonly arrange: (faults: CustodyFaults) => void; readonly reason: string }[] = [
         { name: "a refused on-behalf-of exchange", arrange: (f) => void (f.exchange = { kind: "reauthorization-required", reason: "refused" }), reason: "refused" },
         { name: "an unreachable realm mint", arrange: (f) => void (f.mint = { kind: "unreachable", hop: "realm", cause: { kind: "timeout" } }), reason: "unreachable" },
         { name: "a failed custody read", arrange: (f) => void (f.read = true), reason: "unreachable" },
@@ -386,7 +214,7 @@ for (const backend of BACKENDS) {
           expect(world.atRest().size).toBe(1);
           expect(world.writes).toEqual([bound.runId]);
           expect(world.releases).toEqual([]);
-          expect(world.diagnostics.filter(([level]) => level !== "info").map(([level, data]) => [level, (data as { runId?: unknown }).runId])).toEqual([
+          expect(world.diagnostics().filter(([level]) => level !== "info").map(([level, data]) => [level, (data as { runId?: unknown }).runId])).toEqual([
             ["warn", bound.runId],
           ]);
         });
@@ -401,7 +229,7 @@ for (const backend of BACKENDS) {
 
         expect(result).toEqual(err({ kind: "delegation-not-established", reason: "defect" }));
         expect(world.atRest()).toEqual(atRest);
-        expect(world.diagnostics.filter(([level]) => level === "error")).toEqual([
+        expect(world.diagnostics().filter(([level]) => level === "error")).toEqual([
           ["error", { runId: bound.runId, fault: { kind: "custody-defect", fault: "cap-exceeded" } }],
         ]);
       });
@@ -451,7 +279,7 @@ for (const backend of BACKENDS) {
         expect(deadlines).toEqual([authority.delegation.runDeadlineMs]);
         expect(world.atRest().size).toBe(0);
         expect(world.releases).toEqual([runId("reauth-sync")]);
-        expect(world.diagnostics).toEqual([["info", { runId: runId("reauth-sync"), cause: { kind: "sync-ended", outcome: "completed" } }]]);
+        expect(world.diagnostics()).toEqual([["info", { runId: runId("reauth-sync"), cause: { kind: "sync-ended", outcome: "completed" } }]]);
       });
 
       test("a run with no delegation runs to now + window; a rejected body is still released", async () => {
@@ -476,7 +304,7 @@ for (const backend of BACKENDS) {
 
         expect(result).toEqual(err({ kind: "refused", refusal: { kind: "delegation-not-established", reason: "refused" } }));
         expect(world.releases).toEqual([runId("reauth-unrecorded")]);
-        expect(world.diagnostics.map(([level]) => level)).toEqual(["info", "warn"]);
+        expect(world.diagnostics().map(([level]) => level)).toEqual(["info", "warn"]);
       });
 
       test("a sync bracket whose establishment is refused answers that refusal, runs no body, builds no handle and is released", async () => {
@@ -493,7 +321,7 @@ for (const backend of BACKENDS) {
         expect(world.handlesOver).toEqual([]);
         expect(world.atRest().size).toBe(0);
         expect(world.releases).toEqual([runId("reauth-sync-refused")]);
-        expect(world.diagnostics).toEqual([
+        expect(world.diagnostics()).toEqual([
           ["info", { runId: runId("reauth-sync-refused"), cause: { kind: "establishment-abandoned", path: "sync", step: "establish" } }],
           ["warn", { runId: runId("reauth-sync-refused"), fault: { kind: "reauthorization-required", reason: "refused" } }],
         ]);
@@ -517,7 +345,7 @@ for (const backend of BACKENDS) {
           kind: "release-failed",
           error: { kind: "redis-unavailable", operation: "custody del" },
         });
-        expect(world.diagnostics).toEqual([
+        expect(world.diagnostics()).toEqual([
           ["error", { runId: bound.runId, cause: { kind: "hitl-ended", outcome: "failed" }, error: "redis-unavailable" }],
         ]);
       });
@@ -532,7 +360,7 @@ for (const backend of BACKENDS) {
         const atRest = world.atRest();
 
         expect([...atRest.keys()]).toEqual([custodyKeyOf(tenant, bound.runId)]);
-        expect([...atRest.values()].join("")).not.toContain("reauth-refresh-1");
+        expect([...atRest.values()].join("")).not.toContain(refreshSecretOf(1));
         const read = await world.store.get(custodyBindingOf(bound));
         expect(read.ok && read.value.kind).toBe("held");
       });
@@ -572,14 +400,7 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
    */
   const parkedWorld = async (id: string, options: { readonly beforeCommit?: (memory: ReturnType<typeof createInMemoryRedis>) => Promise<void> } = {}) => {
     const memory = createInMemoryRedis();
-    const custodyPrefix = `fugue:${tenant}:authority:custody:`;
-    const sharedRedis: CustodyBackend = {
-      name: "the Redis custody store sharing the run store's HitlRedisPort",
-      open: () => ({
-        store: createRedisDelegatedCustodyStore(memory.redis, tenant),
-        atRest: () => new Map(memory.entries(custodyPrefix).map(({ key, value }) => [key, value] as const)),
-      }),
-    };
+    const sharedRedis = inMemoryRedisCustodyBackend(tenant, { memory, name: "the Redis custody store sharing the run store's HitlRedisPort" });
     const world = runWorld(sharedRedis, 900);
     const bound = await world.recorded(id);
 
@@ -643,17 +464,19 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
       executor: refuse("executor"),
       clock: clock.now,
       runAuthority: {
-        establishForRecord: refuse<{ go: () => never }>("runAuthority.establishForRecord").go,
-        endRun: refuse<{ go: () => never }>("runAuthority.endRun").go,
-        reauthorize: async (b, grant) => {
-          reauthorizations.push(b.runId);
-          return world.lifecycle.reauthorize(b, grant);
+        lifecycle: {
+          establishForRecord: refuse<{ go: () => never }>("runAuthority.establishForRecord").go,
+          endRun: refuse<{ go: () => never }>("runAuthority.endRun").go,
+          reauthorize: async (b, grant) => {
+            reauthorizations.push(b.runId);
+            return world.lifecycle.reauthorize(b, grant);
+          },
         },
+        verifyReauthorization: async () => ok(presented("second-token")),
+        delegatedAudience: (who) => (who === agent ? { kind: "audience", audience: agentEntra } : { kind: "agent-unmapped", agentClientId: who }),
       },
       runTtl: durationOfSeconds(RUN_WINDOW_SEC),
       tenant,
-      verifyReauthorization: async () => ok(presented("second-token")),
-      delegatedAudience: (who) => (who === agent ? { kind: "audience", audience: agentEntra } : { kind: "agent-unmapped", agentClientId: who }),
     });
     const app = new Hono<HostEnv>();
     app.use("*", async (c, next) => {
@@ -821,259 +644,4 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
     expect((await parked.service.getRun(parked.bound.runId)).ok).toBe(false);
     expect(parked.world.atRest()).toEqual(custody);
   });
-});
-
-// ── The custody store contract: one case table over every custody store ──────
-
-/** One custody store under test over its backend, with its tenant and clock. */
-type ContractWorld = {
-  readonly tenant: TenantId;
-  readonly store: DelegatedCustodyStore;
-  readonly now: () => EpochMs;
-  /** Every live custody record of the tenant, key → stored bytes, as a scan of the backend finds it. */
-  readonly atRest: () => Promise<ReadonlyMap<string, string>>;
-};
-
-const CONTRACT_SECRET = "contract-sentinel-refresh-7e1a3c5b9d0f2e4a6c8b0d2f4e6a8c0b";
-const contractCipher = createCustodyCipher(legWith(custodySecondsOf(900)).delegation.keys);
-const REVOKED_AT_REST = encodeCustody({ kind: "revoked", reason: "refused" });
-
-/** Test-only: custodyBindingOf's shape for run `id` of the delegated person, expiring at `expiresAtMs`. */
-const contractBinding = (id: string, expiresAtMs: number): CustodyBinding =>
-  ({ runId: runId(id), agentClientId: agent, entra: person.entra, expiresAtMs: epochMsOf(expiresAtMs) }) as CustodyBinding;
-
-/** Establishment's successor through LC-1's own guard: sealed under `binding` at `nowMs`. */
-const sealedHeld = async (binding: CustodyBinding, nowMs: EpochMs): Promise<HeldFor> => {
-  const sealed = await contractCipher.seal(binding, redactSecret(CONTRACT_SECRET));
-  const held = transitionCustody({ kind: "absent" }, { kind: "establish", sealed, nowMs, cap: custodySecondsOf(604_800) });
-  if (!held.ok) throw new Error(`establish refused: ${held.error.kind}`);
-  return held.value;
-};
-
-const heldReadIn = async (world: ContractWorld, binding: CustodyBinding): Promise<HeldRead> => {
-  const read = await world.store.get(binding);
-  if (!read.ok || read.value.kind !== "held") throw new Error(`expected held custody, got ${JSON.stringify(read)}`);
-  return read.value;
-};
-
-/** Establishes `id` in the world, expiring `lifetimeMs` from now; answers its binding and what was written. */
-const established = async (world: ContractWorld, id: string, lifetimeMs = 600_000) => {
-  const binding = contractBinding(id, world.now() + lifetimeMs);
-  const held = await sealedHeld(binding, world.now());
-  expect(await world.store.put(held, world.now())).toEqual(ok(undefined));
-  return { binding, held };
-};
-
-const contractCases: readonly { readonly name: string; readonly run: (world: ContractWorld) => Promise<void> }[] = [
-  {
-    name: "a run never written reads absent, and nothing is at rest",
-    run: async (world) => {
-      expect(await world.store.get(contractBinding("never-written", world.now() + 60_000))).toEqual(ok({ kind: "absent" }));
-      expect((await world.atRest()).size).toBe(0);
-    },
-  },
-  {
-    name: "put stores ciphertext only, under fugue:<tenant>:authority:custody:<binding.runId>; get answers it held with the bytes read and its binding",
-    run: async (world) => {
-      const { binding, held } = await established(world, "established");
-      const key = custodyKeyOf(world.tenant, binding.runId);
-      const atRest = await world.atRest();
-      const raw = atRest.get(key) ?? "";
-
-      expect(key).toBe(`fugue:${world.tenant}:authority:custody:established`);
-      expect([...atRest.keys()]).toEqual([key]);
-      expect(raw).toBe(encodeCustody(held));
-      expect(raw).not.toContain(CONTRACT_SECRET);
-      expect(await world.store.get(binding)).toEqual(
-        ok({ kind: "held", sealed: held.sealed.credential, version: { runId: binding.runId, raw }, binding } as unknown as HeldRead),
-      );
-    },
-  },
-  {
-    name: "put never overwrites: a second establishment for the run is an Err and the first bytes stay",
-    run: async (world) => {
-      const { binding } = await established(world, "written-once");
-      const first = await world.atRest();
-      const second = await world.store.put(await sealedHeld(binding, world.now()), world.now());
-
-      expect(second.ok ? undefined : second.error.kind).toBe("internal-invariant-violated");
-      expect(await world.atRest()).toEqual(first);
-    },
-  },
-  {
-    name: "put under one second from the binding expiry is an Err, nothing written",
-    run: async (world) => {
-      const binding = contractBinding("past-expiry", world.now() + 5_000);
-      const late = await world.store.put(await sealedHeld(binding, world.now()), epochMsOf(world.now() + 4_500));
-
-      expect(late.ok ? undefined : late.error.kind).toBe("internal-invariant-violated");
-      expect((await world.atRest()).size).toBe(0);
-    },
-  },
-  {
-    name: "revoke replaces exactly the held bytes read with revoked{refused}: no ciphertext stays, get reads revoked",
-    run: async (world) => {
-      const { binding } = await established(world, "refused");
-
-      expect(await world.store.revoke(await heldReadIn(world, binding), world.now())).toEqual(ok("revoked"));
-      expect([...(await world.atRest()).values()]).toEqual([REVOKED_AT_REST]);
-      expect(await world.store.get(binding)).toEqual(ok({ kind: "revoked", reason: "refused" }));
-    },
-  },
-  {
-    name: "a binding expiry in fractional milliseconds (a JWT NumericDate's) is established and revoked like any other",
-    run: async (world) => {
-      const { binding } = await established(world, "fractional-expiry", 600_000.5);
-
-      expect(await world.store.revoke(await heldReadIn(world, binding), world.now())).toEqual(ok("revoked"));
-      expect(await world.store.get(binding)).toEqual(ok({ kind: "revoked", reason: "refused" }));
-    },
-  },
-  {
-    name: "revoke guards on the version read: the same read revoked twice is not-current the second time",
-    run: async (world) => {
-      const { binding } = await established(world, "revoked-twice");
-      const read = await heldReadIn(world, binding);
-
-      expect(await world.store.revoke(read, world.now())).toEqual(ok("revoked"));
-      expect(await world.store.revoke(read, world.now())).toEqual(ok("not-current"));
-      expect([...(await world.atRest()).values()]).toEqual([REVOKED_AT_REST]);
-    },
-  },
-  {
-    name: "revoke never creates: a record deleted after its read stays absent",
-    run: async (world) => {
-      const { binding } = await established(world, "released-before-revoke");
-      const read = await heldReadIn(world, binding);
-      await world.store.delete(binding.runId);
-
-      expect(await world.store.revoke(read, world.now())).toEqual(ok("not-current"));
-      expect((await world.atRest()).size).toBe(0);
-      expect(await world.store.get(binding)).toEqual(ok({ kind: "absent" }));
-    },
-  },
-  {
-    name: "revoke never overwrites a record replaced after its read: the replacement's bytes stay",
-    run: async (world) => {
-      const { binding } = await established(world, "replaced-after-read");
-      const stale = await heldReadIn(world, binding);
-      await world.store.delete(binding.runId);
-      const replacement = await sealedHeld(binding, world.now());
-      await world.store.put(replacement, world.now());
-
-      expect(await world.store.revoke(stale, world.now())).toEqual(ok("not-current"));
-      expect([...(await world.atRest()).values()]).toEqual([encodeCustody(replacement)]);
-    },
-  },
-  {
-    name: "revoke at the binding expiry is not-current: nothing current to revoke, nothing written",
-    run: async (world) => {
-      const { binding, held } = await established(world, "revoke-at-expiry");
-
-      expect(await world.store.revoke(await heldReadIn(world, binding), binding.expiresAtMs)).toEqual(ok("not-current"));
-      expect([...(await world.atRest()).values()]).toEqual([encodeCustody(held)]);
-    },
-  },
-  {
-    name: "delete is idempotent: a held record, its repeat and a run never written all answer Ok and leave nothing",
-    run: async (world) => {
-      const { binding } = await established(world, "deleted");
-
-      expect(await world.store.delete(binding.runId)).toEqual(ok(undefined));
-      expect(await world.store.delete(binding.runId)).toEqual(ok(undefined));
-      expect(await world.store.delete(runId("never-written"))).toEqual(ok(undefined));
-      expect(await world.store.get(binding)).toEqual(ok({ kind: "absent" }));
-      expect((await world.atRest()).size).toBe(0);
-    },
-  },
-];
-
-const runContractCases = (open: () => Promise<ContractWorld> | ContractWorld): void => {
-  for (const { name, run } of contractCases) {
-    test(name, async () => run(await open()));
-  }
-};
-
-for (const backend of BACKENDS) {
-  describe(`the custody store contract: ${backend.name}`, () =>
-    runContractCases(() => {
-      clock.set(ESTABLISHED_AT);
-      const { store, atRest } = backend.open(clock.now);
-      return { tenant, store, now: clock.now, atRest: async () => atRest() };
-    }));
-}
-
-// ── INV-4's tenant-purge cover ───────────────────────────────────────────────
-
-describe("INV-4 tenant-purge cover: purgeTenantKeyspace reclaims the tenant's custody", () => {
-  test("held and revoked custody of a deregistered tenant is gone after its purge; another tenant's custody of the same run stays", async () => {
-    clock.set(ESTABLISHED_AT);
-    const memory = createInMemoryRedis();
-    const other = "other-tenant" as TenantId;
-    const purgedWorld: ContractWorld = {
-      tenant,
-      store: createRedisDelegatedCustodyStore(memory.redis, tenant),
-      now: clock.now,
-      atRest: async () => new Map(memory.entries(`fugue:${tenant}:`).map(({ key, value }) => [key, value] as const)),
-    };
-    const kept = createRedisDelegatedCustodyStore(memory.redis, other);
-    const { binding } = await established(purgedWorld, "purged-held");
-    const revoked = await established(purgedWorld, "purged-revoked");
-    expect(await purgedWorld.store.revoke(await heldReadIn(purgedWorld, revoked.binding), clock.now())).toEqual(ok("revoked"));
-    const keptHeld = await sealedHeld(binding, clock.now());
-    expect(await kept.put(keptHeld, clock.now())).toEqual(ok(undefined));
-
-    expect(await purgeTenantKeyspace(memory.redis, tenant)).toEqual(ok(2));
-    expect((await purgedWorld.atRest()).size).toBe(0);
-    expect(await purgedWorld.store.get(binding)).toEqual(ok({ kind: "absent" }));
-    expect(await purgedWorld.store.get(revoked.binding)).toEqual(ok({ kind: "absent" }));
-    expect(memory.entries(`fugue:${other}:`)).toEqual([{ key: custodyKeyOf(other, binding.runId), value: encodeCustody(keptHeld) }]);
-  });
-});
-
-// ── The shared table over a live Redis ───────────────────────────────────────
-
-const liveRedisUrl = process.env.REDIS_URL;
-
-describe.skipIf(liveRedisUrl === undefined)("the custody store contract: the Redis custody store over a live Redis", () => {
-  const opened: { readonly redis: RedisPort; readonly tenant: TenantId; readonly disconnect: () => Promise<void> }[] = [];
-
-  /** Every live key under the tenant's custody prefix, by SCAN over the admin connection. */
-  const scanCustody = async (redis: RedisPort, liveTenant: TenantId): Promise<ReadonlyMap<string, string>> => {
-    const found = new Map<string, string>();
-    let cursor = "0";
-    do {
-      const page = await redis.scan(`fugue:${liveTenant}:authority:custody:*`, cursor);
-      if (!page.ok) throw new Error(`scan failed: ${page.error.kind}`);
-      for (const key of page.value.keys) {
-        const value = await redis.get(key);
-        if (value.ok && value.value !== null) found.set(key, value.value);
-      }
-      cursor = page.value.cursor;
-    } while (cursor !== "0");
-    return found;
-  };
-
-  const liveWorld = async (): Promise<ContractWorld> => {
-    if (liveRedisUrl === undefined) throw new Error("REDIS_URL unset");
-    const connected = await createRedisConnectivity(liveRedisUrl);
-    if (!connected.ok) throw new Error(`Redis test connection failed: ${connected.error.kind}`);
-    const { redis, disconnect } = connected.value;
-    const parsed = tenantId(`custody-${crypto.randomUUID()}`);
-    if (!parsed.ok) throw new Error("live test tenant");
-    opened.push({ redis, tenant: parsed.value, disconnect });
-    return {
-      tenant: parsed.value,
-      store: createRedisDelegatedCustodyStore(requireHitlRedisPort(redis), parsed.value),
-      now: () => epochMsOf(Date.now()),
-      atRest: () => scanCustody(redis, parsed.value),
-    };
-  };
-
-  afterAll(async () => {
-    for (const { redis, tenant: liveTenant } of opened) await purgeTenantKeyspace(redis, liveTenant);
-    for (const { disconnect } of opened) await disconnect();
-  });
-
-  runContractCases(liveWorld);
 });

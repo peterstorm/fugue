@@ -426,6 +426,10 @@ describe("identity-config-invalid (AS-013, AS-033 boot refusal)", () => {
       faults: [{ kind: "agent-identity-missing", agentClientIds: [1] }],
     }],
     ["no agent ids", { kind: "identity-config-invalid", faults: [{ kind: "agent-identity-orphan", agentClientIds: [] }] }],
+    ["an agent id parseAgentClientId refuses (empty)", {
+      kind: "identity-config-invalid",
+      faults: [{ kind: "agent-identity-missing", agentClientIds: ["fugue-agent-mail", ""] }],
+    }],
     ["a shared identity without its id", {
       kind: "identity-config-invalid",
       faults: [{ kind: "agent-identity-shared", agentClientIds: ["a", "b"] }],

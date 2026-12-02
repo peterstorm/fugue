@@ -68,7 +68,7 @@ import { createRunAuthorityLifecycle } from "../../../adapters/run-authority-lif
 import type { RunExecutionJob } from "../../ports.js";
 import { makeRunStoreJobLike } from "../../run-store-job.js";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../run-store.js";
-import { createRunExecutor, isReauthorizationRequired, toSettledOutcome, type ReauthorizationRequiredError } from "../run-executor.js";
+import { createRunExecutor, isReauthorizationRequired, toSettledOutcome, UNMAPPED_AGENT_CLIENT, type ReauthorizationRequiredError } from "../run-executor.js";
 
 /** The executor deps a test varies: everything but the required operator fan cap, with the owner optional. */
 type ExecutorTestDeps = Omit<Parameters<typeof createRunExecutor>[0], "fanConcurrencyCap" | "runAuthority"> & {
@@ -754,11 +754,11 @@ describe("createRunExecutor — a slice mints as its recorded authority, never f
       changes: [{ capability: USERS_READ, change: "newly-brokered" }],
     },
     {
-      name: "the same newly-brokered drift for an unmapped DAG, naming no agent",
+      name: "the same newly-brokered drift for an unmapped DAG, naming the explicit unmapped marker, never a blank agent",
       recorded: { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([{ nodeId: nodeId("only"), capability: USERS_READ }]) },
       now: brokeredOver(ADMITTED_CATALOG),
       agentClientMap: {},
-      agent: "",
+      agent: UNMAPPED_AGENT_CLIENT,
       changes: [{ capability: USERS_READ, change: "newly-brokered" }],
     },
   ];

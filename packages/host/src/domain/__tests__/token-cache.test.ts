@@ -11,7 +11,6 @@ import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
 import {
   cacheKeyOf,
-  compositeKey,
   cacheToken,
   isFresh,
   lookup,
@@ -22,46 +21,11 @@ import {
   type CachedToken,
   type CredentialCacheKey,
 } from "../token-cache.js";
-import { admittedCapabilityOf, parseCapabilityCatalog } from "../capability-catalog.js";
-import { gateAdmitted } from "../capability-gate.js";
 import type { EntraIdentityRef, GatedCapability } from "../capability-authority-contract.js";
-import type {
-  CapabilityResource,
-  EntraClientId,
-  EntraObjectId,
-  EntraTenantId,
-} from "../run-authority-contract.js";
+import type { CapabilityResource, EntraObjectId } from "../run-authority-contract.js";
+import { agentIdIdentity, appRegistrationIdentity, cacheKeyFor, gatedCapability as gated } from "./fixtures.js";
 
 // ── Credential cache key fixtures ────────────────────────────────────────────
-
-/**
- * A gated capability built the way the mint path builds one: a parsed catalog
- * entry, admitted, then gated against an assignment and the Dynamics org host.
- */
-const gated = (name: string, resource: CapabilityResource, dynamicsOrgHost: string): GatedCapability => {
-  const catalog = parseCapabilityCatalog({ [name]: { authority: "app", resource } });
-  const scope = catalog.ok ? catalog.value.get(name) : undefined;
-  if (scope === undefined) throw new Error(`fixture: '${name}' is not a catalog name`);
-  const decision = gateAdmitted(admittedCapabilityOf(scope), new Set([name]), dynamicsOrgHost);
-  if (decision.kind !== "gated") throw new Error(`fixture: '${name}' did not gate`);
-  return decision.gated;
-};
-
-/**
- * An Entra identity as the wiring's resolver builds one from the parsed
- * directory. No builder is exported outside the wiring, so the fixture brands
- * GUID-shaped values directly.
- */
-const agentIdIdentity = (tenant: string, blueprint: string, identity: string): EntraIdentityRef =>
-  ({
-    model: "agent-id",
-    tenant: tenant as EntraTenantId,
-    blueprint: blueprint as EntraClientId,
-    identity: identity as EntraClientId,
-  }) as EntraIdentityRef;
-
-const appRegistrationIdentity = (tenant: string, identity: string): EntraIdentityRef =>
-  ({ model: "app-registration", tenant: tenant as EntraTenantId, identity: identity as EntraClientId }) as EntraIdentityRef;
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
 const BLUEPRINT = "22222222-2222-4222-8222-222222222222";
@@ -168,32 +132,58 @@ describe("cacheKeyOf — the credential cache key ADT (FR-014)", () => {
   });
 });
 
-describe("compositeKey — injective whatever its parts contain", () => {
-  /** Parts drawn mostly from the characters an encoding could confuse: the old delimiter, digits and a length separator. */
+describe("cacheKeyOf — injective whatever its components contain", () => {
+  /** Components drawn mostly from the characters an encoding could confuse: the old delimiter, digits and a length separator. */
   const partArb = fc.string({
     unit: fc.constantFrom("\u001f", "0", "1", "2", ":", "a", "#"),
     maxLength: 6,
   });
-  const partsArb = fc.array(partArb, { maxLength: 4 });
 
-  it("FR-014: two part lists compose equal iff they are the same list, even when parts carry U+001F", () => {
+  /** Keys whose every free-text component (tenant, blueprint, identity, oid, org host) is such a string. */
+  const confusableKeyArb: fc.Arbitrary<CredentialCacheKey> = fc
+    .tuple(
+      fc.oneof(
+        fc.tuple(partArb, partArb, partArb).map(([t, b, i]) => agentIdIdentity(t, b, i)),
+        fc.tuple(partArb, partArb).map(([t, i]) => appRegistrationIdentity(t, i)),
+      ),
+      fc.option(partArb, { nil: undefined }),
+      fc.constantFrom("msgraph:mail.send", "crm:read"),
+      fc.constantFrom<CapabilityResource>("graph", "dynamics"),
+      partArb,
+    )
+    .map(([identity, oid, name, resource, host]): CredentialCacheKey => {
+      const capability = gated(name, resource, host);
+      return oid === undefined
+        ? { mode: "app", identity, capability }
+        : { mode: "delegated", identity, oid: oid as EntraObjectId, capability };
+    });
+
+  it("FR-014: two keys encode equal iff they name the same entry, even when components carry U+001F, digits or ':'", () => {
     fc.assert(
-      fc.property(partsArb, partsArb, (a, b) => {
-        const sameList = a.length === b.length && a.every((part, i) => part === b[i]);
-        expect(compositeKey(...a) === compositeKey(...b)).toBe(sameList);
+      fc.property(confusableKeyArb, confusableKeyArb, (a, b) => {
+        expect(cacheKeyOf(a) === cacheKeyOf(b)).toBe(sameEntry(a, b));
       }),
       { numRuns: 5000 },
     );
   });
 
-  it("FR-014: a part carrying the unit separator does not alias two parts split at it", () => {
-    expect(compositeKey("a\u001fb")).not.toBe(compositeKey("a", "b"));
-    expect(compositeKey("a\u001f", "b")).not.toBe(compositeKey("a", "\u001fb"));
+  it("FR-014: a component carrying the unit separator does not alias two components split at it", () => {
+    expect(cacheKeyOf({ mode: "app", identity: appRegistrationIdentity("a\u001f", "b"), capability: MAIL_SEND })).not.toBe(
+      cacheKeyOf({ mode: "app", identity: appRegistrationIdentity("a", "\u001fb"), capability: MAIL_SEND }),
+    );
   });
 
-  it("FR-014: an empty part is a part: no list aliases the list with an extra empty part", () => {
-    expect(compositeKey()).not.toBe(compositeKey(""));
-    expect(compositeKey("")).not.toBe(compositeKey("", ""));
+  it("FR-014: an empty component is a component: no identity aliases one with an extra empty component", () => {
+    expect(cacheKeyOf({ mode: "app", identity: agentIdIdentity("", "", "x"), capability: MAIL_SEND })).not.toBe(
+      cacheKeyOf({ mode: "app", identity: appRegistrationIdentity("", "x"), capability: MAIL_SEND }),
+    );
+  });
+
+  it("is the only key the cache takes: a hand-composed string does not compile as one", () => {
+    // @ts-expect-error — FR-014: lookup takes only an EncodedCacheKey, which cacheKeyOf alone mints.
+    expect(lookup(emptyCache, "8:app-only", 0)).toBeUndefined();
+    // @ts-expect-error — FR-014: store takes only an EncodedCacheKey, which cacheKeyOf alone mints.
+    expect(store(emptyCache, "8:app-only", cacheToken("t", 0, 10), 0).entries).toEqual({ "8:app-only": cacheToken("t", 0, 10) });
   });
 });
 
@@ -222,12 +212,12 @@ describe("isFresh — half-open boundary [storedAt, expiresAt)", () => {
 
 describe("lookup — miss is NOT an error (FR-503)", () => {
   it("an absent key reads as undefined, never an Err", () => {
-    const result = lookup(emptyCache, compositeKey("a", "b", "c"), 0);
+    const result = lookup(emptyCache, cacheKeyFor("a"), 0);
     expect(result).toBeUndefined();
   });
 
   it("an expired-but-present key also reads as undefined (treated as a miss)", () => {
-    const key = compositeKey("a", "b", "c");
+    const key = cacheKeyFor("a");
     const cache = store(emptyCache, key, cacheToken("tok", 0, 100), 0);
     // now == expiresAt → stale → miss
     expect(lookup(cache, key, 100)).toBeUndefined();
@@ -236,7 +226,7 @@ describe("lookup — miss is NOT an error (FR-503)", () => {
   });
 
   it("a fresh present key returns the cached token", () => {
-    const key = compositeKey("a", "b", "c");
+    const key = cacheKeyFor("a");
     const entry = cacheToken("tok-xyz", 0, 100);
     const cache = store(emptyCache, key, entry, 0);
     expect(lookup(cache, key, 50)).toEqual(entry);
@@ -245,14 +235,14 @@ describe("lookup — miss is NOT an error (FR-503)", () => {
 
 describe("store — immutable, pure", () => {
   it("does not mutate the input cache", () => {
-    const key = compositeKey("a", "b", "c");
+    const key = cacheKeyFor("a");
     const next = store(emptyCache, key, cacheToken("t", 0, 10), 0);
     expect(emptyCache.entries[key]).toBeUndefined();
     expect(next.entries[key]).toBeDefined();
   });
 
   it("overwrites an existing key (post-mint refresh path)", () => {
-    const key = compositeKey("a", "b", "c");
+    const key = cacheKeyFor("a");
     const c1 = store(emptyCache, key, cacheToken("old", 0, 100), 0);
     const c2 = store(c1, key, cacheToken("new", 200, 100), 200);
     expect(lookup(c2, key, 250)?.token).toBe("new");
@@ -261,9 +251,9 @@ describe("store — immutable, pure", () => {
 
 describe("store — sweeps stale entries at store time (A2: bounded growth, no expired bearers retained)", () => {
   it("drops entries already stale at store time and keeps fresh ones", () => {
-    const staleKey = compositeKey("a", "b", "c");
-    const freshKey = compositeKey("d", "e", "f");
-    const newKey = compositeKey("g", "h", "i");
+    const staleKey = cacheKeyFor("a");
+    const freshKey = cacheKeyFor("d");
+    const newKey = cacheKeyFor("g");
     let cache = store(emptyCache, staleKey, cacheToken("stale-bearer", 0, 100), 0); // expires at 100
     cache = store(cache, freshKey, cacheToken("fresh-bearer", 0, 10_000), 0); // expires at 10_000
 
@@ -278,9 +268,9 @@ describe("store — sweeps stale entries at store time (A2: bounded growth, no e
   });
 
   it("the sweep is pure — the input cache keeps its (stale) entries", () => {
-    const staleKey = compositeKey("a", "b", "c");
+    const staleKey = cacheKeyFor("a");
     const cache = store(emptyCache, staleKey, cacheToken("stale", 0, 100), 0);
-    store(cache, compositeKey("x", "y", "z"), cacheToken("t", 500, 100), 500);
+    store(cache, cacheKeyFor("x"), cacheToken("t", 500, 100), 500);
     expect(cache.entries[staleKey]).toBeDefined();
   });
 
@@ -290,15 +280,15 @@ describe("store — sweeps stale entries at store time (A2: bounded growth, no e
     let cache = emptyCache;
     for (let i = 0; i < 50; i++) {
       const t = i * 1_000;
-      cache = store(cache, compositeKey(`id-${i}`, "aud", "scope"), cacheToken(`tok-${i}`, t, 500), t);
+      cache = store(cache, cacheKeyFor(`id-${i}`), cacheToken(`tok-${i}`, t, 500), t);
     }
     // Every prior entry was stale at each subsequent store → only the last survives.
-    expect(Object.keys(cache.entries)).toEqual([compositeKey("id-49", "aud", "scope")]);
+    expect(Object.keys(cache.entries)).toEqual([cacheKeyFor("id-49")]);
   });
 });
 
 // ───────────────────────────────────────────────────────────────────────────
-// SC-008 property: ≤ 1 mint per (identity,audience,scope) per TTL window.
+// SC-008 property: ≤ 1 mint per credential cache key per TTL window.
 //
 // Modelled purely: store ONE entry minted at `storedAt` with TTL `ttl`, then
 // for ANY two lookup times both within `[storedAt, storedAt + ttl)` the lookup
@@ -311,16 +301,14 @@ describe("SC-008 property: a key is reused (not re-minted) within its TTL window
   it("any two lookups inside [storedAt, storedAt+ttl) see the same fresh entry", () => {
     fc.assert(
       fc.property(
-        fc.string(), // identity
-        fc.string(), // audience
-        fc.string(), // scope
+        credentialKeyArb, // the credential cache key
         fc.string(), // token value
         fc.nat({ max: 1_000_000 }), // storedAt
         fc.integer({ min: 1, max: 1_000_000 }), // ttl (> 0 so the window is non-empty)
         fc.nat({ max: 999_999 }), // offset1 into the window (capped below by ttl)
         fc.nat({ max: 999_999 }), // offset2 into the window
-        (identity, audience, scope, token, storedAt, ttl, o1, o2) => {
-          const key = compositeKey(identity, audience, scope);
+        (credentialKey, token, storedAt, ttl, o1, o2) => {
+          const key = cacheKeyOf(credentialKey);
           const entry = cacheToken(token, storedAt, ttl);
           const cache = store(emptyCache, key, entry, storedAt);
 
@@ -343,15 +331,13 @@ describe("SC-008 property: a key is reused (not re-minted) within its TTL window
   it("at or beyond the window boundary the entry is a miss (mint is then required)", () => {
     fc.assert(
       fc.property(
-        fc.string(),
-        fc.string(),
-        fc.string(),
+        credentialKeyArb,
         fc.string(),
         fc.nat({ max: 1_000_000 }),
         fc.integer({ min: 1, max: 1_000_000 }),
         fc.nat({ max: 1_000_000 }), // extra time at/after the boundary
-        (identity, audience, scope, token, storedAt, ttl, extra) => {
-          const key = compositeKey(identity, audience, scope);
+        (credentialKey, token, storedAt, ttl, extra) => {
+          const key = cacheKeyOf(credentialKey);
           const cache = store(emptyCache, key, cacheToken(token, storedAt, ttl), storedAt);
           // now = expiresAt + extra  ⇒  now >= expiresAt ⇒ stale ⇒ miss.
           const now = storedAt + ttl + extra;
@@ -426,7 +412,7 @@ describe("store — an uncacheable (0 TTL) token is never bound", () => {
         fc.oneof(fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, 0), fc.double({ max: 0 })),
         fc.nat({ max: 1_000_000 }),
         (sec, storedAt) => {
-          const key = compositeKey("id", "aud", "scope");
+          const key = cacheKeyFor("id");
           const prior = store(emptyCache, key, cacheToken("old", storedAt, 10_000), storedAt);
           const next = store(prior, key, cacheToken("new", storedAt, effectiveTtlMs(sec)), storedAt);
           expect(next.entries[key]).toBeUndefined();

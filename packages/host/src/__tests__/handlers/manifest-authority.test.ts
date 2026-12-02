@@ -25,15 +25,12 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
 import { Hono } from "hono";
 import { z } from "zod";
 import { createFetchNode, DAG_INPUT, dagId, defineDagFromArray, err, gitSha, nodeId, ok } from "@fuguejs/framework";
 import type { DagId } from "@fuguejs/framework";
 import * as fc from "fast-check";
-import { createHost, type HostInstance } from "../../host.js";
 import {
   buildManifest,
   createManifestHandler,
@@ -41,60 +38,43 @@ import {
   publishedRefusalOf,
   type ManifestPublication,
 } from "../../http/handlers/manifest.js";
-import { brokeringOf, planAuthorityLegs } from "../../domain/authority-legs.js";
-import { loadCapabilityCatalog } from "../../domain/capability-catalog.js";
-import { parseHostConfig } from "../../domain/config.js";
+import { brokeringOf } from "../../domain/authority-legs.js";
 import { agentClientIdForDag, type AuthIdentity } from "../../domain/auth.js";
 import type { DagRegistration } from "../../domain/dag-registration.js";
 import type { HostState } from "../../domain/host-state.js";
 import { freeze, type RegisteredDag } from "../../domain/registry.js";
 import { planRunAuthority } from "../../domain/run-authority.js";
-import type {
-  CapabilityCatalog,
-  EntraObjectId,
-  EntraTenantId,
-  RawCapabilityRequirement,
-  RealmSubject,
-} from "../../domain/run-authority-contract.js";
+import type { EntraObjectId, EntraTenantId, RawCapabilityRequirement, RealmSubject } from "../../domain/run-authority-contract.js";
 import type { BulkLoadResult, LoadResult, ModuleLoaderPort } from "../../ports.js";
-import { fakeGit, fakeInfra, fakeRedis, makeConfig, mkTenant, testLogger } from "../fixtures/host-boot-fakes.js";
+import { bootHarness, getAsAdmin, hostOf, postAsAdmin, warningsOf } from "../fixtures/boot-harness.js";
+import {
+  catalogOf,
+  configOf,
+  DELEGATED_CLIENT as CLIENT,
+  DELEGATED_SCOPE,
+  DELEGATION_ENV as DELEGATION,
+  deploymentEnv,
+  legsOf,
+} from "../fixtures/identity-deployment-env.js";
 
 const ISSUER = "https://kc.example.test/realms/fugue-platform";
 const TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
 const BLUEPRINT = "b1b1b1b1-0000-4000-8000-000000000001";
 const AGENT = "fugue-agent-files";
 const AGENT_OWN_APP = "a1a1a1a1-0000-4000-8000-000000000002";
-const CLIENT = "c0ffee00-1234-4abc-8def-0123456789ab";
 const DAG = "files-dag";
 const DAG_ID = dagId(DAG);
 const FILES_READ = "msgraph:files.read";
 const MAIL_SEND = "msgraph:mail.send";
 
-const BASE_ENV: Readonly<Record<string, string>> = {
-  DAGS_REPO_URL: "https://example.com/dags.git",
-  REDIS_URL: "redis://localhost:6379",
-  ADMIN_TOKEN: "0123456789abcdef-admin-token",
-  ANTHROPIC_API_KEY: "sk-ant-test",
-};
+/** The DAG mapped to the agent the directory holds. */
+const MAPPED = { [DAG]: AGENT };
+const IDENTITIES = { [AGENT]: AGENT_OWN_APP };
 
+/** A deployment mapping the DAG's agent, with a complete Entra leg of each model. */
 const DIRECTORY = {
-  "agent-id": {
-    ENTRA_TENANT_ID: TENANT,
-    ENTRA_AGENT_IDENTITIES: JSON.stringify({ [AGENT]: AGENT_OWN_APP }),
-    ENTRA_IDENTITY_MODEL: "agent-id",
-    ENTRA_BLUEPRINT_CLIENT_ID: BLUEPRINT,
-  },
-  "app-registration": {
-    ENTRA_TENANT_ID: TENANT,
-    ENTRA_AGENT_IDENTITIES: JSON.stringify({ [AGENT]: AGENT_OWN_APP }),
-    ENTRA_IDENTITY_MODEL: "app-registration",
-  },
-} as const;
-
-const DELEGATION = {
-  DELEGATED_CUSTODY_KEYS: JSON.stringify({ active: "k1", keys: { k1: Buffer.alloc(32, 7).toString("base64") } }),
-  DELEGATED_CLIENT_APPS: CLIENT,
-  DELEGATED_SCOPE: "access_agent",
+  "agent-id": deploymentEnv({ agentClientMap: MAPPED, entra: { tenant: TENANT, model: "agent-id", blueprint: BLUEPRINT, agentIdentities: IDENTITIES } }),
+  "app-registration": deploymentEnv({ agentClientMap: MAPPED, entra: { tenant: TENANT, model: "app-registration", agentIdentities: IDENTITIES } }),
 } as const;
 
 const DATA_CATALOG = {
@@ -102,23 +82,14 @@ const DATA_CATALOG = {
   [MAIL_SEND]: { authority: "app", resource: "graph" },
 } as const;
 
-const catalogOf = (raw: unknown): CapabilityCatalog => {
-  const loaded = loadCapabilityCatalog(raw);
-  if (!loaded.ok) throw new Error(`fixture catalog refused: ${JSON.stringify(loaded.error)}`);
-  return loaded.value;
-};
-
-/** The publication a host would boot with over `env` (brokered unless `realmIssuer` is unset): brokeringOf over the planned legs, and AGENT_CLIENT_MAP. */
+/** The publication a host would boot with over `env` (brokered unless the realm issuer is unset): brokeringOf over the planned legs, and AGENT_CLIENT_MAP. */
 const publicationOf = (
   env: Readonly<Record<string, string>>,
   { realmIssuer }: { readonly realmIssuer: string | undefined } = { realmIssuer: ISSUER },
-): ManifestPublication => {
-  const config = parseHostConfig({ ...BASE_ENV, AGENT_CLIENT_MAP: JSON.stringify({ [DAG]: AGENT }), ...env });
-  if (!config.ok) throw new Error(`fixture config invalid: ${JSON.stringify(config.error)}`);
-  const legs = planAuthorityLegs(config.value, realmIssuer);
-  if (!legs.ok) throw new Error(`fixture legs refused: ${JSON.stringify(legs.error)}`);
-  return { brokering: brokeringOf(realmIssuer, legs.value, catalogOf(DATA_CATALOG)), agentClientMap: config.value.AGENT_CLIENT_MAP };
-};
+): ManifestPublication => ({
+  brokering: brokeringOf(realmIssuer, legsOf(env, realmIssuer), catalogOf(DATA_CATALOG)),
+  agentClientMap: configOf(env).AGENT_CLIENT_MAP,
+});
 
 const UNMAPPED_DAG = dagId("unmapped-dag");
 
@@ -138,7 +109,7 @@ const requiredHeader = (audience: unknown) => ({
   header: "X-Fugue-Delegated-Authorization",
   tenant: TENANT,
   audience,
-  scope: "access_agent",
+  scope: DELEGATED_SCOPE,
 });
 
 describe("manifestAuthorityOf — the authority block per identity model", () => {
@@ -241,7 +212,8 @@ describe("manifestAuthorityOf — the authority block per identity model", () =>
   });
 
   test("a dark Entra leg publishes delegation-unconfigured for a delegated capability", () => {
-    expect(manifestAuthorityOf(publicationOf({ ENTRA_TENANT_ID: TENANT }), DAG_ID, requirements(FILES_READ)).delegatedHeader).toEqual({
+    const tenantOnly = publicationOf(deploymentEnv({ agentClientMap: MAPPED }, { ENTRA_TENANT_ID: TENANT }));
+    expect(manifestAuthorityOf(tenantOnly, DAG_ID, requirements(FILES_READ)).delegatedHeader).toEqual({
       kind: "delegation-unconfigured",
     });
   });
@@ -383,15 +355,8 @@ describe("buildManifest and the handler publish the authority block beside the d
   });
 });
 
-let host: HostInstance | undefined;
-let socketPath: string | undefined;
-
-afterEach(async () => {
-  if (host !== undefined) await host.shutdown();
-  host = undefined;
-  if (socketPath !== undefined && existsSync(socketPath)) rmSync(socketPath, { force: true });
-  socketPath = undefined;
-});
+const harness = bootHarness("fugue-manifest-authority");
+afterEach(harness.teardown);
 
 const filesLoader = (): ModuleLoaderPort => {
   const dag = filesDag();
@@ -409,56 +374,35 @@ const filesLoader = (): ModuleLoaderPort => {
   };
 };
 
-/** The boot warnings of the last host bootedManifest booted. */
-let bootWarnings: readonly string[] = [];
-
-/** Boot a host over `env` and the data catalog, then GET the DAG's manifest over its socket. */
-const bootedManifest = async (env: Readonly<Record<string, string | undefined>>): Promise<unknown> => {
-  const socket = join(tmpdir(), `fugue-manifest-authority-${crypto.randomUUID()}.sock`);
-  socketPath = socket;
-  const redis = fakeRedis();
-  const config = makeConfig({ REALM_JWT_ISSUER: ISSUER, AGENT_CLIENT_MAP: JSON.stringify({ [DAG]: AGENT }), ...env });
-  const logger = testLogger();
-  const result = await createHost({
-    config,
-    git: fakeGit(),
-    loader: filesLoader(),
-    redis: redis.port,
-    sharedInfra: fakeInfra(redis.redis),
-    logger,
-    tenant: mkTenant("acme"),
-    bind: { unix: socket },
-    capabilityCatalog: DATA_CATALOG,
-  });
-  if (!result.ok) throw new Error(`host refused to boot: ${JSON.stringify(result.error)}`);
-  host = result.value;
-  bootWarnings = logger.logs.filter((l) => l.level === "warn").map((l) => l.msg);
-  bootedAdminToken = config.ADMIN_TOKEN;
-  const res = await fetch(`http://uds.fugue.internal/dags/${DAG}/manifest`, {
-    headers: { Authorization: `Bearer ${config.ADMIN_TOKEN}` },
-    unix: socket,
-  } as RequestInit & { unix: string });
-  expect(res.status).toBe(200);
-  return res.json();
+/** One booted host: the DAG's manifest as its admin reads it, the boot warnings, and a run of the DAG as its admin. */
+type BootedHost = {
+  readonly manifest: unknown;
+  readonly warnings: readonly string[];
+  readonly run: () => Promise<{ readonly status: number; readonly body: unknown }>;
 };
 
-/** The admin token of the last host bootedManifest booted. */
-let bootedAdminToken = "";
+/** The host env a booted row starts from: brokered over ISSUER and the files deployment; `env` overrides either. */
+const bootEnv = (env: Readonly<Record<string, string | undefined>>) => ({ REALM_JWT_ISSUER: ISSUER, ...env });
 
-/** POST a run of the DAG to the last host bootedManifest booted, as its admin. */
-const postBootedRun = async (): Promise<{ readonly status: number; readonly body: unknown }> => {
-  const res = await fetch(`http://uds.fugue.internal/dags/${DAG}/run`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${bootedAdminToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ path: "/reports/q3.xlsx" }),
-    unix: socketPath,
-  } as RequestInit & { unix: string });
-  return { status: res.status, body: await res.json() };
+/** Boot a host over `env` and the data catalog, then GET the DAG's manifest over its socket. */
+const bootHost = async (env: Readonly<Record<string, string | undefined>>): Promise<BootedHost> => {
+  const booted = await harness.boot({ env: bootEnv(env), loader: filesLoader(), capabilityCatalog: DATA_CATALOG });
+  hostOf(booted);
+  const res = await getAsAdmin(booted, `/dags/${DAG}/manifest`);
+  expect(res.status).toBe(200);
+  return {
+    manifest: await res.json(),
+    warnings: warningsOf(booted),
+    run: async () => {
+      const ran = await postAsAdmin(booted, `/dags/${DAG}/run`, { path: "/reports/q3.xlsx" });
+      return { status: ran.status, body: await ran.json() };
+    },
+  };
 };
 
 describe("createHost publishes the boot catalog's modes and the configured directory's audience", () => {
   test("agent-id: the booted manifest requires the header audienced to the blueprint, over the data catalog's delegated mode", async () => {
-    const body = await bootedManifest({ ...DIRECTORY["agent-id"], ...DELEGATION });
+    const { manifest: body } = await bootHost({ ...DIRECTORY["agent-id"], ...DELEGATION });
     expect(body).toMatchObject({
       authority: {
         kind: "brokered",
@@ -471,45 +415,36 @@ describe("createHost publishes the boot catalog's modes and the configured direc
 
   test("a DAG absent from AGENT_CLIENT_MAP: the booted manifest publishes agent-client-unmapped and the booted route refuses its run with that very refusal", async () => {
     // AGENT stays mapped (by another DAG), so the identity topology is valid; this DAG has no agent.
-    const body = await bootedManifest({ ...DIRECTORY["agent-id"], ...DELEGATION, AGENT_CLIENT_MAP: JSON.stringify({ "other-dag": AGENT }) });
-    expect(body).toMatchObject({ authority: { kind: "agent-client-unmapped", dagId: DAG } });
-    const run = await postBootedRun();
+    const booted = await bootHost({ ...DIRECTORY["agent-id"], ...DELEGATION, AGENT_CLIENT_MAP: JSON.stringify({ "other-dag": AGENT }) });
+    expect(booted.manifest).toMatchObject({ authority: { kind: "agent-client-unmapped", dagId: DAG } });
+    const run = await booted.run();
     expect(run.status).toBe(503);
     expect(run.body).toMatchObject({ ok: false, error: "run-authority-refused", details: { refusal: { kind: "agent-client-unmapped", dagId: DAG } } });
   });
 
   test("app-registration: the booted manifest names the agent's own app id", async () => {
-    const body = await bootedManifest({ ...DIRECTORY["app-registration"], ...DELEGATION });
+    const { manifest: body } = await bootHost({ ...DIRECTORY["app-registration"], ...DELEGATION });
     expect(body).toMatchObject({ authority: { delegatedHeader: requiredHeader({ kind: "audience", audience: AGENT_OWN_APP }) } });
   });
 
   test("without a realm issuer the booted host brokers nothing, refuses the header and warns once about the identity keys it ignores", async () => {
-    const body = await bootedManifest({ REALM_JWT_ISSUER: undefined, ...DIRECTORY["agent-id"], ...DELEGATION });
-    expect(body).toMatchObject({ authority: { kind: "unbrokered", delegatedHeader: { kind: "refused" } } });
-    const ignored = bootWarnings.filter((msg) => msg.startsWith("REALM_JWT_ISSUER is unset"));
+    const booted = await bootHost({ REALM_JWT_ISSUER: undefined, ...DIRECTORY["agent-id"], ...DELEGATION });
+    expect(booted.manifest).toMatchObject({ authority: { kind: "unbrokered", delegatedHeader: { kind: "refused" } } });
+    const ignored = booted.warnings.filter((msg) => msg.startsWith("REALM_JWT_ISSUER is unset"));
     expect(ignored).toHaveLength(1);
     expect(ignored[0]).toContain("ENTRA_BLUEPRINT_CLIENT_ID");
     expect(ignored[0]).toContain("DELEGATED_SCOPE");
   });
 
   test("a failed startup is the boot's answer: no wiring, no router, no manifest served", async () => {
-    const socket = join(tmpdir(), `fugue-manifest-authority-${crypto.randomUUID()}.sock`);
-    socketPath = socket;
-    const redis = fakeRedis();
     const unavailable = { kind: "redis-unavailable", operation: "ping" } as const;
-    const result = await createHost({
-      config: makeConfig({ REALM_JWT_ISSUER: ISSUER, AGENT_CLIENT_MAP: JSON.stringify({ [DAG]: AGENT }), ...DIRECTORY["agent-id"], ...DELEGATION }),
-      git: fakeGit(),
+    const booted = await harness.boot({
+      env: bootEnv({ ...DIRECTORY["agent-id"], ...DELEGATION }),
       loader: filesLoader(),
       redis: { ping: async () => err(unavailable) },
-      sharedInfra: fakeInfra(redis.redis),
-      logger: testLogger(),
-      tenant: mkTenant("acme"),
-      bind: { unix: socket },
       capabilityCatalog: DATA_CATALOG,
     });
-    if (result.ok) host = result.value;
-    expect(result).toEqual({ ok: false, error: unavailable });
-    expect(existsSync(socket)).toBe(false);
+    expect(booted.result).toEqual({ ok: false, error: unavailable });
+    expect(existsSync(booted.socket)).toBe(false);
   });
 });

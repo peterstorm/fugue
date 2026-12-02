@@ -76,11 +76,6 @@ export const fakeRedis = (): { port: RedisConnectivityPort; redis: RedisPort } =
         store.set(key, value);
         return ok(true);
       },
-      setIfValues: async (guards, key, value) => {
-        if (guards.some((guard) => store.get(guard.key) !== guard.expectedValue)) return ok(false);
-        store.set(key, value);
-        return ok(true);
-      },
       setAllIfValues: async (guards, writes) => {
         if (guards.some((guard) => store.get(guard.key) !== guard.expectedValue)) return ok(false);
         for (const write of writes) store.set(write.key, write.value);

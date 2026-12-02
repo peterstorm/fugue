@@ -53,19 +53,60 @@ export type ApproverTeamMap = Readonly<Record<string, readonly string[]>>;
 export type ApproverTeams = ReadonlyMap<EntraObjectId, readonly Team[]>;
 
 /**
- * Parse the config map: own keys only, each parsed as an Entra object id (the
- * case-insensitive GUID form Entra issues). A key that is not one names no
- * approver and is dropped, since no click could ever match it. Two keys for
- * the same object id keep the first, as the config lists them.
+ * A config key that names no approver, and why: it is not an Entra object id
+ * (no click could ever match it), or it names an object id an earlier key
+ * already maps (its teams are ignored).
  */
-export const parseApproverTeams = (raw: ApproverTeamMap): ApproverTeams => {
-  const parsed = new Map<EntraObjectId, readonly Team[]>();
+export type RejectedApproverKey =
+  | { readonly kind: "not-an-entra-object-id"; readonly key: string }
+  | { readonly kind: "duplicate-object-id"; readonly key: string; readonly objectId: EntraObjectId; readonly keptKey: string };
+
+/**
+ * The config map parsed: the approvers it names, and every own key that names
+ * none. Each own key is in exactly one of the two, so a mistyped key reaches
+ * the composition root as data instead of becoming an approver who silently
+ * can never approve.
+ */
+export type ParsedApproverTeams = {
+  readonly approvers: ApproverTeams;
+  readonly rejected: readonly RejectedApproverKey[];
+};
+
+/**
+ * Parse the config map: own keys only, each parsed as an Entra object id (the
+ * case-insensitive GUID form Entra issues). A key that is not one is rejected,
+ * since no click could ever match it. Of two keys for the same object id the
+ * first, as the config lists them, is kept and the second rejected.
+ */
+export const parseApproverTeams = (raw: ApproverTeamMap): ParsedApproverTeams => {
+  const approvers = new Map<EntraObjectId, readonly Team[]>();
+  const keptKeys = new Map<EntraObjectId, string>();
+  const rejected: RejectedApproverKey[] = [];
   for (const [key, teams] of Object.entries(raw)) {
     const oid = parseEntraObjectId(key);
-    if (oid.ok && !parsed.has(oid.value)) parsed.set(oid.value, teams.map(markTeam));
+    if (!oid.ok) {
+      rejected.push({ kind: "not-an-entra-object-id", key });
+      continue;
+    }
+    const keptKey = keptKeys.get(oid.value);
+    if (keptKey !== undefined) {
+      rejected.push({ kind: "duplicate-object-id", key, objectId: oid.value, keptKey });
+      continue;
+    }
+    keptKeys.set(oid.value, key);
+    approvers.set(oid.value, teams.map(markTeam));
   }
-  return parsed;
+  return { approvers, rejected };
 };
+
+/** One rejected key as the boot log states it: the key, and why it authorizes no one. */
+export const describeRejectedApproverKey = (rejected: RejectedApproverKey): string =>
+  match(rejected)
+    .with({ kind: "not-an-entra-object-id" }, ({ key }) =>
+      `HITL_APPROVER_TEAMS key '${key}' is not an Entra object id (a GUID): it names no approver, so no click can match it`)
+    .with({ kind: "duplicate-object-id" }, ({ key, objectId, keptKey }) =>
+      `HITL_APPROVER_TEAMS key '${key}' names object id ${objectId} already mapped by key '${keptKey}': its teams are ignored`)
+    .exhaustive();
 
 /**
  * Resolve a Teams approver's parsed `aadObjectId` to the `TeamsApprover` the
@@ -94,7 +135,3 @@ export const teamsApproverIn = (
     canRunDag: (dagTeam: Team) => teams.includes(dagTeam),
   };
 };
-
-/** `teamsApproverIn` over a raw config map, parsed for this one lookup; the approval path reads a map parsed once. */
-export const approverTeamIdentity = (map: ApproverTeamMap, aadObjectId: EntraObjectId): TeamsApprover | undefined =>
-  teamsApproverIn(parseApproverTeams(map), aadObjectId);

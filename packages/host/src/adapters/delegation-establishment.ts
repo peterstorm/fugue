@@ -32,6 +32,7 @@ import type { AgentClientId } from "../domain/auth.js";
 import type { EstablishmentFault, FederationGrant, GatedCapability } from "../domain/capability-authority-contract.js";
 import { gateAdmitted } from "../domain/capability-gate.js";
 import type {
+  DelegatedCustodyStore,
   EstablishDelegationDeps,
   EstablishDelegationFn,
   Reestablished,
@@ -48,11 +49,12 @@ import type {
   AdmittedCapability,
   BoundAuthority,
   DelegatingAccess,
-  NonEmptyArray,
   RedactedSecret,
   UserDelegatedAuthority,
   VerifiedDelegationGrant,
 } from "../domain/run-authority-contract.js";
+import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
+import type { LogPort } from "../ports.js";
 
 /** What the exchange needs of either path's deps: no custody, cipher, leg or clock. */
 type ExchangeDeps = Omit<EstablishDelegationDeps, "custody" | "cipher" | "leg" | "now">;
@@ -64,24 +66,52 @@ type ExchangeDeps = Omit<EstablishDelegationDeps, "custody" | "cipher" | "leg" |
 const NOT_ABORTED: AbortSignal = new AbortController().signal;
 
 /**
- * The custody store did not take the write or answer the read. A HostError
- * carries no closed transport cause, so the store hop is reported as a
- * network failure; the lifecycle releases whatever was or was not written.
+ * The custody store did not take the write or answer the read. The fault has
+ * no field for the store's own error (CT-2), so the store hop is reported as a
+ * network failure, and custodyFailuresLogged has already logged the HostError
+ * kind and the run; the lifecycle releases whatever was or was not written.
  */
 const CUSTODY_STORE_UNREACHABLE: EstablishmentFault = { kind: "unreachable", hop: "custody-store", cause: { kind: "network" } };
 
-/** A delegating access's capabilities in admission order; the brand guarantees at least one. */
-const delegatedCapabilitiesOf = (access: DelegatingAccess): NonEmptyArray<AdmittedCapability> =>
-  [...access.delegated.values()].map(({ capability }) => capability) as unknown as NonEmptyArray<AdmittedCapability>;
+/** The custody store as both establishments use it: establishDelegation writes, reestablishDelegation reads. */
+type EstablishmentCustody = Pick<DelegatedCustodyStore, "put" | "get">;
+
+/**
+ * The custody store, every failed put or get logged with its run id and the
+ * store's HostError kind before CUSTODY_STORE_UNREACHABLE drops them, so an
+ * operator sees a duplicate-custody defect or the Redis failure, not a
+ * network outage. Every answer is handed on unchanged; the wiring, which holds
+ * the logger, builds both establishments over it.
+ */
+export const custodyFailuresLogged = (custody: EstablishmentCustody, logger: LogPort): EstablishmentCustody => ({
+  put: async (held, nowMs) => {
+    const put = await custody.put(held, nowMs);
+    if (!put.ok) {
+      logWithoutThrowing(logger, "error", "custody-establish-write-failed", { runId: held.sealed.binding.runId, error: put.error.kind });
+    }
+    return put;
+  },
+  get: async (binding) => {
+    const got = await custody.get(binding);
+    if (!got.ok) logWithoutThrowing(logger, "warn", "custody-reestablish-read-failed", { runId: binding.runId, error: got.error.kind });
+    return got;
+  },
+});
 
 const capabilityGrantOf = (capability: AdmittedCapability): FederationGrant => ({ kind: "capability", capability });
 
 /**
- * The capability the exchange is for: the first delegated one the gate passes,
- * whose audience the on-behalf-of credential is requested at. When the gate
- * refuses every one (an unassigned scope, a Dynamics resource with no org
- * host), the agent can be granted none of them: grant-missing naming each,
- * before any egress.
+ * A delegating access with no delegated capability, which its brand rules out:
+ * nothing to exchange for, so it fails closed as a defect with zero egress.
+ */
+const DELEGATES_NOTHING: EstablishmentFault = { kind: "custody-defect", fault: "undeclared" };
+
+/**
+ * The capability the exchange is for: the first delegated one (in admission
+ * order) the gate passes, whose audience the on-behalf-of credential is
+ * requested at. When the gate refuses every one (an unassigned scope, a
+ * Dynamics resource with no org host), the agent can be granted none of them:
+ * grant-missing naming each, before any egress.
  */
 const exchangeCapabilityOf = (
   deps: ExchangeDeps,
@@ -89,13 +119,14 @@ const exchangeCapabilityOf = (
   access: DelegatingAccess,
 ): Result<GatedCapability, EstablishmentFault> => {
   const assigned = deps.assignedScopes(agent);
-  const capabilities = delegatedCapabilitiesOf(access);
-  for (const capability of capabilities) {
+  const refused: FederationGrant[] = [];
+  for (const { capability } of access.delegated.values()) {
     const decision = gateAdmitted(capability, assigned, deps.dynamicsOrgHost);
     if (decision.kind === "gated") return ok(decision.gated);
+    refused.push(capabilityGrantOf(capability));
   }
-  const [first, ...rest] = capabilities;
-  return err({ kind: "grant-missing", grants: [capabilityGrantOf(first), ...rest.map(capabilityGrantOf)] });
+  const [first, ...rest] = refused;
+  return first === undefined ? err(DELEGATES_NOTHING) : err({ kind: "grant-missing", grants: [first, ...rest] });
 };
 
 /** The one on-behalf-of exchange both paths make: the refresh credential custody seals, or why there is none. */

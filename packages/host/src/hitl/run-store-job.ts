@@ -149,12 +149,13 @@ const DAG_PHASE_PARSERS = {
       : null;
   },
   // The framework park seam (LC-3, AD-13): parked at a node on a failure the
-  // run's park predicate classified; the error is parsed like `failed`'s.
+  // run's park predicate classified; the error is parsed like `failed`'s, and
+  // the 1-based park episode like `retrying`'s attempt.
   parked: (state) => {
     const nodeId = parseNodeId(state.nodeId);
     const error = PersistedFrameworkErrorSchema.safeParse(state.error);
-    return nodeId !== null && nonNegativeInteger(state.wave) && error.success
-      ? { kind: "parked", wave: state.wave, nodeId, error: error.data }
+    return nodeId !== null && nonNegativeInteger(state.wave) && positiveInteger(state.episode) && error.success
+      ? { kind: "parked", wave: state.wave, nodeId, error: error.data, episode: state.episode }
       : null;
   },
   succeeded: (state) =>
@@ -237,14 +238,14 @@ export const makeRunStoreJobLike = (
     delivered,
     envelope: initialEnvelope.value,
     approvals: stored.approvals,
-    staged: undefined,
+    staged: [],
     fence: undefined,
     failure: null,
   };
   return ok({
     startSlice: async (timeoutMs) => {
       checkpoint.failure = null;
-      checkpoint.staged = undefined;
+      checkpoint.staged = [];
       const fence = await runStore.beginExecution(lease, timeoutMs);
       if (!fence.ok) return fence;
       checkpoint.fence = fence.value;
@@ -316,8 +317,8 @@ const parseInitialEnvelope = (
 
 /**
  * One run's checkpoint as every slice's handle shares it: the last persisted
- * envelope and approvals, the approval staged by the event being committed,
- * and the typed failure of the current slice's last persist.
+ * envelope and approvals, the approvals staged by the decisions consumed since
+ * that write, and the typed failure of the current slice's last persist.
  */
 interface RunCheckpoint {
   readonly runStore: RunStorePort;
@@ -325,7 +326,13 @@ interface RunCheckpoint {
   readonly delivered: Pick<DeliveredDecisions, "deliveredAt">;
   envelope: Envelope;
   approvals: readonly ApprovalRecord[];
-  staged: ApprovalRecord | undefined;
+  /**
+   * The ApprovalRecords of the decisions consumed since the last persisted
+   * checkpoint, in the order consumed. Only a persisted write (which carries
+   * them) or a new slice (whose pass re-reads every unconsumed decision)
+   * empties it: no other event drops a consumed decision's record.
+   */
+  staged: readonly ApprovalRecord[];
   /** The current slice's fence, once a slice has started. */
   fence: RunExecutionFence | undefined;
   failure: HostError | null;
@@ -352,8 +359,7 @@ const sliceJobLike = (
   async updateData(d: { state: DagPhase; context: DagMachineContextPersisted }): Promise<void> {
     const serialized = toJson(d);
     const nextEnvelope = envelopeSnapshot(serialized);
-    const { staged } = checkpoint;
-    const approvals = staged === undefined ? checkpoint.approvals : [...checkpoint.approvals, staged];
+    const approvals = [...checkpoint.approvals, ...checkpoint.staged];
     // The checkpoint past a gate and the gate's ApprovalRecord are one write
     // (FR-028): a refused write leaves neither, and the decision stays to be
     // re-read on resume.
@@ -363,7 +369,7 @@ const sliceJobLike = (
     if (!persisted.ok) failCheckpoint(checkpoint, persisted.error, "failed to persist checkpoint");
     checkpoint.envelope = nextEnvelope;
     checkpoint.approvals = approvals;
-    checkpoint.staged = undefined;
+    checkpoint.staged = [];
   },
   async updateProgress(): Promise<void> {
     // No-op: run progress is surfaced via RunStatus, not a 0–100 percent.
@@ -371,12 +377,12 @@ const sliceJobLike = (
   async appendEvent(event: unknown): Promise<void> {
     // HITL runs carry no per-transition event journal (ADR-0060
     // Consequences). The one event recorded is a consumed decision: its
-    // ApprovalRecord is staged for the checkpoint the kernel writes next.
+    // ApprovalRecord is staged for the checkpoint the kernel writes next. Any
+    // other event leaves the staged records alone, so a record and the
+    // checkpoint past its gate are written together whatever events the
+    // kernel appends in between.
     const nodeId = consumedGateOf(event);
-    if (nodeId === null) {
-      checkpoint.staged = undefined;
-      return;
-    }
+    if (nodeId === null) return;
     const decision = checkpoint.delivered.deliveredAt(nodeId);
     if (decision === undefined) {
       return failCheckpoint(
@@ -385,6 +391,6 @@ const sliceJobLike = (
         "no delivered decision to record",
       );
     }
-    checkpoint.staged = approvalRecordOf(nodeId, decision);
+    checkpoint.staged = [...checkpoint.staged, approvalRecordOf(nodeId, decision)];
   },
 });

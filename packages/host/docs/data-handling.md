@@ -44,13 +44,13 @@ Initiator attribution and the audit records carry the user's **realm subject** (
 
 Approvers are recorded per channel, each with only what that channel verified: a **realm user** (realm subject, `oid`, `tid`), a **team** (team name), the **admin** (nothing further), or a **Teams user** (Entra object id, with the Teams activity id of the click). An HTTP decision cannot carry a Teams approver, and a Teams decision always carries its activity id. A stored decision without an approver is rejected as corrupt.
 
-### Retention is unchanged
+### Retention
 
-Initiator attribution and audit records follow the existing run and audit retention policy unchanged. **The Entra object id is a pseudonymous identifier of the same class as the realm subject already recorded, so no separate retention period applies.** The tenant id identifies the organisation, not a person. In practice:
+Initiator attribution and audit records follow the run and audit retention policy; identity adds no retention rule of its own. **The Entra object id is a pseudonymous identifier of the same class as the realm subject the same records hold, so no separate retention period applies.** The tenant id identifies the organisation, not a person. In practice:
 
-- HITL run records, checkpoint envelopes and decisions expire at `HITL_RUN_TTL_SEC`, exactly as before. Tenant deprovisioning purges the whole `fugue:<tenant>:*` keyspace.
+- HITL run records, checkpoint envelopes and decisions expire at `HITL_RUN_TTL_SEC`. Tenant deprovisioning purges the whole `fugue:<tenant>:*` keyspace.
 - A synchronous run persists no run record. Its attribution exists only in the audit records and traces it emits.
-- Audit records go to the host's existing log and trace spine. They are kept for as long as the deployment's log and trace backends keep them; the host sets no retention of its own there.
+- Audit records go to the host's log and trace spine. They are kept for as long as the deployment's log and trace backends keep them; the host sets no retention of its own there.
 - No record holds a credential. Audit payloads are built field by field from identifiers, refusals name the failed check and never a claim value, and the host's error values carry no free text from a token endpoint.
 
 ---

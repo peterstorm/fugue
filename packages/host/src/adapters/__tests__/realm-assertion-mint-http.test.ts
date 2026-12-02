@@ -20,7 +20,6 @@ import type { HttpPostResponse } from "../fetch-http-post.js";
 import { createHttpRealmAssertionMint } from "../realm-assertion-mint-http.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import { base64url } from "../../domain/base64url.js";
-import { admittedCapabilityOf, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import type {
   AppAcquisitionFault,
   FederationGrant,
@@ -30,6 +29,8 @@ import type {
 import { revealSecret } from "../../domain/redacted-secret.js";
 import type { AdmittedCapability, NonEmptyArray, TokenEndpointTransport } from "../../domain/run-authority-contract.js";
 import { classifyTokenEndpointError } from "../../domain/token-endpoint-error.js";
+import { hanging, lawlessTransport, liveSignal, rejecting, scriptedTransport, type ScriptedStep } from "./fixtures/scripted-transport.js";
+import { MAIL_SEND, admittedGraphCapability } from "./fixtures/token-request.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -41,15 +42,7 @@ const CREDENTIALS = createAgentClientCredentials({
   "fugue-agent-mail": { clientId: "fugue-agent-mail-client", clientSecret: "mail-secret" },
 });
 
-/** An admitted capability built the way production builds one: through the parsed catalog. */
-const admitted = (name: string): AdmittedCapability => {
-  const catalog = parseCapabilityCatalog({ [name]: { authority: "app", resource: "graph" } });
-  const scope = catalog.ok ? catalog.value.get(name) : undefined;
-  if (scope === undefined) throw new Error(`fixture: '${name}' is not a catalog name`);
-  return admittedCapabilityOf(scope);
-};
-
-const MAIL_SEND = admitted("msgraph:mail.send");
+const admitted = admittedGraphCapability;
 const ENTRA_EXCHANGE: FederationGrant = { kind: "entra-exchange" };
 const capabilityGrant = (capability: AdmittedCapability): FederationGrant => ({ kind: "capability", capability });
 const REQUESTED: NonEmptyArray<FederationGrant> = [ENTRA_EXCHANGE, capabilityGrant(MAIL_SEND)];
@@ -64,35 +57,19 @@ const minted = (jwt: string): HttpPostResponse => ({
   json: { access_token: jwt, token_type: "Bearer", expires_in: 300 },
 });
 
-type Answer = HttpPostResponse | { readonly reject: Error } | "hang";
-type CapturedPost = { readonly url: string; readonly form: Readonly<Record<string, string>> };
+/** A fake realm token endpoint: records every request, answers with the scripted step. */
+const fakeRealm = (step: ScriptedStep) => scriptedTransport(step);
 
-/** A fake realm token endpoint: records every request, answers with the scripted answer. */
-const fakeRealm = (answer: Answer): { readonly http: TokenEndpointTransport; readonly posts: CapturedPost[] } => {
-  const posts: CapturedPost[] = [];
-  const http: TokenEndpointTransport = {
-    post: async (url, body) => {
-      posts.push({ url, form: Object.fromEntries(new URLSearchParams(body)) });
-      if (answer === "hang") return new Promise<HttpPostResponse>(() => undefined);
-      if ("reject" in answer) throw answer.reject;
-      return answer;
-    },
-  };
-  return { http, posts };
-};
-
-const mintOver = (http: TokenEndpointTransport, signal: AbortSignal = new AbortController().signal) =>
+const mintOver = (http: TokenEndpointTransport, signal: AbortSignal = liveSignal()) =>
   createHttpRealmAssertionMint({ tokenUrl: TOKEN_URL, credentials: CREDENTIALS, http }).mintFederationAssertion(AGENT, MAIL_SEND, signal);
 
-const mintWith = (answer: Answer, signal: AbortSignal = new AbortController().signal) => {
-  const realm = fakeRealm(answer);
+const mintWith = (step: ScriptedStep, signal: AbortSignal = liveSignal()) => {
+  const realm = fakeRealm(step);
   return { realm, result: mintOver(realm.http, signal) };
 };
 
 /** A transport that breaks its own contract: `post` does whatever `answer` does, typed or not. */
-const lawlessRealm = (answer: () => unknown): TokenEndpointTransport => ({
-  post: () => answer() as Promise<HttpPostResponse>,
-});
+const lawlessRealm = (answer: () => unknown): TokenEndpointTransport => lawlessTransport(answer).http;
 
 const failedOver = async (http: TokenEndpointTransport): Promise<AppAcquisitionFault> => {
   const r = await mintOver(http);
@@ -102,12 +79,7 @@ const failedOver = async (http: TokenEndpointTransport): Promise<AppAcquisitionF
 
 const NETWORK: AppAcquisitionFault = { kind: "unreachable", hop: "realm", cause: { kind: "network" } };
 
-const failedWith = async (answer: Answer): Promise<AppAcquisitionFault> => {
-  const { result } = mintWith(answer);
-  const r = await result;
-  if (r.ok) throw new Error("expected the mint to fail");
-  return r.error;
-};
+const failedWith = (step: ScriptedStep): Promise<AppAcquisitionFault> => failedOver(fakeRealm(step).http);
 
 const realmClassified = (failure: TokenEndpointFailure): AppAcquisitionFault =>
   classifyTokenEndpointError({ hop: "realm", grant: "client_credentials", requested: REQUESTED, failure });
@@ -118,7 +90,7 @@ describe("createHttpRealmAssertionMint — the realm request", () => {
   test("FR-001: one client_credentials POST to the token URL, as the agent client, for entra-exchange and the capability, with no audience", async () => {
     const { realm, result } = mintWith(minted(GRANTED));
     await result;
-    expect(realm.posts).toEqual([
+    expect(realm.calls).toEqual([
       {
         url: TOKEN_URL,
         form: {
@@ -137,9 +109,9 @@ describe("createHttpRealmAssertionMint — the realm request", () => {
         const capability = admitted(name);
         const realm = fakeRealm(minted(GRANTED));
         const mint = createHttpRealmAssertionMint({ tokenUrl: TOKEN_URL, credentials: CREDENTIALS, http: realm.http });
-        await mint.mintFederationAssertion(AGENT, capability, new AbortController().signal);
-        expect(realm.posts).toHaveLength(1);
-        const [post] = realm.posts;
+        await mint.mintFederationAssertion(AGENT, capability, liveSignal());
+        expect(realm.calls).toHaveLength(1);
+        const [post] = realm.calls;
         expect(post?.form.grant_type).toBe("client_credentials");
         expect(post?.form.scope).toBe(`entra-exchange ${name}`);
         expect(Object.keys(post?.form ?? {}).sort()).toEqual(["client_id", "client_secret", "grant_type", "scope"]);
@@ -151,12 +123,12 @@ describe("createHttpRealmAssertionMint — the realm request", () => {
   test("an agent with no KEYCLOAK_AGENT_CLIENT_CREDENTIALS entry is unconfigured{absent}, with zero egress", async () => {
     const realm = fakeRealm(minted(GRANTED));
     const mint = createHttpRealmAssertionMint({ tokenUrl: TOKEN_URL, credentials: CREDENTIALS, http: realm.http });
-    const r = await mint.mintFederationAssertion(UNKNOWN_AGENT, MAIL_SEND, new AbortController().signal);
+    const r = await mint.mintFederationAssertion(UNKNOWN_AGENT, MAIL_SEND, liveSignal());
     expect(r).toEqual({
       ok: false,
       error: { kind: "unconfigured", why: "absent", keys: ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS"] },
     });
-    expect(realm.posts).toHaveLength(0);
+    expect(realm.calls).toHaveLength(0);
   });
 });
 
@@ -271,16 +243,16 @@ describe("createHttpRealmAssertionMint — every non-2xx is handed to classifyTo
 describe("createHttpRealmAssertionMint — transport rejections and the caller's signal", () => {
   test("a request deadline (TimeoutError) is unreachable{realm, timeout}", async () => {
     const reject = new DOMException("The operation was aborted due to timeout", "TimeoutError");
-    expect(await failedWith({ reject })).toEqual({ kind: "unreachable", hop: "realm", cause: { kind: "timeout" } });
+    expect(await failedWith(rejecting(reject))).toEqual({ kind: "unreachable", hop: "realm", cause: { kind: "timeout" } });
   });
 
   test("an aborted request (AbortError) is unreachable{realm, timeout}", async () => {
     const reject = new DOMException("This operation was aborted", "AbortError");
-    expect(await failedWith({ reject })).toEqual({ kind: "unreachable", hop: "realm", cause: { kind: "timeout" } });
+    expect(await failedWith(rejecting(reject))).toEqual({ kind: "unreachable", hop: "realm", cause: { kind: "timeout" } });
   });
 
   test("a network failure is unreachable{realm, network}", async () => {
-    expect(await failedWith({ reject: new TypeError("fetch failed") })).toEqual({
+    expect(await failedWith(rejecting(new TypeError("fetch failed")))).toEqual({
       kind: "unreachable",
       hop: "realm",
       cause: { kind: "network" },
@@ -292,16 +264,16 @@ describe("createHttpRealmAssertionMint — transport rejections and the caller's
     controller.abort();
     const { realm, result } = mintWith(minted(GRANTED), controller.signal);
     expect(await result).toEqual({ ok: false, error: { kind: "unreachable", hop: "realm", cause: { kind: "timeout" } } });
-    expect(realm.posts).toHaveLength(0);
+    expect(realm.calls).toHaveLength(0);
   });
 
   test("a signal aborted while the realm has not answered ends the mint as unreachable{realm, timeout}", async () => {
     const controller = new AbortController();
-    const { realm, result } = mintWith("hang", controller.signal);
+    const { realm, result } = mintWith(hanging, controller.signal);
     await Promise.resolve();
     controller.abort();
     expect(await result).toEqual({ ok: false, error: { kind: "unreachable", hop: "realm", cause: { kind: "timeout" } } });
-    expect(realm.posts).toHaveLength(1);
+    expect(realm.calls).toHaveLength(1);
   });
 
   test("a post that throws synchronously is a transport failure: network, or timeout for a deadline", async () => {

@@ -22,7 +22,12 @@
  * response text (FR-022). The body is wire data, read as `unknown` on every
  * status, so one that is no JSON object is classified, never a rejection. A
  * 2xx whose access_token or expires_in cannot be read is no answer, handed
- * over as a network failure. Two outcomes are this module's own, both before
+ * over as a network failure. That and a non-deadline transport failure are
+ * the two failures the classifier cannot tell from an outage, so each is first
+ * logged as a warning naming the grant and the status or the thrown value's
+ * name, never body or message text. The request itself (its signal bound and
+ * timeout/network classification) is token-endpoint-call.ts's, shared with
+ * the realm mint. Two outcomes are this module's own, both before
  * or beside any classification:
  *
  *   - a tenant that is no GUID is unconfigured{ENTRA_TENANT_ID, rejected}, with
@@ -48,6 +53,7 @@ import type {
   FederatedAssertion,
   ResourceAudience,
   TokenEndpointFailure,
+  TokenEndpointGrant,
 } from "../domain/capability-authority-contract.js";
 import { parseEntraTenantId } from "../domain/entra-guid.js";
 import { isOAuthErrorCode } from "../domain/oauth-error-code.js";
@@ -60,6 +66,9 @@ import type {
   VerifiedDelegationGrant,
 } from "../domain/run-authority-contract.js";
 import { classifyTokenEndpointError } from "../domain/token-endpoint-error.js";
+import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
+import type { LogPort } from "../ports.js";
+import { askTokenEndpoint, thrownNameOf, type TokenEndpointAnswer, type Unanswered } from "./token-endpoint-call.js";
 
 // ── Requests ─────────────────────────────────────────────────────────────────
 
@@ -157,47 +166,37 @@ const tokenEndpointOf = (tenant: EntraTenantId): string | undefined => {
   return parsed.ok ? `https://login.microsoftonline.com/${parsed.value}/oauth2/v2.0/token` : undefined;
 };
 
+/**
+ * The tenant's token endpoint as the grants reach it: the transport, and the
+ * log that records the two failures the classifier cannot tell from an outage
+ * (a 2xx with no readable credential, a non-deadline transport failure).
+ */
+export type EntraTokenEndpoint = {
+  readonly http: TokenEndpointTransport;
+  readonly logger: LogPort;
+};
+
 // ── Answers ──────────────────────────────────────────────────────────────────
 
-type Answer = Awaited<ReturnType<TokenEndpointTransport["post"]>>;
-type Unanswered = Extract<TokenEndpointFailure, { readonly kind: "timeout" | "network" }>;
-
-const TIMEOUT: Unanswered = { kind: "timeout" };
-const NETWORK: Unanswered = { kind: "network" };
+const TIMEOUT: TokenEndpointFailure = { kind: "timeout" };
+const NETWORK: TokenEndpointFailure = { kind: "network" };
 
 /** Why a request failed before the classifier: a rejected tenant (zero egress), or the failure it is handed. */
 type RequestFailure = { readonly kind: "tenant-rejected" } | TokenEndpointFailure;
 
-const isDeadline = (cause: unknown): boolean =>
-  typeof cause === "object" &&
-  cause !== null &&
-  "name" in cause &&
-  (cause.name === "TimeoutError" || cause.name === "AbortError");
+/** The two diagnostics: the grant and the status or the thrown value's name, never body or message text (FR-022). */
+const ANSWER_UNREADABLE = "entra-token-answer-unreadable";
+const TRANSPORT_FAILED = "entra-token-transport-failed";
 
 /**
- * One POST, settled by whichever comes first: the answer, the transport's
- * failure (a deadline is a timeout, anything else the network) or the
- * caller's abort (a timeout, its reason dropped). Never rejects: a transport
- * that throws before returning a promise fails the same way as one that
- * rejects, and it is still called synchronously, so no request leaves after
- * an abort has settled the result.
+ * No answer to read: a timeout, or a network failure whose cause would be lost
+ * to the classifier, so it is named on the log first.
  */
-const askEndpoint = (
-  http: TokenEndpointTransport,
-  url: string,
-  body: string,
-  signal: AbortSignal,
-): Promise<Result<Answer, Unanswered>> =>
-  new Promise((resolve) => {
-    const abort = (): void => resolve(err(TIMEOUT));
-    signal.addEventListener("abort", abort, { once: true });
-    new Promise<Answer>((answered) => answered(http.post(url, body)))
-      .then(
-        (answer) => resolve(ok(answer)),
-        (cause: unknown) => resolve(err(isDeadline(cause) ? TIMEOUT : NETWORK)),
-      )
-      .finally(() => signal.removeEventListener("abort", abort));
-  });
+const unansweredFailureOf = (logger: LogPort, grant: TokenEndpointGrant, unanswered: Unanswered): TokenEndpointFailure => {
+  if (unanswered.kind === "timeout") return TIMEOUT;
+  logWithoutThrowing(logger, "warn", TRANSPORT_FAILED, { grant, cause: thrownNameOf(unanswered.thrown) });
+  return NETWORK;
+};
 
 /** An error body as the classifier reads it: the `error` and the `error_codes` entries; a body that is no object has neither. */
 const errorBodySchema = z
@@ -239,13 +238,18 @@ const establishmentOf = (body: unknown): Result<DelegationEstablished, Delegated
   return refresh.success ? ok({ access, refresh: redactSecret(refresh.data.refresh_token) }) : err(OFFLINE_ACCESS_REJECTED);
 };
 
+const asAnswered = (answer: TokenEndpointAnswer): TokenEndpointAnswer => answer;
+
 /**
- * POST one form to the tenant's endpoint and read the answer: a 2xx through
- * the grant's `read` (undefined is no answer), anything else as the failure
- * the classifier is handed. Only `read` sees the 2xx body.
+ * POST one form to the tenant's endpoint (token-endpoint-call.ts: the signal
+ * bound and the timeout/network classification the realm hop shares) and read
+ * the answer: a 2xx through the grant's `read` (undefined is no answer, logged
+ * with the grant and status), anything else as the failure the classifier is
+ * handed. Only `read` sees the 2xx body.
  */
 const request = async <T>(
-  http: TokenEndpointTransport,
+  { http, logger }: EntraTokenEndpoint,
+  grant: TokenEndpointGrant,
   tenant: EntraTenantId,
   form: Form,
   read: (body: unknown) => T | undefined,
@@ -253,14 +257,15 @@ const request = async <T>(
 ): Promise<Result<T, RequestFailure>> => {
   const url = tokenEndpointOf(tenant);
   if (url === undefined) return err({ kind: "tenant-rejected" });
-  if (signal.aborted) return err(TIMEOUT);
-  const answer = await askEndpoint(http, url, encoded(form), signal);
-  if (!answer.ok) return answer;
+  const answer = await askTokenEndpoint(http, url, encoded(form), signal, asAnswered);
+  if (!answer.ok) return err(unansweredFailureOf(logger, grant, answer.error));
   const { status } = answer.value;
   const body: unknown = answer.value.json;
   if (status < 200 || status > 299) return err(statusFailureOf(status, body));
   const issued = read(body);
-  return issued === undefined ? err(NETWORK) : ok(issued);
+  if (issued !== undefined) return ok(issued);
+  logWithoutThrowing(logger, "warn", ANSWER_UNREADABLE, { grant, status });
+  return err(NETWORK);
 };
 
 // ── Faults ───────────────────────────────────────────────────────────────────
@@ -279,35 +284,38 @@ const delegatedFaultOf = (grant: "on-behalf-of" | "refresh", failure: RequestFai
 
 /** client_credentials: a resource credential, or the blueprint exchange's T1. */
 export const requestClientCredentials = async (
-  http: TokenEndpointTransport,
+  endpoint: EntraTokenEndpoint,
   credentials: ClientCredentialsRequest,
   signal: AbortSignal,
 ): Promise<Result<AcquiredCredential, AppAcquisitionFault>> => {
   const tenant = credentials.kind === "resource" ? credentials.client.tenant : credentials.tenant;
-  const issued = await request(http, tenant, clientCredentialsForm(credentials), acquiredCredentialOf, signal);
+  const form = clientCredentialsForm(credentials);
+  const issued = await request(endpoint, "client_credentials", tenant, form, acquiredCredentialOf, signal);
   return issued.ok ? issued : err(appFaultOf(issued.error));
 };
 
 /** On-behalf-of the verified user with offline_access: the first access credential and the refresh credential custody seals once. */
 export const requestOnBehalfOf = async (
-  http: TokenEndpointTransport,
+  endpoint: EntraTokenEndpoint,
   client: EntraClient,
   user: VerifiedDelegationGrant,
   resource: ResourceAudience,
   signal: AbortSignal,
 ): Promise<Result<DelegationEstablished, DelegatedGrantFault>> => {
-  const issued = await request(http, client.tenant, onBehalfOfForm(client, user, resource), establishmentOf, signal);
+  const form = onBehalfOfForm(client, user, resource);
+  const issued = await request(endpoint, "on-behalf-of", client.tenant, form, establishmentOf, signal);
   return issued.ok ? issued.value : err(delegatedFaultOf("on-behalf-of", issued.error));
 };
 
 /** Refresh: the access credential only; a refresh credential in the answer is never read (D1). */
 export const requestRefresh = async (
-  http: TokenEndpointTransport,
+  endpoint: EntraTokenEndpoint,
   client: EntraClient,
   refresh: RedactedSecret,
   resource: ResourceAudience,
   signal: AbortSignal,
 ): Promise<Result<AcquiredCredential, DelegatedGrantFault>> => {
-  const issued = await request(http, client.tenant, refreshForm(client, refresh, resource), acquiredCredentialOf, signal);
+  const form = refreshForm(client, refresh, resource);
+  const issued = await request(endpoint, "refresh", client.tenant, form, acquiredCredentialOf, signal);
   return issued.ok ? issued : err(delegatedFaultOf("refresh", issued.error));
 };

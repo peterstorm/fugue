@@ -27,7 +27,7 @@
 
 import { match } from "ts-pattern";
 import { ok, err } from "@fuguejs/framework";
-import type { NodeId, Result, RunId } from "@fuguejs/framework";
+import type { HumanAction, NodeId, Result, RunId } from "@fuguejs/framework";
 import { canAccessDag } from "../domain/auth.js";
 import type { AuthIdentity, Team, TeamsApprover } from "../domain/auth.js";
 import type { EpochMs, Initiator, RunAuthority } from "../domain/run-authority-contract.js";
@@ -42,9 +42,11 @@ import type {
   DecideAttemptFields,
   DecisionAttemptOutcome,
   HitlDecision,
+  HttpApproverRef,
   RefusedChannel,
   ResolvePendingResult,
   RunView,
+  TeamsActivityId,
   TeamsApproverRef,
   TeamsClicker,
   UnauthorizedAttempt,
@@ -99,16 +101,34 @@ const decideAttempt = (attempt: DecideAttemptFields): DecideAttempt => attempt a
 
 // ── The decision value ───────────────────────────────────────────────────────
 
+/**
+ * A channel whose Teams side names approver `A`: `ApprovalChannel` (a known
+ * Teams user) or `RefusedChannel` (a known Teams user, or none).
+ */
+type ChannelNaming<A extends TeamsApproverRef | UnknownApprover> =
+  | { readonly channel: "http"; readonly approver: HttpApproverRef }
+  | { readonly channel: "teams"; readonly approver: A; readonly teamsActivityId: TeamsActivityId };
+
 /** The channel, approver and (Teams) activity id an attempt or decision carries, and nothing else. */
-const channelOf = (c: ApprovalChannel): ApprovalChannel =>
+const channelOf = <A extends TeamsApproverRef | UnknownApprover>(c: ChannelNaming<A>): ChannelNaming<A> =>
   c.channel === "teams"
     ? { channel: "teams", approver: c.approver, teamsActivityId: c.teamsActivityId }
     : { channel: "http", approver: c.approver };
 
+/**
+ * The action as a decision stores it: no `actor`. The decision names its
+ * approver, the one statement of who decided; the action the run resumes with
+ * takes its actor from that approver (`approverDisplayOf`).
+ */
+const decidedActionOf = (action: HumanAction): HumanAction => {
+  const { actor: _actor, ...decided } = action;
+  return decided;
+};
+
 /** The whole decision an authorized attempt writes (FR-028): its channel, approver, action and decision time. */
 export const decisionOf = (attempt: DecideAttempt, decidedAtMs: EpochMs): HitlDecision => ({
   ...channelOf(attempt),
-  action: attempt.action,
+  action: decidedActionOf(attempt.action),
   decidedAtMs,
 });
 
@@ -204,12 +224,6 @@ export type HitlDecisionAuditRecord = Readonly<{
 }> &
   ((ApprovalChannel & AuditedDecision) | (RefusedChannel & { readonly outcome: Extract<DecisionAttemptOutcome, "unauthorized"> }));
 
-/** The channel part of a refused attempt, and nothing else. */
-const refusedChannelOf = (a: UnauthorizedAttempt): RefusedChannel =>
-  a.channel === "teams"
-    ? { channel: "teams", approver: a.approver, teamsActivityId: a.teamsActivityId }
-    : { channel: "http", approver: a.approver };
-
 /** The hitl-decision audit payload of one attempt: the acting principal only when it was accepted. */
 export const approvalAuditOf = (runId: RunId, atMs: EpochMs, resolution: AttemptResolution): HitlDecisionAuditRecord => {
   const initiator = resolution.view === undefined ? undefined : initiatorOf(resolution.view.record.authority);
@@ -230,7 +244,7 @@ export const approvalAuditOf = (runId: RunId, atMs: EpochMs, resolution: Attempt
       outcome: "not-pending",
       ...(nodeId !== undefined ? { nodeId } : {}),
     }))
-    .with({ outcome: "unauthorized" }, ({ attempt }) => ({ ...run, ...refusedChannelOf(attempt), outcome: "unauthorized" }))
+    .with({ outcome: "unauthorized" }, ({ attempt }) => ({ ...run, ...channelOf(attempt), outcome: "unauthorized" }))
     .exhaustive();
 };
 

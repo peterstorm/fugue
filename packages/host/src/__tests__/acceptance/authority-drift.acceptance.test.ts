@@ -15,8 +15,9 @@
  * createRunDagHandler, createGetRunHandler, createApproveRunHandler; the
  * production notifiers faked only at their transports). An unbrokered host
  * (no REALM_JWT_ISSUER) has no realm user, so the shared world cannot submit
- * to it; this file assembles one from the same production seams, its
- * requests authenticated by the admin token as on a real unbrokered host.
+ * to it; this file boots one on the production createRouter over the same
+ * production seams (proxyToWorker → tenant-checked worker → createRouter),
+ * its requests authenticated by the admin token as on a real unbrokered host.
  * Only transports, Redis, the queue backend and the clock are fakes: no plan,
  * authority, run record or catalog value is hand-built. Each brokered host
  * parses its own test catalog with the production parseCapabilityCatalog; an
@@ -83,33 +84,22 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { Hono } from "hono";
 import { z } from "zod";
 import { DAG_INPUT, createTransformNode, defineDag, ok, runId as makeRunId, withHumanReview } from "@fuguejs/framework";
-import type { DagId } from "@fuguejs/framework";
 import { proxyToWorker } from "../../supervisor/uds-proxy.js";
-import { createAuthMiddleware } from "../../http/middleware/auth.js";
-import { createRunDagHandler } from "../../http/handlers/run-dag.js";
-import type { RunDagDeps } from "../../http/handlers/run-dag.js";
-import { createApproveRunHandler, createGetRunHandler } from "../../http/handlers/runs.js";
-import { errorResponse } from "../../http/response.js";
-import { createErrorHandler } from "../../http/middleware/error-handler.js";
-import type { HostEnv } from "../../http/env.js";
+import { createRouter } from "../../http/router.js";
+import type { RouterDeps } from "../../http/router.js";
 import { createWebhookNotifier } from "../../hitl/adapters/webhook-notifier.js";
 import { freeze } from "../../domain/registry.js";
 import type { RegisteredDag } from "../../domain/registry.js";
 import type { HostState } from "../../domain/host-state.js";
 import { initConcurrency } from "../../domain/concurrency.js";
 import type { ConcurrencyState } from "../../domain/concurrency.js";
-import { initCircuit } from "../../domain/circuit-breaker.js";
-import type { CircuitState } from "../../domain/circuit-breaker.js";
 import { parseHostConfig } from "../../domain/config.js";
 import { createRedisTokenStore } from "../../adapters/token-store.js";
 import { markTenant } from "../../domain/tenant.js";
-import { TENANT_HEADER_NAME, verifyTenantHeader } from "../../domain/tenant-header.js";
 import { epochMsOf } from "../../domain/duration.js";
-import type { LogPort } from "../../ports.js";
-import type { AdmitRunAuthorityFn, AuthorityChange, CapabilityCatalog, SyncRunBracket } from "../../domain/run-authority-contract.js";
+import type { AuthorityChange, CapabilityCatalog } from "../../domain/run-authority-contract.js";
 import type { CapabilityDefinitionInput } from "../../domain/capability-catalog.js";
 import { bootCapabilityCatalog } from "../../host.js";
 import {
@@ -123,17 +113,20 @@ import {
   createSharedInfra,
   identityDeploymentEnv,
 } from "./support/identity-fakes.js";
-import type { CapturedFormPost, InMemoryRedis, IssuedToken } from "./support/identity-fakes.js";
+import type { CapturedFormPost, InMemoryRedis, IssuedTokens } from "./support/identity-fakes.js";
 import { createCredentialLedger } from "./support/credential-sentinel.js";
 import type { CredentialLedger } from "./support/credential-sentinel.js";
 import {
   ADMIN_TOKEN,
   AGENT_CLIENT,
   ENTRA_TENANT,
+  SOCKET_PATH,
   SUPERVISOR_HMAC_KEY,
   TEAM_A,
   TENANT_ID,
+  circuitStore,
   identityDeploymentOf,
+  tenantCheckedWorker,
 } from "./support/acceptance-world.js";
 import {
   APPROVER,
@@ -197,7 +190,6 @@ const hostEnv = (catalog: RawCatalog): Readonly<Record<string, string>> => ({
 });
 
 const BASE_URL = "https://fugue.acceptance.test";
-const SOCKET_PATH = "/run/fugue/acme.sock";
 const WEBHOOK_URL = "https://hooks.acceptance.test/workflows/review";
 
 // ── Wire shapes, parsed (never cast) ─────────────────────────────────────────
@@ -257,10 +249,13 @@ const NOTHING_HANDLED: ReadonlySet<string> = new Set();
  * of each requirement it is built with), built with only the handled
  * requirements and declaring every one: the rest are passed through.
  */
-const driftNode = (observe: NodeObservation, id: string, requires: readonly string[], handled: ReadonlySet<string>) => ({
-  ...capabilityNode(observe, id, requires.filter((r) => handled.has(r))),
-  requires: requires as never,
-});
+const driftNode = (observe: NodeObservation, id: string, requires: readonly string[], handled: ReadonlySet<string>) =>
+  capabilityNode(
+    observe,
+    id,
+    requires,
+    requires.filter((r) => handled.has(r)),
+  );
 
 /** `draft` (gated) → `send` and `read` (one wave) → `done`: the same nodes and edges on every host, whatever they require. */
 const driftDag = (observe: NodeObservation, shape: DagShape, handled: ReadonlySet<string>): RegisteredDag => {
@@ -299,7 +294,7 @@ type Egress = {
 type Carried = {
   readonly storage: InMemoryRedis;
   readonly ledger: CredentialLedger;
-  readonly issued?: Map<string, IssuedToken>;
+  readonly issued?: IssuedTokens;
   readonly custodyKeys?: string;
 };
 
@@ -359,45 +354,51 @@ const compositionSeams = async () => {
   return { composeRunAuthorityWiring, composeHitlRunService };
 };
 
-/** What the run route takes from the wiring (admission and the bracket; RunDagDeps declares both from the Phase 4 cut-over on) and the HITL composition. */
-type RouteIdentityDeps = Pick<RunDagDeps, "hitl"> & { readonly admitRunAuthority: AdmitRunAuthorityFn; readonly runAuthority: SyncRunBracket };
-
-/** The run route's deps; a HITL DAG never takes the sync path, so reaching it fails the testcase. */
-const routeDepsOf = (identity: RouteIdentityDeps, logger: LogPort, runIdPrefix: string): RunDagDeps => {
+/**
+ * The production router's deps for the unbrokered host, assembled as host.ts's
+ * buildRouterDeps does from the one wiring and HITL composition: admission, the
+ * sync bracket, the boot BrokeringNow and AGENT_CLIENT_MAP from them, the admin
+ * token and the Redis token store. A HITL DAG never takes the sync path, so
+ * reaching it fails the testcase.
+ */
+const unbrokeredRouterDeps = (
+  run: Pick<UnbrokeredRunPath, "config" | "wiring" | "service" | "storage" | "logger" | "hostState">,
+  runIdPrefix: string,
+): RouterDeps => {
   let concurrency: ConcurrencyState = initConcurrency(50, 10);
   let runCounter = 0;
-  const circuits = new Map<DagId, CircuitState>();
   const unreached = async (): Promise<never> => {
     throw new Error("a HITL DAG must fork to the HITL run service, never the sync path");
   };
+  const tokenStore = createRedisTokenStore(run.storage.redis, TENANT_ID, run.logger);
   return {
-    ...identity,
+    hitl: run.service,
+    getHostState: () => run.hostState,
+    admitRunAuthority: run.wiring.admitRunAuthority,
+    runAuthority: run.wiring.lifecycle,
     createContext: unreached,
     executeDag: unreached,
     getConcurrency: () => concurrency,
     setConcurrency: (next: ConcurrencyState) => {
       concurrency = next;
     },
-    circuit: {
-      get: (id: DagId) => circuits.get(id) ?? initCircuit(Date.now()),
-      set: (id: DagId, s: CircuitState) => {
-        circuits.set(id, s);
-      },
-    },
+    circuit: circuitStore(),
     circuitConfig: { threshold: 5, windowMs: 60_000 },
-    clock: () => Date.now(),
+    clock: Date.now,
     newRunId: () => makeRunId(`${runIdPrefix}-${++runCounter}`),
-    logger,
-  } satisfies RunDagDeps;
+    adminToken: ADMIN_TOKEN,
+    tokenStore,
+    adminHandlerDeps: { tokenStore, clock: Date.now, generateRandomBytes: () => crypto.getRandomValues(new Uint8Array(32)) },
+    capabilityHealthDeps: { getHandles: () => [] },
+    logger: run.logger,
+    brokering: run.wiring.brokering,
+    agentClientMap: run.config.AGENT_CLIENT_MAP,
+  };
 };
 
 /** Requests through proxyToWorker into host.ts's fail-closed tenant-header check in front of `app`, as the admin. */
-const adminForwarder = (app: Hono<HostEnv>) => {
-  const uds = createInProcessUdsTransport((req) => {
-    const outcome = verifyTenantHeader(SUPERVISOR_HMAC_KEY, TENANT_ID, req.headers.get(TENANT_HEADER_NAME) ?? undefined);
-    if (outcome.kind === "ok") return app.fetch(req);
-    return new Response(JSON.stringify({ error: "tenant principal verification failed", reason: outcome.kind }), { status: 401 });
-  });
+const adminForwarder = (app: { readonly fetch: (req: Request) => Response | Promise<Response> }) => {
+  const uds = createInProcessUdsTransport(tenantCheckedWorker(app));
   const proxyLogger = createCapturingLogger();
   const tenant = markTenant(TENANT_ID, TEAM_A);
   return async (method: "GET" | "POST", path: string, body?: string): Promise<Exchange> => {
@@ -447,26 +448,15 @@ const composeUnbrokeredRunPath = async (spec: UnbrokeredHostSpec, over: Carried 
     createWebhookNotifier({ webhookUrl: WEBHOOK_URL, approvalBaseUrl: BASE_URL }, webhook),
   );
   const worker = runQueue.startWorker(service.processRun, { concurrency: 2 });
-  return { ledger, storage, fakes, logger, wiring, observe, hostState, queue, webhook, service, worker };
+  return { config, ledger, storage, fakes, logger, wiring, observe, hostState, queue, webhook, service, worker };
 };
+type UnbrokeredRunPath = Awaited<ReturnType<typeof composeUnbrokeredRunPath>>;
 
-/** An unbrokered host (no REALM_JWT_ISSUER: no realm user, no capability brokering); every request is the admin's. */
+/** An unbrokered host (no REALM_JWT_ISSUER: no realm user, no capability brokering): the production router; every request is the admin's. */
 const bootUnbrokeredHost = async (spec: UnbrokeredHostSpec, over: Carried | undefined, runIdPrefix: string): Promise<Host> => {
   const run = await composeUnbrokeredRunPath(spec, over);
-  const { storage, logger, service, queue, worker, webhook, fakes } = run;
-  const app = new Hono<HostEnv>();
-  app.onError(createErrorHandler(logger));
-  app.use("*", async (c, next) => {
-    c.set("hostState", run.hostState);
-    await next();
-  });
-  app.use("*", createAuthMiddleware({ adminToken: ADMIN_TOKEN, tokenStore: createRedisTokenStore(storage.redis, TENANT_ID, logger), logger }));
-  const identity = { hitl: service, admitRunAuthority: run.wiring.admitRunAuthority, runAuthority: run.wiring.lifecycle };
-  app.post("/dags/:id/run", createRunDagHandler(routeDepsOf(identity, logger, runIdPrefix)));
-  app.get("/runs/:runId", createGetRunHandler({ hitl: service }));
-  app.post("/runs/:runId/approve", createApproveRunHandler({ hitl: service }));
-  app.notFound((c) => errorResponse(c, 404, "not-found", "No route"));
-  const forward = adminForwarder(app);
+  const { storage, queue, worker, webhook, fakes } = run;
+  const forward = adminForwarder(createRouter(unbrokeredRouterDeps(run, runIdPrefix)));
   let closed = false;
   const host: Host = {
     storage,

@@ -147,6 +147,7 @@ const arbDagPhase: fc.Arbitrary<DagPhase> = fc.oneof(
     wave: fc.nat(5),
     nodeId: arbNodeId,
     error: arbFrameworkError,
+    episode: fc.integer({ min: 1, max: 5 }),
   }),
   fc.record({
     kind: fc.constant("succeeded" as const),
@@ -343,7 +344,7 @@ describe("LC-3 — the DAG run phase machine accepts only its declared transitio
     expect(eventsFrom("parked")).toEqual(eventsFrom("retrying"));
   });
 
-  it("node-parked from a wave phase parks at the event's node, on the phase's wave, with the event's error, the retry budget untouched", () => {
+  it("node-parked from a wave phase parks at the event's node, on the phase's wave, with the event's error, the retry budget untouched, as the next park episode", () => {
     fc.assert(
       fc.property(arbDagPhase.filter(isWavePhase), arbNodeParked, (phase, event) => {
         const { state, context } = dagTransition(phase, event, minimalCtx);
@@ -352,6 +353,8 @@ describe("LC-3 — the DAG run phase machine accepts only its declared transitio
           state.wave === phase.wave &&
           state.nodeId === event.nodeId &&
           state.error === event.error &&
+          // A re-park is the next episode; entering from running/retrying is the first.
+          state.episode === (phase.kind === "parked" ? phase.episode + 1 : 1) &&
           context.retries === minimalCtx.retries
         );
       }),

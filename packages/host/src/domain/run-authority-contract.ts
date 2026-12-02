@@ -9,12 +9,13 @@
  * A branded type is minted only by the builders its owning module exports, so
  * holding one is a proof of how it was built:
  *
- *   - jwt-validation.ts      RealmSubject (validateRealmJwtClaims: the verified realm `sub`)
+ *   - jwt-validation.ts      RealmSubject (parseRealmSubject: the verified realm `sub`)
  *   - duration.ts            EpochMs, DurationMs (epochMsOf, durationOfSeconds, durationOfMs,
  *                            addDuration, remainingUntil: the only instant arithmetic)
  *   - redacted-secret.ts     RedactedSecret (redactSecret; revealSecret is its only reader)
  *   - capability-catalog.ts  CapabilityScope, CapabilityCatalog, BrokeredNamespaces, AdmittedCapability
- *   - config.ts              DelegatedScope, CustodyKeyring (loadConfig's parsers)
+ *   - config.ts              DelegatedScope (loadConfig's parser)
+ *   - custody-keyring.ts     CustodyKeyring (parseCustodyKeyring, which loadConfig calls)
  *   - delegated-custody.ts   CustodySeconds, DelegationWindow (INV-8)
  *   - entra-user-token.ts    VerifiedEntraClaims (validateEntraUserTokenClaims), issuerFor
  *   - run-authority.ts       RunAccess, UnbrokeredAccess, DelegatedTokenExpectation, VerifiedDelegationGrant,
@@ -59,7 +60,7 @@ export type NonEmptyReadonlyMap<K, V> = Brand<ReadonlyMap<K, V>, "NonEmpty">;
 
 // ── Entra identities ─────────────────────────────────────────────────────────
 
-/** An Entra object id (a GUID); parsed only by jwt-validation.ts's parseEntraObjectId or the claim validator. */
+/** An Entra object id (a GUID); parsed only by entra-guid.ts's parseEntraObjectId, which every claim validator calls. */
 export type EntraObjectId = Brand<string, "EntraObjectId">;
 /** An Entra tenant id (a GUID). */
 export type EntraTenantId = Brand<string, "EntraTenantId">;
@@ -196,7 +197,7 @@ export type AdmittedAccess = RunAccess | UnbrokeredAccess;
 export type DelegatedScope = Brand<string, "DelegatedScope">;
 /** 0 < seconds ≤ HITL_RUN_TTL_SEC; built only by parseCustodySeconds. */
 export type CustodySeconds = Brand<number, "CustodySeconds">;
-/** DELEGATED_CUSTODY_KEYS parsed: every key 32 bytes and `active` one of them; built only by loadConfig's parser. */
+/** DELEGATED_CUSTODY_KEYS parsed: every key 32 bytes and `active` one of them; built only by parseCustodyKeyring, which freezes it. */
 export type CustodyKeyring = Brand<
   { readonly active: string; readonly keys: ReadonlyMap<string, Uint8Array> },
   "CustodyKeyring"

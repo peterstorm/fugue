@@ -35,7 +35,7 @@
 import { match } from "ts-pattern";
 import type { Result, FrameworkError } from "@fuguejs/framework";
 import { CAPABILITY_CATALOG, resourceOf, type CatalogScope } from "./capability-catalog.js";
-import { audienceOfResource } from "./capability-gate.js";
+import type { GatedCapability } from "./capability-authority-contract.js";
 import type { CapabilityResource, CapabilityScope } from "./run-authority-contract.js";
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -166,9 +166,9 @@ const isCatalogScope = (name: string): name is CatalogScope => Object.hasOwn(CAP
  * ABSENCE, not an error (the same FR-503 shape as `token-cache.ts`'s
  * `lookup`). Its callers ask "which narrowed handle serves this capability?":
  * the capability authority, for a capability admission admitted and the scope
- * gate passed, checks the answer's audience against the gated one
- * (`audienceForScope`), and `handleScopeOf` checks it against the catalog
- * resource. A data-catalog key with no handle (`msgraph:calendar.read`) is
+ * gate passed, asks it of the gated capability (`servingScopeOf`), and
+ * `handleScopeOf` of a catalog scope; both check the answer's handle against
+ * the capability's resource. A data-catalog key with no handle (`msgraph:calendar.read`) is
  * simply not a scope here. Whether a name is brokered, refused (`unknown`, a
  * brokered namespace without the key) or passed through is never this
  * parser's answer: it is the catalog's classification (`classifyCapability`),
@@ -189,36 +189,34 @@ export const parseScope = (name: string): DownstreamScope | undefined => {
 export const scopeName = (scope: DownstreamScope): CatalogScope =>
   `${scope.provider}:${scope.operation}` as CatalogScope;
 
-/**
- * Downstream resource/audience a scope's token is narrowed to: the audience of
- * the scope's catalog resource (`audienceOfResource`, `capability-gate.ts`).
- * Graph operations target the Microsoft Graph resource; Dynamics targets the
- * configured per-org Dataverse host (FR-042), `https://<DYNAMICS_ORG_HOST>`.
- *
- * FAIL CLOSED (FR-042): when `dynamicsOrgHost` is UNSET a `dynamics` scope
- * resolves to `undefined`, as the scope gate (`gateAdmitted`) refuses it with
- * zero egress, rather than minting against a placeholder audience. A `graph`
- * scope never depends on the org host, so it always resolves.
- */
-export const audienceForScope = (
-  scope: DownstreamScope,
-  dynamicsOrgHost: string | undefined,
-): string | undefined => audienceOfResource(handleResourceOf(scope), dynamicsOrgHost);
-
 /** The resource a scope's narrowed handle calls: its code-catalog resource. */
 const handleResourceOf = (scope: DownstreamScope): CapabilityResource => CAPABILITY_CATALOG[scopeName(scope)].resource;
 
 /**
- * The narrowed-handle scope a catalog scope is served by: its parsed scope when
- * its name is a code-catalog key AND its catalog resource is the one that key's
- * handle calls. `undefined` otherwise: a key with no handle
- * (`msgraph:calendar.read`), or a code key a data catalog states against the
+ * The narrowed-handle scope serving the capability `name` stated against
+ * `resource`: its parsed scope when the name is a code-catalog key AND the
+ * resource is the one that key's handle calls. `undefined` otherwise: a key
+ * with no handle (`msgraph:calendar.read`), or a code key stated against the
  * other resource, whose token audience the handle's calls would not match.
  */
-export const handleScopeOf = (scope: CapabilityScope): DownstreamScope | undefined => {
-  const parsed = parseScope(scope.name);
-  return parsed !== undefined && handleResourceOf(parsed) === resourceOf(scope) ? parsed : undefined;
+const scopeServingAt = (name: string, resource: CapabilityResource): DownstreamScope | undefined => {
+  const parsed = parseScope(name);
+  return parsed !== undefined && handleResourceOf(parsed) === resource ? parsed : undefined;
 };
+
+/** The narrowed-handle scope a catalog scope is served by, as the catalog states its resource (`scopeServingAt`). */
+export const handleScopeOf = (scope: CapabilityScope): DownstreamScope | undefined => scopeServingAt(scope.name, resourceOf(scope));
+
+/**
+ * The narrowed-handle scope serving a gated capability, or `undefined` when no
+ * handle serves it at its audience (`scopeServingAt`). The gate derived that
+ * audience once, from the resource the capability was admitted against
+ * (`gateAdmitted`); the handle calls its code-catalog resource. Serving exactly
+ * when the two resources agree means the token's audience is the one the
+ * handle's calls need, with no second derivation of it to reconcile.
+ */
+export const servingScopeOf = (gated: GatedCapability): DownstreamScope | undefined =>
+  scopeServingAt(gated.capability.name, gated.capability.resource);
 
 /**
  * The narrowed-handle KIND a parsed scope resolves to, as a stable string tag.

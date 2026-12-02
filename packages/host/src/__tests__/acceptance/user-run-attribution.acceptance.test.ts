@@ -62,7 +62,6 @@ import {
 import type {
   CapabilityBroker,
   DagDef,
-  DagId,
   FrameworkError,
   InvocationOrigin,
   NodeContext,
@@ -88,22 +87,16 @@ import type { RegisteredDag } from "../../domain/registry.js";
 import type { HostState } from "../../domain/host-state.js";
 import { initConcurrency } from "../../domain/concurrency.js";
 import type { ConcurrencyState } from "../../domain/concurrency.js";
-import { initCircuit } from "../../domain/circuit-breaker.js";
-import type { CircuitState } from "../../domain/circuit-breaker.js";
-import { markTenant } from "../../domain/tenant.js";
-import type { Tenant } from "../../domain/tenant.js";
 import type { TenantId } from "../../domain/tenant-id.js";
-import { TENANT_HEADER_NAME, verifyTenantHeader } from "../../domain/tenant-header.js";
-import { formatToken, hashToken } from "../../domain/auth.js";
 import type { AuthenticatedUser, Team } from "../../domain/auth.js";
 import type { MailSendHandle, SitesReadHandle } from "../../domain/capability-scope.js";
 import { epochMsOf } from "../../domain/duration.js";
 import type { SharedInfra } from "../../ports.js";
+import type { GraphRequest, GraphResponse } from "../../adapters/graph-capability.js";
 import type {
   AuthorizedRun,
   CapabilityCatalog,
   ComposeRunAuthorityWiringFn,
-  GraphTransport,
   OriginOfFn,
   RunAuthority,
   RunMintingAuthority,
@@ -142,24 +135,28 @@ import {
   AGENT_ENTRA_ID,
   BLUEPRINT,
   ENTRA_TENANT,
-  SUPERVISOR_HMAC_KEY,
+  MAIL_SEND,
+  SITES_READ,
   TEAM_A,
   TENANT_ID,
   USER_OID,
   USER_SUB,
+  circuitStore,
   createAcceptanceSigners,
+  createSubmitter,
   identityDeploymentOf,
-  nowSec,
+  mintTeamTokens,
+  signRealmUserToken,
+  tenantCheckedWorker,
 } from "./support/acceptance-world.js";
-import type { AcceptanceSigners } from "./support/acceptance-world.js";
+import type { AcceptanceSigners, Submitted, Submitter } from "./support/acceptance-world.js";
+import { isRecord, unwrap } from "./support/parse.js";
 
 // ── Deployment ───────────────────────────────────────────────────────────────
 
 type Model = "agent-id" | "app-registration";
 const MODELS: readonly Model[] = ["agent-id", "app-registration"];
 
-const MAIL_SEND = "msgraph:mail.send";
-const SITES_READ = "msgraph:sites.read";
 type AppCapability = typeof MAIL_SEND | typeof SITES_READ;
 
 /** The parsed test catalog (OOS-004): both capabilities `app`, so a user run of the DAG is user-app. */
@@ -172,8 +169,6 @@ const TEST_CATALOG = {
 const AGENT_SCOPES = { [AGENT_CLIENT]: [MAIL_SEND, SITES_READ] } as const;
 
 const DAG_ID = "attribution-dag";
-const SOCKET_PATH = "/run/fugue/acme.sock";
-const FRONTEND_CLIENT = "leaddesk-frontend";
 const CLIENT_ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
 const CUSTODY_PREFIX = `fugue:${TENANT_ID}:authority:custody:`;
@@ -318,7 +313,7 @@ type CreateNodeContextForDagSeam = (
 
 type ProductionSeams = {
   readonly composeRunAuthorityWiring: ComposeRunAuthorityWiringFn;
-  readonly createRunContextFactory: (config: HostConfig, sharedInfra: SharedInfra, routedTenant: TenantId) => CreateContextSeam;
+  readonly createRunContextFactory: (sharedInfra: SharedInfra, routedTenant: TenantId) => CreateContextSeam;
   readonly createDagExecutor: (config: HostConfig) => ExecuteDagSeam;
   readonly createNodeContextForDag: CreateNodeContextForDagSeam;
   readonly originOf: OriginOfFn;
@@ -356,13 +351,14 @@ type Observed = {
   readonly handles: ScopedCapabilityHandle[];
 };
 
-type Submitted = {
-  readonly status: number;
-  readonly text: string;
-  readonly json: Readonly<Record<string, unknown>>;
-  readonly headers: Readonly<Record<string, string>>;
-};
+/** The one DAG this world registers, keyed for the shared submitter. */
+type DagKey = "attribution";
 
+/**
+ * The CT-4 world: the shared run path's edges and submitter (acceptance-world.ts),
+ * and what is CT-4's own: the production hops it observes, the model, and the
+ * seams it calls directly.
+ */
 type World = {
   readonly model: Model;
   readonly seams: ProductionSeams;
@@ -377,8 +373,7 @@ type World = {
   readonly audit: CapturingAuditSink;
   readonly uds: InProcessUdsTransport;
   readonly observed: Observed;
-  readonly responses: Submitted[];
-  readonly proxyErrors: unknown[];
+  readonly submitter: Submitter<DagKey>;
   readonly teamToken: string;
   readonly realmUserToken: () => Promise<string>;
   readonly submit: (authorization: string) => Promise<Submitted>;
@@ -390,20 +385,11 @@ beforeAll(async () => {
   signers = await createAcceptanceSigners();
 });
 
-const unwrap = <T, E>(r: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: E }, what: string): T => {
-  if (!r.ok) throw new Error(`${what}: ${JSON.stringify(r.error)}`);
-  return r.value;
-};
-
 const bearer = (token: string): string => `Bearer ${token}`;
 
-/** The Graph fake answers a site read with a title, so readSite returns a site; every request stays captured. */
-const graphWithSites = (graph: GraphTransport): GraphTransport => ({
-  request: async (req) => {
-    const answered = await graph.request(req);
-    return req.method === "GET" && req.url.includes("/sites/") ? { status: 200, json: { displayName: SITE_TITLE } } : answered;
-  },
-});
+/** The Graph fake answers a site read with a title, so readSite returns a site; anything else 200 {}. */
+const siteAnswer = (request: GraphRequest): GraphResponse =>
+  request.method === "GET" && request.url.includes("/sites/") ? { status: 200, json: { displayName: SITE_TITLE } } : { status: 200, json: {} };
 
 /**
  * The bracket's minting handle, observed: a Proxy over its broker that forwards
@@ -436,7 +422,7 @@ const observedHops = (
   sharedInfra: SharedInfra,
   observed: Observed,
 ): { readonly createContext: CreateContextSeam; readonly executeDag: ExecuteDagSeam } => {
-  const createContext = seams.createRunContextFactory(config, sharedInfra, TENANT_ID);
+  const createContext = seams.createRunContextFactory(sharedInfra, TENANT_ID);
   const executeDag = seams.createDagExecutor(config);
   return {
     createContext: async (registered, runId, signal, authority) => {
@@ -448,16 +434,6 @@ const observedHops = (
       observed.executions.push({ runId: ctx.runId, run });
       const handedOn = run.kind === "brokered" ? ({ ...run, minting: observedMinting(run.minting, observed) } as AuthorizedRun) : run;
       return executeDag(dag, input, ctx, handedOn, meterMintedLlm);
-    },
-  };
-};
-
-const circuitStore = (): RunDagDeps["circuit"] => {
-  const circuits = new Map<DagId, CircuitState>();
-  return {
-    get: (id: DagId) => circuits.get(id) ?? initCircuit(Date.now()),
-    set: (id: DagId, s: CircuitState) => {
-      circuits.set(id, s);
     },
   };
 };
@@ -493,20 +469,6 @@ const routeDeps = (
   return deps as unknown as RunDagDeps;
 };
 
-/** The worker's fail-closed tenant-header check (host.ts), in front of the app. */
-const tenantCheckedWorker =
-  (app: Hono<HostEnv>) =>
-  (req: Request): Response | Promise<Response> => {
-    const outcome = verifyTenantHeader(SUPERVISOR_HMAC_KEY, TENANT_ID, req.headers.get(TENANT_HEADER_NAME) ?? undefined);
-    if (outcome.kind === "ok") return app.fetch(req);
-    return new Response(JSON.stringify({ error: "tenant principal verification failed", reason: outcome.kind }), {
-      status: 401,
-      headers: { "Content-Type": "application/json" },
-    });
-  };
-
-const jsonBody = z.record(z.string(), z.unknown());
-
 const buildWorld = async (model: Model): Promise<World> => {
   const seams = await productionSeams();
   const deployment = deploymentFor(model);
@@ -519,6 +481,7 @@ const buildWorld = async (model: Model): Promise<World> => {
     ledger,
     realm: { issuer: realm.issuer, signer: signers.realm },
     entra: { tenants: [ENTRA_TENANT], signer: signers.entra },
+    graphAnswer: siteAnswer,
   });
   const storage = createInMemoryRedis();
   const workerLogger = createCapturingLogger();
@@ -530,7 +493,7 @@ const buildWorld = async (model: Model): Promise<World> => {
       catalog,
       redis: storage.redis,
       routedTenant: TENANT_ID,
-      transports: { ...fakes.transports, graph: graphWithSites(fakes.transports.graph) },
+      transports: fakes.transports,
       logger: workerLogger,
       tracer,
       audit: audit.sink,
@@ -544,8 +507,7 @@ const buildWorld = async (model: Model): Promise<World> => {
   const deps = routeDeps(wiring, observedHops(seams, config, sharedInfra, observed), workerLogger);
 
   const tokenStore = createRedisTokenStore(storage.redis, TENANT_ID, workerLogger);
-  const teamToken = formatToken(crypto.getRandomValues(new Uint8Array(32)));
-  unwrap(await tokenStore.store(TEAM_A, await hashToken(teamToken), { team: TEAM_A, label: "team-a-ci", createdAt: Date.now() }), "team token");
+  const teamTokens = await mintTeamTokens(tokenStore, { kind: "behaviour", teams: { teamA: TEAM_A } });
 
   const dag = attributionDag();
   const hostState: HostState = { phase: "ready", registry: freeze([dag], sha, Date.now()), lastSyncAt: Date.now(), lastSyncSha: sha };
@@ -566,49 +528,7 @@ const buildWorld = async (model: Model): Promise<World> => {
 
   const uds = createInProcessUdsTransport(tenantCheckedWorker(app));
   const proxyLogger = createCapturingLogger();
-  const tenant: Tenant = markTenant(TENANT_ID, TEAM_A);
-  const responses: Submitted[] = [];
-  const proxyErrors: unknown[] = [];
-
-  const submit = async (authorization: string): Promise<Submitted> => {
-    const inbound = new Request(`http://fugue.acceptance.test/dags/${DAG_ID}/run`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: authorization },
-      body: JSON.stringify({ query: "acceptance" }),
-    });
-    const proxied = await proxyToWorker({ hmacKey: SUPERVISOR_HMAC_KEY, transport: uds.transport, logger: proxyLogger }, inbound, tenant, SOCKET_PATH);
-    if (!proxied.ok) {
-      proxyErrors.push(proxied.error);
-      throw new Error(`proxyToWorker failed: ${JSON.stringify(proxied.error)}`);
-    }
-    const text = await proxied.value.text();
-    const raw: unknown = text.length > 0 ? JSON.parse(text) : {};
-    const submitted: Submitted = {
-      status: proxied.value.status,
-      text,
-      json: jsonBody.parse(raw),
-      headers: Object.fromEntries(proxied.value.headers),
-    };
-    responses.push(submitted);
-    return submitted;
-  };
-
-  const realmUserToken = async (): Promise<string> => {
-    const token = await signers.realm.sign({
-      iss: realm.issuer,
-      aud: [realm.audience],
-      azp: FRONTEND_CLIENT,
-      sub: USER_SUB,
-      teams: ["team-a"],
-      entra_oid: USER_OID,
-      entra_tid: ENTRA_TENANT,
-      iat: nowSec(),
-      exp: nowSec() + 300,
-      jti: ledger.sentinels["realm-user-token"],
-    });
-    ledger.record("realm-user-token", token);
-    return token;
-  };
+  const submitter = createSubmitter(proxyToWorker, { attribution: dag }, uds, proxyLogger);
 
   return {
     model,
@@ -624,11 +544,11 @@ const buildWorld = async (model: Model): Promise<World> => {
     audit,
     uds,
     observed,
-    responses,
-    proxyErrors,
-    teamToken,
-    realmUserToken,
-    submit,
+    submitter,
+    teamToken: teamTokens.teamA,
+    realmUserToken: () =>
+      signRealmUserToken({ signer: signers.realm, ledger, kind: "realm-user-token", realm: { issuer: realm.issuer, audience: realm.audience } }),
+    submit: (authorization) => submitter.submit({ dag: "attribution", authorization }),
   };
 };
 
@@ -685,9 +605,6 @@ const brokeredMinting = (run: ObservedRun): RunMintingAuthority => {
 
 // ── Audit records ────────────────────────────────────────────────────────────
 
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
 /** The run's mint, reuse and refusal records: brokerAuditPayload's fields, as structured lines on the wiring's audit channel. */
 const mintAuditRecords = (w: World, runId: RunId): readonly Readonly<Record<string, unknown>>[] =>
   w.audit.records
@@ -742,7 +659,6 @@ const expectRealmMintsOnly = (w: World): void => {
  * agent identity: zero on-behalf-of and zero RFC 8693 bodies, no secret.
  */
 const expectAgentOwnEntraGrants = (w: World): void => {
-  const t1 = w.ledger.sentinels["t1-token"];
   const realmAssertions = new Set(w.ledger.needles().filter((n) => n.kind === "realm-assertion").map((n) => n.value));
   expect(w.fakes.requests.entraToken.length).toBeGreaterThan(0);
   for (const { form } of w.fakes.requests.entraToken) {
@@ -753,8 +669,10 @@ const expectAgentOwnEntraGrants = (w: World): void => {
     expect(form.client_secret).toBeUndefined();
     expect(form.client_assertion_type).toBe(CLIENT_ASSERTION_TYPE);
     const assertion = form.client_assertion ?? "";
-    if (assertion === t1) {
+    if (w.fakes.issued.get(assertion)?.kind === "t1-token") {
+      // The blueprint's T1, issued to it for this agent identity, authenticating the agent identity's own grant.
       expect(w.model).toBe("agent-id");
+      expect(w.fakes.issued.get(assertion)).toMatchObject({ grant: "client_credentials", client: BLUEPRINT, fmiPath: AGENT_ENTRA_ID });
       expect(form.client_id).toBe(AGENT_ENTRA_ID);
       continue;
     }
@@ -770,10 +688,12 @@ const expectAgentOwnEntraGrants = (w: World): void => {
   expect(w.fakes.onBehalfOfExchanges()).toEqual([]);
 };
 
-/** Every downstream request presents the agent's own app credential, one per node operation. */
+/** Every downstream request presents an app credential Entra issued to the agent's own identity, one per node operation. */
 const expectAgentOwnDownstreamCredentials = (w: World, nodeOperations: number): void => {
   expect(w.fakes.requests.graph).toHaveLength(nodeOperations);
-  for (const request of w.fakes.requests.graph) expect(request.bearer).toBe(w.ledger.sentinels["entra-app-access-token"]);
+  for (const request of w.fakes.requests.graph) {
+    expect(w.fakes.issued.get(request.bearer)).toMatchObject({ grant: "client_credentials", kind: "entra-app-access-token", client: AGENT_ENTRA_ID });
+  }
 };
 
 // ── Credential scans ─────────────────────────────────────────────────────────
@@ -801,7 +721,7 @@ const egressBodies = (w: World): readonly unknown[] => [
 
 /** The run's HTTP answers: what proxyToWorker returned and what crossed the socket back, response side only. */
 const httpResponses = (w: World): readonly unknown[] => [
-  ...w.responses,
+  ...w.submitter.responses.map((r) => ({ status: r.status, text: r.text, json: r.json, headers: Object.fromEntries(r.response.headers) })),
   ...w.uds.exchanges.map((e) => ({ status: e.status, headers: e.responseHeaders, body: e.body })),
 ];
 
@@ -919,12 +839,13 @@ for (const model of MODELS) {
         const minting = brokeredMinting(run);
         // Every credential kind of the app path was issued and used, so the scan below is not vacuous.
         const issued = w.ledger.needles();
-        for (const kind of ["realm-user-token", "realm-assertion"] as const) {
+        const appPathKinds = ["realm-user-token", "realm-assertion", "entra-app-access-token", ...(model === "agent-id" ? (["t1-token"] as const) : [])] as const;
+        for (const kind of appPathKinds) {
           expect(issued.some((n) => n.kind === kind && n.value !== w.ledger.sentinels[kind])).toBe(true);
         }
         expectAgentOwnDownstreamCredentials(w, NODES.length);
         if (model === "agent-id") {
-          expect(w.fakes.requests.entraToken.some((r) => r.form.client_assertion === w.ledger.sentinels["t1-token"])).toBe(true);
+          expect(w.fakes.requests.entraToken.some((r) => w.fakes.issued.get(r.form.client_assertion ?? "")?.kind === "t1-token")).toBe(true);
         }
         expect(w.observed.handles).toHaveLength(NODES.length);
         expect(run.invocations).toHaveLength(NODES.length);
@@ -934,7 +855,7 @@ for (const model of MODELS) {
             audit: w.audit.records,
             spans: w.tracer.spans,
             httpResponses: httpResponses(w),
-            errors: w.proxyErrors,
+            errors: w.submitter.errors,
             handles: w.observed.handles.flatMap((h) => [h, ...Object.values(h)]),
             origins: [run.authority, minting, minting.origin, ...run.invocations.map((i) => i.origin)],
           }),

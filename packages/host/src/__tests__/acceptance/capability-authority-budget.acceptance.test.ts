@@ -26,7 +26,7 @@
 
 import { beforeAll, describe, expect, test } from "bun:test";
 import { dagId as makeDagId, invocationFor, nodeId as makeNodeId, runId as makeRunId } from "@fuguejs/framework";
-import type { Invocation, Result, RunId } from "@fuguejs/framework";
+import type { Invocation, RunId } from "@fuguejs/framework";
 import type { brokerAuditPayload } from "../../adapters/broker-audit.js";
 import { durationOfMs, epochMsOf } from "../../domain/duration.js";
 import { parseHostConfig } from "../../domain/config.js";
@@ -60,8 +60,13 @@ import {
   AGENT_ENTRA_ID,
   ALLOWED_CLIENT,
   BLUEPRINT,
+  ENTRA_STEPS,
   ENTRA_TENANT,
+  MAIL_SEND,
+  NO_LLM_METER,
+  SITES_READ,
   TEAM_A,
+  TEAM_IDENTITY,
   TENANT_ID,
   USER_OID,
   USER_SUB,
@@ -71,6 +76,7 @@ import {
   nowSec,
 } from "./support/acceptance-world.js";
 import type { AcceptanceSigners } from "./support/acceptance-world.js";
+import { isRecord, unwrap } from "./support/parse.js";
 import { TIMED_SAMPLES, WARM_UP_ITERATIONS, measureLatency } from "./support/latency-budget.js";
 
 const COLD_BUDGET_MS = 10;
@@ -81,11 +87,7 @@ type Mode = "app" | "delegated";
 const MODELS: readonly Model[] = ["agent-id", "app-registration"];
 const MODES: readonly Mode[] = ["app", "delegated"];
 
-/** Entra token requests one cold acquisition makes: blueprint then agent identity, or the app alone. */
-const ENTRA_STEPS: Readonly<Record<Model, number>> = { "agent-id": 2, "app-registration": 1 };
 
-const MAIL_SEND = "msgraph:mail.send";
-const SITES_READ = "msgraph:sites.read";
 const CAPABILITY: Readonly<Record<Mode, typeof MAIL_SEND | typeof SITES_READ>> = { app: MAIL_SEND, delegated: SITES_READ };
 
 const TEST_CATALOG = {
@@ -119,16 +121,6 @@ const USER_IDENTITY: RunAuthorityIdentity = {
   sub: USER_SUB as RealmSubject,
   azp: "leaddesk-frontend",
   entra: { oid: USER_OID as EntraObjectId, tid: ENTRA_TENANT as EntraTenantId },
-};
-const TEAM_IDENTITY: RunAuthorityIdentity = { kind: "team", team: TEAM_A, label: "team-a-ci" };
-
-const unwrap = <T, E>(r: Result<T, E>, what: string): T => {
-  if (!r.ok) throw new Error(`${what}: ${JSON.stringify(r.error)}`);
-  return r.value;
-};
-
-const NO_LLM_METER = (): never => {
-  throw new Error("no LLM capability is minted on the capability authority path");
 };
 
 // ── Boot inputs, prepared once per testcase ──────────────────────────────────
@@ -294,9 +286,6 @@ const tokenEgress = (fakes: IdentityTransportFakes): { readonly realm: number; r
 
 /** One mint, reuse or refusal record: brokerAuditPayload's fields, as one structured line on the wiring's audit channel. */
 type BrokerAuditRecord = ReturnType<typeof brokerAuditPayload>;
-
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The broker audit records the bracket's run emitted between two positions of its audit channel. */
 const brokerAuditBetween = (bracket: OpenBracket, from: number, to: number): readonly BrokerAuditRecord[] =>

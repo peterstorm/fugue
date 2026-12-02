@@ -47,7 +47,7 @@ flagged. This ADR records that conflict.
      already let the domain import from inside itself, so no new grant is
      needed. Pure code that every implementation of a port shares can sit
      beside the port, under the domain's purity rules.
-   - Cons: the host now has a fourth place where ports live. Readers must know
+   - Cons: the host now has a fifth place where ports live. Readers must know
      that the identity ports live somewhere different from the older ones.
 
 2. **Declare each port in its adapter file (local convention)**
@@ -86,14 +86,14 @@ implementations.**
   `RealmAssertionMint`, which CT-2 declares once in
   `packages/host/src/domain/capability-authority-contract.ts`. It has two
   implementations: `packages/host/src/adapters/realm-assertion-mint-http.ts`
-  (`createHttpRealmAssertionMint`) and
-  `packages/host/src/adapters/unwired-realm-assertion-mint.ts`
+  (`createHttpRealmAssertionMint`) and the dark mint path's in
+  `packages/host/src/adapters/unwired-mint-path.ts`
   (`unconfigured{why: absent}` naming the missing keys).
 - `packages/host/src/domain/port/entra-agent-authority.ts` names
   `EntraAgentAuthority`, also declared in the CT-2 contract. It has three
   implementations: `packages/host/src/adapters/entra-agent-id-authority.ts`,
-  `packages/host/src/adapters/entra-app-registration-authority.ts` and
-  `packages/host/src/adapters/unwired-entra-agent-authority.ts`.
+  `packages/host/src/adapters/entra-app-registration-authority.ts` and the
+  dark mint path's in `packages/host/src/adapters/unwired-mint-path.ts`.
 - `packages/host/src/domain/port/delegated-custody-store.ts` holds the half
   that every implementation of `DelegatedCustodyStore` shares. The port type
   itself is declared in CT-3's
@@ -119,8 +119,9 @@ implementations.**
 - **Invariants.** Modules in the port directory do no I/O and import nothing
   from adapters. The domain lint module and import boundary B enforce this.
   Adapters depend on the domain and never the other way round. Existing ports
-  in `packages/host/src/ports.ts`, `packages/host/src/hitl/ports.ts` and the
-  supervisor keep their places.
+  in `packages/host/src/ports.ts`, `packages/host/src/hitl/ports.ts`, the
+  supervisor and adapter files such as
+  `packages/host/src/adapters/entra-token-endpoint.ts` keep their places.
 
 ## Consequences
 
@@ -136,8 +137,9 @@ implementations.**
   earn a second implementation become ports.
 
 **Negative:**
-- The host now has four places where ports live (the root aggregator, the
-  HITL ports file, inline supervisor ports, and the new port directory), and
+- The host now has five places where ports live (the root aggregator, the
+  HITL ports file, inline supervisor ports, seams declared in adapter files
+  such as `EntraClient`, and the new port directory), and
   nothing marks which convention new code should follow outside this
   redesign. This is the flagged conflict. Unifying the conventions is a
   separate decision.

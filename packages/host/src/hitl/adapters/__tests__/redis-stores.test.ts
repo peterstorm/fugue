@@ -26,6 +26,7 @@ import type {
 import type { AgentClientId } from "../../../domain/auth.js";
 import { classifyCapabilities, parseCapabilityCatalog } from "../../../domain/capability-catalog.js";
 import type { Reestablished } from "../../../domain/delegated-custody-contract.js";
+import { encodeCustody } from "../../../domain/port/delegated-custody-store.js";
 import {
   custodyBindingOf,
   custodyTtlSecOf,
@@ -48,6 +49,8 @@ import {
 import { createRedisDecisionStore } from "../decision-store.js";
 import { createRunLeaseAuthority } from "../../ports.js";
 import type { RunLease, RunStorePort } from "../../ports.js";
+import { mapGuardedWrites } from "./fixtures/map-guarded-writes.js";
+import { createRedisConnectivity, requireHitlRedisPort } from "../../../adapters/redis-connectivity.js";
 
 /** Build a `TenantId` for a test from a known-good literal via the canonical constructor. */
 const mkTenant = (s: string): TenantId => {
@@ -106,26 +109,7 @@ const fakeRedis = (): RecordingRedis => {
     async setNx(k, v, opts): Promise<Result<boolean, HostError>> { setNxOpts.set(k, opts); if (m.has(k)) return ok(false); m.set(k, v); return ok(true); },
     async compareAndDelete(k, expected): Promise<Result<boolean, HostError>> { if (m.get(k) !== expected) return ok(false); m.delete(k); return ok(true); },
     async compareAndExpire(k, expected): Promise<Result<boolean, HostError>> { return ok(m.get(k) === expected); },
-    async setIfValue(guard, expected, key, value, opts): Promise<Result<boolean, HostError>> {
-      if (m.get(guard) !== expected) return ok(false);
-      setOpts.set(key, opts);
-      m.set(key, value);
-      return ok(true);
-    },
-    async setIfValues(guards, key, value, opts): Promise<Result<boolean, HostError>> {
-      if (guards.some((guard) => m.get(guard.key) !== guard.expectedValue)) return ok(false);
-      setOpts.set(key, opts);
-      m.set(key, value);
-      return ok(true);
-    },
-    async setAllIfValues(guards, writes): Promise<Result<boolean, HostError>> {
-      if (guards.some((guard) => m.get(guard.key) !== guard.expectedValue)) return ok(false);
-      for (const write of writes) {
-        setOpts.set(write.key, write.opts);
-        m.set(write.key, write.value);
-      }
-      return ok(true);
-    },
+    ...mapGuardedWrites(m, (write) => setOpts.set(write.key, write.opts)),
     async setNxIfPresent(guard, key, value, opts): Promise<Result<"not-present" | "created" | "exists", HostError>> {
       if (!m.has(guard)) return ok("not-present");
       if (m.has(key)) return ok("exists");
@@ -151,9 +135,7 @@ const seedableRedis = (): { redis: HitlRedisPort; seed: (k: string, v: string) =
     async setNx(k, v) { if (m.has(k)) return ok(false); m.set(k, v); return ok(true); },
     async compareAndDelete(k, expected) { if (m.get(k) !== expected) return ok(false); m.delete(k); return ok(true); },
     async compareAndExpire(k, expected) { return ok(m.get(k) === expected); },
-    async setIfValue(guard, expected, key, value) { if (m.get(guard) !== expected) return ok(false); m.set(key, value); return ok(true); },
-    async setIfValues(guards, key, value) { if (guards.some((guard) => m.get(guard.key) !== guard.expectedValue)) return ok(false); m.set(key, value); return ok(true); },
-    async setAllIfValues(guards, writes) { if (guards.some((guard) => m.get(guard.key) !== guard.expectedValue)) return ok(false); for (const w of writes) m.set(w.key, w.value); return ok(true); },
+    ...mapGuardedWrites(m),
     async setNxIfPresent(guard, key, value) { if (!m.has(guard)) return ok("not-present"); if (m.has(key)) return ok("exists"); m.set(key, value); return ok("created"); },
     async sAdd() { return ok(1); },
     async sRem() { return ok(1); },
@@ -245,10 +227,13 @@ const AWAITING = {
 } as const satisfies RunStatusUpdate;
 const REAUTHORIZED = { kind: "reauthorized", nodeId: "read-sites" as NodeId } as const satisfies RunStatusUpdate;
 
-/** A persisted run-meta document carrying `status`, as a hand-edited or older writer left it. */
-const seededMeta = (status: unknown): string => JSON.stringify({
+/**
+ * A persisted run-meta document, as a hand-edited or older writer left it: a
+ * queued unbrokered run, but for the fields a row overrides.
+ */
+const seededRun = (overrides: Readonly<Record<string, unknown>> = {}): string => JSON.stringify({
   runId: "run-1", dagId: "d", ownerTeam: "sales", input: {}, authority: UNBROKERED_WIRE,
-  status, createdAtMs: 1, updatedAtMs: 1,
+  status: { kind: "queued" }, createdAtMs: 1, updatedAtMs: 1, ...overrides,
 });
 
 describe("LC-2 re-authorization states — both run stores", () => {
@@ -324,7 +309,7 @@ describe("LC-2 re-authorization states — both run stores", () => {
       { kind: "reauthorized", nodeId: "not a node id" },
     ]) {
       const { redis, seed } = seedableRedis();
-      seed("fugue:tenant-a:hitl:run:run-1", seededMeta(status));
+      seed("fugue:tenant-a:hitl:run:run-1", seededRun({ status }));
       const result = await createRedisRunStore(redis, TENANT, { ttlSec: 3600 }).getMetadata("run-1" as RunId);
       expect(result.ok, JSON.stringify(status)).toBe(false);
     }
@@ -339,7 +324,7 @@ describe("LC-2 re-authorization states — both run stores", () => {
     ];
     for (const status of statuses) {
       const { redis, seed } = seedableRedis();
-      seed("fugue:tenant-a:hitl:run:run-1", seededMeta(status));
+      seed("fugue:tenant-a:hitl:run:run-1", seededRun({ status }));
       const result = await createRedisRunStore(redis, TENANT, { ttlSec: 3600 }).getMetadata("run-1" as RunId);
       expect(result.ok && result.value?.status, JSON.stringify(status)).toEqual(status);
     }
@@ -372,12 +357,6 @@ describe("RedisRunStore — the persisted run authority (FR-020, IN-30, IN-40)",
   })();
   const SECRET_SUB = "realm-user-secret-sub";
 
-  /** The run-meta document a writer left, carrying `authority`. */
-  const seededAuthority = (authority: unknown): string => JSON.stringify({
-    runId: "run-1", dagId: "d", ownerTeam: "sales", input: {}, authority,
-    status: { kind: "queued" }, createdAtMs: 1, updatedAtMs: 1,
-  });
-
   const readAuthority = async (authority: unknown) => {
     const { redis, seed } = seedableRedis();
     const lines: { readonly level: string; readonly msg: string; readonly data: unknown }[] = [];
@@ -386,7 +365,7 @@ describe("RedisRunStore — the persisted run authority (FR-020, IN-30, IN-40)",
       warn: (msg, data) => void lines.push({ level: "warn", msg, data }),
       error: (msg, data) => void lines.push({ level: "error", msg, data }),
     };
-    seed("fugue:tenant-a:hitl:run:run-1", seededAuthority(authority));
+    seed("fugue:tenant-a:hitl:run:run-1", seededRun({ authority }));
     const metadata = await createRedisRunStore(redis, TENANT, { ttlSec: 3600 }, logger).getMetadata("run-1" as RunId);
     return { read: metadata.ok ? { ok: true as const, authority: metadata.value?.authority } : { ok: false as const }, lines };
   };
@@ -618,22 +597,101 @@ describe("RedisRunStore — getRunVersioned and markReauthorized: the run store'
     expect(run.commits).toEqual([]);
   });
 
-  it("the in-memory run store has no custody to commit with a record: markReauthorized fails closed", async () => {
+  /** The same delegated run parked in the in-memory run store, under a settable clock. */
+  const parkedInMemory = async (status: RunStatusUpdate = AWAITING) => {
+    let now = ESTABLISHED_AT;
     const leases = createInMemoryRunLeaseAuthority();
-    const store = createInMemoryRunStore(leases, () => ESTABLISHED_AT);
+    const store = createInMemoryRunStore(leases, () => now);
     const authority = delegatedAuthority();
+    const bound = { runId: "run-1" as RunId, authority } as BoundAuthority<UserDelegatedAuthority>;
     unwrap(await store.create(record({ authority })));
     const lease = leases.acquire("run-1" as RunId, "worker");
     unwrap(await store.setStatus(lease, { kind: "running" }));
-    unwrap(await store.setStatus(lease, AWAITING));
-    const versioned = unwrap(await store.getRunVersioned("run-1" as RunId));
-    if (versioned === undefined) throw new Error("record missing");
-    expect(versioned.record.status).toEqual(AWAITING);
+    if (status.kind !== "running") unwrap(await store.setStatus(lease, status));
+    return {
+      store,
+      bound,
+      moveTo: (ms: number) => { now = ms; },
+      versioned: async () => {
+        const read = unwrap(await store.getRunVersioned("run-1" as RunId));
+        if (read === undefined) throw new Error("record missing");
+        return read;
+      },
+    };
+  };
 
-    const answered = await store.markReauthorized(versioned.version, await reestablishedAt({ runId: "run-1" as RunId, authority } as BoundAuthority<UserDelegatedAuthority>, ESTABLISHED_AT));
+  it("the in-memory run store honours the same commit: the record marked reauthorized under the re-established authority, its deadline kept, and its custody committed with it", async () => {
+    const run = await parkedInMemory();
+    const { version } = await run.versioned();
+    run.moveTo(ESTABLISHED_AT + 120_000);
+    const reestablished = await reestablishedAt(run.bound, ESTABLISHED_AT + 120_000);
 
-    expect(answered.ok ? undefined : answered.error.kind).toBe("internal-invariant-violated");
-    expect(unwrap(await store.getMetadata("run-1" as RunId))?.status).toEqual(AWAITING);
+    expect(await run.store.markReauthorized(version, reestablished)).toEqual(ok("marked"));
+
+    const read = unwrap(await run.store.getMetadata("run-1" as RunId));
+    expect(read?.status).toEqual(REAUTHORIZED);
+    expect(read?.authority).toEqual(reestablished.bound.authority);
+    expect(read?.updatedAtMs).toBe(timestamp(ESTABLISHED_AT + 120_000));
+    expect(read?.authority.kind === "user-delegated" && read.authority.delegation.runDeadlineMs).toBe(run.bound.authority.delegation.runDeadlineMs);
+    expect(run.store._custody.get("run-1")).toEqual({
+      value: encodeCustody(reestablished.held),
+      expiresInSec: custodyTtlSecOf(reestablished.held.sealed.binding.expiresAtMs, epochMsOf(ESTABLISHED_AT + 120_000)),
+    });
+  });
+
+  it("the in-memory run store: a version a concurrent commit already superseded is not-current, nothing written", async () => {
+    const run = await parkedInMemory();
+    const { version } = await run.versioned();
+    const first = await reestablishedAt(run.bound, ESTABLISHED_AT + 30_000);
+    const second = await reestablishedAt(run.bound, ESTABLISHED_AT + 60_000);
+    expect(await run.store.markReauthorized(version, first)).toEqual(ok("marked"));
+    const before = unwrap(await run.store.getMetadata("run-1" as RunId));
+
+    expect(await run.store.markReauthorized(version, second)).toEqual(ok("not-current"));
+    expect(unwrap(await run.store.getMetadata("run-1" as RunId))).toEqual(before);
+    expect(run.store._custody.get("run-1")?.value).toBe(encodeCustody(first.held));
+  });
+
+  it.each<[string, RunStatusUpdate]>([
+    ["running", { kind: "running" }],
+    ["suspended at its gate", { kind: "suspended", nodeId: "review" as NodeId, prompt: nonEmptyString("Approve?") }],
+  ])("the in-memory run store: a version read of a run %s is not-current, nothing written", async (_label, status) => {
+    const run = await parkedInMemory(status);
+    const { version } = await run.versioned();
+    const before = unwrap(await run.store.getMetadata("run-1" as RunId));
+
+    expect(await run.store.markReauthorized(version, await reestablishedAt(run.bound, ESTABLISHED_AT + 60_000))).toEqual(ok("not-current"));
+    expect(unwrap(await run.store.getMetadata("run-1" as RunId))).toEqual(before);
+    expect(run.store._custody.size).toBe(0);
+  });
+
+  it("the in-memory run store: under one second of the re-established custody left is window-closed, nothing written", async () => {
+    const run = await parkedInMemory();
+    const { version } = await run.versioned();
+    const reestablished = await reestablishedAt(run.bound, ESTABLISHED_AT + 60_000);
+    run.moveTo(reestablished.held.sealed.binding.expiresAtMs - 999);
+
+    expect(await run.store.markReauthorized(version, reestablished)).toEqual(ok("window-closed"));
+    expect(unwrap(await run.store.getMetadata("run-1" as RunId))?.status).toEqual(AWAITING);
+    expect(run.store._custody.size).toBe(0);
+  });
+
+  it("the in-memory run store: INV-8, a moved deadline, and a version naming another key are defects, never committed", async () => {
+    const run = await parkedInMemory();
+    const { version } = await run.versioned();
+    const reestablished = await reestablishedAt(run.bound, ESTABLISHED_AT + 60_000);
+    const { delegation } = reestablished.bound.authority;
+    const moved = {
+      ...reestablished,
+      bound: { ...reestablished.bound, authority: { ...reestablished.bound.authority, delegation: { ...delegation, runDeadlineMs: delegation.runDeadlineMs + 1 } } },
+    } as Reestablished;
+    const foreign = { ...version, key: runKeyOf("run-1") } as typeof version;
+
+    for (const answered of [await run.store.markReauthorized(version, moved), await run.store.markReauthorized(foreign, reestablished)]) {
+      expect(answered.ok ? undefined : answered.error.kind).toBe("internal-invariant-violated");
+    }
+    expect(unwrap(await run.store.getMetadata("run-1" as RunId))?.status).toEqual(AWAITING);
+    expect(run.store._custody.size).toBe(0);
   });
 });
 
@@ -850,16 +908,7 @@ describe("RedisRunStore", () => {
     ["approvals that are not a list", { checkpoint: "c", approvals: {} }],
   ])("AS-043: a stored envelope with %s is corrupt, never read as the run's approvals", async (_label, envelope) => {
     const { redis, seed } = seedableRedis();
-    seed("fugue:tenant-a:hitl:run:run-1", JSON.stringify({
-      runId: "run-1",
-      dagId: "d",
-      ownerTeam: "sales",
-      input: {},
-      authority: UNBROKERED_WIRE,
-      status: { kind: "queued" },
-      createdAtMs: 1,
-      updatedAtMs: 1,
-    }));
+    seed("fugue:tenant-a:hitl:run:run-1", seededRun());
     seed("fugue:tenant-a:hitl:ckpt:run-1", JSON.stringify(envelope));
     const store = createRedisRunStore(redis, TENANT, cfg);
 
@@ -882,12 +931,12 @@ describe("RedisRunStore", () => {
         }
         return result;
       },
-      async setIfValues(guards, key, value, opts) {
+      async setAllIfValues(guards, writes) {
         const executionGuarded = guards.some((guard) => guard.key.includes(":hitl:exec:"));
         if (executionGuarded && executionExpiresAt !== null && now >= executionExpiresAt) {
           return ok(false);
         }
-        return base.setIfValues(guards, key, value, opts);
+        return base.setAllIfValues(guards, writes);
       },
     };
     const store = createRedisRunStore(redis, TENANT, cfg);
@@ -1126,7 +1175,7 @@ describe("RedisRunStore", () => {
   it("errs internal-invariant-violated on a torn execution record (metadata but no checkpoint)", async () => {
     const { redis, seed } = seedableRedis();
     // Seed only the meta key (e.g. the checkpoint key TTL-expired first).
-    seed("fugue:tenant-a:hitl:run:run-1", JSON.stringify({ runId: "run-1", dagId: "d", ownerTeam: "sales", input: {}, authority: UNBROKERED_WIRE, status: { kind: "queued" }, createdAtMs: 1, updatedAtMs: 1 }));
+    seed("fugue:tenant-a:hitl:run:run-1", seededRun());
     const store = createRedisRunStore(redis, TENANT, cfg);
     const res = await store.get("run-1" as RunId);
     expect(res.ok).toBe(false);
@@ -1135,16 +1184,7 @@ describe("RedisRunStore", () => {
 
   it("reads terminal lifecycle metadata after checkpoint expiry", async () => {
     const { redis, seed } = seedableRedis();
-    seed("fugue:tenant-a:hitl:run:run-1", JSON.stringify({
-      runId: "run-1",
-      dagId: "d",
-      ownerTeam: "sales",
-      input: {},
-      authority: UNBROKERED_WIRE,
-      status: { kind: "completed", output: { answer: 42 } },
-      createdAtMs: 1,
-      updatedAtMs: 2,
-    }));
+    seed("fugue:tenant-a:hitl:run:run-1", seededRun({ status: { kind: "completed", output: { answer: 42 } }, updatedAtMs: 2 }));
     const store = createRedisRunStore(redis, TENANT, cfg);
 
     const metadata = await store.getMetadata("run-1" as RunId);
@@ -1180,16 +1220,7 @@ describe("RedisRunStore", () => {
   it("rejects malformed stored checkpoint bytes with a guarded corruption diagnostic", async () => {
     const { redis, seed } = seedableRedis();
     const diagnostics: Array<{ readonly message: string; readonly data?: Record<string, unknown> }> = [];
-    seed("fugue:tenant-a:hitl:run:run-1", JSON.stringify({
-      runId: "run-1",
-      dagId: "d",
-      ownerTeam: "sales",
-      input: {},
-      authority: UNBROKERED_WIRE,
-      status: { kind: "queued" },
-      createdAtMs: 1,
-      updatedAtMs: 1,
-    }));
+    seed("fugue:tenant-a:hitl:run:run-1", seededRun());
     seed("fugue:tenant-a:hitl:ckpt:run-1", "{not-json");
     const store = createRedisRunStore(redis, TENANT, cfg, {
       info() {},
@@ -1208,10 +1239,7 @@ describe("RedisRunStore", () => {
 
   it("rejects failed metadata whose FrameworkError is missing required fields", async () => {
     const { redis, seed } = seedableRedis();
-    seed("fugue:tenant-a:hitl:run:run-1", JSON.stringify({
-      runId: "run-1", dagId: "d", ownerTeam: "sales", input: {}, authority: UNBROKERED_WIRE,
-      status: { kind: "failed", error: { kind: "node-crash" } }, createdAtMs: 1, updatedAtMs: 1,
-    }));
+    seed("fugue:tenant-a:hitl:run:run-1", seededRun({ status: { kind: "failed", error: { kind: "node-crash" } } }));
     const store = createRedisRunStore(redis, TENANT, cfg);
 
     const result = await store.get("run-1" as RunId);
@@ -1222,10 +1250,7 @@ describe("RedisRunStore", () => {
 
   it("rejects a persisted suspended status with an empty prompt", async () => {
     const { redis, seed } = seedableRedis();
-    seed("fugue:tenant-a:hitl:run:run-1", JSON.stringify({
-      runId: "run-1", dagId: "d", ownerTeam: "sales", input: {}, authority: UNBROKERED_WIRE,
-      status: { kind: "suspended", nodeId: "review", prompt: "   " }, createdAtMs: 1, updatedAtMs: 1,
-    }));
+    seed("fugue:tenant-a:hitl:run:run-1", seededRun({ status: { kind: "suspended", nodeId: "review", prompt: "   " } }));
     const store = createRedisRunStore(redis, TENANT, cfg);
 
     expect((await store.get("run-1" as RunId)).ok).toBe(false);
@@ -1234,16 +1259,7 @@ describe("RedisRunStore", () => {
   it("rejects persisted negative or fractional run timestamps", async () => {
     for (const invalidTimestamp of [-1, 1.5]) {
       const { redis, seed } = seedableRedis();
-      seed("fugue:tenant-a:hitl:run:run-1", JSON.stringify({
-        runId: "run-1",
-        dagId: "d",
-        ownerTeam: "sales",
-        input: {},
-        authority: UNBROKERED_WIRE,
-        status: { kind: "queued" },
-        createdAtMs: invalidTimestamp,
-        updatedAtMs: 1,
-      }));
+      seed("fugue:tenant-a:hitl:run:run-1", seededRun({ createdAtMs: invalidTimestamp }));
       const store = createRedisRunStore(redis, TENANT, cfg);
 
       const result = await store.getMetadata("run-1" as RunId);
@@ -1256,10 +1272,7 @@ describe("RedisRunStore", () => {
     const { redis, seed } = seedableRedis();
     // Parses as JSON but the status discriminant is unknown — must be rejected
     // (parse-don't-validate) rather than flowing in to drive an exhaustive match.
-    seed("fugue:tenant-a:hitl:run:run-1", JSON.stringify({
-      runId: "run-1", dagId: "d", ownerTeam: "sales", input: {}, authority: UNBROKERED_WIRE,
-      status: { kind: "teleported" }, createdAtMs: 1, updatedAtMs: 1,
-    }));
+    seed("fugue:tenant-a:hitl:run:run-1", seededRun({ status: { kind: "teleported" } }));
     const store = createRedisRunStore(redis, TENANT, cfg);
     const res = await store.get("run-1" as RunId);
     expect(res.ok).toBe(false);
@@ -1600,9 +1613,7 @@ const setBackedRedis = () => {
     async setNx(k, v) { if (kv.has(k)) return ok(false); kv.set(k, v); return ok(true); },
     async compareAndDelete(k, expected) { if (kv.get(k) !== expected) return ok(false); kv.delete(k); return ok(true); },
     async compareAndExpire(k, expected) { return ok(kv.get(k) === expected); },
-    async setIfValue(guard, expected, key, value) { if (kv.get(guard) !== expected) return ok(false); kv.set(key, value); return ok(true); },
-    async setIfValues(guards, key, value) { if (guards.some((guard) => kv.get(guard.key) !== guard.expectedValue)) return ok(false); kv.set(key, value); return ok(true); },
-    async setAllIfValues(guards, writes) { if (guards.some((guard) => kv.get(guard.key) !== guard.expectedValue)) return ok(false); for (const w of writes) kv.set(w.key, w.value); return ok(true); },
+    ...mapGuardedWrites(kv),
     async setNxIfPresent(guard, key, value) { if (!kv.has(guard)) return ok("not-present"); if (kv.has(key)) return ok("exists"); kv.set(key, value); return ok("created"); },
     async sAdd(k, m) { const s = sets.get(k) ?? new Set<string>(); const had = s.has(m); s.add(m); sets.set(k, s); return ok(had ? 0 : 1); },
     async sRem(k, m) { const s = sets.get(k); if (!s || !s.has(m)) return ok(0); s.delete(m); if (s.size === 0) sets.delete(k); return ok(1); },
@@ -1792,7 +1803,7 @@ describe("RedisRunStore — active-run index (ADR-0074)", () => {
     expect(base.sets.get("fugue:tenant-a:hitl:active")?.has("run-1") ?? false).toBe(false);
   });
 
-  it("fails closed with a corruption diagnostic when metadata is absent and checkpoint bytes are malformed", async () => {
+  it("a corrupt checkpoint-only remnant is held, its corruption logged: it never fails the index scan", async () => {
     const { redis, kv, sets } = setBackedRedis();
     const diagnostics: Array<{ readonly message: string; readonly data?: Record<string, unknown> }> = [];
     const logger: LogPort = {
@@ -1802,17 +1813,20 @@ describe("RedisRunStore — active-run index (ADR-0074)", () => {
     };
     const store = createRedisRunStore(redis, TENANT, cfg, logger);
     await store.create(record({ runId: "r1" as RunId }));
+    await store.create(record({ runId: "r2" as RunId }));
     kv.delete("fugue:tenant-a:hitl:run:r1");
     kv.set("fugue:tenant-a:hitl:ckpt:r1", "{not-json");
 
-    const count = await store.countActiveRuns();
-
-    expect(count.ok).toBe(false);
-    if (!count.ok) expect(count.error.kind).toBe("internal-invariant-violated");
+    // Held: it keeps its slot in the count, but is never listed as runnable.
+    expect(await store.countActiveRuns()).toEqual(ok(2));
+    expect(await store.listActiveRunIds()).toEqual(ok(["r2" as RunId]));
     expect(sets.get("fugue:tenant-a:hitl:active")?.has("r1")).toBe(true);
-    expect(diagnostics).toHaveLength(1);
-    expect(diagnostics[0]?.message).toContain("corrupt stored checkpoint");
-    expect(diagnostics[0]?.data).toMatchObject({ runId: "r1" });
+    // One corruption diagnostic per scan, naming the run.
+    expect(diagnostics).toHaveLength(2);
+    for (const diagnostic of diagnostics) {
+      expect(diagnostic.message).toContain("corrupt stored checkpoint");
+      expect(diagnostic.data).toMatchObject({ runId: "r1" });
+    }
   });
 
   it("create joins the active index; countActiveRuns reflects it", async () => {
@@ -1977,5 +1991,42 @@ describe("RedisRunStore — active-run index (ADR-0074)", () => {
     const cb = await b.countActiveRuns();
     expect(ca.ok && ca.value).toBe(1);
     expect(cb.ok && cb.value).toBe(2);
+  });
+});
+
+// ── The active-run index over a live Redis ───────────────────────────────────
+
+const liveRedisUrl = process.env.REDIS_URL;
+
+describe.skipIf(liveRedisUrl === undefined)("RedisRunStore — active-run index over a live Redis (ADR-0074)", () => {
+  it("a corrupt checkpoint-only remnant is held, its corruption logged: countActiveRuns and listActiveRunIds still answer", async () => {
+    if (liveRedisUrl === undefined) throw new Error("REDIS_URL unset");
+    const connected = await createRedisConnectivity(liveRedisUrl);
+    if (!connected.ok) throw new Error(`Redis test connection failed: ${connected.error.kind}`);
+    const { redis, disconnect } = connected.value;
+    const liveTenant = mkTenant(`remnant-${crypto.randomUUID()}`);
+    const keys = (runId: string): readonly string[] =>
+      ["run", "ckpt", "exec", "lease"].map((part) => `fugue:${liveTenant}:hitl:${part}:${runId}`);
+    const diagnostics: Array<{ readonly message: string; readonly data?: Record<string, unknown> }> = [];
+    const logger: LogPort = { info() {}, warn() {}, error(message, data) { diagnostics.push({ message, data }); } };
+    try {
+      const store = createRedisRunStore(requireHitlRedisPort(redis), liveTenant, { ttlSec: 60 }, logger);
+      expect((await store.create(record({ runId: "corrupt" as RunId }))).ok).toBe(true);
+      expect((await store.create(record({ runId: "intact" as RunId }))).ok).toBe(true);
+      // The metadata gone and the checkpoint left as bytes that decode as nothing.
+      expect(await redis.del(`fugue:${liveTenant}:hitl:run:corrupt`)).toEqual(ok(1));
+      expect((await redis.set(`fugue:${liveTenant}:hitl:ckpt:corrupt`, "{not-json", { expiresInSec: 60 })).ok).toBe(true);
+
+      expect(await store.countActiveRuns()).toEqual(ok(2));
+      expect(await store.listActiveRunIds()).toEqual(ok(["intact" as RunId]));
+      expect(await redis.sMembers(`fugue:${liveTenant}:hitl:active`)).toEqual(ok(expect.arrayContaining(["corrupt", "intact"])));
+      expect(diagnostics.map(({ message, data }) => ({ corrupt: message.includes("corrupt stored checkpoint"), runId: data?.["runId"] }))).toEqual([
+        { corrupt: true, runId: "corrupt" },
+        { corrupt: true, runId: "corrupt" },
+      ]);
+    } finally {
+      await redis.del(`fugue:${liveTenant}:hitl:active`, ...keys("corrupt"), ...keys("intact"));
+      await disconnect();
+    }
   });
 });

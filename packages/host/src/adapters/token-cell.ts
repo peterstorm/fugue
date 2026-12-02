@@ -44,6 +44,7 @@ import {
   emptyCache,
   lookup,
   store,
+  type EncodedCacheKey,
   type TokenCache,
 } from "../domain/token-cache.js";
 
@@ -64,9 +65,9 @@ export type TokenAcquisition<W> =
   | { readonly acquisition: "cache-reuse"; readonly token: string };
 
 export interface TokenCell<W, E> {
-  /** Reuse, join or lead an acquisition for `key`; never rejects (see module doc). */
+  /** Reuse, join or lead an acquisition for `key`, a credential cache key `cacheKeyOf` encoded; never rejects (see module doc). */
   readonly obtain: (
-    key: string,
+    key: EncodedCacheKey,
     acquire: () => Promise<Result<FreshToken<W>, E>>,
   ) => Promise<Result<TokenAcquisition<W>, E>>;
 }
@@ -80,10 +81,10 @@ export interface TokenCellDeps<E> {
 
 export const createTokenCell = <W, E>(deps: TokenCellDeps<E>): TokenCell<W, E> => {
   let cache: TokenCache = emptyCache;
-  const inFlight = new Map<string, Promise<Result<TokenAcquisition<W>, E>>>();
+  const inFlight = new Map<EncodedCacheKey, Promise<Result<TokenAcquisition<W>, E>>>();
 
   const lead = async (
-    key: string,
+    key: EncodedCacheKey,
     acquire: () => Promise<Result<FreshToken<W>, E>>,
   ): Promise<Result<TokenAcquisition<W>, E>> => {
     try {

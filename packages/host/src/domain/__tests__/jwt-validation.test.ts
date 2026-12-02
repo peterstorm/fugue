@@ -38,6 +38,10 @@ const baseClaims = (over: Record<string, unknown> = {}): Record<string, unknown>
   ...over,
 });
 
+/** `claims` with `keys` absent: the claim set a test feeds with those claims missing. */
+const without = (claims: Readonly<Record<string, unknown>>, ...keys: readonly string[]): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(claims).filter(([key]) => !keys.includes(key)));
+
 // These tests probe the DEFENSIVE value-level parse, so they deliberately feed
 // malformed inputs. The `validateRealmJwtClaims` signature now requires
 // `SignatureVerifiedClaims` (C5) — the brand attests SIGNATURE verification, not
@@ -83,14 +87,14 @@ describe("validateRealmJwtClaims", () => {
     });
 
     it("rejects missing sub", () => {
-      const { sub: _omit, ...rest } = baseClaims();
+      const rest = without(baseClaims(), "sub");
       const res = validate(rest);
       expect(res.ok).toBe(false);
       if (!res.ok) expect(res.error.kind).toBe("malformed");
     });
 
     it("rejects missing azp", () => {
-      const { azp: _omit, ...rest } = baseClaims();
+      const rest = without(baseClaims(), "azp");
       const res = validate(rest);
       expect(res.ok).toBe(false);
       if (!res.ok) expect(res.error.kind).toBe("malformed");
@@ -142,7 +146,7 @@ describe("validateRealmJwtClaims", () => {
     });
 
     it("treats an ABSENT teams claim as the empty list (fail-closed, not malformed)", () => {
-      const { teams: _omit, ...rest } = baseClaims();
+      const rest = without(baseClaims(), "teams");
       const res = validate(rest);
       expect(res.ok).toBe(true);
       if (res.ok) expect(res.value.teams).toEqual([]);
@@ -188,17 +192,17 @@ describe("validateRealmJwtClaims", () => {
     });
 
     it("refuses a token without entra_oid, naming that claim", () => {
-      const { entra_oid: _omit, ...rest } = baseClaims();
+      const rest = without(baseClaims(), "entra_oid");
       expect(validate(rest)).toEqual({ ok: false, error: { kind: "entra-principal-invalid", claims: ["entra_oid"] } });
     });
 
     it("refuses a token without entra_tid, naming that claim", () => {
-      const { entra_tid: _omit, ...rest } = baseClaims();
+      const rest = without(baseClaims(), "entra_tid");
       expect(validate(rest)).toEqual({ ok: false, error: { kind: "entra-principal-invalid", claims: ["entra_tid"] } });
     });
 
     it("refuses a token without either claim, naming both", () => {
-      const { entra_oid: _oid, entra_tid: _tid, ...rest } = baseClaims();
+      const rest = without(baseClaims(), "entra_oid", "entra_tid");
       expect(validate(rest)).toEqual({ ok: false, error: { kind: "entra-principal-invalid", claims: ["entra_oid", "entra_tid"] } });
     });
 
@@ -223,14 +227,14 @@ describe("validateRealmJwtClaims", () => {
     });
 
     it("judges iss/aud/exp before the principal: a foreign-issuer token without one is wrong-issuer", () => {
-      const { entra_oid: _oid, entra_tid: _tid, ...rest } = baseClaims({ iss: "https://evil.example.com/realms/x" });
+      const rest = without(baseClaims({ iss: "https://evil.example.com/realms/x" }), "entra_oid", "entra_tid");
       const res = validate(rest);
       expect(res.ok).toBe(false);
       if (!res.ok) expect(res.error.kind).toBe("wrong-issuer");
     });
 
     it("judges expiry before the principal: an expired token without one is expired", () => {
-      const { entra_oid: _oid, ...rest } = baseClaims({ exp: NOW });
+      const rest = without(baseClaims({ exp: NOW }), "entra_oid");
       const res = validate(rest);
       expect(res.ok).toBe(false);
       if (!res.ok) expect(res.error.kind).toBe("expired");

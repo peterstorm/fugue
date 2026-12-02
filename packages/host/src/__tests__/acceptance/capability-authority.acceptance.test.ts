@@ -96,8 +96,9 @@ import {
   createIdentityTransports,
   createInMemoryRedis,
   ENTRA_EXPIRES_IN_SEC,
-  entraTokenAnswer,
+  createIssuedTokens,
   identityDeploymentEnv,
+  issuedOfKind,
   stringClaim,
 } from "./support/identity-fakes.js";
 import type {
@@ -108,7 +109,7 @@ import type {
   IdentityDeployment,
   IdentityTransportFakes,
   InMemoryRedis,
-  IssuedToken,
+  IssuedTokens,
 } from "./support/identity-fakes.js";
 import {
   assertCustodyCiphertextOnly,
@@ -116,14 +117,19 @@ import {
   capturedSurfaces,
   createCredentialLedger,
 } from "./support/credential-sentinel.js";
-import type { CredentialKind, CredentialLedger, CustodyOpenCheck, CustodyRecordAtRest } from "./support/credential-sentinel.js";
+import type { CredentialLedger, CustodyOpenCheck, CustodyRecordAtRest } from "./support/credential-sentinel.js";
 import {
   AGENT_CLIENT,
   AGENT_ENTRA_ID,
   ALLOWED_CLIENT,
   BLUEPRINT,
+  ENTRA_STEPS,
   ENTRA_TENANT,
+  MAIL_SEND,
+  NO_LLM_METER,
+  SITES_READ,
   TEAM_A,
+  TEAM_IDENTITY,
   TENANT_ID,
   USER_OID,
   USER_SUB,
@@ -133,14 +139,12 @@ import {
   nowSec,
 } from "./support/acceptance-world.js";
 import type { AcceptanceSigners } from "./support/acceptance-world.js";
+import { isRecord, unwrap } from "./support/parse.js";
 
 // ── Deployment ───────────────────────────────────────────────────────────────
 
 type Model = "agent-id" | "app-registration";
 const MODELS: readonly Model[] = ["agent-id", "app-registration"];
-
-/** Entra token requests one app acquisition (or one delegated redeem) makes: blueprint then agent identity, or the app alone. */
-const ENTRA_STEPS: Readonly<Record<Model, number>> = { "agent-id": 2, "app-registration": 1 };
 
 const OPS_CLIENT = "fugue-agent-ops";
 const IDLE_CLIENT = "fugue-agent-idle";
@@ -154,8 +158,6 @@ const ENTRA_IDENTITY_OF: Readonly<Record<Agent, string>> = {
   [IDLE_CLIENT]: IDLE_ENTRA_ID,
 };
 
-const MAIL_SEND = "msgraph:mail.send";
-const SITES_READ = "msgraph:sites.read";
 const DYNAMICS_READ = "dynamics:read";
 type BrokeredCapability = typeof MAIL_SEND | typeof SITES_READ | typeof DYNAMICS_READ;
 
@@ -221,8 +223,6 @@ type TestUser = { readonly sub: string; readonly oid: string };
 const USER: TestUser = { sub: USER_SUB, oid: USER_OID };
 const OTHER_USER: TestUser = { sub: "realm-user-9c4d", oid: "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e" };
 
-const TEAM_IDENTITY: RunAuthorityIdentity = { kind: "team", team: TEAM_A, label: "team-a-ci" };
-
 /**
  * The realm identity the auth middleware hands admission for a user. Test
  * constants stand in for the verified realm claims: CT-1 decides that path, so
@@ -263,7 +263,7 @@ type World = {
   readonly respond: { realm?: Responder; entra?: Responder };
   readonly realmAssertions: string[];
   readonly userTokens: string[];
-  readonly issued: Map<string, IssuedToken>;
+  readonly issued: IssuedTokens;
   readonly errors: FrameworkError[];
   readonly handles: ScopedCapabilityHandle[];
   readonly origins: unknown[];
@@ -277,11 +277,6 @@ let signers: AcceptanceSigners;
 beforeAll(async () => {
   signers = await createAcceptanceSigners();
 });
-
-const unwrap = <T, E>(r: Result<T, E>, what: string): T => {
-  if (!r.ok) throw new Error(`${what}: ${JSON.stringify(r.error)}`);
-  return r.value;
-};
 
 const deploymentFor = (leg: Leg): IdentityDeployment => ({
   ...BASE_DEPLOYMENT,
@@ -341,13 +336,13 @@ const createWorld = async (leg: Leg, envOverrides: Readonly<Record<string, strin
   const config = unwrap(parseHostConfig(envFor(leg, envOverrides)), "host config");
   const catalog = unwrap(parseCapabilityCatalog(TEST_CATALOG), "test catalog");
   const ledger = createCredentialLedger();
-  const issued = new Map<string, IssuedToken>();
+  const issued = createIssuedTokens();
   const realmIssuer = BASE_DEPLOYMENT.realm?.issuer ?? "";
   const fakes = createIdentityTransports({
     ledger,
     realm: { issuer: realmIssuer, signer: signers.realm },
     entra: { tenants: [ENTRA_TENANT], signer: signers.entra },
-    script: { entraToken: entraTokenAnswer(ledger, issued) },
+    issued,
   });
   const storage = createInMemoryRedis();
   const logger = createCapturingLogger();
@@ -438,11 +433,6 @@ const wiredWorld = (model: Model, envOverrides: Readonly<Record<string, string>>
   createWorld({ kind: "wired", model }, envOverrides);
 
 // ── Runs and mints ───────────────────────────────────────────────────────────
-
-/** No LLM capability is brokered on this path; a meter call would be a defect. */
-const NO_LLM_METER = (): never => {
-  throw new Error("no LLM capability is minted on the capability authority path");
-};
 
 type MintResult = Result<ScopedCapabilityHandle, FrameworkError>;
 
@@ -554,9 +544,6 @@ const egressSince = (w: World, before: Egress): Egress => {
 
 const NO_EGRESS: Egress = { realm: 0, entra: 0, graph: 0 };
 
-const issuedOfKind = (w: World, kind: CredentialKind): readonly IssuedToken[] =>
-  [...w.issued.values()].filter((t) => t.kind === kind);
-
 const authorityCause = (error: FrameworkError): unknown =>
   error.kind === "authority-unavailable" ? error.cause : { notAuthorityUnavailable: error.kind };
 
@@ -564,9 +551,6 @@ const authorityCause = (error: FrameworkError): unknown =>
 
 /** One mint, reuse or refusal record: brokerAuditPayload's fields, as one structured line on the wiring's audit channel. */
 type BrokerAuditRecord = ReturnType<typeof brokerAuditPayload>;
-
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const brokerAuditRecords = (w: World, runId: RunId): readonly BrokerAuditRecord[] =>
   w.audit.records
@@ -674,9 +658,7 @@ for (const model of MODELS) {
           expect(Object.keys(handle)).toEqual([MAIL_SEND]);
           expect(Object.keys(clientOf(handle, MAIL_SEND))).toEqual(["sendMail"]);
           const credential = await presentedCredential(w, handle, MAIL_SEND);
-          expect(credential.kind).toBe("entra-app-access-token");
-          expect(credential.client).toBe(AGENT_ENTRA_ID);
-          expect(credential.scope).toBe(GRAPH_DEFAULT_SCOPE);
+          expect(credential).toMatchObject({ kind: "entra-app-access-token", client: AGENT_ENTRA_ID, scope: GRAPH_DEFAULT_SCOPE });
         });
         expect(w.calls.realm).toHaveLength(1);
         expect(w.calls.realm[0]?.form).toMatchObject({
@@ -917,7 +899,7 @@ describe("CT-2 identity models", () => {
             capabilities: Object.keys(handle).sort(),
             operations: Object.keys(handle).sort().map((c) => Object.keys(clientOf(handle, c as BrokeredCapability))),
             app: { kind: app.kind, client: app.client, url: app.url },
-            delegated: { kind: delegated.kind, client: delegated.client, oid: delegated.oid, url: delegated.url },
+            delegated: { kind: delegated.kind, client: delegated.client, oid: "oid" in delegated ? delegated.oid : undefined, url: delegated.url },
             origin: run.minting.origin,
           };
         });
@@ -979,7 +961,7 @@ for (const model of MODELS) {
           const app = await presentedCredential(w, handle, MAIL_SEND);
           const delegated = await presentedCredential(w, handle, SITES_READ);
           expect(app).toMatchObject({ kind: "entra-app-access-token", client: AGENT_ENTRA_ID });
-          expect(app.oid).toBeUndefined();
+          expect(app).not.toHaveProperty("oid");
           expect(delegated).toMatchObject({ kind: "obo-access-token", client: AGENT_ENTRA_ID, oid: USER.oid });
           expect(app.value).not.toBe(delegated.value);
           // Each operation presents only its own credential, every time it runs.

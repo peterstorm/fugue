@@ -15,13 +15,10 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { fromJson, nodeId, toJson } from "@fuguejs/framework";
-import type { HumanAction, NodeId, Result } from "@fuguejs/framework";
+import type { HumanAction, NodeId } from "@fuguejs/framework";
 import { canAccessDag, markTeam } from "../../domain/auth.js";
-import type { AuthIdentity, Team, TeamsApprover } from "../../domain/auth.js";
-import { parseEntraObjectId } from "../../domain/entra-guid.js";
-import { parseEntraPrincipal, parseRealmSubject } from "../../domain/jwt-validation.js";
+import type { AgentClientId, AuthIdentity, Team, TeamsApprover } from "../../domain/auth.js";
 import { epochMsOf } from "../../domain/duration.js";
-import type { AgentClientId } from "../../domain/auth.js";
 import type { ExecutesAs } from "../../domain/run-authority-contract.js";
 import {
   approvalAttemptOf,
@@ -50,20 +47,10 @@ import type {
   UnauthorizedAttempt,
 } from "../types.js";
 import { parseStoredDecision } from "../adapters/decision-store.js";
-
-const unwrap = <T, E>(r: Result<T, E>): T => {
-  if (!r.ok) throw new Error(`generator produced an invalid value: ${JSON.stringify(r.error)}`);
-  return r.value;
-};
+import { TEAMS, oidArb, principalArb, realmSubArb, teamArb, unwrap } from "./fixtures/identity-generators.js";
 
 // ── Generators ───────────────────────────────────────────────────────────────
 
-const guidArb = fc.uuid().map((u) => u.toLowerCase());
-const oidArb = guidArb.map((g) => unwrap(parseEntraObjectId(g)));
-const principalArb = fc.tuple(guidArb, guidArb).map(([oid, tid]) => unwrap(parseEntraPrincipal({ oid, tid })));
-const realmSubArb = fc.stringMatching(/^[a-z][a-z0-9-]{0,15}$/).map((s) => unwrap(parseRealmSubject(s)));
-const TEAMS = ["sales", "ops", "marketing", "legal"] as const;
-const teamArb: fc.Arbitrary<Team> = fc.constantFrom(...TEAMS).map(markTeam);
 const nodeIdArb: fc.Arbitrary<NodeId> = fc.stringMatching(/^[a-z][a-z0-9_-]{0,15}$/).map(nodeId);
 
 const httpApproverArb: fc.Arbitrary<HttpApproverRef> = fc.oneof(
@@ -430,6 +417,21 @@ describe("parseStoredDecision — one whole HitlDecision, or corrupt", () => {
   test("a bare HumanAction (the pre-approver decision value) is corrupt", () => {
     fc.assert(fc.property(actionArb, (action) => {
       expect(parseStoredDecision(stored(action)).ok).toBe(false);
+    }));
+  });
+
+  test("AS-043: a stored decision whose action names an actor is corrupt: its approver is the one statement of who decided", () => {
+    fc.assert(fc.property(decisionArb, fc.string(), (decision, actor) => {
+      expect(parseStoredDecision(stored({ ...decision, action: { ...decision.action, actor } })).ok).toBe(false);
+    }));
+  });
+
+  test("AS-043: the decision an attempt writes carries no actor, even when the attempt's action named one", () => {
+    fc.assert(fc.property(channelArb, actionArb, gateArb, fc.string(), atArb, (channel, action, gate, actor, at) => {
+      const decision = decisionOf(attemptFrom(channel, { ...action, actor }, gate), at);
+      expect(decision.action).not.toHaveProperty("actor");
+      expect(decision.action).toEqual(action);
+      expect(parseStoredDecision(stored(decision))).toEqual({ ok: true, value: decision });
     }));
   });
 });

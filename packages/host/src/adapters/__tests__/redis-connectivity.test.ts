@@ -565,18 +565,16 @@ describe("createRedisConnectivity — data port", () => {
     expect(successor.calls.some((c) => c.m === "multi.set")).toBe(false);
   });
 
-  it("setIfValues requires every guard and supports millisecond execution-fence expiry", async () => {
+  it("setAllIfValues requires every guard and supports millisecond execution-fence expiry (the fenced checkpoint write)", async () => {
     const matching = new FakeRedis();
     matching.seed("lease", "owner-a");
     matching.seed("execution", "generation-1");
-    const written = await (await wire(matching)).bundle.redis.setIfValues?.(
+    const written = await (await wire(matching)).bundle.redis.setAllIfValues?.(
       [
         { key: "lease", expectedValue: "owner-a" },
         { key: "execution", expectedValue: "generation-1" },
       ],
-      "checkpoint",
-      "next",
-      { expiresInMs: 5 },
+      [{ key: "checkpoint", value: "next", opts: { expiresInMs: 5 } }],
     );
 
     expect(written && isOk(written) && written.value).toBe(true);
@@ -587,14 +585,12 @@ describe("createRedisConnectivity — data port", () => {
 
     const expired = new FakeRedis();
     expired.seed("lease", "owner-a");
-    const rejected = await (await wire(expired)).bundle.redis.setIfValues?.(
+    const rejected = await (await wire(expired)).bundle.redis.setAllIfValues?.(
       [
         { key: "lease", expectedValue: "owner-a" },
         { key: "execution", expectedValue: "generation-1" },
       ],
-      "checkpoint",
-      "late",
-      { expiresInSec: 60 },
+      [{ key: "checkpoint", value: "late", opts: { expiresInSec: 60 } }],
     );
     expect(rejected && isOk(rejected) && rejected.value).toBe(false);
     expect(expired.calls.some((call) => call.m === "multi")).toBe(false);
@@ -647,10 +643,12 @@ describe("createRedisConnectivity — data port", () => {
       [{ key: "record", expectedValue: "awaiting" }],
       [{ key: "custody", value: "sealed", opts: { expiresInSec: 60 } }],
     );
-    expect(result !== undefined && isErr(result)).toBe(true);
-    if (result !== undefined && isErr(result) && result.error.kind === "redis-unavailable") {
-      expect(result.error.operation).toContain("SET-ALL-IF-VALUES");
-    }
+    if (result === undefined || !isErr(result)) throw new Error("expected setAllIfValues to answer Err");
+    expect(result.error.kind).toBe("redis-unavailable");
+    expect(result.error).toEqual({
+      kind: "redis-unavailable",
+      operation: expect.stringContaining("SET-ALL-IF-VALUES record -> custody"),
+    });
   });
 
   it("setNxIfPresent distinguishes missing guards, creation, existing targets, and WATCH retries", async () => {

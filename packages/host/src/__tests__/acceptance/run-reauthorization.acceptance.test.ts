@@ -75,22 +75,31 @@
 
 import { beforeAll, describe, expect, test } from "bun:test";
 import { z } from "zod";
+import { match } from "ts-pattern";
 import { DAG_INPUT, defineDag } from "@fuguejs/framework";
 import type { RegisteredDag } from "../../domain/registry.js";
-import type { DelegatedTokenInvalidReason } from "../../domain/run-authority-contract.js";
 import type { ReauthorizeRunRefusal } from "../../domain/delegated-custody-contract.js";
-import { createCapturingAuditSink, createInMemoryRedis } from "./support/identity-fakes.js";
-import type { AuditCall, CapturingAuditSink, IdentityDeployment, InMemoryRedis, JwtClaims, JwtSigner } from "./support/identity-fakes.js";
+import {
+  auditPayloadTagged,
+  createCapturingAuditSink,
+  createInMemoryRedis,
+  ENTRA_EXPIRES_IN_SEC,
+  issuedOfKind,
+  observeRedis,
+  oneShotFault,
+} from "./support/identity-fakes.js";
+import type { CapturingAuditSink, IdentityDeployment, InMemoryRedis, JwtClaims, JwtSigner } from "./support/identity-fakes.js";
 import { assertNoCredentialMaterial, capturedSurfaces } from "./support/credential-sentinel.js";
+import { unwrap } from "./support/parse.js";
+import { parseEntraClientId } from "../../domain/entra-guid.js";
 import {
   AGENT_CLIENT,
   AGENT_ENTRA_ID,
   BLUEPRINT,
   DELEGATED_HEADER,
-  ENTRA_TENANT,
+  INVALID_ENTRA_TOKEN_CASES,
   USER_OID,
   identityDeploymentOf,
-  nowSec,
 } from "./support/acceptance-world.js";
 import type { AcceptanceSigners } from "./support/acceptance-world.js";
 import {
@@ -111,12 +120,11 @@ import {
   eventually,
   gatedWaveDag,
   hitlSigners,
-  isRecord,
+  induceParkCause,
   onBehalfOfExchanges,
   parseOrFail,
   reauthorizationEndpointOf as endpointOf,
   refreshRequests,
-  refuseRefresh,
   registeredDag,
   runKeyOf,
   siteReads,
@@ -124,10 +132,9 @@ import {
   statusOf,
   storedRunRecord,
   surfacesOf,
-  unwrap,
   useWorldScope,
 } from "./support/hitl-world.js";
-import type { ClockAt, Exchange, HitlWorld, NodeObservation, Presentation } from "./support/hitl-world.js";
+import type { ClockAt, Exchange, HitlWorld, NodeObservation, ParkLever, Presentation } from "./support/hitl-world.js";
 
 // ── Deployment ───────────────────────────────────────────────────────────────
 
@@ -140,8 +147,8 @@ const SUCCESSOR_AGENT = "fugue-agent-ops";
 const SUCCESSOR_ENTRA_ID = "d4c3b2a1-6f5e-4b7a-8d9c-5d4c3b2a1f0e";
 
 const OTHER_OID = "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f";
-const FOREIGN_TENANT = "7e6d5c4b-3a29-4f18-8e07-d6c5b4a39281";
-const UNLISTED_CLIENT = "deadbeef-0000-4000-8000-0000feedface";
+/** The blueprint as a reauthorization-token-required refusal names it: its audience, parsed as an Entra client id. */
+const BLUEPRINT_CLIENT_ID = unwrap(parseEntraClientId(BLUEPRINT), "the blueprint client id");
 
 /** The host env beyond the identity deployment: the owner team's channel, and `agent`'s scopes. */
 const baseEnv = (agent: string): Readonly<Record<string, string>> => ({
@@ -204,41 +211,26 @@ const syncDelegatedDag = (observe: NodeObservation): RegisteredDag => {
 // ── Edge decoration: observed Redis ──────────────────────────────────────────
 
 /** One Redis call: its method and key argument. */
-type RedisCall = { readonly method: string; readonly key: unknown };
+type KeyedRedisCall = { readonly method: string; readonly key: unknown };
 
 type ObservedRedis = {
   readonly redis: InMemoryRedis["redis"];
-  readonly calls: readonly RedisCall[];
+  readonly calls: readonly KeyedRedisCall[];
   /** Arm one eviction: the run record is deleted just before the next read of that run's custody key. */
   readonly evictRecordAtNextCustodyRead: (runId: string) => void;
 };
 
-const observeRedis = (storage: InMemoryRedis): ObservedRedis => {
-  const calls: RedisCall[] = [];
-  let armed: string | undefined;
-  const inner = storage.redis;
-  const redis = new Proxy(inner, {
-    get: (target, property, receiver) => {
-      const member: unknown = Reflect.get(target, property, receiver);
-      if (typeof member !== "function") return member;
-      return async (...args: unknown[]) => {
-        calls.push({ method: String(property), key: args[0] });
-        if (property === "get" && armed !== undefined && args[0] === custodyKeyOf(armed)) {
-          const runId = armed;
-          armed = undefined;
-          await inner.del(runKeyOf(runId));
-        }
-        return Reflect.apply(member, target, args);
-      };
-    },
+/** Every call logged by method and key; one armed eviction of a run record at the next read of its custody key. */
+const observeCallsAndEviction = (storage: InMemoryRedis): ObservedRedis => {
+  const calls: KeyedRedisCall[] = [];
+  const eviction = oneShotFault<string>();
+  const redis = observeRedis(storage.redis, async (call, proceed) => {
+    calls.push({ method: call.method, key: call.args[0] });
+    const runId = call.method === "get" ? eviction.fire((armed) => call.args[0] === custodyKeyOf(armed)) : undefined;
+    if (runId !== undefined) await storage.redis.del(runKeyOf(runId));
+    return proceed();
   });
-  return {
-    redis,
-    calls,
-    evictRecordAtNextCustodyRead: (runId) => {
-      armed = runId;
-    },
-  };
+  return { redis, calls, evictRecordAtNextCustodyRead: eviction.arm };
 };
 
 // ── The world ────────────────────────────────────────────────────────────────
@@ -282,7 +274,7 @@ const buildWorld = async (options: WorldOptions = {}): Promise<World> => {
   const original = identityDeploymentOf({ mappedDags: [dag.id, syncDag.id] });
   const removed = options.agentRemoved === true;
   const storage = options.over?.storage ?? createInMemoryRedis();
-  const redis = observeRedis(storage);
+  const redis = observeCallsAndEviction(storage);
   const audit = createCapturingAuditSink();
   const world = await buildHitlWorld(scope, {
     dags: [dag, syncDag],
@@ -330,39 +322,37 @@ const noticesFor = (world: World, runId: string) => ({
   webhook: world.webhook.posted.filter((p) => JSON.stringify(p.body).includes(endpointOf(runId))),
 });
 
-const DELEGATION_REAUTHORIZATION = "delegation-reauthorization";
-
-const reauthorizationAuditOf = (call: AuditCall): unknown => {
-  const objects = call.args.filter(isRecord);
-  const tagged =
-    call.method === DELEGATION_REAUTHORIZATION ||
-    call.method === "delegationReauthorization" ||
-    call.args.includes(DELEGATION_REAUTHORIZATION) ||
-    objects.some((o) => Object.values(o).includes(DELEGATION_REAUTHORIZATION));
-  if (!tagged) return undefined;
-  return objects.find((o) => "outcome" in o) ?? objects[0] ?? {};
-};
-
 const reauthorizationAudits = (world: World, runId: string) =>
   world.audit.records
-    .map(reauthorizationAuditOf)
-    .filter((p): p is NonNullable<unknown> => p !== undefined)
+    .flatMap((call) => {
+      const payload = auditPayloadTagged(call, "delegation-reauthorization");
+      return payload === undefined ? [] : [payload];
+    })
     .map((p) => parseOrFail(reauthorizationAuditSchema, p, "a delegation-reauthorization audit record"))
     .filter((p) => p.runId === runId);
+
+/** The custody cap the custody-expired worlds are booted with (DELEGATED_CUSTODY_MAX_SEC). */
+const CUSTODY_EXPIRED_MAX_SEC = 3600;
+
+/** The shared lever for a park cause on `runId`: custody-expired moves the controlled clock past CUSTODY_EXPIRED_MAX_SEC. */
+const leverFor = (reason: ParkReason, runId: string, clockControl: ClockAt | undefined): ParkLever =>
+  match(reason)
+    .with("refused", (): ParkLever => ({ cause: "refused" }))
+    .with("custody-absent", (): ParkLever => ({ cause: "custody-absent", of: { runId } }))
+    .with("custody-expired", (): ParkLever => {
+      if (clockControl === undefined) throw new Error("custody-expired needs the controlled clock");
+      return { cause: "custody-expired", clock: clockControl.clock, custodyMaxSec: CUSTODY_EXPIRED_MAX_SEC };
+    })
+    .exhaustive();
 
 /** Start, suspend at the gate, cause the park, approve, and wait for awaiting-reauthorization. */
 const parkRun = async (world: World, reason: ParkReason, clockControl?: ClockAt): Promise<string> => {
   const runId = await world.start();
   await awaitStatus(world, runId, "suspended");
-  if (reason === "refused") world.respond.entra = refuseRefresh;
-  if (reason === "custody-absent") unwrap(await world.storage.redis.del(custodyKeyOf(runId)), "custody delete");
-  if (reason === "custody-expired") {
-    if (clockControl === undefined) throw new Error("custody-expired needs the controlled clock");
-    clockControl.clock.set(clockControl.t0 + 3_601_000);
-  }
+  const disarm = await induceParkCause(world, leverFor(reason, runId, clockControl));
   expect((await world.approve(runId)).status).toBe(200);
   await awaitStatus(world, runId, "awaiting-reauthorization");
-  world.respond.entra = undefined;
+  disarm();
   return runId;
 };
 
@@ -378,12 +368,12 @@ const expectRefusedUnchanged = async (
   runId: string,
   res: Exchange,
   status: number,
-  refusal: ReauthorizeRunRefusal | Readonly<Record<string, unknown>>,
+  refusal: ReauthorizeRunRefusal,
   custodyBefore: readonly { readonly key: string; readonly value: string }[],
   auditsBefore: number,
 ): Promise<void> => {
   expect(res.status).toBe(status);
-  expect(parseOrFail(refusedSchema, res.json, "the refusal").details.refusal).toEqual(refusal as never);
+  expect(parseOrFail(refusedSchema, res.json, "the refusal").details.refusal).toEqual(refusal);
   expect(await statusOf(world, runId)).toBe("awaiting-reauthorization");
   expect(custodyAtRest(world, runId)).toEqual(custodyBefore);
   const audits = reauthorizationAudits(world, runId);
@@ -396,10 +386,30 @@ const ISO_OR_DIGITS = (until: number): readonly string[] => [String(until), new 
 
 // ── Supported: park, notice and re-authorization per cause ───────────────────
 
-const PARK_CAUSES: readonly { readonly reason: ParkReason; readonly env?: Readonly<Record<string, string>>; readonly maxSec: number }[] = [
-  { reason: "refused", maxSec: RUN_TTL_SEC },
-  { reason: "custody-absent", maxSec: RUN_TTL_SEC },
-  { reason: "custody-expired", env: { DELEGATED_CUSTODY_MAX_SEC: "3600" }, maxSec: 3600 },
+/**
+ * One park cause. Its appIssuedAfterApproval is the exact number of app
+ * credentials Entra issues between the approval and the park: `draft` acquired
+ * mail.send's before the gate; `send` reuses it while it is live (no clock
+ * movement: 0), and acquires exactly one fresh one when the clock moved past its
+ * ENTRA_EXPIRES_IN_SEC lifetime (custody-expired advances CUSTODY_EXPIRED_MAX_SEC
+ * + 1 s: 1). The parked delegated node never acquires one.
+ */
+type ParkCauseRow = {
+  readonly reason: ParkReason;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly maxSec: number;
+  readonly appIssuedAfterApproval: 0 | 1;
+};
+
+const PARK_CAUSES: readonly ParkCauseRow[] = [
+  { reason: "refused", maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
+  { reason: "custody-absent", maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
+  {
+    reason: "custody-expired",
+    env: { DELEGATED_CUSTODY_MAX_SEC: String(CUSTODY_EXPIRED_MAX_SEC) },
+    maxSec: CUSTODY_EXPIRED_MAX_SEC,
+    appIssuedAfterApproval: CUSTODY_EXPIRED_MAX_SEC + 1 > ENTRA_EXPIRES_IN_SEC ? 1 : 0,
+  },
 ];
 
 describe("CT-3 park", () => {
@@ -409,16 +419,14 @@ describe("CT-3 park", () => {
       async () => {
         const control = controlClock();
         const world = await buildWorld(cause.env === undefined ? {} : { env: cause.env });
-        const appTokensBefore = () => [...world.issued.values()].filter((t) => t.kind === "entra-app-access-token").length;
         const runId = await world.start();
         await awaitStatus(world, runId, "suspended");
         const deadline = recordedDelegation(world, runId).runDeadlineMs;
         const readsBefore = custodyReads(world, runId).length;
         const refreshesBefore = refreshRequests(world).length;
-        if (cause.reason === "refused") world.respond.entra = refuseRefresh;
-        if (cause.reason === "custody-absent") unwrap(await world.storage.redis.del(custodyKeyOf(runId)), "custody delete");
-        if (cause.reason === "custody-expired") control.clock.set(control.t0 + 3_601_000);
-        const appBefore = appTokensBefore();
+        await induceParkCause(world, leverFor(cause.reason, runId, control));
+        const appBefore = issuedOfKind(world, "entra-app-access-token").length;
+        const graphBefore = world.graph.length;
         expect((await world.approve(runId)).status).toBe(200);
         await awaitStatus(world, runId, "awaiting-reauthorization");
 
@@ -436,9 +444,19 @@ describe("CT-3 park", () => {
         // The completed sibling of the parked wave ran once; the parked node is not done.
         expect(world.nodeRuns.get("send")).toBe(1);
         expect(world.nodeRuns.get("done")).toBeUndefined();
-        // No app fallback for the delegated capability: the only app credentials are mail.send's.
-        for (const call of siteReads(world).slice(1)) expect(world.issued.get(call.bearer)?.kind).toBe("obo-access-token");
-        expect(appTokensBefore()).toBeLessThanOrEqual(appBefore + 2);
+        // No app fallback for the delegated capability: nothing read the site (only the parked
+        // node requires sites.read, and it never ran); the one mail send after approval
+        // presented the agent's app credential; and Entra issued exactly the app credentials
+        // that send needed (see ParkCauseRow), each the one it presented.
+        expect(siteReads(world)).toHaveLength(0);
+        const sendBearers = world.graph
+          .slice(graphBefore)
+          .filter((g) => g.method === "POST" && g.url.includes("/sendMail"))
+          .map((g) => g.bearer);
+        expect(sendBearers).toHaveLength(1);
+        expect(world.issued.get(sendBearers[0] ?? "")).toMatchObject({ kind: "entra-app-access-token", client: AGENT_ENTRA_ID });
+        const appIssued = issuedOfKind(world, "entra-app-access-token").slice(appBefore);
+        expect(appIssued.map((t) => t.value)).toEqual(sendBearers.slice(0, cause.appIssuedAfterApproval));
         if (cause.reason === "custody-absent") expect(refreshRequests(world).length).toBe(refreshesBefore);
         if (cause.reason === "custody-expired") {
           expect(custodyReads(world, runId).length).toBe(readsBefore);
@@ -482,7 +500,7 @@ describe("CT-3 park", () => {
     "AS-034: a sync delegated run whose refresh is refused never parks — it fails 401 reauthorization-required with no app fallback",
     async () => {
       const world = await buildWorld();
-      world.respond.entra = refuseRefresh;
+      await induceParkCause(world, { cause: "refused" });
       const res = await world.submitSync();
       expect(res.status).toBe(401);
       expect(res.json.error).toBe("authority-unavailable");
@@ -533,14 +551,14 @@ describe("CT-3 re-authorization", () => {
         expect(world.nodeRuns.get("send")).toBe(1);
         expect(world.nodeRuns.get("draft")).toBe(1);
         // The custody record opened to the new credential under the re-established binding.
-        const newRefresh = [...world.issued.values()].filter((t) => t.kind === "refresh-token" && t.assertion === exchanges[0]?.form.assertion);
+        const newRefresh = issuedOfKind(world, "refresh-token").filter((t) => t.assertion === exchanges[0]?.form.assertion);
         expect(newRefresh).toHaveLength(1);
         const redeems = refreshRequests(world).slice(refreshesBefore);
         expect(redeems.length).toBeGreaterThan(0);
         for (const r of redeems) expect(r.form.refresh_token).toBe(newRefresh[0]?.value);
         const reads = siteReads(world).slice(readsBefore);
         expect(reads.length).toBeGreaterThan(0);
-        for (const call of reads) expect(world.issued.get(call.bearer)?.oid).toBe(USER_OID);
+        for (const call of reads) expect(world.issued.get(call.bearer)).toMatchObject({ kind: "obo-access-token", oid: USER_OID });
         expect(reauthorizationAudits(world, runId)).toEqual([expect.objectContaining({ outcome: "accepted" })]);
         expect(custodyAtRest(world, runId)).toHaveLength(0);
       },
@@ -593,32 +611,19 @@ describe("CT-3 re-authorization refusals", () => {
     TEST_TIMEOUT_MS,
   );
 
-  const invalidTokens: readonly { readonly reason: DelegatedTokenInvalidReason; readonly claims: JwtClaims; readonly rogue?: boolean }[] = [
-    { reason: "signature", claims: {}, rogue: true },
-    { reason: "issuer", claims: { iss: `https://sts.windows.net/${ENTRA_TENANT}/` } },
-    { reason: "tenant", claims: { tid: FOREIGN_TENANT } },
-    { reason: "audience", claims: { aud: AGENT_ENTRA_ID } },
-    { reason: "expired", claims: { exp: nowSec() - 3600, nbf: nowSec() - 7200, iat: nowSec() - 7200 } },
-    { reason: "not-yet-valid", claims: { nbf: nowSec() + 3600 } },
-    { reason: "not-delegated", claims: { scp: undefined, roles: ["Sites.Read.All"] } },
-    { reason: "version", claims: { ver: "1.0" } },
-    { reason: "client", claims: { azp: UNLISTED_CLIENT } },
-    { reason: "scope", claims: { scp: "User.Read Sites.Read.Unlisted" } },
-  ];
-
-  for (const row of invalidTokens) {
+  // The run-start verifier's claim checks, shared with run-start admission: every DelegatedTokenInvalidReason but the header's own `malformed` (below).
+  for (const row of Object.values(INVALID_ENTRA_TOKEN_CASES)) {
     test(
-      `AS-041: a re-authorization token failing the run-start ${row.reason} check is refused 401 delegated-token-invalid{${row.reason}}, audited once, the run left awaiting`,
+      `AS-041: a re-authorization token failing the run-start ${row.reason} check is refused 401 delegated-token-invalid{${row.reason}}, audited once, the run left awaiting${row.withheld === undefined ? "" : ", never naming the claim value"}`,
       async () => {
         const world = await buildWorld();
         const runId = await parkRun(world, "refused");
         const custodyBefore = custodyAtRest(world, runId);
-        const token = await world.reauthorizationEntraToken(row.claims, row.rogue === true ? signers.rogue : signers.entra);
+        const token = await world.reauthorizationEntraToken(row.claims(), signers[row.signer]);
         const res = await world.reauthorize(runId, { as: INITIATOR, delegated: `Bearer ${token}` });
         await expectRefusedUnchanged(world, runId, res, 401, { kind: "delegated-token-invalid", reason: row.reason }, custodyBefore, 0);
         expect(onBehalfOfExchanges(world)).toHaveLength(1);
-        if (row.reason === "client") expect(res.text).not.toContain(UNLISTED_CLIENT);
-        if (row.reason === "scope") expect(res.text).not.toContain("Sites.Read.Unlisted");
+        if (row.withheld !== undefined) expect(res.text).not.toContain(row.withheld);
       },
       TEST_TIMEOUT_MS,
     );
@@ -645,7 +650,7 @@ describe("CT-3 re-authorization refusals", () => {
       const runId = await parkRun(world, "custody-absent");
       const custodyBefore = custodyAtRest(world, runId);
       const res = await world.reauthorize(runId, { as: INITIATOR });
-      await expectRefusedUnchanged(world, runId, res, 401, { kind: "reauthorization-token-required", audience: BLUEPRINT }, custodyBefore, 0);
+      await expectRefusedUnchanged(world, runId, res, 401, { kind: "reauthorization-token-required", audience: BLUEPRINT_CLIENT_ID }, custodyBefore, 0);
       expect(res.text).toContain(DELEGATED_HEADER);
     },
     TEST_TIMEOUT_MS,
@@ -726,8 +731,8 @@ describe("CT-3 re-authorization refusals", () => {
       const refreshesBefore = refreshRequests(world).length;
       await world.queue.release();
       await awaitStatus(world, runId, "completed");
-      const winnerRefresh = [...world.issued.values()].filter(
-        (t) => t.kind === "refresh-token" && t.assertion === winner?.delegated?.replace("Bearer ", ""),
+      const winnerRefresh = issuedOfKind(world, "refresh-token").filter(
+        (t) => t.assertion === winner?.delegated?.replace("Bearer ", ""),
       );
       expect(winnerRefresh).toHaveLength(1);
       for (const r of refreshRequests(world).slice(refreshesBefore)) expect(r.form.refresh_token).toBe(winnerRefresh[0]?.value);
@@ -763,9 +768,10 @@ describe("CT-3 re-authorization laws", () => {
       const world = await buildWorld();
       const runId = await parkRun(world, "refused", control);
       const deadline = recordedDelegation(world, runId).runDeadlineMs;
+      // Entra keeps refusing every refresh until the rounds are done.
+      const disarm = await induceParkCause(world, { cause: "refused" });
       for (let round = 1; round <= 2; round++) {
         control.clock.advance(86_400_000);
-        world.respond.entra = refuseRefresh;
         expect((await world.reauthorize(runId, await freshPresentation(world))).status).toBe(202);
         expect(recordedDelegation(world, runId).runDeadlineMs).toBe(deadline);
         expect(recordedDelegation(world, runId).custodyExpiresAtMs).toBeLessThanOrEqual(deadline);
@@ -775,7 +781,7 @@ describe("CT-3 re-authorization laws", () => {
         expect(noticesFor(world, runId).webhook).toHaveLength(round + 1);
         expect((await viewOf(world, runId)).until).toBe(deadline);
       }
-      world.respond.entra = undefined;
+      disarm();
       expect((await world.reauthorize(runId, await freshPresentation(world))).status).toBe(202);
       await awaitStatus(world, runId, "completed");
     },
@@ -791,10 +797,10 @@ describe("CT-3 re-authorization laws", () => {
       await awaitStatus(world, runId, "suspended");
       // Park an hour in, so the record (refreshed at the park) outlives the run deadline.
       control.clock.advance(3_600_000);
-      world.respond.entra = refuseRefresh;
+      const disarm = await induceParkCause(world, { cause: "refused" });
       expect((await world.approve(runId)).status).toBe(200);
       await awaitStatus(world, runId, "awaiting-reauthorization");
-      world.respond.entra = undefined;
+      disarm();
       const deadline = recordedDelegation(world, runId).runDeadlineMs;
 
       control.clock.set(deadline + 1000);

@@ -53,7 +53,7 @@ import type {
   SuccessorOf,
   TransitionCustodyFn,
 } from "./delegated-custody-contract.js";
-import { addDuration, durationOfSeconds, epochMsOf } from "./duration.js";
+import { addDuration, durationOfSeconds, epochMsOf, MS_PER_SECOND } from "./duration.js";
 import type {
   BoundAuthority,
   Brand,
@@ -63,8 +63,6 @@ import type {
   IdentityConfigFault,
   UserDelegatedAuthority,
 } from "./run-authority-contract.js";
-
-const MS_PER_SECOND = 1000;
 
 /** DELEGATED_CUSTODY_MAX_SEC when unset, before the HITL_RUN_TTL_SEC bound: seven days. */
 const DEFAULT_CUSTODY_MAX_SEC = 604_800;

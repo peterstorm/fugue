@@ -20,18 +20,17 @@
  * awaiting view and the runs handler's awaiting block.
  *
  * The HITL service and the runs handler read a parked run's audience only
- * through the wiring's `delegatedAudience` (hitl/service.ts's
+ * through the wiring's `delegatedAudience` (hitl/run-view.ts's
  * reauthorizationViewOf, composed by adapters/run-composition.ts): the
  * awaiting block of a parked delegated run carries exactly the owner's answer,
  * the audience of a mapped agent or the gap of an unmapped one, and nothing
- * the record persisted; a parked run with no delegation is shown closed, with
- * no audience at all.
+ * the record persisted; a parked run with no delegation has no run deadline
+ * and is refused as an invariant breach, with no audience at all.
  */
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { parseHostConfig } from "../domain/config.js";
-import { CAPABILITY_CATALOG, loadCapabilityCatalog } from "../domain/capability-catalog.js";
+import { CAPABILITY_CATALOG, classifyCapabilities } from "../domain/capability-catalog.js";
 import {
   brokeringOf,
   delegatedAudienceFor,
@@ -44,7 +43,7 @@ import {
 import { dagId, nodeId, noopTracer, runId } from "@fuguejs/framework";
 import { Hono } from "hono";
 import { composeRunAuthorityWiring, type RunAuthorityWiring } from "../adapters/run-authority-wiring.js";
-import { markTeam } from "../domain/auth.js";
+import { markTeam, type AgentClientId } from "../domain/auth.js";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../hitl/adapters/run-store.js";
 import { createHitlRunService } from "../hitl/service.js";
 import { tryRunTimestampMs } from "../hitl/types.js";
@@ -52,14 +51,24 @@ import type { HostEnv } from "../http/env.js";
 import { createGetRunHandler } from "../http/handlers/runs.js";
 import { manifestAuthorityOf } from "../http/handlers/manifest.js";
 import { createCapturingLogger, createInMemoryRedis } from "./acceptance/support/identity-fakes.js";
-import type { AgentClientId } from "../domain/auth.js";
+import {
+  BASE_ENV,
+  catalogOf,
+  configOf,
+  DELEGATED_CLIENT as CLIENT,
+  DELEGATED_SCOPE,
+  DELEGATION_ENV as DELEGATION_KEYS,
+  deploymentEnv,
+  legsOf as legsUnder,
+  withoutKeys,
+} from "./fixtures/identity-deployment-env.js";
+import { UNBROKERED_AUTHORITY } from "./fixtures/run-authority-fakes.js";
 import { tenantId } from "../domain/tenant-id.js";
 import { openDelegationWindow, parseCustodySeconds } from "../domain/delegated-custody.js";
 import { durationOfSeconds, epochMsOf } from "../domain/duration.js";
 import { issuerFor } from "../domain/entra-user-token.js";
 import { redactSecret } from "../domain/redacted-secret.js";
-import { accessOf, admitDelegatedPresentation, boundAuthorityOf, planReauthorization, planRunAuthority, unbrokeredAccessOf } from "../domain/run-authority.js";
-import { classifyCapabilities } from "../domain/capability-catalog.js";
+import { accessOf, admitDelegatedPresentation, boundAuthorityOf, planReauthorization, planRunAuthority } from "../domain/run-authority.js";
 import type {
   AgentMapping,
   AuthorityLegs,
@@ -79,14 +88,12 @@ import type {
 
 const ISSUER = "https://kc.example.com/realms/fugue-platform";
 const TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
-const BASE_ENV: Readonly<Record<string, string>> = {
-  DAGS_REPO_URL: "https://example.com/dags.git",
-  REDIS_URL: "redis://localhost:6379",
-  ADMIN_TOKEN: "0123456789abcdef-admin-token",
-  ANTHROPIC_API_KEY: "sk-ant-test",
-};
-const CUSTODY_KEYS = JSON.stringify({ active: "k1", keys: { k1: Buffer.from(new Uint8Array(32).fill(9)).toString("base64") } });
 const CREDS = JSON.stringify({ "fugue-agent-0": { clientId: "kc", clientSecret: "s" } });
+const FILES_READ = "msgraph:files.read";
+
+/** The code catalog, and a catalog whose one capability is delegated. */
+const CODE_CATALOG: CapabilityCatalog = catalogOf(CAPABILITY_CATALOG);
+const DELEGATING_CATALOG: CapabilityCatalog = catalogOf({ [FILES_READ]: { authority: "delegated", resource: "graph" } });
 
 type Model = "agent-id" | "app-registration";
 
@@ -116,23 +123,23 @@ const directoryArb: fc.Arbitrary<GeneratedDirectory> = fc
     outsiders: outsiders.filter((o) => !agents.includes(o)),
   }));
 
-const envOf = (d: GeneratedDirectory, extra: Readonly<Record<string, string>> = {}): Record<string, string> => ({
-  ...BASE_ENV,
-  AGENT_CLIENT_MAP: JSON.stringify(Object.fromEntries([...d.identities.keys()].map((a) => [`dag-of-${a}`, a]))),
-  ENTRA_TENANT_ID: TENANT,
-  ENTRA_AGENT_IDENTITIES: JSON.stringify(Object.fromEntries(d.identities)),
-  ENTRA_IDENTITY_MODEL: d.model,
-  ...(d.model === "agent-id" ? { ENTRA_BLUEPRINT_CLIENT_ID: d.blueprint } : {}),
-  ...extra,
-});
+/** The generated deployment as host env: each mapped agent's DAG `dag-of-<agent>`, and the directory's Entra leg; `extra` on top. */
+const envOf = (d: GeneratedDirectory, extra: Readonly<Record<string, string>> = {}): Record<string, string> =>
+  deploymentEnv(
+    {
+      agentClientMap: Object.fromEntries([...d.identities.keys()].map((a) => [`dag-of-${a}`, a])),
+      entra: {
+        tenant: TENANT,
+        model: d.model,
+        ...(d.model === "agent-id" ? { blueprint: d.blueprint } : {}),
+        agentIdentities: Object.fromEntries(d.identities),
+      },
+    },
+    extra,
+  );
 
-const legsOf = (env: Readonly<Record<string, string>>): AuthorityLegs => {
-  const config = parseHostConfig(env);
-  if (!config.ok) throw new Error(`generated config invalid: ${JSON.stringify(config.error)}`);
-  const legs = planAuthorityLegs(config.value, ISSUER);
-  if (!legs.ok) throw new Error(`generated directory refused: ${JSON.stringify(legs.error)}`);
-  return legs.value;
-};
+/** The legs a brokered host over `env` boots with. */
+const legsOf = (env: Readonly<Record<string, string>>): AuthorityLegs => legsUnder(env, ISSUER);
 
 const directoryOf = (legs: AuthorityLegs): EntraDirectory => {
   if (legs.entra.kind !== "wired") throw new Error("expected a wired Entra leg");
@@ -147,6 +154,13 @@ const expectedAudience = (d: GeneratedDirectory, agent: string): string | undefi
 };
 
 const agent = (id: string): AgentClientId => id as AgentClientId;
+
+/** The owner's audience for a mapped agent; an agent the directory does not hold fails the row. */
+const audienceOrThrow = (directory: EntraDirectory, id: string) => {
+  const owner = delegatedAudienceFor(directory, agent(id));
+  if (!owner.ok) throw new Error(`a mapped agent must have an audience: ${id}`);
+  return owner.value;
+};
 
 const RUNS = { numRuns: 150 };
 
@@ -171,11 +185,7 @@ describe("INV-5 owner: delegatedAudienceFor over generated directories of both m
     fc.assert(
       fc.property(directoryArb.filter((d) => d.model === "app-registration"), (d) => {
         const directory = directoryOf(legsOf(envOf(d)));
-        const audiences = [...d.identities.keys()].map((a) => {
-          const answer = delegatedAudienceFor(directory, agent(a));
-          if (!answer.ok) throw new Error("a mapped agent must have an audience");
-          return answer.value;
-        });
+        const audiences = [...d.identities.keys()].map((a) => audienceOrThrow(directory, a));
         expect(new Set(audiences).size).toBe(d.identities.size);
         expect(audiences).not.toContain(d.blueprint as never);
       }),
@@ -233,23 +243,12 @@ describe("INV-5 owner: delegatedAudienceFor over generated directories of both m
 });
 
 describe("INV-5: the directory the owner reads is the one the boot legs carry", () => {
-  const catalog = (() => {
-    const loaded = loadCapabilityCatalog(CAPABILITY_CATALOG);
-    if (!loaded.ok) throw new Error("code catalog must parse");
-    return loaded.value;
-  })();
-
   test("the brokered state, the delegation leg and the mint legs all carry the very directory the owner answers from", () => {
     fc.assert(
       fc.property(directoryArb, (d) => {
-        const legs = legsOf(envOf(d, {
-          KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS,
-          DELEGATED_CUSTODY_KEYS: CUSTODY_KEYS,
-          DELEGATED_CLIENT_APPS: "c0ffee00-1234-4abc-8def-0123456789ab",
-          DELEGATED_SCOPE: "access_agent",
-        }));
+        const legs = legsOf(envOf(d, { KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS, ...DELEGATION_KEYS }));
         const directory = directoryOf(legs);
-        const brokering = brokeringOf(ISSUER, legs, catalog);
+        const brokering = brokeringOf(ISSUER, legs, CODE_CATALOG);
         const delegation = delegationOf(legs.entra);
         const mint = mintLegsOf(legs);
         if (brokering.kind !== "brokered" || brokering.entra.kind !== "wired") throw new Error("expected brokered over a wired leg");
@@ -288,12 +287,7 @@ describe("INV-5: the directory the owner reads is the one the boot legs carry", 
   test("the boot warning names the dark part of the directory's legs, and nothing when every leg is wired", () => {
     fc.assert(
       fc.property(directoryArb, (d) => {
-        const delegationKeys = {
-          DELEGATED_CUSTODY_KEYS: CUSTODY_KEYS,
-          DELEGATED_CLIENT_APPS: "c0ffee00-1234-4abc-8def-0123456789ab",
-          DELEGATED_SCOPE: "access_agent",
-        };
-        expect(unwiredLegsWarning(legsOf(envOf(d, { KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS, ...delegationKeys })))).toBeUndefined();
+        expect(unwiredLegsWarning(legsOf(envOf(d, { KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS, ...DELEGATION_KEYS })))).toBeUndefined();
         const delegationDark = unwiredLegsWarning(legsOf(envOf(d, { KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS })));
         expect(delegationDark).toContain("DELEGATED_CUSTODY_KEYS, DELEGATED_CLIENT_APPS, DELEGATED_SCOPE");
         expect(delegationDark).not.toContain("ENTRA_");
@@ -307,9 +301,7 @@ describe("INV-5: the directory the owner reads is the one the boot legs carry", 
 
   test("an inconsistent deployment has no directory at all, so no agent of it has an audience", () => {
     const refusedKinds = (env: Readonly<Record<string, string>>): readonly string[] => {
-      const config = parseHostConfig(env);
-      if (!config.ok) throw new Error(`generated config invalid: ${JSON.stringify(config.error)}`);
-      const legs = planAuthorityLegs(config.value, ISSUER);
+      const legs = planAuthorityLegs(configOf(env), ISSUER);
       if (legs.ok) throw new Error("expected the deployment to be refused, not given a directory");
       return legs.error.map((fault) => fault.kind);
     };
@@ -323,13 +315,7 @@ describe("INV-5: the directory the owner reads is the one the boot legs carry", 
           "identity-model-unknown",
         ]);
         expect(
-          refusedKinds(envOf(d, {
-            DELEGATED_CUSTODY_KEYS: CUSTODY_KEYS,
-            DELEGATED_CLIENT_APPS: "c0ffee00-1234-4abc-8def-0123456789ab",
-            DELEGATED_SCOPE: "access_agent",
-            HITL_RUN_TTL_SEC: "600",
-            DELEGATED_CUSTODY_MAX_SEC: "601",
-          })),
+          refusedKinds(envOf(d, { ...DELEGATION_KEYS, HITL_RUN_TTL_SEC: "600", DELEGATED_CUSTODY_MAX_SEC: "601" })),
         ).toEqual(["custody-max-exceeds-run-ttl"]);
       }),
       { numRuns: 20 },
@@ -340,21 +326,17 @@ describe("INV-5: the directory the owner reads is the one the boot legs carry", 
     fc.assert(
       fc.property(directoryArb, (d) => {
         const env = envOf(d);
-        const config = parseHostConfig(env);
-        if (!config.ok) throw new Error(`generated config invalid: ${JSON.stringify(config.error)}`);
-        expect(brokeringOf(undefined, legsOf(env), catalog)).toEqual({ kind: "unbrokered" });
+        expect(brokeringOf(undefined, legsOf(env), CODE_CATALOG)).toEqual({ kind: "unbrokered" });
         const keys = ["ENTRA_TENANT_ID", "ENTRA_AGENT_IDENTITIES", "ENTRA_IDENTITY_MODEL"];
         const named = d.model === "agent-id" ? [...keys, "ENTRA_BLUEPRINT_CLIENT_ID"] : keys;
-        expect(unbrokeredIdentityWarning(config.value)).toBe(
+        expect(unbrokeredIdentityWarning(configOf(env))).toBe(
           "REALM_JWT_ISSUER is unset, so this host brokers no capability authority: " +
             `ignoring ${named.join(", ")} (set REALM_JWT_ISSUER to use them)`,
         );
-        const bare = parseHostConfig(BASE_ENV);
-        if (!bare.ok) throw new Error("base config invalid");
-        expect(unbrokeredIdentityWarning(bare.value)).toBeUndefined();
-        const tenantOnly = parseHostConfig({ ...BASE_ENV, ENTRA_TENANT_ID: TENANT });
-        if (!tenantOnly.ok) throw new Error("tenant-only config invalid");
-        expect(unbrokeredIdentityWarning(tenantOnly.value)).toEndWith("ignoring ENTRA_TENANT_ID (set REALM_JWT_ISSUER to use it)");
+        expect(unbrokeredIdentityWarning(configOf(BASE_ENV))).toBeUndefined();
+        expect(unbrokeredIdentityWarning(configOf({ ...BASE_ENV, ENTRA_TENANT_ID: TENANT }))).toEndWith(
+          "ignoring ENTRA_TENANT_ID (set REALM_JWT_ISSUER to use it)",
+        );
       }),
       { numRuns: 20 },
     );
@@ -370,13 +352,6 @@ describe("INV-5: the directory the owner reads is the one the boot legs carry", 
 // ── Sibling rows: run-authority.ts (pass 1 builds the expectation, re-authorization shares it) ──
 
 describe("INV-5 sibling: run-start admission verifies against the owner's audience", () => {
-  const DELEGATION_KEYS = {
-    DELEGATED_CUSTODY_KEYS: CUSTODY_KEYS,
-    DELEGATED_CLIENT_APPS: "c0ffee00-1234-4abc-8def-0123456789ab",
-    DELEGATED_SCOPE: "access_agent",
-  };
-  const CLIENT = "c0ffee00-1234-4abc-8def-0123456789ab";
-  const FILES_READ = "msgraph:files.read";
   const DAG = dagId("dag-under-test");
   const NOW_SEC = 1_800_000_000;
   const NOW = epochMsOf(NOW_SEC * 1000);
@@ -387,12 +362,6 @@ describe("INV-5 sibling: run-start admission verifies against the owner's audien
     azp: "fugue-portal",
     entra: { oid: USER_OID as EntraObjectId, tid: TENANT as EntraTenantId },
   };
-  const delegatingCatalog = (() => {
-    const loaded = loadCapabilityCatalog({ [FILES_READ]: { authority: "delegated", resource: "graph" } });
-    if (!loaded.ok) throw new Error("delegated test catalog must parse");
-    return loaded.value;
-  })();
-
   const delegatingLegsOf = (d: GeneratedDirectory): AuthorityLegs => legsOf(envOf(d, DELEGATION_KEYS));
 
   const inputFor = (legs: AuthorityLegs, mapping: AgentMapping, header: DelegatedHeader): RunAuthorityInput => ({
@@ -400,7 +369,7 @@ describe("INV-5 sibling: run-start admission verifies against the owner's audien
     identity: USER,
     agent: mapping,
     requirements: [{ nodeId: nodeId("read"), capability: FILES_READ }],
-    brokering: brokeringOf(ISSUER, legs, delegatingCatalog),
+    brokering: brokeringOf(ISSUER, legs, DELEGATING_CATALOG),
     header,
   });
 
@@ -423,7 +392,7 @@ describe("INV-5 sibling: run-start admission verifies against the owner's audien
       aud,
       azp: CLIENT,
       oid: USER_OID,
-      scp: "access_agent",
+      scp: DELEGATED_SCOPE,
       nbf: NOW_SEC - 30,
       exp: NOW_SEC + 3600,
     },
@@ -436,13 +405,12 @@ describe("INV-5 sibling: run-start admission verifies against the owner's audien
         const directory = directoryOf(legs);
         const candidates = [d.blueprint, ...d.identities.values(), stranger.toLowerCase()];
         for (const mappedAgent of d.identities.keys()) {
-          const owner = delegatedAudienceFor(directory, agent(mappedAgent));
-          if (!owner.ok) throw new Error("a mapped agent must have an audience");
-          expect(owner.value).toBe(expectedAudience(d, mappedAgent) as never);
+          const owner = audienceOrThrow(directory, mappedAgent);
+          expect(owner).toBe(expectedAudience(d, mappedAgent) as never);
           const step = verifyStepOf(legs, mappedAgent);
-          expect(step.expect.audience).toBe(owner.value);
-          expect(admitDelegatedPresentation(step, presentedTo(owner.value), NOW).ok).toBe(true);
-          for (const other of candidates.filter((c) => c !== owner.value)) {
+          expect(step.expect.audience).toBe(owner);
+          expect(admitDelegatedPresentation(step, presentedTo(owner), NOW).ok).toBe(true);
+          for (const other of candidates.filter((c) => c !== owner)) {
             expect(admitDelegatedPresentation(step, presentedTo(other), NOW)).toEqual({
               ok: false,
               error: { kind: "delegated-token-invalid", reason: "audience" },
@@ -453,7 +421,7 @@ describe("INV-5 sibling: run-start admission verifies against the owner's audien
             error: {
               kind: "delegated-token-required",
               requirements: [{ nodeId: nodeId("read"), capability: FILES_READ }],
-              audience: owner.value,
+              audience: owner,
             },
           });
         }
@@ -515,26 +483,14 @@ describe("INV-5 sibling: run-start admission verifies against the owner's audien
 // ── Sibling rows: the manifest's published audience (http/handlers/manifest.ts) ──
 
 describe("INV-5 sibling: the manifest tells run-starting callers the owner's audience", () => {
-  const DELEGATION_KEYS: Readonly<Record<string, string>> = {
-    DELEGATED_CUSTODY_KEYS: CUSTODY_KEYS,
-    DELEGATED_CLIENT_APPS: "c0ffee00-1234-4abc-8def-0123456789ab",
-    DELEGATED_SCOPE: "access_agent",
-  };
-  const FILES_READ = "msgraph:files.read";
-  const delegatingCatalog = (() => {
-    const loaded = loadCapabilityCatalog({ [FILES_READ]: { authority: "delegated", resource: "graph" } });
-    if (!loaded.ok) throw new Error("delegated test catalog must parse");
-    return loaded.value;
-  })();
   const READ = [{ nodeId: nodeId("read"), capability: FILES_READ }];
 
   /** The block a host booted over `env` publishes for `dag-of-<agent>`: the boot BrokeringNow and AGENT_CLIENT_MAP, or a map naming `extra` agents. */
   const publishedHeaderOf = (env: Readonly<Record<string, string>>, owner: string, extra: Readonly<Record<string, string>> = {}) => {
-    const config = parseHostConfig(env);
-    if (!config.ok) throw new Error(`generated config invalid: ${JSON.stringify(config.error)}`);
-    const legs = planAuthorityLegs(config.value, ISSUER);
-    if (!legs.ok) throw new Error(`generated directory refused: ${JSON.stringify(legs.error)}`);
-    const publication = { brokering: brokeringOf(ISSUER, legs.value, delegatingCatalog), agentClientMap: { ...config.value.AGENT_CLIENT_MAP, ...extra } };
+    const publication = {
+      brokering: brokeringOf(ISSUER, legsOf(env), DELEGATING_CATALOG),
+      agentClientMap: { ...configOf(env).AGENT_CLIENT_MAP, ...extra },
+    };
     const block = manifestAuthorityOf(publication, dagId(`dag-of-${owner}`), READ);
     if (block.kind !== "brokered") throw new Error(`expected a brokered block: ${JSON.stringify(block)}`);
     return block.delegatedHeader;
@@ -546,18 +502,17 @@ describe("INV-5 sibling: the manifest tells run-starting callers the owner's aud
         const env = envOf(d, DELEGATION_KEYS);
         const directory = directoryOf(legsOf(env));
         for (const mapped of d.identities.keys()) {
-          const owner = delegatedAudienceFor(directory, agent(mapped));
-          if (!owner.ok) throw new Error("a mapped agent must have an audience");
+          const owner = audienceOrThrow(directory, mapped);
           const header = publishedHeaderOf(env, mapped);
           expect(header).toEqual({
             kind: "required",
             header: "X-Fugue-Delegated-Authorization",
             tenant: TENANT as never,
-            audience: { kind: "audience", audience: owner.value },
-            scope: "access_agent" as never,
+            audience: { kind: "audience", audience: owner },
+            scope: DELEGATED_SCOPE as never,
           });
-          expect(owner.value).toBe(expectedAudience(d, mapped) as never);
-          expect(JSON.stringify(header)).not.toContain(DELEGATION_KEYS.DELEGATED_CLIENT_APPS!);
+          expect(owner).toBe(expectedAudience(d, mapped) as never);
+          expect(JSON.stringify(header)).not.toContain(CLIENT);
         }
       }),
       { numRuns: 60 },
@@ -584,7 +539,7 @@ describe("INV-5 sibling: the manifest tells run-starting callers the owner's aud
   test("a dark delegation leg publishes delegation-unconfigured for every agent, never an audience", () => {
     fc.assert(
       fc.property(directoryArb, fc.subarray(Object.keys(DELEGATION_KEYS), { minLength: 1 }), (d, unset) => {
-        const env = envOf(d, Object.fromEntries(Object.entries(DELEGATION_KEYS).filter(([k]) => !unset.includes(k))));
+        const env = envOf(d, withoutKeys(DELEGATION_KEYS, unset));
         for (const mapped of d.identities.keys()) {
           expect(publishedHeaderOf(env, mapped)).toEqual({ kind: "delegation-unconfigured" });
         }
@@ -597,39 +552,27 @@ describe("INV-5 sibling: the manifest tells run-starting callers the owner's aud
 // ── Sibling rows: the run-authority wiring's delegatedAudience (adapters/run-authority-wiring.ts) ──
 
 describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers the owner's audience", () => {
-  const DELEGATION_KEYS: Readonly<Record<string, string>> = {
-    DELEGATED_CUSTODY_KEYS: CUSTODY_KEYS,
-    DELEGATED_CLIENT_APPS: "c0ffee00-1234-4abc-8def-0123456789ab",
-    DELEGATED_SCOPE: "access_agent",
-  };
   const ROUTED = (() => {
     const parsed = tenantId("acme");
     if (!parsed.ok) throw new Error("routed tenant fixture invalid");
     return parsed.value;
   })();
-  const catalog: CapabilityCatalog = (() => {
-    const loaded = loadCapabilityCatalog(CAPABILITY_CATALOG);
-    if (!loaded.ok) throw new Error("code catalog must parse");
-    return loaded.value;
-  })();
   /** The audience is a configuration answer: no network edge is ever reached. */
-  const unreached = async (): Promise<never> => {
+  const unreachedEdge = async (): Promise<never> => {
     throw new Error("delegatedAudience reaches no network edge");
   };
   const transports: IdentityTransports = {
-    realmToken: { post: unreached },
-    entraToken: { post: unreached },
-    entraJwks: unreached,
-    graph: { request: unreached },
+    realmToken: { post: unreachedEdge },
+    entraToken: { post: unreachedEdge },
+    entraJwks: unreachedEdge,
+    graph: { request: unreachedEdge },
   };
 
   /** The wiring the host would boot with over `env`, and the legs the owner reads. */
   const wiredFrom = (env: Readonly<Record<string, string>>): { readonly wiring: RunAuthorityWiring; readonly legs: AuthorityLegs } => {
-    const config = parseHostConfig({ ...env, REALM_JWT_ISSUER: ISSUER, KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS });
-    if (!config.ok) throw new Error(`generated config invalid: ${JSON.stringify(config.error)}`);
     const composed = composeRunAuthorityWiring({
-      config: config.value,
-      catalog,
+      config: configOf({ ...env, REALM_JWT_ISSUER: ISSUER, KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS }),
+      catalog: CODE_CATALOG,
       redis: createInMemoryRedis().redis,
       routedTenant: ROUTED,
       transports,
@@ -648,10 +591,9 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
         const { wiring, legs } = wiredFrom(envOf(d, DELEGATION_KEYS));
         const directory = directoryOf(legs);
         for (const mapped of d.identities.keys()) {
-          const owner = delegatedAudienceFor(directory, agent(mapped));
-          if (!owner.ok) throw new Error("a mapped agent must have an owner audience");
-          expect(wiring.delegatedAudience(agent(mapped))).toEqual({ kind: "audience", audience: owner.value });
-          expect(owner.value).toBe(expectedAudience(d, mapped) as never);
+          const owner = audienceOrThrow(directory, mapped);
+          expect(wiring.delegatedAudience(agent(mapped))).toEqual({ kind: "audience", audience: owner });
+          expect(owner).toBe(expectedAudience(d, mapped) as never);
         }
         for (const outsider of d.outsiders) {
           const owner = delegatedAudienceFor(directory, agent(outsider));
@@ -670,8 +612,7 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
         directoryArb,
         fc.subarray(Object.keys(DELEGATION_KEYS), { minLength: 1 }),
         (d, unset) => {
-          const env = envOf(d, Object.fromEntries(Object.entries(DELEGATION_KEYS).filter(([k]) => !unset.includes(k))));
-          const { wiring, legs } = wiredFrom(env);
+          const { wiring, legs } = wiredFrom(envOf(d, withoutKeys(DELEGATION_KEYS, unset)));
           expect(delegationOf(legs.entra)).toMatchObject({ kind: "unavailable" });
           for (const any of [...d.identities.keys(), ...d.outsiders]) {
             expect(wiring.delegatedAudience(agent(any))).toEqual({ kind: "delegation-unconfigured" });
@@ -683,167 +624,167 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
   });
 
   describe("INV-5 siblings: the HITL service and GET /runs/:runId read a parked run's audience only from the wiring", () => {
-  const T = 1_900_000_000_000;
-  const PARKED = { kind: "awaiting-reauthorization", nodeId: nodeId("read-sites"), capability: "msgraph:sites.read", reason: "refused" } as const;
-  const DEADLINE = T + 600_000;
+    const T = 1_900_000_000_000;
+    const PARKED = { kind: "awaiting-reauthorization", nodeId: nodeId("read-sites"), capability: "msgraph:sites.read", reason: "refused" } as const;
+    const DEADLINE = T + 600_000;
 
-  /** A collaborator a status poll never reaches: any method call fails the row. */
-  const unreached = <P extends object>(port: string): P =>
-    new Proxy({} as P, {
-      get: (_target, method) => () => {
-        throw new Error(`a status poll reached ${port}.${String(method)}`);
-      },
-    });
+    /** A collaborator a status poll never reaches: any method call fails the row. */
+    const unreachedPort = <P extends object>(port: string): P =>
+      new Proxy({} as P, {
+        get: (_target, method) => () => {
+          throw new Error(`a status poll reached ${port}.${String(method)}`);
+        },
+      });
 
-  /** A delegated run of `owner`'s agent, its custody window open until DEADLINE. */
-  const delegatedAuthorityOf = (owner: string): RunAuthority => {
-    const sitesCatalog = loadCapabilityCatalog({ [PARKED.capability]: { authority: "delegated", resource: "graph" } });
-    if (!sitesCatalog.ok) throw new Error("catalog fixture");
-    const classified = classifyCapabilities(sitesCatalog.value, [{ nodeId: PARKED.nodeId, capability: PARKED.capability }]);
-    if (!classified.ok) throw new Error("classification fixture");
-    const access = accessOf(classified.value);
-    if (access.kind !== "delegating") throw new Error("a delegating access expected");
-    const custodyMax = parseCustodySeconds(600, 3600);
-    if (!custodyMax.ok) throw new Error("custody max fixture");
-    return {
-      kind: "user-delegated",
-      agentClientId: agent(owner),
-      initiator: { realmSub: "realm-user-parked" as RealmSubject, entra: { oid: "0c0c0c0c-0000-4000-8000-000000000005" as EntraObjectId, tid: TENANT as EntraTenantId } },
-      access,
-      delegation: openDelegationWindow(epochMsOf(T), durationOfSeconds(600), custodyMax.value),
+    /** A delegated run of `owner`'s agent, its custody window open until DEADLINE. */
+    const delegatedAuthorityOf = (owner: string): RunAuthority => {
+      const sitesCatalog = catalogOf({ [PARKED.capability]: { authority: "delegated", resource: "graph" } });
+      const classified = classifyCapabilities(sitesCatalog, [{ nodeId: PARKED.nodeId, capability: PARKED.capability }]);
+      if (!classified.ok) throw new Error("classification fixture");
+      const access = accessOf(classified.value);
+      if (access.kind !== "delegating") throw new Error("a delegating access expected");
+      const custodyMax = parseCustodySeconds(600, 3600);
+      if (!custodyMax.ok) throw new Error("custody max fixture");
+      return {
+        kind: "user-delegated",
+        agentClientId: agent(owner),
+        initiator: { realmSub: "realm-user-parked" as RealmSubject, entra: { oid: "0c0c0c0c-0000-4000-8000-000000000005" as EntraObjectId, tid: TENANT as EntraTenantId } },
+        access,
+        delegation: openDelegationWindow(epochMsOf(T), durationOfSeconds(600), custodyMax.value),
+      };
     };
-  };
 
-  /**
-   * A run of `owner` parked awaiting re-authorization through the run store's
-   * real LC-2 writes, served by the real service and handler, whose audience
-   * source is `wiring`'s delegatedAudience as run-composition.ts passes it.
-   */
-  const parkedRunServed = async (owner: string, wiring: RunAuthorityWiring, authority: RunAuthority) => {
-    const leases = createInMemoryRunLeaseAuthority();
-    const runStore = createInMemoryRunStore(leases, () => T);
-    const id = runId(`parked-${owner}`);
-    const at = tryRunTimestampMs(T);
-    if (!at.ok) throw new Error("timestamp fixture");
-    const created = await runStore.create({
-      runId: id,
-      dagId: dagId(`dag-of-${owner}`),
-      ownerTeam: markTeam("owners"),
-      input: null,
-      authority,
-      status: { kind: "queued" },
-      checkpoint: "{}",
-      createdAtMs: at.value,
-      updatedAtMs: at.value,
-    });
-    const lease = leases.acquire(id, "parking-worker");
-    const running = await runStore.setStatus(lease, { kind: "running" });
-    const parked = await runStore.setStatus(lease, PARKED);
-    if (!created.ok || !running.ok || !parked.ok) throw new Error("could not park the run");
-    const service = createHitlRunService({
-      runStore,
-      runQueue: unreached("runQueue"),
-      decisions: unreached("decisions"),
-      notifier: unreached("notifier"),
-      executor: unreached("executor"),
-      clock: () => T,
-      runAuthority: unreached("runAuthority"),
-      runTtl: durationOfSeconds(600),
-      tenant: ROUTED,
-      verifyReauthorization: unreached<{ verify: never }>("verifyReauthorization").verify,
-      delegatedAudience: wiring.delegatedAudience,
-    });
-    const app = new Hono<HostEnv>();
-    app.use("*", async (c, next) => {
-      c.set("authIdentity", { kind: "admin" });
-      await next();
-    });
-    app.get("/runs/:runId", createGetRunHandler({ hitl: service }));
-    return { id, get: () => app.request(`/runs/${id}`) };
-  };
+    /**
+     * A run of `owner` parked awaiting re-authorization through the run store's
+     * real LC-2 writes, served by the real service and handler, whose audience
+     * source is `wiring`'s delegatedAudience as run-composition.ts passes it.
+     */
+    const parkedRunServed = async (owner: string, wiring: RunAuthorityWiring, authority: RunAuthority) => {
+      const leases = createInMemoryRunLeaseAuthority();
+      const runStore = createInMemoryRunStore(leases, () => T);
+      const id = runId(`parked-${owner}`);
+      const at = tryRunTimestampMs(T);
+      if (!at.ok) throw new Error("timestamp fixture");
+      const created = await runStore.create({
+        runId: id,
+        dagId: dagId(`dag-of-${owner}`),
+        ownerTeam: markTeam("owners"),
+        input: null,
+        authority,
+        status: { kind: "queued" },
+        checkpoint: "{}",
+        createdAtMs: at.value,
+        updatedAtMs: at.value,
+      });
+      const lease = leases.acquire(id, "parking-worker");
+      const running = await runStore.setStatus(lease, { kind: "running" });
+      const parked = await runStore.setStatus(lease, PARKED);
+      if (!created.ok || !running.ok || !parked.ok) throw new Error("could not park the run");
+      const service = createHitlRunService({
+        runStore,
+        runQueue: unreachedPort("runQueue"),
+        decisions: unreachedPort("decisions"),
+        notifier: unreachedPort("notifier"),
+        executor: unreachedPort("executor"),
+        clock: () => T,
+        runAuthority: {
+          lifecycle: unreachedPort("runAuthority"),
+          verifyReauthorization: unreachedPort<{ verify: never }>("verifyReauthorization").verify,
+          delegatedAudience: wiring.delegatedAudience,
+        },
+        runTtl: durationOfSeconds(600),
+        tenant: ROUTED,
+      });
+      const app = new Hono<HostEnv>();
+      app.use("*", async (c, next) => {
+        c.set("authIdentity", { kind: "admin" });
+        await next();
+      });
+      app.get("/runs/:runId", createGetRunHandler({ hitl: service }));
+      return { id, get: () => app.request(`/runs/${id}`) };
+    };
 
-  /** The open awaiting block's audience as the runs handler presents the wiring's answer. */
-  const presentedAudience = (answer: ReturnType<RunAuthorityWiring["delegatedAudience"]>): unknown =>
-    answer.kind === "audience" ? answer.audience : answer;
+    /** The open awaiting block's audience as the runs handler presents the wiring's answer. */
+    const presentedAudience = (answer: ReturnType<RunAuthorityWiring["delegatedAudience"]>): unknown =>
+      answer.kind === "audience" ? answer.audience : answer;
 
-  test("for every agent of either model, mapped or not, a parked delegated run's open view names exactly the wiring's answer: the owner's audience, or its gap, and no other id of the directory", async () => {
-    await fc.assert(
-      fc.asyncProperty(directoryArb, async (d) => {
-        const { wiring, legs } = wiredFrom(envOf(d, DELEGATION_KEYS));
-        const directory = directoryOf(legs);
-        for (const owner of [...d.identities.keys(), ...d.outsiders]) {
-          const served = await parkedRunServed(owner, wiring, delegatedAuthorityOf(owner));
-          const res = await served.get();
-          expect(res.status).toBe(200);
-          const text = await res.text();
-          const answer = wiring.delegatedAudience(agent(owner));
-          const owned = delegatedAudienceFor(directory, agent(owner));
-          expect(answer).toEqual(owned.ok ? { kind: "audience", audience: owned.value } : owned.error);
-          expect(JSON.parse(text)).toEqual({
-            ok: true,
-            data: {
-              runId: served.id,
-              dagId: `dag-of-${owner}`,
-              status: "awaiting-reauthorization",
-              reauthorization: {
-                nodeId: PARKED.nodeId,
-                capability: PARKED.capability,
-                reason: PARKED.reason,
-                until: DEADLINE,
-                window: "open",
-                audience: presentedAudience(answer),
-                header: "X-Fugue-Delegated-Authorization",
-                endpoint: `/runs/${served.id}/delegation`,
+    test("for every agent of either model, mapped or not, a parked delegated run's open view names exactly the wiring's answer: the owner's audience, or its gap, and no other id of the directory", async () => {
+      await fc.assert(
+        fc.asyncProperty(directoryArb, async (d) => {
+          const { wiring, legs } = wiredFrom(envOf(d, DELEGATION_KEYS));
+          const directory = directoryOf(legs);
+          for (const owner of [...d.identities.keys(), ...d.outsiders]) {
+            const served = await parkedRunServed(owner, wiring, delegatedAuthorityOf(owner));
+            const res = await served.get();
+            expect(res.status).toBe(200);
+            const text = await res.text();
+            const answer = wiring.delegatedAudience(agent(owner));
+            const owned = delegatedAudienceFor(directory, agent(owner));
+            expect(answer).toEqual(owned.ok ? { kind: "audience", audience: owned.value } : owned.error);
+            expect(JSON.parse(text)).toEqual({
+              ok: true,
+              data: {
+                runId: served.id,
+                dagId: `dag-of-${owner}`,
+                status: "awaiting-reauthorization",
+                reauthorization: {
+                  nodeId: PARKED.nodeId,
+                  capability: PARKED.capability,
+                  reason: PARKED.reason,
+                  until: DEADLINE,
+                  window: "open",
+                  audience: presentedAudience(answer),
+                  header: "X-Fugue-Delegated-Authorization",
+                  endpoint: `/runs/${served.id}/delegation`,
+                },
               },
-            },
-          });
-          // The one id the view may name is the owner's answer; no other directory id appears.
-          for (const directoryId of [d.blueprint, ...d.identities.values()]) {
-            if (!(answer.kind === "audience" && answer.audience === directoryId)) expect(text).not.toContain(directoryId);
+            });
+            // The one id the view may name is the owner's answer; no other directory id appears.
+            for (const directoryId of [d.blueprint, ...d.identities.values()]) {
+              if (!(answer.kind === "audience" && answer.audience === directoryId)) expect(text).not.toContain(directoryId);
+            }
           }
-        }
-      }),
-      { numRuns: 25 },
-    );
-  });
-
-  test("a dark delegation leg: the open view's audience is the wiring's delegation-unconfigured gap for every agent", async () => {
-    await fc.assert(
-      fc.asyncProperty(directoryArb, async (d) => {
-        const { wiring } = wiredFrom(envOf(d));
-        for (const owner of [...d.identities.keys(), ...d.outsiders]) {
-          const res = await (await parkedRunServed(owner, wiring, delegatedAuthorityOf(owner))).get();
-          expect(JSON.parse(await res.text())).toMatchObject({ data: { reauthorization: { window: "open", audience: { kind: "delegation-unconfigured" } } } });
-        }
-      }),
-      { numRuns: 10 },
-    );
-  });
-
-  test("a parked run with no delegation is shown closed: no audience, header or endpoint, nothing asked of the wiring", async () => {
-    const [directory] = fc.sample(directoryArb, 1);
-    if (directory === undefined) throw new Error("a generated directory expected");
-    const { wiring } = wiredFrom(envOf(directory, DELEGATION_KEYS));
-    const asked: string[] = [];
-    const counting: RunAuthorityWiring = {
-      ...wiring,
-      delegatedAudience: (who) => {
-        asked.push(who);
-        return wiring.delegatedAudience(who);
-      },
-    };
-    const served = await parkedRunServed("agent-x", counting, { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) });
-    const body: unknown = JSON.parse(await (await served.get()).text());
-    expect(body).toEqual({
-      ok: true,
-      data: {
-        runId: served.id,
-        dagId: "dag-of-agent-x",
-        status: "awaiting-reauthorization",
-        reauthorization: { nodeId: PARKED.nodeId, capability: PARKED.capability, reason: PARKED.reason, until: T, window: "closed" },
-      },
+        }),
+        { numRuns: 25 },
+      );
     });
-    expect(asked).toEqual([]);
-  });
+
+    test("a dark delegation leg: the open view's audience is the wiring's delegation-unconfigured gap for every agent", async () => {
+      await fc.assert(
+        fc.asyncProperty(directoryArb, async (d) => {
+          const { wiring } = wiredFrom(envOf(d));
+          for (const owner of [...d.identities.keys(), ...d.outsiders]) {
+            const res = await (await parkedRunServed(owner, wiring, delegatedAuthorityOf(owner))).get();
+            expect(JSON.parse(await res.text())).toMatchObject({ data: { reauthorization: { window: "open", audience: { kind: "delegation-unconfigured" } } } });
+          }
+        }),
+        { numRuns: 10 },
+      );
+    });
+
+    test("a parked run with no delegation has no run deadline to show: the poll refuses it as an invariant breach, no audience, header or endpoint, nothing asked of the wiring", async () => {
+      const [directory] = fc.sample(directoryArb, 1);
+      if (directory === undefined) throw new Error("a generated directory expected");
+      const { wiring } = wiredFrom(envOf(directory, DELEGATION_KEYS));
+      const asked: string[] = [];
+      const counting: RunAuthorityWiring = {
+        ...wiring,
+        delegatedAudience: (who) => {
+          asked.push(who);
+          return wiring.delegatedAudience(who);
+        },
+      };
+      const served = await parkedRunServed("agent-x", counting, UNBROKERED_AUTHORITY);
+      const res = await served.get();
+      expect(res.status).toBe(500);
+      const body: unknown = JSON.parse(await res.text());
+      expect(body).toEqual({
+        ok: false,
+        error: "internal-invariant-violated",
+        message: "internal invariant violated: a run awaiting re-authorization holds no delegated authority",
+        runId: served.id,
+      });
+      expect(asked).toEqual([]);
+    });
   });
 });

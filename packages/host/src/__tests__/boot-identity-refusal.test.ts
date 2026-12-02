@@ -13,35 +13,23 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { Capability, CapabilityHandle } from "@fuguejs/framework";
-import { createHost, type HostDeps, type HostInstance } from "../host.js";
+import { existsSync } from "node:fs";
 import { formatHostError } from "../domain/host-error.js";
-import { fakeGit, fakeInfra, fakeLoader, fakeRedis, makeConfig, mkTenant, testLogger } from "./fixtures/host-boot-fakes.js";
+import { type Boot, bootHarness, expectRefusedBeforeBuild, MAIL_AGENT as MAIL, MAIL_DAG, refusalOf } from "./fixtures/boot-harness.js";
 
-let host: HostInstance | undefined;
-let socketPath: string | undefined;
-
-afterEach(async () => {
-  if (host !== undefined) await host.shutdown();
-  host = undefined;
-  if (socketPath !== undefined && existsSync(socketPath)) rmSync(socketPath, { force: true });
-  socketPath = undefined;
-});
+const harness = bootHarness("fugue-boot-identity");
+afterEach(harness.teardown);
 
 const ISSUER = "https://kc.example.test/realms/fugue-platform";
 const TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
 const BLUEPRINT = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
 const MAIL_ENTRA = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
-const MAIL = "fugue-agent-mail";
 
 /** A brokered deployment: the realm, the Keycloak leg and one mapped agent client. */
 const BROKERED = {
   REALM_JWT_ISSUER: ISSUER,
   KEYCLOAK_AGENT_CLIENT_CREDENTIALS: JSON.stringify({ [MAIL]: { clientId: MAIL, clientSecret: "realm-secret" } }),
-  AGENT_CLIENT_MAP: JSON.stringify({ "mail-dag": MAIL }),
+  AGENT_CLIENT_MAP: JSON.stringify({ [MAIL_DAG]: MAIL }),
 };
 
 /** A configured, complete agent-id Entra leg for that agent client. */
@@ -52,58 +40,9 @@ const ENTRA_LEG = {
   ENTRA_BLUEPRINT_CLIENT_ID: BLUEPRINT,
 };
 
-/** What one boot left behind: its answer, its log, the capability connects it made and its socket path. */
-type Boot = {
-  readonly result: Awaited<ReturnType<typeof createHost>>;
-  readonly logs: ReadonlyArray<{ readonly level: string; readonly msg: string }>;
-  readonly connects: number;
-  readonly socket: string;
-};
-
-const boot = async (
-  env: Readonly<Record<string, string | undefined>>,
-  catalog: Pick<HostDeps, "capabilityCatalog"> = {},
-): Promise<Boot> => {
-  const socket = join(tmpdir(), `fugue-boot-identity-${crypto.randomUUID()}.sock`);
-  socketPath = socket;
-  const redis = fakeRedis();
-  const logger = testLogger();
-  // A probe capability recording each connect: a refused boot connects none.
-  const connected: string[] = [];
-  const probe: CapabilityHandle = {
-    name: "identity-probe" as Capability,
-    client: {},
-    connect: async () => void connected.push("identity-probe"),
-    close: async () => {},
-  };
-  const result = await createHost({
-    config: makeConfig(env),
-    git: fakeGit(),
-    loader: fakeLoader(),
-    redis: redis.port,
-    sharedInfra: { ...fakeInfra(redis.redis), capabilities: [probe] },
-    logger,
-    tenant: mkTenant("acme"),
-    bind: { unix: socket },
-    ...catalog,
-  });
-  if (result.ok) host = result.value;
-  return { result, logs: logger.logs, connects: connected.length, socket };
-};
-
-const refusalOf = (booted: Boot) => {
-  if (booted.result.ok) throw new Error("expected the boot to be refused");
-  return booted.result.error;
-};
-
-/** Refused right after startup: no capability connected, no router, no listener. */
-const expectNothingBuilt = (booted: Boot): void => {
-  expect(booted.connects).toBe(0);
-  expect(existsSync(booted.socket)).toBe(false);
-  expect(booted.logs.at(-1)?.msg).toBe("Boot sequence complete");
-  expect(booted.logs.some((l) => l.msg.startsWith("HTTP server listening"))).toBe(false);
-  expect(booted.logs.some((l) => l.msg.includes("fully booted"))).toBe(false);
-};
+/** Boot over `env` (and a data capability catalog, when handed one). */
+const boot = (env: Readonly<Record<string, string | undefined>>, catalog: { readonly capabilityCatalog?: unknown } = {}): Promise<Boot> =>
+  harness.boot({ env, ...catalog });
 
 const legWarnings = (booted: Boot) =>
   booted.logs.filter((l) => l.level === "warn" && l.msg.includes("authority leg(s) not wired"));
@@ -117,7 +56,7 @@ describe("createHost — a configured Entra leg must declare its identity model 
     expect(line).toContain("ENTRA_IDENTITY_MODEL");
     expect(line).toContain("agent-id");
     expect(line).toContain("app-registration");
-    expectNothingBuilt(booted);
+    expectRefusedBeforeBuild(booted);
   });
 
   test("AS-033: an unknown identity model refuses to boot, naming the value given", async () => {
@@ -128,13 +67,13 @@ describe("createHost — a configured Entra leg must declare its identity model 
       faults: [{ kind: "identity-model-unknown", value: "per-tenant" }],
     });
     expect(formatHostError(error)).toContain("'per-tenant'");
-    expectNothingBuilt(booted);
+    expectRefusedBeforeBuild(booted);
   });
 
   test("AS-033: an unbrokered host with a configured leg and no model is refused too", async () => {
     const booted = await boot({ ...ENTRA_LEG, AGENT_CLIENT_MAP: BROKERED.AGENT_CLIENT_MAP, ENTRA_IDENTITY_MODEL: undefined, ENTRA_BLUEPRINT_CLIENT_ID: undefined });
     expect(refusalOf(booted)).toEqual({ kind: "identity-config-invalid", faults: [{ kind: "identity-model-missing" }] });
-    expectNothingBuilt(booted);
+    expectRefusedBeforeBuild(booted);
   });
 });
 
@@ -154,7 +93,7 @@ describe("createHost — every mapped agent client needs an Entra identity (AS-0
     expect(line).toContain("'fugue-agent-crm'");
     expect(line).toContain("'fugue-agent-ops'");
     expect(line).not.toContain(`'${MAIL}'`);
-    expectNothingBuilt(booted);
+    expectRefusedBeforeBuild(booted);
   });
 
   test("AS-013: under app-registration too", async () => {
@@ -169,7 +108,7 @@ describe("createHost — every mapped agent client needs an Entra identity (AS-0
       kind: "identity-config-invalid",
       faults: [{ kind: "agent-identity-missing", agentClientIds: ["fugue-agent-ops"] }],
     });
-    expectNothingBuilt(booted);
+    expectRefusedBeforeBuild(booted);
   });
 
   test("AS-013: every offender of a misconfigured leg is named in one refusal, not the first", async () => {
@@ -184,7 +123,7 @@ describe("createHost — every mapped agent client needs an Entra identity (AS-0
       kind: "identity-config-invalid",
       faults: [{ kind: "identity-model-missing" }, { kind: "agent-identity-missing", agentClientIds: ["fugue-agent-ops"] }],
     });
-    expectNothingBuilt(booted);
+    expectRefusedBeforeBuild(booted);
   });
 
   test("AS-013: a complete, consistent Entra leg boots", async () => {
@@ -211,7 +150,7 @@ describe("createHost — ENTRA_CLIENT_ID was removed (refused by name, every leg
     expect(line).toContain("ENTRA_CLIENT_ID");
     expect(line).toContain("ENTRA_AGENT_IDENTITIES");
     expect(line).not.toContain("fugue-agents");
-    expectNothingBuilt(booted);
+    expectRefusedBeforeBuild(booted);
   });
 });
 
@@ -271,12 +210,12 @@ describe("createHost — the capability catalog is booted before the identity to
   test("a refused capability catalog is the boot's refusal even when the identity topology is refused too", async () => {
     const booted = await boot({ ...BROKERED, ...ENTRA_LEG, ENTRA_IDENTITY_MODEL: undefined }, { capabilityCatalog: null });
     expect(refusalOf(booted).kind).toBe("capability-catalog-invalid");
-    expectNothingBuilt(booted);
+    expectRefusedBeforeBuild(booted);
   });
 
   test("a refused capability catalog stops a boot whose identity topology is sound", async () => {
     const booted = await boot({ ...BROKERED, ...ENTRA_LEG }, { capabilityCatalog: null });
     expect(refusalOf(booted).kind).toBe("capability-catalog-invalid");
-    expectNothingBuilt(booted);
+    expectRefusedBeforeBuild(booted);
   });
 });

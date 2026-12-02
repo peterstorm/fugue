@@ -59,10 +59,13 @@ import type {
   CapabilityCatalog,
   ComposeRunAuthorityWiringFn,
   DelegatedAuthorizationHeaderName,
+  DelegatedTokenInvalidReason,
   RunAuthority,
+  RunAuthorityIdentity,
   RunStartWiring,
   SyncRunBracket,
 } from "../../../domain/run-authority-contract.js";
+import { unwrap } from "./parse.js";
 import {
   REALM_ASSERTION_KID,
   createCapturingAuditSink,
@@ -85,15 +88,18 @@ import type {
   JwtSigner,
 } from "./identity-fakes.js";
 import { createCredentialLedger } from "./credential-sentinel.js";
-import type { CredentialLedger } from "./credential-sentinel.js";
+import type { CredentialKind, CredentialLedger } from "./credential-sentinel.js";
 
 // ── The deployment ───────────────────────────────────────────────────────────
 
 export const DELEGATED_HEADER: DelegatedAuthorizationHeaderName = "X-Fugue-Delegated-Authorization";
 
-const REALM_ISSUER = "https://realm.acceptance.test/realms/fugue";
-const REALM_AUDIENCE = "fugue-host";
-const REALM_TOKEN_URL = "https://realm.acceptance.test/realms/fugue/protocol/openid-connect/token";
+/** The acceptance realm: its issuer, the audience its user tokens carry, and its token endpoint. */
+export const ACCEPTANCE_REALM = {
+  issuer: "https://realm.acceptance.test/realms/fugue",
+  audience: "fugue-host",
+  tokenUrl: "https://realm.acceptance.test/realms/fugue/protocol/openid-connect/token",
+} as const;
 export const ADMIN_TOKEN = "acceptance-admin-token-0123456789abcdef";
 
 export const ENTRA_TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
@@ -101,31 +107,44 @@ export const BLUEPRINT = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
 export const AGENT_ENTRA_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 export const ALLOWED_CLIENT = "c0ffee00-1234-4abc-8def-0123456789ab";
 const DELEGATED_SCOPE = "access_agent";
+
+/** The brokered Graph capabilities the acceptance DAGs require: one app, one delegated in the HITL and authority catalogs. */
+export const MAIL_SEND = "msgraph:mail.send";
+export const SITES_READ = "msgraph:sites.read";
+
 /** The scopes the realm assigns AGENT_CLIENT: the app and the delegated capability the acceptance DAGs require. */
-const AGENT_SCOPES: readonly string[] = ["msgraph:mail.send", "msgraph:calendar.read"];
+const AGENT_SCOPES: readonly string[] = [MAIL_SEND, "msgraph:calendar.read"];
 
 export const AGENT_CLIENT = "fugue-agent-mail";
 export const USER_SUB = "realm-user-7f3a";
 export const USER_OID = "0a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d";
-const FRONTEND_CLIENT = "leaddesk-frontend";
+/** The realm client a user's browser session is issued for: every realm user token's azp. */
+export const FRONTEND_CLIENT = "leaddesk-frontend";
 
 export const SUPERVISOR_HMAC_KEY = "acceptance-supervisor-hmac-key-0123456789";
-const SOCKET_PATH = "/run/fugue/acme.sock";
+/** The worker socket proxyToWorker forwards to (the in-process UDS transport accepts any path). */
+export const SOCKET_PATH = "/run/fugue/acme.sock";
 /** The routed tenant's team, which owns the acceptance DAGs. */
 export const TEAM_A = canonicalTeam("team-a");
-
-const unwrap = <T, E>(
-  r: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: E },
-  what: string,
-): T => {
-  if (!r.ok) throw new Error(`${what}: ${JSON.stringify(r.error)}`);
-  return r.value;
-};
 
 export const TENANT_ID: TenantId = unwrap(parseTenantId("acme"), "tenant id");
 const TENANT: Tenant = markTenant(TENANT_ID, TEAM_A);
 
 export const nowSec = (): number => Math.floor(Date.now() / 1000);
+
+/** The Entra identity models a deployment's agent identity can take. */
+export type EntraIdentityModel = NonNullable<NonNullable<IdentityDeployment["entra"]>["model"]>;
+
+/** Entra token requests one cold acquisition makes: blueprint then agent identity (agent-id), or the app alone. */
+export const ENTRA_STEPS: Readonly<Record<EntraIdentityModel, number>> = { "agent-id": 2, "app-registration": 1 };
+
+/** The identity a team CI token's run is admitted under: team-a's CI token. */
+export const TEAM_IDENTITY: RunAuthorityIdentity = { kind: "team", team: TEAM_A, label: "team-a-ci" };
+
+/** The LLM meter a capability-authority minting is handed: no LLM capability is minted on that path, so a call fails the testcase. */
+export const NO_LLM_METER = (): never => {
+  throw new Error("no LLM capability is minted on the capability authority path");
+};
 
 /** The shape of a deployment under test; identityDeploymentOf spells it with the constants above. */
 export type DeploymentShape = {
@@ -142,7 +161,7 @@ export const identityDeploymentOf = (shape: DeploymentShape): IdentityDeployment
   const delegation = shape.delegation ?? {};
   return {
     adminToken: ADMIN_TOKEN,
-    realm: { issuer: REALM_ISSUER, audience: REALM_AUDIENCE, tokenUrl: REALM_TOKEN_URL },
+    realm: ACCEPTANCE_REALM,
     agentClientMap: Object.fromEntries(shape.mappedDags.map((id) => [id, AGENT_CLIENT])),
     agentClientCredentials: { [AGENT_CLIENT]: { clientId: AGENT_CLIENT, clientSecret: "agent-client-secret-acceptance" } },
     agentClientScopes: { [AGENT_CLIENT]: AGENT_SCOPES },
@@ -304,7 +323,7 @@ const composeWiring = async (
   const catalog: CapabilityCatalog = unwrap(parseCapabilityCatalog(options.catalog), "test catalog");
   const fakes = createIdentityTransports({
     ledger,
-    realm: { issuer: REALM_ISSUER, signer: options.signers.realm },
+    realm: { issuer: ACCEPTANCE_REALM.issuer, signer: options.signers.realm },
     entra: { tenants: [ENTRA_TENANT], signer: options.signers.entra },
   });
   const storage = createInMemoryRedis();
@@ -328,7 +347,8 @@ const composeWiring = async (
   return { wiring, fakes, storage, workerLogger, spans: tracer.spans, auditRecords: audit.records };
 };
 
-const circuitStore = (): RunDagDeps["circuit"] => {
+/** The route's in-memory circuit-breaker state, one fresh closed circuit per DAG. */
+export const circuitStore = (): RunDagDeps["circuit"] => {
   const circuits = new Map<DagId, CircuitState>();
   return {
     get: (id: DagId) => circuits.get(id) ?? initCircuit(Date.now()),
@@ -422,8 +442,8 @@ const workerApp = ({ seams, hostState, deps, tokenStore, logger, realmSigner, br
   });
   const realmJwt = {
     verify: createFakeRealmVerifier(realmSigner),
-    expectedIss: REALM_ISSUER,
-    expectedAud: REALM_AUDIENCE,
+    expectedIss: ACCEPTANCE_REALM.issuer,
+    expectedAud: ACCEPTANCE_REALM.audience,
     authorizeUserRun: (user: AuthenticatedUser, dagTeam: Team) => user.teams.includes(dagTeam),
   };
   app.use("*", seams.createAuthMiddleware({ adminToken: ADMIN_TOKEN, tokenStore, logger, ...(brokered ? { realmJwt } : {}) }));
@@ -432,9 +452,15 @@ const workerApp = ({ seams, hostState, deps, tokenStore, logger, realmSigner, br
   return app;
 };
 
-/** The worker's fail-closed tenant-header check (host.ts), in front of the app. */
-const tenantCheckedWorker =
-  (app: Hono<HostEnv>) =>
+/**
+ * The worker's fail-closed tenant-header check in front of the app, as host.ts
+ * applies it in UDS worker mode: a request whose signed header does not verify
+ * against the routed tenant is answered 401 when no principal proof is usable
+ * (absent, malformed) and 403 when the proof names the wrong or a forged
+ * principal (every other outcome), and never reaches the app.
+ */
+export const tenantCheckedWorker =
+  (app: { readonly fetch: (req: Request) => Response | Promise<Response> }) =>
   (req: Request): Response | Promise<Response> => {
     const outcome = verifyTenantHeader(SUPERVISOR_HMAC_KEY, TENANT_ID, req.headers.get(TENANT_HEADER_NAME) ?? undefined);
     if (outcome.kind === "ok") return app.fetch(req);
@@ -445,7 +471,8 @@ const tenantCheckedWorker =
     });
   };
 
-const mintTeamTokens = async <T extends string>(
+/** A CI token per named team, stored hashed under `<team>-ci`; the lean variant mints none. */
+export const mintTeamTokens = async <T extends string>(
   store: TokenStorePort,
   variant: WorldVariant<T>,
 ): Promise<Readonly<Record<T, string>>> => {
@@ -461,10 +488,10 @@ const mintTeamTokens = async <T extends string>(
 
 const jsonBody = z.record(z.string(), z.unknown());
 
-type Submitter<D extends string> = Pick<AcceptanceWorld<D, never>, "responses" | "errors" | "requestOf" | "forward" | "submit">;
+export type Submitter<D extends string> = Pick<AcceptanceWorld<D, never>, "responses" | "errors" | "requestOf" | "forward" | "submit">;
 
 /** Submissions through proxyToWorker, every response and proxy error captured for the credential scan. */
-const createSubmitter = <D extends string>(
+export const createSubmitter = <D extends string>(
   proxyToWorker: RunPathSeams["proxyToWorker"],
   dags: Readonly<Record<D, RegisteredDag>>,
   uds: InProcessUdsTransport,
@@ -499,54 +526,140 @@ const createSubmitter = <D extends string>(
   return { responses, errors, requestOf, forward, submit: (s) => forward(requestOf(s)) };
 };
 
+// ── User tokens: one claim policy per issuer ─────────────────────────────────
+
 const withoutUndefined = (claims: JwtClaims): JwtClaims =>
   Object.fromEntries(Object.entries(claims).filter(([, v]) => v !== undefined));
 
-const realmUserTokens =
-  (signers: AcceptanceSigners, ledger: CredentialLedger) =>
-  async (overrides: JwtClaims = {}): Promise<string> => {
-    const token = await signers.realm.sign(
-      withoutUndefined({
-        iss: REALM_ISSUER,
-        aud: [REALM_AUDIENCE],
-        azp: FRONTEND_CLIENT,
-        sub: USER_SUB,
-        teams: ["team-a"],
-        entra_oid: USER_OID,
-        entra_tid: ENTRA_TENANT,
-        iat: nowSec(),
-        exp: nowSec() + 300,
-        jti: ledger.sentinels["realm-user-token"],
-        ...overrides,
-      }),
-    );
-    ledger.record("realm-user-token", token);
-    return token;
-  };
+/** Whom a realm user token is for: the realm subject, the teams claim and the linked Entra oid. */
+export type RealmUserClaims = { readonly sub: string; readonly oid: string; readonly teams: readonly string[] };
 
-const entraUserTokens =
-  (signers: AcceptanceSigners, ledger: CredentialLedger) =>
-  async (overrides: JwtClaims = {}, signer: JwtSigner = signers.entra): Promise<string> => {
-    const token = await signer.sign(
-      withoutUndefined({
-        iss: `https://login.microsoftonline.com/${ENTRA_TENANT}/v2.0`,
-        tid: ENTRA_TENANT,
-        aud: BLUEPRINT,
-        azp: ALLOWED_CLIENT,
-        oid: USER_OID,
-        sub: "entra-pairwise-subject",
-        scp: `User.Read ${DELEGATED_SCOPE}`,
-        ver: "2.0",
-        iat: nowSec(),
-        nbf: nowSec() - 30,
-        exp: nowSec() + 3600,
-        jti: ledger.sentinels["entra-user-token"],
-        ...overrides,
-      }),
-    );
-    ledger.record("entra-user-token", token);
-    return token;
-  };
+/** The submitting user every acceptance run is initiated by: team-a, realm subject USER_SUB, Entra oid USER_OID. */
+export const ACCEPTANCE_USER: RealmUserClaims = { sub: USER_SUB, oid: USER_OID, teams: ["team-a"] };
+
+/** The credential kinds a realm user token is recorded under: run start, or a re-authorization's own. */
+export type RealmUserTokenKind = Extract<CredentialKind, "realm-user-token" | "reauthorization-realm-user-token">;
+
+/** The credential kinds an Entra user token is recorded under: run start, or a re-authorization's own. */
+export type EntraUserTokenKind = Extract<CredentialKind, "entra-user-token" | "reauthorization-entra-user-token">;
+
+/** What every user token is signed with and recorded in: the signer, the ledger, the kind, and claim overrides (an undefined one drops the claim). */
+type UserTokenRequest<K extends CredentialKind> = {
+  readonly signer: JwtSigner;
+  readonly ledger: CredentialLedger;
+  readonly kind: K;
+  readonly claims?: JwtClaims;
+};
+
+/**
+ * A realm user token for `user` (ACCEPTANCE_USER unless given) from `realm`'s
+ * issuer for its audience (the acceptance realm unless given), azp the
+ * frontend client, valid 300 s, its jti the `kind` sentinel; recorded in the
+ * ledger under `kind`.
+ */
+export const signRealmUserToken = async (
+  request: UserTokenRequest<RealmUserTokenKind> & {
+    readonly user?: RealmUserClaims;
+    readonly realm?: { readonly issuer: string; readonly audience: string };
+  },
+): Promise<string> => {
+  const { signer, ledger, kind, claims = {}, user = ACCEPTANCE_USER, realm = ACCEPTANCE_REALM } = request;
+  const token = await signer.sign(
+    withoutUndefined({
+      iss: realm.issuer,
+      aud: [realm.audience],
+      azp: FRONTEND_CLIENT,
+      sub: user.sub,
+      teams: user.teams,
+      entra_oid: user.oid,
+      entra_tid: ENTRA_TENANT,
+      iat: nowSec(),
+      exp: nowSec() + 300,
+      jti: ledger.sentinels[kind],
+      ...claims,
+    }),
+  );
+  ledger.record(kind, token);
+  return token;
+};
+
+/**
+ * A v2.0 Entra user token from the acceptance tenant for the blueprint, azp the
+ * allow-listed client, the user USER_OID, scp `User.Read <delegatedScope>`,
+ * valid 3600 s, its jti the `kind` sentinel; recorded in the ledger under `kind`.
+ */
+export const signEntraUserToken = async (
+  request: UserTokenRequest<EntraUserTokenKind> & { readonly delegatedScope: string | undefined },
+): Promise<string> => {
+  const { signer, ledger, kind, claims = {}, delegatedScope } = request;
+  const token = await signer.sign(
+    withoutUndefined({
+      iss: `https://login.microsoftonline.com/${ENTRA_TENANT}/v2.0`,
+      tid: ENTRA_TENANT,
+      aud: BLUEPRINT,
+      azp: ALLOWED_CLIENT,
+      oid: USER_OID,
+      sub: "entra-pairwise-subject",
+      scp: `User.Read ${delegatedScope ?? ""}`,
+      ver: "2.0",
+      iat: nowSec(),
+      nbf: nowSec() - 30,
+      exp: nowSec() + 3600,
+      jti: ledger.sentinels[kind],
+      ...claims,
+    }),
+  );
+  ledger.record(kind, token);
+  return token;
+};
+
+// ── The delegated-token checks, one row per DelegatedTokenInvalidReason ──────
+
+/** An Entra tenant other than the acceptance tenant. */
+export const FOREIGN_TENANT = "9e8d7c6b-5a49-4382-a716-0f1e2d3c4b5a";
+/** A client id not on DELEGATED_CLIENT_APPS. */
+export const UNLISTED_CLIENT = "deadbeef-4321-4cba-8fed-ba9876543210";
+/** A delegated scope other than DELEGATED_SCOPE. */
+export const UNLISTED_SCOPE = "Calendars.ReadWrite.Unlisted";
+
+/** How to build an Entra user token failing exactly one run-start check. */
+export type InvalidEntraTokenCase = {
+  /** The requirement the check is decided under. */
+  readonly requirement: "AS-023" | "AS-040" | "FR-008";
+  /** Claim overrides on the valid token, read when the token is signed (an undefined one drops the claim). */
+  readonly claims: () => JwtClaims;
+  /** The key the token is signed with: Entra's, or the rogue key under Entra's kid. */
+  readonly signer: "entra" | "rogue";
+  /** The claim value the refusal names only by its check, never verbatim; absent when the check carries none. */
+  readonly withheld?: string;
+};
+
+/** The delegated-token checks a token can fail; `malformed` is the header's own shape, decided before any token exists. */
+export type TokenClaimCheck = Exclude<DelegatedTokenInvalidReason, "malformed">;
+
+/**
+ * The run-start verifier's claim checks, one case per reason (each case names
+ * its own key, which the type holds equal): run-start admission and
+ * re-authorization iterate the same table, so a reason added to
+ * DelegatedTokenInvalidReason fails to compile here until both suites decide it.
+ */
+export const INVALID_ENTRA_TOKEN_CASES: { readonly [R in TokenClaimCheck]: InvalidEntraTokenCase & { readonly reason: R } } = {
+  signature: { reason: "signature", requirement: "AS-023", claims: () => ({}), signer: "rogue" },
+  issuer: { reason: "issuer", requirement: "AS-023", claims: () => ({ iss: `https://sts.windows.net/${ENTRA_TENANT}/` }), signer: "entra" },
+  tenant: { reason: "tenant", requirement: "AS-023", claims: () => ({ tid: FOREIGN_TENANT }), signer: "entra" },
+  audience: { reason: "audience", requirement: "AS-023", claims: () => ({ aud: AGENT_ENTRA_ID }), signer: "entra" },
+  expired: {
+    reason: "expired",
+    requirement: "AS-023",
+    claims: () => ({ exp: nowSec() - 3600, nbf: nowSec() - 7200, iat: nowSec() - 7200 }),
+    signer: "entra",
+  },
+  "not-delegated": { reason: "not-delegated", requirement: "AS-023", claims: () => ({ scp: undefined, roles: ["Mail.Send"] }), signer: "entra" },
+  version: { reason: "version", requirement: "AS-023", claims: () => ({ ver: "1.0" }), signer: "entra" },
+  "not-yet-valid": { reason: "not-yet-valid", requirement: "FR-008", claims: () => ({ nbf: nowSec() + 3600 }), signer: "entra" },
+  client: { reason: "client", requirement: "AS-040", claims: () => ({ azp: UNLISTED_CLIENT }), signer: "entra", withheld: UNLISTED_CLIENT },
+  scope: { reason: "scope", requirement: "AS-040", claims: () => ({ scp: `User.Read ${UNLISTED_SCOPE}` }), signer: "entra", withheld: UNLISTED_SCOPE },
+};
 
 export const createAcceptanceWorld = async <D extends string, T extends string = never>(
   options: AcceptanceWorldOptions<D, T>,
@@ -574,7 +687,8 @@ export const createAcceptanceWorld = async <D extends string, T extends string =
     uds,
     teamTokens,
     ...createSubmitter(options.seams.proxyToWorker, options.dags, uds, proxyLogger),
-    realmUserToken: realmUserTokens(options.signers, ledger),
-    entraUserToken: entraUserTokens(options.signers, ledger),
+    realmUserToken: (claims) => signRealmUserToken({ signer: options.signers.realm, ledger, kind: "realm-user-token", claims }),
+    entraUserToken: (claims, signer = options.signers.entra) =>
+      signEntraUserToken({ signer, ledger, kind: "entra-user-token", claims, delegatedScope: DELEGATED_SCOPE }),
   };
 };

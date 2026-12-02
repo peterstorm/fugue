@@ -230,20 +230,17 @@ export type RedisPort = {
     value: string,
     opts: RedisExpiry,
   ) => Promise<Result<boolean, HostError>>;
-  /** Atomically set a value only while every supplied guard still matches. */
-  readonly setIfValues?: (
-    guards: readonly [RedisValueGuard, ...RedisValueGuard[]],
-    key: string,
-    value: string,
-    opts: RedisExpiry,
-  ) => Promise<Result<boolean, HostError>>;
   /**
    * Atomically write EVERY one of `writes` only while every guard still holds
    * its expected value: one optimistic WATCH/MULTI/EXEC transaction staging
    * each SET (no Lua: the tenant ACL denies EVAL, ADR-0067). `false` means
    * a guard no longer held and nothing was written; the writes never land
-   * partially. The re-authorization commit writes the run record and its
-   * custody through it (AD-13).
+   * partially. The port's general guarded transaction (`setIfValue` is its
+   * one-guard, one-write case): the fenced checkpoint write (two guards, one
+   * write) and the re-authorization commit of a run record with its custody
+   * (one guard, two writes, AD-13) both go through it. Both lists are
+   * non-empty in the type: a WATCH of no key is a Redis error, and a
+   * transaction staging no write would report a commit that wrote nothing.
    */
   readonly setAllIfValues?: (
     guards: readonly [RedisValueGuard, ...RedisValueGuard[]],
@@ -318,7 +315,6 @@ export type HitlRedisPort = Pick<
 > & {
   readonly compareAndExpire: NonNullable<RedisPort["compareAndExpire"]>;
   readonly setIfValue: NonNullable<RedisPort["setIfValue"]>;
-  readonly setIfValues: NonNullable<RedisPort["setIfValues"]>;
   readonly setAllIfValues: NonNullable<RedisPort["setAllIfValues"]>;
   readonly setNxIfPresent: NonNullable<RedisPort["setNxIfPresent"]>;
 };

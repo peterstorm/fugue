@@ -84,6 +84,7 @@ import { createCapturingAuditSink, stringClaim } from "./support/identity-fakes.
 import type { CapturingAuditSink, ClockControl, IssuedToken, JwtClaims } from "./support/identity-fakes.js";
 import { assertCustodyCiphertextOnly, assertNoCredentialMaterial, capturedSurfaces } from "./support/credential-sentinel.js";
 import type { CustodyOpenCheck } from "./support/credential-sentinel.js";
+import { checkpointEnvelopeSchema, refusalSchema } from "./support/hitl-wire-schemas.js";
 import {
   APPROVER,
   CONTINUITY_CATALOG,
@@ -112,7 +113,7 @@ import {
   parseOrFail,
   realmUserRef,
   refreshRequests,
-  refuseRefresh,
+  induceParkCause,
   registeredDag,
   runKeyOf,
   siteReads,
@@ -124,7 +125,7 @@ import {
   unwrap,
   useWorldScope,
 } from "./support/hitl-world.js";
-import type { BotReply, Exchange, GraphCall, HitlWorld, NodeObservation, TeamsUser } from "./support/hitl-world.js";
+import type { BotReply, Exchange, GraphCall, HitlWorld, NodeObservation, ParkCause, ParkLever, TeamsUser } from "./support/hitl-world.js";
 
 // ── Deployment ───────────────────────────────────────────────────────────────
 
@@ -142,7 +143,6 @@ const HITL_ENV: Readonly<Record<string, string>> = {
 // ── Wire shapes, parsed (never cast) ─────────────────────────────────────────
 
 const syncResultSchema = z.object({ ok: z.literal(true), runId: z.string() }).passthrough();
-const refusalSchema = z.object({ ok: z.literal(false), error: z.string(), message: z.string(), runId: z.string().optional() }).passthrough();
 const authorityUnavailableSchema = z
   .object({
     ok: z.literal(false),
@@ -161,8 +161,7 @@ const recordedAuthoritySchema = z.object({
     })
     .passthrough(),
 }).passthrough();
-const approvalRecordSchema = z.object({ channel: z.string(), approver: z.unknown(), nodeId: z.string(), action: z.string() }).passthrough();
-const checkpointEnvelopeSchema = z.object({ checkpoint: z.unknown(), approvals: z.array(approvalRecordSchema) });
+// The checkpoint envelope's ApprovalRecords and a refused answer parse through CT-5's strict shapes (support/hitl-wire-schemas.ts).
 
 // ── DAGs: real framework nodes calling the narrowed handles ──────────────────
 
@@ -298,9 +297,7 @@ const expectActsForInitiatorOnly = (world: World, since = 0): void => {
   const reads = siteReads(world).slice(since);
   expect(reads.length).toBeGreaterThan(0);
   for (const call of reads) {
-    const credential = credentialOf(world, call);
-    expect(credential.kind).toBe("obo-access-token");
-    expect(credential.oid).toBe(USER_OID);
+    expect(credentialOf(world, call)).toMatchObject({ kind: "obo-access-token", oid: USER_OID });
   }
 };
 
@@ -310,9 +307,9 @@ const expectAgentIdentityOnly = (world: World): void => {
   expect(sends.length).toBeGreaterThan(0);
   for (const call of sends) {
     const credential = credentialOf(world, call);
-    expect(credential.kind).toBe("entra-app-access-token");
-    expect(credential.client).toBe(AGENT_ENTRA_ID);
-    expect(credential.oid).toBeUndefined();
+    expect(credential).toMatchObject({ grant: "client_credentials", kind: "entra-app-access-token", client: AGENT_ENTRA_ID });
+    // Issued on no user's behalf: an app credential carries no oid at all.
+    expect(credential).not.toHaveProperty("oid");
   }
 };
 
@@ -505,7 +502,7 @@ describe("CT-3 approvers", () => {
       expect(decisionAudits).toHaveLength(1);
       expect(decisionAudits[0]).toMatchObject({ channel: "http", approver: realmUserRef(APPROVER) });
       // No credential was ever issued on the approver's behalf.
-      expect([...world.issued.values()].filter((t) => t.oid === APPROVER.oid)).toHaveLength(0);
+      expect([...world.issued.values()].filter((t) => "oid" in t && t.oid === APPROVER.oid)).toHaveLength(0);
     },
     TEST_TIMEOUT_MS,
   );
@@ -528,7 +525,7 @@ describe("CT-3 approvers", () => {
       const decisionAudits = auditPayloads(world).filter((p) => p.runId === runId && p.outcome === "accepted");
       expect(decisionAudits).toHaveLength(1);
       expect(decisionAudits[0]).toMatchObject({ channel: "teams", approver: teamsUserRef(TEAMS_APPROVER) });
-      expect([...world.issued.values()].filter((t) => t.oid === TEAMS_APPROVER.aadObjectId)).toHaveLength(0);
+      expect([...world.issued.values()].filter((t) => "oid" in t && t.oid === TEAMS_APPROVER.aadObjectId)).toHaveLength(0);
     },
     TEST_TIMEOUT_MS,
   );
@@ -572,35 +569,28 @@ describe("CT-3 approvers", () => {
 // ── Unsupported: a sync delegated run never suspends ─────────────────────────
 
 describe("CT-3 sync delegated refusals", () => {
+  /**
+   * One park cause on a sync run. The refusal is scripted before the run
+   * starts; custody is lost on `first`, after establishment and before
+   * `later`'s delegated acquisition, through the shared park-cause lever.
+   */
   type SyncRefusalRow = {
-    readonly reason: "refused" | "custody-absent" | "custody-expired";
+    readonly reason: ParkCause;
     readonly env?: Readonly<Record<string, string>>;
-    readonly arm: (world: World, clockControl: ClockControl) => void;
+    readonly lever: (clock: ClockControl) => ParkLever;
+    readonly pulled: "before-start" | "at-first";
   };
 
+  const CUSTODY_MAX_SEC = 60;
+
   const rows: readonly SyncRefusalRow[] = [
-    {
-      reason: "refused",
-      arm: (world) => {
-        world.respond.entra = refuseRefresh;
-      },
-    },
-    {
-      reason: "custody-absent",
-      arm: (world) => {
-        world.hooks.set("first", async () => {
-          for (const e of world.storage.entries(CUSTODY_KEYSPACE)) unwrap(await world.storage.redis.del(e.key), "custody delete");
-        });
-      },
-    },
+    { reason: "refused", lever: () => ({ cause: "refused" }), pulled: "before-start" },
+    { reason: "custody-absent", lever: () => ({ cause: "custody-absent", of: "every-run" }), pulled: "at-first" },
     {
       reason: "custody-expired",
-      env: { DELEGATED_CUSTODY_MAX_SEC: "60" },
-      arm: (world, clockControl) => {
-        world.hooks.set("first", async () => {
-          clockControl.advance(61_000);
-        });
-      },
+      env: { DELEGATED_CUSTODY_MAX_SEC: String(CUSTODY_MAX_SEC) },
+      lever: (clock) => ({ cause: "custody-expired", clock, custodyMaxSec: CUSTODY_MAX_SEC }),
+      pulled: "at-first",
     },
   ];
 
@@ -610,7 +600,13 @@ describe("CT-3 sync delegated refusals", () => {
       async () => {
         const { clock: c } = controlClock();
         const world = await buildWorld(row.env === undefined ? {} : { env: row.env });
-        row.arm(world, c);
+        const lever = row.lever(c);
+        if (row.pulled === "before-start") await induceParkCause(world, lever);
+        else {
+          world.hooks.set("first", async () => {
+            await induceParkCause(world, lever);
+          });
+        }
         const appTokensBefore = issuedOfKind(world, "entra-app-access-token").length;
         const res = await world.submit("syncDelegatedLate");
         expect(res.status).toBe(401);
@@ -798,10 +794,10 @@ describe("CT-3 laws", () => {
       assertNoCredentialMaterial(surfacesOf(world), world.ledger.needles());
 
       // A sync run's refusal, for the error surface.
-      world.respond.entra = refuseRefresh;
+      const disarm = await induceParkCause(world, { cause: "refused" });
       const refused = await world.submit("syncDelegated");
       expect(refused.status).toBe(401);
-      world.respond.entra = undefined;
+      disarm();
       assertNoCredentialMaterial(surfacesOf(world), world.ledger.needles());
 
       // Each custody snapshot is ciphertext only, opening under its own binding alone.

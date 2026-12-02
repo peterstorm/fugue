@@ -20,95 +20,62 @@
 
 import { describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
-import { dagId, nodeId, ok, runId as runIdOf, type Capability, type Result, type ScopedCapabilityHandle } from "@fuguejs/framework";
+import { dagId, nodeId, ok, runId as runIdOf, type Capability, type ScopedCapabilityHandle } from "@fuguejs/framework";
 import { createCapabilityAuthority, decideAdmitted } from "../capability-authority.js";
 import { createCustodyCipher } from "../custody-cipher.js";
 import { createRunCustodyCell } from "../run-custody-cell.js";
 import type { AgentClientId } from "../../domain/auth.js";
-import {
-  admittedCapabilityOf,
-  brokeredNamespacesOf,
-  classifyCapabilities,
-  classifyCapability,
-  parseCapabilityCatalog,
-} from "../../domain/capability-catalog.js";
-import type {
-  AcquiredCredential,
-  AuditPort,
-  CapabilityAuthorityDeps,
-  EntraIdentityRef,
-  ExpiresInSec,
-  FederatedAssertion,
-  RunCustodyCellOf,
-} from "../../domain/capability-authority-contract.js";
+import { brokeredNamespacesOf } from "../../domain/capability-catalog.js";
+import type { AuditPort, CapabilityAuthorityDeps, EntraIdentityRef, FederatedAssertion, RunCustodyCellOf } from "../../domain/capability-authority-contract.js";
 import type { DynamicsReadHandle, SitesReadHandle, MailSendHandle } from "../../domain/capability-scope.js";
-import { custodyBindingOf, openDelegationWindow, parseCustodySeconds, transitionCustody } from "../../domain/delegated-custody.js";
-import { durationOfMs, epochMsOf } from "../../domain/duration.js";
+import { custodyBindingOf, parseCustodySeconds, transitionCustody } from "../../domain/delegated-custody.js";
+import { epochMsOf } from "../../domain/duration.js";
 import { custodyKeyOf, establishmentOf, readCustody } from "../../domain/port/delegated-custody-store.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
-import { accessOf, boundAuthorityOf } from "../../domain/run-authority.js";
-import type {
-  BoundAuthority,
-  BrokeredRunAuthority,
-  CustodyKeyring,
-  EntraClientId,
-  EntraObjectId,
-  EntraTenantId,
-  RealmSubject,
-  UserDelegatedAuthority,
-} from "../../domain/run-authority-contract.js";
+import { boundAuthorityOf } from "../../domain/run-authority.js";
+import type { BoundAuthority, BrokeredRunAuthority, UserDelegatedAuthority } from "../../domain/run-authority-contract.js";
 import type { TenantId } from "../../domain/tenant-id.js";
 import type { LogPort } from "../../ports.js";
+import {
+  CALENDAR_READ,
+  CATALOG,
+  DYNAMICS_READ,
+  MAIL_SEND,
+  SITES_READ,
+  T0,
+  admittedOf,
+  agentRun,
+  credentialOf,
+  delegatedRun,
+  entraIdentityOf,
+  initiatorOf,
+  unwrap,
+  userAppRun,
+} from "./fixtures/capability-authority-kit.js";
+import { custodyKeyringOf } from "./fixtures/custody-keyring.js";
 
-const T0 = 1_800_000_000_000;
-const TENANT = "5e0d7f8a-9b10-4c21-8d4e-3f6c1a524b7a" as EntraTenantId;
 const ROUTED_TENANT = "tenant-a" as TenantId;
-const MAIL_SEND = "msgraph:mail.send";
-const SITES_READ = "msgraph:sites.read";
-const DYNAMICS_READ = "dynamics:read";
 const DELEGATED = [SITES_READ, DYNAMICS_READ] as const;
+/** The modes the minted capabilities are admitted in: CATALOG's, for the three this property mints. */
 const MODE_OF: Readonly<Record<string, "app" | "delegated">> = { [MAIL_SEND]: "app", [SITES_READ]: "delegated", [DYNAMICS_READ]: "delegated" };
-
-const unwrap = <T, E>(r: Result<T, E>): T => {
-  if (!r.ok) throw new Error(`fixture: expected Ok, got ${JSON.stringify(r.error)}`);
-  return r.value;
-};
-
-const CATALOG = unwrap(
-  parseCapabilityCatalog(Object.fromEntries(Object.entries(MODE_OF).map(([name, authority]) => [name, { authority, resource: name === DYNAMICS_READ ? "dynamics" : "graph" }]))),
-);
 
 const AGENTS = ["fugue-agent-a", "fugue-agent-b"] as AgentClientId[];
 const ENTRA_ID_OF = (agent: AgentClientId): string => `e0e0e0e0-0000-4000-8000-00000000000${AGENTS.indexOf(agent)}`;
-const USERS = ["0a0a0a0a-0000-4000-8000-00000000000a", "0b0b0b0b-0000-4000-8000-00000000000b"] as EntraObjectId[];
+const USERS = ["0a0a0a0a-0000-4000-8000-00000000000a", "0b0b0b0b-0000-4000-8000-00000000000b"];
 
 const identityFor = (agent: AgentClientId): EntraIdentityRef =>
-  ({ model: "agent-id", tenant: TENANT, blueprint: "b1b1b1b1-0000-4000-8000-000000000001" as EntraClientId, identity: ENTRA_ID_OF(agent) as EntraClientId }) as EntraIdentityRef;
-
-const WINDOW = openDelegationWindow(epochMsOf(T0), durationOfMs(86_400_000), unwrap(parseCustodySeconds(3600, 604_800)));
+  entraIdentityOf(ENTRA_ID_OF(agent), { kind: "agent-id", blueprint: "b1b1b1b1-0000-4000-8000-000000000001" });
 
 /** A run as the property generates it; its access is the real admission module's for the capabilities it may require. */
-type RunSpec = { readonly agent: AgentClientId; readonly kind: "agent" | "user-app" | "user-delegated"; readonly user: EntraObjectId };
-
-const accessFor = (names: readonly string[]) =>
-  accessOf(unwrap(classifyCapabilities(CATALOG, names.map((capability) => ({ nodeId: nodeId("n"), capability })))));
+type RunSpec = { readonly agent: AgentClientId; readonly kind: "agent" | "user-app" | "user-delegated"; readonly user: string };
 
 const boundOf = (spec: RunSpec, index: number): BoundAuthority<BrokeredRunAuthority> => {
   const runId = runIdOf(`run-${index}`);
-  const initiator = { realmSub: `realm-${spec.user}` as RealmSubject, entra: { oid: spec.user, tid: TENANT } };
-  const app = accessFor([MAIL_SEND]);
-  const delegating = accessFor([MAIL_SEND, ...DELEGATED]);
-  if (app.kind !== "app" || delegating.kind !== "delegating") throw new Error("fixture: unexpected access");
-  if (spec.kind === "agent") return boundAuthorityOf<BrokeredRunAuthority>({ runId, authority: { kind: "agent", agentClientId: spec.agent, access: app } });
-  if (spec.kind === "user-app") return boundAuthorityOf<BrokeredRunAuthority>({ runId, authority: { kind: "user-app", agentClientId: spec.agent, initiator, access: app } });
-  return boundAuthorityOf<BrokeredRunAuthority>({
-    runId,
-    authority: { kind: "user-delegated", agentClientId: spec.agent, initiator, access: delegating, delegation: WINDOW },
-  });
+  const initiator = initiatorOf(`realm-${spec.user}`, spec.user);
+  if (spec.kind === "agent") return agentRun(runId, spec.agent, [MAIL_SEND]);
+  if (spec.kind === "user-app") return userAppRun(runId, spec.agent, initiator, [MAIL_SEND]);
+  return delegatedRun(runId, spec.agent, initiator, [MAIL_SEND, ...DELEGATED]);
 };
-
-const credentialOf = (token: string): AcquiredCredential =>
-  ({ accessToken: redactSecret(token), expiresInSec: 3600 as ExpiresInSec }) as AcquiredCredential;
 
 const silent: LogPort = { info: () => undefined, warn: () => undefined, error: () => undefined };
 
@@ -209,8 +176,7 @@ describe("capability authority under scheduled interleavings", () => {
 
   it("D1: N delegated capabilities in one run all present the same write-once refresh credential, and custody stays byte-identical", async () => {
     const REFRESH = "sentinel-refresh-credential-9e2b";
-    const keyring = { active: "k1", keys: new Map([["k1", crypto.getRandomValues(new Uint8Array(32))]]) } as unknown as CustodyKeyring;
-    const cipher = createCustodyCipher(keyring);
+    const cipher = createCustodyCipher(custodyKeyringOf());
     await fc.assert(
       fc.asyncProperty(fc.scheduler(), fc.array(fc.constantFrom(...DELEGATED), { minLength: 1, maxLength: 8 }), async (s, capabilities) => {
         const bound = boundOf({ agent: AGENTS[0]!, kind: "user-delegated", user: USERS[0]! }, 0);
@@ -270,25 +236,9 @@ describe("capability authority under scheduled interleavings", () => {
 
 // ── The per-requirement decision: pure, no port, no audit, no logger ─────────
 
-/** A catalog key no narrowed handle serves. */
-const CALENDAR_READ = "msgraph:calendar.read";
 const DECISION_NAMES = [MAIL_SEND, SITES_READ, DYNAMICS_READ, CALENDAR_READ] as const;
-const DECISION_CATALOG = unwrap(
-  parseCapabilityCatalog({
-    [MAIL_SEND]: { authority: "app", resource: "graph" },
-    [SITES_READ]: { authority: "delegated", resource: "graph" },
-    [DYNAMICS_READ]: { authority: "delegated", resource: "dynamics" },
-    [CALENDAR_READ]: { authority: "app", resource: "graph" },
-  }),
-);
 const DARK_LEG = { kind: "unconfigured", why: "absent", keys: ["ENTRA_TENANT_ID"] } as const;
 const ORG_HOST = "acme.crm4.dynamics.com";
-
-const admittedOf = (name: string) => {
-  const cls = classifyCapability(DECISION_CATALOG, name);
-  if (cls.kind !== "brokered") throw new Error(`fixture: ${name} is not a catalog key`);
-  return admittedCapabilityOf(cls.scope);
-};
 
 /** The oracle's audience: Graph for a graph key, the org host for Dynamics, none for Dynamics without one. */
 const audienceOf = (name: string, host: string | undefined): string | undefined =>

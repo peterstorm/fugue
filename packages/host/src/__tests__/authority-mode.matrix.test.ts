@@ -26,7 +26,7 @@
 
 import { describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
-import { dagId, nodeId, ok, runId, type Capability } from "@fuguejs/framework";
+import { dagId, err, nodeId, ok, runId, type Capability } from "@fuguejs/framework";
 import { createCapabilityAuthority } from "../adapters/capability-authority.js";
 import type { AgentClientId } from "../domain/auth.js";
 import { brokeringOf, planAuthorityLegs } from "../domain/authority-legs.js";
@@ -62,6 +62,7 @@ import type {
   BoundAuthority,
   BrokeredRunAuthority,
   EntraClientId,
+  AuthorityChange,
   AuthorityLegs,
   AuthorityMode,
   CapabilityCatalog,
@@ -547,16 +548,17 @@ describe("INV-2 sibling: the drift check reads every current mode through the ow
         const changedModes = Object.keys(raw).filter((name) => authorityOf(after.get(name)!) !== authorityOf(before.get(name)!)).sort();
         const changedResources = Object.keys(raw).filter((name) => resourceOf(after.get(name)!) !== resourceOf(before.get(name)!)).sort();
         expect(field === "authority" ? changedModes : changedResources).toEqual([...flipped].sort());
-        const expected = [
-          ...changedModes.map((capability) => ({ capability, change: "mode-changed" })),
-          ...changedResources.map((capability) => ({
+        const expected: readonly AuthorityChange[] = [
+          ...changedModes.map((capability): AuthorityChange => ({ capability, change: "mode-changed" })),
+          ...changedResources.map((capability): AuthorityChange => ({
             capability,
             change: "resource-changed",
             from: resourceOf(before.get(capability)!),
             to: resourceOf(after.get(capability)!),
           })),
         ];
-        expect(result).toEqual(expected.length === 0 ? { ok: true, value: undefined } : { ok: false, error: { kind: "authority-changed", changes: expected as never } });
+        const [first, ...rest] = expected;
+        expect(result).toEqual(first === undefined ? ok(undefined) : err({ kind: "authority-changed" as const, changes: [first, ...rest] }));
       }),
     );
   });

@@ -184,15 +184,16 @@ const stageExpiringSet = (
  * WATCH the guard keys, abort unless every one still holds its expected
  * value, then stage every SET in one MULTI. A null EXEC means a guard
  * changed under us, so the whole check-and-set retries. Shared by
- * `setIfValue` (one guard, one write), `setIfValues` (many guards, one
- * write) and `setAllIfValues` (many writes); each keeps its own operation
- * label. A command error in the EXEC reply is thrown into `watchGuarded`,
- * which answers it as the port's Err.
+ * `setIfValue` (one guard, one write) and `setAllIfValues` (its general
+ * form); each keeps its own operation label. Both lists are non-empty: a
+ * WATCH of no key is a Redis error, and an EXEC of no write would answer a
+ * commit that wrote nothing. A command error in the EXEC reply is thrown into
+ * `watchGuarded`, which answers it as the port's Err.
  */
 const setIfGuardsHold = (
   client: IoRedis,
-  guards: readonly RedisValueGuard[],
-  writes: readonly RedisGuardedWrite[],
+  guards: readonly [RedisValueGuard, ...RedisValueGuard[]],
+  writes: readonly [RedisGuardedWrite, ...RedisGuardedWrite[]],
 ) => async (): Promise<Result<boolean, HostError>> => {
   for (;;) {
     await client.watch(...guards.map((guard) => guard.key));
@@ -314,7 +315,7 @@ const guardedWriteCommandsOf = (
   connection: IoredisConnection,
 ): Required<Pick<
   RedisPort,
-  "compareAndDelete" | "compareAndExpire" | "setIfValue" | "setIfValues" | "setAllIfValues" | "setNxIfPresent"
+  "compareAndDelete" | "compareAndExpire" | "setIfValue" | "setAllIfValues" | "setNxIfPresent"
 >> => {
   const { client, watchGuarded } = connection;
   return {
@@ -326,11 +327,6 @@ const guardedWriteCommandsOf = (
       watchGuarded(
         `SET-IF-VALUE ${guardKey} -> ${key}`,
         setIfGuardsHold(client, [{ key: guardKey, expectedValue }], [{ key, value, opts }]),
-      ),
-    setIfValues: (guards, key, value, opts) =>
-      watchGuarded(
-        `SET-IF-VALUES ${guards.map((guard) => guard.key).join(",")} -> ${key}`,
-        setIfGuardsHold(client, guards, [{ key, value, opts }]),
       ),
     setAllIfValues: (guards, writes) =>
       watchGuarded(
@@ -509,7 +505,7 @@ export const createIoredisRedisPort = (
 export type RedisClientFactory = (redisUrl: string, options: RedisOptions) => IoRedis;
 
 export const requireHitlRedisPort = (redis: RedisPort): HitlRedisPort => {
-  const missing = (["compareAndExpire", "setIfValue", "setIfValues", "setAllIfValues", "setNxIfPresent"] as const)
+  const missing = (["compareAndExpire", "setIfValue", "setAllIfValues", "setNxIfPresent"] as const)
     .filter((capability) => redis[capability] === undefined);
   if (missing.length > 0) {
     throw new Error(`hitl: Redis transaction capabilities unavailable: ${missing.join(", ")}`);

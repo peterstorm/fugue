@@ -79,8 +79,15 @@ import {
 } from "@fuguejs/framework";
 import type { RegisteredDag } from "../../domain/registry.js";
 import type { HitlRedisPort, LogPort, RedisPort } from "../../ports.js";
-import { createCapturingAuditSink, createInMemoryRedis } from "./support/identity-fakes.js";
+import { auditPayloadTagged, createCapturingAuditSink, createInMemoryRedis, observeRedis, oneShotFault } from "./support/identity-fakes.js";
 import type { AuditCall, IdentityDeployment, InMemoryRedis } from "./support/identity-fakes.js";
+import {
+  approvalChannelShapes,
+  checkpointEnvelopeSchema,
+  refusalSchema,
+  storedDecisionSchema,
+} from "./support/hitl-wire-schemas.js";
+import type { ApprovalRecord, HumanActionKind, StoredDecision } from "./support/hitl-wire-schemas.js";
 import {
   AGENT_CLIENT,
   ENTRA_TENANT,
@@ -92,17 +99,19 @@ import {
 } from "./support/acceptance-world.js";
 import {
   APPROVER,
+  MAIL_SEND,
   OUTSIDER,
+  SITES_READ,
   TEAMS_APPROVER,
   TEAM_A_GROUP,
   actionOnCard,
   awaitReview,
   awaitStatus,
   buildHitlWorld,
+  declaredCapabilities,
   decodeStored,
   eventually,
   initiatorEntraToken,
-  isRecord,
   mentionsRun,
   parseOrFail,
   realmUserRef,
@@ -117,9 +126,6 @@ import type { Exchange, HitlWorld, RealmUser, TeamsUser } from "./support/hitl-w
 const scope = useWorldScope();
 
 // ── Deployment ───────────────────────────────────────────────────────────────
-
-const MAIL_SEND = "msgraph:mail.send";
-const SITES_READ = "msgraph:sites.read";
 
 /** The parsed test catalog (OOS-004): one app and one delegated capability. */
 const TEST_CATALOG = {
@@ -177,7 +183,7 @@ const gatedDag = (id: string, requires: readonly string[]): RegisteredDag => {
         outputSchema: z.unknown(),
         transform: (input: unknown) => ok({ drafted: input }),
       }),
-      requires: requires as never,
+      requires: declaredCapabilities(requires),
     },
     { prompt: "Approve the drafted action?" },
   );
@@ -205,37 +211,9 @@ const acceptanceDags = (): Readonly<Record<RunKind, RegisteredDag>> => ({
 });
 
 // ── Wire shapes, parsed (never cast) ─────────────────────────────────────────
-
-const entraPrincipalSchema = z.object({ oid: z.string(), tid: z.string() }).strict();
-const httpApproverSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("realm-user"), realmSub: z.string(), entra: entraPrincipalSchema }).strict(),
-  z.object({ kind: z.literal("team"), team: z.string() }).strict(),
-  z.object({ kind: z.literal("admin") }).strict(),
-]);
-const teamsApproverSchema = z.object({ kind: z.literal("teams-user"), aadObjectId: z.string() }).strict();
-const humanActionKindSchema = z.enum(["approve", "approve-with-edit", "reject", "reroute"]);
-
-/** ApprovalChannel: the http approvers only on http, a teams-user only on teams with its activity id. */
-const approvalChannelShapes = {
-  http: { channel: z.literal("http"), approver: httpApproverSchema },
-  teams: { channel: z.literal("teams"), approver: teamsApproverSchema, teamsActivityId: z.string().min(1) },
-} as const;
-
-/** The one value the decision key holds (HitlDecision): no shape without its approver. */
-const storedDecisionSchema = z.discriminatedUnion("channel", [
-  z.object({ ...approvalChannelShapes.http, action: z.object({ kind: humanActionKindSchema }).passthrough(), decidedAtMs: z.number().int().nonnegative() }),
-  z.object({ ...approvalChannelShapes.teams, action: z.object({ kind: humanActionKindSchema }).passthrough(), decidedAtMs: z.number().int().nonnegative() }),
-]);
-type StoredDecision = z.infer<typeof storedDecisionSchema>;
-
-const approvalRecordSchema = z.discriminatedUnion("channel", [
-  z.object({ ...approvalChannelShapes.http, nodeId: z.string(), action: humanActionKindSchema, decidedAtMs: z.number().int().nonnegative() }),
-  z.object({ ...approvalChannelShapes.teams, nodeId: z.string(), action: humanActionKindSchema, decidedAtMs: z.number().int().nonnegative() }),
-]);
-type ApprovalRecord = z.infer<typeof approvalRecordSchema>;
-
-/** The checkpoint key's envelope: the framework checkpoint and the run's approvals, written together. */
-const checkpointEnvelopeSchema = z.object({ checkpoint: z.unknown(), approvals: z.array(approvalRecordSchema) });
+// The decision key's, checkpoint envelope's and refusal's shapes are CT-5's
+// shared strict ones (support/hitl-wire-schemas.ts); the audit and response
+// shapes below are this file's own.
 
 const attemptOutcomeSchema = z.enum(["accepted", "duplicate", "not-pending", "unauthorized"]);
 type AttemptOutcome = z.infer<typeof attemptOutcomeSchema>;
@@ -275,7 +253,6 @@ const approveSuccessSchema = z.object({
   ok: z.literal(true),
   data: z.object({ outcome: attemptOutcomeSchema, executesAs: z.unknown() }).passthrough(),
 });
-const refusalSchema = z.object({ ok: z.literal(false), error: z.string(), message: z.string() }).passthrough();
 const reviewBlockSchema = z.object({
   ok: z.literal(true),
   data: z.object({ status: z.literal("suspended"), review: z.object({ nodeId: z.string(), executesAs: z.unknown() }).passthrough() }).passthrough(),
@@ -283,8 +260,6 @@ const reviewBlockSchema = z.object({
 const notificationSchema = z.object({ runId: z.string(), executesAs: z.unknown() }).passthrough();
 
 // ── The decisions approvers submit ───────────────────────────────────────────
-
-type HumanActionKind = z.infer<typeof humanActionKindSchema>;
 
 /** What the stored decision's action must carry: its kind and the fields its approver submitted. */
 type ExpectedAction = { readonly kind: HumanActionKind } & Readonly<Record<string, unknown>>;
@@ -341,13 +316,21 @@ type LostLeaseSnapshot = {
 
 const DECISION_KEYSPACE = `fugue:${TENANT_ID}:hitl:decision:`;
 
+const GuardedWritesSchema = z.array(z.object({ key: z.string() }));
+
+/** Whether a setAllIfValues call's writes (its second argument) write `key`. */
+const writesKey = (writes: unknown, key: string): boolean => {
+  const parsed = GuardedWritesSchema.safeParse(writes);
+  return parsed.success && parsed.data.some((write) => write.key === key);
+};
+
 /**
  * The in-memory Redis behind a recording edge: after every call the decision
  * keyspace is diffed into the history, and one armed fault deletes a run's
- * lease key just before its guarded checkpoint write (setIfValues on the ckpt
- * key), so that write must fail its lease guard.
+ * lease key just before its guarded checkpoint write (setAllIfValues writing
+ * the ckpt key), so that write must fail its lease guard.
  */
-const observeRedis = (storage: InMemoryRedis): ObservedRedis => {
+const observeDecisionsAndLease = (storage: InMemoryRedis): ObservedRedis => {
   const history: DecisionKeyChange[] = [];
   let seen = new Map<string, string>();
   const recordDecisionChanges = (): void => {
@@ -356,43 +339,33 @@ const observeRedis = (storage: InMemoryRedis): ObservedRedis => {
     for (const key of seen.keys()) if (!now.has(key)) history.push({ key, value: null });
     seen = now;
   };
-  let armed: string | undefined;
+  const leaseLoss = oneShotFault<string>();
   let snapshot: LostLeaseSnapshot | undefined;
   const valueAt = (key: string): string | undefined => storage.entries(key).find((e) => e.key === key)?.value;
 
-  const inner = storage.redis;
-  const redis = new Proxy(inner, {
-    get: (target, property, receiver) => {
-      const member: unknown = Reflect.get(target, property, receiver);
-      if (typeof member !== "function") return member;
-      return async (...args: unknown[]) => {
-        const faulted = property === "setIfValues" && armed !== undefined && args[1] === checkpointKey(armed);
-        const runId = armed;
-        const checkpointBefore = faulted && runId !== undefined ? valueAt(checkpointKey(runId)) : undefined;
-        if (faulted && runId !== undefined) {
-          armed = undefined;
-          await inner.del(leaseKey(runId));
-        }
-        const result: unknown = await Reflect.apply(member, target, args);
-        recordDecisionChanges();
-        if (faulted && runId !== undefined) {
-          snapshot = {
-            checkpointBefore,
-            checkpointAfter: valueAt(checkpointKey(runId)),
-            decisionAfter: storage.entries(decisionKeyPrefix(runId)),
-            written: result,
-          };
-        }
-        return result;
-      };
-    },
+  const redis = observeRedis(storage.redis, async (call, proceed) => {
+    const runId = call.method === "setAllIfValues" ? leaseLoss.fire((armed) => writesKey(call.args[1], checkpointKey(armed))) : undefined;
+    if (runId === undefined) {
+      const result = await proceed();
+      recordDecisionChanges();
+      return result;
+    }
+    const checkpointBefore = valueAt(checkpointKey(runId));
+    await storage.redis.del(leaseKey(runId));
+    const result = await proceed();
+    recordDecisionChanges();
+    snapshot = {
+      checkpointBefore,
+      checkpointAfter: valueAt(checkpointKey(runId)),
+      decisionAfter: storage.entries(decisionKeyPrefix(runId)),
+      written: result,
+    };
+    return result;
   });
   return {
     redis,
     decisionHistory: history,
-    loseLeaseAtNextCheckpointWrite: (runId) => {
-      armed = runId;
-    },
+    loseLeaseAtNextCheckpointWrite: leaseLoss.arm,
     lostLeaseSnapshot: () => snapshot,
   };
 };
@@ -440,7 +413,7 @@ const buildWorld = async (): Promise<World> => {
   const dags = acceptanceDags();
   const deployment = deploymentOf(dags);
   const storage = createInMemoryRedis();
-  const redis = observeRedis(storage);
+  const redis = observeDecisionsAndLease(storage);
   const audit = observeAudit(redis.decisionHistory);
   const base = await buildHitlWorld(scope, {
     dags: Object.values(dags),
@@ -498,25 +471,11 @@ const approvalRecordOf = (decision: StoredDecision): ApprovalRecord =>
     ? { channel: "teams", approver: decision.approver, teamsActivityId: decision.teamsActivityId, nodeId: GATE, action: decision.action.kind, decidedAtMs: decision.decidedAtMs }
     : { channel: "http", approver: decision.approver, nodeId: GATE, action: decision.action.kind, decidedAtMs: decision.decidedAtMs };
 
-const HITL_DECISION = "hitl-decision";
-
-/** The structured payload of an audit call tagged hitl-decision, or undefined for any other audit record. */
-const hitlDecisionPayloadOf = (call: AuditCall): unknown => {
-  const objects = call.args.filter(isRecord);
-  const tagged =
-    call.method === HITL_DECISION ||
-    call.method === "hitlDecision" ||
-    call.args.includes(HITL_DECISION) ||
-    objects.some((o) => Object.values(o).includes(HITL_DECISION));
-  if (!tagged) return undefined;
-  return objects.find((o) => "outcome" in o) ?? objects[0] ?? {};
-};
-
 type DecisionAuditEmission = { readonly record: HitlDecisionAudit; readonly decisionChangesBefore: number };
 
 const decisionAudits = (world: World): readonly DecisionAuditEmission[] =>
   world.audit.emissions.flatMap((e) => {
-    const payload = hitlDecisionPayloadOf(e.call);
+    const payload = auditPayloadTagged(e.call, "hitl-decision");
     return payload === undefined
       ? []
       : [{ record: parseOrFail(hitlDecisionAuditSchema, payload, "a hitl-decision audit record"), decisionChangesBefore: e.decisionChangesBefore }];

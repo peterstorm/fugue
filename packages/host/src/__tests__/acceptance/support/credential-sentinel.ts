@@ -58,16 +58,29 @@ export type Needle = { readonly kind: CredentialKind; readonly value: string };
  */
 export type CredentialLedger = {
   readonly sentinels: CredentialSentinels;
+  /**
+   * Record a concrete credential under its kind. Throws (naming kinds, never the
+   * value) on an empty value, whose raw form matches every rendering, and on a
+   * value that is already another kind's sentinel or recorded credential, which
+   * would make a leak report name the wrong kind. Recording a value again under
+   * its own kind is a no-op.
+   */
   readonly record: (kind: CredentialKind, value: string) => void;
   readonly needles: () => readonly Needle[];
 };
 
 export const createCredentialLedger = (sentinels: CredentialSentinels = createCredentialSentinels()): CredentialLedger => {
   const recorded = new Map<string, CredentialKind>();
+  const sentinelKinds = new Map<string, CredentialKind>(CREDENTIAL_KINDS.map((kind) => [sentinels[kind], kind]));
   return {
     sentinels,
     record: (kind, value) => {
-      recorded.set(value, kind);
+      if (value.length === 0) throw new Error(`credential ledger: an empty ${kind} value cannot be scanned for`);
+      const holder = sentinelKinds.get(value) ?? recorded.get(value);
+      if (holder !== undefined && holder !== kind) {
+        throw new Error(`credential ledger: a ${kind} value is already the ${holder} credential`);
+      }
+      if (holder === undefined) recorded.set(value, kind);
     },
     needles: () => [
       ...CREDENTIAL_KINDS.map((kind) => ({ kind, value: sentinels[kind] })),

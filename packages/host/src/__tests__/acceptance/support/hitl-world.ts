@@ -20,9 +20,10 @@
  * Teams clicks enter through handleBotActivity.
  *
  * Only transports, Redis, the queue backend, the Bot Framework token verifier
- * and the clock are fakes. The Entra token endpoint is the tagged one
- * (identity-fakes' entraTokenAnswer), recorded and scriptable per testcase; the
- * Graph transport records the bearer each handle presented.
+ * and the clock are fakes. The Entra token endpoint is identity-fakes' tagged
+ * one (entraTokenAnswer), recorded and scriptable per testcase; the Graph
+ * transport is identity-fakes' too, answering a site read with a site and a
+ * mail send with 202, and records the bearer each handle presented.
  *
  * The wiring and HITL composition modules (and the re-authorization handler)
  * load per world, so while any is missing each testcase fails on its import,
@@ -31,6 +32,7 @@
 
 import { afterEach, expect } from "bun:test";
 import { Hono } from "hono";
+import { match } from "ts-pattern";
 import { z } from "zod";
 import {
   DAG_INPUT,
@@ -40,14 +42,15 @@ import {
   defineDag,
   err,
   gitSha,
+  nodeId as makeNodeId,
   ok,
   runId as makeRunId,
   tryFromJson,
   withHumanReview,
 } from "@fuguejs/framework";
-import type { DagId, FrameworkError, QueueBackend, Result, WorkerHandle } from "@fuguejs/framework";
+import type { Capability, FrameworkError, QueueBackend, Result, WorkerHandle } from "@fuguejs/framework";
 import type { HttpPostResponse } from "../../../adapters/fetch-http-post.js";
-import type { GraphRequest } from "../../../adapters/graph-capability.js";
+import type { GraphRequest, GraphResponse } from "../../../adapters/graph-capability.js";
 import { proxyToWorker } from "../../../supervisor/uds-proxy.js";
 import { createAuthMiddleware } from "../../../http/middleware/auth.js";
 import { createRunDagHandler } from "../../../http/handlers/run-dag.js";
@@ -57,6 +60,7 @@ import { errorResponse } from "../../../http/response.js";
 import { createErrorHandler } from "../../../http/middleware/error-handler.js";
 import type { HostEnv } from "../../../http/env.js";
 import { handleBotActivity } from "../../../hitl/adapters/bot/messages-handler.js";
+import { parseApproverTeams } from "../../../hitl/identity.js";
 import { createBotFrameworkNotifier } from "../../../hitl/adapters/bot/notifier.js";
 import { createRedisConversationStore } from "../../../hitl/adapters/bot/conversation-store.js";
 import { REVIEW_VERB } from "../../../hitl/adapters/bot/card.js";
@@ -67,23 +71,15 @@ import type { RegisteredDag } from "../../../domain/registry.js";
 import type { HostState } from "../../../domain/host-state.js";
 import { initConcurrency } from "../../../domain/concurrency.js";
 import type { ConcurrencyState } from "../../../domain/concurrency.js";
-import { initCircuit } from "../../../domain/circuit-breaker.js";
-import type { CircuitState } from "../../../domain/circuit-breaker.js";
 import { parseHostConfig } from "../../../domain/config.js";
 import type { HostConfig } from "../../../domain/config.js";
 import { createRedisTokenStore } from "../../../adapters/token-store.js";
 import { markTenant } from "../../../domain/tenant.js";
 import type { Tenant } from "../../../domain/tenant.js";
-import { TENANT_HEADER_NAME, verifyTenantHeader } from "../../../domain/tenant-header.js";
 import type { AuthenticatedUser, Team } from "../../../domain/auth.js";
 import { epochMsOf } from "../../../domain/duration.js";
 import type { HitlRedisPort, LogPort, RedisPort, SharedInfra } from "../../../ports.js";
-import type {
-  CapabilityCatalog,
-  ComposeRunAuthorityWiringFn,
-  IdentityTransports,
-  TokenEndpointTransport,
-} from "../../../domain/run-authority-contract.js";
+import type { CapabilityCatalog, ComposeRunAuthorityWiringFn, IdentityTransports } from "../../../domain/run-authority-contract.js";
 import type { RunContinuityWiring } from "../../../domain/delegated-custody-contract.js";
 import {
   createCapturingLogger,
@@ -95,10 +91,10 @@ import {
   createInMemoryRedis,
   createInProcessQueueBackend,
   createInProcessUdsTransport,
+  createIssuedTokens,
   createRecordingBotConnector,
   createRecordingWebhookHttp,
   createSharedInfra,
-  entraTokenAnswer,
   identityDeploymentEnv,
 } from "./identity-fakes.js";
 import type {
@@ -110,33 +106,39 @@ import type {
   IdentityDeployment,
   IdentityTransportFakes,
   InMemoryRedis,
-  IssuedToken,
+  IssuedTokens,
   JwtClaims,
   JwtSigner,
   RecordingBotConnector,
   RecordingWebhookHttp,
 } from "./identity-fakes.js";
 import { capturedSurfaces, createCredentialLedger } from "./credential-sentinel.js";
-import type { CapturedSurfaces, CredentialKind, CredentialLedger } from "./credential-sentinel.js";
+import type { CapturedSurfaces, CredentialLedger } from "./credential-sentinel.js";
+import { isRecord, parseOrFail, unwrap } from "./parse.js";
 import {
-  ALLOWED_CLIENT,
-  BLUEPRINT,
+  ACCEPTANCE_USER,
   DELEGATED_HEADER,
   ENTRA_TENANT,
+  MAIL_SEND,
+  SITES_READ,
+  SOCKET_PATH,
   SUPERVISOR_HMAC_KEY,
   TEAM_A,
   TENANT_ID,
-  USER_OID,
-  USER_SUB,
+  circuitStore,
   createAcceptanceSigners,
-  nowSec,
+  signEntraUserToken,
+  signRealmUserToken,
+  tenantCheckedWorker,
 } from "./acceptance-world.js";
-import type { AcceptanceSigners } from "./acceptance-world.js";
+import type { AcceptanceSigners, EntraUserTokenKind, RealmUserClaims, RealmUserTokenKind } from "./acceptance-world.js";
+
+export { isRecord, parseOrFail, unwrap } from "./parse.js";
+export { MAIL_SEND, SITES_READ } from "./acceptance-world.js";
+export { issuedOfKind } from "./identity-fakes.js";
 
 // ── The deployment's edges ───────────────────────────────────────────────────
 
-const SOCKET_PATH = "/run/fugue/acme.sock";
-const FRONTEND_CLIENT = "leaddesk-frontend";
 const BASE_URL = "https://fugue.acceptance.test";
 
 const BOT_TOKEN = "bot-framework-acceptance-token";
@@ -157,11 +159,11 @@ export const hitlSigners = (): Promise<AcceptanceSigners> => (signerSet ??= crea
 
 // ── People ───────────────────────────────────────────────────────────────────
 
-export type RealmUser = { readonly sub: string; readonly oid: string; readonly teams: readonly string[] };
+export type RealmUser = RealmUserClaims;
 export type TeamsUser = { readonly aadObjectId: string; readonly name: string };
 
 /** The submitting user: team-a, the realm and Entra identity every run is initiated by. */
-export const INITIATOR: RealmUser = { sub: USER_SUB, oid: USER_OID, teams: ["team-a"] };
+export const INITIATOR: RealmUser = ACCEPTANCE_USER;
 export const APPROVER: RealmUser = { sub: "realm-approver-4b21", oid: "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f", teams: ["team-a"] };
 /** A realm user of team-b only: canAccessDag refuses them every team-a run. */
 export const OUTSIDER: RealmUser = { sub: "realm-outsider-e5a8", oid: "4e5f6a7b-8c9d-4e0f-9a1b-3c4d5e6f7a8b", teams: ["team-b"] };
@@ -180,16 +182,6 @@ export const HITL_KEYSPACE = `fugue:${TENANT_ID}:hitl:`;
 
 // ── Wire shapes, parsed (never cast) ─────────────────────────────────────────
 
-export const isRecord = (v: unknown): v is Readonly<Record<string, unknown>> => typeof v === "object" && v !== null && !Array.isArray(v);
-
-export const parseOrFail = <T>(schema: z.ZodType<T>, raw: unknown, what: string): T => {
-  const parsed = schema.safeParse(raw);
-  if (!parsed.success) {
-    throw new Error(`${what} does not have the decided shape: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}\n${JSON.stringify(raw)}`);
-  }
-  return parsed.data;
-};
-
 /**
  * A stored HITL value (run record, checkpoint, decision) decoded exactly as the
  * production adapters decode it: framework fromJson, with no fallback. A value
@@ -199,11 +191,6 @@ export const decodeStored = (raw: string): unknown => {
   const decoded = tryFromJson(raw);
   if (!decoded.ok) throw new Error(`a stored value the production decoder (fromJson) rejects: ${decoded.error.message}`);
   return decoded.value;
-};
-
-export const unwrap = <T, E>(r: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: E }, what: string): T => {
-  if (!r.ok) throw new Error(`${what}: ${JSON.stringify(r.error)}`);
-  return r.value;
 };
 
 const jsonObjectSchema = z.record(z.string(), z.unknown());
@@ -221,9 +208,6 @@ export const startedRunId = (started: Exchange): string => {
 };
 
 // ── The CT-3 catalog and DAGs: real framework nodes calling the narrowed handles ──
-
-export const MAIL_SEND = "msgraph:mail.send";
-export const SITES_READ = "msgraph:sites.read";
 
 /** The parsed CT-3 catalog (OOS-004): one app and one delegated capability. */
 export const CONTINUITY_CATALOG = {
@@ -256,21 +240,34 @@ const callHandle = async (ctx: unknown, capability: string, nodeId: string): Pro
     const readSite = handle.readSite as (id: string) => Promise<Result<unknown, FrameworkError>>;
     return readSite(SITE_ID);
   }
-  return err({ kind: "validation", nodeId: nodeId as never, message: `no ${capability} handle on the node context` });
+  return err({ kind: "validation", nodeId: makeNodeId(nodeId), message: `no ${capability} handle on the node context` });
 };
 
-/** A fetch node that counts its runs, runs its hook (if any), then calls each required capability's handle. */
-export const capabilityNode = (observe: NodeObservation, id: string, requires: readonly string[]) =>
+/**
+ * Requirement names as the framework's Capability. The registry is open and
+ * keyed by string (ADR-0051), and the acceptance DAGs declare names outside
+ * the host's code catalog on purpose (a crm operation, a passed-through
+ * capability), so the names are widened here, once, instead of at each node.
+ */
+export const declaredCapabilities = (names: readonly string[]): readonly Capability[] => names as readonly Capability[];
+
+/**
+ * A fetch node declaring `requires` that counts its runs, runs its hook (if
+ * any), then calls the narrowed handle of each capability in `calls` (every
+ * requirement unless given): a requirement it declares but does not call is
+ * acquired at dispatch and passed through unused.
+ */
+export const capabilityNode = (observe: NodeObservation, id: string, requires: readonly string[], calls: readonly string[] = requires) =>
   createFetchNode({
     id,
     inputSchema: z.unknown(),
     outputSchema: z.unknown(),
-    requires: requires as never,
+    requires: declaredCapabilities(requires),
     fetch: async (_input: unknown, ctx: unknown) => {
       observe.nodeRuns.set(id, (observe.nodeRuns.get(id) ?? 0) + 1);
       const hooked = await observe.hooks.get(id)?.();
       if (hooked !== undefined) return err(hooked);
-      for (const capability of requires) {
+      for (const capability of calls) {
         const used = await callHandle(ctx, capability, id);
         if (!used.ok) return used;
       }
@@ -334,25 +331,54 @@ const INVALID_GRANT: HttpPostResponse = {
 /** Refuse every refresh redeem (Entra's invalid_grant); every other request takes the default answer. */
 export const refuseRefresh: Responder = (r) => (r.form.grant_type === "refresh_token" ? INVALID_GRANT : undefined);
 
-/** Records every request and answers by the test's responder first, else by the fake. */
-const instrumented = (inner: TokenEndpointTransport, calls: CapturedFormPost[], responder: () => Responder | undefined): TokenEndpointTransport => ({
-  post: async (url, body) => {
-    const request: CapturedFormPost = { url, form: Object.fromEntries(new URLSearchParams(body)) };
-    calls.push(request);
-    return responder()?.(request) ?? (await inner.post(url, body));
-  },
-});
+/** One Graph request a handle made, as the Graph transport captured it: its method, URL and the bearer it presented. */
+export type GraphCall = GraphRequest;
 
-/** One Graph request a handle made, with the bearer it presented. */
-export type GraphCall = { readonly method: string; readonly url: string; readonly bearer: string };
+/** How Graph answers the CT-3 handles: a GET reads a site, a POST sends mail. */
+const siteAndMailAnswer = (req: GraphRequest): GraphResponse =>
+  req.method === "GET" ? { status: 200, json: { displayName: "Acme site" } } : { status: 202, json: {} };
 
-/** The Graph transport: records each request's bearer; a GET reads a site, a POST sends mail. */
-const recordingGraph = (graph: GraphCall[]): IdentityTransports["graph"] => ({
-  request: async (req: GraphRequest) => {
-    graph.push({ method: req.method, url: req.url, bearer: req.bearer });
-    return req.method === "GET" ? { status: 200, json: { displayName: "Acme site" } } : { status: 202, json: {} };
-  },
-});
+// ── Park causes: what makes the delegated credential unavailable after resume ──
+
+/** AS-034, FR-017: the three causes a run's delegated credential is unavailable when a node next needs it. */
+export type ParkCause = "refused" | "custody-absent" | "custody-expired";
+
+/**
+ * The lever inducing one park cause on a world's own fake edges. refused:
+ * Entra refuses every refresh redeem. custody-absent: the custody record of
+ * `runId`, or of every run, is deleted. custody-expired: the clock moves one
+ * second past the custody cap from now, so every custody record established
+ * before it is past its cap.
+ */
+export type ParkLever =
+  | { readonly cause: "refused" }
+  | { readonly cause: "custody-absent"; readonly of: { readonly runId: string } | "every-run" }
+  | { readonly cause: "custody-expired"; readonly clock: ClockControl; readonly custodyMaxSec: number };
+
+/** Undo the lever's scripted answer, so later requests take the default answer again. */
+export type DisarmPark = () => void;
+
+const NOTHING_TO_DISARM: DisarmPark = () => undefined;
+
+/** Pull the lever on the world; resolves to its disarm once the cause is in place. */
+export const induceParkCause = async (world: Pick<HitlWorld, "respond" | "storage">, lever: ParkLever): Promise<DisarmPark> =>
+  match(lever)
+    .with({ cause: "refused" }, (): DisarmPark => {
+      world.respond.entra = refuseRefresh;
+      return () => {
+        world.respond.entra = undefined;
+      };
+    })
+    .with({ cause: "custody-absent" }, async ({ of }): Promise<DisarmPark> => {
+      const keys = of === "every-run" ? world.storage.entries(CUSTODY_KEYSPACE).map((e) => e.key) : [custodyKeyOf(of.runId)];
+      for (const key of keys) unwrap(await world.storage.redis.del(key), "custody delete");
+      return NOTHING_TO_DISARM;
+    })
+    .with({ cause: "custody-expired" }, ({ clock, custodyMaxSec }): DisarmPark => {
+      clock.advance((custodyMaxSec + 1) * 1000);
+      return NOTHING_TO_DISARM;
+    })
+    .exhaustive();
 
 // ── Edge decorations: held queue, fan-out notifier ───────────────────────────
 
@@ -458,7 +484,7 @@ type RunsRouteHandler = (deps: RunsDeps) => ReturnType<typeof createGetRunHandle
 type CompositionSeams = {
   readonly composeRunAuthorityWiring: ComposeRunAuthorityWiringFn;
   readonly composeHitlRunService: ComposeHitlRunService;
-  readonly createRunContextFactory: (config: HostConfig, sharedInfra: SharedInfra, routedTenant: typeof TENANT_ID) => RunDagDeps["createContext"];
+  readonly createRunContextFactory: (sharedInfra: SharedInfra, routedTenant: typeof TENANT_ID) => RunDagDeps["createContext"];
   readonly createDagExecutor: (config: HostConfig) => RunDagDeps["executeDag"];
 };
 
@@ -490,52 +516,7 @@ const syncPathUnreached = (): Pick<RunDagDeps, "createContext" | "executeDag"> =
   return { createContext: unreached, executeDag: unreached } as unknown as Pick<RunDagDeps, "createContext" | "executeDag">;
 };
 
-const circuitStore = (): RunDagDeps["circuit"] => {
-  const circuits = new Map<DagId, CircuitState>();
-  return {
-    get: (id: DagId) => circuits.get(id) ?? initCircuit(Date.now()),
-    set: (id: DagId, s: CircuitState) => {
-      circuits.set(id, s);
-    },
-  };
-};
-
-/** The worker's fail-closed tenant-header check (host.ts), in front of the app. */
-const tenantCheckedWorker = (app: Hono<HostEnv>) => (req: Request): Response | Promise<Response> => {
-  const outcome = verifyTenantHeader(SUPERVISOR_HMAC_KEY, TENANT_ID, req.headers.get(TENANT_HEADER_NAME) ?? undefined);
-  if (outcome.kind === "ok") return app.fetch(req);
-  return new Response(JSON.stringify({ error: "tenant principal verification failed", reason: outcome.kind }), { status: 401 });
-};
-
 // ── Tokens ───────────────────────────────────────────────────────────────────
-
-/** An Entra user token for the deployment's blueprint (the initiator's unless `claims` say otherwise), recorded under `kind`. */
-const signEntraUserToken = async (
-  signer: JwtSigner,
-  deployment: IdentityDeployment,
-  ledger: CredentialLedger,
-  kind: CredentialKind,
-  claims: JwtClaims = {},
-): Promise<string> => {
-  const merged: Record<string, unknown> = {
-    iss: `https://login.microsoftonline.com/${ENTRA_TENANT}/v2.0`,
-    tid: ENTRA_TENANT,
-    aud: BLUEPRINT,
-    azp: ALLOWED_CLIENT,
-    oid: USER_OID,
-    sub: "entra-pairwise-subject",
-    scp: `User.Read ${deployment.delegation?.scope ?? ""}`,
-    ver: "2.0",
-    iat: nowSec(),
-    nbf: nowSec() - 30,
-    exp: nowSec() + 3600,
-    jti: ledger.sentinels[kind],
-    ...claims,
-  };
-  const token = await signer.sign(Object.fromEntries(Object.entries(merged).filter(([, v]) => v !== undefined)));
-  ledger.record(kind, token);
-  return token;
-};
 
 /**
  * The initiator's delegated presentation for a delegated run: the
@@ -545,27 +526,19 @@ const signEntraUserToken = async (
  * it as that header, exactly as a delegated-continuation caller does.
  */
 export const initiatorEntraToken = async (deployment: IdentityDeployment, ledger: CredentialLedger): Promise<string> =>
-  `Bearer ${await signEntraUserToken((await hitlSigners()).entra, deployment, ledger, "entra-user-token")}`;
+  `Bearer ${await signEntraUserToken({
+    signer: (await hitlSigners()).entra,
+    ledger,
+    kind: "entra-user-token",
+    delegatedScope: deployment.delegation?.scope,
+  })}`;
 
-/** A realm user token for `user`, its jti the `kind` sentinel, recorded in the ledger. */
+/** A realm user token from the deployment's realm for `user`, recorded in the ledger under `kind`. */
 const realmUserTokens = (deployment: IdentityDeployment, ledger: CredentialLedger, signer: JwtSigner) =>
-  async (user: RealmUser, kind: CredentialKind = "realm-user-token"): Promise<string> => {
+  async (user: RealmUser, kind: RealmUserTokenKind = "realm-user-token"): Promise<string> => {
     const realm = deployment.realm;
     if (realm === undefined) throw new Error("the HITL world's deployment is not brokered: no realm user token exists");
-    const token = await signer.sign({
-      iss: realm.issuer,
-      aud: [realm.audience],
-      azp: FRONTEND_CLIENT,
-      sub: user.sub,
-      teams: user.teams,
-      entra_oid: user.oid,
-      entra_tid: ENTRA_TENANT,
-      iat: nowSec(),
-      exp: nowSec() + 300,
-      jti: ledger.sentinels[kind],
-    });
-    ledger.record(kind, token);
-    return token;
+    return signRealmUserToken({ signer, ledger, kind, user, realm });
   };
 
 // ── World scope: worlds closed and the clock restored after each testcase ────
@@ -579,14 +552,38 @@ export type WorldScope = {
   readonly controlClock: () => ClockAt;
 };
 
+type Closable = { readonly close: () => Promise<void> };
+
+/**
+ * A testcase's teardown: close every world, each even when an earlier close
+ * rejected, then restore the clock whatever happened; rethrow the first close
+ * failure, so it is reported and no later testcase inherits a frozen clock or a
+ * live queue worker.
+ */
+export const closeWorldsAndRestoreClock = async (worlds: readonly Closable[], clock: Pick<ClockControl, "restore"> | undefined): Promise<void> => {
+  const failures: unknown[] = [];
+  try {
+    for (const world of worlds) {
+      try {
+        await world.close();
+      } catch (e) {
+        failures.push(e);
+      }
+    }
+  } finally {
+    clock?.restore();
+  }
+  if (failures.length > 0) throw failures[0];
+};
+
 /** Registers the afterEach that closes every tracked world and restores the clock; call once, at a test file's top level. */
 export const useWorldScope = (): WorldScope => {
-  const open: { readonly close: () => Promise<void> }[] = [];
+  const open: Closable[] = [];
   let clock: ClockControl | undefined;
   afterEach(async () => {
-    for (const world of open.splice(0)) await world.close();
-    clock?.restore();
+    const restoring = clock;
     clock = undefined;
+    await closeWorldsAndRestoreClock(open.splice(0), restoring);
   });
   return {
     track: (world) => {
@@ -620,7 +617,7 @@ export type HitlWorldOptions = {
   /** The Redis port every adapter is given: `storage.redis`, or a decoration of it. */
   readonly redis?: RedisPort & HitlRedisPort;
   readonly ledger?: CredentialLedger;
-  readonly issued?: Map<string, IssuedToken>;
+  readonly issued?: IssuedTokens;
   /** composed: createRunContextFactory and createDagExecutor; unreached: a world that only runs HITL DAGs. */
   readonly syncPath: "composed" | "unreached";
   /** Mount POST /runs/:runId/delegation (createReauthorizeRunHandler). */
@@ -638,7 +635,7 @@ export type HitlWorld = {
   readonly deployment: IdentityDeployment;
   readonly signers: AcceptanceSigners;
   readonly ledger: CredentialLedger;
-  readonly issued: Map<string, IssuedToken>;
+  readonly issued: IssuedTokens;
   readonly fakes: IdentityTransportFakes;
   readonly storage: InMemoryRedis;
   readonly logger: CapturingLogger;
@@ -655,9 +652,9 @@ export type HitlWorld = {
   readonly respond: { entra?: Responder };
   readonly graph: readonly GraphCall[];
   readonly responses: readonly Exchange[];
-  readonly realmToken: (user: RealmUser, kind?: CredentialKind) => Promise<string>;
+  readonly realmToken: (user: RealmUser, kind?: RealmUserTokenKind) => Promise<string>;
   /** An Entra user token for the blueprint, the initiator's unless `claims` override, recorded under `kind`. */
-  readonly entraToken: (kind: CredentialKind, claims?: JwtClaims, signer?: JwtSigner) => Promise<string>;
+  readonly entraToken: (kind: EntraUserTokenKind, claims?: JwtClaims, signer?: JwtSigner) => Promise<string>;
   /** POST /dags/:id/run as the initiator, with `delegated` as the X-Fugue-Delegated-Authorization value, verbatim. */
   readonly startRun: (dagId: string, delegated?: string) => Promise<Exchange>;
   readonly getRun: (runId: string, as?: RealmUser) => Promise<Exchange>;
@@ -671,8 +668,6 @@ export type HitlWorld = {
 
 /** The fakes and capturing edges one world is assembled over. */
 type WorldEdges = Pick<HitlWorld, "config" | "env" | "ledger" | "issued" | "fakes" | "storage" | "logger" | "tracer" | "calls" | "respond" | "graph"> & {
-  readonly calls: { readonly entra: CapturedFormPost[] };
-  readonly graph: GraphCall[];
   readonly transports: IdentityTransports;
   readonly redis: RedisPort & HitlRedisPort;
 };
@@ -680,31 +675,27 @@ type WorldEdges = Pick<HitlWorld, "config" | "env" | "ledger" | "issued" | "fake
 const worldEdges = (options: HitlWorldOptions, signers: AcceptanceSigners): WorldEdges => {
   const env = { ...identityDeploymentEnv(options.deployment), ...options.env };
   const ledger = options.ledger ?? createCredentialLedger();
-  const issued = options.issued ?? new Map<string, IssuedToken>();
+  const respond: HitlWorld["respond"] = {};
   const fakes = createIdentityTransports({
     ledger,
     realm: { issuer: options.deployment.realm?.issuer ?? "", signer: signers.realm },
     entra: { tenants: [ENTRA_TENANT], signer: signers.entra },
-    script: { entraToken: entraTokenAnswer(ledger, issued) },
+    issued: options.issued ?? createIssuedTokens(),
+    graphAnswer: siteAndMailAnswer,
+    // The testcase's script, read on every request; undefined takes the endpoint's own answer.
+    script: { entraToken: (request) => respond.entra?.(request) },
   });
-  const calls = { entra: [] as CapturedFormPost[] };
-  const respond: HitlWorld["respond"] = {};
-  const graph: GraphCall[] = [];
   const storage = options.storage ?? createInMemoryRedis();
   return {
     config: unwrap(parseHostConfig(env), "host config"),
     env,
     ledger,
-    issued,
+    issued: fakes.issued,
     fakes,
-    calls,
+    calls: { entra: fakes.requests.entraToken },
     respond,
-    graph,
-    transports: {
-      ...fakes.transports,
-      entraToken: instrumented(fakes.transports.entraToken, calls.entra, () => respond.entra),
-      graph: recordingGraph(graph),
-    },
+    graph: fakes.requests.graph,
+    transports: fakes.transports,
     storage,
     redis: options.redis ?? storage.redis,
     logger: createCapturingLogger(),
@@ -773,7 +764,7 @@ const routeDepsOf = (seams: CompositionSeams, options: HitlWorldOptions, edges: 
     admitRunAuthority: run.wiring.admitRunAuthority,
     runAuthority: run.wiring.lifecycle,
     ...(options.syncPath === "composed"
-      ? { createContext: seams.createRunContextFactory(edges.config, run.sharedInfra, TENANT_ID), executeDag: seams.createDagExecutor(edges.config) }
+      ? { createContext: seams.createRunContextFactory(run.sharedInfra, TENANT_ID), executeDag: seams.createDagExecutor(edges.config) }
       : syncPathUnreached()),
     getConcurrency: () => concurrency,
     setConcurrency: (next: ConcurrencyState) => {
@@ -839,7 +830,7 @@ type RouteRequests = Pick<HitlWorld, "startRun" | "getRun" | "approve" | "reauth
 
 /** The start, status, approve and re-authorization routes, each authenticated by a fresh realm user token. */
 const routeRequests = (forward: (inbound: Request) => Promise<Exchange>, realmToken: HitlWorld["realmToken"]): RouteRequests => {
-  const authorized = async (as: RealmUser, kind?: CredentialKind): Promise<Record<string, string>> => ({
+  const authorized = async (as: RealmUser, kind?: RealmUserTokenKind): Promise<Record<string, string>> => ({
     "Content-Type": "application/json",
     Authorization: `Bearer ${await realmToken(as, kind)}`,
   });
@@ -868,7 +859,8 @@ const teamsChannel = async (edges: WorldEdges, run: ComposedRunPath): Promise<Hi
     verify: createFakeVerifyBotToken(BOT_TOKEN),
     hitl: run.service,
     conversations: run.conversations,
-    approverTeams: edges.config.HITL_APPROVER_TEAMS,
+    // Parsed once, as host.ts's composition root parses it.
+    approverTeams: parseApproverTeams(edges.config.HITL_APPROVER_TEAMS).approvers,
     teamChannels: edges.config.HITL_TEAM_CHANNELS,
     logger: edges.logger,
   } as unknown as Parameters<typeof handleBotActivity>[0];
@@ -921,7 +913,7 @@ export const buildHitlWorld = async (scope: WorldScope, options: HitlWorldOption
     service: run.service,
     responses,
     realmToken,
-    entraToken: (kind, claims, signer = signers.entra) => signEntraUserToken(signer, deployment, ledger, kind, claims),
+    entraToken: (kind, claims, signer = signers.entra) => signEntraUserToken({ signer, ledger, kind, claims, delegatedScope: deployment.delegation?.scope }),
     ...routeRequests(forward, realmToken),
     clickInTeams,
     close: async () => {
@@ -1010,9 +1002,6 @@ export const storedRunRecord = (world: Pick<HitlWorld, "storage">, runId: string
   if (stored === undefined) throw new Error(`no run record is stored for ${runId}`);
   return decodeStored(stored.value);
 };
-
-export const issuedOfKind = (world: Pick<HitlWorld, "issued">, kind: CredentialKind): readonly IssuedToken[] =>
-  [...world.issued.values()].filter((t) => t.kind === kind);
 
 export const onBehalfOfExchanges = (world: Pick<HitlWorld, "calls">): readonly CapturedFormPost[] =>
   world.calls.entra.filter((r) => r.form.requested_token_use === "on_behalf_of");

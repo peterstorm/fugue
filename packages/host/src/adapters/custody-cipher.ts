@@ -70,6 +70,10 @@ export const createCustodyCipher = (keyring: CustodyKeyring): CustodyCipher => {
     ]),
   );
   const activeKey = keys.get(keyring.active);
+  // Unreachable for a parsed keyring: parseCustodyKeyring (domain/custody-keyring.ts)
+  // proves the active kid is one of the keys and freezes the keyring so it stays one.
+  // CT-1 declares CustodyKeyring without that proof in its type, so the lookup is still
+  // typed as able to miss; a hand-forged keyring is the only way to reach this.
   if (activeKey === undefined) {
     throw new Error(`createCustodyCipher: the active kid "${keyring.active}" is not in the keyring`);
   }

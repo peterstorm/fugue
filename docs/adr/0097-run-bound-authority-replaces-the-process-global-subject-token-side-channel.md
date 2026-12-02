@@ -1,7 +1,7 @@
 # ADR-0097: Run-bound authority replaces the process-global subject-token side channel
 
 ## Status
-Accepted (2026-12-02)
+Accepted (2026-12-02). Partially supersedes [ADR-0053](0053-per-invocation-capability-axis.md) and [ADR-0054](0054-capability-broker-port-passthrough.md): the host broker they describe is replaced by the run-bound broker below.
 
 ## Context
 

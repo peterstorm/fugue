@@ -153,6 +153,36 @@ describe("capability-manager", () => {
         expect(result.value).toEqual([]);
       }
     });
+
+    // The connect order exactly: every dependency before its dependents, and
+    // otherwise the order the handles were given in.
+    const dependent = (name: string, ...dependsOn: readonly string[]): CapabilityHandle =>
+      makeHandle(name, dependsOn.length === 0 ? {} : { dependsOn: dependsOn.map((dep) => dep as Capability) });
+
+    it("orders every dependency before its dependents, keeping the given order otherwise", () => {
+      const result = topoSortHandles([dependent("cache", "http", "clock"), dependent("budget"), dependent("clock", "http"), dependent("http")]);
+      expect(result.ok && result.value.map((h) => h.name)).toEqual(["http", "clock", "cache", "budget"]);
+    });
+
+    it("refuses a dependency cycle, naming the capability that closes it", () => {
+      expect(topoSortHandles([dependent("llm", "cache"), dependent("cache", "clock"), dependent("clock", "llm")])).toEqual(
+        err({
+          kind: "internal-invariant-violated",
+          message: "Capability dependency cycle detected involving 'llm'",
+          context: { capability: "llm" },
+        }),
+      );
+    });
+
+    it("refuses a dependsOn naming no registered handle, with the exact error", () => {
+      expect(topoSortHandles([dependent("cache", "http")])).toEqual(
+        err({
+          kind: "internal-invariant-violated",
+          message: "Capability 'cache' depends on 'http', but no 'http' handle is registered",
+          context: { capability: "cache", missingDependency: "http" },
+        }),
+      );
+    });
   });
 
   describe("connectAll", () => {

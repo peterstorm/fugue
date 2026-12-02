@@ -16,46 +16,45 @@
  *   - every mint leg wired, for each EntraDirectory model (app-registration
  *     and agent-id): an un-granted scope is refused at the local gate with
  *     zero egress (FR-012), and a granted one reaches the injected realm token
- *     transport at the leg's own token URL, never the global fetch.
+ *     transport at the leg's own token URL, never the global fetch; a realm
+ *     answering a federated assertion carries the mint on to the injected
+ *     Entra token transport at the tenant's v2.0 token URL, and no call
+ *     leaves through anything but the injected edges.
  *   - an empty scope policy is warned once; secrets never reach a boot log.
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { z } from "zod";
-import { createFetchNode, DAG_INPUT, defineDagFromArray, err, nodeId, ok } from "@fuguejs/framework";
-import type { CapabilityHandle, DagId } from "@fuguejs/framework";
-import { createHost, type HostInstance } from "../host.js";
+import { err, nodeId } from "@fuguejs/framework";
+import type { AuthorityUnavailableCause, CapabilityHandle } from "@fuguejs/framework";
 import type { MailSendHandle } from "../domain/capability-scope.js";
-import type { DagRegistration } from "../domain/dag-registration.js";
-import type { IdentityTransports } from "../domain/run-authority-contract.js";
-import type { BulkLoadResult, LoadResult, ModuleLoaderPort } from "../ports.js";
-import { fakeGit, fakeInfra, fakeRedis, makeConfig, mkTenant, testLogger } from "./fixtures/host-boot-fakes.js";
+import type { IdentityTransports, TokenEndpointTransport } from "../domain/run-authority-contract.js";
+import {
+  bootHarness,
+  hostOf,
+  MAIL_AGENT as MAIL,
+  MAIL_CAPABILITY,
+  MAIL_DAG,
+  MAIL_INPUT,
+  mailDagLoader,
+  postAsAdmin,
+  warningsOf,
+} from "./fixtures/boot-harness.js";
 
-let host: HostInstance | undefined;
-let socketPath: string | undefined;
-
-afterEach(async () => {
-  if (host !== undefined) await host.shutdown();
-  host = undefined;
-  if (socketPath !== undefined && existsSync(socketPath)) rmSync(socketPath, { force: true });
-  socketPath = undefined;
-});
+const harness = bootHarness("fugue-run-authority");
+afterEach(harness.teardown);
 
 const ISSUER = "https://kc.example.test/realms/fugue-platform";
 const TOKEN_URL = `${ISSUER}/protocol/openid-connect/token`;
 const TENANT = "0f8fad5b-d9cb-469f-a165-70867728950e";
+/** The tenant's Entra v2.0 token endpoint: the only URL the Entra hop may reach. */
+const ENTRA_TOKEN_URL = `https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`;
 const BLUEPRINT = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
 const MAIL_ENTRA = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
-const MAIL = "fugue-agent-mail";
-const MAIL_DAG = "mail-dag";
 const SECRET = "sekret-value";
 
 const MAPPED = { AGENT_CLIENT_MAP: JSON.stringify({ [MAIL_DAG]: MAIL }) };
-const GRANTED = { AGENT_CLIENT_SCOPES: JSON.stringify({ [MAIL]: ["msgraph:mail.send"] }) };
-const UNGRANTED = { AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-other": ["msgraph:mail.send"] }) };
+const GRANTED = { AGENT_CLIENT_SCOPES: JSON.stringify({ [MAIL]: [MAIL_CAPABILITY] }) };
+const UNGRANTED = { AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-other": [MAIL_CAPABILITY] }) };
 const KEYCLOAK = { KEYCLOAK_AGENT_CLIENT_CREDENTIALS: JSON.stringify({ [MAIL]: { clientId: MAIL, clientSecret: SECRET } }) };
 
 /** The two EntraDirectory models, each a complete Entra leg for the mail agent. */
@@ -75,20 +74,49 @@ const DIRECTORIES = [
   },
 ] as const;
 
-/** Every identity edge, recording each call; a token endpoint refuses, so no mint ever succeeds here. */
-const recordingTransports = () => {
+type TokenAnswer = Awaited<ReturnType<TokenEndpointTransport["post"]>>;
+
+/** A token endpoint refusing the client: no credential is ever issued. */
+const REFUSED: TokenAnswer = { status: 400, json: { error: "invalid_client" } };
+
+const base64url = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString("base64url");
+
+/**
+ * The realm's answer to the mail agent's mint: an assertion granting the Entra
+ * exchange audience and scope and the mail capability, so the host proceeds to
+ * the Entra hop. Its header and signature are opaque (Entra verifies them).
+ */
+const FEDERATED_ASSERTION: TokenAnswer = {
+  status: 200,
+  json: {
+    access_token: [
+      base64url({ alg: "RS256", typ: "JWT" }),
+      base64url({ aud: "api://AzureADTokenExchange", scope: `entra-exchange ${MAIL_CAPABILITY}` }),
+      "c2lnbmF0dXJl",
+    ].join("."),
+    token_type: "Bearer",
+    expires_in: 300,
+  },
+};
+
+/**
+ * Every identity edge, recording each call. The realm answers the given answer
+ * (a refusal unless told otherwise); Entra always refuses, so no mint ever
+ * succeeds here.
+ */
+const recordingTransports = (realmAnswer: TokenAnswer) => {
   const calls: { readonly edge: string; readonly url: string }[] = [];
   const transports: IdentityTransports = {
     realmToken: {
       post: async (url) => {
         calls.push({ edge: "realmToken", url });
-        return { status: 400, json: { error: "invalid_client" } };
+        return realmAnswer;
       },
     },
     entraToken: {
       post: async (url) => {
         calls.push({ edge: "entraToken", url });
-        return { status: 400, json: { error: "invalid_client" } };
+        return REFUSED;
       },
     },
     entraJwks: async (url) => {
@@ -103,35 +131,6 @@ const recordingTransports = () => {
     },
   };
   return { transports, calls };
-};
-
-/** One registered DAG whose only node requires `msgraph:mail.send`, counting its executions. */
-const mailDagLoader = () => {
-  let executions = 0;
-  const node = createFetchNode({
-    id: "send" as never,
-    inputSchema: z.object({ query: z.string() }),
-    outputSchema: z.object({ sent: z.boolean() }),
-    requires: ["msgraph:mail.send"] as never,
-    fetch: async () => {
-      executions += 1;
-      return ok({ sent: true });
-    },
-  });
-  const dag = defineDagFromArray({ id: MAIL_DAG, nodes: [node], edges: [{ from: DAG_INPUT, to: "send" }], outputNodeId: "send" });
-  const registration: DagRegistration = {
-    dag,
-    inputSchema: z.object({ query: z.string() }),
-    config: { timeoutMs: 5_000, maxConcurrent: 2 },
-    meta: { description: "mail", version: "1.0.0" },
-  };
-  const loaded: LoadResult = { id: dag.id as DagId, registration, modulePath: `/tmp/test-dags/dags/eng/${MAIL_DAG}/dag.ts`, prompts: new Map(), team: "eng" };
-  const loader: ModuleLoaderPort = {
-    loadDagModule: async () => ok(loaded),
-    discoverDagPaths: async () => ok([loaded.modulePath]),
-    loadAll: async (): Promise<BulkLoadResult> => ({ loaded: [loaded], errors: [] }),
-  };
-  return { loader, executions: () => executions };
 };
 
 /**
@@ -149,44 +148,39 @@ const STATIC_MAIL_HANDLE: CapabilityHandle<"msgraph:mail.send"> = {
 };
 const STATIC_MAIL: readonly CapabilityHandle[] = [STATIC_MAIL_HANDLE];
 
-/** Boot a host over `env` and recording transports (and `capabilities`), then run the mail DAG once as the admin. */
-const bootAndRun = async (env: Readonly<Record<string, string>>, capabilities: readonly CapabilityHandle[] = []) => {
-  const socket = join(tmpdir(), `fugue-run-authority-${crypto.randomUUID()}.sock`);
-  socketPath = socket;
-  const redis = fakeRedis();
-  const logger = testLogger();
-  const edge = recordingTransports();
+/**
+ * Boot a host over `env` and recording transports (the realm answering the
+ * given answer, and the given capabilities served statically), then run the
+ * mail DAG once as the admin.
+ */
+const bootAndRun = async (
+  env: Readonly<Record<string, string>>,
+  { capabilities = [], realmAnswer = REFUSED }: { readonly capabilities?: readonly CapabilityHandle[]; readonly realmAnswer?: TokenAnswer } = {},
+) => {
+  const edge = recordingTransports(realmAnswer);
   const mail = mailDagLoader();
-  const config = makeConfig(env);
-  const booted = await createHost({
-    config,
-    git: fakeGit(),
-    loader: mail.loader,
-    redis: redis.port,
-    sharedInfra: { ...fakeInfra(redis.redis), capabilities: [...capabilities] },
-    logger,
-    tenant: mkTenant("acme"),
-    bind: { unix: socket },
-    identityTransports: edge.transports,
-  });
-  if (!booted.ok) throw new Error(`boot refused: ${booted.error.kind}`);
-  host = booted.value;
-  const res = await fetch(`http://uds.fugue.internal/dags/${MAIL_DAG}/run`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${config.ADMIN_TOKEN}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ query: "go" }),
-    unix: socket,
-  } as RequestInit & { unix: string });
-  const body = (await res.json()) as Record<string, unknown>;
-  const warnings = logger.logs.filter((l) => l.level === "warn").map((l) => l.msg);
-  return { status: res.status, body, calls: edge.calls, executions: mail.executions(), warnings, logs: logger.logs };
+  const booted = await harness.boot({ env, capabilities, loader: mail.loader, identityTransports: edge.transports });
+  hostOf(booted);
+  const res = await postAsAdmin(booted, `/dags/${MAIL_DAG}/run`, MAIL_INPUT);
+  const body: unknown = await res.json();
+  return { status: res.status, body, calls: edge.calls, executions: mail.executions(), warnings: warningsOf(booted), logs: booted.logs };
 };
+
+/** The run's authority-unavailable answer for the mail agent's scope, over the given cause. */
+const authorityUnavailable = (cause: AuthorityUnavailableCause) => ({
+  ok: false,
+  error: "authority-unavailable",
+  dagId: MAIL_DAG,
+  runId: expect.any(String),
+  message: expect.stringContaining(`authority unavailable for scope '${MAIL_CAPABILITY}' (agent client '${MAIL}')`),
+  details: { agentClientId: MAIL, scope: MAIL_CAPABILITY, cause },
+});
 
 const unwiredLegWarnings = (warnings: readonly string[]) => warnings.filter((msg) => msg.includes("authority leg(s) not wired"));
 
 describe("createHost composes the run-authority wiring over HostDeps.identityTransports", () => {
   it("SC-001: no identity config → no brokering: the node runs with zero identity egress and no warning at all", async () => {
-    const run = await bootAndRun({}, STATIC_MAIL);
+    const run = await bootAndRun({}, { capabilities: STATIC_MAIL });
     expect(run.status).toBe(200);
     expect(run.executions).toBe(1);
     expect(run.calls).toEqual([]);
@@ -194,7 +188,7 @@ describe("createHost composes the run-authority wiring over HostDeps.identityTra
   });
 
   it("an unbrokered host with an inert scope policy and an identity key warns each once, and still runs with zero egress", async () => {
-    const run = await bootAndRun({ ...GRANTED, ENTRA_TENANT_ID: TENANT }, STATIC_MAIL);
+    const run = await bootAndRun({ ...GRANTED, ENTRA_TENANT_ID: TENANT }, { capabilities: STATIC_MAIL });
     expect(run.status).toBe(200);
     expect(run.calls).toEqual([]);
     expect(run.warnings).toHaveLength(2);
@@ -203,7 +197,7 @@ describe("createHost composes the run-authority wiring over HostDeps.identityTra
   });
 
   it("NFR-020: complete legs with no realm issuer broker nothing and warn ONCE naming every ENTRA_*/DELEGATED_* key ignored", async () => {
-    const run = await bootAndRun({ ...KEYCLOAK, ...MAPPED, ...DIRECTORIES[0].env, DELEGATED_SCOPE: "access_agent" }, STATIC_MAIL);
+    const run = await bootAndRun({ ...KEYCLOAK, ...MAPPED, ...DIRECTORIES[0].env, DELEGATED_SCOPE: "access_agent" }, { capabilities: STATIC_MAIL });
     expect(run.status).toBe(200);
     expect(run.calls).toEqual([]);
     expect(run.warnings).toEqual([
@@ -261,9 +255,23 @@ describe("createHost composes the run-authority wiring over HostDeps.identityTra
 
       it("a granted scope reaches the injected realm token transport at the leg's own token URL, never the global fetch, and never runs the node on a refused mint", async () => {
         const run = await bootAndRun({ ...wired, ...GRANTED });
-        expect(run.calls[0]).toEqual({ edge: "realmToken", url: TOKEN_URL });
-        expect(run.calls.every(({ edge }) => edge === "realmToken")).toBe(true);
-        expect(run.status).not.toBe(200);
+        expect(run.calls).toEqual([{ edge: "realmToken", url: TOKEN_URL }]);
+        // The realm refusing the agent's client is its Keycloak credentials misconfigured: retriable, never a node run.
+        expect(run.status).toBe(503);
+        expect(run.body).toEqual(authorityUnavailable({ kind: "authority-unconfigured", missing: ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS"] }));
+        expect(run.executions).toBe(0);
+        expect(JSON.stringify(run.logs)).not.toContain(SECRET);
+      });
+
+      it("a federated assertion from the realm carries the mint on to the injected Entra token transport at the tenant's token URL, and nothing bypasses the injected edges", async () => {
+        const run = await bootAndRun({ ...wired, ...GRANTED }, { realmAnswer: FEDERATED_ASSERTION });
+        expect(run.calls).toEqual([
+          { edge: "realmToken", url: TOKEN_URL },
+          { edge: "entraToken", url: ENTRA_TOKEN_URL },
+        ]);
+        // Entra refusing the federated client with no AADSTS code to name is a rejected federation: 502, never a node run.
+        expect(run.status).toBe(502);
+        expect(run.body).toEqual(authorityUnavailable({ kind: "federation-rejected", reason: "unknown" }));
         expect(run.executions).toBe(0);
         expect(JSON.stringify(run.logs)).not.toContain(SECRET);
       });

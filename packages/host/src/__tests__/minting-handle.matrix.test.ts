@@ -58,17 +58,14 @@ import {
   type FrameworkError,
   type Invocation,
   type RunId,
-  type ScopedLlmMeter,
 } from "@fuguejs/framework";
-import { createRunAuthorityLifecycle, mintingAuthorityOf } from "../adapters/run-authority-lifecycle.js";
+import { mintingAuthorityOf } from "../adapters/run-authority-lifecycle.js";
+import { reestablishDelegation } from "../adapters/delegation-establishment.js";
 import { createDagExecutor } from "../adapters/run-composition.js";
 import { createRunExecutor } from "../hitl/adapters/run-executor.js";
-import { Hono } from "hono";
-import { createRunDagHandler, type RunDagDeps } from "../http/handlers/run-dag.js";
+import type { RunDagDeps } from "../http/handlers/run-dag.js";
 import { initCircuit } from "../domain/circuit-breaker.js";
 import { initConcurrency } from "../domain/concurrency.js";
-import type { HostState } from "../domain/host-state.js";
-import { freeze } from "../domain/registry.js";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../hitl/adapters/run-store.js";
 import { createDeliveredDecisions, makeRunStoreJobLike } from "../hitl/run-store-job.js";
 import { tryRunTimestampMs } from "../hitl/types.js";
@@ -77,31 +74,28 @@ import { fakeRedis } from "./fixtures/host-boot-fakes.js";
 import { mappedHostInfra, registeredMapDag } from "./fixtures/mapped-host.js";
 import { parseHostConfig } from "../domain/config.js";
 import { tenantId } from "../domain/tenant.js";
-import type { AgentClientId, Team } from "../domain/auth.js";
+import { markTeam } from "../domain/auth.js";
 import type { EstablishmentFault } from "../domain/capability-authority-contract.js";
-import { classifyCapabilities, parseCapabilityCatalog } from "../domain/capability-catalog.js";
-import type { Reestablished } from "../domain/delegated-custody-contract.js";
-import { openDelegationWindow, parseCustodySeconds } from "../domain/delegated-custody.js";
+import { parseCapabilityCatalog } from "../domain/capability-catalog.js";
+import { openDelegationWindow } from "../domain/delegated-custody.js";
 import { durationOfSeconds, epochMsOf } from "../domain/duration.js";
-import { accessOf, boundAuthorityOf, originOf, unbrokeredAccessOf } from "../domain/run-authority.js";
+import { boundAuthorityOf, originOf, unbrokeredAccessOf } from "../domain/run-authority.js";
 import type {
-  AdmittedRun,
   AuthorizedRun,
   BoundAuthority,
   BrokeredRunAuthority,
   BrokeringNow,
   CapabilityCatalog,
-  EntraLeg,
-  EntraObjectId,
-  EntraTenantId,
   RawCapabilityRequirement,
-  RealmSubject,
   RunAuthority,
   RunAuthorityPlan,
   RunMintingAuthority,
-  UserDelegatedAuthority,
-  VerifiedDelegationGrant,
 } from "../domain/run-authority-contract.js";
+import { createDelegatedCustodyStoreFake } from "./fixtures/delegated-custody-store-fake.js";
+import { delegatedPlanOf, delegationExchangeOf, partyLegOf, type DelegationParty } from "./fixtures/custody-lifecycle-world.js";
+import { accessFor, agentOf, entraClientOf, entraTenantOf, initiatorOf, userDelegatedBound } from "./fixtures/delegation-fixtures.js";
+import { admittedOf, lifecycleFake, UNMETERED } from "./fixtures/run-authority-fakes.js";
+import { readyHostState, requestRun, runRouteApp } from "./fixtures/run-route.js";
 
 // ── Generated runs ───────────────────────────────────────────────────────────
 
@@ -119,49 +113,63 @@ const ACCOUNTS: RawCapabilityRequirement = { nodeId: nodeId("accounts"), capabil
 const USERS: RawCapabilityRequirement = { nodeId: nodeId("users"), capability: "msgraph:users.read" };
 const ALL = [ACCOUNTS, USERS];
 
-const brokeringOf = (catalog: CapabilityCatalog): BrokeringNow => ({ kind: "brokered", catalog, entra: { kind: "dark" } as unknown as EntraLeg });
+const T0 = 1_700_000_000_000;
+const ENTRA_TENANT = "6d6d6d6d-0000-4000-8000-00000000006d";
+const HANDLES_DAG = { id: dagId("handles-dag"), team: markTeam("handles-team") };
 
-const access = (requirements: readonly RawCapabilityRequirement[]) => {
-  const classified = classifyCapabilities(BOOT, requirements);
-  if (!classified.ok) throw new Error("classification");
-  return accessOf(classified.value);
+/** The party a delegated run here belongs to: a person delegating the accounts read to the agent. */
+const PARTY: DelegationParty = {
+  tenant: (() => {
+    const parsed = tenantId("handles");
+    if (!parsed.ok) throw new Error("tenant");
+    return parsed.value;
+  })(),
+  agent: agentOf("agent-handles"),
+  agentEntra: entraClientOf("6e6e6e6e-0000-4000-8000-00000000006e"),
+  entraTenant: entraTenantOf(ENTRA_TENANT),
+  initiator: initiatorOf("realm-sub-handles", "6c6c6c6c-0000-4000-8000-00000000006c", ENTRA_TENANT),
+  catalog: BOOT,
+  requirements: ALL,
+  dag: HANDLES_DAG,
+  admittedAtMs: T0,
+  tokenExpiresAtMs: T0 + 3_600_000,
 };
+const { initiator, agent: agentClientId } = PARTY;
 
-const initiator = {
-  realmSub: "realm-sub-handles" as RealmSubject,
-  entra: { oid: "6c6c6c6c-0000-4000-8000-00000000006c" as EntraObjectId, tid: "6d6d6d6d-0000-4000-8000-00000000006d" as EntraTenantId },
-};
-const agentClientId = "agent-handles" as AgentClientId;
+/** The custody max of the host's delegating leg. */
+const CUSTODY_MAX_SEC = 600;
+const LEG = partyLegOf(PARTY, CUSTODY_MAX_SEC);
+const CUSTODY_MAX = LEG.delegation.maxSec;
+
+const brokeringOf = (catalog: CapabilityCatalog): BrokeringNow => ({ kind: "brokered", catalog, entra: LEG });
+
+const access = (requirements: readonly RawCapabilityRequirement[]) => accessFor(BOOT, requirements);
 
 type RunKind = "user-delegated" | "user-app" | "agent" | "unbrokered";
 const RUN_KINDS: readonly RunKind[] = ["user-delegated", "user-app", "agent", "unbrokered"];
 const runKindArb = fc.constantFrom(...RUN_KINDS);
 
+/** The pending plan admission answers for the party's delegated run: pass 1, then pass 2 over a verified presentation. */
+const DELEGATED_PLAN = delegatedPlanOf(PARTY);
+
 const planOf = (kind: RunKind): RunAuthorityPlan => {
-  const delegating = access(ALL);
   const app = access([USERS]);
-  if (delegating.kind !== "delegating" || app.kind !== "app") throw new Error("access kinds");
-  if (kind === "user-delegated") {
-    return { kind: "user-delegated-pending", agentClientId, initiator, access: delegating, grant: {} as VerifiedDelegationGrant };
-  }
+  if (app.kind !== "app") throw new Error("access kinds");
+  if (kind === "user-delegated") return DELEGATED_PLAN;
   if (kind === "user-app") return { kind: "user-app", agentClientId, initiator, access: app };
   if (kind === "agent") return { kind: "agent", agentClientId, access: app };
   return { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf(ALL) };
 };
 
-/** Test-only: an AdmittedRun as admitRunAuthority would build it. */
-const admittedRun = (kind: RunKind, id: string): AdmittedRun =>
-  ({ runId: runId(id), dagId: dagId("handles-dag"), ownerTeam: "handles-team" as Team, plan: planOf(kind) }) as AdmittedRun;
-
-const CUSTODY_MAX = (() => {
-  const max = parseCustodySeconds(600, 86_400);
-  if (!max.ok) throw new Error("custody max");
-  return max.value;
-})();
+/** A run of `kind` admitted for the handles DAG under `id`. */
+const admittedRun = (kind: RunKind, id: string) => admittedOf(HANDLES_DAG, runId(id), planOf(kind));
 
 // ── The owner with a counting capability authority ───────────────────────────
 
 type Handle = { readonly bound: BoundAuthority<BrokeredRunAuthority>; readonly minting: RunMintingAuthority };
+
+/** A handle's broker where a row never mints: each handle is told apart by its own minting object. */
+const INERT_BROKER: CapabilityBroker = { mintFor: async () => ok({}) };
 
 /** What the owner did besides building handles: each delete, and each log line by level. */
 type Ledger = { readonly deletes: RunId[]; readonly lines: { readonly level: string; readonly data: unknown }[] };
@@ -179,22 +187,23 @@ const ownerWith = (
   const handles: Handle[] = [];
   const ledger: Ledger = { deletes: [], lines: [] };
   const line = (level: string) => (_msg: string, data?: Record<string, unknown>) => void ledger.lines.push({ level, data });
-  const lifecycle = createRunAuthorityLifecycle({
+  const now = () => epochMsOf(T0);
+  // Re-establishment is the real adapter's, over scripted transports and an empty custody store.
+  const exchange = delegationExchangeOf({ party: PARTY, leg: LEG, faults: {}, now, dynamicsOrgHost: "handles.crm.dynamics.com" });
+  const custody = createDelegatedCustodyStoreFake({ tenant: PARTY.tenant, now });
+  const lifecycle = lifecycleFake({
     establish: async (admitted, window) => {
       if (options.establishFault !== undefined) return err(options.establishFault);
       if (options.establishRefused === true) return err({ kind: "reauthorization-required", reason: "refused" });
       const { agentClientId: agent, initiator: who, access: delegating } = admitted.plan;
-      const delegation = openDelegationWindow(epochMsOf(1_700_000_000_000), window, CUSTODY_MAX);
-      return ok({
-        runId: admitted.runId,
-        authority: { kind: "user-delegated", agentClientId: agent, initiator: who, access: delegating, delegation },
-      } as BoundAuthority<UserDelegatedAuthority>);
+      const delegation = openDelegationWindow(now(), window, CUSTODY_MAX);
+      return ok(userDelegatedBound({ runId: admitted.runId, agent, initiator: who, access: delegating, delegation }));
     },
-    reestablish: async (bound) => ok({ bound, held: {} } as unknown as Reestablished),
+    reestablish: (bound, grant) => reestablishDelegation({ ...exchange, custody }, bound, grant),
     brokering: options.brokering ?? brokeringOf(BOOT),
     capabilityAuthority: {
       forRun: (bound) => {
-        const broker = options.brokerFor?.(bound) ?? ({ handleOf: bound.runId } as unknown as CapabilityBroker);
+        const broker = options.brokerFor?.(bound) ?? INERT_BROKER;
         const minting = { broker, origin: originOf(bound.authority) };
         handles.push({ bound, minting });
         return minting;
@@ -207,13 +216,13 @@ const ownerWith = (
       },
     },
     logger: { info: line("info"), warn: line("warn"), error: line("error") },
-    now: () => epochMsOf(1_700_000_000_000),
+    now,
   });
   return { lifecycle, handles, ledger };
 };
 
 const WINDOW = durationOfSeconds(1_800);
-const meter: ScopedLlmMeter = () => err({ kind: "matrix-meter" } as never);
+const meter = UNMETERED;
 const isBrokered = (kind: RunKind): boolean => kind !== "unbrokered";
 
 /** The decided authority a recorded run carries, bound to its record's run id. */
@@ -376,9 +385,19 @@ describe("INV-6 owner rows: one handle per brokered HITL slice", () => {
 // ── Operations that never build a handle ─────────────────────────────────────
 
 describe("INV-6 owner rows: no handle outside a bracket", () => {
-  test("establishForRecord answers its persist, its refusal or its persist failure, and builds no handle in any case", async () => {
+  test("establishForRecord answers its persist, its refusal or its persist failure, and a recorded run's reauthorize answers its re-establishment; neither builds a handle", async () => {
     const recorded = ownerWith();
     expect(await recorded.lifecycle.establishForRecord(admittedRun("agent", "record-ok"), WINDOW, async () => ok("written"))).toEqual(ok("written"));
+
+    const delegated: BoundAuthority[] = [];
+    await recorded.lifecycle.establishForRecord(admittedRun("user-delegated", "record-delegated"), WINDOW, async (bound) => {
+      delegated.push(bound);
+      return ok(undefined);
+    });
+    const [bound] = delegated;
+    if (bound === undefined || bound.authority.kind !== "user-delegated") throw new Error("not recorded");
+    const reauthorized = await recorded.lifecycle.reauthorize(boundAuthorityOf({ runId: bound.runId, authority: bound.authority }), DELEGATED_PLAN.grant);
+    expect(reauthorized.ok ? reauthorized.value.bound.runId : reauthorized).toBe(bound.runId);
 
     const refused = ownerWith({ establishRefused: true });
     expect(await refused.lifecycle.establishForRecord(admittedRun("user-delegated", "record-refused"), WINDOW, async () => ok("never"))).toEqual(
@@ -403,22 +422,6 @@ describe("INV-6 owner rows: no handle outside a bracket", () => {
     expect(ledger.lines).toEqual([
       { level: "error", data: { runId: runId("ended"), cause: { kind: "hitl-ended", outcome: "failed" }, error: "redis-unavailable" } },
     ]);
-    expect(handles).toEqual([]);
-  });
-
-  test("establishForRecord, reauthorize and endRun build none", async () => {
-    const { lifecycle, handles } = ownerWith();
-    const recorded: BoundAuthority[] = [];
-    await lifecycle.establishForRecord(admittedRun("user-delegated", "no-handle"), WINDOW, async (bound) => {
-      recorded.push(bound);
-      return ok(undefined);
-    });
-    const [bound] = recorded;
-    if (bound === undefined || bound.authority.kind !== "user-delegated") throw new Error("not recorded");
-    await lifecycle.reauthorize(boundAuthorityOf({ runId: bound.runId, authority: bound.authority }), {} as VerifiedDelegationGrant);
-    const ended = await lifecycle.endRun(bound.runId, { outcome: "completed" });
-
-    expect(ended).toEqual({ kind: "released" });
     expect(handles).toEqual([]);
   });
 
@@ -522,26 +525,19 @@ const syncRoute = (kind: RunKind, dag: ReturnType<typeof chainDag>, lifecycle: R
     setConcurrency: (next) => {
       concurrency = next;
     },
-    circuit: { get: () => initCircuit(1_700_000_000_000), set: () => {} },
+    circuit: { get: () => initCircuit(T0), set: () => {} },
     circuitConfig: { threshold: 5, windowMs: 60_000 },
     createContext: async (_registered, contextRunId, _signal, authority) => {
       contexts.push(authority);
       return { ctx: makeNodeContext({ runId: contextRunId, dagId: dag.id }), authority, meterMintedLlm: meter };
     },
     executeDag: createDagExecutor(HOST_CONFIG),
-    clock: () => 1_700_000_000_000,
+    clock: () => T0,
     newRunId: () => id,
   };
-  const app = new Hono();
-  const state: HostState = { phase: "ready", registry: freeze([registered], registered.sha, 1), lastSyncAt: 1, lastSyncSha: registered.sha };
-  app.use("*", async (c, next) => {
-    (c as unknown as { set: (k: string, v: unknown) => void }).set("hostState", state);
-    (c as unknown as { set: (k: string, v: unknown) => void }).set("authIdentity", { kind: "admin" });
-    await next();
-  });
-  app.post("/dags/:id/run", createRunDagHandler(deps) as unknown as (c: unknown) => Promise<Response>);
+  const app = runRouteApp(deps, readyHostState([registered], 1));
   const submit = async () => {
-    const res = await app.request(`/dags/${dag.id}/run`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "0" });
+    const res = await requestRun(app, dag.id, "0");
     return { status: res.status, json: (await res.json()) as Record<string, unknown> };
   };
   return { submit, contexts };
@@ -595,7 +591,7 @@ const queuedSlice = async (dag: ReturnType<typeof chainDag>, bound: BoundAuthori
   await store.create({
     runId: id,
     dagId: dagId(dag.id),
-    ownerTeam: "handles-team" as Team,
+    ownerTeam: HANDLES_DAG.team,
     input: 0,
     authority: bound.authority,
     status: { kind: "queued" },

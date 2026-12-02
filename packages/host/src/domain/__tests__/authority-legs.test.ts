@@ -27,6 +27,7 @@ import type {
   EntraLeg,
   IdentityConfigFault,
 } from "../run-authority-contract.js";
+import { unwrap } from "./fixtures.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -79,11 +80,6 @@ const DELEGATION_ENV = {
   DELEGATED_CUSTODY_KEYS: CUSTODY_KEYS,
   DELEGATED_CLIENT_APPS: CLIENT_APP,
   DELEGATED_SCOPE: "access_agent",
-};
-
-const unwrap = <T, E>(r: Result<T, E>): T => {
-  if (!r.ok) throw new Error(`expected Ok, got ${JSON.stringify(r.error)}`);
-  return r.value;
 };
 
 const faultsOf = <T>(r: Result<T, readonly IdentityConfigFault[]>): readonly IdentityConfigFault[] => {
@@ -382,7 +378,9 @@ describe("planAuthorityLegs — ENTRA_CLIENT_ID was removed and is refused by na
   });
 
   it("on an unbrokered host too", () => {
-    expect(planAuthorityLegs(configOf({ ENTRA_CLIENT_ID: "x" }), undefined).ok).toBe(false);
+    expect(faultsOf(planAuthorityLegs(configOf({ ENTRA_CLIENT_ID: "x" }), undefined))).toEqual([
+      { kind: "removed-key", key: "ENTRA_CLIENT_ID", replacement: expect.any(String) },
+    ]);
   });
 });
 

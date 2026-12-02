@@ -26,7 +26,7 @@
  */
 
 import { requireAuthIdentity, callerTeamLabel } from "./dag-access.js";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { Context } from "hono";
 import type { HumanAction, Result, RunId } from "@fuguejs/framework";
 import { err, formatFrameworkError, ok, tryRunId, tryNodeId } from "@fuguejs/framework";
@@ -62,7 +62,7 @@ const presentedView = (view: ReauthorizationView): Readonly<Record<string, unkno
       }
     : { until: view.until, window: view.window };
 
-/** An awaiting run's view: the variant of `RunView` that carries what to present (runViewOf issues it for every awaiting record). */
+/** An awaiting run's view: the variant of `RunView` that carries what to present (runViewOf issues it for every awaiting record, each holding a delegated authority). */
 type AwaitingRunView = Extract<RunView, { readonly reauthorization: ReauthorizationView }>;
 
 /** Every other run's view: its status is any LC-2 state but awaiting-reauthorization. */
@@ -93,11 +93,25 @@ const unparkedStatusView = ({ record, executesAs }: UnparkedRunView): Readonly<R
     }))
     .exhaustive();
 
+/**
+ * A run's status block, chosen by the view's discriminant (`record.status.kind`):
+ * awaiting-reauthorization is the arm that carries what to present; every other
+ * LC-2 state is unparked. Exhaustive, so a new status must pick its arm.
+ */
+const statusBlockOf = (view: RunView): Readonly<Record<string, unknown>> =>
+  match(view)
+    .with({ record: { status: { kind: "awaiting-reauthorization" } } }, awaitingStatusView)
+    .with(
+      { record: { status: { kind: P.union("queued", "running", "suspended", "reauthorized", "completed", "failed") } } },
+      unparkedStatusView,
+    )
+    .exhaustive();
+
 /** Public JSON view of a run's status (never leaks internal checkpoint/identity). */
 const statusView = (view: RunView): unknown => ({
   runId: view.record.runId,
   dagId: view.record.dagId,
-  ...("reauthorization" in view ? awaitingStatusView(view) : unparkedStatusView(view)),
+  ...statusBlockOf(view),
 });
 
 type Loaded<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly response: Response };

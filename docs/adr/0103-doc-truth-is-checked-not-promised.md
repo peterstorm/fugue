@@ -64,13 +64,18 @@ doc on each `scripts/verify.sh` run, next to the doc-link check.**
 - **Shape.** The functional core is pure:
   `lintIdentityDoc(path, text): readonly Problem[]`, plus
   `lintIdentityDocSet(readDoc)` over the fixed list `IDENTITY_DOCS` and
-  `runCli(readDoc)`, which returns the exit code and output lines. `Problem`
+  `runCli(readDoc)`, which returns either exit 0 with one stdout line or
+  exit 1 with the problem report for stderr. `Problem`
   is a closed union, rendered by an exhaustive `describeProblem`. Only the
   `import.meta.main` shell reads files and exits. Tests live in
   `scripts/__tests__/check-identity-docs.test.ts`.
-- **Wiring.** `scripts/verify.sh` runs `bun scripts/check-identity-docs.ts`
-  right after `bun run check:docs` (`scripts/check-doc-links.ts`).
-  `scripts/__tests__/verify-shell.test.ts` pins that step.
+- **Wiring.** `bun run check:identity-docs` is the one gate over the real
+  doc set. `scripts/verify.sh` runs it right after `bun run check:docs`
+  (`scripts/check-doc-links.ts`), and so does the static-checks job of
+  `.github/workflows/verify.yml`. `scripts/__tests__/verify-shell.test.ts`
+  and `scripts/__tests__/verification-workflows.test.ts` pin both steps. The
+  test suite drives the rules with fixture markdown and does not re-lint the
+  real docs.
 - **Status matrix.** Each doc must contain a table with the columns
   Implemented, Configured, Deployed and Live-verified, and the table needs at
   least one data row. A Deployed or Live-verified cell is either "No" (detail
@@ -95,7 +100,8 @@ doc on each `scripts/verify.sh` run, next to the doc-link check.**
 - **Hop tables (AS-032).** In `packages/host/docs/identity-chain-sequence.md`,
   each chain section (agent, `app`, `delegated`) needs a per-hop token table
   with no empty Issuer, Subject, Authorized party, Audience, Holder or
-  Verifier cell.
+  Verifier cell. Each such table needs at least one hop row: a header alone
+  documents no hop.
 - **Prose model.** The lint reads markdown the way it renders. A hard-wrapped
   paragraph, list item or block quote is one block, so a claim split across
   lines is still found. Fenced code is skipped by the prose rules.

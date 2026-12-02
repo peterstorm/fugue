@@ -1,20 +1,19 @@
 import { describe, it, expect } from "bun:test";
 import { err, gitSha, ok } from "@fuguejs/framework";
-import type { NodeContext, DagId, CapabilityHandle, FrameworkError, RunId, ScopedLlmMeter } from "@fuguejs/framework";
+import type { NodeContext, DagId, CapabilityHandle, RunId } from "@fuguejs/framework";
 import { createRouter } from "../../http/router.js";
 import type { RouterDeps } from "../../http/router.js";
 import type { RunDagDeps } from "../../http/handlers/run-dag.js";
 import { initConcurrency } from "../../domain/concurrency.js";
 import { initCircuit } from "../../domain/circuit-breaker.js";
 import type { CircuitState } from "../../domain/circuit-breaker.js";
-import { epochMsOf } from "../../domain/duration.js";
 import type { HostState } from "../../domain/host-state.js";
 import { freeze } from "../../domain/registry.js";
-import { unbrokeredAccessOf } from "../../domain/run-authority.js";
-import type { AdmissionRefusal, AdmittedRun, AuthorizedRun, RunAuthority } from "../../domain/run-authority-contract.js";
+import type { AdmissionRefusal, AuthorizedRun, RunAuthority } from "../../domain/run-authority-contract.js";
 import { createInMemoryTokenStore } from "../../adapters/token-store.js";
 import { canonicalTeam, hashToken } from "../../domain/auth.js";
 import type { TokenStorePort } from "../../ports.js";
+import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY, UNMETERED } from "../fixtures/run-authority-fakes.js";
 
 const ADMIN_TOKEN = "admin-secret-token-long-enough";
 const noopLogger = { info: () => {}, warn: () => {}, error: () => {} };
@@ -27,16 +26,6 @@ const readyState = (): HostState => ({
   lastSyncSha: SHA,
 });
 
-/** The decided unbrokered plan every admission answers: the authority the bracket establishes as itself. */
-const UNBROKERED: Extract<RunAuthority, { readonly kind: "unbrokered" }> = {
-  kind: "unbrokered",
-  principal: { kind: "agent" },
-  access: unbrokeredAccessOf([]),
-};
-
-// The context's minted-LLM meter: never called, since the fake executor mints nothing.
-const UNMETERED: ScopedLlmMeter = () => err({ kind: "unmetered" } as unknown as FrameworkError);
-
 /** What the run route did with a submission: each admission's DAG, each bracket's run, each context's authority, each execution's run. */
 type RouteRecord = {
   readonly admitted: DagId[];
@@ -45,11 +34,14 @@ type RouteRecord = {
   readonly executions: AuthorizedRun[];
 };
 
+/** The real lifecycle of an unbrokered host: every bracket binds the admitted plan as it stands. */
+const UNBROKERED_LIFECYCLE = lifecycleFake();
+
 /**
  * The route's run-start seams (run-dag-authority.test.ts's shape): admission
  * answers the unbrokered plan for the routed DAG, or `refusal`; the sync
- * bracket hands its body the plan as an unbrokered run; createContext and
- * executeDag record what the bracket handed them.
+ * bracket is the real lifecycle's, recorded; createContext and executeDag
+ * record what the bracket handed them.
  */
 const runStartDeps = (
   record: RouteRecord,
@@ -58,15 +50,12 @@ const runStartDeps = (
   admitRunAuthority: async (_identity, registered, _header, runId) => {
     record.admitted.push(registered.id);
     if (refusal !== undefined) return err(refusal);
-    // Test-only: the AdmittedRun admitRunAuthority's planner would build for this DAG.
-    return ok({ runId, dagId: registered.id, ownerTeam: registered.team, plan: UNBROKERED } as unknown as AdmittedRun);
+    return ok(admittedOf(registered, runId));
   },
   runAuthority: {
-    withEstablishedAuthority: async (admitted, window, body) => {
+    withEstablishedAuthority: (admitted, window, body) => {
       record.brackets.push(admitted.runId);
-      const run = { kind: "unbrokered", authority: admitted.plan } as unknown as AuthorizedRun;
-      const { value } = await body(run, epochMsOf(Date.now() + window));
-      return ok(value);
+      return UNBROKERED_LIFECYCLE.withEstablishedAuthority(admitted, window, body);
     },
   },
   createContext: async (_registered, runId, _signal, authority) => {
@@ -250,8 +239,8 @@ describe("createRouter — custom route overrides", () => {
     expect(res.status).toBe(200);
     expect(record.admitted).toEqual([dagId("lead-scoring")]);
     expect(record.brackets).toHaveLength(1);
-    expect(record.contexts).toEqual([UNBROKERED]);
-    expect(record.executions).toEqual([{ kind: "unbrokered", authority: UNBROKERED } as unknown as AuthorizedRun]);
+    expect(record.contexts).toEqual([UNBROKERED_AUTHORITY]);
+    expect<unknown>(record.executions).toEqual([{ kind: "unbrokered", authority: UNBROKERED_AUTHORITY }]);
   });
 
   it("answers an admission refusal at a custom route with run-authority-refused, before any bracket, context or execution", async () => {

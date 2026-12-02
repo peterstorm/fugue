@@ -57,35 +57,11 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { dagId as dagIdOf, nodeId as nodeIdOf, ok, runId as runIdOf, type Result } from "@fuguejs/framework";
-import { createCustodyCipher } from "../adapters/custody-cipher.js";
 import { establishDelegation, reestablishDelegation } from "../adapters/delegation-establishment.js";
-import type { AgentClientId, Team } from "../domain/auth.js";
-import type {
-  AcquiredCredential,
-  EntraAgentAuthority,
-  EntraIdentityRef,
-  FederatedAssertion,
-  RealmAssertionMint,
-} from "../domain/capability-authority-contract.js";
-import type {
-  CustodyBinding,
-  EstablishDelegationDeps,
-  HeldFor,
-  RecordVersion,
-  Reestablished,
-  ReestablishDelegationDeps,
-  SealedFor,
-} from "../domain/delegated-custody-contract.js";
-import type { ReauthorizationReason } from "../domain/capability-authority-contract.js";
 import { markTeam } from "../domain/auth.js";
-import { unbrokeredAccessOf } from "../domain/run-authority.js";
-import { redactSecret } from "../domain/redacted-secret.js";
-import { createRedisRunStore } from "../hitl/adapters/run-store.js";
-import { createRunLeaseAuthority } from "../hitl/ports.js";
-import type { RunStatusUpdate } from "../hitl/run-status.js";
-import { tryRunTimestampMs } from "../hitl/types.js";
-import { createInMemoryRedis } from "./acceptance/support/identity-fakes.js";
-import { createDelegatedCustodyStoreFake } from "./fixtures/delegated-custody-store-fake.js";
+import type { ReauthorizationReason } from "../domain/capability-authority-contract.js";
+import { parseCapabilityCatalog } from "../domain/capability-catalog.js";
+import type { CustodyBinding, RecordVersion } from "../domain/delegated-custody-contract.js";
 import {
   beginRedeem,
   custodyBindingOf,
@@ -106,25 +82,34 @@ import {
 } from "../domain/delegated-custody.js";
 import { addDuration, durationOfMs, epochMsOf } from "../domain/duration.js";
 import type {
-  AdmittedCapability,
-  AdmittedRun,
   BoundAuthority,
-  CustodyKeyring,
   CustodySeconds,
-  DelegatingAccess,
-  DelegatingEntraLeg,
   DelegationWindow,
-  EntraClientId,
-  EntraObjectId,
-  EntraTenantId,
   EpochMs,
-  PendingPlan,
   RunAuthority,
-  RealmSubject,
   UserDelegatedAuthority,
-  VerifiedDelegationGrant,
 } from "../domain/run-authority-contract.js";
-import type { TenantId } from "../domain/tenant-id.js";
+import { tenantId } from "../domain/tenant-id.js";
+import { createRedisRunStore } from "../hitl/adapters/run-store.js";
+import { createRunLeaseAuthority } from "../hitl/ports.js";
+import type { RunStatusUpdate } from "../hitl/run-status.js";
+import { tryRunTimestampMs } from "../hitl/types.js";
+import { createInMemoryRedis } from "./acceptance/support/identity-fakes.js";
+import { delegationAdapterWorld, type DelegationParty } from "./fixtures/custody-lifecycle-world.js";
+import {
+  agentOf,
+  custodyBindingFor,
+  delegatingAccessFor,
+  delegationWindowAt,
+  entraClientOf,
+  entraTenantOf,
+  initiatorOf,
+  reestablishedHolding,
+  required,
+  sealedUnder,
+  userDelegatedBound,
+} from "./fixtures/delegation-fixtures.js";
+import { UNBROKERED_AUTHORITY } from "./fixtures/run-authority-fakes.js";
 
 // ── Generated establishments and re-authorizations ───────────────────────────
 
@@ -138,25 +123,30 @@ const unwrap = <T, E>(r: Result<T, E>): T => {
 const capOf = (seconds: number): CustodySeconds => unwrap(parseCustodySeconds(seconds, RUN_TTL_SEC));
 const recordTtlOf = (seconds: number): RecordTtlSeconds => unwrap(parseRecordTtlSeconds(seconds));
 
-/** Stands in for the BoundAuthority establishDelegation returns; its window is the owner's openDelegationWindow. */
-const boundOf = (delegation: DelegationWindow, id = "run-1"): BoundAuthority<UserDelegatedAuthority> =>
-  ({
-    runId: runIdOf(id),
-    authority: {
-      kind: "user-delegated",
-      agentClientId: "agent-a" as AgentClientId,
-      initiator: {
-        realmSub: "realm-user-1" as RealmSubject,
-        entra: { oid: "00000000-0000-4000-8000-000000000001" as EntraObjectId, tid: "00000000-0000-4000-8000-0000000000aa" as EntraTenantId },
-      },
-      access: { kind: "delegating", passThrough: new Set<string>() } as unknown as DelegatingAccess,
-      delegation,
-    },
-  }) as BoundAuthority<UserDelegatedAuthority>;
+const ENTRA_TENANT = "00000000-0000-4000-8000-0000000000aa";
+const SITES_READ = { nodeId: nodeIdOf("read-sites"), capability: "msgraph:sites.read" };
 
-/** Stands in for CustodyCipher.seal: ciphertext only, under the binding. */
-const sealedFor = (bound: BoundAuthority<UserDelegatedAuthority>): SealedFor =>
-  ({ binding: custodyBindingOf(bound), credential: { kid: "k1", iv: "aXY", ciphertext: "Y2lwaGVy" } }) as SealedFor;
+/** The one delegating party: a person delegating msgraph:sites.read to the agent. */
+const PARTY: DelegationParty = {
+  tenant: required(tenantId("acme"), "tenant"),
+  agent: agentOf("agent-a"),
+  agentEntra: entraClientOf("11111111-1111-4111-8111-111111111111"),
+  entraTenant: entraTenantOf(ENTRA_TENANT),
+  initiator: initiatorOf("realm-user-1", "00000000-0000-4000-8000-000000000001", ENTRA_TENANT),
+  catalog: required(parseCapabilityCatalog({ [SITES_READ.capability]: { authority: "delegated", resource: "graph" } }), "catalog"),
+  requirements: [SITES_READ],
+  dag: { id: dagIdOf("dag-1"), team: markTeam("team-a") },
+  admittedAtMs: 1_600_000_000_000,
+  tokenExpiresAtMs: 1_600_000_000_000 + 3_600_000,
+};
+const SITES_ACCESS = delegatingAccessFor(PARTY.catalog, PARTY.requirements);
+
+/** The party's delegated run `id` bound under `delegation`: what establishDelegation returns, its window the owner's. */
+const boundOf = (delegation: DelegationWindow, id = "run-1"): BoundAuthority<UserDelegatedAuthority> =>
+  userDelegatedBound({ runId: runIdOf(id), agent: PARTY.agent, initiator: PARTY.initiator, access: SITES_ACCESS, delegation });
+
+/** CustodyCipher.seal under the bound's own binding. */
+const sealedFor = (bound: BoundAuthority<UserDelegatedAuthority>) => sealedUnder(custodyBindingOf(bound));
 
 const instantArb = fc.integer({ min: 1_600_000_000_000, max: 2_000_000_000_000 });
 const capSecondsArb = fc.oneof(fc.integer({ min: 1, max: RUN_TTL_SEC }), fc.constantFrom(1, 60, 3600, RUN_TTL_SEC));
@@ -174,6 +164,7 @@ const establish = ({ t, windowMs, cap }: Establishment): DelegationWindow => ope
 /** The custody expiry INV-8 allows at `now` under `max`: never past the deadline, never past now + max. */
 const expectBounded = (w: DelegationWindow, now: EpochMs, max: CustodySeconds, deadline: EpochMs): void => {
   expect(w.runDeadlineMs).toBe(deadline);
+  // The two bounds are INV-8 as stated; the equality after them pins the expiry exactly at the nearer one.
   expect(w.custodyExpiresAtMs).toBeLessThanOrEqual(deadline);
   expect(w.custodyExpiresAtMs).toBeLessThanOrEqual(addDuration(now, custodySecondsToMs(max)));
   expect(w.custodyExpiresAtMs).toBe(epochMsOf(Math.min(now + max * 1000, deadline)));
@@ -249,12 +240,12 @@ describe("INV-8 owner: re-authorization never moves the deadline", () => {
     );
   });
 
-  test("the reestablish guard accepts exactly the renewals with at least a second left before the deadline", () => {
-    fc.assert(
-      fc.property(establishmentArb, fc.integer({ min: 0, max: 3 * RUN_TTL_SEC * 1000 }), capArb, (e, elapsed, max) => {
+  test("the reestablish guard accepts exactly the renewals with at least a second left before the deadline", async () => {
+    await fc.assert(
+      fc.asyncProperty(establishmentArb, fc.integer({ min: 0, max: 3 * RUN_TTL_SEC * 1000 }), capArb, async (e, elapsed, max) => {
         const at = epochMsOf(e.t + elapsed);
         const renewed = renewedAuthority(boundOf(establish(e)), at, max);
-        const held = transitionCustody({ kind: "revoked", reason: "refused" }, { kind: "reestablish", sealed: sealedFor(renewed), nowMs: at, cap: max });
+        const held = transitionCustody({ kind: "revoked", reason: "refused" }, { kind: "reestablish", sealed: await sealedFor(renewed), nowMs: at, cap: max });
         // The renewed expiry is min(at + max, deadline) and max ≥ 1 s, so the guard passes iff the window is open.
         expect(held.ok).toBe(reauthorizationOpen(renewed.authority.delegation, at));
         expect(held.ok).toBe(e.t + e.windowMs - at >= 1000);
@@ -262,13 +253,13 @@ describe("INV-8 owner: re-authorization never moves the deadline", () => {
     );
   });
 
-  test("the reestablish guard refuses cap-exceeded exactly when the sealed expiry reaches past now + the guard's max", () => {
-    fc.assert(
-      fc.property(establishmentArb, fc.integer({ min: 0, max: RUN_TTL_SEC * 1000 }), capArb, capArb, (e, elapsed, sealedMax, guardMax) => {
+  test("the reestablish guard refuses cap-exceeded exactly when the sealed expiry reaches past now + the guard's max", async () => {
+    await fc.assert(
+      fc.asyncProperty(establishmentArb, fc.integer({ min: 0, max: RUN_TTL_SEC * 1000 }), capArb, capArb, async (e, elapsed, sealedMax, guardMax) => {
         const at = epochMsOf(e.t + elapsed);
         const renewed = renewedAuthority(boundOf(establish(e)), at, sealedMax);
         const expiry = renewed.authority.delegation.custodyExpiresAtMs;
-        const held = transitionCustody({ kind: "absent" }, { kind: "reestablish", sealed: sealedFor(renewed), nowMs: at, cap: guardMax });
+        const held = transitionCustody({ kind: "absent" }, { kind: "reestablish", sealed: await sealedFor(renewed), nowMs: at, cap: guardMax });
         if (custodyTtlSecOf(expiry, at) < 1) expect(held).toEqual({ ok: false, error: { kind: "past-expiry" } });
         else if (expiry > addDuration(at, custodySecondsToMs(guardMax))) expect(held).toEqual({ ok: false, error: { kind: "cap-exceeded" } });
         else expect(held.ok).toBe(true);
@@ -360,16 +351,16 @@ describe("INV-8 owner: the run-store boundary", () => {
     );
   });
 
-  test("planReauthorizedRecord persists a renewal with the record's deadline and refuses every moved one", () => {
+  test("planReauthorizedRecord persists a renewal with the record's deadline and refuses every moved one", async () => {
     const RECORD_TTL_SEC = RUN_TTL_SEC;
     const version = { runId: runIdOf("run-1"), key: "fugue:t:run:run-1", raw: "{}" } as RecordVersion;
-    fc.assert(
-      fc.property(
+    await fc.assert(
+      fc.asyncProperty(
         establishmentArb,
         fc.integer({ min: 0, max: RUN_TTL_SEC * 1000 }),
         capArb,
         fc.integer({ min: -3_600_000, max: 3_600_000 }),
-        (e, elapsed, max, shift) => {
+        async (e, elapsed, max, shift) => {
           const recorded = boundOf(establish(e));
           const at = epochMsOf(e.t + elapsed);
           const renewed = renewedAuthority(recorded, at, max);
@@ -387,7 +378,7 @@ describe("INV-8 owner: the run-store boundary", () => {
                     }),
                   ),
                 );
-          const reestablished = { bound: moved, held: { kind: "held", sealed: sealedFor(moved) } as HeldFor } as Reestablished;
+          const reestablished = reestablishedHolding(moved, await sealedFor(moved));
           const planned = planReauthorizedRecord(
             { version, authority: recorded.authority, ttlSec: recordTtlOf(RECORD_TTL_SEC), encodeWith: (authority) => JSON.stringify(authority.delegation) },
             reestablished,
@@ -421,66 +412,70 @@ describe("INV-8 owner: the run-store boundary", () => {
       ttlSec: recordTtlOf(ttlSec),
       encodeWith: (authority: UserDelegatedAuthority) => JSON.stringify(authority.delegation),
     });
-    const reestablishedOf = (bound: BoundAuthority<UserDelegatedAuthority>, sealedUnder = bound) =>
-      ({ bound, held: { kind: "held", sealed: sealedFor(sealedUnder) } as HeldFor }) as Reestablished;
+    /** A Reestablished for `bound`, its custody sealed under `sealedBy`'s binding (the bound's own by default). */
+    const reestablishedOf = async (bound: BoundAuthority<UserDelegatedAuthority>, sealedBy = bound) => reestablishedHolding(bound, await sealedFor(sealedBy));
 
-    test("a Reestablished of another run, by its bound alone or by its sealed binding alone: run-mismatch", () => {
+    test("a Reestablished of another run, by its bound alone or by its sealed binding alone: run-mismatch", async () => {
       const at = epochMsOf(T + 1000);
       const renewed = renewedAuthority(recorded, at, capOf(3600));
       const otherRun = boundOf(renewed.authority.delegation, "run-2");
       const mismatch = { ok: false, error: { kind: "invariant-violated", check: "run-mismatch" } } as const;
-      expect(planReauthorizedRecord(recordOf(), reestablishedOf(otherRun, renewed), at)).toEqual(mismatch);
-      expect(planReauthorizedRecord(recordOf(), reestablishedOf(renewed, otherRun), at)).toEqual(mismatch);
-      expect(planReauthorizedRecord(recordOf(RUN_TTL_SEC, "run-2"), reestablishedOf(renewed), at)).toEqual(mismatch);
-      expect(planReauthorizedRecord(recordOf(), reestablishedOf(renewed), at).ok).toBe(true);
+      expect(planReauthorizedRecord(recordOf(), await reestablishedOf(otherRun, renewed), at)).toEqual(mismatch);
+      expect(planReauthorizedRecord(recordOf(), await reestablishedOf(renewed, otherRun), at)).toEqual(mismatch);
+      expect(planReauthorizedRecord(recordOf(RUN_TTL_SEC, "run-2"), await reestablishedOf(renewed), at)).toEqual(mismatch);
+      expect(planReauthorizedRecord(recordOf(), await reestablishedOf(renewed), at).ok).toBe(true);
     });
 
-    test("a held sealed under any binding but the re-established authority's (agent, initiator or expiry): custody-binding-mismatch", () => {
-      fc.assert(
-        fc.property(fc.integer({ min: 1, max: 3_600_000 }), fc.boolean(), capArb, (shift, later, max) => {
+    test("a held sealed under any binding but the re-established authority's (agent, initiator or expiry): custody-binding-mismatch", async () => {
+      await fc.assert(
+        fc.asyncProperty(fc.integer({ min: 1, max: 3_600_000 }), fc.boolean(), capArb, async (shift, later, max) => {
           const at = epochMsOf(T + 1000);
           const renewed = renewedAuthority(recorded, at, max);
           const binding = custodyBindingOf(renewed);
           const mismatch = { ok: false, error: { kind: "custody-binding-mismatch" } } as const;
-          const sealedUnder = (b: CustodyBinding) =>
-            ({ bound: renewed, held: { kind: "held", sealed: { binding: b, credential: sealedFor(renewed).credential } as SealedFor } as HeldFor }) as Reestablished;
+          /** The re-established authority, its custody sealed under `b`. */
+          const sealedBy = async (b: CustodyBinding) => reestablishedHolding(renewed, await sealedUnder(b));
+          /** custodyBindingOf the same run under another agent, initiator or expiry. */
+          const otherBinding = (other: { readonly agent?: string; readonly oid?: string; readonly tid?: string; readonly expiresAtMs?: number }) =>
+            custodyBindingFor({
+              runId: binding.runId,
+              agent: other.agent === undefined ? binding.agentClientId : agentOf(other.agent),
+              initiator: initiatorOf("realm-user-1", other.oid ?? binding.entra.oid, other.tid ?? binding.entra.tid),
+              expiresAtMs: other.expiresAtMs ?? binding.expiresAtMs,
+            });
           // An expiry the re-established authority does not carry, nearer or farther: the deadline-bounded one is the only one committed.
-          const moved = epochMsOf(later ? binding.expiresAtMs + shift : binding.expiresAtMs - shift);
-          expect(planReauthorizedRecord(recordOf(), sealedUnder({ ...binding, expiresAtMs: moved } as CustodyBinding), at)).toEqual(mismatch);
-          expect(planReauthorizedRecord(recordOf(), sealedUnder({ ...binding, agentClientId: "agent-b" } as CustodyBinding), at)).toEqual(mismatch);
-          expect(
-            planReauthorizedRecord(recordOf(), sealedUnder({ ...binding, entra: { ...binding.entra, oid: "00000000-0000-4000-8000-000000000002" } } as CustodyBinding), at),
-          ).toEqual(mismatch);
-          expect(
-            planReauthorizedRecord(recordOf(), sealedUnder({ ...binding, entra: { ...binding.entra, tid: "00000000-0000-4000-8000-0000000000bb" } } as CustodyBinding), at),
-          ).toEqual(mismatch);
-          expect(planReauthorizedRecord(recordOf(), sealedUnder(binding), at).ok).toBe(true);
+          const moved = later ? binding.expiresAtMs + shift : binding.expiresAtMs - shift;
+          expect(planReauthorizedRecord(recordOf(), await sealedBy(otherBinding({ expiresAtMs: moved })), at)).toEqual(mismatch);
+          expect(planReauthorizedRecord(recordOf(), await sealedBy(otherBinding({ agent: "agent-b" })), at)).toEqual(mismatch);
+          expect(planReauthorizedRecord(recordOf(), await sealedBy(otherBinding({ oid: "00000000-0000-4000-8000-000000000002" })), at)).toEqual(mismatch);
+          expect(planReauthorizedRecord(recordOf(), await sealedBy(otherBinding({ tid: "00000000-0000-4000-8000-0000000000bb" })), at)).toEqual(mismatch);
+          expect(planReauthorizedRecord(recordOf(), await sealedBy(binding), at).ok).toBe(true);
         }),
       );
     });
 
-    test("under one second of custody TTL left at the commit's own clock: window-closed", () => {
-      fc.assert(
-        fc.property(fc.integer({ min: 0, max: 5000 }), capArb, (late, max) => {
+    test("under one second of custody TTL left at the commit's own clock: window-closed", async () => {
+      await fc.assert(
+        fc.asyncProperty(fc.integer({ min: 0, max: 5000 }), capArb, async (late, max) => {
           const at = epochMsOf(T + 1000);
           const renewed = renewedAuthority(recorded, at, max);
           const commitAt = epochMsOf(renewed.authority.delegation.custodyExpiresAtMs - 1000 + late);
-          const planned = planReauthorizedRecord(recordOf(), reestablishedOf(renewed), commitAt);
+          const planned = planReauthorizedRecord(recordOf(), await reestablishedOf(renewed), commitAt);
           if (late === 0) expect(planned.ok).toBe(true);
           else expect(planned).toEqual({ ok: false, error: { kind: "window-closed" } });
         }),
       );
     });
 
-    test("custody whose TTL exceeds the record's: custody-outlives-record", () => {
-      fc.assert(
-        fc.property(capArb, fc.integer({ min: -3, max: 3 }), (max, delta) => {
+    test("custody whose TTL exceeds the record's: custody-outlives-record", async () => {
+      await fc.assert(
+        fc.asyncProperty(capArb, fc.integer({ min: -3, max: 3 }), async (max, delta) => {
           const at = epochMsOf(T + 1000);
           const renewed = renewedAuthority(recorded, at, max);
           const custodyTtl = custodyTtlSecOf(renewed.authority.delegation.custodyExpiresAtMs, at);
           // A record TTL is whole seconds > 0 (parseRecordTtlSeconds), so the smallest record is one second.
           const recordTtl = Math.max(1, custodyTtl + delta);
-          const planned = planReauthorizedRecord(recordOf(recordTtl), reestablishedOf(renewed), at);
+          const planned = planReauthorizedRecord(recordOf(recordTtl), await reestablishedOf(renewed), at);
           if (recordTtl >= custodyTtl) expect(planned.ok).toBe(true);
           else expect(planned).toEqual({ ok: false, error: { kind: "invariant-violated", check: "custody-outlives-record" } });
         }),
@@ -492,80 +487,13 @@ describe("INV-8 owner: the run-store boundary", () => {
 // ── Sibling row: establishment (adapters/delegation-establishment.ts) ────────
 
 /**
- * Fake transports and a controllable clock: the realm mint and Entra answer at
- * once, the on-behalf-of exchange advancing the clock, so the
- * post-exchange read is observable. Custody is the real cipher over the
- * in-memory store.
+ * The delegation adapters over fake transports and a controllable clock: the
+ * realm mint and Entra answer at once, the on-behalf-of exchange advancing
+ * the clock, so the post-exchange read is observable. Custody is the real
+ * cipher over the in-memory store.
  */
-const establishmentWorld = (start: number, cap: CustodySeconds, exchangeMs: number) => {
-  let nowMs = start;
-  const clock = (): EpochMs => epochMsOf(nowMs);
-  const capability = { name: "msgraph:sites.read", resource: "graph" } as AdmittedCapability;
-  const identity = { model: "app-registration", tenant: "00000000-0000-4000-8000-0000000000aa", identity: "11111111-1111-4111-8111-111111111111" } as EntraIdentityRef;
-  const keys = { active: "k1", keys: new Map([["k1", crypto.getRandomValues(new Uint8Array(32))]]) } as unknown as CustodyKeyring;
-  const leg = {
-    kind: "wired",
-    directory: { model: "app-registration", tenant: identity.tenant, agents: new Map([["agent-a", identity.identity as EntraClientId]]) },
-    delegation: { kind: "wired", keys, maxSec: cap, clients: new Set(), scope: "access_as_user" },
-  } as unknown as DelegatingEntraLeg;
-  const mint: RealmAssertionMint = {
-    mintFederationAssertion: async (_agent, admitted) => ok({ token: redactSecret("assertion"), capability: admitted } as FederatedAssertion),
-  };
-  const credential = { accessToken: redactSecret("access"), expiresInSec: 3600 } as unknown as AcquiredCredential;
-  let issued = 0;
-  const entra: EntraAgentAuthority = {
-    acquireApp: async () => {
-      throw new Error("establishment never acquires app authority");
-    },
-    establishDelegation: async () => {
-      nowMs += exchangeMs;
-      issued += 1;
-      return ok({ access: credential, refresh: redactSecret(`refresh-${issued}`) });
-    },
-    redeemDelegation: async () => {
-      throw new Error("establishment never redeems");
-    },
-  };
-  const store = createDelegatedCustodyStoreFake({ tenant: "acme" as TenantId, now: clock });
-  const shared = {
-    identityOf: () => ok(identity),
-    assignedScopes: () => new Set([capability.name]),
-    mint,
-    entra,
-    cipher: createCustodyCipher(keys),
-    leg,
-    now: clock,
-  };
-  const establishDeps: EstablishDelegationDeps = { ...shared, custody: store };
-  const reestablishDeps: ReestablishDelegationDeps = { ...shared, custody: store };
-  const admitted = {
-    runId: runIdOf("run-1"),
-    dagId: dagIdOf("dag-1"),
-    ownerTeam: "team-a" as Team,
-    plan: {
-      kind: "user-delegated-pending",
-      agentClientId: "agent-a" as AgentClientId,
-      initiator: boundOf(openDelegationWindow(epochMsOf(start), durationOfMs(1000), cap)).authority.initiator,
-      access: {
-        kind: "delegating",
-        delegated: new Map([[capability.name, { mode: "delegated", capability }]]),
-        app: new Map(),
-        passThrough: new Set<string>(),
-      } as unknown as DelegatingAccess,
-      grant: { token: redactSecret("user-token") } as unknown as VerifiedDelegationGrant,
-    },
-  } as AdmittedRun<PendingPlan>;
-  return {
-    establishDeps,
-    reestablishDeps,
-    admitted,
-    grant: admitted.plan.grant,
-    now: () => nowMs,
-    advance: (ms: number) => {
-      nowMs += ms;
-    },
-  };
-};
+const establishmentWorld = (start: number, cap: CustodySeconds, exchangeMs: number) =>
+  delegationAdapterWorld({ party: PARTY, runId: runIdOf("run-1"), start, maxSec: cap, exchangeMs });
 
 describe("INV-8 sibling: establishment sets the deadline once, re-establishment keeps it", () => {
   test("establishDelegation: deadline = t + window at its post-exchange read t, through openDelegationWindow, however long the exchange", async () => {
@@ -622,14 +550,12 @@ describe("INV-8 sibling: establishment sets the deadline once, re-establishment 
 // ── Sibling row: the run store's LC-2 statuses (hitl/adapters/run-store.ts) ──
 
 describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no status write moves one", () => {
-  const TENANT_ID = "acme" as TenantId;
+  const TENANT_ID = PARTY.tenant;
   const runKey = `fugue:${TENANT_ID}:hitl:run:run-1`;
   const lockKey = `fugue:${TENANT_ID}:hitl:lock:run-1`;
   const reasonArb = fc.constantFrom<ReauthorizationReason>("refused", "custody-expired", "custody-absent");
-  const UNBROKERED: RunAuthority = { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) };
-
   /** The run's record in the Redis run store over an in-memory HitlRedisPort, written under one held lease. */
-  const runStoreOver = async (now: () => number, authority: RunAuthority = UNBROKERED) => {
+  const runStoreOver = async (now: () => number, authority: RunAuthority = UNBROKERED_AUTHORITY) => {
     const memory = createInMemoryRedis();
     const leases = createRunLeaseAuthority();
     const store = createRedisRunStore(memory.redis, TENANT_ID, { ttlSec: RUN_TTL_SEC, now }, leases.verifier);
@@ -798,10 +724,10 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
         const reestablished = unwrap(await reestablishDelegation(parked.world.reestablishDeps, parked.established, parked.world.grant));
         const { delegation } = reestablished.bound.authority;
         // Adversarial input: a re-established authority with a later deadline, as no owner builds one.
-        const moved = {
-          ...reestablished,
-          bound: { ...reestablished.bound, authority: { ...reestablished.bound.authority, delegation: { ...delegation, runDeadlineMs: delegation.runDeadlineMs + later } } },
-        } as Reestablished;
+        const moved = reestablishedHolding(
+          boundOf(delegationWindowAt(delegation.runDeadlineMs + later, delegation.custodyExpiresAtMs), reestablished.bound.runId),
+          reestablished.held.sealed,
+        );
         const before = parked.run.memory.entries(`fugue:${TENANT_ID}:`);
 
         const answered = await parked.run.store.markReauthorized(version, moved);

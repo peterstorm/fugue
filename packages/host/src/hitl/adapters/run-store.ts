@@ -26,6 +26,7 @@
  */
 
 import { serializeLossless } from "./lossless-json.js";
+import { isJsonObject } from "./json-object.js";
 import { z } from "zod";
 import { asNonEmptyString, ok, err, PersistedFrameworkErrorSchema, safeErrorMessage, tryRunId, tryNodeId, tryDagId, fromJson } from "@fuguejs/framework";
 import type { NonEmptyString, Result, RunId } from "@fuguejs/framework";
@@ -39,7 +40,8 @@ import type {
   RecordVersion,
   Reestablished,
 } from "../../domain/delegated-custody-contract.js";
-import { parseDelegationWindow, parseRecordTtlSeconds, planReauthorizedRecord } from "../../domain/delegated-custody.js";
+import { custodyTtlSecOf, parseDelegationWindow, parseRecordTtlSeconds, planReauthorizedRecord } from "../../domain/delegated-custody.js";
+import { encodeCustody } from "../../domain/port/delegated-custody-store.js";
 import type { ReauthorizedRecordRefusal } from "../../domain/delegated-custody.js";
 import { match, P } from "ts-pattern";
 import type { TenantId } from "../../domain/tenant.js";
@@ -113,9 +115,6 @@ export const brandedId = <T>(parse: (s: string) => Result<T, string>): z.ZodType
     return z.NEVER;
   });
 
-const isWireRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
 /**
  * Which part of a stored authority refused (IN-30): a field or an invariant,
  * never a value. `parseRunAuthority` answers one `authority-corrupt` for every
@@ -123,7 +122,7 @@ const isWireRecord = (value: unknown): value is Readonly<Record<string, unknown>
  * expiry past the run deadline) reads apart from a malformed principal.
  */
 const corruptAuthorityPartOf = (raw: unknown): string => {
-  if (!isWireRecord(raw)) return "authority: not an object";
+  if (!isJsonObject(raw)) return "authority: not an object";
   if (!parseRunAccess(raw.access).ok) return "authority.access: malformed admitted access";
   if (raw.kind === "user-delegated" && !parseDelegationWindow(raw.delegation).ok) {
     return "authority.delegation: malformed window, or custody expiry past the run deadline";
@@ -395,6 +394,15 @@ const parsePersistedStatus = (raw: string): PersistedStatusVerdict => {
   }
 };
 
+/**
+ * THE one issuer of a `RecordVersion` (CT-3: built only by the run store's
+ * getRunVersioned): the run, its record key and the exact bytes a store read
+ * under it. Each store's getRunVersioned calls it with the bytes it read, so
+ * no version names bytes no read returned.
+ */
+const recordVersionOf = (runId: RunId, key: string, raw: string): RecordVersion =>
+  ({ runId, key, raw }) as RecordVersion;
+
 // ── In-Memory Adapter (tests/dev) ───────────────────────────────────────────
 
 /** In-memory counterpart of Redis lease-token ownership. Acquiring a successor
@@ -423,9 +431,26 @@ export const createInMemoryRunLeaseAuthority = (
 };
 
 /**
+ * A re-established custody the in-memory store committed with its record: the
+ * at-rest bytes the Redis commit writes under the run's custody key, and the
+ * whole-second TTL it sets.
+ */
+export type InMemoryCommittedCustody = { readonly value: string; readonly expiresInSec: number };
+
+/**
+ * The record TTL the in-memory store plans a re-authorization against (its
+ * records never expire): the host's default `HITL_RUN_TTL_SEC`, so a custody
+ * the Redis store would refuse as outliving its record is refused here too.
+ */
+const IN_MEMORY_RECORD_TTL_SEC = 604_800;
+
+/**
  * In-memory run store. No Redis required. Exposes `_runs` for assertions.
  * Semantics match the Redis adapter (create is single-shot; checkpoint/status
- * are independent updates; an `active` index mirrors the non-terminal runs).
+ * are independent updates; an `active` index mirrors the non-terminal runs;
+ * markReauthorized commits the planned record and its custody in one step,
+ * guarded on the bytes read). Exposes `_custody`, by run id, for what a
+ * re-authorization committed: the in-memory counterpart of the custody key.
  */
 export const createInMemoryRunStore = (
   leases: Pick<InMemoryRunLeaseAuthority, "owns">,
@@ -433,20 +458,23 @@ export const createInMemoryRunStore = (
 ): RunStorePort & {
   readonly _runs: ReadonlyMap<string, RunRecord>;
   readonly _active: ReadonlySet<string>;
+  readonly _custody: ReadonlyMap<string, InMemoryCommittedCustody>;
 } => {
   const state: InMemoryRunStoreState = {
     runs: new Map<string, RunRecord>(),
     // Mirrors the Redis active-run index SET (ADR-0074): run ids of non-terminal runs.
     active: new Set<string>(),
+    custody: new Map<string, InMemoryCommittedCustody>(),
     leases,
     now,
     executionFences: createRunExecutionFenceAuthority(),
     executionDeadlines: new WeakMap<RunExecutionFence, number>(),
   };
-  const { runs, active } = state;
+  const { runs, active, custody } = state;
   return {
     _runs: runs,
     _active: active,
+    _custody: custody,
     async create(record) {
       if (runs.has(record.runId)) {
         return runAlreadyExists(record.runId);
@@ -472,16 +500,14 @@ export const createInMemoryRunStore = (
       return ok(inspectInMemoryActiveIndex(state));
     },
     getRunVersioned: async (runId) => readInMemoryRunVersioned(state, runId),
-    // Custody lives in the caller's custody store, which this fake cannot write
-    // in the one step with the record: it fails closed, and re-authorization
-    // is exercised over the Redis store (whose commit writes both).
-    async markReauthorized(version) {
-      return err(internalInvariantViolated("the in-memory run store cannot commit custody with a record", { runId: version.runId }));
-    },
+    markReauthorized: async (version, reestablished) => markInMemoryReauthorized(state, version, reestablished),
   };
 };
 
 const inMemoryKey = (runId: RunId): string => `memory:hitl:run:${runId}`;
+
+/** The bytes the in-memory store reads a record's metadata as: the Redis store's encoding. */
+const inMemoryBytesOf = (record: RunRecord): Result<string, HostError> => serializeRunMeta(metadataOf(record));
 
 /** The run's metadata with the serialized bytes it was read as (absent: undefined). */
 const readInMemoryRunVersioned = (
@@ -490,15 +516,48 @@ const readInMemoryRunVersioned = (
 ): Result<VersionedRun | undefined, HostError> => {
   const record = runs.get(runId);
   if (record === undefined) return ok(undefined);
-  const metadata = metadataOf(record);
-  const raw = serializeRunMeta(metadata);
-  return raw.ok ? ok({ record: metadata, version: { runId, key: inMemoryKey(runId), raw: raw.value } as RecordVersion }) : raw;
+  const raw = inMemoryBytesOf(record);
+  return raw.ok ? ok({ record: metadataOf(record), version: recordVersionOf(runId, inMemoryKey(runId), raw.value) }) : raw;
+};
+
+/**
+ * markReauthorized in memory: the Redis store's plan (planMarkReauthorized,
+ * at one clock read), then its commit in one synchronous step, so nothing
+ * interleaves between guard and writes: the record must still read as the
+ * version's bytes (else not-current, nothing written), then the planned
+ * metadata replaces the record's (its checkpoint and approvals kept) and the
+ * re-established custody is committed with the TTL the Redis commit sets.
+ */
+const markInMemoryReauthorized = async (
+  { runs, custody, now }: InMemoryRunStoreState,
+  version: RecordVersion,
+  reestablished: Reestablished,
+): Promise<Result<ReauthorizationMark, HostError>> => {
+  const { runId } = version;
+  if (version.key !== inMemoryKey(runId)) {
+    return err(internalInvariantViolated("a re-authorization version names another key than the run's", { runId }));
+  }
+  const current = parseStoredMeta(runId, version.raw, undefined);
+  if (!current.ok) return current;
+  const at = readRunTimestamp(now);
+  if (!at.ok) return at;
+  const planned = planMarkReauthorized(version, current.value, reestablished, at.value, IN_MEMORY_RECORD_TTL_SEC);
+  if (!planned.ok) return planned;
+  if (planned.value.kind === "answered") return ok(planned.value.answer);
+  const stored = runs.get(runId);
+  const storedBytes = stored === undefined ? undefined : inMemoryBytesOf(stored);
+  if (stored === undefined || storedBytes === undefined || !storedBytes.ok || storedBytes.value !== version.raw) return ok("not-current");
+  const { held } = reestablished;
+  runs.set(runId, { ...stored, ...planned.value.metadata });
+  custody.set(runId, { value: encodeCustody(held), expiresInSec: custodyTtlSecOf(held.sealed.binding.expiresAtMs, epochMsOf(at.value)) });
+  return ok("marked");
 };
 
 /** Everything one in-memory run store holds and reads. */
 interface InMemoryRunStoreState {
   readonly runs: Map<string, RunRecord>;
   readonly active: Set<string>;
+  readonly custody: Map<string, InMemoryCommittedCustody>;
   readonly leases: Pick<InMemoryRunLeaseAuthority, "owns">;
   readonly now: () => number;
   readonly executionFences: RunExecutionFenceAuthority;
@@ -676,7 +735,7 @@ const corruptStored = (runId: RunId, what: string): Result<never, HostError> =>
   err({ kind: "internal-invariant-violated", message: `corrupt ${what} for '${runId}'`, context: {} });
 
 const isCreationIntent = (decoded: unknown): boolean =>
-  isWireRecord(decoded) && (decoded.kind === "run-creation-preparation" || decoded.kind === "run-creation-intent");
+  isJsonObject(decoded) && (decoded.kind === "run-creation-preparation" || decoded.kind === "run-creation-intent");
 
 /**
  * The checkpoint key's value, parsed: the adapter-owned creation intent a run
@@ -1013,14 +1072,15 @@ const inspectUnpublishedMember = async (
   runId: RunId,
 ): Promise<Result<ActiveMember, HostError>> => {
   // A valid creation intent is a complete, accepted recovery source for an
-  // ambiguously acknowledged metadata publication. Raw checkpoint-only
-  // remnants remain non-runnable and are counted conservatively.
+  // ambiguously acknowledged metadata publication. Every other checkpoint-only
+  // remnant (a prepared create, a checkpoint envelope, or bytes that decode as
+  // neither, which the decode logs as corrupt) is non-runnable and counted
+  // conservatively: one corrupt remnant never fails the whole index scan.
   const checkpoint = await deps.redis.get(ckptKey(deps.tenant, runId));
   if (!checkpoint.ok) return err(checkpoint.error);
   if (checkpoint.value !== null) {
     const decoded = decodeStoredCheckpoint(runId, checkpoint.value, deps.logger);
-    if (!decoded.ok) return decoded;
-    return ok(decoded.value.kind === "recoverable-intent" ? { kind: "runnable", runId } : HELD);
+    return ok(decoded.ok && decoded.value.kind === "recoverable-intent" ? { kind: "runnable", runId } : HELD);
   }
   return ok(await prunedOrHeld(
     deps,
@@ -1132,14 +1192,12 @@ const saveRedisCheckpoint = async (
   if (!encoded.ok) return encoded;
   // The checkpoint and the approvals it records leave together, in one write
   // guarded on both fences (FR-028): a lost lease writes neither.
-  const res = await redis.setIfValues(
+  const res = await redis.setAllIfValues(
     [
       { key: leaseKey(tenant, lease.runId), expectedValue: ownerToken },
       { key: executionKey(tenant, lease.runId), expectedValue: executionToken },
     ],
-    ckptKey(tenant, lease.runId),
-    encoded.value,
-    expiry,
+    [{ key: ckptKey(tenant, lease.runId), value: encoded.value, opts: expiry }],
   );
   if (!res.ok) return err(res.error);
   return res.value ? ok(undefined) : leaseLost(lease);
@@ -1180,7 +1238,7 @@ const getRedisRunVersioned = async (
   if (!raw.ok) return raw;
   if (raw.value === null) return ok(undefined);
   const record = parseStoredMeta(runId, raw.value, logger);
-  return record.ok ? ok({ record: record.value, version: { runId, key, raw: raw.value } as RecordVersion }) : record;
+  return record.ok ? ok({ record: record.value, version: recordVersionOf(runId, key, raw.value) }) : record;
 };
 
 /**
@@ -1202,14 +1260,19 @@ const markRedisReauthorized = async (
   if (!at.ok) return at;
   const planned = planMarkReauthorized(version, current.value, reestablished, at.value, deps.expiry.expiresInSec);
   if (!planned.ok) return planned;
-  if (typeof planned.value === "string") return ok(planned.value);
-  const committed = await createReauthorizationCommit(deps.redis, deps.tenant)(planned.value, reestablished, epochMsOf(at.value));
+  if (planned.value.kind === "answered") return ok(planned.value.answer);
+  const committed = await createReauthorizationCommit(deps.redis, deps.tenant)(planned.value.record, reestablished, epochMsOf(at.value));
   if (!committed.ok) return commitFaultAnswer(version.runId, committed.error);
   return ok(committed.value === "committed" ? "marked" : "not-current");
 };
 
-/** A planned mark: the record to commit, or the answer reached with nothing to write. */
-type PlannedMark = ReauthorizedRecord | Exclude<ReauthorizationMark, "marked">;
+/**
+ * A planned mark: what to commit (the encoded record, and the metadata it
+ * encodes), or the answer reached with nothing to write.
+ */
+type PlannedMark =
+  | { readonly kind: "commit"; readonly record: ReauthorizedRecord; readonly metadata: RunMetadata }
+  | { readonly kind: "answered"; readonly answer: Exclude<ReauthorizationMark, "marked"> };
 
 /**
  * The re-authorized record to commit in place of `version` (pure): the record
@@ -1218,7 +1281,7 @@ type PlannedMark = ReauthorizedRecord | Exclude<ReauthorizationMark, "marked">;
  * version read not awaiting re-authorization is not-current; a closed window
  * is window-closed; planReauthorizedRecord's other refusals (a changed run
  * deadline, INV-8, a held of another binding or run, a custody that would
- * outlive the record) are defects.
+ * outlive the record) are defects. Both stores commit what this plans.
  */
 const planMarkReauthorized = (
   version: RecordVersion,
@@ -1228,14 +1291,15 @@ const planMarkReauthorized = (
   ttlSec: number,
 ): Result<PlannedMark, HostError> => {
   const { runId } = version;
-  if (current.status.kind !== "awaiting-reauthorization") return ok("not-current");
+  if (current.status.kind !== "awaiting-reauthorization") return ok({ kind: "answered", answer: "not-current" });
   const delegated = delegatedBoundOf(current);
   if (!delegated.ok) return err(internalInvariantViolated("a run awaiting re-authorization holds no delegated authority", { runId }));
   const recordTtl = parseRecordTtlSeconds(ttlSec);
   if (!recordTtl.ok) return err(internalInvariantViolated("the run store's record TTL is not a whole positive second count", { runId }));
   const transition = transitionRunStatus(current.status, { kind: "reauthorized", nodeId: current.status.nodeId });
   if (!transition.ok) return lifecycleUpdateRefused(runId, transition.error);
-  const encoded = serializeRunMeta({ ...current, authority: reestablished.bound.authority, status: transition.value, updatedAtMs });
+  const metadata: RunMetadata = { ...current, authority: reestablished.bound.authority, status: transition.value, updatedAtMs };
+  const encoded = serializeRunMeta(metadata);
   if (!encoded.ok) return encoded;
   // planReauthorizedRecord encodes the record under reestablished.bound.authority:
   // the one authority `encoded` was proved readable under.
@@ -1244,7 +1308,9 @@ const planMarkReauthorized = (
     reestablished,
     epochMsOf(updatedAtMs),
   );
-  return planned.ok ? planned : commitFaultAnswer(runId, planned.error);
+  if (planned.ok) return ok({ kind: "commit", record: planned.value, metadata });
+  const answer = commitFaultAnswer(runId, planned.error);
+  return answer.ok ? ok({ kind: "answered", answer: answer.value }) : answer;
 };
 
 /**

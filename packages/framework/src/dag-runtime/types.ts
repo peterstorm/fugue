@@ -115,6 +115,14 @@ export type DagPhase =
       readonly wave: number;
       readonly nodeId: NodeId;
       readonly error: FrameworkError;
+      /**
+       * Which consecutive park of this wave this is (1-based): entering
+       * `parked` from `running`/`retrying` starts at 1, and a resume that
+       * re-parks increments it. It keeps each park episode's state distinct,
+       * so a re-park is a new transition (with its own event dedup key) and
+       * not a replay of the previous resume's identical re-park.
+       */
+      readonly episode: number;
     }
   | { readonly kind: "succeeded"; readonly output: unknown }
   | { readonly kind: "failed"; readonly error: FrameworkError };
@@ -216,17 +224,16 @@ export type DagEvent =
     })
   | (WaveFailurePayload & {
       /**
-       * Every failed node of the wave satisfied the run's `parkOn` (AD-13):
+       * Every failed node of the wave satisfied the run's `parkOn` (ADR 0096):
        * park the run at `nodeId`, the first failure in wave order, instead of
        * failing it. Emitted only by the executor's one consultation of
        * `parkOn`; the transition stays pure. Siblings that completed in the
-       * same wave ride in `partialOutputs` so a resume does not re-run them;
-       * the other parked failures are `coFailedNodeIds`, which re-run on resume.
+       * same wave ride in `partialOutputs` so a resume does not re-run them.
        *
-       * `coFailedNodeIds` here are the wave's other parked nodes, recorded for
-       * the event log (plan AD-13). The reducer does not read them: a resume
-       * re-runs every node with no stored output, and a park leaves the retry
-       * budget untouched.
+       * `coFailedNodeIds` are the wave's other parked nodes, kept for the
+       * event log only: the reducer does not read them (a park leaves the
+       * retry budget untouched), and they re-run on resume because they have
+       * no stored output.
        */
       readonly type: "node-parked";
     })

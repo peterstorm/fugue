@@ -93,7 +93,7 @@ const indexHandles = (handles: readonly CapabilityHandle[]): Result<HandleIndex,
  * unsatisfied) or a dependency cycle closes. The traversal stays in the closed
  * `Capability` vocabulary, so nothing here widens back to `string`.
  */
-export const dependencyOrderOf = (byName: HandleIndex): Result<readonly CapabilityHandle[], HostError> => {
+const dependencyOrderOf = (byName: HandleIndex): Result<readonly CapabilityHandle[], HostError> => {
   const visited = new Set<Capability>();
   const visiting = new Set<Capability>();
   const sorted: CapabilityHandle[] = [];

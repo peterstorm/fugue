@@ -1,11 +1,7 @@
 /**
  * Tests for the correlated broker audit emitter (adapters/broker-audit.ts).
  *
- * @satisfies FR-504 / SC-009 — every mint and every refusal emits a record
- *   carrying sub/azp/runId/nodeId/scope on the legacy client-credentials path;
- *   agent hops omit `sub` (no end-user subject) rather than carry an
- *   empty-string sentinel.
- * Contributes to FR-021: every record on the Entra federation path
+ * Contributes to FR-021: every record, each on the Entra federation path,
  *   carries run, node, agent client, Entra identity, scope, authority mode and,
  *   for user-origin runs, the initiator {realmSub, oid, tid}; no record carries
  *   credential material, whatever extra properties its inputs hold.
@@ -33,30 +29,12 @@ import {
   createBrokerAudit,
   brokerAuditPayload,
   type BrokerAuditOutcome,
-  type ClientCredentialsAuditFields,
   type FederationAuditFields,
   type FederationRunOrigin,
 } from "../broker-audit.js";
 
 const runId = makeRunId("run-001");
 const nodeId = makeNodeId("node-a");
-
-const userFields: ClientCredentialsAuditFields = {
-  path: "client_credentials",
-  sub: "user-abc",
-  azp: "fugue-frontend",
-  runId,
-  nodeId,
-  scope: "msgraph:mail.send",
-};
-
-const agentFields: ClientCredentialsAuditFields = {
-  path: "client_credentials",
-  azp: "fugue-agent-mail",
-  runId,
-  nodeId,
-  scope: "msgraph:sites.read",
-};
 
 // ── Entra federation path fixtures ───────────────────────────────────────────
 
@@ -94,7 +72,6 @@ const userOrigin: FederationRunOrigin = { kind: "user", initiator };
 const agentOrigin: FederationRunOrigin = { kind: "agent" };
 
 const userRunFields: FederationAuditFields = {
-  path: "entra-federation",
   runId,
   nodeId,
   capability: SITES_READ,
@@ -105,7 +82,6 @@ const userRunFields: FederationAuditFields = {
 };
 
 const agentRunFields: FederationAuditFields = {
-  path: "entra-federation",
   runId,
   nodeId,
   capability: MAIL_SEND,
@@ -123,7 +99,11 @@ const agentWithInitiator: FederationRunOrigin = { kind: "agent", initiator };
 const userWithoutInitiator: FederationRunOrigin = { kind: "user" };
 // @ts-expect-error a federation record takes no free scope string beside its capability
 const federationWithScope: FederationAuditFields = { ...agentRunFields, scope: "msgraph:mail.send" };
-void [agentWithInitiator, userWithoutInitiator, federationWithScope];
+// @ts-expect-error every record is on the one federation path: there is no path to name
+const federationWithPath: FederationAuditFields = { ...agentRunFields, path: "client_credentials" };
+// @ts-expect-error no record has the retired client-credentials subject (sub/azp)
+const federationWithAzp: FederationAuditFields = { ...agentRunFields, azp: "fugue-agent-mail" };
+void [agentWithInitiator, userWithoutInitiator, federationWithScope, federationWithPath, federationWithAzp];
 
 const collectLogs = () => {
   const logs: { level: string; msg: string; data?: Record<string, unknown> }[] = [];
@@ -146,40 +126,6 @@ const recordingTracer = () => {
   };
   return { tracer, spans };
 };
-
-describe("brokerAuditPayload — pure field set (client-credentials path)", () => {
-  it("includes all five fields for a user hop (sub present), minted via client_credentials", () => {
-    const payload = brokerAuditPayload(userFields, { result: "mint", acquisition: "minted" });
-    expect(payload).toEqual({
-      sub: "user-abc",
-      azp: "fugue-frontend",
-      runId: runId as string,
-      nodeId: nodeId as string,
-      scope: "msgraph:mail.send",
-      result: "mint",
-      via: "client_credentials",
-      acquisition: "minted",
-    });
-  });
-
-  it("carries the acquisition witness on a cache-reuse mint (SC-008 observability)", () => {
-    const payload = brokerAuditPayload(userFields, { result: "mint", acquisition: "cache-reuse" });
-    expect(payload.acquisition).toBe("cache-reuse");
-  });
-
-  it("OMITS sub entirely for an agent hop (no empty-string sentinel)", () => {
-    const payload = brokerAuditPayload(agentFields, { result: "refusal", reason: "scope-not-assigned" });
-    expect("sub" in payload).toBe(false);
-    expect(payload).toEqual({
-      azp: "fugue-agent-mail",
-      runId: runId as string,
-      nodeId: nodeId as string,
-      scope: "msgraph:sites.read",
-      result: "refusal",
-      reason: "scope-not-assigned",
-    });
-  });
-});
 
 describe("brokerAuditPayload — Entra federation path (FR-021)", () => {
   it("FR-021: a user-origin mint carries run, node, agent client, Entra identity, scope, authority mode and the flat initiator", () => {
@@ -255,7 +201,6 @@ describe("brokerAuditPayload — Entra federation path (FR-021)", () => {
         outcomeArb,
         (entraIdentity, origin, authority, capability, outcome) => {
           const fields: FederationAuditFields = {
-            path: "entra-federation",
             runId,
             nodeId,
             capability,
@@ -323,29 +268,10 @@ describe("brokerAuditPayload — Entra federation path (FR-021)", () => {
     for (const outcome of outcomes) {
       expect(JSON.stringify(brokerAuditPayload(smuggled, outcome))).not.toContain(SECRET);
     }
-    const legacyWithToken = { ...userFields, token: SECRET };
-    const legacy: ClientCredentialsAuditFields = legacyWithToken;
-    expect(JSON.stringify(brokerAuditPayload(legacy, { result: "mint", acquisition: "minted" }))).not.toContain(SECRET);
   });
 });
 
 describe("createBrokerAudit — emits over tracer + logger spine", () => {
-  it("mint() writes one info record and one mint span", async () => {
-    const { logger, logs } = collectLogs();
-    const { tracer, spans } = recordingTracer();
-    const audit = createBrokerAudit(tracer, logger);
-
-    await audit.mint(userFields, "minted");
-
-    expect(logs.length).toBe(1);
-    expect(logs[0]?.level).toBe("info");
-    expect(logs[0]?.data?.result).toBe("mint");
-    expect(logs[0]?.data?.via).toBe("client_credentials");
-    expect(logs[0]?.data?.acquisition).toBe("minted");
-    expect(logs[0]?.data?.sub).toBe("user-abc");
-    expect(spans).toEqual([{ name: "capability.broker.mint", type: "capability-broker" }]);
-  });
-
   it("FR-021: a federation mint writes one info record naming the federation path and the run's subject", async () => {
     const { logger, logs } = collectLogs();
     const { tracer, spans } = recordingTracer();
@@ -373,21 +299,6 @@ describe("createBrokerAudit — emits over tracer + logger spine", () => {
     expect(spans).toEqual([{ name: "capability.broker.refusal", type: "capability-broker" }]);
   });
 
-  it("refusal() writes one warn record and one refusal span", async () => {
-    const { logger, logs } = collectLogs();
-    const { tracer, spans } = recordingTracer();
-    const audit = createBrokerAudit(tracer, logger);
-
-    await audit.refusal(agentFields, "scope-not-assigned");
-
-    expect(logs.length).toBe(1);
-    expect(logs[0]?.level).toBe("warn");
-    expect(logs[0]?.data?.result).toBe("refusal");
-    expect(logs[0]?.data?.reason).toBe("scope-not-assigned");
-    expect("sub" in (logs[0]?.data ?? {})).toBe(false);
-    expect(spans).toEqual([{ name: "capability.broker.refusal", type: "capability-broker" }]);
-  });
-
   // A2 — auditing never alters control flow: a throwing tracer/logger must be
   // swallowed inside the emitter so `mint`/`refusal` resolve (never reject).
   it("mint() resolves (does not reject) when the tracer throws", async () => {
@@ -399,7 +310,7 @@ describe("createBrokerAudit — emits over tracer + logger spine", () => {
     };
     const audit = createBrokerAudit(throwingTracer, logger);
     // Resolving (not rejecting) is the whole contract — expect.resolves proves it.
-    await expect(audit.mint(userFields, "minted")).resolves.toBeUndefined();
+    await expect(audit.mint(userRunFields, "minted")).resolves.toBeUndefined();
   });
 
   it("refusal() resolves and falls back to the error sink when the warn logger throws", async () => {
@@ -414,10 +325,10 @@ describe("createBrokerAudit — emits over tracer + logger spine", () => {
     const passTracer: Tracer = { withSpan: async (_n, _t, fn) => fn() };
     const audit = createBrokerAudit(passTracer, throwingLogger);
 
-    await expect(audit.refusal(agentFields, "scope-not-assigned")).resolves.toBeUndefined();
+    await expect(audit.refusal(agentRunFields, "scope-not-assigned")).resolves.toBeUndefined();
     // The last-resort error sink captured the failure with the payload intact.
     expect(errors.length).toBe(1);
-    expect(errors[0]?.data?.scope).toBe("msgraph:sites.read");
+    expect(errors[0]?.data?.scope).toBe("msgraph:mail.send");
     expect(errors[0]?.data?.auditError).toContain("logger exploded");
   });
 
@@ -444,10 +355,10 @@ describe("createBrokerAudit — emits over tracer + logger spine", () => {
   };
 
   it("writes a direct stderr breadcrumb when both audit emission and logger fallback fail", async () => {
-    const breadcrumb = await breadcrumbOf((audit) => audit.refusal(agentFields, "scope-not-assigned"));
+    const breadcrumb = await breadcrumbOf((audit) => audit.refusal(agentRunFields, "scope-not-assigned"));
 
     expect(breadcrumb).toContain("record may be lost");
-    expect(breadcrumb).toContain('"scope":"msgraph:sites.read"');
+    expect(breadcrumb).toContain('"scope":"msgraph:mail.send"');
     expect(breadcrumb).toContain("tracer exploded");
     expect(breadcrumb).toContain("logger exploded");
   });

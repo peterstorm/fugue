@@ -38,16 +38,15 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { Hono } from "hono";
 import { z } from "zod";
 import { compileDagToMachine, persistDagContext } from "@fuguejs/framework/advanced";
 import {
   DAG_INPUT,
   createTransformNode,
   defineDag,
+  frameworkError,
   gitSha,
   toJson,
-  type FrameworkError,
   type NodeContext,
   dagId as dagIdOf,
   err,
@@ -55,77 +54,52 @@ import {
   nonEmptyString,
   ok,
   runId as runIdOf,
-  type CapabilityBroker,
   type Result,
   type RunId,
 } from "@fuguejs/framework";
-import { createCustodyCipher } from "../adapters/custody-cipher.js";
-import { establishDelegation, reestablishDelegation } from "../adapters/delegation-establishment.js";
-import { createRunAuthorityLifecycle } from "../adapters/run-authority-lifecycle.js";
-import type { AgentClientId, Team } from "../domain/auth.js";
-import type {
-  AcquiredCredential,
-  DelegatedGrantFault,
-  EntraAgentAuthority,
-  EntraIdentityRef,
-  ExpiresInSec,
-  FederatedAssertion,
-} from "../domain/capability-authority-contract.js";
-import { classifyCapabilities, parseCapabilityCatalog } from "../domain/capability-catalog.js";
+import { markTeam } from "../domain/auth.js";
+import type { DelegatedGrantFault } from "../domain/capability-authority-contract.js";
+import { parseCapabilityCatalog } from "../domain/capability-catalog.js";
 import { releaseCauseOf } from "../domain/custody-release.js";
-import type {
-  DelegatedCustodyStore,
-  EstablishFn,
-  HitlRunEnding,
-  RunBracketEnding,
-} from "../domain/delegated-custody-contract.js";
-import { custodyBindingOf, parseCustodySeconds } from "../domain/delegated-custody.js";
+import type { EstablishFn, HitlRunEnding, RunBracketEnding } from "../domain/delegated-custody-contract.js";
+import { custodyBindingOf } from "../domain/delegated-custody.js";
 import { durationOfMs, epochMsOf } from "../domain/duration.js";
 import type { HostError } from "../domain/host-error.js";
-import { redactSecret } from "../domain/redacted-secret.js";
-import { accessOf, delegatedBoundOf, originOf, unbrokeredAccessOf } from "../domain/run-authority.js";
+import { delegatedBoundOf, unbrokeredAccessOf } from "../domain/run-authority.js";
 import type {
-  AdmittedRun,
   BoundAuthority,
-  CustodyKeyring,
-  DelegatingEntraLeg,
-  EntraClientId,
-  EntraLeg,
-  EntraObjectId,
-  EntraTenantId,
-  EpochMs,
   RawCapabilityRequirement,
-  RealmSubject,
-  RunAccess,
   RunAuthorityPlan,
   SyncRunEnding,
   UserDelegatedAuthority,
-  VerifiedDelegationGrant,
-  VerifiedEntraClaims,
 } from "../domain/run-authority-contract.js";
-import type { TenantId } from "../domain/tenant-id.js";
+import { tenantId } from "../domain/tenant-id.js";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../hitl/adapters/run-store.js";
 import type { RunStatusUpdate } from "../hitl/run-status.js";
 import { createHitlRunService } from "../hitl/service.js";
 import { initCircuit } from "../domain/circuit-breaker.js";
 import { initConcurrency, type ConcurrencyState } from "../domain/concurrency.js";
-import type { HostState } from "../domain/host-state.js";
-import { freeze, type RegisteredDag } from "../domain/registry.js";
-import { createRunDagHandler, type RunDagDeps } from "../http/handlers/run-dag.js";
-import { createDelegatedCustodyStoreFake } from "./fixtures/delegated-custody-store-fake.js";
+import type { RegisteredDag } from "../domain/registry.js";
+import type { RunDagDeps } from "../http/handlers/run-dag.js";
+import {
+  CUSTODY_DEL_DOWN,
+  custodyLifecycleWorld,
+  delegatedGrantOf,
+  delegatedPlanOf,
+  fakeCustodyBackend,
+  refreshSecretOf,
+  type CustodyFaults,
+  type DelegationParty,
+} from "./fixtures/custody-lifecycle-world.js";
+import { agentOf, appAccessFor, entraClientOf, entraTenantOf, initiatorOf } from "./fixtures/delegation-fixtures.js";
+import { admittedOf, UNMETERED } from "./fixtures/run-authority-fakes.js";
+import { readyHostState, requestRun, runRouteApp } from "./fixtures/run-route.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
 const T0 = 1_900_000_000_000;
 const WINDOW = durationOfMs(600_000);
-const TENANT = "acme" as TenantId;
-const AGENT = "agent-a" as AgentClientId;
-const AGENT_ENTRA = "11111111-1111-4111-8111-111111111111" as EntraClientId;
-const ENTRA_TENANT = "00000000-0000-4000-8000-0000000000aa" as EntraTenantId;
-const INITIATOR = {
-  realmSub: "realm-user-1" as RealmSubject,
-  entra: { oid: "00000000-0000-4000-8000-000000000001" as EntraObjectId, tid: ENTRA_TENANT },
-};
+/** A record write's failure; a custody operation's is the world's own (CUSTODY_*_DOWN). */
 const REDIS_DOWN: HostError = { kind: "redis-unavailable", operation: "custody" };
 const REFUSED: DelegatedGrantFault = { kind: "reauthorization-required", reason: "refused" };
 
@@ -134,7 +108,6 @@ const unwrap = <T, E>(r: Result<T, E>): T => {
   return r.value;
 };
 
-const CAP = unwrap(parseCustodySeconds(300, 604_800));
 const CATALOG = unwrap(
   parseCapabilityCatalog({
     "msgraph:sites.read": { authority: "delegated", resource: "graph" },
@@ -145,28 +118,40 @@ const SITES_READ: RawCapabilityRequirement = { nodeId: nodeId("read-sites"), cap
 const MAIL_SEND: RawCapabilityRequirement = { nodeId: nodeId("send-mail"), capability: "msgraph:mail.send" };
 const REQUIREMENTS = [SITES_READ, MAIL_SEND];
 
-const accessFor = (requirements: readonly RawCapabilityRequirement[]): RunAccess =>
-  accessOf(unwrap(classifyCapabilities(CATALOG, requirements)));
+const ENTRA_TENANT = "00000000-0000-4000-8000-0000000000aa";
 
-const GRANT = {
-  token: redactSecret("user-token-1"),
-  claims: { principal: INITIATOR.entra, client: AGENT_ENTRA, expiresAtMs: epochMsOf(T0 + 3_600_000) } as unknown as VerifiedEntraClaims,
-} as VerifiedDelegationGrant;
+/** The one delegating party every run here belongs to. */
+const PARTY: DelegationParty = {
+  tenant: unwrap(tenantId("acme")),
+  agent: agentOf("agent-a"),
+  agentEntra: entraClientOf("11111111-1111-4111-8111-111111111111"),
+  entraTenant: entraTenantOf(ENTRA_TENANT),
+  initiator: initiatorOf("realm-user-1", "00000000-0000-4000-8000-000000000001", ENTRA_TENANT),
+  catalog: CATALOG,
+  requirements: REQUIREMENTS,
+  dag: { id: dagIdOf("dag-1"), team: markTeam("team-a") },
+  admittedAtMs: T0,
+  tokenExpiresAtMs: T0 + 3_600_000,
+};
+const { tenant: TENANT, agent: AGENT, agentEntra: AGENT_ENTRA, initiator: INITIATOR } = PARTY;
+
+/** The grant a re-authorization presents: a verified presentation of the initiator's token. */
+const GRANT = delegatedGrantOf(PARTY, "user-token-1");
 
 type PlanKind = "user-delegated" | "user-app" | "agent" | "unbrokered";
 const PLAN_KINDS: readonly PlanKind[] = ["user-delegated", "user-app", "agent", "unbrokered"];
 
+const DELEGATED_PLAN = delegatedPlanOf(PARTY);
+const APP_ACCESS = appAccessFor(CATALOG, [MAIL_SEND]);
+
 const planOf = (kind: PlanKind): RunAuthorityPlan => {
-  const delegating = accessFor(REQUIREMENTS);
-  const app = accessFor([MAIL_SEND]);
-  if (delegating.kind !== "delegating" || app.kind !== "app") throw new Error("unexpected access kinds");
   switch (kind) {
     case "user-delegated":
-      return { kind: "user-delegated-pending", agentClientId: AGENT, initiator: INITIATOR, access: delegating, grant: GRANT };
+      return DELEGATED_PLAN;
     case "user-app":
-      return { kind: "user-app", agentClientId: AGENT, initiator: INITIATOR, access: app };
+      return { kind: "user-app", agentClientId: AGENT, initiator: INITIATOR, access: APP_ACCESS };
     case "agent":
-      return { kind: "agent", agentClientId: AGENT, access: app };
+      return { kind: "agent", agentClientId: AGENT, access: APP_ACCESS };
     case "unbrokered":
       return { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf(REQUIREMENTS) };
     default:
@@ -174,105 +159,38 @@ const planOf = (kind: PlanKind): RunAuthorityPlan => {
   }
 };
 
-/** Test-only: an AdmittedRun as admitRunAuthority would build it. */
-const admittedOf = (kind: PlanKind, id = `run-${kind}`): AdmittedRun =>
-  ({ runId: runIdOf(id), dagId: dagIdOf("dag-1"), ownerTeam: "team-a" as Team, plan: planOf(kind) }) as AdmittedRun;
-
-const LEG = {
-  kind: "wired",
-  directory: { model: "app-registration", tenant: ENTRA_TENANT, agents: new Map([[AGENT, AGENT_ENTRA]]) },
-  delegation: {
-    kind: "wired",
-    keys: { active: "k1", keys: new Map([["k1", crypto.getRandomValues(new Uint8Array(32))]]) } as unknown as CustodyKeyring,
-    maxSec: CAP,
-    clients: new Set(),
-    scope: "access_as_user",
-  },
-} as unknown as DelegatingEntraLeg;
-
-const credentialOf = (token: string): AcquiredCredential =>
-  ({ accessToken: redactSecret(token), expiresInSec: 3600 as ExpiresInSec }) as AcquiredCredential;
+/** A run of `kind` admitted for the party's DAG under `id`. */
+const admittedPlan = (kind: PlanKind, id = `run-${kind}`) => admittedOf(PARTY.dag, runIdOf(id), planOf(kind));
 
 // ── The world: the real owner over the custody store fake ────────────────────
 
-type LogLine = { readonly level: "info" | "warn" | "error"; readonly msg: string; readonly data: Record<string, unknown> | undefined };
+/** The world's fault knobs, and an establishment in place of the real one. */
+type WorldOptions = CustodyFaults & { readonly establish?: EstablishFn };
 
-type WorldOptions = {
-  readonly put?: "ok" | "fails" | "ambiguous";
-  readonly exchange?: DelegatedGrantFault;
-  readonly deleteFails?: boolean;
-  readonly establish?: EstablishFn;
-};
-
-const makeWorld = (opts: WorldOptions = {}) => {
+/** The shared custody world over the store fake; the owner's clock ticks a second per read, the store's does not. */
+const makeWorld = ({ establish, ...faults }: WorldOptions = {}) => {
   let current = T0;
-  const deletes: RunId[] = [];
-  const logs: LogLine[] = [];
-  const now = (): EpochMs => {
-    const t = epochMsOf(current);
-    current += 1_000;
-    return t;
-  };
-  const store = createDelegatedCustodyStoreFake({ tenant: TENANT, now: () => epochMsOf(current) });
-
-  const entra: EntraAgentAuthority = {
-    acquireApp: async () => ok(credentialOf("app")),
-    establishDelegation: async () =>
-      opts.exchange !== undefined ? err(opts.exchange) : ok({ access: credentialOf("obo"), refresh: redactSecret("refresh-secret-1") }),
-    redeemDelegation: async () => ok(credentialOf("redeemed")),
-  };
-  const exchange = {
-    identityOf: () => ok({ model: "app-registration", tenant: ENTRA_TENANT, identity: AGENT_ENTRA } as EntraIdentityRef),
-    assignedScopes: () => new Set([SITES_READ.capability]),
-    mint: { mintFederationAssertion: async (_agent: AgentClientId, capability: FederatedAssertion["capability"]) => ok({ token: redactSecret("assertion"), capability } as FederatedAssertion) },
-    entra,
-    cipher: createCustodyCipher(LEG.delegation.keys),
-    leg: LEG,
-    now,
-  };
-  const put: Pick<DelegatedCustodyStore, "put"> = {
-    put: async (held, at) => {
-      if (opts.put === "fails") return err(REDIS_DOWN);
-      const written = await store.put(held, at);
-      return opts.put === "ambiguous" ? err(REDIS_DOWN) : written;
+  return custodyLifecycleWorld({
+    party: PARTY,
+    backend: fakeCustodyBackend(TENANT),
+    maxSec: 300,
+    now: () => {
+      const t = epochMsOf(current);
+      current += 1_000;
+      return t;
     },
-  };
-  const record = (level: LogLine["level"]) => (msg: string, data?: Record<string, unknown>) => {
-    logs.push({ level, msg, data });
-  };
-
-  const lifecycle = createRunAuthorityLifecycle({
-    establish: opts.establish ?? ((admitted, window) => establishDelegation({ ...exchange, custody: put }, admitted, window)),
-    reestablish: (bound, grant) => reestablishDelegation({ ...exchange, custody: store }, bound, grant),
-    brokering: { kind: "brokered", catalog: CATALOG, entra: { kind: "dark" } as unknown as EntraLeg },
-    capabilityAuthority: {
-      forRun: (bound) => ({ broker: {} as unknown as CapabilityBroker, origin: originOf(bound.authority) }),
-    },
-    custody: {
-      delete: async (runId) => {
-        deletes.push(runId);
-        return opts.deleteFails === true ? err(REDIS_DOWN) : store.delete(runId);
-      },
-    },
-    logger: { info: record("info"), warn: record("warn"), error: record("error") },
-    now,
+    storeNow: () => epochMsOf(current),
+    faults,
+    ...(establish === undefined ? {} : { establish }),
   });
-
-  return {
-    lifecycle,
-    store,
-    deletes,
-    logs,
-    causes: () => logs.flatMap((line) => (line.data?.["cause"] !== undefined ? [line.data["cause"]] : [])),
-  };
 };
 
 type World = ReturnType<typeof makeWorld>;
 
 /** The INV-4 postcondition: custody absent, exactly one delete for the run, and the logged cause derived from the ending. */
 const expectReleased = (world: World, runId: RunId, ending: RunBracketEnding): void => {
-  expect(world.store.atRest().size).toBe(0);
-  expect(world.deletes).toEqual([runId]);
+  expect(world.atRest().size).toBe(0);
+  expect(world.releases).toEqual([runId]);
   expect(world.causes()).toEqual([releaseCauseOf(ending)]);
   expect(world.logs.filter(({ level }) => level === "error")).toEqual([]);
 };
@@ -288,18 +206,8 @@ const expectWarnedOnce = (world: World, runId: RunId): void => {
 };
 
 /** A delegated run recorded through establishForRecord: custody held, the bound the record would persist. */
-const recordedDelegated = async (world: World, id = "run-recorded"): Promise<BoundAuthority<UserDelegatedAuthority>> => {
-  const bounds: BoundAuthority[] = [];
-  unwrap(
-    await world.lifecycle.establishForRecord(admittedOf("user-delegated", id), WINDOW, async (bound) => {
-      bounds.push(bound);
-      return ok(undefined);
-    }),
-  );
-  const [bound] = bounds;
-  if (bound === undefined) throw new Error("persist was not called");
-  return unwrap(delegatedBoundOf(bound));
-};
+const recordedDelegated = (world: World, id = "run-recorded"): Promise<BoundAuthority<UserDelegatedAuthority>> =>
+  world.recorded(runIdOf(id), WINDOW);
 
 const isHeld = async (world: World, bound: BoundAuthority<UserDelegatedAuthority>): Promise<boolean> =>
   unwrap(await world.store.get(custodyBindingOf(bound))).kind === "held";
@@ -314,10 +222,10 @@ describe("INV-4 owner rows: the sync bracket", () => {
     await fc.assert(
       fc.asyncProperty(fc.constantFrom(...PLAN_KINDS), syncOutcomeArb, async (kind, outcome) => {
         const world = makeWorld();
-        const admitted = admittedOf(kind);
+        const admitted = admittedPlan(kind);
         const during: [number, string][] = [];
         const result = await world.lifecycle.withEstablishedAuthority(admitted, WINDOW, async (run) => {
-          during.push([world.store.atRest().size, run.kind]);
+          during.push([world.atRest().size, run.kind]);
           return { ending: { outcome }, value: outcome };
         });
 
@@ -333,7 +241,7 @@ describe("INV-4 owner rows: the sync bracket", () => {
     await fc.assert(
       fc.asyncProperty(fc.constantFrom(...PLAN_KINDS), async (kind) => {
         const world = makeWorld();
-        const admitted = admittedOf(kind);
+        const admitted = admittedPlan(kind);
         const boom = new Error(`body of ${kind} crashed`);
         await expect(
           world.lifecycle.withEstablishedAuthority(admitted, WINDOW, async () => {
@@ -355,7 +263,7 @@ describe("INV-4 owner rows: the sync bracket", () => {
   for (const { name, options, reason } of failedEstablishments) {
     test(`establishment failed with ${name}: no body, released abandoned{sync, establish}, refused ${reason}`, async () => {
       const world = makeWorld(options);
-      const admitted = admittedOf("user-delegated");
+      const admitted = admittedPlan("user-delegated");
       let bodies = 0;
       const result = await world.lifecycle.withEstablishedAuthority(admitted, WINDOW, async () => {
         bodies += 1;
@@ -371,12 +279,12 @@ describe("INV-4 owner rows: the sync bracket", () => {
 
   test("an establishment custody-defect is released abandoned{sync, establish}, refused defect and logged once at error", async () => {
     const world = makeWorld({ establish: async () => err({ kind: "custody-defect", fault: "undeclared" }) });
-    const admitted = admittedOf("user-delegated");
+    const admitted = admittedPlan("user-delegated");
     const result = await world.lifecycle.withEstablishedAuthority(admitted, WINDOW, async () => ({ ending: { outcome: "completed" }, value: 0 }));
 
     expect(result).toEqual(err({ kind: "delegation-not-established", reason: "defect" }));
-    expect(world.store.atRest().size).toBe(0);
-    expect(world.deletes).toEqual([admitted.runId]);
+    expect(world.atRest().size).toBe(0);
+    expect(world.releases).toEqual([admitted.runId]);
     expect(world.causes()).toEqual([releaseCauseOf({ kind: "abandoned", path: "sync", step: "establish" })]);
     expect(world.logs.filter(({ level }) => level === "error").map(({ data }) => data)).toEqual([
       { runId: admitted.runId, fault: { kind: "custody-defect", fault: "undeclared" } },
@@ -388,15 +296,14 @@ describe("INV-4 owner rows: the sync bracket", () => {
     const inner = makeWorld();
     const world = makeWorld({
       establish: async (admitted, window) => {
-        const written = await inner.lifecycle.establishForRecord(admitted, window, async () => ok(undefined));
-        void written;
+        await inner.lifecycle.establishForRecord(admitted, window, async () => ok(undefined));
         throw boom;
       },
     });
-    const admitted = admittedOf("user-delegated");
+    const admitted = admittedPlan("user-delegated");
 
     await expect(world.lifecycle.withEstablishedAuthority(admitted, WINDOW, async () => ({ ending: { outcome: "completed" }, value: 1 }))).rejects.toBe(boom);
-    expect(world.deletes).toEqual([admitted.runId]);
+    expect(world.releases).toEqual([admitted.runId]);
     expect(world.causes()).toEqual([releaseCauseOf({ kind: "abandoned", path: "sync", step: "establish" })]);
   });
 });
@@ -420,7 +327,7 @@ describe("INV-4 owner rows: the HITL operations", () => {
     await world.lifecycle.endRun(bound.runId, { outcome: "processing-abandoned" });
 
     expect(world.causes()).toEqual([{ kind: "hitl-ended", outcome: "processing-abandoned" }]);
-    expect(world.store.atRest().size).toBe(0);
+    expect(world.atRest().size).toBe(0);
   });
 
   test.each([
@@ -429,7 +336,7 @@ describe("INV-4 owner rows: the HITL operations", () => {
     ["a failed put", { put: "fails" }],
   ] as [string, WorldOptions][])("record establishment failed with %s: nothing persisted, released abandoned{hitl, establish}", async (_name, options) => {
     const world = makeWorld(options);
-    const admitted = admittedOf("user-delegated");
+    const admitted = admittedPlan("user-delegated");
     let persists = 0;
     const result = await world.lifecycle.establishForRecord(admitted, WINDOW, async () => {
       persists += 1;
@@ -446,7 +353,7 @@ describe("INV-4 owner rows: the HITL operations", () => {
     await fc.assert(
       fc.asyncProperty(fc.constantFrom(...PLAN_KINDS), async (kind) => {
         const world = makeWorld();
-        const admitted = admittedOf(kind);
+        const admitted = admittedPlan(kind);
         const result = await world.lifecycle.establishForRecord(admitted, WINDOW, async () => err(REDIS_DOWN));
 
         expect(result).toEqual(err({ kind: "persist-failed", error: REDIS_DOWN }));
@@ -458,7 +365,7 @@ describe("INV-4 owner rows: the HITL operations", () => {
 
   test("a persist that rejects is released abandoned{hitl, persist}, then propagates", async () => {
     const world = makeWorld();
-    const admitted = admittedOf("user-delegated");
+    const admitted = admittedPlan("user-delegated");
     const boom = new Error("record write threw");
     await expect(
       world.lifecycle.establishForRecord(admitted, WINDOW, async () => {
@@ -475,7 +382,7 @@ describe("INV-4 owner rows: the HITL operations", () => {
     unwrap(await world.lifecycle.reauthorize(bound, GRANT));
 
     expect(await isHeld(world, bound)).toBe(true);
-    expect(world.deletes).toEqual([]);
+    expect(world.releases).toEqual([]);
     expect(world.causes()).toEqual([]);
   });
 });
@@ -529,15 +436,17 @@ const hitlServiceOver = (world: World, behavior: SliceBehavior = "completed", op
       },
     },
     clock: () => now,
-    runAuthority: world.lifecycle,
+    runAuthority: {
+      lifecycle: world.lifecycle,
+      verifyReauthorization: async () => {
+        throw new Error("no row here presents a re-authorization");
+      },
+      delegatedAudience: (who) => (who === AGENT ? { kind: "audience", audience: AGENT_ENTRA } : { kind: "agent-unmapped", agentClientId: who }),
+    },
     runTtl: WINDOW,
     tenant: TENANT,
     logger: silentLogger,
     audit: silentLogger,
-    verifyReauthorization: async () => {
-      throw new Error("no row here presents a re-authorization");
-    },
-    delegatedAudience: (who) => (who === AGENT ? { kind: "audience", audience: AGENT_ENTRA } : { kind: "agent-unmapped", agentClientId: who }),
   });
   return {
     service,
@@ -569,7 +478,7 @@ type HitlRig = ReturnType<typeof hitlServiceOver>;
 
 /** A delegated run started through the service: its record persisted inside the owner's establishForRecord. */
 const startedDelegated = async (hitl: HitlRig, id: string): Promise<BoundAuthority<UserDelegatedAuthority>> => {
-  const admitted = admittedOf("user-delegated", id);
+  const admitted = admittedPlan("user-delegated", id);
   expect(await hitl.service.startRun(admitted, null)).toEqual(ok({ runId: admitted.runId }));
   const record = unwrap(await hitl.runStore.get(admitted.runId));
   if (record === null) throw new Error("the started run has no record");
@@ -603,14 +512,14 @@ describe("INV-4 sibling rows: the HITL service's establishForRecord and endRun c
     expect(bound.authority.delegation.runDeadlineMs).toBeGreaterThan(T0);
     expect(await isHeld(world, bound)).toBe(true);
     expect(hitl.woken).toEqual([bound.runId]);
-    expect(world.deletes).toEqual([]);
+    expect(world.releases).toEqual([]);
     expect(world.causes()).toEqual([]);
   });
 
   test("a record write that fails releases abandoned{hitl, persist} and answers the store's error: no record, no wakeup", async () => {
     const world = makeWorld();
     const hitl = hitlServiceOver(world, "completed", { createFails: true });
-    const admitted = admittedOf("user-delegated", "run-persist-failed");
+    const admitted = admittedPlan("user-delegated", "run-persist-failed");
 
     expect(await hitl.service.startRun(admitted, null)).toEqual(err(REDIS_DOWN));
     expect(unwrap(await hitl.runStore.get(admitted.runId))).toBeNull();
@@ -621,14 +530,14 @@ describe("INV-4 sibling rows: the HITL service's establishForRecord and endRun c
   test("an establishment refusal answers run-authority-refused: no record, no wakeup, released abandoned{hitl, establish}", async () => {
     const world = makeWorld({ exchange: REFUSED });
     const hitl = hitlServiceOver(world);
-    const admitted = admittedOf("user-delegated", "run-refused");
+    const admitted = admittedPlan("user-delegated", "run-refused");
 
     expect(await hitl.service.startRun(admitted, null)).toEqual(
       err({ kind: "run-authority-refused", refusal: { kind: "delegation-not-established", reason: "refused" } }),
     );
     expect(unwrap(await hitl.runStore.get(admitted.runId))).toBeNull();
     expect(hitl.woken).toEqual([]);
-    expect(world.deletes).toEqual([admitted.runId]);
+    expect(world.releases).toEqual([admitted.runId]);
     expect(world.causes()).toEqual([releaseCauseOf({ kind: "abandoned", path: "hitl", step: "establish" })]);
   });
 
@@ -660,7 +569,7 @@ describe("INV-4 sibling rows: the HITL service's establishForRecord and endRun c
 
     expect(unwrap(await hitl.service.getRun(bound.runId))?.record.status.kind).toBe("suspended");
     expect(await isHeld(world, bound)).toBe(true);
-    expect(world.deletes).toEqual([]);
+    expect(world.releases).toEqual([]);
   });
 
   test("a corrupt checkpoint settles the run failed and ends it through endRun{corrupt-checkpoint}, executing nothing", async () => {
@@ -704,7 +613,7 @@ describe("INV-4 sibling rows: the HITL service keeps a parked run's custody", ()
     const parked = unwrap(await hitl.service.getRun(bound.runId));
     expect(parked?.record.status).toEqual(PARKED);
     expect(await isHeld(world, bound)).toBe(true);
-    expect(world.deletes).toEqual([]);
+    expect(world.releases).toEqual([]);
     expect(world.causes()).toEqual([]);
   });
 
@@ -736,7 +645,7 @@ describe("INV-4 sibling rows: the HITL service keeps a parked run's custody", ()
 
     expect(unwrap(await hitl.service.getRun(bound.runId))?.record.status).toEqual(PARKED);
     expect(await isHeld(world, bound)).toBe(true);
-    expect(world.deletes).toEqual([]);
+    expect(world.releases).toEqual([]);
   });
 
   test("a parked run's custody is released only through the owner's endRun once it fails: the LC-2 write alone releases nothing", async () => {
@@ -746,7 +655,7 @@ describe("INV-4 sibling rows: the HITL service keeps a parked run's custody", ()
     const failing = hitl.leases.acquire(bound.runId, "expiry-worker");
     unwrap(await hitl.runStore.setStatus(failing, { kind: "failed", error: { kind: "aborted", reason: "re-authorization window closed" } }));
     expect(await isHeld(world, bound)).toBe(true);
-    expect(world.deletes).toEqual([]);
+    expect(world.releases).toEqual([]);
 
     expect(await world.lifecycle.endRun(bound.runId, { outcome: "failed" })).toEqual({ kind: "released" });
     expectReleased(world, bound.runId, { kind: "hitl-ended", ending: { outcome: "failed" } });
@@ -757,7 +666,7 @@ describe("INV-4 sibling rows: the HITL service keeps a parked run's custody", ()
 
 const ROUTE_DAG: RegisteredDag = {
   id: dagIdOf("dag-1"),
-  team: "team-a" as Team,
+  team: PARTY.dag.team,
   route: "/dags/dag-1/run",
   dag: { id: dagIdOf("dag-1"), nodes: [], edges: [] } as unknown as RegisteredDag["dag"],
   inputSchema: z.unknown(),
@@ -781,7 +690,7 @@ const routeOver = (world: World, body: RouteBody) => {
   const custodyDuringBody: number[] = [];
   let concurrency: ConcurrencyState = initConcurrency(10, 4);
   const deps: RunDagDeps = {
-    admitRunAuthority: async (_identity, _registered, _header, runId) => ok(admittedOf("user-delegated", runId)),
+    admitRunAuthority: async (_identity, _registered, _header, runId) => ok(admittedPlan("user-delegated", runId)),
     runAuthority: world.lifecycle,
     getConcurrency: () => concurrency,
     setConcurrency: (next) => {
@@ -792,27 +701,20 @@ const routeOver = (world: World, body: RouteBody) => {
     createContext: async (_registered, id, _signal, authority) => ({
       ctx: { runId: id } as unknown as NodeContext,
       authority,
-      meterMintedLlm: () => err({ kind: "unmetered" } as unknown as FrameworkError),
+      meterMintedLlm: UNMETERED,
     }),
     executeDag: (async () => {
-      custodyDuringBody.push(world.store.atRest().size);
+      custodyDuringBody.push(world.atRest().size);
       if (body === "throws") throw new Error("executor threw");
-      return body === "completed" ? ok("done") : err({ kind: "node-crash", retriability: "non-retriable", nodeId: nodeId("n"), message: "node failed" } as FrameworkError);
+      return body === "completed" ? ok("done") : err(frameworkError.nodeCrash(nodeId("n"), "node failed", { retriability: "non-retriable" }));
     }) as RunDagDeps["executeDag"],
     clock: () => T0,
     newRunId: () => runIdOf("run-route"),
     logger: silentLogger,
   };
-  const state: HostState = { phase: "ready", registry: freeze([ROUTE_DAG], ROUTE_DAG.sha, T0), lastSyncAt: T0, lastSyncSha: ROUTE_DAG.sha };
-  const app = new Hono();
+  const app = runRouteApp(deps, readyHostState([ROUTE_DAG], T0));
   app.onError((_e, c) => c.json({ ok: false }, 500));
-  app.use("*", async (c, next) => {
-    (c as unknown as { set: (k: string, v: unknown) => void }).set("hostState", state);
-    (c as unknown as { set: (k: string, v: unknown) => void }).set("authIdentity", { kind: "admin" });
-    await next();
-  });
-  app.post("/dags/:id/run", createRunDagHandler(deps) as unknown as (c: unknown) => Promise<Response>);
-  const submit = async () => (await app.request("/dags/dag-1/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status;
+  const submit = async () => (await requestRun(app, ROUTE_DAG.id, "{}")).status;
   return { submit, custodyDuringBody, concurrency: () => concurrency };
 };
 
@@ -842,7 +744,7 @@ describe("INV-4 sibling rows: the run route's one withEstablishedAuthority call"
     expect(await route.submit()).toBe(403);
 
     expect(route.custodyDuringBody).toEqual([]);
-    expect(world.deletes).toEqual([runIdOf("run-route")]);
+    expect(world.releases).toEqual([runIdOf("run-route")]);
     expect(world.causes()).toEqual([releaseCauseOf({ kind: "abandoned", path: "sync", step: "establish" })]);
   });
 });
@@ -851,24 +753,24 @@ describe("INV-4 sibling rows: the run route's one withEstablishedAuthority call"
 
 describe("INV-4 owner rows: a failing delete", () => {
   test("endRun answers release-failed with one error log naming runId and cause, no credential bytes, nothing thrown", async () => {
-    const world = makeWorld({ deleteFails: true });
+    const world = makeWorld({ release: true });
     const bound = await recordedDelegated(world);
-    const ciphertext = [...world.store.atRest().values()].join();
+    const ciphertext = [...world.atRest().values()].join();
     const released = await world.lifecycle.endRun(bound.runId, { outcome: "completed" });
 
-    expect(released).toEqual({ kind: "release-failed", error: REDIS_DOWN });
-    expect(world.deletes).toEqual([bound.runId]);
+    expect(released).toEqual({ kind: "release-failed", error: CUSTODY_DEL_DOWN });
+    expect(world.releases).toEqual([bound.runId]);
     const errors = world.logs.filter(({ level }) => level === "error");
     expect(errors).toHaveLength(1);
     expect(errors[0]?.data).toEqual({ runId: bound.runId, cause: { kind: "hitl-ended", outcome: "completed" }, error: "redis-unavailable" });
     const logged = JSON.stringify(world.logs);
-    expect(logged).not.toContain("refresh-secret-1");
+    expect(logged).not.toContain(refreshSecretOf(1));
     expect(logged).not.toContain(ciphertext);
   });
 
   test("the sync bracket still answers its body's value, logging the failed release once", async () => {
-    const world = makeWorld({ deleteFails: true });
-    const admitted = admittedOf("user-delegated");
+    const world = makeWorld({ release: true });
+    const admitted = admittedPlan("user-delegated");
     const result = await world.lifecycle.withEstablishedAuthority(admitted, WINDOW, async () => ({ ending: { outcome: "aborted" }, value: "partial" }));
 
     expect(result).toEqual(ok("partial"));

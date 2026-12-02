@@ -5,7 +5,7 @@
 import { describe, it, expect, mock } from "bun:test";
 import { Hono } from "hono";
 import { dagId, err, gitSha, nonEmptyString, ok, runId as mkRunId } from "@fuguejs/framework";
-import type { HumanAction, NodeId, NodeContext, RunId, ScopedLlmMeter } from "@fuguejs/framework";
+import type { HumanAction, NodeId, NodeContext, RunId } from "@fuguejs/framework";
 import { z } from "zod";
 import { createRunDagHandler } from "../../http/handlers/run-dag.js";
 import type { RunDagDeps } from "../../http/handlers/run-dag.js";
@@ -15,19 +15,19 @@ import { freeze } from "../../domain/registry.js";
 import type { HostState } from "../../domain/host-state.js";
 import { markTeam } from "../../domain/auth.js";
 import type { AgentClientId, AuthIdentity } from "../../domain/auth.js";
-import { runViewOf } from "../../hitl/service.js";
-import type { ApprovalAnswer, HitlRunService, ReauthorizationPresenter } from "../../hitl/service.js";
+import { runViewOf } from "../../hitl/run-view.js";
+import type { ReauthorizationPresenter } from "../../hitl/run-view.js";
+import type { ApprovalAnswer, HitlRunService } from "../../hitl/service.js";
 import { classifyCapabilities, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { openDelegationWindow, parseCustodySeconds } from "../../domain/delegated-custody.js";
-import { durationOfSeconds } from "../../domain/duration.js";
+import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { approvalAttemptOf } from "../../hitl/decision.js";
 import type { ActingPrincipal, ApprovalAttempt, ApprovalRequest, RunMetadata, RunTimestampMs, RunView } from "../../hitl/types.js";
 import { tryRunTimestampMs } from "../../hitl/types.js";
 import type { RunStatus } from "../../hitl/run-status.js";
 import { initConcurrency } from "../../domain/concurrency.js";
 import { initCircuit } from "../../domain/circuit-breaker.js";
-import { epochMsOf } from "../../domain/duration.js";
-import { accessOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
+import { accessOf } from "../../domain/run-authority.js";
 import type {
   AdmittedRun,
   EntraClientId,
@@ -36,10 +36,10 @@ import type {
   RealmSubject,
   RunAuthority,
 } from "../../domain/run-authority-contract.js";
-import { createRunAuthorityLifecycle } from "../../adapters/run-authority-lifecycle.js";
 import { APPROVER, INITIATOR, buildHitlWorld, useWorldScope } from "../acceptance/support/hitl-world.js";
 import { identityDeploymentOf } from "../acceptance/support/acceptance-world.js";
 import { createCapturingAuditSink, createInProcessUdsTransport } from "../acceptance/support/identity-fakes.js";
+import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY, UNMETERED } from "../fixtures/run-authority-fakes.js";
 
 const sha = gitSha("a".repeat(40));
 
@@ -67,35 +67,8 @@ const readyState = (dags: RegisteredDag[]): HostState => {
   return { phase: "ready", registry, lastSyncAt: Date.now(), lastSyncSha: sha };
 };
 
-/** The admin's run on an unbrokered host: the authority admission decides here and every record carries. */
-const UNBROKERED: RunAuthority = { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) };
-
-/** Unbrokered admission: every run is admitted under UNBROKERED. */
-const admitUnbrokered: RunDagDeps["admitRunAuthority"] = async (_identity, registered, _header, id) =>
-  ok({ runId: id, dagId: registered.id, ownerTeam: registered.team, plan: UNBROKERED } as unknown as AdmittedRun);
-
-/** The real run-authority lifecycle of an unbrokered host: a decided plan never establishes, and nothing is brokered. */
-const UNBROKERED_OWNER = createRunAuthorityLifecycle({
-  establish: async () => {
-    throw new Error("a decided plan never establishes");
-  },
-  reestablish: async () => {
-    throw new Error("a sync run never re-establishes");
-  },
-  brokering: { kind: "unbrokered" },
-  capabilityAuthority: {
-    forRun: () => {
-      throw new Error("an unbrokered run has no capability authority");
-    },
-  },
-  custody: { delete: async () => ok(undefined) },
-  logger: { info: () => {}, warn: () => {}, error: () => {} },
-  now: () => epochMsOf(Date.now()),
-});
-
-/** The context's minted-LLM meter: the inline executor here mints nothing. */
-const UNMETERED: ScopedLlmMeter = (_capability, _binding, nodeId) =>
-  err({ kind: "validation", nodeId, message: "no LLM is minted in the HITL HTTP tests" });
+/** Unbrokered admission: every run is admitted under UNBROKERED_AUTHORITY, the admin's run on an unbrokered host. */
+const admitUnbrokered: RunDagDeps["admitRunAuthority"] = async (_identity, registered, _header, id) => ok(admittedOf(registered, id));
 
 const baseRunDagDeps = (overrides?: Partial<RunDagDeps>): RunDagDeps => {
   let concurrency = initConcurrency(50, 10);
@@ -105,7 +78,7 @@ const baseRunDagDeps = (overrides?: Partial<RunDagDeps>): RunDagDeps => {
     circuit: { get: () => initCircuit(Date.now()), set: () => {} },
     circuitConfig: { threshold: 5, windowMs: 60_000 },
     admitRunAuthority: admitUnbrokered,
-    runAuthority: UNBROKERED_OWNER,
+    runAuthority: lifecycleFake(),
     createContext: async (_registered, id, _signal, authority) => ({ ctx: { runId: id } as unknown as NodeContext, authority, meterMintedLlm: UNMETERED }),
     executeDag: (async () => ok({ result: "inline" })) as RunDagDeps["executeDag"],
     clock: () => Date.now(),
@@ -145,7 +118,11 @@ const AUDIENCE = "7a7a7a7a-0000-4000-8000-00000000007a" as EntraClientId;
 const PRESENTER: ReauthorizationPresenter = { audienceOf: () => ({ kind: "audience", audience: AUDIENCE }), nowMs: epochMsOf(1) };
 
 /** The service's view of a run, through its one issuer: its record, the principal its gated step acts as and, parked, what to present. */
-const viewOf = (r: RunMetadata): RunView => runViewOf(r, PRESENTER);
+const viewOf = (r: RunMetadata, presenter: ReauthorizationPresenter = PRESENTER): RunView => {
+  const view = runViewOf(r, presenter);
+  if (!view.ok) throw new Error(`fixture has no view: ${view.error.kind}`);
+  return view.value;
+};
 
 /** What the gated step acts as in the run views here: the agent, as itself. */
 const EXECUTES_AS: ActingPrincipal = viewOf(record()).executesAs;
@@ -248,7 +225,7 @@ describe("POST /dags/:id/run — HITL fork (ADR-0060)", () => {
     expect(hitl.startRun).toHaveBeenCalledTimes(1);
     // The run is admitted before the fork: the service starts the admitted run, its authority decided.
     const [admitted] = (hitl.startRun as ReturnType<typeof mock>).mock.calls[0] as [AdmittedRun];
-    expect(admitted.plan).toEqual(UNBROKERED);
+    expect(admitted.plan).toEqual(UNBROKERED_AUTHORITY);
     expect(admitted.dagId).toBe(dagId("hitl-dag"));
   });
 
@@ -283,9 +260,11 @@ describe("GET /runs/:runId", () => {
   });
 
   it("LC-2: a run awaiting re-authorization prints its state, the node it parked at, the capability and the reason", async () => {
-    // An agent's own run holds no delegated authority, so it can never be
-    // re-authorized: its window is closed, until its last update, naming nothing to present.
-    const hitl = fakeHitl(record({ status: AWAITING_REAUTHORIZATION }));
+    // Viewed at its run deadline, a delegated run's window is closed: until
+    // the deadline, naming nothing to present.
+    const run = record({ authority: DELEGATED_OPEN, status: AWAITING_REAUTHORIZATION });
+    const closed = viewOf(run, { ...PRESENTER, nowMs: epochMsOf(RUN_DEADLINE_MS) });
+    const hitl: HitlRunService = { ...fakeHitl(run), getRun: async () => ok(closed) };
     const res = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1");
     expect(res.status).toBe(200);
     const body = await res.json();
@@ -293,7 +272,7 @@ describe("GET /runs/:runId", () => {
       runId: "run-1",
       dagId: "hitl-dag",
       status: "awaiting-reauthorization",
-      reauthorization: { nodeId: "read-sites", capability: "msgraph:sites.read", reason: "custody-expired", until: 1, window: "closed" },
+      reauthorization: { nodeId: "read-sites", capability: "msgraph:sites.read", reason: "custody-expired", until: RUN_DEADLINE_MS, window: "closed" },
     });
   });
 
@@ -321,7 +300,7 @@ describe("GET /runs/:runId", () => {
 
   it("AS-034: an open window whose agent the directory no longer maps prints the gap as the audience", async () => {
     const run = record({ authority: DELEGATED_OPEN, status: AWAITING_REAUTHORIZATION });
-    const unmapped = runViewOf(run, { ...PRESENTER, audienceOf: (agent) => ({ kind: "agent-unmapped", agentClientId: agent }) });
+    const unmapped = viewOf(run, { ...PRESENTER, audienceOf: (agent) => ({ kind: "agent-unmapped", agentClientId: agent }) });
     const hitl: HitlRunService = { ...fakeHitl(run), getRun: async () => ok(unmapped) };
     const res = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1");
     const body = await res.json();
@@ -518,7 +497,7 @@ describe("POST /runs/:runId/approve", () => {
   });
 
   it("LC-2: a run awaiting re-authorization is not awaiting review — 409 naming its status", async () => {
-    const hitl = fakeHitl(record({ status: AWAITING_REAUTHORIZATION }), (view) => ({ outcome: "not-pending", view }));
+    const hitl = fakeHitl(record({ authority: DELEGATED_OPEN, status: AWAITING_REAUTHORIZATION }), (view) => ({ outcome: "not-pending", view }));
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve" });
     expect(res.status).toBe(409);
     const body = await res.json();

@@ -2,13 +2,12 @@
  * Token Cache — pure, time-injected freshness logic for minted downstream
  * tokens, mandated by FR-207. Its stateful shell is `adapters/token-cell.ts`,
  * which the capability authority (`adapters/capability-authority.ts`)
- * instantiates once per egress. This
- * module decides WHETHER a cached token may be reused and HOW its lookup key is
- * built, with zero I/O and zero ambient clock — `now` is always injected so the
- * decision is a deterministic function of its inputs (Constraint: functional
- * core stays pure).
+ * instantiates once per authority mode. This module decides WHETHER a cached
+ * token may be reused and HOW its lookup key is built, with zero I/O and zero
+ * ambient clock — `now` is always injected so the decision is a deterministic
+ * function of its inputs (Constraint: functional core stays pure).
  *
- * Two invariants live here in TYPES, not comments:
+ * Three invariants live here in TYPES, not comments:
  *   - A cache MISS is the absence of a value (`undefined`), never an `Err`
  *     (FR-503) — a miss is a normal control-flow signal to mint, not a
  *     failure. `lookup` returns `CachedToken | undefined`; there is no error
@@ -16,19 +15,23 @@
  *   - A `CachedToken` carries its OWN absolute expiry (`expiresAt`), so
  *     freshness is the entry's property, not a separate TTL the caller must
  *     remember to thread. `isFresh` therefore needs only `(entry, now)`.
+ *   - `lookup` and `store` take only an `EncodedCacheKey`, which `cacheKeyOf`
+ *     alone mints, so every entry is keyed by the FR-014 isolation unit and no
+ *     caller can compose a key by hand.
  *
  * @satisfies FR-503 — token cache miss is NOT an error; it triggers a mint
- * @satisfies SC-008 — ≤ 1 token request per (identity,audience,scope) per TTL
- *   window: a key resolves to the same cached token for every lookup inside its
- *   freshness window, so the broker mints at most once per window (property-
- *   tested in token-cache.test.ts).
+ * @satisfies SC-008 — ≤ 1 token request per credential cache key (mode,
+ *   identity, the user for `delegated`, capability) per TTL window: a key
+ *   resolves to the same cached token for every lookup inside its freshness
+ *   window, so the capability authority mints at most once per window
+ *   (property-tested in token-cache.test.ts).
  * Contributes to FR-014: `cacheKeyOf` keys a credential per agent identity,
  *   per authority mode and, for `delegated`, per user, injectively.
  */
 
 import { match } from "ts-pattern";
 import type { EntraIdentityRef, GatedCapability } from "./capability-authority-contract.js";
-import type { EntraObjectId } from "./run-authority-contract.js";
+import type { Brand, EntraObjectId } from "./run-authority-contract.js";
 
 /**
  * Join key parts into one composite key, injectively WHATEVER the parts
@@ -41,8 +44,7 @@ import type { EntraObjectId } from "./run-authority-contract.js";
  * This is the ONLY place the encoding (and its injectivity argument) lives:
  * `cacheKeyOf` below goes through here.
  */
-export const compositeKey = (...parts: readonly string[]): string =>
-  parts.map((part) => `${part.length}:${part}`).join("");
+const compositeKey = (...parts: readonly string[]): string => parts.map((part) => `${part.length}:${part}`).join("");
 
 /**
  * The isolation unit of one cached downstream credential (FR-014): the agent's
@@ -76,19 +78,24 @@ const capabilityParts = (gated: GatedCapability): readonly string[] => [
   gated.audience,
 ];
 
+/** The user a key isolates: a `delegated` credential's `oid`, none for `app`. Each mode states its own. */
+const userParts = (key: CredentialCacheKey): readonly string[] =>
+  match(key)
+    .with({ mode: "app" }, () => [])
+    .with({ mode: "delegated" }, (k) => [k.oid])
+    .exhaustive();
+
+/** An encoded credential cache key: minted only by `cacheKeyOf`, the only key `lookup` and `store` take. */
+export type EncodedCacheKey = Brand<string, "EncodedCacheKey">;
+
 /**
- * Encode a credential cache key as the string `token-cell.ts` takes. Injective:
+ * Encode a credential cache key as the key `token-cell.ts` takes. Injective:
  * the leading mode and model tags fix which components the parts that follow
  * are, and `compositeKey` is injective over part lists, so distinct keys never
  * encode alike (property-tested in token-cache.test.ts).
  */
-export const cacheKeyOf = (key: CredentialCacheKey): string =>
-  match(key)
-    .with({ mode: "app" }, (k) => compositeKey(k.mode, ...identityParts(k.identity), ...capabilityParts(k.capability)))
-    .with({ mode: "delegated" }, (k) =>
-      compositeKey(k.mode, ...identityParts(k.identity), k.oid, ...capabilityParts(k.capability)),
-    )
-    .exhaustive();
+export const cacheKeyOf = (key: CredentialCacheKey): EncodedCacheKey =>
+  compositeKey(key.mode, ...identityParts(key.identity), ...userParts(key), ...capabilityParts(key.capability)) as EncodedCacheKey;
 
 /**
  * A minted token together with its absolute expiry. `expiresAt` is an absolute
@@ -156,7 +163,7 @@ export const effectiveTtlMs = (expiresInSec: number): number => {
 export const isFresh = (entry: CachedToken, now: number): boolean => now < entry.expiresAt;
 
 /**
- * The pure cache store: an immutable map from composite key to cached token.
+ * The pure cache store: an immutable map from encoded credential cache key to cached token.
  * Modelled as a plain readonly record so the whole cache is a value (no mutable
  * Map identity to leak). Mutations (`store`) return a new store.
  */
@@ -175,7 +182,7 @@ export const emptyCache: TokenCache = { entries: {} };
  * mean the same thing — "no reusable token, go mint". The return type has no
  * error channel, so a miss can never be mistaken for a failure.
  */
-export const lookup = (cache: TokenCache, key: string, now: number): CachedToken | undefined => {
+export const lookup = (cache: TokenCache, key: EncodedCacheKey, now: number): CachedToken | undefined => {
   const entry = cache.entries[key];
   if (entry === undefined) return undefined;
   return isFresh(entry, now) ? entry : undefined;
@@ -189,16 +196,16 @@ export const lookup = (cache: TokenCache, key: string, now: number): CachedToken
  * from `effectiveTtlMs`) is not bound: the key is left with no entry, so the
  * next lookup is a miss and mints again.
  *
- * The sweep bounds the cache: without it, every distinct (identity, audience,
- * scope) triple ever minted is retained forever — unbounded growth AND
- * retention of expired bearer strings long past their useful (and safe)
- * lifetime. A store is the only mutation point, so sweeping here keeps the
- * cache's live size proportional to the FRESH triples, with `now` injected
- * like everywhere else in this module (no ambient clock).
+ * The sweep bounds the cache: without it, every distinct key ever minted is
+ * retained forever — unbounded growth AND retention of expired bearer strings
+ * long past their useful (and safe) lifetime. A store is the only mutation
+ * point, so sweeping here keeps the cache's live size proportional to the
+ * FRESH keys, with `now` injected like everywhere else in this module (no
+ * ambient clock).
  */
 export const store = (
   cache: TokenCache,
-  key: string,
+  key: EncodedCacheKey,
   entry: CachedToken,
   now: number,
 ): TokenCache => {

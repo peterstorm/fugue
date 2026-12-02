@@ -662,14 +662,17 @@ request is made for an Entra leg that cannot use it.
 ### ADRs
 
 - **0051** extensible capability registry · **0052** document source capability ·
-  **0053** per-invocation capability axis
-- **0054** capability broker port and pass-through default
+  **0053** per-invocation capability axis: **partially superseded by ADR
+  0097** (the run-bound host broker; the axis stands)
+- **0054** capability broker port and pass-through default: **partially
+  superseded by ADR 0097** (the run-bound host broker; the framework port and
+  default stand)
 - **0055** one Entra app per trust boundary: **superseded by ADR 0093**
   (per-agent Entra identity)
 - **0056** federated credential variant A per agent client: **partially
   superseded by ADR 0094**
-- **0057** Keycloak optional scopes mirror permissions (still in force: the
-  realm is the policy decision point)
+- **0057** Keycloak optional scopes mirror permissions: **amended by ADR
+  0098** (still in force: the realm is the policy decision point)
 - **0058** two/three-path inbound host auth: **partially superseded by ADR
   0094** (no user token exchange; the inbound paths stand)
 - **0059** capability failure taxonomy (extended by `authority-unavailable`) ·

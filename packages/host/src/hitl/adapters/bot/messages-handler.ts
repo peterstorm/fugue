@@ -16,7 +16,7 @@
  *      AT PARITY with the HTTP approve path (`http/handlers/runs.ts#createApproveRunHandler`). The card
  *      click carries the clicker's `from.aadObjectId`, parsed as an Entra object
  *      id (`parseEntraObjectId`); `teamsApproverIn` (`hitl/identity.ts`)
- *      resolves it through the approver-team map parsed once per config map
+ *      resolves it through the approver-team map parsed once at boot
  *      to a `TeamsApprover` (an id the map does not hold stays `unmapped`,
  *      a click without one names no approver), and the service's
  *      `recordApproval` authorizes it with `authorizeApproval` (the SAME
@@ -57,23 +57,25 @@ import type { ApprovalRequest, RunView, TeamsActivityId, TeamsClicker } from "..
 import type { LogPort } from "../../../ports.js";
 import { parseEntraObjectId } from "../../../domain/entra-guid.js";
 import type { EntraObjectId } from "../../../domain/run-authority-contract.js";
-import { parseApproverTeams, teamsApproverIn } from "../../identity.js";
-import type { ApproverTeamMap, ApproverTeams } from "../../identity.js";
+import { teamsApproverIn } from "../../identity.js";
+import type { ApproverTeams } from "../../identity.js";
 import type { ConversationStorePort, VerifyBotToken, ConversationReference } from "./ports.js";
 import { REVIEW_VERB, buildResolvedCard } from "./card.js";
 import { isTrustedBotServiceUrl } from "./trusted-host.js";
+import { isJsonObject } from "../json-object.js";
 
 interface BotMessagesDeps {
   readonly verify: VerifyBotToken;
   readonly hitl: Pick<HitlRunService, "recordApproval">;
   readonly conversations: ConversationStorePort;
   /**
-   * Config-sourced `aadObjectId → teams` map (FR-041, `HITL_APPROVER_TEAMS`). The
-   * clicker's `from.aadObjectId` is resolved through it to the approver identity
-   * the service authorizes the decision with. An unknown id fails closed (SC-006). Parsed
-   * once per map (`approverTeamsOf`), never per approval.
+   * The approvers of the config-sourced `aadObjectId → teams` map (FR-041,
+   * `HITL_APPROVER_TEAMS`), parsed once at the composition root
+   * (`parseApproverTeams`), never per approval. The clicker's
+   * `from.aadObjectId` is resolved through it to the approver identity the
+   * service authorizes the decision with. An unknown id fails closed (SC-006).
    */
-  readonly approverTeams: ApproverTeamMap;
+  readonly approverTeams: ApproverTeams;
   /**
    * Config-sourced `aadGroupId → fugue team` map (FR-041, `HITL_TEAM_CHANNELS`).
    * On `conversationUpdate` the inbound activity's `channelData.team.aadGroupId`
@@ -92,24 +94,7 @@ export interface BotResponse {
   readonly body?: unknown;
 }
 
-/**
- * The approver-team map each config map parses to, parsed on its first click.
- * The host hands every activity the same boot config map, so its approvers are
- * parsed once for the process (parse, don't validate), never per approval.
- */
-const parsedApproverTeams = new WeakMap<ApproverTeamMap, ApproverTeams>();
-
-const approverTeamsOf = (raw: ApproverTeamMap): ApproverTeams => {
-  const known = parsedApproverTeams.get(raw);
-  if (known !== undefined) return known;
-  const parsed = parseApproverTeams(raw);
-  parsedApproverTeams.set(raw, parsed);
-  return parsed;
-};
-
 // ── safe nested readers (activity is `unknown` off the wire) ──────────────────
-const isJsonObject = (v: unknown): v is Readonly<Record<string, unknown>> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
 /** The field's JSON object, or none (`{}`): an array, `null` or a scalar is not one. */
 const obj = (v: unknown): Readonly<Record<string, unknown>> => (isJsonObject(v) ? v : {});
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -223,7 +208,7 @@ export const handleBotActivity = async (
 
   // 3. Card button click.
   const click = parseReviewClick(activity);
-  if (!click.ok) return click.error;
+  if (!click.ok) return refuseClick(deps, click.error);
 
   // 4. One approval attempt at the card's gate, authorized and decided by the service.
   return attemptReviewClick(deps, click.value);
@@ -302,38 +287,73 @@ interface ReviewClick {
   readonly action: HumanAction;
 }
 
-/** Step 3: parse a card click, or the response that ends the activity here. */
-const parseReviewClick = (activity: ParsedActivity): Result<ReviewClick, BotResponse> => {
+/** Why a review-card click of ours makes no approval attempt. */
+type MalformedClickReason = "missing-run-or-node-id" | "invalid-run-id" | "invalid-node-id" | "missing-activity-id";
+
+/**
+ * An activity that ends at step 3: not a click on one of our cards, a click
+ * whose payload or activity id is malformed (with the ids that did parse),
+ * or a click naming a decision the card never offers.
+ */
+type ClickRejection =
+  | { readonly kind: "not-a-review-click" }
+  | { readonly kind: "malformed"; readonly reason: MalformedClickReason; readonly runId?: RunId; readonly nodeId?: NodeId }
+  | { readonly kind: "unknown-decision"; readonly decision: string };
+
+/** Step 3: parse a card click, or why the activity ends here. */
+const parseReviewClick = (activity: ParsedActivity): Result<ReviewClick, ClickRejection> => {
   const isCardAction = activity.type === "invoke" && activity.name === "adaptiveCard/action";
-  if (!isCardAction) return err({ status: 200 });
+  if (!isCardAction) return err({ kind: "not-a-review-click" });
 
   const data = activity.cardData;
-  if (data.verb !== REVIEW_VERB) return err({ status: 200 }); // not ours
+  if (data.verb !== REVIEW_VERB) return err({ kind: "not-a-review-click" }); // not ours
 
-  const malformed = err(messageInvokeResponse("Malformed review action."));
   const runIdRaw = str(data.runId);
   const nodeIdRaw = str(data.nodeId);
   const decision = str(data.decision) ?? "";
-  if (runIdRaw === undefined || nodeIdRaw === undefined) return malformed;
+  if (runIdRaw === undefined || nodeIdRaw === undefined) return err({ kind: "malformed", reason: "missing-run-or-node-id" });
   // Parse BOTH off-the-wire ids through their smart constructors rather than
   // `as`-casting: the card `data` is POSTed back by a client and is not trusted
   // (parse-don't-validate at the boundary). Parsing nodeId too keeps the
   // staleness guard in `notPendingReply` a brand-correct NodeId-vs-NodeId comparison.
   const runIdParsed = tryRunId(runIdRaw);
-  if (!runIdParsed.ok) return malformed;
+  if (!runIdParsed.ok) return err({ kind: "malformed", reason: "invalid-run-id" });
+  const runId = runIdParsed.value;
   const nodeIdParsed = tryNodeId(nodeIdRaw);
-  if (!nodeIdParsed.ok) return malformed;
+  if (!nodeIdParsed.ok) return err({ kind: "malformed", reason: "invalid-node-id", runId });
+  const nodeId = nodeIdParsed.value;
   // The activity id is what makes a redelivery the same click (FR-028); an
   // invoke without one cannot be told apart from a new click, so it is not
   // an attempt at all.
   const teamsActivityId = activity.activityId;
-  if (teamsActivityId === undefined) return malformed;
+  if (teamsActivityId === undefined) return err({ kind: "malformed", reason: "missing-activity-id", runId, nodeId });
   const aadObjectId = activity.fromAadObjectId;
   const displayName = activity.fromName ?? aadObjectId ?? "teams-user";
   const action = toAction(decision, str(data.reason));
-  if (action === null) return err(messageInvokeResponse(`Unknown decision '${decision}'.`));
-  return ok({ runId: runIdParsed.value, nodeId: nodeIdParsed.value, teamsActivityId, aadObjectId, displayName, action });
+  if (action === null) return err({ kind: "unknown-decision", decision });
+  return ok({ runId, nodeId, teamsActivityId, aadObjectId, displayName, action });
 };
+
+/**
+ * The response to an activity that is no approval attempt. A malformed click
+ * is logged with why, and with the run and node when they parsed, so an
+ * operator can trace refused approvals from a client (e.g. invokes delivered
+ * without an activity id); its clicker sees only the generic message.
+ */
+const refuseClick = (deps: BotMessagesDeps, rejection: ClickRejection): BotResponse =>
+  match(rejection)
+    .returnType<BotResponse>()
+    .with({ kind: "not-a-review-click" }, () => ({ status: 200 }))
+    .with({ kind: "malformed" }, ({ reason, runId, nodeId }) => {
+      deps.logger?.warn?.("hitl/bot: malformed review action refused", {
+        reason,
+        ...(runId !== undefined ? { runId } : {}),
+        ...(nodeId !== undefined ? { nodeId } : {}),
+      });
+      return messageInvokeResponse("Malformed review action.");
+    })
+    .with({ kind: "unknown-decision" }, ({ decision }) => messageInvokeResponse(`Unknown decision '${decision}'.`))
+    .exhaustive();
 
 const NOT_AUTHORIZED = "You are not authorized to act on this review.";
 
@@ -347,15 +367,15 @@ const NOT_AUTHORIZED = "You are not authorized to act on this review.";
  * with the HTTP approve path (`http/handlers/runs.ts#createApproveRunHandler`)
  * — before anything is written or any run state is disclosed.
  */
-const clickerOf = (deps: BotMessagesDeps, aadObjectId: EntraObjectId | undefined): TeamsClicker => {
+const clickerOf = (approvers: ApproverTeams, aadObjectId: EntraObjectId | undefined): TeamsClicker => {
   if (aadObjectId === undefined) return { kind: "unknown" };
-  return teamsApproverIn(approverTeamsOf(deps.approverTeams), aadObjectId) ?? { kind: "unmapped", aadObjectId };
+  return teamsApproverIn(approvers, aadObjectId) ?? { kind: "unmapped", aadObjectId };
 };
 
 /** The one approval request a click makes: its clicker, the card's gate and action, under its activity id. */
-const requestOf = (deps: BotMessagesDeps, click: ReviewClick): ApprovalRequest => ({
+const requestOf = (approvers: ApproverTeams, click: ReviewClick): ApprovalRequest => ({
   channel: "teams",
-  clicker: clickerOf(deps, click.aadObjectId),
+  clicker: clickerOf(approvers, click.aadObjectId),
   teamsActivityId: click.teamsActivityId,
   gate: { kind: "card", nodeId: click.nodeId },
   action: click.action,
@@ -408,7 +428,7 @@ const replyOf = (click: ReviewClick, answer: ApprovalAnswer): BotResponse =>
 
 /** Step 4: the click's one approval attempt, authorized, decided and audited by the service, answered by its outcome. */
 const attemptReviewClick = async (deps: BotMessagesDeps, click: ReviewClick): Promise<BotResponse> => {
-  const recorded = await deps.hitl.recordApproval(click.runId, requestOf(deps, click));
+  const recorded = await deps.hitl.recordApproval(click.runId, requestOf(deps.approverTeams, click));
   if (!recorded.ok) {
     deps.logger?.error?.("hitl/bot: recordApproval failed", { runId: click.runId, error: recorded.error.kind });
     return messageInvokeResponse("Failed to record the decision; please retry.");

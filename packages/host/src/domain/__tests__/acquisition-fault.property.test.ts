@@ -11,16 +11,18 @@
  * - unreachable is the only retriable projection
  * - a rendered infra-unreachable message is drawn only from the hop, the status
  *   digits and fixed words
- * - runAuthorityRefusalOf, row by row, with each reason's HTTP status (CT-1's
- *   table); window-closed is its own non-unreachable reason (IN-19)
+ * - runAuthorityRefusalOf, row by row, and each fault's HTTP status through
+ *   the production mapping (httpStatusFor, CT-1's table); window-closed is its
+ *   own non-unreachable reason (IN-19)
  */
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { formatFrameworkError } from "@fuguejs/framework";
+import { admitted } from "./fixtures/capabilities.js";
 import { frameworkErrorOf, runAuthorityRefusalOf } from "../acquisition-fault.js";
 import type { AgentClientId } from "../auth.js";
-import { admittedCapabilityOf, parseCapabilityCatalog } from "../capability-catalog.js";
+import { httpStatusFor } from "../host-error.js";
 import type {
   AadstsCode,
   AcquisitionFault,
@@ -37,41 +39,40 @@ import type {
   TransientStatus,
   UnreachableCause,
 } from "../capability-authority-contract.js";
-import type {
-  AdmittedCapability,
-  DelegationNotEstablishedReason,
-  NonEmptyArray,
-  RunAuthorityRefusalHttpStatus,
-} from "../run-authority-contract.js";
+import type { AdmittedCapability, DelegationNotEstablishedReason, NonEmptyArray } from "../run-authority-contract.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
-/** An admitted capability built the way production builds one: through the parsed catalog. */
-const admitted = (name: string): AdmittedCapability => {
-  const catalog = parseCapabilityCatalog({ [name]: { authority: "delegated", resource: "graph" } });
-  const scope = catalog.ok ? catalog.value.get(name) : undefined;
-  if (scope === undefined) throw new Error(`fixture: '${name}' is not a catalog name`);
-  return admittedCapabilityOf(scope);
-};
+const delegatedCapability = (name: string): AdmittedCapability => admitted(name, "delegated");
 
 const AGENT = "agent-SENTINEL-client" as AgentClientId;
-const MAIL_SEND = admitted("msgraph:mail.send");
-const SITES_READ = admitted("msgraph:sites.read");
+const MAIL_SEND = delegatedCapability("msgraph:mail.send");
+const SITES_READ = delegatedCapability("msgraph:sites.read");
 
-/** CT-1's status table for delegation-not-established, checked against the contract type: a wrong literal fails to compile. */
-const REFUSAL_STATUS: RunAuthorityRefusalHttpStatus["delegation-not-established"] = {
-  refused: 403,
-  "federation-rejected": 502,
+/**
+ * The HTTP status a client must receive for each establishment fault, as CT-1
+ * states it, keyed by FAULT kind: the expectation spans both production steps
+ * (the fault's refusal reason, then the reason's status row), so a wrong row in
+ * either fails. window-closed is a 503 outage, never a 504; a custody defect is
+ * a 500.
+ */
+const EXPECTED_STATUS: { readonly [K in EstablishmentFault["kind"]]: number } = {
   "grant-missing": 403,
-  unreachable: 503,
   unconfigured: 503,
-  defect: 500,
+  "federation-rejected": 502,
+  "reauthorization-required": 403,
+  unreachable: 503,
   "window-closed": 503,
+  "custody-defect": 500,
 };
+
+/** The status production answers for a fault: the lifecycle's refusal, through the HostError status mapping. */
+const statusOf = (fault: EstablishmentFault): number =>
+  httpStatusFor({ kind: "run-authority-refused", refusal: runAuthorityRefusalOf(fault) });
 
 // ── Arbitraries ──────────────────────────────────────────────────────────────
 
-const capabilityArb = fc.stringMatching(/^[a-z][a-z0-9-]{0,8}:[A-Za-z0-9][A-Za-z0-9._-]{0,10}$/).map(admitted);
+const capabilityArb = fc.stringMatching(/^[a-z][a-z0-9-]{0,8}:[A-Za-z0-9][A-Za-z0-9._-]{0,10}$/).map(delegatedCapability);
 
 const nonEmpty = <T>(item: fc.Arbitrary<T>): fc.Arbitrary<NonEmptyArray<T>> =>
   fc.tuple(item, fc.array(item, { maxLength: 3 })).map(([first, rest]): NonEmptyArray<T> => [first, ...rest]);
@@ -323,16 +324,8 @@ describe("runAuthorityRefusalOf — the refusal table, row by row", () => {
     expect(runAuthorityRefusalOf(fault)).toEqual({ kind: "delegation-not-established", reason });
   });
 
-  test.each([
-    ["grant-missing", 403],
-    ["unconfigured", 503],
-    ["federation-rejected", 502],
-    ["refused", 403],
-    ["unreachable", 503],
-    ["window-closed", 503],
-    ["defect", 500],
-  ] as const)("a %s refusal answers HTTP %d", (reason, status) => {
-    expect(REFUSAL_STATUS[reason]).toBe(status);
+  test.each(rows)("%s answers the client its CT-1 HTTP status through the production status mapping", (_label, fault) => {
+    expect(statusOf(fault)).toBe(EXPECTED_STATUS[fault.kind]);
   });
 
   test("the type keeps the reason per fault kind: a window-closed fault's refusal reason is window-closed", () => {
@@ -343,12 +336,11 @@ describe("runAuthorityRefusalOf — the refusal table, row by row", () => {
 });
 
 describe("runAuthorityRefusalOf — properties", () => {
-  test("every establishment fault refuses delegation-not-established with a reason CT-1's status table answers", () => {
+  test("every establishment fault refuses delegation-not-established and answers its fault kind's CT-1 status", () => {
     fc.assert(
       fc.property(establishmentFault, (fault) => {
-        const refusal = runAuthorityRefusalOf(fault);
-        expect(refusal.kind).toBe("delegation-not-established");
-        expect(Object.keys(REFUSAL_STATUS)).toContain(refusal.reason);
+        expect(runAuthorityRefusalOf(fault).kind).toBe("delegation-not-established");
+        expect(statusOf(fault)).toBe(EXPECTED_STATUS[fault.kind]);
       }),
     );
   });

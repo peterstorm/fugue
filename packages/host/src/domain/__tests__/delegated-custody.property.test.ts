@@ -22,7 +22,7 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { runId as runIdOf, type Result } from "@fuguejs/framework";
+import { runId as runIdOf } from "@fuguejs/framework";
 import type { AgentClientId } from "../auth.js";
 import { HostConfigSchema } from "../config.js";
 import type {
@@ -62,17 +62,12 @@ import type {
   DelegationWindow,
   EntraObjectId,
   EntraTenantId,
-  EpochMs,
   RealmSubject,
   UserDelegatedAuthority,
 } from "../run-authority-contract.js";
+import { unwrap } from "./fixtures.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
-
-const unwrap = <T, E>(r: Result<T, E>): T => {
-  if (!r.ok) throw new Error(`expected Ok, got ${JSON.stringify(r.error)}`);
-  return r.value;
-};
 
 /** HITL_RUN_TTL_SEC as production configures it when unset. */
 const DEFAULT_HITL_RUN_TTL_SEC: number = HostConfigSchema.shape.HITL_RUN_TTL_SEC.parse(undefined);
@@ -773,10 +768,5 @@ describe("planReauthorizedRecord (IN-23)", () => {
     );
     expect(planned.ok).toBe(true);
     expect(seen).toEqual([renewed.authority]);
-  });
-
-  test("the instants used here are EpochMs throughout", () => {
-    const instant: EpochMs = epochMsOf(T);
-    expect(instant).toBe(epochMsOf(T));
   });
 });

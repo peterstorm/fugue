@@ -11,17 +11,17 @@
 
 import { describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
-import type { RunId } from "@fuguejs/framework";
+import { runId, type RunId } from "@fuguejs/framework";
 import { createCustodyCipher } from "../adapters/custody-cipher.js";
-import type { AgentClientId } from "../domain/auth.js";
 import { parseCustodySeconds, transitionCustody } from "../domain/delegated-custody.js";
 import type { CustodyBinding, CustodyRead, HeldFor, HeldRead } from "../domain/delegated-custody-contract.js";
 import { epochMsOf } from "../domain/duration.js";
 import { custodyKeyOf, encodeCustody } from "../domain/port/delegated-custody-store.js";
 import { redactSecret } from "../domain/redacted-secret.js";
-import type { CustodyKeyring, EntraObjectId, EntraTenantId, EpochMs } from "../domain/run-authority-contract.js";
+import type { EpochMs } from "../domain/run-authority-contract.js";
 import { tenantId } from "../domain/tenant-id.js";
 import { createDelegatedCustodyStoreFake, type DelegatedCustodyStoreFake } from "./fixtures/delegated-custody-store-fake.js";
+import { agentOf, custodyBindingFor, custodyKeyringOf, initiatorOf } from "./fixtures/delegation-fixtures.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -36,24 +36,18 @@ const parsedCap = parseCustodySeconds(86_400, 86_400);
 if (!parsedCap.ok) throw new Error("fixture custody cap must parse");
 const CAP = parsedCap.value;
 
-/** Test-only: a keyring as loadConfig's parser would build it (one 32-byte key, active). */
-const KEYS: ReadonlyMap<string, Uint8Array> = new Map([["k1", crypto.getRandomValues(new Uint8Array(32))]]);
-const KEYRING = { active: "k1", keys: KEYS } as CustodyKeyring;
+/** A keyring as DELEGATED_CUSTODY_KEYS parses: one 32-byte key, active. */
+const KEYRING = custodyKeyringOf();
 
-const RUN_A = "run-a" as RunId;
-const RUN_B = "run-b" as RunId;
+const RUN_A = runId("run-a");
+const RUN_B = runId("run-b");
 
-/** Test-only: custodyBindingOf's shape for a run expiring at `expiresAtMs`. */
-const bindingOf = (runId: RunId, expiresAtMs: number): CustodyBinding =>
-  ({
-    runId,
-    agentClientId: "agent-mail" as AgentClientId,
-    entra: {
-      oid: "00000000-0000-0000-0000-00000000a11c" as EntraObjectId,
-      tid: "00000000-0000-0000-0000-0000000071d0" as EntraTenantId,
-    },
-    expiresAtMs: epochMsOf(expiresAtMs),
-  }) as CustodyBinding;
+const AGENT = agentOf("agent-mail");
+const INITIATOR = initiatorOf("realm-user-mail", "00000000-0000-0000-0000-00000000a11c", "00000000-0000-0000-0000-0000000071d0");
+
+/** custodyBindingOf a delegated run `id` expiring at `expiresAtMs`, over a parsed delegation window. */
+const bindingOf = (id: RunId, expiresAtMs: number): CustodyBinding =>
+  custodyBindingFor({ runId: id, agent: AGENT, initiator: INITIATOR, expiresAtMs });
 
 /** The store's clock, advanced by the test: what Redis's server clock is to the Redis store. */
 type TestClock = { readonly now: () => EpochMs; readonly set: (ms: number) => void };

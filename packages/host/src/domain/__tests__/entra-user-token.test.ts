@@ -70,13 +70,13 @@ const validClaims = (): Claims => ({
   exp: NOW_SEC + 3600,
 });
 
-const withClaims = (overrides: Claims): Claims => {
-  const claims = { ...validClaims(), ...overrides };
-  for (const [key, value] of Object.entries(overrides)) {
-    if (value === undefined) delete claims[key];
-  }
-  return claims;
-};
+/** `base` with `overrides` applied, an `undefined` override meaning the claim is absent. */
+const applyOverrides = (base: Claims, overrides: Claims): Claims =>
+  Object.fromEntries(
+    Object.entries({ ...base, ...overrides }).filter(([key]) => !(Object.hasOwn(overrides, key) && overrides[key] === undefined)),
+  );
+
+const withClaims = (overrides: Claims): Claims => applyOverrides(validClaims(), overrides);
 
 const refusal = (reason: Exclude<DelegatedTokenInvalidReason, "signature">): { ok: false; error: ClaimRefusal } => ({
   ok: false,
@@ -325,11 +325,7 @@ const breakers: { readonly [C in Check]: fc.Arbitrary<(claims: Claims) => unknow
         { nbf: undefined },
         { nbf: -5 },
       )
-      .map((overrides) => (claims: Claims) => {
-        const broken = { ...claims, ...overrides };
-        for (const [key, value] of Object.entries(overrides)) if (value === undefined) delete broken[key];
-        return broken;
-      }),
+      .map((overrides) => (claims: Claims) => applyOverrides(claims, overrides)),
   ),
   version: fc.constantFrom<unknown>("1.0", undefined, 2).map((ver) => (claims: Claims) => ({ ...claims, ver })),
   issuer: fc
