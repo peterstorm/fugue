@@ -28,8 +28,9 @@ import type { Result } from "@fuguejs/framework";
 import type { HostError } from "./host-error.js";
 import type { TenantId } from "./tenant.js";
 import { LlmBudgetDeclarationSchema } from "./llm-budget.js";
-import { CAPABILITY_CATALOG } from "./capability-catalog.js";
 import { parseEntraClientId, parseEntraTenantId } from "./entra-guid.js";
+import { parseCapabilityName, type AssignedScopes } from "./capability-catalog.js";
+import type { AgentClientId } from "./auth.js";
 import type {
   CustodyKeyring,
   DelegatedScope,
@@ -191,6 +192,14 @@ const delegatedClientApps = () =>
 /** One OAuth scope token (RFC 6749 §3.3 scope-token: no space, no quote, no backslash). */
 const SCOPE_TOKEN = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
 
+/**
+ * An AGENT_CLIENT_SCOPES key as the agent client id it names: the key schema
+ * has already refused an empty one, the one invariant an `AGENT_CLIENT_MAP`
+ * value (an agent's client id) carries. The brand keeps a DAG id from
+ * standing in for it.
+ */
+const agentClientIdOfKey = (key: string): AgentClientId => key as AgentClientId;
+
 // ---------------------------------------------------------------------------
 // Host Config — parsed from environment variables
 // ---------------------------------------------------------------------------
@@ -306,11 +315,12 @@ const HostConfigFieldsSchema = z.object({
    * disabled and only admin/`fug_` tokens are accepted (fail closed).
    *
    * Setting it wires the inbound user JWT verification path LIVE (verifier +
-   * iss/aud/run-auth policy, see `host.ts`) AND selects the live Keycloak
-   * capability broker for per-node downstream-scope minting. Leaving it unset
-   * wires NO broker and disables the user JWT path (a JWT-shaped token 401s):
-   * runs use the boot-scoped static capability set unchanged and only
-   * admin/`fug_` tokens are accepted (the zero-regression, fail-closed path).
+   * iss/aud/run-auth policy, see `host.ts`) AND makes the host brokered: the
+   * run-authority wiring (`brokeringOf`, `authority-legs.ts`) mints per-node
+   * downstream capabilities. Leaving it unset brokers no capability and
+   * disables the user JWT path (a JWT-shaped token 401s): runs use the
+   * boot-scoped static capability set unchanged and only admin/`fug_` tokens
+   * are accepted (the zero-regression, fail-closed path).
    */
   // `.url()`: the issuer is fed to `new URL(...)` to derive the JWKS certs URL
   // (`realmJwksUri`) and, with agent creds, the Keycloak token URL — a malformed
@@ -339,43 +349,49 @@ const HostConfigFieldsSchema = z.object({
   /**
    * Keycloak realm policy: the scopes assigned to each agent client, as a JSON
    * object mapping `agentClientId → ["<provider>:<operation>", …]`. This is the
-   * fail-closed gate the live broker consults BEFORE any Entra call (FR-303):
-   * a scope absent from a client's list is refused with zero egress. A client
-   * with no entry has NO scopes (fail closed). Unset means an empty policy —
-   * every minting request fails closed — so the broker is inert until configured.
+   * fail-closed gate the capability authority consults (`gateAdmitted`,
+   * `capability-gate.ts`) BEFORE any Entra call (FR-303): a scope absent from a
+   * client's list is refused with zero egress. A client with no entry has NO
+   * scopes (fail closed). Unset means an empty policy — every minting request
+   * fails closed — so brokering grants nothing until configured.
    *
-   * Parsed/validated here (Zod) so a malformed policy fails at boot, never at
-   * runtime. The value is `Record<string, string[]>`; absent → `{}`.
+   * Parsed here so a malformed policy fails at boot, never at runtime: each
+   * key must be a non-empty client id (as every `AGENT_CLIENT_MAP` value is)
+   * and is held as an `AgentClientId`, and each name goes through the
+   * catalog's one name parser (`parseCapabilityName`). The value is
+   * `AssignedScopes` (`Record<AgentClientId, CapabilityName[]>`), each client's
+   * distinct names as that parser minted them (a repeated name held once, in
+   * first-listed order); absent → `{}`.
    *
    * KEYS ARE REAL KEYCLOAK CLIENT IDS (FR-040 (keycloak-entra-wiring)): a DAG id is first resolved to its
    * agent-type client id through `AGENT_CLIENT_MAP` (`agentClientIdForDag`), and
-   * the resulting REAL client id (`fugue-agent-mail`, …) is what the broker's
+   * the resulting REAL client id (`fugue-agent-mail`, …) is what the
    * fail-closed gate looks up here. They are NOT DAG ids — the dagId→client
    * placeholder identity is gone.
    */
   AGENT_CLIENT_SCOPES: jsonObjectEnv(
-    z.record(z.string(), z.array(z.string())),
+    z.record(z.string().min(1), z.array(z.string())),
     "AGENT_CLIENT_SCOPES must be valid JSON",
-    "AGENT_CLIENT_SCOPES must be a JSON object of clientId → string[]",
-  ).transform((scopesByClient, ctx): Readonly<Record<string, readonly string[]>> => {
-    // Validate every scope NAME, not just the JSON shape: a typo'd scope
-    // (`msgrpah:mail.send`) otherwise passes boot and then fail-closes EVERY
-    // mint for that client at runtime. A name is valid iff it is a key of the
-    // code capability catalog (own property only: `constructor` is no scope).
-    const badScopes: string[] = [];
-    for (const [clientId, scopes] of Object.entries(scopesByClient)) {
-      for (const scope of scopes) {
-        if (!Object.hasOwn(CAPABILITY_CATALOG, scope)) badScopes.push(`${clientId} → "${scope}"`);
-      }
-    }
-    if (badScopes.length > 0) {
+    "AGENT_CLIENT_SCOPES must be a JSON object of non-empty agent client id → string[]",
+  ).transform((scopesByClient, ctx): AssignedScopes => {
+    // Config owns each scope NAME's shape only: a malformed name refuses boot
+    // here. Whether a well-formed name is DEFINED is the boot catalog's answer
+    // (the data catalog may define scopes the code catalog lacks), so the
+    // run-authority wiring names every assignment the loaded catalog lacks
+    // (`uncataloguedAssignmentsOf`, `capability-catalog.ts`) in one boot warning.
+    const parsed = Object.entries(scopesByClient).map(([clientId, scopes]) => [agentClientIdOfKey(clientId), scopes.map(parseCapabilityName)] as const);
+    const malformed = parsed.flatMap(([clientId, names]) =>
+      names.flatMap((name) => (name.ok ? [] : [`${clientId} → ${JSON.stringify(name.error.raw)}`])),
+    );
+    if (malformed.length > 0) {
       ctx.addIssue({
         code: "custom",
-        message: `AGENT_CLIENT_SCOPES contains unrecognised scope name(s): ${badScopes.join(", ")} (expected "<provider>:<operation>", e.g. "msgraph:mail.send")`,
+        message: `AGENT_CLIENT_SCOPES contains malformed scope name(s): ${malformed.join(", ")} (expected "<provider>:<operation>", e.g. "msgraph:mail.send")`,
       });
       return z.NEVER;
     }
-    return scopesByClient;
+    // Each client's assigned SET: a name the policy repeats is held once, in first-listed order.
+    return Object.fromEntries(parsed.map(([clientId, names]) => [clientId, [...new Set(names.flatMap((name) => (name.ok ? [name.value] : [])))]]));
   }),
   /**
    * The DAG-id → REAL Keycloak agent-type client-id map (FR-040 (keycloak-entra-wiring), ADR-0056
@@ -464,7 +480,7 @@ const HostConfigFieldsSchema = z.object({
   DELEGATED_CUSTODY_MAX_SEC: z.coerce.number().int().positive().optional(),
   /**
    * Override the Keycloak token endpoint URL the agent-client legs POST to
-   * (client-credentials mint + RFC 8693 exchange). Optional; must be https — an
+   * (the realm assertion mint, client_credentials). Optional; must be https — an
    * agent client secret is sent to this endpoint, so cleartext http is refused at
    * boot (NFR-014). When unset the live endpoint adapter derives its URL from the
    * realm issuer.
@@ -476,8 +492,9 @@ const HostConfigFieldsSchema = z.object({
    * KEYCLOAK CLIENT IDS (FR-040 (keycloak-entra-wiring) — the same ids `AGENT_CLIENT_MAP` resolves a DAG
    * id to), not DAG ids. Parsed and
    * validated here. Under AD-3 config-presence gating, a non-empty map wires the
-   * live Keycloak token endpoint NOW (`host.ts` `selectCapabilityBroker`); an
-   * empty/absent map keeps the fail-closed unwired endpoint, preserving SC-001.
+   * live Keycloak token endpoint NOW (`composeRunAuthorityWiring`, its legs from
+   * `planAuthorityLegs`); an empty/absent map keeps the fail-closed unwired
+   * endpoint, preserving SC-001.
    *
    * SENSITIVE (NFR-014): the values are client secrets and MUST NEVER be logged.
    * Parsed/validated here (Zod) so a malformed map fails at boot, never at
@@ -560,7 +577,7 @@ const HostConfigFieldsSchema = z.object({
    * `aadObjectId`, so — unlike the HTTP approve path which reads the approver's
    * team off a verified token — the membership must be resolved from this config.
    * Before recording a decision the bot path authorizes the resolved approver
-   * against the run's DAG-owning team (parity with `authorizeRunAccess`).
+   * against the run's DAG-owning team (parity with `authorizeApproval`).
    *
    * FAIL CLOSED (SC-006): an `aadObjectId` ABSENT from this map is an unknown
    * approver whose click authorizes nothing; absent/empty map → `{}`, so EVERY
@@ -1031,7 +1048,7 @@ const SECRET_BEARING_ENDPOINTS = [
   // The bot app password is POSTed to the token endpoint.
   ["BOT_TOKEN_URL", "must be an https:// URL (the bot app password is sent to this endpoint)"],
   // The agent client secret is POSTed to the Keycloak token endpoint
-  // (client-credentials mint + RFC 8693 exchange).
+  // (the realm assertion mint, client_credentials).
   ["KEYCLOAK_TOKEN_URL", "must be an https:// URL (the agent client secret is sent to this endpoint)"],
 ] as const satisfies readonly (readonly [ConfigField, string])[];
 

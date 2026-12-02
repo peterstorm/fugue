@@ -137,6 +137,9 @@ describe("retryAfterSecondsFor", () => {
     "run-not-found": undefined,
     "run-lease-lost": undefined,
     "run-not-suspended": undefined,
+    // A re-authorization presentation for a run not parked awaiting one (409):
+    // the run's state refuses it, so no fixed wait can be promised to clear it.
+    "run-not-awaiting-reauthorization": undefined,
     "notification-failed": undefined,
     unauthorized: undefined,
     forbidden: undefined,

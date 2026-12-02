@@ -18,7 +18,7 @@ import * as fc from "fast-check";
 import { createAgentClientCredentials } from "../agent-client-credentials.js";
 import type { HttpPostResponse } from "../fetch-http-post.js";
 import { createHttpRealmAssertionMint } from "../realm-assertion-mint-http.js";
-import { agentClientIdFromFrameworkOrigin } from "../../domain/auth.js";
+import type { AgentClientId } from "../../domain/auth.js";
 import { base64url } from "../../domain/base64url.js";
 import { admittedCapabilityOf, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import type {
@@ -35,8 +35,8 @@ import { classifyTokenEndpointError } from "../../domain/token-endpoint-error.js
 
 const TOKEN_URL = "https://realm.example/realms/fugue/protocol/openid-connect/token";
 const EXCHANGE_AUDIENCE = "api://AzureADTokenExchange";
-const AGENT = agentClientIdFromFrameworkOrigin("fugue-agent-mail");
-const UNKNOWN_AGENT = agentClientIdFromFrameworkOrigin("fugue-agent-unknown");
+const AGENT = "fugue-agent-mail" as AgentClientId;
+const UNKNOWN_AGENT = "fugue-agent-unknown" as AgentClientId;
 const CREDENTIALS = createAgentClientCredentials({
   "fugue-agent-mail": { clientId: "fugue-agent-mail-client", clientSecret: "mail-secret" },
 });

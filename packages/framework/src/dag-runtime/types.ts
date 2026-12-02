@@ -103,6 +103,19 @@ export type DagPhase =
       /** Delay before next hook call. Executor applies jitter. */
       readonly nextDelayMs: number;
     })
+  | {
+      /**
+       * Parked at `nodeId` on a caller-classified failure (the park seam,
+       * AD-13, ADR 0096): every failed node of wave `wave` satisfied the run's
+       * `parkOn`. A durable halt like `suspended`, never terminal: a resume
+       * re-runs the wave as `retrying` does (no delay), so only the parked
+       * node(s) and unfinished siblings run again. The retry budget is untouched.
+       */
+      readonly kind: "parked";
+      readonly wave: number;
+      readonly nodeId: NodeId;
+      readonly error: FrameworkError;
+    }
   | { readonly kind: "succeeded"; readonly output: unknown }
   | { readonly kind: "failed"; readonly error: FrameworkError };
 
@@ -124,6 +137,7 @@ const DAG_PHASE_KIND_TABLE: Record<DagPhase["kind"], true> = {
   suspended: true,
   retrying: true,
   "retrying-hook": true,
+  parked: true,
   succeeded: true,
   failed: true,
 };
@@ -137,6 +151,20 @@ export const isDagPhaseKind = (k: unknown): k is DagPhase["kind"] =>
 // ---------------------------------------------------------------------------
 // DagEvent — events the executor/external world can deliver to the machine
 // ---------------------------------------------------------------------------
+
+/**
+ * What a failed wave carries, whether it fails (`node-failed`) or parks
+ * (`node-parked`); `waveFailureEvent` builds both from one payload.
+ */
+type WaveFailurePayload = {
+  /** The primary failure. */
+  readonly nodeId: NodeId;
+  readonly error: FrameworkError;
+  /** Outputs from sibling nodes that completed successfully in the same wave before this failure. */
+  readonly partialOutputs?: ReadonlyMap<NodeId, unknown>;
+  /** Additional node ids that also failed concurrently in the same wave: co-failed siblings of `nodeId`. */
+  readonly coFailedNodeIds?: ReadonlyArray<NodeId>;
+};
 
 export type DagEvent =
   | { readonly type: "start" }
@@ -167,23 +195,14 @@ export type DagEvent =
       /** Nodes whose post-wave freshness bookkeeping is durably complete. */
       readonly freshnessCompletedNodeIds?: ReadonlySet<NodeId>;
     }
-  | {
+  | (WaveFailurePayload & {
+      /**
+       * The transition persists `partialOutputs` into `ctx.outputs`, so a retry
+       * does not re-run the succeeded siblings, and `handleNodeFailed`
+       * pre-increments the `coFailedNodeIds`' retry counters, preventing
+       * off-by-one retry accounting when multiple nodes fail together.
+       */
       readonly type: "node-failed";
-      readonly nodeId: NodeId;
-      readonly error: FrameworkError;
-      /**
-       * Outputs from sibling nodes that completed successfully in the same wave before
-       * this failure. Carried so the transition can persist them into `ctx.outputs` and
-       * avoid re-running succeeded siblings on retry.
-       */
-      readonly partialOutputs?: ReadonlyMap<NodeId, unknown>;
-      /**
-       * Additional node ids that also failed concurrently in the same wave.
-       * The primary failure is `nodeId`; these are co-failed siblings.
-       * Carried so `handleNodeFailed` can pre-increment their retry counters,
-       * preventing off-by-one retry accounting when multiple nodes fail together.
-       */
-      readonly coFailedNodeIds?: ReadonlyArray<NodeId>;
       /**
        * Updated witness projection when failure occurred after freshness
        * emission began. Absent for dispatch/hook failures that captured none.
@@ -194,7 +213,23 @@ export type DagEvent =
        * emission began. Absent for dispatch/hook failures.
        */
       readonly freshnessCompletedNodeIds?: ReadonlySet<NodeId>;
-    }
+    })
+  | (WaveFailurePayload & {
+      /**
+       * Every failed node of the wave satisfied the run's `parkOn` (AD-13):
+       * park the run at `nodeId`, the first failure in wave order, instead of
+       * failing it. Emitted only by the executor's one consultation of
+       * `parkOn`; the transition stays pure. Siblings that completed in the
+       * same wave ride in `partialOutputs` so a resume does not re-run them;
+       * the other parked failures are `coFailedNodeIds`, which re-run on resume.
+       *
+       * `coFailedNodeIds` here are the wave's other parked nodes, recorded for
+       * the event log (plan AD-13). The reducer does not read them: a resume
+       * re-runs every node with no stored output, and a park leaves the retry
+       * budget untouched.
+       */
+      readonly type: "node-parked";
+    })
   | {
       readonly type: "human-responded";
       readonly nodeId: NodeId;

@@ -9,6 +9,7 @@
 // `runDagAsWorkerJob` (on the `/advanced` subpath) wraps this function,
 // rethrowing on Err so the queue layer sees the failure.
 
+import { match } from "ts-pattern";
 import type { DagDef } from "../types/dag.js";
 import { isConditionalEdge, isDefaultEdge } from "../types/dag.js";
 import type { NodeContext } from "../types/node.js";
@@ -21,13 +22,29 @@ import { EXECUTOR_NODE_ID } from "../dag-runtime/types.js";
 import type { NodeId } from "../types/ids.js";
 import { type Result, ok, err } from "../types/result.js";
 import { FrameworkAugmentedError } from "../types/errors.js";
-import { runDagStatefulOutcome as runDagStatefulInternal, type BackgroundResult, type StatefulOutcome } from "../dag-runtime/run-dag-stateful.js";
+import {
+  runDagStatefulOutcome as runDagStatefulInternal,
+  type BackgroundResult,
+  type ParkedOutcome,
+  type ParkOn,
+  type StatefulOutcome,
+} from "../dag-runtime/run-dag-stateful.js";
 import type { FreshnessIndex } from "../dag-runtime/freshness-check.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
 
 export type { BackgroundResult, StatefulOutcome } from "../dag-runtime/run-dag-stateful.js";
 
-export interface RunOptions {
+export interface RunOptions<P extends FrameworkError = FrameworkError> {
+  /**
+   * The park seam (AD-13, ADR 0096), forwarded verbatim into the kernel's
+   * `DagRunOpts.parkOn` (full contract in dag-runtime/run-dag-stateful.ts):
+   * when every failed node of a wave fails non-retriably with an error this
+   * guard accepts, the run parks at the first instead of failing.
+   * `runResumableDagJob` returns `{ kind: "parked", nodeId, error }`; the
+   * synchronous `runDag` cannot pause and returns `err(error)`. Omitted ⇒
+   * nothing parks.
+   */
+  readonly parkOn?: ParkOn<P>;
   /**
    * Crash-resume checkpoint. Nodes in `checkpoint` are skipped (with their
    * output validated against the current `outputSchema`) on first encounter;
@@ -154,12 +171,12 @@ export interface RunOptions {
  * durability advisory live in one place; they differ only in how they surface a
  * `suspended` outcome (ADR-0060).
  */
-const runDagToOutcome = async <I, O>(
+const runDagToOutcome = async <I, O, P extends FrameworkError>(
   dag: DagDef,
   input: I,
   ctx: NodeContext,
-  opts?: RunOptions,
-): Promise<Result<StatefulOutcome<O>, FrameworkError>> => {
+  opts?: RunOptions<P>,
+): Promise<Result<StatefulOutcome<O, P>, FrameworkError>> => {
   const hitlNodes = dag.nodes.filter((n) => n.humanReview !== undefined);
   const dagDeclaresHITL = hitlNodes.length > 0;
 
@@ -190,7 +207,8 @@ const runDagToOutcome = async <I, O>(
     );
   }
 
-  return runDagStatefulInternal<I, O>(dag, input, ctx, {
+  return runDagStatefulInternal<I, O, P>(dag, input, ctx, {
+    parkOn: opts?.parkOn,
     jobLike: opts?.jobLike,
     onHumanReview: opts?.onHumanReview,
     onDecisionConsumed: opts?.onDecisionConsumed,
@@ -208,56 +226,63 @@ const runDagToOutcome = async <I, O>(
   });
 };
 
-export const runDag = async <I, O>(
+export const runDag = async <I, O, P extends FrameworkError = FrameworkError>(
   dag: DagDef,
   input: I,
   ctx: NodeContext,
-  opts?: RunOptions,
+  opts?: RunOptions<P>,
 ): Promise<Result<O, FrameworkError>> => {
-  const outcome = await runDagToOutcome<I, O>(dag, input, ctx, opts);
+  const outcome = await runDagToOutcome<I, O, P>(dag, input, ctx, opts);
   if (!outcome.ok) return outcome;
-  // ADR-0060: a synchronous `runDag` cannot pause. A `suspended` outcome means
-  // the caller supplied a `pending`-returning hook to a synchronous run — a
-  // misuse. Surface it as an invariant error rather than silently swallowing a
-  // paused run; durable HITL runs must use `runResumableDagJob`.
-  if (outcome.value.kind === "suspended") {
-    return err({
+  return match(outcome.value)
+    .returnType<Result<O, FrameworkError>>()
+    .with({ kind: "completed" }, (c) => ok(c.output))
+    // ADR-0060: a synchronous `runDag` cannot pause. A `suspended` outcome means
+    // the caller supplied a `pending`-returning hook to a synchronous run — a
+    // misuse. Surface it as an invariant error rather than silently swallowing a
+    // paused run; durable HITL runs must use `runResumableDagJob`.
+    .with({ kind: "suspended" }, (s) => err({
       kind: "node-crash",
       retriability: "non-retriable",
       nodeId: EXECUTOR_NODE_ID,
-      message: `[runDag] DAG '${dag.id}' suspended at human gate '${outcome.value.nodeId}' — a synchronous runDag cannot pause; use runResumableDagJob with a durable jobLike for HITL runs.`,
-    });
-  }
-  return ok(outcome.value.output);
+      message: `[runDag] DAG '${dag.id}' suspended at human gate '${s.nodeId}' — a synchronous runDag cannot pause; use runResumableDagJob with a durable jobLike for HITL runs.`,
+    }))
+    // AD-13: nor can it wait for a parked failure's remedy — the parked error
+    // is the run's error, exactly as it would be without `parkOn`.
+    .with({ kind: "parked" }, (p) => err(p.error))
+    .exhaustive();
 };
 
 /**
  * Outcome of a resumable worker run (ADR-0060): the DAG either `completed` with
- * its output, or `suspended` at a human gate. Unlike `runDagAsWorkerJob`, a
- * suspend is NOT an error — the worker should ack the job and let an out-of-band
- * approval re-enqueue it to resume from the durably-persisted state.
+ * its output, `suspended` at a human gate, or `parked` on a failure the
+ * caller's `parkOn` classified (AD-13), carrying the guard-narrowed error.
+ * Unlike `runDagAsWorkerJob`, neither pause is an error — the worker should ack
+ * the job and let an out-of-band remedy (an approval, a re-authorization)
+ * re-enqueue it to resume from the durably-persisted state.
  */
-export type WorkerJobOutcome<O> =
+export type WorkerJobOutcome<O, P extends FrameworkError = FrameworkError> =
   | { readonly kind: "completed"; readonly output: O }
-  | { readonly kind: "suspended"; readonly nodeId: NodeId; readonly prompt: NonEmptyString };
+  | { readonly kind: "suspended"; readonly nodeId: NodeId; readonly prompt: NonEmptyString }
+  | ParkedOutcome<P>;
 
 /**
  * Worker entry for DURABLE, suspendable DAG runs (ADR-0060). Like
  * `runDagAsWorkerJob` it re-throws on a genuine `Err` so the queue (BullMQ) sees
  * the failure and applies its retry / DLQ policy — but it returns a `suspended`
- * outcome WITHOUT throwing, so a run parked at a human gate cleanly completes the
- * job (ack) and stays parked in its durable `jobLike` until an approval
- * re-enqueues it. Requires a durable `opts.jobLike` for resume to survive a
- * worker restart; with an in-memory job the suspend is still returned but the
- * parked state is lost on process exit.
+ * or `parked` outcome WITHOUT throwing, so a paused run cleanly completes the job
+ * (ack) and stays paused in its durable `jobLike` until an approval or a
+ * re-authorization re-enqueues it. Requires a durable `opts.jobLike` for resume
+ * to survive a worker restart; with an in-memory job the outcome is still
+ * returned but the paused state is lost on process exit.
  */
-export const runResumableDagJob = async <I, O>(
+export const runResumableDagJob = async <I, O, P extends FrameworkError = FrameworkError>(
   dag: DagDef,
   input: I,
   ctx: NodeContext,
-  opts?: RunOptions,
-): Promise<WorkerJobOutcome<O>> => {
-  const result = await runDagToOutcome<I, O>(dag, input, ctx, opts);
+  opts?: RunOptions<P>,
+): Promise<WorkerJobOutcome<O, P>> => {
+  const result = await runDagToOutcome<I, O, P>(dag, input, ctx, opts);
   if (!result.ok) {
     const detail =
       result.error.kind === "node-crash"
@@ -268,10 +293,12 @@ export const runResumableDagJob = async <I, O>(
       result.error,
     );
   }
-  if (result.value.kind === "suspended") {
-    return { kind: "suspended", nodeId: result.value.nodeId, prompt: result.value.prompt };
-  }
-  return { kind: "completed", output: result.value.output };
+  return match(result.value)
+    .returnType<WorkerJobOutcome<O, P>>()
+    .with({ kind: "completed" }, (c) => c)
+    .with({ kind: "suspended" }, (s) => ({ kind: "suspended", nodeId: s.nodeId, prompt: s.prompt }))
+    .with({ kind: "parked" }, (p) => p)
+    .exhaustive();
 };
 
 /**

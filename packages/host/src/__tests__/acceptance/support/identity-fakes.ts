@@ -26,8 +26,8 @@
 import { setSystemTime } from "bun:test";
 import { SignJWT, decodeJwt, exportJWK, generateKeyPair, jwtVerify } from "jose";
 import type { CryptoKey, JWK } from "jose";
-import { err, ok } from "@fuguejs/framework";
-import type { Result, Tracer } from "@fuguejs/framework";
+import { createInMemoryBackend, err, ok } from "@fuguejs/framework";
+import type { CapabilityHandle, QueueBackend, Result, Tracer } from "@fuguejs/framework";
 import { markSignatureVerified } from "../../../domain/auth.js";
 import type { RealmJwtClaims, VerifyRealmJwt } from "../../../domain/auth.js";
 import { epochMsOf } from "../../../domain/duration.js";
@@ -41,8 +41,53 @@ import type { WebhookHttp } from "../../../hitl/adapters/webhook-notifier.js";
 import { fakeInfra } from "../../fixtures/host-boot-fakes.js";
 import type { CredentialKind, CredentialLedger } from "./credential-sentinel.js";
 
-/** The in-process QueueBackend: the framework's in-memory backend delivers each enqueued job to the started worker. */
-export { createInMemoryBackend as createInProcessQueueBackend } from "@fuguejs/framework";
+/**
+ * The in-process QueueBackend: delivers each enqueued job to the started
+ * worker. The framework's in-memory backend runs jobs only when its queue is
+ * drained, so every enqueue here schedules a drain of its queue `delayMs`
+ * (default 0) later, on a timer, as a real queue hands a job to its worker
+ * outside the producer's call. One queue's drains run one after another, so
+ * the worker's concurrency is never multiplied by overlapping drains. A delay
+ * defers the drain only, not the job's visibility: an earlier drain of the same
+ * queue may deliver a delayed job sooner. Closing the backend cancels every
+ * pending drain.
+ */
+export const createInProcessQueueBackend = (): QueueBackend => {
+  const inner = createInMemoryBackend();
+  const drains = new Map<string, Promise<void>>();
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  /** Runs `drain` after the queue's previous drain settles, whatever its outcome (a rejection is its own caller's). */
+  const drainInTurn = (name: string, drain: () => Promise<void>): Promise<void> => {
+    const next = (drains.get(name) ?? Promise.resolve()).then(drain, drain);
+    drains.set(name, next);
+    return next;
+  };
+  return {
+    createQueue: (name, opts) => {
+      const handle = inner.createQueue(name, opts);
+      const drain = (): Promise<void> => drainInTurn(name, () => handle.drain());
+      return {
+        enqueue: async (id, data, enqueueOpts) => {
+          await handle.enqueue(id, data, enqueueOpts);
+          const timer = setTimeout(() => {
+            timers.delete(timer);
+            // Nothing awaits a delivery: a failed drain surfaces as an unhandled rejection, which fails the test.
+            void drain();
+          }, enqueueOpts?.delayMs ?? 0);
+          timers.add(timer);
+        },
+        drain,
+        close: () => handle.close(),
+      };
+    },
+    createWorker: (name, process, opts) => inner.createWorker(name, process, opts),
+    close: async () => {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      await inner.close();
+    },
+  };
+};
 
 // ── JWT signing (realm and Entra user tokens, realm assertions) ──────────────
 
@@ -50,7 +95,7 @@ export type JwtClaims = Readonly<Record<string, unknown>>;
 
 export type JwtSigner = {
   readonly kid: string;
-  /** The public JSON Web Key Set a JWKS endpoint publishes for this signer. */
+  /** The public JSON Web Key Set a JWKS endpoint publishes for this signer: its key under its kid and each alias kid. */
   readonly jwks: { readonly keys: readonly JWK[] };
   /** Sign `claims` RS256 under this signer's key; `header.kid` overrides the advertised kid. */
   readonly sign: (claims: JwtClaims, header?: { readonly kid?: string }) => Promise<string>;
@@ -58,12 +103,14 @@ export type JwtSigner = {
   readonly verify: (token: string) => Promise<Result<JwtClaims, string>>;
 };
 
-export const createJwtSigner = async (kid: string): Promise<JwtSigner> => {
+/** A signer whose one key is published under its kid and each alias kid, so a token signed under any of them verifies. */
+export const createJwtSigner = async (kid: string, aliasKids: readonly string[] = []): Promise<JwtSigner> => {
   const { publicKey, privateKey } = await generateKeyPair("RS256", { extractable: true });
-  const publicJwk: JWK = { ...(await exportJWK(publicKey)), kid, alg: "RS256", use: "sig" };
+  const publicJwk = await exportJWK(publicKey);
+  const published = (publishedKid: string): JWK => ({ ...publicJwk, kid: publishedKid, alg: "RS256", use: "sig" });
   return {
     kid,
-    jwks: { keys: [publicJwk] },
+    jwks: { keys: [kid, ...aliasKids].map(published) },
     sign: (claims, header) =>
       new SignJWT({ ...claims }).setProtectedHeader({ alg: "RS256", typ: "JWT", kid: header?.kid ?? kid }).sign(privateKey),
     verify: async (token) => verifyWith(publicKey, token),
@@ -143,6 +190,15 @@ const tokenResponse = (json: Record<string, unknown>): HttpPostResponse => ({
 
 const nowSec = (): number => Math.floor(Date.now() / 1000);
 
+/**
+ * The kid the realm signs its client-credentials assertions under, apart from
+ * the kid of the realm user tokens it issues. Under one kid both tokens would
+ * share their JWT header segment, so an assertion legitimately presented to
+ * Entra would read as the inbound user bearer to the credential scan. The
+ * realm signer publishes its key under this kid too (createAcceptanceSigners).
+ */
+export const REALM_ASSERTION_KID = "realm-assertion-key";
+
 /** A realm token endpoint answering client_credentials, scope "entra-exchange <capability>", with an RS256 assertion whose aud and scope carry exactly what the realm granted (AD-4). */
 const realmTokenAnswer =
   (options: Pick<IdentityTransportOptions, "ledger" | "realm">) =>
@@ -151,16 +207,19 @@ const realmTokenAnswer =
       return { status: 400, json: { error: "unsupported_grant_type" } };
     }
     const scope = request.form.scope ?? "";
-    const assertion = await options.realm.signer.sign({
-      iss: options.realm.issuer,
-      aud: scope.split(" ").includes("entra-exchange") ? [ENTRA_EXCHANGE_AUDIENCE] : ["account"],
-      azp: request.form.client_id,
-      sub: `service-account-${request.form.client_id ?? "unknown"}`,
-      scope,
-      iat: nowSec(),
-      exp: nowSec() + 300,
-      jti: options.ledger.sentinels["realm-assertion"],
-    });
+    const assertion = await options.realm.signer.sign(
+      {
+        iss: options.realm.issuer,
+        aud: scope.split(" ").includes("entra-exchange") ? [ENTRA_EXCHANGE_AUDIENCE] : ["account"],
+        azp: request.form.client_id,
+        sub: `service-account-${request.form.client_id ?? "unknown"}`,
+        scope,
+        iat: nowSec(),
+        exp: nowSec() + 300,
+        jti: options.ledger.sentinels["realm-assertion"],
+      },
+      { kid: REALM_ASSERTION_KID },
+    );
     options.ledger.record("realm-assertion", assertion);
     return tokenResponse({ access_token: assertion, expires_in: 300, scope });
   };
@@ -497,6 +556,7 @@ type GuardedWrite =
   | "compareAndExpire"
   | "setIfValue"
   | "setIfValues"
+  | "setAllIfValues"
   | "setNxIfPresent";
 
 const guardedWriteCommands = ({ strings, live, put }: RedisKeyspace): Pick<RedisCommands, GuardedWrite> => ({
@@ -523,6 +583,12 @@ const guardedWriteCommands = ({ strings, live, put }: RedisKeyspace): Pick<Redis
   setIfValues: async (guards: readonly RedisValueGuard[], key, value, opts) => {
     if (!guards.every((guard) => live(guard.key) === guard.expectedValue)) return ok(false);
     put(key, value, opts);
+    return ok(true);
+  },
+  // One transaction: every write lands, each with its own expiry, or none.
+  setAllIfValues: async (guards: readonly RedisValueGuard[], writes) => {
+    if (!guards.every((guard) => live(guard.key) === guard.expectedValue)) return ok(false);
+    for (const write of writes) put(write.key, write.value, write.opts);
     return ok(true);
   },
   setNxIfPresent: async (guardKey, key, value, opts) => {
@@ -564,19 +630,44 @@ export const createInMemoryRedis = (): InMemoryRedis => {
           const value = live(key);
           return value === undefined ? [] : [{ key, value }];
         }),
+    // Redis's TTL rounds the remaining milliseconds to the nearest second, so a
+    // TTL read a few wall-clock milliseconds after its write answers what was set.
     ttlSecOf: (key) => {
       const stored = live(key) === undefined ? undefined : strings.get(key);
-      return stored?.expiresAtMs === undefined ? undefined : Math.floor((stored.expiresAtMs - Date.now()) / 1000);
+      return stored?.expiresAtMs === undefined ? undefined : Math.round((stored.expiresAtMs - Date.now()) / 1000);
     },
   };
 };
 
-/** SharedInfra over the in-memory Redis, logging and tracing into the capturing sinks. */
+/**
+ * The capabilities the acceptance DAGs pass through rather than have brokered:
+ * the built-in `http`, a `crm` operation outside every brokered namespace, and
+ * `msgraph:mail.send` on an unbrokered host. A run checks at its start that
+ * each one resolves to a static client, so the host wires one per name.
+ */
+const PASS_THROUGH_CAPABILITIES: readonly string[] = ["http", "crm:accounts.read", "msgraph:mail.send"];
+
+/**
+ * A static client that answers nothing: it satisfies the run-start capability
+ * check for a requirement whose node never calls it. Capability names are an
+ * open registry keyed by string (ADR-0051), so the handle is typed by the cast.
+ */
+const inertCapability = (name: string): CapabilityHandle => ({ name, client: {} }) as unknown as CapabilityHandle;
+
+/**
+ * SharedInfra over the in-memory Redis, logging and tracing into the capturing
+ * sinks, with an inert static client for each pass-through capability.
+ */
 export const createSharedInfra = (deps: {
   readonly redis: RedisPort;
   readonly logger: LogPort;
   readonly tracer: Tracer;
-}): SharedInfra => ({ ...fakeInfra(deps.redis), logger: deps.logger, tracer: deps.tracer });
+}): SharedInfra => ({
+  ...fakeInfra(deps.redis),
+  logger: deps.logger,
+  tracer: deps.tracer,
+  capabilities: PASS_THROUGH_CAPABILITIES.map(inertCapability),
+});
 
 // ── Notifier transports and the bot token verifier ───────────────────────────
 
@@ -694,6 +785,8 @@ export type IdentityDeployment = {
   readonly agentClientMap: Readonly<Record<string, string>>;
   /** Agent client id → its realm client credentials (KEYCLOAK_AGENT_CLIENT_CREDENTIALS). */
   readonly agentClientCredentials: Readonly<Record<string, { readonly clientId: string; readonly clientSecret: string }>>;
+  /** Agent client id → the `<provider>:<operation>` scopes the realm assigns it (AGENT_CLIENT_SCOPES); absent stays unset. */
+  readonly agentClientScopes?: Readonly<Record<string, readonly string[]>>;
   /** The Entra leg; absent → dark. A model left undefined is an unset ENTRA_IDENTITY_MODEL. */
   readonly entra?: {
     readonly tenant: string;
@@ -741,6 +834,7 @@ export const identityDeploymentEnv = (deployment: IdentityDeployment): Record<st
     KEYCLOAK_TOKEN_URL: deployment.realm?.tokenUrl,
     AGENT_CLIENT_MAP: JSON.stringify(deployment.agentClientMap),
     KEYCLOAK_AGENT_CLIENT_CREDENTIALS: JSON.stringify(deployment.agentClientCredentials),
+    AGENT_CLIENT_SCOPES: deployment.agentClientScopes === undefined ? undefined : JSON.stringify(deployment.agentClientScopes),
     ENTRA_TENANT_ID: deployment.entra?.tenant,
     ENTRA_IDENTITY_MODEL: deployment.entra?.model,
     ENTRA_BLUEPRINT_CLIENT_ID: deployment.entra?.blueprint,

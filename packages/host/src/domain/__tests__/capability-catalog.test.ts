@@ -12,7 +12,8 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { nodeId } from "@fuguejs/framework";
+import * as fc from "fast-check";
+import { err, nodeId, ok, type Capability, type CapabilityHandle, type Result } from "@fuguejs/framework";
 import {
   BUILT_IN_BROKERED_NAMESPACES,
   CAPABILITY_CATALOG,
@@ -24,10 +25,18 @@ import {
   inBrokeredNamespace,
   loadCapabilityCatalog,
   parseCapabilityCatalog,
+  parseCapabilityName,
   resourceOf,
+  uncataloguedAssignmentsOf,
   type CapabilityDefinitionInput,
+  type CapabilityName,
+  type CapabilityNameMalformed,
+  type AssignedScopes,
   type CatalogFault,
+  type ScopeAssignment,
 } from "../capability-catalog.js";
+import type { AgentClientId } from "../auth.js";
+import { dependencyOrderOf } from "../capability-manager.js";
 import { formatHostError, httpStatusFor, type HostError } from "../host-error.js";
 import type { CapabilityCatalog } from "../run-authority-contract.js";
 
@@ -216,6 +225,129 @@ describe("parseCapabilityCatalog", () => {
         { kind: "resource-missing", capability: "msgraph:a" },
       ]);
     }
+  });
+});
+
+// ── parseCapabilityName: the key grammar's one owner ─────────────────────────
+
+/** Characters around every edge of the grammar: both cases, digits, each separator, whitespace and an invisible one. */
+const NAME_ALPHABET = ["a", "z", "Q", "0", "9", ":", ".", "_", "-", " ", cp(0x200b), "é"];
+const nameLike = fc.oneof(fc.string({ unit: fc.constantFrom(...NAME_ALPHABET), maxLength: 12 }), fc.string());
+
+describe("parseCapabilityName", () => {
+  it("returns a well-formed name unchanged", () => {
+    for (const raw of ["msgraph:mail.send", "freshness:recordWrite", "crm:accounts-v2.read", "a1-b:x_y", "a:0", "dynamics:Read"]) {
+      const name: Result<string, CapabilityNameMalformed> = parseCapabilityName(raw);
+      expect(name).toEqual(ok(raw));
+    }
+  });
+
+  it("refuses a name outside <namespace>:<operation>, naming it", () => {
+    for (const raw of [
+      "",
+      "mail.send",
+      ":mail.send",
+      "msgraph:",
+      "MsGraph:mail.send",
+      "1msgraph:mail.send",
+      "-ms:a",
+      "ms_graph:a",
+      "msgraph:mail:send",
+      "msgraph: mail",
+      " msgraph:mail",
+      "msgraph:mail ",
+      "msgraph:.send",
+      "msgraph:_send",
+      "msgraph:-send",
+      "msgraph:mail/send",
+      `msgraph:mail${cp(0x200b)}send`,
+      "__proto__",
+    ]) {
+      expect(parseCapabilityName(raw)).toEqual(err({ kind: "capability-name-malformed", raw }));
+    }
+  });
+
+  it("the catalog refuses a key scope-malformed exactly when parseCapabilityName refuses it", () => {
+    fc.assert(
+      fc.property(nameLike, (raw) => {
+        const result = parseCapabilityCatalog(Object.fromEntries([[raw, { authority: "app", resource: "graph" }]]));
+        const malformed = !result.ok && result.error.some((fault) => fault.kind === "scope-malformed");
+        expect(malformed).toBe(!parseCapabilityName(raw).ok);
+        if (result.ok) expect([...result.value.keys()]).toEqual([raw]);
+      }),
+    );
+  });
+});
+
+// ── uncataloguedAssignmentsOf: catalog membership of assigned scopes ─────────
+
+describe("uncataloguedAssignmentsOf", () => {
+  const AGENT_A = "agent-a" as AgentClientId;
+  const POOL = ["msgraph:mail.send", "msgraph:sites.read", "msgraph:calendar.read", "crm:contacts.read", "dynamics:accounts.read"] as const;
+  const catalogOf = (names: readonly string[]): CapabilityCatalog =>
+    parsed(Object.fromEntries(names.map((name) => [name, { authority: "app", resource: "graph" }])));
+
+  /** AGENT_CLIENT_SCOPES as the host config hands it over: every key an agent client id, every name through parseCapabilityName. */
+  const assignedOf = (raw: Readonly<Record<string, readonly string[]>>): AssignedScopes =>
+    Object.fromEntries(
+      Object.entries(raw).map(([agent, names]) => [
+        agent as AgentClientId,
+        names.map((name) => {
+          const scope = parseCapabilityName(name);
+          if (!scope.ok) throw new Error(`fixture scope malformed: ${name}`);
+          return scope.value;
+        }),
+      ]),
+    );
+
+  it("takes and names only parsed capability names: a raw string is no assignment", () => {
+    const named: readonly ScopeAssignment[] = uncataloguedAssignmentsOf(assignedOf({ "agent-a": ["crm:contacts.read"] }), catalogOf([]));
+    const scopes: readonly CapabilityName[] = named.map(({ scope }) => scope);
+    expect<unknown>(named).toEqual([{ agent: "agent-a", scope: "crm:contacts.read" }]);
+    expect(scopes).toEqual(assignedOf({ "agent-a": ["crm:contacts.read"] })[AGENT_A]!);
+    // @ts-expect-error — an unparsed scope name is not an assignment.
+    uncataloguedAssignmentsOf({ [AGENT_A]: ["crm:contacts.read"] }, catalogOf([]));
+  });
+
+  it("takes and names only agent client ids: a plain string keys no assignment", () => {
+    const names = assignedOf({ "agent-a": ["crm:contacts.read"] })[AGENT_A]!;
+    const named: readonly ScopeAssignment[] = uncataloguedAssignmentsOf({ [AGENT_A]: names }, catalogOf([]));
+    const agents: readonly AgentClientId[] = named.map(({ agent }) => agent);
+    expect(agents).toEqual([AGENT_A]);
+    // @ts-expect-error — a key that is not an AgentClientId (a DAG id, say) is no agent.
+    uncataloguedAssignmentsOf({ "lead-desk": names }, catalogOf([]));
+  });
+
+  it("names each (agent, scope) the catalog lacks, in assignment order", () => {
+    const assigned = assignedOf({
+      "agent-b": ["msgraph:calendar.read", "msgraph:mail.send", "crm:contacts.read"],
+      "agent-a": [],
+      "agent-c": ["dynamics:accounts.read"],
+    });
+    expect<unknown>(uncataloguedAssignmentsOf(assigned, catalogOf(["msgraph:mail.send"]))).toEqual([
+      { agent: "agent-b", scope: "msgraph:calendar.read" },
+      { agent: "agent-b", scope: "crm:contacts.read" },
+      { agent: "agent-c", scope: "dynamics:accounts.read" },
+    ]);
+    expect(uncataloguedAssignmentsOf({}, catalogOf([]))).toEqual([]);
+  });
+
+  it("is exactly the assigned (agent, scope) pairs the catalog lacks, in assignment order", () => {
+    fc.assert(
+      fc.property(
+        fc.subarray([...POOL]),
+        fc.dictionary(fc.constantFrom("agent-a", "agent-b", "agent-c"), fc.subarray([...POOL])),
+        (catalogued, raw) => {
+          const expected = Object.entries(raw).flatMap(([agent, scopes]) =>
+            scopes.filter((scope) => !catalogued.includes(scope)).map((scope) => ({ agent, scope })),
+          );
+          const assigned = assignedOf(raw);
+          expect<unknown>(uncataloguedAssignmentsOf(assigned, catalogOf(catalogued))).toEqual(expected);
+          // A catalog defining every assigned scope leaves nothing to name.
+          expect(uncataloguedAssignmentsOf(assigned, catalogOf([...POOL]))).toEqual([]);
+        },
+      ),
+    );
   });
 });
 
@@ -521,5 +653,52 @@ describe("admittedCapabilityOf", () => {
       ["name", "crm:read"],
       ["resource", "dynamics"],
     ]);
+  });
+});
+
+// ── Boot connect order (capability-manager) ──────────────────────────────────
+// The catalog names what a run may hold; the boot handles behind those names
+// connect in dependency order. `dependencyOrderOf` is that order's pure core,
+// over handles already indexed by name (duplicates and null clients refused).
+
+// The order reads only `name` and `dependsOn`; the client is an opaque placeholder.
+const bootHandle = (name: Capability, dependsOn: readonly Capability[] = []): CapabilityHandle =>
+  ({ name, client: Object.freeze({}), ...(dependsOn.length === 0 ? {} : { dependsOn }) }) as unknown as CapabilityHandle;
+
+const indexOf = (...handles: readonly CapabilityHandle[]): ReadonlyMap<Capability, CapabilityHandle> =>
+  new Map(handles.map((h) => [h.name, h]));
+
+describe("capability-manager dependencyOrderOf", () => {
+  it("orders every dependency before its dependents, keeping index order otherwise", () => {
+    const result = dependencyOrderOf(
+      indexOf(bootHandle("cache", ["http", "clock"]), bootHandle("budget"), bootHandle("clock", ["http"]), bootHandle("http")),
+    );
+    expect(result.ok && result.value.map((h) => h.name)).toEqual(["http", "clock", "cache", "budget"]);
+  });
+
+  it("refuses a dependency cycle, naming the capability that closes it", () => {
+    const result = dependencyOrderOf(indexOf(bootHandle("llm", ["cache"]), bootHandle("cache", ["clock"]), bootHandle("clock", ["llm"])));
+    expect(result).toEqual(
+      err({
+        kind: "internal-invariant-violated",
+        message: "Capability dependency cycle detected involving 'llm'",
+        context: { capability: "llm" },
+      }),
+    );
+  });
+
+  it("refuses a dependsOn naming no indexed handle", () => {
+    const result = dependencyOrderOf(indexOf(bootHandle("cache", ["http"])));
+    expect(result).toEqual(
+      err({
+        kind: "internal-invariant-violated",
+        message: "Capability 'cache' depends on 'http', but no 'http' handle is registered",
+        context: { capability: "cache", missingDependency: "http" },
+      }),
+    );
+  });
+
+  it("orders an empty index as no handles", () => {
+    expect(dependencyOrderOf(indexOf())).toEqual(ok([]));
   });
 });

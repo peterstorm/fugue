@@ -10,13 +10,17 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import { validateRealmJwtClaims, describeAuthError } from "../jwt-validation.js";
+import { validateRealmJwtClaims, describeAuthError, unauthorizedMessageOf, parseRealmSubject } from "../jwt-validation.js";
 import type { SignatureVerifiedClaims } from "../jwt-validation.js";
 import { markTeam } from "../auth.js";
 
 const EXPECTED_ISS = "https://kc.example.com/realms/fugue-platform";
 const EXPECTED_AUD = "fugue-host";
 const NOW = 1_700_000_000; // UNIX seconds
+// The realm's Entra principal claims, spelled in upper case to prove the
+// validator yields the canonical lowercase GUID Entra puts in its own tokens.
+const ENTRA_OID = "6F1C1D2E-3B4A-4C5D-8E6F-7A8B9C0D1E2F";
+const ENTRA_TID = "0A1B2C3D-4E5F-4061-8273-94A5B6C7D8E9";
 
 // Loosely typed (Record, not RealmJwtClaims): these tests deliberately feed
 // malformed `teams` values to exercise the value-level parse, and `validate`
@@ -29,6 +33,8 @@ const baseClaims = (over: Record<string, unknown> = {}): Record<string, unknown>
   sub: "user-123",
   azp: "fugue-frontend",
   teams: ["team-a", "team-b"],
+  entra_oid: ENTRA_OID,
+  entra_tid: ENTRA_TID,
   ...over,
 });
 
@@ -50,7 +56,7 @@ describe("validateRealmJwtClaims", () => {
       const res = validate(baseClaims());
       expect(res.ok).toBe(true);
       if (res.ok) {
-        expect(res.value.sub).toBe("user-123");
+        expect(res.value.sub as string).toBe("user-123");
         expect(res.value.azp).toBe("fugue-frontend");
         expect(res.value.teams).toEqual([markTeam("team-a"), markTeam("team-b")]);
       }
@@ -59,7 +65,7 @@ describe("validateRealmJwtClaims", () => {
     it("accepts aud as an array containing the expected audience", () => {
       const res = validate(baseClaims({ aud: ["account", EXPECTED_AUD, "other"] }));
       expect(res.ok).toBe(true);
-      if (res.ok) expect(res.value.sub).toBe("user-123");
+      if (res.ok) expect(res.value.sub as string).toBe("user-123");
     });
   });
 
@@ -164,6 +170,90 @@ describe("validateRealmJwtClaims", () => {
       const res = validate(baseClaims({ teams: null as unknown as string[] }));
       expect(res.ok).toBe(false);
       if (!res.ok) expect(res.error.kind).toBe("malformed");
+    });
+  });
+
+  // ── Entra principal (FR-009, FR-020): entra_oid / entra_tid are REQUIRED ──
+  // A realm user token without a well-formed Entra principal is refused at the
+  // boundary with a typed error naming the claims; no AuthenticatedUser with an
+  // absent principal can exist.
+  describe("entra principal (entra_oid, entra_tid)", () => {
+    it("carries the parsed principal, canonical lowercase, on the AuthenticatedUser", () => {
+      const res = validate(baseClaims());
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect<object>(res.value.entra).toEqual({ oid: ENTRA_OID.toLowerCase(), tid: ENTRA_TID.toLowerCase() });
+        expect(res.value.entra.oid as string).toBe("6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f");
+      }
+    });
+
+    it("refuses a token without entra_oid, naming that claim", () => {
+      const { entra_oid: _omit, ...rest } = baseClaims();
+      expect(validate(rest)).toEqual({ ok: false, error: { kind: "entra-principal-invalid", claims: ["entra_oid"] } });
+    });
+
+    it("refuses a token without entra_tid, naming that claim", () => {
+      const { entra_tid: _omit, ...rest } = baseClaims();
+      expect(validate(rest)).toEqual({ ok: false, error: { kind: "entra-principal-invalid", claims: ["entra_tid"] } });
+    });
+
+    it("refuses a token without either claim, naming both", () => {
+      const { entra_oid: _oid, entra_tid: _tid, ...rest } = baseClaims();
+      expect(validate(rest)).toEqual({ ok: false, error: { kind: "entra-principal-invalid", claims: ["entra_oid", "entra_tid"] } });
+    });
+
+    it.each([
+      ["a non-GUID string", "not-a-guid"],
+      ["an empty string", ""],
+      ["a number", 42],
+      ["a GUID with braces", `{${ENTRA_OID}}`],
+      ["null", null],
+    ])("refuses an entra_oid that is %s", (_label, value) => {
+      expect(validate(baseClaims({ entra_oid: value }))).toEqual({
+        ok: false,
+        error: { kind: "entra-principal-invalid", claims: ["entra_oid"] },
+      });
+    });
+
+    it("refuses a malformed entra_tid even when entra_oid is well-formed", () => {
+      expect(validate(baseClaims({ entra_tid: "tenant-a" }))).toEqual({
+        ok: false,
+        error: { kind: "entra-principal-invalid", claims: ["entra_tid"] },
+      });
+    });
+
+    it("judges iss/aud/exp before the principal: a foreign-issuer token without one is wrong-issuer", () => {
+      const { entra_oid: _oid, entra_tid: _tid, ...rest } = baseClaims({ iss: "https://evil.example.com/realms/x" });
+      const res = validate(rest);
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error.kind).toBe("wrong-issuer");
+    });
+
+    it("judges expiry before the principal: an expired token without one is expired", () => {
+      const { entra_oid: _oid, ...rest } = baseClaims({ exp: NOW });
+      const res = validate(rest);
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error.kind).toBe("expired");
+    });
+
+    it("never carries a claim value into the refusal", () => {
+      const res = validate(baseClaims({ entra_oid: "leaky-value-123" }));
+      expect(JSON.stringify(res)).not.toContain("leaky-value-123");
+    });
+  });
+
+  describe("parseRealmSubject", () => {
+    it("brands a non-empty string as the realm subject", () => {
+      expect<unknown>(parseRealmSubject("user-123")).toEqual({ ok: true, value: "user-123" });
+    });
+
+    it.each([[""], [42], [undefined], [null]])("refuses %p", (raw) => {
+      expect(parseRealmSubject(raw)).toEqual({ ok: false, error: "realm-subject-invalid" });
+    });
+
+    it("is the subject validateRealmJwtClaims yields", () => {
+      const res = validate(baseClaims({ sub: "user-xyz" }));
+      expect<unknown>(res.ok && res.value.sub).toBe("user-xyz");
     });
   });
 
@@ -276,6 +366,25 @@ describe("validateRealmJwtClaims", () => {
       expect(describeAuthError({ kind: "wrong-audience", expected: "a", actual: "b" })).toContain("audience");
       expect(describeAuthError({ kind: "expired", exp: 1, now: 2 })).toContain("expired");
       expect(describeAuthError({ kind: "not-yet-valid", nbf: 2, now: 1 })).toContain("not yet valid");
+      expect(describeAuthError({ kind: "entra-principal-invalid", claims: ["entra_oid", "entra_tid"] })).toBe(
+        "token lacks a valid Entra principal: entra_oid, entra_tid",
+      );
+    });
+  });
+
+  describe("unauthorizedMessageOf (the 401 text a client sees)", () => {
+    it("names the missing Entra principal claims", () => {
+      expect(unauthorizedMessageOf({ kind: "entra-principal-invalid", claims: ["entra_tid"] })).toBe(
+        "Realm token lacks a valid Entra principal: entra_tid",
+      );
+    });
+
+    it("stays generic for every other refusal (no claim value reaches the client)", () => {
+      expect(unauthorizedMessageOf({ kind: "malformed", reason: "missing or non-string 'sub'" })).toBe("Invalid bearer token");
+      expect(unauthorizedMessageOf({ kind: "wrong-issuer", expected: "a", actual: "https://evil" })).toBe("Invalid bearer token");
+      expect(unauthorizedMessageOf({ kind: "wrong-audience", expected: "a", actual: "b" })).toBe("Invalid bearer token");
+      expect(unauthorizedMessageOf({ kind: "expired", exp: 1, now: 2 })).toBe("Invalid bearer token");
+      expect(unauthorizedMessageOf({ kind: "not-yet-valid", nbf: 2, now: 1 })).toBe("Invalid bearer token");
     });
   });
 });

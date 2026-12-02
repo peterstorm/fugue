@@ -322,6 +322,86 @@ describe("custody store fake: revoke is set-if-value on the bytes read", () => {
     expect(await world.read(binding)).toEqual({ kind: "absent" });
   });
 
+  it("floors a fractional binding expiry: the marker expires at the last whole millisecond before it", async () => {
+    const world = worldAt();
+    const binding = bindingOf(RUN_A, NOW + HOUR_MS + 500.5);
+    await world.put(await world.heldFor(binding));
+    const read = await world.heldRead(binding);
+    world.clock.set(NOW + 1_000);
+
+    expect(await world.revoke(read)).toEqual({ ok: true, value: "revoked" });
+
+    // 3_599_500.5 ms left at the revoke, floored to 3_599_500: gone half a millisecond before the binding expiry.
+    world.clock.set(NOW + HOUR_MS + 499);
+    expect(await world.read(binding)).toEqual(REVOKED);
+    world.clock.set(NOW + HOUR_MS + 500);
+    expect(await world.read(binding)).toEqual({ kind: "absent" });
+  });
+
+  it("answers not-current with under one whole millisecond to the binding expiry, leaving the live record as it was", async () => {
+    const world = worldAt();
+    // TTL 3600 s: the held record lives until NOW + HOUR_MS, a quarter millisecond before the binding expiry.
+    const binding = bindingOf(RUN_A, NOW + HOUR_MS + 0.25);
+    const held = await world.heldFor(binding);
+    await world.put(held);
+    const read = await world.heldRead(binding);
+    world.clock.set(NOW + HOUR_MS - 0.5);
+
+    expect(await world.revoke(read)).toEqual({ ok: true, value: "not-current" });
+    expect(world.store.atRest()).toEqual(new Map([[custodyKeyOf(TENANT, RUN_A), encodeCustody(held)]]));
+  });
+
+  it("revokes a live record exactly when a whole millisecond remains, the marker never outliving the binding expiry (property)", async () => {
+    // Hundredths of a millisecond: how far the binding expiry falls past the record's whole-second TTL, and how
+    // long before that TTL ends the revoke lands. The held record is live at the revoke in every case.
+    const fraction = fc.integer({ min: 0, max: 99_999 }).map((n) => n / 100);
+    const lead = fc.integer({ min: 1, max: 100_000 }).map((n) => n / 100);
+    await fc.assert(
+      fc.asyncProperty(fraction, lead, async (expiryFraction, revokeLead) => {
+        const world = worldAt();
+        const binding = bindingOf(RUN_A, NOW + HOUR_MS + expiryFraction);
+        const held = await world.heldFor(binding);
+        await world.put(held);
+        const read = await world.heldRead(binding);
+        world.clock.set(NOW + HOUR_MS - revokeLead);
+        const revokedAt = world.clock.now();
+        const remaining = binding.expiresAtMs - revokedAt;
+
+        const revoked = await world.revoke(read);
+
+        if (remaining < 1) {
+          expect(revoked).toEqual({ ok: true, value: "not-current" });
+          expect(world.store.atRest()).toEqual(new Map([[custodyKeyOf(TENANT, RUN_A), encodeCustody(held)]]));
+          return;
+        }
+        expect(revoked).toEqual({ ok: true, value: "revoked" });
+        const markerEndsAt = revokedAt + Math.floor(remaining);
+        expect(markerEndsAt).toBeLessThanOrEqual(binding.expiresAtMs);
+        world.clock.set(markerEndsAt - 0.5);
+        expect(await world.read(binding)).toEqual(REVOKED);
+        world.clock.set(markerEndsAt);
+        expect(await world.read(binding)).toEqual({ kind: "absent" });
+      }),
+      { numRuns: 80, examples: [[0.25, 0.5], [0, 0.99], [0.5, 0.5], [0.5, 0.75], [500.5, 1]] },
+    );
+  });
+
+  it.each([
+    ["a NaN binding expiry", Number.NaN],
+    ["an infinite binding expiry", Number.POSITIVE_INFINITY],
+  ])("answers not-current for a read carrying %s, writing no marker that never expires", async (_, expiresAtMs) => {
+    const world = worldAt();
+    const binding = bindingOf(RUN_A, NOW + HOUR_MS);
+    const held = await world.heldFor(binding);
+    await world.put(held);
+    const read = await world.heldRead(binding);
+    // epochMsOf refuses a non-finite instant, so the row forges one past it: the shared rule fails closed regardless.
+    const forged: HeldRead = { ...read, binding: { ...read.binding, expiresAtMs: expiresAtMs as EpochMs } };
+
+    expect(await world.revoke(forged)).toEqual({ ok: true, value: "not-current" });
+    expect(world.store.atRest()).toEqual(new Map([[custodyKeyOf(TENANT, RUN_A), encodeCustody(held)]]));
+  });
+
   it("never creates a record: revoking a read of a deleted record leaves the key absent", async () => {
     const world = worldAt();
     const binding = bindingOf(RUN_A, NOW + HOUR_MS);

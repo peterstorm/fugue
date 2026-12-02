@@ -296,12 +296,18 @@ describe("createHost hands the parsed catalog to the capability gate", () => {
     const underDataCatalog = await runMailDag({ "msgraph:sites.read": { authority: "app", resource: "graph" } });
 
     // The code catalog declares msgraph:mail.send: the broker claims it and the
-    // mint path (an unwired token endpoint here) answers, never run-start validation.
-    expect(underCodeCatalog.body).not.toContain("missing-capability");
-    expect(underCodeCatalog.body).toContain("infra-unreachable");
-    // The data catalog omits it: the broker does not claim it, so run start
-    // refuses the DAG before any mint.
-    expect(underDataCatalog.body).toContain("missing-capability");
+    // mint path answers, never run-start validation. Its legs are unwired here,
+    // so the mint answers authority-unavailable{authority-unconfigured} (503).
+    expect(underCodeCatalog.body).not.toContain("capability-unknown");
+    expect(underCodeCatalog.status).toBe(503);
+    expect(underCodeCatalog.body).toContain("authority-unavailable");
+    expect(underCodeCatalog.body).toContain("not configured");
+    expect(underCodeCatalog.body).not.toContain("infra-unreachable");
+    // The data catalog omits it: run-start admission refuses the DAG
+    // run-authority-refused{capability-unknown} (CT-1), naming the key, before any mint.
+    expect(underDataCatalog.body).toContain("run-authority-refused");
+    expect(underDataCatalog.body).toContain("capability-unknown");
     expect(underDataCatalog.body).toContain("msgraph:mail.send");
+    expect(underDataCatalog.body).not.toContain("authority-unavailable");
   });
 });

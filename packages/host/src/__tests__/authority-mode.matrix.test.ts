@@ -26,12 +26,24 @@
 
 import { describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
-import { dagId, nodeId } from "@fuguejs/framework";
+import { dagId, nodeId, ok, runId, type Capability } from "@fuguejs/framework";
+import { createCapabilityAuthority } from "../adapters/capability-authority.js";
 import type { AgentClientId } from "../domain/auth.js";
 import { brokeringOf, planAuthorityLegs } from "../domain/authority-legs.js";
+import type {
+  AcquiredCredential,
+  AuditPort,
+  EntraIdentityRef,
+  ExpiresInSec,
+  FederatedAssertion,
+} from "../domain/capability-authority-contract.js";
 import { parseHostConfig } from "../domain/config.js";
+import { openDelegationWindow, parseCustodySeconds } from "../domain/delegated-custody.js";
+import { durationOfMs, epochMsOf } from "../domain/duration.js";
 import { redactSecret } from "../domain/redacted-secret.js";
-import { accessOf, checkAdmittedAuthority, planRunAuthority, routeRequirement } from "../domain/run-authority.js";
+import { accessOf, boundAuthorityOf, checkAdmittedAuthority, planRunAuthority, routeRequirement } from "../domain/run-authority.js";
+import { manifestAuthorityOf } from "../http/handlers/manifest.js";
+import type { LogPort } from "../ports.js";
 import {
   BUILT_IN_BROKERED_NAMESPACES,
   CAPABILITY_CATALOG,
@@ -47,6 +59,9 @@ import {
 } from "../domain/capability-catalog.js";
 import type {
   AdmittedAccess,
+  BoundAuthority,
+  BrokeredRunAuthority,
+  EntraClientId,
   AuthorityLegs,
   AuthorityMode,
   CapabilityCatalog,
@@ -542,6 +557,151 @@ describe("INV-2 sibling: the drift check reads every current mode through the ow
           })),
         ];
         expect(result).toEqual(expected.length === 0 ? { ok: true, value: undefined } : { ok: false, error: { kind: "authority-changed", changes: expected as never } });
+      }),
+    );
+  });
+});
+
+// ── Sibling rows: capability-authority.ts (the mint path over an admitted run) ──
+
+/** The catalog keys a narrowed handle serves, at the resource that handle calls. */
+const HANDLE_KEYS = ["msgraph:mail.send", "msgraph:sites.read", "dynamics:read"] as const;
+const HANDLE_RESOURCE: Readonly<Record<(typeof HANDLE_KEYS)[number], CapabilityResource>> = {
+  "msgraph:mail.send": "graph",
+  "msgraph:sites.read": "graph",
+  "dynamics:read": "dynamics",
+};
+
+/** A generated catalog plus a generated subset of the handle keys, each under a generated mode. */
+const mintCatalogArb: fc.Arbitrary<RawCatalog> = fc
+  .tuple(catalogArb, fc.subarray([...HANDLE_KEYS]), fc.tuple(modeArb, modeArb, modeArb))
+  .map(([raw, keys, modes]) => ({
+    ...raw,
+    ...Object.fromEntries(keys.map((key) => [key, { authority: modes[HANDLE_KEYS.indexOf(key)]!, resource: HANDLE_RESOURCE[key] }])),
+  }));
+
+const ENTRA_IDENTITY = { model: "app-registration", tenant: TENANT, identity: "a1a1a1a1-0000-4000-8000-000000000002" as EntraClientId } as EntraIdentityRef;
+
+const credential = (): AcquiredCredential => ({ accessToken: redactSecret("credential"), expiresInSec: 3600 as ExpiresInSec }) as AcquiredCredential;
+
+/** The user run the real admission admitted for `names`: user-delegated exactly when its access is delegating. */
+const admittedRun = (raw: RawCatalog, names: readonly string[]): BoundAuthority<BrokeredRunAuthority> => {
+  const access = admittedAccess(raw, names);
+  const initiator = { realmSub: USER.sub, entra: USER.entra };
+  if (access.kind === "app") return boundAuthorityOf<BrokeredRunAuthority>({ runId: runId("r"), authority: { kind: "user-app", agentClientId: AGENT, initiator, access } });
+  const cap = parseCustodySeconds(60, 60);
+  if (!cap.ok) throw new Error(`fixture custody cap refused: ${JSON.stringify(cap.error)}`);
+  const delegation = openDelegationWindow(epochMsOf(0), durationOfMs(60_000), cap.value);
+  return boundAuthorityOf<BrokeredRunAuthority>({ runId: runId("r"), authority: { kind: "user-delegated", agentClientId: AGENT, initiator, access, delegation } });
+};
+
+describe("INV-2 sibling: the mint path acquires under the mode the owner answered at admission", () => {
+  it("every admitted capability is acquired on the owner's mode's path and audited under the owner's mode, over a run the real admission admitted", async () => {
+    await fc.assert(
+      fc.asyncProperty(mintCatalogArb, async (raw) => {
+        const catalog = parsed(raw);
+        const names = Object.keys(raw);
+        const paths = new Map<string, AuthorityMode>();
+        const records: Record<string, unknown>[] = [];
+        const auditSink: LogPort = { info: (_m, d) => void records.push(d ?? {}), warn: (_m, d) => void records.push(d ?? {}), error: () => undefined };
+        const silent: LogPort = { info: () => undefined, warn: () => undefined, error: () => undefined };
+        const authority = createCapabilityAuthority({
+          identityOf: () => ok(ENTRA_IDENTITY),
+          brokered: brokeredNamespacesOf(catalog),
+          assignedScopes: () => new Set(names),
+          dynamicsOrgHost: "acme.crm4.dynamics.com",
+          mint: { mintFederationAssertion: async (_a, capability) => ok({ token: redactSecret("assertion"), capability } as FederatedAssertion) },
+          entra: {
+            acquireApp: async (_i, assertion) => (paths.set(assertion.capability.name, "app"), ok(credential())),
+            establishDelegation: () => Promise.reject(new Error("never on the mint path")),
+            redeemDelegation: () => Promise.reject(new Error("only the custody cell redeems")),
+          },
+          custodyCellOf: () => ({ redeem: async ({ gated }) => (paths.set(gated.capability.name, "delegated"), ok(credential())) }),
+          graph: { request: async () => ({ status: 200, json: {} }) },
+          tracer: { withSpan: (_n, _t, fn) => fn() },
+          logger: silent,
+          audit: auditSink as AuditPort,
+          now: () => epochMsOf(0),
+        });
+        const minting = authority.forRun(admittedRun(raw, names));
+        for (const name of names) {
+          await minting.broker.mintFor({ origin: minting.origin, runId: runId("r"), dagId: DAG, nodeId: nodeId("n") }, [name as Capability]);
+          const owner = authorityOf(catalog.get(name)!);
+          expect([name, records.at(-1)?.authority]).toEqual([name, owner]);
+          const served = (HANDLE_KEYS as readonly string[]).includes(name) && HANDLE_RESOURCE[name as (typeof HANDLE_KEYS)[number]] === raw[name]!.resource;
+          expect([name, paths.get(name)]).toEqual([name, served ? owner : undefined]);
+        }
+      }),
+    );
+  });
+});
+
+// ── Sibling rows: http/handlers/manifest.ts (the published per-capability modes) ──
+
+describe("INV-2 sibling: the manifest publishes the owner's mode for every scope", () => {
+  /** The block the manifest publishes for `names` under `raw`, over the boot BrokeringNow admission reads. */
+  const publishedFor = (raw: RawCatalog, names: readonly string[]) =>
+    manifestAuthorityOf({ brokering: brokeringOf(ISSUER, LEGS, parsed(raw)), agentClientMap: { [DAG]: AGENT } }, DAG, requirementsOf(names));
+
+  it("every brokered requirement is published under the owner's mode, in inventory order, not-brokered names left out", () => {
+    fc.assert(
+      fc.property(catalogOmittingArb, ({ raw }) => {
+        const catalog = parsed(raw);
+        const block = publishedFor(raw, [...Object.keys(raw), "http", "mycorp:widget"]);
+        if (block.kind !== "brokered") throw new Error(`expected a brokered block: ${JSON.stringify(block)}`);
+        expect(block.capabilities).toEqual(
+          Object.keys(raw).map((name, i) => ({ nodeId: nodeId(`n${i}`), capability: name, mode: authorityOf(catalog.get(name)!) })),
+        );
+        expect(block.capabilities.map(({ mode }) => mode)).toEqual(Object.values(raw).map((entry) => entry.authority));
+      }),
+    );
+  });
+
+  it("the delegated header is required exactly when the owner answers delegated for one requirement, as admission decides", () => {
+    fc.assert(
+      fc.property(catalogOmittingArb, ({ raw }) => {
+        const names = [...Object.keys(raw), "http"];
+        const block = publishedFor(raw, names);
+        if (block.kind !== "brokered") throw new Error(`expected a brokered block: ${JSON.stringify(block)}`);
+        const delegating = Object.values(raw).some((entry) => entry.authority === "delegated");
+        expect(block.delegatedHeader.kind).toBe(delegating ? "required" : "refused");
+        expect(admittedAccess(raw, names).kind).toBe(delegating ? "delegating" : "app");
+      }),
+    );
+  });
+
+  it("the published modes are exactly the modes the real admission admits", () => {
+    fc.assert(
+      fc.property(catalogArb, (raw) => {
+        const names = Object.keys(raw);
+        const block = publishedFor(raw, names);
+        if (block.kind !== "brokered") throw new Error(`expected a brokered block: ${JSON.stringify(block)}`);
+        const admitted = entriesOf(admittedAccess(raw, names));
+        expect(new Map(block.capabilities.map(({ capability, mode }) => [capability, mode]))).toEqual(
+          new Map([...admitted].map(([name, entry]) => [name, entry.mode])),
+        );
+      }),
+    );
+  });
+
+  it("a requirement in a built-in namespace the catalog omits is published capability-unknown, never a mode or a pass-through", () => {
+    fc.assert(
+      fc.property(catalogOmittingArb, operationArb, ({ raw, omitted }, op) => {
+        const missing = `${omitted}:${op}`;
+        const names = [...Object.keys(raw), missing, "http"];
+        expect(publishedFor(raw, names)).toEqual({
+          kind: "capability-unknown",
+          requirements: [{ nodeId: nodeId(`n${Object.keys(raw).length}`), capability: missing }],
+        });
+      }),
+    );
+  });
+
+  it("an unbrokered host publishes no mode for any requirement", () => {
+    fc.assert(
+      fc.property(catalogArb, (raw) => {
+        const block = manifestAuthorityOf({ brokering: brokeringOf(undefined, LEGS, parsed(raw)), agentClientMap: { [DAG]: AGENT } }, DAG, requirementsOf(Object.keys(raw)));
+        expect(block).toEqual({ kind: "unbrokered", delegatedHeader: { kind: "refused" } });
       }),
     );
   });

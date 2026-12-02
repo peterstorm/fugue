@@ -107,7 +107,7 @@ describe("error-handler middleware", () => {
     const dispatch = async (hostErr: HostError): Promise<{
       status: number;
       retryAfter: string | null;
-      body: { ok: boolean; error: string; details?: Record<string, unknown> };
+      body: { ok: boolean; error: string; message: string; details?: Record<string, unknown> };
     }> => {
       const { logger } = createTestLogger();
       const app = createApp(logger, () => { throw new Error("boom", { cause: hostErr }); });
@@ -189,9 +189,18 @@ describe("error-handler middleware", () => {
         };
         const { status, body } = await dispatch({ kind: "run-authority-refused", refusal } as never);
         expect(status).toBe(401);
-        expect((body as { message: string }).message).toContain("X-Fugue-Delegated-Authorization");
-        expect((body as { message: string }).message).toContain(audience);
+        expect(body.message).toContain("X-Fugue-Delegated-Authorization");
+        expect(body.message).toContain(audience);
         expect(body.details).toEqual({ refusal });
+      });
+
+      it("FR-027: run-not-awaiting-reauthorization answers 409 naming the run, with no details", async () => {
+        const { status, retryAfter, body } = await dispatch({ kind: "run-not-awaiting-reauthorization", runId: "run-9" as never });
+        expect(status).toBe(409);
+        expect(retryAfter).toBeNull();
+        expect(body.error).toBe("run-not-awaiting-reauthorization");
+        expect(body.message).toBe("run 'run-9' is not awaiting re-authorization");
+        expect(body.details).toBeUndefined();
       });
 
       it("tenant-unknown discloses NOTHING (FR-040)", async () => {
@@ -558,6 +567,7 @@ describe("error-handler middleware", () => {
       { kind: "run-not-found", runId: "run" as never },
       { kind: "run-lease-lost", runId: "run" as never },
       { kind: "run-not-suspended", runId: "run" as never, status: "running" },
+      { kind: "run-not-awaiting-reauthorization", runId: "run" as never },
       { kind: "notification-failed", operation: "send" },
       { kind: "unauthorized", reason: "missing" },
       { kind: "forbidden", dagId: "dag" as never, callerTeam: "a", dagTeam: "b" },
@@ -635,6 +645,7 @@ describe("error-handler middleware", () => {
       ["run-not-found.runId", { kind: "run-not-found", runId: "bad id" }],
       ["run-lease-lost.runId", { kind: "run-lease-lost", runId: "bad id" }],
       ["run-not-suspended.runId", { kind: "run-not-suspended", runId: "bad id", status: "running" }],
+      ["run-not-awaiting-reauthorization.runId", { kind: "run-not-awaiting-reauthorization", runId: "bad id" }],
       ["forbidden.dagId", { kind: "forbidden", dagId: "bad id", callerTeam: "a", dagTeam: "b" }],
       ["tenant-over-quota.tenant malformed", { kind: "tenant-over-quota", tenant: "bad id", retryAfterSeconds: 7 }],
       ["tenant-over-quota.tenant reserved", { kind: "tenant-over-quota", tenant: "tenants", retryAfterSeconds: 7 }],

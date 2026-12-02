@@ -58,20 +58,41 @@ import { hasExactOwnKeys, ownDescriptors } from "../types/own-data.js";
 // ---------------------------------------------------------------------------
 
 /**
+ * The caller's park predicate (AD-13, ADR 0096): a type guard over the
+ * framework's error union. The executor consults it on a wave's non-retriable
+ * failures only, and parks the run only when it holds for EVERY failed node of
+ * the wave. The framework stays vendor-neutral: it knows only that `P` is a
+ * `FrameworkError`; the caller's guard decides which ones a remedy can clear.
+ */
+export type ParkOn<P extends FrameworkError> = (error: FrameworkError) => error is P;
+
+/**
+ * A run parked at `nodeId` on a failure the caller's `parkOn` classified. The
+ * error is the guard's narrowed `P`, so the caller reads it without re-testing.
+ */
+export type ParkedOutcome<P extends FrameworkError> = {
+  readonly kind: "parked";
+  readonly nodeId: NodeId;
+  readonly error: P;
+};
+
+/**
  * Outcome of a stateful run (ADR-0060). A run that reaches `succeeded` is
  * `completed` with its output; a run parked at a human gate (`suspended`) is
  * surfaced as `suspended` so a durable worker can ack-and-park rather than
- * treating the pause as success or failure. A `failed` run is the `err` channel
- * of the enclosing `Result`, not a variant here.
+ * treating the pause as success or failure; a run parked on a caller-classified
+ * failure (AD-13) is `parked`, with the guard-narrowed error. A `failed` run is
+ * the `err` channel of the enclosing `Result`, not a variant here.
  */
-export type StatefulOutcome<O> =
+export type StatefulOutcome<O, P extends FrameworkError = FrameworkError> =
   | { readonly kind: "completed"; readonly output: O }
   | {
       readonly kind: "suspended";
       readonly nodeId: NodeId;
       readonly prompt: NonEmptyString;
       readonly output: unknown;
-    };
+    }
+  | ParkedOutcome<P>;
 
 /** Result of background judge finalization, surfaced via `onBackground`. */
 export interface BackgroundResult {
@@ -83,8 +104,17 @@ export interface BackgroundResult {
   readonly meta: DagRunMeta;
 }
 
-export interface DagRunOpts
+export interface DagRunOpts<P extends FrameworkError = FrameworkError>
   extends Omit<KernelRunOpts<DagPhase, DagEvent, DagMachineContext>, "errorEventOf" | "computeDedupKey" | "logger" | "onCommitted"> {
+  /**
+   * The park seam (AD-13, ADR 0096). When a wave's failures are all
+   * non-retriable and this guard holds for every one of them, the run parks at
+   * the first in wave order (`parked`, a durable halt) instead of failing; a
+   * resume re-runs only the parked node(s) and unfinished siblings. One
+   * non-parkable failure fails the wave as before, with the first non-parkable
+   * error. Omitted ⇒ nothing parks (the zero-regression path).
+   */
+  readonly parkOn?: ParkOn<P>;
   /** Provide a durable job backend (BullMQ, etc.). Falls back to in-memory when omitted.
    * Typed against `DagMachineContextPersisted` — the serialization-safe subset.
    * The runtime re-injects live DAG-derived fields (closures, schemas) on read.
@@ -177,11 +207,7 @@ const snapshotOrigin = (
   origin: unknown,
   nodeId: NodeId,
 ): Result<InvocationOrigin, FrameworkError> => {
-  const invalid = (message: string): Result<InvocationOrigin, FrameworkError> => err({
-    kind: "validation",
-    nodeId,
-    message: `minting authority origin invalid while snapshotting run authority: ${message}`,
-  });
+  const invalid = originInvalid(nodeId);
 
   // Descriptor walk and key-set check are `types/own-data.ts`; only the
   // diagnostic wording ("minting authority origin invalid …") stays local.
@@ -193,46 +219,70 @@ const snapshotOrigin = (
         : "must be an object",
     );
   }
-  const descriptors = read.value;
+  const fields = originFields(read.value, invalid);
 
-  const hasExactly = (expected: readonly string[]): boolean =>
-    hasExactOwnKeys(descriptors, expected);
-  const dataValue = (key: string): Result<unknown, FrameworkError> => {
+  const kind = fields.dataValue("kind");
+  if (!kind.ok) return kind;
+  if (kind.value === "agent") return snapshotAgentOrigin(fields);
+  if (kind.value === "user") return snapshotUserOrigin(fields);
+  return invalid('kind must be exactly "agent" or "user"');
+};
+
+type OriginInvalid = (message: string) => Result<InvocationOrigin, FrameworkError>;
+
+const originInvalid = (nodeId: NodeId): OriginInvalid => (message) => err({
+  kind: "validation",
+  nodeId,
+  message: `minting authority origin invalid while snapshotting run authority: ${message}`,
+});
+
+/** One origin's own data properties, read without invoking an accessor. */
+interface OriginFields {
+  readonly invalid: OriginInvalid;
+  readonly hasExactly: (expected: readonly string[]) => boolean;
+  readonly dataValue: (key: string) => Result<unknown, FrameworkError>;
+}
+
+const originFields = (
+  descriptors: Record<PropertyKey, PropertyDescriptor>,
+  invalid: OriginInvalid,
+): OriginFields => ({
+  invalid,
+  hasExactly: (expected) => hasExactOwnKeys(descriptors, expected),
+  dataValue: (key) => {
     const descriptor = descriptors[key];
     return descriptor !== undefined && "value" in descriptor
       ? ok(descriptor.value)
       : invalid(`${key} must be an own data property`);
-  };
+  },
+});
 
-  const kind = dataValue("kind");
-  if (!kind.ok) return kind;
-  if (kind.value === "agent") {
-    if (!hasExactly(["kind", "agentClientId"])) {
-      return invalid("agent variant must contain exactly kind and agentClientId");
-    }
-    const agentClientId = dataValue("agentClientId");
-    if (!agentClientId.ok) return agentClientId;
-    return typeof agentClientId.value === "string"
-      ? ok(Object.freeze({ kind: "agent", agentClientId: agentClientId.value }))
-      : invalid("agentClientId must be a string");
+const snapshotAgentOrigin = ({ invalid, hasExactly, dataValue }: OriginFields): Result<InvocationOrigin, FrameworkError> => {
+  if (!hasExactly(["kind", "agentClientId"])) {
+    return invalid("agent variant must contain exactly kind and agentClientId");
   }
-  if (kind.value === "user") {
-    if (!hasExactly(["kind", "sub", "agentClientId"])) {
-      return invalid("user variant must contain exactly kind, sub, and agentClientId");
-    }
-    const sub = dataValue("sub");
-    if (!sub.ok) return sub;
-    const agentClientId = dataValue("agentClientId");
-    if (!agentClientId.ok) return agentClientId;
-    return typeof sub.value === "string" && typeof agentClientId.value === "string"
-      ? ok(Object.freeze({
-          kind: "user",
-          sub: sub.value,
-          agentClientId: agentClientId.value,
-        }))
-      : invalid("sub and agentClientId must be strings");
+  const agentClientId = dataValue("agentClientId");
+  if (!agentClientId.ok) return agentClientId;
+  return typeof agentClientId.value === "string"
+    ? ok(Object.freeze({ kind: "agent", agentClientId: agentClientId.value }))
+    : invalid("agentClientId must be a string");
+};
+
+const snapshotUserOrigin = ({ invalid, hasExactly, dataValue }: OriginFields): Result<InvocationOrigin, FrameworkError> => {
+  if (!hasExactly(["kind", "sub", "agentClientId"])) {
+    return invalid("user variant must contain exactly kind, sub, and agentClientId");
   }
-  return invalid('kind must be exactly "agent" or "user"');
+  const sub = dataValue("sub");
+  if (!sub.ok) return sub;
+  const agentClientId = dataValue("agentClientId");
+  if (!agentClientId.ok) return agentClientId;
+  return typeof sub.value === "string" && typeof agentClientId.value === "string"
+    ? ok(Object.freeze({
+        kind: "user",
+        sub: sub.value,
+        agentClientId: agentClientId.value,
+      }))
+    : invalid("sub and agentClientId must be strings");
 };
 
 /**
@@ -247,14 +297,37 @@ const snapshotMintingAuthority = (
   opts: Pick<DagRunOpts, "minting"> | undefined,
 ): Result<MintingAuthority | undefined, FrameworkError> => {
   const snapshotNodeId = dag.nodes[0]?.id ?? EXECUTOR_NODE_ID;
-  let boundary: {
-    readonly source: CapabilityBroker;
-    readonly mintFor: CapabilityBroker["mintFor"];
-    readonly provides: CapabilityBroker["provides"];
-    readonly origin: InvocationOrigin;
-    readonly meterLlm: MintingAuthority["meterLlm"];
-  };
+  const read = readAuthorityBoundary(opts, snapshotNodeId);
+  if (!read.ok) return read;
+  if (read.value === undefined) return ok(undefined);
 
+  const { source, mintFor, origin, meterLlm } = read.value;
+  const provided = observeProvided(dag, read.value);
+  if (!provided.ok) return provided;
+
+  const broker: CapabilityBroker = Object.freeze({
+    mintFor: (inv: Invocation, requires: readonly Capability[]) =>
+      mintFor.call(source, inv, requires),
+    provides: (capability: Capability) => provided.value.has(capability),
+  });
+  return ok(Object.freeze({ broker, origin, meterLlm }));
+};
+
+/** The authority graph as read once: the source broker and its snapshotted parts. */
+interface AuthorityBoundary {
+  readonly source: CapabilityBroker;
+  readonly mintFor: CapabilityBroker["mintFor"];
+  readonly provides: CapabilityBroker["provides"];
+  readonly origin: InvocationOrigin;
+  readonly meterLlm: MintingAuthority["meterLlm"];
+}
+
+const readAuthorityBoundary = (
+  opts: Pick<DagRunOpts, "minting"> | undefined,
+  snapshotNodeId: NodeId,
+): Result<AuthorityBoundary | undefined, FrameworkError> => {
+  const invalid = (message: string): Result<never, FrameworkError> =>
+    err({ kind: "validation", nodeId: snapshotNodeId, message });
   try {
     // Read the complete authority graph exactly once inside one parse fence.
     // Accessors on opts, authority, broker, origin, or any origin field all
@@ -269,52 +342,31 @@ const snapshotMintingAuthority = (
     if (!origin.ok) return err(origin.error);
     const meterLlm = authority.meterLlm;
     if (typeof mintFor !== "function") {
-      return err({
-        kind: "validation",
-        nodeId: snapshotNodeId,
-        message: "broker.mintFor must be a function while snapshotting run authority",
-      });
+      return invalid("broker.mintFor must be a function while snapshotting run authority");
     }
     if (typeof meterLlm !== "function") {
-      return err({
-        kind: "validation",
-        nodeId: snapshotNodeId,
-        message: "minting authority meterLlm must be a function",
-      });
+      return invalid("minting authority meterLlm must be a function");
     }
-    boundary = { source, mintFor, provides, origin: origin.value, meterLlm };
+    return ok({ source, mintFor, provides, origin: origin.value, meterLlm });
   } catch (error) {
-    return err({
-      kind: "validation",
-      nodeId: snapshotNodeId,
-      message:
-        "minting authority accessor threw while snapshotting run authority: " +
+    return invalid(
+      "minting authority accessor threw while snapshotting run authority: " +
         safeErrorMessage(error),
-    });
+    );
   }
+};
 
-  const { source, mintFor, provides, origin, meterLlm } = boundary;
+/** The capabilities the broker provides, asked once per distinct capability the DAG requires. */
+const observeProvided = (
+  dag: Pick<DagDef, "nodes">,
+  { source, provides }: AuthorityBoundary,
+): Result<ReadonlySet<Capability>, FrameworkError> => {
   const provided = new Set<Capability>();
   const observed = new Set<Capability>();
-
   for (const node of dag.nodes) {
-    // `node.requires` is a frozen array for any DAG built by `defineDag*`, but
-    // `runDag` accepts a `DagDef` value — a hand-assembled one can carry a
-    // hostile iterable. Fence the spread too, not just `provides()`: an unfenced
-    // throw here escapes runDag's Result contract as an uncaught exception.
-    let required: readonly Capability[];
-    try {
-      required = [...node.requires];
-    } catch (error) {
-      return err({
-        kind: "validation",
-        nodeId: node.id,
-        message:
-          "node.requires threw while snapshotting run authority: " +
-          safeErrorMessage(error),
-      });
-    }
-    for (const capability of required) {
+    const required = requiredOf(node);
+    if (!required.ok) return required;
+    for (const capability of required.value) {
       if (observed.has(capability)) continue;
       observed.add(capability);
       try {
@@ -330,13 +382,25 @@ const snapshotMintingAuthority = (
       }
     }
   }
+  return ok(provided);
+};
 
-  const broker: CapabilityBroker = Object.freeze({
-    mintFor: (inv: Invocation, requires: readonly Capability[]) =>
-      mintFor.call(source, inv, requires),
-    provides: (capability: Capability) => provided.has(capability),
-  });
-  return ok(Object.freeze({ broker, origin, meterLlm }));
+// `node.requires` is a frozen array for any DAG built by `defineDag*`, but
+// `runDag` accepts a `DagDef` value — a hand-assembled one can carry a
+// hostile iterable. Fence the spread too, not just `provides()`: an unfenced
+// throw here escapes runDag's Result contract as an uncaught exception.
+const requiredOf = (node: DagDef["nodes"][number]): Result<readonly Capability[], FrameworkError> => {
+  try {
+    return ok([...node.requires]);
+  } catch (error) {
+    return err({
+      kind: "validation",
+      nodeId: node.id,
+      message:
+        "node.requires threw while snapshotting run authority: " +
+        safeErrorMessage(error),
+    });
+  }
 };
 
 type RunResources = Readonly<{
@@ -345,8 +409,8 @@ type RunResources = Readonly<{
   freshnessIndex: FreshnessIndex;
 }>;
 
-type PreparedExecution =
-  | (Extract<ExecutionScope, { kind: "root" }> & { readonly rootOptions: DagRunOpts })
+type PreparedExecution<P extends FrameworkError> =
+  | (Extract<ExecutionScope, { kind: "root" }> & { readonly rootOptions: DagRunOpts<P> })
   | Extract<ExecutionScope, { kind: "mapped-child" }>;
 
 interface PreparedRun {
@@ -371,14 +435,31 @@ const prepareDagRun = (
   // the one pre-flight failure that broke the invariant its two siblings below
   // already honour.
   const { emitRunEnd } = beginRunTelemetry(nodeCtx, dag, { now: opts?.now });
+  const preflight = preflightDagRun(dag, nodeCtx, opts);
+  if (!preflight.ok) {
+    emitRunEnd("error");
+    return preflight;
+  }
+  const { effectiveDag, mappedChildren, validatedCtx, minting } = preflight.value;
+  return ok({
+    effectiveDag,
+    mappedChildren,
+    validatedCtx,
+    emitRunEnd,
+    ...(minting !== undefined ? { minting } : {}),
+  });
+};
 
+/** Every pre-flight check after run-start: retry merge, authority snapshot, capability validation. */
+const preflightDagRun = (
+  dag: DagDef,
+  nodeCtx: NodeContext,
+  opts?: Pick<DagRunOpts, "retryLimits" | "minting">,
+): Result<Omit<PreparedRun, "emitRunEnd"> & { readonly mappedChildren: ReadonlyMap<NodeId, DagDef> }, FrameworkError> => {
   const derivedDag = opts?.retryLimits !== undefined
     ? withRetryLimits(dag, opts.retryLimits)
     : ok(dag);
-  if (!derivedDag.ok) {
-    emitRunEnd("error");
-    return derivedDag;
-  }
+  if (!derivedDag.ok) return derivedDag;
   const effectiveDag = derivedDag.value;
 
   // Snapshot the broker's answers once per distinct required capability, then
@@ -387,12 +468,8 @@ const prepareDagRun = (
   // Bounded, run-owned inventory. Child requirements are validated early, but
   // never hoisted into the map's own mint request.
   const inventory = runtimeNodeInventory(effectiveDag);
-  const { mappedChildren } = inventory;
   const mintingSnapshot = snapshotMintingAuthority(inventory, opts);
-  if (!mintingSnapshot.ok) {
-    emitRunEnd("error");
-    return err(mintingSnapshot.error);
-  }
+  if (!mintingSnapshot.ok) return err(mintingSnapshot.error);
 
   // Capability validation. On success, hands back a phantom-branded token.
   // A minting broker's snapshotted `provides()` capabilities are resolved at
@@ -400,16 +477,12 @@ const prepareDagRun = (
   // demanding them on the boot-scoped base context.
   const minting = mintingSnapshot.value;
   const capCheck = validateCapabilities(inventory, nodeCtx, minting?.broker);
-  if (!capCheck.ok) {
-    emitRunEnd("error");
-    return err(capCheck.error);
-  }
+  if (!capCheck.ok) return err(capCheck.error);
 
   return ok({
     effectiveDag,
-    mappedChildren,
+    mappedChildren: inventory.mappedChildren,
     validatedCtx: capCheck.value,
-    emitRunEnd,
     ...(minting !== undefined ? { minting } : {}),
   });
 };
@@ -442,14 +515,14 @@ const resolveJob = (
 // handleTerminalState — match on terminal phase: success→judges, failure→error
 // ---------------------------------------------------------------------------
 
-interface TerminalDeps {
+interface TerminalDeps<P extends FrameworkError> {
   readonly rootSpan: Span;
   readonly dag: DagDef;
   readonly input: unknown;
   readonly nodeCtx: NodeContext;
   readonly meta: DagRunMeta;
   readonly emitRunEnd: (status: "ok" | "error") => void;
-  readonly opts?: DagRunOpts;
+  readonly opts?: DagRunOpts<P>;
 }
 
 /**
@@ -466,11 +539,11 @@ interface TerminalDeps {
  * `Err` back into an escaping exception. A failure to close the span must also
  * not prevent the run-end, and neither may replace the returned error.
  */
-const failClosed = <O>(
+const failClosed = <O, P extends FrameworkError>(
   rootSpan: Span,
   emitRunEnd: (status: "ok" | "error") => void,
   error: FrameworkError,
-): Result<StatefulOutcome<O>, FrameworkError> => {
+): Result<StatefulOutcome<O, P>, FrameworkError> => {
   bestEffort("runDagStateful", "fail-closed root span close", () =>
     closeRootSpan(rootSpan, { kind: "error", error }));
   bestEffort("runDagStateful", "fail-closed run-end emission", () =>
@@ -478,13 +551,13 @@ const failClosed = <O>(
   return err(error);
 };
 
-const handleTerminalState = <O>(
+const handleTerminalState = <O, P extends FrameworkError>(
   state: DagPhase,
   context: DagMachineContext,
-  deps: TerminalDeps,
-): Promise<Result<StatefulOutcome<O>, FrameworkError>> =>
+  deps: TerminalDeps<P>,
+): Promise<Result<StatefulOutcome<O, P>, FrameworkError>> =>
   match(state)
-    .returnType<Promise<Result<StatefulOutcome<O>, FrameworkError>>>()
+    .returnType<Promise<Result<StatefulOutcome<O, P>, FrameworkError>>>()
     .with({ kind: "succeeded" }, async (s) => {
       const finalize = (): Promise<DagRunMeta> =>
         finalizeRunWithJudges(
@@ -546,6 +619,20 @@ const handleTerminalState = <O>(
       closeRootSpan(deps.rootSpan, { kind: "ok" });
       return ok({ kind: "suspended", nodeId: s.nodeId, prompt: s.prompt, output: s.output });
     })
+    // AD-13: the run parked on a caller-classified failure — paused like
+    // `suspended`, so no run-end. The caller's guard is re-applied here, the
+    // one narrowing of the persisted error to its `P`. A guard that no longer
+    // holds (an inconsistent predicate) cannot produce a parked outcome: it is
+    // an invariant violation attributed to the parked node.
+    .with({ kind: "parked" }, async (s) => {
+      const { error, nodeId } = s;
+      const parkOn = deps.opts?.parkOn;
+      if (parkOn === undefined || !parkOn(error)) {
+        return unexpectedNonTerminal(deps.rootSpan, deps.emitRunEnd, s.kind, nodeId);
+      }
+      closeRootSpan(deps.rootSpan, { kind: "ok" });
+      return ok({ kind: "parked", nodeId, error });
+    })
     // Phases that carry no node identity: the violation is the executor's.
     .with(
       { kind: "pending" },
@@ -597,11 +684,11 @@ const frameworkErrorFromKernelCause = (error: unknown): FrameworkError | undefin
   }
 };
 
-const handleKernelError = <O>(
+const handleKernelError = <O, P extends FrameworkError>(
   e: unknown,
   rootSpan: Span,
   emitRunEnd: (status: "ok" | "error") => void,
-): Result<StatefulOutcome<O>, FrameworkError> => {
+): Result<StatefulOutcome<O, P>, FrameworkError> => {
   if (isBeforeExecuteAbortError(e)) {
     const error: FrameworkError = { kind: "aborted", reason: "beforeExecute hook returned false" };
     return failClosed(rootSpan, emitRunEnd, error);
@@ -627,12 +714,14 @@ const handleKernelError = <O>(
  * checkpointing. Falls back to an in-memory `JobLike` when `opts.jobLike` is
  * not supplied.
  *
- * Returns `ok(StatefulOutcome<O>)` — `{ kind: "completed"; output }` when the
- * DAG reaches `succeeded`, or `{ kind: "suspended"; nodeId; prompt; output }`
- * when it halts at a human gate (ADR-0060) — and `err(error)` when the machine
- * ends in a `failed` terminal state. (The flat-`Result<O>` back-compat entry is
- * `runDagStateful` below, which unwraps `completed` and maps `suspended` to an
- * invariant `err`.)
+ * Returns `ok(StatefulOutcome<O, P>)` — `{ kind: "completed"; output }` when the
+ * DAG reaches `succeeded`, `{ kind: "suspended"; nodeId; prompt; output }`
+ * when it halts at a human gate (ADR-0060), or `{ kind: "parked"; nodeId; error }`
+ * when it halts on a failure `opts.parkOn` classified (AD-13) — and
+ * `err(error)` when the machine ends in a `failed` terminal state. (The
+ * flat-`Result<O>` back-compat entry is `runDagStateful` below, which unwraps
+ * `completed`, maps `suspended` to an invariant `err` and `parked` to `err` of
+ * the parked error.)
  *
  * Pipeline:
  *   1. prepareDagRun — merge retries, emit run-start, validate capabilities
@@ -642,12 +731,12 @@ const handleKernelError = <O>(
  *   5. execute       — build executor, run state machine kernel
  *   6. terminal      — handle completed/suspended/failed/unexpected
  */
-export const runDagStatefulOutcome = async <I, O>(
+export const runDagStatefulOutcome = async <I, O, P extends FrameworkError = FrameworkError>(
   dag: DagDef,
   input: I,
   nodeCtx: NodeContext,
-  opts?: DagRunOpts,
-): Promise<Result<StatefulOutcome<O>, FrameworkError>> => {
+  opts?: DagRunOpts<P>,
+): Promise<Result<StatefulOutcome<O, P>, FrameworkError>> => {
   const prepared = prepareDagRun(dag, nodeCtx, opts);
   if (!prepared.ok) return prepared;
   const { validatedCtx, minting, mappedChildren } = prepared.value;
@@ -667,15 +756,20 @@ export const runDagStatefulOutcome = async <I, O>(
     // This is the BASE context, never the parent's scoped minted overlay.
     const childCtx = Object.freeze({ ...validatedCtx, dagId: child.id,
       eventTimestamp: () => new Date(resources.now()) });
-    const outcome = await runPreparedDag<unknown, unknown>({
+    // A child gets no root options, so no park predicate: it never parks.
+    const outcome = await runPreparedDag<unknown, unknown, FrameworkError>({
       effectiveDag: child, validatedCtx: childCtx, minting,
       // Only the root owns the shared run-ID observer buffer, including errors.
       emitRunEnd: () => {},
     }, childInput, { kind: "mapped-child", scope }, resources);
     if (!outcome.ok) return outcome;
-    if (outcome.value.kind === "suspended") return err({ kind: "validation", nodeId: scope.mapNodeId,
-      message: "mapped child cannot suspend; gather before human review" });
-    return ok(outcome.value.output);
+    return match(outcome.value)
+      .returnType<Result<unknown, FrameworkError>>()
+      .with({ kind: "completed" }, (c) => ok(c.output))
+      .with({ kind: "suspended" }, () => err({ kind: "validation", nodeId: scope.mapNodeId,
+        message: "mapped child cannot suspend; gather before human review" }))
+      .with({ kind: "parked" }, (p) => err(p.error))
+      .exhaustive();
   };
   // Root-owned fan resources (AD-7): built ONCE, from the root-validated base
   // context — the run-wide read-only budget and the run logger — and the
@@ -690,95 +784,111 @@ export const runDagStatefulOutcome = async <I, O>(
       trace.getActiveSpan()?.setAttributes(attributes);
     },
   });
-  return runPreparedDag<I, O>(prepared.value, input,
+  return runPreparedDag<I, O, P>(prepared.value, input,
     { kind: "root", executeMappedChild, fan, rootOptions: opts ?? {} }, resources);
 };
 
 /** The sole kernel body for root and mapped-child executions. */
-const runPreparedDag = async <I, O>(
+const runPreparedDag = async <I, O, P extends FrameworkError>(
   prepared: PreparedRun,
   input: I,
-  executionScope: PreparedExecution,
+  executionScope: PreparedExecution<P>,
   resources: RunResources,
-): Promise<Result<StatefulOutcome<O>, FrameworkError>> => {
+): Promise<Result<StatefulOutcome<O, P>, FrameworkError>> =>
+  // 2. OTel root span wraps compilation + execution
+  startRunSpan(prepared.effectiveDag, prepared.validatedCtx, (rootSpan) =>
+    executePreparedDag<I, O, P>(prepared, input, executionScope, resources, rootSpan));
+
+/** Steps 3–6 of the pipeline, inside the run's root span. */
+const executePreparedDag = async <I, O, P extends FrameworkError>(
+  prepared: PreparedRun,
+  input: I,
+  executionScope: PreparedExecution<P>,
+  resources: RunResources,
+  rootSpan: Span,
+): Promise<Result<StatefulOutcome<O, P>, FrameworkError>> => {
   const { effectiveDag: dag, validatedCtx: nodeCtx, emitRunEnd, minting } = prepared;
   const opts = executionScope.kind === "root" ? executionScope.rootOptions : undefined;
+  // 3. Compile
+  const compiled = compileDagToMachine(dag, input);
+  if (!compiled.ok) {
+    return failClosed(rootSpan, emitRunEnd, compiled.error);
+  }
 
-  // 2. OTel root span wraps compilation + execution
-  return startRunSpan(dag, nodeCtx, async (rootSpan): Promise<Result<StatefulOutcome<O>, FrameworkError>> => {
-    // 3. Compile
-    const compiled = compileDagToMachine(dag, input);
-    if (!compiled.ok) {
-      return failClosed(rootSpan, emitRunEnd, compiled.error);
-    }
+  // 4. Resolve job
+  const jobResult = resolveJob(compiled.value, dag, nodeCtx, opts);
+  if (!jobResult.ok) {
+    return failClosed(rootSpan, emitRunEnd, jobResult.error);
+  }
+  const job = jobResult.value;
 
-    // 4. Resolve job
-    const jobResult = resolveJob(compiled.value, dag, nodeCtx, opts);
-    if (!jobResult.ok) {
-      return failClosed(rootSpan, emitRunEnd, jobResult.error);
-    }
-    const job = jobResult.value;
+  // 5. Build executor + run kernel
+  let meta: DagRunMeta = createDagRunMeta();
+  const recordOutcomes = (outcomes: readonly NodeSpanOutcome[]): void => {
+    meta = foldOutcomes(meta, outcomes);
+  };
 
-    // 5. Build executor + run kernel
-    let meta: DagRunMeta = createDagRunMeta();
-    const recordOutcomes = (outcomes: readonly NodeSpanOutcome[]): void => {
-      meta = foldOutcomes(meta, outcomes);
-    };
-
-    const executor = buildDagExecutor(dag, nodeCtx, executionScope, {
-      onHumanReview: opts?.onHumanReview,
-      recordOutcomes,
-      resumeCheckpoint: opts?.resumeCheckpoint,
-      random: resources.random,
-      now: resources.now,
-      freshnessIndex: resources.freshnessIndex,
-      minting,
-    });
-
-    const errorEventOf = (classified: { retriable: boolean; message: string }): DagEvent => ({
-      type: "executor-error",
-      retriable: classified.retriable,
-      error: classified.message,
-    });
-
-    const onDecisionConsumed = opts?.onDecisionConsumed;
-    const runOpts: KernelRunOpts<DagPhase, DagEvent, DagMachineContext> = {
-      beforeExecute: opts?.beforeExecute,
-      classifyError: opts?.classifyError,
-      onTrace: opts?.onTrace,
-      errorEventOf,
-      now: resources.now,
-      computeDedupKey: sha256DedupKey,
-      logger: fwLogger(),
-      // ADR-0060: translate the generic post-commit hook into the DAG-semantic
-      // "a decision was consumed" signal. `human-responded` is the only event
-      // produced by consuming a decision; its `nodeId` is the resolved gate.
-      ...(onDecisionConsumed !== undefined
-        ? {
-            onCommitted: async ({ event }: { event: DagEvent }): Promise<void> => {
-              if (event.type === "human-responded") {
-                await onDecisionConsumed(event.nodeId);
-              }
-            },
-          }
-        : {}),
-    };
-
-    try {
-      const { state, context } = await runStateMachine(job, compiled.value.machine, executor, runOpts);
-
-      // 6. Handle terminal state.
-      // `return await`, not a bare `return`: a bare return hands the pending
-      // promise to the caller and the `catch` below — the one that routes every
-      // kernel failure through `handleKernelError` — never observes a rejection
-      // that settles after this frame returns.
-      return await handleTerminalState<O>(state, context, {
-        rootSpan, dag, input, nodeCtx, meta, emitRunEnd, opts,
-      });
-    } catch (e) {
-      return handleKernelError<O>(e, rootSpan, emitRunEnd);
-    }
+  const executor = buildDagExecutor(dag, nodeCtx, executionScope, {
+    onHumanReview: opts?.onHumanReview,
+    recordOutcomes,
+    resumeCheckpoint: opts?.resumeCheckpoint,
+    random: resources.random,
+    now: resources.now,
+    freshnessIndex: resources.freshnessIndex,
+    minting,
+    parkOn: opts?.parkOn,
   });
+  const runOpts = kernelRunOpts(opts, resources);
+
+  try {
+    const { state, context } = await runStateMachine(job, compiled.value.machine, executor, runOpts);
+
+    // 6. Handle terminal state.
+    // `return await`, not a bare `return`: a bare return hands the pending
+    // promise to the caller and the `catch` below — the one that routes every
+    // kernel failure through `handleKernelError` — never observes a rejection
+    // that settles after this frame returns.
+    return await handleTerminalState<O, P>(state, context, {
+      rootSpan, dag, input, nodeCtx, meta, emitRunEnd, opts,
+    });
+  } catch (e) {
+    return handleKernelError<O, P>(e, rootSpan, emitRunEnd);
+  }
+};
+
+const errorEventOf = (classified: { retriable: boolean; message: string }): DagEvent => ({
+  type: "executor-error",
+  retriable: classified.retriable,
+  error: classified.message,
+});
+
+/** The kernel's options: the root's hooks (a mapped child has none) over the run's resources. */
+const kernelRunOpts = <P extends FrameworkError>(
+  opts: DagRunOpts<P> | undefined,
+  resources: RunResources,
+): KernelRunOpts<DagPhase, DagEvent, DagMachineContext> => {
+  const onDecisionConsumed = opts?.onDecisionConsumed;
+  return {
+    beforeExecute: opts?.beforeExecute,
+    classifyError: opts?.classifyError,
+    onTrace: opts?.onTrace,
+    errorEventOf,
+    now: resources.now,
+    computeDedupKey: sha256DedupKey,
+    logger: fwLogger(),
+    // ADR-0060: translate the generic post-commit hook into the DAG-semantic
+    // "a decision was consumed" signal. `human-responded` is the only event
+    // produced by consuming a decision; its `nodeId` is the resolved gate.
+    ...(onDecisionConsumed !== undefined
+      ? {
+          onCommitted: async ({ event }: { event: DagEvent }): Promise<void> => {
+            if (event.type === "human-responded") {
+              await onDecisionConsumed(event.nodeId);
+            }
+          },
+        }
+      : {}),
+  };
 };
 
 // ---------------------------------------------------------------------------
@@ -801,27 +911,30 @@ export const runDagStateful = async <I, O>(
 ): Promise<Result<O, FrameworkError>> => {
   const outcome = await runDagStatefulOutcome<I, O>(dag, input, nodeCtx, opts);
   if (!outcome.ok) return outcome;
-  if (outcome.value.kind === "suspended") {
-    return err({
+  return match(outcome.value)
+    .returnType<Result<O, FrameworkError>>()
+    .with({ kind: "completed" }, (c) => ok(c.output))
+    .with({ kind: "suspended" }, (s) => err({
       kind: "node-crash",
       retriability: "non-retriable",
       nodeId: EXECUTOR_NODE_ID,
-      message: `runDagStateful: DAG '${dag.id}' suspended at human gate '${outcome.value.nodeId}' — use runDagStatefulOutcome / runResumableDagJob for suspendable runs`,
-    });
-  }
-  return ok(outcome.value.output);
+      message: `runDagStateful: DAG '${dag.id}' suspended at human gate '${s.nodeId}' — use runDagStatefulOutcome / runResumableDagJob for suspendable runs`,
+    }))
+    // AD-13: a flat Result cannot pause; the parked failure is the run's error.
+    .with({ kind: "parked" }, (p) => err(p.error))
+    .exhaustive();
 };
 
 // ---------------------------------------------------------------------------
 // unexpectedNonTerminal — invariant violation: runStateMachine returned without a terminal state
 // ---------------------------------------------------------------------------
 
-const unexpectedNonTerminal = <O>(
+const unexpectedNonTerminal = <O, P extends FrameworkError>(
   rootSpan: Span,
   emitRunEnd: (status: "ok" | "error") => void,
   kind: string,
   nodeId: NodeId,
-): Result<StatefulOutcome<O>, FrameworkError> => {
+): Result<StatefulOutcome<O, P>, FrameworkError> => {
   const message = `runDagStateful: unexpected non-terminal state ${kind}`;
   const error: FrameworkError = {
     kind: "node-crash",

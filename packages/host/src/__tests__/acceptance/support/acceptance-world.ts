@@ -64,6 +64,7 @@ import type {
   SyncRunBracket,
 } from "../../../domain/run-authority-contract.js";
 import {
+  REALM_ASSERTION_KID,
   createCapturingAuditSink,
   createCapturingLogger,
   createCapturingTracer,
@@ -100,6 +101,8 @@ export const BLUEPRINT = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
 export const AGENT_ENTRA_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 export const ALLOWED_CLIENT = "c0ffee00-1234-4abc-8def-0123456789ab";
 const DELEGATED_SCOPE = "access_agent";
+/** The scopes the realm assigns AGENT_CLIENT: the app and the delegated capability the acceptance DAGs require. */
+const AGENT_SCOPES: readonly string[] = ["msgraph:mail.send", "msgraph:calendar.read"];
 
 export const AGENT_CLIENT = "fugue-agent-mail";
 export const USER_SUB = "realm-user-7f3a";
@@ -142,6 +145,7 @@ export const identityDeploymentOf = (shape: DeploymentShape): IdentityDeployment
     realm: { issuer: REALM_ISSUER, audience: REALM_AUDIENCE, tokenUrl: REALM_TOKEN_URL },
     agentClientMap: Object.fromEntries(shape.mappedDags.map((id) => [id, AGENT_CLIENT])),
     agentClientCredentials: { [AGENT_CLIENT]: { clientId: AGENT_CLIENT, clientSecret: "agent-client-secret-acceptance" } },
+    agentClientScopes: { [AGENT_CLIENT]: AGENT_SCOPES },
     entra: { tenant: ENTRA_TENANT, model: "agent-id", blueprint: BLUEPRINT, agentIdentities: { [AGENT_CLIENT]: AGENT_ENTRA_ID } },
     delegation: {
       custodyKeys: "generated",
@@ -182,12 +186,16 @@ export const acceptanceDag = (id: string, team: Team, nodes: readonly NodeSpec[]
   modulePath: `/tmp/dags/${team}/${id}/dag.ts`,
 });
 
-/** The realm's and Entra's signing keys, and a rogue key under Entra's kid (a signature failure). */
+/**
+ * The realm's and Entra's signing keys, and a rogue key under Entra's kid (a
+ * signature failure). The realm's key also signs its client-credentials
+ * assertions, under their own kid (REALM_ASSERTION_KID).
+ */
 export type AcceptanceSigners = { readonly realm: JwtSigner; readonly entra: JwtSigner; readonly rogue: JwtSigner };
 
 export const createAcceptanceSigners = async (): Promise<AcceptanceSigners> => {
   const entra = await createJwtSigner("entra-key-1");
-  return { realm: await createJwtSigner("realm-key-1"), entra, rogue: await createJwtSigner(entra.kid) };
+  return { realm: await createJwtSigner("realm-key-1", [REALM_ASSERTION_KID]), entra, rogue: await createJwtSigner(entra.kid) };
 };
 
 // ── The run path's production seams ──────────────────────────────────────────

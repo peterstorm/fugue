@@ -35,6 +35,9 @@ import type {
 import type { DecisionStorePort, HumanReviewNotifierPort } from "./ports.js";
 import type { Team } from "../domain/auth.js";
 import type { LogPort } from "../ports.js";
+import type { ActingPrincipal } from "./types.js";
+import type { DeliveredDecisions } from "./run-store-job.js";
+import { approverDisplayOf } from "./decision.js";
 import { logWithoutThrowing } from "./diagnostic-logging.js";
 
 interface OnHumanReviewDeps {
@@ -43,15 +46,13 @@ interface OnHumanReviewDeps {
   readonly runId: RunId;
   readonly dagId: DagId;
   readonly ownerTeam: Team;
+  /** The principal the gated step acts as, from the run's view: stated on every review notification (FR-028). */
+  readonly executesAs: ActingPrincipal;
+  /** Where a decision the gate resolves with is handed to the job, which records it as the run's `ApprovalRecord`. */
+  readonly delivered: Pick<DeliveredDecisions, "deliver">;
   readonly logger?: LogPort;
 }
 
-/**
- * Build the per-run `onHumanReview` hook the worker passes to
- * `runResumableDagJob`. Closes over the run's id + the decision/notifier stores.
- * READ-ONLY with respect to the decision store's recorded decision: it returns a
- * present decision without consuming it (see `makeOnDecisionConsumed`).
- */
 /**
  * Log a hook failure, then throw it. ONE encoding (round-38 cs-15) of the
  * idiom every failure arm in this module needs: the diagnostic goes to the
@@ -89,7 +90,7 @@ const deliverAndCommitNotification = async (
   req: HumanReviewRequest,
   marker: string,
 ): Promise<void> => {
-  const { decisions, notifier, runId, dagId, ownerTeam, logger } = deps;
+  const { decisions, notifier, runId, dagId, ownerTeam, executesAs, logger } = deps;
   const prompt = asNonEmptyString(req.prompt);
   if (prompt === undefined) {
     logAndThrow(
@@ -107,6 +108,7 @@ const deliverAndCommitNotification = async (
     nodeId: req.nodeId,
     prompt,
     output: req.output,
+    executesAs,
   });
   if (!delivered.ok) {
     // The cause field: a notification-failed error names the operation that
@@ -135,17 +137,17 @@ const deliverAndCommitNotification = async (
   }
 };
 
+/**
+ * Build the per-run `onHumanReview` hook the worker passes to
+ * `runResumableDagJob`. Closes over the run's id + the decision/notifier stores.
+ * READ-ONLY with respect to the decision store's recorded decision: it returns a
+ * present decision without consuming it (see `makeOnDecisionConsumed`).
+ */
 export const makeOnHumanReview = (deps: OnHumanReviewDeps) =>
   async (req: HumanReviewRequest): Promise<HumanReviewOutcome> => {
-    const { decisions, runId, logger } = deps;
+    const { decisions, runId, delivered, logger } = deps;
 
-    // 1. Decision already in? Resolve the gate by RETURNING it. Consumption
-    //    (clear) is deferred to onDecisionConsumed, fired post-checkpoint.
     const decision = await decisions.getDecision(runId, req.nodeId);
-    if (decision.ok && decision.value !== null) {
-      return decision.value;
-    }
-
     if (!decision.ok) {
       // An errored lookup cannot establish either "approved" or "no decision".
       // Throw so the kernel retries the hook without producing `suspended`.
@@ -156,6 +158,15 @@ export const makeOnHumanReview = (deps: OnHumanReviewDeps) =>
         `hitl: decision lookup failed for ${runId}/${req.nodeId}: ${decision.error.kind}`,
         { runId, nodeId: req.nodeId, error: decision.error.kind },
       );
+    }
+
+    // 1. Decision already in? Resolve the gate with its action, the approver
+    //    as its actor, and hand the whole decision to the job, which records
+    //    it in the checkpoint write past the gate. Consumption (clear) is
+    //    deferred to onDecisionConsumed, fired post-checkpoint.
+    if (decision.value !== null) {
+      delivered.deliver(req.nodeId, decision.value);
+      return { ...decision.value.action, actor: approverDisplayOf(decision.value.approver) };
     }
 
     // 2. No decision yet → establish an actionable pending gate. Delivery state

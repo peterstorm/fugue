@@ -6,8 +6,9 @@
  * - Team tokens = generated per-team, stored hashed in Redis, scoped to team's DAGs.
  * - User (OIDC) = a human authenticated via a fugue-platform realm JWT, verified
  *   by the injected JWKS verifier then claim-validated here (`SignatureVerifiedClaims`
- *   → `AuthenticatedUser`). The user's `sub` is threaded into the run `origin` for
- *   per-hop capability minting by the broker.
+ *   → `AuthenticatedUser`). The user's `sub` is threaded into the run `origin` as
+ *   attribution only: the broker mints every hop with the agent's own
+ *   client_credentials assertion, and no user bearer is retained (FR-004).
  *
  * All functions here are pure — no I/O, no Redis, no crypto side effects (the
  * branding constructors only stamp a phantom type). The imperative shell
@@ -15,8 +16,9 @@
  */
 
 import { base64url } from "./base64url.js";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import type { Result } from "@fuguejs/framework";
+import type { EntraObjectId, EntraPrincipal, RealmSubject } from "./run-authority-contract.js";
 
 // ── Branded Types ──────────────────────────────────────────────────────────
 
@@ -51,7 +53,7 @@ declare const __teamBrand: unique symbol;
  * load-bearing `tenant.team === dagTeam` / `canAccessDag` comparisons are now
  * `Team === Team`, not bare-string equality a refactor could silently misalign.
  *
- * A PURE brand (like `SubjectToken` / `AuthenticatedUser`): `markTeam` stamps the
+ * A PURE brand (like `AuthenticatedUser`): `markTeam` stamps the
  * phantom type without runtime validation — team values arrive already-trusted
  * from their own boundaries (a verified JWT claim, a stored token grant, the
  * registry config, a loaded DAG). The brand asserts PROVENANCE ("this string came
@@ -92,62 +94,24 @@ export const canonicalizeTeamName = (s: string): string => s.trim().toLowerCase(
  */
 export const canonicalTeam = (s: string): Team => markTeam(canonicalizeTeamName(s));
 
-declare const __subjectTokenBrand: unique symbol;
-
 /**
- * The raw, compact-serialized user JWT that was SIGNATURE-VERIFIED at the inbound
- * boundary — the `subject_token` proof an RFC 8693 Standard Token Exchange V2
- * presents so the exchanged downstream token keeps the user as `sub` (FR-030).
- *
- * Hard-branded with a `unique symbol` (like `RunId` / `SignatureVerifiedClaims`):
- * a plain string — an attacker-supplied or merely decoded token — does NOT inhabit
- * it. Its SOLE producer is `markSubjectToken`, which the auth middleware calls only
- * AFTER `VerifyRealmJwt` returns `ok` (signature verified). The brand makes "this
- * is the exact compact JWT whose signature we checked" a single, greppable seam,
- * not a convention spread across call sites.
- *
- * NFR-011 / NFR-014: this raw token is NEVER placed on a capability handle, NEVER
- * crosses the framework `InvocationOrigin` (which stays string-only, FR-032), and
- * is threaded HOST-SIDE only (a `runId → SubjectToken` side-channel resolved at the
- * broker). Being a branded STRING, it carries NO self-protection: `String()`,
- * `JSON.stringify`, or template interpolation surface the raw JWT verbatim (unlike
- * the object-typed `KeycloakClientCredential`, whose shape resists accidental
- * coercion). The ONLY protections are the documented never-log constraint and the
- * single-producer brand; the value only ever flows into the exchange POST body.
- */
-export type SubjectToken = string & { readonly [__subjectTokenBrand]: void };
-
-/**
- * Brand a raw compact JWT as the verified user's `subject_token`. The trust
- * boundary's single producer: ONLY the auth middleware calls it, and only AFTER
- * the injected `VerifyRealmJwt` returned `ok` for THIS exact token string (so the
- * branded value is the compact JWT whose signature was cryptographically
- * verified). Calling it on an unverified string is a deliberate forgery of the
- * brand — visible in review, never accidental (mirrors `markSignatureVerified`).
- */
-export const markSubjectToken = (verifiedCompactJwt: string): SubjectToken =>
-  verifiedCompactJwt as SubjectToken;
-
-/**
- * The Keycloak client id an agent acts AS — the identity the broker's policy
- * gate (`AssignedScopes`), the token-cache identity, and the audit `azp` are
+ * The Keycloak client id an agent acts AS — the identity the capability gate's
+ * assigned scopes (`gateAdmitted`), the token-cache identity, and the audit `azp` are
  * all keyed on. It is the REAL Keycloak agent-type client id (e.g.
  * `fugue-agent-mail`), resolved from a DAG id through the config-mapped
  * `AgentClientMap` by `agentClientIdForDag` (FR-040, ADR-0056). The DAG-id
  * placeholder is gone: a DAG with no mapping fails closed (no identity
  * passthrough), so a node can never mint as the wrong/absent client.
  *
- * The brand is LOAD-BEARING at the policy gate: `AssignedScopes` demands an
- * `AgentClientId`, so the fail-closed scope lookup cannot be called with an
- * arbitrary string (e.g. the user's `sub`, or the frontend `azp`) — only a
- * value that came through one of the two branding boundaries below. It cannot
- * be load-bearing at the FRAMEWORK seam (`InvocationOrigin.agentClientId` is a
- * framework type and stays plain `string` — the framework port must not depend
- * on this host-only Keycloak-client brand), so the brand is erased crossing
- * into the framework and RESTORED at the single host re-entry point by
- * `agentClientIdFromFrameworkOrigin` below. `AGENT_CLIENT_SCOPES` config keys
- * are now REAL client ids (not dag ids); they are consulted only behind the
- * branded `AssignedScopes` boundary.
+ * The brand keeps an arbitrary string (e.g. the user's `sub`, or the frontend
+ * `azp`) out of every agent-client-keyed lookup: the value is minted by
+ * `agentClientIdForDag` below at run admission and carried on the run's
+ * authority from there. It cannot be load-bearing at the FRAMEWORK seam
+ * (`InvocationOrigin.agentClientId` is a framework type and stays plain
+ * `string` — the framework port must not depend on this host-only
+ * Keycloak-client brand), so host code reads the agent client from the run's
+ * authority, never back off the framework origin. `AGENT_CLIENT_SCOPES` config
+ * keys are REAL client ids (not dag ids).
  */
 export type AgentClientId = string & { readonly __brand: "AgentClientId" };
 
@@ -184,21 +148,6 @@ export const agentClientIdForDag = (
   return clientId === undefined ? undefined : (clientId as AgentClientId);
 };
 
-/**
- * RESTORE the `AgentClientId` brand at the single host re-entry point — the
- * capability broker, where the value re-enters host code off the framework
- * `InvocationOrigin.agentClientId` (a plain `string`, because the framework
- * port must not depend on this host brand). The value was already minted by
- * `agentClientIdForDag` at the inbound boundary (`invocationOriginForIdentity`)
- * and merely WIDENED crossing the framework seam; this re-narrows it so the
- * broker's `AssignedScopes` gate demands the brand rather than any string.
- * Brand-boundary idiom — a documented re-narrow at one seam, like
- * `markSignatureVerified` for verified claims (NOT a third name↔client
- * correlation cast; ADR-0053's two-point rule is about those).
- */
-export const agentClientIdFromFrameworkOrigin = (agentClientId: string): AgentClientId =>
-  agentClientId as AgentClientId;
-
 // ── Token Grant (stored in Redis) ──────────────────────────────────────────
 
 /**
@@ -222,17 +171,20 @@ export interface TokenGrant {
  * - `team`  — opaque `fug_` team token, scoped to the team's DAGs.
  * - `user`  — a human authenticated via a fugue-platform realm OIDC JWT
  *   (FR-306/FR-307). `sub` is the user's subject; `azp` is the
- *   authorized party (the OIDC client that minted the token). This identity
- *   is established at the inbound boundary so the user's subject can be threaded
- *   through the run and exchanged per-hop by the capability broker (sub stays
- *   the user, azp becomes the agent — `adapters/keycloak-broker.ts`, wired at
- *   boot). Inbound user JWT verification is LIVE (gated on `REALM_JWT_ISSUER`);
- *   only the downstream per-hop token-exchange legs may be config-gated/unwired
- *   (AD-3 config-presence gating, not a deferred wave). No token exchange
- *   happens here.
+ *   authorized party (the OIDC client that minted the token); `entra` is the
+ *   realm's REQUIRED Entra principal (`entra_oid`, `entra_tid`), the person
+ *   the run is attributed to and the binding target of a delegated Entra
+ *   token (FR-009, FR-020). Its fields make `AuthIdentity` assignable to the
+ *   planner's structural `RunAuthorityIdentity`. This identity
+ *   is established at the inbound boundary so the user's subject attributes
+ *   the run: the run's origin carries `sub` as attribution only, and the
+ *   broker mints the agent's own client_credentials assertion for every hop.
+ *   Inbound user JWT verification is LIVE (gated on `REALM_JWT_ISSUER`). The
+ *   verified bearer itself is not carried: no user bearer token is retained,
+ *   registered or bound for any run (FR-004).
  *
  *   `canRunDag` is the user-run AUTHORIZATION POLICY, captured at the single
- *   construction site (the auth middleware) from the REQUIRED
+ *   construction site (`realmUserIdentityOf`) from the REQUIRED
  *   `RealmJwtDeps.authorizeUserRun` member. Pairing the policy with the
  *   verifier (and carrying it on the identity) makes "verifier wired but
  *   user-run authorization undecided" UNREPRESENTABLE — the same move as
@@ -244,29 +196,28 @@ export type AuthIdentity =
   | { readonly kind: "team"; readonly team: Team; readonly label: string }
   | {
       readonly kind: "user";
-      readonly sub: string;
+      readonly sub: RealmSubject;
       readonly azp: string;
+      readonly entra: EntraPrincipal;
       /** May this user run/see DAGs owned by `dagTeam`? Provided by `RealmJwtDeps.authorizeUserRun`. */
       readonly canRunDag: (dagTeam: Team) => boolean;
-      /**
-       * The user's ACTUAL verified compact JWT — the `subject_token` proof the
-       * broker presents in the RFC 8693 Standard Token Exchange V2 so the
-       * exchanged downstream token preserves this user as `sub` (FR-030/FR-031).
-       * Branded (`markSubjectToken`), produced ONLY at the verify seam (the auth
-       * middleware, after the signature verified). It is carried on the identity
-       * so the run-context factory can thread it HOST-SIDE (`runId → SubjectToken`)
-       * — it MUST NOT cross the framework `InvocationOrigin` (FR-032) and MUST NOT
-       * reach any capability handle (NFR-011).
-       *
-       * PRESENT for an inbound live request (the middleware always sets it from
-       * the just-verified token). ABSENT only for a DURABLE-run reconstruction
-       * (`hitl/identity.ts toExecIdentity`): a raw bearer JWT is deliberately NOT
-       * persisted across the queue (NFR-014) and would be expired by the time a
-       * human approves, so a reconstructed user run carries no proof and the
-       * broker's user exchange FAILS CLOSED (FR-030) — never a proof-less token.
-       */
-      readonly subjectToken?: SubjectToken;
     };
+
+/**
+ * A Teams user who clicked a review card's button (FR-041). NOT an
+ * `AuthIdentity`: a Bot Framework card click carries only the clicker's Entra
+ * object id (`from.aadObjectId`, parsed by `parseEntraObjectId`), never a realm
+ * token, so there is no realm subject, `azp` or tenant to attribute — and none
+ * is fabricated. `canRunDag` tests a DAG-owning team against the approver's
+ * config-mapped membership (`HITL_APPROVER_TEAMS`); `canAccessDag` delegates to
+ * it exactly as it does for a realm user, so both approval paths share one
+ * authorization predicate. Built only by `approverTeamIdentity`.
+ */
+export type TeamsApprover = {
+  readonly kind: "teams-approver";
+  readonly aadObjectId: EntraObjectId;
+  readonly canRunDag: (dagTeam: Team) => boolean;
+};
 
 // ── Realm JWT Claims (validated fugue-platform OIDC token) ─────────────────
 
@@ -294,6 +245,11 @@ export type JwtAudience = string | readonly string[];
  *   team against this list (FR-021). The decision is STATELESS — derived purely
  *   from the verified token, never a per-request datastore lookup (FR-022). A
  *   user with no teams (empty list) can access no team's DAGs — fail-closed.
+ * - `entra_oid` / `entra_tid` — the user's Entra object id and tenant (GUIDs),
+ *   mapped by the realm from its Entra identity provider. REQUIRED: the realm
+ *   sources every Fugue user through Entra, and the host binds a delegated
+ *   Entra token to the realm user only on equal oid and tid (FR-009); a token
+ *   without them is refused (`entra-principal-invalid`).
  */
 export interface RealmJwtClaims {
   readonly iss: string;
@@ -302,6 +258,8 @@ export interface RealmJwtClaims {
   readonly sub: string;
   readonly azp: string;
   readonly teams: readonly Team[];
+  readonly entra_oid: string;
+  readonly entra_tid: string;
 }
 
 // ── Signature-verified claims & authenticated user (branded) ──────────────
@@ -327,12 +285,15 @@ export type SignatureVerifiedClaims = RealmJwtClaims & { readonly [__sigVerified
  * iss/aud/exp policy satisfied. Hard-branded and produced ONLY by
  * `validateRealmJwtClaims`, so a bare `{ sub, azp }` (indistinguishable from
  * unvalidated strings) can never be mistaken for an authenticated principal. The
- * `sub`/`azp` are read off it at the one trusted construction site (the auth
- * middleware) to build the `user` `AuthIdentity`.
+ * `sub`/`azp`/`entra` are read off it at the one trusted construction site
+ * (`realmUserIdentityOf`, shared by both inbound shells) to build the `user`
+ * `AuthIdentity`.
  */
 export type AuthenticatedUser = {
-  readonly sub: string;
+  readonly sub: RealmSubject;
   readonly azp: string;
+  /** The realm's Entra principal (`entra_oid`, `entra_tid`), parsed and required. */
+  readonly entra: EntraPrincipal;
   /**
    * The verified user's team memberships (FR-020/FR-021). The user-run
    * authorization policy (`RealmJwtDeps.authorizeUserRun`) tests the run's
@@ -360,8 +321,9 @@ export const markSignatureVerified = (claims: RealmJwtClaims): SignatureVerified
  * constructs an `AuthenticatedUser`, AFTER the iss/aud/exp checks pass.
  */
 export const markAuthenticatedUser = (user: {
-  readonly sub: string;
+  readonly sub: RealmSubject;
   readonly azp: string;
+  readonly entra: EntraPrincipal;
   readonly teams: readonly Team[];
 }): AuthenticatedUser => user as AuthenticatedUser;
 
@@ -374,22 +336,25 @@ export const markAuthenticatedUser = (user: {
  * - Admin can access anything.
  * - Team identity can only access DAGs owned by that team.
  * - User identity (fugue-platform JWT) delegates to the `canRunDag` policy the
- *   identity carries — captured at the auth middleware from the REQUIRED
+ *   identity carries — captured by `realmUserIdentityOf` from the REQUIRED
  *   `RealmJwtDeps.authorizeUserRun` member. A user identity cannot exist
  *   without a wired `realmJwt` group, and the group cannot be constructed
  *   without deciding the policy, so "verifier wired but user-run authorization
  *   undecided" is unrepresentable — wiring the future JWKS verifier FORCES the
  *   authorization decision at the same construction site, in types rather than
  *   mirrored SECURITY comments. The user's downstream authorization is
- *   additionally enforced per-hop by the capability broker
- *   (`adapters/keycloak-broker.ts`); this predicate gates DAG execution and
+ *   additionally enforced per-hop by the capability authority
+ *   (`adapters/capability-authority.ts`); this predicate gates DAG execution and
  *   static capabilities, which the broker's scope gate does not cover.
+ * - A Teams card approver (`TeamsApprover`, FR-041) delegates the same way, to
+ *   its config-mapped membership: the button path and the HTTP approve path
+ *   share this one predicate.
  */
-export const canAccessDag = (identity: AuthIdentity, dagTeam: Team): boolean =>
+export const canAccessDag = (identity: AuthIdentity | TeamsApprover, dagTeam: Team): boolean =>
   match(identity)
     .with({ kind: "admin" }, () => true)
     .with({ kind: "team" }, (t) => t.team === dagTeam)
-    .with({ kind: "user" }, (u) => u.canRunDag(dagTeam))
+    .with({ kind: P.union("user", "teams-approver") }, (member) => member.canRunDag(dagTeam))
     .exhaustive();
 
 // ── Token Generation (pure computation, randomness injected) ───────────────

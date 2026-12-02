@@ -1,7 +1,7 @@
 /**
  * Broker Audit — the correlated mint/refusal record emitted over the EXISTING
  * tracer/log spine (`shared.tracer` / `shared.logger`, or the wiring's audit
- * channel). Every authority decision a broker makes — a successful mint, a cache
+ * channel). Every authority decision the capability authority makes — a successful mint, a cache
  * reuse AND a fail-closed refusal — produces exactly one record carrying the
  * run, the node and the `scope`, plus the subject of the path the decision was
  * made on:
@@ -10,10 +10,10 @@
  *     gated capability's name; the subject is the agent client, the agent's own
  *     Entra identity, the capability's authority mode and, for a user-origin
  *     run, the initiator `{realmSub, oid, tid}` (FR-021);
- *   - the legacy client-credentials path, which `keycloak-broker.ts` takes
- *     until the plan's Phase 4 legacy deletion Task removes that broker: the
- *     scope is the hop's requested string; the subject is `azp` and, for a
- *     user hop, `sub` (FR-504).
+ *   - the client-credentials record shape: the scope is the hop's requested
+ *     string; the subject is `azp` and, for a user hop, `sub` (FR-504). No
+ *     production path emits it: the capability authority, this module's only
+ *     caller, records federation decisions alone.
  *
  * @satisfies US6 — every mint and every refusal emits a correlated record.
  * @satisfies FR-504 — on the client-credentials path, mint AND refusal each
@@ -25,8 +25,8 @@
  * the initiator.
  *
  * Design: this module is a thin, PURE-INPUT emitter. It does not decide whether
- * to mint — the broker does — it only records the decision the broker already
- * made. Optional subjects (`sub`, `initiator`) are modelled ABSENT (rather than
+ * to mint — the capability authority does — it only records the decision the
+ * capability authority already made. Optional subjects (`sub`, `initiator`) are modelled ABSENT (rather than
  * an empty-string sentinel) so the "no user" state stays honest; a federation
  * record's initiator comes from its run origin, which carries one exactly for
  * a user-origin run. The payload is
@@ -52,10 +52,9 @@ type AuditCorrelation = {
 };
 
 /**
- * The legacy client-credentials path (`keycloak-broker.ts`): the agent's SA
- * token presented to the WIF exchange. `sub` is absent for an agent-initiated
- * hop and the user's subject for a user-initiated one; `azp` is always the
- * agent client.
+ * A client-credentials hop's record subject: `sub` is absent for an
+ * agent-initiated hop and the user's subject for a user-initiated one; `azp`
+ * is always the agent client. The capability authority never emits one.
  */
 export type ClientCredentialsAuditFields = AuditCorrelation & {
   readonly path: "client_credentials";
@@ -182,8 +181,8 @@ export const brokerAuditPayload = (
 });
 
 /**
- * A bound audit emitter over the shared tracer + logger spine. A broker calls
- * `mint(...)` on every successful authority resolution and `refusal(...)` on
+ * A bound audit emitter over the shared tracer + logger spine. The capability
+ * authority calls `mint(...)` on every successful authority resolution and `refusal(...)` on
  * every fail-closed denial. Both wrap the emission in a tracer span (so the
  * record is trace-correlated) and write one structured log line (so it is
  * operator-queryable). Returns nothing — auditing NEVER alters control flow:
@@ -220,7 +219,7 @@ export const createBrokerAudit = (tracer: Tracer, logger: LogPort): BrokerAudit 
     const spanName =
       outcome.result === "mint" ? "capability.broker.mint" : "capability.broker.refusal";
     // Auditing NEVER alters control flow (A2): a throwing tracer or logger must
-    // not propagate out of the broker's `mintFor` (whose contract is a typed
+    // not propagate out of the capability authority's `mintFor` (whose contract is a typed
     // Result, not a rejected Promise) — on the success path the token is already
     // minted+cached, so a throw here would lose it as an exception. Catch and
     // swallow to a last-resort log; if even that throws, there is nothing left

@@ -5,14 +5,13 @@ import {
   gitSha,
   ok,
   err,
-  runDag,
   runId,
   defineDagFromArray,
   createFetchNode,
   makeNodeContext,
   DAG_INPUT,
 } from "@fuguejs/framework";
-import type { NodeContext, FrameworkError, DagId, Capability, CapabilityBroker, InvocationOrigin } from "@fuguejs/framework";
+import type { NodeContext, FrameworkError, DagId, Capability, CapabilityBroker, RunId, ScopedLlmMeter } from "@fuguejs/framework";
 import { z } from "zod";
 import { createRunDagHandler } from "../../http/handlers/run-dag.js";
 import { settleBeforeDeadline } from "../../domain/settle-before-deadline.js";
@@ -26,6 +25,24 @@ import type { ConcurrencyState } from "../../domain/concurrency.js";
 import { initCircuit } from "../../domain/circuit-breaker.js";
 import type { CircuitState } from "../../domain/circuit-breaker.js";
 import type { AuthIdentity } from "../../domain/auth.js";
+import type {
+  AdmittedRun,
+  BrokeringNow,
+  EntraLeg,
+  EntraObjectId,
+  EntraPrincipal,
+  EntraTenantId,
+  RealmSubject,
+  RunAuthority,
+  RunAuthorityIdentity,
+  RunAuthorityPlan,
+} from "../../domain/run-authority-contract.js";
+import { createRunAuthorityLifecycle } from "../../adapters/run-authority-lifecycle.js";
+import { createDagExecutor } from "../../adapters/run-composition.js";
+import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
+import { parseHostConfig } from "../../domain/config.js";
+import { epochMsOf } from "../../domain/duration.js";
+import { accessOf, originOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
 import type { HitlRunService } from "../../hitl/service.js";
 import type { HostError } from "../../domain/host-error.js";
 
@@ -33,13 +50,19 @@ import type { HostError } from "../../domain/host-error.js";
 
 const sha = gitSha("a".repeat(40));
 
+/** The realm Entra principal every user identity carries (FR-020). */
+const USER_ENTRA: EntraPrincipal = {
+  oid: "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f" as EntraObjectId,
+  tid: "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9" as EntraTenantId,
+};
+
 const makeDag = (id: string, team = "test-team"): RegisteredDag => ({
   id: dagId(id),
   team,
   route: `/dags/${id}/run`,
   dag: { id: dagId(id), nodes: [], edges: [] } as unknown as RegisteredDag["dag"],
   inputSchema: z.object({ query: z.string() }),
-  config: { timeout: 5000, maxConcurrency: 10 },
+  config: { timeout: 5000, maxConcurrency: 10, cacheTtlMs: 60_000, checkpointTtlMs: 60_000 },
   meta: { description: "test", version: "1.0" },
   loadedAt: Date.now(),
   sha,
@@ -71,6 +94,49 @@ const makeReadyState = (registry: Registry): HostState => ({
 
 const makeBootingState = (): HostState => ({ phase: "booting", startedAt: Date.now() });
 
+// ── The run-authority seams: admission and the real sync bracket ─────────────
+
+/** The plan admission decides for `identity` on an unbrokered host: a user's run names its initiator. */
+const unbrokeredPlanFor = (identity: RunAuthorityIdentity): Extract<RunAuthority, { readonly kind: "unbrokered" }> => ({
+  kind: "unbrokered",
+  principal: identity.kind === "user" ? { kind: "user", initiator: { realmSub: identity.sub, entra: identity.entra } } : { kind: "agent" },
+  access: unbrokeredAccessOf([]),
+});
+
+/** Test-only: the AdmittedRun admitRunAuthority answers for `registered` under `id`. */
+const admittedFor = (registered: RegisteredDag, id: RunId, plan: RunAuthorityPlan): AdmittedRun =>
+  ({ runId: id, dagId: registered.id, ownerTeam: registered.team, plan }) as unknown as AdmittedRun;
+
+/** Unbrokered admission: every run is admitted, deciding `unbrokeredPlanFor` its identity. */
+const unbrokeredAdmission: RunDagDeps["admitRunAuthority"] = async (identity, registered, _header, id) =>
+  ok(admittedFor(registered, id, unbrokeredPlanFor(identity)));
+
+/**
+ * The real run-authority lifecycle under `brokering`, every handle carrying
+ * `broker`. A decided plan never establishes, and a sync run's release is a
+ * no-op delete here: the custody rows live in custody-release.matrix.test.ts.
+ */
+const ownerOver = (brokering: BrokeringNow, broker: CapabilityBroker = { mintFor: async () => ok({}), provides: () => false }) =>
+  createRunAuthorityLifecycle({
+    establish: async () => {
+      throw new Error("a decided plan never establishes");
+    },
+    reestablish: async () => {
+      throw new Error("a sync run never re-establishes");
+    },
+    brokering,
+    capabilityAuthority: { forRun: (bound) => ({ broker, origin: originOf(bound.authority) }) },
+    custody: { delete: async () => ok(undefined) },
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+    now: () => epochMsOf(Date.now()),
+  });
+
+const UNBROKERED_OWNER = ownerOver({ kind: "unbrokered" });
+
+/** The context's minted-LLM meter: no fake executor here mints an LLM. */
+const UNMETERED: ScopedLlmMeter = (_capability, _binding, nodeId) =>
+  err({ kind: "validation", nodeId, message: "no LLM is minted in the route tests" });
+
 const successExecuteDag = (async () => ok({ result: "success" })) as RunDagDeps["executeDag"];
 const failExecuteDag = (async () => err({ kind: "node-crash", message: "boom", nodeId: "n", retriability: "non-retriable" } as unknown as FrameworkError)) as RunDagDeps["executeDag"];
 
@@ -86,11 +152,13 @@ const defaultDeps = (overrides?: Partial<RunDagDeps>): RunDagDeps => {
       set: (id, s) => { circuits.set(id, s); },
     },
     circuitConfig: { threshold: 5, windowMs: 60_000 },
-    createContext: ((_registered, requestedRunId) =>
-      Promise.resolve({
-        ctx: { runId: requestedRunId } as unknown as NodeContext,
-        origin: { kind: "agent", agentClientId: "test-dag" },
-      })) as unknown as RunDagDeps["createContext"],
+    admitRunAuthority: unbrokeredAdmission,
+    runAuthority: UNBROKERED_OWNER,
+    createContext: async (_registered, requestedRunId, _signal, authority) => ({
+      ctx: { runId: requestedRunId } as unknown as NodeContext,
+      authority,
+      meterMintedLlm: UNMETERED,
+    }),
     executeDag: successExecuteDag,
     clock: () => Date.now(),
     newRunId: () => runId("test-run-id"),
@@ -188,7 +256,7 @@ describe("run-dag handler", () => {
           startRunCalls++;
           return ok({ runId: "should-not-run" as never });
         },
-      } as HitlRunService;
+      } as unknown as HitlRunService;
       const deps = defaultDeps({
         hitl,
         executeDag: (async () => {
@@ -216,7 +284,7 @@ describe("run-dag handler", () => {
       async startRun() {
         return err({ kind: "redis-unavailable" as const, operation: "create-hitl-run" });
       },
-    } as HitlRunService;
+    } as unknown as HitlRunService;
     const deps = defaultDeps({
       hitl,
       executeDag: (async () => {
@@ -311,7 +379,7 @@ describe("run-dag handler", () => {
   const INTERNAL_DETAIL = "HITL clock threw outside its port contract: EBADF /var/secrets/token";
 
   const hitlFailingWith = (error: HostError): HitlRunService =>
-    ({ async startRun() { return err(error); } }) as HitlRunService;
+    ({ async startRun() { return err(error); } }) as unknown as HitlRunService;
 
   it("does not echo a 5xx HostError's internal detail to the caller", async () => {
     const logged: Array<{ message: string; data: Record<string, unknown> }> = [];
@@ -460,46 +528,50 @@ describe("run-dag handler", () => {
     expect(body.details).toBeDefined();
   });
 
-  describe("identity threading into the run (FR-307)", () => {
-    // The user `sub`/`azp` must reach `createContext` so T8 can build
-    // `Invocation.origin`. We capture the identity arg to prove the seam works,
-    // and confirm admin/team runs pass their identity through unchanged.
+  describe("identity threading into the run (FR-307, AS-039)", () => {
+    // The caller's identity reaches admission, which decides the run's
+    // authority; the context is built under the bracket's authority itself,
+    // handed through by identity, never re-derived from the caller.
     const runWith = async (identity: AuthIdentity) => {
-      const captured: AuthIdentity[] = [];
+      const admitted: RunAuthorityIdentity[] = [];
+      const contexts: RunAuthority[] = [];
       const deps = defaultDeps({
-        createContext: (async (_reg, _runId, _sig, id: AuthIdentity) => {
-          captured.push(id);
-          return {
-            ctx: { runId: "test-run-id" } as unknown as NodeContext,
-            origin: { kind: "agent", agentClientId: "test-dag" },
-          };
-        }) as unknown as RunDagDeps["createContext"],
+        admitRunAuthority: async (who, registered, header, id) => {
+          admitted.push(who);
+          return unbrokeredAdmission(who, registered, header, id);
+        },
+        createContext: async (_reg, id, _sig, authority) => {
+          contexts.push(authority);
+          return { ctx: { runId: id } as unknown as NodeContext, authority, meterMintedLlm: UNMETERED };
+        },
       });
       const app = createTestApp(deps, readyState, identity);
       const res = await post(app, "test-dag", { query: "hi" });
-      return { res, captured };
+      return { res, admitted, contexts };
     };
 
-    it("threads the user sub/azp into createContext for a user-initiated run", async () => {
-      const identity: AuthIdentity = { kind: "user", sub: "user-abc", azp: "fugue-frontend", canRunDag: () => true };
-      const { res, captured } = await runWith(identity);
+    it("admits a user-initiated run under its identity, and builds the context under the authority naming that initiator", async () => {
+      const identity: AuthIdentity = { kind: "user", sub: "user-abc" as RealmSubject, azp: "fugue-frontend", entra: USER_ENTRA, canRunDag: () => true };
+      const { res, admitted, contexts } = await runWith(identity);
       expect(res.status).toBe(200);
-      expect(captured).toHaveLength(1);
-      expect(captured[0]).toEqual(identity);
+      expect(admitted).toEqual([identity]);
+      expect(contexts).toEqual([unbrokeredPlanFor(identity)]);
     });
 
-    it("threads the admin identity through unchanged (no user sub)", async () => {
+    it("admits the admin's run under its identity, its context under an agent-principal authority", async () => {
       const identity: AuthIdentity = { kind: "admin" };
-      const { res, captured } = await runWith(identity);
+      const { res, admitted, contexts } = await runWith(identity);
       expect(res.status).toBe(200);
-      expect(captured[0]).toEqual({ kind: "admin" });
+      expect(admitted).toEqual([{ kind: "admin" }]);
+      expect(contexts).toEqual([unbrokeredPlanFor(identity)]);
     });
 
-    it("threads the team identity through unchanged", async () => {
+    it("admits a team's run under its identity unchanged", async () => {
       const identity: AuthIdentity = { kind: "team", team: "test-team", label: "Test" };
-      const { res, captured } = await runWith(identity);
+      const { res, admitted, contexts } = await runWith(identity);
       expect(res.status).toBe(200);
-      expect(captured[0]).toEqual(identity);
+      expect(admitted).toEqual([identity]);
+      expect(contexts).toEqual([unbrokeredPlanFor(identity)]);
     });
   });
 
@@ -515,8 +587,9 @@ describe("run-dag handler", () => {
     it("returns 403 (not 429) for a denied user even when concurrency is exhausted, and never touches the slot counter", async () => {
       const denied: AuthIdentity = {
         kind: "user",
-        sub: "outsider",
+        sub: "outsider" as RealmSubject,
         azp: "fugue-frontend",
+        entra: USER_ENTRA,
         // Not a member of the DAG's team ("test-team") → denied.
         canRunDag: (dagTeam) => ["some-other-team"].includes(dagTeam),
       };
@@ -540,8 +613,9 @@ describe("run-dag handler", () => {
     it("returns 200 for a member user (positive control — the gate admits members)", async () => {
       const member: AuthIdentity = {
         kind: "user",
-        sub: "insider",
+        sub: "insider" as RealmSubject,
         azp: "fugue-frontend",
+        entra: USER_ENTRA,
         canRunDag: (dagTeam) => ["test-team"].includes(dagTeam),
       };
       const app = createTestApp(defaultDeps(), readyState, member);
@@ -854,26 +928,29 @@ describe("run-dag handler", () => {
     };
     const reg = freeze([registered], sha, Date.now());
 
+    // The agent's app run on a brokered host: the real sync bracket hands the
+    // body the one handle carrying the refusing broker.
+    const catalog = parseCapabilityCatalog({});
+    const access = accessOf([]);
+    const config = parseHostConfig({
+      DAGS_REPO_URL: "https://github.com/org/dags.git",
+      REDIS_URL: "redis://localhost:6379",
+      ADMIN_TOKEN: "test-admin-token-long-enough",
+      ANTHROPIC_API_KEY: "sk-ant-test-key",
+    });
+    if (!catalog.ok || !config.ok || access.kind !== "app") throw new Error("fixtures");
+    const brokering: BrokeringNow = { kind: "brokered", catalog: catalog.value, entra: { kind: "dark" } as unknown as EntraLeg };
     const deps = defaultDeps({
-      createContext: (async () => ({
-        ctx: makeNodeContext({ runId: "run-mint", dagId: "minting-dag" }),
-        origin: { kind: "agent", agentClientId: "minting-dag" },
-      })) as unknown as RunDagDeps["createContext"],
-      // Mirror host.ts executeDag exactly: real runDag with the boot-selected
-      // broker + per-run origin as one MintingAuthority.
-      executeDag: (async <I, O>(d: unknown, input: I, ctx: NodeContext, origin: InvocationOrigin) =>
-        runDag<I, O>(d as never, input, ctx, {
-          minting: {
-            broker: refusingBroker,
-            origin,
-            meterLlm: (_capability, _binding, nodeId) => err({
-              kind: "validation",
-              nodeId,
-              message: "refusing broker unexpectedly delivered an LLM binding",
-            }),
-          },
-          suppressRoutingWarnings: true,
-        })) as unknown as RunDagDeps["executeDag"],
+      admitRunAuthority: async (_identity, admittedDag, _header, id) =>
+        ok(admittedFor(admittedDag, id, { kind: "agent", agentClientId: "minting-dag" as never, access })),
+      runAuthority: ownerOver(brokering, refusingBroker),
+      createContext: async (_registered, id, _signal, authority) => ({
+        ctx: makeNodeContext({ runId: id, dagId: "minting-dag" }),
+        authority,
+        meterMintedLlm: UNMETERED,
+      }),
+      // host.ts's executeDag itself: the real runDag minting through the bracket's handle.
+      executeDag: createDagExecutor(config.value),
       circuitConfig: { threshold: 1, windowMs: 60_000 },
     });
     const app = createTestApp(deps, makeReadyState(reg));

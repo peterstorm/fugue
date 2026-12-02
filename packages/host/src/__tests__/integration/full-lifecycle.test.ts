@@ -13,20 +13,21 @@
 
 import { describe, test, expect, afterEach } from "bun:test";
 import { createInMemorySpendLedger } from "../../adapters/spend-ledger-memory.js";
-import { ok, err, noopTracer, gitSha } from "@fuguejs/framework";
-import type { Result, DagId, DagDef, NodeContext, FrameworkError, RunOptions } from "@fuguejs/framework";
+import { ok, err, noopTracer, gitSha, createFetchNode, defineDagFromArray, DAG_INPUT } from "@fuguejs/framework";
+import type { DagId, DagDef } from "@fuguejs/framework";
 import { z } from "zod";
 import type { GitPort } from "../../ports.js";
 import type { ModuleLoaderPort, LoadResult, BulkLoadResult } from "../../ports.js";
 import type { SharedInfra, RedisPort } from "../../ports.js";
-import type { RedisConnectivityPort } from "../../lifecycle/startup.js";
-import type { SyncLogger } from "../../sync/sync-loop.js";
+import type { RedisConnectivityPort } from "../../ports.js";
 import type { HostConfig } from "../../domain/config.js";
 import { parseHostConfig } from "../../domain/config.js";
+import { formatHostError } from "../../domain/host-error.js";
 import type { HostInstance } from "../../host.js";
 import { createHost } from "../../host.js";
 import type { DagRegistration } from "../../domain/dag-registration.js";
-import { testLogger } from "../fixtures/host-boot-fakes.js";
+import type { IdentityTransports } from "../../domain/run-authority-contract.js";
+import { fakeRedis, testLogger } from "../fixtures/host-boot-fakes.js";
 
 // ── Test Helpers ───────────────────────────────────────────────────────────
 
@@ -37,8 +38,7 @@ import { testLogger } from "../fixtures/host-boot-fakes.js";
  * grows. `PORT: 0` (let Bun pick a free port) is below the schema's minimum,
  * so it is applied after parsing, together with each test's overrides.
  */
-const baseTestConfig = ((): HostConfig => {
-  const parsed = parseHostConfig({
+const BASE_ENV = {
     DAGS_REPO_URL: "https://github.com/test/dags.git",
     DAGS_REPO_BRANCH: "main",
     DAGS_POLL_INTERVAL_MS: "60000", // Long interval — we trigger manually
@@ -53,7 +53,10 @@ const baseTestConfig = ((): HostConfig => {
     LLM_PROVIDER: "anthropic",
     ANTHROPIC_API_KEY: "test-key",
     ADMIN_TOKEN: "test-admin-token-long-enough",
-  });
+} as const;
+
+const baseTestConfig = ((): HostConfig => {
+  const parsed = parseHostConfig(BASE_ENV);
   if (!parsed.ok) throw new Error(`bad test config: ${JSON.stringify(parsed.error)}`);
   return parsed.value;
 })();
@@ -97,6 +100,43 @@ const fakeLoadResult = (id: string): LoadResult => ({
   prompts: new Map(),
 });
 
+const MAIL_DAG = "mail-dag";
+const MAIL_AGENT = "fugue-agent-mail";
+
+/** A brokered host: the realm, the agent's Keycloak and Entra legs, and `msgraph:mail.send` granted to the mail DAG's agent. */
+const brokeredTestConfig = (issuer: string): HostConfig => {
+  const parsed = parseHostConfig({
+    ...BASE_ENV,
+    REALM_JWT_ISSUER: issuer,
+    KEYCLOAK_AGENT_CLIENT_CREDENTIALS: JSON.stringify({ [MAIL_AGENT]: { clientId: MAIL_AGENT, clientSecret: "realm-secret" } }),
+    AGENT_CLIENT_MAP: JSON.stringify({ [MAIL_DAG]: MAIL_AGENT }),
+    AGENT_CLIENT_SCOPES: JSON.stringify({ [MAIL_AGENT]: ["msgraph:mail.send"] }),
+    ENTRA_TENANT_ID: "0f8fad5b-d9cb-469f-a165-70867728950e",
+    ENTRA_AGENT_IDENTITIES: JSON.stringify({ [MAIL_AGENT]: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d" }),
+    ENTRA_IDENTITY_MODEL: "app-registration",
+  });
+  if (!parsed.ok) throw new Error(`bad brokered test config: ${JSON.stringify(parsed.error)}`);
+  return { ...parsed.value, PORT: 0 };
+};
+
+/** The mail DAG: one node requiring `msgraph:mail.send`, so its run mints before it executes. */
+const mailLoadResult = (): LoadResult => {
+  const send = createFetchNode({
+    id: "send" as never,
+    inputSchema: z.object({ input: z.string() }),
+    outputSchema: z.object({ sent: z.boolean() }),
+    requires: ["msgraph:mail.send"] as never,
+    fetch: async () => ok({ sent: true }),
+  });
+  const dag = defineDagFromArray({ id: MAIL_DAG, nodes: [send], edges: [{ from: DAG_INPUT, to: "send" }], outputNodeId: "send" });
+  return {
+    id: MAIL_DAG as DagId,
+    registration: { ...fakeRegistration(MAIL_DAG), dag },
+    modulePath: `/tmp/test-dags/dags/team/${MAIL_DAG}/dag.ts`,
+    prompts: new Map(),
+  };
+};
+
 const createFakeGitPort = (opts?: { failPull?: boolean; shas?: string[] }): GitPort => {
   let shaIndex = 0;
   const shas = opts?.shas ?? ["abc1234"];
@@ -132,55 +172,16 @@ const createFakeModuleLoader = (dags: LoadResult[]): ModuleLoaderPort => ({
   }),
 });
 
-const createFakeRedis = (opts?: { failPing?: boolean }): { port: RedisConnectivityPort; redis: RedisPort } => {
-  const store = new Map<string, string>();
-  const sets = new Map<string, Set<string>>();
-
-  return {
-    port: {
-      ping: async () => {
-        if (opts?.failPing) {
-          return err({ kind: "redis-unavailable" as const, operation: "PING" });
-        }
-        return ok(undefined);
-      },
-    },
-    redis: {
-      get: async (key) => ok(store.get(key) ?? null),
-      set: async (key, value) => { store.set(key, value); return ok("OK" as string | null); },
-      del: async (key) => { const had = store.has(key) ? 1 : 0; store.delete(key); return ok(had); },
-      keys: async (pattern) => {
-        const prefix = pattern.replace(/\*$/, "");
-        const matched = [...store.keys()].filter(k => k.startsWith(prefix));
-        return ok(matched);
-      },
-      scan: async (pattern, _cursor = "0") => {
-        const prefix = pattern.replace(/\*$/, "");
-        const matched = [...store.keys()].filter(k => k.startsWith(prefix));
-        return ok({ cursor: "0", keys: matched });
-      },
-      setNx: async (key, value) => {
-        if (store.has(key)) return ok(false);
-        store.set(key, value);
-        return ok(true);
-      },
-      sAdd: async (key, member) => {
-        const set = sets.get(key) ?? new Set<string>();
-        const had = set.has(member);
-        set.add(member);
-        sets.set(key, set);
-        return ok(had ? 0 : 1);
-      },
-      sRem: async (key, member) => {
-        const set = sets.get(key);
-        if (!set || !set.has(member)) return ok(0);
-        set.delete(member);
-        return ok(1);
-      },
-      sMembers: async (key) => ok(Array.from(sets.get(key) ?? [])),
-    },
-  };
-};
+/**
+ * The shared boot fake Redis (it carries the guarded transactions the HITL
+ * Redis port requires at boot), with a PING that fails on demand.
+ */
+const createFakeRedis = (opts?: { failPing?: boolean }): { port: RedisConnectivityPort; redis: RedisPort } => ({
+  port: {
+    ping: async () => (opts?.failPing ? err({ kind: "redis-unavailable" as const, operation: "PING" }) : ok(undefined)),
+  },
+  redis: fakeRedis().redis,
+});
 
 const createFakeSharedInfra = (
   redis: RedisPort,
@@ -188,6 +189,7 @@ const createFakeSharedInfra = (
 ): SharedInfra => ({
   spendLedger: createInMemorySpendLedger(),
   llm: { chat: async () => ({ content: "", usage: { inputTokens: 0, outputTokens: 0 } }) } as any,
+  llmPricingModel: { kind: "request" },
   redis,
   tracer: noopTracer,
   contentFilter: null,
@@ -286,21 +288,10 @@ describe("Full Host Lifecycle", () => {
 
   test("NFR-012: Redis liveness probe degrades the host on PING failure and recovers it", async () => {
     let alive = true;
-    const store = new Map<string, string>();
     const redisPort: RedisConnectivityPort = {
       ping: async () => (alive ? ok(undefined) : err({ kind: "redis-unavailable" as const, operation: "PING" })),
     };
-    const redis: RedisPort = {
-      get: async (k) => ok(store.get(k) ?? null),
-      set: async (k, v) => { store.set(k, v); return ok("OK" as string | null); },
-      del: async (k) => { const had = store.has(k) ? 1 : 0; store.delete(k); return ok(had); },
-      keys: async () => ok([]),
-      scan: async () => ok({ cursor: "0", keys: [] }),
-      setNx: async (k, v) => { if (store.has(k)) return ok(false); store.set(k, v); return ok(true); },
-      sAdd: async () => ok(1),
-      sRem: async () => ok(1),
-      sMembers: async () => ok([]),
-    };
+    const redis = fakeRedis().redis;
     const logger = testLogger();
 
     // Literal config bypasses schema min — use a fast probe interval for the test.
@@ -421,14 +412,14 @@ describe("Full Host Lifecycle", () => {
 
     let loadCallCount = 0;
     const loader: ModuleLoaderPort = {
-      loadDagModule: async (path, sha) => {
+      loadDagModule: async (path, _sha) => {
         const dag = updatedDags.find((d) => d.modulePath === path);
         if (!dag) return err({ kind: "import-failed", path, message: "not found" });
         return ok(dag);
       },
       discoverDagPaths: async () =>
         ok((loadCallCount === 0 ? initialDags : updatedDags).map((d) => d.modulePath)),
-      loadAll: async (_root, sha): Promise<BulkLoadResult> => {
+      loadAll: async (_root, _sha): Promise<BulkLoadResult> => {
         const dags = loadCallCount === 0 ? initialDags : updatedDags;
         loadCallCount++;
         return { loaded: dags, errors: [] };
@@ -750,8 +741,8 @@ describe("Full Host Lifecycle", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.kind).toBe("internal-invariant-violated");
-      expect(result.error.message).toContain("queue");
-      expect(result.error.message).toContain("refused to connect");
+      expect(formatHostError(result.error)).toContain("queue");
+      expect(formatHostError(result.error)).toContain("refused to connect");
     }
 
     // The failing handle itself is closed first (its adapter may hold
@@ -779,9 +770,9 @@ describe("Full Host Lifecycle", () => {
 
     expect(result.ok).toBe(false);
     if (!result.ok && result.error.kind === "internal-invariant-violated") {
-      expect(result.error.message).toContain("queue refused to connect");
-      expect(result.error.message).toContain("queue refused to close");
-      expect(result.error.message).toContain("db refused to close");
+      expect(formatHostError(result.error)).toContain("queue refused to connect");
+      expect(formatHostError(result.error)).toContain("queue refused to close");
+      expect(formatHostError(result.error)).toContain("db refused to close");
       expect(result.error.context.cleanupFailures).toEqual([
         "Capability 'queue' failed to close during failed capability connect: queue refused to close",
         "Capability 'db' failed to close during failed capability connect: db refused to close",
@@ -854,7 +845,7 @@ describe("Full Host Lifecycle", () => {
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.error.kind).toBe("internal-invariant-violated");
-        expect(result.error.message).toContain("bind HTTP server");
+        expect(formatHostError(result.error)).toContain("bind HTTP server");
       }
 
       // Capabilities connected during boot must be closed (reverse order) so an
@@ -885,9 +876,9 @@ describe("Full Host Lifecycle", () => {
 
       expect(result.ok).toBe(false);
       if (!result.ok && result.error.kind === "internal-invariant-violated") {
-        expect(result.error.message).toContain("bind HTTP server");
-        expect(result.error.message).toContain("db refused to close");
-        expect(result.error.message).toContain("infrastructure refused to close");
+        expect(formatHostError(result.error)).toContain("bind HTTP server");
+        expect(formatHostError(result.error)).toContain("db refused to close");
+        expect(formatHostError(result.error)).toContain("infrastructure refused to close");
         expect(result.error.context.cleanupFailures).toEqual([
           "Capability 'db' failed to close during boot abort after server bind failure: db refused to close",
           "Infrastructure cleanup failed during boot abort after server bind failure — resources may be leaked: infrastructure refused to close",
@@ -919,7 +910,7 @@ describe("Full Host Lifecycle", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.kind).toBe("internal-invariant-violated");
-      expect(result.error.message).toContain("cycle");
+      expect(formatHostError(result.error)).toContain("cycle");
     }
     // Nothing connected — the sort failed before connectAll.
     expect(events).toEqual([]);
@@ -956,53 +947,53 @@ describe("Full Host Lifecycle", () => {
     expect(host.getState().phase).toBe("stopped");
   });
 
-  // ── Injected capability broker (round-13 A16) ──────────────────────────────
-  // `HostDeps.capabilityBroker` overrides boot-time selection. Every lifecycle
-  // test exercised only the default path, so nothing proved the override is
-  // honoured — or, more sharply, that boot-time selection is SKIPPED when one is
-  // injected. A regression that ignored the field would silently fall back to
-  // the config-selected broker (here: none at all).
-  test("T8: an injected capabilityBroker overrides boot-time selection", async () => {
+  // ── Injected identity transports ───────────────────────────────────────────
+  // `HostDeps.identityTransports` is the one identity seam createHost composes
+  // the run-authority wiring over. A regression that ignored the field would
+  // silently fall back to the global fetch: a brokered run's mint would leave
+  // the process instead of reaching the injected transport.
+  test("T8: an injected identityTransports is the run-authority wiring's identity edge, and boot makes no identity egress", async () => {
     const { port, redis } = createFakeRedis();
-    const mintCalls: string[] = [];
-    const injected = {
-      mintFor: async (invocation: { readonly nodeId: string }) => {
-        mintCalls.push(String(invocation.nodeId));
-        return ok({});
-      },
-      // A broker that claims a capability the static config could never supply:
-      // if selection were consulted instead, no broker would exist at all.
-      provides: (capability: string) => capability === "injected:probe",
+    const calls: string[] = [];
+    const refuse = { status: 400, json: { error: "invalid_client" } };
+    const identityTransports: IdentityTransports = {
+      realmToken: { post: async (url) => (calls.push(`realmToken ${url}`), refuse) },
+      entraToken: { post: async (url) => (calls.push(`entraToken ${url}`), refuse) },
+      entraJwks: async (url) => (calls.push(`entraJwks ${url}`), { status: 200, json: { keys: [] } }),
+      graph: { request: async (req) => (calls.push(`graph ${req.url}`), { status: 500, json: {} }) },
     };
+    const issuer = "https://kc.example.test/realms/fugue-platform";
+    const config = brokeredTestConfig(issuer);
 
     const result = await createHost({
-      config: testConfig(),
+      config,
       git: createFakeGitPort(),
-      loader: createFakeModuleLoader([fakeLoadResult("broker-override")]),
+      loader: createFakeModuleLoader([mailLoadResult()]),
       redis: port,
       sharedInfra: createFakeSharedInfra(redis),
       logger: testLogger(),
-      capabilityBroker: injected as never,
+      identityTransports,
     });
-
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     host = result.value;
     expect(host.getState().phase).toBe("ready");
+    expect(calls).toEqual([]);
 
-    // The host booted with a broker its configuration would not have selected:
-    // `REALM_JWT_ISSUER` is unset in `testConfig()`, so `selectCapabilityBroker`
-    // returns none. Reaching `ready` with the injected one in place is the
-    // observable difference between honouring the override and ignoring it.
-    expect(injected.provides("injected:probe")).toBe(true);
-    expect(mintCalls).toEqual([]);
+    const res = await fetch(`http://localhost:${host.server!.port}/dags/${MAIL_DAG}/run`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${config.ADMIN_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ input: "go" }),
+    });
+    expect(res.status).not.toBe(200);
+    expect(calls[0]).toBe(`realmToken ${issuer}/protocol/openid-connect/token`);
   });
 
-  test("T8: omitting capabilityBroker still boots on the default selection path", async () => {
+  test("T8: omitting identityTransports still boots on the production fetch transports", async () => {
     const { port, redis } = createFakeRedis();
 
     const result = await createHost({
-      config: testConfig(),
+      config: brokeredTestConfig("https://kc.example.test/realms/fugue-platform"),
       git: createFakeGitPort(),
       loader: createFakeModuleLoader([fakeLoadResult("broker-default")]),
       redis: port,

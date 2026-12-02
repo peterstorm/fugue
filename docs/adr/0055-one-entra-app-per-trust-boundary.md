@@ -4,7 +4,16 @@
 
 ## Status
 
-Accepted
+Superseded by [ADR 0093 — per-agent Entra identity](0093-per-agent-entra-identity.md) (2026-12-02). Accepted until then.
+
+> **Successor pointer.** The decision below no longer describes the system. It is the historical record. Its wording is unchanged; the only edit is that identifiers which no longer exist in the code (deleted files, functions and constants) lost their code formatting, so they no longer read as live references. [ADR 0093](0093-per-agent-entra-identity.md) replaces it:
+>
+> - **One Entra identity per agent client, not one shared app.** The `fugue-agents` app, its union of application permissions and the `ENTRA_CLIENT_ID` key are removed. A host that still sets `ENTRA_CLIENT_ID` refuses boot with a migration hint. Each agent client maps to its own Entra identity in `ENTRA_AGENT_IDENTITIES`, under one of two models chosen by `ENTRA_IDENTITY_MODEL`, which has no default. Under `agent-id`, each agent is an agent identity under one blueprint per host deployment (`packages/host/src/adapters/entra-agent-id-authority.ts`). Under `app-registration`, each agent is its own app registration with exactly one federated credential (`packages/host/src/adapters/entra-app-registration-authority.ts`).
+> - **The blast-radius unit is still one host deployment.** The app boundary no longer sits there. Under `agent-id` the blueprint is per deployment. Under `app-registration` each agent's app additionally confines its own assertion.
+> - **The WIF hop described below is gone.** packages/host/src/adapters/entra-wif.ts was deleted. The realm assertion is minted by `packages/host/src/adapters/realm-assertion-mint-http.ts` with `scope="entra-exchange <capability>"` and inspected before any Entra egress ([ADR 0098](0098-every-realm-mint-requests-entra-exchange-capability-and-the-assertion-is-inspected-before-entra-egress.md)).
+> - **Per-resource scoping carries over, per agent identity.** `Sites.Selected` grants, Exchange RBAC for Applications and Dataverse application users now apply to each agent identity's service principal. Zero secrets and zero certificates remains a hard invariant.
+>
+> The current procedure is `docs/runbooks/entra-fugue-agents-provisioning.md`.
 
 ## Context
 
@@ -99,7 +108,7 @@ the deployed host process, not the agent.**
 - **Per-agent least privilege is enforced *before* the Entra hop.** Each agent's
   authority is its assigned Keycloak optional client scope (`msgraph:mail.send`,
   `msgraph:sites.read`, `dynamics:read`; AD-5, FR-301). The broker
-  (`packages/host/src/adapters/keycloak-broker.ts`) requests exactly the scopes a
+  (packages/host/src/adapters/keycloak-broker.ts) requests exactly the scopes a
   node's `requires` names; an unassigned scope fails the token request at the
   Keycloak hop and the broker never reaches Entra (fail-closed, zero Entra
   egress). The union at Entra is never the *grant* surface — Keycloak is.
@@ -112,13 +121,13 @@ the deployed host process, not the agent.**
   Dataverse application-user security role. Both **coverage** and **denial** of
   these are mandatory acceptance gates.
 
-- **WIF presents the assertion to *this* app.** `packages/host/src/adapters/entra-wif.ts`
+- **WIF presents the assertion to *this* app.** packages/host/src/adapters/entra-wif.ts
   performs the exchange: it posts the Keycloak SA token as `client_assertion`
   (`client_assertion_type` = the jwt-bearer URN) in a `client_credentials` request
   to `https://login.microsoftonline.com/<tenantId>/oauth2/v2.0/token`, with
   `client_id` = the `fugue-agents` app id and `scope` = the downstream resource's
   `.default`. The assertion's own `aud` is pinned to
-  `api://AzureADTokenExchange` (`AZURE_AD_TOKEN_EXCHANGE_AUDIENCE`) by the
+  `api://AzureADTokenExchange` (AZURE_AD_TOKEN_EXCHANGE_AUDIENCE) by the
   `entra-exchange` Keycloak scope, so it is usable only at Entra's token-exchange
   endpoint and cannot be replayed against internal services. There is **no stored
   secret or certificate** on `fugue-agents` (SC-011) — WIF is the only credential.

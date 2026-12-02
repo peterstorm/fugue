@@ -600,6 +600,59 @@ describe("createRedisConnectivity — data port", () => {
     expect(expired.calls.some((call) => call.m === "multi")).toBe(false);
   });
 
+  it("setAllIfValues stages every write, each with its own expiry, in one MULTI under the guards, or none", async () => {
+    const writes = [
+      { key: "record", value: "reauthorized", opts: { expiresInSec: 604_800 } },
+      { key: "custody", value: "sealed", opts: { expiresInSec: 3_600 } },
+    ] as const;
+    const matching = new FakeRedis();
+    matching.seed("record", "awaiting");
+    const written = await (await wire(matching)).bundle.redis.setAllIfValues?.([{ key: "record", expectedValue: "awaiting" }], writes);
+
+    expect(written && isOk(written) && written.value).toBe(true);
+    expect(await matching.get("record")).toBe("reauthorized");
+    expect(await matching.get("custody")).toBe("sealed");
+    expect(matching.calls.find((call) => call.m === "watch")?.args).toEqual(["record"]);
+    expect(matching.calls.filter((call) => call.m === "multi")).toHaveLength(1);
+    expect(matching.calls.filter((call) => call.m === "multi.set").map((call) => call.args)).toEqual([
+      ["record", "reauthorized", "EX", 604_800],
+      ["custody", "sealed", "EX", 3_600],
+    ]);
+
+    // A record changed since its read: nothing staged, nothing written.
+    const changed = new FakeRedis();
+    changed.seed("record", "a concurrent winner's bytes");
+    const refused = await (await wire(changed)).bundle.redis.setAllIfValues?.([{ key: "record", expectedValue: "awaiting" }], writes);
+    expect(refused && isOk(refused) && refused.value).toBe(false);
+    expect(changed.calls.some((call) => call.m === "multi")).toBe(false);
+    expect(await changed.get("custody")).toBeNull();
+
+    // An evicted record fails the same guard.
+    const evicted = new FakeRedis();
+    const gone = await (await wire(evicted)).bundle.redis.setAllIfValues?.([{ key: "record", expectedValue: "awaiting" }], writes);
+    expect(gone && isOk(gone) && gone.value).toBe(false);
+    expect(await evicted.get("custody")).toBeNull();
+
+    // A key touched between WATCH and EXEC: the transaction is retried, never half-applied.
+    const raced = new FakeRedis({ execNullOnce: true });
+    raced.seed("record", "awaiting");
+    const retried = await (await wire(raced)).bundle.redis.setAllIfValues?.([{ key: "record", expectedValue: "awaiting" }], writes);
+    expect(retried && isOk(retried) && retried.value).toBe(true);
+    expect(raced.calls.filter((call) => call.m === "multi.exec")).toHaveLength(2);
+  });
+
+  it("setAllIfValues answers a client failure as Err(redis-unavailable), never a rejection", async () => {
+    const fake = new FakeRedis({ throwOn: ["watch"] });
+    const result = await (await wire(fake)).bundle.redis.setAllIfValues?.(
+      [{ key: "record", expectedValue: "awaiting" }],
+      [{ key: "custody", value: "sealed", opts: { expiresInSec: 60 } }],
+    );
+    expect(result !== undefined && isErr(result)).toBe(true);
+    if (result !== undefined && isErr(result) && result.error.kind === "redis-unavailable") {
+      expect(result.error.operation).toContain("SET-ALL-IF-VALUES");
+    }
+  });
+
   it("setNxIfPresent distinguishes missing guards, creation, existing targets, and WATCH retries", async () => {
     const missing = new FakeRedis();
     const missingResult = await (await wire(missing)).bundle.redis.setNxIfPresent?.(

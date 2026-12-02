@@ -5,27 +5,38 @@
  * drives the RESUMABLE kernel entry (`runResumableDagJob`) over a durable,
  * run-store-backed `jobLike` so a run can park and resume.
  *
+ * INV-6 sibling: each slice runs inside exactly one
+ * `runAuthority.withRecordedAuthority` over the record's bound authority. The
+ * lifecycle checks that authority against the host as it is now first (AD-12):
+ * an `authority-changed` answer settles the run `failed`
+ * (`authority-unavailable{authority-changed}`) before any context is built or
+ * node runs. Otherwise the slice mints only through `mintingAuthorityOf` the
+ * bracket's run; this executor builds no handle.
+ *
  * `run` never throws: a framework run-failure (including an abort/timeout of an
  * execution slice or a DAG removed after durable acceptance) is mapped onto the
  * `failed` outcome. A post-transition checkpoint failure also fails the run
  * closed: retrying from the prior checkpoint could replay already-completed
- * side effects or a consumed human decision. A CONTEXT-BUILD fault (host wiring: invalid tenant team, FR-040 unmapped agent
- * client) is logged at `error` with the actual message and settles as the
+ * side effects or a consumed human decision. A CONTEXT-BUILD fault (host wiring:
+ * an invalid tenant team) is logged at `error` with the actual message and settles as the
  * `failed` outcome — NOT `err` — so the recorded `FrameworkError` keeps the
  * factory's descriptive message (the service's `err`→run-failure mapping would
  * drop it).
  */
 
-import { asNonEmptyString, runResumableDagJob, ok, err, EXECUTOR_NODE_ID, asFrameworkError, safeErrorMessage } from "@fuguejs/framework";
+import { match } from "ts-pattern";
+import { asNonEmptyString, authorityChangedError, runResumableDagJob, ok, err, EXECUTOR_NODE_ID, asFrameworkError, safeErrorMessage } from "@fuguejs/framework";
 import type {
   Result,
   FrameworkError,
-  CapabilityBroker,
   JobLike,
   FanConcurrencyCap,
   RunOptions,
   DagPhase,
   DagMachineContextPersisted,
+  AuthorityChangedCapability,
+  AuthorityUnavailableCause,
+  ParkOn,
 } from "@fuguejs/framework";
 import { compileDagToMachine, persistDagContext } from "@fuguejs/framework/advanced";
 import type { WorkerJobOutcome } from "@fuguejs/framework/advanced";
@@ -36,9 +47,13 @@ import type { SharedInfra, LogPort } from "../../ports.js";
 import type { RegisteredDag } from "../../domain/registry.js";
 import { createNodeContextForDag } from "../../adapters/node-context-factory.js";
 import type { AgentClientMap } from "../../domain/auth.js";
+import { agentClientIdForDag } from "../../domain/auth.js";
+import type { RunAuthorityLifecycle } from "../../domain/delegated-custody-contract.js";
+import { requirementsOf } from "../../domain/run-authority.js";
+import type { AuthorityChange, AuthorityChanged } from "../../domain/run-authority-contract.js";
+import { mintingAuthorityOf } from "../../adapters/run-authority-lifecycle.js";
 import type { TenantId } from "../../domain/tenant.js";
 import type { RunExecutorPort, RunExecOutcome, RunExecutionRequest, RunExecutionJob } from "../ports.js";
-import { toExecIdentity } from "../identity.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import { settleBeforeDeadline } from "../../domain/settle-before-deadline.js";
 import type { DeadlineDiagnostics } from "../../domain/settle-before-deadline.js";
@@ -68,13 +83,17 @@ interface RunExecutorDeps {
   readonly sharedInfra: SharedInfra;
   /** Look up the currently-registered DAG (registry changes on git sync). */
   readonly getRegisteredDag: (dagId: string) => RegisteredDag | undefined;
-  /** Boot-selected per-node minting broker (undefined when no realm is configured). */
-  readonly broker?: CapabilityBroker;
   /**
-   * DAG-id → REAL Keycloak agent-client-id map (`AGENT_CLIENT_MAP`, FR-040),
-   * threaded into `createNodeContextForDag` so a resumed HITL run resolves the
-   * SAME agent client the initiating request would have. An unmapped DAG id
-   * fails closed (the slice fails) — parity with the synchronous run path.
+   * The run-authority lifecycle's slice bracket (INV-6 sibling): each slice
+   * runs inside one `withRecordedAuthority` over the record's bound authority,
+   * which checks it against the host as it is now (AD-12) and builds the
+   * slice's one minting handle. This executor builds none.
+   */
+  readonly runAuthority: Pick<RunAuthorityLifecycle, "withRecordedAuthority">;
+  /**
+   * DAG-id → agent-client-id map (`AGENT_CLIENT_MAP`, FR-040). Read only to
+   * name the agent client of an `authority-changed` failure for a run admitted
+   * unbrokered, which carries none of its own (see `driftedAgentOf`).
    */
   readonly agentClientMap?: AgentClientMap;
   /**
@@ -111,8 +130,8 @@ type SliceAttribution = Pick<RunExecutionRequest, "runId" | "dagId">;
 /**
  * `setup` = execution-fence/context build (host wiring), `execution` = the
  * kernel slice. Both settle as the `failed` outcome, but a setup fault is a
- * PERMANENT host-wiring condition (invalid tenant team, FR-040 unmapped agent
- * client) — not an in-DAG node crash — so the two phases log as different
+ * PERMANENT host-wiring condition (an invalid tenant team) — not an in-DAG
+ * node crash — so the two phases log as different
  * events, at ERROR with the actual message: neither may be a silent,
  * detail-less warn.
  */
@@ -215,9 +234,30 @@ const openSliceFence = (leaseSignal: AbortSignal): SliceFence => {
 };
 
 /**
- * The kernel options of one slice; human-gate hooks stay behind the fence.
+ * The one failure a HITL run parks on (AD-13): an agent's delegated
+ * credential needs its initiator's re-authorization (Entra refused it, or its
+ * custody expired or is absent). `scope` is the capability that needed it.
+ */
+export type ReauthorizationRequiredError = {
+  readonly kind: "authority-unavailable";
+  readonly agentClientId: string;
+  readonly scope: string;
+  readonly cause: Extract<AuthorityUnavailableCause, { readonly kind: "reauthorization-required" }>;
+};
+
+/**
+ * The slice's park guard: only `authority-unavailable{reauthorization-required}`
+ * parks. Every other failure, an application failure or another authority
+ * cause included, settles the run as it always did (AS-007, AS-008).
+ */
+export const isReauthorizationRequired: ParkOn<ReauthorizationRequiredError> = (error): error is ReauthorizationRequiredError =>
+  error.kind === "authority-unavailable" && error.cause.kind === "reauthorization-required";
+
+/**
+ * The kernel options of one slice; human-gate hooks stay behind the fence,
+ * and a node failing for re-authorization parks the run (`parkOn`).
  * Exported so a unit test can assert the operator fan cap is forwarded. The
- * cap is a REQUIRED argument, mirroring `syncRunOptions` (host.ts): neither
+ * cap is a REQUIRED argument, mirroring `syncRunOptions` (adapters/run-composition.ts): neither
  * run path can build kernel options without the operator's setting.
  */
 export const sliceRunOptions = (
@@ -226,8 +266,9 @@ export const sliceRunOptions = (
   job: SliceJob,
   fence: SliceFence,
   minting: RunOptions["minting"],
-): RunOptions => ({
+): RunOptions<ReauthorizationRequiredError> => ({
   jobLike: job,
+  parkOn: isReauthorizationRequired,
   // Operator fan cap (FR-030, FR-034): one host-wide value, branded by the
   // host config parse and applied to EVERY run — never a per-run API.
   fanConcurrencyCap: operatorFanCap,
@@ -242,7 +283,46 @@ export const sliceRunOptions = (
   ...(minting !== undefined ? { minting } : {}),
 });
 
-/** Build the slice's NodeContext (setup), then run the resumable kernel (execution). */
+/**
+ * The agent client an `authority-changed` failure names: the run's own for a
+ * brokered authority. A run admitted unbrokered acted as no agent client, so
+ * the failure names the DAG's agent client on this host, the one a brokered
+ * admission of the DAG would act as; empty when the DAG is unmapped.
+ */
+const driftedAgentOf = (deps: RunExecutorDeps, req: RunExecutionRequest): string =>
+  req.authority.authority.kind === "unbrokered"
+    ? (agentClientIdForDag(deps.agentClientMap ?? {}, req.dagId) ?? "")
+    : req.authority.authority.agentClientId;
+
+/**
+ * A change as the run's failure names it: the capability and the change only.
+ * A resource-changed change's resources (IN-22) stay in the domain value; the
+ * persisted authority-unavailable cause re-establishes exactly these two fields.
+ */
+const failureChangeOf = ({ capability, change }: AuthorityChange): AuthorityChangedCapability => ({ capability, change });
+
+/** A drifted authority (AD-12), as the run's terminal failure: no node ran and no handle was built. */
+const authorityChangedOutcome = (deps: RunExecutorDeps, req: RunExecutionRequest, changed: AuthorityChanged): RunExecOutcome => {
+  const [first, ...rest] = changed.changes;
+  const error = authorityChangedError(driftedAgentOf(deps, req), [failureChangeOf(first), ...rest.map(failureChangeOf)]);
+  logWithoutThrowing(deps.logger, "error", "hitl: run authority changed since admission — failing the run before any node", {
+    runId: req.runId,
+    dagId: req.dagId,
+    changes: changed.changes.map(({ capability, change }) => `${capability} (${change})`),
+  });
+  return { kind: "failed", error };
+};
+
+/** What one slice settled as: the kernel's outcome, or the drift check's refusal before any node ran. */
+type SliceSettlement =
+  | { readonly kind: "ran"; readonly outcome: WorkerJobOutcome<unknown, ReauthorizationRequiredError> }
+  | { readonly kind: "authority-changed"; readonly changed: AuthorityChanged };
+
+/**
+ * Inside the slice's one `withRecordedAuthority`: build the slice's NodeContext
+ * under the bracket's authority (setup), then run the resumable kernel
+ * (execution) minting only through `mintingAuthorityOf` the bracket's run.
+ */
 const executeSlice = async (
   deps: RunExecutorDeps,
   registered: RegisteredDag,
@@ -250,52 +330,33 @@ const executeSlice = async (
   job: SliceJob,
   fence: SliceFence,
   markExecuting: () => void,
-): Promise<WorkerJobOutcome<unknown>> => {
-  const { broker } = deps;
-  const { ctx, origin, meterMintedLlm } = await createNodeContextForDag(
-    deps.sharedInfra,
-    registered,
-    req.runId,
-    fence.signal,
-    toExecIdentity(req.identity),
-    {
-      // `?? {}` would be dead: an absent field takes the factory's own
-      // documented default of the empty map.
-      agentClientMap: deps.agentClientMap,
-      mintingActive: broker !== undefined,
-      // `bindSubjectToken` is intentionally ABSENT on the resume path. A
-      // user run's verified `subject_token` is bound at INITIATION (the
-      // sync path); across a HITL park/resume it is not re-presented, so
-      // a user-path capability mint fails closed (no proof) rather than
-      // reusing a stale token — correct, not a leak. Named fields let
-      // this be an omission rather than a positional `undefined` a
-      // reader has to count arguments to identify.
+): Promise<SliceSettlement> => {
+  const settled = await deps.runAuthority.withRecordedAuthority(req.authority, requirementsOf(registered.dag), async (run) => {
+    const { ctx, meterMintedLlm } = await createNodeContextForDag(deps.sharedInfra, registered, req.runId, fence.signal, run.authority, {
       routedTenant: deps.tenant,
       resumableRunTtlSec: deps.runRetentionTtlSec,
-    },
-  );
-  markExecuting();
-  const minting = broker !== undefined && origin !== undefined
-    ? { broker, origin, meterLlm: meterMintedLlm }
-    : undefined;
-  return runResumableDagJob<unknown, unknown>(
-    registered.dag,
-    req.input,
-    ctx,
-    sliceRunOptions(deps.fanConcurrencyCap, req, job, fence, minting),
-  );
+    });
+    markExecuting();
+    return runResumableDagJob<unknown, unknown, ReauthorizationRequiredError>(
+      registered.dag,
+      req.input,
+      ctx,
+      sliceRunOptions(deps.fanConcurrencyCap, req, job, fence, mintingAuthorityOf(run, meterMintedLlm)),
+    );
+  });
+  return settled.ok ? { kind: "ran", outcome: settled.value } : { kind: "authority-changed", changed: settled.error };
 };
 
 /** A slice that settles after its deadline is reported, never reinstated. */
 const lateSliceDiagnostics = (
   logger: LogPort | undefined,
   attribution: SliceAttribution,
-): DeadlineDiagnostics<WorkerJobOutcome<unknown>> => ({
-  onLateFulfillment: (outcome) => logWithoutThrowing(
+): DeadlineDiagnostics<SliceSettlement> => ({
+  onLateFulfillment: (settlement) => logWithoutThrowing(
     logger,
     "error",
     "hitl: run slice settled after its deadline",
-    { ...attribution, outcome: outcome.kind },
+    { ...attribution, outcome: settlement.kind === "ran" ? settlement.outcome.kind : settlement.kind },
   ),
   onLateRejection: (error) => logWithoutThrowing(
     logger,
@@ -324,17 +385,33 @@ const sliceTimedOut = (
   return { kind: "failed", error };
 };
 
-/** Throws on an empty review prompt; the caller's failure boundary settles it. */
-const toSettledOutcome = (outcome: WorkerJobOutcome<unknown>): RunExecOutcome => {
-  if (outcome.kind === "suspended") {
-    const prompt = asNonEmptyString(outcome.prompt);
-    if (prompt === undefined) {
-      throw new Error(`run suspended at '${outcome.nodeId}' with an empty review prompt`);
-    }
-    return { kind: "suspended", nodeId: outcome.nodeId, prompt };
-  }
-  return { kind: "completed", output: outcome.output };
-};
+/**
+ * The service's outcome for a settled slice. Throws on an empty review prompt;
+ * the caller's failure boundary settles it. A `parked` outcome (the framework
+ * park seam, LC-3) is a node that failed for its delegated credential needing
+ * the initiator's re-authorization (`isReauthorizationRequired`, the slice's
+ * `parkOn`): it settles `awaiting-reauthorization` at that node, naming the
+ * capability (the failure's scope) and why (AD-13). Exported so a unit test
+ * pins every arm.
+ */
+export const toSettledOutcome = (outcome: WorkerJobOutcome<unknown, ReauthorizationRequiredError>): RunExecOutcome =>
+  match(outcome)
+    .returnType<RunExecOutcome>()
+    .with({ kind: "completed" }, ({ output }) => ({ kind: "completed", output }))
+    .with({ kind: "suspended" }, ({ nodeId, prompt: raw }) => {
+      const prompt = asNonEmptyString(raw);
+      if (prompt === undefined) {
+        throw new Error(`run suspended at '${nodeId}' with an empty review prompt`);
+      }
+      return { kind: "suspended", nodeId, prompt };
+    })
+    .with({ kind: "parked" }, ({ nodeId, error }) => ({
+      kind: "awaiting-reauthorization",
+      nodeId,
+      capability: error.scope,
+      reason: error.cause.reason,
+    }))
+    .exhaustive();
 
 /**
  * A failed slice whose durable checkpoint write also failed (or whose
@@ -436,7 +513,10 @@ const runSlice = async (
       lateSliceDiagnostics(logger, attribution),
     );
     if (completion.kind === "timed-out") return ok(sliceTimedOut(timeoutMs, logger, attribution));
-    return ok(toSettledOutcome(completion.value));
+    const settlement = completion.value;
+    return ok(
+      settlement.kind === "ran" ? toSettledOutcome(settlement.outcome) : authorityChangedOutcome(deps, req, settlement.changed),
+    );
   } catch (e) {
     return ok(settleSliceFailure(e, req.job, phase, logger, attribution));
   } finally {

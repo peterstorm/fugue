@@ -42,6 +42,19 @@ const disposeWorkers = async (workers: readonly ReturnType<typeof spawnWorker>[]
   await redis.quit();
 };
 
+describe("mapped host process-kill/resume — the worker harness", () => {
+  it("refuses to run without REDIS_URL: the worker exits before any barrier or outcome, never on a substitute store", async () => {
+    const { REDIS_URL: _unset, ...withoutRedis } = process.env;
+    const messages: unknown[] = [];
+    const worker = Bun.spawn(
+      [process.execPath, new URL("../fixtures/mapped-resume-worker.ts", import.meta.url).pathname, "harness-tenant", "harness-run", "resume", "finish"],
+      { env: withoutRedis, stdout: "ignore", stderr: "ignore", ipc: (message) => void messages.push(message) },
+    );
+    expect(await worker.exited).not.toBe(0);
+    expect(messages).toEqual([]);
+  });
+});
+
 describe.skipIf(!redisUrl)("mapped host process-kill/resume — real Redis + createRunExecutor", () => {
   for (const scenario of ["resume", "changed", "same", "fan"] as const) {
     it(`${scenario}: only the current durable generation's completed prefix survives SIGKILL`, async () => {

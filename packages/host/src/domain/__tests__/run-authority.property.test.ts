@@ -37,11 +37,13 @@ import { redactSecret } from "../redacted-secret.js";
 import {
   accessOf,
   admitDelegatedPresentation,
+  agentMappingOf,
   bindAdmission,
   bindDelegatedPrincipal,
   boundAuthorityOf,
   checkAdmittedAuthority,
   delegatedBoundOf,
+  describeRunAuthority,
   executesAsOf,
   originOf,
   parseRunAccess,
@@ -544,6 +546,154 @@ describe("planRunAuthority (pass 1)", () => {
   });
 });
 
+// ── describeRunAuthority: pass 1's caller-independent half ───────────────────
+
+type BrokeredNow = Extract<RunAuthorityInput["brokering"], { readonly kind: "brokered" }>;
+
+/** A brokered scenario's input and the BrokeringNow it was built over. */
+const brokeredInputOf = (s: Scenario, token: RedactedSecret): { readonly input: RunAuthorityInput; readonly brokering: BrokeredNow } => {
+  const input = inputOf({ ...s, brokered: true }, token);
+  if (input.brokering.kind !== "brokered") throw new Error("a brokered scenario built an unbrokered host");
+  return { input, brokering: input.brokering };
+};
+
+/** The refusal a description names: its Err, or a delegating run's unready delegation; none for an admissible one. */
+const describedRefusalOf = (described: ReturnType<typeof describeRunAuthority>): PlanRefusal | undefined => {
+  if (!described.ok) return described.error;
+  const run = described.value;
+  return run.kind === "delegating" && run.delegation.kind !== "ready" ? run.delegation.refusal : undefined;
+};
+
+/** The refusals pass 1 decides from the DAG and the boot values alone, whoever calls. */
+const CALLER_INDEPENDENT: ReadonlySet<PlanRefusal["kind"]> = new Set(["capability-unknown", "agent-client-unmapped", "delegation-unconfigured"]);
+
+/** What the description must be, read off the scenario's raw facts in admission's order. */
+const expectedDescription = (s: Scenario): string => {
+  if (s.requirements.some(({ capability }) => classOf(s.raw, capability) === "unknown")) return "refused:capability-unknown";
+  if (s.agent === "unmapped") return "refused:agent-client-unmapped";
+  if (delegatedRequirementsOf(s).length === 0) return "app";
+  if (s.state !== "delegating") return "delegating:unconfigured";
+  return s.agent === "ghost" ? "delegating:agent-unmapped" : "delegating:ready";
+};
+
+const descriptionTag = (described: ReturnType<typeof describeRunAuthority>): string => {
+  if (!described.ok) return `refused:${described.error.kind}`;
+  const run = described.value;
+  return run.kind === "app" ? "app" : `delegating:${run.delegation.kind}`;
+};
+
+describe("describeRunAuthority (pass 1's decision order, before the caller)", () => {
+  test("its outcome follows admission's order: classify, the agent mapping, the access, the delegation leg, the audience", () => {
+    fc.assert(
+      fc.property(scenarioArb, (s) => {
+        const { input, brokering } = brokeredInputOf(s, redactSecret("t"));
+        expect(descriptionTag(describeRunAuthority(input, brokering))).toBe(expectedDescription(s));
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  test("a caller doing what the description says (a user, a token exactly when it delegates) is refused exactly its refusal, else admitted to the described access", () => {
+    fc.assert(
+      fc.property(scenarioArb, (s) => {
+        const token = redactSecret("compact.jwt.value");
+        const { input, brokering } = brokeredInputOf(s, token);
+        const described = describeRunAuthority(input, brokering);
+        const delegating = described.ok && described.value.kind === "delegating";
+        const compliant: RunAuthorityInput = { ...input, identity: USER, header: delegating ? { kind: "present", token } : { kind: "absent" } };
+        const admitted = planRunAuthority(compliant);
+        const refusal = describedRefusalOf(described);
+        if (refusal !== undefined) {
+          expect(admitted).toEqual({ ok: false, error: refusal });
+          return;
+        }
+        const step = must(admitted);
+        if (!described.ok) throw new Error("an Err description names its refusal");
+        expect(accessView(accessOfStep(step))).toEqual(accessView(described.value.access));
+        expect(step.kind).toBe(delegating ? "verify-delegated" : "decided");
+        if (step.kind === "verify-delegated" && described.value.kind === "delegating" && described.value.delegation.kind === "ready") {
+          expect(step.expect).toEqual(described.value.delegation.expect);
+        }
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  test("for every caller, a refusal admission decides from the DAG and the boot values alone is the description's refusal", () => {
+    fc.assert(
+      fc.property(scenarioArb, (s) => {
+        const { input, brokering } = brokeredInputOf(s, redactSecret("t"));
+        const described = describeRunAuthority(input, brokering);
+        const admitted = planRunAuthority(input);
+        if (!described.ok) expect(admitted).toEqual(described);
+        if (!admitted.ok && CALLER_INDEPENDENT.has(admitted.error.kind)) expect<PlanRefusal | undefined>(admitted.error).toEqual(describedRefusalOf(described));
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  test("the described requirements are the brokered ones in inventory order, each under its catalog scope; the delegation names the leg's tenant and scope and the owner's audience", () => {
+    fc.assert(
+      fc.property(scenarioArb, (s) => {
+        const { input, brokering } = brokeredInputOf(s, redactSecret("t"));
+        const described = describeRunAuthority(input, brokering);
+        if (!described.ok) return;
+        const run = described.value;
+        expect(run.agentClientId).toBe(s.agent === "ghost" ? GHOST : AGENT);
+        expect(run.brokered.map(({ nodeId: node, scope }) => [node, scope.name])).toEqual(
+          s.requirements.filter(({ capability }) => classOf(s.raw, capability) === "brokered").map(({ nodeId: node, capability }) => [node, capability]),
+        );
+        if (run.kind !== "delegating" || run.delegation.kind === "unconfigured") return;
+        expect([run.delegation.leg.directory.tenant, run.delegation.leg.delegation.scope]).toEqual([TENANT, SCOPE] as never);
+        if (run.delegation.kind === "ready") expect(run.delegation.expect.audience).toBe(audienceFor(s.model));
+      }),
+      { numRuns: 300 },
+    );
+  });
+});
+
+// ── agentMappingOf: the DAG's agent, as the manifest reads it ───────────────
+
+const DAG_NAME = fc.stringMatching(/^[a-z][a-z0-9-]{0,11}$/);
+const PROTOTYPE_NAMES = ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf"] as const;
+
+describe("agentMappingOf (AGENT_CLIENT_MAP read for one DAG)", () => {
+  test("a DAG with its own entry is mapped to exactly that agent client", () => {
+    fc.assert(
+      fc.property(fc.dictionary(DAG_NAME, DAG_NAME), DAG_NAME, DAG_NAME, (others, dag, client) => {
+        const map = { ...others, [dag]: client };
+        expect(agentMappingOf(map, dagId(dag))).toEqual({ kind: "mapped", agentClientId: client as AgentClientId });
+      }),
+      { numRuns: 300 },
+    );
+  });
+
+  test("a DAG without its own entry is unmapped, never defaulted to another DAG's agent or its own id", () => {
+    fc.assert(
+      fc.property(fc.dictionary(DAG_NAME, DAG_NAME), DAG_NAME, (entries, dag) => {
+        const { [dag]: _dropped, ...map } = entries;
+        expect(agentMappingOf(map, dagId(dag))).toEqual({ kind: "unmapped" });
+      }),
+      { numRuns: 300 },
+    );
+  });
+
+  test("an inherited Object.prototype name is unmapped, so no prototype member becomes an agent client", () => {
+    for (const name of PROTOTYPE_NAMES) expect(agentMappingOf({}, dagId(name))).toEqual({ kind: "unmapped" });
+  });
+
+  test("the mapping describeRunAuthority reads from it refuses an unmapped DAG agent-client-unmapped, app-only or delegating", () => {
+    fc.assert(
+      fc.property(scenarioArb, (s) => {
+        const { input, brokering } = brokeredInputOf(s, redactSecret("t"));
+        const map = s.agent === "unmapped" ? {} : { [DAG]: s.agent === "ghost" ? GHOST : AGENT };
+        expect(descriptionTag(describeRunAuthority({ ...input, agent: agentMappingOf(map, DAG) }, brokering))).toBe(expectedDescription(s));
+      }),
+      { numRuns: 300 },
+    );
+  });
+});
+
 // ── accessOf and unbrokeredAccessOf ──────────────────────────────────────────
 
 describe("accessOf and unbrokeredAccessOf", () => {
@@ -819,6 +969,40 @@ describe("parseRunAuthority", () => {
       }),
     );
   });
+
+  test("a persisted initiator whose realm subject is empty or not a string is corrupt, wherever the initiator sits", () => {
+    const userAuthorities = admittedArb.filter(
+      ({ authority }) =>
+        authority.kind === "user-app" || authority.kind === "user-delegated" || (authority.kind === "unbrokered" && authority.principal.kind === "user"),
+    );
+    const withRealmSub = (initiator: unknown, realmSub: unknown): WireRecord => ({ ...(initiator as WireRecord), realmSub });
+    fc.assert(
+      fc.property(userAuthorities, fc.constantFrom<unknown>("", 0, null, ["realm-user-1"]), ({ authority }, realmSub) => {
+        const wire = roundTrip(serializeRunAuthority(authority)) as WireRecord;
+        const principal = wire["principal"] as WireRecord | undefined;
+        const corrupted =
+          principal === undefined
+            ? { ...wire, initiator: withRealmSub(wire["initiator"], realmSub) }
+            : { ...wire, principal: { ...principal, initiator: withRealmSub(principal["initiator"], realmSub) } };
+        expect(parseRunAuthority(corrupted)).toEqual({ ok: false, error: "authority-corrupt" });
+      }),
+    );
+  });
+
+  test("an unbrokered user run's persisted initiator with a bad Entra id is corrupt", () => {
+    const userUnbrokered = admittedArb.filter(({ authority }) => authority.kind === "unbrokered" && authority.principal.kind === "user");
+    fc.assert(
+      fc.property(userUnbrokered, ({ authority }) => {
+        const wire = roundTrip(serializeRunAuthority(authority)) as WireRecord;
+        const principal = wire["principal"] as WireRecord;
+        const initiator = principal["initiator"] as WireRecord;
+        expect(parseRunAuthority({ ...wire, principal: { ...principal, initiator: { ...initiator, entra: { oid: USER_OID, tid: "not-a-guid" } } } })).toEqual({
+          ok: false,
+          error: "authority-corrupt",
+        });
+      }),
+    );
+  });
 });
 
 // ── Binding a run id ─────────────────────────────────────────────────────────
@@ -964,7 +1148,24 @@ describe("checkAdmittedAuthority (AD-12)", () => {
 
 // ── planReauthorization (AD-13) ──────────────────────────────────────────────
 
-type ReauthIdentity = "user" | "admin" | "team" | "user-other-oid" | "user-other-tid";
+/** Another realm user: the initiator's Entra principal, or another oid too; either way the realm subject decides. */
+type OtherRealmUser = "user-other-sub" | "user-other-sub-and-oid";
+type ReauthIdentity = "user" | "admin" | "team" | "user-other-oid" | "user-other-tid" | OtherRealmUser;
+
+const OTHER_SUB = "realm-user-2" as RealmSubject;
+
+const reauthIdentityOf = (choice: ReauthIdentity): RunAuthorityIdentity => {
+  if (choice === "user-other-sub") return { kind: "user", sub: OTHER_SUB, azp: "fugue-portal", entra: principal(USER_OID, TENANT) };
+  if (choice === "user-other-sub-and-oid") return { kind: "user", sub: OTHER_SUB, azp: "fugue-portal", entra: principal(OTHER_OID, TENANT) };
+  return identityOf(choice);
+};
+
+/** The field planReauthorization names for `choice`: identity for a non-user or another realm user, then oid, then tid. */
+const reauthMismatchOf = (choice: ReauthIdentity): "identity" | "oid" | "tid" | undefined => {
+  if (choice === "admin" || choice === "team" || choice === "user-other-sub" || choice === "user-other-sub-and-oid") return "identity";
+  if (choice === "user-other-oid") return "oid";
+  return choice === "user-other-tid" ? "tid" : undefined;
+};
 type ReauthLegs = LegState | "agent-removed";
 
 type Reauth = {
@@ -977,7 +1178,7 @@ type Reauth = {
 
 const reauthArb: fc.Arbitrary<Reauth> = fc.record({
   model: fc.constantFrom(...MODELS),
-  identity: fc.constantFrom<ReauthIdentity>("user", "admin", "team", "user-other-oid", "user-other-tid"),
+  identity: fc.constantFrom<ReauthIdentity>("user", "admin", "team", "user-other-oid", "user-other-tid", "user-other-sub", "user-other-sub-and-oid"),
   legs: fc.constantFrom<ReauthLegs>("delegating", "delegation-dark", "entra-dark", "agent-removed"),
   elapsedMs: fc.oneof(fc.integer({ min: 0, max: RUN_WINDOW_SEC * 1000 + 5000 }), fc.integer({ min: RUN_WINDOW_SEC * 1000 - 1500, max: RUN_WINDOW_SEC * 1000 })),
   header: fc.constantFrom(...HEADER_CHOICES),
@@ -1015,9 +1216,8 @@ describe("planReauthorization (AD-13)", () => {
         const { step, bound, authority } = establishedOf(r.model);
         const token = redactSecret("reauthorization-token");
         const nowMs = epochMsOf(T0 + r.elapsedMs) as EpochMs;
-        const identity = r.identity === "user" ? USER : identityOf(r.identity);
-        const actual = planReauthorization(bound, identity, headerOf(r.header, token), reauthLegsOf(r), nowMs);
-        const mismatch = r.identity === "admin" || r.identity === "team" ? "identity" : r.identity === "user-other-oid" ? "oid" : r.identity === "user-other-tid" ? "tid" : undefined;
+        const actual = planReauthorization(bound, reauthIdentityOf(r.identity), headerOf(r.header, token), reauthLegsOf(r), nowMs);
+        const mismatch = reauthMismatchOf(r.identity);
         const open = reauthorizationOpen(authority.delegation, nowMs);
         if (mismatch !== undefined) return void expect(actual).toEqual({ ok: false, error: { kind: "reauthorization-initiator-mismatch", field: mismatch } });
         if (!open) return void expect(actual).toEqual({ ok: false, error: { kind: "reauthorization-window-closed" } });
@@ -1036,6 +1236,16 @@ describe("planReauthorization (AD-13)", () => {
       }),
       { numRuns: 400 },
     );
+  });
+
+  test("AS-041: another realm user is refused field identity, whatever Entra principal it presents", () => {
+    for (const model of MODELS) {
+      const { bound } = establishedOf(model);
+      for (const choice of ["user-other-sub", "user-other-sub-and-oid"] as const) {
+        const actual = planReauthorization(bound, reauthIdentityOf(choice), { kind: "present", token: redactSecret("again") }, legsFor("delegating", model), NOW);
+        expect(actual).toEqual({ ok: false, error: { kind: "reauthorization-initiator-mismatch", field: "identity" } });
+      }
+    }
   });
 
   test("the re-authorization step is one pass 2 consumes unchanged", () => {

@@ -346,5 +346,5 @@ export const unwiredLegsWarning = (legs: AuthorityLegs): string | undefined => {
   return dark.length === 0
     ? undefined
     : "capability authority leg(s) not wired — remain fail-closed (assigned scopes surface " +
-        `infra-unreachable): ${dark.join("; ")}`;
+        `authority-unavailable{authority-unconfigured}): ${dark.join("; ")}`;
 };

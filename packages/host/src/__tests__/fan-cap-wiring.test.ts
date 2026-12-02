@@ -2,14 +2,16 @@
  * Operator fan cap wiring for both host run paths (FR-030, FR-034).
  *
  * `FAN_CHILD_CONCURRENCY_MAX` is one host-wide ceiling on map-fan child
- * concurrency. `executeDag` (host.ts) builds its kernel options through the
- * exported `syncRunOptions` seam, whose cap argument is required, so a sync HTTP
- * run cannot be started without the operator cap. Resumable (HITL) slices build
+ * concurrency. `createDagExecutor` (adapters/run-composition.ts) builds its
+ * kernel options through the exported `syncRunOptions` seam, whose cap argument
+ * is required, so a sync HTTP run cannot be started without the operator cap. Resumable (HITL) slices build
  * theirs through `sliceRunOptions` (run-executor.ts), whose cap argument is
  * required in the same way and is fed by the executor's required
  * `fanConcurrencyCap` dependency. Both receive the one value the host config
  * parse brands; the executor-level proof that a non-default cap actually
- * reaches a running fan lives in run-executor.test.ts.
+ * reaches a running fan lives in run-executor.test.ts; the sync-side proof,
+ * through the real `createDagExecutor`, lives in
+ * integration/mapped-host-composition.test.ts.
  *
  * Pins:
  *   - every resumable slice's kernel options carry the operator's branded cap.
@@ -22,7 +24,7 @@
 import { describe, it, expect } from "bun:test";
 import { fanConcurrencyCap } from "@fuguejs/framework";
 import type { RunOptions } from "@fuguejs/framework";
-import { syncRunOptions } from "../host.js";
+import { syncRunOptions } from "../adapters/run-composition.js";
 import { sliceRunOptions } from "../hitl/adapters/run-executor.js";
 
 describe("syncRunOptions - a sync run carries the operator fan cap (FR-030)", () => {

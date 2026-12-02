@@ -91,6 +91,8 @@ export type HostError =
   | { readonly kind: "run-not-found"; readonly runId: RunId }
   | { readonly kind: "run-lease-lost"; readonly runId: RunId }
   | { readonly kind: "run-not-suspended"; readonly runId: RunId; readonly status: string }
+  /** A re-authorization presentation for a run not parked awaiting one (AD-13, FR-027): unknown, ended, evicted or already re-authorized. */
+  | { readonly kind: "run-not-awaiting-reauthorization"; readonly runId: RunId }
   | { readonly kind: "notification-failed"; readonly operation: string }
   | { readonly kind: "unauthorized"; readonly reason: string }
   | { readonly kind: "forbidden"; readonly dagId: DagId; readonly callerTeam: string; readonly dagTeam: string }
@@ -182,6 +184,7 @@ export const HOST_ERROR_KINDS = Object.freeze({
   "run-not-found": true,
   "run-lease-lost": true,
   "run-not-suspended": true,
+  "run-not-awaiting-reauthorization": true,
   "notification-failed": true,
   unauthorized: true,
   forbidden: true,
@@ -879,6 +882,7 @@ const HOST_ERROR_PARSERS = Object.freeze({
   "run-not-found": runIdOnly((runId) => ({ kind: "run-not-found", runId })),
   "run-lease-lost": runIdOnly((runId) => ({ kind: "run-lease-lost", runId })),
   "run-not-suspended": parseRunNotSuspended,
+  "run-not-awaiting-reauthorization": runIdOnly((runId) => ({ kind: "run-not-awaiting-reauthorization", runId })),
   "notification-failed": operationOnly((operation) => ({ kind: "notification-failed", operation })),
   unauthorized: (snapshot) =>
     hasExactOwnStringKeys(snapshot, ["kind", "reason"]) && isString(snapshot.reason)
@@ -1016,7 +1020,7 @@ export const httpStatusFor = (error: HostError): number =>
       () => 500,
     )
     .with({ kind: "async-result-expired" }, () => 410)
-    .with({ kind: P.union("run-not-suspended", "team-already-exists") }, () => 409)
+    .with({ kind: P.union("run-not-suspended", "run-not-awaiting-reauthorization", "team-already-exists") }, () => 409)
     .with({ kind: "notification-failed" }, () => 502)
     .with({ kind: "unauthorized" }, () => 401)
     .with({ kind: "forbidden" }, () => 403)
@@ -1124,6 +1128,7 @@ export const formatHostError = (error: HostError): string =>
     .with({ kind: "run-not-found" }, (e) => `run '${e.runId}' not found`)
     .with({ kind: "run-lease-lost" }, (e) => `run '${e.runId}' lease ownership was lost`)
     .with({ kind: "run-not-suspended" }, (e) => `run '${e.runId}' is '${e.status}', not awaiting human review`)
+    .with({ kind: "run-not-awaiting-reauthorization" }, (e) => `run '${e.runId}' is not awaiting re-authorization`)
     .with({ kind: "notification-failed" }, (e) => `review notification failed during '${e.operation}'`)
     .with({ kind: "unauthorized" }, (e) => `unauthorized: ${e.reason}`)
     .with({ kind: "forbidden" }, (e) => `token for team '${e.callerTeam}' cannot access DAG '${e.dagId}' (owned by '${e.dagTeam}')`)
@@ -1266,6 +1271,7 @@ const RETRY_AFTER_POLICY = Object.freeze({
   "run-not-found": undefined,
   "run-lease-lost": undefined,
   "run-not-suspended": undefined,
+  "run-not-awaiting-reauthorization": undefined,
   "notification-failed": undefined,
   unauthorized: undefined,
   forbidden: undefined,
@@ -1361,6 +1367,7 @@ export const SERVER_STATUS_DISCLOSURE = Object.freeze({
   "run-not-found": "redacted",
   "run-lease-lost": "redacted",
   "run-not-suspended": "redacted",
+  "run-not-awaiting-reauthorization": "redacted",
   "notification-failed": "redacted",
   unauthorized: "redacted",
   forbidden: "redacted",

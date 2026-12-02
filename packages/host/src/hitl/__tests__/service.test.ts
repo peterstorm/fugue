@@ -41,9 +41,14 @@ import type { HostError } from "../../domain/host-error.js";
 import type { LogPort } from "../../ports.js";
 import { markTeam } from "../../domain/auth.js";
 import type { AuthIdentity } from "../../domain/auth.js";
+import { parseEntraPrincipal, parseRealmSubject } from "../../domain/jwt-validation.js";
+import { parseEntraObjectId } from "../../domain/entra-guid.js";
+import { parseTeamsActivityId } from "../types.js";
+import type { DecisionGate, TeamsClicker } from "../types.js";
 import { tenantId } from "../../domain/tenant.js";
 import type { TenantId } from "../../domain/tenant.js";
-import type { RunRecord, RunStatusUpdate, ReviewNotification } from "../types.js";
+import type { HitlDecision, HttpApproverRef, RunRecord, RunNotification, ReviewNotification } from "../types.js";
+import type { RunStatusUpdate } from "../run-status.js";
 import type {
   RunStorePort,
   RunQueuePort,
@@ -57,6 +62,13 @@ import type {
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../adapters/run-store.js";
 import { createHitlRunService } from "../service.js";
 import type { HitlRunService } from "../service.js";
+import { accessOf, bindAdmission, unbrokeredAccessOf } from "../../domain/run-authority.js";
+import type { AgentClientId } from "../../domain/auth.js";
+import { classifyCapabilities, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
+import { openDelegationWindow, parseCustodySeconds } from "../../domain/delegated-custody.js";
+import type { AdmittedRun, DurationMs, RunAuthority } from "../../domain/run-authority-contract.js";
+import type { HitlRunEnding } from "../../domain/delegated-custody-contract.js";
+import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 
 // ---------------------------------------------------------------------------
 // In-memory fakes
@@ -99,7 +111,7 @@ const inMemoryRunQueue = (acquireLease: (runId: RunId) => RunLease) => {
 const inMemoryDecisionStore = () => {
   const pendingMarks = new Set<string>();
   const notified = new Set<string>();
-  const decisions = new Map<string, HumanAction>();
+  const decisions = new Map<string, HitlDecision>();
   // `clears` counts gate resolutions (decision consumed): the hook's
   // `onDecisionConsumed` clears the gate once the post-gate checkpoint is durable.
   const clears: string[] = [];
@@ -118,11 +130,12 @@ const inMemoryDecisionStore = () => {
       notified.add(k);
       return ok(true);
     },
-    async resolvePending(runId, nodeId, action) {
+    async resolvePending(runId, nodeId, decision) {
       const k = key(runId, nodeId);
       if (!pendingMarks.has(k)) return ok({ kind: "not-pending" });
-      if (decisions.has(k)) return ok({ kind: "already-resolved" });
-      decisions.set(k, action);
+      const stored = decisions.get(k);
+      if (stored !== undefined) return ok({ kind: "already-resolved", stored });
+      decisions.set(k, decision);
       return ok({ kind: "accepted" });
     },
     async getDecision(runId, nodeId) {
@@ -140,11 +153,17 @@ const inMemoryDecisionStore = () => {
   return { port, pendingMarks, decisions, clears };
 };
 
+/** A review request: every notice the test DAGs here send (none parks for re-authorization). */
+const asReview = (n: RunNotification): ReviewNotification => {
+  if (n.kind === "reauthorization-required") throw new Error("the test DAGs here never park for re-authorization");
+  return n;
+};
+
 const recordingNotifier = () => {
   const sent: ReviewNotification[] = [];
   const port: HumanReviewNotifierPort = {
     async notify(n) {
-      sent.push(n);
+      sent.push(asReview(n));
       return ok(undefined);
     },
   };
@@ -205,7 +224,8 @@ const realExecutor = (dag: DagDef): RunExecutorPort => ({
       if (outcome.kind === "suspended") {
         return ok({ kind: "suspended", nodeId: outcome.nodeId, prompt: nonEmptyString(outcome.prompt) });
       }
-      return ok({ kind: "completed", output: outcome.output });
+      if (outcome.kind === "completed") return ok({ kind: "completed", output: outcome.output });
+      throw new Error("the test DAGs pass no park predicate, so no slice parks");
     } catch (e) {
       const fe = (e as { cause?: FrameworkError }).cause;
       const error: FrameworkError = fe ?? {
@@ -219,11 +239,120 @@ const realExecutor = (dag: DagDef): RunExecutorPort => ({
   },
 });
 
+
+// ---------------------------------------------------------------------------
+// The route's half of a start, and the run-authority owner's
+// ---------------------------------------------------------------------------
+
+type HitlRunServiceDeps = Parameters<typeof createHitlRunService>[0];
+
+/** An unbrokered host's authority for the admin's run: what admission decides for every run here. */
+const UNBROKERED: RunAuthority = { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) };
+const RUN_TTL: DurationMs = durationOfSeconds(3_600);
+
+/** The admission the route hands startRun: the admin's run of `dagId` under `runId`, decided unbrokered. */
+const admittedRun = (runId: RunId, dagId = "test-dag" as DagId, ownerTeam = OWNER_TEAM): AdmittedRun =>
+  ({ runId, dagId, ownerTeam, plan: UNBROKERED }) as AdmittedRun;
+
+/**
+ * A recording run-authority owner. establishForRecord binds the decided plan
+ * (the real bindAdmission) and persists it, as the lifecycle does for a
+ * decided plan; every establishment and every endRun is recorded.
+ */
+const recordingRunAuthority = () => {
+  const established: { readonly runId: RunId; readonly window: DurationMs }[] = [];
+  const endings: { readonly runId: RunId; readonly ending: HitlRunEnding }[] = [];
+  const port: HitlRunServiceDeps["runAuthority"] = {
+    async establishForRecord(run, window, persist) {
+      established.push({ runId: run.runId, window });
+      const binding = bindAdmission(run);
+      if (binding.kind !== "bound") throw new Error("the service tests admit decided plans only");
+      const persisted = await persist(binding.bound);
+      return persisted.ok ? persisted : err({ kind: "persist-failed", error: persisted.error });
+    },
+    async endRun(runId, ending) {
+      endings.push({ runId, ending });
+      return { kind: "released" };
+    },
+    async reauthorize() {
+      throw new Error("no run here is re-authorized (reauthorize-run.test.ts drives re-authorization)");
+    },
+  };
+  return { port, established, endings };
+};
+
+/**
+ * What a test builds a service from: the service's deps, with the route's
+ * run-id source in place of the owner, and the wiring's re-authorization
+ * halves optional (no run here is re-authorized; a parked run's view names
+ * an unconfigured delegation leg unless a test says otherwise).
+ */
+type TestServiceDeps = Omit<HitlRunServiceDeps, "runAuthority" | "runTtl" | "verifyReauthorization" | "delegatedAudience"> & {
+  readonly newRunId: () => RunId;
+  readonly runAuthority?: HitlRunServiceDeps["runAuthority"];
+  readonly verifyReauthorization?: HitlRunServiceDeps["verifyReauthorization"];
+  readonly delegatedAudience?: HitlRunServiceDeps["delegatedAudience"];
+};
+
+const NEVER_VERIFIED: HitlRunServiceDeps["verifyReauthorization"] = async () => {
+  throw new Error("no run here is re-authorized (reauthorize-run.test.ts drives re-authorization)");
+};
+
+const fixture = <T, E>(r: Result<T, E>): T => {
+  if (!r.ok) throw new Error(`invalid test fixture: ${JSON.stringify(r.error)}`);
+  return r.value;
+};
+
+/** The admin over HTTP: the identity every `decide` is made as unless told otherwise, and the approver it names. */
+const ADMIN_IDENTITY: AuthIdentity = { kind: "admin" };
+const ADMIN: HttpApproverRef = { kind: "admin" };
+/** The owning team's own credential. */
+const ALICE_IDENTITY: AuthIdentity = { kind: "team", team: markTeam("test-team"), label: "token:test-team" };
+const ALICE: HttpApproverRef = { kind: "team", team: markTeam("test-team") };
+/** A second approver the owning team admits: a realm user who is one of its members. */
+const BOB_SUB = fixture(parseRealmSubject("bob"));
+const BOB_ENTRA = fixture(parseEntraPrincipal({ oid: "0b0b0b0b-0000-4000-8000-00000000000b", tid: "0c0c0c0c-0000-4000-8000-00000000000c" }));
+const BOB_IDENTITY: AuthIdentity = { kind: "user", sub: BOB_SUB, azp: "frontend", entra: BOB_ENTRA, canRunDag: (team) => team === markTeam("test-team") };
+const BOB: HttpApproverRef = { kind: "realm-user", realmSub: BOB_SUB, entra: BOB_ENTRA };
+/** Another team's credential: the owning team does not admit it. */
+const OUTSIDER_IDENTITY: AuthIdentity = { kind: "team", team: markTeam("other-team"), label: "token:other-team" };
+const OUTSIDER: HttpApproverRef = { kind: "team", team: markTeam("other-team") };
+/** A Teams clicker the approver-team map resolves to a member of the owning team, and the card they click. */
+const MEMBER_OID = fixture(parseEntraObjectId("0d0d0d0d-0000-4000-8000-00000000000d"));
+const MEMBER_CLICKER: TeamsClicker = { kind: "teams-approver", aadObjectId: MEMBER_OID, canRunDag: (team) => team === markTeam("test-team") };
+const ACTIVITY = fixture(parseTeamsActivityId("f:activity-1"));
+const REVIEW_CARD: DecisionGate = { kind: "card", nodeId: "review" as NodeId };
+
+/**
+ * The service as the route and the bot drive it: `start` admits the admin's
+ * run under the next id, then calls startRun; `decide` is an attempt at a
+ * card's gate, by the admin over HTTP unless another identity is named.
+ */
+type TestService = HitlRunService & {
+  readonly start: (input?: unknown) => ReturnType<HitlRunService["startRun"]>;
+  readonly decide: (runId: RunId, nodeId: NodeId, action: HumanAction, identity?: AuthIdentity) => ReturnType<HitlRunService["recordApproval"]>;
+};
+
+const createTestService = ({ newRunId, runAuthority, verifyReauthorization, delegatedAudience, ...deps }: TestServiceDeps): TestService => {
+  const service = createHitlRunService({
+    ...deps,
+    runAuthority: runAuthority ?? recordingRunAuthority().port,
+    verifyReauthorization: verifyReauthorization ?? NEVER_VERIFIED,
+    delegatedAudience: delegatedAudience ?? (() => ({ kind: "delegation-unconfigured" })),
+    runTtl: RUN_TTL,
+  });
+  return {
+    ...service,
+    start: (input = null) => service.startRun(admittedRun(newRunId()), input),
+    decide: (runId, nodeId, action, identity = ADMIN_IDENTITY) =>
+      service.recordApproval(runId, { channel: "http", identity, gate: { kind: "card", nodeId }, action }),
+  };
+};
+
 // ---------------------------------------------------------------------------
 // Test harness
 // ---------------------------------------------------------------------------
 
-const ADMIN: AuthIdentity = { kind: "admin" };
 const OWNER_TEAM = markTeam("test-team");
 const THROWING_ERROR_LOGGER: LogPort = {
   info: () => {},
@@ -239,13 +368,13 @@ const TENANT: TenantId = (() => {
   return t.value;
 })();
 
-const setup = (dag: DagDef) => {
+const setupWith = (dag: DagDef, extra: { readonly logger?: LogPort; readonly audit?: LogPort } = {}) => {
   const store = inMemoryRunStore();
   const queue = inMemoryRunQueue(store.acquireLease);
   const dec = inMemoryDecisionStore();
   const notif = recordingNotifier();
   let counter = 0;
-  const service = createHitlRunService({
+  const service = createTestService({
     runStore: store.port,
     runQueue: queue.port,
     decisions: dec.port,
@@ -254,16 +383,64 @@ const setup = (dag: DagDef) => {
     executor: realExecutor(dag),
     clock: () => 1_000,
     newRunId: () => mkRunId(`run-${++counter}`),
+    ...extra,
   });
   queue.setProcessor(service.processRun);
   return { service, store, queue, dec, notif };
 };
 
+const setup = (dag: DagDef) => setupWith(dag);
+
+const AWAITING_REAUTHORIZATION: RunStatusUpdate = {
+  kind: "awaiting-reauthorization",
+  nodeId: "only" as NodeId,
+  capability: "msgraph:sites.read",
+  reason: "refused",
+};
+
+/**
+ * A delegated run's authority whose re-authorization window is open at the
+ * service clock (1 000 ms): its run deadline an hour later. Only a
+ * user-delegated run can be re-authorized, so only its park stays open; one
+ * parked with any other authority, or past its deadline, is expired by the
+ * next wake (reauthorize-run.test.ts).
+ */
+const DELEGATED_OPEN: RunAuthority = (() => {
+  const catalog = fixture(parseCapabilityCatalog({ [AWAITING_REAUTHORIZATION.capability]: { authority: "delegated", resource: "graph" } }));
+  const classified = fixture(classifyCapabilities(catalog, [{ nodeId: AWAITING_REAUTHORIZATION.nodeId, capability: AWAITING_REAUTHORIZATION.capability }]));
+  const access = accessOf(classified);
+  if (access.kind !== "delegating") throw new Error("a delegated capability's access is delegating");
+  const max = fixture(parseCustodySeconds(3_600, 3_600));
+  return {
+    kind: "user-delegated",
+    agentClientId: "agent-parked" as AgentClientId,
+    initiator: { realmSub: BOB_SUB, entra: BOB_ENTRA },
+    access,
+    delegation: openDelegationWindow(epochMsOf(1_000), durationOfSeconds(3_600), max),
+  };
+})();
+
+/**
+ * Park an accepted delegated run awaiting re-authorization, its window open,
+ * through the store's real LC-2 writes (queued → running → awaiting), as the
+ * executor's parked outcome settles it. Returns the lease it used.
+ */
+const parkAwaitingReauthorization = async (store: ReturnType<typeof inMemoryRunStore>, runId: RunId): Promise<RunLease> => {
+  const accepted = store.runs.get(runId);
+  if (accepted === undefined) throw new Error("park an accepted run");
+  store.runs.set(runId, { ...accepted, authority: DELEGATED_OPEN });
+  const lease = store.acquireLease(runId, "parking-worker");
+  const running = await store.port.setStatus(lease, { kind: "running" });
+  const parked = await store.port.setStatus(lease, AWAITING_REAUTHORIZATION);
+  if (!running.ok || !parked.ok) throw new Error("could not park the run awaiting re-authorization");
+  return lease;
+};
+
 const startRunOrThrow = async (
-  service: HitlRunService,
+  service: TestService,
   input: unknown = null,
 ): Promise<RunId> => {
-  const started = await service.startRun("test-dag" as DagId, OWNER_TEAM, input, ADMIN);
+  const started = await service.start(input);
   if (!started.ok) throw new Error(`startRun failed: ${started.error.kind}`);
   return started.value.runId;
 };
@@ -323,7 +500,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     expect(notif.sent[0]!.output).toBe("review-out");
 
     // 3. approval → records decision + re-enqueues
-    const decided = await service.recordDecision(runId, "review" as NodeId, { kind: "approve" });
+    const decided = await service.decide(runId, "review" as NodeId, { kind: "approve" });
     expect(decided.ok).toBe(true);
 
     // 4. worker resumes → completes with the review node's output
@@ -361,7 +538,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     const runId = await startRunOrThrow(service);
 
     await queue.drain();
-    await service.recordDecision(runId, "review" as NodeId, { kind: "approve-with-edit", newOutput: "edited!" });
+    await service.decide(runId, "review" as NodeId, { kind: "approve-with-edit", newOutput: "edited!" });
     await queue.drain();
 
     const done = store.runs.get(runId)!;
@@ -376,7 +553,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     const runId = await startRunOrThrow(service);
 
     await queue.drain();
-    await service.recordDecision(runId, "review" as NodeId, { kind: "reject", reason: "not good enough" });
+    await service.decide(runId, "review" as NodeId, { kind: "reject", reason: "not good enough" });
     await queue.drain();
 
     const done = store.runs.get(runId)!;
@@ -393,7 +570,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
       ...baseDecisions.port,
       async clear() { return err({ kind: "redis-unavailable", operation: "DEL decision" }); },
     };
-    const service = createHitlRunService({
+    const service = createTestService({
       runStore: store.port,
       runQueue: queue.port,
       decisions,
@@ -407,7 +584,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
 
     const runId = await startRunOrThrow(service);
     await queue.drain();
-    await service.recordDecision(runId, "review" as NodeId, { kind: "approve" });
+    await service.decide(runId, "review" as NodeId, { kind: "approve" });
     await queue.drain();
 
     const persisted = store.runs.get(runId);
@@ -418,7 +595,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
 
   it("maps a throwing startRun clock into the typed HostError channel", async () => {
     const store = inMemoryRunStore();
-    const service = createHitlRunService({
+    const service = createTestService({
       runStore: store.port,
       runQueue: inMemoryRunQueue(store.acquireLease).port,
       decisions: inMemoryDecisionStore().port,
@@ -429,7 +606,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
       newRunId: () => mkRunId("throwing-clock-run"),
     });
 
-    const result = await service.startRun("test-dag" as DagId, OWNER_TEAM, null, ADMIN);
+    const result = await service.start();
 
     expect(result.ok).toBe(false);
     if (!result.ok) {
@@ -442,39 +619,56 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     expect(store.runs.size).toBe(0);
   });
 
-  it("recordDecision for an unknown run errs run-not-found", async () => {
+  it("AS-043: an attempt for an unknown run is not-pending, writes nothing and wakes nothing", async () => {
     const dag = twoWaveDag();
-    const { service } = setup(dag);
-    const res = await service.recordDecision(mkRunId("nope"), "review" as NodeId, { kind: "approve" });
-    expect(res.ok).toBe(false);
-    if (!res.ok) expect(res.error.kind).toBe("run-not-found");
+    const { service, dec, queue } = setup(dag);
+    const res = await service.decide(mkRunId("nope"), "review" as NodeId, { kind: "approve" });
+    expect(res).toEqual(ok({ outcome: "not-pending", view: undefined }));
+    expect(dec.decisions.size).toBe(0);
+    expect(queue.pending).toHaveLength(0);
   });
 
-  it("recordDecision refuses a run not parked at the gate (run-not-suspended)", async () => {
+  it("AS-043: an attempt at a gate the run is not parked at is not-pending (a stale card never resolves the current gate)", async () => {
     const dag = twoWaveDag();
     const { service, store, queue } = setup(dag);
 
     const runId = await startRunOrThrow(service);
 
     // The run is `queued` (worker hasn't run) — nothing to decide yet.
-    const tooEarly = await service.recordDecision(runId, "review" as NodeId, { kind: "approve" });
-    expect(tooEarly.ok).toBe(false);
-    if (!tooEarly.ok) expect(tooEarly.error.kind).toBe("run-not-suspended");
+    const tooEarly = await service.decide(runId, "review" as NodeId, { kind: "approve" });
+    expect(tooEarly.ok && tooEarly.value.outcome).toBe("not-pending");
 
     // Parked at `review` — a decision aimed at a DIFFERENT gate is refused too,
     // so a stale card for an earlier gate can't auto-resolve the current one.
     await queue.drain();
     expect(store.runs.get(runId)!.status.kind).toBe("suspended");
-    const wrongGate = await service.recordDecision(runId, "draft" as NodeId, { kind: "approve" });
-    expect(wrongGate.ok).toBe(false);
-    if (!wrongGate.ok) expect(wrongGate.error.kind).toBe("run-not-suspended");
+    const wrongGate = await service.decide(runId, "draft" as NodeId, { kind: "approve" });
+    expect(wrongGate.ok && wrongGate.value.outcome).toBe("not-pending");
+    expect(queue.pending).toHaveLength(0);
 
     // The decision for the CURRENT gate still resolves the run.
-    const onGate = await service.recordDecision(runId, "review" as NodeId, { kind: "approve" });
-    expect(onGate.ok).toBe(true);
+    const onGate = await service.decide(runId, "review" as NodeId, { kind: "approve" });
+    expect(onGate.ok && onGate.value.outcome).toBe("accepted");
+    expect(queue.pending).toEqual([runId]);
   });
 
-  it("recordDecision accepts an approval that lands in the `running` window (no lost wakeup)", async () => {
+  it("AS-043: an HTTP approval of the run's current gate resolves the gate it is suspended at, and none while it is not", async () => {
+    const dag = twoWaveDag();
+    const { service, queue, dec } = setup(dag);
+    const runId = await startRunOrThrow(service);
+    const current = (identity: AuthIdentity) =>
+      service.recordApproval(runId, { channel: "http", identity, gate: { kind: "current" }, action: { kind: "approve" } });
+
+    const queued = await current(ADMIN_IDENTITY);
+    expect(queued.ok && queued.value.outcome).toBe("not-pending");
+
+    await queue.drain();
+    const parked = await current(ADMIN_IDENTITY);
+    expect(parked.ok && parked.value.outcome).toBe("accepted");
+    expect(dec.decisions.get(`${runId}:review`)?.approver).toEqual(ADMIN);
+  });
+
+  it("recordApproval accepts an approval that lands in the `running` window (no lost wakeup)", async () => {
     // Reproduces the race: the notifier fires from INSIDE the hook, while the
     // worker is still mid-`processRun` (status === "running") and the `suspended`
     // status has NOT yet been folded back into the run store. An approval arriving
@@ -485,18 +679,19 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     const queue = inMemoryRunQueue(store.acquireLease);
     const dec = inMemoryDecisionStore();
     let counter = 0;
-    let service: HitlRunService;
+    let service: TestService;
     const observed: { statusAtNotify: string; decisionOk: boolean }[] = [];
     const racyNotifier: HumanReviewNotifierPort = {
-      async notify(n) {
+      async notify(notification) {
+        const n = asReview(notification);
         // We are inside the hook → the worker has set `running` but not yet `suspended`.
         const statusAtNotify = store.runs.get(n.runId)!.status.kind;
-        const decided = await service.recordDecision(n.runId, n.nodeId, { kind: "approve" });
+        const decided = await service.decide(n.runId, n.nodeId, { kind: "approve" });
         observed.push({ statusAtNotify, decisionOk: decided.ok });
         return ok(undefined);
       },
     };
-    service = createHitlRunService({
+    service = createTestService({
       runStore: store.port,
       runQueue: queue.port,
       decisions: dec.port,
@@ -533,13 +728,14 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     expect(store.runs.get(runId)!.status.kind).toBe("suspended");
     expect(notif.sent).toHaveLength(1);
 
-    // TWO approvals race the SAME open gate: the first action is durable and the
-    // second observes `already-resolved`; both may enqueue an idempotent wakeup.
-    const first = await service.recordDecision(runId, "review" as NodeId, { kind: "approve", actor: "Alice" });
-    const second = await service.recordDecision(runId, "review" as NodeId, { kind: "approve", actor: "Bob" });
-    expect(first.ok).toBe(true);
-    expect(second.ok).toBe(true);
-    expect(dec.decisions.get(`${runId}:review`)).toEqual({ kind: "approve", actor: "Alice" });
+    // The SAME approval twice (a retried request) races the open gate: the first
+    // decision is durable and the second is its duplicate; both enqueue an
+    // idempotent wakeup.
+    const first = await service.decide(runId, "review" as NodeId, { kind: "approve" }, ALICE_IDENTITY);
+    const second = await service.decide(runId, "review" as NodeId, { kind: "approve" }, ALICE_IDENTITY);
+    expect(first.ok && first.value.outcome).toBe("accepted");
+    expect(second.ok && second.value.outcome).toBe("duplicate");
+    expect(dec.decisions.get(`${runId}:review`)).toEqual({ channel: "http", approver: ALICE, action: { kind: "approve" }, decidedAtMs: epochMsOf(1_000) });
     expect(queue.pending).toHaveLength(2);
 
     // Drain both jobs. The first resumes → completes + consumes (clears) the gate;
@@ -568,7 +764,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     const runId = await startRunOrThrow(service);
 
     await queue.drain(); // park
-    await service.recordDecision(runId, "review" as NodeId, { kind: "approve" });
+    await service.decide(runId, "review" as NodeId, { kind: "approve" });
     await queue.drain(); // resume → complete
     expect(store.runs.get(runId)!.status.kind).toBe("completed");
     expect(draftRuns).toBe(1);
@@ -591,6 +787,55 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     expect(res.ok).toBe(true);
   });
 
+  it("LC-2: a wake of a run awaiting re-authorization does nothing — no execution, its status and checkpoint unchanged, one warn", async () => {
+    let runs = 0;
+    const dag = defineDag({
+      id: "test-dag",
+      nodes: { only: makeNode("only", { run: async () => { runs++; return ok("done"); } }) },
+      edges: [{ from: DAG_INPUT, to: "only" }],
+      outputNodeId: "only",
+    });
+    const warns: { readonly msg: string; readonly data: unknown }[] = [];
+    const logger: LogPort = { info: () => {}, warn: (msg, data) => { warns.push({ msg, data }); }, error: () => {} };
+    const { service, store, queue } = setupWith(dag, { logger });
+    const runId = await startRunOrThrow(service);
+    queue.pending.length = 0;
+    await parkAwaitingReauthorization(store, runId);
+    const parked = store.runs.get(runId)!;
+
+    expect(await service.processRun(store.acquireLease(runId))).toEqual(ok(undefined));
+
+    expect(runs).toBe(0);
+    expect(store.runs.get(runId)).toEqual(parked);
+    expect(warns).toEqual([{
+      msg: "hitl: processRun for a run awaiting re-authorization — ignoring",
+      data: { runId, status: "awaiting-reauthorization" },
+    }]);
+  });
+
+  it("LC-2: reconciliation skips a run awaiting re-authorization", async () => {
+    const { service, store, queue } = setup(oneNodeDag());
+    const runId = await startRunOrThrow(service);
+    queue.pending.length = 0;
+    await parkAwaitingReauthorization(store, runId);
+
+    expect(await service.reconcileActiveRuns()).toEqual(ok([]));
+    expect(queue.pending).toHaveLength(0);
+  });
+
+  it("LC-2: a reauthorized run is woken by reconciliation and resumes through running to completion", async () => {
+    const { service, store, queue } = setup(oneNodeDag());
+    const runId = await startRunOrThrow(service);
+    queue.pending.length = 0;
+    const lease = await parkAwaitingReauthorization(store, runId);
+    expect(await store.port.setStatus(lease, { kind: "reauthorized", nodeId: "only" as NodeId })).toEqual(ok(undefined));
+
+    expect(await service.reconcileActiveRuns()).toEqual(ok([{ kind: "woken", runId }]));
+    await queue.drain();
+
+    expect(store.runs.get(runId)?.status).toEqual({ kind: "completed", output: "done" });
+  });
+
   it("fails closed before executor invocation when the durable running write fails", async () => {
     const dag = oneNodeDag();
     const store = inMemoryRunStore();
@@ -608,7 +853,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
         return store.port.setStatus(lease, status);
       },
     };
-    const service = createHitlRunService({
+    const service = createTestService({
       runStore: failingStore,
       runQueue: queue.port,
       decisions: inMemoryDecisionStore().port,
@@ -662,7 +907,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
       seedCheckpoint: seeded.seedCheckpoint,
       async run() { return ok({ kind: "failed", error: permanent }); },
     };
-    const service = createHitlRunService({
+    const service = createTestService({
       runStore: store.port,
       runQueue: queue.port,
       decisions: inMemoryDecisionStore().port,
@@ -705,7 +950,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
         return store.port.setStatus(lease, status);
       },
     };
-    const service = createHitlRunService({
+    const service = createTestService({
       runStore: trackingStore, runQueue: queue.port, decisions: dec.port, tenant: TENANT,
       notifier: notif.port, executor, clock: () => 1_000, newRunId: () => mkRunId(`run-${++counter}`),
     });
@@ -734,7 +979,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
         return store.port.setStatus(lease, status);
       },
     };
-    const service = createHitlRunService({
+    const service = createTestService({
       runStore: failingStore, runQueue: queue.port, decisions: dec.port, tenant: TENANT,
       notifier: notif.port, executor: realExecutor(dag), clock: () => 1_000, newRunId: () => mkRunId(`run-${++counter}`),
     });
@@ -755,7 +1000,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
       },
     };
     const delivered: RunId[] = [];
-    const service = createHitlRunService({
+    const service = createTestService({
       runStore: uncertainStore,
       runQueue: { async enqueue(runId) { delivered.push(runId); return ok(undefined); } },
       decisions: inMemoryDecisionStore().port,
@@ -766,7 +1011,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
       newRunId: () => mkRunId("uncertain-run"),
     });
 
-    const started = await service.startRun("test-dag" as DagId, OWNER_TEAM, null, ADMIN);
+    const started = await service.start();
 
     expect(started).toEqual(ok({ runId: "uncertain-run" as RunId }));
     expect(delivered).toEqual(["uncertain-run" as RunId]);
@@ -784,7 +1029,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
         return ok(undefined);
       },
     };
-    const service = createHitlRunService({
+    const service = createTestService({
       runStore: store.port,
       runQueue: queue,
       decisions: inMemoryDecisionStore().port,
@@ -796,7 +1041,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
       logger: THROWING_ERROR_LOGGER,
     });
 
-    const started = await service.startRun("test-dag" as DagId, OWNER_TEAM, null, ADMIN);
+    const started = await service.start();
     expect(started.ok).toBe(true);
     const durable = store.runs.get("run-enqueue-failure" as RunId)!;
     expect(durable.status.kind).toBe("queued");
@@ -820,14 +1065,14 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
       clock: () => 1_000,
       newRunId: () => mkRunId("restart-run"),
     };
-    const beforeRestart = createHitlRunService({
+    const beforeRestart = createTestService({
       ...common,
       runQueue: { async enqueue() { return err({ kind: "redis-unavailable", operation: "queue down" }); } },
     });
-    expect((await beforeRestart.startRun("test-dag" as DagId, OWNER_TEAM, null, ADMIN)).ok).toBe(true);
+    expect((await beforeRestart.start()).ok).toBe(true);
 
     const delivered: RunId[] = [];
-    const afterRestart = createHitlRunService({
+    const afterRestart = createTestService({
       ...common,
       runQueue: { async enqueue(runId) { delivered.push(runId); return ok(undefined); } },
     });
@@ -845,7 +1090,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
         return err({ kind: "redis-unavailable", operation: "SMEMBERS active" });
       },
     };
-    const service = createHitlRunService({
+    const service = createTestService({
       runStore: brokenStore,
       runQueue: inMemoryRunQueue(store.acquireLease).port,
       decisions: inMemoryDecisionStore().port,
@@ -878,7 +1123,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     };
     const delivered: RunId[] = [];
     const ids = [corruptRunId, healthyRunId];
-    const service = createHitlRunService({
+    const service = createTestService({
       runStore: inspectingStore,
       runQueue: { async enqueue(runId) { delivered.push(runId); return ok(undefined); } },
       decisions: inMemoryDecisionStore().port,
@@ -889,8 +1134,8 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
       newRunId: () => ids.shift()!,
       logger: THROWING_ERROR_LOGGER,
     });
-    expect((await service.startRun("test-dag" as DagId, OWNER_TEAM, null, ADMIN)).ok).toBe(true);
-    expect((await service.startRun("test-dag" as DagId, OWNER_TEAM, null, ADMIN)).ok).toBe(true);
+    expect((await service.start()).ok).toBe(true);
+    expect((await service.start()).ok).toBe(true);
     delivered.length = 0;
 
     const reconciled = await service.reconcileActiveRuns();
@@ -914,6 +1159,37 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     expect(queue.pending).toHaveLength(0);
   });
 
+  it("reconciliation reports a suspended run whose decision cannot be read as inspection-failed, waking nothing", async () => {
+    const dag = twoWaveDag();
+    const store = inMemoryRunStore();
+    const queue = inMemoryRunQueue(store.acquireLease);
+    const dec = inMemoryDecisionStore();
+    const unreadable: HostError = { kind: "redis-unavailable", operation: "getDecision" };
+    let decisionsReadable = true; // the park itself reads the gate's decision
+    let counter = 0;
+    const service = createTestService({
+      runStore: store.port,
+      runQueue: queue.port,
+      decisions: {
+        ...dec.port,
+        getDecision: async (id, nodeId) => (decisionsReadable ? dec.port.getDecision(id, nodeId) : err(unreadable)),
+      },
+      tenant: TENANT,
+      notifier: recordingNotifier().port,
+      executor: realExecutor(dag),
+      clock: () => 1_000,
+      newRunId: () => mkRunId(`run-${++counter}`),
+    });
+    queue.setProcessor(service.processRun);
+    const runId = await startRunOrThrow(service);
+    await queue.drain();
+    expect(store.runs.get(runId)?.status.kind).toBe("suspended");
+    decisionsReadable = false;
+
+    expect(await service.reconcileActiveRuns()).toEqual(ok([{ kind: "inspection-failed", runId, error: unreadable }]));
+    expect(queue.pending).toHaveLength(0);
+  });
+
   it("a stored decision whose direct wakeup fails completes after reconciliation", async () => {
     // Resolution succeeds durably while the direct queue wakeup fails. The
     // acceptance remains successful; a later server-owned sweep must discover
@@ -931,7 +1207,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
         return baseQueue.port.enqueue(runId);
       },
     };
-    const service = createHitlRunService({
+    const service = createTestService({
       runStore: store.port, runQueue: queuePort, decisions: dec.port, tenant: TENANT,
       notifier: notif.port, executor: realExecutor(dag), clock: () => 1_000, newRunId: () => mkRunId(`run-${++counter}`),
       logger: THROWING_ERROR_LOGGER,
@@ -943,7 +1219,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     expect(store.runs.get(runId)!.status.kind).toBe("suspended");
 
     failEnqueue = true;
-    const res = await service.recordDecision(runId, "review" as NodeId, { kind: "approve" });
+    const res = await service.decide(runId, "review" as NodeId, { kind: "approve" });
     expect(res.ok).toBe(true); // durable acceptance is authoritative
     expect(dec.decisions.has(`${runId}:review`)).toBe(true);
     expect(store.runs.get(runId)?.status.kind).toBe("suspended");
@@ -957,7 +1233,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
 
   it("a throwing reconciliation logger cannot replace a typed wakeup-failed attempt", async () => {
     const store = inMemoryRunStore();
-    const service = createHitlRunService({
+    const service = createTestService({
       runStore: store.port,
       runQueue: { async enqueue() { return err({ kind: "redis-unavailable", operation: "enqueue" }); } },
       decisions: inMemoryDecisionStore().port,
@@ -986,16 +1262,357 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     const runId = await startRunOrThrow(service);
 
     const q = await service.getRun(runId);
-    expect(q.ok && q.value?.status.kind).toBe("queued");
+    expect(q.ok && q.value?.record.status.kind).toBe("queued");
 
     await queue.drain();
     const s = await service.getRun(runId);
-    expect(s.ok && s.value?.status.kind).toBe("suspended");
+    expect(s.ok && s.value?.record.status.kind).toBe("suspended");
 
-    await service.recordDecision(runId, "review" as NodeId, { kind: "approve" });
+    await service.decide(runId, "review" as NodeId, { kind: "approve" });
     await queue.drain();
     const c = await service.getRun(runId);
-    expect(c.ok && c.value?.status.kind).toBe("completed");
+    expect(c.ok && c.value?.record.status.kind).toBe("completed");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Approval attempts: one atomic decision, audited attempts, the acting principal (AS-043, FR-028)
+// ---------------------------------------------------------------------------
+
+type AuditRecord = { readonly level: string; readonly message: string; readonly data: Readonly<Record<string, unknown>> | undefined };
+
+/** An audit sink recording every call, and what the decision store held at each. */
+const recordingAudit = (heldAt: () => number) => {
+  const records: (AuditRecord & { readonly decisionsHeld: number })[] = [];
+  const at = (level: string) => (message: string, data?: Readonly<Record<string, unknown>>) => {
+    records.push({ level, message, data, decisionsHeld: heldAt() });
+  };
+  const port: LogPort = { info: at("info"), warn: at("warn"), error: at("error") };
+  return { port, records };
+};
+
+describe("HITL run service — approval attempts (AS-043)", () => {
+
+  /** A run parked at its review gate, with an audit sink observing the decision store. */
+  const parkedRun = async () => {
+    let held = (): number => 0;
+    const audit = recordingAudit(() => held());
+    const world = setupWith(twoWaveDag(), { audit: audit.port });
+    held = () => world.dec.decisions.size;
+    const runId = await startRunOrThrow(world.service);
+    await world.queue.drain();
+    world.queue.pending.length = 0;
+    return { ...world, audit, runId };
+  };
+
+  it("AS-043: exactly one decision is accepted per gate; every attempt is audited once, after its write, with its outcome", async () => {
+    const { service, dec, audit, queue, runId } = await parkedRun();
+
+    const refused = await service.decide(runId, "review" as NodeId, { kind: "approve" }, OUTSIDER_IDENTITY);
+    const accepted = await service.decide(runId, "review" as NodeId, { kind: "approve" }, ALICE_IDENTITY);
+    const repeated = await service.decide(runId, "review" as NodeId, { kind: "approve" }, ALICE_IDENTITY);
+    const later = await service.decide(runId, "review" as NodeId, { kind: "reject", reason: "no" }, BOB_IDENTITY);
+
+    expect([refused, accepted, repeated, later].map((r) => r.ok && r.value.outcome)).toEqual(["unauthorized", "accepted", "duplicate", "not-pending"]);
+    expect(audit.records.map((r) => [r.message, r.data?.outcome])).toEqual([
+      ["hitl-decision", "unauthorized"],
+      ["hitl-decision", "accepted"],
+      ["hitl-decision", "duplicate"],
+      ["hitl-decision", "not-pending"],
+    ]);
+    // The accepted record is emitted after its one write; the refused one before any.
+    expect(audit.records.map((r) => r.decisionsHeld)).toEqual([0, 1, 1, 1]);
+    expect(dec.decisions.get(`${runId}:review`)).toEqual({ channel: "http", approver: ALICE, action: { kind: "approve" }, decidedAtMs: epochMsOf(1_000) });
+    // Accepted and duplicate wake the run; refused and not-pending do not.
+    expect(queue.pending).toEqual([runId, runId]);
+  });
+
+  it("AS-043: the audit record names the run, channel, approver and gate; only the accepted one names the acting principal", async () => {
+    const { service, audit, runId } = await parkedRun();
+
+    await service.decide(runId, "review" as NodeId, { kind: "approve" }, OUTSIDER_IDENTITY);
+    await service.decide(runId, "review" as NodeId, { kind: "approve" }, ALICE_IDENTITY);
+    await service.recordApproval(runId, { channel: "teams", clicker: MEMBER_CLICKER, teamsActivityId: ACTIVITY, gate: REVIEW_CARD, action: { kind: "approve" } });
+
+    expect(audit.records.map((r) => r.data)).toEqual([
+      { outcome: "unauthorized", runId, atMs: 1_000, channel: "http", approver: OUTSIDER },
+      { outcome: "accepted", runId, atMs: 1_000, channel: "http", approver: ALICE, nodeId: "review", executesAs: { kind: "unbrokered" } },
+      { outcome: "not-pending", runId, atMs: 1_000, channel: "teams", approver: { kind: "teams-user", aadObjectId: MEMBER_OID }, teamsActivityId: ACTIVITY, nodeId: "review" },
+    ]);
+  });
+
+  it("AS-043: the service authorizes each request against the run's owning team: every refused clicker writes nothing and wakes nothing", async () => {
+    const { service, dec, queue, audit, runId } = await parkedRun();
+    const click = (clicker: TeamsClicker) =>
+      service.recordApproval(runId, { channel: "teams", clicker, teamsActivityId: ACTIVITY, gate: REVIEW_CARD, action: { kind: "approve" } });
+
+    const refused = [
+      await service.decide(runId, "review" as NodeId, { kind: "approve" }, OUTSIDER_IDENTITY),
+      await click({ kind: "unknown" }),
+      await click({ kind: "unmapped", aadObjectId: MEMBER_OID }),
+      await click({ kind: "teams-approver", aadObjectId: MEMBER_OID, canRunDag: (team) => team === markTeam("other-team") }),
+    ];
+
+    expect(refused.map((r) => r.ok && r.value.outcome)).toEqual(["unauthorized", "unauthorized", "unauthorized", "unauthorized"]);
+    expect(dec.decisions.size).toBe(0);
+    expect(queue.pending).toHaveLength(0);
+    expect(audit.records.map((r) => r.data?.approver)).toEqual([
+      OUTSIDER,
+      { kind: "unknown" },
+      { kind: "teams-user", aadObjectId: MEMBER_OID },
+      { kind: "teams-user", aadObjectId: MEMBER_OID },
+    ]);
+  });
+
+  it("AS-043: a Teams member of the owning team is accepted, its decision stored with its object id and activity id", async () => {
+    const { service, dec, runId } = await parkedRun();
+
+    const accepted = await service.recordApproval(runId, { channel: "teams", clicker: MEMBER_CLICKER, teamsActivityId: ACTIVITY, gate: REVIEW_CARD, action: { kind: "approve" } });
+
+    expect(accepted.ok && accepted.value.outcome).toBe("accepted");
+    expect(dec.decisions.get(`${runId}:review`)).toEqual({
+      channel: "teams",
+      approver: { kind: "teams-user", aadObjectId: MEMBER_OID },
+      teamsActivityId: ACTIVITY,
+      action: { kind: "approve" },
+      decidedAtMs: epochMsOf(1_000),
+    });
+  });
+
+  it("AS-043: an unknown run is not-pending to any named approver, and a click naming none is unauthorized", async () => {
+    const { service, dec, audit } = await parkedRun();
+    const unknown = mkRunId("unknown-run");
+
+    const overHttp = await service.decide(unknown, "review" as NodeId, { kind: "approve" }, OUTSIDER_IDENTITY);
+    const unmapped = await service.recordApproval(unknown, { channel: "teams", clicker: { kind: "unmapped", aadObjectId: MEMBER_OID }, teamsActivityId: ACTIVITY, gate: REVIEW_CARD, action: { kind: "approve" } });
+    const anonymous = await service.recordApproval(unknown, { channel: "teams", clicker: { kind: "unknown" }, teamsActivityId: ACTIVITY, gate: REVIEW_CARD, action: { kind: "approve" } });
+
+    expect([overHttp, unmapped, anonymous]).toEqual([
+      ok({ outcome: "not-pending", view: undefined }),
+      ok({ outcome: "not-pending", view: undefined }),
+      ok({ outcome: "unauthorized", view: undefined }),
+    ]);
+    expect(dec.decisions.size).toBe(0);
+    expect(audit.records.map((r) => r.data?.outcome)).toEqual(["not-pending", "not-pending", "unauthorized"]);
+  });
+
+  it("AS-043: an attempt whose decision write fails infrastructurally is not audited, and is logged with its run, channel, approver and error", async () => {
+    let held = (): number => 0;
+    const audit = recordingAudit(() => held());
+    const diagnostics = recordingAudit(() => 0);
+    const world = setupWith(twoWaveDag(), { audit: audit.port, logger: diagnostics.port });
+    held = () => world.dec.decisions.size;
+    const runId = await startRunOrThrow(world.service);
+    await world.queue.drain();
+    world.queue.pending.length = 0;
+    world.dec.port.resolvePending = async () => err({ kind: "redis-unavailable", operation: "SET NX" });
+
+    const failed = await world.service.decide(runId, "review" as NodeId, { kind: "approve" }, BOB_IDENTITY);
+
+    expect(failed).toEqual(err({ kind: "redis-unavailable", operation: "SET NX" }));
+    expect(audit.records.filter((r) => r.message === "hitl-decision")).toHaveLength(0);
+    expect(world.queue.pending).toHaveLength(0);
+    expect(diagnostics.records.filter((r) => r.level === "error").map((r) => [r.message, r.data])).toEqual([
+      ["hitl: approval attempt failed before its outcome was decided — not audited", { runId, channel: "http", approver: "realm user bob", error: "redis-unavailable" }],
+    ]);
+  });
+
+  it("an attempt whose run cannot be loaded is not audited, and is logged with the Teams clicker it names", async () => {
+    const diagnostics = recordingAudit(() => 0);
+    const world = setupWith(twoWaveDag(), { logger: diagnostics.port });
+    world.store.port.getMetadata = async () => err({ kind: "redis-unavailable", operation: "GET run" });
+    const runId = mkRunId("unloadable-run");
+
+    const failed = await world.service.recordApproval(runId, { channel: "teams", clicker: MEMBER_CLICKER, teamsActivityId: ACTIVITY, gate: REVIEW_CARD, action: { kind: "approve" } });
+
+    expect(failed).toEqual(err({ kind: "redis-unavailable", operation: "GET run" }));
+    expect(diagnostics.records.filter((r) => r.message === "hitl-decision")).toHaveLength(0);
+    expect(diagnostics.records.filter((r) => r.level === "error").map((r) => r.data)).toEqual([
+      { runId, channel: "teams", approver: `teams user ${MEMBER_OID}`, error: "redis-unavailable" },
+    ]);
+  });
+
+  it("a recorded decision whose wakeup fails is kept, and the failure is logged for reconciliation — for a duplicate too", async () => {
+    const diagnostics = recordingAudit(() => 0);
+    const world = setupWith(twoWaveDag(), { logger: diagnostics.port });
+    const runId = await startRunOrThrow(world.service);
+    await world.queue.drain();
+    world.queue.port.enqueue = async () => err({ kind: "redis-unavailable", operation: "enqueue" });
+
+    const accepted = await world.service.decide(runId, "review" as NodeId, { kind: "approve" });
+    const repeated = await world.service.decide(runId, "review" as NodeId, { kind: "approve" });
+
+    expect([accepted, repeated].map((r) => r.ok && r.value.outcome)).toEqual(["accepted", "duplicate"]);
+    expect(world.dec.decisions.size).toBe(1);
+    expect(diagnostics.records.filter((r) => r.level === "error").map((r) => [r.message, r.data?.outcome])).toEqual([
+      ["hitl: decision recorded but resume wakeup failed — reconciliation will retry", "accepted"],
+      ["hitl: decision recorded but resume wakeup failed — reconciliation will retry", "duplicate"],
+    ]);
+  });
+
+  it("AS-043: the approval request and the run's view state the principal the gated step acts as", async () => {
+    const { service, notif, runId } = await parkedRun();
+
+    expect(notif.sent.map((n) => n.executesAs)).toEqual([{ kind: "unbrokered" }]);
+    const view = await service.getRun(runId);
+    expect(view.ok && view.value?.executesAs).toEqual({ kind: "unbrokered" });
+    expect((await service.getRun(mkRunId("nope")))).toEqual(ok(null));
+  });
+
+  it("AS-043: the consumed decision becomes the run's one ApprovalRecord, written with the checkpoint past its gate", async () => {
+    const { service, store, queue, runId } = await parkedRun();
+
+    await service.decide(runId, "review" as NodeId, { kind: "approve" }, ALICE_IDENTITY);
+    await queue.drain();
+
+    const done = store.runs.get(runId)!;
+    expect(done.status.kind).toBe("completed");
+    expect(done.approvals).toEqual([{ channel: "http", approver: ALICE, nodeId: "review" as NodeId, action: "approve", decidedAtMs: epochMsOf(1_000) }]);
+  });
+
+  it("AS-043: a rejected run records the reject it consumed, once, then clears its decision", async () => {
+    const { service, store, queue, dec, runId } = await parkedRun();
+
+    await service.decide(runId, "review" as NodeId, { kind: "reject", reason: "wrong" }, BOB_IDENTITY);
+    await queue.drain();
+
+    const failed = store.runs.get(runId)!;
+    expect(failed.status.kind).toBe("failed");
+    expect(failed.approvals.map((a) => [a.action, a.approver])).toEqual([["reject", BOB]]);
+    expect(dec.clears).toEqual([`${runId}:review`]);
+    expect(dec.decisions.size).toBe(0);
+  });
+
+  it("AS-043: a pass that dies after recording a reject but before its terminal status records it once on retry", async () => {
+    const { service, store, queue, dec, runId } = await parkedRun();
+    await service.decide(runId, "review" as NodeId, { kind: "reject", reason: "wrong" }, BOB_IDENTITY);
+    const setStatus = store.port.setStatus;
+    let refuseFailed = true;
+    store.port.setStatus = async (lease, status) => {
+      if (status.kind === "failed" && refuseFailed) {
+        refuseFailed = false;
+        return err({ kind: "redis-unavailable", operation: "setStatus" });
+      }
+      return setStatus(lease, status);
+    };
+
+    const died = await service.processRun(store.acquireLease(runId));
+    expect(died).toEqual(err({ kind: "redis-unavailable", operation: "setStatus" }));
+    expect(dec.decisions.size).toBe(1);
+    expect(await service.processRun(store.acquireLease(runId))).toEqual(ok(undefined));
+    queue.pending.length = 0;
+
+    const failed = store.runs.get(runId)!;
+    expect(failed.status.kind).toBe("failed");
+    expect(failed.approvals.map((a) => a.action)).toEqual(["reject"]);
+    expect(dec.decisions.size).toBe(0);
+  });
+
+  it("AS-043: a reject whose record cannot be written leaves the run unsettled and its decision held, for the queue to retry", async () => {
+    const { service, store, dec, runId } = await parkedRun();
+    await service.decide(runId, "review" as NodeId, { kind: "reject", reason: "wrong" }, BOB_IDENTITY);
+    const save = store.port.saveCheckpoint;
+    store.port.saveCheckpoint = async () => err({ kind: "redis-unavailable", operation: "saveCheckpoint" });
+
+    const res = await service.processRun(store.acquireLease(runId));
+
+    expect(res).toEqual(err({ kind: "redis-unavailable", operation: "saveCheckpoint" }));
+    expect(store.runs.get(runId)!.status.kind).toBe("running");
+    expect(store.runs.get(runId)!.approvals).toEqual([]);
+    expect(dec.decisions.size).toBe(1);
+    store.port.saveCheckpoint = save;
+  });
+
+  it("AS-043: a reject's decision-cleanup failure is logged, and the failed run stands", async () => {
+    const errors: string[] = [];
+    const logger: LogPort = { info: () => {}, warn: () => {}, error: (m) => { errors.push(m); } };
+    const world = setupWith(twoWaveDag(), { logger });
+    const runId = await startRunOrThrow(world.service);
+    await world.queue.drain();
+    await world.service.decide(runId, "review" as NodeId, { kind: "reject", reason: "wrong" }, BOB_IDENTITY);
+    world.dec.port.clear = async () => err({ kind: "redis-unavailable", operation: "DEL decision" });
+
+    await world.queue.drain();
+
+    expect(world.store.runs.get(runId)!.status.kind).toBe("failed");
+    expect(errors).toContain("hitl: rejected decision cleanup failed after the run failed");
+  });
+
+  it("AS-043: the hitl-decision record goes to the logger when no audit channel is given", async () => {
+    const logged: string[] = [];
+    const logger: LogPort = { info: (m) => { logged.push(m); }, warn: () => {}, error: () => {} };
+    const { service } = setupWith(twoWaveDag(), { logger });
+
+    await service.decide(mkRunId("nope"), "review" as NodeId, { kind: "approve" });
+
+    expect(logged).toContain("hitl-decision");
+  });
+
+  it("AS-043: a decision-store failure decides no outcome: an error, no audit record, no wakeup", async () => {
+    const audit = recordingAudit(() => 0);
+    const world = setupWith(twoWaveDag(), { audit: audit.port });
+    const runId = await startRunOrThrow(world.service);
+    await world.queue.drain();
+    world.queue.pending.length = 0;
+    const failing = createTestService({
+      runStore: world.store.port,
+      runQueue: world.queue.port,
+      decisions: { ...world.dec.port, async resolvePending() { return err({ kind: "redis-unavailable", operation: "SET NX" }); } },
+      tenant: TENANT,
+      notifier: world.notif.port,
+      executor: realExecutor(twoWaveDag()),
+      clock: () => 1_000,
+      newRunId: () => mkRunId("unused"),
+      audit: audit.port,
+    });
+
+    const res = await failing.decide(runId, "review" as NodeId, { kind: "approve" });
+
+    expect(res).toEqual(err({ kind: "redis-unavailable", operation: "SET NX" }));
+    expect(audit.records).toHaveLength(0);
+    expect(world.queue.pending).toHaveLength(0);
+  });
+
+  it("AS-043: a clock failure decides no outcome: an error before any read or write", async () => {
+    const audit = recordingAudit(() => 0);
+    const store = inMemoryRunStore();
+    const service = createTestService({
+      runStore: store.port,
+      runQueue: inMemoryRunQueue(store.acquireLease).port,
+      decisions: inMemoryDecisionStore().port,
+      tenant: TENANT,
+      notifier: recordingNotifier().port,
+      executor: realExecutor(twoWaveDag()),
+      clock: () => Number.NaN,
+      newRunId: () => mkRunId("unused"),
+      audit: audit.port,
+    });
+
+    const res = await service.decide(mkRunId("any"), "review" as NodeId, { kind: "approve" });
+
+    expect(res.ok).toBe(false);
+    expect(audit.records).toHaveLength(0);
+  });
+
+  it("FR-027: a clock failure fails reconciliation closed: the window rule is never read without a valid now, and no run is woken", async () => {
+    const store = inMemoryRunStore();
+    const queue = inMemoryRunQueue(store.acquireLease);
+    const deps = {
+      runStore: store.port,
+      runQueue: queue.port,
+      decisions: inMemoryDecisionStore().port,
+      tenant: TENANT,
+      notifier: recordingNotifier().port,
+      executor: realExecutor(twoWaveDag()),
+      newRunId: () => mkRunId("reconcile-clock-run"),
+    };
+    await startRunOrThrow(createTestService({ ...deps, clock: () => 0 }));
+    queue.pending.length = 0;
+
+    const res = await createTestService({ ...deps, clock: () => Number.NaN }).reconcileActiveRuns();
+
+    expect(res.ok ? "ok" : res.error.kind).toBe("internal-invariant-violated");
+    expect(queue.pending).toHaveLength(0);
   });
 });
 
@@ -1010,7 +1627,7 @@ describe("HitlRunService — per-tenant maxQueuedRuns gate (ADR-0074)", () => {
     const dec = inMemoryDecisionStore();
     const notif = recordingNotifier();
     let counter = 0;
-    const service = createHitlRunService({
+    const service = createTestService({
       runStore: store.port,
       runQueue: queue.port,
       decisions: dec.port,
@@ -1026,10 +1643,10 @@ describe("HitlRunService — per-tenant maxQueuedRuns gate (ADR-0074)", () => {
 
   it("refuses startRun with `tenant-over-quota` once the active-run count reaches maxQueuedRuns", async () => {
     const { service } = gateService(2);
-    expect((await service.startRun("test-dag" as DagId, OWNER_TEAM, null, ADMIN)).ok).toBe(true);
-    expect((await service.startRun("test-dag" as DagId, OWNER_TEAM, null, ADMIN)).ok).toBe(true);
+    expect((await service.start()).ok).toBe(true);
+    expect((await service.start()).ok).toBe(true);
     // At the ceiling (2 outstanding) — the third is refused, scoped to this tenant.
-    const third = await service.startRun("test-dag" as DagId, OWNER_TEAM, null, ADMIN);
+    const third = await service.start();
     expect(third.ok).toBe(false);
     if (!third.ok) {
       expect(third.error.kind).toBe("tenant-over-quota");
@@ -1042,22 +1659,22 @@ describe("HitlRunService — per-tenant maxQueuedRuns gate (ADR-0074)", () => {
 
   it("frees a slot when a run settles terminal — a subsequent startRun is admitted again", async () => {
     const { service, store } = gateService(1);
-    const first = await service.startRun("test-dag" as DagId, OWNER_TEAM, null, ADMIN);
+    const first = await service.start();
     expect(first.ok).toBe(true);
     // At the ceiling of 1 — the next is refused.
-    expect((await service.startRun("test-dag" as DagId, OWNER_TEAM, null, ADMIN)).ok).toBe(false);
+    expect((await service.start()).ok).toBe(false);
     // Settle the first run terminal → it leaves the active index → a slot frees.
     if (first.ok) {
       const lease = store.acquireLease(first.value.runId);
       await store.port.setStatus(lease, { kind: "running" });
       await store.port.setStatus(lease, { kind: "completed", output: 1 });
     }
-    expect((await service.startRun("test-dag" as DagId, OWNER_TEAM, null, ADMIN)).ok).toBe(true);
+    expect((await service.start()).ok).toBe(true);
   });
 
   it("a suspended (parked-at-gate) run still occupies a slot — it is non-terminal", async () => {
     const { service, store } = gateService(1);
-    const first = await service.startRun("test-dag" as DagId, OWNER_TEAM, null, ADMIN);
+    const first = await service.start();
     expect(first.ok).toBe(true);
     if (first.ok) {
       const lease = store.acquireLease(first.value.runId);
@@ -1065,13 +1682,13 @@ describe("HitlRunService — per-tenant maxQueuedRuns gate (ADR-0074)", () => {
       await store.port.setStatus(lease, { kind: "suspended", nodeId: "g" as NodeId, prompt: nonEmptyString("p") });
     }
     // Still at the ceiling — a parked run is outstanding, so the next is refused.
-    expect((await service.startRun("test-dag" as DagId, OWNER_TEAM, null, ADMIN)).ok).toBe(false);
+    expect((await service.start()).ok).toBe(false);
   });
 
   it("UNSET maxQueuedRuns means unlimited — the gate never fires (backwards compatible)", async () => {
     const { service } = gateService(undefined);
     for (let i = 0; i < 5; i++) {
-      expect((await service.startRun("test-dag" as DagId, OWNER_TEAM, null, ADMIN)).ok).toBe(true);
+      expect((await service.start()).ok).toBe(true);
     }
   });
 });

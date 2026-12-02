@@ -119,12 +119,12 @@ const scope = useWorldScope();
 // ── Deployment ───────────────────────────────────────────────────────────────
 
 const MAIL_SEND = "msgraph:mail.send";
-const CALENDAR_READ = "msgraph:calendar.read";
+const SITES_READ = "msgraph:sites.read";
 
 /** The parsed test catalog (OOS-004): one app and one delegated capability. */
 const TEST_CATALOG = {
   [MAIL_SEND]: { authority: "app", resource: "graph" },
-  [CALENDAR_READ]: { authority: "delegated", resource: "graph" },
+  [SITES_READ]: { authority: "delegated", resource: "graph" },
 } as const;
 
 /** The gated node every acceptance DAG parks at. */
@@ -138,6 +138,7 @@ const TEAMS_OUTSIDER: TeamsUser = { aadObjectId: "7b8c9d0e-1f2a-4b3c-9d4e-6f7a8b
 
 /** The host env beyond the identity deployment: the Teams approver and channel maps. */
 const HITL_ENV: Readonly<Record<string, string>> = {
+  AGENT_CLIENT_SCOPES: JSON.stringify({ [AGENT_CLIENT]: [MAIL_SEND, SITES_READ] }),
   HITL_APPROVER_TEAMS: JSON.stringify({
     [TEAMS_APPROVER.aadObjectId]: ["team-a"],
     [TEAMS_SECOND_APPROVER.aadObjectId]: ["team-a"],
@@ -158,7 +159,7 @@ const EXECUTES_AS: Readonly<Record<RunKind, unknown>> = {
     kind: "delegating",
     agent: AGENT_CLIENT,
     asAgent: [MAIL_SEND],
-    onBehalfOf: { initiator: INITIATOR, capabilities: [CALENDAR_READ] },
+    onBehalfOf: { initiator: INITIATOR, capabilities: [SITES_READ] },
   },
 };
 
@@ -200,7 +201,7 @@ const gatedDag = (id: string, requires: readonly string[]): RegisteredDag => {
 /** app: the gate needs only an app capability (a user-app run); delegated: it also needs a delegated one. */
 const acceptanceDags = (): Readonly<Record<RunKind, RegisteredDag>> => ({
   app: gatedDag("hitl-app-dag", [MAIL_SEND]),
-  delegated: gatedDag("hitl-delegated-dag", [MAIL_SEND, CALENDAR_READ]),
+  delegated: gatedDag("hitl-delegated-dag", [MAIL_SEND, SITES_READ]),
 });
 
 // ── Wire shapes, parsed (never cast) ─────────────────────────────────────────
@@ -595,10 +596,10 @@ const expectReviewStatesActingPrincipal = async (world: World, runId: string, ki
     expect(card).toContain(AGENT_CLIENT);
     expect(card).toContain(MAIL_SEND);
     if (kind === "delegated") {
-      expect(card).toContain(CALENDAR_READ);
+      expect(card).toContain(SITES_READ);
       expect(card.includes(USER_SUB) || card.includes(USER_OID)).toBe(true);
     } else {
-      expect(card).not.toContain(CALENDAR_READ);
+      expect(card).not.toContain(SITES_READ);
     }
   }
 

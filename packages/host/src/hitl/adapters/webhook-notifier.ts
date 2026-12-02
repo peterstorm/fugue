@@ -21,8 +21,10 @@ import { ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
 import type { HumanReviewNotifierPort } from "../ports.js";
-import type { ReviewNotification } from "../types.js";
+import type { RunNotification } from "../types.js";
 import { reviewCardBody } from "./bot/card.js";
+import { reauthorizationNoticeBody } from "./bot/notifier.js";
+import { describeActingPrincipal } from "../decision.js";
 
 /** A minimal JSON POST transport — injected so the notifier is fakeable. */
 export interface WebhookHttp {
@@ -46,15 +48,24 @@ export const approvalUrl = (approvalBaseUrl: string, runId: string): string =>
   `${approvalBaseUrl.replace(/\/$/, "")}/runs/${encodeURIComponent(runId)}`;
 
 /**
- * Build the Teams `attachments`-envelope Adaptive Card for a parked review.
- * PURE and exported so a test asserts the prompt, the run/node identity, and the
- * single `Action.OpenUrl` deep-link without any network.
+ * Build the Teams `attachments`-envelope Adaptive Card for a parked review, or
+ * for a run's re-authorization notice (AD-13). PURE and exported so a test
+ * asserts the prompt, the run/node identity, the principal the gated step acts
+ * as (or what to present, where and until when), and the single
+ * `Action.OpenUrl` deep-link without any network.
  */
 export const buildAdaptiveCardPayload = (
-  notification: ReviewNotification,
+  notification: RunNotification,
   approvalBaseUrl: string,
 ): unknown => {
   const link = approvalUrl(approvalBaseUrl, notification.runId);
+  // A re-authorization notice deep-links to the same run status, where the
+  // initiator reads the open window; the presentation itself is their POST.
+  const [body, title] =
+    notification.kind === "reauthorization-required"
+      ? [reauthorizationNoticeBody(notification), "View run"]
+      : // The approval request states the principal the gated step acts as (FR-028).
+        [[...reviewCardBody(notification), { type: "TextBlock", wrap: true, text: describeActingPrincipal(notification.executesAs) }], "Review"];
   return {
     type: "message",
     attachments: [
@@ -64,8 +75,8 @@ export const buildAdaptiveCardPayload = (
           $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
           type: "AdaptiveCard",
           version: "1.4",
-          body: reviewCardBody(notification),
-          actions: [{ type: "Action.OpenUrl", title: "Review", url: link }],
+          body,
+          actions: [{ type: "Action.OpenUrl", title, url: link }],
         },
       },
     ],
@@ -93,7 +104,7 @@ export const createWebhookNotifier = (
     } catch (e) {
       return err({
         kind: "notification-failed",
-        operation: `Teams webhook card build: ${safeErrorMessage(e)}`, 
+        operation: `Teams webhook card build: ${safeErrorMessage(e)}`,
       });
     }
     let res: { status: number };
@@ -102,7 +113,7 @@ export const createWebhookNotifier = (
     } catch (e) {
       return err({
         kind: "notification-failed",
-        operation: `Teams webhook POST: ${safeErrorMessage(e)}`, 
+        operation: `Teams webhook POST: ${safeErrorMessage(e)}`,
       });
     }
     if (res.status < 200 || res.status >= 300) {

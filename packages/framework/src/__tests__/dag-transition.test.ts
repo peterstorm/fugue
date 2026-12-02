@@ -1704,3 +1704,149 @@ describe("FrameworkError new kinds", () => {
     expect(e.kind).toBe("invalid-reroute");
   });
 });
+
+// ---------------------------------------------------------------------------
+// LC-3: the park seam's rows (parked phase, node-parked event)
+// ---------------------------------------------------------------------------
+
+describe("dagTransition — parked (LC-3 park seam)", () => {
+  const parkable: FrameworkError = {
+    kind: "authority-unavailable",
+    scope: "dynamics:accounts.read",
+    agentClientId: "agent-a",
+    cause: { kind: "reauthorization-required", reason: "refused" },
+  };
+  const parkedAt = (nodeId: string, wave = 1): Extract<DagPhase, { kind: "parked" }> =>
+    ({ kind: "parked", wave, nodeId: N(nodeId), error: parkable });
+  const nodeParked = (
+    nodeId: string,
+    extra: Partial<Extract<DagEvent, { type: "node-parked" }>> = {},
+  ): DagEvent => ({ type: "node-parked", nodeId: N(nodeId), error: parkable, ...extra });
+
+  it("running + node-parked => parked at the event's node on the running wave, carrying its error", () => {
+    const ctx = makeCtx();
+    const result = dagTransition(running(1), nodeParked("b"), ctx);
+    expect(result.state).toEqual({ kind: "parked", wave: 1, nodeId: N("b"), error: parkable });
+  });
+
+  it("retrying + node-parked => parked on the retrying wave", () => {
+    const ctx = makeCtx();
+    const retrying: DagPhase = { kind: "retrying", wave: 2, nodeId: N("c"), attempt: 1, nextDelayMs: 100 };
+    const result = dagTransition(retrying, nodeParked("c"), ctx);
+    expect(result.state).toEqual({ kind: "parked", wave: 2, nodeId: N("c"), error: parkable });
+  });
+
+  it("node-parked merges the siblings' partial outputs and leaves every retry count unchanged, co-failed included", () => {
+    const ctx = makeCtx({ retries: new Map([[N("a"), 1]]), defaultRetryLimit: 3 });
+    const result = dagTransition(
+      running(0),
+      nodeParked("b", { partialOutputs: new Map([[N("a"), "a-out"]]), coFailedNodeIds: [N("c")] }),
+      ctx,
+    );
+    expect(result.state.kind).toBe("parked");
+    expect(result.context.outputs.get(N("a"))).toBe("a-out");
+    expect(result.context.retries).toEqual(new Map([[N("a"), 1]]));
+  });
+
+  it("node-parked without partial outputs keeps the context as it was", () => {
+    const ctx = makeCtx();
+    const result = dagTransition(running(0), nodeParked("a"), ctx);
+    expect(result.context).toBe(ctx);
+  });
+
+  it("parked + wave-done advances exactly as running does (resume re-runs the wave as a retry)", () => {
+    const ctx = makeCtx();
+    const done: DagEvent = {
+      type: "wave-done",
+      wave: 1,
+      outputs: new Map([[N("b"), "b-out"]]),
+      routingDecisions: new Map(),
+    };
+    expect(dagTransition(parkedAt("b"), done, ctx)).toEqual(dagTransition(running(1), done, ctx));
+    expect(dagTransition(parkedAt("b"), done, ctx).state).toEqual({ kind: "running", wave: 2 });
+  });
+
+  it("parked + node-failed retries within budget, on the parked wave", () => {
+    const ctx = makeCtx({ defaultRetryLimit: 2 });
+    const failed: DagEvent = { type: "node-failed", nodeId: N("b"), error: { ...nodeFailedError, nodeId: N("b") } };
+    const result = dagTransition(parkedAt("b", 1), failed, ctx);
+    expect(result.state).toMatchObject({ kind: "retrying", wave: 1, nodeId: N("b"), attempt: 1 });
+  });
+
+  it("parked + node-failed with a non-retriable error fails the run with that error", () => {
+    const ctx = makeCtx({ defaultRetryLimit: 2 });
+    const failed: DagEvent = { type: "node-failed", nodeId: N("b"), error: parkable };
+    expect(dagTransition(parkedAt("b"), failed, ctx).state).toEqual({ kind: "failed", error: parkable });
+  });
+
+  it("parked + node-parked re-parks (a resume that is still refused), on the parked wave", () => {
+    const ctx = makeCtx();
+    const result = dagTransition(parkedAt("b", 1), nodeParked("c"), ctx);
+    expect(result.state).toEqual({ kind: "parked", wave: 1, nodeId: N("c"), error: parkable });
+  });
+
+  it("parked + executor-error fails the run", () => {
+    const ctx = makeCtx();
+    const result = dagTransition(parkedAt("b"), { type: "executor-error", retriable: true, error: "crash" }, ctx);
+    expect(result.state).toMatchObject({ kind: "failed", error: { kind: "node-crash", message: "crash" } });
+  });
+
+  it("parked + abort fails the run as aborted", () => {
+    const ctx = makeCtx();
+    const result = dagTransition(parkedAt("b"), { type: "abort", reason: "cancel" }, ctx);
+    expect(result.state).toEqual({ kind: "failed", error: { kind: "aborted", reason: "cancel" } });
+  });
+
+  it("parked ignores gate events (human-responded, human-suspend) and start", () => {
+    const ctx = makeCtx();
+    const phase = parkedAt("b");
+    for (const event of [
+      { type: "human-responded", nodeId: N("b"), action: { kind: "approve" } },
+      { type: "human-suspend", nodeId: N("b") },
+      { type: "start" },
+    ] satisfies DagEvent[]) {
+      const result = dagTransition(phase, event, ctx);
+      expect(result.state).toBe(phase);
+      expect(result.context).toBe(ctx);
+    }
+  });
+
+  it("node-parked is ignored by pending, every human-gate phase and every terminal phase", () => {
+    const ctx = makeCtx();
+    const phases: DagPhase[] = [
+      { kind: "pending" },
+      awaitingHuman("a"),
+      { ...awaitingHuman("a"), kind: "suspended" },
+      { ...awaitingHuman("a"), kind: "retrying-hook", attempt: 1, nextDelayMs: 10 },
+      { kind: "succeeded", output: null },
+      { kind: "failed", error: parkable },
+    ];
+    for (const phase of phases) {
+      expect(dagTransition(phase, nodeParked("a"), ctx).state).toBe(phase);
+    }
+  });
+});
+
+describe("compileDagToMachine — parked predicates (LC-3)", () => {
+  it("parked is a durable halt: not terminal, not failed, not a retry; keyed by wave and node", async () => {
+    const { compileDagToMachine } = await import("../dag-runtime/machine.js");
+    const dag = defineDagFromArray({ id: "d", nodes: [makeNode("a")], edges: [{ from: DAG_INPUT, to: "a" }] });
+    const compiled = compileDagToMachine(dag, null);
+    if (!compiled.ok) throw new Error("compile failed in test setup");
+    const { machine } = compiled.value;
+    const phase: DagPhase = {
+      kind: "parked",
+      wave: 3,
+      nodeId: N("a"),
+      error: { kind: "aborted", reason: "x" },
+    };
+    expect(machine.isHalted?.(phase)).toBe(true);
+    expect(machine.isTerminal(phase)).toBe(false);
+    expect(machine.isFailed(phase)).toBe(false);
+    expect(machine.isRetryTransition?.(running(3), phase)).toBe(false);
+    expect(machine.stateProgress(phase)).toBe(10);
+    expect(machine.stateKey?.(phase)).toBe("parked:3:a");
+    // The other halted phase keeps its meaning; running is never halted.
+    expect(machine.isHalted?.(running(0))).toBe(false);
+  });
+});

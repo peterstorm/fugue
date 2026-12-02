@@ -62,6 +62,10 @@ export { EXECUTOR_NODE_ID } from "./dag-runtime/types.js";
 // reading a persisted checkpoint) can validate `state.kind` before driving an
 // exhaustive transition, rather than `as`-casting an unvalidated string in.
 export { DAG_PHASE_KINDS, isDagPhaseKind } from "./dag-runtime/types.js";
+// The park seam (AD-13, ADR 0096): the `parkOn` option's guard type and the
+// parked outcome a resumable run returns, so a host names both without
+// reaching into the kernel's files.
+export type { ParkOn, ParkedOutcome } from "./dag-runtime/run-dag-stateful.js";
 
 // ---------------------------------------------------------------------------
 // Queue layer

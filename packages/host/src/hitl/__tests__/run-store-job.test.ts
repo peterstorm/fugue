@@ -15,9 +15,19 @@ import { ok, err, toJson, fromJson, freshnessExecutionEpoch, nonEmptyString } fr
 import type { RunId, NodeId, DagPhase, DagMachineContextPersisted, Result } from "@fuguejs/framework";
 import { createRunExecutionFenceAuthority, createRunLeaseAuthority } from "../ports.js";
 import type { RunExecutionJob, RunStorePort } from "../ports.js";
-import type { RunRecord } from "../types.js";
+import { parseTeamsActivityId } from "../types.js";
+import type { ApprovalRecord, CheckpointEnvelope, HitlDecision, RunRecord } from "../types.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
-import { makeRunStoreJobLike } from "../run-store-job.js";
+import { createDeliveredDecisions, makeRunStoreJobLike } from "../run-store-job.js";
+import type { DeliveredDecisions, RunStoreJob } from "../run-store-job.js";
+import { approvalRecordOf } from "../decision.js";
+import { parseEntraObjectId } from "../../domain/entra-guid.js";
+import { epochMsOf } from "../../domain/duration.js";
+
+const parseOrThrow = <T>(parsed: Result<T, unknown>): T => {
+  if (!parsed.ok) throw new Error(`test fixture failed to parse: ${String(parsed.error)}`);
+  return parsed.value;
+};
 
 const RUN = "run-1" as RunId;
 const EXECUTION_FENCES = createRunExecutionFenceAuthority();
@@ -60,6 +70,17 @@ const VALID_PHASES: Record<DagPhase["kind"], DagPhase> = {
   suspended: { kind: "suspended", ...GATE },
   retrying: { kind: "retrying", wave: 0, nodeId: GATE.nodeId, attempt: 1, nextDelayMs: 10 },
   "retrying-hook": { kind: "retrying-hook", ...GATE, attempt: 1, nextDelayMs: 10 },
+  parked: {
+    kind: "parked",
+    wave: 0,
+    nodeId: GATE.nodeId,
+    error: {
+      kind: "authority-unavailable",
+      scope: "dynamics:accounts.read",
+      agentClientId: "agent-park",
+      cause: { kind: "reauthorization-required", reason: "refused" },
+    },
+  },
   succeeded: { kind: "succeeded", output: null },
   failed: { kind: "failed", error: { kind: "aborted", reason: "test" } },
 };
@@ -70,7 +91,7 @@ const envelope = (kind: DagPhase["kind"]): Envelope => ({
 const initial = toJson(envelope("pending"));
 
 /** Unwrap a successful construction, failing the test loudly otherwise. */
-const expectJob = (r: Result<RunExecutionJob, unknown>): RunExecutionJob => {
+const expectJob = (r: Result<RunStoreJob, unknown>): RunStoreJob => {
   if (!r.ok) throw new Error(`expected ok JobLike, got err: ${JSON.stringify(r.error)}`);
   return r.value;
 };
@@ -81,9 +102,10 @@ const startJob = async (job: RunExecutionJob) => {
   return started.value;
 };
 
-/** A run store whose saveCheckpoint outcome is configurable; records the last persisted string. */
+/** A run store whose saveCheckpoint outcome is configurable; records each envelope it was asked to persist. */
 const fakeStore = (saveResult: () => ReturnType<RunStorePort["saveCheckpoint"]>) => {
   const saved: string[] = [];
+  const envelopes: CheckpointEnvelope[] = [];
   const port: RunStorePort = {
     async create() { return ok({ kind: "created" }); },
     async get() { return ok(null as RunRecord | null); },
@@ -91,24 +113,59 @@ const fakeStore = (saveResult: () => ReturnType<RunStorePort["saveCheckpoint"]>)
     async beginExecution(lease) {
       return ok(EXECUTION_FENCES.issue(lease.runId, "test-execution"));
     },
-    async saveCheckpoint(_lease, _fence, checkpoint) { saved.push(checkpoint); return saveResult(); },
+    async saveCheckpoint(_lease, _fence, envelope) {
+      saved.push(envelope.checkpoint);
+      envelopes.push(envelope);
+      return saveResult();
+    },
     async setStatus() { return ok(undefined); },
     async countActiveRuns() { return ok(0); },
     async listActiveRunIds() { return ok([]); },
+    // The job never re-authorizes a run: the service's reauthorizeRun alone reads a version and marks it.
+    async getRunVersioned() { throw new Error("the job never reads a run's version"); },
+    async markReauthorized() { throw new Error("the job never re-authorizes a run"); },
   };
-  return { port, saved };
+  return { port, saved, envelopes };
 };
+
+const NOTHING_DELIVERED = createDeliveredDecisions();
+
+/** The job over a stored checkpoint string with no approvals yet, unless given. */
+const jobOver = (
+  port: RunStorePort,
+  checkpoint: string,
+  delivered: Pick<DeliveredDecisions, "deliveredAt"> = NOTHING_DELIVERED,
+  approvals: readonly ApprovalRecord[] = [],
+) => makeRunStoreJobLike(port, LEASE, { checkpoint, approvals }, delivered);
+
+const APPROVER_OID = parseOrThrow(parseEntraObjectId("11111111-2222-3333-4444-555555555555"));
+const DECIDED_AT = epochMsOf(1_700_000_000_000);
+const TEAMS_DECISION: HitlDecision = {
+  channel: "teams",
+  approver: { kind: "teams-user", aadObjectId: APPROVER_OID },
+  teamsActivityId: parseOrThrow(parseTeamsActivityId("activity-1")),
+  action: { kind: "approve" },
+  decidedAtMs: DECIDED_AT,
+};
+const EARLIER_RECORD: ApprovalRecord = {
+  channel: "http",
+  approver: { kind: "admin" },
+  nodeId: "earlier" as NodeId,
+  action: "reroute",
+  decidedAtMs: epochMsOf(1_600_000_000_000),
+};
+const RESPONDED = { type: "human-responded", nodeId: GATE.nodeId, action: { kind: "approve" } } as const;
 
 describe("makeRunStoreJobLike", () => {
   it("exposes the initial checkpoint via the sync data getter", async () => {
     const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
-    const jobLike = await startJob(expectJob(makeRunStoreJobLike(port, LEASE, initial)));
+    const jobLike = await startJob(expectJob(jobOver(port, initial)));
     expect(jobLike.data).toEqual(fromJson(initial) as Envelope);
   });
 
   it("persists each updateData (serialized) and reflects it in data", async () => {
     const { port, saved } = fakeStore(() => Promise.resolve(ok(undefined)));
-    const jobLike = await startJob(expectJob(makeRunStoreJobLike(port, LEASE, initial)));
+    const jobLike = await startJob(expectJob(jobOver(port, initial)));
     const next = envelope("awaiting-human");
 
     await jobLike.updateData(next);
@@ -119,7 +176,7 @@ describe("makeRunStoreJobLike", () => {
 
   it("returns detached checkpoint snapshots from data", async () => {
     const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
-    const jobLike = await startJob(expectJob(makeRunStoreJobLike(port, LEASE, initial)));
+    const jobLike = await startJob(expectJob(jobOver(port, initial)));
     const exposed = jobLike.data as { state: { kind: string } };
 
     exposed.state.kind = "failed";
@@ -129,7 +186,7 @@ describe("makeRunStoreJobLike", () => {
 
   it("detaches the live checkpoint from the updateData caller after persistence", async () => {
     const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
-    const jobLike = await startJob(expectJob(makeRunStoreJobLike(port, LEASE, initial)));
+    const jobLike = await startJob(expectJob(jobOver(port, initial)));
     const next = envelope("awaiting-human") as Envelope & { state: { kind: string } };
 
     await jobLike.updateData(next);
@@ -140,7 +197,7 @@ describe("makeRunStoreJobLike", () => {
 
   it("THROWS on a persist failure without advancing the local checkpoint", async () => {
     const { port } = fakeStore(() => Promise.resolve(err({ kind: "redis-unavailable", operation: "saveCheckpoint" })));
-    const job = expectJob(makeRunStoreJobLike(port, LEASE, initial));
+    const job = expectJob(jobOver(port, initial));
     const jobLike = await startJob(job);
     await expect(jobLike.updateData(envelope("awaiting-human"))).rejects.toThrow(/failed to persist checkpoint/);
     expect(jobLike.data).toEqual(fromJson(initial) as Envelope);
@@ -149,7 +206,7 @@ describe("makeRunStoreJobLike", () => {
 
   it("REJECTS a checkpoint with malformed JSON (parse-don't-validate)", () => {
     const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
-    const result = makeRunStoreJobLike(port, LEASE, "{not json");
+    const result = jobOver(port, "{not json");
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.kind).toBe("internal-invariant-violated");
@@ -160,14 +217,14 @@ describe("makeRunStoreJobLike", () => {
   it("ACCEPTS complete representatives of every DagPhase variant", () => {
     const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
     for (const phase of Object.values(VALID_PHASES)) {
-      expect(makeRunStoreJobLike(port, LEASE, toJson({ state: phase, context: VALID_CONTEXT })).ok).toBe(true);
+      expect(jobOver(port, toJson({ state: phase, context: VALID_CONTEXT })).ok).toBe(true);
     }
   });
 
   it("REJECTS a checkpoint whose state.kind is not a known DagPhase (corrupt discriminant)", () => {
     const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
     const corrupt = toJson({ state: { kind: "totally-bogus" }, context: VALID_CONTEXT });
-    const result = makeRunStoreJobLike(port, LEASE, corrupt);
+    const result = jobOver(port, corrupt);
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.kind).toBe("internal-invariant-violated");
@@ -183,12 +240,13 @@ describe("makeRunStoreJobLike", () => {
       "suspended",
       "retrying",
       "retrying-hook",
+      "parked",
       "succeeded",
       "failed",
     ] as const satisfies readonly Exclude<DagPhase["kind"], "pending">[];
 
     for (const kind of incompleteKinds) {
-      const result = makeRunStoreJobLike(port, LEASE, toJson({ state: { kind }, context: VALID_CONTEXT }));
+      const result = jobOver(port, toJson({ state: { kind }, context: VALID_CONTEXT }));
       expect(result.ok, `${kind} was accepted without its required payload`).toBe(false);
     }
   });
@@ -206,15 +264,43 @@ describe("makeRunStoreJobLike", () => {
     ];
 
     for (const state of invalidStates) {
-      const result = makeRunStoreJobLike(port, LEASE, toJson({ state, context: VALID_CONTEXT }));
+      const result = jobOver(port, toJson({ state, context: VALID_CONTEXT }));
       expect(result.ok, `invalid numeric phase payload was accepted: ${JSON.stringify(state)}`).toBe(false);
+    }
+  });
+
+  it("round-trips a parked checkpoint (LC-3 park seam) through updateData, data and a re-read", async () => {
+    const { port, saved } = fakeStore(() => Promise.resolve(ok(undefined)));
+    const jobLike = await startJob(expectJob(jobOver(port, initial)));
+    const parked = envelope("parked");
+
+    await jobLike.updateData(parked);
+
+    expect(jobLike.data).toEqual(parked);
+    const reread = await startJob(expectJob(jobOver(port, saved[0] ?? "")));
+    expect(reread.data).toEqual(parked);
+  });
+
+  it("REJECTS a parked phase whose wave, node id or error is invalid", () => {
+    const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
+    const invalidStates: readonly unknown[] = [
+      { ...VALID_PHASES.parked, wave: -1 },
+      { ...VALID_PHASES.parked, wave: 0.5 },
+      { ...VALID_PHASES.parked, nodeId: "not a node id" },
+      { ...VALID_PHASES.parked, error: { kind: "totally-bogus" } },
+      { ...VALID_PHASES.parked, error: undefined },
+    ];
+
+    for (const state of invalidStates) {
+      const result = jobOver(port, toJson({ state, context: VALID_CONTEXT }));
+      expect(result.ok, `invalid parked phase was accepted: ${JSON.stringify(state)}`).toBe(false);
     }
   });
 
   it("REJECTS gate phases carrying a blank review prompt", () => {
     const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
     for (const prompt of ["", "   \n\t"]) {
-      const result = makeRunStoreJobLike(port, LEASE, toJson({
+      const result = jobOver(port, toJson({
         state: { ...VALID_PHASES.suspended, prompt },
         context: VALID_CONTEXT,
       }));
@@ -224,7 +310,7 @@ describe("makeRunStoreJobLike", () => {
 
   it("REJECTS gate phases carrying an invalid branded node id", () => {
     const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
-    const result = makeRunStoreJobLike(port, LEASE, toJson({
+    const result = jobOver(port, toJson({
       state: { ...VALID_PHASES.suspended, nodeId: "not a node id" },
       context: VALID_CONTEXT,
     }));
@@ -236,7 +322,7 @@ describe("makeRunStoreJobLike", () => {
     for (const field of Object.keys(VALID_CONTEXT)) {
       const context: Record<string, unknown> = { ...VALID_CONTEXT };
       delete context[field];
-      const result = makeRunStoreJobLike(port, LEASE, toJson({
+      const result = jobOver(port, toJson({
         state: { kind: "pending" },
         context,
       }));
@@ -261,7 +347,7 @@ describe("makeRunStoreJobLike", () => {
       ["freshnessExecutionEpoch", -1],
     ];
     for (const [field, value] of corruptions) {
-      const result = makeRunStoreJobLike(port, LEASE, toJson({
+      const result = jobOver(port, toJson({
         state: { kind: "pending" },
         context: { ...VALID_CONTEXT, [field]: value },
       }));
@@ -271,8 +357,120 @@ describe("makeRunStoreJobLike", () => {
 
   it("REJECTS a checkpoint missing the state/context envelope shape", () => {
     const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
-    const result = makeRunStoreJobLike(port, LEASE, toJson({ state: { kind: "pending" } }));
+    const result = jobOver(port, toJson({ state: { kind: "pending" } }));
     expect(result.ok).toBe(false);
+  });
+});
+
+describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () => {
+  const delivering = (nodeId: NodeId, decision: HitlDecision): DeliveredDecisions => {
+    const delivered = createDeliveredDecisions();
+    delivered.deliver(nodeId, decision);
+    return delivered;
+  };
+
+  it("AS-043: a consumed decision's ApprovalRecord is written in the one checkpoint write past its gate, after the run's earlier approvals", async () => {
+    const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
+    const jobLike = await startJob(expectJob(jobOver(port, initial, delivering(GATE.nodeId, TEAMS_DECISION), [EARLIER_RECORD])));
+    const past = envelope("running");
+
+    await jobLike.appendEvent(RESPONDED, "k1");
+    await jobLike.updateData(past);
+
+    expect(envelopes).toEqual([{ checkpoint: toJson(past), approvals: [EARLIER_RECORD, approvalRecordOf(GATE.nodeId, TEAMS_DECISION)] }]);
+  });
+
+  it("AS-043: the record is written once: later transitions carry the committed approvals unchanged", async () => {
+    const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
+    const jobLike = await startJob(expectJob(jobOver(port, initial, delivering(GATE.nodeId, TEAMS_DECISION))));
+    const recorded = [approvalRecordOf(GATE.nodeId, TEAMS_DECISION)];
+
+    await jobLike.appendEvent(RESPONDED, "k1");
+    await jobLike.updateData(envelope("running"));
+    await jobLike.appendEvent({ type: "wave-completed", wave: 0 }, "k2");
+    await jobLike.updateData(envelope("succeeded"));
+
+    expect(envelopes.map((e) => e.approvals)).toEqual([recorded, recorded]);
+  });
+
+  it("AS-043: an event that consumed no decision writes the stored approvals as they were", async () => {
+    const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
+    const jobLike = await startJob(expectJob(jobOver(port, initial, NOTHING_DELIVERED, [EARLIER_RECORD])));
+
+    await jobLike.appendEvent({ type: "node-started", nodeId: GATE.nodeId }, "k1");
+    await jobLike.updateData(envelope("running"));
+
+    expect(envelopes.map((e) => e.approvals)).toEqual([[EARLIER_RECORD]]);
+  });
+
+  it("AS-043: a refused checkpoint write commits neither the checkpoint nor the approval, and a new slice stages nothing left over", async () => {
+    const outcomes = [err({ kind: "run-lease-lost", runId: RUN } as const), ok(undefined)];
+    const { port, envelopes } = fakeStore(() => Promise.resolve(outcomes.shift() ?? ok(undefined)));
+    const job = expectJob(jobOver(port, initial, delivering(GATE.nodeId, TEAMS_DECISION)));
+    const first = await startJob(job);
+
+    await first.appendEvent(RESPONDED, "k1");
+    await expect(first.updateData(envelope("running"))).rejects.toThrow(/failed to persist checkpoint/);
+    expect(first.data).toEqual(fromJson(initial) as Envelope);
+    expect(job.checkpointFailure()).toEqual({ kind: "run-lease-lost", runId: RUN });
+
+    const second = await startJob(job);
+    await second.updateData(envelope("running"));
+    expect(envelopes.map((e) => e.approvals)).toEqual([[approvalRecordOf(GATE.nodeId, TEAMS_DECISION)], []]);
+  });
+
+  it("AS-043: a gate consuming a decision this pass never delivered fails the slice closed with an invariant violation, writing nothing", async () => {
+    const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
+    const job = expectJob(jobOver(port, initial));
+    const jobLike = await startJob(job);
+
+    await expect(jobLike.appendEvent(RESPONDED, "k1")).rejects.toThrow(/no delivered decision to record/);
+    expect(job.checkpointFailure()).toMatchObject({ kind: "internal-invariant-violated" });
+    expect(envelopes).toEqual([]);
+  });
+
+  it("AS-043: a human-responded event with a malformed node id is not a consumed decision", async () => {
+    const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
+    const jobLike = await startJob(expectJob(jobOver(port, initial, delivering(GATE.nodeId, TEAMS_DECISION))));
+
+    await jobLike.appendEvent({ ...RESPONDED, nodeId: "not a node id" }, "k1");
+    await jobLike.updateData(envelope("running"));
+
+    expect(envelopes.map((e) => e.approvals)).toEqual([[]]);
+  });
+
+  it("AS-043: a reject's record is appended beside the last persisted checkpoint, once across retried passes", async () => {
+    const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
+    const job = expectJob(jobOver(port, initial, delivering(GATE.nodeId, TEAMS_DECISION), [EARLIER_RECORD]));
+    await startJob(job);
+
+    expect(await job.recordRejection(GATE.nodeId)).toEqual(ok(undefined));
+    expect(await job.recordRejection(GATE.nodeId)).toEqual(ok(undefined));
+
+    expect(envelopes).toEqual([{ checkpoint: initial, approvals: [EARLIER_RECORD, approvalRecordOf(GATE.nodeId, TEAMS_DECISION)] }]);
+  });
+
+  it("AS-043: a refused reject record is the store's error, and a retry writes it", async () => {
+    const outcomes = [err({ kind: "run-lease-lost", runId: RUN } as const), ok(undefined)];
+    const { port, envelopes } = fakeStore(() => Promise.resolve(outcomes.shift() ?? ok(undefined)));
+    const job = expectJob(jobOver(port, initial, delivering(GATE.nodeId, TEAMS_DECISION)));
+    await startJob(job);
+
+    expect(await job.recordRejection(GATE.nodeId)).toEqual(err({ kind: "run-lease-lost", runId: RUN }));
+    expect(await job.recordRejection(GATE.nodeId)).toEqual(ok(undefined));
+    expect(envelopes.map((e) => e.approvals)).toEqual([[approvalRecordOf(GATE.nodeId, TEAMS_DECISION)], [approvalRecordOf(GATE.nodeId, TEAMS_DECISION)]]);
+  });
+
+  it("AS-043: a reject with no delivered decision, or before any slice started, is an invariant violation writing nothing", async () => {
+    const { port, envelopes } = fakeStore(() => Promise.resolve(ok(undefined)));
+    const undelivered = expectJob(jobOver(port, initial));
+    await startJob(undelivered);
+    const unstarted = expectJob(jobOver(port, initial, delivering(GATE.nodeId, TEAMS_DECISION)));
+
+    const results = [await undelivered.recordRejection(GATE.nodeId), await unstarted.recordRejection(GATE.nodeId)];
+
+    expect(results.map((r) => !r.ok && r.error.kind)).toEqual(["internal-invariant-violated", "internal-invariant-violated"]);
+    expect(envelopes).toEqual([]);
   });
 });
 

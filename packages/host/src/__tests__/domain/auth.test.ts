@@ -23,7 +23,15 @@ import {
   TOKEN_PREFIX,
   TOKEN_MIN_LENGTH,
 } from "../../domain/auth.js";
-import type { AuthIdentity, AuthenticatedUser } from "../../domain/auth.js";
+import type { AuthIdentity, AuthenticatedUser, TeamsApprover } from "../../domain/auth.js";
+import type { EntraObjectId, EntraPrincipal, EntraTenantId, RealmSubject } from "../../domain/run-authority-contract.js";
+
+// The realm Entra principal every user identity carries (FR-020).
+const ENTRA: EntraPrincipal = {
+  oid: "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f" as EntraObjectId,
+  tid: "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9" as EntraTenantId,
+};
+const subOf = (raw: string): RealmSubject => raw as RealmSubject;
 
 // The PRODUCTION run-authorization policy (host.ts wiring site, FR-021/FR-022):
 // a STATELESS team-membership check against the verified token's `teams`. Pinned
@@ -34,9 +42,15 @@ const authorizeUserRun = (user: AuthenticatedUser, dagTeam: string): boolean =>
   user.teams.includes(dagTeam);
 
 const userIdentity = (sub: string, teams: readonly string[]): AuthIdentity => {
-  const user = markAuthenticatedUser({ sub, azp: "fugue-frontend", teams });
-  return { kind: "user", sub, azp: "fugue-frontend", canRunDag: (t) => authorizeUserRun(user, t) };
+  const user = markAuthenticatedUser({ sub: subOf(sub), azp: "fugue-frontend", teams, entra: ENTRA });
+  return { kind: "user", sub: subOf(sub), azp: "fugue-frontend", entra: ENTRA, canRunDag: (t) => authorizeUserRun(user, t) };
 };
+
+const teamsApprover = (teams: readonly string[]): TeamsApprover => ({
+  kind: "teams-approver",
+  aadObjectId: "aaaaaaaa-0000-4000-8000-00000000000a" as EntraObjectId,
+  canRunDag: (t) => teams.includes(t),
+});
 import { createListTeamsHandler } from "../../http/handlers/admin/teams.js";
 import { createInMemoryTokenStore } from "../../adapters/token-store.js";
 
@@ -74,7 +88,7 @@ describe("canAccessDag", () => {
   // `RealmJwtDeps.authorizeUserRun`. Pin the delegation in both directions so
   // a refactor can't silently widen OR narrow it with a green suite.
   it("a user identity delegates to its canRunDag policy — permissive policy clears every team", () => {
-    const user: AuthIdentity = { kind: "user", sub: "user-123", azp: "fugue-frontend", canRunDag: () => true };
+    const user: AuthIdentity = { kind: "user", sub: subOf("user-123"), azp: "fugue-frontend", entra: ENTRA, canRunDag: () => true };
     expect(canAccessDag(user, "team-a")).toBe(true);
     expect(canAccessDag(user, "team-b")).toBe(true);
     expect(canAccessDag(user, "any-team")).toBe(true);
@@ -84,8 +98,9 @@ describe("canAccessDag", () => {
     const teams: string[] = [];
     const user: AuthIdentity = {
       kind: "user",
-      sub: "user-123",
+      sub: subOf("user-123"),
       azp: "fugue-frontend",
+      entra: ENTRA,
       canRunDag: (dagTeam) => {
         teams.push(dagTeam);
         return dagTeam === "team-a";
@@ -103,7 +118,7 @@ describe("canAccessDag", () => {
     // the ACTUAL handler-level admin guard (`requireAdmin` inside the admin team
     // handlers — the same `kind === "admin"` predicate the router's /admin/*
     // middleware applies as defense-in-depth) with a user identity.
-    const user: AuthIdentity = { kind: "user", sub: "u", azp: "fugue-frontend", canRunDag: () => true };
+    const user: AuthIdentity = { kind: "user", sub: subOf("u"), azp: "fugue-frontend", entra: ENTRA, canRunDag: () => true };
     expect(canAccessDag(user, "team-a")).toBe(true); // run gate clears…
 
     const app = new Hono<{ Variables: { authIdentity: AuthIdentity } }>();
@@ -124,6 +139,30 @@ describe("canAccessDag", () => {
     expect(res.status).toBe(403); // …but admin scope is refused
     const body = await res.json();
     expect(body.error).toBe("forbidden");
+  });
+
+  // A Teams card approver (FR-041) is NOT an AuthIdentity: it carries only the
+  // clicker's aadObjectId and their mapped team membership. canAccessDag accepts
+  // it and delegates to that membership, the same predicate the HTTP path uses.
+  it("a TeamsApprover delegates to its mapped membership — member clears, non-member refused", () => {
+    const approver = teamsApprover(["team-a"]);
+    expect(canAccessDag(approver, "team-a")).toBe(true);
+    expect(canAccessDag(approver, "team-b")).toBe(false);
+  });
+
+  it("a TeamsApprover with no mapped team clears nothing (fail-closed)", () => {
+    const approver = teamsApprover([]);
+    expect(canAccessDag(approver, "team-a")).toBe(false);
+    expect(canAccessDag(approver, "")).toBe(false);
+  });
+
+  it("∀ approver, dagTeam: canAccessDag(approver, dagTeam) ⇔ dagTeam ∈ teams", () => {
+    fc.assert(
+      fc.property(fc.array(fc.string()), fc.string(), (teams, dagTeam) =>
+        canAccessDag(teamsApprover(teams), dagTeam) === teams.includes(dagTeam),
+      ),
+      { numRuns: 500 },
+    );
   });
 });
 

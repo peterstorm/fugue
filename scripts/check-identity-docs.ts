@@ -1,0 +1,487 @@
+#!/usr/bin/env bun
+// Identity doc-lint (plan AD-10, FR-042, SC-009): doc truth is checked, not
+// promised. Every doc on the issue #42 list must
+//
+//   1. carry a status matrix that keeps Implemented, Configured, Deployed and
+//      Live-verified apart, give every such matrix at least one data row (a
+//      header alone evidences nothing), and write each Deployed or
+//      Live-verified cell as either "No" (detail may follow) or "Yes" with a
+//      link to its evidence record, a filled copy of the template named with
+//      a real calendar date (the bare template evidences nothing): any other
+//      wording ("Done", a checkmark) is refused;
+//   2. write PENDING-LIVE-VERIFICATION only beside a link to the runbook
+//      evidence template;
+//   3. avoid every claim in BANNED (an `app` run acting "as the user", the
+//      deleted RFC 8693 user exchange, a password reset revoking the delegated
+//      credential, a rotated refresh credential in custody, a wired path
+//      called unwired), unless the sentence that makes the claim carries the
+//      entry's exemption;
+//   4. state, where it describes the `app` or `delegated` path, whose
+//      identity reaches the resource (AS-031);
+//   5. and, for the sequence doc, give every hop of the agent, `app` and
+//      `delegated` chains a token row naming issuer, subject, authorized
+//      party, audience, holder and verifier (AS-032).
+//
+// The lint reads markdown the way it renders: a hard-wrapped paragraph or list
+// item is one block, so a claim split across source lines is still found. A
+// block is reported at the line it starts on.
+//
+// BANNED names the RFC 8693 strings as plain literals so a reader sees what is
+// banned; the INV-1 lint rule excludes this file by exact path for that reason.
+
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { match } from "ts-pattern";
+
+/** The issue #42 doc set, repository-relative. */
+export const IDENTITY_DOCS: readonly string[] = [
+  "packages/host/docs/auth.md",
+  "packages/host/docs/data-handling.md",
+  "packages/host/docs/identity-chain-sequence.md",
+  "docs/team-security-and-capabilities.md",
+  "docs/runbooks/entra-fugue-agents-provisioning.md",
+  "docs/spikes/2026-06-10-spike-4-identity-chaining-e2e.md",
+];
+
+/**
+ * A claim no identity doc may make. `unlessSentenceMatches` exempts it: it is
+ * tested against the sentence that holds the claim, never against the rest of
+ * its paragraph or table row. The sentence is cut from the rendered block (a
+ * hard-wrapped paragraph, list item or block quote joined into one string),
+ * so it may span source lines. It ends at a `.`, `!` or `?` followed by
+ * whitespace or the end of the block, or at a table cell divider. Both
+ * patterns are stateless (no g or y flag), so a pattern answers the same
+ * however often it is asked.
+ */
+type BannedPhrase = Readonly<{ pattern: RegExp; unlessSentenceMatches?: RegExp; reason: string }>;
+
+const D3_REASON =
+  "D3: a password change or reset does not revoke the delegated refresh credential; only disabling the user, revoking sign-in sessions, Conditional Access, or ending the run cuts it off";
+
+export const BANNED: readonly BannedPhrase[] = [
+  {
+    pattern: /\bas the (?:user|human|initiator)\b/i,
+    unlessSentenceMatches: /\bdelegated\b|\bon-behalf-of\b/i,
+    reason:
+      "an `app` run acts as the agent identity and records the human for attribution only; only a `delegated` path reaches a resource for the user (AS-031)",
+  },
+  {
+    pattern: /\bexchangeV2\b/,
+    reason: "exchangeV2, the RFC 8693 user token exchange, was deleted end to end (ADR 0094, INV-1)",
+  },
+  {
+    pattern: /\bsubject_token(?:_type)?\b/,
+    reason: "no hop presents a subject_token: the RFC 8693 user token exchange was deleted (ADR 0094, INV-1)",
+  },
+  {
+    pattern: /urn:ietf:params:oauth:grant-type:token-exchange/,
+    reason: "the system performs no RFC 8693 token exchange (ADR 0094, INV-1)",
+  },
+  {
+    pattern:
+      /\bpassword[ -](?:change|reset)(?: or (?:a )?(?:change|reset))? (?:revokes|invalidates|cuts off|ends|kills|stops|is a cut-?off)\b/i,
+    reason: D3_REASON,
+  },
+  {
+    pattern: /\b(?:changing|resetting) (?:the |a |their )?(?:user's )?password (?:revokes|invalidates|cuts off|ends|kills|stops)\b/i,
+    reason: D3_REASON,
+  },
+  {
+    pattern: /\b(?:revoked|invalidated|cut off|ended) (?:by|on|after) (?:a |the |any |every )?(?:user's )?password[ -](?:change|reset)\b/i,
+    reason: D3_REASON,
+  },
+  {
+    pattern: /\brefresh (?:credential|token)s?\b[^.]*?\brotat\w*|\brotat\w*[^.]*?\brefresh (?:credential|token)s?\b/i,
+    unlessSentenceMatches: /\b(?:never|not|no)\b[^.]*\brotat/i,
+    reason:
+      "custody holds the refresh credential written once at establishment; a redeem never writes it back and nothing rotates it (ADR 0095)",
+  },
+  {
+    pattern: /\bunwired\b/i,
+    reason:
+      "SC-009: a path that is live on configuration is wired; say what configures it in the status matrix's Configured column",
+  },
+];
+
+type StatusColumn = "Deployed" | "Live-verified";
+type AuthorityPath = "app" | "delegated";
+type Chain = "agent" | "app" | "delegated";
+type TokenField = "Issuer" | "Subject" | "Authorized party" | "Audience" | "Holder" | "Verifier";
+
+export type Problem =
+  | Readonly<{ kind: "banned-phrase"; path: string; line: number; phrase: string; reason: string }>
+  | Readonly<{ kind: "missing-status-matrix"; path: string }>
+  | Readonly<{ kind: "empty-status-matrix"; path: string; line: number }>
+  | Readonly<{ kind: "pending-without-evidence"; path: string; line: number }>
+  | Readonly<{ kind: "status-claim-without-evidence"; path: string; line: number; column: StatusColumn }>
+  | Readonly<{ kind: "invalid-status-cell"; path: string; line: number; column: StatusColumn; text: string }>
+  | Readonly<{ kind: "missing-path-statement"; path: string; authorityPath: AuthorityPath }>
+  | Readonly<{ kind: "missing-hop-token-table"; path: string; chain: Chain }>
+  | Readonly<{ kind: "hop-missing-field"; path: string; line: number; field: TokenField }>
+  | Readonly<{ kind: "missing-doc"; path: string }>;
+
+const STATUS_AXES = ["Implemented", "Configured", "Deployed", "Live-verified"] as const;
+const EVIDENCED_COLUMNS: readonly StatusColumn[] = ["Deployed", "Live-verified"];
+const TOKEN_FIELDS: readonly TokenField[] = ["Issuer", "Subject", "Authorized party", "Audience", "Holder", "Verifier"];
+
+const PENDING = "PENDING-LIVE-VERIFICATION";
+// A markdown link to the evidence template itself, optionally with an anchor.
+const EVIDENCE_TEMPLATE_LINK = /\]\((?:[^)\s]*\/)?identity-live-verification-evidence\.md(?:#[^)\s]*)?\)/;
+// A link to an evidence record: a filled copy of the template, which the
+// template names identity-live-verification-evidence-<deployment>-<YYYY-MM-DD>.md
+// (the deployment part may be left out). The bare template is the blank form
+// and evidences nothing. Group 1 is the link target, group 2 the record's date.
+const EVIDENCE_RECORD_LINK =
+  /\]\(((?:[^)\s]*\/)?identity-live-verification-evidence-(?:[^)\s/#]+-)?(\d{4}-\d{2}-\d{2})\.md(?:#[^)\s]*)?)\)/;
+const FILLED_RECORD_HINT =
+  "a filled copy of the evidence template named identity-live-verification-evidence-<deployment>-<YYYY-MM-DD>.md; the bare template evidences nothing";
+const SAYS_NO = /^not?\b/i;
+const SAYS_YES = /^yes\b/i;
+
+const SEQUENCE_DOC = "packages/host/docs/identity-chain-sequence.md";
+const CHAIN_HEADINGS: readonly Readonly<{ chain: Chain; heading: RegExp }>[] = [
+  { chain: "agent", heading: /^##\s+Agent chain\b/i },
+  { chain: "app", heading: /^##\s+`app` user-origin chain\b/ },
+  { chain: "delegated", heading: /^##\s+`delegated` user-origin chain\b/ },
+];
+const SECTION_END = /^#{1,2}\s/;
+
+// AS-031: a doc that describes a path must state, in one block, whose identity
+// reaches the resource on it.
+const PATH_STATEMENTS: readonly Readonly<{ authorityPath: AuthorityPath; describedBy: RegExp; statedBy: readonly RegExp[] }>[] = [
+  {
+    authorityPath: "app",
+    describedBy: /`app`/,
+    statedBy: [
+      /\b(?:downstream principal is|downstream resource authori[sz]es) the agent identity\b/i,
+      /\bhuman (?:is )?recorded for attribution only\b/i,
+    ],
+  },
+  {
+    authorityPath: "delegated",
+    describedBy: /`delegated`/,
+    statedBy: [/\bEntra authori[sz]es? the (?:user|initiator|human) through the agent identity\b/i],
+  },
+];
+
+// ---------------------------------------------------------------------------
+// Blocks: markdown as it renders. A paragraph, list item or block quote joins
+// its hard-wrapped lines; a heading, table row or code line stands alone.
+
+type Block = Readonly<{ kind: "heading" | "table-row" | "code" | "prose"; line: number; text: string }>;
+
+type Scan = Readonly<{ inFence: boolean; blocks: readonly Block[]; open: Block | undefined; openQuoted: boolean }>;
+
+const FENCE = /^\s*(?:```|~~~)/;
+const QUOTE_MARKERS = /^\s*(?:>\s?)+/;
+const LIST_ITEM = /^(?:[-*+]|\d+[.)])\s/;
+const HEADING = /^#{1,6}\s/;
+
+const closeOpen = (scan: Scan): Scan =>
+  scan.open === undefined ? scan : { ...scan, blocks: [...scan.blocks, scan.open], open: undefined };
+
+const scanLine = (scan: Scan, raw: string, index: number): Scan => {
+  const line = index + 1;
+  if (FENCE.test(raw)) {
+    const closed = closeOpen(scan);
+    return { ...closed, inFence: !scan.inFence, blocks: [...closed.blocks, { kind: "code", line, text: raw }] };
+  }
+  if (scan.inFence) return { ...scan, blocks: [...scan.blocks, { kind: "code", line, text: raw }] };
+
+  const quoted = QUOTE_MARKERS.test(raw);
+  const content = raw.replace(QUOTE_MARKERS, "").trim();
+  if (content === "") return closeOpen(scan);
+  if (content.startsWith("|") || HEADING.test(content)) {
+    const closed = closeOpen(scan);
+    const kind = content.startsWith("|") ? "table-row" : "heading";
+    return { ...closed, blocks: [...closed.blocks, { kind, line, text: content }] };
+  }
+  if (scan.open === undefined || LIST_ITEM.test(content) || quoted !== scan.openQuoted) {
+    return { ...closeOpen(scan), open: { kind: "prose", line, text: content }, openQuoted: quoted };
+  }
+  return { ...scan, open: { ...scan.open, text: `${scan.open.text} ${content}` } };
+};
+
+const blocksOf = (text: string): readonly Block[] =>
+  closeOpen(text.split(/\r?\n/).reduce(scanLine, { inFence: false, blocks: [], open: undefined, openQuoted: false }))
+    .blocks;
+
+/** Emphasis markers do not change what a sentence claims. */
+const plain = (text: string): string => text.replace(/\*\*/g, "");
+
+/** Every match of a stateless `pattern` in `text`, left to right. */
+const matchesOf = (pattern: RegExp, text: string): readonly RegExpExecArray[] => [
+  ...text.matchAll(new RegExp(pattern.source, `${pattern.flags}g`)),
+];
+
+// A sentence ends at `.`, `!` or `?` followed by whitespace or the end of the
+// block, or at an unescaped table cell divider.
+const SENTENCE_END = /[.!?](?=\s|$)|(?<!\\)\|/;
+const THROUGH_LAST_SENTENCE_END = /^[\s\S]*(?:[.!?](?=\s)|(?<!\\)\|)/;
+
+/** The sentence of `text` that holds `found`. */
+const sentenceHolding = (text: string, found: RegExpExecArray): string => {
+  const claimEnd = found.index + found[0].length;
+  const start = THROUGH_LAST_SENTENCE_END.exec(text.slice(0, found.index))?.[0].length ?? 0;
+  const end = SENTENCE_END.exec(text.slice(claimEnd));
+  return text.slice(start, end === null ? text.length : claimEnd + end.index + 1);
+};
+
+// ---------------------------------------------------------------------------
+// Tables
+
+type Row = Readonly<{ line: number; cells: readonly string[] }>;
+/** `line` is where the header row starts. */
+type Table = Readonly<{ line: number; header: readonly string[]; rows: readonly Row[] }>;
+
+const cellsOf = (row: string): readonly string[] =>
+  row
+    .replace(/^\|/, "")
+    .replace(/(?<!\\)\|$/, "")
+    .split(/(?<!\\)\|/)
+    .map((cell) => cell.trim());
+
+const isSeparator = (cells: readonly string[]): boolean => cells.every((cell) => /^:?-{3,}:?$/.test(cell));
+
+const headerName = (cell: string): string => plain(cell).replace(/`/g, "").trim().toLowerCase();
+
+/** Runs of table rows on consecutive lines whose second row is a separator. */
+const tablesOf = (blocks: readonly Block[]): readonly Table[] =>
+  blocks
+    .filter((block) => block.kind === "table-row")
+    .reduce<readonly (readonly Block[])[]>((runs, row) => {
+      const run = runs.at(-1);
+      return run !== undefined && run.at(-1)?.line === row.line - 1
+        ? [...runs.slice(0, -1), [...run, row]]
+        : [...runs, [row]];
+    }, [])
+    .flatMap(([head, separator, ...rows]) =>
+      head !== undefined && separator !== undefined && isSeparator(cellsOf(separator.text))
+        ? [
+            {
+              line: head.line,
+              header: cellsOf(head.text).map(headerName),
+              rows: rows.map((r) => ({ line: r.line, cells: cellsOf(r.text) })),
+            },
+          ]
+        : [],
+    );
+
+const columnOf = (table: Table, name: string): number => table.header.indexOf(name.toLowerCase());
+
+const hasColumns = (table: Table, names: readonly string[]): boolean =>
+  names.every((name) => columnOf(table, name) >= 0);
+
+// ---------------------------------------------------------------------------
+// Status cells: a Deployed or Live-verified cell parses into one of two
+// statuses. "No" may carry detail ("No: PENDING-…", "Not provisioned", "No
+// evidence recorded"); "Yes" exists only with the link to its evidence record,
+// a filled copy of the template dated with a real calendar day.
+
+type Result<T, E> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: E }>;
+
+const ok = <T>(value: T): Result<T, never> => ({ ok: true, value });
+const err = <E>(error: E): Result<never, E> => ({ ok: false, error });
+
+type StatusCell = Readonly<{ status: "no" }> | Readonly<{ status: "yes"; evidence: string }>;
+
+type StatusCellError = "yes-without-evidence" | "neither-yes-nor-no";
+
+/** A YYYY-MM-DD string that names a real calendar day (no 2026-02-30). */
+const isCalendarDay = (date: string): boolean => {
+  const day = new Date(`${date}T00:00:00Z`);
+  return !Number.isNaN(day.getTime()) && day.toISOString().startsWith(date);
+};
+
+const parseStatusCell = (cell: string): Result<StatusCell, StatusCellError> => {
+  const text = plain(cell);
+  if (SAYS_NO.test(text)) return ok({ status: "no" });
+  if (!SAYS_YES.test(text)) return err("neither-yes-nor-no");
+  const evidence = matchesOf(EVIDENCE_RECORD_LINK, cell).find(([, , date]) => isCalendarDay(date ?? ""))?.[1];
+  return evidence === undefined ? err("yes-without-evidence") : ok({ status: "yes", evidence });
+};
+
+// ---------------------------------------------------------------------------
+// Rules
+
+/** One problem per banned entry per block: its first claim whose sentence the entry does not exempt. */
+const bannedPhrases = (path: string, blocks: readonly Block[]): readonly Problem[] =>
+  blocks.flatMap((block) => {
+    const text = plain(block.text);
+    return BANNED.flatMap(({ pattern, unlessSentenceMatches, reason }): readonly Problem[] => {
+      const claim = matchesOf(pattern, text).find(
+        (found) => unlessSentenceMatches?.test(sentenceHolding(text, found)) !== true,
+      );
+      return claim === undefined ? [] : [{ kind: "banned-phrase", path, line: block.line, phrase: claim[0], reason }];
+    });
+  });
+
+const pendingWithoutEvidence = (path: string, blocks: readonly Block[]): readonly Problem[] =>
+  blocks
+    .filter((block) =>
+      (block.kind === "table-row" ? cellsOf(block.text) : [block.text]).some(
+        (segment) => segment.includes(PENDING) && !EVIDENCE_TEMPLATE_LINK.test(segment),
+      ),
+    )
+    .map((block) => ({ kind: "pending-without-evidence", path, line: block.line }));
+
+/** The Deployed and Live-verified cells of one matrix row that are neither No nor an evidenced Yes. */
+const statusRowProblems = (path: string, matrix: Table, row: Row): readonly Problem[] =>
+  EVIDENCED_COLUMNS.flatMap((column): readonly Problem[] => {
+    const cell = row.cells[columnOf(matrix, column)] ?? "";
+    const parsed = parseStatusCell(cell);
+    if (parsed.ok) return [];
+    return [
+      match(parsed.error)
+        .with("yes-without-evidence", (): Problem => ({ kind: "status-claim-without-evidence", path, line: row.line, column }))
+        .with("neither-yes-nor-no", (): Problem => ({ kind: "invalid-status-cell", path, line: row.line, column, text: cell }))
+        .exhaustive(),
+    ];
+  });
+
+/** A doc needs a status matrix; a matrix needs a data row, since a header alone evidences nothing. */
+const statusMatrixProblems = (path: string, tables: readonly Table[]): readonly Problem[] => {
+  const matrices = tables.filter((table) => hasColumns(table, STATUS_AXES));
+  if (matrices.length === 0) return [{ kind: "missing-status-matrix", path }];
+  return matrices.flatMap((matrix): readonly Problem[] =>
+    matrix.rows.length === 0
+      ? [{ kind: "empty-status-matrix", path, line: matrix.line }]
+      : matrix.rows.flatMap((row) => statusRowProblems(path, matrix, row)),
+  );
+};
+
+const missingPathStatements = (path: string, blocks: readonly Block[]): readonly Problem[] => {
+  const prose = blocks.filter((block) => block.kind !== "code").map((block) => plain(block.text));
+  return PATH_STATEMENTS.filter(
+    ({ describedBy, statedBy }) =>
+      prose.some((text) => describedBy.test(text)) &&
+      !prose.some((text) => statedBy.every((statement) => statement.test(text))),
+  ).map(({ authorityPath }) => ({ kind: "missing-path-statement", path, authorityPath }));
+};
+
+/** The blocks under a level-2 heading, up to the next heading of level 1 or 2; none when the heading is absent. */
+const sectionUnder = (blocks: readonly Block[], heading: RegExp): readonly Block[] => {
+  const start = blocks.findIndex((block) => block.kind === "heading" && heading.test(block.text));
+  if (start < 0) return [];
+  const body = blocks.slice(start + 1);
+  const end = body.findIndex((block) => block.kind === "heading" && SECTION_END.test(block.text));
+  return end < 0 ? body : body.slice(0, end);
+};
+
+const hopTableProblems = (path: string, blocks: readonly Block[]): readonly Problem[] => {
+  if (path !== SEQUENCE_DOC) return [];
+  return CHAIN_HEADINGS.flatMap(({ chain, heading }): readonly Problem[] => {
+    const hopTables = tablesOf(sectionUnder(blocks, heading)).filter((table) => hasColumns(table, TOKEN_FIELDS));
+    if (hopTables.length === 0) return [{ kind: "missing-hop-token-table", path, chain }];
+    return hopTables.flatMap((table) =>
+      table.rows.flatMap((row) =>
+        TOKEN_FIELDS.filter((field) => (row.cells[columnOf(table, field)] ?? "") === "").map(
+          (field): Problem => ({ kind: "hop-missing-field", path, line: row.line, field }),
+        ),
+      ),
+    );
+  });
+};
+
+/** Pure: every way one identity doc (repository-relative `path`) breaks FR-042. */
+export const lintIdentityDoc = (path: string, text: string): readonly Problem[] => {
+  const blocks = blocksOf(text);
+  return [
+    ...bannedPhrases(path, blocks),
+    ...pendingWithoutEvidence(path, blocks),
+    ...statusMatrixProblems(path, tablesOf(blocks)),
+    ...missingPathStatements(path, blocks),
+    ...hopTableProblems(path, blocks),
+  ];
+};
+
+/** Lints the whole issue #42 set; `readDoc` answers undefined for a doc that does not exist. */
+export const lintIdentityDocSet = (readDoc: (path: string) => string | undefined): readonly Problem[] =>
+  IDENTITY_DOCS.flatMap((path): readonly Problem[] => {
+    const text = readDoc(path);
+    return text === undefined ? [{ kind: "missing-doc", path }] : lintIdentityDoc(path, text);
+  });
+
+export const describeProblem = (problem: Problem): string =>
+  match(problem)
+    .with({ kind: "banned-phrase" }, (p) => `${p.path}:${p.line}: banned phrase "${p.phrase}": ${p.reason}`)
+    .with(
+      { kind: "missing-status-matrix" },
+      (p) => `${p.path}: no status matrix. Add a table with the columns ${STATUS_AXES.join(", ")} (FR-042)`,
+    )
+    .with(
+      { kind: "empty-status-matrix" },
+      (p) =>
+        `${p.path}:${p.line}: this status matrix has no data row, so it evidences nothing. Add a row per capability with its ${STATUS_AXES.join(", ")} status (FR-042)`,
+    )
+    .with(
+      { kind: "pending-without-evidence" },
+      (p) =>
+        `${p.path}:${p.line}: ${PENDING} without a link to the evidence template (identity-live-verification-evidence.md) beside it (SC-009)`,
+    )
+    .with(
+      { kind: "status-claim-without-evidence" },
+      (p) =>
+        `${p.path}:${p.line}: the ${p.column} column claims "Yes" without linking its evidence record, ${FILLED_RECORD_HINT} (FR-042)`,
+    )
+    .with(
+      { kind: "invalid-status-cell" },
+      (p) =>
+        `${p.path}:${p.line}: the ${p.column} column says "${p.text}". Write "No" (detail may follow) or "Yes" with a link to its evidence record, ${FILLED_RECORD_HINT} (FR-042)`,
+    )
+    .with(
+      { kind: "missing-path-statement", authorityPath: "app" },
+      (p) =>
+        `${p.path}: describes the \`app\` path but never states that the downstream principal is the agent identity and the human is recorded for attribution only (AS-031)`,
+    )
+    .with(
+      { kind: "missing-path-statement", authorityPath: "delegated" },
+      (p) =>
+        `${p.path}: describes the \`delegated\` path but never states that Entra authorizes the user through the agent identity (AS-031)`,
+    )
+    .with(
+      { kind: "missing-hop-token-table" },
+      (p) => `${p.path}: the ${p.chain} chain has no per-hop token table with the columns ${TOKEN_FIELDS.join(", ")} (AS-032)`,
+    )
+    .with({ kind: "hop-missing-field" }, (p) => `${p.path}:${p.line}: this hop leaves ${p.field} empty (AS-032)`)
+    .with({ kind: "missing-doc" }, (p) => `${p.path}: identity doc is missing`)
+    .exhaustive();
+
+/** What the CLI prints, line by line, and how it exits. */
+export type CliOutcome = Readonly<{ exitCode: 0 | 1; stdout: readonly string[]; stderr: readonly string[] }>;
+
+/** Pure: lints the doc set `readDoc` serves and decides the CLI's output and exit code. */
+export const runCli = (readDoc: (path: string) => string | undefined): CliOutcome => {
+  const problems = lintIdentityDocSet(readDoc);
+  return problems.length === 0
+    ? {
+        exitCode: 0,
+        stdout: [
+          `✓ checked ${IDENTITY_DOCS.length} identity doc(s): status matrices present, statuses evidenced, no banned claims.`,
+        ],
+        stderr: [],
+      }
+    : {
+        exitCode: 1,
+        stdout: [],
+        stderr: [`✗ ${problems.length} identity doc problem(s):`, ...problems.map((problem) => `  ${describeProblem(problem)}`)],
+      };
+};
+
+// ---------------------------------------------------------------------------
+// Shell: read the real doc set, print the outcome, exit with its code.
+
+const repoRoot = resolve(import.meta.dir, "..");
+
+export const readRepoDoc = (path: string): string | undefined => {
+  const absolute = resolve(repoRoot, path);
+  return existsSync(absolute) ? readFileSync(absolute, "utf8") : undefined;
+};
+
+// `import.meta.main` is false when a test imports this module.
+if (import.meta.main) {
+  const outcome = runCli(readRepoDoc);
+  for (const line of outcome.stdout) process.stdout.write(`${line}\n`);
+  for (const line of outcome.stderr) process.stderr.write(`${line}\n`);
+  process.exit(outcome.exitCode);
+}

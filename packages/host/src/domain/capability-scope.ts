@@ -1,19 +1,24 @@
 /**
- * Capability Scope — parse-don't-validate for downstream capability names and
- * the TYPE of the operation-narrowed handle a node receives, derived from the
- * code capability catalog (`CAPABILITY_CATALOG` in `capability-catalog.ts`).
+ * Capability Scope — the TYPE of the operation-narrowed handle a node
+ * receives, and the parse of a capability name into the handle that serves
+ * it, both derived from the code capability catalog (`CAPABILITY_CATALOG` in
+ * `capability-catalog.ts`).
  *
- * A node declares `requires: ["msgraph:mail.send"]`. Before any token is
- * minted, the broker must turn that raw string into a TYPED scope (so illegal /
- * unknown scopes are rejected once, at the edge) and hand the node a handle
- * that exposes ONLY the named operation — never a raw downstream client and
- * never a token/key field. This module owns both halves PURELY: the parser
- * (`parseScope`) and the narrowed-handle TYPES. Both are keyed by the code
- * catalog's keys (`CatalogScope`): the catalog is the one list of brokered
- * capabilities, and this module keeps no second one. The concrete
- * implementations live in `adapters/graph-capability.ts` (`buildGraphHandle`,
- * wired by the Keycloak broker) — here the handles are interfaces with
- * operation methods and structurally no `client`/`token`/`apiKey` slot.
+ * A node declares `requires: ["msgraph:mail.send"]`. Whether that name is
+ * brokered, unknown or passed through, and under which authority mode, is
+ * decided before any mint: the catalog classifies it (`classifyCapability`)
+ * and run-start admission resolves its mode into the run's access
+ * (`run-authority.ts`). For a requirement admission admitted, the capability
+ * authority (`adapters/capability-authority.ts`) acquires the credential and
+ * hands the node a handle that exposes ONLY the named operation, never a raw
+ * downstream client and never a token/key field. This module owns that half
+ * PURELY: the narrowed-handle TYPES and the parser (`parseScope`) that names
+ * which handle serves a capability. Both are keyed by the code catalog's keys
+ * (`CatalogScope`): the catalog is the one list of brokered capabilities, and
+ * this module keeps no second one. The concrete implementations live in
+ * `adapters/graph-capability.ts` (`buildGraphHandle`, called by the capability
+ * authority); here the handles are interfaces with operation methods and
+ * structurally no `client`/`token`/`apiKey` slot.
  *
  * @satisfies US4 — a node declaring `requires:["msgraph:mail.send"]` receives a
  *   narrowed handle; the functional core can NEVER reach a raw downstream
@@ -67,7 +72,7 @@ export type DownstreamScope = ScopeOf<CatalogScope>;
 // NO `client`, `token`, or `apiKey` member: a node holding one of these handles
 // has no field to reach a raw vendor client or credential through. The concrete
 // implementations (`adapters/graph-capability.ts`) supply the method bodies;
-// they close over the app-only token privately, but the TYPE the node sees
+// they close over the acquired token privately, but the TYPE the node sees
 // exposes only the operations.
 // ───────────────────────────────────────────────────────────────────────────
 
@@ -112,14 +117,14 @@ export type OperationNarrowedHandle = CatalogHandles[CatalogScope];
  * A mail to send through the `msgraph:mail.send` handle.
  *
  * `from` is the SENDER MAILBOX (an id or UPN, e.g. `agent@contoso.com`) the
- * message is sent AS — it is REQUIRED and load-bearing: the handle is
- * built over an APP-ONLY (client-credentials / WIF) token, and Microsoft Graph
- * rejects `/me/sendMail` unconditionally for application-permission tokens
- * ("/me request is only valid with delegated authentication flow"). An app-only
+ * message is sent AS — it is REQUIRED and load-bearing: under the code
+ * catalog's `app` mode the handle is built over an application-permission
+ * token, and Microsoft Graph rejects `/me/sendMail` unconditionally for those
+ * ("/me request is only valid with delegated authentication flow"). An app-mode
  * send MUST target `/users/{mailbox}/sendMail`, so the mailbox cannot be implicit
  * — modelling it as a required field makes "send with no sender mailbox"
  * unrepresentable rather than a guaranteed runtime Graph rejection. Graph still
- * gates which mailboxes the agent's app registration may send as
+ * gates which mailboxes the agent's own Entra identity may send as
  * (ApplicationAccessPolicy), so naming a mailbox here is not itself authority.
  */
 export type MailMessage = {
@@ -135,7 +140,7 @@ export type DynamicsResult = { readonly rows: readonly Readonly<Record<string, u
 
 /**
  * Type-level map from a parsed scope to its narrowed-handle type. Lets the
- * broker side (`buildGraphHandle` in `adapters/graph-capability.ts`) say "a
+ * handle builder (`buildGraphHandle` in `adapters/graph-capability.ts`) say "a
  * `msgraph:mail.send` scope yields a `MailSendHandle`" in the types, so node
  * code that requested mail.send is handed exactly the sendMail-only handle.
  * Read per catalog key: a union of scopes maps to the union of their handles.
@@ -152,22 +157,22 @@ export type HandleForScope<S extends DownstreamScope> = {
 const isCatalogScope = (name: string): name is CatalogScope => Object.hasOwn(CAPABILITY_CATALOG, name);
 
 /**
- * Parse a capability `requires` name into a typed `DownstreamScope`: defined
- * exactly for the code catalog's keys. Parse-don't-validate: the ONLY way to
- * obtain a `DownstreamScope` is through this function, so every downstream
- * scope in the system is a catalog key.
+ * Parse a capability name into a typed `DownstreamScope`: defined exactly for
+ * the code catalog's keys. Parse-don't-validate: the ONLY way to obtain a
+ * `DownstreamScope` is through this function, so every downstream scope in the
+ * system is a catalog key.
  *
  * A name that is not a code-catalog key reads as `undefined` — first-class
  * ABSENCE, not an error (the same FR-503 shape as `token-cache.ts`'s
- * `lookup`). Both callers, `handleScopeOf` (which the broker's mint path and
- * `provides` call, and which also checks the catalog resource) and the
- * `AGENT_CLIENT_SCOPES` validation in `config.ts`, ask "is this a downstream
- * scope?", a classification with a routine negative case: plain capability
- * names (`http`, `llm`) and ADR-0051 custom names flow through here on every
- * validation and are simply not scopes. Whether a non-scope name is refused
- * (`unknown`, a brokered namespace without the key) or passed through is the
- * catalog's classification (`classifyCapability`), read by the capability
- * gate, not this parser's.
+ * `lookup`). Its callers ask "which narrowed handle serves this capability?":
+ * the capability authority, for a capability admission admitted and the scope
+ * gate passed, checks the answer's audience against the gated one
+ * (`audienceForScope`), and `handleScopeOf` checks it against the catalog
+ * resource. A data-catalog key with no handle (`msgraph:calendar.read`) is
+ * simply not a scope here. Whether a name is brokered, refused (`unknown`, a
+ * brokered namespace without the key) or passed through is never this
+ * parser's answer: it is the catalog's classification (`classifyCapability`),
+ * which run-start admission reads (`run-authority.ts`).
  */
 export const parseScope = (name: string): DownstreamScope | undefined => {
   if (!isCatalogScope(name)) return undefined;
@@ -179,9 +184,7 @@ export const parseScope = (name: string): DownstreamScope | undefined => {
 /**
  * Canonical `"<provider>:<operation>"` name for a parsed scope — the inverse of
  * `parseScope` (`parseScope(scopeName(s))` is `s`), so it is the catalog key the
- * scope parsed from. The single source for the scope string the policy gate,
- * the token-cache key, the audit record and the Keycloak `scope` form parameter
- * all use.
+ * scope parsed from, the key its handle's catalog resource is read under.
  */
 export const scopeName = (scope: DownstreamScope): CatalogScope =>
   `${scope.provider}:${scope.operation}` as CatalogScope;
@@ -193,9 +196,9 @@ export const scopeName = (scope: DownstreamScope): CatalogScope =>
  * configured per-org Dataverse host (FR-042), `https://<DYNAMICS_ORG_HOST>`.
  *
  * FAIL CLOSED (FR-042): when `dynamicsOrgHost` is UNSET a `dynamics` scope
- * resolves to `undefined`, and the capability gate refuses it with zero egress
- * rather than minting against a placeholder audience. A `graph` scope never
- * depends on the org host, so it always resolves.
+ * resolves to `undefined`, as the scope gate (`gateAdmitted`) refuses it with
+ * zero egress, rather than minting against a placeholder audience. A `graph`
+ * scope never depends on the org host, so it always resolves.
  */
 export const audienceForScope = (
   scope: DownstreamScope,
@@ -221,7 +224,7 @@ export const handleScopeOf = (scope: CapabilityScope): DownstreamScope | undefin
  * The narrowed-handle KIND a parsed scope resolves to, as a stable string tag.
  * Pure mapping naming which concrete handle a scope yields — the same
  * scope→handle selection `buildGraphHandle` (`adapters/graph-capability.ts`)
- * performs when the broker builds the real handle; exposed here so the
+ * performs when the capability authority builds the real handle; exposed here so the
  * correspondence is testable without any concrete implementation. Exhaustive
  * over the scope ADT.
  */

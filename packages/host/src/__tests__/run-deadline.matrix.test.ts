@@ -36,14 +36,27 @@
  *     deadline)`, never past the deadline nor t + max
  *
  * A mutant owner adding time to the deadline, or deriving the expiry from
- * now + max alone, fails here. The run-store sibling,
- * `hitl/adapters/run-store.ts` (its re-authorization commit,
- * markReauthorized), lands with the Phase 5 re-authorization Task.
+ * now + max alone, fails here.
+ *
+ * The run-store sibling row (LC-2) drives `hitl/adapters/run-store.ts` over an
+ * in-memory HitlRedisPort: a park `awaiting-reauthorization`, its
+ * `reauthorized` mark and the resume persist only LC-2's status fields, never
+ * a deadline, re-establishment afterwards still answers the established one,
+ * and a status smuggling a deadline is read back without it. The record's
+ * authority is the deadline's one home at rest: a delegated run's persisted
+ * authority round-trips unchanged through those writes, and an authority
+ * smuggling a second deadline (or missing its initiator's principal) is
+ * refused as corrupt. Its re-authorization commit, markReauthorized, writes
+ * the record under the re-established authority, whose deadline is the
+ * established one, beside the custody, TTL from the commit's own clock read;
+ * a Reestablished whose deadline moved is refused before any write, and under
+ * one second of custody left at the commit is window-closed (IN-13), zero
+ * keys written.
  */
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { dagId as dagIdOf, ok, runId as runIdOf, type Result } from "@fuguejs/framework";
+import { dagId as dagIdOf, nodeId as nodeIdOf, ok, runId as runIdOf, type Result } from "@fuguejs/framework";
 import { createCustodyCipher } from "../adapters/custody-cipher.js";
 import { establishDelegation, reestablishDelegation } from "../adapters/delegation-establishment.js";
 import type { AgentClientId, Team } from "../domain/auth.js";
@@ -63,7 +76,15 @@ import type {
   ReestablishDelegationDeps,
   SealedFor,
 } from "../domain/delegated-custody-contract.js";
+import type { ReauthorizationReason } from "../domain/capability-authority-contract.js";
+import { markTeam } from "../domain/auth.js";
+import { unbrokeredAccessOf } from "../domain/run-authority.js";
 import { redactSecret } from "../domain/redacted-secret.js";
+import { createRedisRunStore } from "../hitl/adapters/run-store.js";
+import { createRunLeaseAuthority } from "../hitl/ports.js";
+import type { RunStatusUpdate } from "../hitl/run-status.js";
+import { tryRunTimestampMs } from "../hitl/types.js";
+import { createInMemoryRedis } from "./acceptance/support/identity-fakes.js";
 import { createDelegatedCustodyStoreFake } from "./fixtures/delegated-custody-store-fake.js";
 import {
   beginRedeem,
@@ -98,6 +119,7 @@ import type {
   EntraTenantId,
   EpochMs,
   PendingPlan,
+  RunAuthority,
   RealmSubject,
   UserDelegatedAuthority,
   VerifiedDelegationGrant,
@@ -594,5 +616,214 @@ describe("INV-8 sibling: establishment sets the deadline once, re-establishment 
       }),
       { numRuns: 40 },
     );
+  });
+});
+
+// ── Sibling row: the run store's LC-2 statuses (hitl/adapters/run-store.ts) ──
+
+describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no status write moves one", () => {
+  const TENANT_ID = "acme" as TenantId;
+  const runKey = `fugue:${TENANT_ID}:hitl:run:run-1`;
+  const lockKey = `fugue:${TENANT_ID}:hitl:lock:run-1`;
+  const reasonArb = fc.constantFrom<ReauthorizationReason>("refused", "custody-expired", "custody-absent");
+  const UNBROKERED: RunAuthority = { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) };
+
+  /** The run's record in the Redis run store over an in-memory HitlRedisPort, written under one held lease. */
+  const runStoreOver = async (now: () => number, authority: RunAuthority = UNBROKERED) => {
+    const memory = createInMemoryRedis();
+    const leases = createRunLeaseAuthority();
+    const store = createRedisRunStore(memory.redis, TENANT_ID, { ttlSec: RUN_TTL_SEC, now }, leases.verifier);
+    const at = unwrap(tryRunTimestampMs(now()));
+    unwrap(await store.create({
+      runId: runIdOf("run-1"),
+      dagId: dagIdOf("dag-1"),
+      ownerTeam: markTeam("team-a"),
+      input: null,
+      authority,
+      status: { kind: "queued" },
+      checkpoint: "{}",
+      createdAtMs: at,
+      updatedAtMs: at,
+    }));
+    const locked = unwrap(await memory.redis.setNx(lockKey, "worker", { expiresInSec: 60 }));
+    if (!locked) throw new Error("could not take the run lock");
+    const lease = leases.issuer.issue(runIdOf("run-1"), "worker", new AbortController().signal);
+    /** The status as it sits at rest, parsed from the raw record bytes. */
+    const statusAtRest = async (): Promise<unknown> => {
+      const raw = unwrap(await memory.redis.get(runKey));
+      if (raw === null) throw new Error("record missing");
+      const parsed: unknown = JSON.parse(raw);
+      return typeof parsed === "object" && parsed !== null && "status" in parsed ? parsed.status : undefined;
+    };
+    return { store, lease, memory, statusAtRest };
+  };
+
+  test("park, re-authorized mark and resume through the store persist only LC-2's fields, and re-establishment afterwards still answers the established deadline", async () => {
+    await fc.assert(
+      fc.asyncProperty(establishmentArb, reasonArb, fc.integer({ min: 0, max: 60_000 }), async (e, reason, elapsed) => {
+        fc.pre(e.windowMs >= 1000 + elapsed);
+        const world = establishmentWorld(e.t, e.cap, 0);
+        const established = unwrap(await establishDelegation(world.establishDeps, world.admitted, durationOfMs(e.windowMs)));
+        const deadline = established.authority.delegation.runDeadlineMs;
+        const run = await runStoreOver(world.now);
+        const parked: RunStatusUpdate = { kind: "awaiting-reauthorization", nodeId: nodeIdOf("read-sites"), capability: "msgraph:sites.read", reason };
+        const marked: RunStatusUpdate = { kind: "reauthorized", nodeId: nodeIdOf("read-sites") };
+
+        unwrap(await run.store.setStatus(run.lease, { kind: "running" }));
+        unwrap(await run.store.setStatus(run.lease, parked));
+        expect(await run.statusAtRest()).toEqual(parked);
+        world.advance(elapsed);
+        unwrap(await run.store.setStatus(run.lease, marked));
+        expect(await run.statusAtRest()).toEqual(marked);
+        unwrap(await run.store.setStatus(run.lease, { kind: "running" }));
+
+        const renewed = unwrap(await reestablishDelegation(world.reestablishDeps, established, world.grant));
+        expect(renewed.bound.authority.delegation.runDeadlineMs).toBe(deadline);
+        expect(renewed.bound.authority.delegation.custodyExpiresAtMs).toBeLessThanOrEqual(deadline);
+      }),
+      { numRuns: 30 },
+    );
+  });
+
+  test("a persisted awaiting status smuggling a deadline is read back without it: the deadline has no second home", async () => {
+    const run = await runStoreOver(() => 1_900_000_000_000);
+    unwrap(await run.store.setStatus(run.lease, { kind: "running" }));
+    const parked: RunStatusUpdate = { kind: "awaiting-reauthorization", nodeId: nodeIdOf("read-sites"), capability: "msgraph:sites.read", reason: "refused" };
+    unwrap(await run.store.setStatus(run.lease, parked));
+    const raw = unwrap(await run.memory.redis.get(runKey));
+    if (raw === null) throw new Error("record missing");
+    const record: unknown = JSON.parse(raw);
+    if (typeof record !== "object" || record === null) throw new Error("record is not an object");
+    unwrap(await run.memory.redis.set(runKey, JSON.stringify({ ...record, status: { ...parked, runDeadlineMs: 9_999_999_999_999 } })));
+
+    const read = unwrap(await run.store.getMetadata(runIdOf("run-1")));
+    expect(read?.status).toEqual(parked);
+  });
+
+  test("a delegated run's persisted authority (initiator and delegation window) round-trips through park, mark and resume unchanged: its deadline at rest is the established one, and re-establishment still answers it", async () => {
+    await fc.assert(
+      fc.asyncProperty(establishmentArb, reasonArb, fc.integer({ min: 0, max: 60_000 }), async (e, reason, elapsed) => {
+        fc.pre(e.windowMs >= 1000 + elapsed);
+        const world = establishmentWorld(e.t, e.cap, 0);
+        const established = unwrap(await establishDelegation(world.establishDeps, world.admitted, durationOfMs(e.windowMs)));
+        const deadline = established.authority.delegation.runDeadlineMs;
+        const run = await runStoreOver(world.now, established.authority);
+        const authorityAtRest = async () => unwrap(await run.store.getMetadata(runIdOf("run-1")))?.authority;
+
+        unwrap(await run.store.setStatus(run.lease, { kind: "running" }));
+        unwrap(await run.store.setStatus(run.lease, { kind: "awaiting-reauthorization", nodeId: nodeIdOf("read-sites"), capability: "msgraph:sites.read", reason }));
+        expect(await authorityAtRest()).toEqual(established.authority);
+        world.advance(elapsed);
+        unwrap(await run.store.setStatus(run.lease, { kind: "reauthorized", nodeId: nodeIdOf("read-sites") }));
+        unwrap(await run.store.setStatus(run.lease, { kind: "running" }));
+        const atRest = await authorityAtRest();
+        expect(atRest).toEqual(established.authority);
+        expect(atRest?.kind === "user-delegated" && atRest.delegation.runDeadlineMs).toBe(deadline);
+
+        const renewed = unwrap(await reestablishDelegation(world.reestablishDeps, established, world.grant));
+        expect(renewed.bound.authority.initiator).toEqual(established.authority.initiator);
+        expect(renewed.bound.authority.delegation.runDeadlineMs).toBe(deadline);
+      }),
+      { numRuns: 20 },
+    );
+  });
+
+  test("a persisted authority smuggling a second deadline is refused as corrupt, and so is one whose initiator lost its Entra principal: the deadline has one home", async () => {
+    const world = establishmentWorld(1_900_000_000_000, capOf(900), 0);
+    const established = unwrap(await establishDelegation(world.establishDeps, world.admitted, durationOfMs(600_000)));
+    const run = await runStoreOver(() => 1_900_000_000_000, established.authority);
+    const raw = unwrap(await run.memory.redis.get(runKey));
+    if (raw === null) throw new Error("record missing");
+    const record = JSON.parse(raw) as { authority: { initiator: Record<string, unknown> } };
+    expect(unwrap(await run.store.getMetadata(runIdOf("run-1")))?.authority).toEqual(established.authority);
+
+    unwrap(await run.memory.redis.set(runKey, JSON.stringify({ ...record, authority: { ...record.authority, runDeadlineMs: 9_999_999_999_999 } })));
+    expect((await run.store.getMetadata(runIdOf("run-1"))).ok).toBe(false);
+
+    const { entra: _dropped, ...withoutPrincipal } = record.authority.initiator;
+    unwrap(await run.memory.redis.set(runKey, JSON.stringify({ ...record, authority: { ...record.authority, initiator: withoutPrincipal } })));
+    expect((await run.store.getMetadata(runIdOf("run-1"))).ok).toBe(false);
+  });
+
+  // ── markReauthorized: the run store's half of the fenced commit ─────────────
+
+  const custodyKey = `fugue:${TENANT_ID}:authority:custody:run-1`;
+
+  /** A delegated run established at e.t, its record parked in the Redis run store. */
+  const parkedDelegatedRun = async (e: Establishment) => {
+    const world = establishmentWorld(e.t, e.cap, 0);
+    const established = unwrap(await establishDelegation(world.establishDeps, world.admitted, durationOfMs(e.windowMs)));
+    const run = await runStoreOver(world.now, established.authority);
+    unwrap(await run.store.setStatus(run.lease, { kind: "running" }));
+    unwrap(await run.store.setStatus(run.lease, { kind: "awaiting-reauthorization", nodeId: nodeIdOf("read-sites"), capability: "msgraph:sites.read", reason: "refused" }));
+    const versioned = async () => {
+      const read = unwrap(await run.store.getRunVersioned(runIdOf("run-1")));
+      if (read === undefined) throw new Error("record missing");
+      return read;
+    };
+    return { world, established, run, versioned };
+  };
+
+  test("markReauthorized commits the record under the re-established authority, its deadline the established one, and custody beside it, TTL from the commit's one clock read", async () => {
+    await fc.assert(
+      fc.asyncProperty(establishmentArb, fc.integer({ min: 0, max: 60_000 }), async (e, elapsed) => {
+        fc.pre(e.windowMs >= 2000 + elapsed);
+        const parked = await parkedDelegatedRun(e);
+        const deadline = parked.established.authority.delegation.runDeadlineMs;
+        parked.world.advance(elapsed);
+        const { version } = await parked.versioned();
+        const reestablished = unwrap(await reestablishDelegation(parked.world.reestablishDeps, parked.established, parked.world.grant));
+
+        expect(await parked.run.store.markReauthorized(version, reestablished)).toEqual(ok("marked"));
+
+        const read = unwrap(await parked.run.store.getMetadata(runIdOf("run-1")));
+        expect(read?.status).toEqual({ kind: "reauthorized", nodeId: nodeIdOf("read-sites") });
+        const atRest = read?.authority;
+        expect(atRest?.kind === "user-delegated" && atRest.delegation.runDeadlineMs).toBe(deadline);
+        expect(atRest).toEqual(reestablished.bound.authority);
+        const t = epochMsOf(parked.world.now());
+        expect(parked.run.memory.ttlSecOf(custodyKey)).toBe(custodyTtlSecOf(reestablished.held.sealed.binding.expiresAtMs, t));
+        expect(parked.run.memory.ttlSecOf(custodyKey)).toBeLessThanOrEqual(RUN_TTL_SEC);
+      }),
+      { numRuns: 25 },
+    );
+  });
+
+  test("a Reestablished whose deadline moved is refused before any write: the record and the custody keyspace are as they were", async () => {
+    await fc.assert(
+      fc.asyncProperty(establishmentArb, fc.integer({ min: 1, max: 86_400_000 }), async (e, later) => {
+        fc.pre(e.windowMs >= 2000);
+        const parked = await parkedDelegatedRun(e);
+        const { version } = await parked.versioned();
+        const reestablished = unwrap(await reestablishDelegation(parked.world.reestablishDeps, parked.established, parked.world.grant));
+        const { delegation } = reestablished.bound.authority;
+        // Adversarial input: a re-established authority with a later deadline, as no owner builds one.
+        const moved = {
+          ...reestablished,
+          bound: { ...reestablished.bound, authority: { ...reestablished.bound.authority, delegation: { ...delegation, runDeadlineMs: delegation.runDeadlineMs + later } } },
+        } as Reestablished;
+        const before = parked.run.memory.entries(`fugue:${TENANT_ID}:`);
+
+        const answered = await parked.run.store.markReauthorized(version, moved);
+
+        expect(answered.ok).toBe(false);
+        if (!answered.ok) expect(answered.error.kind).toBe("internal-invariant-violated");
+        expect(parked.run.memory.entries(`fugue:${TENANT_ID}:`)).toEqual(before);
+        expect(parked.run.memory.entries(custodyKey)).toEqual([]);
+      }),
+      { numRuns: 20 },
+    );
+  });
+
+  test("IN-13: under one second of custody left at the commit's own clock read is window-closed, zero keys written", async () => {
+    const e = { t: 1_900_000_000_000, windowMs: 600_000, cap: capOf(900) };
+    const parked = await parkedDelegatedRun(e);
+    const { version } = await parked.versioned();
+    const reestablished = unwrap(await reestablishDelegation(parked.world.reestablishDeps, parked.established, parked.world.grant));
+    parked.world.advance(reestablished.held.sealed.binding.expiresAtMs - parked.world.now() - 500);
+    const before = parked.run.memory.entries(`fugue:${TENANT_ID}:`);
+
+    expect(await parked.run.store.markReauthorized(version, reestablished)).toEqual({ ok: true, value: "window-closed" });
+    expect(parked.run.memory.entries(`fugue:${TENANT_ID}:`)).toEqual(before);
   });
 });

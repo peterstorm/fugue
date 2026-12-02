@@ -1,6 +1,459 @@
-// Skeleton written by Loom from packages/host/src/domain/capability-authority-contract.ts (CT-2). Make these signatures work; keep each name and its type.
-import type { CreateCapabilityAuthorityFn } from "../domain/capability-authority-contract";
+/**
+ * The capability authority (CT-2; Component Design › Capability Authority): the
+ * mint path's boot-scoped core and the per-run broker `forRun` builds.
+ *
+ * Boot-scoped: one app access cell keyed (Entra identity, app, capability), so
+ * concurrent callers and later runs of one agent share one acquisition and one
+ * credential per capability (FR-014, NFR-012). `forRun(bound)` returns the run's
+ * broker, closed over the bound authority, and its origin,
+ * `originOf(bound.authority)`: the broker reads the agent client, the initiator
+ * and the run id only from that closure, never from `inv.origin` (AD-1). A
+ * user-delegated `forRun` creates the run's one custody cell and its run-scoped
+ * delegated access cell, keyed (identity, delegated, oid, capability); both die
+ * with the run. The capability stays in both keys, so the realm, the policy
+ * decision point, is consulted per capability (AD-4).
+ *
+ * Per requirement, in the node's declared order, the first failure ending the
+ * resolution:
+ *   1. routeRequirement over the run's access chooses the path (AD-2); no mode
+ *      and no catalog is read here. `pass-through`: another provider serves the
+ *      name. `refused-not-admitted`: authority-unavailable{capability-not-admitted},
+ *      zero egress. An app-access run's routing has no delegated arm at all.
+ *   2. gateAdmitted refuses an unassigned scope, or a Dynamics capability with no
+ *      org host, `policy-refusal` with zero egress (FR-013).
+ *   3. identityOf: an Err (a dark Entra leg) ends the requirement
+ *      authority-unconfigured, before any cell and with zero egress.
+ *   4. A gated capability no narrowed handle serves at its audience is a
+ *      `policy-refusal`, audited as `capability-without-handle`, with zero
+ *      egress.
+ *   5. The path's access cell: `app` mints the agent's realm assertion for
+ *      exactly the capability, then acquireApp under the agent's own identity;
+ *      `delegated` asks the run's custody cell (it holds every custody decision).
+ *      One acquisition per key in flight, no internal retry (NFR-021), a failure
+ *      never cached.
+ *   6. A fault becomes the node's error through frameworkErrorOf, applied only
+ *      here; a credential becomes the operation-narrowed handle.
+ * Steps 2 to 4 are one pure decision, `decideAdmitted`; the shell only performs
+ * the audit, warning or acquisition its outcome names.
+ *
+ * Every mint, reuse and refusal that has a federation subject (an Entra identity
+ * and a gated capability) is one audit record on the audit channel
+ * (brokerAuditPayload, FR-021). A refusal with none (not admitted, a dark leg, a
+ * gate refusal with no audience or no identity) is one diagnostic warning naming
+ * the run, node, requirement and reason. A port that throws across its boundary
+ * is one error line naming the run, node, capability, agent client and Entra
+ * identity, never the thrown value. No credential reaches a record, a log or an
+ * error (FR-022): the access token is revealed only into the narrowed handle's
+ * closure.
+ */
 
-export const createCapabilityAuthority: CreateCapabilityAuthorityFn = () => {
-  throw new Error("unimplemented: createCapabilityAuthority");
+import {
+  err,
+  ok,
+  type Capability,
+  type CapabilityBroker,
+  type FrameworkError,
+  type NodeId,
+  type Result,
+  type RunId,
+  type ScopedCapabilityHandle,
+  type ScopedNonLlmCapability,
+} from "@fuguejs/framework";
+import { match } from "ts-pattern";
+// Keeps the registry augmentation and its compile-time soundness assertion (C6)
+// in this module's graph: they make the handle record's cast below sound.
+import "../domain/capability-registry.js";
+import { frameworkErrorOf } from "../domain/acquisition-fault.js";
+import type { AgentClientId } from "../domain/auth.js";
+import type {
+  AcquiredCredential,
+  AcquisitionFault,
+  CapabilityAuthorityDeps,
+  CreateCapabilityAuthorityFn,
+  EntraIdentityRef,
+  EntraIdentityResolver,
+  GatedCapability,
+  Hop,
+  RunCustodyCell,
+} from "../domain/capability-authority-contract.js";
+import { gateAdmitted, type GateRefusalReason } from "../domain/capability-gate.js";
+import { audienceForScope, parseScope, type DownstreamScope, type OperationNarrowedHandle } from "../domain/capability-scope.js";
+import { revealSecret } from "../domain/redacted-secret.js";
+import { boundAuthorityOf, originOf, routeRequirement } from "../domain/run-authority.js";
+import type {
+  AdmittedCapability,
+  AppAccess,
+  AuthorityMode,
+  BoundAuthority,
+  BrokeredRunAuthority,
+  EntraObjectId,
+  RequirementRoute,
+  UserDelegatedAuthority,
+} from "../domain/run-authority-contract.js";
+import { cacheKeyOf } from "../domain/token-cache.js";
+import { createBrokerAudit, type BrokerAudit, type FederationAuditFields, type FederationRunOrigin } from "./broker-audit.js";
+import { buildGraphHandle } from "./graph-capability.js";
+import { createTokenCell, type FreshToken, type TokenAcquisition, type TokenCell } from "./token-cell.js";
+
+// ── The per-requirement decision (pure) ──────────────────────────────────────
+
+/** The federation subject of an audited refusal or an acquisition: the agent's own Entra identity and the capability as gated. */
+export type FederationSubject = { readonly identity: EntraIdentityRef; readonly gated: GatedCapability };
+
+type IdentityResolution = ReturnType<EntraIdentityResolver>;
+type IdentityFault = Extract<IdentityResolution, { readonly ok: false }>["error"];
+
+/** What decides an admitted requirement before any egress: the agent's assignment, the org host and its identity resolution. */
+export type MintFacts = {
+  readonly assigned: ReadonlySet<string>;
+  readonly dynamicsOrgHost: string | undefined;
+  readonly identity: IdentityResolution;
+};
+
+/** Each outcome names exactly the effect the shell performs; every refusal is decided with zero egress. */
+export type AdmittedDecision =
+  /** A refusal with a federation subject: one audit refusal record, then policy-refusal. */
+  | { readonly kind: "audited-refusal"; readonly reason: GateRefusalReason | "capability-without-handle"; readonly subject: FederationSubject }
+  /** A gate refusal with no federation subject (a dark leg, or no audience): one diagnostic warning, then policy-refusal. */
+  | { readonly kind: "unaudited-refusal"; readonly reason: GateRefusalReason }
+  /** A dark Entra leg: one diagnostic warning, then authority-unconfigured. */
+  | { readonly kind: "identity-dark"; readonly fault: IdentityFault }
+  /** Acquire on the requirement's path and serve the credential through the narrowed handle for `scope`. */
+  | { readonly kind: "acquire"; readonly subject: FederationSubject; readonly scope: DownstreamScope };
+
+/**
+ * The capability a gate-refused one would have been narrowed to, as its audit
+ * record names it (FederationAuditFields: "was, or would have been, narrowed
+ * to"): gateAdmitted over the capability's own name as the assignment, so the
+ * audience still derives only from the capability's resource. None when the
+ * capability has no audience at all (a Dynamics resource with no org host).
+ */
+const wouldBeGated = (capability: AdmittedCapability, dynamicsOrgHost: string | undefined): GatedCapability | undefined => {
+  const decision = gateAdmitted(capability, new Set([capability.name]), dynamicsOrgHost);
+  return decision.kind === "gated" ? decision.gated : undefined;
+};
+
+/** The narrowed handle that serves the gated capability at exactly its audience; none for a key no handle serves so. */
+const servingScopeOf = (gated: GatedCapability, dynamicsOrgHost: string | undefined): DownstreamScope | undefined => {
+  const scope = parseScope(gated.capability.name);
+  return scope !== undefined && audienceForScope(scope, dynamicsOrgHost) === gated.audience ? scope : undefined;
+};
+
+const gateRefusal = (capability: AdmittedCapability, reason: GateRefusalReason, facts: MintFacts): AdmittedDecision => {
+  if (!facts.identity.ok) return { kind: "unaudited-refusal", reason };
+  const gated = wouldBeGated(capability, facts.dynamicsOrgHost);
+  return gated === undefined
+    ? { kind: "unaudited-refusal", reason }
+    : { kind: "audited-refusal", reason, subject: { identity: facts.identity.value, gated } };
+};
+
+/**
+ * One admitted requirement's decision, in the order the module header gives:
+ * the gate, then the identity, then the serving handle. Pure: it reads only
+ * its arguments, so the ordering rule lives here once.
+ */
+export const decideAdmitted = (capability: AdmittedCapability, facts: MintFacts): AdmittedDecision => {
+  const gate = gateAdmitted(capability, facts.assigned, facts.dynamicsOrgHost);
+  if (gate.kind === "refused") return gateRefusal(capability, gate.reason, facts);
+  if (!facts.identity.ok) return { kind: "identity-dark", fault: facts.identity.error };
+  const subject: FederationSubject = { identity: facts.identity.value, gated: gate.gated };
+  const scope = servingScopeOf(gate.gated, facts.dynamicsOrgHost);
+  return scope === undefined ? { kind: "audited-refusal", reason: "capability-without-handle", subject } : { kind: "acquire", subject, scope };
+};
+
+// ── Access cells ─────────────────────────────────────────────────────────────
+
+type Access = Result<TokenAcquisition<AuthorityMode>, AcquisitionFault>;
+type AccessCell = TokenCell<AuthorityMode, AcquisitionFault>;
+type Acquisition = () => Promise<Result<FreshToken<AuthorityMode>, AcquisitionFault>>;
+/** One path's acquisition of the credential for an audited subject, under the agent's own identity. */
+type Acquire = (fields: FederationAuditFields) => Promise<Access>;
+
+/**
+ * The signal every acquisition is handed. An Invocation carries no signal, each
+ * transport keeps its own deadline (NFR-021: one call, no retry), and a
+ * single-flight acquisition is shared by every caller that joins it, so no one
+ * caller may abort it for the others.
+ */
+const NEVER_ABORTED: AbortSignal = new AbortController().signal;
+
+/** The hop a broken port contract is reported at: where the path's egress starts. */
+const ENTRY_HOP: { readonly [M in AuthorityMode]: Hop } = { app: "realm", delegated: "custody-store" };
+
+const unreachableAt = (mode: AuthorityMode): AcquisitionFault => ({ kind: "unreachable", hop: ENTRY_HOP[mode], cause: { kind: "network" } });
+
+const PORT_THREW = "capability acquisition threw across a port boundary";
+const CLOCK_THREW = "capability token cell's clock threw";
+
+/** The cell itself throws only when its clock does, which belongs to no one run: it is logged by mode alone. */
+const accessCell = (deps: CapabilityAuthorityDeps, mode: AuthorityMode): AccessCell =>
+  createTokenCell<AuthorityMode, AcquisitionFault>({
+    now: deps.now,
+    onThrow: () => {
+      deps.logger.error(CLOCK_THREW, { authority: mode });
+      return unreachableAt(mode);
+    },
+  });
+
+/**
+ * A port that throws breaks its never-throw contract: the acquisition reports
+ * it unreachable at the path's entry hop, logged with the leading run's
+ * context. The thrown value is never read, so its message cannot leak (FR-022).
+ */
+const guarded =
+  (deps: CapabilityAuthorityDeps, mode: AuthorityMode, fields: FederationAuditFields, acquisition: Acquisition): Acquisition =>
+  async () => {
+    try {
+      return await acquisition();
+    } catch {
+      deps.logger.error(PORT_THREW, {
+        runId: fields.runId,
+        nodeId: fields.nodeId,
+        scope: fields.capability.capability.name,
+        agentClientId: fields.agentClientId,
+        entraIdentity: fields.entraIdentity,
+        authority: mode,
+      });
+      return err(unreachableAt(mode));
+    }
+  };
+
+/** The access token leaves its RedactedSecret here only, for the narrowed handle that presents it as its bearer. */
+const freshOf = (credential: AcquiredCredential, mode: AuthorityMode): FreshToken<AuthorityMode> => ({
+  token: revealSecret(credential.accessToken),
+  expiresInSec: credential.expiresInSec,
+  witness: mode,
+});
+
+/** The app path: the bound agent's realm assertion for exactly this capability, then its Entra identity's own credential. */
+const appAcquire =
+  (deps: CapabilityAuthorityDeps, cell: AccessCell): Acquire =>
+  (fields) =>
+    cell.obtain(
+      cacheKeyOf({ mode: "app", identity: fields.entraIdentity, capability: fields.capability }),
+      guarded(deps, "app", fields, async () => {
+        const assertion = await deps.mint.mintFederationAssertion(fields.agentClientId, fields.capability.capability, NEVER_ABORTED);
+        if (!assertion.ok) return assertion;
+        const credential = await deps.entra.acquireApp(fields.entraIdentity, assertion.value, fields.capability.audience, NEVER_ABORTED);
+        return credential.ok ? ok(freshOf(credential.value, "app")) : credential;
+      }),
+    );
+
+/** The delegated path: the run's custody cell redeems for the initiator; never an app fallback (FR-010). */
+const delegatedAcquire =
+  (deps: CapabilityAuthorityDeps, cell: AccessCell, custody: RunCustodyCell, oid: EntraObjectId): Acquire =>
+  (fields) =>
+    cell.obtain(
+      cacheKeyOf({ mode: "delegated", identity: fields.entraIdentity, oid, capability: fields.capability }),
+      guarded(deps, "delegated", fields, async () => {
+        const credential = await custody.redeem({ identity: fields.entraIdentity, gated: fields.capability }, NEVER_ABORTED);
+        return credential.ok ? ok(freshOf(credential.value, "delegated")) : credential;
+      }),
+    );
+
+// ── Routing: the run's access only (AD-2) ────────────────────────────────────
+
+type AdmittedRoute = Extract<RequirementRoute, { readonly kind: AuthorityMode }>;
+type AppRoute = Extract<AdmittedRoute, { readonly kind: "app" }>;
+type PassThroughRoute = Extract<RequirementRoute, { readonly kind: "pass-through" }>;
+type RefusedNotAdmittedRoute = Extract<RequirementRoute, { readonly kind: "refused-not-admitted" }>;
+
+/** What the run's routing makes of one requirement name. */
+type Routed =
+  | { readonly kind: "pass-through" }
+  | { readonly kind: "not-admitted"; readonly route: RefusedNotAdmittedRoute }
+  | Admitted;
+
+type Admitted = {
+  readonly kind: "admitted";
+  readonly mode: AuthorityMode;
+  readonly capability: AdmittedCapability;
+  readonly acquire: Acquire;
+};
+
+/** A run's routing: each requirement name to what its access makes of it. */
+type Routing = (name: string) => Routed;
+
+const PASS_THROUGH: Routed = { kind: "pass-through" };
+
+/** `admit` takes only the routes the run's access can admit: an app-access run's never sees a delegated one. */
+const routedOf = <R extends AdmittedRoute>(route: R | PassThroughRoute | RefusedNotAdmittedRoute, admit: (route: R) => Admitted): Routed => {
+  if (route.kind === "pass-through") return PASS_THROUGH;
+  if (route.kind === "refused-not-admitted") return { kind: "not-admitted", route };
+  return admit(route);
+};
+
+const admittedOf = (route: AdmittedRoute, acquire: Acquire): Admitted => ({
+  kind: "admitted",
+  mode: route.kind,
+  capability: route.capability,
+  acquire,
+});
+
+/** The boot-scoped half every run shares. */
+type Boot = { readonly deps: CapabilityAuthorityDeps; readonly audit: BrokerAudit; readonly app: Acquire };
+
+const appRouting = (boot: Boot, access: AppAccess): Routing => (name) =>
+  routedOf<AppRoute>(routeRequirement(access, boot.deps.brokered, name), (route) => admittedOf(route, boot.app));
+
+/** The run's one custody cell and its delegated access cell are created here, once per forRun. */
+const delegatingRouting = (boot: Boot, bound: BoundAuthority<UserDelegatedAuthority>): Routing => {
+  const { initiator, access } = bound.authority;
+  const paths: { readonly [M in AuthorityMode]: Acquire } = {
+    app: boot.app,
+    delegated: delegatedAcquire(boot.deps, accessCell(boot.deps, "delegated"), boot.deps.custodyCellOf(bound), initiator.entra.oid),
+  };
+  return (name) =>
+    routedOf<AdmittedRoute>(routeRequirement(access, boot.deps.brokered, name), (route) => admittedOf(route, paths[route.kind]));
+};
+
+const routingOf = (boot: Boot, bound: BoundAuthority<BrokeredRunAuthority>): Routing => {
+  const { authority } = bound;
+  return authority.kind === "user-delegated"
+    ? delegatingRouting(boot, boundAuthorityOf({ runId: bound.runId, authority }))
+    : appRouting(boot, authority.access);
+};
+
+// ── One run ──────────────────────────────────────────────────────────────────
+
+type Run = {
+  readonly boot: Boot;
+  readonly runId: RunId;
+  readonly agent: AgentClientId;
+  readonly origin: FederationRunOrigin;
+  readonly route: Routing;
+};
+
+/** The initiator is attribution only: present exactly for a user-origin run. */
+const federationOriginOf = (authority: BrokeredRunAuthority): FederationRunOrigin =>
+  authority.kind === "agent" ? { kind: "agent" } : { kind: "user", initiator: authority.initiator };
+
+const runOf = (boot: Boot, bound: BoundAuthority<BrokeredRunAuthority>): Run => ({
+  boot,
+  runId: bound.runId,
+  agent: bound.authority.agentClientId,
+  origin: federationOriginOf(bound.authority),
+  route: routingOf(boot, bound),
+});
+
+// ── Effects of one requirement ───────────────────────────────────────────────
+
+type Resolved = { readonly capability: Capability; readonly handle: OperationNarrowedHandle };
+type Step = Result<Resolved | undefined, FrameworkError>;
+
+const UNAUDITED_REFUSAL = "capability authority refused a requirement it has no federation subject to audit";
+
+const warnUnaudited = (run: Run, nodeId: NodeId, scope: string, reason: string): void =>
+  run.boot.deps.logger.warn(UNAUDITED_REFUSAL, { runId: run.runId, nodeId, scope, reason });
+
+const policyRefusal = (scope: string, agent: AgentClientId): Step => err({ kind: "policy-refusal", scope, agentClientId: agent });
+
+const notAdmitted = (run: Run, nodeId: NodeId, route: RefusedNotAdmittedRoute): Step => {
+  warnUnaudited(run, nodeId, route.capability, "capability-not-admitted");
+  return err(frameworkErrorOf({ kind: "not-admitted", route }, run.agent));
+};
+
+const federationFields = (run: Run, nodeId: NodeId, mode: AuthorityMode, subject: FederationSubject): FederationAuditFields => ({
+  path: "entra-federation",
+  runId: run.runId,
+  nodeId,
+  capability: subject.gated,
+  agentClientId: run.agent,
+  entraIdentity: subject.identity,
+  authority: mode,
+  origin: run.origin,
+});
+
+const acquireHandle = async (
+  run: Run,
+  fields: FederationAuditFields,
+  acquire: Acquire,
+  served: { readonly requirement: Capability; readonly scope: DownstreamScope },
+): Promise<Step> => {
+  const { deps, audit } = run.boot;
+  const access = await acquire(fields);
+  if (!access.ok) {
+    await audit.refusal(fields, `mint-failed:${access.error.kind}`);
+    return err(frameworkErrorOf({ kind: "acquisition-failed", capability: fields.capability.capability, fault: access.error }, run.agent));
+  }
+  await audit.mint(fields, access.value.acquisition);
+  const handle = buildGraphHandle(served.scope, access.value.token, deps.graph, deps.dynamicsOrgHost);
+  return ok({ capability: served.requirement, handle });
+};
+
+/** Performs exactly the effect decideAdmitted names; no decision is taken here. */
+const mintAdmitted = (run: Run, nodeId: NodeId, requirement: Capability, admitted: Admitted): Step | Promise<Step> => {
+  const { deps, audit } = run.boot;
+  const scope = admitted.capability.name;
+  const decision = decideAdmitted(admitted.capability, {
+    assigned: deps.assignedScopes(run.agent),
+    dynamicsOrgHost: deps.dynamicsOrgHost,
+    identity: deps.identityOf(run.agent),
+  });
+  return match<AdmittedDecision, Step | Promise<Step>>(decision)
+    .with({ kind: "audited-refusal" }, async ({ reason, subject }) => {
+      await audit.refusal(federationFields(run, nodeId, admitted.mode, subject), reason);
+      return policyRefusal(scope, run.agent);
+    })
+    .with({ kind: "unaudited-refusal" }, ({ reason }) => {
+      warnUnaudited(run, nodeId, scope, reason);
+      return policyRefusal(scope, run.agent);
+    })
+    .with({ kind: "identity-dark" }, ({ fault }) => {
+      warnUnaudited(run, nodeId, scope, `mint-failed:${fault.kind}`);
+      return err(frameworkErrorOf({ kind: "acquisition-failed", capability: admitted.capability, fault }, run.agent));
+    })
+    .with({ kind: "acquire" }, ({ subject, scope: served }) =>
+      acquireHandle(run, federationFields(run, nodeId, admitted.mode, subject), admitted.acquire, { requirement, scope: served }),
+    )
+    .exhaustive();
+};
+
+const mintRequirement = (run: Run, nodeId: NodeId, requirement: Capability): Step | Promise<Step> =>
+  match<Routed, Step | Promise<Step>>(run.route(requirement))
+    .with({ kind: "pass-through" }, () => ok(undefined))
+    .with({ kind: "not-admitted" }, ({ route }) => notAdmitted(run, nodeId, route))
+    .with({ kind: "admitted" }, (admitted) => mintAdmitted(run, nodeId, requirement, admitted))
+    .exhaustive();
+
+/**
+ * The scoped handle record: each requirement → its operation-narrowed handle,
+ * no raw client or token reachable. The cast widens the dynamically keyed
+ * record to the registry-shaped ScopedCapabilityHandle; it is sound by
+ * construction (C6): buildGraphHandle returns exactly HandleForScope<scope>,
+ * and capability-registry.ts (imported above) asserts every catalog key's
+ * registry entry is that same handle type.
+ */
+const handleRecordOf = (resolved: readonly Resolved[]): ScopedCapabilityHandle => {
+  const record: Record<string, ScopedNonLlmCapability<OperationNarrowedHandle>> = Object.fromEntries(
+    resolved.map((r) => [r.capability, { clientKind: "non-llm", client: r.handle }]),
+  );
+  return record as ScopedCapabilityHandle;
+};
+
+const mintFor = async (run: Run, nodeId: NodeId, requires: readonly Capability[]): Promise<Result<ScopedCapabilityHandle, FrameworkError>> => {
+  const resolved: Resolved[] = [];
+  for (const requirement of requires) {
+    const step = await mintRequirement(run, nodeId, requirement);
+    if (!step.ok) return step;
+    if (step.value !== undefined) resolved.push(step.value);
+  }
+  return ok(handleRecordOf(resolved));
+};
+
+/**
+ * The run's broker. `provides` claims every name the run's routing does not
+ * pass through, so run-start validation leaves each brokered-namespace name to
+ * the broker, which mints it or refuses it with its typed error at dispatch.
+ */
+const brokerOf = (run: Run): CapabilityBroker => ({
+  mintFor: (inv, requires) => mintFor(run, inv.nodeId, requires),
+  provides: (capability) => run.route(capability).kind !== "pass-through",
+});
+
+export const createCapabilityAuthority: CreateCapabilityAuthorityFn = (deps) => {
+  const boot: Boot = { deps, audit: createBrokerAudit(deps.tracer, deps.audit), app: appAcquire(deps, accessCell(deps, "app")) };
+  return {
+    forRun: (bound) => ({ broker: brokerOf(runOf(boot, bound)), origin: originOf(bound.authority) }),
+  };
 };

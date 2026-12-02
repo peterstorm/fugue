@@ -1,363 +1,286 @@
 /**
- * Boot-time capability-broker selection (host.ts `selectCapabilityBroker`,
- * review C7.5).
+ * Boot-time run-authority composition (host.ts over `composeRunAuthorityWiring`).
  *
- * The seam review C1 lived in: config → broker selection, the
- * `AGENT_CLIENT_SCOPES` → `assignedScopes` closure, and the unwired
- * fail-closed endpoints. Pins:
- *   - `REALM_JWT_ISSUER` unset → NO broker (the zero-regression static path).
- *   - `REALM_JWT_ISSUER` set → live broker whose policy gate is driven by
- *     `AGENT_CLIENT_SCOPES`: an unassigned scope is refused (`policy-refusal`),
- *     an assigned scope reaches the unwired token endpoint and surfaces
- *     `infra-unreachable` — never a silent success, never `missing-capability`.
- *   - The half-wired-verifier and empty-policy states are warned at selection.
+ * createHost composes the one run-authority wiring over
+ * `HostDeps.identityTransports` (the only identity seam an embedder or test
+ * substitutes) and reads its boot warnings from that wiring's own legs and
+ * brokering. Every row boots a real host over recording transports, runs a
+ * DAG requiring `msgraph:mail.send` as the admin, and reads what reached the
+ * network edge. Pins:
+ *   - `REALM_JWT_ISSUER` unset: no brokering, the static path; the node runs
+ *     with zero identity egress, and the inert scope policy or the ignored
+ *     identity keys are each warned once.
+ *   - `REALM_JWT_ISSUER` set with a dark leg: one warning naming the keys
+ *     that would wire it, and an assigned scope fails closed retriable with
+ *     zero egress, never a silent success.
+ *   - every mint leg wired, for each EntraDirectory model (app-registration
+ *     and agent-id): an un-granted scope is refused at the local gate with
+ *     zero egress (FR-012), and a granted one reaches the injected realm token
+ *     transport at the leg's own token URL, never the global fetch.
+ *   - an empty scope policy is warned once; secrets never reach a boot log.
  */
 
-import { describe, it, expect } from "bun:test";
-import { runId as makeRunId, nodeId as makeNodeId, dagId as makeDagId } from "@fuguejs/framework";
-import type { Capability, Invocation, Tracer } from "@fuguejs/framework";
-import type { LogPort } from "../ports.js";
-import { parseHostConfig } from "../domain/config.js";
-import type { HostConfig } from "../domain/config.js";
-import { brokeringOf, planAuthorityLegs } from "../domain/authority-legs.js";
-import { CAPABILITY_CATALOG, loadCapabilityCatalog } from "../domain/capability-catalog.js";
-import { selectCapabilityBroker } from "../host.js";
+import { afterEach, describe, expect, it } from "bun:test";
+import { existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { createFetchNode, DAG_INPUT, defineDagFromArray, err, nodeId, ok } from "@fuguejs/framework";
+import type { CapabilityHandle, DagId } from "@fuguejs/framework";
+import { createHost, type HostInstance } from "../host.js";
+import type { MailSendHandle } from "../domain/capability-scope.js";
+import type { DagRegistration } from "../domain/dag-registration.js";
+import type { IdentityTransports } from "../domain/run-authority-contract.js";
+import type { BulkLoadResult, LoadResult, ModuleLoaderPort } from "../ports.js";
+import { fakeGit, fakeInfra, fakeRedis, makeConfig, mkTenant, testLogger } from "./fixtures/host-boot-fakes.js";
 
-const passTracer: Tracer = { withSpan: async (_n, _t, fn) => fn() };
+let host: HostInstance | undefined;
+let socketPath: string | undefined;
 
-const collectLogs = () => {
-  const logs: { level: string; msg: string }[] = [];
-  const logger: LogPort = {
-    info: (msg) => logs.push({ level: "info", msg }),
-    warn: (msg) => logs.push({ level: "warn", msg }),
-    error: (msg) => logs.push({ level: "error", msg }),
-  };
-  return { logger, logs };
-};
-
-const baseEnv = {
-  DAGS_REPO_URL: "https://github.com/org/dags.git",
-  REDIS_URL: "redis://localhost:6379",
-  ADMIN_TOKEN: "test-admin-token-long-enough",
-  ANTHROPIC_API_KEY: "sk-ant-test-key",
-};
-
-const configFrom = (env: Record<string, string>): HostConfig => {
-  const parsed = parseHostConfig({ ...baseEnv, ...env });
-  if (!parsed.ok) throw new Error(`test config invalid: ${JSON.stringify(parsed.error)}`);
-  return parsed.value;
-};
-
-const bootCatalog = loadCapabilityCatalog(CAPABILITY_CATALOG);
-if (!bootCatalog.ok) throw new Error("the code catalog must parse");
-const CATALOG = bootCatalog.value;
-
-const legsFor = (config: HostConfig, issuer: string | undefined = config.REALM_JWT_ISSUER) => {
-  const legs = planAuthorityLegs(config, issuer);
-  if (!legs.ok) throw new Error(`test legs refused: ${JSON.stringify(legs.error)}`);
-  return legs.value;
-};
-
-/** Select exactly as createHost does: the legs planned once from the config, and the one BrokeringNow built from them (IN-21). */
-const select = (config: HostConfig, logger: LogPort) => {
-  const legs = legsFor(config);
-  const brokering = brokeringOf(config.REALM_JWT_ISSUER, legs, CATALOG);
-  return selectCapabilityBroker(config, legs, brokering, { tracer: passTracer, logger }, logger);
-};
-
-const invocationFor = (agentClientId: string): Invocation => ({
-  origin: { kind: "agent", agentClientId },
-  runId: makeRunId("run-boot"),
-  dagId: makeDagId("dag-boot"),
-  nodeId: makeNodeId("node-a"),
+afterEach(async () => {
+  if (host !== undefined) await host.shutdown();
+  host = undefined;
+  if (socketPath !== undefined && existsSync(socketPath)) rmSync(socketPath, { force: true });
+  socketPath = undefined;
 });
 
-describe("selectCapabilityBroker (boot wiring, C7.5)", () => {
-  it("returns undefined when REALM_JWT_ISSUER is unset — no minting authority, the static path", () => {
-    const { logger, logs } = collectLogs();
-    const config = configFrom({});
-    const broker = select(config, logger);
-    expect(broker).toBeUndefined();
-    expect(logs.filter((l) => l.level === "warn")).toHaveLength(0);
-  });
+const ISSUER = "https://kc.example.test/realms/fugue-platform";
+const TOKEN_URL = `${ISSUER}/protocol/openid-connect/token`;
+const TENANT = "0f8fad5b-d9cb-469f-a165-70867728950e";
+const BLUEPRINT = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
+const MAIL_ENTRA = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+const MAIL = "fugue-agent-mail";
+const MAIL_DAG = "mail-dag";
+const SECRET = "sekret-value";
 
-  it("selects the live broker when REALM_JWT_ISSUER is set, with assignedScopes derived from AGENT_CLIENT_SCOPES", async () => {
-    const { logger, logs } = collectLogs();
-    const config = configFrom({
-      REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
-      AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }),
-    });
-    const broker = select(config, logger);
-    expect(broker).toBeDefined();
-    if (!broker) return;
+const MAPPED = { AGENT_CLIENT_MAP: JSON.stringify({ [MAIL_DAG]: MAIL }) };
+const GRANTED = { AGENT_CLIENT_SCOPES: JSON.stringify({ [MAIL]: ["msgraph:mail.send"] }) };
+const UNGRANTED = { AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-other": ["msgraph:mail.send"] }) };
+const KEYCLOAK = { KEYCLOAK_AGENT_CLIENT_CREDENTIALS: JSON.stringify({ [MAIL]: { clientId: MAIL, clientSecret: SECRET } }) };
 
-    // The broker claims the scope namespace for run-start validation.
-    expect(broker.provides?.("msgraph:mail.send" as Capability)).toBe(true);
-    expect(broker.provides?.("http" as Capability)).toBe(false);
+/** The two EntraDirectory models, each a complete Entra leg for the mail agent. */
+const DIRECTORIES = [
+  {
+    model: "app-registration",
+    env: { ENTRA_TENANT_ID: TENANT, ENTRA_AGENT_IDENTITIES: JSON.stringify({ [MAIL]: MAIL_ENTRA }), ENTRA_IDENTITY_MODEL: "app-registration" },
+  },
+  {
+    model: "agent-id",
+    env: {
+      ENTRA_TENANT_ID: TENANT,
+      ENTRA_AGENT_IDENTITIES: JSON.stringify({ [MAIL]: MAIL_ENTRA }),
+      ENTRA_IDENTITY_MODEL: "agent-id",
+      ENTRA_BLUEPRINT_CLIENT_ID: BLUEPRINT,
+    },
+  },
+] as const;
 
-    // The inbound USER JWT path is wired LIVE when REALM_JWT_ISSUER is set, so
-    // the host must NOT emit the old (now-removed) "inbound JWT verifier is not
-    // wired / user runs not acceptable" boot warning — that claim is false and
-    // would mislead operators into thinking the user path is closed.
-    expect(logs.some((l) => l.msg.includes("inbound JWT verifier is not wired"))).toBe(false);
-    expect(logs.some((l) => l.msg.includes("user-initiated runs are not yet acceptable"))).toBe(false);
-
-    // The ACCURATE AD-3 per-leg warning still fires: no Keycloak/Entra creds are
-    // configured here, so those capability legs remain fail-closed-unwired.
-    expect(
-      logs.some((l) => l.level === "warn" && l.msg.includes("capability authority leg(s) not wired")),
-    ).toBe(true);
-
-    // A scope NOT in the policy fails closed at the local gate (no egress).
-    const refused = await broker.mintFor(invocationFor("dag-other"), ["msgraph:mail.send" as Capability]);
-    expect(refused.ok).toBe(false);
-    if (!refused.ok) expect(refused.error.kind).toBe("policy-refusal");
-
-    // An ASSIGNED scope passes the gate and hits the unwired token endpoint:
-    // `infra-unreachable` (retriable), never a silent success and never
-    // `missing-capability` — the fail-closed-unwired contract for this wave.
-    const assigned = await broker.mintFor(invocationFor("dag-mail"), ["msgraph:mail.send" as Capability]);
-    expect(assigned.ok).toBe(false);
-    if (!assigned.ok) expect(assigned.error.kind).toBe("infra-unreachable");
-  });
-
-  it("warns once at selection when the scope policy is empty (all mints will fail closed)", () => {
-    const { logger, logs } = collectLogs();
-    const config = configFrom({
-      REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
-    });
-    const broker = select(config, logger);
-    expect(broker).toBeDefined();
-    expect(logs.some((l) => l.level === "warn" && l.msg.includes("empty scope policy"))).toBe(true);
-  });
-
-  it("a USER-origin invocation reaches the agent's own client_credentials mint — no subject-token resolver, no exchange (INV-1, FR-003)", async () => {
-    // The live broker is selected with no subject-token wiring at all: a user hop
-    // mints the agent's own assertion, so the assigned scope reaches the unwired
-    // Keycloak endpoint on the client_credentials hop (never a token-exchange hop,
-    // never a local refusal for a missing user proof).
-    const { logger, logs } = collectLogs();
-    const config = configFrom({
-      REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
-      AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }),
-    });
-    const broker = select(config, logger);
-    expect(broker).toBeDefined();
-    if (!broker) return;
-    expect(logs.some((l) => l.msg.includes("subject-token"))).toBe(false);
-    expect(logs.some((l) => l.msg.includes("RFC 8693"))).toBe(false);
-
-    const result = await broker.mintFor(
-      {
-        origin: { kind: "user", sub: "user-abc", agentClientId: "dag-mail" },
-        runId: makeRunId("run-user"),
-        dagId: makeDagId("dag-boot"),
-        nodeId: makeNodeId("node-a"),
+/** Every identity edge, recording each call; a token endpoint refuses, so no mint ever succeeds here. */
+const recordingTransports = () => {
+  const calls: { readonly edge: string; readonly url: string }[] = [];
+  const transports: IdentityTransports = {
+    realmToken: {
+      post: async (url) => {
+        calls.push({ edge: "realmToken", url });
+        return { status: 400, json: { error: "invalid_client" } };
       },
-      ["msgraph:mail.send" as Capability],
-    );
-    expect(result.ok).toBe(false);
-    if (result.ok) throw new Error("expected the unwired endpoint to fail closed");
-    expect(result.error.kind).toBe("infra-unreachable");
-    if (result.error.kind === "infra-unreachable") {
-      expect(result.error.operation).toBe("mint");
-      expect(result.error.hop).toBe("client-credentials");
-    }
-  });
-
-  it("warns when AGENT_CLIENT_SCOPES is configured while REALM_JWT_ISSUER is unset — the policy is inert", () => {
-    const { logger, logs } = collectLogs();
-    const config = configFrom({
-      AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }),
-    });
-    const broker = select(config, logger);
-    // No broker is selected (static path) …
-    expect(broker).toBeUndefined();
-    // … but the operator configured a scope policy that nothing will enforce —
-    // surfaced once at boot rather than silently ignored.
-    expect(logs.some((l) => l.level === "warn" && l.msg.includes("inert"))).toBe(true);
-  });
-});
-
-// ── AD-3 config-presence gating (FR-011, T3): live-vs-stub per leg, one warning ─
-
-const credsFor = (clientId: string, secret = "sekret-value") =>
-  JSON.stringify({ "dag-mail": { clientId, clientSecret: secret } });
-
-// The Entra leg's presence keys and a complete app-registration directory for
-// the one agent client these tests mint for.
-const VALID_TENANT = "0f8fad5b-d9cb-469f-a165-70867728950e";
-const WIRED_ENTRA = {
-  AGENT_CLIENT_MAP: JSON.stringify({ "mail-dag": "dag-mail" }),
-  ENTRA_TENANT_ID: VALID_TENANT,
-  ENTRA_AGENT_IDENTITIES: JSON.stringify({ "dag-mail": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d" }),
-  ENTRA_IDENTITY_MODEL: "app-registration",
+    },
+    entraToken: {
+      post: async (url) => {
+        calls.push({ edge: "entraToken", url });
+        return { status: 400, json: { error: "invalid_client" } };
+      },
+    },
+    entraJwks: async (url) => {
+      calls.push({ edge: "entraJwks", url });
+      return { status: 200, json: { keys: [] } };
+    },
+    graph: {
+      request: async (req) => {
+        calls.push({ edge: "graph", url: req.url });
+        return { status: 500, json: {} };
+      },
+    },
+  };
+  return { transports, calls };
 };
 
-const unwiredLegWarnings = (logs: { level: string; msg: string }[]) =>
-  logs.filter((l) => l.level === "warn" && l.msg.includes("authority leg(s) not wired"));
+/** One registered DAG whose only node requires `msgraph:mail.send`, counting its executions. */
+const mailDagLoader = () => {
+  let executions = 0;
+  const node = createFetchNode({
+    id: "send" as never,
+    inputSchema: z.object({ query: z.string() }),
+    outputSchema: z.object({ sent: z.boolean() }),
+    requires: ["msgraph:mail.send"] as never,
+    fetch: async () => {
+      executions += 1;
+      return ok({ sent: true });
+    },
+  });
+  const dag = defineDagFromArray({ id: MAIL_DAG, nodes: [node], edges: [{ from: DAG_INPUT, to: "send" }], outputNodeId: "send" });
+  const registration: DagRegistration = {
+    dag,
+    inputSchema: z.object({ query: z.string() }),
+    config: { timeoutMs: 5_000, maxConcurrent: 2 },
+    meta: { description: "mail", version: "1.0.0" },
+  };
+  const loaded: LoadResult = { id: dag.id as DagId, registration, modulePath: `/tmp/test-dags/dags/eng/${MAIL_DAG}/dag.ts`, prompts: new Map(), team: "eng" };
+  const loader: ModuleLoaderPort = {
+    loadDagModule: async () => ok(loaded),
+    discoverDagPaths: async () => ok([loaded.modulePath]),
+    loadAll: async (): Promise<BulkLoadResult> => ({ loaded: [loaded], errors: [] }),
+  };
+  return { loader, executions: () => executions };
+};
 
-describe("selectCapabilityBroker — AD-3 config-presence gating (FR-011/SC-001)", () => {
-  it("SC-001: no security config → no broker, NO unwired-leg warning (byte-identical baseline)", () => {
-    const { logger, logs } = collectLogs();
-    const config = configFrom({});
-    const broker = select(config, logger);
-    expect(broker).toBeUndefined();
-    // The unwired-leg warning is leg-specific and must NOT fire on the no-config path.
-    expect(unwiredLegWarnings(logs)).toHaveLength(0);
-    // And no warnings at all on the pristine baseline.
-    expect(logs.filter((l) => l.level === "warn")).toHaveLength(0);
+/**
+ * The boot-scoped static `msgraph:mail.send` client an unbrokered host serves
+ * the node from: without brokering, capabilities come only from this set.
+ */
+const UNSENT_MAIL: MailSendHandle = {
+  sendMail: async () => err({ kind: "validation", nodeId: nodeId("send"), message: "no mail is sent in the composition tests" }),
+};
+const STATIC_MAIL_HANDLE: CapabilityHandle<"msgraph:mail.send"> = {
+  name: "msgraph:mail.send",
+  client: UNSENT_MAIL,
+  connect: async () => {},
+  close: async () => {},
+};
+const STATIC_MAIL: readonly CapabilityHandle[] = [STATIC_MAIL_HANDLE];
+
+/** Boot a host over `env` and recording transports (and `capabilities`), then run the mail DAG once as the admin. */
+const bootAndRun = async (env: Readonly<Record<string, string>>, capabilities: readonly CapabilityHandle[] = []) => {
+  const socket = join(tmpdir(), `fugue-run-authority-${crypto.randomUUID()}.sock`);
+  socketPath = socket;
+  const redis = fakeRedis();
+  const logger = testLogger();
+  const edge = recordingTransports();
+  const mail = mailDagLoader();
+  const config = makeConfig(env);
+  const booted = await createHost({
+    config,
+    git: fakeGit(),
+    loader: mail.loader,
+    redis: redis.port,
+    sharedInfra: { ...fakeInfra(redis.redis), capabilities: [...capabilities] },
+    logger,
+    tenant: mkTenant("acme"),
+    bind: { unix: socket },
+    identityTransports: edge.transports,
+  });
+  if (!booted.ok) throw new Error(`boot refused: ${booted.error.kind}`);
+  host = booted.value;
+  const res = await fetch(`http://uds.fugue.internal/dags/${MAIL_DAG}/run`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${config.ADMIN_TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: "go" }),
+    unix: socket,
+  } as RequestInit & { unix: string });
+  const body = (await res.json()) as Record<string, unknown>;
+  const warnings = logger.logs.filter((l) => l.level === "warn").map((l) => l.msg);
+  return { status: res.status, body, calls: edge.calls, executions: mail.executions(), warnings, logs: logger.logs };
+};
+
+const unwiredLegWarnings = (warnings: readonly string[]) => warnings.filter((msg) => msg.includes("authority leg(s) not wired"));
+
+describe("createHost composes the run-authority wiring over HostDeps.identityTransports", () => {
+  it("SC-001: no identity config → no brokering: the node runs with zero identity egress and no warning at all", async () => {
+    const run = await bootAndRun({}, STATIC_MAIL);
+    expect(run.status).toBe(200);
+    expect(run.executions).toBe(1);
+    expect(run.calls).toEqual([]);
+    expect(run.warnings).toEqual([]);
   });
 
-  it("BOTH legs unwired (realm issuer only) → exactly ONE unwired-leg warning naming both legs", () => {
-    const { logger, logs } = collectLogs();
-    const config = configFrom({
-      REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
-      AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }),
-    });
-    select(config, logger);
-    const warnings = unwiredLegWarnings(logs);
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.msg).toContain("KEYCLOAK_AGENT_CLIENT_CREDENTIALS");
-    expect(warnings[0]?.msg).toContain("ENTRA_TENANT_ID");
-    expect(warnings[0]?.msg).toContain("ENTRA_AGENT_IDENTITIES");
+  it("an unbrokered host with an inert scope policy and an identity key warns each once, and still runs with zero egress", async () => {
+    const run = await bootAndRun({ ...GRANTED, ENTRA_TENANT_ID: TENANT }, STATIC_MAIL);
+    expect(run.status).toBe(200);
+    expect(run.calls).toEqual([]);
+    expect(run.warnings).toHaveLength(2);
+    expect(run.warnings.filter((msg) => msg.includes("inert"))).toHaveLength(1);
+    expect(run.warnings.filter((msg) => msg.includes("ignoring ENTRA_TENANT_ID"))).toHaveLength(1);
   });
 
-  it("NFR-020: a partial Entra leg (tenant only) is dark: the one warning names the missing presence key", () => {
-    const { logger, logs } = collectLogs();
-    const config = configFrom({
-      REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
-      KEYCLOAK_AGENT_CLIENT_CREDENTIALS: credsFor("kc-client"),
-      ENTRA_TENANT_ID: VALID_TENANT,
-    });
-    expect(select(config, logger)).toBeDefined();
-    const warnings = unwiredLegWarnings(logs);
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.msg).toContain("ENTRA_AGENT_IDENTITIES");
-    expect(warnings[0]?.msg).not.toContain(VALID_TENANT);
-  });
-
-  it("Keycloak and Entra wired with the delegation leg dark → ONE warning naming only the delegation keys", () => {
-    const { logger, logs } = collectLogs();
-    const config = configFrom({
-      REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
-      KEYCLOAK_AGENT_CLIENT_CREDENTIALS: credsFor("kc-client"),
-      ...WIRED_ENTRA,
-    });
-    expect(select(config, logger)).toBeDefined();
-    const warnings = unwiredLegWarnings(logs);
-    expect(warnings).toHaveLength(1);
-    for (const key of ["DELEGATED_CUSTODY_KEYS", "DELEGATED_CLIENT_APPS", "DELEGATED_SCOPE"]) expect(warnings[0]?.msg).toContain(key);
-    expect(warnings[0]?.msg).not.toContain("KEYCLOAK_AGENT_CLIENT_CREDENTIALS");
-    expect(warnings[0]?.msg).not.toContain("ENTRA_TENANT_ID");
-  });
-
-  it("NFR-020: complete legs with no realm issuer select no broker and warn ONCE naming every ENTRA_*/DELEGATED_* key ignored", () => {
-    const { logger, logs } = collectLogs();
-    const config = configFrom({
-      KEYCLOAK_AGENT_CLIENT_CREDENTIALS: credsFor("kc-client"),
-      ...WIRED_ENTRA,
-      DELEGATED_SCOPE: "access_agent",
-    });
-    expect(select(config, logger)).toBeUndefined();
-    expect(unwiredLegWarnings(logs)).toHaveLength(0);
-    const warnings = logs.filter((l) => l.level === "warn");
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.msg).toBe(
+  it("NFR-020: complete legs with no realm issuer broker nothing and warn ONCE naming every ENTRA_*/DELEGATED_* key ignored", async () => {
+    const run = await bootAndRun({ ...KEYCLOAK, ...MAPPED, ...DIRECTORIES[0].env, DELEGATED_SCOPE: "access_agent" }, STATIC_MAIL);
+    expect(run.status).toBe(200);
+    expect(run.calls).toEqual([]);
+    expect(run.warnings).toEqual([
       "REALM_JWT_ISSUER is unset, so this host brokers no capability authority: ignoring ENTRA_TENANT_ID, " +
         "ENTRA_AGENT_IDENTITIES, ENTRA_IDENTITY_MODEL, DELEGATED_SCOPE (set REALM_JWT_ISSUER to use them)",
-    );
-    expect(warnings[0]?.msg).not.toContain(VALID_TENANT);
-    expect(logs.every((l) => !l.msg.includes("sekret-value"))).toBe(true);
+    ]);
+    expect(JSON.stringify(run.logs)).not.toContain(SECRET);
   });
 
-  it("an unbrokered host with an inert scope policy and an identity key warns each once", () => {
-    const { logger, logs } = collectLogs();
-    const config = configFrom({
-      AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }),
-      ENTRA_TENANT_ID: VALID_TENANT,
-    });
-    expect(select(config, logger)).toBeUndefined();
-    const warnings = logs.filter((l) => l.level === "warn");
-    expect(warnings).toHaveLength(2);
-    expect(warnings.filter((l) => l.msg.includes("inert"))).toHaveLength(1);
-    expect(warnings.filter((l) => l.msg.includes("ignoring ENTRA_TENANT_ID"))).toHaveLength(1);
-  });
-
-  it("IN-21: the broker follows the BrokeringNow it is handed, never REALM_JWT_ISSUER: unbrokered with an issuer set selects none", () => {
-    const { logger, logs } = collectLogs();
-    const config = configFrom({
-      REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
-      KEYCLOAK_AGENT_CLIENT_CREDENTIALS: credsFor("kc-client"),
-    });
-    const broker = selectCapabilityBroker(config, legsFor(config), { kind: "unbrokered" }, { tracer: passTracer, logger }, logger);
-    expect(broker).toBeUndefined();
-    expect(unwiredLegWarnings(logs)).toHaveLength(0);
-  });
-
-  it("IN-21: brokered with no issuer in the config still selects the live broker, gating against the BrokeringNow's catalog", async () => {
-    const { logger } = collectLogs();
-    const issuer = "https://kc.example.com/realms/fugue-platform";
-    const config = configFrom({ AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }) });
-    const legs = legsFor(config, issuer);
-    const broker = selectCapabilityBroker(config, legs, brokeringOf(issuer, legs, CATALOG), { tracer: passTracer, logger }, logger);
-    expect(broker).toBeDefined();
-    if (!broker) return;
-    expect(broker.provides?.("msgraph:mail.send" as Capability)).toBe(true);
-    const refused = await broker.mintFor(invocationFor("dag-other"), ["msgraph:mail.send" as Capability]);
-    expect(refused.ok).toBe(false);
-    if (!refused.ok) expect(refused.error.kind).toBe("policy-refusal");
-  });
-
-  it("Keycloak wired, Entra unwired → exactly ONE warning naming only the Entra leg", () => {
-    const { logger, logs } = collectLogs();
-    const config = configFrom({
-      REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
-      AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }),
-      KEYCLOAK_AGENT_CLIENT_CREDENTIALS: credsFor("kc-client"),
-    });
-    select(config, logger);
-    const warnings = unwiredLegWarnings(logs);
+  it("both mint legs dark (realm issuer only): ONE warning naming both legs, and a granted scope fails closed retriable with zero egress", async () => {
+    const run = await bootAndRun({ REALM_JWT_ISSUER: ISSUER, ...MAPPED, ...GRANTED });
+    const warnings = unwiredLegWarnings(run.warnings);
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.msg).not.toContain("KEYCLOAK_AGENT_CLIENT_CREDENTIALS");
-    expect(warnings[0]?.msg).toContain("ENTRA_TENANT_ID");
-    // NFR-014: the secret never leaks into a boot log.
-    expect(logs.every((l) => !l.msg.includes("sekret-value"))).toBe(true);
+    for (const key of ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS", "ENTRA_TENANT_ID", "ENTRA_AGENT_IDENTITIES"]) expect(warnings[0]).toContain(key);
+    expect(run.status).toBe(503);
+    expect(run.executions).toBe(0);
+    expect(run.calls).toEqual([]);
   });
 
-  it("every leg wired, delegation included → NO unwired-leg warning at all", () => {
-    const { logger, logs } = collectLogs();
-    const config = configFrom({
-      REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
-      AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }),
-      KEYCLOAK_AGENT_CLIENT_CREDENTIALS: credsFor("kc-client"),
-      ...WIRED_ENTRA,
+  it("a brokered host with an empty scope policy warns once that every mint fails closed", async () => {
+    const run = await bootAndRun({ REALM_JWT_ISSUER: ISSUER, ...MAPPED });
+    expect(run.warnings.filter((msg) => msg.includes("empty scope policy"))).toHaveLength(1);
+    expect(run.executions).toBe(0);
+    expect(run.calls).toEqual([]);
+  });
+
+  it("NFR-020: a partial Entra leg (tenant only) is dark: the one warning names the missing presence key, never the tenant", async () => {
+    const run = await bootAndRun({ REALM_JWT_ISSUER: ISSUER, ...KEYCLOAK, ...MAPPED, ...GRANTED, ENTRA_TENANT_ID: TENANT });
+    const warnings = unwiredLegWarnings(run.warnings);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("ENTRA_AGENT_IDENTITIES");
+    expect(warnings[0]).not.toContain(TENANT);
+    expect(run.calls).toEqual([]);
+    expect(JSON.stringify(run.logs)).not.toContain(SECRET);
+  });
+
+  for (const directory of DIRECTORIES) {
+    describe(`every mint leg wired, Entra ${directory.model}`, () => {
+      const wired = { REALM_JWT_ISSUER: ISSUER, ...KEYCLOAK, ...MAPPED, ...directory.env };
+
+      it("the delegation leg alone is warned dark, naming only its keys", async () => {
+        const run = await bootAndRun({ ...wired, ...GRANTED });
+        const warnings = unwiredLegWarnings(run.warnings);
+        expect(warnings).toHaveLength(1);
+        for (const key of ["DELEGATED_CUSTODY_KEYS", "DELEGATED_CLIENT_APPS", "DELEGATED_SCOPE"]) expect(warnings[0]).toContain(key);
+        expect(warnings[0]).not.toContain("KEYCLOAK_AGENT_CLIENT_CREDENTIALS");
+      });
+
+      it("FR-012: an un-granted scope is refused at the local gate with zero egress", async () => {
+        const run = await bootAndRun({ ...wired, ...UNGRANTED });
+        expect(run.status).toBe(403);
+        expect(run.executions).toBe(0);
+        expect(run.calls).toEqual([]);
+      });
+
+      it("a granted scope reaches the injected realm token transport at the leg's own token URL, never the global fetch, and never runs the node on a refused mint", async () => {
+        const run = await bootAndRun({ ...wired, ...GRANTED });
+        expect(run.calls[0]).toEqual({ edge: "realmToken", url: TOKEN_URL });
+        expect(run.calls.every(({ edge }) => edge === "realmToken")).toBe(true);
+        expect(run.status).not.toBe(200);
+        expect(run.executions).toBe(0);
+        expect(JSON.stringify(run.logs)).not.toContain(SECRET);
+      });
+    });
+  }
+
+  it("every leg wired, delegation included → NO unwired-leg warning at all", async () => {
+    const run = await bootAndRun({
+      REALM_JWT_ISSUER: ISSUER,
+      ...KEYCLOAK,
+      ...MAPPED,
+      ...GRANTED,
+      ...DIRECTORIES[0].env,
       DELEGATED_CUSTODY_KEYS: JSON.stringify({ active: "k1", keys: { k1: Buffer.alloc(32, 7).toString("base64") } }),
       DELEGATED_CLIENT_APPS: "c0ffee00-1234-4abc-8def-0123456789ab",
       DELEGATED_SCOPE: "access_agent",
     });
-    const broker = select(config, logger);
-    expect(broker).toBeDefined();
-    expect(unwiredLegWarnings(logs)).toHaveLength(0);
-  });
-
-  it("FR-012: an un-granted scope is refused at the local gate with zero egress even when both legs are LIVE", async () => {
-    const { logger } = collectLogs();
-    const config = configFrom({
-      REALM_JWT_ISSUER: "https://kc.example.com/realms/fugue-platform",
-      AGENT_CLIENT_SCOPES: JSON.stringify({ "dag-mail": ["msgraph:mail.send"] }),
-      KEYCLOAK_AGENT_CLIENT_CREDENTIALS: credsFor("kc-client"),
-      ...WIRED_ENTRA,
-    });
-    const broker = select(config, logger);
-    expect(broker).toBeDefined();
-    if (!broker) return;
-    // dag-other has no assigned scopes → refused BEFORE any egress. No live HTTP
-    // is performed because the policy gate precedes the endpoint (the live legs
-    // wrap the global fetch, which would throw/hang in this network-free test —
-    // a policy-refusal proves the gate ran first).
-    const refused = await broker.mintFor(invocationFor("dag-other"), ["msgraph:mail.send" as Capability]);
-    expect(refused.ok).toBe(false);
-    if (!refused.ok) expect(refused.error.kind).toBe("policy-refusal");
+    expect(unwiredLegWarnings(run.warnings)).toEqual([]);
   });
 });

@@ -10,8 +10,15 @@
  */
 
 import { describe, it, expect } from "bun:test";
+import { CAPABILITY_CATALOG, loadCapabilityCatalog, parseCapabilityName, uncataloguedAssignmentsOf, type AssignedScopes } from "../capability-catalog.js";
 import { parseHostConfig } from "../config.js";
 import * as hostConfig from "../config.js";
+
+const CODE_CATALOG = (() => {
+  const loaded = loadCapabilityCatalog(CAPABILITY_CATALOG);
+  if (!loaded.ok) throw new Error("the code catalog parses");
+  return loaded.value;
+})();
 
 /** A minimal env that parses successfully (no security config set). */
 const baseEnv = (): Record<string, string | undefined> => ({
@@ -214,22 +221,50 @@ describe("HostConfig — REDIS_URL stays required (custody depends on it, D2)", 
   });
 });
 
-describe("HostConfig — AGENT_CLIENT_SCOPES names are validated against the capability catalog", () => {
-  it("a catalog key parses", () => {
-    expect(parsedWith({ AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-mail": ["msgraph:mail.send"] }) }).ok).toBe(true);
+describe("HostConfig — AGENT_CLIENT_SCOPES names are shape-checked as <provider>:<operation>", () => {
+  // Config holds no catalog: a well-formed name the loaded catalog does not
+  // define parses here, and the run-authority wiring, which holds the boot
+  // catalog, reports it (adapters/run-authority-wiring.ts).
+  it.each(["msgraph:mail.send", "msgrpah:mail.send", "dynamics:accounts.read", "crm-v2:Contacts_Read-1"])(
+    "the well-formed name %p parses as assigned",
+    (scope) => {
+      const result = parsedWith({ AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-mail": [scope] }) });
+      expect<unknown>(result.ok && result.value.AGENT_CLIENT_SCOPES).toEqual({ "fugue-agent-mail": [scope] });
+    },
+  );
+
+  it("hands each assigned name over as the CapabilityName parseCapabilityName minted, the type the catalog's membership check takes", () => {
+    const result = parsedWith({ AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-mail": ["msgraph:mail.send", "crm:contacts.read"] }) });
+    if (!result.ok) throw new Error("a well-formed policy parses");
+    const assigned: AssignedScopes = result.value.AGENT_CLIENT_SCOPES;
+    const minted = ["msgraph:mail.send", "crm:contacts.read"].map(parseCapabilityName);
+    expect(minted.every((name) => name.ok)).toBe(true);
+    expect<unknown>(assigned).toEqual({ "fugue-agent-mail": minted.flatMap((name) => (name.ok ? [name.value] : [])) });
+    expect<unknown>(uncataloguedAssignmentsOf(assigned, CODE_CATALOG)).toEqual([{ agent: "fugue-agent-mail", scope: "crm:contacts.read" }]);
   });
 
-  it("a name outside the catalog is refused, naming the client and the scope", () => {
+  it("a malformed name is refused, naming the client and the scope", () => {
     const message = refusedNaming(
-      { AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-mail": ["msgrpah:mail.send"] }) },
+      { AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-mail": ["dynamics:accounts.read", "msgrpah-mail.send"] }) },
       "AGENT_CLIENT_SCOPES",
     );
     expect(message).toContain("fugue-agent-mail");
-    expect(message).toContain("msgrpah:mail.send");
+    expect(message).toContain("msgrpah-mail.send");
+    // Only the malformed name is named; its well-formed sibling is not.
+    expect(message).not.toContain("dynamics:accounts.read");
   });
 
-  it("an inherited Object.prototype name is not a catalog key", () => {
-    refusedNaming({ AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-mail": ["constructor"] }) }, "AGENT_CLIENT_SCOPES");
+  it.each([
+    ["no provider", ":mail.send"],
+    ["no operation", "msgraph:"],
+    ["an upper-case provider", "MSGraph:mail.send"],
+    ["a provider starting with a digit", "1graph:mail.send"],
+    ["two separators", "msgraph:mail:send"],
+    ["an inner space", "msgraph:mail send"],
+    ["an inherited Object.prototype name", "constructor"],
+  ])("a name with %s is refused naming the key", (_case, scope) => {
+    const message = refusedNaming({ AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-mail": [scope] }) }, "AGENT_CLIENT_SCOPES");
+    expect(message).toContain(JSON.stringify(scope));
   });
 });
 

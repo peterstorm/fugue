@@ -22,6 +22,9 @@ import {
   maxQueuedRuns as parseMaxQueuedRuns,
   DEFAULT_QUEUED_RUN_RETRY_AFTER_SECONDS,
 } from "../service.js";
+import { bindAdmission, unbrokeredAccessOf } from "../../domain/run-authority.js";
+import type { AdmittedRun } from "../../domain/run-authority-contract.js";
+import { durationOfSeconds } from "../../domain/duration.js";
 
 const tid = (s: string): TenantId => {
   const t = tenantId(s);
@@ -160,11 +163,34 @@ describe("createHitlRunService — admission I/O", () => {
       notifier,
       executor,
       clock: () => 1_000,
-      newRunId: () => mkRunId(`run-${++n}`),
+      // A decided plan is bound and persisted as it stands, as the lifecycle does.
+      runAuthority: {
+        async establishForRecord(run, _window, persist) {
+          const binding = bindAdmission(run);
+          if (binding.kind !== "bound") throw new Error("an unbrokered admission is decided");
+          const persisted = await persist(binding.bound);
+          return persisted.ok ? persisted : err({ kind: "persist-failed", error: persisted.error });
+        },
+        endRun: unused,
+        reauthorize: unused,
+      },
+      verifyReauthorization: unused,
+      delegatedAudience: unused,
+      runTtl: durationOfSeconds(3_600),
       tenant: TENANT,
       ...limits,
     });
-    const start = () => service.startRun("test-dag" as DagId, markTeam("team"), null, { kind: "admin" });
+    // The route's half: a fresh unbrokered admission of the admin's run per start.
+    const start = () =>
+      service.startRun(
+        {
+          runId: mkRunId(`run-${++n}`),
+          dagId: "test-dag" as DagId,
+          ownerTeam: markTeam("team"),
+          plan: { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) },
+        } as AdmittedRun,
+        null,
+      );
     return {
       start,
       counts: () => counts,

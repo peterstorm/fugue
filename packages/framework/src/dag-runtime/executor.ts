@@ -1,7 +1,7 @@
 // buildDagExecutor — DAG executor closure
 // Orchestrates wave execution, retry backoff with jitter, and human-review hook dispatch.
 // Returns an Executor<DagPhase, DagEvent, DagMachineContext> that advances the DAG
-// by one step per call. That step is a wave for `running`/`retrying`; the
+// by one step per call. That step is a wave for `running`/`retrying`/`parked`; the
 // human-gate phases (`awaiting-human`, `suspended`, `retrying-hook`) dispatch no
 // wave at all, and `pending` only emits the `start` event.
 //
@@ -28,7 +28,7 @@ import type { NodeId, DagId } from "../types/ids.js";
 import { nodeErrorEmitter } from "./post-wave-context.js";
 import { applyJitter, DEFAULT_JITTER_RATIO } from "../shared/jitter.js";
 import { emitHumanIntervention } from "./human-emission.js";
-import { executeWave, type WaveConfig } from "./wave-execution.js";
+import { executeWave, type ParkPredicate, type WaveConfig } from "./wave-execution.js";
 import { enrichHumanRespondedEvent, type UnenrichedDagEvent } from "./reroute.js";
 import { type FreshnessIndex, InMemoryFreshnessIndex } from "./freshness-check.js";
 import { type NodeSpanOutcome } from "./node-span.js";
@@ -116,45 +116,15 @@ interface HumanReviewHookCall {
 const callHumanReviewHook = async (
   call: HumanReviewHookCall,
 ): Promise<UnenrichedDagEvent> => {
-  const { phaseKind, nodeId, output, prompt, hooks, nodeMap, nodeCtx, dagId, nowFn } = call;
-  // THE shared node-error emission (`post-wave-context.ts`), not a third copy:
-  // this one had already drifted from the other two by carrying a `stack`.
-  const emitNodeError = nodeErrorEmitter({ nodeCtx, nodeMap, dagId, nowFn });
-  const emitFailure = (
-    frameworkError: FrameworkError,
-    message: string,
-    stack?: string,
-  ): UnenrichedDagEvent => {
-    emitNodeError(nodeId, message, frameworkError, stack);
-    return { type: "node-failed", nodeId, error: frameworkError };
-  };
-  if (!hooks?.onHumanReview) {
-    return {
-      type: "node-failed",
-      nodeId,
-      error: {
-        kind: "node-crash",
-        retriability: "retriable",
-        nodeId,
-        message: `${phaseKind}: no onHumanReview hook supplied`,
-      },
-    } satisfies DagEvent;
-  }
+  const { phaseKind, nodeId, output, prompt, hooks, nodeMap } = call;
+  const emitFailure = hookFailureEmitter(call);
+  if (!hooks?.onHumanReview) return missingHookEvent(phaseKind, nodeId);
 
   let outcome: import("./types.js").HumanReviewOutcome;
   try {
     outcome = await hooks.onHumanReview({ nodeId, output, prompt });
   } catch (e) {
-    const message = safeErrorMessage(e);
-    const stack = safeErrorStack(e);
-    const crash: FrameworkError = {
-      kind: "node-crash",
-      nodeId,
-      retriability: "retriable",
-      message,
-      ...(stack !== undefined ? { stack } : {}),
-    };
-    return emitFailure(crash, message, stack);
+    return hookCrashEvent(nodeId, e, emitFailure);
   }
 
   // ADR-0060: hook declined to decide → park the run. `human-suspend` drives
@@ -163,8 +133,67 @@ const callHumanReviewHook = async (
   if (outcome.kind === "pending") {
     return { type: "human-suspend", nodeId } satisfies DagEvent;
   }
-  const action = outcome;
+  return decidedEvent(outcome, nodeId, nodeMap, emitFailure);
+};
 
+/** Emits the gate's `node-error` and returns the matching `node-failed` event. */
+type HookFailureEmitter = (
+  frameworkError: FrameworkError,
+  message: string,
+  stack?: string,
+) => UnenrichedDagEvent;
+
+const hookFailureEmitter = (call: HumanReviewHookCall): HookFailureEmitter => {
+  const { nodeId, nodeMap, nodeCtx, dagId, nowFn } = call;
+  // Reuses the shared node-error emission in `post-wave-context.ts` so every
+  // gate emits one event shape.
+  const emitNodeError = nodeErrorEmitter({ nodeCtx, nodeMap, dagId, nowFn });
+  return (frameworkError, message, stack) => {
+    emitNodeError(nodeId, message, frameworkError, stack);
+    return { type: "node-failed", nodeId, error: frameworkError };
+  };
+};
+
+/** No `onHumanReview` hook is wired: a retriable crash, with no emission. */
+const missingHookEvent = (
+  phaseKind: HumanReviewHookCall["phaseKind"],
+  nodeId: NodeId,
+): UnenrichedDagEvent => ({
+  type: "node-failed",
+  nodeId,
+  error: {
+    kind: "node-crash",
+    retriability: "retriable",
+    nodeId,
+    message: `${phaseKind}: no onHumanReview hook supplied`,
+  },
+} satisfies DagEvent);
+
+/** The wired hook threw: a retriable crash carrying the thrown stack. */
+const hookCrashEvent = (
+  nodeId: NodeId,
+  thrown: unknown,
+  emitFailure: HookFailureEmitter,
+): UnenrichedDagEvent => {
+  const message = safeErrorMessage(thrown);
+  const stack = safeErrorStack(thrown);
+  const crash: FrameworkError = {
+    kind: "node-crash",
+    nodeId,
+    retriability: "retriable",
+    message,
+    ...(stack !== undefined ? { stack } : {}),
+  };
+  return emitFailure(crash, message, stack);
+};
+
+/** The hook decided: validate an edited output, then report the response. */
+const decidedEvent = (
+  action: import("./types.js").HumanAction,
+  nodeId: NodeId,
+  nodeMap: Map<NodeId, DagDef["nodes"][number]>,
+  emitFailure: HookFailureEmitter,
+): UnenrichedDagEvent => {
   // approve-with-edit goes through the live Zod schema here in the shell —
   // the pure transition can't validate (deserialized schemas are inert).
   const validationFailure = validateApproveEdit(action, nodeId, nodeMap);
@@ -199,6 +228,10 @@ const callHumanReviewHook = async (
  *    re-execute, which is why THOSE nodes' `run` functions must be idempotent
  *    under retry.
  *    Returns `wave-done` (if all nodes in the wave now pass) or `node-failed`.
+ *    `parked` (a resumed park, AD-13) runs as `retrying` does, without the
+ *    delay. Each of `running`, `retrying` and `parked` returns `node-parked`
+ *    instead of `node-failed`
+ *    when every failed node of the wave satisfies `parkOn`.
  * 4. `awaiting-human` / `suspended` / `retrying-hook` (ADR-0060): dispatches the
  *    `onHumanReview` hook (the latter two are handled identically to
  *    `awaiting-human`; `retrying-hook` additionally honours `nextDelayMs`).
@@ -256,89 +289,133 @@ export const buildDagExecutor = (
      * unchanged (the zero-regression path).
      */
     minting?: MintingAuthority;
+    /**
+     * The run's park predicate (AD-13), consulted on a wave's non-retriable
+     * failures only (`waveFailureEvent`). Omitted ⇒ nothing parks.
+     */
+    parkOn?: ParkPredicate;
   },
 ): Executor<DagPhase, DagEvent, DagMachineContext> => {
   const nodeMap = new Map<NodeId, DagDef["nodes"][number]>(
     dag.nodes.map((n) => [n.id, n]),
   );
-  const recordOutcomes = hooks?.recordOutcomes;
-  const resumeCheckpoint = hooks?.resumeCheckpoint;
-  const random = hooks?.random ?? Math.random;
   const nowFn = hooks?.now ?? Date.now;
-  const freshnessIndex = hooks?.freshnessIndex ?? new InMemoryFreshnessIndex();
-
-  const waveConfig: WaveConfig = {
-    dag, nodeMap, nodeCtx, resumeCheckpoint, nowFn, freshnessIndex, executionScope,
-    minting: hooks?.minting,
+  const env: ExecutorEnv = {
+    dag, nodeMap, nodeCtx, hooks, nowFn,
+    recordOutcomes: hooks?.recordOutcomes,
+    random: hooks?.random ?? Math.random,
+    waveConfig: {
+      dag, nodeMap, nodeCtx, nowFn, executionScope,
+      resumeCheckpoint: hooks?.resumeCheckpoint,
+      freshnessIndex: hooks?.freshnessIndex ?? new InMemoryFreshnessIndex(),
+      minting: hooks?.minting,
+      parkOn: hooks?.parkOn,
+    },
   };
-
-  // ---------------------------------------------------------------------------
-  // sleepWithAbortCheck — shared sleep + signal abort pattern
-  // ---------------------------------------------------------------------------
-
-  const sleepWithAbortCheck = async (delayMs: number, nodeId: NodeId): Promise<DagEvent | null> => {
-    const nodeDef = nodeMap.get(nodeId);
-    const jitterRatio = nodeDef?.retry?.jitterRatio ?? DEFAULT_JITTER_RATIO;
-    const delayWithJitter = applyJitter(delayMs, jitterRatio, random);
-    await sleep(delayWithJitter, nodeCtx.signal);
-    if (nodeCtx.signal?.aborted) {
-      return { type: "abort", reason: "signal" } satisfies DagEvent;
-    }
-    return null;
-  };
-
-  // ---------------------------------------------------------------------------
-  // handleHumanGate — unified human-review handler for awaiting-human,
-  // suspended, and retrying-hook.
-  // Owns: optional sleep → hook call → enrich → emit telemetry → return event.
-  // ---------------------------------------------------------------------------
-
-  const handleHumanGate = async (
-    phaseKind: "awaiting-human" | "retrying-hook" | "suspended",
-    nodeId: NodeId,
-    output: unknown,
-    prompt: NonEmptyString,
-    machineCtx: DagMachineContext,
-    delayMs?: number,
-  ): Promise<DagEvent> => {
-    // Optional sleep (retrying-hook only)
-    if (delayMs !== undefined) {
-      const abortEvent = await sleepWithAbortCheck(delayMs, nodeId);
-      if (abortEvent) return abortEvent;
-    }
-
-    const awaitStartMs = nowFn();
-    const rawEvent = await callHumanReviewHook({
-      phaseKind, nodeId, output, prompt, hooks, nodeMap, nodeCtx, dagId: dag.id, nowFn,
-    });
-    const enrichResult = enrichHumanRespondedEvent(rawEvent, machineCtx);
-    if (enrichResult.kind === "err") {
-      return { type: "node-failed", nodeId: enrichResult.nodeId, error: enrichResult.error } satisfies DagEvent;
-    }
-    const event = enrichResult.event;
-    if (event.type === "human-responded") {
-      const emitResult = emitHumanIntervention(
-        { nodeId, output },
-        event.action,
-        nodeMap,
-        nodeCtx,
-        dag.id,
-        nowFn,
-        awaitStartMs,
-        [...machineCtx.priorWitnesses.values()],
-      );
-      if (!emitResult.ok) {
-        return { type: "node-failed", nodeId, error: emitResult.error } satisfies DagEvent;
-      }
-    }
-    return event;
-  };
-
-  // ---------------------------------------------------------------------------
-  // Executor closure
-  // ---------------------------------------------------------------------------
-
   return async (phase: DagPhase, machineCtx: DagMachineContext): Promise<DagEvent> =>
+    dispatchPhase(env, phase, machineCtx);
+};
+
+/** What one executor closes over, resolved once from `buildDagExecutor`'s arguments. */
+interface ExecutorEnv {
+  readonly dag: DagDef;
+  readonly nodeMap: Map<NodeId, DagDef["nodes"][number]>;
+  readonly nodeCtx: ValidatedNodeContext;
+  readonly hooks: { onHumanReview?: OnHumanReviewHook } | undefined;
+  readonly recordOutcomes: ((outcomes: readonly NodeSpanOutcome[]) => void) | undefined;
+  readonly random: () => number;
+  readonly nowFn: () => number;
+  readonly waveConfig: WaveConfig;
+}
+
+// ---------------------------------------------------------------------------
+// sleepWithAbortCheck — shared sleep + signal abort pattern
+// ---------------------------------------------------------------------------
+
+const sleepWithAbortCheck = async (
+  env: ExecutorEnv,
+  delayMs: number,
+  nodeId: NodeId,
+): Promise<DagEvent | null> => {
+  const nodeDef = env.nodeMap.get(nodeId);
+  const jitterRatio = nodeDef?.retry?.jitterRatio ?? DEFAULT_JITTER_RATIO;
+  const delayWithJitter = applyJitter(delayMs, jitterRatio, env.random);
+  await sleep(delayWithJitter, env.nodeCtx.signal);
+  if (env.nodeCtx.signal?.aborted) {
+    return { type: "abort", reason: "signal" } satisfies DagEvent;
+  }
+  return null;
+};
+
+/** The gate a human-gate phase carries, named by the phase that holds it. */
+interface HumanGate {
+  readonly phaseKind: "awaiting-human" | "retrying-hook" | "suspended";
+  readonly nodeId: NodeId;
+  readonly output: unknown;
+  readonly prompt: NonEmptyString;
+}
+
+const gateOf = (
+  phaseKind: HumanGate["phaseKind"],
+  phase: Readonly<{ nodeId: NodeId; output: unknown; prompt: NonEmptyString }>,
+): HumanGate => ({ phaseKind, nodeId: phase.nodeId, output: phase.output, prompt: phase.prompt });
+
+// ---------------------------------------------------------------------------
+// handleHumanGate — unified human-review handler for awaiting-human,
+// suspended, and retrying-hook.
+// Owns: optional sleep → hook call → enrich → emit telemetry → return event.
+// ---------------------------------------------------------------------------
+
+const handleHumanGate = async (
+  env: ExecutorEnv,
+  gate: HumanGate,
+  machineCtx: DagMachineContext,
+  delayMs?: number,
+): Promise<DagEvent> => {
+  const { dag, nodeMap, nodeCtx, hooks, nowFn } = env;
+  const { nodeId, output } = gate;
+  // Optional sleep (retrying-hook only)
+  if (delayMs !== undefined) {
+    const abortEvent = await sleepWithAbortCheck(env, delayMs, nodeId);
+    if (abortEvent) return abortEvent;
+  }
+
+  const awaitStartMs = nowFn();
+  const rawEvent = await callHumanReviewHook({
+    ...gate, hooks, nodeMap, nodeCtx, dagId: dag.id, nowFn,
+  });
+  const enrichResult = enrichHumanRespondedEvent(rawEvent, machineCtx);
+  if (enrichResult.kind === "err") {
+    return { type: "node-failed", nodeId: enrichResult.nodeId, error: enrichResult.error } satisfies DagEvent;
+  }
+  const event = enrichResult.event;
+  if (event.type === "human-responded") {
+    const emitResult = emitHumanIntervention(
+      { nodeId, output },
+      event.action,
+      nodeMap,
+      nodeCtx,
+      dag.id,
+      nowFn,
+      awaitStartMs,
+      [...machineCtx.priorWitnesses.values()],
+    );
+    if (!emitResult.ok) {
+      return { type: "node-failed", nodeId, error: emitResult.error } satisfies DagEvent;
+    }
+  }
+  return event;
+};
+
+// ---------------------------------------------------------------------------
+// Executor closure
+// ---------------------------------------------------------------------------
+
+const dispatchPhase = (
+  env: ExecutorEnv,
+  phase: DagPhase,
+  machineCtx: DagMachineContext,
+): DagEvent | Promise<DagEvent> =>
     match(phase)
       // -----------------------------------------------------------------------
       // pending: just need to fire the first transition
@@ -346,19 +423,20 @@ export const buildDagExecutor = (
       .with({ kind: "pending" }, () => ({ type: "start" } as DagEvent))
 
       // -----------------------------------------------------------------------
-      // retrying / running: execute the wave and record its outcomes. Both
-      // payloads carry `wave` and the bodies are byte-identical — they diverge
-      // only in the pre-sleep the retrying path takes (FR-027 jittered delay
-      // before re-running the failed node's wave).
+      // retrying / running / parked: execute the wave and record its outcomes.
+      // The three share one handler; only `retrying` first sleeps its jittered
+      // delay (FR-027). A resumed `parked` wave (AD-13) re-enters as a retry
+      // does, with no delay: completed siblings are carried in `ctx.outputs`,
+      // so only the parked node(s) and unfinished siblings run.
       // -----------------------------------------------------------------------
-      .with({ kind: P.union("retrying", "running") }, async (p) => {
+      .with({ kind: P.union("retrying", "running", "parked") }, async (p) => {
         if (p.kind === "retrying") {
-          const abortEvent = await sleepWithAbortCheck(p.nextDelayMs, p.nodeId);
+          const abortEvent = await sleepWithAbortCheck(env, p.nextDelayMs, p.nodeId);
           if (abortEvent) return abortEvent;
         }
 
-        const { event, outcomes } = await executeWave(p.wave, machineCtx, waveConfig);
-        recordOutcomes?.(outcomes);
+        const { event, outcomes } = await executeWave(p.wave, machineCtx, env.waveConfig);
+        env.recordOutcomes?.(outcomes);
         return event;
       })
 
@@ -366,7 +444,7 @@ export const buildDagExecutor = (
       // awaiting-human: dispatch the review hook
       // -----------------------------------------------------------------------
       .with({ kind: "awaiting-human" }, (p) =>
-        handleHumanGate("awaiting-human", p.nodeId, p.output, p.prompt, machineCtx))
+        handleHumanGate(env, gateOf("awaiting-human", p), machineCtx))
 
       // -----------------------------------------------------------------------
       // suspended (ADR-0060): a resumed parked gate. Re-dispatch the hook — it
@@ -375,14 +453,14 @@ export const buildDagExecutor = (
       // awaiting-human; the kernel's `isHalted` break is what parked it.
       // -----------------------------------------------------------------------
       .with({ kind: "suspended" }, (p) =>
-        handleHumanGate("suspended", p.nodeId, p.output, p.prompt, machineCtx))
+        handleHumanGate(env, gateOf("suspended", p), machineCtx))
 
       // -----------------------------------------------------------------------
       // retrying-hook: sleep with jitter then re-call the onHumanReview hook.
       // The node is NOT re-run — only the hook is retried (FR-084).
       // -----------------------------------------------------------------------
       .with({ kind: "retrying-hook" }, (p) =>
-        handleHumanGate("retrying-hook", p.nodeId, p.output, p.prompt, machineCtx, p.nextDelayMs))
+        handleHumanGate(env, gateOf("retrying-hook", p), machineCtx, p.nextDelayMs))
 
       // -----------------------------------------------------------------------
       // Terminal states — unreachable per runner's isTerminal guard.
@@ -392,5 +470,4 @@ export const buildDagExecutor = (
         throw new Error(`buildDagExecutor: unreachable — terminal ${p.kind}`);
       })
       .exhaustive();
-};
 

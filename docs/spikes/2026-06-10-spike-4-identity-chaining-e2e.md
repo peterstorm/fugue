@@ -1,350 +1,157 @@
-# Spike #4 — Identity-chaining end-to-end on Keycloak 26.6 (user → agent → Entra)
+# Spike #4 — Identity-chaining end-to-end (user → agent → Entra) — SUPERSEDED
 
-> **Date:** 2026-06-10 · **Wave:** 1 · **Task:** T3 (verification spike, docs only)
-> **Spec anchors:** FR-604, SC-014, US5, FR-308
-> **Status / Outcome:** **`PENDING-LIVE-VERIFICATION`** — no live Keycloak 26.6
-> + `fugue-platform` realm was reachable from this environment (evidence in
-> [§4](#4-outcome)). The procedure below is complete and ready to run the moment
-> infra is up.
+> **Status: SUPERSEDED (2026-12-02). Never executed, and it will not be.**
 >
-> This spike is the **HARD GATE** for the wave-3 *user-initiated* capability path.
-> It does **not** introduce or run automated tests (`new_tests_required: false`);
-> it is a manual verification runbook plus its recorded result.
-
-Design context:
-[team-security & capabilities](../team-security-and-capabilities.md)
-("Verify before building" item #4) and the
-[lead-desk BFF plan](../plans/2026-06-09-lead-desk-bff-dashboard.md)
-(verified token-exchange V2 semantics: `sub` stays user, `azp` becomes agent;
-WIF assertion audience `api://AzureADTokenExchange`).
-
----
-
-## 1. Objective & hypothesis
-
-### Objective
-
-Prove that the **composed** user→agent→Entra chain works end-to-end on the
-target Keycloak **26.6**, even though the individual features
-(Standard Token Exchange V2, JWT Authorization Grant, WIF) are each documented as
-individually supported. The composed flow is the open risk
-(lead-desk plan, "Is this enough?" residual table: *"Identity-chaining end-to-end
-flow status not explicitly labeled in 26.6"*).
-
-The chain under test (the wave-3 **user-initiated** broker path,
-identity-scoped-capabilities plan §"For user-initiated runs"):
-
-```
-user token (aud: fugue-host, sub: USER)
-   │  broker step 1 — Standard Token Exchange V2 (subject = user token)
-   │  requesting client = the agent's fugue-platform client
-   ▼
-exchanged token   sub = USER (unchanged)   azp = AGENT_CLIENT_ID   aud = <internal downstream>
-   │  broker step 2 — re-exchange / mint toward the Entra bridge
-   │  request the `entra-exchange` client scope (hardcoded aud mapper)
-   ▼
-WIF assertion     aud = api://AzureADTokenExchange   (issuer = fugue-platform realm)
-   │  broker step 3 — client_credentials to Entra, client_assertion = WIF assertion
-   ▼
-Entra app-only access token for Graph/Dynamics  (FIC matched on issuer+sub+aud)
-```
-
-### Hypothesis (what must hold for the gate to PASS)
-
-- **H1 — Exchange preserves the user subject.** A Standard Token Exchange V2 of a
-  *user's* access token, performed by the agent's confidential client, returns an
-  access token whose **`sub` is still the user** and whose **`azp` is the agent
-  client** (`grant_type=urn:ietf:params:oauth:grant-type:token-exchange`). This is
-  the single-hop `sub`+`azp` delegation attribution the design relies on in lieu
-  of an `act` claim.
-- **H2 — Audience can be pinned to the Entra bridge.** A token carrying the
-  `entra-exchange` client scope is minted with **`aud: api://AzureADTokenExchange`**
-  and only that audience (so it is rejected by every internal resource server —
-  the anti-replay side effect the plan calls out).
-- **H3 — The chain composes.** The output of the user-token exchange can be carried
-  forward to produce the WIF assertion (H2) **without** the exchange rejecting the
-  flow — i.e. the user-context exchange and the Entra-audience pinning coexist in
-  one broker invocation. Keycloak's V1 (impersonation) deprecation/removal does
-  **not** break this V2 path on 26.6.
-- **H4 — Entra accepts the assertion.** Entra's federated identity credential on
-  `fugue-agents` matches the assertion's `issuer` + `subject` + `audience`
-  (case-sensitive) and returns an **app-only** Graph/Dynamics access token via
-  `client_credentials` with `client_assertion`.
-
-Gate PASSES only if **H1–H4 all hold with observed token evidence.** Any failure
-→ gate FAILS and wave-3's user-initiated path is blocked pending redesign.
-
-> **Scope note.** H4 (the Entra hop) belongs to wave-4 infra but is included here
-> because the gate is the *end-to-end* chain. If only H1–H3 can be verified against
-> Keycloak (no Entra tenant access), record a **PARTIAL PASS (Keycloak segment)**
-> and keep H4 `PENDING` rather than claiming the full gate.
+> The chain this spike set out to verify ran a user's realm token through a
+> realm-side token exchange and on to Entra. The agent identity redesign
+> ([peterstorm/fugue#42](https://github.com/peterstorm/fugue/issues/42); spec
+> `.claude/specs/2026-11-24-agent-identity-redesign/spec.md`) removed that
+> chain. These replace it:
+>
+> - [ADR 0093 — per-agent Entra identity](../adr/0093-per-agent-entra-identity.md)
+>   (supersedes ADR-0055)
+> - [ADR 0094 — per-capability authority mode, no user exchange](../adr/0094-per-capability-authority-mode-no-user-exchange.md)
+>   (partially supersedes ADR-0056 and ADR-0058)
+> - [ADR 0095 — delegated continuation and run-bound custody](../adr/0095-delegated-continuation-run-bound-custody.md)
+> - Live verification of the replacement chains belongs to the operator:
+>   [Entra provisioning runbook](../runbooks/entra-fugue-agents-provisioning.md)
+>   and its [evidence template](../runbooks/identity-live-verification-evidence.md).
+>
+> The original procedure (curl steps, the Keycloak 26.6 config excerpts and the
+> 2026-06-10 environment probes) is kept in git history at commit `a251fad3`.
+> It is not reproduced here because it describes a path the host no longer has.
 
 ---
 
-## 2. Verification procedure
+## 1. What the spike was
 
-### 2.0 Prerequisites
+The spike was the hard gate for the old *user-initiated* capability path. It was
+meant to prove that one broker invocation could compose these hops on Keycloak
+26.6:
 
-| Need | Detail |
+| Hypothesis | Claim under test |
 |---|---|
-| Keycloak | **26.6.x** running with the `fugue-platform` realm imported. The config repo currently pins **26.3.1** — see [§4](#4-outcome); bump `keycloak.version` + the `Dockerfile` base image to 26.6 for this spike. |
-| Realm | `fugue-platform` with: a `lead-desk` confidential client (or any auth-code client to obtain a user token), an agent client (e.g. `agent-lead-opener`, confidential + service accounts), the `entra-exchange` client scope. The realm does **not exist yet** (wave-3 deliverable) — stand up a throwaway realm for the spike if the real one is not built. |
-| A user token | Either a real auth-code login through `lead-desk`, or — for the spike — enable Direct Access Grants on a test client and use ROPC to fetch a user token quickly. |
-| Entra (H4 only) | `fugue-agents` app registration with one federated identity credential whose `issuer` = `https://<kc-host>/realms/fugue-platform`, `subject` = the agent client's service-account `sub`, `audience` = `api://AzureADTokenExchange`; ≥1 application permission admin-consented. |
-| Tooling | `curl`, `jq`. Helper below decodes a JWT payload. |
+| H1 | Standard Token Exchange V2 of the user's realm access token, performed by the agent's client, keeps `sub` = the user and sets `azp` = the agent |
+| H2 | A token carrying the `entra-exchange` client scope has exactly `aud: api://AzureADTokenExchange` |
+| H3 | The exchanged token can be carried forward to the Entra-audienced assertion in the same broker run |
+| H4 | Entra's federated identity credential on `fugue-agents` matches that assertion and returns an **app-only** Graph token |
 
-```bash
-# JWT payload decoder (base64url-safe)
-jwtpay() { cut -d. -f2 <<<"$1" | tr '_-' '/+' | awk '{l=length%4; if(l)$0=$0 substr("===",1,4-l)}1' | base64 -d 2>/dev/null | jq .; }
+It was recorded as pending on 2026-06-10 because no container runtime was running,
+the realm config pinned Keycloak 26.3.1, the `fugue-platform` realm did not exist,
+and no Entra tenant was provisioned.
 
-KC=https://localhost:8443           # Keycloak base URL
-REALM=fugue-platform
-TOKEN=$KC/realms/$REALM/protocol/openid-connect/token
-AGENT_ID=agent-lead-opener          # agent confidential client
-AGENT_SECRET=__from_realm__
-WEBUI_ID=lead-desk                  # auth-code client (user token source)
-WEBUI_SECRET=__from_realm__
-```
+## 2. Why it is superseded
 
-### 2.1 Keycloak config required (config-as-code shape)
+- **The chain could never act for the user.** H4 itself expected an app-only
+  token: the federated credential is pinned to the agent's service-account
+  subject, so the Entra principal at the end of the chain was always the agent.
+  Running the user's token through the realm added no user authority at Entra.
+  It only added a hop that had to be secured: a user-subject assertion cannot
+  match an agent-pinned federated credential, it is capped at a 5-minute
+  lifetime, and its audience does not match (spec 2026-11-24, US1).
+- **The exchange is deleted.** The RFC 8693 user exchange, the subject-token
+  registry and the subject-token side channel were removed from the host with no
+  shims (ADR 0094). The INV-1 lint rule
+  (`.claude/linter/rules/inv-1-no-rfc8693-token-exchange.json`) keeps the
+  token-exchange grant out of production source. H1 and H3 therefore test
+  nothing the host does.
+- **The remaining questions moved.** H2 is now a host-side check on every mint
+  (below). H4, Entra accepting a realm-issued assertion, is now a question about
+  two identity models: Entra Agent ID, and one app registration per agent. It is
+  answered by the operator's tenant spike in the provisioning runbook, not here.
+- **The original blockers are stale.** The realm repository pins Keycloak
+  **26.8.2**, and its `fugue-platform` realm package exists with the
+  `entra-exchange` scope and its hardcoded `api://AzureADTokenExchange`
+  audience mapper. Entra provisioning remains the operator's (OOS-001).
 
-These mirror the existing `secondbrands` package
-(`java-configuration/.../secondbrands/steps/`). The DSL excerpts below match
-`ClientPlanBuilder` (`ClientStep.java`) and `ClientScopeRepresentation`
-(`ClientScopesStep.java`) so the spike config can graduate into the real
-`fugue-platform` `ClientStep`/`ClientScopesStep` unchanged.
-
-**(a) Token Exchange V2 enabled.** On 26.2+ Standard Token Exchange V2 is the
-supported feature flag. Start Keycloak with it on:
-
-```bash
-# build/start arg
---features=token-exchange:v2
-# (V1 is Preview+Deprecated on 26.6 — do NOT enable token-exchange:v1)
-```
-
-Per-client, the requesting (agent) client must be permitted to exchange. In V2
-this is the **Standard Token Exchange** toggle on the client
-(`Capability config → Standard Token Exchange`), i.e. on the client representation
-`attributes["standard.token.exchange.enabled"]="true"`. Add to the agent client in
-the builder:
-
-```java
-.client("agent-lead-opener")
-    .withDisplayName("Agent — lead-opener")
-    .confidential()
-    .disableStandardFlow()
-    .disableDirectAccessGrants()
-    .enableServiceAccounts()         // service-account sub = FIC subject
-    // standard token exchange v2 enabled (requesting client for the user-token hop)
-    .add()
-```
-
-**(b) The `entra-exchange` audience client scope.** An **optional** client scope
-carrying a *hardcoded-audience* protocol mapper that stamps
-`aud: api://AzureADTokenExchange`. Shape mirrors `ClientScopesStep`'s
-`ClientScopeRepresentation` usage:
-
-```java
-var entraExchange = new ClientScopeRepresentation();
-entraExchange.setName("entra-exchange");
-entraExchange.setDescription("Audience-pins tokens to the Entra WIF endpoint");
-entraExchange.setProtocol("openid-connect");
-entraExchange.setAttributes(Map.of(
-        "include.in.token.scope", "true",
-        "display.on.consent.screen", "false"));
-
-var audMapper = new ProtocolMapperRepresentation();
-audMapper.setName("entra-exchange-audience");
-audMapper.setProtocol("openid-connect");
-audMapper.setProtocolMapper("oidc-audience-mapper");      // hardcoded audience
-audMapper.setConfig(Map.of(
-        "included.custom.audience", "api://AzureADTokenExchange",
-        "access.token.claim", "true",
-        "id.token.claim", "false",
-        "introspection.token.claim", "false"));
-entraExchange.setProtocolMappers(List.of(audMapper));
-// create the scope, then assign as an OPTIONAL scope to the agent client
-```
-
-Assign `entra-exchange` as an **optional** client scope on the agent client (so it
-is only present when explicitly requested via `scope=entra-exchange`), plus the
-per-downstream scope mirror (`msgraph:mail.send`, etc.) as optional scopes — the
-Keycloak policy grant per the identity-scoped-capabilities plan §"Keycloak side".
-
-> **Open verification item #2 (carried from the plan).** If a sub-claim mapper is
-> used to make the service-account `sub` the predictable `service-account-<client_id>`,
-> confirm its exact byte output matches Entra's case-sensitive FIC `subject`
-> before committing. Step 2.4 surfaces the exact `sub` to copy into the FIC.
-
-### 2.2 Step 1 — get a user token
-
-```bash
-# Spike shortcut: ROPC against a direct-access client. In prod this is the
-# lead-desk auth-code login; the only thing that matters is sub = a real user.
-USER_TOKEN=$(curl -sk $TOKEN \
-  -d grant_type=password -d client_id=$WEBUI_ID -d client_secret=$WEBUI_SECRET \
-  -d username=testuser -d password=__pw__ -d scope=openid \
-  | jq -r .access_token)
-
-jwtpay "$USER_TOKEN"      # EXPECT: "sub": "<user-uuid>", "azp": "lead-desk"
-```
-
-### 2.3 Step 2 — Standard Token Exchange V2 of the user token (H1)
-
-The agent client exchanges the **user's** token. `requested_token_type` omitted →
-access token; `audience` selects the internal downstream client.
-
-```bash
-EXCHANGED=$(curl -sk $TOKEN \
-  -u "$AGENT_ID:$AGENT_SECRET" \
-  -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
-  -d subject_token="$USER_TOKEN" \
-  -d subject_token_type=urn:ietf:params:oauth:token-type:access_token \
-  -d audience=fugue-host \
-  | tee /tmp/exch.json | jq -r .access_token)
-
-cat /tmp/exch.json | jq .          # capture full response (errors included)
-jwtpay "$EXCHANGED"
-# EXPECT (H1):  "sub" == <user-uuid from 2.2>   AND   "azp" == "agent-lead-opener"
-#               "aud" includes "fugue-host"
-```
-
-> Note the documented V2 constraints (lead-desk plan §"one design-altering
-> constraint"): `subject_token` **must** be an access token (✓ above); V2 does
-> **not** accept an `actor_token` and does **not** stamp `act`; V2 **rejects**
-> DPoP/mTLS-bound subject tokens with `invalid_request`. Use a plain bearer user
-> token for this spike.
-
-### 2.4 Step 3 — produce the WIF assertion pinned to Entra (H2 + H3)
-
-Carry the user-context exchanged token forward and request the `entra-exchange`
-scope so the output is audience-pinned to the Entra endpoint. (If the chosen
-broker design mints this as a fresh exchange of `$EXCHANGED`, use the exchange
-form; if it mints directly off the agent service account for the Entra hop, use
-`client_credentials` — run whichever the wave-3 broker implements. Both shown.)
-
-```bash
-# Variant 1 — re-exchange the user-context token, narrowing audience to Entra:
-WIF=$(curl -sk $TOKEN \
-  -u "$AGENT_ID:$AGENT_SECRET" \
-  -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
-  -d subject_token="$EXCHANGED" \
-  -d subject_token_type=urn:ietf:params:oauth:token-type:access_token \
-  -d scope=entra-exchange \
-  | tee /tmp/wif.json | jq -r .access_token)
-
-# Variant 2 — mint the assertion directly off the agent service account:
-WIF=$(curl -sk $TOKEN \
-  -d grant_type=client_credentials -d client_id=$AGENT_ID -d client_secret=$AGENT_SECRET \
-  -d scope=entra-exchange \
-  | tee /tmp/wif.json | jq -r .access_token)
-
-jwtpay "$WIF"
-# EXPECT (H2): "aud" == "api://AzureADTokenExchange"  (and NOT any internal aud)
-# EXPECT (H3): the call in 2.3 succeeded AND this call succeeded (chain composes)
-# RECORD the assertion's "sub" — this is the value the Entra FIC subject must match.
-```
-
-### 2.5 Step 4 — Entra exchange (H4)
-
-```bash
-# Entra v2 token endpoint; client_assertion = the WIF assertion from 2.4
-TENANT=__entra_tenant_id__
-APP=__fugue_agents_app_client_id__
-GRAPH=$(curl -s "https://login.microsoftonline.com/$TENANT/oauth2/v2.0/token" \
-  -d grant_type=client_credentials \
-  -d client_id=$APP \
-  -d scope=https://graph.microsoft.com/.default \
-  -d client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer \
-  -d client_assertion="$WIF" \
-  | tee /tmp/graph.json | jq .)
-GRAPH_TOKEN=$(jq -r .access_token /tmp/graph.json)
-jwtpay "$GRAPH_TOKEN"
-# EXPECT (H4): a Graph token; "roles" (app permissions) present, NO "scp"/user claims
-#              (app-only). On failure Entra returns AADSTS70021 (no matching FIC) etc.
-```
-
----
-
-## 3. Pass / fail criteria
-
-| ID | Check (from token dumps captured above) | PASS iff |
+| Original hypothesis | Disposition | Where it is decided now |
 |---|---|---|
-| H1 | `$EXCHANGED` payload | `sub` equals the user uuid from `$USER_TOKEN`; `azp == "agent-lead-opener"`; HTTP 200 |
-| H2 | `$WIF` payload | `aud == "api://AzureADTokenExchange"` and no internal audience present; HTTP 200 |
-| H3 | both 2.3 and 2.4 returned `access_token` (no `error` in `/tmp/exch.json`, `/tmp/wif.json`) | both succeed in one broker run |
-| H4 | `/tmp/graph.json` | contains `access_token`; payload is app-only (`roles` present, no user `scp`); HTTP 200 |
-| **Gate** | — | **all of H1–H4 PASS.** H1–H3 PASS with H4 `PENDING` → record **PARTIAL PASS (Keycloak segment)**, gate not yet cleared. Any explicit failure → **FAIL** |
+| H1 | Withdrawn: no user token is exchanged. The initiator is recorded from the verified realm token (`sub`, `entra_oid`, `entra_tid`) for attribution only | `packages/host/src/__tests__/acceptance/user-run-attribution.acceptance.test.ts` |
+| H2 | Kept, as a host check: every realm assertion must carry `aud` ∋ `api://AzureADTokenExchange`, `scope` ∋ `entra-exchange` and `scope` ∋ the capability, before any Entra egress (`inspectFederatedAssertion`) | `packages/host/src/domain/__tests__/federated-assertion.test.ts`, `packages/host/src/__tests__/acceptance/capability-authority.acceptance.test.ts` |
+| H3 | Withdrawn: no chain passes through a user token | INV-1 lint rule; CT-2 captures every realm request body as client_credentials |
+| H4 | Moved to live verification of both identity models | [Provisioning runbook](../runbooks/entra-fugue-agents-provisioning.md) and [evidence template](../runbooks/identity-live-verification-evidence.md) |
 
-Negative controls (should fail — confirms pinning works):
-- The `$WIF` token presented to an internal `fugue-host` resource server → **must
-  be rejected** (audience mismatch). Confirms the anti-replay side effect.
-- An exchange attempt by a client **without** Standard Token Exchange enabled →
-  **must return `access_denied`/`invalid_client`**. Confirms Keycloak is the PEP.
+## 3. The chains the host implements instead
 
----
+All three chains share one mint path for the agent's own credential. Every realm
+request is client_credentials **as the agent's own realm client**, with
+`scope="entra-exchange <capability>"`, so the realm (the policy decision point)
+grants both on every mint. Every Entra request authenticates with a jwt-bearer
+`client_assertion`, and never with a client secret or a certificate.
 
-## 4. Outcome
+- **Entra Agent ID model** (`ENTRA_IDENTITY_MODEL=agent-id`): the deployment's
+  blueprint exchanges the agent's realm assertion for the agent identity
+  (`fmi_path`) and receives T1. The agent identity then authenticates with T1.
+- **Fallback model** (`ENTRA_IDENTITY_MODEL=app-registration`): the agent's own
+  app registration authenticates with its realm assertion directly.
 
-**`PENDING-LIVE-VERIFICATION`** — live infra was unavailable in this environment.
-The procedure above was **not executed**; no PASS is claimed.
+Both models sit behind one contract, so capability and DAG definitions do not
+change between them (FR-011, SC-008). The model is declared, never defaulted: a
+configured Entra leg without it refuses to boot (FR-019).
 
-Evidence gathered 2026-06-10 from this environment:
+| Run | Run authority | Downstream principal | The human |
+|---|---|---|---|
+| Agent-origin (schedule, event, admin, team) | `agent` | The agent identity | None |
+| User-origin, `app` capabilities only | `user-app` | The agent identity | Recorded for attribution only (realm `sub`, Entra `oid`, `tid`), on the run record and on every mint audit record. No user token is kept or exchanged |
+| User-origin, any `delegated` capability | `user-delegated` | The user, through the agent identity | Entra authorizes the user through the agent identity by on-behalf-of. The delegation is limited to that user's own permissions |
 
-| Probe | Result |
-|---|---|
-| Common Keycloak ports `localhost:8080` / `:8443` | **closed** (`nc -z` both refused) |
-| `docker` CLI | **not installed** (`docker not available`) |
-| `podman` machine `podman-machine-default` | present but **down** — `Cannot connect to Podman socket … connection refused`; last up ~4 weeks ago. Nothing can be stood up without starting it. |
-| `keycloakConfigAsCode` Keycloak version | **26.3.1** (`Dockerfile: FROM quay.io/keycloak/keycloak:26.3.1`; `pom.xml: <keycloak.version>26.3.1`) — **not 26.6**, the spike's target. V2 exchange (26.2+) is present at 26.3.1, but the 26.6 JWT-grant-supported + identity-chaining story this gate targets is not. |
-| `fugue-platform` realm package | **does not exist.** Only `toolbox` and `secondbrands` realm packages exist under `java-configuration/.../configuration/`. The realm and the agent client / `entra-exchange` scope this spike exercises are unbuilt wave-3 deliverables. |
-| Entra `fugue-agents` app + FIC | not provisioned (wave-4 deliverable); no tenant access from here. |
+**The `app` path.** The downstream principal is the agent identity, and the
+human is recorded for attribution only. A user-origin `app` run resumes after
+the user's tokens expire, because nothing in its credential path depends on
+them (AS-007).
 
-**Why this is honest, not a deferral.** Three independent blockers each
-individually prevent execution: (1) no container runtime is live to run any
-Keycloak; (2) the available config pins 26.3.1, not the 26.6 the gate names; and
-(3) the `fugue-platform` realm + agent client + `entra-exchange` scope + Entra FIC
-that the chain runs through have not been built yet. The spike cannot legitimately
-report PASS/FAIL until at least a 26.6 Keycloak with a throwaway realm matching
-§2.1 is reachable.
+**The `delegated` path.** The caller presents an Entra user token in
+`X-Fugue-Delegated-Authorization`. Its audience is the blueprint under Agent ID,
+or the agent's own app under the fallback model. The host verifies its
+signature, issuer, tenant, audience, expiry and version, that it is a delegated
+token, that its `azp` is in `DELEGATED_CLIENT_APPS` and that its `scp` contains
+`DELEGATED_SCOPE`. It then checks that the token's `oid`/`tid` match the realm
+token's `entra_oid`/`entra_tid`. The agent identity performs on-behalf-of with
+`offline_access`, so Entra authorizes the user through the agent identity. The
+returned refresh credential is held in run-bound custody:
 
-**To run it (unblock checklist):**
-1. `podman machine start` (or install/start Docker).
-2. Bump `keycloak.version` → `26.6.x` and the `Dockerfile` base image; rebuild.
-   Bring up `keycloakConfigAsCode/docker/docker-compose.local.yml`.
-3. Apply the §2.1 config (agent client with Standard Token Exchange + service
-   accounts; `entra-exchange` optional scope) to a `fugue-platform` realm (real,
-   once wave-3 builds it, or a throwaway for the spike).
-4. Run §2.2 → §2.4 and record H1–H3 with `jwtpay` dumps. If an Entra tenant +
-   `fugue-agents` FIC are available, run §2.5 for H4; otherwise mark H4 `PENDING`
-   and record **PARTIAL PASS (Keycloak segment)**.
-5. Replace this section with the captured token payloads (redact secrets; `sub`
-   uuids and `azp`/`aud` claims are the load-bearing evidence) and the final
-   verdict.
+- sealed with AES-256-GCM and bound to (run, agent identity, `oid`, `tid`,
+  custody expiry), the cipher's additional authenticated data;
+- written to Redis once, and never replaced by a later redeem;
+- capped at `DELEGATED_CUSTODY_MAX_SEC`, which defaults to
+  min(604800 s, `HITL_RUN_TTL_SEC`);
+- deleted when the run ends.
 
----
+When Entra refuses a refresh, or custody is absent or expired, the run never
+falls back to `app`. A HITL run parks `awaiting-reauthorization` until the
+initiator presents fresh tokens at `POST /runs/:runId/delegation`. A sync run
+fails with `reauthorization-required` (ADR 0095). The token-by-token view of
+every hop is in
+[`identity-chain-sequence.md`](../../packages/host/docs/identity-chain-sequence.md).
+
+## 4. Status matrix
+
+As of 2026-12-02. "Implemented" means code and tests in this repository. No
+row is claimed live, because no live evidence exists.
+
+| Chain or component | Implemented | Configured | Deployed | Live-verified |
+|---|---|---|---|---|
+| Agent-origin `app` path (`agent`) | Yes: `capability-authority.ts`, `realm-assertion-mint-http.ts`, both Entra authority adapters; CT-2 acceptance | No deployment in this repository sets the Entra leg (`ENTRA_TENANT_ID`, `ENTRA_AGENT_IDENTITIES`, `ENTRA_IDENTITY_MODEL`). The path is live on configuration: once those keys and `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` are set, the wiring selects the HTTP adapters (`mintLegsOf`). Without them, every acquisition fails closed `authority-unconfigured` | No | No. PENDING-LIVE-VERIFICATION, recorded in the [evidence template](../runbooks/identity-live-verification-evidence.md) |
+| User-origin `app` path (`user-app`, attribution only) | Yes: `run-authority.ts` planner, initiator on the run record and audit; CT-1 and CT-4 acceptance | As the agent-origin row. The realm must also issue `entra_oid`/`entra_tid` on user tokens (realm item R1). The host refuses a user token without them | No | No. PENDING-LIVE-VERIFICATION, recorded in the [evidence template](../runbooks/identity-live-verification-evidence.md) |
+| Delegated path (`user-delegated`: on-behalf-of, custody) | Yes: `entra-user-token-verifier.ts`, `delegation-establishment.ts`, `run-custody-cell.ts`, `custody-cipher.ts`, `delegated-custody-store-redis.ts`; CT-1 and CT-3 acceptance. The catalog declares no `delegated` capability yet | No: the delegation leg (`DELEGATED_CUSTODY_KEYS`, `DELEGATED_CLIENT_APPS`, `DELEGATED_SCOPE`) is unset everywhere. A delegating run is refused `delegation-unconfigured`, naming the key | No | No. Spike items D8 (a) to (d) are open. PENDING-LIVE-VERIFICATION, recorded in the [evidence template](../runbooks/identity-live-verification-evidence.md) |
+| Re-authorization (`POST /runs/:runId/delegation`) | Yes: `reauthorizeRun`, `createReauthorizeRunHandler`; CT-3 `run-reauthorization.acceptance.test.ts` | Needs the delegated path's configuration | No | No. PENDING-LIVE-VERIFICATION, recorded in the [evidence template](../runbooks/identity-live-verification-evidence.md) |
+| Realm side (`fugue-platform`, cross-repo items R1 to R6) | Partial: the realm package has the `entra-exchange` scope and its audience mapper on Keycloak 26.8.2. R1 to R6 are not implemented: the realm has no `entra_oid` mapper | No | Not evidenced | No |
+| Entra Agent ID model vs fallback model | Both adapters implemented and tested over injected transports (`entra-agent-id-authority.test.ts`, `entra-app-registration-authority.test.ts`) | No tenant is provisioned. Which model a tenant uses is the runbook's Agent ID spike's decision | No | No. PENDING-LIVE-VERIFICATION, recorded in the [evidence template](../runbooks/identity-live-verification-evidence.md) |
 
 ## 5. References
 
-- Design — verification item #4 + broker user-initiated path:
-  [team-security-and-capabilities.md](../team-security-and-capabilities.md)
-  (§"For user-initiated runs", §"Verify before building" #4, §"Mechanics" —
-  `aud: api://AzureADTokenExchange` hardcoded-audience `entra-exchange` scope).
-- Verified V2 semantics + residual gap this gate closes:
-  [2026-06-09-lead-desk-bff-dashboard.md](../plans/2026-06-09-lead-desk-bff-dashboard.md)
-  (§"one design-altering constraint" — V2 internal→internal, no `act`, access-token
-  subject only, rejects DPoP/mTLS subject; §"Living without act" — `sub`+`azp`;
-  §"Is this enough?" residual row — *"Identity-chaining end-to-end flow status not
-  explicitly labeled in 26.6"*).
-- Keycloak [Token Exchange](https://www.keycloak.org/securing-apps/token-exchange) ·
-  [OAuth Identity and Authorization Chaining Across Domains](https://www.keycloak.org/securing-apps/oauth-identity-authorization-chaining-across-domains) ·
-  [Standard Token Exchange GA (26.2)](https://www.keycloak.org/2025/05/standard-token-exchange-kc-26-2) ·
-  [26.6.0 release notes](https://www.keycloak.org/2026/04/keycloak-2660-released) ·
-  [JWT Authorization Grant](https://www.keycloak.org/2026/01/jwt-authorization-grant)
-- Entra [workload identity federation](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation) ·
-  [client credentials with a federated credential](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow#third-case-access-token-request-with-a-federated-credential)
-- House config patterns this spike mirrors:
-  `keycloakConfigAsCode/java-configuration/src/main/java/dk/secondbrand/keycloak/configuration/secondbrands/steps/ClientStep.java`
-  (`ClientPlanBuilder` DSL) and `.../secondbrands/steps/ClientScopesStep.java`
-  (`ClientScopeRepresentation` + protocol-mapper shape).
+- Decisions: [ADR 0093](../adr/0093-per-agent-entra-identity.md) ·
+  [ADR 0094](../adr/0094-per-capability-authority-mode-no-user-exchange.md) ·
+  [ADR 0095](../adr/0095-delegated-continuation-run-bound-custody.md) ·
+  [ADR 0096](../adr/0096-durable-park-on-caller-classified-node-failure.md)
+  (the park seam re-authorization uses).
+- Operator procedures: [Entra provisioning runbook](../runbooks/entra-fugue-agents-provisioning.md)
+  (both models, the Agent ID spike, delegated-scope hardening, cut-offs,
+  re-authorization) and the
+  [live verification evidence template](../runbooks/identity-live-verification-evidence.md).
+- Host docs: [auth](../../packages/host/docs/auth.md) ·
+  [identity chain sequence](../../packages/host/docs/identity-chain-sequence.md) ·
+  [data handling](../../packages/host/docs/data-handling.md).
+- Consolidated model: [team-security-and-capabilities.md](../team-security-and-capabilities.md).
+- Spec and plan: `.claude/specs/2026-11-24-agent-identity-redesign/spec.md`,
+  `.claude/plans/2026-11-24-agent-identity-redesign.md`.

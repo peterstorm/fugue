@@ -102,6 +102,7 @@ const rawDetailsFor = (error: HostError): unknown =>
           "async-result-expired",
           "run-not-found",
           "run-lease-lost",
+          "run-not-awaiting-reauthorization",
         ),
       },
       () => undefined,

@@ -43,7 +43,7 @@ import type { HostError } from "../../domain/host-error.js";
 import type { HostConfig } from "../../domain/config.js";
 import type { TokenStorePort, LogPort, RedisConnectivityPort } from "../../ports.js";
 import { workerUnavailable } from "../../domain/host-error.js";
-import { markSignatureVerified, hashToken } from "../../domain/auth.js";
+import { markSignatureVerified, markTeam, hashToken } from "../../domain/auth.js";
 import type { RealmJwtClaims, SignatureVerifiedClaims } from "../../domain/auth.js";
 import type { RealmJwtDeps } from "../../http/middleware/auth.js";
 import { createRedisTenantRegistry, createInMemoryRedisFake } from "../../supervisor/registry/redis-registry-adapter.js";
@@ -198,6 +198,8 @@ describe("authenticateIdentity — JWT user path (FR-306) + auth-infra failures"
   // A JWT-SHAPED token: three non-empty base64url segments. Content is irrelevant
   // (the injected verifier is authoritative); only the SHAPE selects the path.
   const JWT = "aaa.bbb.ccc";
+  const ENTRA_OID = "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
+  const ENTRA_TID = "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9";
 
   const baseClaims = (over: Partial<RealmJwtClaims> = {}): SignatureVerifiedClaims =>
     markSignatureVerified({
@@ -207,6 +209,8 @@ describe("authenticateIdentity — JWT user path (FR-306) + auth-infra failures"
       sub: "user-1",
       azp: "client-1",
       teams: ["acme-team"],
+      entra_oid: ENTRA_OID,
+      entra_tid: ENTRA_TID,
       ...over,
     });
 
@@ -254,16 +258,54 @@ describe("authenticateIdentity — JWT user path (FR-306) + auth-infra failures"
     if (!r.ok) expect(r.error.kind).toBe("unauthorized");
   });
 
-  it("verified + valid claims → user identity carrying sub/azp", async () => {
+  it("verified + valid claims → user identity carrying sub/azp and the realm Entra principal", async () => {
     const auth = authWith(realmJwtOf({}));
     const r = await authenticateIdentity(auth, `Bearer ${JWT}`);
     expect(r.ok).toBe(true);
     if (r.ok && r.value.kind === "user") {
       expect(r.value.sub).toBe("user-1");
       expect(r.value.azp).toBe("client-1");
+      expect(r.value.entra).toEqual({ oid: ENTRA_OID, tid: ENTRA_TID });
     } else {
       throw new Error("expected user identity");
     }
+  });
+
+  it("the user identity's canRunDag judges the authenticated principal through the wired policy", async () => {
+    const judged: string[] = [];
+    const auth = authWith(realmJwtOf({
+      authorizeUserRun: (user, team) => {
+        judged.push(`${user.sub}:${user.entra.oid}:${team}`);
+        return user.teams.includes(team);
+      },
+    }));
+    const r = await authenticateIdentity(auth, `Bearer ${JWT}`);
+    if (!r.ok || r.value.kind !== "user") throw new Error("expected user identity");
+    expect(r.value.canRunDag(markTeam("acme-team"))).toBe(true);
+    expect(r.value.canRunDag(markTeam("other-team"))).toBe(false);
+    expect(judged).toEqual([`user-1:${ENTRA_OID}:acme-team`, `user-1:${ENTRA_OID}:other-team`]);
+  });
+
+  it.each([
+    ["entra_oid", "entra_oid"],
+    ["entra_tid", "entra_tid"],
+  ] as const)("FR-009: a realm JWT without %s → 401 unauthorized naming the claim", async (claim, named) => {
+    const { [claim]: _omitted, ...rest } = baseClaims();
+    const auth = authWith(realmJwtOf({ verify: async () => ok(rest as unknown as SignatureVerifiedClaims) }));
+    const r = await authenticateIdentity(auth, `Bearer ${JWT}`);
+    expect(r).toEqual({
+      ok: false,
+      error: { kind: "unauthorized", reason: `Realm token lacks a valid Entra principal: ${named}` },
+    });
+  });
+
+  it("FR-009: a realm JWT whose entra_tid is not a GUID → 401 naming it, never a user", async () => {
+    const auth = authWith(realmJwtOf({ verify: async () => ok(baseClaims({ entra_tid: "contoso" })) }));
+    const r = await authenticateIdentity(auth, `Bearer ${JWT}`);
+    expect(r).toEqual({
+      ok: false,
+      error: { kind: "unauthorized", reason: "Realm token lacks a valid Entra principal: entra_tid" },
+    });
   });
 
   it("team-store UNAVAILABLE → 503 (redis-unavailable), NOT 401", async () => {

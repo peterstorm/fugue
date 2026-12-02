@@ -8,7 +8,7 @@ import type { NodeId } from "../types/ids.js";
 import { DAG_INPUT } from "../types/ids.js";
 import { describe, it, expect, mock } from "bun:test";
 import { z } from "zod";
-import { runDagStateful } from "../dag-runtime/run-dag-stateful.js";
+import { runDagStateful, runDagStatefulOutcome } from "../dag-runtime/run-dag-stateful.js";
 import { createInMemoryJob } from "../queue/in-memory-job.js";
 import { compileDagToMachine } from "../dag-runtime/machine.js";
 import { defineDag } from "../executor/define-dag.js";
@@ -1307,5 +1307,57 @@ describe("runDagStateful — runWave partial output staleness (M2)", () => {
     expect(aRunCount).toBe(1);
     // B ran twice: first failure + one retry
     expect(bRunCount).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Park seam (LC-3, AD-13): a parked run is a durable halt, not an end
+// ---------------------------------------------------------------------------
+
+describe("runDagStatefulOutcome — park seam", () => {
+  const reauthorization: FrameworkError = {
+    kind: "authority-unavailable",
+    scope: "dynamics:accounts.read",
+    agentClientId: "agent-park",
+    cause: { kind: "reauthorization-required", reason: "custody-expired" },
+  };
+  const parkOnAuthority = (e: FrameworkError): e is Extract<FrameworkError, { kind: "authority-unavailable" }> =>
+    e.kind === "authority-unavailable";
+
+  const refusedDag = () =>
+    makeDag({
+      nodes: [
+        makeNode("a", { run: async () => ok("a-out") }),
+        makeNode("b", { run: async () => err(reauthorization) }),
+      ],
+      edges: [{ from: DAG_INPUT, to: "a" }, { from: DAG_INPUT, to: "b" }],
+    });
+
+  it("parks under the in-memory job: the outcome names the node and carries the guard-narrowed error", async () => {
+    const outcome = await runDagStatefulOutcome(refusedDag(), null, makeCtx(), { parkOn: parkOnAuthority });
+    expect(outcome).toEqual({ ok: true, value: { kind: "parked", nodeId: N("b"), error: reauthorization } });
+    if (outcome.ok && outcome.value.kind === "parked") {
+      expect(outcome.value.error.scope).toBe("dynamics:accounts.read");
+    }
+  });
+
+  it("a parked run emits run-start but no run-end: the run resumes under the same id", async () => {
+    const observer = new RecordingObserver();
+    await runDagStatefulOutcome(refusedDag(), null, { ...makeCtx(), observer }, { parkOn: parkOnAuthority });
+    const types = observer.events.map((e) => e.type);
+    expect(types).toContain("run-start");
+    expect(types).not.toContain("run-end");
+  });
+
+  it("without parkOn the same failure is terminal and emits a balanced run-end", async () => {
+    const observer = new RecordingObserver();
+    const outcome = await runDagStatefulOutcome(refusedDag(), null, { ...makeCtx(), observer });
+    expect(outcome).toEqual({ ok: false, error: reauthorization });
+    expect(observer.events.map((e) => e.type)).toContain("run-end");
+  });
+
+  it("the flat runDagStateful maps a parked run to err with the parked error", async () => {
+    const result = await runDagStateful(refusedDag(), null, makeCtx(), { parkOn: parkOnAuthority });
+    expect(result).toEqual({ ok: false, error: reauthorization });
   });
 });

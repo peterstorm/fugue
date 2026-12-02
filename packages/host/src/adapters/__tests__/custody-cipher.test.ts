@@ -368,7 +368,8 @@ describe("custody at rest: the revocation write", () => {
     const { binding, sealed } = await sealedWorld(10_500);
     const raw = encodeCustody(heldFor(sealed));
     const write = revocationOf(TENANT, heldReadOf(binding, raw), at(NOW + 1_000));
-    expect(write).toEqual({
+    // Widened to unknown: the plain 9_500 compares equal to the branded RevocationTtlMs it is at runtime.
+    expect<unknown>(write).toEqual({
       ok: true,
       value: {
         key: custodyKeyOf(TENANT, binding.runId),
@@ -398,6 +399,61 @@ describe("custody at rest: the revocation write", () => {
     const read = heldReadOf(binding, encodeCustody(heldFor(sealed)));
     expect(revocationOf(TENANT, read, at(NOW + 5_000))).toEqual({ ok: false, error: "not-current" });
     expect(revocationOf(TENANT, read, at(NOW + 4_999)).ok).toBe(true);
+  });
+
+  it("floors a fractional remainder to whole milliseconds, so the marker never outlives the binding expiry", async () => {
+    const { binding, sealed } = await sealedWorld(9_500.75);
+    const write = revocationOf(TENANT, heldReadOf(binding, encodeCustody(heldFor(sealed))), at(NOW));
+    expect(write).toMatchObject({ ok: true, value: { expiresInMs: 9_500 } });
+  });
+
+  it("answers not-current with under one whole millisecond left, and expires in exactly 1 ms with one to two left", async () => {
+    const { binding, sealed } = await sealedWorld(5_000);
+    const read = heldReadOf(binding, encodeCustody(heldFor(sealed)));
+    expect(revocationOf(TENANT, read, at(NOW + 4_999.5))).toEqual({ ok: false, error: "not-current" });
+    expect(revocationOf(TENANT, read, at(NOW + 4_999.25))).toEqual({ ok: false, error: "not-current" });
+    expect(revocationOf(TENANT, read, at(NOW + 4_999))).toMatchObject({ ok: true, value: { expiresInMs: 1 } });
+    expect(revocationOf(TENANT, read, at(NOW + 4_998.5))).toMatchObject({ ok: true, value: { expiresInMs: 1 } });
+  });
+
+  it("expires in the whole milliseconds left, at least 1 and never past the binding expiry; under 1 ms left is not-current (property)", async () => {
+    const { binding, sealed } = await sealedWorld();
+    const raw = encodeCustody(heldFor(sealed));
+    // Hundredths of a millisecond either side of NOW: an expiry can fall between milliseconds (a JWT NumericDate's).
+    const hundredths = fc.integer({ min: -500_000, max: 500_000 }).map((n) => n / 100);
+    fc.assert(
+      fc.property(hundredths, hundredths, (expiryOffset, nowOffset) => {
+        const read = heldReadOf({ ...binding, expiresAtMs: at(NOW + expiryOffset) }, raw);
+        const nowMs = at(NOW + nowOffset);
+        const remaining = read.binding.expiresAtMs - nowMs;
+        const write = revocationOf(TENANT, read, nowMs);
+        if (remaining < 1) {
+          expect(write).toEqual({ ok: false, error: "not-current" });
+          return;
+        }
+        if (!write.ok) throw new Error(`expected a revocation write with ${remaining} ms left`);
+        expect(Number.isInteger(write.value.expiresInMs)).toBe(true);
+        expect(write.value.expiresInMs).toBeGreaterThanOrEqual(1);
+        expect(write.value.expiresInMs).toBeGreaterThan(remaining - 1);
+        expect(nowMs + write.value.expiresInMs).toBeLessThanOrEqual(read.binding.expiresAtMs);
+      }),
+      { numRuns: 500, examples: [[0.5, 0], [1, 0], [1.99, 0], [0, 0], [-0.5, 0]] },
+    );
+  });
+
+  // epochMsOf refuses a non-finite instant, so these rows forge one past it: revocationOf fails closed regardless.
+  const nonFinite = (ms: number): EpochMs => ms as EpochMs;
+
+  it.each([
+    ["a NaN binding expiry", Number.NaN, NOW],
+    ["a NaN instant", NOW + 5_000, Number.NaN],
+    ["an infinite binding expiry", Number.POSITIVE_INFINITY, NOW],
+    ["an instant at minus infinity", NOW + 5_000, Number.NEGATIVE_INFINITY],
+    ["infinite expiry and instant both", Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY],
+  ])("answers not-current for %s: a non-finite remainder is never a marker TTL", async (_, expiresAtMs, nowMs) => {
+    const { binding, sealed } = await sealedWorld();
+    const read = heldReadOf({ ...binding, expiresAtMs: nonFinite(expiresAtMs) }, encodeCustody(heldFor(sealed)));
+    expect(revocationOf(TENANT, read, nonFinite(nowMs))).toEqual({ ok: false, error: "not-current" });
   });
 });
 

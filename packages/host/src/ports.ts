@@ -143,6 +143,13 @@ export type RedisValueGuard = {
   readonly expectedValue: string;
 };
 
+/** One SET a guarded transaction stages: the key, its value and its expiry. */
+export type RedisGuardedWrite = {
+  readonly key: string;
+  readonly value: string;
+  readonly opts: RedisExpiry;
+};
+
 /**
  * Redis-like interface for cache/checkpoint operations.
  * Returns Result to make failures explicit — no try/catch required at call sites.
@@ -231,6 +238,18 @@ export type RedisPort = {
     opts: RedisExpiry,
   ) => Promise<Result<boolean, HostError>>;
   /**
+   * Atomically write EVERY one of `writes` only while every guard still holds
+   * its expected value: one optimistic WATCH/MULTI/EXEC transaction staging
+   * each SET (no Lua: the tenant ACL denies EVAL, ADR-0067). `false` means
+   * a guard no longer held and nothing was written; the writes never land
+   * partially. The re-authorization commit writes the run record and its
+   * custody through it (AD-13).
+   */
+  readonly setAllIfValues?: (
+    guards: readonly [RedisValueGuard, ...RedisValueGuard[]],
+    writes: readonly [RedisGuardedWrite, ...RedisGuardedWrite[]],
+  ) => Promise<Result<boolean, HostError>>;
+  /**
    * Atomically verify that `guardKey` exists and create `key` only if absent.
    * The outcomes distinguish a closed gate, a newly persisted value, and a
    * competing writer without leaking Redis transaction mechanics to HITL.
@@ -300,6 +319,7 @@ export type HitlRedisPort = Pick<
   readonly compareAndExpire: NonNullable<RedisPort["compareAndExpire"]>;
   readonly setIfValue: NonNullable<RedisPort["setIfValue"]>;
   readonly setIfValues: NonNullable<RedisPort["setIfValues"]>;
+  readonly setAllIfValues: NonNullable<RedisPort["setAllIfValues"]>;
   readonly setNxIfPresent: NonNullable<RedisPort["setNxIfPresent"]>;
 };
 

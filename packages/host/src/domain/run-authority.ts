@@ -5,10 +5,21 @@
  * Pass 1 (planRunAuthority) classifies first and decides every refusal that
  * needs no signature or claim check, in one total order:
  *
- *   capability-unknown → agent-client-unmapped →
+ *   capability-unknown → agent-client-unmapped (no agent for the DAG) →
  *   delegated-capability-requires-user → delegated-token-unexpected →
- *   delegation-unconfigured → delegated-token-required →
+ *   delegation-unconfigured → agent-client-unmapped (an agent the directory
+ *   does not hold) → delegated-token-required →
  *   delegated-token-invalid{malformed}
+ *
+ * delegated-token-unexpected refuses only a run that delegates nothing; the
+ * four after it, only a user's delegating run.
+ *
+ * Its caller-independent half is describeRunAuthority: on a brokered host,
+ * capability-unknown, then agent-client-unmapped for a DAG with no agent, then
+ * the access, and for a delegating access the delegation leg and the agent's
+ * audience. Pass 1 refuses from that description after the caller's own
+ * checks (delegated-capability-requires-user before the leg and the audience),
+ * and the manifest publishes it, so the two never disagree.
  *
  * Only its verify-delegated step sends the shell to the signature check, and
  * that step exists only with a wired directory, a mapped agent and no unknown
@@ -36,10 +47,10 @@
  * mint leg is the mint path's authority-unconfigured, so none is read here.
  */
 
-import { err, ok, runtimeNodeInventory, type DagDef, type Result, type RunId } from "@fuguejs/framework";
+import { err, ok, runtimeNodeInventory, type DagDef, type DagId, type Result, type RunId } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import { z } from "zod";
-import type { AgentClientId } from "./auth.js";
+import { agentClientIdForDag, type AgentClientId, type AgentClientMap } from "./auth.js";
 import { delegatedAudienceFor, delegationOf } from "./authority-legs.js";
 import {
   admittedCapabilityOf,
@@ -54,6 +65,7 @@ import type { AgentUnmapped } from "./delegated-custody-contract.js";
 import { parseDelegationWindow, reauthorizationOpen } from "./delegated-custody.js";
 import { parseEntraObjectId, parseEntraTenantId } from "./entra-guid.js";
 import { validateEntraUserTokenClaims } from "./entra-user-token.js";
+import { parseRealmSubject } from "./jwt-validation.js";
 import type {
   AccessEntry,
   AccessOfFn,
@@ -62,6 +74,7 @@ import type {
   AdmittedAccess,
   AdmittedCapability,
   AdmittedRun,
+  AgentMapping,
   AppAccess,
   AuthorityChange,
   AuthorityMode,
@@ -88,7 +101,6 @@ import type {
   PlanRefusal,
   PlanRunAuthorityFn,
   RawCapabilityRequirement,
-  RealmSubject,
   RedactedSecret,
   RequirementRoute,
   RouteRequirementFn,
@@ -238,30 +250,106 @@ const planApp = ({ identity, header }: RunAuthorityInput, agentClientId: AgentCl
       : { kind: "agent", agentClientId, access },
   );
 
-/** A run whose access delegates: only a user, only over a wired delegation leg, only with a token to verify. */
-const planDelegating = (input: RunAuthorityInput, entra: EntraLeg, agentClientId: AgentClientId, access: DelegatingAccess): Planned => {
-  const { identity, header, dagId } = input;
-  const delegated = atLeastOne(input.requirements.filter(({ capability }) => access.delegated.has(capability)));
-  if (identity.kind !== "user") return err({ kind: "delegated-capability-requires-user", ...delegated[0] });
-  const delegation = delegationOf(entra);
-  if (delegation.kind === "unavailable") return err({ kind: "delegation-unconfigured", missing: delegation.missing });
-  const expect = expectationFor(delegation.leg, agentClientId);
-  if (!expect.ok) return err({ kind: "agent-client-unmapped", dagId });
-  const token = presentedToken(header, { kind: "delegated-token-required", requirements: delegated, audience: expect.value.audience } as const);
-  if (!token.ok) return token;
-  return ok(verifyStepOf(token.value, expect.value, { agentClientId, initiator: initiatorOf(identity), access }));
+// ── What admission decides before it reads the caller ───────────────────────
+
+type Brokered = Extract<BrokeringNow, { readonly kind: "brokered" }>;
+
+/**
+ * The agent a DAG runs as, read from AGENT_CLIENT_MAP: mapped only by the
+ * DAG's own entry, unmapped otherwise (an inherited prototype name included),
+ * never a default. Pure. The manifest reads the map through it for the input
+ * describeRunAuthority takes. Run-start admission (run-authority-admission.ts)
+ * does not call it yet: it still builds its own mapping from
+ * agentClientIdForDag by the same rule.
+ */
+export const agentMappingOf = (agentClientMap: AgentClientMap, dagId: DagId): AgentMapping => {
+  const agentClientId = agentClientIdForDag(agentClientMap, dagId);
+  return agentClientId === undefined ? { kind: "unmapped" } : { kind: "mapped", agentClientId };
 };
 
-/** A brokered host: classify first (capability-unknown outranks all), then the agent, then the access decides. */
-const planBrokered = (input: RunAuthorityInput, brokering: Extract<BrokeringNow, { readonly kind: "brokered" }>): Planned => {
+/** The refusals pass 1 decides before the run's access, whoever calls: an unknown capability, then a DAG with no agent. */
+export type DescribedRefusal = Extract<PlanRefusal, { readonly kind: "capability-unknown" | "agent-client-unmapped" }>;
+
+/**
+ * Whether a delegating run's token can be checked, in admission's order: the
+ * delegation leg (D4), then the agent's audience (INV-5). An unready answer
+ * carries the refusal admission returns a user for it; a wired one, the leg
+ * whose tenant and scope the token must carry.
+ */
+export type DelegationReadiness =
+  | { readonly kind: "unconfigured"; readonly refusal: Extract<PlanRefusal, { readonly kind: "delegation-unconfigured" }> }
+  | {
+      readonly kind: "agent-unmapped";
+      readonly leg: DelegatingEntraLeg;
+      readonly refusal: Extract<PlanRefusal, { readonly kind: "agent-client-unmapped" }>;
+    }
+  | { readonly kind: "ready"; readonly leg: DelegatingEntraLeg; readonly expect: DelegatedTokenExpectation };
+
+type DescribedRun<A extends RunAccess> = {
+  readonly agentClientId: AgentClientId;
+  /** The brokered requirements in inventory order, each under the scope the catalog minted. */
+  readonly brokered: readonly CapabilityRequirement[];
+  readonly access: A;
+};
+
+/** A brokered run as far as admission decides it before the caller: acting as the agent alone, or delegating. */
+export type RunAuthorityDescription =
+  | ({ readonly kind: "app" } & DescribedRun<AppAccess>)
+  | ({ readonly kind: "delegating"; readonly delegation: DelegationReadiness } & DescribedRun<DelegatingAccess>);
+
+const readinessOf = (entra: EntraLeg, agentClientId: AgentClientId, dagId: DagId): DelegationReadiness => {
+  const delegation = delegationOf(entra);
+  if (delegation.kind === "unavailable") return { kind: "unconfigured", refusal: { kind: "delegation-unconfigured", missing: delegation.missing } };
+  const { leg } = delegation;
+  const expect = expectationFor(leg, agentClientId);
+  return expect.ok
+    ? { kind: "ready", leg, expect: expect.value }
+    : { kind: "agent-unmapped", leg, refusal: { kind: "agent-client-unmapped", dagId } };
+};
+
+/**
+ * Pass 1 on a brokered host up to the caller, in its one decision order:
+ * classify (capability-unknown outranks all), the DAG's agent, the access,
+ * then for a delegating access the leg and the audience. Pure. Pass 1 builds
+ * on it and the manifest publishes it, so a manifest names exactly what
+ * admission decides.
+ */
+export const describeRunAuthority = (
+  input: Pick<RunAuthorityInput, "dagId" | "agent" | "requirements">,
+  brokering: Brokered,
+): Result<RunAuthorityDescription, DescribedRefusal> => {
   const classified = classifyCapabilities(brokering.catalog, input.requirements);
   if (!classified.ok) return err({ kind: "capability-unknown", capabilities: classified.error });
   if (input.agent.kind === "unmapped") return err({ kind: "agent-client-unmapped", dagId: input.dagId });
   const { agentClientId } = input.agent;
-  const access = resolvedAccess(classified.value, notBrokeredNames(input.requirements, classified.value));
-  return access.kind === "app"
-    ? planApp(input, agentClientId, access)
-    : planDelegating(input, brokering.entra, agentClientId, access);
+  const brokered = classified.value;
+  const access = resolvedAccess(brokered, notBrokeredNames(input.requirements, brokered));
+  return ok(
+    access.kind === "app"
+      ? { kind: "app", agentClientId, brokered, access }
+      : { kind: "delegating", agentClientId, brokered, access, delegation: readinessOf(brokering.entra, agentClientId, input.dagId) },
+  );
+};
+
+/** A run whose access delegates: only a user, only over a ready delegation, only with a token to verify. */
+const planDelegating = (input: RunAuthorityInput, run: Extract<RunAuthorityDescription, { readonly kind: "delegating" }>): Planned => {
+  const { identity, header } = input;
+  const { agentClientId, access, delegation } = run;
+  const delegated = atLeastOne(input.requirements.filter(({ capability }) => access.delegated.has(capability)));
+  if (identity.kind !== "user") return err({ kind: "delegated-capability-requires-user", ...delegated[0] });
+  if (delegation.kind !== "ready") return err(delegation.refusal);
+  const { expect } = delegation;
+  const token = presentedToken(header, { kind: "delegated-token-required", requirements: delegated, audience: expect.audience } as const);
+  if (!token.ok) return token;
+  return ok(verifyStepOf(token.value, expect, { agentClientId, initiator: initiatorOf(identity), access }));
+};
+
+/** A brokered host: the description's refusal, else the caller decides the app or the delegating plan. */
+const planBrokered = (input: RunAuthorityInput, brokering: Brokered): Planned => {
+  const described = describeRunAuthority(input, brokering);
+  if (!described.ok) return described;
+  const run = described.value;
+  return run.kind === "app" ? planApp(input, run.agentClientId, run.access) : planDelegating(input, run);
 };
 
 /** Pass 1 (AD-5), pure and total: every static refusal, or the decided plan, or the one verify step. */
@@ -390,9 +478,9 @@ export const checkAdmittedAuthority: CheckAdmittedAuthorityFn = (access, now, re
 
 // ── Re-authorization (AD-13) ─────────────────────────────────────────────────
 
-/** The recorded initiator must present again: a user, with the same Entra oid and tid. */
+/** The recorded initiator must present again: the same realm user, with the same Entra oid and tid. */
 const initiatorMismatchOf = (initiator: Initiator, identity: RunAuthorityIdentity): "identity" | "oid" | "tid" | undefined => {
-  if (identity.kind !== "user") return "identity";
+  if (identity.kind !== "user" || identity.sub !== initiator.realmSub) return "identity";
   if (identity.entra.oid !== initiator.entra.oid) return "oid";
   return identity.entra.tid === initiator.entra.tid ? undefined : "tid";
 };
@@ -470,7 +558,7 @@ export const parseRunAccess: ParseRunAccessFn = (raw) => {
 };
 
 const initiatorWireSchema = z.strictObject({
-  realmSub: z.string().min(1),
+  realmSub: z.string(),
   entra: z.strictObject({ oid: z.string(), tid: z.string() }),
 });
 
@@ -526,14 +614,16 @@ type AuthorityCorrupt = "authority-corrupt";
 const CORRUPT: Result<never, AuthorityCorrupt> = err("authority-corrupt");
 
 /**
- * A persisted initiator: its Entra ids through their one parser. The realm
- * subject was verified when the run was admitted; this record is the run's
- * own, so it is re-narrowed here, at the store boundary, never re-verified.
+ * A persisted initiator: its realm subject and Entra ids each through their
+ * one parser, any refusal answering authority-corrupt. The realm subject was
+ * verified when the run was admitted; here it is only parsed back, never
+ * re-verified.
  */
 const initiatorFromWire = ({ realmSub, entra }: InitiatorWire): Result<Initiator, AuthorityCorrupt> => {
+  const sub = parseRealmSubject(realmSub);
   const oid = parseEntraObjectId(entra.oid);
   const tid = parseEntraTenantId(entra.tid);
-  return oid.ok && tid.ok ? ok({ realmSub: realmSub as RealmSubject, entra: { oid: oid.value, tid: tid.value } }) : CORRUPT;
+  return sub.ok && oid.ok && tid.ok ? ok({ realmSub: sub.value, entra: { oid: oid.value, tid: tid.value } }) : CORRUPT;
 };
 
 /** The agent client the run was admitted under, minted by agentClientIdForDag at admission and re-narrowed here. */

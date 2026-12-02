@@ -1,0 +1,229 @@
+// approver-authority.test.ts — the approver an attempt names, and the audit
+// record that names both the approver and the run's initiator (AD-9, FR-028,
+// AS-043).
+//
+// Every AuthIdentity variant maps to the HTTP approver the decision stores
+// (realm-user with its realm subject and Entra principal, team, admin); a
+// Teams clicker is resolved through the approver-team map, parsed once, to the
+// teams it approves for. The hitl-decision audit payload names the outcome, the run, the
+// channel and approver (and the Teams activity id), the run's initiator when
+// it has one, and the acting principal only when the attempt was accepted.
+
+import { describe, expect, test } from "bun:test";
+import * as fc from "fast-check";
+import { nodeId, runId as mkRunId } from "@fuguejs/framework";
+import type { DagId, Result } from "@fuguejs/framework";
+import { markTeam } from "../../domain/auth.js";
+import type { AuthIdentity, Team, TeamsApprover } from "../../domain/auth.js";
+import { parseEntraObjectId } from "../../domain/entra-guid.js";
+import { parseEntraPrincipal, parseRealmSubject } from "../../domain/jwt-validation.js";
+import { epochMsOf } from "../../domain/duration.js";
+import { unbrokeredAccessOf } from "../../domain/run-authority.js";
+import type { Initiator, RunAuthority } from "../../domain/run-authority-contract.js";
+import { tryRunTimestampMs, parseTeamsActivityId } from "../types.js";
+import type { ApprovalRequest, DecideAttempt, RunMetadata, RunView, UnauthorizedAttempt } from "../types.js";
+import { httpApproverOf, parseApproverTeams, teamsApproverIn } from "../identity.js";
+import { approvalAttemptOf, approvalAuditOf } from "../decision.js";
+import type { AttemptResolution } from "../decision.js";
+import { runViewOf } from "../service.js";
+import type { ReauthorizationPresenter } from "../service.js";
+
+const unwrap = <T, E>(r: Result<T, E>): T => {
+  if (!r.ok) throw new Error(`fixture is invalid: ${JSON.stringify(r.error)}`);
+  return r.value;
+};
+
+const guidArb = fc.uuid().map((u) => u.toLowerCase());
+const oidArb = guidArb.map((g) => unwrap(parseEntraObjectId(g)));
+const principalArb = fc.tuple(guidArb, guidArb).map(([oid, tid]) => unwrap(parseEntraPrincipal({ oid, tid })));
+const realmSubArb = fc.stringMatching(/^[a-z][a-z0-9-]{0,15}$/).map((s) => unwrap(parseRealmSubject(s)));
+const teamArb: fc.Arbitrary<Team> = fc.constantFrom("sales", "ops", "marketing").map(markTeam);
+
+// ── The approver an identity names ───────────────────────────────────────────
+
+describe("httpApproverOf — every AuthIdentity variant names its HTTP approver", () => {
+  test("AS-043: a realm user is the realm-user approver with its realm subject and Entra principal, and nothing of its policy or client", () => {
+    fc.assert(fc.property(realmSubArb, principalArb, (sub, entra) => {
+      const user: AuthIdentity = { kind: "user", sub, azp: "frontend", entra, canRunDag: () => true };
+      const approver = httpApproverOf(user);
+      expect(approver).toEqual({ kind: "realm-user", realmSub: sub, entra });
+      expect(Object.keys(approver).sort()).toEqual(["entra", "kind", "realmSub"]);
+    }));
+  });
+
+  test("a team credential is the team approver of its team; its label is not the approver", () => {
+    fc.assert(fc.property(teamArb, (team) => {
+      expect(httpApproverOf({ kind: "team", team, label: `token:${team}` })).toEqual({ kind: "team", team });
+    }));
+  });
+
+  test("the admin is the admin approver", () => {
+    expect(httpApproverOf({ kind: "admin" })).toEqual({ kind: "admin" });
+  });
+});
+
+describe("parseApproverTeams / teamsApproverIn — the approver-team map, parsed once", () => {
+  test("AS-043: a mapped Teams user is an approver for exactly its mapped teams, keyed by its parsed object id", () => {
+    fc.assert(fc.property(oidArb, fc.uniqueArray(teamArb), teamArb, (aadObjectId, teams, probe) => {
+      const approvers = parseApproverTeams({ [aadObjectId]: teams });
+      const approver: TeamsApprover | undefined = teamsApproverIn(approvers, aadObjectId);
+      expect(approver?.aadObjectId).toBe(aadObjectId);
+      expect(approver?.canRunDag(probe)).toBe(teams.includes(probe));
+    }));
+  });
+
+  test("AS-043: an object id the map does not hold is no approver (fail closed)", () => {
+    fc.assert(fc.property(oidArb, oidArb, (mapped, other) => {
+      fc.pre(mapped !== other);
+      expect(teamsApproverIn(parseApproverTeams({ [mapped]: ["sales"] }), other)).toBeUndefined();
+    }));
+  });
+
+  test("AS-043: a key that is no Entra object id names no approver, and an upper-case key is the same object id", () => {
+    const oid = unwrap(parseEntraObjectId("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"));
+    const approvers = parseApproverTeams({ "not-a-guid": ["sales"], ["aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".toUpperCase()]: ["ops"] });
+    expect([...approvers.keys()]).toEqual([oid]);
+    expect(teamsApproverIn(approvers, oid)?.canRunDag(markTeam("ops"))).toBe(true);
+  });
+
+  test("AS-043: two keys for one object id keep the first the config lists", () => {
+    const lower = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const approvers = parseApproverTeams({ [lower.toUpperCase()]: ["ops"], [lower]: ["sales"] });
+    expect([...approvers.values()]).toEqual([[markTeam("ops")]]);
+  });
+
+  test("AS-043: an inherited key is not an approver: only the map's own keys are parsed", () => {
+    const inherited = Object.create({ "11111111-2222-3333-4444-555555555555": ["sales"] }) as Record<string, readonly string[]>;
+    expect(parseApproverTeams(inherited).size).toBe(0);
+  });
+});
+
+// ── The audit record names both ──────────────────────────────────────────────
+
+const RUN_ID = mkRunId("run-approver-1");
+const GATE = nodeId("review");
+const AT = epochMsOf(1_700_000_000_000);
+const ACTIVITY = unwrap(parseTeamsActivityId("f:activity-1"));
+
+const OWNER_TEAM = markTeam("sales");
+
+const metadataOf = (authority: RunAuthority): RunMetadata => ({
+  runId: RUN_ID,
+  dagId: "approvals-dag" as DagId,
+  ownerTeam: OWNER_TEAM,
+  input: null,
+  authority,
+  status: { kind: "suspended", nodeId: GATE, prompt: "Approve?" as never },
+  createdAtMs: unwrap(tryRunTimestampMs(1)),
+  updatedAtMs: unwrap(tryRunTimestampMs(1)),
+});
+
+/** What a view is computed at: the runs here are suspended at a gate, so no re-authorization view is presented. */
+const PRESENTER: ReauthorizationPresenter = { audienceOf: () => ({ kind: "delegation-unconfigured" }), nowMs: epochMsOf(1) };
+
+const initiatorArb: fc.Arbitrary<Initiator> =fc.tuple(realmSubArb, principalArb).map(([realmSub, entra]) => ({ realmSub, entra }));
+
+/**
+ * A user's run (its initiator recorded, here on an unbrokered host's user
+ * principal), viewed through the service's one `runViewOf`: approvalAuditOf
+ * reads the initiator from the record's authority and the acting principal
+ * from the view only.
+ */
+const userViewArb: fc.Arbitrary<{ readonly view: RunView; readonly initiator: Initiator }> = initiatorArb.map((initiator) => {
+  const authority: RunAuthority = { kind: "unbrokered", principal: { kind: "user", initiator }, access: unbrokeredAccessOf([]) };
+  return { view: runViewOf(metadataOf(authority), PRESENTER), initiator };
+});
+
+const agentView: RunView = runViewOf(metadataOf({ kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) }), PRESENTER);
+
+/** A decide attempt as the service obtains one: `approvalAttemptOf` over a caller the run's owner team admits. */
+const admitted = (request: ApprovalRequest): DecideAttempt => {
+  const attempt = approvalAttemptOf(request, OWNER_TEAM);
+  if (attempt.kind !== "decide") throw new Error("an admitted caller's request is a decide attempt");
+  return attempt;
+};
+
+const decideArb: fc.Arbitrary<DecideAttempt> = fc.oneof(
+  fc.tuple(realmSubArb, principalArb).map(([sub, entra]) =>
+    admitted({
+      channel: "http",
+      identity: { kind: "user", sub, azp: "frontend", entra, canRunDag: () => true },
+      gate: { kind: "current" },
+      action: { kind: "approve" },
+    })),
+  oidArb.map((aadObjectId) =>
+    admitted({
+      channel: "teams",
+      clicker: { kind: "teams-approver", aadObjectId, canRunDag: () => true },
+      teamsActivityId: ACTIVITY,
+      gate: { kind: "card", nodeId: GATE },
+      action: { kind: "reject", reason: "no" },
+    })),
+);
+
+const refusedArb: fc.Arbitrary<UnauthorizedAttempt> = fc.oneof(
+  fc.constant<UnauthorizedAttempt>({ kind: "unauthorized", channel: "teams", approver: { kind: "unknown" }, teamsActivityId: ACTIVITY }),
+  oidArb.map((aadObjectId): UnauthorizedAttempt => ({ kind: "unauthorized", channel: "teams", approver: { kind: "teams-user", aadObjectId }, teamsActivityId: ACTIVITY })),
+  teamArb.map((team): UnauthorizedAttempt => ({ kind: "unauthorized", channel: "http", approver: { kind: "team", team } })),
+);
+
+/** Every resolution an attempt can come to, at `view` (an unauthorized or not-pending one also at an unknown run). */
+const resolutionArb = (view: RunView): fc.Arbitrary<AttemptResolution> =>
+  fc.oneof(
+    decideArb.map((attempt): AttemptResolution => ({ outcome: "accepted", attempt, view, nodeId: GATE })),
+    decideArb.map((attempt): AttemptResolution => ({ outcome: "duplicate", attempt, view, nodeId: GATE })),
+    fc.tuple(decideArb, fc.constantFrom(view, undefined), fc.constantFrom(GATE, undefined)).map(([attempt, v, nodeId]): AttemptResolution =>
+      nodeId === undefined ? { outcome: "not-pending", attempt, view: v } : { outcome: "not-pending", attempt, view: v, nodeId }),
+    fc.tuple(refusedArb, fc.constantFrom(view, undefined)).map(([attempt, v]): AttemptResolution => ({ outcome: "unauthorized", attempt, view: v })),
+  );
+
+const withUserView = userViewArb.chain(({ view, initiator }) => resolutionArb(view).map((resolution) => ({ resolution, view, initiator })));
+
+describe("approvalAuditOf — the hitl-decision record names the approver and the initiator", () => {
+  test("AS-043: names the outcome, run, channel, approver and activity id, and a known run's initiator, for every attempt", () => {
+    fc.assert(fc.property(withUserView, ({ resolution, initiator }) => {
+      const audit = approvalAuditOf(RUN_ID, AT, resolution);
+      const { attempt } = resolution;
+      expect(audit.outcome).toBe(resolution.outcome);
+      expect(audit.runId).toBe(RUN_ID);
+      expect(audit.channel).toBe(attempt.channel);
+      expect(audit.approver).toEqual(attempt.approver);
+      expect(audit.channel === "teams" ? audit.teamsActivityId : "teamsActivityId" in audit).toBe(attempt.channel === "teams" ? attempt.teamsActivityId : false);
+      expect(audit.initiator).toEqual(resolution.view === undefined ? undefined : initiator);
+      expect(audit.atMs).toBe(AT);
+    }));
+  });
+
+  test("AS-043: carries the acting principal exactly when the attempt was accepted, the one the run's view states", () => {
+    fc.assert(fc.property(withUserView, ({ resolution, view }) => {
+      const audit = approvalAuditOf(RUN_ID, AT, resolution);
+      if (audit.outcome === "accepted") expect(audit.executesAs).toEqual(view.executesAs);
+      else expect("executesAs" in audit).toBe(false);
+    }));
+  });
+
+  test("a run with no initiator (an agent run), or no run at all, names no initiator", () => {
+    fc.assert(fc.property(resolutionArb(agentView), (resolution) => {
+      expect("initiator" in approvalAuditOf(RUN_ID, AT, resolution)).toBe(false);
+    }));
+    fc.assert(fc.property(refusedArb, decideArb, (refused, decided) => {
+      for (const resolution of [
+        { outcome: "unauthorized", attempt: refused, view: undefined },
+        { outcome: "not-pending", attempt: decided, view: undefined },
+      ] satisfies AttemptResolution[]) {
+        const unknownRun = approvalAuditOf(RUN_ID, AT, resolution);
+        expect("initiator" in unknownRun).toBe(false);
+        expect("executesAs" in unknownRun).toBe(false);
+      }
+    }));
+  });
+
+  test("names the gate a decided attempt was decided at when one is known, and none on a refused attempt", () => {
+    fc.assert(fc.property(withUserView, ({ resolution }) => {
+      const audit = approvalAuditOf(RUN_ID, AT, resolution);
+      const gate = resolution.outcome === "unauthorized" ? undefined : resolution.nodeId;
+      if (gate === undefined) expect("nodeId" in audit).toBe(false);
+      else expect(audit.outcome !== "unauthorized" && audit.nodeId).toBe(gate);
+    }));
+  });
+});

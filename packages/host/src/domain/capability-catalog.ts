@@ -19,6 +19,12 @@
  * A parsed catalog is immutable at runtime: its scopes and their definitions
  * are frozen, and its set, delete and clear throw.
  *
+ * The key grammar has one owner, `parseCapabilityName` (minting the
+ * `CapabilityName` brand): the catalog parse reads every key through it, and
+ * so does the host config for each AGENT_CLIENT_SCOPES name. Whether a
+ * well-formed assigned name is defined is the catalog's answer too
+ * (`uncataloguedAssignmentsOf`).
+ *
  * The brokered-namespace rule lives here too: a raw requirement in a brokered
  * namespace (built-in `msgraph`, `dynamics`, or any catalog key's prefix)
  * without a catalog key is `unknown`, refused at admission, never passed
@@ -29,9 +35,11 @@
 
 import type { Result } from "@fuguejs/framework";
 import { err, mapErr, ok } from "@fuguejs/framework";
+import type { AgentClientId } from "./auth.js";
 import type {
   AdmittedCapability,
   AuthorityMode,
+  Brand,
   BrokeredNamespaces,
   CapabilityCatalog,
   CapabilityDefinition,
@@ -61,6 +69,8 @@ export type CatalogScope = keyof typeof CAPABILITY_CATALOG;
 const AUTHORITY_MODES: readonly AuthorityMode[] = ["app", "delegated"];
 const RESOURCES: readonly CapabilityResource[] = ["graph", "dynamics"];
 
+// ── The capability name grammar ──────────────────────────────────────────────
+
 /**
  * A catalog key's grammar, `<namespace>:<operation>` with exactly one colon:
  * the namespace is lowercase alphanumerics and hyphens, starting with a
@@ -68,6 +78,20 @@ const RESOURCES: readonly CapabilityResource[] = ["graph", "dynamics"];
  * continues with alphanumerics, '.', '_' or '-'.
  */
 const CAPABILITY_NAME = /^[a-z][a-z0-9-]*:[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** A string in the catalog key grammar. Minted only by parseCapabilityName. */
+export type CapabilityName = Brand<string, "CapabilityName">;
+
+/** A name outside the catalog key grammar, given as it arrived. */
+export type CapabilityNameMalformed = { readonly kind: "capability-name-malformed"; readonly raw: string };
+
+/**
+ * The one parser of the catalog key grammar: the catalog's keys and every
+ * scope name assigned to an agent are read through it, so a name one accepts
+ * is a name the other could define.
+ */
+export const parseCapabilityName = (raw: string): Result<CapabilityName, CapabilityNameMalformed> =>
+  CAPABILITY_NAME.test(raw) ? ok(raw as CapabilityName) : err({ kind: "capability-name-malformed", raw });
 
 // ── Parsing ──────────────────────────────────────────────────────────────────
 
@@ -125,8 +149,10 @@ const fieldOf = <T extends string>(
 };
 
 /** The only minter of a CapabilityScope: called on a parsed key and its parsed definition. Scope and definition are frozen. */
-const scopeOf = (name: string, definition: CapabilityDefinition): CapabilityScope =>
-  Object.freeze({ name, definition: Object.freeze(definition) }) as CapabilityScope;
+const scopeOf = (name: CapabilityName, definition: CapabilityDefinition): CapabilityScope => {
+  const scope: { readonly name: string; readonly definition: CapabilityDefinition } = { name, definition: Object.freeze(definition) };
+  return Object.freeze(scope) as CapabilityScope;
+};
 
 const readOnly = (): never => {
   throw new TypeError("a parsed capability catalog is read-only");
@@ -154,15 +180,15 @@ class FrozenCatalog extends Map<string, CapabilityScope> {
   }
 }
 
-const parseEntry = (name: string, entry: unknown): Result<CapabilityScope, readonly EntryFault[]> => {
+const parseEntry = (key: string, entry: unknown): Result<CapabilityScope, readonly EntryFault[]> => {
   const fields = isRecord(entry) ? entry : {};
-  const authority = fieldOf(name, fields["authority"], AUTHORITY_MODES, "authority-missing", "authority-unknown");
-  const resource = fieldOf(name, fields["resource"], RESOURCES, "resource-missing", "resource-unknown");
-  const wellFormed = CAPABILITY_NAME.test(name);
-  if (wellFormed && authority.ok && resource.ok) {
-    return ok(scopeOf(name, { authority: authority.value, resource: resource.value }));
+  const name = parseCapabilityName(key);
+  const authority = fieldOf(key, fields["authority"], AUTHORITY_MODES, "authority-missing", "authority-unknown");
+  const resource = fieldOf(key, fields["resource"], RESOURCES, "resource-missing", "resource-unknown");
+  if (name.ok && authority.ok && resource.ok) {
+    return ok(scopeOf(name.value, { authority: authority.value, resource: resource.value }));
   }
-  const malformed: readonly EntryFault[] = wellFormed ? [] : [{ kind: "scope-malformed", capability: name }];
+  const malformed: readonly EntryFault[] = name.ok ? [] : [{ kind: "scope-malformed", capability: key }];
   return err([...malformed, ...[authority, resource].flatMap((field) => (field.ok ? [] : [field.error]))]);
 };
 
@@ -193,6 +219,35 @@ export const resourceOf = (scope: CapabilityScope): CapabilityResource => scope.
 /** The capability a run admits for a scope: its name and resource, never its mode. */
 export const admittedCapabilityOf = (scope: CapabilityScope): AdmittedCapability =>
   ({ name: scope.name, resource: resourceOf(scope) }) as AdmittedCapability;
+
+// ── Assigned scopes against the catalog ──────────────────────────────────────
+
+/**
+ * AGENT_CLIENT_SCOPES as the host config parsed it: each agent client's
+ * assigned names, keyed by the agent's client id (never a DAG id), every name
+ * a `CapabilityName`.
+ */
+export type AssignedScopes = Readonly<Record<AgentClientId, readonly CapabilityName[]>>;
+
+/** One AGENT_CLIENT_SCOPES assignment: an agent client and one scope it is assigned, a name in the key grammar. */
+export type ScopeAssignment = { readonly agent: AgentClientId; readonly scope: CapabilityName };
+
+/**
+ * Every assignment naming a scope the catalog does not define, in assignment
+ * order. It takes AGENT_CLIENT_SCOPES as the host config parsed it, every key
+ * an `AgentClientId` and every name a `CapabilityName`, so only membership is
+ * asked here. Such an assignment grants nothing: a DAG requiring the scope is
+ * refused at run start. The run-authority wiring warns once at boot naming
+ * each one.
+ */
+export const uncataloguedAssignmentsOf = (
+  assigned: AssignedScopes,
+  catalog: CapabilityCatalog,
+): readonly ScopeAssignment[] =>
+  // Object.entries widens a key to string; every key of AssignedScopes is an AgentClientId.
+  (Object.entries(assigned) as [AgentClientId, readonly CapabilityName[]][]).flatMap(([agent, scopes]) =>
+    scopes.filter((scope) => !catalog.has(scope)).map((scope) => ({ agent, scope })),
+  );
 
 // ── The brokered-namespace rule ──────────────────────────────────────────────
 

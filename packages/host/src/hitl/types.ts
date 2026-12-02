@@ -6,32 +6,24 @@
  * worker is freed; an approval (e.g. a Teams card action) re-enqueues the run to
  * resume from the durably-persisted checkpoint.
  *
- * These types are the host-side shape of "a parked-or-progressing run": its
- * lifecycle status, the persisted record, and the notification a reviewer sees.
+ * These types are the host-side shape of "a parked-or-progressing run": the
+ * persisted record and the notification a reviewer sees. Its lifecycle status
+ * is LC-2's, in `run-status.ts`.
  */
 
-import { isDeepStrictEqual } from "node:util";
 import { ok, err } from "@fuguejs/framework";
-import type { DagId, RunId, NodeId, FrameworkError, NonEmptyString, Result } from "@fuguejs/framework";
-import type { Team } from "../domain/auth.js";
-
-/**
- * The serializable projection of an `AuthIdentity` persisted on a run. The live
- * `user` identity carries a `canRunDag` CLOSURE (the authorization policy) that
- * cannot survive JSON — and the worker never authorizes (a run is authorized
- * once, at submission/approval, at the HTTP boundary). So we persist only the
- * execution-relevant fields; the worker reconstructs the `AuthIdentity` it needs
- * to derive the run `origin` (which uses `sub`/`kind`, never `canRunDag`).
- *
- * `team` is a plain `string`, NOT the branded `Team`: the brand is deliberately
- * ERASED at this JSON persistence boundary and RESTORED via `markTeam` on the way
- * back (`identity.ts` `toExecIdentity`). Do not "fix" it to `Team` — the brand is
- * a phantom property that cannot round-trip through JSON.
- */
-export type PersistedIdentity =
-  | { readonly kind: "admin" }
-  | { readonly kind: "team"; readonly team: string; readonly label: string }
-  | { readonly kind: "user"; readonly sub: string; readonly azp: string };
+import type { DagId, RunId, NodeId, NonEmptyString, Result, HumanAction } from "@fuguejs/framework";
+import type { AuthIdentity, Team, TeamsApprover } from "../domain/auth.js";
+import type {
+  EntraObjectId,
+  EntraPrincipal,
+  EpochMs,
+  ExecutesAs,
+  RealmSubject,
+  RunAuthority,
+} from "../domain/run-authority-contract.js";
+import type { AwaitingReauthorizationStatus, ReauthorizationView } from "../domain/delegated-custody-contract.js";
+import type { RunStatus } from "./run-status.js";
 
 /** A non-negative safe-integer epoch-millisecond timestamp. */
 declare const runTimestampMsBrand: unique symbol;
@@ -44,55 +36,13 @@ export const tryRunTimestampMs = (value: unknown): Result<RunTimestampMs, string
     : err("expected a non-negative safe integer");
 
 /**
- * A run's lifecycle status (an ADT — illegal combinations are unrepresentable).
- * `suspended` carries the gate the run is parked at so a status poll / Teams
- * card can render the prompt; `completed`/`failed` carry the settled result.
- *
- * Note: unlike `DagPhase.suspended` / `RunExecOutcome.suspended`, `suspended`
- * here deliberately does NOT carry the `output` under review — a generic status
- * poll must not re-expose it. The output reaches a reviewer once, via the
- * `ReviewNotification` the notifier delivers when the run first parks.
- */
-export type RunStatus =
-  | { readonly kind: "queued" }
-  | { readonly kind: "running" }
-  | { readonly kind: "suspended"; readonly nodeId: NodeId; readonly prompt: NonEmptyString }
-  | { readonly kind: "completed"; readonly output: unknown }
-  | { readonly kind: "failed"; readonly error: FrameworkError };
-
-/** Lifecycle commands accepted after durable creation; `queued` is create-only. */
-export type RunStatusUpdate = Exclude<RunStatus, { readonly kind: "queued" }>;
-
-/**
- * Parse a requested lifecycle update against the current durable state.
- * A queued or suspended run must enter through the lease-fenced `running`
- * state before it may park or settle. Re-entering `running` is idempotent for a
- * retried worker slice. Terminal writes are idempotent only when byte-for-byte
- * equal; resurrection and terminal rewrites are rejected.
- */
-export const transitionRunStatus = (
-  current: RunStatus,
-  next: RunStatusUpdate,
-): Result<RunStatusUpdate, string> => {
-  if (current.kind === "completed" || current.kind === "failed") {
-    return isDeepStrictEqual(current, next)
-      ? ok(next)
-      : err(`cannot transition terminal '${current.kind}' run to '${next.kind}'`);
-  }
-  const valid = current.kind === "running"
-    || (current.kind === "queued" && next.kind === "running")
-    || (current.kind === "suspended" && next.kind === "running");
-  return valid
-    ? ok(next)
-    : err(`cannot transition '${current.kind}' run directly to '${next.kind}'`);
-};
-
-/**
  * The durable record of a run. `checkpoint` is the framework's serialized
  * `{state, context}` envelope (via `toJson`) — the single source of truth for
- * resume, independent of any queue backend's job retention. `identity` is
- * persisted so a worker resuming the run on a fresh process can rebuild the
- * NodeContext and `origin` exactly as the initiating request would have.
+ * resume, independent of any queue backend's job retention. `authority` is the
+ * bare `RunAuthority` admission (and, for a delegated run, establishment)
+ * decided at run start (AD-9, IN-6): every slice runs under it, bound to the
+ * record's own `runId` where it is used (`boundAuthorityOf`), and checked
+ * against the host as it is now before any node runs (AD-12).
  */
 export interface RunRecord {
   readonly runId: RunId;
@@ -100,28 +50,181 @@ export interface RunRecord {
   /** Immutable resource owner captured from the registered DAG at acceptance. */
   readonly ownerTeam: Team;
   readonly input: unknown;
-  readonly identity: PersistedIdentity;
+  readonly authority: RunAuthority;
   readonly status: RunStatus;
   /** Serialized `{state, context}` checkpoint (framework `toJson`). */
   readonly checkpoint: string;
+  /**
+   * Every decision the run has consumed past a gate, in order (FR-028, AD-9):
+   * written with the checkpoint, in the one lease-fenced checkpoint envelope.
+   */
+  readonly approvals: readonly ApprovalRecord[];
   readonly createdAtMs: RunTimestampMs;
   readonly updatedAtMs: RunTimestampMs;
 }
 
-/** Lifecycle/auth projection that remains readable without execution checkpoint bytes. */
-export type RunMetadata = Omit<RunRecord, "checkpoint">;
+/** Lifecycle/auth projection that remains readable without execution checkpoint bytes or approvals. */
+export type RunMetadata = Omit<RunRecord, "checkpoint" | "approvals">;
 
-/** The only lifecycle state accepted by `RunStorePort.create`. */
-export type QueuedRunRecord = Omit<RunRecord, "status"> & {
+/** The only lifecycle state accepted by `RunStorePort.create`: a fresh run, which has consumed no decision. */
+export type QueuedRunRecord = Omit<RunRecord, "status" | "approvals"> & {
   readonly status: Extract<RunStatus, { readonly kind: "queued" }>;
+};
+
+/**
+ * What the checkpoint key holds (FR-028): the framework checkpoint and the
+ * run's approvals, written together by one lease-fenced write, so an approval
+ * is recorded exactly when the checkpoint past its gate is.
+ */
+export interface CheckpointEnvelope {
+  readonly checkpoint: string;
+  readonly approvals: readonly ApprovalRecord[];
+}
+
+// ── Approvals (AD-9, FR-028, CT-5) ───────────────────────────────────────────
+
+declare const teamsActivityIdBrand: unique symbol;
+/** The Bot Framework activity id of a Teams card click: a redelivery carries the same one. */
+export type TeamsActivityId = string & { readonly [teamsActivityIdBrand]: "TeamsActivityId" };
+
+/** The one parser of a Teams activity id: a non-empty string. */
+export const parseTeamsActivityId = (raw: unknown): Result<TeamsActivityId, "teams-activity-id-invalid"> =>
+  typeof raw === "string" && raw.length > 0 ? ok(raw as TeamsActivityId) : err("teams-activity-id-invalid");
+
+/**
+ * Who decided a gate. Each variant carries only what its channel verified: a
+ * realm user its realm subject and Entra principal, a team credential its
+ * team, the admin nothing, a Teams clicker its Entra object id.
+ */
+export type ApproverRef =
+  | { readonly kind: "realm-user"; readonly realmSub: RealmSubject; readonly entra: EntraPrincipal }
+  | { readonly kind: "team"; readonly team: Team }
+  | { readonly kind: "admin" }
+  | { readonly kind: "teams-user"; readonly aadObjectId: EntraObjectId };
+
+/** An approver on the HTTP approve route: never a Teams clicker. */
+export type HttpApproverRef = Exclude<ApproverRef, { readonly kind: "teams-user" }>;
+/** An approver on the Teams card: only a Teams clicker. */
+export type TeamsApproverRef = Extract<ApproverRef, { readonly kind: "teams-user" }>;
+/** An attempt no approver could be derived for (a click without an object id): only ever refused. */
+export type UnknownApprover = { readonly kind: "unknown" };
+
+/** The channel a decision came in on, tied to the approver it can carry; a Teams click also carries its activity id. */
+export type ApprovalChannel =
+  | { readonly channel: "http"; readonly approver: HttpApproverRef }
+  | { readonly channel: "teams"; readonly approver: TeamsApproverRef; readonly teamsActivityId: TeamsActivityId };
+
+/**
+ * A gate's one decision, written whole by one conditional create (SET NX
+ * guarded on the gate's pending marker, in one optimistic transaction); the
+ * persisted-decision parser refuses any other shape.
+ */
+export type HitlDecision = ApprovalChannel & { readonly action: HumanAction; readonly decidedAtMs: EpochMs };
+
+/**
+ * The gate an attempt decides: the run's current one (the HTTP route, which
+ * names none), or the one the card was issued for (a Teams click).
+ */
+export type DecisionGate = { readonly kind: "current" } | { readonly kind: "card"; readonly nodeId: NodeId };
+
+/** What a decide attempt carries: the gate, the action, and the channel with its approver. */
+export type DecideAttemptFields = { readonly kind: "decide"; readonly gate: DecisionGate; readonly action: HumanAction } & ApprovalChannel;
+
+declare const decideAttemptBrand: unique symbol;
+/**
+ * An authorized attempt to decide a gate; the service stamps its decision
+ * time. Branded: only `approvalAttemptOf` issues one, after `authorizeApproval`
+ * admitted its caller, so no unauthorized attempt can reach `resolvePending`.
+ */
+export type DecideAttempt = DecideAttemptFields & { readonly [decideAttemptBrand]: "DecideAttempt" };
+
+/**
+ * The channel of a refused attempt: an HTTP caller always names its approver;
+ * a Teams click may name none (no object id), and then is only ever refused.
+ */
+export type RefusedChannel =
+  | { readonly channel: "http"; readonly approver: HttpApproverRef }
+  | { readonly channel: "teams"; readonly approver: TeamsApproverRef | UnknownApprover; readonly teamsActivityId: TeamsActivityId };
+
+/** An attempt `authorizeApproval` refused, or one no approver could be derived for: audited, the store untouched. */
+export type UnauthorizedAttempt = { readonly kind: "unauthorized" } & RefusedChannel;
+
+/** An attempt as the service classified it against the run's owning team (`approvalAttemptOf`). */
+export type ApprovalAttempt = DecideAttempt | UnauthorizedAttempt;
+
+/**
+ * A Teams card clicker as the bot verified them: the approver the
+ * approver-team map resolved their object id to, an object id the map holds
+ * no approver for, or a click carrying no object id at all.
+ */
+export type TeamsClicker =
+  | TeamsApprover
+  | { readonly kind: "unmapped"; readonly aadObjectId: EntraObjectId }
+  | UnknownApprover;
+
+/**
+ * What a channel hands the service (FR-028): the gate and action, and who is
+ * asking as the channel verified them, not yet authorized. The service
+ * authorizes it against the one run view it loads (`approvalAttemptOf`), so
+ * no caller decides an attempt is unauthorized.
+ */
+export type ApprovalRequest = { readonly gate: DecisionGate; readonly action: HumanAction } & (
+  | { readonly channel: "http"; readonly identity: AuthIdentity }
+  | { readonly channel: "teams"; readonly clicker: TeamsClicker; readonly teamsActivityId: TeamsActivityId }
+);
+
+/**
+ * What one attempt came to: `accepted` (its write won), `duplicate` (the same
+ * click again), `not-pending` (no open gate, an unknown run, or a later
+ * approver), `unauthorized` (refused before any write).
+ */
+export type DecisionAttemptOutcome = "accepted" | "duplicate" | "not-pending" | "unauthorized";
+
+/** The decision store's answer to a decision's one conditional create. */
+export type ResolvePendingResult =
+  | { readonly kind: "accepted" }
+  | { readonly kind: "already-resolved"; readonly stored: HitlDecision }
+  | { readonly kind: "not-pending" };
+
+/** A consumed decision as the run record keeps it: who decided which gate, how, and when. */
+export type ApprovalRecord = ApprovalChannel & {
+  readonly nodeId: NodeId;
+  readonly action: HumanAction["kind"];
+  readonly decidedAtMs: EpochMs;
+};
+
+/** The principal a run acts as: `executesAsOf`'s result, computed once per view by the service's `runViewOf`. */
+export type ActingPrincipal = ExecutesAs | { readonly kind: "unbrokered" };
+
+declare const runViewBrand: unique symbol;
+/**
+ * A run as the service shows it: its record and the principal it acts as
+ * (AD-9), and, for a run parked awaiting re-authorization, the awaiting view
+ * `GET /runs/:runId` shows: what to present and until when (AD-13, AS-034).
+ * `until` is the run deadline, open or closed; a parked record with no
+ * delegated authority has no run deadline, so its view is closed and its
+ * `until` is the record's `updatedAtMs`. A union over `record.status`, so the
+ * node and reason live once, in the status; the awaiting arm adds only the
+ * view.
+ * Branded: only the service's `runViewOf` issues one, so its `executesAs` is
+ * always `executesAsOf(record.authority)` and its view the owner's.
+ */
+export type RunView = (
+  | Readonly<{ executesAs: ActingPrincipal; record: RunMetadata & { readonly status: Exclude<RunStatus, AwaitingReauthorizationStatus> } }>
+  | Readonly<{ executesAs: ActingPrincipal; record: RunMetadata & { readonly status: AwaitingReauthorizationStatus }; reauthorization: ReauthorizationView }>
+) & {
+  readonly [runViewBrand]: "RunView";
 };
 
 /**
  * What a reviewer is shown when a run parks at a human gate. The notifier
  * adapter (Teams webhook / Bot Framework / …) turns this into a message; the
- * `runId`/`nodeId` are what an approval posts back to resume the run.
+ * `runId`/`nodeId` are what an approval posts back to resume the run. Its
+ * `kind` is optional so the review hook's notification needs no tag; a
+ * `RunNotification` without the re-authorization tag is a review.
  */
 export interface ReviewNotification {
+  readonly kind?: "review";
   readonly runId: RunId;
   readonly dagId: DagId;
   /** Immutable run owner; notification routing must never re-resolve live registry ownership. */
@@ -129,4 +232,24 @@ export interface ReviewNotification {
   readonly nodeId: NodeId;
   readonly prompt: NonEmptyString;
   readonly output: unknown;
+  /** The principal the run acts as, from the run's view: what the approver is authorizing (AD-9). */
+  readonly executesAs: ActingPrincipal;
 }
+
+/**
+ * The owner team's notice that a run parked awaiting its initiator's
+ * re-authorization (AD-13, FR-017): the parked status and the open view from
+ * the run's `RunView`, what to present and until when. Sent only while the
+ * window is open; no credential material is representable.
+ */
+export type ReauthorizationNotice = {
+  readonly kind: "reauthorization-required";
+  readonly runId: RunId;
+  readonly dagId: DagId;
+  readonly ownerTeam: Team;
+  readonly status: AwaitingReauthorizationStatus;
+  readonly view: Extract<ReauthorizationView, { readonly window: "open" }>;
+};
+
+/** Everything the notifier port delivers to a run's owner team: a review request, or a re-authorization notice. */
+export type RunNotification = ReviewNotification | ReauthorizationNotice;

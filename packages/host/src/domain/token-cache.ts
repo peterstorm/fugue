@@ -1,8 +1,8 @@
 /**
  * Token Cache — pure, time-injected freshness logic for minted downstream
  * tokens, mandated by FR-207. Its stateful shell is `adapters/token-cell.ts`,
- * which the Keycloak-backed broker (`adapters/keycloak-broker.ts`, selected at
- * boot when `REALM_JWT_ISSUER` is set) instantiates once per egress. This
+ * which the capability authority (`adapters/capability-authority.ts`)
+ * instantiates once per egress. This
  * module decides WHETHER a cached token may be reused and HOW its lookup key is
  * built, with zero I/O and zero ambient clock — `now` is always injected so the
  * decision is a deterministic function of its inputs (Constraint: functional
@@ -39,21 +39,10 @@ import type { EntraObjectId } from "./run-authority-contract.js";
  * compose alike, even when a part carries a separator-like character
  * (`msgraph:mail.send`, a configured host with U+001F in it) or is empty.
  * This is the ONLY place the encoding (and its injectivity argument) lives:
- * `cacheKey` and `cacheKeyOf` below both go through here.
+ * `cacheKeyOf` below goes through here.
  */
 export const compositeKey = (...parts: readonly string[]): string =>
   parts.map((part) => `${part.length}:${part}`).join("");
-
-/**
- * Deterministic composite cache key for one (identity, audience, scope) triple.
- *
- * The triple is exactly the SC-008 mint-deduplication unit: two invocations
- * that share identity + audience + scope must hit the SAME cache entry so the
- * second reuses the first's token. Order is fixed and `compositeKey` is
- * injective, so distinct triples never produce the same key.
- */
-export const cacheKey = (identity: string, audience: string, scope: string): string =>
-  compositeKey(identity, audience, scope);
 
 /**
  * The isolation unit of one cached downstream credential (FR-014): the agent's

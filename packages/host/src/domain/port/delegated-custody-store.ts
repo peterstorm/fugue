@@ -15,7 +15,7 @@
  *     bytes read with the binding they were read under (IN-17);
  *   - the two writes, as the store primitives take them: establishment (SET NX
  *     with a whole-second TTL) and revocation (set-if-value on the bytes read,
- *     expiring at the binding's expiry).
+ *     with a whole-millisecond TTL that ends at or before the binding's expiry).
  *
  * Pure: no I/O, no clock. Each store performs the write atomically itself.
  */
@@ -33,7 +33,7 @@ import type {
   HeldRead,
 } from "../delegated-custody-contract.js";
 import { internalInvariantViolated, type HostError } from "../host-error.js";
-import type { EpochMs } from "../run-authority-contract.js";
+import type { Brand, EpochMs } from "../run-authority-contract.js";
 import type { TenantId } from "../tenant-id.js";
 
 export const custodyKeyOf = (tenant: TenantId, runId: RunId): string => `fugue:${tenant}:authority:custody:${runId}`;
@@ -103,28 +103,37 @@ export const establishmentOf = (tenant: TenantId, held: HeldFor, nowMs: EpochMs)
     : ok({ key: custodyKeyOf(tenant, binding.runId), value: encodeCustody(held), expiresInSec });
 };
 
-/** Revocation's set-if-value: the revoked marker in place of exactly the bytes read, expiring at the binding's expiry. */
+/** The revoked marker's TTL: a whole number of milliseconds, at least 1, as Redis's PX takes it. Built only by revocationOf. */
+type RevocationTtlMs = Brand<number, "RevocationTtlMs">;
+
+/** Revocation's set-if-value: the revoked marker in place of exactly the bytes read, expiring by the binding's expiry. */
 export type CustodyRevocation = {
   readonly key: string;
   readonly expected: string;
   readonly value: string;
-  readonly expiresInMs: number;
+  readonly expiresInMs: RevocationTtlMs;
 };
 
 /**
  * What `revoke(read, nowMs)` writes, key and expiry from the read's own
- * binding. Once the binding expiry has passed, the record read cannot still be
- * live (its TTL never outlives the binding), so there is nothing current to
- * revoke.
+ * binding. The one revoke expiry rule every store shares: the time left to the
+ * binding expiry, floored to whole milliseconds (an expiry may fall between
+ * them, a JWT NumericDate's), so the marker never outlives the binding. Under
+ * one whole millisecond left is not-current, nothing written: the record read
+ * has expired by then or is in its last millisecond (its whole-second TTL never
+ * outlives the binding), and a redeem reads not-current as it reads revoked.
+ * A remainder that is not a finite whole number of at least 1 (a NaN or an
+ * infinity forged past epochMsOf) fails closed the same way: no marker that
+ * never expires, no TTL Redis would refuse.
  */
 export const revocationOf = (tenant: TenantId, read: HeldRead, nowMs: EpochMs): Result<CustodyRevocation, "not-current"> => {
-  const expiresInMs = read.binding.expiresAtMs - nowMs;
-  return expiresInMs <= 0
+  const expiresInMs = Math.floor(read.binding.expiresAtMs - nowMs);
+  return !(Number.isFinite(expiresInMs) && expiresInMs >= 1)
     ? err("not-current")
     : ok({
         key: custodyKeyOf(tenant, read.binding.runId),
         expected: read.version.raw,
         value: encodeCustody({ kind: "revoked", reason: "refused" }),
-        expiresInMs,
+        expiresInMs: expiresInMs as RevocationTtlMs,
       });
 };

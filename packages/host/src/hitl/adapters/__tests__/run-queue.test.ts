@@ -66,6 +66,12 @@ const fakeRedis = (preset: Record<string, string> = {}) => {
     async sAdd() { return ok(1); },
     async sRem() { return ok(1); },
     async sMembers() { return ok([]); },
+    // The queue never commits a re-authorization; the capability is present because composition requires it.
+    async setAllIfValues(guards, writes) {
+      const current = guards.every(({ key, expectedValue }) => m.get(key) === expectedValue);
+      if (current) writes.forEach(({ key, value }) => m.set(key, value));
+      return ok(current);
+    },
   };
   return { redis, calls, m };
 };
@@ -418,6 +424,8 @@ describe("createRunQueue — single-flight lock", () => {
     const incomplete: RedisPort = { ...complete, compareAndExpire: undefined };
 
     expect(() => requireHitlRedisPort(incomplete)).toThrow("compareAndExpire");
+    // The re-authorization commit's all-or-nothing write is a HITL capability too.
+    expect(() => requireHitlRedisPort({ ...complete, setAllIfValues: undefined })).toThrow("setAllIfValues");
     const narrowed = requireHitlRedisPort(complete);
     // @ts-expect-error — tenant-scoped HITL code cannot enumerate Redis keys.
     void narrowed.scan;

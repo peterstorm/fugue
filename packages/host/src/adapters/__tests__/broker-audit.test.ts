@@ -13,13 +13,9 @@
 
 import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
-import { runId as makeRunId, nodeId as makeNodeId, ok } from "@fuguejs/framework";
-import type { Capability, Invocation, Tracer } from "@fuguejs/framework";
+import { runId as makeRunId, nodeId as makeNodeId } from "@fuguejs/framework";
+import type { Tracer } from "@fuguejs/framework";
 import type { LogPort } from "../../ports.js";
-import { createKeycloakBroker } from "../keycloak-broker.js";
-import type { KeycloakTokenEndpoint } from "../keycloak-token-endpoint.js";
-import type { EntraWifExchange } from "../entra-wif.js";
-import type { GraphHttp } from "../graph-capability.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import type { EntraIdentityRef, GatedCapability } from "../../domain/capability-authority-contract.js";
 import { admittedCapabilityOf, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
@@ -330,81 +326,6 @@ describe("brokerAuditPayload — Entra federation path (FR-021)", () => {
     const legacyWithToken = { ...userFields, token: SECRET };
     const legacy: ClientCredentialsAuditFields = legacyWithToken;
     expect(JSON.stringify(brokerAuditPayload(legacy, { result: "mint", acquisition: "minted" }))).not.toContain(SECRET);
-  });
-});
-
-// ── The legacy broker's call (keycloak-broker.ts) ────────────────────────────
-
-/** The legacy broker over fakes at its egress edges: every mint succeeds, Graph accepts. */
-const legacyBroker = (assigned: ReadonlySet<string>, logger: LogPort) => {
-  const endpoint: KeycloakTokenEndpoint = {
-    mintClientCredentials: async () => ok({ accessToken: "sa-token", expiresInSec: 3600 }),
-  };
-  const entraWif: EntraWifExchange = {
-    exchange: async () => ok({ accessToken: "app-only-token", expiresInSec: 3600 }),
-  };
-  const graphHttp: GraphHttp = { request: async () => ({ status: 202, json: {} }) };
-  return createKeycloakBroker({
-    endpoint,
-    entraWif,
-    graphHttp,
-    assignedScopes: () => assigned,
-    tracer: { withSpan: async (_n, _t, fn) => fn() },
-    logger,
-    now: () => 0,
-  });
-};
-
-const legacyInvocation = (origin: Invocation["origin"]): Invocation => ({
-  origin,
-  runId,
-  dagId: "dag-x" as Invocation["dagId"],
-  nodeId,
-});
-
-describe("the legacy broker's audit call — client-credentials path records", () => {
-  it("a user-origin mint audits exactly one client_credentials record with the initiator's sub, and hands the narrowed handle", async () => {
-    const { logger, logs } = collectLogs();
-    const broker = legacyBroker(new Set(["msgraph:mail.send"]), logger);
-
-    const minted = await broker.mintFor(
-      legacyInvocation({ kind: "user", sub: "user-abc", agentClientId: "fugue-agent-mail" }),
-      ["msgraph:mail.send" as Capability],
-    );
-
-    expect(minted.ok).toBe(true);
-    if (!minted.ok) throw new Error("expected a handle");
-    const entry = (minted.value as Record<string, { readonly client: Record<string, unknown> } | undefined>)["msgraph:mail.send"];
-    expect(typeof entry?.client.sendMail).toBe("function");
-    expect(logs.map((l) => l.data)).toEqual([
-      brokerAuditPayload(
-        { path: "client_credentials", sub: "user-abc", azp: "fugue-agent-mail", runId, nodeId, scope: "msgraph:mail.send" },
-        { result: "mint", acquisition: "minted" },
-      ),
-    ]);
-  });
-
-  it("an agent-origin refusal audits exactly one client_credentials refusal record with no sub", async () => {
-    const { logger, logs } = collectLogs();
-    const broker = legacyBroker(new Set(), logger);
-
-    const refused = await broker.mintFor(legacyInvocation({ kind: "agent", agentClientId: "fugue-agent-mail" }), [
-      "msgraph:mail.send" as Capability,
-    ]);
-
-    expect(refused.ok).toBe(false);
-    expect(logs.map((l) => l.data)).toEqual([
-      brokerAuditPayload(
-        { path: "client_credentials", azp: "fugue-agent-mail", runId, nodeId, scope: "msgraph:mail.send" },
-        { result: "refusal", reason: "scope-not-assigned" },
-      ),
-    ]);
-  });
-
-  it("provides exactly the catalog keys a narrowed handle serves", () => {
-    const broker = legacyBroker(new Set(), collectLogs().logger);
-    expect(broker.provides?.("msgraph:mail.send" as Capability)).toBe(true);
-    expect(broker.provides?.("http" as Capability)).toBe(false);
   });
 });
 

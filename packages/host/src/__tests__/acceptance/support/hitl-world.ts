@@ -537,9 +537,15 @@ const signEntraUserToken = async (
   return token;
 };
 
-/** The initiator's Entra user token for a delegated run: bound to the realm user, carrying the delegated scope. */
+/**
+ * The initiator's delegated presentation for a delegated run: the
+ * `X-Fugue-Delegated-Authorization` header value `Bearer <jwt>` (FR-036,
+ * AD-7), over an Entra user token bound to the realm user and carrying the
+ * delegated scope. Its consumer hands it to `startRun` verbatim, which sends
+ * it as that header, exactly as a delegated-continuation caller does.
+ */
 export const initiatorEntraToken = async (deployment: IdentityDeployment, ledger: CredentialLedger): Promise<string> =>
-  signEntraUserToken((await hitlSigners()).entra, deployment, ledger, "entra-user-token");
+  `Bearer ${await signEntraUserToken((await hitlSigners()).entra, deployment, ledger, "entra-user-token")}`;
 
 /** A realm user token for `user`, its jti the `kind` sentinel, recorded in the ledger. */
 const realmUserTokens = (deployment: IdentityDeployment, ledger: CredentialLedger, signer: JwtSigner) =>

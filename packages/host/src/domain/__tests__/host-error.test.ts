@@ -624,3 +624,29 @@ describe("run-authority-refused (CT-1)", () => {
     );
   });
 });
+
+// ── run-not-awaiting-reauthorization (AD-13, FR-027) ─────────────────────────
+
+describe("run-not-awaiting-reauthorization (FR-027)", () => {
+  const notAwaiting = { kind: "run-not-awaiting-reauthorization", runId: "run-9" as never } as const satisfies HostError;
+
+  test("FR-027: a presentation for a run not awaiting re-authorization is a 409 conflict with no Retry-After", () => {
+    expect(HOST_ERROR_KINDS).toMatchObject({ "run-not-awaiting-reauthorization": true });
+    expect(httpStatusFor(notAwaiting)).toBe(409);
+    expect(retryAfterSecondsFor(notAwaiting)).toBeUndefined();
+  });
+
+  test("FR-027: its line names the run and the state it is not in, and it is disclosed client-safe", () => {
+    expect(formatHostError(notAwaiting)).toBe("run 'run-9' is not awaiting re-authorization");
+    expect(discloseHostError(notAwaiting)).toEqual({ kind: "client-safe", status: 409, message: "run 'run-9' is not awaiting re-authorization" });
+    expect(SERVER_STATUS_DISCLOSURE["run-not-awaiting-reauthorization"]).toBe("redacted");
+  });
+
+  test("is recognised at the throwing seam as a fresh, deeply frozen snapshot; a malformed run id is refused", () => {
+    const parsed = parseHostError({ ...notAwaiting });
+    expect(parsed).toEqual(notAwaiting);
+    expect(Object.isFrozen(parsed)).toBe(true);
+    expect(parseHostError({ kind: "run-not-awaiting-reauthorization", runId: "bad id" })).toBeUndefined();
+    expect(parseHostError({ kind: "run-not-awaiting-reauthorization" })).toBeUndefined();
+  });
+});

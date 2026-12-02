@@ -2,9 +2,9 @@
  * Token Cell — a single-flight, freshness-cached cell of minted tokens, the
  * stateful shell over the pure `domain/token-cache.ts`.
  *
- * One cell holds one egress's tokens (the Keycloak broker keeps two: the SA
- * token and the Entra app-only token). `obtain(key, acquire)` is the whole
- * interface:
+ * One cell holds one acquisition path's tokens (the capability authority keeps
+ * one per authority mode: an app cell for the host's lifetime, a delegated
+ * cell per run). `obtain(key, acquire)` is the whole interface:
  *   - a FRESH cached token for `key` is reused (`cache-reuse`), no `acquire`;
  *   - else, when an acquisition for `key` is already in flight, the caller
  *     joins it and reports the shared token as `cache-reuse` (it did not
@@ -51,7 +51,7 @@ import {
 export type FreshToken<W> = {
   readonly token: string;
   readonly expiresInSec: number;
-  /** Caller-defined evidence of how the token was minted (the broker's `via` strategy). */
+  /** Caller-defined evidence of how the token was minted (e.g. the authority mode the capability authority mints under). */
   readonly witness: W;
 };
 

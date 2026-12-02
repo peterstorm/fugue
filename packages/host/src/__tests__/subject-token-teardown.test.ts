@@ -1,116 +1,216 @@
 /**
- * Subject-token teardown wiring (NFR-014) and token-confinement regressions
- * (FR-032 / NFR-011).
+ * FR-004: the inbound user bearer is never retained, registered or bound for a
+ * run.
  *
- * The host binds a user run's verified `subject_token` into the host-side
- * `SubjectTokenRegistry` at run start and MUST release it at teardown so the raw
- * token does not outlive its run in memory. The release lives in a `finally` in
- * `executeDag` (host.ts), extracted as the exported `withSubjectTokenRelease`
- * seam so the release-on-BOTH-paths invariant is provable against the REAL
- * registry (no fake, no copy of the finally that could drift).
+ * These rows drive the real entry points a user-origin sync run passes through:
  *
- * Pins:
- *   - success path: a bound token is released after the run resolves.
- *   - throw path: a bound token is STILL released when the run throws (finally).
- *   - the framework `InvocationOrigin` and `ScopedCapabilityHandle` carry NO
- *     subject-token field — a future edit adding a token slot to either is caught.
+ *   - `authenticateIdentity` (the supervisor's bearer authentication) builds a
+ *     user identity that carries the initiator `sub` and `azp`, never the bearer
+ *   - `planRunAuthority` plans that identity's app-only run as `user-app`: the
+ *     initiator `sub` rides along as attribution only
+ *   - the run-authority lifecycle's sync bracket hands the run one minting
+ *     handle under `originOf` that authority; `createRunContextFactory` builds
+ *     the context under it, and `createDagExecutor` mints every node through
+ *     it, nothing the broker is handed holding the bearer
+ *
+ * The framework seams stay token-free too: `InvocationOrigin` and
+ * `ScopedCapabilityHandle` have no slot a bearer could ride in.
  */
 
-import { describe, it, expect } from "bun:test";
-import { runId as makeRunId } from "@fuguejs/framework";
-import type { InvocationOrigin, ScopedCapabilityHandle } from "@fuguejs/framework";
-import { createSubjectTokenRegistry } from "../adapters/subject-token-registry.js";
-import { markSubjectToken } from "../domain/auth.js";
-import { withSubjectTokenRelease } from "../host.js";
+import { describe, expect, it } from "bun:test";
+import { z } from "zod";
+import { DAG_INPUT, createFetchNode, dagId, defineDag, ok, runId } from "@fuguejs/framework";
+import type { CapabilityBroker, Invocation, InvocationOrigin, ScopedCapabilityHandle } from "@fuguejs/framework";
+import { createInMemoryTokenStore } from "../adapters/token-store.js";
+import { createRunAuthorityLifecycle } from "../adapters/run-authority-lifecycle.js";
+import { createDagExecutor, createRunContextFactory } from "../adapters/run-composition.js";
+import { agentClientIdForDag, canonicalTeam, markSignatureVerified } from "../domain/auth.js";
+import type { AgentClientId, AuthIdentity, RealmJwtClaims } from "../domain/auth.js";
+import { parseCapabilityCatalog } from "../domain/capability-catalog.js";
+import { durationOfSeconds, epochMsOf } from "../domain/duration.js";
+import { originOf, planRunAuthority, requirementsOf } from "../domain/run-authority.js";
+import type { AdmittedRun, BrokeringNow, EntraLeg, RunAuthority } from "../domain/run-authority-contract.js";
+import { authenticateIdentity } from "../http/authenticate-identity.js";
+import { fakeRedis, makeConfig } from "./fixtures/host-boot-fakes.js";
+import { mappedHostInfra, mappedTestTenant, registeredMapDag } from "./fixtures/mapped-host.js";
 
-describe("withSubjectTokenRelease — teardown releases the run's subject token (NFR-014)", () => {
-  it("releases the bound token after a user run completes successfully", async () => {
-    // Real registry + the real teardown seam executeDag uses (no fake of either).
-    const registry = createSubjectTokenRegistry();
-    const rid = makeRunId("run-success");
-    registry.bind(rid, markSubjectToken("verified.user.jwt"));
-    expect(registry.resolve(rid)).toBeDefined();
+/** A JWT-shaped bearer: three base64url segments. The fake verifier decides, never real crypto. */
+const BEARER = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyLWZyMDA0In0.ZnIwMDQtc2lnbmF0dXJl";
+const ISSUER = "https://kc.example.com/realms/fugue-platform";
+const AUDIENCE = "fugue-host";
+const NOW_SECONDS = 1_700_000_000;
+const DAG_ID = "fr004-dag";
+const AGENT_CLIENT = "fugue-agent-fr004";
+/** The realm's Entra principal claims: the user's object and tenant GUIDs, never a token. */
+const ENTRA_OID = "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
+const ENTRA_TID = "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9";
 
-    const result = await withSubjectTokenRelease(registry, rid, async () => "ok" as const);
+const claims: RealmJwtClaims = {
+  iss: ISSUER,
+  aud: AUDIENCE,
+  exp: NOW_SECONDS + 300,
+  sub: "user-fr004",
+  azp: "fugue-frontend",
+  teams: [canonicalTeam("fr004-team")],
+  entra_oid: ENTRA_OID,
+  entra_tid: ENTRA_TID,
+};
 
-    expect(result).toBe("ok");
-    // The token must NOT outlive the run.
-    expect(registry.resolve(rid)).toBeUndefined();
-  });
+const authenticatedUser = async (): Promise<AuthIdentity> => {
+  const identity = await authenticateIdentity(
+    {
+      adminToken: "admin-token-long-enough-for-fr004",
+      tokenStore: createInMemoryTokenStore([]),
+      realmJwt: {
+        verify: async () => ok(markSignatureVerified(claims)),
+        expectedIss: ISSUER,
+        expectedAud: AUDIENCE,
+        authorizeUserRun: () => true,
+      },
+      now: () => NOW_SECONDS,
+    },
+    `Bearer ${BEARER}`,
+  );
+  if (!identity.ok) throw new Error(`authentication failed: ${JSON.stringify(identity.error)}`);
+  return identity.value;
+};
 
-  it("releases the bound token even when the run THROWS (the finally path)", async () => {
-    const registry = createSubjectTokenRegistry();
-    const rid = makeRunId("run-throws");
-    registry.bind(rid, markSubjectToken("verified.user.jwt"));
-    expect(registry.resolve(rid)).toBeDefined();
+/** Every string reachable through own enumerable properties; functions are opaque. */
+const stringsIn = (value: unknown, seen: Set<unknown> = new Set()): readonly string[] => {
+  if (typeof value === "string") return [value];
+  if (value === null || typeof value !== "object" || seen.has(value)) return [];
+  seen.add(value);
+  return Object.values(value).flatMap((child) => stringsIn(child, seen));
+};
 
-    const boom = new Error("execution exploded");
-    await expect(
-      withSubjectTokenRelease(registry, rid, async () => {
-        throw boom;
-      }),
-    ).rejects.toBe(boom);
+const chainDag = defineDag({
+  id: DAG_ID,
+  nodes: {
+    first: createFetchNode({ id: "first", inputSchema: z.number(), outputSchema: z.number(), fetch: async (n: number) => ok(n + 1) }),
+    second: createFetchNode({ id: "second", inputSchema: z.number(), outputSchema: z.number(), fetch: async (n: number) => ok(n * 2) }),
+  },
+  edges: [
+    { from: DAG_INPUT, to: "first" },
+    { from: "first", to: "second" },
+  ],
+  outputNodeId: "second",
+});
 
-    // A crash must not leak the token: the finally still ran.
-    expect(registry.resolve(rid)).toBeUndefined();
-  });
+describe("FR-004: authentication retains no user bearer token", () => {
+  it("authenticateIdentity's user identity carries the initiator sub and azp, and no copy of the bearer", async () => {
+    const identity = await authenticatedUser();
 
-  it("does not disturb a concurrent run's token when releasing one run", async () => {
-    const registry = createSubjectTokenRegistry();
-    const a = makeRunId("run-A");
-    const b = makeRunId("run-B");
-    const tokenB = markSubjectToken("token-B");
-    registry.bind(a, markSubjectToken("token-A"));
-    registry.bind(b, tokenB);
-
-    await withSubjectTokenRelease(registry, a, async () => undefined);
-
-    expect(registry.resolve(a)).toBeUndefined();
-    // B is still mid-flight — its token is untouched by A's teardown.
-    expect(registry.resolve(b)).toBe(tokenB);
-  });
-
-  it("releasing a non-user run (never bound) is a benign no-op", async () => {
-    // executeDag calls the teardown unconditionally; an agent/team/admin run that
-    // bound nothing must tear down without error and without affecting the result.
-    const registry = createSubjectTokenRegistry();
-    const rid = makeRunId("run-agent");
-
-    const result = await withSubjectTokenRelease(registry, rid, async () => 42);
-
-    expect(result).toBe(42);
-    expect(registry.resolve(rid)).toBeUndefined();
+    expect(identity.kind).toBe("user");
+    expect(Object.keys(identity).sort()).toEqual(["azp", "canRunDag", "entra", "kind", "sub"]);
+    expect(identity).toMatchObject({ sub: "user-fr004", azp: "fugue-frontend", entra: { oid: ENTRA_OID, tid: ENTRA_TID } });
+    expect(stringsIn(identity)).not.toContain(BEARER);
   });
 });
 
-describe("token confinement regression — no subject-token slot on framework seams (FR-032/NFR-011)", () => {
-  it("InvocationOrigin (string-only) carries NO subject-token field", () => {
-    // Structural assertion: both origin variants are exactly their documented
-    // shape. A future edit that adds a `subjectToken` (or any token) slot to
-    // InvocationOrigin would break FR-032 (the raw token must never cross the
-    // framework port) — TypeScript's excess-property check on these typed
-    // literals catches it at compile time, and the runtime key-set assertion
-    // catches a widened/loosened type that still compiles.
+/** A brokered host's boot brokering: the chain DAG requires nothing, so its access is app-only and the Entra leg is never read. */
+const BROKERING: BrokeringNow = (() => {
+  const catalog = parseCapabilityCatalog({ "msgraph:users.read": { authority: "app", resource: "graph" } });
+  if (!catalog.ok) throw new Error("catalog");
+  return { kind: "brokered", catalog: catalog.value, entra: { kind: "dark" } as unknown as EntraLeg };
+})();
+
+type UserAppAuthority = Extract<RunAuthority, { readonly kind: "user-app" }>;
+
+/** Pass 1 of admission over the authenticated user and the app-only chain DAG: its decided user-app plan, or the test fails. */
+const plannedAuthority = (identity: AuthIdentity, agentClientId: AgentClientId): UserAppAuthority => {
+  if (identity.kind !== "user") throw new Error(`expected a user identity, got ${identity.kind}`);
+  const planned = planRunAuthority({
+    dagId: dagId(DAG_ID),
+    identity,
+    agent: { kind: "mapped", agentClientId },
+    requirements: requirementsOf(chainDag),
+    brokering: BROKERING,
+    header: { kind: "absent" },
+  });
+  if (!planned.ok || planned.value.kind !== "decided" || planned.value.plan.kind !== "user-app") {
+    throw new Error(`expected a decided user-app plan: ${JSON.stringify(planned)}`);
+  }
+  return planned.value.plan;
+};
+
+/**
+ * The run-authority lifecycle whose capability authority hands each brokered
+ * run one handle (minting-handle.matrix.test.ts's owner): a broker recording
+ * every mint, under originOf the bound authority. A decided plan is never
+ * established, so establish and reestablish are never reached.
+ */
+const recordingLifecycle = (mints: Invocation[]) => {
+  const broker: CapabilityBroker = {
+    mintFor: async (inv) => {
+      mints.push(inv);
+      return ok({});
+    },
+  };
+  const unreached = async (): Promise<never> => {
+    throw new Error("a decided plan is never established");
+  };
+  return createRunAuthorityLifecycle({
+    establish: unreached,
+    reestablish: unreached,
+    brokering: BROKERING,
+    capabilityAuthority: { forRun: (bound) => ({ broker, origin: originOf(bound.authority) }) },
+    custody: { delete: async () => ok(undefined) },
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+    now: () => epochMsOf(Date.now()),
+  });
+};
+
+describe("FR-004: a user-origin sync run binds no bearer token", () => {
+  it("the user-app run's authority keeps the initiator sub as attribution only, and every mint sees only originOf it", async () => {
+    const identity = await authenticatedUser();
+    const config = makeConfig({ AGENT_CLIENT_MAP: JSON.stringify({ [DAG_ID]: AGENT_CLIENT }) });
+    const agentClientId = agentClientIdForDag(config.AGENT_CLIENT_MAP, DAG_ID);
+    if (agentClientId === undefined) throw new Error("the DAG is mapped");
+    const plan = plannedAuthority(identity, agentClientId);
+    expect(plan).toMatchObject({ agentClientId: AGENT_CLIENT, initiator: { realmSub: "user-fr004", entra: { oid: ENTRA_OID, tid: ENTRA_TID } } });
+
+    const rid = runId("fr004-run");
+    const registered = registeredMapDag(chainDag, "fr004-team");
+    const admitted = { runId: rid, dagId: registered.id, ownerTeam: registered.team, plan } as unknown as AdmittedRun;
+    const createContext = createRunContextFactory(config, mappedHostInfra(fakeRedis().redis), mappedTestTenant("fr004-tenant"));
+    const mints: Invocation[] = [];
+
+    const answered = await recordingLifecycle(mints).withEstablishedAuthority(admitted, durationOfSeconds(60), async (run) => {
+      const context = await createContext(registered, rid, new AbortController().signal, run.authority);
+      const result = await createDagExecutor(config)<number, number>(chainDag, 1, context.ctx, run, context.meterMintedLlm);
+      return { ending: { outcome: "completed" }, value: { context, run, result } };
+    });
+    if (!answered.ok) throw new Error(`the bracket refused: ${JSON.stringify(answered.error)}`);
+    const { context, run, result } = answered.value;
+
+    const attribution: InvocationOrigin = { kind: "user", sub: "user-fr004", agentClientId: AGENT_CLIENT };
+    expect(originOf(plan)).toEqual(attribution);
+    expect(context.authority).toBe(plan);
+    expect(Object.keys(context)).not.toContain("origin");
+    expect(run.kind === "brokered" ? run.minting.origin : undefined).toEqual(attribution);
+    expect(result).toEqual(ok(4));
+    expect(mints.map((inv) => String(inv.nodeId)).sort()).toEqual(["first", "second"]);
+    for (const inv of mints) {
+      expect(inv.origin).toEqual(attribution);
+      expect(inv.runId).toBe(rid);
+      expect(stringsIn(inv)).not.toContain(BEARER);
+    }
+    expect(stringsIn([plan, run.authority, run.kind === "brokered" ? run.minting.origin : undefined])).not.toContain(BEARER);
+  });
+});
+
+describe("FR-004: the framework seams have no slot a bearer could ride in", () => {
+  it("InvocationOrigin is string-only: an agent origin is kind + client, a user origin adds only the sub", () => {
     const agent: InvocationOrigin = { kind: "agent", agentClientId: "dag-x" };
     const user: InvocationOrigin = { kind: "user", sub: "user-1", agentClientId: "dag-x" };
 
     expect(Object.keys(agent).sort()).toEqual(["agentClientId", "kind"]);
     expect(Object.keys(user).sort()).toEqual(["agentClientId", "kind", "sub"]);
-    // No origin variant exposes a token under any plausible name.
-    for (const origin of [agent, user] as Record<string, unknown>[]) {
-      expect(origin["subjectToken"]).toBeUndefined();
-      expect(origin["token"]).toBeUndefined();
-    }
   });
 
-  it("ScopedCapabilityHandle carries NO subject-token field (NFR-011: never reachable from a handle)", () => {
-    // ScopedCapabilityHandle is a Partial map of Capability → client. It must
-    // never gain a subject-token slot — the raw user token must not be reachable
-    // from a capability handle. An empty handle is a valid instance; assert the
-    // capability-keyed shape admits no token key.
+  it("ScopedCapabilityHandle is a capability-keyed map with no token key", () => {
     const handle: ScopedCapabilityHandle = {};
     expect(Object.keys(handle)).toHaveLength(0);
     expect((handle as Record<string, unknown>)["subjectToken"]).toBeUndefined();
-    expect((handle as Record<string, unknown>)["token"]).toBeUndefined();
   });
 });

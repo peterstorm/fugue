@@ -12,20 +12,21 @@
  * catalog key's narrowed handle, so a new catalog key is registered by adding it
  * to the catalog and its handle to the handle table, with no list kept here.
  *
- * THE SOUNDNESS LINK (C6): the live Keycloak broker builds each handle via
+ * THE SOUNDNESS LINK (C6): the capability authority
+ * (`adapters/capability-authority.ts`) builds each handle via
  * `buildGraphHandle`, whose return type for a given scope is exactly the handle
  * named by `HandleForScope<scope>` (the type-level scope→handle map in
- * `capability-scope.ts`). The broker's assembled record is widened to the
- * registry shape by a cast; the static assertion below makes that cast sound by
+ * `capability-scope.ts`). Its assembled record (`handleRecordOf`) is widened to
+ * the registry shape by a cast; the static assertion below makes that cast sound by
  * construction: every catalog key's registry entry equals the handle
  * `HandleForScope` assigns its scope. If an edit points a catalog key at the
  * wrong type (a raw client, the wrong handle) — here or in another augmentation
  * of the same key — THIS FILE fails to compile.
  *
  * This file is type-only: it emits no runtime code. It is part of the host
- * compilation (so the augmentation is globally visible), and is re-exported from
- * the broker module so the dependency is explicit and the augmentation can never
- * be tree-shaken out of a consumer that imports the broker.
+ * compilation (so the augmentation is globally visible), and the capability
+ * authority imports it for its effect, so the dependency is explicit and the
+ * augmentation can never be tree-shaken out of a consumer that mints handles.
  */
 
 import type { CatalogHandles, HandleForScope, ScopeOf } from "./capability-scope.js";
@@ -41,8 +42,8 @@ declare module "@fuguejs/framework" {
 // Each catalog key's `CapabilityRegistry` entry MUST equal the handle type the
 // scope→handle map (`HandleForScope`) assigns its scope — which is exactly the
 // type `buildGraphHandle` returns for that scope. If this errors, the registry
-// and the broker's handles have drifted and the broker's record cast is no
-// longer sound; fix the handle table (do NOT loosen the assertion).
+// and the capability authority's handles have drifted and its record cast is
+// no longer sound; fix the handle table (do NOT loosen the assertion).
 
 type _Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
   ? true

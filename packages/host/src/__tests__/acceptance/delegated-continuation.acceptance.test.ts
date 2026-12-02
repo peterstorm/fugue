@@ -178,10 +178,19 @@ const hitlDag = (observe: NodeObservation, id: string, delegated: boolean): Regi
     read: delegated ? [SITES_READ] : [MAIL_SEND],
   });
 
-/** Sync: `first` → `later`, each requiring `capability`; a hook on `later` moves the clock past the tokens' expiry. */
-const syncDag = (observe: NodeObservation, id: string, capability: string, timeout: number): RegisteredDag => {
-  const first = capabilityNode(observe, "first", [capability]);
-  const later = capabilityNode(observe, "later", [capability]);
+/**
+ * Sync: `first` → `later`, each requiring its own capabilities. A capability
+ * is acquired when its node is dispatched, before the node runs, so a hook
+ * that must act before a delegated acquisition sits on a node requiring none.
+ */
+const syncDag = (
+  observe: NodeObservation,
+  id: string,
+  requires: { readonly first: readonly string[]; readonly later: readonly string[] },
+  timeout: number,
+): RegisteredDag => {
+  const first = capabilityNode(observe, "first", requires.first);
+  const later = capabilityNode(observe, "later", requires.later);
   const dag = defineDag({
     id,
     nodes: { first, later },
@@ -194,18 +203,27 @@ const syncDag = (observe: NodeObservation, id: string, capability: string, timeo
   return registeredDag(id, dag, timeout);
 };
 
-const DAG_KEYS = ["hitlApp", "hitlDelegated", "syncApp", "syncDelegated", "syncDelegatedSlow"] as const;
+const DAG_KEYS = ["hitlApp", "hitlDelegated", "syncApp", "syncDelegated", "syncDelegatedLate", "syncDelegatedSlow"] as const;
 type DagKey = (typeof DAG_KEYS)[number];
 
+const both = (capability: string) => ({ first: [capability], later: [capability] });
+
+/**
+ * `syncDelegatedLate` acquires its one delegated capability at `later`, so a
+ * hook on `first` changes custody before that acquisition. `syncDelegatedSlow`
+ * keeps a whole-second window: a window under one second is past-expiry and
+ * refused at start (whole-second TTLs), so it would never reach the timeout.
+ */
 const acceptanceDags = (observe: NodeObservation): Readonly<Record<DagKey, RegisteredDag>> => ({
   hitlApp: hitlDag(observe, "ct3-hitl-app", false),
   hitlDelegated: hitlDag(observe, "ct3-hitl-delegated", true),
-  syncApp: syncDag(observe, "ct3-sync-app", MAIL_SEND, 120_000),
-  syncDelegated: syncDag(observe, "ct3-sync-delegated", SITES_READ, 120_000),
-  syncDelegatedSlow: syncDag(observe, "ct3-sync-delegated-slow", SITES_READ, 300),
+  syncApp: syncDag(observe, "ct3-sync-app", both(MAIL_SEND), 120_000),
+  syncDelegated: syncDag(observe, "ct3-sync-delegated", both(SITES_READ), 120_000),
+  syncDelegatedLate: syncDag(observe, "ct3-sync-delegated-late", { first: [], later: [SITES_READ] }, 120_000),
+  syncDelegatedSlow: syncDag(observe, "ct3-sync-delegated-slow", both(SITES_READ), 1_500),
 });
 
-const DELEGATED_DAGS: readonly DagKey[] = ["hitlDelegated", "syncDelegated", "syncDelegatedSlow"];
+const DELEGATED_DAGS: readonly DagKey[] = ["hitlDelegated", "syncDelegated", "syncDelegatedLate", "syncDelegatedSlow"];
 
 // ── The world ────────────────────────────────────────────────────────────────
 
@@ -539,12 +557,14 @@ describe("CT-3 approvers", () => {
       const world = await buildWorld();
       const runId = await world.start("hitlDelegated");
       await awaitReview(world, runId);
+      // The gated node's own delegated acquisition redeemed before the gate; a refused approval adds none.
+      const redeemsAtGate = refreshRequests(world).length;
       const refused = await world.approve(runId, OUTSIDER);
       expect(refused.status).toBe(403);
       parseOrFail(refusalSchema, refused.json, "the 403 refusal");
       expect(world.storage.entries(`fugue:${TENANT_ID}:hitl:decision:${runId}`)).toHaveLength(0);
       expect(await statusOf(world, runId)).toBe("suspended");
-      expect(refreshRequests(world)).toHaveLength(0);
+      expect(refreshRequests(world)).toHaveLength(redeemsAtGate);
     },
     TEST_TIMEOUT_MS,
   );
@@ -569,7 +589,7 @@ describe("CT-3 sync delegated refusals", () => {
     {
       reason: "custody-absent",
       arm: (world) => {
-        world.hooks.set("later", async () => {
+        world.hooks.set("first", async () => {
           for (const e of world.storage.entries(CUSTODY_KEYSPACE)) unwrap(await world.storage.redis.del(e.key), "custody delete");
         });
       },
@@ -578,7 +598,7 @@ describe("CT-3 sync delegated refusals", () => {
       reason: "custody-expired",
       env: { DELEGATED_CUSTODY_MAX_SEC: "60" },
       arm: (world, clockControl) => {
-        world.hooks.set("later", async () => {
+        world.hooks.set("first", async () => {
           clockControl.advance(61_000);
         });
       },
@@ -593,7 +613,7 @@ describe("CT-3 sync delegated refusals", () => {
         const world = await buildWorld(row.env === undefined ? {} : { env: row.env });
         row.arm(world, c);
         const appTokensBefore = issuedOfKind(world, "entra-app-access-token").length;
-        const res = await world.submit("syncDelegated");
+        const res = await world.submit("syncDelegatedLate");
         expect(res.status).toBe(401);
         const refused = parseOrFail(authorityUnavailableSchema, res.json, "the sync refusal");
         expect(JSON.stringify(refused)).toContain("reauthorization-required");
@@ -602,7 +622,9 @@ describe("CT-3 sync delegated refusals", () => {
         expect(world.storage.entries(HITL_KEYSPACE).filter((e) => e.key.includes(":hitl:run:"))).toHaveLength(0);
         // No app fallback: no app credential was issued for the delegated capability.
         expect(issuedOfKind(world, "entra-app-access-token").length).toBe(appTokensBefore);
-        expect(world.nodeRuns.get("later")).toBe(1);
+        // `first` ran; `later`'s delegated acquisition was refused at dispatch, so it never ran.
+        expect(world.nodeRuns.get("first")).toBe(1);
+        expect(world.nodeRuns.get("later")).toBeUndefined();
         assertNoCredentialMaterial(capturedSurfaces({ httpResponses: [res.text, res.json] }), world.ledger.needles());
         // The bracket released custody at its ending.
         expect(world.storage.entries(CUSTODY_KEYSPACE)).toHaveLength(0);
@@ -641,10 +663,12 @@ describe("CT-3 teardown", () => {
       const world = await buildWorld();
       const runId = await world.start("hitlDelegated");
       await awaitReview(world, runId);
+      const redeemsAtGate = refreshRequests(world).length;
       expect((await world.approve(runId, APPROVER, { decision: "reject", reason: "Wrong recipient list." })).status).toBe(200);
       await awaitStatus(world, runId, "failed");
       expectNoCredentialRetrievable(world, runId);
-      expect(refreshRequests(world)).toHaveLength(0);
+      // A rejected gate resumes nothing: no redeem after the gate.
+      expect(refreshRequests(world)).toHaveLength(redeemsAtGate);
     },
     TEST_TIMEOUT_MS,
   );
@@ -669,13 +693,15 @@ describe("CT-3 teardown", () => {
       const world = await buildWorld();
       const runId = await world.start("hitlDelegated");
       await awaitReview(world, runId);
+      const redeemsAtGate = refreshRequests(world).length;
       world.queue.hold();
       expect((await world.approve(runId, APPROVER)).status).toBe(200);
       unwrap(await world.storage.redis.del(runKeyOf(runId)), "record eviction");
       await world.queue.release();
       await eventually(`the evicted run ${runId}'s custody is released`, () => custodyAtRest(world, runId).length === 0);
       expectNoCredentialRetrievable(world, runId);
-      expect(refreshRequests(world)).toHaveLength(0);
+      // An evicted run is never resumed: no redeem after the gate.
+      expect(refreshRequests(world)).toHaveLength(redeemsAtGate);
     },
     TEST_TIMEOUT_MS,
   );
@@ -710,7 +736,7 @@ describe("CT-3 teardown", () => {
       const world = await buildWorld();
       let settled = false;
       world.hooks.set("later", async () => {
-        await Bun.sleep(600);
+        await Bun.sleep(2_000);
         settled = true;
       });
       const res = await world.submit("syncDelegatedSlow");
@@ -785,7 +811,9 @@ describe("CT-3 laws", () => {
         await assertCustodyCiphertextOnly(snapshot, world.ledger.needles(), opens);
       }
       assertNoCredentialMaterial(surfacesOf(world), world.ledger.needles());
-      expectNoCredentialRetrievable(world, runId);
+      // Only this run's custody: the open check's probe runs park on the
+      // transplanted bytes and, parked, keep their custody (AD-13).
+      expect(custodyAtRest(world, runId)).toHaveLength(0);
     },
     TEST_TIMEOUT_MS * 2,
   );
