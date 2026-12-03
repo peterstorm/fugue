@@ -19,7 +19,7 @@
 import { safeErrorMessage } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import type { DelegatedAudienceAnswer } from "../../domain/delegated-custody-contract.js";
-import { describeActingPrincipal } from "../decision.js";
+import { describeActingPrincipal } from "../approval-display.js";
 import type { ReauthorizationNotice, ReviewNotification, RunNotification } from "../types.js";
 
 /** The attachment content type of an Adaptive Card, in a Bot Framework activity or a webhook message. */
@@ -113,8 +113,18 @@ export const reauthorizationNoticeBody = (n: ReauthorizationNotice): readonly un
  */
 export type NotificationContent = { readonly summary: string; readonly body: readonly unknown[] };
 
-/** The content of any run notification: a review, or a re-authorization notice. */
-export const notificationContentOf = (n: RunNotification): NotificationContent =>
+/**
+ * A notification's one-line summary, on its own: a transport that builds its
+ * own card (the bot's interactive review card) reads it without rendering the
+ * shared body, and so the output preview, a second time.
+ */
+export const notificationSummaryOf = (n: RunNotification): string =>
   n.kind === "reauthorization-required"
-    ? { summary: `Run ${n.runId} is awaiting re-authorization at node ${n.status.nodeId}.`, body: reauthorizationNoticeBody(n) }
-    : { summary: describeActingPrincipal(n.executesAs), body: reviewCardBody(n) };
+    ? `Run ${n.runId} is awaiting re-authorization at node ${n.status.nodeId}.`
+    : describeActingPrincipal(n.executesAs);
+
+/** The content of any run notification: a review, or a re-authorization notice. */
+export const notificationContentOf = (n: RunNotification): NotificationContent => ({
+  summary: notificationSummaryOf(n),
+  body: n.kind === "reauthorization-required" ? reauthorizationNoticeBody(n) : reviewCardBody(n),
+});

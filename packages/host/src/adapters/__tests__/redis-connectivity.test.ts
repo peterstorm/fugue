@@ -424,6 +424,12 @@ describe("createRedisConnectivity — setNx atomicity", () => {
 // ── set with TTL + error wrapping + teardown ─────────────────────────────────
 
 describe("createRedisConnectivity — data port", () => {
+  /** The fenced re-authorization's batch: the record at its retention and the custody at its own, shorter TTL. */
+  const RECORD_AND_CUSTODY = [
+    { key: "record", value: "reauthorized", opts: { expiresInSec: 604_800 } },
+    { key: "custody", value: "sealed", opts: { expiresInSec: 3_600 } },
+  ] as const;
+
   it("set with expiresInSec issues SET … EX", async () => {
     const fake = new FakeRedis();
     const { bundle } = await wire(fake);
@@ -602,13 +608,9 @@ describe("createRedisConnectivity — data port", () => {
   });
 
   it("setAllIfValues stages every write, each with its own expiry, in one MULTI under the guards, or none", async () => {
-    const writes = [
-      { key: "record", value: "reauthorized", opts: { expiresInSec: 604_800 } },
-      { key: "custody", value: "sealed", opts: { expiresInSec: 3_600 } },
-    ] as const;
     const matching = new FakeRedis();
     matching.seed("record", "awaiting");
-    const written = await (await wire(matching)).bundle.redis.setAllIfValues?.([{ key: "record", expectedValue: "awaiting" }], writes);
+    const written = await (await wire(matching)).bundle.redis.setAllIfValues?.([{ key: "record", expectedValue: "awaiting" }], RECORD_AND_CUSTODY);
 
     expect(written && isOk(written) && written.value).toBe(true);
     expect(await matching.get("record")).toBe("reauthorized");
@@ -623,33 +625,29 @@ describe("createRedisConnectivity — data port", () => {
     // A record changed since its read: nothing staged, nothing written.
     const changed = new FakeRedis();
     changed.seed("record", "a concurrent winner's bytes");
-    const refused = await (await wire(changed)).bundle.redis.setAllIfValues?.([{ key: "record", expectedValue: "awaiting" }], writes);
+    const refused = await (await wire(changed)).bundle.redis.setAllIfValues?.([{ key: "record", expectedValue: "awaiting" }], RECORD_AND_CUSTODY);
     expect(refused && isOk(refused) && refused.value).toBe(false);
     expect(changed.calls.some((call) => call.m === "multi")).toBe(false);
     expect(await changed.get("custody")).toBeNull();
 
     // An evicted record fails the same guard.
     const evicted = new FakeRedis();
-    const gone = await (await wire(evicted)).bundle.redis.setAllIfValues?.([{ key: "record", expectedValue: "awaiting" }], writes);
+    const gone = await (await wire(evicted)).bundle.redis.setAllIfValues?.([{ key: "record", expectedValue: "awaiting" }], RECORD_AND_CUSTODY);
     expect(gone && isOk(gone) && gone.value).toBe(false);
     expect(await evicted.get("custody")).toBeNull();
 
     // A key touched between WATCH and EXEC: the transaction is retried, never half-applied.
     const raced = new FakeRedis({ execNullOnce: true });
     raced.seed("record", "awaiting");
-    const retried = await (await wire(raced)).bundle.redis.setAllIfValues?.([{ key: "record", expectedValue: "awaiting" }], writes);
+    const retried = await (await wire(raced)).bundle.redis.setAllIfValues?.([{ key: "record", expectedValue: "awaiting" }], RECORD_AND_CUSTODY);
     expect(retried && isOk(retried) && retried.value).toBe(true);
     expect(raced.calls.filter((call) => call.m === "multi.exec")).toHaveLength(2);
   });
 
   it("setAllIfValues under repeated WATCH conflicts re-watches and re-reads every guard per attempt, then writes every key exactly once", async () => {
-    const writes = [
-      { key: "record", value: "reauthorized", opts: { expiresInSec: 604_800 } },
-      { key: "custody", value: "sealed", opts: { expiresInSec: 3_600 } },
-    ] as const;
     const contended = new FakeRedis({ execNullTimes: 5 });
     contended.seed("record", "awaiting");
-    const result = await (await wire(contended)).bundle.redis.setAllIfValues?.([{ key: "record", expectedValue: "awaiting" }], writes);
+    const result = await (await wire(contended)).bundle.redis.setAllIfValues?.([{ key: "record", expectedValue: "awaiting" }], RECORD_AND_CUSTODY);
 
     expect(result && isOk(result) && result.value).toBe(true);
     expect(contended.calls.filter((call) => call.m === "multi.exec")).toHaveLength(6);
@@ -662,13 +660,7 @@ describe("createRedisConnectivity — data port", () => {
   it("setAllIfValues whose conflicting writer moved the guard refuses on the retry: false, and no write of the batch lands", async () => {
     const winner = new FakeRedis({ execNullTimes: 1, onExecNull: (fake) => fake.seed("record", "a concurrent winner's bytes") });
     winner.seed("record", "awaiting");
-    const result = await (await wire(winner)).bundle.redis.setAllIfValues?.(
-      [{ key: "record", expectedValue: "awaiting" }],
-      [
-        { key: "record", value: "reauthorized", opts: { expiresInSec: 604_800 } },
-        { key: "custody", value: "sealed", opts: { expiresInSec: 3_600 } },
-      ],
-    );
+    const result = await (await wire(winner)).bundle.redis.setAllIfValues?.([{ key: "record", expectedValue: "awaiting" }], RECORD_AND_CUSTODY);
 
     expect(result && isOk(result) && result.value).toBe(false);
     expect(winner.calls.filter((call) => call.m === "multi.exec")).toHaveLength(1);

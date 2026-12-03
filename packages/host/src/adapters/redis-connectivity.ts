@@ -205,11 +205,11 @@ const setIfGuardsHold = (
     const staged = writes.reduce((multi, { key, value, opts }) => stageExpiringSet(multi, key, value, opts), client.multi());
     const executed = await staged.exec();
     if (executed === null) continue;
-    const replies = executed.map(([commandError, written]) => {
+    // EXEC answers one reply per staged SET; the first command error, in staging order, is thrown before any reply is read.
+    for (const [commandError] of executed) {
       if (commandError !== null) throw commandError;
-      return written;
-    });
-    return ok(replies.length === writes.length && replies.every((written) => written === "OK"));
+    }
+    return ok(executed.every(([, written]) => written === "OK"));
   }
 };
 

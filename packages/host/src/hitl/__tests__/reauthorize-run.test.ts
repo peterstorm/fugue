@@ -200,8 +200,8 @@ const buildWorld = () => {
     now: clock.now,
   };
   const lifecycle = createRunAuthorityLifecycle({
-    establish: (admitted, window) => establishDelegation({ ...shared, custody }, admitted, window),
-    reestablish: (bound, grant) => reestablishDelegation({ ...shared, custody }, bound, grant),
+    establish: (admitted, window) => establishDelegation(logger)({ ...shared, custody }, admitted, window),
+    reestablish: (bound, grant) => reestablishDelegation(logger)({ ...shared, custody }, bound, grant),
     brokering: { kind: "brokered", catalog, entra: { kind: "dark" } as unknown as EntraLeg },
     capabilityAuthority: { forRun: (bound) => ({ broker: {} as unknown as CapabilityBroker, origin: originOf(bound.authority) }) },
     custody: {

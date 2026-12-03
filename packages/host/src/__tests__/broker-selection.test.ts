@@ -30,26 +30,26 @@ import type { MailSendHandle } from "../domain/capability-scope.js";
 import type { IdentityTransports, TokenEndpointTransport } from "../domain/run-authority-contract.js";
 import {
   bootHarness,
+  ENTRA_BLUEPRINT as BLUEPRINT,
   hostOf,
   MAIL_AGENT as MAIL,
   MAIL_CAPABILITY,
   MAIL_DAG,
+  MAIL_ENTRA,
   MAIL_INPUT,
   mailDagLoader,
   postAsAdmin,
+  REALM_ISSUER as ISSUER,
   warningsOf,
 } from "./fixtures/boot-harness.js";
 
 const harness = bootHarness("fugue-run-authority");
 afterEach(harness.teardown);
 
-const ISSUER = "https://kc.example.test/realms/fugue-platform";
 const TOKEN_URL = `${ISSUER}/protocol/openid-connect/token`;
 const TENANT = "0f8fad5b-d9cb-469f-a165-70867728950e";
 /** The tenant's Entra v2.0 token endpoint: the only URL the Entra hop may reach. */
 const ENTRA_TOKEN_URL = `https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`;
-const BLUEPRINT = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
-const MAIL_ENTRA = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const SECRET = "sekret-value";
 
 const MAPPED = { AGENT_CLIENT_MAP: JSON.stringify({ [MAIL_DAG]: MAIL }) };
@@ -57,21 +57,13 @@ const GRANTED = { AGENT_CLIENT_SCOPES: JSON.stringify({ [MAIL]: [MAIL_CAPABILITY
 const UNGRANTED = { AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-other": [MAIL_CAPABILITY] }) };
 const KEYCLOAK = { KEYCLOAK_AGENT_CLIENT_CREDENTIALS: JSON.stringify({ [MAIL]: { clientId: MAIL, clientSecret: SECRET } }) };
 
-/** The two EntraDirectory models, each a complete Entra leg for the mail agent. */
+/** The Entra leg's presence keys for the mail agent, shared by both models. */
+const ENTRA_PRESENCE = { ENTRA_TENANT_ID: TENANT, ENTRA_AGENT_IDENTITIES: JSON.stringify({ [MAIL]: MAIL_ENTRA }) } as const;
+
+/** The two EntraDirectory models, each a complete Entra leg for the mail agent: agent-id adds only its blueprint. */
 const DIRECTORIES = [
-  {
-    model: "app-registration",
-    env: { ENTRA_TENANT_ID: TENANT, ENTRA_AGENT_IDENTITIES: JSON.stringify({ [MAIL]: MAIL_ENTRA }), ENTRA_IDENTITY_MODEL: "app-registration" },
-  },
-  {
-    model: "agent-id",
-    env: {
-      ENTRA_TENANT_ID: TENANT,
-      ENTRA_AGENT_IDENTITIES: JSON.stringify({ [MAIL]: MAIL_ENTRA }),
-      ENTRA_IDENTITY_MODEL: "agent-id",
-      ENTRA_BLUEPRINT_CLIENT_ID: BLUEPRINT,
-    },
-  },
+  { model: "app-registration", env: { ...ENTRA_PRESENCE, ENTRA_IDENTITY_MODEL: "app-registration" } },
+  { model: "agent-id", env: { ...ENTRA_PRESENCE, ENTRA_IDENTITY_MODEL: "agent-id", ENTRA_BLUEPRINT_CLIENT_ID: BLUEPRINT } },
 ] as const;
 
 type TokenAnswer = Awaited<ReturnType<TokenEndpointTransport["post"]>>;

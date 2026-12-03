@@ -343,7 +343,6 @@ describe("classifyTokenEndpointError — Entra rows", () => {
     fc.assert(
       fc.property(unlisted, (failure) => {
         const app = classifyTokenEndpointError({ hop: "entra", grant: "client_credentials", failure });
-        expect(app).toMatchObject({ kind: "federation-rejected", reason: "unknown" });
         const [first] = failure.errorCodes;
         expect<unknown>(app).toEqual(
           first === undefined

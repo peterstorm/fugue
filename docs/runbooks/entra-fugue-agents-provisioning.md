@@ -164,7 +164,7 @@ Reference secrets and tokens through variables only (`${GRAPH_ADMIN_TOKEN}`, `${
 
 ### Constants that must agree byte for byte
 
-Entra matches a federated credential's `issuer`, `subject` and `audience` exactly and case-sensitively. A mismatch is a silent `AADSTS70021`, or `700211` (issuer), `700212` (audience) or `700213` (subject), which the host reports as `authority-unavailable{federation-rejected}`. Copy and paste these values. Never retype them.
+Entra matches a federated credential's `issuer`, `subject` and `audience` exactly and case-sensitively. A mismatch is a silent `AADSTS70021`, or `700211` (issuer), `700212` (audience) or `700213` (subject), which the host reports as `authority-unavailable{federation-rejected}`. The capability broker's refusal audit record (`reason: "mint-failed:federation-rejected"`) carries the AADSTS code behind the rejection as `aadsts`, so an invalid client secret (`7000215`) is told apart from a federation mismatch. Copy and paste these values. Never retype them.
 
 | Constant | Value |
 |---|---|

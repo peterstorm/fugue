@@ -16,6 +16,7 @@ import type { AgentClientId } from "../../domain/auth.js";
 import type { EntraIdentityRef, GatedCapability } from "../../domain/capability-authority-contract.js";
 import { admittedCapabilityOf, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { gateAdmitted } from "../../domain/capability-gate.js";
+import { classifyTokenEndpointError } from "../../domain/token-endpoint-error.js";
 import type {
   AuthorityMode,
   CapabilityResource,
@@ -33,6 +34,7 @@ import {
   type FederationAuditFields,
   type FederationRunOrigin,
   mintFailedReasonOf,
+  mintFailedRefusalOf,
 } from "../broker-audit.js";
 
 const runId = makeRunId("run-001");
@@ -49,6 +51,21 @@ const REFUSAL_REASONS: readonly BrokerRefusalReason[] = [
   "mint-failed:reauthorization-required",
   "mint-failed:unreachable",
 ];
+
+/**
+ * Entra's answer refusing the client with these AADSTS codes, as the classifier
+ * reads it: federation-rejected{unknown}, the first code riding along. The one
+ * way a test obtains an AadstsCode, so no fixture brands one.
+ */
+const entraClientRefusal = (errorCodes: readonly number[]) =>
+  classifyTokenEndpointError({
+    hop: "entra",
+    grant: "on-behalf-of",
+    failure: { kind: "status", status: 401, error: "invalid_client", errorCodes },
+  });
+
+/** AADSTS7000215, an invalid client secret: an Entra rejection whose reason is `unknown`, told apart only by its code. */
+const INVALID_CLIENT_SECRET = entraClientRefusal([7000215]);
 
 // ── Entra federation path fixtures ───────────────────────────────────────────
 
@@ -205,6 +222,10 @@ describe("brokerAuditPayload — Entra federation path (FR-021)", () => {
     const outcomeArb: fc.Arbitrary<BrokerAuditOutcome> = fc.oneof(
       fc.constantFrom("minted", "cache-reuse").map((acquisition) => ({ result: "mint", acquisition }) as const),
       fc.constantFrom<BrokerRefusalReason>(...REFUSAL_REASONS).map((reason) => ({ result: "refusal", reason }) as const),
+      // An Entra rejection, with or without AADSTS codes: the first one rides its refusal.
+      fc
+        .array(fc.integer({ min: 1, max: 9_999_999 }), { maxLength: 3 })
+        .map((codes): BrokerAuditOutcome => ({ result: "refusal", ...mintFailedRefusalOf(entraClientRefusal(codes)) })),
     );
     fc.assert(
       fc.property(
@@ -235,6 +256,7 @@ describe("brokerAuditPayload — Entra federation path (FR-021)", () => {
             ...(maybeInitiator !== undefined ? ["initiator"] : []),
             "result",
             ...(outcome.result === "mint" ? ["via", "acquisition"] : ["reason"]),
+            ...("aadsts" in outcome && outcome.aadsts !== undefined ? ["aadsts"] : []),
           ];
           expect(Object.keys(payload).sort()).toEqual(expected.sort());
           expect(payload.authority).toBe(authority);
@@ -298,6 +320,30 @@ describe("createBrokerAudit — emits over tracer + logger spine", () => {
     expect(logs[0]?.data).toEqual(brokerAuditPayload(userRunFields, { result: "mint", acquisition: "cache-reuse" }));
     expect(logs[0]?.data?.via).toBe("entra-federation");
     expect(spans).toEqual([{ name: "capability.broker.mint", type: "capability-broker" }]);
+  });
+
+  it("a failed acquisition Entra rejected writes one warn record carrying its AADSTS code, so an operator can tell an invalid client secret from a refused federated credential", async () => {
+    const { logger, logs } = collectLogs();
+    const { tracer, spans } = recordingTracer();
+    const audit = createBrokerAudit(tracer, logger);
+
+    await audit.failedAcquisition(agentRunFields, INVALID_CLIENT_SECRET);
+
+    expect(logs).toHaveLength(1);
+    expect(logs[0]?.level).toBe("warn");
+    expect(logs[0]?.data).toMatchObject({ result: "refusal", reason: "mint-failed:federation-rejected", aadsts: 7000215 });
+    expect(spans).toEqual([{ name: "capability.broker.refusal", type: "capability-broker" }]);
+  });
+
+  it("a failed acquisition with no AADSTS code behind it writes a record with no aadsts key at all", async () => {
+    const { logger, logs } = collectLogs();
+    const audit = createBrokerAudit(recordingTracer().tracer, logger);
+
+    await audit.failedAcquisition(agentRunFields, entraClientRefusal([]));
+    await audit.failedAcquisition(agentRunFields, { kind: "unreachable", hop: "entra", cause: { kind: "timeout" } });
+
+    expect(logs.map((l) => l.data?.reason)).toEqual(["mint-failed:federation-rejected", "mint-failed:unreachable"]);
+    for (const line of logs) expect(line.data !== undefined && "aadsts" in line.data).toBe(false);
   });
 
   it("FR-021: a federation refusal writes one warn record carrying the subject and the reason", async () => {
@@ -377,12 +423,15 @@ describe("createBrokerAudit — emits over tracer + logger spine", () => {
     expect(breadcrumb).toContain("logger exploded");
   });
 
-  it("FR-021: the stderr breadcrumb of a lost federation record still carries the whole record, initiator included", async () => {
-    const breadcrumb = await breadcrumbOf((audit) => audit.refusal(userRunFields, "mint-failed:grant-missing"));
+  it("FR-021: the stderr breadcrumb of a lost federation record still carries the whole record, initiator and AADSTS code included", async () => {
+    const breadcrumb = await breadcrumbOf((audit) => audit.failedAcquisition(userRunFields, INVALID_CLIENT_SECRET));
 
     expect(breadcrumb).toContain(
-      JSON.stringify(brokerAuditPayload(userRunFields, { result: "refusal", reason: "mint-failed:grant-missing" })),
+      JSON.stringify(
+        brokerAuditPayload(userRunFields, { result: "refusal", ...mintFailedRefusalOf(INVALID_CLIENT_SECRET) }),
+      ),
     );
+    expect(breadcrumb).toContain('"aadsts":7000215');
   });
 
   it("FR-021: the stderr breadcrumb of a lost federation mint names its path and acquisition", async () => {
@@ -400,5 +449,33 @@ describe("mintFailedReasonOf — a failed acquisition's refusal reason names the
   ] as const)("%p → %s", (fault, reason) => {
     expect(mintFailedReasonOf(fault)).toBe(reason);
     expect(REFUSAL_REASONS).toContain(reason);
+  });
+});
+
+describe("mintFailedRefusalOf — a failed acquisition's refusal: the fault's kind and, for an Entra rejection, its AADSTS code", () => {
+  it("an Entra rejection keeps the code the classifier carried: digits only, never the description", () => {
+    expect<unknown>(mintFailedRefusalOf(INVALID_CLIENT_SECRET)).toEqual({ reason: "mint-failed:federation-rejected", aadsts: 7000215 });
+  });
+
+  it("an Entra rejection with no code, and every other fault, is its reason alone", () => {
+    const faults = [
+      entraClientRefusal([]),
+      { kind: "unreachable", hop: "realm", cause: { kind: "network" } },
+      { kind: "reauthorization-required", reason: "refused" },
+    ] as const;
+    for (const fault of faults) {
+      expect<unknown>(mintFailedRefusalOf(fault)).toEqual({ reason: mintFailedReasonOf(fault) });
+    }
+  });
+
+  it("for every fault, the refusal's reason is mintFailedReasonOf's", () => {
+    fc.assert(
+      fc.property(fc.array(fc.integer({ min: 1, max: 9_999_999 }), { maxLength: 3 }), (codes) => {
+        const fault = entraClientRefusal(codes);
+        const refusal = mintFailedRefusalOf(fault);
+        expect(refusal.reason).toBe(mintFailedReasonOf(fault));
+        expect("aadsts" in refusal ? refusal.aadsts : undefined).toBe(fault.kind === "federation-rejected" ? fault.aadsts : undefined);
+      }),
+    );
   });
 });

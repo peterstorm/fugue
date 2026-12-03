@@ -14,7 +14,7 @@
  *                            addDuration, remainingUntil: the only instant arithmetic)
  *   - redacted-secret.ts     RedactedSecret (redactSecret; revealSecret is its only reader)
  *   - capability-catalog.ts  CapabilityScope, CapabilityCatalog, BrokeredNamespaces, AdmittedCapability
- *   - config.ts              DelegatedScope (parseDelegatedScope, which loadConfig calls)
+ *   - delegated-scope.ts     DelegatedScope (parseDelegatedScope, which loadConfig calls)
  *   - custody-keyring.ts     CustodyKeyring (parseCustodyKeyring, which loadConfig calls)
  *   - delegated-custody.ts   CustodySeconds, DelegationWindow (INV-8)
  *   - entra-user-token.ts    VerifiedEntraClaims (validateEntraUserTokenClaims), issuerFor
@@ -194,9 +194,9 @@ export type AdmittedAccess = RunAccess | UnbrokeredAccess;
 
 // ── Identity topology (owned by authority-legs.ts and delegated-custody.ts) ──
 
-/** One scope token, no whitespace (DELEGATED_SCOPE); built only by config.ts's parseDelegatedScope. No default (D4). */
+/** One scope token, no whitespace (DELEGATED_SCOPE); built only by delegated-scope.ts's parseDelegatedScope. No default (D4). */
 export type DelegatedScope = Brand<string, "DelegatedScope">;
-/** 0 < seconds ≤ HITL_RUN_TTL_SEC; built only by parseCustodySeconds. */
+/** 0 < seconds ≤ HITL_RUN_TTL_SEC; built only by custodySecondsOf (parseCustodySeconds reads raw seconds into it). */
 export type CustodySeconds = Brand<number, "CustodySeconds">;
 /** DELEGATED_CUSTODY_KEYS parsed: every key 32 bytes and `active` one of them; built only by parseCustodyKeyring, which freezes it. */
 export type CustodyKeyring = Brand<
@@ -669,9 +669,11 @@ export type EntraJwks = (jwksUri: string) => Promise<JwsKeyResolver>;
 
 // ── Identity transports (ports the wiring composes over; AD-11) ──────────────
 //
-// Declared here, structurally, so this domain file imports no adapter: the
-// existing HttpPost (fetch-http-post.ts) and GraphHttp (graph-capability.ts)
-// adapter ports have exactly these shapes and satisfy them unchanged.
+// Declared here, structurally, so this domain file imports no adapter. The
+// form-POST transport is declared only here: HttpPost (fetch-http-post.ts) is
+// that module's alias of TokenEndpointTransport, never a second declaration.
+// The GraphHttp adapter port (graph-capability.ts) has exactly GraphTransport's
+// shape and satisfies it unchanged.
 
 /** A form-POST token endpoint (the realm's, Entra's): resolves to the status and parsed JSON body, rejects on a transport failure. */
 export type TokenEndpointTransport = {

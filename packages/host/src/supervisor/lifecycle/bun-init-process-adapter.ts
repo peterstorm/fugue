@@ -23,8 +23,9 @@
  *   `packages/host/src/__tests__/supervisor/lifecycle/init-owned-exit-harness.ts`).
  *   The adapter therefore keeps an `OwnedChildExits` record: every pid spawned
  *   through `Bun.spawn` is claimed, the reaper records the raw wait status of any
- *   claimed pid it collects, and the owner's ECHILD is resolved from that record by
- *   the pure `resolveSupervisorExit` (supervisor-exit.ts). The reaper keeps reaping
+ *   claimed pid it collects, and the owner's rejected wait (ECHILD, or any other
+ *   rejection when a status was recorded) is resolved from that record by the pure
+ *   `resolveSupervisorExit` (supervisor-exit.ts). The reaper keeps reaping
  *   EVERY child, so the zombie-reaping guarantee is unchanged; the supervise loop
  *   always gets the real exit code and `spawnSupervisor().exited` never rejects.
  *
@@ -53,6 +54,7 @@ import {
   classifyOwnerWaitRejection,
   decodeWaitStatus,
   resolveSupervisorExit,
+  supervisorExitCode,
   type ChildTermination,
   type OwnerWaitOutcome,
   type SupervisorExit,
@@ -289,25 +291,47 @@ export const broadcastSignalToWorkers = (sig: "SIGTERM" | "SIGINT", seams: Worke
 
 // ── Owned-child exits: reconcile the reaper/owner race (see header) ─────────────
 
+/** @internal Unique symbol for type-level branding: only `OwnedChildExits.claim` mints an `OwnedPid`. */
+declare const __ownedPidBrand: unique symbol;
+
+/**
+ * A pid this adapter holds a granted claim on: the only key `release` accepts,
+ * so a release can never name a pid that was not claimed through this record.
+ */
+export type OwnedPid = number & { readonly [__ownedPidBrand]: true };
+
+/**
+ * What `claim` answered: the claim was granted (with its `OwnedPid` token), or
+ * refused because `pid` is still claimed by an earlier owner whose wait has not
+ * settled. A refusal leaves the earlier claim, and any status already recorded
+ * for it, untouched.
+ */
+export type OwnedChildClaim =
+  | { readonly kind: "claimed"; readonly pid: OwnedPid }
+  | { readonly kind: "already-claimed"; readonly pid: number };
+
 /**
  * The exit statuses the PID-1 reaper collected on behalf of a pid this adapter
  * OWNS a `Bun.spawn` handle for. Only claimed pids are recorded, and each entry
  * leaves on `release`, so the record stays bounded by the live owned children
- * (re-parented workers the reaper collects are never stored).
+ * (re-parented workers the reaper collects are never stored). The lifecycle is
+ * claim → (record) → release: `release` takes the token `claim` minted, and a
+ * pid cannot be claimed again until that token is released.
  */
 export interface OwnedChildExits {
-  /** The adapter now owns a Bun handle for `pid` (call synchronously after spawn). */
-  readonly claim: (pid: number) => void;
+  /** The adapter now owns a Bun handle for `pid` (call synchronously after spawn); refused while `pid` is still claimed. */
+  readonly claim: (pid: number) => OwnedChildClaim;
   /** The reaper collected `pid`; kept only when `pid` is claimed. */
   readonly record: (pid: number, rawStatus: number) => void;
   /** The owner's wait settled: drop the claim, answering what the reaper recorded for it. */
-  readonly release: (pid: number) => OwnedChildRelease;
+  readonly release: (owned: OwnedPid) => OwnedChildRelease;
 }
 
 /**
- * What `release` found for a pid: never claimed (or already released), claimed
- * with no reap recorded (the owner's own wait collected it, or nobody has), or
- * reaped by the PID-1 reaper with its decoded termination.
+ * What a settle found for its supervisor's pid: no claim held (no pid, a refused
+ * claim, or a token already released), claimed with no reap recorded (the
+ * owner's own wait collected it, or nobody has), or reaped by the PID-1 reaper
+ * with its decoded termination.
  */
 export type OwnedChildRelease =
   | { readonly kind: "not-claimed" }
@@ -321,7 +345,10 @@ export const createOwnedChildExits = (): OwnedChildExits => {
   const owned = new Map<number, OwnedChildRelease>();
   return {
     claim: (pid) => {
+      if (owned.has(pid)) return { kind: "already-claimed", pid };
       owned.set(pid, PENDING);
+      // The one place an OwnedPid is minted: the claim was just granted.
+      return { kind: "claimed", pid: pid as OwnedPid };
     },
     record: (pid, rawStatus) => {
       if (owned.has(pid)) owned.set(pid, { kind: "reaped", termination: decodeWaitStatus(rawStatus) });
@@ -338,13 +365,20 @@ export const createOwnedChildExits = (): OwnedChildExits => {
 const reportSupervisorExit = (exit: SupervisorExit, pid: number | undefined, released: OwnedChildRelease, logger?: LogPort): void =>
   match(exit)
     .with({ kind: "collected-by-owner" }, () => undefined)
-    .with({ kind: "collected-by-reaper" }, ({ exitCode, termination }) =>
-      logger?.info?.("[thin-init] supervisor exit collected by the PID-1 reaper; status recovered from its reap record", {
-        pid,
-        exitCode,
-        termination,
-      }),
-    )
+    .with({ kind: "collected-by-reaper" }, ({ termination, ownerWait }) => {
+      const recovered = { pid, exitCode: supervisorExitCode(exit), termination };
+      return match(ownerWait)
+        .with({ kind: "already-reaped" }, () =>
+          logger?.info?.("[thin-init] supervisor exit collected by the PID-1 reaper; status recovered from its reap record", recovered),
+        )
+        .with({ kind: "wait-failed" }, ({ diagnostic }) =>
+          logger?.error?.("[thin-init] supervisor wait failed (not ECHILD); the PID-1 reaper's recorded status stands", {
+            ...recovered,
+            waitError: diagnostic,
+          }),
+        )
+        .exhaustive();
+    })
     .with({ kind: "unaccounted" }, ({ cause }) =>
       logger?.error?.("[thin-init] supervisor exit status unaccounted; counting it as an abnormal exit", { pid, cause, claim: released.kind }),
     )
@@ -353,14 +387,16 @@ const reportSupervisorExit = (exit: SupervisorExit, pid: number | undefined, rel
 /**
  * Settle the supervisor's exit across BOTH waiters: await the owner's Bun handle,
  * classify a rejection (ECHILD = already reaped), and resolve it against the
- * reaper's record for `pid` via the pure `resolveSupervisorExit`. NEVER rejects —
- * a rejected `exited` escaping the supervise loop would exit PID 1 and SIGKILL
- * every live worker. Exported so the reconciliation is unit-testable without a
- * real race.
+ * reaper's record for the claimed pid via the pure `resolveSupervisorExit`.
+ * `claim` is what `OwnedChildExits.claim` answered for the supervisor's pid
+ * (undefined when it had none); only a granted claim is released. NEVER
+ * rejects — a rejected `exited` escaping the supervise loop would exit PID 1
+ * and SIGKILL every live worker. Exported so the reconciliation is
+ * unit-testable without a real race.
  */
 export const settleSupervisorExit = async (
   exited: Promise<number | null>,
-  pid: number | undefined,
+  claim: OwnedChildClaim | undefined,
   ownedExits: OwnedChildExits,
   logger?: LogPort,
 ): Promise<number | null> => {
@@ -371,10 +407,10 @@ export const settleSupervisorExit = async (
       return classifyOwnerWaitRejection(probe.kind === "code" ? probe.code : undefined, safeErrorMessage(error));
     },
   );
-  const released = pid === undefined ? NOT_CLAIMED : ownedExits.release(pid);
+  const released = claim?.kind === "claimed" ? ownedExits.release(claim.pid) : NOT_CLAIMED;
   const exit = resolveSupervisorExit(outcome, released.kind === "reaped" ? released.termination : undefined);
-  reportSupervisorExit(exit, pid, released, logger);
-  return exit.exitCode;
+  reportSupervisorExit(exit, claim?.pid, released, logger);
+  return supervisorExitCode(exit);
 };
 
 // ── Adapter ─────────────────────────────────────────────────────────────────────
@@ -507,9 +543,15 @@ export const createBunInitProcessAdapter = (
         currentPid = pid;
         // Claim BEFORE yielding to the event loop: the SIGCHLD-driven reaper only
         // runs from a later task, so it can never collect this pid unclaimed.
-        if (pid !== undefined) ownedExits.claim(pid);
+        const claim = pid === undefined ? undefined : ownedExits.claim(pid);
+        if (claim?.kind === "already-claimed") {
+          // Unreachable while each supervisor's wait settles before the next spawn;
+          // if it ever happens, the earlier owner keeps its record and this exit
+          // settles unowned (an ECHILD then counts as an abnormal exit).
+          logger?.error?.("[thin-init] supervisor pid still claimed by an earlier owner; its exit cannot be recovered from the reap record", { pid });
+        }
         logger?.info?.("[thin-init] supervisor spawned", { pid });
-        return { exited: settleSupervisorExit(proc.exited, pid, ownedExits, logger) };
+        return { exited: settleSupervisorExit(proc.exited, claim, ownedExits, logger) };
       } catch (e) {
         // A SYNCHRONOUS fork failure (EAGAIN/ENOMEM under memory pressure, EMFILE on
         // fd exhaustion, ENOENT if the entry vanished) is a supervisor NON-START, not

@@ -121,7 +121,7 @@ const routerDeps = (
 const newRecorded = (): Recorded => ({ reauthorizations: [], admitted: [] });
 
 const postDelegation = (app: ReturnType<typeof createRouter>, headers: Readonly<Record<string, string>>) =>
-  app.request(`/runs/${RUN_ID}/delegation`, { method: "POST", headers: { ...headers } });
+  app.request(`/runs/${RUN_ID}/delegation`, { method: "POST", headers });
 
 // ── POST /runs/:runId/delegation ─────────────────────────────────────────────
 

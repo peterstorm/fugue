@@ -213,37 +213,26 @@ describe("handleKindForScope — exhaustive scope→handle mapping", () => {
 type _Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
   ? true
   : false;
-type _Expect<T extends true> = T;
 
-// MailSendHandle exposes EXACTLY `sendMail` and nothing else.
-type _MailKeysExact = _Expect<_Equal<keyof MailSendHandle, "sendMail">>;
-// SitesReadHandle exposes EXACTLY `readSite`.
-type _SitesKeysExact = _Expect<_Equal<keyof SitesReadHandle, "readSite">>;
-// DynamicsReadHandle exposes EXACTLY `read`.
-type _DynamicsKeysExact = _Expect<_Equal<keyof DynamicsReadHandle, "read">>;
-// The handle table is keyed by exactly the code catalog's keys: a catalog key
-// without a handle, or a handle without a catalog key, fails to compile.
-type _HandlesCoverCatalog = _Expect<_Equal<keyof CatalogHandles, CatalogScope>>;
-const _handlesOk: _HandlesCoverCatalog = true;
-// The CapabilityRegistry augmentation (capability-registry.ts) registers every
-// catalog key as exactly its handle-table entry: a key missing from the
-// registry, or registered as another type, fails to compile.
-type _RegistryIsCatalogHandles = _Expect<_Equal<Pick<CapabilityRegistry, CatalogScope>, CatalogHandles>>;
-const _registryOk: _RegistryIsCatalogHandles = true;
-
-// Reference the type aliases so the compiler keeps them (and so an unused
-// lint, if any, stays quiet). A `true` value only assigns if the assertions hold.
-const _mailOk: _MailKeysExact = true;
-const _sitesOk: _SitesKeysExact = true;
-const _dynamicsOk: _DynamicsKeysExact = true;
+// Each `true satisfies _Equal<A, B>` compiles only when A and B are the same
+// type: the typecheck is the assertion, so nothing here runs one.
+void [
+  // MailSendHandle exposes EXACTLY `sendMail` and nothing else.
+  true satisfies _Equal<keyof MailSendHandle, "sendMail">,
+  // SitesReadHandle exposes EXACTLY `readSite`.
+  true satisfies _Equal<keyof SitesReadHandle, "readSite">,
+  // DynamicsReadHandle exposes EXACTLY `read`.
+  true satisfies _Equal<keyof DynamicsReadHandle, "read">,
+  // The handle table is keyed by exactly the code catalog's keys: a catalog key
+  // without a handle, or a handle without a catalog key, fails to compile.
+  true satisfies _Equal<keyof CatalogHandles, CatalogScope>,
+  // The CapabilityRegistry augmentation (capability-registry.ts) registers every
+  // catalog key as exactly its handle-table entry: a key missing from the
+  // registry, or registered as another type, fails to compile.
+  true satisfies _Equal<Pick<CapabilityRegistry, CatalogScope>, CatalogHandles>,
+];
 
 describe("SC-007 — narrowed handle exposes no raw client / no token / no key", () => {
-  it("type-level: handle key sets are exactly the named operation", () => {
-    // The compile-time assertions above carry the guarantee; these runtime
-    // `true`s exist only to anchor the test and prove the file type-checked.
-    expect(_mailOk && _sitesOk && _dynamicsOk && _handlesOk && _registryOk).toBe(true);
-  });
-
   it("type-level: accessing .client / .token / .apiKey on a handle is a compile error", () => {
     // A structurally-typed stub satisfying ONLY the operation surface.
     const mail: MailSendHandle = {

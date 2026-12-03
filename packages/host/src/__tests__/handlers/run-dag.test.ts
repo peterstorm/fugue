@@ -1,5 +1,4 @@
 import { describe, it, expect } from "bun:test";
-import { Hono } from "hono";
 import {
   dagId,
   gitSha,
@@ -14,7 +13,6 @@ import {
 } from "@fuguejs/framework";
 import type { NodeContext, FrameworkError, DagId, Capability, CapabilityBroker } from "@fuguejs/framework";
 import { z } from "zod";
-import { createRunDagHandler } from "../../http/handlers/run-dag.js";
 import { settleBeforeDeadline } from "../../domain/settle-before-deadline.js";
 import type { RunDagDeps } from "../../http/handlers/run-dag.js";
 import type { RegisteredDag } from "../../domain/registry.js";
@@ -48,6 +46,7 @@ import {
 } from "../fixtures/delegation-fixtures.js";
 import { BASE_ENV, catalogOf, configOf } from "../fixtures/identity-deployment-env.js";
 import { admittedOf, handlesThrough, lifecycleFake, UNMETERED } from "../fixtures/run-authority-fakes.js";
+import { runRouteApp } from "../fixtures/run-route.js";
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -194,22 +193,7 @@ const awaitableLogger = () => {
   return { logger, logged };
 };
 
-const createTestApp = (
-  deps: RunDagDeps,
-  hostState: HostState,
-  identity: AuthIdentity = { kind: "admin" },
-) => {
-  const app = new Hono();
-  app.use("*", async (c, next) => {
-    (c as unknown as { set: (k: string, v: unknown) => void }).set("hostState", hostState);
-    (c as unknown as { set: (k: string, v: unknown) => void }).set("authIdentity", identity);
-    await next();
-  });
-  app.post("/dags/:id/run", createRunDagHandler(deps) as unknown as (c: unknown) => Promise<Response>);
-  return app;
-};
-
-const post = (app: ReturnType<typeof createTestApp>, id: string, body: unknown) =>
+const post = (app: ReturnType<typeof runRouteApp>, id: string, body: unknown) =>
   app.request(`/dags/${id}/run`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -224,7 +208,7 @@ describe("run-dag handler", () => {
   const readyState = makeReadyState(registry);
 
   it("returns 400 for invalid DagId format", async () => {
-    const app = createTestApp(defaultDeps(), readyState);
+    const app = runRouteApp(defaultDeps(), readyState);
     const res = await post(app, "invalid:id:with:colons", { query: "hi" });
     expect(res.status).toBe(400);
     const body = await res.json();
@@ -232,7 +216,7 @@ describe("run-dag handler", () => {
   });
 
   it("returns 503 when host is booting", async () => {
-    const app = createTestApp(defaultDeps(), makeBootingState());
+    const app = runRouteApp(defaultDeps(), makeBootingState());
     const res = await post(app, "test-dag", { query: "hi" });
     expect(res.status).toBe(503);
     const body = await res.json();
@@ -240,7 +224,7 @@ describe("run-dag handler", () => {
   });
 
   it("returns 404 when DAG not found", async () => {
-    const app = createTestApp(defaultDeps(), readyState);
+    const app = runRouteApp(defaultDeps(), readyState);
     const res = await post(app, "nonexistent-dag", { query: "hi" });
     expect(res.status).toBe(404);
     const body = await res.json();
@@ -250,7 +234,7 @@ describe("run-dag handler", () => {
   it("returns 503 when DAG is disabled", async () => {
     const disabledDag = makeDisabledDag("disabled-dag");
     const reg = freeze([disabledDag], sha, Date.now());
-    const app = createTestApp(defaultDeps(), makeReadyState(reg));
+    const app = runRouteApp(defaultDeps(), makeReadyState(reg));
     const res = await post(app, "disabled-dag", { query: "hi" });
     expect(res.status).toBe(503);
     const body = await res.json();
@@ -258,17 +242,8 @@ describe("run-dag handler", () => {
   });
 
   it("returns 401 when authIdentity is missing", async () => {
-    const app = new Hono();
-    app.use("*", async (c, next) => {
-      (c as unknown as { set: (k: string, v: unknown) => void }).set("hostState", readyState);
-      await next();
-    });
-    app.post("/dags/:id/run", createRunDagHandler(defaultDeps()) as unknown as (c: unknown) => Promise<Response>);
-    const res = await app.request("/dags/test-dag/run", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query: "hi" }),
-    });
+    const app = runRouteApp(defaultDeps(), readyState, null);
+    const res = await post(app, "test-dag", { query: "hi" });
     expect(res.status).toBe(401);
   });
 
@@ -294,7 +269,7 @@ describe("run-dag handler", () => {
         setConcurrency: () => { concurrencyWrites++; },
       });
       const deniedState = makeReadyState(freeze([candidate], sha, Date.now()));
-      const res = await post(createTestApp(deps, deniedState, identity), candidate.id, { query: "hi" });
+      const res = await post(runRouteApp(deps, deniedState, identity), candidate.id, { query: "hi" });
 
       expect(res.status).toBe(403);
       expect((await res.json()).error).toBe("forbidden");
@@ -322,7 +297,7 @@ describe("run-dag handler", () => {
     });
 
     const res = await post(
-      createTestApp(deps, hitlState),
+      runRouteApp(deps, hitlState),
       "hitl-start-failure",
       { query: "hi" },
     );
@@ -350,7 +325,7 @@ describe("run-dag handler", () => {
     expect(deps.hitl).toBeUndefined();
 
     const res = await post(
-      createTestApp(deps, makeReadyState(freeze([makeHitlDag("hitl-unwired")], sha, Date.now()))),
+      runRouteApp(deps, makeReadyState(freeze([makeHitlDag("hitl-unwired")], sha, Date.now()))),
       "hitl-unwired",
       { query: "hi" },
     );
@@ -382,7 +357,7 @@ describe("run-dag handler", () => {
     });
 
     const res = await post(
-      createTestApp(deps, makeReadyState(freeze([makeHitlDag("hitl-queued")], sha, Date.now()))),
+      runRouteApp(deps, makeReadyState(freeze([makeHitlDag("hitl-queued")], sha, Date.now()))),
       "hitl-queued",
       { query: "hi" },
     );
@@ -423,7 +398,7 @@ describe("run-dag handler", () => {
     });
 
     const res = await post(
-      createTestApp(deps, makeReadyState(freeze([makeHitlDag("hitl-5xx")], sha, Date.now()))),
+      runRouteApp(deps, makeReadyState(freeze([makeHitlDag("hitl-5xx")], sha, Date.now()))),
       "hitl-5xx",
       { query: "hi" },
     );
@@ -449,7 +424,7 @@ describe("run-dag handler", () => {
     });
 
     const res = await post(
-      createTestApp(deps, makeReadyState(freeze([makeHitlDag("hitl-5xx-nolog")], sha, Date.now()))),
+      runRouteApp(deps, makeReadyState(freeze([makeHitlDag("hitl-5xx-nolog")], sha, Date.now()))),
       "hitl-5xx-nolog",
       { query: "hi" },
     );
@@ -486,7 +461,7 @@ describe("run-dag handler", () => {
     const disabled = makeDisabledDag("disabled-logging");
 
     const res = await post(
-      createTestApp(defaultDeps({ logger }), makeReadyState(freeze([disabled], sha, Date.now()))),
+      runRouteApp(defaultDeps({ logger }), makeReadyState(freeze([disabled], sha, Date.now()))),
       "disabled-logging",
       { query: "hi" },
     );
@@ -508,7 +483,7 @@ describe("run-dag handler", () => {
       ...base,
       config: { ...base.config, circuitBreaker: { failureThreshold: 1 } },
     };
-    const app = createTestApp(
+    const app = runRouteApp(
       defaultDeps({
         logger,
         createContext: () => { throw new Error("ctx init failed"); },
@@ -532,7 +507,7 @@ describe("run-dag handler", () => {
   it("still refuses safely when no logger is wired at either 503 site", async () => {
     // The logger is optional; losing the diagnostic must never cost the refusal.
     const disabled = await post(
-      createTestApp(defaultDeps(), makeReadyState(freeze([makeDisabledDag("no-logger")], sha, Date.now()))),
+      runRouteApp(defaultDeps(), makeReadyState(freeze([makeDisabledDag("no-logger")], sha, Date.now()))),
       "no-logger",
       { query: "hi" },
     );
@@ -544,7 +519,7 @@ describe("run-dag handler", () => {
   it("keeps 4xx HostErrors precise — the discipline is status-driven, not blanket", async () => {
     // A curated caller-facing 4xx keeps its exact message and details.
     const res = await post(
-      createTestApp(defaultDeps(), makeReadyState(freeze([makeDag("present")], sha, Date.now()))),
+      runRouteApp(defaultDeps(), makeReadyState(freeze([makeDag("present")], sha, Date.now()))),
       "absent-dag",
       { query: "hi" },
     );
@@ -573,7 +548,7 @@ describe("run-dag handler", () => {
           return { ctx: { runId: id } as unknown as NodeContext, authority, meterMintedLlm: UNMETERED };
         },
       });
-      const app = createTestApp(deps, readyState, identity);
+      const app = runRouteApp(deps, readyState, identity);
       const res = await post(app, "test-dag", { query: "hi" });
       return { res, admitted, contexts };
     };
@@ -624,7 +599,7 @@ describe("run-dag handler", () => {
         getConcurrency: () => initConcurrency(0, 10),
         setConcurrency: () => { setCalls += 1; },
       });
-      const app = createTestApp(deps, readyState, denied);
+      const app = runRouteApp(deps, readyState, denied);
       const res = await post(app, "test-dag", { query: "hi" });
 
       // 403 proves the auth gate ran FIRST — a 429 would mean acquire ran before it.
@@ -640,14 +615,14 @@ describe("run-dag handler", () => {
         { realmSub: realmSubjectOf("insider"), entra: USER_ENTRA },
         { azp: "fugue-frontend", canRunDag: (dagTeam) => ["test-team"].includes(dagTeam) },
       );
-      const app = createTestApp(defaultDeps(), readyState, member);
+      const app = runRouteApp(defaultDeps(), readyState, member);
       const res = await post(app, "test-dag", { query: "hi" });
       expect(res.status).toBe(200);
     });
   });
 
   it("returns 400 for non-JSON body", async () => {
-    const app = createTestApp(defaultDeps(), readyState);
+    const app = runRouteApp(defaultDeps(), readyState);
     const res = await app.request("/dags/test-dag/run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -660,25 +635,16 @@ describe("run-dag handler", () => {
 
   it("returns 400 when request JSON parsing throws a hostile non-Error", async () => {
     const hostile = { toString: () => { throw new Error("coercion must not run"); } };
-    const app = new Hono();
-    app.use("*", async (c, next) => {
-      c.set("hostState" as never, readyState as never);
-      c.set("authIdentity" as never, { kind: "admin" } as never);
-      Object.defineProperty(c.req, "json", {
-        value: async () => { throw hostile; },
-      });
-      await next();
-    });
-    app.post(
-      "/dags/:id/run",
-      createRunDagHandler(defaultDeps()) as unknown as (c: unknown) => Promise<Response>,
+    const app = runRouteApp(defaultDeps(), readyState, { kind: "admin" }, (mount) =>
+      mount.use("*", async (c, next) => {
+        Object.defineProperty(c.req, "json", {
+          value: async () => { throw hostile; },
+        });
+        await next();
+      }),
     );
 
-    const response = await app.request("/dags/test-dag/run", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query: "hi" }),
-    });
+    const response = await post(app, "test-dag", { query: "hi" });
 
     expect(response.status).toBe(400);
     const body = await response.json();
@@ -687,7 +653,7 @@ describe("run-dag handler", () => {
   });
 
   it("returns 400 for input validation failure", async () => {
-    const app = createTestApp(defaultDeps(), readyState);
+    const app = runRouteApp(defaultDeps(), readyState);
     const res = await post(app, "test-dag", { wrong: "field" });
     expect(res.status).toBe(400);
     const body = await res.json();
@@ -698,7 +664,7 @@ describe("run-dag handler", () => {
     const deps = defaultDeps({
       getConcurrency: () => initConcurrency(0, 10),
     });
-    const app = createTestApp(deps, readyState);
+    const app = runRouteApp(deps, readyState);
     const res = await post(app, "test-dag", { query: "hi" });
     expect(res.status).toBe(429);
     const body = await res.json();
@@ -718,7 +684,7 @@ describe("run-dag handler", () => {
       getConcurrency: () => concurrency,
       setConcurrency: (s) => { concurrency = s; },
     });
-    const app = createTestApp(deps, readyState);
+    const app = runRouteApp(deps, readyState);
     const res = await post(app, "test-dag", { query: "hi" });
 
     expect(res.status).toBe(429);
@@ -739,7 +705,7 @@ describe("run-dag handler", () => {
       setConcurrency: (s) => { concurrency = s; },
       createContext: () => { throw new Error("context init blew up"); },
     });
-    const app = createTestApp(deps, readyState);
+    const app = runRouteApp(deps, readyState);
     const res = await post(app, "test-dag", { query: "hi" });
 
     expect(res.status).toBe(500);
@@ -754,7 +720,7 @@ describe("run-dag handler", () => {
     const cbDag: RegisteredDag = { ...base, config: { ...base.config, circuitBreaker: { failureThreshold: 1 } } };
     const reg = freeze([cbDag], sha, Date.now());
     const deps = defaultDeps({ createContext: () => { throw new Error("ctx init failed"); } });
-    const app = createTestApp(deps, makeReadyState(reg));
+    const app = runRouteApp(deps, makeReadyState(reg));
 
     expect((await post(app, "ctx-throw-dag", { query: "x" })).status).toBe(500); // failure 1
     expect((await post(app, "ctx-throw-dag", { query: "x" })).status).toBe(500); // failure 2 → opens
@@ -778,7 +744,7 @@ describe("run-dag handler", () => {
       setConcurrency: (s) => { concurrency = s; },
       createContext: () => Promise.reject(new Error("async context init failed")),
     });
-    const app = createTestApp(deps, readyState);
+    const app = runRouteApp(deps, readyState);
     const res = await post(app, "test-dag", { query: "hi" });
 
     expect(res.status).toBe(500);
@@ -793,7 +759,7 @@ describe("run-dag handler", () => {
     const cbDag: RegisteredDag = { ...base, config: { ...base.config, circuitBreaker: { failureThreshold: 1 } } };
     const reg = freeze([cbDag], sha, Date.now());
     const deps = defaultDeps({ createContext: () => Promise.reject(new Error("async ctx init failed")) });
-    const app = createTestApp(deps, makeReadyState(reg));
+    const app = runRouteApp(deps, makeReadyState(reg));
 
     expect((await post(app, "ctx-reject-dag", { query: "x" })).status).toBe(500); // failure 1
     expect((await post(app, "ctx-reject-dag", { query: "x" })).status).toBe(500); // failure 2 → opens
@@ -806,21 +772,26 @@ describe("run-dag handler", () => {
     expect(r3.headers.get("Retry-After")).toBe("30");
   });
 
-  it("does not consume the half-open circuit probe when concurrency rejects (no wedge)", async () => {
-    // Circuit is half-open with a single probe available; global capacity is exhausted.
-    const circuits = new Map<DagId, CircuitState>();
-    circuits.set(dagId("test-dag"), { state: "half-open", testRequestAllowed: true });
-    let concurrency = initConcurrency(0, 10); // global max 0 → always at capacity
+  /** The default deps over test-dag's circuit seeded `circuit` and the host's concurrency at `concurrency`, both read back by the row. */
+  const observedDeps = (circuit: CircuitState, concurrency: ConcurrencyState) => {
+    const circuits = new Map<DagId, CircuitState>([[dagId("test-dag"), circuit]]);
+    let current = concurrency;
     const deps: RunDagDeps = {
       ...defaultDeps(),
-      getConcurrency: () => concurrency,
-      setConcurrency: (s) => { concurrency = s; },
+      getConcurrency: () => current,
+      setConcurrency: (s) => { current = s; },
       circuit: {
         get: (id) => circuits.get(id) ?? initCircuit(Date.now()),
         set: (id, s) => { circuits.set(id, s); },
       },
     };
-    const app = createTestApp(deps, readyState);
+    return { deps, circuits, concurrency: () => current };
+  };
+
+  it("does not consume the half-open circuit probe when concurrency rejects (no wedge)", async () => {
+    // Circuit is half-open with a single probe available; global capacity is exhausted (global max 0).
+    const { deps, circuits, concurrency } = observedDeps({ state: "half-open", testRequestAllowed: true }, initConcurrency(0, 10));
+    const app = runRouteApp(deps, readyState);
     const res = await post(app, "test-dag", { query: "hi" });
 
     // Rejected for capacity, not the circuit.
@@ -832,34 +803,26 @@ describe("run-dag handler", () => {
     expect(circuits.get(dagId("test-dag"))).toEqual({ state: "half-open", testRequestAllowed: true });
 
     // And the concurrency counters are untouched on the 429 path.
-    expect(concurrency.global.current).toBe(0);
+    expect(concurrency().global.current).toBe(0);
   });
 
   it("releases the concurrency token when the circuit denies the request", async () => {
-    const circuits = new Map<DagId, CircuitState>();
-    circuits.set(dagId("test-dag"), { state: "open", openedAt: Date.now(), reason: { kind: "half-open-test-failed" } });
-    let concurrency = initConcurrency(50, 10);
-    const deps: RunDagDeps = {
-      ...defaultDeps(),
-      getConcurrency: () => concurrency,
-      setConcurrency: (s) => { concurrency = s; },
-      circuit: {
-        get: (id) => circuits.get(id) ?? initCircuit(Date.now()),
-        set: (id, s) => { circuits.set(id, s); },
-      },
-    };
-    const app = createTestApp(deps, readyState);
+    const { deps, concurrency } = observedDeps(
+      { state: "open", openedAt: Date.now(), reason: { kind: "half-open-test-failed" } },
+      initConcurrency(50, 10),
+    );
+    const app = runRouteApp(deps, readyState);
     const res = await post(app, "test-dag", { query: "hi" });
 
     expect(res.status).toBe(503);
     expect((await res.json()).error).toBe("circuit-open");
     // The slot acquired before the circuit check must be released — no leak.
-    expect(concurrency.global.current).toBe(0);
+    expect(concurrency().global.current).toBe(0);
   });
 
   it("returns 500 when DAG execution returns error", async () => {
     const deps = defaultDeps({ executeDag: failExecuteDag });
-    const app = createTestApp(deps, readyState);
+    const app = runRouteApp(deps, readyState);
     const res = await post(app, "test-dag", { query: "hi" });
     expect(res.status).toBe(500);
   });
@@ -875,7 +838,7 @@ describe("run-dag handler", () => {
       circuit: { get: (id) => circuits.get(id) ?? initCircuit(Date.now()), set: (id, s) => { circuits.set(id, s); } },
       circuitConfig: { threshold: 1, windowMs: 60_000 },
     });
-    const app = createTestApp(deps, readyState);
+    const app = runRouteApp(deps, readyState);
     // Fire several refusals — a settled "no" must never accumulate toward opening
     // the breaker (which would deny the DAG to EVERY caller).
     for (let i = 0; i < 5; i++) {
@@ -890,7 +853,7 @@ describe("run-dag handler", () => {
     const deps = defaultDeps({
       executeDag: failWith({ kind: "downstream-denied", resource: "https://graph.microsoft.com", reason: "FIC mismatch" }),
     });
-    const res = await post(createTestApp(deps, readyState), "test-dag", { query: "hi" });
+    const res = await post(runRouteApp(deps, readyState), "test-dag", { query: "hi" });
     expect(res.status).toBe(403);
   });
 
@@ -898,7 +861,7 @@ describe("run-dag handler", () => {
     const deps = defaultDeps({
       executeDag: failWith({ kind: "llm-budget-exceeded", runId: "r" as never, nodeId: "n" as never, cause: { kind: "reached", ceiling: { kind: "tokens", limit: 5 }, basis: "settled", observed: 10 } }),
     });
-    const res = await post(createTestApp(deps, readyState), "test-dag", { query: "hi" });
+    const res = await post(runRouteApp(deps, readyState), "test-dag", { query: "hi" });
     expect(res.status).toBe(429);
     expect(res.headers.get("Retry-After")).toBeTruthy();
   });
@@ -907,7 +870,7 @@ describe("run-dag handler", () => {
     const deps = defaultDeps({
       executeDag: failWith({ kind: "infra-unreachable", operation: "federation", hop: "entra-wif", message: "down" }),
     });
-    const res = await post(createTestApp(deps, readyState), "test-dag", { query: "hi" });
+    const res = await post(runRouteApp(deps, readyState), "test-dag", { query: "hi" });
     expect(res.status).toBe(503);
   });
 
@@ -966,7 +929,7 @@ describe("run-dag handler", () => {
       executeDag: createDagExecutor(configOf(BASE_ENV)),
       circuitConfig: { threshold: 1, windowMs: 60_000 },
     });
-    const app = createTestApp(deps, makeReadyState(reg));
+    const app = runRouteApp(deps, makeReadyState(reg));
 
     // Repeated refusals: every one must be a 403 (a settled "no", not a host
     // fault) and must never accumulate toward opening the breaker (would be 503).
@@ -991,7 +954,7 @@ describe("run-dag handler", () => {
     });
 
     const response = await Promise.race([
-      post(createTestApp(deps, makeReadyState(reg)), "setup-wedged-dag", { query: "hi" }),
+      post(runRouteApp(deps, makeReadyState(reg)), "setup-wedged-dag", { query: "hi" }),
       Bun.sleep(250).then(() => { throw new Error("context setup remained wedged"); }),
     ]);
 
@@ -1016,7 +979,7 @@ describe("run-dag handler", () => {
     });
 
     const response = await post(
-      createTestApp(deps, makeReadyState(reg)),
+      runRouteApp(deps, makeReadyState(reg)),
       "late-success-dag",
       { query: "hi" },
     );
@@ -1050,7 +1013,7 @@ describe("run-dag handler", () => {
       })) as RunDagDeps["executeDag"];
     const { logger, logged } = awaitableLogger();
     // Frozen clocks: the pipeline always starts and only the route's deadline aborts it.
-    const app = createTestApp(frozenClockDeps({
+    const app = runRouteApp(frozenClockDeps({
       createContext: async (_registered, id, signal, authority) => ({
         ctx: { runId: id, signal } as unknown as NodeContext,
         authority,
@@ -1083,7 +1046,7 @@ describe("run-dag handler", () => {
     }) as RunDagDeps["executeDag"];
 
     const response = await post(
-      createTestApp(defaultDeps({ executeDag }), makeReadyState(reg)),
+      runRouteApp(defaultDeps({ executeDag }), makeReadyState(reg)),
       "typed-timeout-dag",
       { query: "hi" },
     );
@@ -1105,7 +1068,7 @@ describe("run-dag handler", () => {
     });
 
     const response = await Promise.race([
-      post(createTestApp(deps, makeReadyState(reg)), "wedged-dag", { query: "hi" }),
+      post(runRouteApp(deps, makeReadyState(reg)), "wedged-dag", { query: "hi" }),
       Bun.sleep(250).then(() => { throw new Error("host request remained wedged"); }),
     ]);
 
@@ -1126,7 +1089,7 @@ describe("run-dag handler", () => {
       },
     };
     const reg = freeze([cbDag], sha, Date.now());
-    const app = createTestApp(defaultDeps({ executeDag: failExecuteDag }), makeReadyState(reg));
+    const app = runRouteApp(defaultDeps({ executeDag: failExecuteDag }), makeReadyState(reg));
 
     expect((await post(app, "cb-cooldown-dag", { query: "x" })).status).toBe(500);
     expect((await post(app, "cb-cooldown-dag", { query: "x" })).status).toBe(500);
@@ -1150,7 +1113,7 @@ describe("run-dag handler", () => {
       },
     };
     const reg = freeze([cbDag], sha, Date.now());
-    const app = createTestApp(defaultDeps({ executeDag: failExecuteDag }), makeReadyState(reg));
+    const app = runRouteApp(defaultDeps({ executeDag: failExecuteDag }), makeReadyState(reg));
 
     expect((await post(app, "cb-fast-dag", { query: "x" })).status).toBe(500);
     expect((await post(app, "cb-fast-dag", { query: "x" })).status).toBe(500);
@@ -1166,7 +1129,7 @@ describe("run-dag handler", () => {
     const cbDag: RegisteredDag = { ...base, config: { ...base.config, circuitBreaker: { failureThreshold: 1 } } };
     const reg = freeze([cbDag], sha, Date.now());
     const deps = defaultDeps({ executeDag: failExecuteDag }); // host circuitConfig threshold = 5
-    const app = createTestApp(deps, makeReadyState(reg));
+    const app = runRouteApp(deps, makeReadyState(reg));
 
     expect((await post(app, "cb-dag", { query: "x" })).status).toBe(500); // failure 1
     expect((await post(app, "cb-dag", { query: "x" })).status).toBe(500); // failure 2 → opens
@@ -1178,7 +1141,7 @@ describe("run-dag handler", () => {
   it("uses the host default threshold when the DAG declares no circuitBreaker (no early open)", async () => {
     const reg = freeze([makeDag("plain-dag")], sha, Date.now());
     const deps = defaultDeps({ executeDag: failExecuteDag }); // threshold 5
-    const app = createTestApp(deps, makeReadyState(reg));
+    const app = runRouteApp(deps, makeReadyState(reg));
     // 3 failures < threshold 5 → still 500 each, breaker stays closed.
     for (let i = 0; i < 3; i++) {
       expect((await post(app, "plain-dag", { query: "x" })).status).toBe(500);
@@ -1188,7 +1151,7 @@ describe("run-dag handler", () => {
   it("returns 200 on successful execution", async () => {
     const okDag = (async () => ok({ answer: "42" })) as RunDagDeps["executeDag"];
     const deps = defaultDeps({ executeDag: okDag });
-    const app = createTestApp(deps, readyState);
+    const app = runRouteApp(deps, readyState);
     const res = await post(app, "test-dag", { query: "hi" });
     expect(res.status).toBe(200);
     const body = await res.json();
@@ -1201,7 +1164,7 @@ describe("run-dag handler", () => {
       executeDag: failExecuteDag,
       setConcurrency: (s) => { finalConcurrency = s; },
     });
-    const app = createTestApp(deps, readyState);
+    const app = runRouteApp(deps, readyState);
     await post(app, "test-dag", { query: "hi" });
     expect(finalConcurrency!.global.current).toBe(0);
   });
@@ -1209,7 +1172,7 @@ describe("run-dag handler", () => {
   it("admin identity can access any team's DAG", async () => {
     const identity: AuthIdentity = { kind: "admin" };
     const okDag = (async () => ok({ r: 1 })) as RunDagDeps["executeDag"];
-    const app = createTestApp(defaultDeps({ executeDag: okDag }), readyState, identity);
+    const app = runRouteApp(defaultDeps({ executeDag: okDag }), readyState, identity);
     const res = await post(app, "test-dag", { query: "hi" });
     expect(res.status).toBe(200);
   });
@@ -1217,7 +1180,7 @@ describe("run-dag handler", () => {
   it("team identity can access own team's DAG", async () => {
     const identity: AuthIdentity = { kind: "team", team: "test-team", label: "t" };
     const okDag = (async () => ok({ r: 1 })) as RunDagDeps["executeDag"];
-    const app = createTestApp(defaultDeps({ executeDag: okDag }), readyState, identity);
+    const app = runRouteApp(defaultDeps({ executeDag: okDag }), readyState, identity);
     const res = await post(app, "test-dag", { query: "hi" });
     expect(res.status).toBe(200);
   });

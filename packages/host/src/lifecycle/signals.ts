@@ -114,15 +114,23 @@ const createShutdownHandler = (
   };
 };
 
-/** A crash listener: log the error or rejection reason under `message`, then exit 1. */
+/**
+ * A crash listener: log the error or rejection reason under `message`, then exit 1.
+ * The exit sits in `finally`, so a logger that throws while reporting the crash
+ * still requests exit 1 (the real port ends the process there, before the
+ * logger's throw could surface as a second uncaught exception).
+ */
 const crashListener =
   (logger: LogPort, exit: ExitOnce, message: string): ProcessSignalListener =>
   (payload) => {
-    logger.error(message, {
-      error: safeErrorMessage(payload),
-      stack: payload instanceof Error ? payload.stack : undefined,
-    });
-    exit(1);
+    try {
+      logger.error(message, {
+        error: safeErrorMessage(payload),
+        stack: payload instanceof Error ? payload.stack : undefined,
+      });
+    } finally {
+      exit(1);
+    }
   };
 
 /**

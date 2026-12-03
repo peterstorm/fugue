@@ -93,8 +93,8 @@ import type {
 } from "../domain/run-authority-contract.js";
 import { createDelegatedCustodyStoreFake } from "./fixtures/delegated-custody-store-fake.js";
 import { delegatedPlanOf, delegationExchangeOf, partyLegOf, type DelegationParty } from "./fixtures/custody-lifecycle-world.js";
-import { accessFor, agentOf, entraClientOf, entraTenantOf, initiatorOf, userDelegatedBound } from "./fixtures/delegation-fixtures.js";
-import { admittedOf, lifecycleFake, UNMETERED } from "./fixtures/run-authority-fakes.js";
+import { accessFor, agentOf, entraClientOf, entraTenantOf, initiatorOf, required, userDelegatedBound } from "./fixtures/delegation-fixtures.js";
+import { admittedOf, lifecycleFake, SILENT_LOGGER, UNMETERED } from "./fixtures/run-authority-fakes.js";
 import { readyHostState, requestRun, runRouteApp } from "./fixtures/run-route.js";
 
 // ── Generated runs ───────────────────────────────────────────────────────────
@@ -119,11 +119,7 @@ const HANDLES_DAG = { id: dagId("handles-dag"), team: markTeam("handles-team") }
 
 /** The party a delegated run here belongs to: a person delegating the accounts read to the agent. */
 const PARTY: DelegationParty = {
-  tenant: (() => {
-    const parsed = tenantId("handles");
-    if (!parsed.ok) throw new Error("tenant");
-    return parsed.value;
-  })(),
+  tenant: required(tenantId("handles"), "tenant"),
   agent: agentOf("agent-handles"),
   agentEntra: entraClientOf("6e6e6e6e-0000-4000-8000-00000000006e"),
   entraTenant: entraTenantOf(ENTRA_TENANT),
@@ -199,7 +195,7 @@ const ownerWith = (
       const delegation = openDelegationWindow(now(), window, CUSTODY_MAX);
       return ok(userDelegatedBound({ runId: admitted.runId, agent, initiator: who, access: delegating, delegation }));
     },
-    reestablish: (bound, grant) => reestablishDelegation({ ...exchange, custody }, bound, grant),
+    reestablish: (bound, grant) => reestablishDelegation(SILENT_LOGGER)({ ...exchange, custody }, bound, grant),
     brokering: options.brokering ?? brokeringOf(BOOT),
     capabilityAuthority: {
       forRun: (bound) => {
@@ -430,11 +426,8 @@ describe("INV-6 owner rows: no handle outside a bracket", () => {
 
 const HOST_CONFIG = makeConfig();
 
-const ROUTED_TENANT = (() => {
-  const parsed = tenantId("handles");
-  if (!parsed.ok) throw new Error("tenant");
-  return parsed.value;
-})();
+/** The tenant the routed request reaches: the delegated party's own. */
+const ROUTED_TENANT = PARTY.tenant;
 
 /** A chain of `length` capability-free nodes: each dispatch under a wired broker is one mint. */
 const chainDag = (length: number) => {

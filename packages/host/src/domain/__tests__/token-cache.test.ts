@@ -24,6 +24,16 @@ import {
   type EncodedCacheKey,
   type TokenCache,
 } from "../token-cache.js";
+import type { EntraIdentityRef, GatedCapability } from "../capability-authority-contract.js";
+import type { CapabilityResource, EntraObjectId } from "../run-authority-contract.js";
+import {
+  agentIdIdentity,
+  appRegistrationIdentity,
+  cacheKeyFor,
+  forgedAgentIdIdentity,
+  forgedAppRegistrationIdentity,
+  gatedCapability as gated,
+} from "./fixtures.js";
 
 // The cache's clock reads are EpochMs instants and its TTLs DurationMs spans:
 // the scenarios below are written in plain millis, parsed through the brands'
@@ -35,16 +45,6 @@ const lookup = (cache: TokenCache, key: EncodedCacheKey, nowMs: number): CachedT
   lookupAt(cache, key, epochMsOf(nowMs));
 const store = (cache: TokenCache, key: EncodedCacheKey, entry: CachedToken, nowMs: number): TokenCache =>
   storeAt(cache, key, entry, epochMsOf(nowMs));
-import type { EntraIdentityRef, GatedCapability } from "../capability-authority-contract.js";
-import type { CapabilityResource, EntraObjectId } from "../run-authority-contract.js";
-import {
-  agentIdIdentity,
-  appRegistrationIdentity,
-  cacheKeyFor,
-  forgedAgentIdIdentity,
-  forgedAppRegistrationIdentity,
-  gatedCapability as gated,
-} from "./fixtures.js";
 
 // ── Credential cache key fixtures ────────────────────────────────────────────
 
@@ -70,8 +70,8 @@ const capabilityArb: fc.Arbitrary<GatedCapability> = fc
   .tuple(
     fc.constantFrom("msgraph:mail.send", "msgraph:sites.read", "crm:read"),
     fc.constantFrom<CapabilityResource>("graph", "dynamics"),
-    // The org host is configuration, not a GUID or a catalog name: one carries the key delimiter.
-    fc.constantFrom(DYN_HOST, "other.crm.dynamics.com", "x\u001fy.example"),
+    // The org host is configuration, not a GUID or a catalog name: any host name the gate admits (dynamics-org-host.ts).
+    fc.constantFrom(DYN_HOST, "other.crm.dynamics.com", "x-1f.example"),
   )
   .map(([name, resource, host]) => gated(name, resource, host));
 
@@ -160,7 +160,7 @@ describe("cacheKeyOf — injective whatever its components contain", () => {
     maxLength: 6,
   });
 
-  /** Keys whose every free-text component (tenant, blueprint, identity, oid, org host) is such a string. */
+  /** Keys whose every free-text component (tenant, blueprint, identity, oid) is such a string. */
   const confusableKeyArb: fc.Arbitrary<CredentialCacheKey> = fc
     .tuple(
       fc.oneof(
@@ -170,8 +170,9 @@ describe("cacheKeyOf — injective whatever its components contain", () => {
       fc.option(partArb, { nil: undefined }),
       fc.constantFrom("msgraph:mail.send", "crm:read"),
       fc.constantFrom<CapabilityResource>("graph", "dynamics"),
-      // A blank org host is refused by the gate (it is unset), so a gated key's host is never empty.
-      partArb.filter((host) => host.trim() !== ""),
+      // The gate admits only a host name (dynamics-org-host.ts), so the org host is drawn from colliding host names;
+      // the identity and oid components above carry the confusable characters.
+      fc.constantFrom("0.example", "1.example", "a-0.example", DYN_HOST),
     )
     .map(([identity, oid, name, resource, host]): CredentialCacheKey => {
       const capability = gated(name, resource, host);

@@ -76,6 +76,7 @@ const main = async (): Promise<void> => {
     console.info("RESULT exit=" + (await forceReaperWin(exit7)));
     console.info("RESULT signal-exit=" + (await forceReaperWin(sigterm)));
     console.info("RESULT reaper-collected=" + observer.reaperCollected());
+    console.info("RESULT unexpected=" + observer.unexpectedLines()); // every warn or error the adapter logged
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -28,7 +28,7 @@ import {
   type TenantRegistryView,
 } from "../../domain/tenant.js";
 import { type AuthIdentity } from "../../domain/auth.js";
-import type { EntraObjectId, EntraTenantId, RealmSubject } from "../../domain/run-authority-contract.js";
+import { initiatorOf } from "../fixtures/delegation-fixtures.js";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -43,14 +43,13 @@ const mkTenant = (id: string, team: string): Tenant =>
 
 const adminIdentity: AuthIdentity = { kind: "admin" };
 const teamIdentity = (team: string): AuthIdentity => ({ kind: "team", team, label: "ci" });
+/** The user's realm subject and Entra principal, built through their parsers. */
+const USER = initiatorOf("user-1", "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f", "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9");
 const userIdentity = (allowed: readonly string[]): AuthIdentity => ({
   kind: "user",
-  sub: "user-1" as RealmSubject,
+  sub: USER.realmSub,
   azp: "frontend",
-  entra: {
-    oid: "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f" as EntraObjectId,
-    tid: "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9" as EntraTenantId,
-  },
+  entra: USER.entra,
   canRunDag: (dagTeam) => allowed.includes(dagTeam),
 });
 

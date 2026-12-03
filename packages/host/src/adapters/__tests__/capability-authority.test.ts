@@ -52,7 +52,6 @@ import type {
 } from "../../domain/capability-authority-contract.js";
 import type { DynamicsReadHandle, MailSendHandle, SitesReadHandle } from "../../domain/capability-scope.js";
 import { epochMsOf } from "../../domain/duration.js";
-import { redactSecret } from "../../domain/redacted-secret.js";
 import { originOf } from "../../domain/run-authority.js";
 import type { AdmittedCapability, BoundAuthority, BrokeredRunAuthority } from "../../domain/run-authority-contract.js";
 import {
@@ -70,6 +69,7 @@ import {
   initiatorOf,
   userAppRun as kitUserAppRun,
 } from "./fixtures/capability-authority-kit.js";
+import { realmAssertionFor } from "./fixtures/token-request.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -141,11 +141,11 @@ type World = {
   readonly issued: string[];
 };
 
+/** The realm assertions' signature segment: a sentinel no surface may carry. */
 const ASSERTION = "sentinel-realm-assertion-7d1e";
 
-/** inspectFederatedAssertion is the only builder; the fixture brands directly. */
-const assertionOf = (capability: AdmittedCapability): FederatedAssertion =>
-  ({ token: redactSecret(`${ASSERTION}-${capability.name}`), capability }) as FederatedAssertion;
+/** The agent's realm assertion for `capability`, through inspectFederatedAssertion, its only builder, signed by the sentinel. */
+const assertionOf = (capability: AdmittedCapability): FederatedAssertion => realmAssertionFor(capability, ASSERTION);
 
 const capture = (into: Line[]) => {
   const line = (level: Line["level"]) => (msg: string, data?: Record<string, unknown>) => {

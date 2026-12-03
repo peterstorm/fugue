@@ -42,9 +42,8 @@ import {
 } from "../domain/authority-legs.js";
 import { dagId, nodeId, noopTracer, runId } from "@fuguejs/framework";
 import { composeRunAuthorityWiring, type RunAuthorityWiring } from "../adapters/run-authority-wiring.js";
-import { markTeam, type AgentClientId } from "../domain/auth.js";
+import { markTeam } from "../domain/auth.js";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../hitl/adapters/run-store.js";
-import { createHitlRunService } from "../hitl/service.js";
 import { manifestAuthorityOf } from "../domain/manifest-authority.js";
 import { createCapturingLogger, createInMemoryRedis } from "./acceptance/support/identity-fakes.js";
 import {
@@ -58,8 +57,9 @@ import {
   legsOf as legsUnder,
   withoutKeys,
 } from "./fixtures/identity-deployment-env.js";
-import { delegatingAccessFor, initiatorOf, required } from "./fixtures/delegation-fixtures.js";
-import { parkRun, runsAppOver, unreachedPort } from "./fixtures/parked-run.js";
+// Every agent client id, realm subject and Entra id here goes through its production parser (`agent` is agentOf).
+import { agentOf as agent, delegatingAccessFor, entraTenantOf, initiatorOf, required } from "./fixtures/delegation-fixtures.js";
+import { hitlServiceOf, parkRun, runsAppOver } from "./fixtures/parked-run.js";
 import { UNBROKERED_AUTHORITY } from "./fixtures/run-authority-fakes.js";
 import { tenantId } from "../domain/tenant-id.js";
 import { openDelegationWindow, parseCustodySeconds } from "../domain/delegated-custody.js";
@@ -75,10 +75,7 @@ import type {
   DelegatedHeader,
   DelegatedPresentation,
   EntraDirectory,
-  EntraObjectId,
-  EntraTenantId,
   IdentityTransports,
-  RealmSubject,
   RunAuthority,
   RunAuthorityIdentity,
   RunAuthorityInput,
@@ -151,8 +148,6 @@ const expectedAudience = (d: GeneratedDirectory, agent: string): string | undefi
   if (own === undefined) return undefined;
   return d.model === "agent-id" ? d.blueprint : own;
 };
-
-const agent = (id: string): AgentClientId => id as AgentClientId;
 
 /** The owner's audience for a mapped agent; an agent the directory does not hold fails the row. */
 const audienceOrThrow = (directory: EntraDirectory, id: string) => {
@@ -355,12 +350,8 @@ describe("INV-5 sibling: run-start admission verifies against the owner's audien
   const NOW_SEC = 1_800_000_000;
   const NOW = epochMsOf(NOW_SEC * 1000);
   const USER_OID = "0b0b0b0b-0000-4000-8000-000000000004";
-  const USER: RunAuthorityIdentity = {
-    kind: "user",
-    sub: "realm-user-0" as RealmSubject,
-    azp: "fugue-portal",
-    entra: { oid: USER_OID as EntraObjectId, tid: TENANT as EntraTenantId },
-  };
+  const USER_INITIATOR = initiatorOf("realm-user-0", USER_OID, TENANT);
+  const USER: RunAuthorityIdentity = { kind: "user", sub: USER_INITIATOR.realmSub, azp: "fugue-portal", entra: USER_INITIATOR.entra };
   const delegatingLegsOf = (d: GeneratedDirectory): AuthorityLegs => legsOf(envOf(d, DELEGATION_KEYS));
 
   const inputFor = (legs: AuthorityLegs, mapping: AgentMapping, header: DelegatedHeader): RunAuthorityInput => ({
@@ -386,7 +377,7 @@ describe("INV-5 sibling: run-start admission verifies against the owner's audien
     kind: "signature-verified",
     claims: {
       ver: "2.0",
-      iss: issuerFor(TENANT as EntraTenantId),
+      iss: issuerFor(entraTenantOf(TENANT)),
       tid: TENANT,
       aud,
       azp: CLIENT,
@@ -447,8 +438,7 @@ describe("INV-5 sibling: run-start admission verifies against the owner's audien
   });
 
   test("re-authorization expects exactly pass 1's audience for the recorded agent, and refuses reauthorization-agent-unmapped once the directory dropped it", () => {
-    const custodyMax = parseCustodySeconds(300, 3600);
-    if (!custodyMax.ok) throw new Error("custody max fixture invalid");
+    const custodyMax = required(parseCustodySeconds(300, 3600), "custody max");
     fc.assert(
       fc.property(directoryArb.filter((dir) => dir.identities.size > 1), (d) => {
         const legs = delegatingLegsOf(d);
@@ -458,7 +448,7 @@ describe("INV-5 sibling: run-start admission verifies against the owner's audien
         const pending = admitDelegatedPresentation(step, presentedTo(step.expect.audience), NOW);
         if (!pending.ok) throw new Error(`expected a pending plan: ${JSON.stringify(pending.error)}`);
         const { agentClientId, initiator, access } = pending.value;
-        const delegation = openDelegationWindow(NOW, durationOfSeconds(600), custodyMax.value);
+        const delegation = openDelegationWindow(NOW, durationOfSeconds(600), custodyMax);
         const bound = boundAuthorityOf({ runId: runId("parked-run"), authority: { kind: "user-delegated", agentClientId, initiator, access, delegation } });
 
         const again = planReauthorization(bound, USER, { kind: "present", token: redactSecret("again") }, legs, NOW);
@@ -551,11 +541,7 @@ describe("INV-5 sibling: the manifest tells run-starting callers the owner's aud
 // ── Sibling rows: the run-authority wiring's delegatedAudience (adapters/run-authority-wiring.ts) ──
 
 describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers the owner's audience", () => {
-  const ROUTED = (() => {
-    const parsed = tenantId("acme");
-    if (!parsed.ok) throw new Error("routed tenant fixture invalid");
-    return parsed.value;
-  })();
+  const ROUTED = required(tenantId("acme"), "routed tenant");
   /** The audience is a configuration answer: no network edge is ever reached. */
   const unreachedEdge = async (): Promise<never> => {
     throw new Error("delegatedAudience reaches no network edge");
@@ -656,18 +642,10 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
         lease: () => leases.acquire(id, "parking-worker"),
         parked: PARKED,
       });
-      const service = createHitlRunService({
+      const service = hitlServiceOf({
         runStore,
-        runQueue: unreachedPort("runQueue"),
-        decisions: unreachedPort("decisions"),
-        notifier: unreachedPort("notifier"),
-        executor: unreachedPort("executor"),
         clock: () => T,
-        runAuthority: {
-          lifecycle: unreachedPort("runAuthority"),
-          verifyReauthorization: unreachedPort<{ verify: never }>("verifyReauthorization").verify,
-          delegatedAudience: wiring.delegatedAudience,
-        },
+        runAuthority: { delegatedAudience: wiring.delegatedAudience },
         runTtl: durationOfSeconds(600),
         tenant: ROUTED,
       });

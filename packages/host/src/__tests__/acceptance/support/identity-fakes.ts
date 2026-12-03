@@ -32,8 +32,8 @@ import { createInMemoryBackend, err, ok } from "@fuguejs/framework";
 import type { CapabilityHandle, QueueBackend, Result, Tracer } from "@fuguejs/framework";
 import { markSignatureVerified } from "../../../domain/auth.js";
 import type { RealmJwtClaims, VerifyRealmJwt } from "../../../domain/auth.js";
-import { epochMsOf } from "../../../domain/duration.js";
-import type { EpochMs, IdentityTransports, JwksTransport } from "../../../domain/run-authority-contract.js";
+import { addDuration, epochMsOf } from "../../../domain/duration.js";
+import type { DurationMs, EpochMs, IdentityTransports, JwksTransport } from "../../../domain/run-authority-contract.js";
 import type { HttpPost, HttpPostResponse } from "../../../adapters/fetch-http-post.js";
 import type { GraphHttp, GraphRequest, GraphResponse } from "../../../adapters/graph-capability.js";
 import type { HitlRedisPort, LogPort, RedisExpiry, RedisPort, RedisValueGuard, SharedInfra } from "../../../ports.js";
@@ -42,7 +42,6 @@ import type { BotConnectorPort, ConversationReference, VerifyBotToken } from "..
 import type { WebhookHttp } from "../../../hitl/adapters/webhook-notifier.js";
 import { fakeInfra } from "../../fixtures/host-boot-fakes.js";
 import type { CredentialLedger } from "./credential-sentinel.js";
-import { isRecord } from "./parse.js";
 
 /**
  * The in-process QueueBackend: delivers each enqueued job to the started
@@ -54,11 +53,24 @@ import { isRecord } from "./parse.js";
  * defers the drain only, not the job's visibility: an earlier drain of the same
  * queue may deliver a delayed job sooner. Closing the backend cancels every
  * pending drain.
+ *
+ * Nothing awaits a timer-fired delivery, so a delivery whose drain rejects is
+ * kept in `deliveryErrors` rather than left an unhandled rejection a later test
+ * could be blamed for, and `close()` rejects with every one of them: the world
+ * that owns the backend reports the lost job in its own teardown. A drain its
+ * caller started itself rejects to that caller, as before.
  */
-export const createInProcessQueueBackend = (): QueueBackend => {
-  const inner = createInMemoryBackend();
+export type InProcessQueueBackend = QueueBackend & {
+  /** Every timer-fired delivery that failed, in failure order. */
+  readonly deliveryErrors: readonly unknown[];
+};
+
+/** The in-process backend over `inner` (the framework's in-memory backend unless given). */
+export const createInProcessQueueBackend = (inner: QueueBackend = createInMemoryBackend()): InProcessQueueBackend => {
   const drains = new Map<string, Promise<void>>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
+  const deliveryErrors: unknown[] = [];
+  let failuresReported = false;
   /** Runs `drain` after the queue's previous drain settles, whatever its outcome (a rejection is its own caller's). */
   const drainInTurn = (name: string, drain: () => Promise<void>): Promise<void> => {
     const next = (drains.get(name) ?? Promise.resolve()).then(drain, drain);
@@ -74,8 +86,9 @@ export const createInProcessQueueBackend = (): QueueBackend => {
           await handle.enqueue(id, data, enqueueOpts);
           const timer = setTimeout(() => {
             timers.delete(timer);
-            // Nothing awaits a delivery: a failed drain surfaces as an unhandled rejection, which fails the test.
-            void drain();
+            drain().catch((failure: unknown) => {
+              deliveryErrors.push(failure);
+            });
           }, enqueueOpts?.delayMs ?? 0);
           timers.add(timer);
         },
@@ -84,10 +97,16 @@ export const createInProcessQueueBackend = (): QueueBackend => {
       };
     },
     createWorker: (name, process, opts) => inner.createWorker(name, process, opts),
+    deliveryErrors,
     close: async () => {
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
       await inner.close();
+      // Reported once: a repeated close resolves, as the QueueBackend contract has it.
+      if (deliveryErrors.length > 0 && !failuresReported) {
+        failuresReported = true;
+        throw new AggregateError(deliveryErrors, `${deliveryErrors.length} queued job delivery(ies) failed: each job was lost`);
+      }
     },
   };
 };
@@ -497,28 +516,33 @@ export const entraTokenAnswer = (ledger: CredentialLedger, issued: IssuedTokens,
 /**
  * Wall-clock control through setSystemTime, so production clocks
  * (`() => epochMsOf(Date.now())`), jose's temporal checks and Redis TTLs in the
- * storage fake all read the same controlled instant.
+ * storage fake all read the same controlled instant. It writes the brands it
+ * reads: an instant is set as the EpochMs `now` answers, and the clock advances
+ * by a DurationMs, so a seconds value cannot pass where milliseconds are meant.
  */
 export type ClockControl = {
   readonly now: () => EpochMs;
-  readonly set: (atMs: number) => void;
-  readonly advance: (ms: number) => void;
+  readonly set: (at: EpochMs) => void;
+  readonly advance: (by: DurationMs) => void;
   /** Back to the real wall clock. */
   readonly restore: () => void;
 };
 
-export const createClockControl = (): ClockControl => ({
-  now: () => epochMsOf(Date.now()),
-  set: (atMs) => {
-    setSystemTime(new Date(atMs));
-  },
-  advance: (ms) => {
-    setSystemTime(new Date(Date.now() + ms));
-  },
-  restore: () => {
-    setSystemTime();
-  },
-});
+export const createClockControl = (): ClockControl => {
+  const now = (): EpochMs => epochMsOf(Date.now());
+  return {
+    now,
+    set: (at) => {
+      setSystemTime(new Date(at));
+    },
+    advance: (by) => {
+      setSystemTime(new Date(addDuration(now(), by)));
+    },
+    restore: () => {
+      setSystemTime();
+    },
+  };
+};
 
 // ── In-process UDS transport into the worker app ─────────────────────────────
 
@@ -591,8 +615,6 @@ export type InMemoryRedis = {
 
 type StoredHash = { readonly fields: Map<string, string>; expiresAtMs?: number };
 
-type RedisCommands = InMemoryRedisPort;
-
 type ExpiryOptions = RedisExpiry | { readonly expiresInSec?: number };
 
 /** The in-memory keyspace every command group reads and writes; expired strings are evicted on read. */
@@ -628,7 +650,7 @@ const createRedisKeyspace = (): RedisKeyspace => {
   return { strings, hashes: new Map(), sets: new Map(), live, put };
 };
 
-const keyCommands = ({ strings, hashes, sets, live, put }: RedisKeyspace): Pick<RedisCommands, "get" | "set" | "del" | "scan"> => ({
+const keyCommands = ({ strings, hashes, sets, live, put }: RedisKeyspace): Pick<InMemoryRedisPort, "get" | "set" | "del" | "scan"> => ({
   get: async (key) => ok(live(key) ?? null),
   set: async (key, value, opts) => {
     put(key, value, opts);
@@ -650,7 +672,7 @@ const keyCommands = ({ strings, hashes, sets, live, put }: RedisKeyspace): Pick<
   },
 });
 
-const setCommands = ({ sets }: RedisKeyspace): Pick<RedisCommands, "sAdd" | "sRem" | "sMembers"> => ({
+const setCommands = ({ sets }: RedisKeyspace): Pick<InMemoryRedisPort, "sAdd" | "sRem" | "sMembers"> => ({
   sAdd: async (key, member) => {
     const set = sets.get(key) ?? new Set<string>();
     const added = set.has(member) ? 0 : 1;
@@ -670,7 +692,7 @@ type GuardedWrite =
   | "setAllIfValues"
   | "setNxIfPresent";
 
-const guardedWriteCommands = ({ strings, live, put }: RedisKeyspace): Pick<RedisCommands, GuardedWrite> => ({
+const guardedWriteCommands = ({ strings, live, put }: RedisKeyspace): Pick<InMemoryRedisPort, GuardedWrite> => ({
   setNx: async (key, value, opts) => {
     if (live(key) !== undefined) return ok(false);
     put(key, value, opts);
@@ -705,7 +727,7 @@ const guardedWriteCommands = ({ strings, live, put }: RedisKeyspace): Pick<Redis
   },
 });
 
-const hashCommands = ({ hashes }: RedisKeyspace): Pick<RedisCommands, "hGetAll" | "hSet"> => {
+const hashCommands = ({ hashes }: RedisKeyspace): Pick<InMemoryRedisPort, "hGetAll" | "hSet"> => {
   /** The live hash at `key`; an expired one is evicted, as Redis deletes it, so a later write starts empty. */
   const liveHash = (key: string): StoredHash | undefined => {
     const hash = hashes.get(key);
@@ -754,8 +776,14 @@ export const createInMemoryRedis = (): InMemoryRedis => {
 
 // ── Storage: an observed Redis edge ──────────────────────────────────────────
 
-/** One call through an observed Redis: its method name and arguments, as passed. */
-export type RedisCall = { readonly method: string; readonly args: readonly unknown[] };
+/** One recorded call through a fake's port: its method name and arguments, as passed. */
+export type RecordedCall<M extends string = string, A extends readonly unknown[] = readonly unknown[]> = {
+  readonly method: M;
+  readonly args: A;
+};
+
+/** One call through an observed Redis: any of the port's methods, its arguments as passed. */
+export type RedisCall = RecordedCall;
 
 /**
  * Runs around every call through an observed Redis: `proceed` makes the call
@@ -908,53 +936,42 @@ export const createCapturingTracer = (): CapturingTracer => {
   };
 };
 
-/** One call the audit sink received: its method name and arguments, as passed. */
-export type AuditCall = { readonly method: string; readonly args: readonly unknown[] };
+/** The audit channel's levels: the wiring's audit port is a LogPort (CT-2's AuditPort brands one). */
+type AuditLevel = keyof LogPort;
 
 /**
- * An audit sink that records every method call and resolves: the wiring's audit
- * channel (a LogPort), and any later contract's audit port, whatever its method
- * names.
+ * One call the audit sink received, typed by the production audit port: a
+ * LogPort level, its message (the record's tag, e.g. `hitl-decision`) and its
+ * structured payload. A drift in that port's shape fails to compile here.
  */
+export type AuditCall = RecordedCall<AuditLevel, Readonly<Parameters<LogPort[AuditLevel]>>>;
+
+/** An audit sink recording every call on the wiring's audit channel, a LogPort, in call order. */
 export type CapturingAuditSink = {
-  readonly sink: LogPort & Readonly<Record<string, (...args: readonly unknown[]) => Promise<void>>>;
+  readonly sink: LogPort;
   readonly records: readonly AuditCall[];
 };
 
 export const createCapturingAuditSink = (): CapturingAuditSink => {
   const records: AuditCall[] = [];
-  // A Proxy answers every property, so its empty target is typed as what the Proxy serves.
-  const sink = new Proxy({} as CapturingAuditSink["sink"], {
-    get: (_target, property) =>
-      // `then` stays undefined so the sink is never mistaken for a promise.
-      typeof property === "string" && property !== "then"
-        ? async (...args: readonly unknown[]) => {
-            records.push({ method: property, args });
-          }
-        : undefined,
-  });
-  return { sink, records };
+  const at =
+    (method: AuditLevel): LogPort[AuditLevel] =>
+    (...args) => {
+      records.push({ method, args });
+    };
+  return { sink: { info: at("info"), warn: at("warn"), error: at("error") }, records };
 };
 
-/** A kebab-case audit tag's camelCase method name: hitl-decision becomes hitlDecision. */
-const methodNameOf = (tag: string): string => tag.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
-
 /**
- * The structured payload of an audit call tagged `tag`, or undefined for any
- * other call. A call is tagged when its method is the tag or the tag's
- * camelCase method name, when an argument is the tag, or when a top-level value
- * of an object argument is the tag. Its payload is the first object argument
- * carrying an `outcome`, else the first object argument, else `{}`.
+ * The structured payload of an audit record tagged `tag`, or undefined for any
+ * other record. The production audit channel writes each record as one LogPort
+ * call whose message is its tag and whose data is its payload
+ * (`audit.info("hitl-decision", payload)`), so the message alone decides. A
+ * tagged record without data answers `{}`, which no record schema accepts.
  */
 export const auditPayloadTagged = (call: AuditCall, tag: string): Readonly<Record<string, unknown>> | undefined => {
-  const objects = call.args.filter(isRecord);
-  const tagged =
-    call.method === tag ||
-    call.method === methodNameOf(tag) ||
-    call.args.includes(tag) ||
-    objects.some((o) => Object.values(o).includes(tag));
-  if (!tagged) return undefined;
-  return objects.find((o) => "outcome" in o) ?? objects[0] ?? {};
+  const [message, payload] = call.args;
+  return message === tag ? (payload ?? {}) : undefined;
 };
 
 // ── Deployment configuration ─────────────────────────────────────────────────

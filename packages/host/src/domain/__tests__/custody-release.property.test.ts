@@ -15,11 +15,12 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
+import { match } from "ts-pattern";
 import { releaseCauseOf } from "../custody-release.js";
 import type { CustodyReleaseCause, HitlRunEnding, RunBracketEnding } from "../delegated-custody-contract.js";
 import type { SyncRunEnding } from "../run-authority-contract.js";
 
-// ── Generators: every RunBracketEnding the owner can observe ─────────────────
+// ── The domain: every RunBracketEnding the owner can observe, stated once ────
 
 const SYNC_OUTCOMES = ["completed", "failed", "aborted"] as const satisfies readonly SyncRunEnding["outcome"][];
 const HITL_OUTCOMES = [
@@ -30,36 +31,33 @@ const HITL_OUTCOMES = [
   "processing-abandoned",
 ] as const satisfies readonly HitlRunEnding["outcome"][];
 
-const syncSettledArb: fc.Arbitrary<RunBracketEnding> = fc
-  .constantFrom(...SYNC_OUTCOMES)
-  .map((outcome) => ({ kind: "sync-settled", ending: { outcome } }));
-const syncRejectedArb: fc.Arbitrary<RunBracketEnding> = fc.constant({ kind: "sync-rejected" });
-const hitlEndedArb: fc.Arbitrary<RunBracketEnding> = fc
-  .constantFrom(...HITL_OUTCOMES)
-  .map((outcome) => ({ kind: "hitl-ended", ending: { outcome } }));
-const abandonedArb: fc.Arbitrary<RunBracketEnding> = fc.constantFrom<RunBracketEnding>(
+type Abandonment = Extract<RunBracketEnding, { readonly kind: "abandoned" }>;
+
+/** Every abandonment, in the order the cause checks expect them. */
+const ABANDONED: readonly Abandonment[] = [
   { kind: "abandoned", path: "sync", step: "establish" },
   { kind: "abandoned", path: "hitl", step: "establish" },
   { kind: "abandoned", path: "hitl", step: "persist" },
-);
-
-const endingArb: fc.Arbitrary<RunBracketEnding> = fc.oneof(syncSettledArb, syncRejectedArb, hitlEndedArb, abandonedArb);
+];
 
 /** Every ending, enumerated: the generators' whole domain. */
 const ALL_ENDINGS: readonly RunBracketEnding[] = [
   ...SYNC_OUTCOMES.map((outcome): RunBracketEnding => ({ kind: "sync-settled", ending: { outcome } })),
   { kind: "sync-rejected" },
   ...HITL_OUTCOMES.map((outcome): RunBracketEnding => ({ kind: "hitl-ended", ending: { outcome } })),
-  { kind: "abandoned", path: "sync", step: "establish" },
-  { kind: "abandoned", path: "hitl", step: "establish" },
-  { kind: "abandoned", path: "hitl", step: "persist" },
+  ...ABANDONED,
 ];
 
+const abandonedArb: fc.Arbitrary<Abandonment> = fc.constantFrom(...ABANDONED);
+const endingArb: fc.Arbitrary<RunBracketEnding> = fc.constantFrom(...ALL_ENDINGS);
+
 /** The cause kind each ending's path releases under: the path decides it, never the outcome. */
-const pathCauseKind = (ending: RunBracketEnding): CustodyReleaseCause["kind"] => {
-  if (ending.kind === "abandoned") return "establishment-abandoned";
-  return ending.kind === "hitl-ended" ? "hitl-ended" : "sync-ended";
-};
+const pathCauseKind = (ending: RunBracketEnding): CustodyReleaseCause["kind"] =>
+  match(ending)
+    .with({ kind: "sync-settled" }, { kind: "sync-rejected" }, () => "sync-ended" as const)
+    .with({ kind: "hitl-ended" }, () => "hitl-ended" as const)
+    .with({ kind: "abandoned" }, () => "establishment-abandoned" as const)
+    .exhaustive();
 
 // ── Properties ───────────────────────────────────────────────────────────────
 
@@ -113,7 +111,6 @@ describe("releaseCauseOf: what each path keeps", () => {
   test("an abandonment keeps its path and its step", () => {
     fc.assert(
       fc.property(abandonedArb, (ending) => {
-        if (ending.kind !== "abandoned") throw new Error("abandonedArb generates abandonments only");
         const cause = releaseCauseOf(ending);
         expect(cause.kind).toBe("establishment-abandoned");
         expect(cause).toMatchObject({ path: ending.path, step: ending.step });
@@ -137,11 +134,9 @@ describe("releaseCauseOf: every cause is produced", () => {
       expect.arrayContaining(SYNC_OUTCOMES.map((outcome) => ({ kind: "sync-ended", outcome }))),
     );
     expect(causes.filter((c) => c.kind === "hitl-ended")).toEqual(HITL_OUTCOMES.map((outcome) => ({ kind: "hitl-ended", outcome })));
-    expect(causes.filter((c) => c.kind === "establishment-abandoned")).toEqual([
-      { kind: "establishment-abandoned", path: "sync", step: "establish" },
-      { kind: "establishment-abandoned", path: "hitl", step: "establish" },
-      { kind: "establishment-abandoned", path: "hitl", step: "persist" },
-    ]);
+    expect(causes.filter((c) => c.kind === "establishment-abandoned")).toEqual(
+      ABANDONED.map((ending) => ({ ...ending, kind: "establishment-abandoned" as const })),
+    );
   });
 
   test("a sync run has no persist step to abandon", () => {

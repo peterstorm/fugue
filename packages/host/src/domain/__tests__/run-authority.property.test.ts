@@ -25,10 +25,9 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { dagId, nodeId, runId, type DagDef, type Result } from "@fuguejs/framework";
-import type { AgentClientId, Team } from "../auth.js";
+import { markTeam } from "../auth.js";
 import { brokeringOf, planAuthorityLegs } from "../authority-legs.js";
 import { admittedCapabilityOf, brokeredNamespacesOf, classifyCapabilities, parseCapabilityCatalog } from "../capability-catalog.js";
-import { parseHostConfig } from "../config.js";
 import { openDelegationWindow, parseCustodySeconds, reauthorizationOpen } from "../delegated-custody.js";
 import { durationOfSeconds, epochMsOf } from "../duration.js";
 import { parseEntraClientId, parseEntraObjectId, parseEntraTenantId } from "../entra-guid.js";
@@ -63,7 +62,6 @@ import type {
   AdmissionRefusal,
   AdmissionStep,
   AdmittedAccess,
-  AdmittedRun,
   AuthorityChange,
   AuthorityLegs,
   AuthorityMode,
@@ -81,7 +79,6 @@ import type {
   PendingPlan,
   PlanRefusal,
   RawCapabilityRequirement,
-  RealmSubject,
   RedactedSecret,
   RunAccess,
   RunAuthority,
@@ -91,13 +88,10 @@ import type {
   UserDelegatedAuthority,
   VerifyDelegatedStep,
 } from "../run-authority-contract.js";
+import { agentClientIdOf, delegatedTokenExpectation, hostConfigOf, realmSubjectOf, unwrap } from "./fixtures.js";
+import { admittedOf, admittedWith } from "./fixtures/admitted-run.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
-
-const must = <T, E>(result: Result<T, E>): T => {
-  if (!result.ok) throw new Error(`expected Ok: ${JSON.stringify(result.error)}`);
-  return result.value;
-};
 
 const ISSUER = "https://kc.example.com/realms/fugue-platform";
 const TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
@@ -110,25 +104,19 @@ const SCOPE = "access_agent";
 const USER_OID = "0b0b0b0b-0000-4000-8000-000000000004";
 const OTHER_OID = "0c0c0c0c-0000-4000-8000-000000000005";
 
-const AGENT = "fugue-agent-a" as AgentClientId;
-const OTHER_AGENT = "fugue-agent-b" as AgentClientId;
+const AGENT = agentClientIdOf("fugue-agent-a");
+const OTHER_AGENT = agentClientIdOf("fugue-agent-b");
 /** Mapped by the DAG, absent from the Entra directory (unreachable for a validated topology). */
-const GHOST = "fugue-agent-ghost" as AgentClientId;
+const GHOST = agentClientIdOf("fugue-agent-ghost");
 const DAG = dagId("dag-a");
 const RUN = runId("run-1");
-const TEAM = "team-a" as Team;
+const TEAM = markTeam("team-a");
 
 const NOW_SEC = 1_800_000_000;
 const NOW = epochMsOf(NOW_SEC * 1000);
 const RUN_WINDOW_SEC = 600;
-const CUSTODY_MAX = must(parseCustodySeconds(300, 3600));
+const CUSTODY_MAX = unwrap(parseCustodySeconds(300, 3600));
 
-const BASE_ENV: Readonly<Record<string, string>> = {
-  DAGS_REPO_URL: "https://example.com/dags.git",
-  REDIS_URL: "redis://localhost:6379",
-  ADMIN_TOKEN: "0123456789abcdef-admin-token",
-  ANTHROPIC_API_KEY: "sk-ant-test",
-};
 const DELEGATION_ENV: Readonly<Record<string, string>> = {
   DELEGATED_CUSTODY_KEYS: JSON.stringify({ active: "k1", keys: { k1: Buffer.from(new Uint8Array(32).fill(7)).toString("base64") } }),
   DELEGATED_CLIENT_APPS: CLIENT_APP,
@@ -141,7 +129,7 @@ const MODELS: readonly Model[] = ["agent-id", "app-registration"];
 const LEG_STATES: readonly LegState[] = ["entra-dark", "delegation-dark", "delegating"];
 
 const legsOf = (env: Readonly<Record<string, string>>): AuthorityLegs =>
-  must(planAuthorityLegs(must(parseHostConfig(env)), ISSUER));
+  unwrap(planAuthorityLegs(hostConfigOf(env), ISSUER));
 
 const entraEnv = (model: Model, agents: Readonly<Record<string, string>>): Record<string, string> => ({
   AGENT_CLIENT_MAP: JSON.stringify(Object.fromEntries(Object.keys(agents).map((a) => [`dag-of-${a}`, a]))),
@@ -158,7 +146,6 @@ const LEGS: ReadonlyMap<string, AuthorityLegs> = new Map(
     LEG_STATES.map((state) => [
       `${state}/${model}`,
       legsOf({
-        ...BASE_ENV,
         ...(state === "entra-dark" ? { ENTRA_TENANT_ID: TENANT } : entraEnv(model, DIRECTORY)),
         ...(state === "delegating" ? DELEGATION_ENV : {}),
       }),
@@ -169,7 +156,7 @@ const legsFor = (state: LegState, model: Model): AuthorityLegs => LEGS.get(`${st
 
 /** A delegating topology whose directory no longer holds AGENT (a configuration change since establishment). */
 const legsWithoutAgent = (model: Model): AuthorityLegs =>
-  legsOf({ ...BASE_ENV, ...entraEnv(model, { [OTHER_AGENT]: OTHER_AGENT_APP }), ...DELEGATION_ENV });
+  legsOf({ ...entraEnv(model, { [OTHER_AGENT]: OTHER_AGENT_APP }), ...DELEGATION_ENV });
 
 /** What delegationOf names for each dark state: read from the configuration, not from the module. */
 const MISSING: Readonly<Record<Exclude<LegState, "delegating">, NonEmptyArray<DelegationUnavailableKey>>> = {
@@ -178,7 +165,7 @@ const MISSING: Readonly<Record<Exclude<LegState, "delegating">, NonEmptyArray<De
 };
 
 /** INV-5 read from the deployment: the blueprint under agent-id, the agent's own app id under app-registration. */
-const audienceFor = (model: Model): EntraClientId => must(parseEntraClientId(model === "agent-id" ? BLUEPRINT : AGENT_APP));
+const audienceFor = (model: Model): EntraClientId => unwrap(parseEntraClientId(model === "agent-id" ? BLUEPRINT : AGENT_APP));
 
 // ── Catalogs and requirements ────────────────────────────────────────────────
 
@@ -205,7 +192,7 @@ const rawCatalogArb: fc.Arbitrary<RawCatalog> = fc
   .uniqueArray(fc.tuple(fc.constantFrom(...BROKERED_POOL), entryArb), { selector: ([name]) => name })
   .map((entries) => Object.fromEntries(entries));
 
-const catalogOf = (raw: RawCatalog): CapabilityCatalog => must(parseCapabilityCatalog(raw));
+const catalogOf = (raw: RawCatalog): CapabilityCatalog => unwrap(parseCapabilityCatalog(raw));
 
 const namespaceOf = (name: string): string | undefined => (name.includes(":") ? name.slice(0, name.indexOf(":")) : undefined);
 
@@ -235,10 +222,10 @@ type IdentityChoice = "admin" | "team" | "user" | "user-other-oid" | "user-other
 const IDENTITY_CHOICES: readonly IdentityChoice[] = ["admin", "team", "user", "user-other-oid", "user-other-tid"];
 
 const principal = (oid: string, tid: string): EntraPrincipal => ({
-  oid: must(parseEntraObjectId(oid)),
-  tid: must(parseEntraTenantId(tid)),
+  oid: unwrap(parseEntraObjectId(oid)),
+  tid: unwrap(parseEntraTenantId(tid)),
 });
-const SUB = "realm-user-1" as RealmSubject;
+const SUB = realmSubjectOf("realm-user-1");
 const userOf = (entra: EntraPrincipal): RunAuthorityIdentity => ({ kind: "user", sub: SUB, azp: "fugue-portal", entra });
 const USER = userOf(principal(USER_OID, TENANT));
 const INITIATOR: Initiator = { realmSub: SUB, entra: principal(USER_OID, TENANT) };
@@ -398,7 +385,7 @@ const T0 = NOW;
 const windowOf = (runSec: number) => openDelegationWindow(T0, durationOfSeconds(runSec), CUSTODY_MAX);
 
 const verified = (step: VerifyDelegatedStep): PendingPlan =>
-  must(admitDelegatedPresentation(step, { kind: "signature-verified", claims: claimsFor(step.expect) }, NOW));
+  unwrap(admitDelegatedPresentation(step, { kind: "signature-verified", claims: claimsFor(step.expect) }, NOW));
 
 const delegatedAuthorityOf = (pending: PendingPlan, runSec = RUN_WINDOW_SEC): UserDelegatedAuthority => ({
   kind: "user-delegated",
@@ -411,7 +398,7 @@ const delegatedAuthorityOf = (pending: PendingPlan, runSec = RUN_WINDOW_SEC): Us
 /** The authority a run admitted with `requirements` (every name admissible under `raw`) ends up holding. */
 const admitUnder = (raw: RawCatalog, brokered: boolean, model: Model, requirements: readonly RawCapabilityRequirement[], who: "agent" | "user"): RunAuthority => {
   const delegating = brokered && requirements.some(({ capability }) => raw[capability]?.authority === "delegated");
-  const step = must(
+  const step = unwrap(
     planRunAuthority({
       dagId: DAG,
       identity: delegating || who === "user" ? USER : { kind: "admin" },
@@ -522,7 +509,7 @@ describe("planRunAuthority (pass 1)", () => {
     fc.assert(
       fc.property(scenarioArb, (s) => {
         const actual = planRunAuthority(inputOf({ ...s, brokered: false, header: "absent" }, redactSecret("t")));
-        const plan = must(actual);
+        const plan = unwrap(actual);
         if (plan.kind !== "decided" || plan.plan.kind !== "unbrokered") throw new Error("expected a decided unbrokered plan");
         expect(accessView(plan.plan.access)).toEqual({
           kind: "unbrokered",
@@ -610,7 +597,7 @@ describe("describeRunAuthority (pass 1's decision order, before the caller)", ()
           expect(admitted).toEqual({ ok: false, error: refusal });
           return;
         }
-        const step = must(admitted);
+        const step = unwrap(admitted);
         if (!described.ok) throw new Error("an Err description names its refusal");
         expect(accessView(accessOfStep(step))).toEqual(accessView(described.value.access));
         expect(step.kind).toBe(delegating ? "verify-delegated" : "decided");
@@ -671,7 +658,7 @@ describe("agentMappingOf (AGENT_CLIENT_MAP read for one DAG)", () => {
     fc.assert(
       fc.property(fc.dictionary(DAG_NAME, DAG_NAME), DAG_NAME, DAG_NAME, (others, dag, client) => {
         const map = { ...others, [dag]: client };
-        expect(agentMappingOf(map, dagId(dag))).toEqual({ kind: "mapped", agentClientId: client as AgentClientId });
+        expect(agentMappingOf(map, dagId(dag))).toEqual({ kind: "mapped", agentClientId: agentClientIdOf(client) });
       }),
       { numRuns: 300 },
     );
@@ -711,7 +698,7 @@ describe("accessOf and unbrokeredAccessOf", () => {
       fc.property(rawCatalogArb, fc.array(fc.nat(), { maxLength: 8 }), (raw, picks) => {
         const keys = Object.keys(raw);
         const requirements = requirementsFrom(keys.length === 0 ? [] : picks.map((p) => keys[p % keys.length]!));
-        const access = accessOf(must(classifyCapabilities(catalogOf(raw), requirements)));
+        const access = accessOf(unwrap(classifyCapabilities(catalogOf(raw), requirements)));
         expect(accessView(access)).toEqual(expectedAccessView(raw, requirements));
         const catalog = catalogOf(raw);
         for (const [name, entry] of [...access.app, ...(access.kind === "delegating" ? access.delegated : [])]) {
@@ -724,7 +711,7 @@ describe("accessOf and unbrokeredAccessOf", () => {
   test("the access constructor holds its invariant: one capability under two modes is a defect, never a silently overlapping access", () => {
     const name = "msgraph:mail.send";
     const under = (authority: AuthorityMode) =>
-      must(classifyCapabilities(catalogOf({ [name]: { authority, resource: "graph" } }), requirementsFrom([name])));
+      unwrap(classifyCapabilities(catalogOf({ [name]: { authority, resource: "graph" } }), requirementsFrom([name])));
     expect(() => accessOf([...under("app"), ...under("delegated")])).toThrow("invariant");
   });
 
@@ -769,7 +756,7 @@ describe("the composed admission (pass 1, verifier, pass 2)", () => {
           return;
         }
         expect(verifierCalls).toBe(1);
-        const step = must(planRunAuthority(input));
+        const step = unwrap(planRunAuthority(input));
         if (step.kind !== "verify-delegated") throw new Error("expected the verify step");
         expect(verified[0]).toEqual(step);
         const presentation = presentationOf(choice, step.expect);
@@ -787,7 +774,7 @@ describe("the composed admission (pass 1, verifier, pass 2)", () => {
           expect(result).toEqual({ ok: false, error: { kind: "identity-binding-mismatch", field } });
           return;
         }
-        const pending = must(result);
+        const pending = unwrap(result);
         if (pending.kind !== "user-delegated-pending") throw new Error("expected a pending plan");
         expect(pending.grant.token).toBe(token);
         expect(pending.grant.claims).toEqual(claims.value);
@@ -805,8 +792,8 @@ describe("bindDelegatedPrincipal", () => {
     fc.assert(
       fc.property(fc.constantFrom(...oids), fc.constantFrom(...tids), fc.constantFrom(...oids), fc.constantFrom(...tids), (ro, rt, vo, vt) => {
         const realm = principal(ro, rt);
-        const expect_ = { tenant: vt, audience: AGENT_APP, clients: new Set([CLIENT_APP]), scope: SCOPE } as unknown as DelegatedTokenExpectation;
-        const claims = must(validateEntraUserTokenClaims(claimsFor(expect_, { oid: vo }), expect_, NOW));
+        const expect_ = delegatedTokenExpectation({ tenant: vt, audience: AGENT_APP, clients: [CLIENT_APP], scope: SCOPE });
+        const claims = unwrap(validateEntraUserTokenClaims(claimsFor(expect_, { oid: vo }), expect_, NOW));
         const actual = bindDelegatedPrincipal(realm, claims);
         if (ro !== vo) expect(actual).toEqual({ ok: false, error: { kind: "identity-binding-mismatch", field: "oid" } });
         else if (rt !== vt) expect(actual).toEqual({ ok: false, error: { kind: "identity-binding-mismatch", field: "tid" } });
@@ -954,7 +941,7 @@ describe("parseRunAccess", () => {
         const delegated = wire["delegated"] as [string, WireRecord][];
         const [name, entry] = delegated[0]!;
         const capability = entry["capability"] as WireRecord;
-        const corrupt = [
+        const malformed = [
           { ...wire, delegated: [] },
           { ...wire, delegated: [[name, { ...entry, mode: "app" }]] },
           { ...wire, delegated: [[name, { ...entry, mode: "user" }]] },
@@ -967,7 +954,7 @@ describe("parseRunAccess", () => {
           [],
           "delegating",
         ];
-        for (const raw of corrupt) expect(parseRunAccess(raw)).toEqual({ ok: false, error: "access-corrupt" });
+        for (const raw of malformed) expect(parseRunAccess(raw)).toEqual({ ok: false, error: "access-corrupt" });
       }),
       { numRuns: 30 },
     );
@@ -1123,7 +1110,7 @@ describe("parseRunAuthority", () => {
 // ── Binding a run id ─────────────────────────────────────────────────────────
 
 describe("bindAdmission, boundAuthorityOf and delegatedBoundOf", () => {
-  const admittedRunOf = (plan: AdmittedRun["plan"]): AdmittedRun => ({ runId: RUN, dagId: DAG, ownerTeam: TEAM, plan }) as AdmittedRun;
+  const REGISTERED = { id: DAG, team: TEAM };
 
   test("bindAdmission binds a decided plan to the admitted run id and hands a pending plan on whole", () => {
     fc.assert(
@@ -1136,13 +1123,13 @@ describe("bindAdmission, boundAuthorityOf and delegatedBoundOf", () => {
             access: authority.access,
             grant: {} as PendingPlan["grant"],
           };
-          const admitted = admittedRunOf(pending);
+          const admitted = admittedWith(REGISTERED, RUN, pending);
           const bound = bindAdmission(admitted);
           expect(bound.kind).toBe("pending");
-          if (bound.kind === "pending") expect(bound.admitted).toBe(admitted as never);
+          if (bound.kind === "pending") expect(bound.admitted).toBe(admitted);
           return;
         }
-        expect(bindAdmission(admittedRunOf(authority))).toEqual({ kind: "bound", bound: { runId: RUN, authority } as never });
+        expect(bindAdmission(admittedOf(REGISTERED, RUN, authority))).toEqual({ kind: "bound", bound: { runId: RUN, authority } as never });
       }),
     );
   });
@@ -1267,7 +1254,7 @@ describe("checkAdmittedAuthority (AD-12)", () => {
 type OtherRealmUser = "user-other-sub" | "user-other-sub-and-oid";
 type ReauthIdentity = "user" | "admin" | "team" | "user-other-oid" | "user-other-tid" | OtherRealmUser;
 
-const OTHER_SUB = "realm-user-2" as RealmSubject;
+const OTHER_SUB = realmSubjectOf("realm-user-2");
 
 const reauthIdentityOf = (choice: ReauthIdentity): RunAuthorityIdentity => {
   if (choice === "user-other-sub") return { kind: "user", sub: OTHER_SUB, azp: "fugue-portal", entra: principal(USER_OID, TENANT) };
@@ -1307,7 +1294,7 @@ const DELEGATED_REQUIREMENTS = requirementsFrom(["msgraph:files.read", "msgraph:
 
 /** A user-delegated run established at T0, with the pass-1 step it was admitted from. */
 const establishedOf = (model: Model) => {
-  const step = must(
+  const step = unwrap(
     planRunAuthority({
       dagId: DAG,
       identity: USER,
@@ -1342,7 +1329,7 @@ describe("planReauthorization (AD-13)", () => {
         if (r.legs === "agent-removed") return void expect(actual).toEqual({ ok: false, error: { kind: "reauthorization-agent-unmapped" } });
         if (r.header === "absent") return void expect(actual).toEqual({ ok: false, error: { kind: "reauthorization-token-required", audience: audienceFor(r.model) } });
         if (r.header === "malformed") return void expect(actual).toEqual({ ok: false, error: { kind: "delegated-token-invalid", reason: "malformed" } });
-        const plan = must(actual);
+        const plan = unwrap(actual);
         expect(plan.kind).toBe("verify");
         expect(plan.step.kind).toBe("verify-delegated");
         expect(plan.step.token).toBe(token);
@@ -1366,8 +1353,8 @@ describe("planReauthorization (AD-13)", () => {
   test("the re-authorization step is one pass 2 consumes unchanged", () => {
     for (const model of MODELS) {
       const { bound, authority } = establishedOf(model);
-      const plan = must(planReauthorization(bound, USER, { kind: "present", token: redactSecret("again") }, legsFor("delegating", model), NOW));
-      const pending = must(admitDelegatedPresentation(plan.step, { kind: "signature-verified", claims: claimsFor(plan.step.expect) }, NOW));
+      const plan = unwrap(planReauthorization(bound, USER, { kind: "present", token: redactSecret("again") }, legsFor("delegating", model), NOW));
+      const pending = unwrap(admitDelegatedPresentation(plan.step, { kind: "signature-verified", claims: claimsFor(plan.step.expect) }, NOW));
       expect({ agentClientId: pending.agentClientId, initiator: pending.initiator, access: pending.access }).toEqual({
         agentClientId: authority.agentClientId,
         initiator: authority.initiator,

@@ -184,25 +184,21 @@ export const parseScope = (name: string): DownstreamScope | undefined => {
 /**
  * Canonical `"<provider>:<operation>"` name for a parsed scope — the inverse of
  * `parseScope` (`parseScope(scopeName(s))` is `s`), so it is the catalog key the
- * scope parsed from, the key its handle's catalog resource is read under.
+ * scope parsed from.
  */
 export const scopeName = (scope: DownstreamScope): CatalogScope =>
   `${scope.provider}:${scope.operation}` as CatalogScope;
 
-/** The resource a scope's narrowed handle calls: its code-catalog resource. */
-const handleResourceOf = (scope: DownstreamScope): CapabilityResource => CAPABILITY_CATALOG[scopeName(scope)].resource;
-
 /**
  * The narrowed-handle scope serving the capability `name` stated against
  * `resource`: its parsed scope when the name is a code-catalog key AND the
- * resource is the one that key's handle calls. `undefined` otherwise: a key
- * with no handle (`msgraph:calendar.read`), or a code key stated against the
- * other resource, whose token audience the handle's calls would not match.
+ * resource is the one that key's handle calls (its code-catalog resource).
+ * `undefined` otherwise: a key with no handle (`msgraph:calendar.read`), or a
+ * code key stated against the other resource, whose token audience the
+ * handle's calls would not match.
  */
-const scopeServingAt = (name: string, resource: CapabilityResource): DownstreamScope | undefined => {
-  const parsed = parseScope(name);
-  return parsed !== undefined && handleResourceOf(parsed) === resource ? parsed : undefined;
-};
+const scopeServingAt = (name: string, resource: CapabilityResource): DownstreamScope | undefined =>
+  isCatalogScope(name) && CAPABILITY_CATALOG[name].resource === resource ? parseScope(name) : undefined;
 
 /** The narrowed-handle scope a catalog scope is served by, as the catalog states its resource (`scopeServingAt`). */
 export const handleScopeOf = (scope: CapabilityScope): DownstreamScope | undefined => scopeServingAt(scope.name, resourceOf(scope));

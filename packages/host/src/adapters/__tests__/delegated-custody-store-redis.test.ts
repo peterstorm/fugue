@@ -501,8 +501,7 @@ describe("createReauthorizationCommit: one setAllIfValues guarded on the record 
 
     const rejecting = createReauthorizationCommit({ ...port, setAllIfValues: async () => Promise.reject(new Error("connection reset")) }, tenant);
     const answered = await rejecting(record, reestablished, clock.now());
-    expect(answered.ok).toBe(false);
-    if (!answered.ok && answered.error.kind === "store-failed") expect(answered.error.error.kind).toBe("internal-invariant-violated");
+    expect(answered).toMatchObject({ ok: false, error: { kind: "store-failed", error: { kind: "internal-invariant-violated" } } });
     expect(JSON.stringify(answered)).not.toContain(SECRET);
   });
 });

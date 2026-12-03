@@ -12,7 +12,9 @@
  * host over its socket as the admin of the config it booted with.
  *
  * `mailDagLoader` is the one registered DAG whose only node requires
- * `msgraph:mail.send`, counting its executions.
+ * `msgraph:mail.send`, counting its executions. The realm issuer, the agent-id
+ * blueprint and the mail agent's Entra identity the boot tests configure are
+ * defined once here.
  */
 
 import { expect } from "bun:test";
@@ -154,11 +156,20 @@ export const getAsAdmin = (booted: Boot, path: string): Promise<Response> =>
     unix: booted.socket,
   } as RequestInit & { unix: string });
 
+// ── The identity deployment the boot tests configure ─────────────────────────
+
+/** The realm issuer a brokered boot sets as REALM_JWT_ISSUER. */
+export const REALM_ISSUER = "https://kc.example.test/realms/fugue-platform";
+/** The agent-id model's blueprint client (ENTRA_BLUEPRINT_CLIENT_ID). */
+export const ENTRA_BLUEPRINT = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
+
 // ── The mail DAG ─────────────────────────────────────────────────────────────
 
 export const MAIL_DAG = "mail-dag";
 export const MAIL_AGENT = "fugue-agent-mail";
 export const MAIL_CAPABILITY = "msgraph:mail.send";
+/** The mail agent client's Entra identity: its ENTRA_AGENT_IDENTITIES entry. */
+export const MAIL_ENTRA = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 
 /** The mail DAG's run input. */
 export const MAIL_INPUT = { to: "someone@example.test" } as const;

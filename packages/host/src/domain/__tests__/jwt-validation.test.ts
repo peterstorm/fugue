@@ -19,6 +19,7 @@ import {
 } from "../jwt-validation.js";
 import type { AuthenticatedUser, RealmJwtDeps, SignatureVerifiedClaims } from "../jwt-validation.js";
 import { markTeam, type Team } from "../auth.js";
+import { unwrap } from "./fixtures.js";
 
 const EXPECTED_ISS = "https://kc.example.com/realms/fugue-platform";
 const EXPECTED_AUD = "fugue-host";
@@ -424,7 +425,7 @@ describe("realmUserIdentityOf (the one verified-JWT → user identity mapping)",
     const { canRunDag, ...attribution } = identity.value;
     expect(attribution).toEqual({
       kind: "user",
-      sub: parseRealmSubjectOrThrow("user-123"),
+      sub: unwrap(parseRealmSubject("user-123")),
       azp: "fugue-frontend",
       entra: { oid: ENTRA_OID.toLowerCase(), tid: ENTRA_TID.toLowerCase() },
     } as typeof attribution);
@@ -471,10 +472,3 @@ describe("realmUserIdentityOf (the one verified-JWT → user identity mapping)",
     expect(identityOf(baseClaims(), deps, NOW + 300)).toEqual({ ok: false, error: { kind: "expired", exp: NOW + 300, now: NOW + 300 } });
   });
 });
-
-/** The realm subject the validator mints for `raw`, through its one parser. */
-const parseRealmSubjectOrThrow = (raw: string) => {
-  const parsed = parseRealmSubject(raw);
-  if (!parsed.ok) throw new Error(`fixture: ${raw} is no realm subject`);
-  return parsed.value;
-};

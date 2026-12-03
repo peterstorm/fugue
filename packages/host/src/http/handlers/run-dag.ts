@@ -51,9 +51,10 @@ import {
   circuitOpen,
   discloseHostError,
   formatHostError,
-  httpStatusFor,
   retryAfterSecondsFor,
 } from "../../domain/host-error.js";
+import type { RouteStep } from "../route-step.js";
+import { isServerStatusRefusal, runAuthorityRefusedResponse } from "../run-authority-refused-response.js";
 import { getRegistry } from "../../domain/host-state.js";
 import { lookupDag } from "../../domain/registry.js";
 import type { RegisteredDag, Registry } from "../../domain/registry.js";
@@ -175,29 +176,6 @@ const hostErrorResponse = (
   });
 };
 
-/**
- * A refused run: `run-authority-refused{refusal}` at the table's status, the
- * typed refusal as `details`. IN-28: a refusal at 500 or above (a custody
- * defect, a rejected federation, an unreachable or unconfigured leg, an
- * unknown capability) is the operator's to act on, so it leaves one
- * server-side line naming its kind (and an establishment's reason), never a
- * claim or token: the refusal carries none.
- */
-const refusedResponse = (c: Context, dagId: string, refusal: RunAuthorityRefusal, logger: LogPort | undefined): Response => {
-  const error: HostError = { kind: "run-authority-refused", refusal };
-  const status = httpStatusFor(error);
-  if (status >= 500) {
-    logWithoutThrowing(logger, "error", "run-dag: run authority refused at a server status", {
-      kind: error.kind,
-      refusal: refusal.kind,
-      ...(refusal.kind === "delegation-not-established" ? { reason: refusal.reason } : {}),
-      status,
-      dagId,
-    });
-  }
-  return hostErrorResponse(c, dagId, error, { refusal }, logger);
-};
-
 /** How a sync body's framework result ends the run: Ok completed, a cancelled run aborted, every other error failed. */
 const endingOf = (result: Result<unknown, FrameworkError>): SyncRunEnding => ({
   outcome: result.ok ? "completed" : result.error.kind === "aborted" ? "aborted" : "failed",
@@ -249,16 +227,13 @@ export const createRunDagHandler = (
     const requestRunId = deps.newRunId?.() ?? makeRunId(crypto.randomUUID());
     const header = parseDelegatedTokenHeader(c.req.header(DELEGATED_AUTHORIZATION_HEADER));
     const admission = await deps.admitRunAuthority(access.identity, registered, header, requestRunId);
-    if (!admission.ok) return refusedResponse(c, dagId, admission.error, deps.logger);
+    if (!admission.ok) return runAuthorityRefusedResponse(c, admission.error, { dagId }, deps.logger);
 
     const isHitlDag = registered.dag.nodes.some((n) => n.humanReview !== undefined);
     if (isHitlDag) return startHitlRun(c, deps, dagId, admission.value, input.value);
-    return runSync({ c, deps, registered, input: input.value, runId: requestRunId }, admission.value);
+    return runSync({ c, deps, registered, input: input.value, admitted: admission.value });
   };
 };
-
-/** A route step's outcome: its value, or the response that already answers the request. */
-type RouteStep<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly response: Response };
 
 /**
  * The registered DAG the request targets, when this host serves it.
@@ -329,7 +304,7 @@ const startHitlRun = async (
   const started = await deps.hitl.startRun(admitted, input);
   if (!started.ok) {
     return started.error.kind === "run-authority-refused"
-      ? refusedResponse(c, dagId, started.error.refusal, deps.logger)
+      ? runAuthorityRefusedResponse(c, started.error.refusal, { dagId }, deps.logger)
       : hostErrorResponse(c, dagId, started.error, undefined, deps.logger);
   }
   // 202 Accepted: the run is queued for durable execution; poll GET /runs/:id.
@@ -352,17 +327,21 @@ const effectiveCircuitConfig = (registered: RegisteredDag, host: CircuitConfig):
   };
 };
 
-/** What the route knows of a sync run before it is admitted to execution. */
+/**
+ * What the route knows of a sync run before it is admitted to execution. The
+ * run's id and DAG id are read from `admitted` alone, the AdmittedRun that
+ * binds them, so no request can pair a run id with the wrong admission.
+ */
 type SyncRequest = {
   readonly c: Context<HostEnv>;
   readonly deps: RunDagDeps;
   readonly registered: RegisteredDag;
   readonly input: unknown;
-  readonly runId: RunId;
+  readonly admitted: AdmittedRun;
 };
 
 /** The sync path: admission to execution, then the one sync bracket. */
-const runSync = async (request: SyncRequest, admitted: AdmittedRun): Promise<Response> => {
+const runSync = async (request: SyncRequest): Promise<Response> => {
   const { deps, registered } = request;
   // 4. Acquire per-DAG concurrency token BEFORE consuming the circuit probe.
   //
@@ -380,7 +359,7 @@ const runSync = async (request: SyncRequest, admitted: AdmittedRun): Promise<Res
   // 6. Execute DAG inside the one sync bracket. INVARIANT: the outer finally
   // releases the concurrency token on every path, a rejected body included.
   try {
-    return await bracketedAnswer({ ...request, permit, circuitConfig }, admitted);
+    return await bracketedAnswer({ ...request, permit, circuitConfig });
   } finally {
     // INVARIANT: This read-transform-write MUST remain synchronous (no await).
     // Single-threaded event loop guarantees atomicity within a tick.
@@ -394,11 +373,11 @@ type ExecutionSlot = { readonly token: AcquireToken; readonly permit: CircuitPer
 
 /** Steps 4 and 5: the concurrency token, then the circuit check; a denied circuit gives the token back. */
 const admitExecution = (
-  { c, deps, registered }: SyncRequest,
+  { c, deps, admitted }: SyncRequest,
   now: number,
   circuitConfig: CircuitConfig,
 ): RouteStep<ExecutionSlot> => {
-  const dagId = registered.id;
+  const { dagId } = admitted;
   const acquireResult = acquire(deps.getConcurrency(), dagId, now);
   if (!acquireResult.ok) {
     // ONE test of the capacity scope: the error kind and the `scope` detail
@@ -443,8 +422,7 @@ type CircuitVerdict = "success" | "failure";
 type SyncAnswer = { readonly response: Response; readonly verdict: CircuitVerdict };
 
 /** An establishment refusal at a server status is a host malfunction; a settled refusal is not. */
-const refusalVerdict = (refusal: RunAuthorityRefusal): CircuitVerdict =>
-  httpStatusFor({ kind: "run-authority-refused", refusal }) >= 500 ? "failure" : "success";
+const refusalVerdict = (refusal: RunAuthorityRefusal): CircuitVerdict => (isServerStatusRefusal(refusal) ? "failure" : "success");
 
 /** Marks the circuit probe by a verdict: the route's only markSuccess / markFailure. */
 const resolveProbe = ({ deps, permit, circuitConfig }: SyncRun, verdict: CircuitVerdict): void => {
@@ -473,8 +451,8 @@ const failingProbeOnThrow = async <T>(run: SyncRun, bracket: () => Promise<T>): 
  * answers, its verdict decided by its status. A thrown bracket resolves it as
  * a failure before the throw propagates.
  */
-const bracketedAnswer = async (run: SyncRun, admitted: AdmittedRun): Promise<Response> => {
-  const { c, deps, registered } = run;
+const bracketedAnswer = async (run: SyncRun): Promise<Response> => {
+  const { c, deps, registered, admitted } = run;
   const timeoutMs = registered.config.timeout;
   const bracketed = await failingProbeOnThrow(run, () =>
     deps.runAuthority.withEstablishedAuthority(admitted, durationOfMs(timeoutMs), (authorized, deadlineMs) =>
@@ -486,7 +464,7 @@ const bracketedAnswer = async (run: SyncRun, admitted: AdmittedRun): Promise<Res
     return bracketed.value.response;
   }
   resolveProbe(run, refusalVerdict(bracketed.error));
-  return refusedResponse(c, registered.id, bracketed.error, deps.logger);
+  return runAuthorityRefusedResponse(c, bracketed.error, { dagId: admitted.dagId }, deps.logger);
 };
 
 /** Everything one sync run's body reads beyond the bracket's run and deadline. */
@@ -505,14 +483,13 @@ type PipelineSettlement = { readonly built: NodeContextForDag; readonly result: 
 
 /** FR-028: the route's 408, a circuit failure. */
 const timeoutAnswer = (run: SyncRun): BodyAnswer => {
-  const { c, registered, runId: requestRunId } = run;
-  const dagId = registered.id;
+  const { c, registered, admitted: { dagId, runId } } = run;
   const timeoutMs = registered.config.timeout;
-  const timeoutErr: HostError = { kind: "timeout", dagId, runId: requestRunId, timeoutMs };
+  const timeoutErr: HostError = { kind: "timeout", dagId, runId, timeoutMs };
   return {
     ending: ABORTED,
     value: {
-      response: errorResponse(c, 408, timeoutErr.kind, formatHostError(timeoutErr), { dagId, runId: requestRunId, details: { timeoutMs } }),
+      response: errorResponse(c, 408, timeoutErr.kind, formatHostError(timeoutErr), { dagId, runId, details: { timeoutMs } }),
       verdict: "failure",
     },
   };
@@ -520,8 +497,7 @@ const timeoutAnswer = (run: SyncRun): BodyAnswer => {
 
 /** The diagnostics a pipeline that settles after the route answered 408 leaves: logged, never answered. */
 const lateSettlementDiagnostics = (run: SyncRun): DeadlineDiagnostics<PipelineSettlement> => {
-  const { deps, registered, runId } = run;
-  const dagId = registered.id;
+  const { deps, admitted: { dagId, runId } } = run;
   return {
     onLateFulfillment: ({ result }) =>
       result.ok
@@ -565,7 +541,7 @@ const failureDetailsOf = (error: FrameworkError): Pick<AuthorityUnavailableError
  * failures (500) and transient infra-unreachable (503) are a `failure`.
  */
 const resultAnswer = (run: SyncRun, { built, result }: PipelineSettlement, durationMs: number): BodyAnswer => {
-  const { c, registered } = run;
+  const { c, admitted } = run;
   const runId = built.ctx.runId;
   const ending = endingOf(result);
   if (result.ok) {
@@ -577,7 +553,7 @@ const resultAnswer = (run: SyncRun, { built, result }: PipelineSettlement, durat
     value: {
       response: errorResponse(c, cls.status, result.error.kind, formatFrameworkError(result.error), {
         details: failureDetailsOf(result.error),
-        dagId: registered.id,
+        dagId: admitted.dagId,
         runId,
         ...(cls.retryAfterSeconds !== undefined ? { headers: { "Retry-After": String(cls.retryAfterSeconds) } } : {}),
       }),
@@ -596,7 +572,7 @@ const resultAnswer = (run: SyncRun, { built, result }: PipelineSettlement, durat
  * and rethrows, so `failingProbeOnThrow` resolves the probe as a failure.
  */
 const runUnderAuthority = async (run: SyncRun, authorized: AuthorizedRun, deadlineMs: EpochMs): Promise<BodyAnswer> => {
-  const { deps, registered, input, runId: requestRunId } = run;
+  const { deps, registered, input, admitted } = run;
   const controller = new AbortController();
   const startTime = deps.clock();
   const remaining = remainingUntil(deadlineMs, epochMsOf(startTime));
@@ -604,7 +580,7 @@ const runUnderAuthority = async (run: SyncRun, authorized: AuthorizedRun, deadli
 
   try {
     const pipeline = (async (): Promise<PipelineSettlement> => {
-      const built = await deps.createContext(registered, requestRunId, controller.signal, authorized.authority);
+      const built = await deps.createContext(registered, admitted.runId, controller.signal, authorized.authority);
       const result = await deps.executeDag(registered.dag, input, built.ctx, authorized, built.meterMintedLlm);
       return { built, result };
     })();
@@ -621,6 +597,6 @@ const runUnderAuthority = async (run: SyncRun, authorized: AuthorizedRun, deadli
     // A rejection reaching here preceded the route's timeout: once the timer
     // fires, settleBeforeDeadline has answered timed-out and every later
     // rejection is a late-settlement diagnostic. Wrap it for the error handler.
-    throw new Error(`Unhandled error executing DAG '${registered.id}'`, { cause: e });
+    throw new Error(`Unhandled error executing DAG '${admitted.dagId}'`, { cause: e });
   }
 };

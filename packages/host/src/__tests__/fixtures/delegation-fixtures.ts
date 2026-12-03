@@ -26,7 +26,7 @@ import { createCustodyCipher } from "../../adapters/custody-cipher.js";
 import type { CustodyBinding, HeldFor, Reestablished, SealedFor } from "../../domain/delegated-custody-contract.js";
 import { custodyBindingOf, parseDelegationWindow } from "../../domain/delegated-custody.js";
 import { parseCustodyKeyring } from "../../domain/custody-keyring.js";
-import { epochMsOf, MS_PER_SECOND } from "../../domain/duration.js";
+import { MS_PER_SECOND } from "../../domain/duration.js";
 import { parseEntraClientId, parseEntraObjectId, parseEntraTenantId } from "../../domain/entra-guid.js";
 import { issuerFor } from "../../domain/entra-user-token.js";
 import { parseRealmSubject } from "../../domain/jwt-validation.js";
@@ -161,10 +161,10 @@ export type DelegatedPresentation = {
   readonly initiator: Initiator;
   /** The presented Entra user token's bytes. */
   readonly token: string;
-  /** The token's `exp`, as an instant in ms. */
-  readonly expiresAtMs: number;
-  /** The instant pass 2 judges the token at; before `expiresAtMs`. */
-  readonly admittedAtMs: number;
+  /** The token's `exp`, as an instant. */
+  readonly expiresAtMs: EpochMs;
+  /** The instant pass 2 judges the token at; before `expiresAtMs` (pass 2 refuses an expired token). */
+  readonly admittedAtMs: EpochMs;
 };
 
 /**
@@ -200,7 +200,7 @@ export const pendingPlanOf = (presentation: DelegatedPresentation): PendingPlan 
     nbf: admittedAtMs / MS_PER_SECOND,
     exp: expiresAtMs / MS_PER_SECOND,
   };
-  return required(admitDelegatedPresentation(planned, { kind: "signature-verified", claims }, epochMsOf(admittedAtMs)), "pass 2");
+  return required(admitDelegatedPresentation(planned, { kind: "signature-verified", claims }, admittedAtMs), "pass 2");
 };
 
 // ── A delegated run's bound authority and its custody binding ────────────────

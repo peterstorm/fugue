@@ -12,6 +12,10 @@
  *     that refused it.
  *   - unreachedPort: a collaborator a row's path must never reach. Any method
  *     call fails the row; a recorder hears it first.
+ *   - hitlServiceOf: the one construction of the real HITL service the
+ *     matrices share. Every collaborator a row does not drive is unreached;
+ *     a row overrides only what its path reaches, so a dependency the service
+ *     gains is threaded through here once.
  *   - runsAppOver: GET /runs/:runId, its approval and its re-authorization
  *     over the service, as the router mounts them, for one caller.
  */
@@ -22,7 +26,7 @@ import type { AuthIdentity, Team } from "../../domain/auth.js";
 import type { RunAuthority } from "../../domain/run-authority-contract.js";
 import type { RunLease, RunStorePort } from "../../hitl/ports.js";
 import type { WorkerStatusUpdate } from "../../hitl/run-status.js";
-import type { HitlRunService } from "../../hitl/service.js";
+import { createHitlRunService, type HitlRunAuthority, type HitlRunService } from "../../hitl/service.js";
 import { tryRunTimestampMs } from "../../hitl/types.js";
 import type { HostEnv } from "../../http/env.js";
 import { createApproveRunHandler, createGetRunHandler, createReauthorizeRunHandler } from "../../http/handlers/runs.js";
@@ -80,6 +84,41 @@ export const unreachedPort = <P extends object>(port: string, onReach: (call: st
       const call = `${port}.${String(method)}`;
       onReach(call);
       throw new Error(`${call} reached`);
+    },
+  });
+
+/** A single collaborator call the row's path never reaches: calling it fails the row, after the recorder hears `call`. */
+export const unreachedCall =
+  (call: string, onReach: (call: string) => void = () => {}) =>
+  (): never => {
+    onReach(call);
+    throw new Error(`${call} reached`);
+  };
+
+/** Everything createHitlRunService takes. */
+type HitlServiceDeps = Parameters<typeof createHitlRunService>[0];
+
+/**
+ * A row's HITL service: the store, clock, run TTL and tenant every service
+ * needs, then only the collaborators (or run-authority members) its path
+ * reaches. Every other one is unreached.
+ */
+export type HitlServiceRig = Pick<HitlServiceDeps, "runStore" | "clock" | "runTtl" | "tenant"> &
+  Partial<Omit<HitlServiceDeps, "runAuthority">> & { readonly runAuthority?: Partial<HitlRunAuthority> };
+
+/** The real HITL service over a row's rig: each collaborator the rig leaves out fails the row on its first call. */
+export const hitlServiceOf = ({ runAuthority = {}, ...rig }: HitlServiceRig): HitlRunService =>
+  createHitlRunService({
+    runQueue: unreachedPort("runQueue"),
+    decisions: unreachedPort("decisions"),
+    notifier: unreachedPort("notifier"),
+    executor: unreachedPort("executor"),
+    ...rig,
+    runAuthority: {
+      lifecycle: unreachedPort("runAuthority.lifecycle"),
+      verifyReauthorization: unreachedCall("runAuthority.verifyReauthorization"),
+      delegatedAudience: unreachedCall("runAuthority.delegatedAudience"),
+      ...runAuthority,
     },
   });
 

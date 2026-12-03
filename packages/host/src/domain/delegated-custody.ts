@@ -76,8 +76,8 @@ type CustodyMaxExceedsRunTtl = Extract<IdentityConfigFault, { readonly kind: "cu
 /** Zero, negative, fractional or non-finite: custody is never unbounded and never instantaneous. */
 export type CustodyMaxInvalid = { readonly kind: "custody-max-invalid"; readonly maxSec: number };
 
-/** Why DELEGATED_CUSTODY_MAX_SEC cannot be a custody cap. */
-export type CustodySecondsFault = CustodyMaxExceedsRunTtl | CustodyMaxInvalid;
+/** Why raw seconds cannot be a custody cap: the max is invalid or above the run TTL, or the run TTL itself is invalid. */
+export type CustodySecondsFault = CustodyMaxExceedsRunTtl | CustodyMaxInvalid | RecordTtlSecondsFault;
 
 /** Whole, finite and > 0: Number.isInteger refuses NaN, ±Infinity and fractions. The one owner of the rule. */
 const isWholePositive = (seconds: number): boolean => Number.isInteger(seconds) && seconds > 0;
@@ -103,35 +103,40 @@ export type RecordTtlSecondsFault = { readonly kind: "record-ttl-invalid"; reado
 export const parseRecordTtlSeconds = (ttlSec: number): Result<RecordTtlSeconds, RecordTtlSecondsFault> =>
   isWholePositive(ttlSec) ? ok(ttlSec as RecordTtlSeconds) : err({ kind: "record-ttl-invalid", ttlSec });
 
-/** A parsed max as custody seconds when it is at most the run TTL: the one bound every CustodySeconds passes. */
-const boundedByRunTtl = (max: CustodyMaxSeconds, runTtlSec: number): Result<CustodySeconds, CustodyMaxExceedsRunTtl> => {
-  const maxSec: number = max;
-  return maxSec > runTtlSec ? err({ kind: "custody-max-exceeds-run-ttl", maxSec, runTtlSec }) : ok(maxSec as CustodySeconds);
-};
+/**
+ * DELEGATED_CUSTODY_MAX_SEC when unset: min(604800, the run TTL), whole
+ * seconds > 0 as the minimum of two such values. The one owner of the default.
+ */
+const defaultCustodyMaxOf = (runTtlSec: RecordTtlSeconds): CustodyMaxSeconds =>
+  Math.min(DEFAULT_CUSTODY_MAX_SEC, runTtlSec) as CustodyMaxSeconds;
 
 /**
- * The custody max of a configured delegation leg, total over parsed inputs: the
- * max, or min(604800, HITL_RUN_TTL_SEC) when unset (whole seconds > 0, as the
- * minimum of two such values), bounded by the run TTL. Its only fault is a max
- * above the run TTL; an invalid max cannot reach it.
+ * The one CustodySeconds builder, total over parsed inputs: the max, or
+ * defaultCustodyMaxOf when unset, when it is at most the run TTL, so custody
+ * never outlives the run record it continues. Its only fault is a max above
+ * the run TTL; an invalid max or run TTL cannot reach it. The leg planner
+ * calls it with config's parsed values; parseCustodySeconds, with raw ones.
  */
 export const custodySecondsOf = (
   max: CustodyMaxSeconds | undefined,
   runTtlSec: RecordTtlSeconds,
 ): Result<CustodySeconds, CustodyMaxExceedsRunTtl> => {
-  const defaultMax: number = Math.min(DEFAULT_CUSTODY_MAX_SEC, runTtlSec);
-  return boundedByRunTtl(max ?? (defaultMax as CustodyMaxSeconds), runTtlSec);
+  const maxSec: number = max ?? defaultCustodyMaxOf(runTtlSec);
+  return maxSec > runTtlSec ? err({ kind: "custody-max-exceeds-run-ttl", maxSec, runTtlSec }) : ok(maxSec as CustodySeconds);
 };
 
 /**
- * A CustodySeconds from unparsed seconds: a whole number of seconds, 0 < s ≤
- * runTtlSec, so custody never outlives the run record it continues. Unset →
- * min(604800, runTtlSec). parseCustodyMaxSeconds then the run-TTL bound
- * custodySecondsOf applies.
+ * A CustodySeconds from unparsed seconds: the run TTL through
+ * parseRecordTtlSeconds and a set max through parseCustodyMaxSeconds, then
+ * custodySecondsOf. A run TTL that is not whole seconds > 0 is refused, so no
+ * NaN or fractional bound can admit an unbounded max.
  */
 export const parseCustodySeconds = (raw: number | undefined, runTtlSec: number): Result<CustodySeconds, CustodySecondsFault> => {
-  const max = parseCustodyMaxSeconds(raw ?? Math.min(DEFAULT_CUSTODY_MAX_SEC, runTtlSec));
-  return max.ok ? boundedByRunTtl(max.value, runTtlSec) : max;
+  const runTtl = parseRecordTtlSeconds(runTtlSec);
+  if (!runTtl.ok) return runTtl;
+  if (raw === undefined) return custodySecondsOf(undefined, runTtl.value);
+  const max = parseCustodyMaxSeconds(raw);
+  return max.ok ? custodySecondsOf(max.value, runTtl.value) : max;
 };
 
 export const custodySecondsToMs: CustodySecondsToMsFn = (seconds) => durationOfSeconds(seconds);

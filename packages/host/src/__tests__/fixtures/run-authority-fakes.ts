@@ -6,6 +6,7 @@
  *     run on an unbrokered host (agent principal, nothing brokered).
  *   - admittedOf: the one test-side AdmittedRun producer (see its comment).
  *   - UNMETERED: the context's minted-LLM meter where no executor mints an LLM.
+ *   - SILENT_LOGGER: the one logger that drops every line.
  *   - lifecycleFake: the real run-authority lifecycle over defaults for every
  *     dependency, so a row names only the dependencies it varies and a new
  *     lifecycle dependency is threaded through here alone.
@@ -19,6 +20,7 @@ import type { CapabilityAuthority } from "../../domain/capability-authority-cont
 import type { RunAuthorityLifecycleDeps } from "../../domain/delegated-custody-contract.js";
 import { epochMsOf } from "../../domain/duration.js";
 import { originOf } from "../../domain/run-authority.js";
+import type { LogPort } from "../../ports.js";
 
 /** The one test-side AdmittedRun producer and the unbrokered authority, defined beside the domain's own fixtures. */
 export { admittedOf, admittedWith, UNBROKERED_AUTHORITY } from "../../domain/__tests__/fixtures/admitted-run.js";
@@ -38,7 +40,8 @@ const unreached =
     throw new Error(what);
   };
 
-const SILENT = { info: () => {}, warn: () => {}, error: () => {} };
+/** A logger that drops every line: the one silent LogPort the run-authority fixtures and rows share. */
+export const SILENT_LOGGER: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
 
 /**
  * The real run-authority lifecycle of an unbrokered host, each dependency
@@ -57,7 +60,7 @@ export const lifecycleFake = (overrides: Partial<RunAuthorityLifecycleDeps> = {}
       },
     },
     custody: { delete: async () => ok(undefined) },
-    logger: SILENT,
+    logger: SILENT_LOGGER,
     now: () => epochMsOf(Date.now()),
     ...overrides,
   });

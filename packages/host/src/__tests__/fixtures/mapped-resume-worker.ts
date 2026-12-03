@@ -20,8 +20,9 @@ import { createRunExecutor } from "../../hitl/adapters/run-executor.js";
 import { createRedisRunStore } from "../../hitl/adapters/run-store.js";
 import { createRunLeaseAuthority } from "../../hitl/ports.js";
 import { createDeliveredDecisions, makeRunStoreJobLike } from "../../hitl/run-store-job.js";
-import { tryRunTimestampMs } from "../../hitl/types.js";
+import { tryRunTimestampMs, type DecidedAction } from "../../hitl/types.js";
 import { mappedHostInfra, registeredMapDag, RUN_RETENTION_SEC } from "./mapped-host.js";
+import { SILENT_LOGGER } from "./run-authority-fakes.js";
 
 const args = z.tuple([z.string(), z.string(), z.enum(["resume", "changed", "same", "fan", "committed"]), z.enum(["interrupt", "finish"])]).parse(process.argv.slice(2));
 const [tenantName, rawRun, scenario, mode] = args;
@@ -88,7 +89,6 @@ const dag = defineDag({
   edges: [{ from: DAG_INPUT, to: "scope" }, { from: "scope", to: "fan" }, { from: "fan", to: "review" }], outputNodeId: "review",
 });
 const registered = registeredMapDag(dag, tenantName);
-const silent = { info: () => {}, warn: () => {}, error: () => {} };
 const unreached = (): never => {
   throw new Error("an unbrokered wiring makes no identity egress");
 };
@@ -99,7 +99,7 @@ const config = unwrap(parseHostConfig({
 }));
 const wiring = unwrap(composeRunAuthorityWiring({
   config, catalog: unwrap(parseCapabilityCatalog({})), redis: connected.redis, routedTenant: tenant,
-  transports: noEgress, logger: silent, tracer: noopTracer, audit: silent, now: () => epochMsOf(Date.now()),
+  transports: noEgress, logger: SILENT_LOGGER, tracer: noopTracer, audit: SILENT_LOGGER, now: () => epochMsOf(Date.now()),
 }));
 const authority = createRunLeaseAuthority();
 const store = createRedisRunStore(requireHitlRedisPort(connected.redis), tenant, { ttlSec: RUN_RETENTION_SEC }, authority.verifier);
@@ -132,7 +132,7 @@ try {
   // past that gate (FR-028).
   const delivered = createDeliveredDecisions();
   const job = unwrap(makeRunStoreJobLike(store, lease, record, delivered));
-  const decide = (gate: NodeId, action: HumanAction): HumanAction => {
+  const decide = (gate: NodeId, action: DecidedAction): HumanAction => {
     delivered.deliver(gate, { channel: "http", approver: { kind: "admin" }, action, decidedAtMs: epochMsOf(Date.now()) });
     return action;
   };

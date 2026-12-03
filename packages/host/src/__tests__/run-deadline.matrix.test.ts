@@ -111,7 +111,7 @@ import {
   sealedUnder,
   userDelegatedBound,
 } from "./fixtures/delegation-fixtures.js";
-import { UNBROKERED_AUTHORITY } from "./fixtures/run-authority-fakes.js";
+import { SILENT_LOGGER, UNBROKERED_AUTHORITY } from "./fixtures/run-authority-fakes.js";
 
 // ── Generated establishments and re-authorizations ───────────────────────────
 
@@ -353,9 +353,12 @@ describe("INV-8 owner: the run-store boundary", () => {
     );
   });
 
+  /** The record version planReauthorizedRecord writes over: run `id`'s key, as read. */
+  const versionOf = (id: string) => ({ runId: runIdOf(id), key: `fugue:t:run:${id}`, raw: "{}" }) as RecordVersion;
+  /** The record encoder the plans here write with: the delegation window alone, so the persisted deadline reads back. */
+  const encodeDelegation = (authority: UserDelegatedAuthority) => JSON.stringify(authority.delegation);
+
   test("planReauthorizedRecord persists a renewal with the record's deadline and refuses every moved one", async () => {
-    const RECORD_TTL_SEC = RUN_TTL_SEC;
-    const version = { runId: runIdOf("run-1"), key: "fugue:t:run:run-1", raw: "{}" } as RecordVersion;
     await fc.assert(
       fc.asyncProperty(
         establishmentArb,
@@ -382,7 +385,7 @@ describe("INV-8 owner: the run-store boundary", () => {
                 );
           const reestablished = reestablishedHolding(moved, await sealedFor(moved));
           const planned = planReauthorizedRecord(
-            { version, authority: recorded.authority, ttlSec: recordTtlOf(RECORD_TTL_SEC), encodeWith: (authority) => JSON.stringify(authority.delegation) },
+            { version: versionOf("run-1"), authority: recorded.authority, ttlSec: recordTtlOf(RUN_TTL_SEC), encodeWith: encodeDelegation },
             reestablished,
             at,
           );
@@ -407,12 +410,11 @@ describe("INV-8 owner: the run-store boundary", () => {
   describe("planReauthorizedRecord's other refusals write nothing either", () => {
     const T = 1_900_000_000_000;
     const recorded = boundOf(openDelegationWindow(epochMsOf(T), durationOfMs(RUN_TTL_SEC * 1000), capOf(3600)));
-    const versionOf = (id: string) => ({ runId: runIdOf(id), key: `fugue:t:run:${id}`, raw: "{}" }) as RecordVersion;
     const recordOf = (ttlSec = RUN_TTL_SEC, id = "run-1") => ({
       version: versionOf(id),
       authority: recorded.authority,
       ttlSec: recordTtlOf(ttlSec),
-      encodeWith: (authority: UserDelegatedAuthority) => JSON.stringify(authority.delegation),
+      encodeWith: encodeDelegation,
     });
     /** A Reestablished for `bound`, its custody sealed under `sealedBy`'s binding (the bound's own by default). */
     const reestablishedOf = async (bound: BoundAuthority<UserDelegatedAuthority>, sealedBy = bound) => reestablishedHolding(bound, await sealedFor(sealedBy));
@@ -504,7 +506,7 @@ describe("INV-8 sibling: establishment sets the deadline once, re-establishment 
     await fc.assert(
       fc.asyncProperty(establishmentArb, fc.integer({ min: 0, max: 30_000 }), async (e, exchangeMs) => {
         const world = establishmentWorld(e.t, e.cap, exchangeMs);
-        const result = await establishDelegation(world.establishDeps, world.admitted, durationOfMs(e.windowMs));
+        const result = await establishDelegation(SILENT_LOGGER)(world.establishDeps, world.admitted, durationOfMs(e.windowMs));
         const t = epochMsOf(e.t + exchangeMs);
         if (e.windowMs < 1000) {
           expect(result).toEqual({ ok: false, error: { kind: "window-closed" } });
@@ -526,12 +528,12 @@ describe("INV-8 sibling: establishment sets the deadline once, re-establishment 
       fc.asyncProperty(establishmentArb, reauthorizationsArb, fc.integer({ min: 0, max: 5_000 }), async (e, steps, exchangeMs) => {
         fc.pre(e.windowMs >= 1000);
         const world = establishmentWorld(e.t, e.cap, exchangeMs);
-        const established = unwrap(await establishDelegation(world.establishDeps, world.admitted, durationOfMs(e.windowMs)));
+        const established = unwrap(await establishDelegation(SILENT_LOGGER)(world.establishDeps, world.admitted, durationOfMs(e.windowMs)));
         const deadline = established.authority.delegation.runDeadlineMs;
         let bound = established;
         for (const [elapsed] of steps) {
           world.advance(elapsed);
-          const result = await reestablishDelegation(world.reestablishDeps, bound, world.grant);
+          const result = await reestablishDelegation(SILENT_LOGGER)(world.reestablishDeps, bound, world.grant);
           const t = epochMsOf(world.now());
           if (deadline - t < 1000) {
             expect(result).toEqual({ ok: false, error: { kind: "window-closed" } });
@@ -596,7 +598,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
       fc.asyncProperty(establishmentArb, reasonArb, fc.integer({ min: 0, max: 60_000 }), async (e, reason, elapsed) => {
         fc.pre(e.windowMs >= 1000 + elapsed);
         const world = establishmentWorld(e.t, e.cap, 0);
-        const established = unwrap(await establishDelegation(world.establishDeps, world.admitted, durationOfMs(e.windowMs)));
+        const established = unwrap(await establishDelegation(SILENT_LOGGER)(world.establishDeps, world.admitted, durationOfMs(e.windowMs)));
         const deadline = established.authority.delegation.runDeadlineMs;
         const run = await runStoreOver(world.now);
         const parked: RunStatusUpdate = { kind: "awaiting-reauthorization", nodeId: nodeIdOf("read-sites"), capability: "msgraph:sites.read", reason };
@@ -611,7 +613,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
         expect(await run.statusAtRest()).toEqual(marked);
         unwrap(await run.store.setStatus(run.lease, { kind: "running" }));
 
-        const renewed = unwrap(await reestablishDelegation(world.reestablishDeps, established, world.grant));
+        const renewed = unwrap(await reestablishDelegation(SILENT_LOGGER)(world.reestablishDeps, established, world.grant));
         expect(renewed.bound.authority.delegation.runDeadlineMs).toBe(deadline);
         expect(renewed.bound.authority.delegation.custodyExpiresAtMs).toBeLessThanOrEqual(deadline);
       }),
@@ -636,7 +638,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
       fc.asyncProperty(establishmentArb, reasonArb, fc.integer({ min: 0, max: 60_000 }), async (e, reason, elapsed) => {
         fc.pre(e.windowMs >= 1000 + elapsed);
         const world = establishmentWorld(e.t, e.cap, 0);
-        const established = unwrap(await establishDelegation(world.establishDeps, world.admitted, durationOfMs(e.windowMs)));
+        const established = unwrap(await establishDelegation(SILENT_LOGGER)(world.establishDeps, world.admitted, durationOfMs(e.windowMs)));
         const deadline = established.authority.delegation.runDeadlineMs;
         const run = await runStoreOver(world.now, established.authority);
         const authorityAtRest = async () => unwrap(await run.store.getMetadata(runIdOf("run-1")))?.authority;
@@ -652,7 +654,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
         expect(atRest).toEqual(established.authority);
         expect(atRest?.kind === "user-delegated" && atRest.delegation.runDeadlineMs).toBe(deadline);
 
-        const renewed = unwrap(await reestablishDelegation(world.reestablishDeps, established, world.grant));
+        const renewed = unwrap(await reestablishDelegation(SILENT_LOGGER)(world.reestablishDeps, established, world.grant));
         expect(renewed.bound.authority.initiator).toEqual(established.authority.initiator);
         expect(renewed.bound.authority.delegation.runDeadlineMs).toBe(deadline);
       }),
@@ -662,7 +664,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
 
   test("a persisted authority smuggling a second deadline is refused as corrupt, and so is one whose initiator lost its Entra principal: the deadline has one home", async () => {
     const world = establishmentWorld(1_900_000_000_000, capOf(900), 0);
-    const established = unwrap(await establishDelegation(world.establishDeps, world.admitted, durationOfMs(600_000)));
+    const established = unwrap(await establishDelegation(SILENT_LOGGER)(world.establishDeps, world.admitted, durationOfMs(600_000)));
     const run = await runStoreOver(() => 1_900_000_000_000, established.authority);
     const record = await run.recordAtRest();
     const { authority } = record;
@@ -684,7 +686,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
   /** A delegated run established at e.t, its record parked in the Redis run store. */
   const parkedDelegatedRun = async (e: Establishment) => {
     const world = establishmentWorld(e.t, e.cap, 0);
-    const established = unwrap(await establishDelegation(world.establishDeps, world.admitted, durationOfMs(e.windowMs)));
+    const established = unwrap(await establishDelegation(SILENT_LOGGER)(world.establishDeps, world.admitted, durationOfMs(e.windowMs)));
     const run = await runStoreOver(world.now, established.authority);
     unwrap(await run.store.setStatus(run.lease, { kind: "running" }));
     unwrap(await run.store.setStatus(run.lease, { kind: "awaiting-reauthorization", nodeId: nodeIdOf("read-sites"), capability: "msgraph:sites.read", reason: "refused" }));
@@ -704,7 +706,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
         const deadline = parked.established.authority.delegation.runDeadlineMs;
         parked.world.advance(elapsed);
         const { version } = await parked.versioned();
-        const reestablished = unwrap(await reestablishDelegation(parked.world.reestablishDeps, parked.established, parked.world.grant));
+        const reestablished = unwrap(await reestablishDelegation(SILENT_LOGGER)(parked.world.reestablishDeps, parked.established, parked.world.grant));
 
         expect(await parked.run.store.markReauthorized(version, reestablished)).toEqual(ok("marked"));
 
@@ -727,7 +729,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
         fc.pre(e.windowMs >= 2000);
         const parked = await parkedDelegatedRun(e);
         const { version } = await parked.versioned();
-        const reestablished = unwrap(await reestablishDelegation(parked.world.reestablishDeps, parked.established, parked.world.grant));
+        const reestablished = unwrap(await reestablishDelegation(SILENT_LOGGER)(parked.world.reestablishDeps, parked.established, parked.world.grant));
         const { delegation } = reestablished.bound.authority;
         // Adversarial input: a re-established authority with a later deadline, as no owner builds one.
         const moved = reestablishedHolding(
@@ -751,7 +753,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
     const e = { t: 1_900_000_000_000, windowMs: 600_000, cap: capOf(900) };
     const parked = await parkedDelegatedRun(e);
     const { version } = await parked.versioned();
-    const reestablished = unwrap(await reestablishDelegation(parked.world.reestablishDeps, parked.established, parked.world.grant));
+    const reestablished = unwrap(await reestablishDelegation(SILENT_LOGGER)(parked.world.reestablishDeps, parked.established, parked.world.grant));
     parked.world.advance(reestablished.held.sealed.binding.expiresAtMs - parked.world.now() - 500);
     const before = parked.run.memory.entries(`fugue:${TENANT_ID}:`);
 

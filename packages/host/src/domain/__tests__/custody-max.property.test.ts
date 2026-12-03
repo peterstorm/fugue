@@ -15,9 +15,8 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import type { Result } from "@fuguejs/framework";
 import { planAuthorityLegs } from "../authority-legs.js";
-import { parseHostConfig, type HostConfig } from "../config.js";
+import { parseHostConfig } from "../config.js";
 import {
   custodySecondsOf,
   parseCustodyMaxSeconds,
@@ -26,13 +25,9 @@ import {
   type CustodyMaxSeconds,
   type RecordTtlSeconds,
 } from "../delegated-custody.js";
+import { hostConfigOf, unwrap, VALID_HOST_ENV } from "./fixtures.js";
 
 const DEFAULT_CUSTODY_MAX_SEC = 604_800;
-
-const unwrap = <T, E>(r: Result<T, E>): T => {
-  if (!r.ok) throw new Error(`expected Ok, got ${JSON.stringify(r.error)}`);
-  return r.value;
-};
 
 // ── Arbitraries: valid values come through the production parsers ────────────
 
@@ -106,31 +101,23 @@ describe("custodySecondsOf", () => {
 });
 
 describe("config carries both brands into the leg planner", () => {
-  const ENV: Readonly<Record<string, string>> = {
-    DAGS_REPO_URL: "https://example.com/dags.git",
-    REDIS_URL: "redis://localhost:6379",
-    ADMIN_TOKEN: "0123456789abcdef-admin-token",
-    ANTHROPIC_API_KEY: "sk-ant-test",
-  };
-  const configOf = (env: Readonly<Record<string, string>>): HostConfig => unwrap(parseHostConfig({ ...ENV, ...env }));
-
   test("DELEGATED_CUSTODY_MAX_SEC and HITL_RUN_TTL_SEC parse into whole seconds > 0, or fail boot naming the key", () => {
     fc.assert(
       fc.property(wholePositive, fc.integer({ min: 60, max: 4 * DEFAULT_CUSTODY_MAX_SEC }), (max, ttl) => {
-        const config = configOf({ DELEGATED_CUSTODY_MAX_SEC: String(max), HITL_RUN_TTL_SEC: String(ttl) });
+        const config = hostConfigOf({ DELEGATED_CUSTODY_MAX_SEC: String(max), HITL_RUN_TTL_SEC: String(ttl) });
         expect<number | undefined>(config.DELEGATED_CUSTODY_MAX_SEC).toBe(max);
         expect<number>(config.HITL_RUN_TTL_SEC).toBe(ttl);
       }),
     );
     for (const raw of ["0", "-1", "1.5", "abc"]) {
-      const parsed = parseHostConfig({ ...ENV, DELEGATED_CUSTODY_MAX_SEC: raw });
+      const parsed = parseHostConfig({ ...VALID_HOST_ENV, DELEGATED_CUSTODY_MAX_SEC: raw });
       if (parsed.ok) throw new Error(`expected DELEGATED_CUSTODY_MAX_SEC=${raw} to fail boot`);
       expect(JSON.stringify(parsed.error)).toContain("DELEGATED_CUSTODY_MAX_SEC");
     }
   });
 
   test("a LegConfig cannot carry an unparsed custody max or run TTL: the planner's only custody fault is the run-TTL bound", () => {
-    const config = configOf({});
+    const config = hostConfigOf();
     const typeOnly = (): void => {
       // @ts-expect-error a bare number is no CustodyMaxSeconds: only parseCustodyMaxSeconds (via config) builds one
       planAuthorityLegs({ ...config, DELEGATED_CUSTODY_MAX_SEC: 0 }, undefined);

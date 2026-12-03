@@ -18,8 +18,9 @@
  * THE RESOLUTION:
  *   The reaper keeps reaping EVERY child (the zombie-reaping guarantee stays
  *   total), and RECORDS the raw wait status of any pid the adapter owns a Bun
- *   handle for. When the owner's wait reports ECHILD, the status is recovered
- *   from that record: "already reaped by PID 1", not a failure. This module is
+ *   handle for. When the owner's wait rejects (ECHILD, or any other shape) and
+ *   that record holds a status, the status is recovered from it: "already reaped
+ *   by PID 1", not a failure. This module is
  *   the pure half — decoding a wait status and deciding the supervisor's exit
  *   from (owner outcome, reap record). The adapter shell only records, awaits
  *   and logs.
@@ -84,43 +85,62 @@ export type OwnerWaitOutcome =
 export const classifyOwnerWaitRejection = (errno: string | undefined, diagnostic: string): OwnerWaitOutcome =>
   errno === "ECHILD" ? { kind: "already-reaped" } : { kind: "wait-failed", diagnostic };
 
+/** An owner wait that did not resolve: ECHILD, or a genuine wait failure. */
+export type OwnerWaitRejection = Exclude<OwnerWaitOutcome, { readonly kind: "resolved" }>;
+
 /** Why no exit status could be attributed to the supervisor. */
-type UnaccountedCause =
+export type UnaccountedCause =
   /** ECHILD, yet the PID-1 reaper recorded no status for the pid: an unknown waiter took it. */
   | { readonly kind: "echild-without-reap-record" }
+  /** The owner's wait failed (not ECHILD) and the reaper recorded no status either. */
   | { readonly kind: "wait-failed"; readonly diagnostic: string };
 
-/** The supervisor's exit, attributed to the waiter that collected it. */
+/**
+ * The supervisor's exit, attributed to the waiter that collected it. Only the
+ * owner's variant stores an exit code (what Bun resolved); the others derive it
+ * through `supervisorExitCode`, so no value can carry a code that disagrees with
+ * its termination.
+ */
 export type SupervisorExit =
   | { readonly kind: "collected-by-owner"; readonly exitCode: number | null }
-  | { readonly kind: "collected-by-reaper"; readonly exitCode: number; readonly termination: ChildTermination }
-  | { readonly kind: "unaccounted"; readonly exitCode: typeof ABNORMAL_SUPERVISOR_EXIT; readonly cause: UnaccountedCause };
+  /** The reaper's record stands; `ownerWait` is how the owner's own wait rejected (ECHILD, or a wait error kept for the log). */
+  | { readonly kind: "collected-by-reaper"; readonly termination: ChildTermination; readonly ownerWait: OwnerWaitRejection }
+  | { readonly kind: "unaccounted"; readonly cause: UnaccountedCause };
+
+/** PURE: the exit code the supervise loop sees for this exit. */
+export const supervisorExitCode = (exit: SupervisorExit): number | null =>
+  match(exit)
+    .with({ kind: "collected-by-owner" }, ({ exitCode }) => exitCode)
+    .with({ kind: "collected-by-reaper" }, ({ termination }) => exitCodeOf(termination))
+    .with({ kind: "unaccounted" }, () => ABNORMAL_SUPERVISOR_EXIT)
+    .exhaustive();
+
+/** The cause of an unaccounted exit: a rejected owner wait with no reap record. */
+const unaccountedCauseOf = (rejection: OwnerWaitRejection): UnaccountedCause =>
+  match(rejection)
+    .with({ kind: "already-reaped" }, (): UnaccountedCause => ({ kind: "echild-without-reap-record" }))
+    .with({ kind: "wait-failed" }, ({ diagnostic }): UnaccountedCause => ({ kind: "wait-failed", diagnostic }))
+    .exhaustive();
 
 /**
  * PURE: decide the supervisor's exit from the owner's wait outcome and the
  * PID-1 reaper's record for that pid (undefined when the reaper did not collect
- * it). Total: every outcome yields an exit code, so the supervise loop always
- * gets one and never crashes PID 1 on a wait failure.
+ * it). Total over BOTH inputs: every pair yields an exit, so the supervise loop
+ * always gets a code and never crashes PID 1 on a wait failure.
  *
- *   - resolved                → the owner collected it; its code stands.
- *   - already-reaped + record → the reaper collected it; the recorded status stands.
- *   - already-reaped, none    → unaccounted (an unknown waiter): abnormal exit.
- *   - wait-failed             → unaccounted (the wait itself failed): abnormal exit.
+ *   - resolved                  → the owner collected it; its code stands.
+ *   - any rejection + record    → the reaper collected it; the recorded status
+ *                                 stands, whatever the rejection's shape (ECHILD,
+ *                                 or an unexpected errno kept beside it for the log).
+ *   - already-reaped, no record → unaccounted (an unknown waiter): abnormal exit.
+ *   - wait-failed, no record    → unaccounted (the wait itself failed): abnormal exit.
  */
 export const resolveSupervisorExit = (
   outcome: OwnerWaitOutcome,
   reaped: ChildTermination | undefined,
-): SupervisorExit =>
-  match(outcome)
-    .with({ kind: "resolved" }, ({ exitCode }): SupervisorExit => ({ kind: "collected-by-owner", exitCode }))
-    .with({ kind: "already-reaped" }, (): SupervisorExit =>
-      reaped === undefined
-        ? { kind: "unaccounted", exitCode: ABNORMAL_SUPERVISOR_EXIT, cause: { kind: "echild-without-reap-record" } }
-        : { kind: "collected-by-reaper", exitCode: exitCodeOf(reaped), termination: reaped },
-    )
-    .with({ kind: "wait-failed" }, ({ diagnostic }): SupervisorExit => ({
-      kind: "unaccounted",
-      exitCode: ABNORMAL_SUPERVISOR_EXIT,
-      cause: { kind: "wait-failed", diagnostic },
-    }))
-    .exhaustive();
+): SupervisorExit => {
+  if (outcome.kind === "resolved") return { kind: "collected-by-owner", exitCode: outcome.exitCode };
+  return reaped === undefined
+    ? { kind: "unaccounted", cause: unaccountedCauseOf(outcome) }
+    : { kind: "collected-by-reaper", termination: reaped, ownerWait: outcome };
+};

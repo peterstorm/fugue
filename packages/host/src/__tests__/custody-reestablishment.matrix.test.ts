@@ -57,13 +57,13 @@ import { dagId, err, nodeId, ok, runId, type RunId } from "@fuguejs/framework";
 import { markTeam } from "../domain/auth.js";
 import { parseCapabilityCatalog } from "../domain/capability-catalog.js";
 import { custodyBindingOf, custodyExpiryFor, custodyTtlSecOf, parseCustodySeconds } from "../domain/delegated-custody.js";
-import { durationOfSeconds, epochMsOf } from "../domain/duration.js";
+import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../domain/duration.js";
 import { custodyKeyOf } from "../domain/port/delegated-custody-store.js";
 import type { CustodySeconds, EpochMs, UserDelegatedAuthority, VerifiedDelegationGrant } from "../domain/run-authority-contract.js";
 import { tenantId } from "../domain/tenant-id.js";
 import { createClockControl, createInMemoryRedis } from "./acceptance/support/identity-fakes.js";
 import { createRedisRunStore } from "../hitl/adapters/run-store.js";
-import { createRunLeaseAuthority, type RunLease } from "../hitl/ports.js";
+import { createRunLeaseAuthority, type RunLease, type RunStorePort } from "../hitl/ports.js";
 import { createHitlRunService } from "../hitl/service.js";
 import { DELEGATED_AUTHORIZATION_HEADER } from "../http/delegated-token-header.js";
 import {
@@ -81,7 +81,10 @@ import { admittedOf } from "./fixtures/run-authority-fakes.js";
 
 // ── One delegated run ────────────────────────────────────────────────────────
 
-const ESTABLISHED_AT = 1_950_000_000_000;
+const ESTABLISHED_AT = epochMsOf(1_950_000_000_000);
+
+/** The instant the given ms after establishment, as the controlled clock is set with it. */
+const sinceEstablished = (elapsedMs: number): EpochMs => addDuration(ESTABLISHED_AT, durationOfMs(elapsedMs));
 const RUN_WINDOW_SEC = 3_600;
 const ENTRA_TENANT = "5f5f5f5f-0000-4000-8000-00000000005f";
 
@@ -150,7 +153,7 @@ for (const backend of BACKENDS) {
               const world = runWorld(backend, maxSec);
               const bound = await world.recorded("reauth-generated");
               const deadline = bound.authority.delegation.runDeadlineMs;
-              const t = ESTABLISHED_AT + elapsedMs;
+              const t = sinceEstablished(elapsedMs);
               world.moveTo(t);
               const atRest = world.atRest();
               const result = await world.lifecycle.reauthorize(bound, presented("second-token"));
@@ -158,7 +161,7 @@ for (const backend of BACKENDS) {
               expect(world.atRest()).toEqual(atRest);
               expect(world.writes).toEqual([bound.runId]);
               expect(world.releases).toEqual([]);
-              if (custodyTtlSecOf(deadline, epochMsOf(t)) < 1) {
+              if (custodyTtlSecOf(deadline, t) < 1) {
                 expect(result).toEqual(err({ kind: "delegation-not-established", reason: "window-closed" }));
                 return;
               }
@@ -166,7 +169,7 @@ for (const backend of BACKENDS) {
               const renewed = result.value.bound;
               expect(renewed.runId).toBe(bound.runId);
               expect(renewed.authority.delegation.runDeadlineMs).toBe(deadline);
-              expect(renewed.authority.delegation.custodyExpiresAtMs).toBe(custodyExpiryFor(epochMsOf(t), custodySecondsOf(maxSec), deadline));
+              expect(renewed.authority.delegation.custodyExpiresAtMs).toBe(custodyExpiryFor(t, custodySecondsOf(maxSec), deadline));
               expect(renewed.authority.delegation.custodyExpiresAtMs).toBeLessThanOrEqual(deadline);
               expect(result.value.held.sealed.binding).toEqual(custodyBindingOf(renewed));
             },
@@ -178,7 +181,7 @@ for (const backend of BACKENDS) {
       test("the re-established expiry is fresh: later than the established one when re-authorized later", async () => {
         const world = runWorld(backend, 300);
         const bound = await world.recorded("reauth-fresh");
-        world.moveTo(ESTABLISHED_AT + 240_000);
+        world.moveTo(sinceEstablished(240_000));
         const result = await world.lifecycle.reauthorize(bound, presented("later-token"));
 
         if (!result.ok) throw new Error("expected Ok");
@@ -201,7 +204,7 @@ for (const backend of BACKENDS) {
           const world = runWorld(backend, 900);
           const bound = await world.recorded(`reauth-${reason}`);
           const atRest = world.atRest();
-          world.moveTo(ESTABLISHED_AT + 60_000);
+          world.moveTo(sinceEstablished(60_000));
           arrange(world.faults);
           const result = await world.lifecycle.reauthorize(bound, presented("refused-token"));
 
@@ -234,7 +237,7 @@ for (const backend of BACKENDS) {
         const world = runWorld(backend, 900);
         const bound = await world.recorded("reauth-after-end");
         expect(await world.lifecycle.endRun(bound.runId, { outcome: "record-evicted" })).toEqual({ kind: "released" });
-        world.moveTo(ESTABLISHED_AT + 30_000);
+        world.moveTo(sinceEstablished(30_000));
         const result = await world.lifecycle.reauthorize(bound, presented("late-token"));
 
         expect(result.ok).toBe(true);
@@ -250,7 +253,7 @@ for (const backend of BACKENDS) {
       test("the next slice builds its one handle over the re-established bound, never the stale one", async () => {
         const world = runWorld(backend, 600);
         const bound = await world.recorded("reauth-slice");
-        world.moveTo(ESTABLISHED_AT + 90_000);
+        world.moveTo(sinceEstablished(90_000));
         const reestablished = await world.lifecycle.reauthorize(bound, presented("slice-token"));
         if (!reestablished.ok) throw new Error("expected Ok");
         const slice = await world.lifecycle.withRecordedAuthority(reestablished.value.bound, [TASKS], async (run) => run.kind);
@@ -280,7 +283,7 @@ for (const backend of BACKENDS) {
 
       test("a run with no delegation runs to now + window; a rejected body is still released", async () => {
         const world = runWorld(backend, 600);
-        world.moveTo(ESTABLISHED_AT + 1_234);
+        world.moveTo(sinceEstablished(1_234));
         const deadlines: EpochMs[] = [];
         await expect(
           world.lifecycle.withEstablishedAuthority(agentRun("reauth-agent"), durationOfSeconds(60), async (_run, deadlineMs) => {
@@ -289,7 +292,7 @@ for (const backend of BACKENDS) {
           }),
         ).rejects.toThrow("agent body rejected");
 
-        expect(deadlines).toEqual([epochMsOf(ESTABLISHED_AT + 1_234 + 60_000)]);
+        expect(deadlines).toEqual([sinceEstablished(1_234 + 60_000)]);
         expect(world.releases).toEqual([runId("reauth-agent")]);
       });
 
@@ -368,7 +371,7 @@ for (const backend of BACKENDS) {
         if (!read.ok || read.value.kind !== "held") throw new Error(`expected held custody, got ${JSON.stringify(read)}`);
         expect(await world.store.revoke(read.value, clock.now())).toEqual(ok("revoked"));
         const revoked = world.atRest();
-        world.moveTo(ESTABLISHED_AT + 120_000);
+        world.moveTo(sinceEstablished(120_000));
         const result = await world.lifecycle.reauthorize(bound, presented("after-refusal-token"));
 
         if (!result.ok) throw new Error(`expected Ok: ${JSON.stringify(result.error)}`);
@@ -387,6 +390,15 @@ for (const backend of BACKENDS) {
 describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-establishes custody", () => {
   const PARKED = { kind: "awaiting-reauthorization", nodeId: TASKS.nodeId, capability: TASKS.capability, reason: "refused" } as const;
   const REAUTHORIZED = { kind: "reauthorized", nodeId: TASKS.nodeId } as const;
+
+  /**
+   * The run store's LC-2 reauthorized write, driven directly: the one
+   * deliberate type hole these rows open, since only markReauthorized may
+   * write reauthorized.
+   */
+  const forceReauthorized = (runStore: RunStorePort, lease: RunLease) =>
+    // @ts-expect-error -- a worker update cannot name reauthorized (only markReauthorized writes it); these rows drive the store LC-2 directly
+    runStore.setStatus(lease, REAUTHORIZED);
 
   /**
    * A delegated run recorded through the owner, with its record in the Redis
@@ -504,7 +516,7 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
     const parked = await parkedWorld("lc2-reauthorized");
     const custodyKey = custodyKeyOf(tenant, parked.bound.runId);
     const established = parked.world.atRest().get(custodyKey);
-    clock.set(ESTABLISHED_AT + 600_000);
+    clock.set(sinceEstablished(600_000));
 
     const answered = await parked.present();
 
@@ -524,7 +536,7 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
     const authority = record.ok ? record.value?.record.authority : undefined;
     expect(authority?.kind === "user-delegated" && authority.delegation.runDeadlineMs).toBe(parked.bound.authority.delegation.runDeadlineMs);
     expect(authority?.kind === "user-delegated" && authority.delegation.custodyExpiresAtMs).toBe(
-      custodyExpiryFor(epochMsOf(ESTABLISHED_AT + 600_000), custodySecondsOf(900), parked.bound.authority.delegation.runDeadlineMs),
+      custodyExpiryFor(sinceEstablished(600_000), custodySecondsOf(900), parked.bound.authority.delegation.runDeadlineMs),
     );
   });
 
@@ -579,17 +591,14 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
     const custody = parked.world.atRest();
     const lease = await parked.leaseOf("marking-worker");
 
-    // @ts-expect-error -- a worker update cannot name reauthorized (only markReauthorized writes it); this row drives the store LC-2 directly
-    expect(await parked.runStore.setStatus(lease, REAUTHORIZED)).toEqual(ok(undefined));
+    expect(await forceReauthorized(parked.runStore, lease)).toEqual(ok(undefined));
     expect(parked.world.atRest()).toEqual(custody);
 
     // A second mark finds the run no longer awaiting: refused, nothing written.
-    // @ts-expect-error -- a worker update cannot name reauthorized (only markReauthorized writes it); this row drives the store LC-2 directly
-    const again = await parked.runStore.setStatus(lease, REAUTHORIZED);
+    const again = await forceReauthorized(parked.runStore, lease);
     expect(again.ok).toBe(false);
     expect(await parked.runStore.setStatus(lease, { kind: "running" })).toEqual(ok(undefined));
-    // @ts-expect-error -- a worker update cannot name reauthorized (only markReauthorized writes it); this row drives the store LC-2 directly
-    const fromRunning = await parked.runStore.setStatus(lease, REAUTHORIZED);
+    const fromRunning = await forceReauthorized(parked.runStore, lease);
     expect(fromRunning.ok).toBe(false);
     const record = await parked.service.getRun(parked.bound.runId);
     expect(record.ok && record.value?.record.status).toEqual({ kind: "running" });
@@ -608,8 +617,7 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
     expect(await authorityOf()).toEqual(parked.bound.authority);
 
     const lease = await parked.leaseOf("marking-worker");
-    // @ts-expect-error -- a worker update cannot name reauthorized (only markReauthorized writes it); this row drives the store LC-2 directly
-    expect(await parked.runStore.setStatus(lease, REAUTHORIZED)).toEqual(ok(undefined));
+    expect(await forceReauthorized(parked.runStore, lease)).toEqual(ok(undefined));
     expect(await authorityOf()).toEqual(parked.bound.authority);
 
     // Strip the initiator's principal at rest: the read refuses the record

@@ -65,9 +65,10 @@ import {
 } from "./capability-catalog.js";
 import type { AgentUnmapped } from "./delegated-custody-contract.js";
 import { parseDelegationWindow, reauthorizationOpen } from "./delegated-custody.js";
+import { parseEntraPrincipal } from "./entra-guid.js";
 import { validateEntraUserTokenClaims } from "./entra-user-token.js";
 import { frozenMapOf, frozenSetOf } from "./frozen-collections.js";
-import { parseEntraPrincipal, parseRealmSubject } from "./jwt-validation.js";
+import { parseRealmSubject } from "./jwt-validation.js";
 import type {
   AccessEntry,
   AccessOfFn,
@@ -205,16 +206,25 @@ const delegatingAccessOf = (app: AppEntries, delegated: NonEmptyDelegatedEntries
 const runAccessOf = (app: AppEntries, delegated: DelegatedEntries, passThrough: ReadonlySet<string>): RunAccess =>
   delegated.size === 0 ? appAccessOf(app, passThrough) : delegatingAccessOf(app, delegated as NonEmptyDelegatedEntries, passThrough);
 
-/** The entries of every requirement whose scope the owner answers `mode` for, keyed by name. */
+/**
+ * The requirements under each mode the owner answers for their scope (INV-2),
+ * each in inventory order: one pass, authorityOf read once per requirement.
+ * Keyed by every AuthorityMode, so a new mode fails to compile here.
+ */
+const requirementsByMode = (
+  requirements: readonly CapabilityRequirement[],
+): { readonly [M in AuthorityMode]: readonly CapabilityRequirement[] } => {
+  const byMode: { readonly [M in AuthorityMode]: CapabilityRequirement[] } = { app: [], delegated: [] };
+  for (const requirement of requirements) byMode[authorityOf(requirement.scope)].push(requirement);
+  return byMode;
+};
+
+/** The entries of requirements the owner answered `mode` for (requirementsByMode's `mode` list), keyed by name. */
 const entriesUnder = <M extends AuthorityMode>(
   requirements: readonly CapabilityRequirement[],
   mode: M,
 ): ReadonlyMap<string, AccessEntry<M>> =>
-  new Map(
-    requirements
-      .filter(({ scope }) => authorityOf(scope) === mode)
-      .map(({ scope }) => [scope.name, { mode, capability: admittedCapabilityOf(scope) }] as const),
-  );
+  new Map(requirements.map(({ scope }) => [scope.name, { mode, capability: admittedCapabilityOf(scope) }] as const));
 
 /** The delegated entries of at least one delegated requirement: a map built from a NonEmptyArray is non-empty, the argument's type its proof. */
 const delegatedEntriesOf = (delegated: NonEmptyArray<CapabilityRequirement>): NonEmptyDelegatedEntries =>
@@ -231,8 +241,9 @@ type ResolvedAccess =
 
 /** Pass 1's per-run mode resolution: each brokered name once, under authorityOf's mode (INV-2), beside the names passed through. */
 const resolveAccess = (requirements: readonly CapabilityRequirement[], passThrough: ReadonlySet<string>): ResolvedAccess => {
-  const app = entriesUnder(requirements, "app");
-  const [first, ...rest] = requirements.filter(({ scope }) => authorityOf(scope) === "delegated");
+  const byMode = requirementsByMode(requirements);
+  const app = entriesUnder(byMode.app, "app");
+  const [first, ...rest] = byMode.delegated;
   if (first === undefined) return { kind: "app", access: appAccessOf(app, passThrough) };
   const delegated: NonEmptyArray<CapabilityRequirement> = [first, ...rest];
   return { kind: "delegating", access: delegatingAccessOf(app, delegatedEntriesOf(delegated), passThrough), delegated };
@@ -245,9 +256,9 @@ export const accessOf: AccessOfFn = (requirements) => resolveAccess(requirements
 export const unbrokeredAccessOf: UnbrokeredAccessOfFn = (requirements) =>
   unbrokeredAccessWith(new Set(requirements.map(({ capability }) => capability)));
 
-/** The one UnbrokeredAccess constructor. */
+/** The one UnbrokeredAccess constructor: a frozen copy of its set, as appAccessOf, so no alias or holder can change it. */
 const unbrokeredAccessWith = (passThrough: ReadonlySet<string>): UnbrokeredAccess =>
-  ({ kind: "unbrokered", passThrough }) as UnbrokeredAccess;
+  Object.freeze({ kind: "unbrokered", passThrough: frozenSetOf(passThrough) }) as UnbrokeredAccess;
 
 /** The names of `requirements` the owner's classification did not hand a scope: the not-brokered ones. */
 const notBrokeredNames = (

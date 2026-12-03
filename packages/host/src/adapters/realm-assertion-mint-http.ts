@@ -13,7 +13,7 @@
  *   - a 2xx assertion → inspectFederatedAssertion, so a realm that omitted a
  *     grant or the Entra-exchange audience is grant-missing before any Entra egress;
  *   - a 2xx without a usable access_token minted nothing, so it proves no
- *     requested grant: grant-missing naming them all;
+ *     requested grant: grant-missing naming them all, after a warning (below);
  *   - every non-2xx answer, and every transport failure (a request deadline is
  *     `timeout`, anything else `network`) → classifyTokenEndpointError;
  *   - the caller's signal, aborted before or during the request → `timeout`.
@@ -30,8 +30,10 @@
  * Two failures the classifier cannot tell from an outage are each logged first,
  * as the Entra hop logs them: a non-deadline transport failure, naming the
  * grant and the thrown value's name (token-endpoint-call.ts's `cause`), and an
- * answer with no readable status, naming the grant. Neither line carries body
- * or message text (FR-022).
+ * answer with no readable status, naming the grant. A 2xx that minted nothing
+ * is logged too, naming the grant and the status, so a realm or proxy answering
+ * a malformed success is not mistaken for a scope misconfiguration. No line
+ * carries body or message text (FR-022).
  *
  * Only the OAuth error code is read from an error body, never its description
  * or any other text, and the client secret appears only in the request body
@@ -51,6 +53,7 @@ import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
 import type { LogPort } from "../ports.js";
 import type { AgentClientCredentials, KeycloakClientCredential } from "./agent-client-credentials.js";
 import { askTokenEndpoint, type Unanswered } from "./token-endpoint-call.js";
+import { absentOf } from "./unwired-mint-path.js";
 
 type RealmAssertionMintHttpDeps = {
   /** The realm token endpoint (KEYCLOAK_TOKEN_URL, https-validated at boot, or derived from the realm issuer). */
@@ -89,11 +92,10 @@ const clientCredentialsBody = (credential: KeycloakClientCredential, grants: Non
  */
 type RealmAnswer =
   | { readonly kind: "minted"; readonly assertion: string }
-  | { readonly kind: "not-minted" }
+  | { readonly kind: "not-minted"; readonly status: number }
   | { readonly kind: "failed"; readonly failure: TokenEndpointFailure }
   | { readonly kind: "unreadable" };
 
-const NOT_MINTED: RealmAnswer = { kind: "not-minted" };
 const UNREADABLE: RealmAnswer = { kind: "unreadable" };
 
 const TIMEOUT: TokenEndpointFailure = { kind: "timeout" };
@@ -102,8 +104,13 @@ const NETWORK: TokenEndpointFailure = { kind: "network" };
 /** The realm hop's one grant, named on its diagnostics as the Entra hop names its own. */
 const GRANT = "client_credentials";
 
-/** The two diagnostics: the grant, and for a transport failure the thrown value's name, never body or message text (FR-022). */
+/**
+ * The three diagnostics: the grant, and for a transport failure the thrown
+ * value's name or for a 2xx that minted nothing its status, never body or
+ * message text (FR-022).
+ */
 const ANSWER_UNREADABLE = "realm-token-answer-unreadable";
+const ANSWER_UNMINTED = "realm-token-answer-unminted";
 const TRANSPORT_FAILED = "realm-token-transport-failed";
 
 /**
@@ -126,7 +133,7 @@ const realmAnswerOf = (response: unknown): RealmAnswer => {
   if (!parsed.success) return UNREADABLE;
   const { status, json } = parsed.data;
   if (status >= 200 && status <= 299) {
-    return json.access_token === undefined ? NOT_MINTED : { kind: "minted", assertion: json.access_token };
+    return json.access_token === undefined ? { kind: "not-minted", status } : { kind: "minted", assertion: json.access_token };
   }
   const failure: TokenEndpointFailure = isOAuthErrorCode(json.error)
     ? { kind: "status", status, error: json.error, errorCodes: [] }
@@ -149,14 +156,17 @@ const unansweredFailureOf = (logger: LogPort, unanswered: Unanswered): TokenEndp
 export const createHttpRealmAssertionMint = ({ tokenUrl, credentials, http, logger }: RealmAssertionMintHttpDeps): RealmAssertionMint => ({
   mintFederationAssertion: async (agent, capability, signal) => {
     const credential = credentials(agent);
-    if (credential === undefined) return err({ kind: "unconfigured", why: "absent", keys: ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS"] });
+    if (credential === undefined) return err(absentOf(["KEYCLOAK_AGENT_CLIENT_CREDENTIALS"]));
     const requested = federationGrantsFor(capability);
     const classified = (failure: TokenEndpointFailure) => err(classifyTokenEndpointError({ hop: "realm", grant: GRANT, requested, failure }));
     const asked = await askTokenEndpoint(http, tokenUrl, clientCredentialsBody(credential, requested), signal, realmAnswerOf);
     if (!asked.ok) return classified(unansweredFailureOf(logger, asked.error));
     return match(asked.value)
       .with({ kind: "minted" }, ({ assertion }) => inspectFederatedAssertion(assertion, capability))
-      .with({ kind: "not-minted" }, () => err<AppAcquisitionFault>({ kind: "grant-missing", grants: requested }))
+      .with({ kind: "not-minted" }, ({ status }) => {
+        logWithoutThrowing(logger, "warn", ANSWER_UNMINTED, { grant: GRANT, status });
+        return err<AppAcquisitionFault>({ kind: "grant-missing", grants: requested });
+      })
       .with({ kind: "failed" }, ({ failure }) => classified(failure))
       .with({ kind: "unreadable" }, () => {
         logWithoutThrowing(logger, "warn", ANSWER_UNREADABLE, { grant: GRANT });

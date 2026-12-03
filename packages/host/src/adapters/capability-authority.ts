@@ -44,7 +44,9 @@
  * the run, node, requirement and reason. A port that throws across its boundary
  * is one error line naming the run, node, capability, agent client, Entra
  * identity and the thrown value's name, never its message. Every refusal
- * reason is a closed BrokerRefusalReason. No credential reaches a record, a log or an
+ * reason is a closed BrokerRefusalReason; a failed acquisition's record is
+ * built from the fault by the audit itself, so an Entra rejection's AADSTS
+ * code (digits only) reaches it. No credential reaches a record, a log or an
  * error (FR-022): the access token is revealed only into the narrowed handle's
  * closure.
  */
@@ -393,7 +395,7 @@ const acquireHandle = async (
   const { deps, audit } = run.boot;
   const access = await path.acquire(fields);
   if (!access.ok) {
-    await audit.refusal(fields, mintFailedReasonOf(access.error));
+    await audit.failedAcquisition(fields, access.error);
     return err(frameworkErrorOf({ kind: "acquisition-failed", capability: fields.capability.capability, fault: access.error }, run.agent));
   }
   await audit.mint(fields, access.value.acquisition);

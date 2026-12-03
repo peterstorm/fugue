@@ -39,10 +39,15 @@ import { discloseHostError } from "../../domain/host-error.js";
 import type { ReauthorizationView } from "../../domain/delegated-custody-contract.js";
 import type { ApprovalAnswer, HitlRunService } from "../../hitl/service.js";
 import type { RunView } from "../../hitl/types.js";
+import type { LogPort } from "../../ports.js";
 import { DELEGATED_AUTHORIZATION_HEADER, parseDelegatedTokenHeader } from "../delegated-token-header.js";
+import type { RouteStep } from "../route-step.js";
+import { runAuthorityRefusedResponse } from "../run-authority-refused-response.js";
 
 interface RunsHandlerDeps {
   readonly hitl?: HitlRunService;
+  /** Where a refusal at a server status leaves its operator line (IN-28). */
+  readonly logger?: LogPort;
 }
 
 /**
@@ -114,8 +119,6 @@ const statusView = (view: RunView): unknown => ({
   ...statusBlockOf(view),
 });
 
-type Loaded<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly response: Response };
-
 const runNotFound = (c: Context<HostEnv>, runId: string): Response =>
   errorResponse(c, 404, "run-not-found", `Run '${runId}' not found`);
 
@@ -132,7 +135,7 @@ const forbidden = (c: Context<HostEnv>, identity: AuthIdentity, { record }: RunV
 /** The route's run id and the authenticated caller. */
 type RunCaller = { readonly runId: RunId; readonly identity: AuthIdentity };
 
-const loadRunCaller = (c: Context<HostEnv>): Loaded<RunCaller> => {
+const loadRunCaller = (c: Context<HostEnv>): RouteStep<RunCaller> => {
   const runIdRaw = c.req.param("runId") ?? "";
   const parsed = tryRunId(runIdRaw);
   if (!parsed.ok) return { ok: false, response: runNotFound(c, runIdRaw) };
@@ -146,16 +149,14 @@ const loadRunCaller = (c: Context<HostEnv>): Loaded<RunCaller> => {
  * `discloseHostError`: a server fault (a store outage, an internal invariant
  * breach) answers its status with the generic message, never its internal
  * text (the service logged it); a caller-facing error keeps its curated
- * message. A refused re-authorization is `run-authority-refused` at its
- * refusal's status with `details: {refusal}` (CT-1's refusal table; a refusal
- * names no claim value).
+ * message. A refused re-authorization is answered by the shared
+ * `runAuthorityRefusedResponse`, as run-dag answers one: its refusal's status
+ * with `details: {refusal}`, and the IN-28 operator line at 500 or above.
  */
-const hostErrorResponse = (c: Context<HostEnv>, error: HostError, runId: RunId): Response => {
+const hostErrorResponse = (c: Context<HostEnv>, error: HostError, runId: RunId, logger: LogPort | undefined): Response => {
+  if (error.kind === "run-authority-refused") return runAuthorityRefusedResponse(c, error.refusal, { runId }, logger);
   const { status, message } = discloseHostError(error);
-  return errorResponse(c, status, error.kind, message, {
-    runId,
-    ...(error.kind === "run-authority-refused" ? { details: { refusal: error.refusal } } : {}),
-  });
+  return errorResponse(c, status, error.kind, message, { runId });
 };
 
 export const createGetRunHandler = (deps: RunsHandlerDeps) =>
@@ -165,7 +166,7 @@ export const createGetRunHandler = (deps: RunsHandlerDeps) =>
     if (!loaded.ok) return loaded.response;
     const { runId, identity } = loaded.value;
     const fetched = await deps.hitl.getRun(runId);
-    if (!fetched.ok) return hostErrorResponse(c, fetched.error, runId);
+    if (!fetched.ok) return hostErrorResponse(c, fetched.error, runId, deps.logger);
     const view = fetched.value;
     if (view === null) return runNotFound(c, runId);
     if (!canAccessDag(identity, view.record.ownerTeam)) return forbidden(c, identity, view);
@@ -207,7 +208,7 @@ const parseDecision = (body: unknown): Result<HumanAction, string> => {
     .otherwise(() => err("decision must be one of: approve, approve-with-edit, reject, reroute"));
 };
 
-const parseDecisionBody = async (c: Context<HostEnv>, runId: RunId): Promise<Loaded<HumanAction>> => {
+const parseDecisionBody = async (c: Context<HostEnv>, runId: RunId): Promise<RouteStep<HumanAction>> => {
   let body: unknown;
   try {
     body = await c.req.json();
@@ -223,8 +224,8 @@ const parseDecisionBody = async (c: Context<HostEnv>, runId: RunId): Promise<Loa
 /**
  * The response to a decided attempt. Accepted and duplicate answer 200 with
  * the outcome and the principal the gated step acts as; not-pending is a 409
- * for a known run (its status named) and a 404 for an unknown one;
- * unauthorized is a 403 naming the caller's team label and the run's owner.
+ * naming the run's status; unauthorized is a 403 naming the caller's team
+ * label and the run's owner; an unknown run is a 404.
  */
 const approvalResponse = (c: Context<HostEnv>, runId: RunId, identity: AuthIdentity, answer: ApprovalAnswer): Response =>
   match(answer)
@@ -233,19 +234,13 @@ const approvalResponse = (c: Context<HostEnv>, runId: RunId, identity: AuthIdent
       successResponse(c, { runId, status: "resuming", outcome, executesAs: view.executesAs }, { runId }),
     )
     .with({ outcome: "not-pending" }, ({ view }) =>
-      view === undefined
-        ? runNotFound(c, runId)
-        : errorResponse(c, 409, "run-not-suspended", `Run '${runId}' has no pending review to decide (status '${view.record.status.kind}')`, {
-            runId,
-            details: { status: view.record.status.kind },
-          }),
+      errorResponse(c, 409, "run-not-suspended", `Run '${runId}' has no pending review to decide (status '${view.record.status.kind}')`, {
+        runId,
+        details: { status: view.record.status.kind },
+      }),
     )
-    // The service authorizes over HTTP only against a known run, so a refusal names it.
-    .with({ outcome: "unauthorized" }, ({ view }) =>
-      view === undefined
-        ? errorResponse(c, 403, "forbidden", `Not authorized to decide run '${runId}'`, { runId })
-        : forbidden(c, identity, view),
-    )
+    .with({ outcome: "unauthorized" }, ({ view }) => forbidden(c, identity, view))
+    .with({ outcome: "run-unknown" }, () => runNotFound(c, runId))
     .exhaustive();
 
 export const createApproveRunHandler = (deps: RunsHandlerDeps) =>
@@ -260,16 +255,16 @@ export const createApproveRunHandler = (deps: RunsHandlerDeps) =>
     if (!action.ok) return action.response;
 
     // One attempt at the run's CURRENT suspended gate, authorized by the
-    // service against the run's owning team: an unknown run, or one parked at
-    // no gate, has nothing pending (not-pending); a caller the owning team
-    // does not admit is unauthorized (audited, nothing written).
+    // service against the run's owning team: an unknown run is run-unknown, one
+    // parked at no gate has nothing pending (not-pending), and a caller the
+    // owning team does not admit is unauthorized (audited, nothing written).
     const recorded = await hitl.recordApproval(runId, {
       channel: "http",
       identity,
       gate: { kind: "current" },
       action: action.value,
     });
-    return recorded.ok ? approvalResponse(c, runId, identity, recorded.value) : hostErrorResponse(c, recorded.error, runId);
+    return recorded.ok ? approvalResponse(c, runId, identity, recorded.value) : hostErrorResponse(c, recorded.error, runId, deps.logger);
   };
 
 // ── Re-authorization (AD-13) ─────────────────────────────────────────────────
@@ -296,5 +291,5 @@ export const createReauthorizeRunHandler = (deps: RunsHandlerDeps) =>
     const reauthorized = await hitl.reauthorizeRun(runId, { identity, header });
     return reauthorized.ok
       ? c.json({ ok: true as const, data: { runId, status: "reauthorized" }, runId }, 202)
-      : hostErrorResponse(c, reauthorized.error, runId);
+      : hostErrorResponse(c, reauthorized.error, runId, deps.logger);
   };

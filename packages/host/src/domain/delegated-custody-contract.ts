@@ -16,7 +16,8 @@
  *   - delegated-custody.ts          CustodyBinding (custodyBindingOf), HeldFor (transitionCustody's
  *                                   establish and reestablish successors), DelegationWindow
  *                                   (openDelegationWindow, renewDelegationWindow, parseDelegationWindow),
- *                                   CustodySeconds (parseCustodySeconds), Reestablished
+ *                                   CustodySeconds (custodySecondsOf, which parseCustodySeconds
+ *                                   and the leg planner call), Reestablished
  *                                   (parseReestablished, which reestablishDelegation calls)
  *   - custody-cipher.ts             SealedFor (CustodyCipher.seal: AAD = the binding)
  *   - delegated-custody-store-redis.ts  CustodyVersion (the store's get), CommitReauthorization

@@ -14,8 +14,9 @@
  * recording observation points; refusals serialize through errorResponse.
  *
  * Those five production seams (RunPathSeams) are injected by each acceptance
- * file, never imported here: the file under test names in code every seam it
- * exercises, and this module only assembles them. The worker harness
+ * file, never imported here: they are loaded in one place
+ * (run-path-seams.ts's loadRunPathSeams), and this module only assembles them.
+ * The worker harness
  * (workerHarness, realmJwtDeps) and the forwarder (createForwarder) are the one
  * request path every world is assembled over; the HITL world hands them its
  * own production imports and mounts its runs routes beside the run route.
@@ -24,15 +25,14 @@
  * team; the lean variant (the AS-036 budget) mints none, so its setup carries
  * nothing the budget does not measure.
  *
- * Each acceptance file loads the wiring module when it builds a world, before
- * this module imports the catalog parser: until run-authority-wiring.ts exists
- * every acceptance testcase is collected and fails on that one missing module.
+ * The wiring module and the catalog parser load when a world is built, so a
+ * failure to load either fails the testcase building it, never collection.
  */
 
 import { Hono } from "hono";
 import type { Context, Next } from "hono";
-import { dagId as makeDagId, gitSha, ok, runId as makeRunId } from "@fuguejs/framework";
-import type { DagId, Result, RunId } from "@fuguejs/framework";
+import { createFetchNode, dagId as makeDagId, defineLinearDag, err, gitSha, nodeId as makeNodeId, ok, runId as makeRunId, withHumanReview } from "@fuguejs/framework";
+import type { Capability, DagId, GitSha, Result, RunId } from "@fuguejs/framework";
 import { z } from "zod";
 import type { AuthMiddlewareDeps } from "../../../http/middleware/auth.js";
 import type { RunDagDeps } from "../../../http/handlers/run-dag.js";
@@ -63,11 +63,14 @@ import type {
   ComposeRunAuthorityWiringFn,
   DelegatedAuthorizationHeaderName,
   DelegatedTokenInvalidReason,
+  Initiator,
   RunAuthority,
   RunAuthorityIdentity,
   RunStartWiring,
   SyncRunBracket,
 } from "../../../domain/run-authority-contract.js";
+import { parseEntraObjectId, parseEntraTenantId } from "../../../domain/entra-guid.js";
+import { parseRealmSubject } from "../../../domain/jwt-validation.js";
 import type { brokerAuditPayload } from "../../../adapters/broker-audit.js";
 import { isRecord, parseOrFail, unwrap } from "./parse.js";
 import {
@@ -228,30 +231,63 @@ export type NodeSpec = { readonly id: string; readonly requires: readonly string
 
 const sha = gitSha("c".repeat(40));
 
-/** A healthy registered DAG of fetch nodes, each requiring its capabilities; a humanReview node makes it a HITL DAG. */
-export const acceptanceDag = (id: string, team: Team, nodes: readonly NodeSpec[]): RegisteredDag => ({
-  id: makeDagId(id),
-  team,
-  route: `/dags/${id}/run`,
-  dag: {
-    id: makeDagId(id),
-    nodes: nodes.map((n) => ({
-      id: n.id,
-      kind: "fetch",
-      requires: n.requires,
-      ...(n.humanReview === true ? { humanReview: { prompt: "Approve?" } } : {}),
-    })),
-    edges: [],
-  } as unknown as RegisteredDag["dag"],
+/**
+ * Requirement names as the framework's Capability. The registry is open and
+ * keyed by string (ADR-0051), and the acceptance DAGs declare names outside
+ * the host's code catalog on purpose (a crm operation, a passed-through
+ * capability), so the names are widened here, once, instead of at each node.
+ */
+export const declaredCapabilities = (names: readonly string[]): readonly Capability[] => names as readonly Capability[];
+
+/** What a registration varies by: every world registers its DAGs through registeredDagOf, so they share one shape. */
+export type RegistrationSpec = {
+  readonly id: string;
+  readonly team: Team;
+  /** A DAG built by the framework's own defineDag family, so a framework shape change fails here. */
+  readonly dag: RegisteredDag["dag"];
+  readonly timeout: number;
+  readonly sha: GitSha;
+};
+
+/** A healthy registration of `spec.dag` under `spec.id` for `spec.team`, as the registry holds it. */
+export const registeredDagOf = (spec: RegistrationSpec): RegisteredDag => ({
+  id: makeDagId(spec.id),
+  team: spec.team,
+  route: `/dags/${spec.id}/run`,
+  dag: spec.dag,
   inputSchema: z.object({ query: z.string() }),
-  config: { timeout: 5000, maxConcurrency: 10, cacheTtlMs: 0, checkpointTtlMs: 3_600_000 },
-  meta: { description: `acceptance ${id}`, version: "1.0" },
+  config: { timeout: spec.timeout, maxConcurrency: 10, cacheTtlMs: 0, checkpointTtlMs: 3_600_000 },
+  meta: { description: `acceptance ${spec.id}`, version: "1.0" },
   loadedAt: Date.now(),
-  sha,
+  sha: spec.sha,
   status: { kind: "healthy" },
   prompts: new Map(),
-  modulePath: `/tmp/dags/${team}/${id}/dag.ts`,
+  modulePath: `/tmp/dags/${spec.team}/${spec.id}/dag.ts`,
 });
+
+/**
+ * A run-start node: a framework fetch node declaring its requirements, gated
+ * when the spec asks. The run-start world's execution is a recording
+ * observation point, so the node never runs; running it fails the node.
+ */
+const runStartNode = (spec: NodeSpec) => {
+  const node = createFetchNode({
+    id: spec.id,
+    inputSchema: z.unknown(),
+    outputSchema: z.unknown(),
+    requires: declaredCapabilities(spec.requires),
+    fetch: async () => err({ kind: "validation", nodeId: makeNodeId(spec.id), message: "a run-start acceptance node is never executed" }),
+  });
+  return spec.humanReview === true ? withHumanReview(node, { prompt: "Approve?" }) : node;
+};
+
+/**
+ * A healthy registered DAG of fetch nodes chained in order, each requiring its
+ * capabilities, built by the framework's defineLinearDag; a humanReview node
+ * makes it a HITL DAG.
+ */
+export const acceptanceDag = (id: string, team: Team, nodes: readonly NodeSpec[]): RegisteredDag =>
+  registeredDagOf({ id, team, dag: defineLinearDag({ id, nodes: nodes.map(runStartNode) }), timeout: 5000, sha });
 
 /**
  * The realm's and Entra's signing keys, and a rogue key under Entra's kid (a
@@ -307,11 +343,14 @@ export type AcceptanceWorldOptions<D extends string, T extends string> = {
 
 /** What the recording observation points saw past admission. */
 export type Observed = {
-  readonly contexts: readonly unknown[];
-  readonly executions: readonly unknown[];
-  readonly hitlStarts: readonly unknown[];
+  readonly contexts: readonly RunAuthority[];
+  readonly executions: readonly AuthorizedRun[];
+  readonly hitlStarts: readonly HitlStart[];
   readonly concurrencyWrites: number;
 };
+
+/** One hitl.startRun the route made: the admitted run and its input. */
+export type HitlStart = { readonly admitted: AdmittedRun; readonly input: unknown };
 
 export type Submission<D extends string> = {
   readonly dag: D;
@@ -409,7 +448,7 @@ export const circuitStore = (): RunDagDeps["circuit"] => {
   };
 };
 
-type Recordings = { readonly contexts: unknown[]; readonly executions: unknown[]; readonly hitlStarts: unknown[] };
+type Recordings = { readonly contexts: RunAuthority[]; readonly executions: AuthorizedRun[]; readonly hitlStarts: HitlStart[] };
 
 type ObservationPoints = Pick<RunDagDeps, "hitl" | "createContext" | "executeDag">;
 
@@ -614,6 +653,15 @@ export type RealmUserClaims = { readonly sub: string; readonly oid: string; read
 
 /** The submitting user every acceptance run is initiated by: team-a, realm subject USER_SUB, Entra oid USER_OID. */
 export const ACCEPTANCE_USER: RealmUserClaims = { sub: USER_SUB, oid: USER_OID, teams: ["team-a"] };
+
+/** ACCEPTANCE_USER as a run records its Initiator: the realm subject and the Entra principal it is bound to, each parsed into its brand. */
+export const ACCEPTANCE_INITIATOR: Initiator = {
+  realmSub: unwrap(parseRealmSubject(ACCEPTANCE_USER.sub), "the acceptance realm subject"),
+  entra: {
+    oid: unwrap(parseEntraObjectId(ACCEPTANCE_USER.oid), "the acceptance user's Entra oid"),
+    tid: unwrap(parseEntraTenantId(ENTRA_TENANT), "the acceptance Entra tenant"),
+  },
+};
 
 /** The credential kinds a realm user token is recorded under: run start, or a re-authorization's own. */
 export type RealmUserTokenKind = Extract<CredentialKind, "realm-user-token" | "reauthorization-realm-user-token">;

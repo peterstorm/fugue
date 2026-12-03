@@ -11,14 +11,15 @@
 
 import { describe, it, expect } from "bun:test";
 import { nonEmptyString, ok, err } from "@fuguejs/framework";
-import type { DagId, HumanAction, NodeId, RunId } from "@fuguejs/framework";
+import type { DagId, NodeId, RunId } from "@fuguejs/framework";
 import type { DecisionStorePort, HumanReviewNotifierPort } from "../ports.js";
 import { markTeam } from "../../domain/auth.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import { epochMsOf } from "../../domain/duration.js";
-import { parseEntraPrincipal, parseRealmSubject } from "../../domain/jwt-validation.js";
+import { parseEntraPrincipal } from "../../domain/entra-guid.js";
+import { parseRealmSubject } from "../../domain/jwt-validation.js";
 import { parseTeamsActivityId } from "../types.js";
-import type { ActingPrincipal, ApprovalChannel, HitlDecision, ReviewNotification } from "../types.js";
+import type { ActingPrincipal, ApprovalChannel, DecidedAction, HitlDecision, ReviewNotification } from "../types.js";
 import { makeOnHumanReview, makeOnDecisionConsumed } from "../human-review-hook.js";
 import { createDeliveredDecisions } from "../run-store-job.js";
 import { oidOf, unwrap } from "./fixtures/identity-generators.js";
@@ -29,12 +30,6 @@ const DAG = "dag-1" as DagId;
 const OWNER_TEAM = markTeam("test-team");
 const req = { nodeId: NODE, output: { x: 1 }, prompt: nonEmptyString("ok?") };
 const EXECUTES_AS: ActingPrincipal = { kind: "unbrokered" };
-/**
- * What every hook needs beyond the run's identity: the acting principal and
- * where a decision is delivered. A factory, so each hook owns its own
- * delivered-decision store and no test sees a decision another one delivered.
- */
-const gateDeps = () => ({ executesAs: EXECUTES_AS, delivered: createDeliveredDecisions() });
 
 const DECIDED_AT = epochMsOf(1_700_000_000_000);
 const ALICE_SUB = unwrap(parseRealmSubject("realm-alice"));
@@ -57,7 +52,7 @@ const APPROVERS: readonly { readonly channel: ApprovalChannel; readonly actor: s
 ];
 
 /** Every action kind, each carrying every field its kind can carry. */
-const ACTIONS: readonly HumanAction[] = [
+const ACTIONS: readonly DecidedAction[] = [
   { kind: "approve" },
   { kind: "approve-with-edit", newOutput: { edited: true, recipients: ["ops"] } },
   { kind: "reject", reason: "wrong recipients" },
@@ -87,11 +82,29 @@ const decisionStore = (overrides: Partial<DecisionStorePort> = {}): DecisionStor
   ...overrides,
 });
 
+/**
+ * The review hook of run RUN, each test stating only what it varies. By
+ * default: a decision store with nothing decided, a notifier whose sends no
+ * test reads, the unbrokered acting principal, and a fresh delivered-decision
+ * store, so no test sees a decision another one delivered.
+ */
+const hookWith = (overrides: Partial<Parameters<typeof makeOnHumanReview>[0]> = {}) =>
+  makeOnHumanReview({
+    decisions: decisionStore(),
+    notifier: notifierSpy().port,
+    runId: RUN,
+    dagId: DAG,
+    ownerTeam: OWNER_TEAM,
+    executesAs: EXECUTES_AS,
+    delivered: createDeliveredDecisions(),
+    ...overrides,
+  });
+
 describe("makeOnHumanReview", () => {
   it("retries the hook and does NOT notify when the decision lookup errors", async () => {
     const notifier = notifierSpy();
     const decisions = decisionStore({ async getDecision() { return err({ kind: "redis-unavailable", operation: "GET decision" }); } });
-    const hook = makeOnHumanReview({ decisions, notifier: notifier.port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...gateDeps() });
+    const hook = hookWith({ decisions, notifier: notifier.port });
 
     await expect(hook(req)).rejects.toThrow("decision lookup failed");
 
@@ -109,15 +122,15 @@ describe("makeOnHumanReview", () => {
           async getDecision() { return ok(decision); },
           async clear() { clearCalls += 1; return ok(undefined); },
         });
-        const deps = gateDeps();
-        const hook = makeOnHumanReview({ decisions, notifier: notifierSpy().port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...deps });
+        const delivered = createDeliveredDecisions();
+        const hook = hookWith({ decisions, delivered });
 
         const outcome = await hook(req);
 
         // Every field of the action passes through (newOutput, reason, targetNodeId), plus the approver as actor.
         expect(outcome).toEqual({ ...action, actor });
         // The job records exactly the decision the gate resolved with.
-        expect(deps.delivered.deliveredAt(NODE)).toEqual(decision);
+        expect(delivered.deliveredAt(NODE)).toEqual(decision);
         // The hook must NOT clear here — consumption is deferred to onDecisionConsumed
         // so a crash before the durable post-gate checkpoint re-reads the decision.
         expect(clearCalls).toBe(0);
@@ -128,7 +141,7 @@ describe("makeOnHumanReview", () => {
   it("AS-043: the review notification states the principal the gated step acts as", async () => {
     const notifier = notifierSpy();
     const executesAs: ActingPrincipal = { kind: "app", agent: "agent-mail" as AgentClientId, asAgent: ["mail.send"] };
-    const hook = makeOnHumanReview({ decisions: decisionStore(), notifier: notifier.port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...gateDeps(), executesAs });
+    const hook = hookWith({ notifier: notifier.port, executesAs });
 
     await hook(req);
 
@@ -136,11 +149,11 @@ describe("makeOnHumanReview", () => {
   });
 
   it("delivers no decision when there is none to resolve the gate with", async () => {
-    const deps = gateDeps();
-    const hook = makeOnHumanReview({ decisions: decisionStore(), notifier: notifierSpy().port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...deps });
+    const delivered = createDeliveredDecisions();
+    const hook = hookWith({ delivered });
 
     expect(await hook(req)).toEqual({ kind: "pending" });
-    expect(deps.delivered.deliveredAt(NODE)).toBeUndefined();
+    expect(delivered.deliveredAt(NODE)).toBeUndefined();
   });
 
   it("parks and notifies on the FIRST park, then re-parks without re-notifying", async () => {
@@ -154,7 +167,7 @@ describe("makeOnHumanReview", () => {
       },
       async markNotified() { delivered = true; return ok(true); },
     });
-    const hook = makeOnHumanReview({ decisions, notifier: notifier.port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...gateDeps() });
+    const hook = hookWith({ decisions, notifier: notifier.port });
 
     expect(await hook(req)).toEqual({ kind: "pending" });
     expect(await hook(req)).toEqual({ kind: "pending" });
@@ -181,7 +194,7 @@ describe("makeOnHumanReview", () => {
           : ok(undefined);
       },
     };
-    const hook = makeOnHumanReview({ decisions, notifier, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...gateDeps() });
+    const hook = hookWith({ decisions, notifier });
 
     await expect(hook(req)).rejects.toThrow("review notification failed");
     expect(await hook(req)).toEqual({ kind: "pending" });
@@ -191,14 +204,7 @@ describe("makeOnHumanReview", () => {
 
   it("rejects a blank prompt before it can cross the notifier boundary", async () => {
     const notifier = notifierSpy();
-    const hook = makeOnHumanReview({
-      decisions: decisionStore(),
-      notifier: notifier.port,
-      runId: RUN,
-      dagId: DAG,
-      ownerTeam: OWNER_TEAM,
-      ...gateDeps(),
-    });
+    const hook = hookWith({ notifier: notifier.port });
 
     await expect(hook({ ...req, prompt: "   " })).rejects.toThrow("blank review prompt");
     expect(notifier.sent).toHaveLength(0);
@@ -209,7 +215,7 @@ describe("makeOnHumanReview", () => {
     const decisions = decisionStore({
       async preparePending() { return err({ kind: "redis-unavailable", operation: "SET NX pending" }); },
     });
-    const hook = makeOnHumanReview({ decisions, notifier: notifier.port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...gateDeps() });
+    const hook = hookWith({ decisions, notifier: notifier.port });
 
     await expect(hook(req)).rejects.toThrow("preparePending failed");
     expect(notifier.sent).toHaveLength(0);
@@ -226,7 +232,7 @@ describe("makeOnHumanReview", () => {
       // ok, but `false`: the marker this hook prepared is no longer the live one.
       async markNotified() { return ok(false); },
     });
-    const hook = makeOnHumanReview({ decisions, notifier: notifier.port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...gateDeps() });
+    const hook = hookWith({ decisions, notifier: notifier.port });
 
     await expect(hook(req)).rejects.toThrow("notification state commit failed");
     // The notification DID go out — this is not the delivery-failure branch.
@@ -234,23 +240,11 @@ describe("makeOnHumanReview", () => {
   });
 
   it("distinguishes a marker race from a store error in the thrown detail", async () => {
-    const race = makeOnHumanReview({
-      decisions: decisionStore({ async markNotified() { return ok(false); } }),
-      notifier: notifierSpy().port,
-      runId: RUN,
-      dagId: DAG,
-      ownerTeam: OWNER_TEAM,
-      ...gateDeps(),
-    });
-    const storeError = makeOnHumanReview({
+    const race = hookWith({ decisions: decisionStore({ async markNotified() { return ok(false); } }) });
+    const storeError = hookWith({
       decisions: decisionStore({
         async markNotified() { return err({ kind: "redis-unavailable", operation: "SET notified" }); },
       }),
-      notifier: notifierSpy().port,
-      runId: RUN,
-      dagId: DAG,
-      ownerTeam: OWNER_TEAM,
-      ...gateDeps(),
     });
 
     // Same fail-closed outcome, DIFFERENT operator-facing cause.
@@ -264,37 +258,22 @@ describe("makeOnHumanReview", () => {
       warn: () => { throw new Error("warn transport failed"); },
       error: () => { throw new Error("error transport failed"); },
     };
-    const lookupFailure = makeOnHumanReview({
+    const lookupFailure = hookWith({
       decisions: decisionStore({
         async getDecision() { return err({ kind: "redis-unavailable", operation: "GET" }); },
       }),
-      notifier: notifierSpy().port,
-      runId: RUN,
-      dagId: DAG,
-      ownerTeam: OWNER_TEAM,
-      ...gateDeps(),
       logger,
     });
-    const markerFailure = makeOnHumanReview({
+    const markerFailure = hookWith({
       decisions: decisionStore({
         async preparePending() { return err({ kind: "redis-unavailable", operation: "SET NX" }); },
       }),
-      notifier: notifierSpy().port,
-      runId: RUN,
-      dagId: DAG,
-      ownerTeam: OWNER_TEAM,
-      ...gateDeps(),
       logger,
     });
-    const notificationFailure = makeOnHumanReview({
-      decisions: decisionStore(),
+    const notificationFailure = hookWith({
       notifier: {
         async notify() { return err({ kind: "notification-failed", operation: "notify" }); },
       },
-      runId: RUN,
-      dagId: DAG,
-      ownerTeam: OWNER_TEAM,
-      ...gateDeps(),
       logger,
     });
 

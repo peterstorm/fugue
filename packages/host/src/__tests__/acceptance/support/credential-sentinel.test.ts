@@ -7,6 +7,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   CREDENTIAL_KINDS,
+  MIN_JWT_SEGMENT_LENGTH,
   SURFACE_NAMES,
   assertCustodyCiphertextOnly,
   assertNoCredentialMaterial,
@@ -179,15 +180,22 @@ describe("assertNoCredentialMaterial", () => {
     expect(leaks.filter((l) => l.form.includes("@offset-"))).toEqual([]);
   });
 
-  test("a JWT segment under 16 characters is not credential material on its own", () => {
+  test("a JWT segment under 16 characters is not credential material on its own, while its 16+ character segment is", () => {
     const ledger = createCredentialLedger();
-    const jwt = recordedJwtOf(ledger, "entra-user-token");
-    const header = jwt.split(".")[0] as string;
-    expect(header.length).toBeGreaterThanOrEqual(16);
-    const shortSegment = header.slice(0, 15);
-    expect(() =>
-      assertNoCredentialMaterial(capturedSurfaces({ logs: [`segment ${shortSegment}`] }), ledger.needles()),
-    ).not.toThrow();
+    // A JWT whose own header (`{}`) and signature are short: the segments the length floor exists to ignore.
+    const header = b64url("{}");
+    const signature = b64url("sig");
+    const payload = b64url(JSON.stringify({ sub: "self-test", jti: ledger.sentinels["entra-user-token"] }));
+    ledger.record("entra-user-token", [header, payload, signature].join("."));
+    expect(header.length).toBeLessThan(MIN_JWT_SEGMENT_LENGTH);
+    expect(signature.length).toBeLessThan(MIN_JWT_SEGMENT_LENGTH);
+
+    const shortLeaks = findCredentialMaterial(capturedSurfaces({ logs: [`header ${header}`, `signature ${signature}`] }), ledger.needles());
+    expect(shortLeaks.filter((l) => l.form.startsWith("jwt-segment-"))).toEqual([]);
+
+    // The control: the same JWT's long payload segment is found, so the JWT is scanned for its segments at all.
+    const payloadLeaks = findCredentialMaterial(capturedSurfaces({ logs: [`payload ${payload}`] }), ledger.needles());
+    expect(payloadLeaks.filter((l) => l.kind === "entra-user-token").map((l) => l.form)).toContain("jwt-segment-1");
   });
 });
 

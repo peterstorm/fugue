@@ -119,11 +119,11 @@ import { makeOnHumanReview, makeOnDecisionConsumed } from "./human-review-hook.j
 import {
   approvalAttemptOf,
   approvalAuditOf,
-  approverDisplayOf,
   classifyDecisionAttempt,
   decisionOf,
   requestApproverOf,
 } from "./decision.js";
+import { approverDisplayOf } from "./approval-display.js";
 import type { AttemptResolution } from "./decision.js";
 import { logWithoutThrowing } from "./diagnostic-logging.js";
 
@@ -285,13 +285,19 @@ type ReconcileCtx = Pick<HitlRunContext, "runStore" | "decisions" | "runQueue" |
 type InspectCtx = Pick<HitlRunContext, "runStore" | "decisions" | "clock" | "logger">;
 
 /**
- * What one approval attempt came to (FR-028), with the run as the attempt
- * read it. An accepted or duplicate attempt always resolved a known run's
- * gate; a refused or not-pending one may name no run at all.
+ * What one approval attempt came to (FR-028), as its channel is answered,
+ * with the run as the attempt read it. Every outcome but `run-unknown` names a
+ * known run: an accepted or duplicate attempt resolved its gate, a
+ * not-pending one found no gate pending, and an unauthorized one was refused
+ * against its owning team. An attempt at a run the store does not hold is
+ * `run-unknown` whatever approver it named (a refusal needs a team to refuse
+ * against); its audit record keeps the outcome the attempt came to.
  */
 export type ApprovalAnswer =
-  | { readonly outcome: Extract<DecisionAttemptOutcome, "accepted" | "duplicate">; readonly view: RunView }
-  | { readonly outcome: Extract<DecisionAttemptOutcome, "not-pending" | "unauthorized">; readonly view: RunView | undefined };
+  | { readonly outcome: Extract<DecisionAttemptOutcome, "accepted" | "duplicate" | "not-pending" | "unauthorized">; readonly view: RunView }
+  | { readonly outcome: "run-unknown" };
+
+const RUN_UNKNOWN: ApprovalAnswer = { outcome: "run-unknown" };
 
 export type ReconciliationAttempt =
   | { readonly kind: "woken"; readonly runId: RunId }
@@ -928,7 +934,7 @@ const decideAttempt = async (
   decidedAtMs: EpochMs,
 ): Promise<Result<AttemptResolution, HostError>> => {
   if (attempt.kind === "unauthorized") return ok({ outcome: "unauthorized", attempt, view });
-  if (view === undefined) return ok({ outcome: "not-pending", attempt, view });
+  if (attempt.kind === "unknown-run" || view === undefined) return ok({ outcome: "not-pending", attempt, view });
   const nodeId = gateNodeOf(attempt.gate, view);
   if (nodeId === undefined) return ok({ outcome: "not-pending", attempt, view });
   const resolved = await ctx.decisions.resolvePending(runId, nodeId, decisionOf(attempt, decidedAtMs));
@@ -937,12 +943,14 @@ const decideAttempt = async (
   return ok({ outcome, attempt, view, nodeId });
 };
 
-/** What the channel is answered: the outcome, and the run as the attempt read it. */
+/** What the channel is answered: the outcome and the run as the attempt read it, or run-unknown when it read none. */
 const answerOf = (resolution: AttemptResolution): ApprovalAnswer =>
   match(resolution)
     .returnType<ApprovalAnswer>()
     .with({ outcome: "accepted" }, { outcome: "duplicate" }, ({ outcome, view }) => ({ outcome, view }))
-    .with({ outcome: "not-pending" }, { outcome: "unauthorized" }, ({ outcome, view }) => ({ outcome, view }))
+    .with({ outcome: "not-pending" }, { outcome: "unauthorized" }, ({ outcome, view }) =>
+      view === undefined ? RUN_UNKNOWN : { outcome, view },
+    )
     .exhaustive();
 
 /** The run's view as of `nowMs`, or `null` when no record is stored. */

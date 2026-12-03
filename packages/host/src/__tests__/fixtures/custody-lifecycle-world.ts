@@ -64,7 +64,7 @@ import type { TenantId } from "../../domain/tenant-id.js";
 import type { CustodyBackend } from "./custody-store-contract.js";
 import { createDelegatedCustodyStoreFake } from "./delegated-custody-store-fake.js";
 import { delegatingLegOf, pendingPlanOf, required } from "./delegation-fixtures.js";
-import { admittedWith, handlesThrough } from "./run-authority-fakes.js";
+import { admittedWith, handlesThrough, SILENT_LOGGER } from "./run-authority-fakes.js";
 
 // ── The delegating party ─────────────────────────────────────────────────────
 
@@ -101,8 +101,8 @@ export const delegatedPlanOf = (party: DelegationParty, token = "user-token-1"):
     agent: party.agent,
     initiator: party.initiator,
     token,
-    expiresAtMs: party.tokenExpiresAtMs,
-    admittedAtMs: party.admittedAtMs,
+    expiresAtMs: epochMsOf(party.tokenExpiresAtMs),
+    admittedAtMs: epochMsOf(party.admittedAtMs),
   });
 
 /** The grant a presentation of `token` for `party` is verified into. */
@@ -158,8 +158,6 @@ const realmMint = (faults: CustodyFaults): RealmAssertionMint => ({
     faults.mint === undefined ? ok(required(inspectFederatedAssertion(realmJwtFor(capability.name), capability), "realm assertion")) : err(faults.mint),
 });
 
-const SILENT = { info: () => {}, warn: () => {}, error: () => {} };
-
 /** A 2xx token-endpoint answer: the access credential `token`, and the refresh credential an on-behalf-of answer carries. */
 const issued = (token: string, refresh?: string) => ({
   status: 200,
@@ -185,7 +183,7 @@ const entraOf = (leg: DelegatingEntraLeg, faults: CustodyFaults, onExchange: () 
         return issued("delegated-access", refreshSecretOf(exchanges));
       },
     },
-    logger: SILENT,
+    logger: SILENT_LOGGER,
   };
   const authority = createAppRegistrationAuthority({ directory, endpoint });
   return {
@@ -299,9 +297,9 @@ export const custodyLifecycleWorld = (options: CustodyWorldOptions) => {
   const handles = handlesThrough({ mintFor: async () => ok({}) });
 
   const lifecycle = createRunAuthorityLifecycle({
-    establish: options.establish ?? ((admitted, window) => establishDelegation({ ...exchange, custody: writing }, admitted, window)),
+    establish: options.establish ?? ((admitted, window) => establishDelegation(SILENT_LOGGER)({ ...exchange, custody: writing }, admitted, window)),
     reestablish: async (bound, grant) =>
-      faults.defect === true ? err({ kind: "custody-defect", fault: "cap-exceeded" }) : reestablishDelegation({ ...exchange, custody: reading }, bound, grant),
+      faults.defect === true ? err({ kind: "custody-defect", fault: "cap-exceeded" }) : reestablishDelegation(SILENT_LOGGER)({ ...exchange, custody: reading }, bound, grant),
     brokering: { kind: "brokered", catalog: party.catalog, entra: leg },
     capabilityAuthority: {
       forRun: (bound) => {
@@ -363,12 +361,12 @@ export const delegationAdapterWorld = (spec: {
     },
   });
   const custody = createDelegatedCustodyStoreFake({ tenant: spec.party.tenant, now: clock });
-  const establishDeps: EstablishDelegationDeps = { ...exchange, custody };
-  const reestablishDeps: ReestablishDelegationDeps = { ...exchange, custody };
+  // Both adapters share the one exchange and the one store.
+  const deps: EstablishDelegationDeps & ReestablishDelegationDeps = { ...exchange, custody };
   const admitted = admittedDelegated(spec.party, spec.runId);
   return {
-    establishDeps,
-    reestablishDeps,
+    establishDeps: deps,
+    reestablishDeps: deps,
     admitted,
     grant: admitted.plan.grant,
     now: (): number => nowMs,

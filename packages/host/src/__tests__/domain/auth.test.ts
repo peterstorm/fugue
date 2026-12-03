@@ -24,14 +24,14 @@ import {
   TOKEN_MIN_LENGTH,
 } from "../../domain/auth.js";
 import type { AuthIdentity, AuthenticatedUser, TeamsApprover } from "../../domain/auth.js";
-import type { EntraObjectId, EntraPrincipal, EntraTenantId, RealmSubject } from "../../domain/run-authority-contract.js";
+import type { EntraPrincipal } from "../../domain/run-authority-contract.js";
+import { entraObjectOf, entraTenantOf, realmSubjectOf as subOf } from "../fixtures/delegation-fixtures.js";
 
-// The realm Entra principal every user identity carries (FR-020).
+// The realm Entra principal every user identity carries (FR-020), built through its parsers.
 const ENTRA: EntraPrincipal = {
-  oid: "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f" as EntraObjectId,
-  tid: "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9" as EntraTenantId,
+  oid: entraObjectOf("6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f"),
+  tid: entraTenantOf("0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9"),
 };
-const subOf = (raw: string): RealmSubject => raw as RealmSubject;
 
 // The PRODUCTION run-authorization policy (host.ts wiring site, FR-021/FR-022):
 // a STATELESS team-membership check against the verified token's `teams`. Pinned
@@ -48,7 +48,7 @@ const userIdentity = (sub: string, teams: readonly string[]): AuthIdentity => {
 
 const teamsApprover = (teams: readonly string[]): TeamsApprover => ({
   kind: "teams-approver",
-  aadObjectId: "aaaaaaaa-0000-4000-8000-00000000000a" as EntraObjectId,
+  aadObjectId: entraObjectOf("aaaaaaaa-0000-4000-8000-00000000000a"),
   canRunDag: (t) => teams.includes(t),
 });
 import { createListTeamsHandler } from "../../http/handlers/admin/teams.js";

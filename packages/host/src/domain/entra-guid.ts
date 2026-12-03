@@ -1,6 +1,9 @@
 /**
  * The Entra GUID grammar and the only parsers of the identity subsystem's
- * Entra id brands (EntraTenantId, EntraClientId, EntraObjectId): pure.
+ * Entra id brands (EntraTenantId, EntraClientId, EntraObjectId) and of the
+ * Entra principal they combine into (`{oid, tid}`): pure, a leaf. The realm
+ * claims (jwt-validation.ts) and the run store's persisted initiator both read
+ * a principal through parseEntraPrincipal here.
  *
  * Entra issues every tenant, application (client) and object id as a GUID,
  * the 8-4-4-4-12 hex form, and compares GUIDs without regard to letter case.
@@ -12,7 +15,7 @@
 
 import { err, ok } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
-import type { EntraClientId, EntraObjectId, EntraTenantId } from "./run-authority-contract.js";
+import type { EntraClientId, EntraObjectId, EntraPrincipal, EntraTenantId, NonEmptyArray } from "./run-authority-contract.js";
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -34,3 +37,20 @@ export const parseEntraTenantId = guidParser("entra-tenant-id-invalid");
 export const parseEntraClientId = guidParser("entra-client-id-invalid");
 
 export const parseEntraObjectId = guidParser("entra-object-id-invalid");
+
+/** A field of the Entra principal (`oid`, `tid`). */
+export type EntraPrincipalField = keyof EntraPrincipal;
+
+/**
+ * The Entra principal's one parser: each field through its GUID parser, or
+ * name every field that is absent or not a GUID (never its value). A
+ * non-object `raw` has neither field.
+ */
+export const parseEntraPrincipal = (raw: unknown): Result<EntraPrincipal, NonEmptyArray<EntraPrincipalField>> => {
+  const fields = typeof raw === "object" && raw !== null ? raw : {};
+  const oid = parseEntraObjectId("oid" in fields ? fields.oid : undefined);
+  const tid = parseEntraTenantId("tid" in fields ? fields.tid : undefined);
+  if (oid.ok && tid.ok) return ok({ oid: oid.value, tid: tid.value });
+  if (oid.ok) return err(["tid"]);
+  return err(tid.ok ? ["oid"] : ["oid", "tid"]);
+};

@@ -80,8 +80,8 @@
  *   "authority-unavailable"`, and a message naming every change as
  *   `<capability> (<change>)` (formatFrameworkError).
  *
- * The wiring and composition modules load per host, so while either is
- * missing each testcase fails on its import, never collection.
+ * The wiring and composition modules load per host, so a failure to load
+ * either fails that testcase alone, never collection.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -114,6 +114,7 @@ import {
 import type { CapturedFormPost, InMemoryRedis, IssuedTokens } from "./support/identity-fakes.js";
 import { createCredentialLedger } from "./support/credential-sentinel.js";
 import type { CredentialLedger } from "./support/credential-sentinel.js";
+import { custodyKindsOf } from "./support/custody-records.js";
 import {
   ADMIN_TOKEN,
   AGENT_CLIENT,
@@ -344,7 +345,7 @@ const bootBrokeredHost = async (spec: BrokeredHostSpec, over: Carried | undefine
   };
 };
 
-/** The production wiring and HITL composition, loaded per host: while either module is missing each testcase fails on its import, not collection. */
+/** The production wiring and HITL composition, loaded per host: a failure to load either fails that testcase alone, not collection. */
 const compositionSeams = async () => {
   const { composeRunAuthorityWiring } = await import("../../adapters/run-authority-wiring.js");
   const { composeHitlRunService } = await import("../../adapters/run-composition.js");
@@ -416,7 +417,7 @@ const composeUnbrokeredRunPath = async (spec: UnbrokeredHostSpec, over: Carried 
   const webhook = createRecordingWebhookHttp();
   const sharedInfra = createSharedInfra({ redis: storage.redis, logger, tracer });
   const { service, runQueue } = composeHitlRunService(
-    { config, sharedInfra, routedTenant: TENANT_ID, logger, runAuthority: wiring, queueBackend: queue.backend, getHostState: runtime.hostState.get, audit },
+    { config, sharedInfra, routedTenant: TENANT_ID, runAuthority: wiring, getHostState: runtime.hostState.get, audit },
     queue.backend,
     createWebhookNotifier({ webhookUrl: WEBHOOK_URL, approvalBaseUrl: BASE_URL }, webhook),
   );
@@ -608,7 +609,7 @@ describe("CT-6 drift at a resume slice", () => {
         first: { ...brokered(DELEGATING_CATALOG, DELEGATED_DAG), presentation: "delegated" },
         second: brokered(APP_CATALOG, DELEGATED_DAG),
       });
-      expect(redeployed.custodyAtSuspension.map((e) => parseOrFail(jsonObjectSchema, JSON.parse(e.value), "the custody record").kind)).toEqual(["held"]);
+      expect(custodyKindsOf(redeployed.custodyAtSuspension)).toEqual(["held"]);
       await expectAuthorityChanged(redeployed, [{ capability: SITES_READ, change: "mode-changed" }], AGENT_CLIENT);
     },
     TEST_TIMEOUT_MS,
@@ -653,7 +654,7 @@ describe("CT-6 unchanged host", () => {
         first: { ...brokered(DELEGATING_CATALOG, DELEGATED_DAG), presentation: "delegated" },
         second: brokered(DELEGATING_CATALOG, DELEGATED_DAG),
       });
-      expect(custodyAtSuspension.map((e) => parseOrFail(jsonObjectSchema, JSON.parse(e.value), "the custody record").kind)).toEqual(["held"]);
+      expect(custodyKindsOf(custodyAtSuspension)).toEqual(["held"]);
       // Custody is read before the status on every poll: the executor persists completion
       // before the lifecycle releases, so custody gone while the run is not yet completed
       // is a release before completion.

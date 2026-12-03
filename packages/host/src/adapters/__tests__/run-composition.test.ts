@@ -47,7 +47,7 @@ import {
   type RunId,
   type ScopedLlmMeter,
 } from "@fuguejs/framework";
-import { markTeam, type AgentClientId, type Team } from "../../domain/auth.js";
+import { markTeam, type AgentClientId } from "../../domain/auth.js";
 import { classifyCapabilities, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import type { HitlRunEnding, RunAuthorityLifecycleDeps } from "../../domain/delegated-custody-contract.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
@@ -74,6 +74,8 @@ import { tenantId } from "../../domain/tenant.js";
 import type { HumanReviewNotifierPort } from "../../hitl/ports.js";
 import type { RedisPort, SharedInfra } from "../../ports.js";
 import { createInMemorySpendLedger } from "../spend-ledger-memory.js";
+import { admittedRunOf } from "./fixtures/delegation-deployment.js";
+import { collectLogs } from "./fixtures/log-capture.js";
 import { createMemoryRedis } from "./fixtures/memory-redis.js";
 import { createRunAuthorityLifecycle, mintingAuthorityOf } from "../run-authority-lifecycle.js";
 import { composeRunAuthorityWiring, type RunAuthorityWiring } from "../run-authority-wiring.js";
@@ -207,14 +209,13 @@ const appAccess = () => {
   return access;
 };
 
-/** Test-only: an AdmittedRun as admitRunAuthority would build it for a brokered app plan. */
+/** A brokered app plan of `kind`, admitted under `id` for TEAM's DAG `dag` (fixtures/delegation-deployment.ts's admittedRunOf). */
 const admittedBrokered = (kind: BrokeredKind, id: RunId, dag: string): AdmittedRun =>
-  ({
-    runId: id,
-    dagId: dagId(dag),
-    ownerTeam: TEAM as Team,
-    plan: kind === "agent" ? { kind: "agent", agentClientId: AGENT, access: appAccess() } : { kind: "user-app", agentClientId: AGENT, initiator: INITIATOR, access: appAccess() },
-  }) as unknown as AdmittedRun;
+  admittedRunOf(
+    kind === "agent" ? { kind: "agent", agentClientId: AGENT, access: appAccess() } : { kind: "user-app", agentClientId: AGENT, initiator: INITIATOR, access: appAccess() },
+    id,
+    { id: dagId(dag), team: markTeam(TEAM) },
+  );
 
 type Mint = { readonly handle: number; readonly inv: Invocation; readonly requires: readonly Capability[] };
 
@@ -477,20 +478,14 @@ describe("composeHitlRunService over HitlWiringArgs.runAuthority", () => {
   });
 });
 
-/** A LogPort that records every line it is handed, by level. */
-const recordingLog = () => {
-  const lines: { readonly level: string; readonly message: string; readonly context: unknown }[] = [];
-  const at = (level: string) => (message: string, context?: unknown) => {
-    lines.push({ level, message, context });
-  };
-  return { port: { info: at("info"), warn: at("warn"), error: at("error") }, lines };
-};
+/** A LogPort that records every line it is handed, by level (fixtures/log-capture.ts). */
+type Recording = ReturnType<typeof collectLogs>;
 
 describe("composeHitlRunService — the hitl-decision audit channel (FR-028)", () => {
-  /** One approval attempt on a run no store holds: not-pending, nothing written, audited once. */
-  const attemptOnUnknownRun = async (args: { readonly audit?: ReturnType<typeof recordingLog>["port"] }, logger = recordingLog()) => {
+  /** One approval attempt on a run no store holds: answered run-unknown (audited not-pending), nothing written, audited once. */
+  const attemptOnUnknownRun = async (args: { readonly audit?: Recording["logger"] }, logger: Recording = collectLogs()) => {
     const { wiring, memory } = unbrokeredWiring();
-    const sharedInfra = { ...sharedInfraOver(memory.port), logger: logger.port };
+    const sharedInfra = { ...sharedInfraOver(memory.port), logger: logger.logger };
     const hostState: HostState = { phase: "ready", registry: freeze([], gitSha("abc1234"), Date.now()), lastSyncAt: Date.now(), lastSyncSha: gitSha("abc1234") };
     const { service } = composeHitlRunService(
       { config: CONFIG, sharedInfra, routedTenant: ROUTED_TENANT, runAuthority: wiring, getHostState: () => hostState, ...args },
@@ -503,17 +498,17 @@ describe("composeHitlRunService — the hitl-decision audit channel (FR-028)", (
       gate: { kind: "current" },
       action: { kind: "approve" },
     });
-    expect(answered.ok && answered.value.outcome).toBe("not-pending");
+    expect(answered.ok && answered.value.outcome).toBe("run-unknown");
     return logger;
   };
 
-  const decisionAudits = (log: ReturnType<typeof recordingLog>) => log.lines.filter((line) => line.message === "hitl-decision");
+  const decisionAudits = (log: Recording) => log.logs.filter((line) => line.msg === "hitl-decision");
 
   test("AS-043: every attempt's one hitl-decision record reaches the audit channel the composition was given, not the diagnostic log", async () => {
-    const audit = recordingLog();
-    const logger = await attemptOnUnknownRun({ audit: audit.port });
+    const audit = collectLogs();
+    const logger = await attemptOnUnknownRun({ audit: audit.logger });
     expect(decisionAudits(audit)).toHaveLength(1);
-    expect(decisionAudits(audit)[0]?.context).toMatchObject({ outcome: "not-pending", runId: "composition-unknown-run", channel: "http" });
+    expect(decisionAudits(audit)[0]?.data).toMatchObject({ outcome: "not-pending", runId: "composition-unknown-run", channel: "http" });
     expect(decisionAudits(logger)).toHaveLength(0);
   });
 

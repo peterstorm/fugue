@@ -45,6 +45,7 @@ console.info("RESULT pid=" + process.pid); // 1 inside the namespace
 console.info("RESULT stoppedReason=" + result.stoppedReason);
 console.info("RESULT exitCodes=" + JSON.stringify(observer.loopExitCodes())); // the REAL code every cycle, whichever waiter won
 console.info("RESULT reaperCollected=" + observer.reaperCollected()); // informational: how often the race went the reaper's way
+console.info("RESULT unexpected=" + observer.unexpectedLines()); // every warn or error that is not the loop's restart or give-up
 
 // Let the final orphan exit, then reap + scan for any zombie still parented here.
 await new Promise((r) => setTimeout(r, 1200));

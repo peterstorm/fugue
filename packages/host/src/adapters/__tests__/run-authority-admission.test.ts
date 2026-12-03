@@ -3,11 +3,13 @@
  * the Entra user-token verifier only on a verify-delegated step, then pass 2;
  * and the re-authorization verifier composed over the same legs and keys.
  *
- * Nothing on the admission path is stubbed: the deployment is parsed by the
- * production config parser and planned by planAuthorityLegs, the catalog by
- * the production catalog parser, and every user token is checked by the real
- * verifier through createEntraJwks over a recording JWKS transport, signed by
- * an in-process RS256 key. The only fakes are that transport and the key.
+ * Nothing on the admission path is stubbed: the deployment (BARE_HOST_ENV
+ * plus its realm, Entra and delegation keys) is parsed by the production
+ * config parser and planned by planAuthorityLegs, the catalog is the kit's
+ * (the production catalog parser's), and every user token is checked by the
+ * real verifier through createEntraJwks over a recording JWKS transport,
+ * signed by an in-process RS256 key, against the composition's own clock. The
+ * only fakes are that transport and the key.
  */
 
 import { beforeAll, describe, expect, test } from "bun:test";
@@ -17,7 +19,6 @@ import { dagId as makeDagId, nodeId as makeNodeId, runId as makeRunId } from "@f
 import type { Result, RunId } from "@fuguejs/framework";
 import { canonicalTeam, type AgentClientId } from "../../domain/auth.js";
 import { brokeringOf, planAuthorityLegs } from "../../domain/authority-legs.js";
-import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { parseHostConfig } from "../../domain/config.js";
 import { openDelegationWindow } from "../../domain/delegated-custody.js";
 import type { VerifyReauthorizationFn } from "../../domain/delegated-custody-contract.js";
@@ -33,11 +34,9 @@ import type {
   AdmitRunAuthorityFn,
   AuthorityLegs,
   BoundAuthority,
-  CapabilityCatalog,
   DelegatedHeader,
   EntraClientId,
   EntraObjectId,
-  EntraTenantId,
   JwksTransport,
   PlanRefusal,
   RealmSubject,
@@ -46,11 +45,12 @@ import type {
 } from "../../domain/run-authority-contract.js";
 import { createEntraJwks } from "../entra-user-token-verifier.js";
 import { createReauthorizationVerifier, createRunAuthorityAdmission } from "../run-authority-admission.js";
+import { CATALOG, MAIL_SEND, SITES_READ, TENANT, unwrap } from "./fixtures/capability-authority-kit.js";
+import { BARE_HOST_ENV } from "./fixtures/delegation-deployment.js";
 
 // ── The deployment under test ────────────────────────────────────────────────
 
 const ISSUER = "https://realm.unit.test/realms/fugue";
-const TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
 const BLUEPRINT = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
 const AGENT = "fugue-agent-mail";
 const AGENT_APP = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
@@ -62,20 +62,10 @@ const OTHER_OID = "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e";
 const TEAM_A = canonicalTeam("team-a");
 const KID = "entra-key-1";
 
-const MAIL_SEND = "msgraph:mail.send";
-const SITES_READ = "msgraph:sites.read";
-/** In a brokered namespace and absent from the test catalog: capability-unknown. */
+// The tenant, the capabilities (MAIL_SEND app, SITES_READ delegated) and their CATALOG are the kit's.
+/** In a brokered namespace and absent from the kit's catalog: capability-unknown. */
 const FILES_READ = "msgraph:files.read";
 const NOT_BROKERED = "documents:read";
-
-const CATALOG: CapabilityCatalog = (() => {
-  const parsed = parseCapabilityCatalog({
-    [MAIL_SEND]: { authority: "app", resource: "graph" },
-    [SITES_READ]: { authority: "delegated", resource: "graph" },
-  });
-  if (!parsed.ok) throw new Error(`test catalog: ${JSON.stringify(parsed.error)}`);
-  return parsed.value;
-})();
 
 /** A registered DAG of fetch nodes, each requiring its capabilities: only `id`, `team` and the nodes are read by admission. */
 const dagOf = (id: string, nodes: readonly { readonly id: string; readonly requires: readonly string[] }[]): RegisteredDag =>
@@ -106,7 +96,7 @@ const userOf = (oid: string): RunAuthorityIdentity => ({
   kind: "user",
   sub: USER_SUB as RealmSubject,
   azp: "leaddesk-frontend",
-  entra: { oid: oid as EntraObjectId, tid: TENANT as EntraTenantId },
+  entra: { oid: oid as EntraObjectId, tid: TENANT },
 });
 const USER = userOf(USER_OID);
 
@@ -117,10 +107,7 @@ const CUSTODY_KEYS = JSON.stringify({ active: "k1", keys: { k1: Buffer.from(new 
 
 /** The host env of a brokered agent-id deployment whose delegation leg carries `delegation` (all three keys by default). */
 const envOf = ({ brokered, delegation = { DELEGATED_CLIENT_APPS: CLIENT_APP, DELEGATED_SCOPE: SCOPE } }: Deployment) => ({
-  DAGS_REPO_URL: "https://example.com/dags.git",
-  REDIS_URL: "redis://localhost:6379",
-  ADMIN_TOKEN: "0123456789abcdef-admin-token",
-  ANTHROPIC_API_KEY: "sk-ant-test",
+  ...BARE_HOST_ENV,
   ...(brokered
     ? {
         REALM_JWT_ISSUER: ISSUER,
@@ -135,11 +122,6 @@ const envOf = ({ brokered, delegation = { DELEGATED_CLIENT_APPS: CLIENT_APP, DEL
       }
     : {}),
 });
-
-const unwrap = <T, E>(r: Result<T, E>, what: string): T => {
-  if (!r.ok) throw new Error(`${what}: ${JSON.stringify(r.error)}`);
-  return r.value;
-};
 
 // ── The signing keys: Entra's, and a rogue key under Entra's kid ─────────────
 
@@ -177,6 +159,10 @@ const userToken = (claims: Readonly<Record<string, unknown>> = {}, signer: Signe
 
 const present = (token: string): DelegatedHeader => ({ kind: "present", token: redactSecret(token) });
 
+/** Time claims an hour past or an hour ahead of the wall clock, far outside the validator's clock skew: only an admission clock reading now refuses both. */
+const expired = () => ({ nbf: nowSec() - 7200, exp: nowSec() - 3600 });
+const notYetValid = () => ({ nbf: nowSec() + 3600, exp: nowSec() + 7200 });
+
 // ── One admission per deployment ─────────────────────────────────────────────
 
 type Admission = {
@@ -197,7 +183,7 @@ const admissionFor = (deployment: Deployment, keysPublished = true): Admission =
   const jwksRequests: string[] = [];
   const transport: JwksTransport = async (url) => {
     jwksRequests.push(url);
-    return keysPublished && url === jwksUriFor(TENANT as EntraTenantId)
+    return keysPublished && url === jwksUriFor(TENANT)
       ? { status: 200, json: { keys: [entra.jwk] } }
       : { status: 404, json: {} };
   };
@@ -295,7 +281,19 @@ describe("admitRunAuthority: refusal precedence through the composition", () => 
       field: "oid",
     });
     expect(a.jwksRequests.length).toBeGreaterThan(0);
-    expect(new Set(a.jwksRequests)).toEqual(new Set([jwksUriFor(TENANT as EntraTenantId)]));
+    expect(new Set(a.jwksRequests)).toEqual(new Set([jwksUriFor(TENANT)]));
+  });
+
+  test("FR-008: the admission's clock judges the token's time claims: an expired token and a not-yet-valid one are delegated-token-invalid", async () => {
+    const a = admissionFor(DELEGATING);
+    expect(await refusalOf(a, "delegated", USER, present(await userToken(expired())))).toEqual({
+      kind: "delegated-token-invalid",
+      reason: "expired",
+    });
+    expect(await refusalOf(a, "delegated", USER, present(await userToken(notYetValid())))).toEqual({
+      kind: "delegated-token-invalid",
+      reason: "not-yet-valid",
+    });
   });
 
   test("FR-007: a verified, bound token is admitted user-delegated-pending carrying exactly the presented token, under the run id and DAG given", async () => {
@@ -313,7 +311,7 @@ describe("admitRunAuthority: refusal precedence through the composition", () => 
     expect(plan.agentClientId).toBe(AGENT as AgentClientId);
     expect(plan.initiator).toEqual({
       realmSub: USER_SUB as RealmSubject,
-      entra: { oid: USER_OID as EntraObjectId, tid: TENANT as EntraTenantId },
+      entra: { oid: USER_OID as EntraObjectId, tid: TENANT },
     });
     expect(plan.grant.token).toEqual(redactSecret(token));
     expect([...plan.access.delegated.keys()]).toEqual([SITES_READ]);
@@ -434,7 +432,7 @@ describe("createReauthorizationVerifier: planReauthorization, then the run-start
     const again = await userToken({ jti: "re-authorization" });
     const grant = unwrap(await a.verifyReauthorization(bound, USER, present(again)), "re-authorization");
     expect(grant.token).toEqual(redactSecret(again));
-    expect(grant.claims.principal).toEqual({ oid: USER_OID as EntraObjectId, tid: TENANT as EntraTenantId });
+    expect(grant.claims.principal).toEqual({ oid: USER_OID as EntraObjectId, tid: TENANT });
   });
 
   test("AD-13, INV-5: a re-authorization token is checked against exactly the run-start audience and signing keys", async () => {
@@ -447,6 +445,19 @@ describe("createReauthorizationVerifier: planReauthorization, then the run-start
     expect(await a.verifyReauthorization(bound, USER, present(await userToken({}, rogue)))).toEqual({
       ok: false,
       error: { kind: "delegated-token-invalid", reason: "signature" },
+    });
+  });
+
+  test("AD-13: the verifier's clock judges a re-authorization token's time claims: expired and not-yet-valid are refused", async () => {
+    const a = admissionFor(DELEGATING);
+    const bound = await parkedRun(a);
+    expect(await a.verifyReauthorization(bound, USER, present(await userToken(expired())))).toEqual({
+      ok: false,
+      error: { kind: "delegated-token-invalid", reason: "expired" },
+    });
+    expect(await a.verifyReauthorization(bound, USER, present(await userToken(notYetValid())))).toEqual({
+      ok: false,
+      error: { kind: "delegated-token-invalid", reason: "not-yet-valid" },
     });
   });
 

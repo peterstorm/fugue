@@ -24,6 +24,7 @@ import {
   type DescribedRefusal,
   type RunAuthorityDescription,
 } from "./run-authority.js";
+import { DELEGATED_AUTHORIZATION_HEADER } from "./run-authority-refusal.js";
 import type {
   AuthorityMode,
   BrokeringNow,
@@ -102,13 +103,6 @@ export type ManifestAuthority =
       readonly capabilities: readonly PublishedCapability[];
       readonly delegatedHeader: DelegatedHeaderRequirement;
     });
-
-/**
- * The header a delegated token travels in. The type admits exactly this
- * literal, so it cannot drift from the parser's (http/delegated-token-header.ts),
- * which a domain module may not value-import.
- */
-const DELEGATED_AUTHORIZATION_HEADER: DelegatedAuthorizationHeaderName = "X-Fugue-Delegated-Authorization";
 
 const REFUSED = { kind: "refused" } as const;
 

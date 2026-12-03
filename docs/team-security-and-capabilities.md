@@ -467,7 +467,7 @@ extended by ADR 0101). The identity-specific kind is
 |---|---|
 | `federation-grant-missing` | The realm did not grant `entra-exchange` or the capability (names the grant) |
 | `authority-unconfigured` | A dark leg, or a configuration fault the realm or Entra reports (e.g. the realm rejecting the agent's client credentials, missing admin consent of the delegated permissions) |
-| `federation-rejected` | Entra refused the assertion: an issuer, subject or audience mismatch, or no federated credential matched it (AADSTS 70021, a missing federated credential) |
+| `federation-rejected` | Entra refused the assertion: an issuer, subject or audience mismatch, or no federated credential matched it (AADSTS 70021, a missing federated credential). The refusal audit record carries the AADSTS code behind the rejection as `aadsts` (digits only) |
 | `reauthorization-required` | Delegated custody is refused, absent or expired (§6.3) |
 | `capability-not-admitted` | The node requires a capability the run was not admitted with |
 | `authority-changed` | A resume slice found the admitted authority drifted from the catalog (ADR 0105) |

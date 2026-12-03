@@ -74,7 +74,6 @@ import type {
 } from "../domain/run-authority-contract.js";
 import { tenantId } from "../domain/tenant-id.js";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../hitl/adapters/run-store.js";
-import { createHitlRunService } from "../hitl/service.js";
 import { initCircuit } from "../domain/circuit-breaker.js";
 import { initConcurrency, type ConcurrencyState } from "../domain/concurrency.js";
 import type { RegisteredDag } from "../domain/registry.js";
@@ -90,8 +89,8 @@ import {
 } from "./fixtures/custody-lifecycle-world.js";
 import { fakeCustodyBackend } from "./fixtures/custody-store-contract.js";
 import { agentOf, appAccessFor, entraClientOf, entraTenantOf, initiatorOf, required } from "./fixtures/delegation-fixtures.js";
-import { parkRun, type AwaitingReauthorization } from "./fixtures/parked-run.js";
-import { admittedOf, UNMETERED } from "./fixtures/run-authority-fakes.js";
+import { hitlServiceOf, parkRun, type AwaitingReauthorization } from "./fixtures/parked-run.js";
+import { admittedOf, SILENT_LOGGER, UNMETERED } from "./fixtures/run-authority-fakes.js";
 import { readyHostState, requestRun, runRouteApp } from "./fixtures/run-route.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
@@ -133,29 +132,21 @@ const { tenant: TENANT, agent: AGENT, agentEntra: AGENT_ENTRA, initiator: INITIA
 /** The grant a re-authorization presents: a verified presentation of the initiator's token. */
 const GRANT = delegatedGrantOf(PARTY, "user-token-1");
 
-type PlanKind = "user-delegated" | "user-app" | "agent" | "unbrokered";
-const PLAN_KINDS: readonly PlanKind[] = ["user-delegated", "user-app", "agent", "unbrokered"];
+type PlanKind = RunAuthorityPlan["kind"];
 
-const DELEGATED_PLAN = delegatedPlanOf(PARTY);
 const APP_ACCESS = appAccessFor(CATALOG, [MAIL_SEND]);
 
-const planOf = (kind: PlanKind): RunAuthorityPlan => {
-  switch (kind) {
-    case "user-delegated":
-      return DELEGATED_PLAN;
-    case "user-app":
-      return { kind: "user-app", agentClientId: AGENT, initiator: INITIATOR, access: APP_ACCESS };
-    case "agent":
-      return { kind: "agent", agentClientId: AGENT, access: APP_ACCESS };
-    case "unbrokered":
-      return { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf(REQUIREMENTS) };
-    default:
-      return kind satisfies never;
-  }
+/** One plan of every kind admission decides, keyed by the production union: a plan kind it gains fails to compile until listed. */
+const PLANS: { readonly [K in PlanKind]: Extract<RunAuthorityPlan, { readonly kind: K }> } = {
+  "user-delegated-pending": delegatedPlanOf(PARTY),
+  "user-app": { kind: "user-app", agentClientId: AGENT, initiator: INITIATOR, access: APP_ACCESS },
+  agent: { kind: "agent", agentClientId: AGENT, access: APP_ACCESS },
+  unbrokered: { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf(REQUIREMENTS) },
 };
+const PLAN_KINDS: readonly PlanKind[] = Object.values(PLANS).map(({ kind }) => kind);
 
 /** A run of `kind` admitted for the party's DAG under `id`. */
-const admittedPlan = (kind: PlanKind, id = `run-${kind}`) => admittedOf(PARTY.dag, runIdOf(id), planOf(kind));
+const admittedPlan = (kind: PlanKind, id = `run-${kind}`) => admittedOf(PARTY.dag, runIdOf(id), PLANS[kind]);
 
 // ── The world: the real owner over the custody store fake ────────────────────
 
@@ -207,8 +198,21 @@ const recordedDelegated = (world: World, id = "run-recorded"): Promise<BoundAuth
 const isHeld = async (world: World, bound: BoundAuthority<UserDelegatedAuthority>): Promise<boolean> =>
   required(await world.store.get(custodyBindingOf(bound)), "custody read").kind === "held";
 
-const syncOutcomeArb = fc.constantFrom<SyncRunEnding["outcome"]>("completed", "failed", "aborted");
-const hitlOutcomes: HitlRunEnding["outcome"][] = ["completed", "failed", "corrupt-checkpoint", "record-evicted", "processing-abandoned"];
+/**
+ * Every settled sync outcome and every HitlRunEnding outcome, keyed by the
+ * production unions: an outcome either gains fails to compile until listed,
+ * so the rows iterating them cannot silently skip it.
+ */
+const SYNC_OUTCOMES: { readonly [O in SyncRunEnding["outcome"]]: O } = { completed: "completed", failed: "failed", aborted: "aborted" };
+const HITL_OUTCOMES: { readonly [O in HitlRunEnding["outcome"]]: O } = {
+  completed: "completed",
+  failed: "failed",
+  "corrupt-checkpoint": "corrupt-checkpoint",
+  "record-evicted": "record-evicted",
+  // IN-9: an executor or queue failure releases through the owner like any ending.
+  "processing-abandoned": "processing-abandoned",
+};
+const syncOutcomeArb = fc.constantFrom(...Object.values(SYNC_OUTCOMES));
 
 // ── Sync paths ───────────────────────────────────────────────────────────────
 
@@ -225,7 +229,7 @@ describe("INV-4 owner rows: the sync bracket", () => {
         });
 
         expect(result).toEqual(ok(outcome));
-        expect(during).toEqual([[kind === "user-delegated" ? 1 : 0, kind === "unbrokered" ? "unbrokered" : "brokered"]]);
+        expect(during).toEqual([[kind === "user-delegated-pending" ? 1 : 0, kind === "unbrokered" ? "unbrokered" : "brokered"]]);
         expectReleased(world, admitted.runId, { kind: "sync-settled", ending: { outcome } });
       }),
       { numRuns: 30 },
@@ -258,7 +262,7 @@ describe("INV-4 owner rows: the sync bracket", () => {
   for (const { name, options, reason } of failedEstablishments) {
     test(`establishment failed with ${name}: no body, released abandoned{sync, establish}, refused ${reason}`, async () => {
       const world = makeWorld(options);
-      const admitted = admittedPlan("user-delegated");
+      const admitted = admittedPlan("user-delegated-pending");
       let bodies = 0;
       const result = await world.lifecycle.withEstablishedAuthority(admitted, WINDOW, async () => {
         bodies += 1;
@@ -274,7 +278,7 @@ describe("INV-4 owner rows: the sync bracket", () => {
 
   test("an establishment custody-defect is released abandoned{sync, establish}, refused defect and logged once at error", async () => {
     const world = makeWorld({ establish: async () => err({ kind: "custody-defect", fault: "undeclared" }) });
-    const admitted = admittedPlan("user-delegated");
+    const admitted = admittedPlan("user-delegated-pending");
     const result = await world.lifecycle.withEstablishedAuthority(admitted, WINDOW, async () => ({ ending: { outcome: "completed" }, value: 0 }));
 
     expect(result).toEqual(err({ kind: "delegation-not-established", reason: "defect" }));
@@ -295,7 +299,7 @@ describe("INV-4 owner rows: the sync bracket", () => {
         throw boom;
       },
     });
-    const admitted = admittedPlan("user-delegated");
+    const admitted = admittedPlan("user-delegated-pending");
 
     await expect(world.lifecycle.withEstablishedAuthority(admitted, WINDOW, async () => ({ ending: { outcome: "completed" }, value: 1 }))).rejects.toBe(boom);
     expect(world.releases).toEqual([admitted.runId]);
@@ -306,7 +310,7 @@ describe("INV-4 owner rows: the sync bracket", () => {
 // ── HITL paths ───────────────────────────────────────────────────────────────
 
 describe("INV-4 owner rows: the HITL operations", () => {
-  test.each(hitlOutcomes)("endRun(%s) releases the recorded run's custody by hitl-ended{outcome}", async (outcome) => {
+  test.each(Object.values(HITL_OUTCOMES))("endRun(%s) releases the recorded run's custody by hitl-ended{outcome}", async (outcome) => {
     const world = makeWorld();
     const bound = await recordedDelegated(world);
     expect(await isHeld(world, bound)).toBe(true);
@@ -316,22 +320,13 @@ describe("INV-4 owner rows: the HITL operations", () => {
     expectReleased(world, bound.runId, { kind: "hitl-ended", ending: { outcome } });
   });
 
-  test("an executor or queue failure (processing-abandoned, IN-9) releases through the owner like any ending", async () => {
-    const world = makeWorld();
-    const bound = await recordedDelegated(world);
-    await world.lifecycle.endRun(bound.runId, { outcome: "processing-abandoned" });
-
-    expect(world.causes()).toEqual([{ kind: "hitl-ended", outcome: "processing-abandoned" }]);
-    expect(world.atRest().size).toBe(0);
-  });
-
   test.each([
     ["a refused exchange", { exchange: REFUSED }],
     ["an ambiguous put", { put: "ambiguous" }],
     ["a failed put", { put: "fails" }],
   ] as [string, WorldOptions][])("record establishment failed with %s: nothing persisted, released abandoned{hitl, establish}", async (_name, options) => {
     const world = makeWorld(options);
-    const admitted = admittedPlan("user-delegated");
+    const admitted = admittedPlan("user-delegated-pending");
     let persists = 0;
     const result = await world.lifecycle.establishForRecord(admitted, WINDOW, async () => {
       persists += 1;
@@ -360,7 +355,7 @@ describe("INV-4 owner rows: the HITL operations", () => {
 
   test("a persist that rejects is released abandoned{hitl, persist}, then propagates", async () => {
     const world = makeWorld();
-    const admitted = admittedPlan("user-delegated");
+    const admitted = admittedPlan("user-delegated-pending");
     const boom = new Error("record write threw");
     await expect(
       world.lifecycle.establishForRecord(admitted, WINDOW, async () => {
@@ -387,10 +382,10 @@ describe("INV-4 owner rows: the HITL operations", () => {
 type SliceBehavior = "completed" | "failed" | "suspended" | "throws";
 
 /**
- * The real HITL service over the in-memory run store and the world's real
- * owner (`runAuthority: world.lifecycle`). The executor counts its slices and
- * answers `behavior`; nothing here holds a custody store, so every release
- * has to go through the owner's log.
+ * The real HITL service (parked-run.ts's hitlServiceOf) over the in-memory
+ * run store and the world's real owner (`runAuthority: world.lifecycle`). The
+ * executor counts its slices and answers `behavior`; nothing here holds a
+ * custody store, so every release has to go through the owner's log.
  */
 const hitlServiceOver = (world: World, behavior: SliceBehavior = "completed", options: { readonly createFails?: boolean } = {}) => {
   const leases = createInMemoryRunLeaseAuthority();
@@ -400,7 +395,7 @@ const hitlServiceOver = (world: World, behavior: SliceBehavior = "completed", op
   let slices = 0;
   /** The service's clock: a parked run's window is judged against it. */
   let now = T0;
-  const service = createHitlRunService({
+  const service = hitlServiceOf({
     runStore,
     runQueue: { enqueue: async (id) => { woken.push(id); return ok(undefined); } },
     decisions: {
@@ -440,8 +435,8 @@ const hitlServiceOver = (world: World, behavior: SliceBehavior = "completed", op
     },
     runTtl: WINDOW,
     tenant: TENANT,
-    logger: silentLogger,
-    audit: silentLogger,
+    logger: SILENT_LOGGER,
+    audit: SILENT_LOGGER,
   });
   return {
     service,
@@ -467,13 +462,11 @@ const SEEDED: string = (() => {
   return toJson({ state: compiled.initialState, context: persistDagContext(compiled.initialContext, dag) });
 })();
 
-const silentLogger = { info: () => {}, warn: () => {}, error: () => {} };
-
 type HitlRig = ReturnType<typeof hitlServiceOver>;
 
 /** A delegated run started through the service: its record persisted inside the owner's establishForRecord. */
 const startedDelegated = async (hitl: HitlRig, id: string): Promise<BoundAuthority<UserDelegatedAuthority>> => {
-  const admitted = admittedPlan("user-delegated", id);
+  const admitted = admittedPlan("user-delegated-pending", id);
   expect(await hitl.service.startRun(admitted, null)).toEqual(ok({ runId: admitted.runId }));
   const record = required(await hitl.runStore.get(admitted.runId), "run record read");
   if (record === null) throw new Error("the started run has no record");
@@ -512,7 +505,7 @@ describe("INV-4 sibling rows: the HITL service's establishForRecord and endRun c
   test("a record write that fails releases abandoned{hitl, persist} and answers the store's error: no record, no wakeup", async () => {
     const world = makeWorld();
     const hitl = hitlServiceOver(world, "completed", { createFails: true });
-    const admitted = admittedPlan("user-delegated", "run-persist-failed");
+    const admitted = admittedPlan("user-delegated-pending", "run-persist-failed");
 
     expect(await hitl.service.startRun(admitted, null)).toEqual(err(REDIS_DOWN));
     expect(required(await hitl.runStore.get(admitted.runId), "run record read")).toBeNull();
@@ -523,7 +516,7 @@ describe("INV-4 sibling rows: the HITL service's establishForRecord and endRun c
   test("an establishment refusal answers run-authority-refused: no record, no wakeup, released abandoned{hitl, establish}", async () => {
     const world = makeWorld({ exchange: REFUSED });
     const hitl = hitlServiceOver(world);
-    const admitted = admittedPlan("user-delegated", "run-refused");
+    const admitted = admittedPlan("user-delegated-pending", "run-refused");
 
     expect(await hitl.service.startRun(admitted, null)).toEqual(
       err({ kind: "run-authority-refused", refusal: { kind: "delegation-not-established", reason: "refused" } }),
@@ -569,9 +562,10 @@ describe("INV-4 sibling rows: the HITL service's establishForRecord and endRun c
     const world = makeWorld();
     const hitl = hitlServiceOver(world);
     const bound = await startedDelegated(hitl, "run-corrupt");
-    const records = hitl.runStore._runs as Map<string, unknown>;
-    const record = records.get(bound.runId);
-    records.set(bound.runId, { ...(record as object), checkpoint: "}{ torn" });
+    // A crashed worker tore the checkpoint through the store's own guarded write.
+    const tearing = hitl.leases.acquire(bound.runId, "tearing-worker");
+    const fence = required(await hitl.runStore.beginExecution(tearing, 60_000), "execution fence");
+    required(await hitl.runStore.saveCheckpoint(tearing, fence, { checkpoint: "}{ torn", approvals: [] }), "torn checkpoint");
 
     expect(await hitl.service.processRun(hitl.leases.acquire(bound.runId, "worker"))).toEqual(ok(undefined));
 
@@ -583,11 +577,12 @@ describe("INV-4 sibling rows: the HITL service's establishForRecord and endRun c
     const world = makeWorld();
     const hitl = hitlServiceOver(world);
     const bound = await startedDelegated(hitl, "run-evicted");
-    (hitl.runStore._runs as Map<string, unknown>).delete(bound.runId);
+    // The record expired: the wakeup reaches a worker whose store no longer holds it, over the same owner.
+    const evicted = hitlServiceOver(world);
 
-    expect(await hitl.service.processRun(hitl.leases.acquire(bound.runId, "worker"))).toEqual(ok(undefined));
+    expect(await evicted.service.processRun(evicted.leases.acquire(bound.runId, "worker"))).toEqual(ok(undefined));
 
-    expect(hitl.slices()).toBe(0);
+    expect(hitl.slices() + evicted.slices()).toBe(0);
     expectReleased(world, bound.runId, { kind: "hitl-ended", ending: { outcome: "record-evicted" } });
   });
 });
@@ -683,7 +678,7 @@ const routeOver = (world: World, body: RouteBody) => {
   const custodyDuringBody: number[] = [];
   let concurrency: ConcurrencyState = initConcurrency(10, 4);
   const deps: RunDagDeps = {
-    admitRunAuthority: async (_identity, _registered, _header, runId) => ok(admittedPlan("user-delegated", runId)),
+    admitRunAuthority: async (_identity, _registered, _header, runId) => ok(admittedPlan("user-delegated-pending", runId)),
     runAuthority: world.lifecycle,
     getConcurrency: () => concurrency,
     setConcurrency: (next) => {
@@ -703,7 +698,7 @@ const routeOver = (world: World, body: RouteBody) => {
     }) as RunDagDeps["executeDag"],
     clock: () => T0,
     newRunId: () => runIdOf("run-route"),
-    logger: silentLogger,
+    logger: SILENT_LOGGER,
   };
   const app = runRouteApp(deps, readyHostState([ROUTE_DAG], T0));
   app.onError((_e, c) => c.json({ ok: false }, 500));
@@ -763,7 +758,7 @@ describe("INV-4 owner rows: a failing delete", () => {
 
   test("the sync bracket still answers its body's value, logging the failed release once", async () => {
     const world = makeWorld({ release: true });
-    const admitted = admittedPlan("user-delegated");
+    const admitted = admittedPlan("user-delegated-pending");
     const result = await world.lifecycle.withEstablishedAuthority(admitted, WINDOW, async () => ({ ending: { outcome: "aborted" }, value: "partial" }));
 
     expect(result).toEqual(ok("partial"));

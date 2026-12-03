@@ -40,6 +40,12 @@ export interface Machine<S, E, C> {
    * machine MUST opt into a concrete keyer. Implementations should produce
    * a key that is stable across attempts — i.e. `stateKey(s)` returns the
    * same string for any two structurally-equivalent values of `s`.
+   *
+   * A key must not start with decimal digits followed by `|`. Keys of that
+   * shape are the one way a checkpoint written before the kernel persisted
+   * transition ordinals, resumed at genesis, could re-derive a dedup key its
+   * run already logged (`parseCheckpointTransitions`). Starting every key with
+   * a letter, as the DAG machine's phase kinds do, rules it out.
    */
   readonly stateKey: (state: S) => string;
 }

@@ -253,7 +253,7 @@ describe("error-handler middleware", () => {
     });
 
     describe("run-authority-refused: curated at every status, so a >=500 refusal keeps its message and details", () => {
-      it("capability-unknown answers 503 naming every node and capability, unlogged", async () => {
+      it("capability-unknown answers 503 naming every node and capability, logged once as IN-28's operator line, never as a server fault", async () => {
         const { logger, logs } = createTestLogger();
         const refusal = {
           kind: "capability-unknown",
@@ -268,7 +268,7 @@ describe("error-handler middleware", () => {
         expect(body.message).toContain("'read'");
         expect(body.details).toEqual({ refusal });
         expect(res.headers.get("Retry-After")).toBeNull();
-        expect(logs).toEqual([]);
+        expect(logs.map((l) => l.msg)).toEqual(["run authority refused at a server status"]);
       });
 
       it("every delegation-not-established reason keeps its details at its own status", async () => {

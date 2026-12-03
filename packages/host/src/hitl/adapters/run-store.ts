@@ -27,9 +27,9 @@
 
 import { serializeLossless } from "./lossless-json.js";
 import { isJsonObject } from "../json-object.js";
-import { DecidedAtMsSchema, approvalChannelShapes, brandedId } from "./persisted-approval.js";
+import { DecidedAtMsSchema, NodeIdSchema, approvalChannelShapes, brandedId } from "./persisted-approval.js";
 import { z } from "zod";
-import { asNonEmptyString, ok, err, PersistedFrameworkErrorSchema, safeErrorMessage, tryRunId, tryNodeId, tryDagId, fromJson } from "@fuguejs/framework";
+import { asNonEmptyString, ok, err, PersistedFrameworkErrorSchema, safeErrorMessage, tryRunId, tryDagId, fromJson } from "@fuguejs/framework";
 import type { HumanAction, NonEmptyString, Result, RunId } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
 import { internalInvariantViolated } from "../../domain/host-error.js";
@@ -122,7 +122,6 @@ const StoredAuthoritySchema: z.ZodType<RunAuthority> = z.unknown().transform((ra
   return z.NEVER;
 });
 
-const NodeIdSchema = brandedId(tryNodeId);
 const NonEmptyStringSchema: z.ZodType<NonEmptyString> = z.string().transform((value, context) => {
   const parsed = asNonEmptyString(value);
   if (parsed !== undefined) return parsed;
@@ -665,8 +664,14 @@ const encodeRunCreation = (record: QueuedRunRecord): Result<EncodedRunCreation, 
   return ok({ meta: encodedMeta.value, preparation: encodedPreparation.value, intent: encodedIntent.value });
 };
 
+/**
+ * The checkpoint key's value, decoded: a slice's checkpoint envelope, a
+ * prepared create (written before metadata publication, not recoverable on
+ * its own), or a creation intent (recoverable: it carries the metadata).
+ */
 type DecodedCheckpoint =
-  | { readonly kind: "checkpoint"; readonly envelope: CheckpointEnvelope }
+  | { readonly kind: "checkpoint-envelope"; readonly envelope: CheckpointEnvelope }
+  | { readonly kind: "prepared-create"; readonly envelope: CheckpointEnvelope }
   | {
       readonly kind: "recoverable-intent";
       readonly envelope: CheckpointEnvelope;
@@ -701,7 +706,7 @@ const decodeStoredCheckpoint = (
   }
   if (!isCreationIntent(decoded)) {
     const envelope = CheckpointEnvelopeSchema.safeParse(decoded);
-    if (envelope.success) return ok({ kind: "checkpoint", envelope: envelope.data });
+    if (envelope.success) return ok({ kind: "checkpoint-envelope", envelope: envelope.data });
     logWithoutThrowing(logger, "error", "hitl: corrupt stored checkpoint envelope", { runId, error: envelope.error.message });
     return corruptStored(runId, "checkpoint");
   }
@@ -716,7 +721,7 @@ const decodeStoredCheckpoint = (
   const envelope = envelopeOfCreation(intent.data.checkpoint);
   return intent.data.kind === "run-creation-intent"
     ? ok({ kind: "recoverable-intent", envelope, metadata: intent.data.metadata })
-    : ok({ kind: "checkpoint", envelope });
+    : ok({ kind: "prepared-create", envelope });
 };
 
 /** What every Redis run-store operation runs against: one tenant's keys, one lease verifier. */
@@ -1017,12 +1022,20 @@ const inspectUnpublishedMember = async (
   // ambiguously acknowledged metadata publication. Every other checkpoint-only
   // remnant (a prepared create, a checkpoint envelope, or bytes that decode as
   // neither, which the decode logs as corrupt) is non-runnable and counted
-  // conservatively: one corrupt remnant never fails the whole index scan.
+  // conservatively: one corrupt remnant never fails the whole index scan. A
+  // well-formed remnant is warned of here, naming its kind, so a slot it holds
+  // against `maxQueuedRuns` reads apart from a leaked entry.
   const checkpoint = await deps.redis.get(ckptKey(deps.tenant, runId));
   if (!checkpoint.ok) return err(checkpoint.error);
   if (checkpoint.value !== null) {
     const decoded = decodeStoredCheckpoint(runId, checkpoint.value, deps.logger);
-    return ok(decoded.ok && decoded.value.kind === "recoverable-intent" ? { kind: "runnable", runId } : HELD);
+    if (!decoded.ok) return ok(HELD);
+    if (decoded.value.kind === "recoverable-intent") return ok({ kind: "runnable", runId });
+    logWithoutThrowing(deps.logger, "warn", "hitl: active-run index scan: checkpoint-only remnant holds a slot (count may over-report)", {
+      runId: rawId,
+      remnant: decoded.value.kind,
+    });
+    return ok(HELD);
   }
   return ok(await prunedOrHeld(
     deps,

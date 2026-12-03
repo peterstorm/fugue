@@ -34,8 +34,10 @@ import { createCustodyCipher } from "../custody-cipher.js";
 import { createRedisDelegatedCustodyStore } from "../delegated-custody-store-redis.js";
 import { admittedCapabilityIn, unwrap } from "./fixtures/capability-authority-kit.js";
 import { custodyKeyringOf } from "./fixtures/custody-keyring.js";
+import { collectLogs, type CapturedLog } from "./fixtures/log-capture.js";
 import { createMemoryRedis } from "./fixtures/memory-redis.js";
 import { liveSignal } from "./fixtures/scripted-transport.js";
+import { realmAssertionFor, realmJwtFor } from "./fixtures/token-request.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import type {
   AcquiredCredential,
@@ -140,8 +142,8 @@ const gatedOf = (name: string): GatedCapability => {
 
 const MAIL_READ = gatedOf("msgraph:mail.read");
 
-const assertionFor = (capability: AdmittedCapability): FederatedAssertion =>
-  ({ token: redactSecret(ASSERTION), capability }) as FederatedAssertion;
+/** The realm assertion through inspectFederatedAssertion, its only builder, its signature segment the ASSERTION sentinel. */
+const assertionFor = (capability: AdmittedCapability): FederatedAssertion => realmAssertionFor(capability, ASSERTION);
 
 const credentialOf = (token: string): AcquiredCredential =>
   ({ accessToken: redactSecret(token), expiresInSec: 3600 as ExpiresInSec }) as AcquiredCredential;
@@ -179,8 +181,6 @@ const createCustodyStoreFake = (now: () => EpochMs): CustodyStoreFake => {
 
 type Effect = "get" | "open" | "mint" | "redeem" | "revoke";
 
-type LogLine = { readonly level: "info" | "warn" | "error"; readonly msg: string; readonly data: Record<string, unknown> | undefined };
-
 type RedeemCall = {
   readonly identity: EntraIdentityRef;
   readonly assertion: FederatedAssertion;
@@ -215,7 +215,7 @@ type World = {
   readonly appCalls: string[];
   /** The abort signal each realm mint and Entra redeem was handed, in call order. */
   readonly signals: { readonly effect: "mint" | "redeem"; readonly signal: AbortSignal }[];
-  readonly logs: LogLine[];
+  readonly logs: readonly CapturedLog[];
   /** Seals `refresh` under the run's binding and replaces the record with it, as a committed re-authorization does. */
   readonly reestablish: (refresh: string) => Promise<void>;
 };
@@ -250,10 +250,7 @@ const createWorld = async (options: WorldOptions = {}): Promise<World> => {
   const revokeCalls: World["revokeCalls"] = [];
   const appCalls: string[] = [];
   const signals: World["signals"] = [];
-  const logs: LogLine[] = [];
-  const line = (level: LogLine["level"]) => (msg: string, data?: Record<string, unknown>) => {
-    logs.push({ level, msg, data });
-  };
+  const { logger, logs } = collectLogs();
 
   const deps: RunCustodyCellDeps = {
     custody: {
@@ -301,7 +298,7 @@ const createWorld = async (options: WorldOptions = {}): Promise<World> => {
         return (options.redeem ?? (() => ok(credentialOf(ACCESS))))();
       },
     },
-    logger: { info: line("info"), warn: line("warn"), error: line("error") },
+    logger,
     now,
   };
 
@@ -465,7 +462,7 @@ describe("run custody cell: a held record redeemed", () => {
     expect(call?.identity).toBe(IDENTITY);
     expect(call?.refresh).toBe(REFRESH);
     expect(call?.resource).toBe(MAIL_READ.audience);
-    expect(call && revealSecret(call.assertion.token)).toBe(ASSERTION);
+    expect(call && revealSecret(call.assertion.token)).toBe(realmJwtFor(MAIL_READ.capability, ASSERTION));
     expect(world.store.atRest()).toEqual(before);
     expect(world.appCalls).toEqual([]);
     expect(world.logs).toEqual([]);

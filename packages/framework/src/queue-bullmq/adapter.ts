@@ -17,8 +17,7 @@ import type {
   WorkerOpts,
   EventLogOpts,
 } from "../queue/types.js";
-import { adaptBullMQJob } from "./job.js";
-import { serializeValue } from "../state-machine/serialize.js";
+import { adaptBullMQJob, enqueuedJobData } from "./job.js";
 import { fwLogger } from "../logger.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 
@@ -143,11 +142,8 @@ const openQueue = (state: BullBackendState, name: string, opts: QueueOpts | unde
 const queueHandleFor = <S, C>(queue: AnyQueue, name: string): QueueHandle<S, C> => ({
   async enqueue(id: string, data: { state: S; context: C }, opts?: EnqueueOpts): Promise<void> {
     try {
-      // Map/Set in state or context must be tagged for JSON; the getter on
-      // adaptBullMQJob inverts this on read. An enqueue is a fresh run: only
-      // state and context are written, so its job starts at the genesis
-      // transition ordinal whatever else the caller's envelope carries.
-      await queue.add(id, serializeValue({ state: data.state, context: data.context }), {
+      // An enqueue is a fresh run at the genesis ordinal (enqueuedJobData).
+      await queue.add(id, enqueuedJobData(data), {
         priority: opts?.priority,
         delay: opts?.delayMs,
         attempts: opts?.attempts,
@@ -179,8 +175,6 @@ const queueHandleFor = <S, C>(queue: AnyQueue, name: string): QueueHandle<S, C> 
  * enqueue contract (a fresh run is written as `{ state, context }` only, so it
  * starts at the genesis ordinal) is pinned without Redis.
  */
-export { queueHandleFor as __queueHandleFor };
-
 const createQueueOn = <S, C>(state: BullBackendState, name: string, opts?: QueueOpts): QueueHandle<S, C> => {
   assertPositiveInteger("defaultAttempts", opts?.defaultAttempts);
   return queueHandleFor<S, C>(openQueue(state, name, opts), name);

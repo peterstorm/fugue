@@ -69,7 +69,6 @@
 
 import { describe, it, expect, afterEach } from "bun:test";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -87,11 +86,8 @@ import { pathToFileURL } from "node:url";
 import * as fc from "fast-check";
 import { runStateMachine } from "../state-machine/runner.js";
 import type { JobLike, Machine, KernelRunOpts } from "../state-machine/types.js";
-import {
-  GENESIS_TRANSITIONS,
-  transitionDedupPreimage,
-  type TransitionOrdinal,
-} from "../state-machine/transition-ordinal.js";
+import { GENESIS_TRANSITIONS } from "../state-machine/transition-ordinal.js";
+import { sha256DedupKey } from "../dag-runtime/dedup-key.js";
 import type { ResumeFileJobArgs } from "../file.js";
 import {
   createFileJob,
@@ -201,16 +197,11 @@ const hostileThrownValueMatrix = (): readonly HostileThrownValue[] => [
 // ---------------------------------------------------------------------------
 
 
-/**
- * Deterministic, FR-015-safe dedup keyer — mirrors the DAG layer's injected
- * keyer (see file-job.test.ts): the same transition re-derives the same key
- * across worker invocations, which is exactly what makes the crash window
- * safe (FR-004). The runner's fallback (the raw preimage) is NOT used (it
- * emits "|"-bearing keys FR-015 excludes).
- */
-const sha256DedupKey = (ordinal: TransitionOrdinal, prevStateKey: string, event: unknown): string =>
-  `k:${createHash("sha256").update(transitionDedupPreimage(ordinal, prevStateKey, event)).digest("hex")}`;
-
+// The keyer is the production one the DAG shell injects (`sha256DedupKey`,
+// FR-015-safe): the same transition re-derives the same key across worker
+// invocations, which is exactly what makes the crash window safe (FR-004).
+// The runner's fallback (the raw preimage) is NOT used (it emits "|"-bearing
+// keys FR-015 excludes).
 const runOpts = (): KernelRunOpts<S, E, C> => ({
   errorEventOf: () => ({ type: "DONE" }),
   computeDedupKey: sha256DedupKey,

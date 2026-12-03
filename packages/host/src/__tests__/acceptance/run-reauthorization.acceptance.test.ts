@@ -80,9 +80,11 @@ import { match } from "ts-pattern";
 import { DAG_INPUT, defineDag } from "@fuguejs/framework";
 import type { RegisteredDag } from "../../domain/registry.js";
 import type { ReauthorizeRunRefusal } from "../../domain/delegated-custody-contract.js";
+import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import {
   auditPayloadTagged,
   createCapturingAuditSink,
+  createCapturingLogger,
   createInMemoryRedis,
   ENTRA_EXPIRES_IN_SEC,
   issuedOfKind,
@@ -91,42 +93,47 @@ import {
 } from "./support/identity-fakes.js";
 import type { CapturingAuditSink, IdentityDeployment, InMemoryRedis, JwtClaims, JwtSigner } from "./support/identity-fakes.js";
 import { assertNoCredentialMaterial, capturedSurfaces } from "./support/credential-sentinel.js";
-import { unwrap } from "./support/parse.js";
+import { custodyKindsOf, custodyRecordsIn } from "./support/custody-records.js";
+import { createRedisTokenStore } from "../../adapters/token-store.js";
+import { parseOrFail, unwrap } from "./support/parse.js";
 import { refusalStatusOf, runAuthorityRefusedSchema } from "./support/hitl-wire-schemas.js";
 import { parseEntraClientId } from "../../domain/entra-guid.js";
 import {
+  ADMIN_TOKEN,
   AGENT_CLIENT,
   AGENT_ENTRA_ID,
   BLUEPRINT,
+  CUSTODY_KEYSPACE,
   DELEGATED_HEADER,
+  GRAPH_CATALOG,
   INVALID_ENTRA_TOKEN_CASES,
+  MAIL_SEND,
+  SITES_READ,
+  TEAM_A,
+  TENANT_ID,
   USER_OID,
+  custodyKeyOf,
   identityDeploymentOf,
+  mintTeamTokens,
+  onBehalfOfExchanges,
+  refreshRequests,
 } from "./support/acceptance-world.js";
 import type { AcceptanceSigners } from "./support/acceptance-world.js";
 import {
   APPROVER,
-  CUSTODY_KEYSPACE,
-  GRAPH_CATALOG,
   HITL_KEYSPACE,
   INITIATOR,
-  MAIL_SEND,
-  SITES_READ,
   TEAM_A_GROUP,
   awaitStatus,
   buildHitlWorld,
   capabilityNode,
   createNodeObservation,
   custodyAtRest,
-  custodyKeyOf,
   eventually,
   gatedWaveDag,
   hitlSigners,
   induceParkCause,
-  onBehalfOfExchanges,
-  parseOrFail,
   reauthorizationEndpointOf as endpointOf,
-  refreshRequests,
   registeredDag,
   runKeyOf,
   siteReads,
@@ -136,7 +143,7 @@ import {
   surfacesOf,
   useWorldScope,
 } from "./support/hitl-world.js";
-import type { ClockAt, Exchange, HitlWorld, NodeObservation, ParkLever, Presentation } from "./support/hitl-world.js";
+import type { ClockAt, Exchange, HitlWorld, NodeObservation, ParkCause, ParkLever, Presentation } from "./support/hitl-world.js";
 
 // ── Deployment ───────────────────────────────────────────────────────────────
 
@@ -166,8 +173,14 @@ beforeAll(async () => {
 
 // ── Wire shapes, parsed (never cast) ─────────────────────────────────────────
 
-const reasonSchema = z.enum(["refused", "custody-absent", "custody-expired"]);
-type ParkReason = z.infer<typeof reasonSchema>;
+/** The served park reasons: exactly the park causes, so a cause added to ParkCause fails to compile here until the view's schema accepts it. */
+const PARK_REASONS = {
+  refused: "refused",
+  "custody-absent": "custody-absent",
+  "custody-expired": "custody-expired",
+} as const satisfies { readonly [K in ParkCause]: K };
+const reasonSchema = z.enum(PARK_REASONS);
+type ParkReason = ParkCause;
 
 const viewCore = { nodeId: z.string(), capability: z.string(), reason: reasonSchema, until: z.number().int() } as const;
 const audienceSchema = z.union([z.string(), z.object({ kind: z.enum(["agent-unmapped", "delegation-unconfigured"]) }).passthrough()]);
@@ -183,30 +196,16 @@ const awaitingSchema = z.object({
 const acceptedSchema = z.object({ ok: z.literal(true) }).passthrough();
 // A refused presentation parses through the one run-authority-refused shape (support/hitl-wire-schemas.ts).
 const notAwaitingSchema = z.object({ ok: z.literal(false), error: z.literal("run-not-awaiting-reauthorization") }).passthrough();
+/** A recorded instant: a non-negative integer of ms, parsed into the brand the controlled clock is set with. */
+const epochMsField = z.number().int().nonnegative().transform(epochMsOf);
 const recordedDelegationSchema = z.object({
-  authority: z.object({ delegation: z.object({ runDeadlineMs: z.number().int(), custodyExpiresAtMs: z.number().int() }) }).passthrough(),
+  authority: z.object({ delegation: z.object({ runDeadlineMs: epochMsField, custodyExpiresAtMs: epochMsField }) }).passthrough(),
 }).passthrough();
 const reauthorizationAuditSchema = z.object({
   runId: z.string(),
   outcome: z.enum(["accepted", "refused", "expired"]),
   refusal: z.object({ kind: z.string() }).passthrough().optional(),
 }).passthrough();
-/** A custody record at rest: sealed ciphertext, or the revoked marker with the sealed bytes dropped. */
-const custodyRecordSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("held"), sealed: z.object({ kid: z.string(), iv: z.string(), ciphertext: z.string() }).strict() }).strict(),
-  z.object({ kind: z.literal("revoked"), reason: z.literal("refused") }).strict(),
-]);
-type CustodyRecord = z.infer<typeof custodyRecordSchema>;
-
-/** Each custody record at rest, parsed once; a value that is neither held nor revoked fails the testcase. */
-const custodyRecordsIn = (entries: readonly { readonly key: string; readonly value: string }[]): readonly CustodyRecord[] =>
-  entries.map((e) => {
-    const raw: unknown = JSON.parse(e.value);
-    return parseOrFail(custodyRecordSchema, raw, `the custody record ${e.key}`);
-  });
-
-const custodyKinds = (entries: readonly { readonly key: string; readonly value: string }[]): readonly CustodyRecord["kind"][] =>
-  custodyRecordsIn(entries).map((r) => r.kind);
 
 // ── The DAGs ─────────────────────────────────────────────────────────────────
 
@@ -347,14 +346,14 @@ const reauthorizationAudits = (world: World, runId: string) =>
 /** The custody cap the custody-expired worlds are booted with (DELEGATED_CUSTODY_MAX_SEC). */
 const CUSTODY_EXPIRED_MAX_SEC = 3600;
 
-/** The shared lever for a park cause on `runId`: custody-expired moves the controlled clock past CUSTODY_EXPIRED_MAX_SEC. */
+/** The shared lever for a park cause on `runId`: custody-expired moves the controlled clock past the custody cap the world was booted with. */
 const leverFor = (reason: ParkReason, runId: string, clockControl: ClockAt | undefined): ParkLever =>
   match(reason)
     .with("refused", (): ParkLever => ({ cause: "refused" }))
     .with("custody-absent", (): ParkLever => ({ cause: "custody-absent", of: { runId } }))
     .with("custody-expired", (): ParkLever => {
       if (clockControl === undefined) throw new Error("custody-expired needs the controlled clock");
-      return { cause: "custody-expired", clock: clockControl.clock, custodyMaxSec: CUSTODY_EXPIRED_MAX_SEC };
+      return { cause: "custody-expired", clock: clockControl.clock };
     })
     .exhaustive();
 
@@ -554,11 +553,11 @@ describe("CT-3 re-authorization", () => {
         const now = Date.now();
         const delegation = recordedDelegation(world, runId);
         expect(delegation.runDeadlineMs).toBe(deadline);
-        expect(delegation.custodyExpiresAtMs).toBe(Math.min(now + cause.maxSec * 1000, deadline));
+        expect(delegation.custodyExpiresAtMs).toBe(epochMsOf(Math.min(now + cause.maxSec * 1000, deadline)));
         const custodyTtl = world.storage.ttlSecOf(custodyKeyOf(runId));
         expect(custodyTtl).toBe(Math.floor((delegation.custodyExpiresAtMs - now) / 1000));
         expect(custodyTtl ?? Infinity).toBeLessThanOrEqual(world.storage.ttlSecOf(runKeyOf(runId)) ?? 0);
-        expect(custodyKinds(custodyAtRest(world, runId))).toEqual(["held"]);
+        expect(custodyKindsOf(custodyAtRest(world, runId))).toEqual(["held"]);
 
         const readsBefore = siteReads(world).length;
         const refreshesBefore = refreshRequests(world).length;
@@ -592,7 +591,7 @@ describe("CT-3 re-authorization", () => {
       world.queue.hold();
       expect((await world.reauthorize(runId, await freshPresentation(world))).status).toBe(202);
       expect(world.storage.ttlSecOf(custodyKeyOf(runId))).toBe(3600);
-      expect(recordedDelegation(world, runId).custodyExpiresAtMs).toBe(Date.now() + 3_600_000);
+      expect(recordedDelegation(world, runId).custodyExpiresAtMs).toBe(epochMsOf(Date.now() + 3_600_000));
     },
     TEST_TIMEOUT_MS,
   );
@@ -611,6 +610,57 @@ describe("CT-3 re-authorization refusals", () => {
       const res = await world.reauthorize(runId, { as: APPROVER, delegated: `Bearer ${await world.reauthorizationEntraToken({ oid: APPROVER.oid })}` });
       await expectRefusedUnchanged(world, runId, res, 403, { kind: "reauthorization-initiator-mismatch", field: "identity" }, custodyBefore, 0);
       expect(world.fakes.requests.entraJwks.length).toBe(jwksBefore);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  // Only a realm user can be the initiator: the admin and a team's CI token are authenticated callers, never
+  // initiators, so each is refused before its (valid, the initiator's own) Entra token is verified.
+  const NON_USER_CALLERS: readonly { readonly caller: string; readonly bearer: (world: World) => Promise<string> }[] = [
+    { caller: "the admin token", bearer: async () => ADMIN_TOKEN },
+    {
+      caller: "a team CI token",
+      bearer: async (world) => {
+        const minted = await mintTeamTokens(createRedisTokenStore(world.storage.redis, TENANT_ID, createCapturingLogger()), {
+          kind: "behaviour",
+          teams: { owner: TEAM_A },
+        });
+        return minted.owner;
+      },
+    },
+  ];
+  for (const { caller, bearer } of NON_USER_CALLERS) {
+    test(
+      `AS-041: ${caller} presenting the initiator's Entra token is refused 403 reauthorization-initiator-mismatch{identity} with zero JWKS requests`,
+      async () => {
+        const world = await buildWorld();
+        const runId = await parkRun(world, "refused");
+        const custodyBefore = custodyAtRest(world, runId);
+        const jwksBefore = world.fakes.requests.entraJwks.length;
+        const res = await world.reauthorize(runId, { bearer: await bearer(world), delegated: `Bearer ${await world.reauthorizationEntraToken()}` });
+        await expectRefusedUnchanged(world, runId, res, 403, { kind: "reauthorization-initiator-mismatch", field: "identity" }, custodyBefore, 0);
+        expect(world.fakes.requests.entraJwks.length).toBe(jwksBefore);
+        expect(onBehalfOfExchanges(world)).toHaveLength(1);
+      },
+      TEST_TIMEOUT_MS,
+    );
+  }
+
+  test(
+    "AS-041: a presentation with no Authorization header is refused 401 unauthorized before the route, nothing audited, the run left awaiting",
+    async () => {
+      const world = await buildWorld();
+      const runId = await parkRun(world, "refused");
+      const custodyBefore = custodyAtRest(world, runId);
+      const jwksBefore = world.fakes.requests.entraJwks.length;
+      const res = await world.reauthorize(runId, { anonymous: true, delegated: `Bearer ${await world.reauthorizationEntraToken()}` });
+      expect(res.status).toBe(401);
+      expect(res.json.error).toBe("unauthorized");
+      expect(await statusOf(world, runId)).toBe("awaiting-reauthorization");
+      expect(custodyAtRest(world, runId)).toEqual(custodyBefore);
+      expect(reauthorizationAudits(world, runId)).toHaveLength(0);
+      expect(world.fakes.requests.entraJwks.length).toBe(jwksBefore);
+      expect(onBehalfOfExchanges(world)).toHaveLength(1);
     },
     TEST_TIMEOUT_MS,
   );
@@ -682,16 +732,59 @@ describe("CT-3 re-authorization refusals", () => {
       const deadline = recordedDelegation(world, runId).runDeadlineMs;
       const custodyBefore = custodyAtRest(world, runId);
       const presentation = await freshPresentation(world);
-      control.clock.set(deadline - 500);
+      control.clock.set(epochMsOf(deadline - 500));
       const res = await world.reauthorize(runId, presentation);
       expect(res.status).toBe(410);
       const served = parseOrFail(runAuthorityRefusedSchema, res.json, "the refusal").details.refusal;
       expect(served).toEqual({ kind: "reauthorization-window-closed" });
       expect(refusalStatusOf(served)).toBe(410);
       // No held record before the presentation or after it.
-      expect(custodyKinds(custodyAtRest(world, runId))).not.toContain("held");
-      expect(custodyKinds(custodyBefore)).not.toContain("held");
+      expect(custodyKindsOf(custodyAtRest(world, runId))).not.toContain("held");
+      expect(custodyKindsOf(custodyBefore)).not.toContain("held");
       expect(reauthorizationAudits(world, runId)).toEqual([expect.objectContaining({ outcome: "refused", refusal: { kind: "reauthorization-window-closed" } })]);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  // The window's edge is one whole second (custodyTtlSecOf ≥ 1): 1000 ms before the deadline is the last open
+  // instant and 999 ms the first closed one. Each side is pinned at the instant itself; a wider margin (1001 ms open,
+  // 500 ms closed above) would pass whichever way the comparison drifted by a millisecond.
+  test(
+    "FR-027: exactly one second before the run deadline the presentation is accepted 202, custody re-established until the deadline under a 1 s TTL",
+    async () => {
+      const control = controlClock();
+      const world = await buildWorld();
+      const runId = await parkRun(world, "refused", control);
+      const deadline = recordedDelegation(world, runId).runDeadlineMs;
+      control.clock.set(epochMsOf(deadline - 1000));
+      // Minted at the boundary instant, so the presented Entra token is live there.
+      const presentation = await freshPresentation(world);
+      world.queue.hold();
+      const res = await world.reauthorize(runId, presentation);
+      expect(res.status).toBe(202);
+      parseOrFail(acceptedSchema, res.json, "the acceptance");
+      const delegation = recordedDelegation(world, runId);
+      expect(delegation.runDeadlineMs).toBe(deadline);
+      expect(delegation.custodyExpiresAtMs).toBe(deadline);
+      expect(custodyKindsOf(custodyAtRest(world, runId))).toEqual(["held"]);
+      expect(world.storage.ttlSecOf(custodyKeyOf(runId))).toBe(1);
+      expect(reauthorizationAudits(world, runId)).toEqual([expect.objectContaining({ outcome: "accepted" })]);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "FR-027: 999 ms before the run deadline (under one whole second) the presentation is refused 410 reauthorization-window-closed",
+    async () => {
+      const control = controlClock();
+      const world = await buildWorld();
+      const runId = await parkRun(world, "refused", control);
+      const deadline = recordedDelegation(world, runId).runDeadlineMs;
+      const custodyBefore = custodyAtRest(world, runId);
+      control.clock.set(epochMsOf(deadline - 999));
+      const res = await world.reauthorize(runId, await freshPresentation(world));
+      await expectRefusedUnchanged(world, runId, res, 410, { kind: "reauthorization-window-closed" }, custodyBefore, 0);
+      expect(onBehalfOfExchanges(world)).toHaveLength(1);
     },
     TEST_TIMEOUT_MS,
   );
@@ -791,7 +884,7 @@ describe("CT-3 re-authorization laws", () => {
       // Entra keeps refusing every refresh until the rounds are done.
       const disarm = await induceParkCause(world, { cause: "refused" });
       for (let round = 1; round <= 2; round++) {
-        control.clock.advance(86_400_000);
+        control.clock.advance(durationOfMs(86_400_000));
         expect((await world.reauthorize(runId, await freshPresentation(world))).status).toBe(202);
         expect(recordedDelegation(world, runId).runDeadlineMs).toBe(deadline);
         expect(recordedDelegation(world, runId).custodyExpiresAtMs).toBeLessThanOrEqual(deadline);
@@ -816,14 +909,14 @@ describe("CT-3 re-authorization laws", () => {
       const runId = await world.start();
       await awaitStatus(world, runId, "suspended");
       // Park an hour in, so the record (refreshed at the park) outlives the run deadline.
-      control.clock.advance(3_600_000);
+      control.clock.advance(durationOfMs(3_600_000));
       const disarm = await induceParkCause(world, { cause: "refused" });
       expect((await world.approve(runId)).status).toBe(200);
       await awaitStatus(world, runId, "awaiting-reauthorization");
       disarm();
       const deadline = recordedDelegation(world, runId).runDeadlineMs;
 
-      control.clock.set(deadline + 1000);
+      control.clock.set(addDuration(deadline, durationOfMs(1000)));
       const closed = await viewOf(world, runId);
       expect(closed).toEqual({ nodeId: PARKED_NODE, capability: SITES_READ, reason: "refused", until: deadline, window: "closed" });
       await world.service.reconcileActiveRuns();
@@ -851,7 +944,7 @@ describe("CT-3 re-authorization laws", () => {
       expect(custodyTtl).toBeDefined();
       expect(custodyTtl ?? Infinity).toBeLessThanOrEqual(recordTtl ?? 0);
       // The record is evicted at its TTL: by then custody is gone too.
-      control.clock.advance(((recordTtl ?? 0) + 1) * 1000);
+      control.clock.advance(durationOfSeconds((recordTtl ?? 0) + 1));
       expect(world.storage.entries(runKeyOf(runId))).toHaveLength(0);
       expect(custodyAtRest(world, runId)).toHaveLength(0);
     },

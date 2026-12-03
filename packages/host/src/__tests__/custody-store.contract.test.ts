@@ -16,7 +16,7 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { ok } from "@fuguejs/framework";
 import { createRedisDelegatedCustodyStore } from "../adapters/delegated-custody-store-redis.js";
 import { createRedisConnectivity, requireHitlRedisPort } from "../adapters/redis-connectivity.js";
-import { epochMsOf } from "../domain/duration.js";
+import { durationOfMs, epochMsOf } from "../domain/duration.js";
 import { custodyKeyOf, encodeCustody } from "../domain/port/delegated-custody-store.js";
 import { tenantId, type TenantId } from "../domain/tenant-id.js";
 import type { RedisPort } from "../ports.js";
@@ -33,7 +33,7 @@ import {
 } from "./fixtures/custody-store-contract.js";
 import { required } from "./fixtures/delegation-fixtures.js";
 
-const OPENED_AT = 1_950_000_000_000;
+const OPENED_AT = epochMsOf(1_950_000_000_000);
 const TENANT = required(tenantId("contract-tenant"), "tenant");
 
 /** The one controlled clock: the store fake and the in-memory Redis's TTLs both read it. */
@@ -41,7 +41,7 @@ const clock = createClockControl();
 afterEach(() => clock.restore());
 
 /** A step of the controlled clock: what the fake's and the in-memory Redis's expiry both judge by. */
-const advanceClock = async (ms: number): Promise<void> => clock.advance(ms);
+const advanceClock = async (ms: number): Promise<void> => clock.advance(durationOfMs(ms));
 
 for (const backend of [fakeCustodyBackend(TENANT), inMemoryRedisCustodyBackend(TENANT)]) {
   describe(`the custody store contract: ${backend.name}`, () =>
@@ -132,5 +132,5 @@ describe.skipIf(liveRedisUrl === undefined)("the custody store contract: the Red
     for (const { disconnect } of opened) await disconnect();
   });
 
-  runCustodyStoreContract(liveWorld);
+  runCustodyStoreContract(liveWorld, "server");
 });

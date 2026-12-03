@@ -69,7 +69,7 @@ import {
 } from "@fuguejs/framework";
 import type { FrameworkError, Result, RunId, ScopedCapabilityHandle } from "@fuguejs/framework";
 import type { HttpPostResponse } from "../../adapters/fetch-http-post.js";
-import { durationOfMs, epochMsOf } from "../../domain/duration.js";
+import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { parseHostConfig } from "../../domain/config.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
 import type { RegisteredDag } from "../../domain/registry.js";
@@ -147,7 +147,7 @@ import {
   signEntraUserToken,
 } from "./support/acceptance-world.js";
 import type { AcceptanceSigners, BrokerAuditRecord, EntraIdentityModel as Model } from "./support/acceptance-world.js";
-import { transplantOpenCheck } from "./support/custody-transplant-probe.js";
+import { probeOutcomeOfMint, transplantOpenCheck } from "./support/custody-transplant-probe.js";
 import { unwrap } from "./support/parse.js";
 
 // ── Deployment ───────────────────────────────────────────────────────────────
@@ -496,11 +496,29 @@ type HandleClients = {
   readonly [DYNAMICS_READ]: DynamicsReadHandle;
 };
 
-const clientOf = <C extends BrokeredCapability>(handle: ScopedCapabilityHandle, capability: C): HandleClients[C] => {
-  const entry = (handle as Readonly<Record<string, { readonly clientKind: string; readonly client: unknown } | undefined>>)[capability];
+/** A handle entry's client, read at the entry's own type: a missing entry or one that is not a non-llm binding fails the testcase. */
+const nonLlmClientOf = <T>(entry: { readonly clientKind: string; readonly client: T } | undefined, capability: BrokeredCapability): T => {
   if (entry === undefined) throw new Error(`the handle carries no ${capability}`);
   expect(entry.clientKind).toBe("non-llm");
-  return entry.client as HandleClients[C];
+  return entry.client;
+};
+
+/** Each capability's entry, read through the handle's registry-typed key: its client type is the handle the catalog assigns it. */
+const CLIENT_READERS: { readonly [C in BrokeredCapability]: (handle: ScopedCapabilityHandle) => HandleClients[C] } = {
+  [MAIL_SEND]: (handle) => nonLlmClientOf(handle[MAIL_SEND], MAIL_SEND),
+  [SITES_READ]: (handle) => nonLlmClientOf(handle[SITES_READ], SITES_READ),
+  [DYNAMICS_READ]: (handle) => nonLlmClientOf(handle[DYNAMICS_READ], DYNAMICS_READ),
+};
+
+const clientOf = <C extends BrokeredCapability>(handle: ScopedCapabilityHandle, capability: C): HandleClients[C] =>
+  CLIENT_READERS[capability](handle);
+
+const isBrokeredCapability = (key: string): key is BrokeredCapability => Object.hasOwn(CLIENT_READERS, key);
+
+/** A handle key read as the brokered capability it names; any other key fails the testcase. */
+const brokeredCapabilityOf = (key: string): BrokeredCapability => {
+  if (!isBrokeredCapability(key)) throw new Error(`the handle carries ${key}, which no DAG here declares`);
+  return key;
 };
 
 /** Invoke the capability's one operation, so its credential reaches the Graph transport. */
@@ -536,6 +554,26 @@ const egressSince = (w: World, before: Egress): Egress => {
 
 const NO_EGRESS: Egress = { realm: 0, entra: 0, graph: 0 };
 
+/**
+ * Script Entra to refuse every refresh redeem with invalid_grant AADSTS`code`.
+ * With a `description`, the error_description is that text followed by the
+ * presented refresh token, so the scans see a credential echoed in a refusal.
+ * Every other request takes the default answer.
+ */
+const refuseRefresh = (w: World, refusal: { readonly code: number; readonly description?: string }): void => {
+  w.respond.entra = (r) =>
+    r.form.grant_type === "refresh_token"
+      ? {
+          status: 400,
+          json: {
+            error: "invalid_grant",
+            ...(refusal.description === undefined ? {} : { error_description: `${refusal.description} ${r.form.refresh_token ?? ""}` }),
+            error_codes: [refusal.code],
+          },
+        }
+      : undefined;
+};
+
 const authorityCause = (error: FrameworkError): unknown =>
   error.kind === "authority-unavailable" ? error.cause : { notAuthorityUnavailable: error.kind };
 
@@ -565,7 +603,7 @@ const custodyOpens = (w: World, user: TestUser, ownRunId: RunId): CustodyOpenChe
       presentedRefreshTokens: () => refreshRequests(w).map((r) => r.form.refresh_token ?? ""),
       withProbeRun: (body) =>
         inRun(w, { dag: "mailDelegated", identity: userIdentity(user), delegatedFor: user }, (probe) =>
-          body({ custodyKey: custodyKeyOf(probe.runId), act: async () => (await probe.mint("read-site", [SITES_READ])).ok }),
+          body({ custodyKey: custodyKeyOf(probe.runId), act: async () => probeOutcomeOfMint(await probe.mint("read-site", [SITES_READ])) }),
         ),
     },
     (record) => record.key === custodyKeyOf(ownRunId),
@@ -727,7 +765,7 @@ for (const model of MODELS) {
       `FR-014: a cached credential is reused within its expires_in and reacquired, from a fresh realm assertion, once the clock passes it (${model})`,
       async () => {
         const clock = createClockControl();
-        clock.set(Math.floor(Date.now() / 1000) * 1000);
+        clock.set(epochMsOf(Math.floor(Date.now() / 1000) * 1000));
         try {
           const w = await wiredWorld(model);
           const sendOnce = () =>
@@ -736,13 +774,13 @@ for (const model of MODELS) {
             );
           const first = await sendOnce();
           // Halfway through its lifetime the cached credential is served: no realm or Entra egress.
-          clock.advance((ENTRA_EXPIRES_IN_SEC * 1000) / 2);
+          clock.advance(durationOfSeconds(ENTRA_EXPIRES_IN_SEC / 2));
           const beforeReuse = egressOf(w);
           const reused = await sendOnce();
           expect(egressSince(w, beforeReuse)).toEqual({ realm: 0, entra: 0, graph: 1 });
           expect(reused.value).toBe(first.value);
           // Past its expires_in it is never served: a cold acquisition, a new realm assertion and a new bearer.
-          clock.advance((ENTRA_EXPIRES_IN_SEC * 1000) / 2 + 1000);
+          clock.advance(durationOfSeconds(ENTRA_EXPIRES_IN_SEC / 2 + 1));
           const beforeExpiry = egressOf(w);
           const assertionsBefore = w.realmAssertions.length;
           const fresh = await sendOnce();
@@ -871,7 +909,7 @@ describe("CT-2 identity models", () => {
           const delegated = await presentedCredential(w, handle, SITES_READ);
           return {
             capabilities: Object.keys(handle).sort(),
-            operations: Object.keys(handle).sort().map((c) => Object.keys(clientOf(handle, c as BrokeredCapability))),
+            operations: Object.keys(handle).sort().map((c) => Object.keys(clientOf(handle, brokeredCapabilityOf(c)))),
             app: { kind: app.kind, client: app.client, url: app.url },
             delegated: { kind: delegated.kind, client: delegated.client, oid: "oid" in delegated ? delegated.oid : undefined, url: delegated.url },
             origin: run.minting.origin,
@@ -1050,7 +1088,7 @@ for (const model of MODELS) {
       `FR-014: a delegated credential is reused within its expires_in and redeemed again, from the stored refresh credential, once the clock passes it (${model})`,
       async () => {
         const clock = createClockControl();
-        clock.set(Math.floor(Date.now() / 1000) * 1000);
+        clock.set(epochMsOf(Math.floor(Date.now() / 1000) * 1000));
         try {
           const w = await wiredWorld(model);
           const windowMs = 4 * ENTRA_EXPIRES_IN_SEC * 1000;
@@ -1063,13 +1101,13 @@ for (const model of MODELS) {
             const redeemsAfterFirst = refreshRequests(w).length;
             expect(redeemsAfterFirst).toBe(1);
             // Halfway through its lifetime the cached delegated credential is served: no egress at all.
-            clock.advance((ENTRA_EXPIRES_IN_SEC * 1000) / 2);
+            clock.advance(durationOfSeconds(ENTRA_EXPIRES_IN_SEC / 2));
             const beforeReuse = egressOf(w);
             const reused = await readOnce("read-site-again");
             expect(egressSince(w, beforeReuse)).toEqual({ realm: 0, entra: 0, graph: 1 });
             expect(reused.value).toBe(first.value);
             // Past its expires_in it is never served: one more redeem of the stored refresh credential, a new bearer.
-            clock.advance((ENTRA_EXPIRES_IN_SEC * 1000) / 2 + 1000);
+            clock.advance(durationOfSeconds(ENTRA_EXPIRES_IN_SEC / 2 + 1));
             const fresh = await readOnce("read-site");
             const redeems = refreshRequests(w);
             expect(redeems).toHaveLength(redeemsAfterFirst + 1);
@@ -1092,17 +1130,7 @@ for (const model of MODELS) {
       async () => {
         const w = await wiredWorld(model);
         await inRun(w, { dag: "mailDelegated", identity: userIdentity(USER), delegatedFor: USER }, async (run) => {
-          w.respond.entra = (r) =>
-            r.form.grant_type === "refresh_token"
-              ? {
-                  status: 400,
-                  json: {
-                    error: "invalid_grant",
-                    error_description: `AADSTS50057: The user account is disabled. ${r.form.refresh_token ?? ""}`,
-                    error_codes: [50057],
-                  },
-                }
-              : undefined;
+          refuseRefresh(w, { code: 50057, description: "AADSTS50057: The user account is disabled." });
           const appTokensBefore = issuedOfKind(w, "entra-app-access-token").length;
           const refused = expectFailure(await run.mint("read-site", [SITES_READ]));
           expect(refused).toMatchObject({
@@ -1138,10 +1166,7 @@ for (const model of MODELS) {
       async () => {
         const w = await wiredWorld(model);
         await inRun(w, { dag: "mailMixed", identity: userIdentity(USER), delegatedFor: USER }, async (run) => {
-          w.respond.entra = (r) =>
-            r.form.grant_type === "refresh_token"
-              ? { status: 400, json: { error: "invalid_grant", error_codes: [50057] } }
-              : undefined;
+          refuseRefresh(w, { code: 50057 });
           expect(expectFailure(await run.mint("act", [MAIL_SEND, SITES_READ]))).toEqual({
             kind: "authority-unavailable",
             scope: SITES_READ,
@@ -1157,7 +1182,7 @@ for (const model of MODELS) {
       `FR-010: once the clock passes custodyExpiresAtMs every delegated acquisition fails reauthorization-required{custody-expired} with zero egress and no app fallback (${model})`,
       async () => {
         const clock = createClockControl();
-        clock.set(Math.floor(Date.now() / 1000) * 1000);
+        clock.set(epochMsOf(Math.floor(Date.now() / 1000) * 1000));
         try {
           const w = await wiredWorld(model, { DELEGATED_CUSTODY_MAX_SEC: String(CUSTODY_CAP_SEC) });
           await inRun(
@@ -1174,7 +1199,7 @@ for (const model of MODELS) {
               // The custody cap, not the run deadline, bounds this run's custody.
               expect(authority.delegation.custodyExpiresAtMs).toBeLessThan(authority.delegation.runDeadlineMs);
               expect(custodyAtRest(w, run.runId)).toHaveLength(1);
-              clock.set(authority.delegation.custodyExpiresAtMs + 1);
+              clock.set(addDuration(authority.delegation.custodyExpiresAtMs, durationOfMs(1)));
               await expectReauthorizationWithoutEgress(w, run, "custody-expired");
             },
           );
@@ -1226,7 +1251,7 @@ for (const model of MODELS) {
       async () => {
         const { custodyTtlSecOf } = await import("../../domain/delegated-custody.js");
         const clock = createClockControl();
-        const t0 = Math.floor(Date.now() / 1000) * 1000;
+        const t0 = epochMsOf(Math.floor(Date.now() / 1000) * 1000);
         clock.set(t0);
         try {
           const w = await wiredWorld(model);
@@ -1244,7 +1269,7 @@ for (const model of MODELS) {
                 expect(authority.delegation.runDeadlineMs).toBe(epochMsOf(t0 + row.windowMs));
                 expect(authority.delegation.custodyExpiresAtMs).toBe(epochMsOf(row.custodyExpiresAtMs));
                 expect(w.storage.ttlSecOf(custodyKeyOf(run.runId))).toBe(
-                  custodyTtlSecOf(authority.delegation.custodyExpiresAtMs, epochMsOf(t0)),
+                  custodyTtlSecOf(authority.delegation.custodyExpiresAtMs, t0),
                 );
                 expect(w.storage.ttlSecOf(custodyKeyOf(run.runId))).toBe(row.ttlSec);
               },
@@ -1419,6 +1444,10 @@ for (const model of MODELS) {
               agentClientId: AGENT_CLIENT,
               cause: { kind: "federation-rejected", reason: refusal.reason },
             });
+            // The audit trail keeps Entra's code, digits only: an operator can tell which rejection it was.
+            const records = brokerAuditRecords(w, run.runId);
+            expect(records).toHaveLength(1);
+            expect(records[0]).toMatchObject({ result: "refusal", reason: "mint-failed:federation-rejected", aadsts: refusal.code });
           });
           // One Entra answer was the whole acquisition: a settled rejection is not retried.
           expect(w.calls.entra).toHaveLength(1);
@@ -1749,17 +1778,7 @@ for (const model of MODELS) {
         });
         w.respond.entra = undefined;
         await inRun(w, { dag: "mailDelegated", identity: userIdentity(USER), delegatedFor: USER }, async (run) => {
-          w.respond.entra = (r) =>
-            r.form.grant_type === "refresh_token"
-              ? {
-                  status: 400,
-                  json: {
-                    error: "invalid_grant",
-                    error_description: `AADSTS700082: The refresh token has expired: ${r.form.refresh_token ?? ""}`,
-                    error_codes: [700082],
-                  },
-                }
-              : undefined;
+          refuseRefresh(w, { code: 700082, description: "AADSTS700082: The refresh token has expired:" });
           expectFailure(await run.mint("read-site", [SITES_READ]));
           expectFailure(await run.mint("read-crm", [DYNAMICS_READ]));
           await assertCustodyCiphertextOnly(custodyAtRest(w, run.runId), w.ledger.needles(), custodyOpens(w, USER, run.runId));

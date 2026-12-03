@@ -23,19 +23,16 @@
  */
 
 import { describe, it, expect, afterEach } from "bun:test";
-import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runStateMachine } from "../state-machine/runner.js";
 import { replayEvents } from "../state-machine/replay.js";
 import type { JobLike, KernelCheckpoint, Machine, KernelRunOpts } from "../state-machine/types.js";
-import {
-  GENESIS_TRANSITIONS,
-  transitionDedupPreimage,
-  type TransitionOrdinal,
-} from "../state-machine/transition-ordinal.js";
+import { GENESIS_TRANSITIONS, type TransitionOrdinal } from "../state-machine/transition-ordinal.js";
+import { sha256DedupKey } from "../dag-runtime/dedup-key.js";
 import { T } from "./_transition-helpers.js";
+import { captureThrow } from "./_capture-helpers.js";
 import {
   createFileJob,
   createFileJournal,
@@ -97,18 +94,12 @@ const genesis = (): { state: S; context: C } => ({ state: { kind: "pending", cou
 /** The genesis seed as the job's `data` exposes it: at the genesis transition ordinal. */
 const genesisCheckpoint = (): KernelCheckpoint<S, C> => ({ ...genesis(), transitions: GENESIS_TRANSITIONS });
 
-/**
- * Deterministic, FR-015-safe dedup keyer — mirrors what the DAG layer injects
- * (`sha256DedupKey`): the same transition re-derives the same key across
- * worker invocations, which is exactly what makes the crash window safe
- * (FR-004). The runner's fallback (the raw preimage) is intentionally NOT used
- * here (kernel fallback, documented in ADR-0076): the default-keyer ×
- * file-adapter path is pinned separately in the "kernel without
- * computeDedupKey" describe below, while real shells inject a digest keyer.
- */
-const sha256DedupKey = (ordinal: TransitionOrdinal, prevStateKey: string, event: E): string =>
-  `k:${createHash("sha256").update(transitionDedupPreimage(ordinal, prevStateKey, event)).digest("hex")}`;
-
+// The keyer is the production one the DAG shell injects (`sha256DedupKey`,
+// FR-015-safe): the same transition re-derives the same key across worker
+// invocations, which is exactly what makes the crash window safe (FR-004).
+// The runner's fallback (the raw preimage) is intentionally NOT used here
+// (kernel fallback, documented in ADR-0076): the default-keyer × file-adapter
+// path is pinned separately in the "kernel without computeDedupKey" describe.
 const runOpts = (): KernelRunOpts<S, E, C> => ({
   errorEventOf: () => ({ type: "DONE" }),
   computeDedupKey: sha256DedupKey,
@@ -932,14 +923,9 @@ describe("createFileJob — transition ordinal", () => {
 
   it("refuses an invalid seed or updateData ordinal at the typed boundary, never advancing the snapshot", async () => {
     const dir = tempDir();
-    const seedFailure = (() => {
-      try {
-        createFileJob({ directory: dir, initial: { resumed: { ...genesis(), transitions: -1 as unknown as TransitionOrdinal } } });
-        return null;
-      } catch (error) {
-        return error;
-      }
-    })();
+    const seedFailure = captureThrow(() =>
+      createFileJob({ directory: dir, initial: { resumed: { ...genesis(), transitions: -1 as unknown as TransitionOrdinal } } }),
+    );
     expect(asCacheError(seedFailure, "createFileJob").message).toContain("transitions must be a non-negative safe integer");
 
     const job = createFileJob<S, C>({ directory: dir, initial: genesis() });
@@ -973,14 +959,8 @@ describe("createFileJob — transition ordinal", () => {
   });
 
   it("refuses a resumed seed without its ordinal, and a fresh seed that carries one", () => {
-    const seedFailure = (initial: unknown): unknown => {
-      try {
-        createFileJob({ directory: tempDir(), initial: initial as CreateFileJobArgs<S, C>["initial"] });
-        return null;
-      } catch (error) {
-        return error;
-      }
-    };
+    const seedFailure = (initial: unknown): unknown =>
+      captureThrow(() => createFileJob({ directory: tempDir(), initial: initial as CreateFileJobArgs<S, C>["initial"] }));
     expect(asCacheError(seedFailure({ resumed: genesis() }), "createFileJob").message).toContain(
       "transitions must be a non-negative safe integer",
     );

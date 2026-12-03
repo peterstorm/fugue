@@ -11,14 +11,18 @@
  *   - a pending plan (its initiator, its delegating access in admission order
  *     and its verified grant): planRunAuthority over the deployment's
  *     brokering, then admitDelegatedPresentation over claims the expectation
- *     accepts, as a token whose signature verified would carry them.
- *
- * Only the AdmittedRun brand is left to the caller: admitRunAuthority, its
- * one builder, is the shell around the two passes this module runs.
+ *     accepts, as a token whose signature verified would carry them;
+ *   - an admitted run: admittedRunOf, the adapter suites' one way to an
+ *     AdmittedRun. admitRunAuthority, the brand's production builder, is the
+ *     async shell around the two passes this module runs, so admittedRunOf
+ *     goes through the host's one test-side brand instead (admittedWith in
+ *     domain/__tests__/fixtures/admitted-run.ts, typed over Unbranded<AdmittedRun>):
+ *     no adapter suite forges the brand itself.
  */
 
-import { dagId as dagIdOf, nodeId } from "@fuguejs/framework";
-import type { AgentClientId } from "../../../domain/auth.js";
+import { dagId as dagIdOf, nodeId, runId as runIdOf, type RunId } from "@fuguejs/framework";
+import { admittedWith } from "../../../domain/__tests__/fixtures/admitted-run.js";
+import { canonicalTeam, type AgentClientId } from "../../../domain/auth.js";
 import { brokeringOf, delegationOf, planAuthorityLegs } from "../../../domain/authority-legs.js";
 import { parseCapabilityCatalog } from "../../../domain/capability-catalog.js";
 import { parseHostConfig } from "../../../domain/config.js";
@@ -26,9 +30,11 @@ import { parseEntraObjectId, parseEntraTenantId } from "../../../domain/entra-gu
 import { issuerFor } from "../../../domain/entra-user-token.js";
 import { epochMsOf } from "../../../domain/duration.js";
 import { redactSecret } from "../../../domain/redacted-secret.js";
+import type { RegisteredDag } from "../../../domain/registry.js";
 import { admitDelegatedPresentation, planRunAuthority } from "../../../domain/run-authority.js";
 import type {
   AdmittedCapability,
+  AdmittedRun,
   BrokeringNow,
   CapabilityCatalog,
   CapabilityResource,
@@ -36,6 +42,7 @@ import type {
   EpochMs,
   PendingPlan,
   RealmSubject,
+  RunAuthorityPlan,
   VerifiedDelegationGrant,
 } from "../../../domain/run-authority-contract.js";
 import { admittedCapabilityIn, unwrap } from "./capability-authority-kit.js";
@@ -46,8 +53,8 @@ const CLIENT_APP = "22222222-2222-4222-8222-222222222222";
 const SCOPE = "access_as_user";
 /** The one DAG the deployment maps to its agent. */
 const FIXTURE_DAG = "fixture-dag";
-/** The minimum host env parseHostConfig accepts: no Entra, Keycloak or delegation key set. */
-const BARE_HOST_ENV = {
+/** The minimum host env parseHostConfig accepts: no Entra, Keycloak or delegation key set. A suite composing its own deployment's env spreads it first. */
+export const BARE_HOST_ENV = {
   DAGS_REPO_URL: "https://example.com/dags.git",
   REDIS_URL: "redis://localhost:6379",
   ADMIN_TOKEN: "0123456789abcdef-admin-token",
@@ -147,6 +154,21 @@ export const pendingPlanOf = (deployment: DelegationDeployment, plan: PendingPla
   };
   return unwrap(admitDelegatedPresentation(step, { kind: "signature-verified", claims }, plan.nowMs), "admitDelegatedPresentation");
 };
+
+/** The registered DAG an admitted run belongs to unless a suite names its own: FIXTURE_DAG, owned by the fixture team. */
+const FIXTURE_REGISTERED: Pick<RegisteredDag, "id" | "team"> = { id: dagIdOf(FIXTURE_DAG), team: canonicalTeam("fixture-team") };
+
+/**
+ * `plan` admitted under `runId` for `registered` (FIXTURE_REGISTERED by
+ * default), keeping the plan's own type: an AdmittedRun<PendingPlan> for a
+ * pending plan, as establishment takes it. Build the plan through
+ * pendingPlanOf or the planner, never by hand.
+ */
+export const admittedRunOf = <P extends RunAuthorityPlan>(
+  plan: P,
+  runId: RunId = runIdOf("fixture-run"),
+  registered: Pick<RegisteredDag, "id" | "team"> = FIXTURE_REGISTERED,
+): AdmittedRun<P> => admittedWith(registered, runId, plan);
 
 /** The verified grant of a presentation of `token` by the plan's initiator. */
 export const verifiedGrantOf = (deployment: DelegationDeployment, plan: PendingPlanSpec): VerifiedDelegationGrant => pendingPlanOf(deployment, plan).grant;

@@ -4,16 +4,20 @@
  * refusal of a refresh credential it never issued, tagged and bare values, its
  * read-only issued store), the in-memory Redis (TTL expiry on read, each
  * guarded write's true and false arms, setAllIfValues all or none, hash
- * expiry), the in-process queue backend, the JWT signer's alias kids, the
- * observed Redis seam with its one-shot fault, and the tagged audit locator.
+ * expiry), the in-process queue backend (its delivery failures kept and
+ * reported at close), the JWT signer's alias kids, the observed Redis seam with
+ * its one-shot fault, and the LogPort audit sink with its tagged-record reader.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { SignJWT, createLocalJWKSet, decodeProtectedHeader, jwtVerify } from "jose";
+import { createInMemoryBackend } from "@fuguejs/framework";
+import type { QueueBackend } from "@fuguejs/framework";
 import {
   ON_BEHALF_OF_GRANT,
   auditPayloadTagged,
   classifyEntraGrant,
+  createCapturingAuditSink,
   createClockControl,
   createInMemoryRedis,
   createInProcessQueueBackend,
@@ -27,6 +31,7 @@ import {
 import type { CapturedFormPost, IssuedToken, RedisCall } from "./identity-fakes.js";
 import { createCredentialLedger } from "./credential-sentinel.js";
 import { isRecord, unwrap } from "./parse.js";
+import { durationOfMs, epochMsOf } from "../../../domain/duration.js";
 
 const ENDPOINT = "https://login.microsoftonline.com/tenant/oauth2/v2.0/token";
 
@@ -163,7 +168,7 @@ describe("observeRedis", () => {
 });
 
 describe("createInMemoryRedis", () => {
-  const T0 = Date.UTC(2026, 0, 1);
+  const T0 = epochMsOf(Date.UTC(2026, 0, 1));
   const clock = createClockControl();
   beforeEach(() => clock.set(T0));
   afterEach(() => clock.restore());
@@ -176,10 +181,10 @@ describe("createInMemoryRedis", () => {
     expect(ttlSecOf("k:forever")).toBeUndefined();
     expect(ttlSecOf("k:absent")).toBeUndefined();
 
-    clock.advance(9_999);
+    clock.advance(durationOfMs(9_999));
     expect(unwrap(await redis.get("k:ttl"), "get before expiry")).toBe("v");
 
-    clock.advance(1);
+    clock.advance(durationOfMs(1));
     expect(unwrap(await redis.get("k:ttl"), "get at expiry")).toBeNull();
     expect(entries("k:")).toEqual([{ key: "k:forever", value: "w" }]);
     expect(unwrap(await redis.scan("k:*"), "scan").keys).toEqual(["k:forever"]);
@@ -194,7 +199,7 @@ describe("createInMemoryRedis", () => {
     unwrap(await redis.setIfValue("g", "on", "k:1600", "x", { expiresInMs: 1_600 }), "1600ms");
     expect(ttlSecOf("k:1400")).toBe(1);
     expect(ttlSecOf("k:1600")).toBe(2);
-    clock.advance(700);
+    clock.advance(durationOfMs(700));
     expect(ttlSecOf("k:1400")).toBe(1);
     expect(ttlSecOf("k:1600")).toBe(1);
   });
@@ -207,7 +212,7 @@ describe("createInMemoryRedis", () => {
     expect(unwrap(await redis.get("lock"), "get held")).toBe("a");
     expect(ttlSecOf("lock")).toBe(5);
 
-    clock.advance(5_000);
+    clock.advance(durationOfMs(5_000));
     expect(unwrap(await redis.setNx("lock", "c"), "setNx after expiry")).toBe(true);
     expect(unwrap(await redis.get("lock"), "get retaken")).toBe("c");
     expect(ttlSecOf("lock")).toBeUndefined();
@@ -223,7 +228,7 @@ describe("createInMemoryRedis", () => {
     expect(unwrap(await redis.get("lease"), "deleted")).toBeNull();
 
     unwrap(await redis.set("lease", "mine", { expiresInSec: 1 }), "set short lease");
-    clock.advance(1_000);
+    clock.advance(durationOfMs(1_000));
     expect(unwrap(await redis.compareAndDelete("lease", "mine"), "expired")).toBe(false);
   });
 
@@ -236,7 +241,7 @@ describe("createInMemoryRedis", () => {
     expect(ttlSecOf("lease")).toBe(60);
     expect(unwrap(await redis.get("lease"), "value kept")).toBe("mine");
 
-    clock.advance(60_000);
+    clock.advance(durationOfMs(60_000));
     expect(unwrap(await redis.compareAndExpire("lease", "mine", 60), "expired")).toBe(false);
     expect(unwrap(await redis.get("lease"), "stays expired")).toBeNull();
   });
@@ -281,9 +286,9 @@ describe("createInMemoryRedis", () => {
     expect(ttlSecOf("w1")).toBe(10);
     expect(ttlSecOf("w2")).toBe(20);
 
-    clock.advance(1_000);
+    clock.advance(durationOfMs(1_000));
     unwrap(await redis.set("g2", "b-expiring", { expiresInSec: 1 }), "g2 expiring");
-    clock.advance(1_000);
+    clock.advance(durationOfMs(1_000));
     const afterExpiry = [{ key: "g1", expectedValue: "a" }, { key: "g2", expectedValue: "b-expiring" }] as const;
     expect(unwrap(await redis.setAllIfValues(afterExpiry, [{ key: "w3", value: "x", opts: { expiresInSec: 5 } }]), "expired guard")).toBe(false);
     expect(unwrap(await redis.get("w3"), "w3 unwritten")).toBeNull();
@@ -302,7 +307,7 @@ describe("createInMemoryRedis", () => {
     expect(unwrap(await redis.get("k"), "kept")).toBe("v");
     expect(ttlSecOf("k")).toBe(10);
 
-    clock.advance(10_000);
+    clock.advance(durationOfMs(10_000));
     expect(unwrap(await redis.setNxIfPresent("gate", "k", "again", { expiresInSec: 10 }), "created after expiry")).toBe("created");
   });
 
@@ -312,14 +317,14 @@ describe("createInMemoryRedis", () => {
     unwrap(await redis.hSet("h", "kept", "2"), "hSet keeps ttl");
     expect(unwrap(await redis.hGetAll("h"), "live hash")).toEqual({ old: "1", kept: "2" });
 
-    clock.advance(10_000);
+    clock.advance(durationOfMs(10_000));
     expect(unwrap(await redis.hGetAll("h"), "expired hash")).toEqual({});
 
     unwrap(await redis.hSet("h", "a", "1", { expiresInSec: 10 }), "rewrite");
-    clock.advance(10_000);
+    clock.advance(durationOfMs(10_000));
     unwrap(await redis.hSet("h", "fresh", "3"), "hSet over an expired hash");
     expect(unwrap(await redis.hGetAll("h"), "only the new field")).toEqual({ fresh: "3" });
-    clock.advance(3_600_000);
+    clock.advance(durationOfMs(3_600_000));
     expect(unwrap(await redis.hGetAll("h"), "no TTL carried over")).toEqual({ fresh: "3" });
   });
 
@@ -412,6 +417,43 @@ describe("createInProcessQueueBackend", () => {
     expect(maxInFlight).toBe(1);
     await backend.close();
   });
+
+  /** An inner backend whose every drain rejects with `failure`; its workers are the framework's in-memory ones. */
+  const failingDrains = (failure: Error): QueueBackend => {
+    const workers = createInMemoryBackend();
+    return {
+      createQueue: () => ({ enqueue: async () => undefined, drain: () => Promise.reject(failure), close: async () => undefined }),
+      createWorker: (name, process, opts) => workers.createWorker(name, process, opts),
+      close: () => workers.close(),
+    };
+  };
+
+  test("a timer-fired delivery whose drain fails is kept in deliveryErrors, and the first close rejects with it", async () => {
+    const lost = new Error("drain failed");
+    const backend = createInProcessQueueBackend(failingDrains(lost));
+    const queue = backend.createQueue<Job, Job>("q");
+    await queue.enqueue("lost", { state: { id: "lost" }, context: { id: "ctx" } });
+    await wait(20);
+    expect(backend.deliveryErrors).toEqual([lost]);
+
+    const closed = await backend.close().then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    if (!(closed instanceof AggregateError)) throw new Error(`expected close to reject with an AggregateError, got ${String(closed)}`);
+    expect(closed.errors).toEqual([lost]);
+    // Reported once: a repeated close resolves.
+    expect(await backend.close()).toBeUndefined();
+  });
+
+  test("a drain its caller started rejects to that caller and is no delivery failure", async () => {
+    const lost = new Error("drain failed");
+    const backend = createInProcessQueueBackend(failingDrains(lost));
+    const queue = backend.createQueue<Job, Job>("q");
+    await expect(queue.drain()).rejects.toBe(lost);
+    expect(backend.deliveryErrors).toEqual([]);
+    expect(await backend.close()).toBeUndefined();
+  });
 });
 
 describe("createJwtSigner", () => {
@@ -442,21 +484,44 @@ describe("createJwtSigner", () => {
   });
 });
 
+describe("createCapturingAuditSink", () => {
+  test("records each call on the LogPort audit channel with its level, message and payload, in call order", () => {
+    const audit = createCapturingAuditSink();
+    const payload = { runId: "run-1", outcome: "accepted" };
+    audit.sink.info("hitl-decision", payload);
+    audit.sink.warn("capability broker refused authority");
+    audit.sink.error("capability broker audit emission failed — record may be lost", { runId: "run-2" });
+    expect(audit.records).toEqual([
+      { method: "info", args: ["hitl-decision", payload] },
+      { method: "warn", args: ["capability broker refused authority"] },
+      { method: "error", args: ["capability broker audit emission failed — record may be lost", { runId: "run-2" }] },
+    ]);
+  });
+});
+
 describe("auditPayloadTagged", () => {
   const TAG = "hitl-decision";
   const payload = { runId: "run-1", outcome: "accepted" };
 
-  test("finds a call tagged by its method, its camelCase method, a string argument or a top-level payload value, and returns the payload with an outcome", () => {
-    expect(auditPayloadTagged({ method: TAG, args: [payload] }, TAG)).toBe(payload);
-    expect(auditPayloadTagged({ method: "hitlDecision", args: [payload] }, TAG)).toBe(payload);
-    expect(auditPayloadTagged({ method: "info", args: [TAG, { note: "first" }, payload] }, TAG)).toBe(payload);
-    const inPayload = { event: TAG, runId: "run-1" };
-    expect(auditPayloadTagged({ method: "info", args: ["message", inPayload] }, TAG)).toBe(inPayload);
-    expect(auditPayloadTagged({ method: TAG, args: [] }, TAG)).toEqual({});
+  test("a record whose message is the tag answers its payload, at any level", () => {
+    expect(auditPayloadTagged({ method: "info", args: [TAG, payload] }, TAG)).toBe(payload);
+    expect(auditPayloadTagged({ method: "warn", args: [TAG, payload] }, TAG)).toBe(payload);
   });
 
-  test("any other call is not tagged, including a tag nested below the payload's top level", () => {
+  test("a tagged record without a payload answers {}, which no audit record schema accepts", () => {
+    expect(auditPayloadTagged({ method: "info", args: [TAG] }, TAG)).toEqual({});
+  });
+
+  test("a record under any other message is not tagged, even when its payload carries the tag as a value", () => {
     expect(auditPayloadTagged({ method: "info", args: ["delegation-reauthorization", payload] }, TAG)).toBeUndefined();
-    expect(auditPayloadTagged({ method: "info", args: [{ nested: { event: TAG } }] }, TAG)).toBeUndefined();
+    expect(auditPayloadTagged({ method: "info", args: ["capability broker minted authority", { event: TAG, outcome: "accepted" }] }, TAG)).toBeUndefined();
+    expect(auditPayloadTagged({ method: "info", args: [`${TAG}-extra`, payload] }, TAG)).toBeUndefined();
+  });
+
+  test("reads exactly what production's audit channel writes through the capturing sink", () => {
+    const audit = createCapturingAuditSink();
+    audit.sink.info("capability broker minted authority", { runId: "run-1", outcome: TAG });
+    audit.sink.info(TAG, payload);
+    expect(audit.records.map((call) => auditPayloadTagged(call, TAG))).toEqual([undefined, payload]);
   });
 });

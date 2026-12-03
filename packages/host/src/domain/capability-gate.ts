@@ -12,8 +12,14 @@
  *   1. `scope-not-assigned` — the agent client was never assigned the scope
  *      (SC-006 / FR-303 / FR-013). Checked before any cache read or egress.
  *   2. `dynamics-org-host-unset` — a `dynamics` resource with no configured
- *      `DYNAMICS_ORG_HOST` (unset or blank) has no audience (FR-042). Checked AFTER the
- *      assignment, so an unassigned scope is always reported as such.
+ *      `DYNAMICS_ORG_HOST` (unset, or not a host name) has no audience
+ *      (FR-042). Checked AFTER the assignment, so an unassigned scope is
+ *      always reported as such.
+ *
+ * The host arrives as the contracts' plain string (CapabilityAuthorityDeps',
+ * EstablishmentGate's `dynamicsOrgHost`), so the gate reads it back through
+ * its one parser (`dynamicsOrgHostOf`, dynamics-org-host.ts) before building
+ * an audience from it.
  *
  * @satisfies SC-006 FR-303 FR-042 FR-013
  */
@@ -21,23 +27,17 @@
 import { match } from "ts-pattern";
 import type { AdmittedCapability, CapabilityResource } from "./run-authority-contract.js";
 import type { GatedCapability, ResourceAudience } from "./capability-authority-contract.js";
+import { dynamicsOrgHostOf } from "./dynamics-org-host.js";
 
 /** Why the gate refused a brokered capability; each is one audit refusal reason. */
 export type GateRefusalReason = "scope-not-assigned" | "dynamics-org-host-unset";
 
 /**
- * Whether a Dynamics org host names a host: set and not blank. The one rule
- * config's DYNAMICS_ORG_HOST parse and the gate share, so a blank host is
- * refused at boot and, from any other caller, read as unset: never the bare
- * `https://` audience.
- */
-export const isDynamicsOrgHost = (host: string | undefined): host is string => host !== undefined && host.trim() !== "";
-
-/**
  * The downstream audience a resource's credential is narrowed to: Microsoft
- * Graph, or the configured per-org Dataverse host (FR-042). `undefined` for a
- * `dynamics` resource with no host configured (unset or blank), never a
- * placeholder audience.
+ * Graph, or the configured per-org Dataverse host (FR-042), built from the
+ * parsed host only. `undefined` for a `dynamics` resource with no host
+ * configured (unset, blank or not a host name), never a placeholder or a
+ * malformed audience.
  */
 export const audienceOfResource = (
   resource: CapabilityResource,
@@ -45,7 +45,10 @@ export const audienceOfResource = (
 ): string | undefined =>
   match(resource)
     .with("graph", () => "https://graph.microsoft.com")
-    .with("dynamics", () => (isDynamicsOrgHost(dynamicsOrgHost) ? `https://${dynamicsOrgHost}` : undefined))
+    .with("dynamics", () => {
+      const host = dynamicsOrgHostOf(dynamicsOrgHost);
+      return host === undefined ? undefined : `https://${host}`;
+    })
     .exhaustive();
 
 /** The mint path's verdict for one admitted capability. */

@@ -19,6 +19,7 @@ import { accessOf } from "../../../domain/run-authority.js";
 import type {
   AdmittedCapability,
   BoundAuthority,
+  Brand,
   BrokeredRunAuthority,
   CapabilityCatalog,
   DelegatingAccess,
@@ -73,7 +74,8 @@ export const admittedOf = (name: string): AdmittedCapability => admittedCapabili
 export const accessFor = (names: readonly string[]): RunAccess =>
   accessOf(unwrap(classifyCapabilities(CATALOG, names.map((capability) => ({ nodeId: nodeId("n"), capability })))));
 
-const appAccessFor = (names: readonly string[]) => {
+/** The app access admission builds for `names` (app keys of CATALOG only). */
+export const appAccessFor = (names: readonly string[]): Extract<RunAccess, { readonly kind: "app" }> => {
   const access = accessFor(names);
   if (access.kind !== "app") throw new Error("fixture: expected app access");
   return access;
@@ -107,18 +109,32 @@ export const delegatedRun = (runId: RunId, agent: AgentClientId, initiator: Init
     authority: { kind: "user-delegated", agentClientId: agent, initiator, access: delegatingAccessFor(names), delegation: WINDOW },
   });
 
+/** The key a Brand adds to its base type. */
+type BrandKey = keyof Brand<unknown, "any">;
+
+/** One EntraIdentityRef variant's own fields, without the brand: what its builder writes before branding it. */
+type EntraIdentityFields<M extends EntraIdentityRef["model"]> = Omit<Extract<EntraIdentityRef, { readonly model: M }>, BrandKey>;
+
 /**
  * The wiring's private EntraIdentityResolver is the only builder; this is the
  * one place the adapter tests brand an identity, of `tenant` (TENANT by default).
+ * Each variant's literal is checked against that variant's own fields before
+ * the brand cast, so a field added to, renamed in or dropped from either
+ * variant breaks this fixture at compile time.
  */
 export const entraIdentityOf = (
   identity: string,
   model: { readonly kind: "app-registration" } | { readonly kind: "agent-id"; readonly blueprint: string } = { kind: "app-registration" },
   tenant: EntraTenantId = TENANT,
 ): EntraIdentityRef =>
-  (model.kind === "agent-id"
-    ? { model: "agent-id", tenant, blueprint: model.blueprint as EntraClientId, identity: identity as EntraClientId }
-    : { model: "app-registration", tenant, identity: identity as EntraClientId }) as EntraIdentityRef;
+  model.kind === "agent-id"
+    ? ({
+        model: "agent-id",
+        tenant,
+        blueprint: model.blueprint as EntraClientId,
+        identity: identity as EntraClientId,
+      } satisfies EntraIdentityFields<"agent-id">) as EntraIdentityRef
+    : ({ model: "app-registration", tenant, identity: identity as EntraClientId } satisfies EntraIdentityFields<"app-registration">) as EntraIdentityRef;
 
 /** An acquired credential as the Entra token endpoint parses one (its private acquiredCredentialOf is the only builder). */
 export const credentialOf = (token: string, expiresInSec = 3600): AcquiredCredential =>

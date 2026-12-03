@@ -30,6 +30,7 @@ import {
   MAIL_INPUT,
   mailDagLoader,
   postAsAdmin,
+  REALM_ISSUER as ISSUER,
   refusalOf,
   warningsOf,
 } from "./fixtures/boot-harness.js";
@@ -157,8 +158,6 @@ describe("createHost — boot capability catalog (AS-009, FR-005, SC-013)", () =
 });
 
 // ── The parsed catalog is the one the gate classifies against ────────────────
-
-const ISSUER = "https://kc.example.test/realms/fugue-platform";
 
 /** Boot a brokered host mapping the mail DAG's granted agent over `capabilityCatalog` (the code catalog when undefined), and run it once as the admin. */
 const runMailDag = async (capabilityCatalog: unknown): Promise<{ readonly status: number; readonly body: string }> => {

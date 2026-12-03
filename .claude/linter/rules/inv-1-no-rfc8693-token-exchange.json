@@ -1,14 +1,14 @@
 {
   "kind": "regex",
   "name": "inv-1-no-rfc8693-token-exchange",
-  "description": "INV-1 (FR-002, FR-003; plan 2026-11-24-agent-identity-redesign): no production source performs an RFC 8693 token exchange. Only an agent's own identity federates into Entra; a human-subject token is never exchanged at the realm or presented as a federated assertion. Flags the token-exchange grant URN and string-literal subject_token / subject_token_type form parameters. Tests are excluded so they may assert the absence, and scripts/check-identity-docs.ts is excluded by exact path: its doc-lint banned-phrase table names these strings, as plain literals, to find them in docs (plan loop-back 15).",
+  "description": "INV-1 (FR-002, FR-003; plan 2026-11-24-agent-identity-redesign): no production source performs an RFC 8693 token exchange. Only an agent's own identity federates into Entra; a human-subject token is never exchanged at the realm or presented as a federated assertion. Flags the token-exchange grant URN and the subject_token / subject_token_type form parameter names as whole words in any spelling: a quoted or backtick string, an unquoted object key (the usual URLSearchParams body) or a hand-built query string. Tests are excluded so they may assert the absence, and scripts/check-identity-docs.ts is excluded by exact path: its doc-lint banned-phrase table names these strings, as plain literals, to find them in docs (plan loop-back 15).",
   "extensions": [
     ".ts",
     ".tsx",
     ".mts",
     ".cts"
   ],
-  "pattern": "urn:ietf:params:oauth:grant-type:token-exchange|[\"']subject_token(_type)?[\"']",
+  "pattern": "urn:ietf:params:oauth:grant-type:token-exchange|\\bsubject_token(_type)?\\b",
   "flags": "",
   "excludePatterns": [
     ".test.ts",

@@ -4,6 +4,7 @@
  * over the domain parsers, no I/O.
  *
  *   brandedId             — a branded id through its smart constructor.
+ *   NodeIdSchema          — a persisted gate (node) id.
  *   DecidedAtMsSchema     — a decision time.
  *   approvalChannelShapes — each `ApprovalChannel` variant's fields: its
  *                           approver (and, on Teams, its activity id).
@@ -15,11 +16,12 @@
  */
 
 import { z } from "zod";
-import type { Result } from "@fuguejs/framework";
+import { tryNodeId } from "@fuguejs/framework";
+import type { NodeId, Result } from "@fuguejs/framework";
 import { markTeam } from "../../domain/auth.js";
 import { epochMsOf } from "../../domain/duration.js";
-import { parseEntraObjectId } from "../../domain/entra-guid.js";
-import { parseEntraPrincipal, parseRealmSubject } from "../../domain/jwt-validation.js";
+import { parseEntraObjectId, parseEntraPrincipal } from "../../domain/entra-guid.js";
+import { parseRealmSubject } from "../../domain/jwt-validation.js";
 import type { EpochMs } from "../../domain/run-authority-contract.js";
 import { parseTeamsActivityId } from "../types.js";
 import type { HttpApproverRef, TeamsActivityId, TeamsApproverRef } from "../types.js";
@@ -37,6 +39,9 @@ export const brandedId = <T>(parse: (s: string) => Result<T, string>): z.ZodType
     context.addIssue({ code: "custom", message: "value is not a valid branded id" });
     return z.NEVER;
   });
+
+/** A persisted gate (node) id: the run store's statuses and approvals and the decision store's reroute target. */
+export const NodeIdSchema: z.ZodType<NodeId> = brandedId(tryNodeId);
 
 /** A Zod transform through a domain parser: the parsed value, or an issue naming `what`. */
 const parsedBy = <T>(parse: (raw: unknown) => Result<T, unknown>, what: string): z.ZodType<T> =>

@@ -1,16 +1,20 @@
 /**
  * Shared test fixtures for the host's domain tests: the "parse it or fail the
- * test" helpers every suite otherwise wrote for itself, Entra ids minted by
- * the production parsers, and credential cache keys built the way the mint
- * path builds them.
+ * test" helpers every suite otherwise wrote for itself, the minimal host env
+ * and its parse, Entra, agent-client and realm-subject ids minted by the
+ * production parsers, and credential cache keys built the way the mint path
+ * builds them.
  */
 
 import type { Result } from "@fuguejs/framework";
+import { parseAgentClientId, type AgentClientId } from "../auth.js";
 import { admittedCapabilityOf, parseCapabilityCatalog } from "../capability-catalog.js";
 import { gateAdmitted } from "../capability-gate.js";
 import type { EntraIdentityRef, GatedCapability } from "../capability-authority-contract.js";
-import { parseDelegatedScope } from "../config.js";
+import { parseHostConfig, type HostConfig } from "../config.js";
+import { parseDelegatedScope } from "../delegated-scope.js";
 import { parseEntraClientId, parseEntraObjectId, parseEntraTenantId } from "../entra-guid.js";
+import { parseRealmSubject } from "../jwt-validation.js";
 import type { Unbranded } from "../run-authority.js";
 import { cacheKeyOf, type EncodedCacheKey } from "../token-cache.js";
 import type {
@@ -24,6 +28,7 @@ import type {
   EntraTenantId,
   NonEmptyArray,
   NonEmptyReadonlySet,
+  RealmSubject,
 } from "../run-authority-contract.js";
 
 /** The Ok value, or a thrown test failure naming the error. */
@@ -31,6 +36,30 @@ export const unwrap = <T, E>(r: Result<T, E>): T => {
   if (!r.ok) throw new Error(`expected Ok, got ${JSON.stringify(r.error)}`);
   return r.value;
 };
+
+// ── The host config ──────────────────────────────────────────────────────────
+
+/**
+ * The smallest env parseHostConfig accepts: the required keys alone, so no
+ * capability-authority leg is configured. The one copy of the config's input
+ * contract in the domain suites: a key the config comes to require is added
+ * here, once.
+ */
+export const VALID_HOST_ENV: Readonly<Record<string, string>> = {
+  DAGS_REPO_URL: "https://example.com/dags.git",
+  REDIS_URL: "redis://localhost:6379",
+  ADMIN_TOKEN: "0123456789abcdef-admin-token",
+  ANTHROPIC_API_KEY: "sk-ant-test",
+};
+
+/**
+ * VALID_HOST_ENV with `overrides` laid over it (an undefined override unsets
+ * the key), parsed by the production parser: the HostConfig loadConfig would
+ * hand the host. A refusal is a fixture defect and fails the test naming the
+ * parser's issues.
+ */
+export const hostConfigOf = (overrides: Readonly<Record<string, string | undefined>> = {}): HostConfig =>
+  unwrap(parseHostConfig({ ...VALID_HOST_ENV, ...overrides }));
 
 // ── The capability catalog ───────────────────────────────────────────────────
 
@@ -73,6 +102,14 @@ export const entraTenant = (raw: string): EntraTenantId => unwrap(parseEntraTena
 export const entraClient = (raw: string): EntraClientId => unwrap(parseEntraClientId(raw));
 
 export const entraObject = (raw: string): EntraObjectId => unwrap(parseEntraObjectId(raw));
+
+// ── Realm-side ids, minted by their one parsers ──────────────────────────────
+
+/** An agent client id through parseAgentClientId: a literal the parser refuses fails the fixture. */
+export const agentClientIdOf = (raw: string): AgentClientId => unwrap(parseAgentClientId(raw));
+
+/** A realm subject through parseRealmSubject, the validator's own parser. */
+export const realmSubjectOf = (raw: string): RealmSubject => unwrap(parseRealmSubject(raw));
 
 /**
  * A delegated-token expectation over parsed ids and a parsed scope. Production

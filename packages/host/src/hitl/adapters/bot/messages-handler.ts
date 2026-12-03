@@ -125,19 +125,33 @@ interface ParsedActivity {
   readonly recipientId: string | undefined;
   /** The Teams team `aadGroupId`, used to route cards to the owning team's channel. */
   readonly aadGroupId: string | undefined;
-  /**
-   * The clicker's Entra object id, parsed (`parseEntraObjectId`). An absent or
-   * malformed `from.aadObjectId` is `undefined`: an unknown approver, refused.
-   */
-  readonly fromAadObjectId: EntraObjectId | undefined;
+  /** The clicker's `from.aadObjectId`, parsed: present, absent, or malformed (each refused-for reason kept apart). */
+  readonly fromAadObjectId: ClickerObjectId;
   readonly fromName: string | undefined;
   /** The adaptive-card action payload the client POSTs back (`value.action.data`). */
   readonly cardData: Readonly<Record<string, unknown>>;
 }
 
+/**
+ * The clicker's object id as the click carried it: an Entra object id
+ * (`parseEntraObjectId`), none at all, or a value that is not one. Absent and
+ * malformed both name no approver and are refused alike, but an operator
+ * tracing a refusal must be able to tell a client that sent a malformed id
+ * from one that sent none.
+ */
+type ClickerObjectId =
+  | { readonly kind: "present"; readonly aadObjectId: EntraObjectId }
+  | { readonly kind: "absent" }
+  | { readonly kind: "malformed" };
+
+const parseClickerObjectId = (raw: unknown): ClickerObjectId => {
+  if (raw === undefined) return { kind: "absent" };
+  const parsed = parseEntraObjectId(raw);
+  return parsed.ok ? { kind: "present", aadObjectId: parsed.value } : { kind: "malformed" };
+};
+
 const parseActivity = (raw: unknown): ParsedActivity => {
   const activity = obj(raw);
-  const fromAadObjectId = parseEntraObjectId(obj(activity.from).aadObjectId);
   const activityId = parseTeamsActivityId(activity.id);
   return {
     activityId: activityId.ok ? activityId.value : undefined,
@@ -148,7 +162,7 @@ const parseActivity = (raw: unknown): ParsedActivity => {
     conversationId: str(obj(activity.conversation).id),
     recipientId: str(obj(activity.recipient).id),
     aadGroupId: str(obj(obj(activity.channelData).team).aadGroupId),
-    fromAadObjectId: fromAadObjectId.ok ? fromAadObjectId.value : undefined,
+    fromAadObjectId: parseClickerObjectId(obj(activity.from).aadObjectId),
     fromName: str(obj(activity.from).name),
     cardData: obj(obj(obj(activity.value).action).data),
   };
@@ -280,8 +294,8 @@ interface ReviewClick {
   readonly runId: RunId;
   readonly nodeId: NodeId;
   readonly teamsActivityId: TeamsActivityId;
-  /** The clicker's Entra object id; `undefined` names no approver, refused. */
-  readonly aadObjectId: EntraObjectId | undefined;
+  /** The clicker's object id as the click carried it; only a present one can name an approver. */
+  readonly clickerId: ClickerObjectId;
   /** Who the resolved card says decided: the clicker's display name, else their object id. */
   readonly displayName: string;
   readonly action: HumanAction;
@@ -334,11 +348,11 @@ const parseReviewClick = (activity: ParsedActivity): Result<ReviewClick, ClickRe
   // an attempt at all.
   const teamsActivityId = activity.activityId;
   if (teamsActivityId === undefined) return err({ kind: "malformed", reason: "missing-activity-id", runId, nodeId });
-  const aadObjectId = activity.fromAadObjectId;
-  const displayName = activity.fromName ?? aadObjectId ?? "teams-user";
+  const clickerId = activity.fromAadObjectId;
+  const displayName = activity.fromName ?? (clickerId.kind === "present" ? clickerId.aadObjectId : "teams-user");
   const action = toAction(decision, str(data.reason));
   if (action === null) return err({ kind: "unknown-decision", decision, runId, nodeId });
-  return ok({ runId, nodeId, teamsActivityId, aadObjectId, displayName, action });
+  return ok({ runId, nodeId, teamsActivityId, clickerId, displayName, action });
 };
 
 /**
@@ -374,15 +388,32 @@ const NOT_AUTHORIZED = "You are not authorized to act on this review.";
  * with the HTTP approve path (`http/handlers/runs.ts#createApproveRunHandler`)
  * — before anything is written or any run state is disclosed.
  */
-const clickerOf = (approvers: ApproverTeams, aadObjectId: EntraObjectId | undefined): TeamsClicker => {
-  if (aadObjectId === undefined) return { kind: "unknown" };
+const clickerOf = (approvers: ApproverTeams, clickerId: ClickerObjectId): TeamsClicker => {
+  if (clickerId.kind !== "present") return { kind: "unknown" };
+  const { aadObjectId } = clickerId;
   return teamsApproverIn(approvers, aadObjectId) ?? { kind: "unmapped", aadObjectId };
 };
 
+/**
+ * Why a refused click's clicker was refused, as its warning names it: a
+ * mapped approver the run's owning team does not admit, an object id the
+ * approver-team map does not hold, or no usable object id (none, or a
+ * malformed one). Never the id itself.
+ */
+type RefusalCause = "mapped-approver-not-admitted" | "object-id-unmapped" | "object-id-absent" | "object-id-malformed";
+
+const refusalCauseOf = (clickerId: ClickerObjectId, clicker: TeamsClicker): RefusalCause =>
+  match(clickerId)
+    .returnType<RefusalCause>()
+    .with({ kind: "absent" }, () => "object-id-absent")
+    .with({ kind: "malformed" }, () => "object-id-malformed")
+    .with({ kind: "present" }, () => (clicker.kind === "unmapped" ? "object-id-unmapped" : "mapped-approver-not-admitted"))
+    .exhaustive();
+
 /** The one approval request a click makes: its clicker, the card's gate and action, under its activity id. */
-const requestOf = (approvers: ApproverTeams, click: ReviewClick): ApprovalRequest => ({
+const requestOf = (clicker: TeamsClicker, click: ReviewClick): ApprovalRequest => ({
   channel: "teams",
-  clicker: clickerOf(approvers, click.aadObjectId),
+  clicker,
   teamsActivityId: click.teamsActivityId,
   gate: { kind: "card", nodeId: click.nodeId },
   action: click.action,
@@ -429,19 +460,40 @@ const replyOf = (click: ReviewClick, answer: ApprovalAnswer): BotResponse =>
       const outcome = `${verdict} by ${click.displayName}.`;
       return cardInvokeResponse(buildResolvedCard({ runId: click.runId, nodeId: click.nodeId, outcome }));
     })
-    .with({ outcome: "not-pending" }, ({ view }) => (view === undefined ? messageInvokeResponse(NOT_AUTHORIZED) : notPendingReply(click, view)))
-    .with({ outcome: "unauthorized" }, () => messageInvokeResponse(NOT_AUTHORIZED))
+    .with({ outcome: "not-pending" }, ({ view }) => notPendingReply(click, view))
+    .with({ outcome: "unauthorized" }, { outcome: "run-unknown" }, () => messageInvokeResponse(NOT_AUTHORIZED))
+    .exhaustive();
+
+/**
+ * The operator's trail of a refused click: one warning naming the run and why
+ * it was refused, never the clicker's object id. Its clicker sees only the
+ * generic refusal (`replyOf`), so this line is the only place an unauthorized
+ * clicker and a click on a run the store does not hold are told apart. A
+ * click that decided or found no pending gate leaves no warning.
+ */
+const warnRefused = (deps: BotMessagesDeps, click: ReviewClick, clicker: TeamsClicker, answer: ApprovalAnswer): void =>
+  match(answer)
+    .returnType<void>()
+    .with({ outcome: "unauthorized" }, () => {
+      deps.logger?.warn?.("hitl/bot: decision refused — approver not authorized for the run's team", {
+        runId: click.runId,
+        cause: refusalCauseOf(click.clickerId, clicker),
+      });
+    })
+    .with({ outcome: "run-unknown" }, () => {
+      deps.logger?.warn?.("hitl/bot: decision refused — the run is unknown", { runId: click.runId, cause: "run-unknown" });
+    })
+    .with({ outcome: "accepted" }, { outcome: "duplicate" }, { outcome: "not-pending" }, () => undefined)
     .exhaustive();
 
 /** Step 4: the click's one approval attempt, authorized, decided and audited by the service, answered by its outcome. */
 const attemptReviewClick = async (deps: BotMessagesDeps, click: ReviewClick): Promise<BotResponse> => {
-  const recorded = await deps.hitl.recordApproval(click.runId, requestOf(deps.approverTeams, click));
+  const clicker = clickerOf(deps.approverTeams, click.clickerId);
+  const recorded = await deps.hitl.recordApproval(click.runId, requestOf(clicker, click));
   if (!recorded.ok) {
     deps.logger?.error?.("hitl/bot: recordApproval failed", { runId: click.runId, error: recorded.error.kind });
     return messageInvokeResponse("Failed to record the decision; please retry.");
   }
-  if (recorded.value.outcome === "unauthorized") {
-    deps.logger?.warn?.("hitl/bot: decision refused — approver not authorized for the run's team", { runId: click.runId });
-  }
+  warnRefused(deps, click, clicker, recorded.value);
   return replyOf(click, recorded.value);
 };

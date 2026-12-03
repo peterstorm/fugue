@@ -212,7 +212,7 @@ The F6 feature (ADRs 0075–0080) adds a self-contained durable filesystem backe
 |-------|-------------|---------------|
 | `packages/framework/src/types/` | Nothing | Domain types, branded IDs, discriminated unions |
 | `packages/framework/src/shared/` | `packages/framework/src/types/` | Pure utilities (topo sort, validation, input assembly, composite node-address codec) |
-| `packages/framework/src/dag-runtime/` | `packages/framework/src/types/`, `packages/framework/src/shared/` | Pure transitions + imperative execution shell |
+| `packages/framework/src/dag-runtime/` | `packages/framework/src/types/`, `packages/framework/src/shared/` | Pure transitions + imperative execution shell; `park-verdict.ts` decides whether a failed wave parks (every failure non-retriable and held by the run's `parkOn` guard) or fails with its first hard failure (ADR 0096) |
 | `packages/framework/src/state-machine/` | `packages/framework/src/types/` | Generic state machine kernel |
 | `packages/framework/src/executor/` | `packages/framework/src/types/`, `packages/framework/src/shared/`, `packages/framework/src/dag-runtime/`, `packages/framework/src/state-machine/` | Public API (`defineDag`, `runDag`) |
 | `packages/framework/src/llm/` | `packages/framework/src/types/` | LLM client implementations |
@@ -295,6 +295,8 @@ The host is the **imperative shell** that wires the framework into a production 
 | `packages/host/src/adapters/node-context-factory.ts` | Constructs per-request NodeContext with DAG-namespaced keys |
 | `packages/host/src/adapters/token-store.ts` | Redis-backed team token persistence |
 | `packages/host/src/http/router.ts` | Hono app with route-level auth guards |
+| `packages/host/src/http/route-step.ts` | `RouteStep<T>`, the HTTP layer's one short-circuit shape: a step's value, or the `Response` that already answers the request; a handler returns the first step's response that is not ok |
+| `packages/host/src/http/run-authority-refused-response.ts` | The one rendering of `run-authority-refused{refusal}` on every HTTP surface (run start, `POST /runs/:runId/delegation`, the error handler): its status from CT-1's refusal table, its `{refusal}` details, and one server-side line, never a claim or token, for a refusal at 500 or above (IN-28) |
 | `packages/host/src/sync/sync-loop.ts` | Timer-driven git poll + registry rebuild |
 | `packages/host/src/lifecycle/startup.ts` | Boot sequence: Redis ping → clone → load |
 | `packages/host/src/lifecycle/signals.ts` | SIGTERM/SIGINT → drain → exit, over an injected `ProcessSignalPort`; only a binary entrypoint registers it with the real process (`realProcessSignalPort`), so `createHost` and tests never install a process-wide listener or exit |
@@ -317,6 +319,7 @@ The host is the **imperative shell** that wires the framework into a production 
 | `packages/host/src/hitl/run-store-job.ts` / `packages/host/src/hitl/adapters/{run-queue,run-store,run-executor}.ts` | BullMQ-over-Redis durable run queue, store, and resume worker |
 | `packages/host/src/hitl/identity.ts` | Resolves a Teams card clicker to the `TeamsApprover` it authorizes against; a run's own authority is the persisted Run Authority, never an identity projection |
 | `packages/host/src/hitl/decision.ts` | Pure approval decisions (AD-9): authorization, the one whole decision value (approver included) written by one conditional create, the attempt's outcome and its `hitl-decision` audit |
+| `packages/host/src/hitl/approval-display.ts` | Pure presentation of an approval's principals (FR-028): `approverDisplayOf` (an approver as the framework's `actor` shows it) and `describeActingPrincipal` (the principal a gated step acts as, on the review card). Kept apart from `decision.ts`, so wording and authorization policy change independently |
 | `packages/host/src/hitl/run-status.ts` | LC-2 run-status reducer: `queued`, `running`, `suspended`, `awaiting-reauthorization`, `reauthorized`, `completed`, `failed`; terminal states accept only a byte-equal rewrite |
 | `packages/host/src/hitl/adapters/webhook-notifier.ts` / `packages/host/src/hitl/adapters/bot/` | Teams approval transports — deep-link webhook and in-Teams Bot Framework cards |
 
@@ -328,8 +331,11 @@ The host is the **imperative shell** that wires the framework into a production 
 | `packages/host/src/domain/run-authority.ts` | Pure two-pass run-start planner (pass 1: every refusal that needs no signature check; pass 2: the delegated presentation's signature, claims and identity binding), the run's access and `routeRequirement`, the resume-slice drift check `checkAdmittedAuthority` (AD-12), and `planReauthorization` (AD-13) |
 | `packages/host/src/domain/bound-authority.ts` | `boundAuthorityOf`, the one constructor of the `BoundAuthority` brand (IN-6): admission, establishment, re-establishment and every run-record reader bind an authority to its own run id through it. A leaf below `run-authority.ts` and `delegated-custody.ts`, so neither import cycles |
 | `packages/host/src/domain/authority-legs.ts` | The identity topology: which legs are wired from their own keys (`planAuthorityLegs`, `mintLegsOf`, `delegationOf`, `brokeringOf`), and the delegated audience (`delegatedAudienceFor`, INV-5 owner) |
+| `packages/host/src/domain/delegated-scope.ts` | `parseDelegatedScope`, the only `DelegatedScope` builder: the grammar of `DELEGATED_SCOPE`, the one OAuth scope a delegated user token must carry (`scp`) |
+| `packages/host/src/domain/dynamics-org-host.ts` | `parseDynamicsOrgHost`, the only `DynamicsOrgHost` builder: `DYNAMICS_ORG_HOST` as a bare RFC 1123 host name, from which a `dynamics` capability's audience and Web API base (`https://<host>`) are built. Any other value is refused, never trimmed or repaired |
 | `packages/host/src/domain/delegated-custody.ts` | Pure custody rules: the LC-1 custody machine (`absent`, `held`, `revoked{refused}`), the delegation window (INV-8: the run deadline is fixed at establishment), the custody binding and its AAD, and the redeem protocol |
 | `packages/host/src/adapters/run-authority-wiring.ts` | `composeRunAuthorityWiring`: the one production composition of the identity subsystem, selecting HTTP or unwired adapters from one `mintLegsOf` and one `delegationOf` decision |
+| `packages/host/src/adapters/fetch-identity-transports.ts` | `fetchIdentityTransports`: the production identity transports composed when `HostDeps.identityTransports` is unset (the form-POST token endpoints, the Graph transport, Entra's signing keys). Each resolves on a settled HTTP response and rejects on a transport fault, which the adapters above map to `unreachable` |
 | `packages/host/src/adapters/run-authority-admission.ts` | `admitRunAuthority`: the HTTP boundary's admission (pass 1, the Entra signing-key check, pass 2), and the re-authorization verifier |
 | `packages/host/src/adapters/run-authority-lifecycle.ts` | The one owner of a run's authority from establishment to release: releases custody at every run ending (INV-4), calls `capabilityAuthority.forRun` once per brokered bracket (INV-6), and re-establishes delegation on re-authorization (INV-7) |
 | `packages/host/src/adapters/capability-authority.ts` | The mint path: the per-run broker `forRun` builds, routing by the run's access (`app` access cell, or the run's custody cell when `delegated`), the gate, and one audit record per decision |
@@ -340,7 +346,7 @@ The host is the **imperative shell** that wires the framework into a production 
 | `packages/host/src/adapters/run-custody-cell.ts` / `custody-cipher.ts` / `delegated-custody-store-redis.ts` | The run's redeem sequencer; AES-256-GCM sealing under `DELEGATED_CUSTODY_KEYS`; the Redis custody store (`put` is SET NX) and the fenced re-authorization commit |
 | `packages/host/src/adapters/graph-capability.ts` | The operation-narrowed MS Graph and Dynamics handles over the acquired credential; no token field is reachable |
 | `packages/host/src/adapters/run-spend-authority.ts` / `metered-llm.ts` | One run-scoped spend authority shared by every marked LLM client; thin client decorators delegate to it |
-| `packages/host/src/adapters/broker-audit.ts` | One audit record per mint, reuse and refusal: run, node, agent client, Entra identity, scope, authority mode and, for a user-origin run, the initiator. No credential material |
+| `packages/host/src/adapters/broker-audit.ts` | One audit record per mint, reuse and refusal: run, node, agent client, Entra identity, scope, authority mode and, for a user-origin run, the initiator. A failed acquisition's refusal names the fault's kind and, for an Entra rejection, the AADSTS code behind it (digits only). No credential material |
 
 | Term | Definition |
 |------|------------|

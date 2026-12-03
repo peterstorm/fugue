@@ -18,6 +18,7 @@
 
 import { err } from "@fuguejs/framework";
 import type {
+  AppAcquisitionFault,
   EntraAgentAuthority,
   EntraIdentityResolver,
   IdentityLegKey,
@@ -32,9 +33,19 @@ export type MintPath = {
   readonly identityOf: EntraIdentityResolver;
 };
 
+/**
+ * An unset identity-leg configuration: the one `unconfigured{why: "absent"}`
+ * fault, the same variant in every acquisition fault subset (app, delegated,
+ * establishment), so each caller's own fault type takes it unchanged.
+ */
+export type Absent = Extract<AppAcquisitionFault, { readonly kind: "unconfigured"; readonly why: "absent" }>;
+
+/** The one builder of the absent fault, naming the keys an operator must set. */
+export const absentOf = (keys: NonEmptyArray<IdentityLegKey>): Absent => ({ kind: "unconfigured", why: "absent", keys });
+
 /** The dark mint path over the dark legs' missing keys (the wiring passes the dark decision's `missing`). */
 export const createUnwiredMintPath = (missing: NonEmptyArray<IdentityLegKey>): MintPath => {
-  const absent = err({ kind: "unconfigured", why: "absent", keys: missing } as const);
+  const absent = err(absentOf(missing));
   return {
     mint: { mintFederationAssertion: async () => absent },
     entra: {

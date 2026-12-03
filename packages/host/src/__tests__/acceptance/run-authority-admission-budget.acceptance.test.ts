@@ -14,13 +14,10 @@
  */
 
 import { beforeAll, describe, expect, test } from "bun:test";
-import { proxyToWorker } from "../../supervisor/uds-proxy.js";
-import { createAuthMiddleware } from "../../http/middleware/auth.js";
-import { createRunDagHandler } from "../../http/handlers/run-dag.js";
-import { errorResponse } from "../../http/response.js";
 import { TEAM_A, acceptanceDag, createAcceptanceSigners, createAcceptanceWorld, identityDeploymentOf } from "./support/acceptance-world.js";
-import type { AcceptanceSigners, RunPathSeams, Submission } from "./support/acceptance-world.js";
+import type { AcceptanceSigners, Submission } from "./support/acceptance-world.js";
 import { TIMED_SAMPLES, WARM_UP_ITERATIONS, measureLatency } from "./support/latency-budget.js";
+import { loadRunPathSeams } from "./support/run-path-seams.js";
 
 const BUDGET_MS = 50;
 
@@ -29,12 +26,6 @@ const CALENDAR_READ = "msgraph:calendar.read";
 const hitlDelegatedDag = acceptanceDag("hitl-delegated-dag", TEAM_A, [
   { id: "read", requires: [CALENDAR_READ], humanReview: true },
 ]);
-
-/** The run path's production seams; the wiring module loads in the testcase, so while it is missing the testcase fails, not collection. */
-const runPathSeams = async (): Promise<RunPathSeams> => {
-  const { composeRunAuthorityWiring } = await import("../../adapters/run-authority-wiring.js");
-  return { proxyToWorker, createAuthMiddleware, createRunDagHandler, errorResponse, composeRunAuthorityWiring };
-};
 
 let signers: AcceptanceSigners;
 
@@ -47,7 +38,7 @@ describe("CT-1 run-start validation budget", () => {
     "AS-036: run-start validation ≤ 50 ms p95 through proxyToWorker",
     async () => {
       const world = await createAcceptanceWorld({
-        seams: await runPathSeams(),
+        seams: await loadRunPathSeams(),
         signers,
         dags: { hitlDelegated: hitlDelegatedDag },
         catalog: { [CALENDAR_READ]: { authority: "delegated", resource: "graph" } },

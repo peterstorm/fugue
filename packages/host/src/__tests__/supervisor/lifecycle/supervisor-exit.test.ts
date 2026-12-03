@@ -12,6 +12,7 @@ import {
   decodeWaitStatus,
   exitCodeOf,
   resolveSupervisorExit,
+  supervisorExitCode,
   type ChildTermination,
   type OwnerWaitOutcome,
 } from "../../../supervisor/lifecycle/supervisor-exit.js";
@@ -108,31 +109,35 @@ describe("resolveSupervisorExit (pure — who collected the supervisor?)", () =>
   });
 
   test("ECHILD for a pid the reaper recorded: already reaped by PID 1 — the recorded status is the exit", () => {
-    expect(resolveSupervisorExit({ kind: "already-reaped" }, reapedExit7)).toEqual({
-      kind: "collected-by-reaper",
-      exitCode: 7,
-      termination: reapedExit7,
-    });
-    expect(resolveSupervisorExit({ kind: "already-reaped" }, { kind: "signaled", signal: 15 }).exitCode).toBe(143);
+    const exit = resolveSupervisorExit({ kind: "already-reaped" }, reapedExit7);
+    expect(exit).toEqual({ kind: "collected-by-reaper", termination: reapedExit7, ownerWait: { kind: "already-reaped" } });
+    expect(supervisorExitCode(exit)).toBe(7);
+    expect(supervisorExitCode(resolveSupervisorExit({ kind: "already-reaped" }, { kind: "signaled", signal: 15 }))).toBe(143);
   });
 
   test("ECHILD for a pid the reaper did NOT record: unaccounted — an abnormal exit, never a throw", () => {
-    expect(resolveSupervisorExit({ kind: "already-reaped" }, undefined)).toEqual({
-      kind: "unaccounted",
-      exitCode: ABNORMAL_SUPERVISOR_EXIT,
-      cause: { kind: "echild-without-reap-record" },
-    });
+    const exit = resolveSupervisorExit({ kind: "already-reaped" }, undefined);
+    expect(exit).toEqual({ kind: "unaccounted", cause: { kind: "echild-without-reap-record" } });
+    expect(supervisorExitCode(exit)).toBe(ABNORMAL_SUPERVISOR_EXIT);
   });
 
-  test("a non-ECHILD wait failure is unaccounted with its diagnostic, whatever the record says", () => {
-    expect(resolveSupervisorExit({ kind: "wait-failed", diagnostic: "EINVAL" }, reapedExit7)).toEqual({
-      kind: "unaccounted",
-      exitCode: ABNORMAL_SUPERVISOR_EXIT,
-      cause: { kind: "wait-failed", diagnostic: "EINVAL" },
+  test("a non-ECHILD wait failure with a reap record: the recorded status wins, the wait error rides beside it", () => {
+    const exit = resolveSupervisorExit({ kind: "wait-failed", diagnostic: "EINVAL" }, reapedExit7);
+    expect(exit).toEqual({
+      kind: "collected-by-reaper",
+      termination: reapedExit7,
+      ownerWait: { kind: "wait-failed", diagnostic: "EINVAL" },
     });
+    expect(supervisorExitCode(exit)).toBe(7);
   });
 
-  test("totality: for ANY owner outcome and reap record, the exit code is the owner's, the recorded one, or abnormal", () => {
+  test("a non-ECHILD wait failure with no reap record is unaccounted with its diagnostic", () => {
+    const exit = resolveSupervisorExit({ kind: "wait-failed", diagnostic: "EINVAL" }, undefined);
+    expect(exit).toEqual({ kind: "unaccounted", cause: { kind: "wait-failed", diagnostic: "EINVAL" } });
+    expect(supervisorExitCode(exit)).toBe(ABNORMAL_SUPERVISOR_EXIT);
+  });
+
+  test("precedence: for ANY owner outcome and reap record, the code is the owner's resolved one, else the recorded one, else abnormal", () => {
     const outcomeArb: fc.Arbitrary<OwnerWaitOutcome> = fc.oneof(
       fc.record({ kind: fc.constant("resolved" as const), exitCode: fc.option(exitCodeArb, { nil: null }) }),
       fc.constant({ kind: "already-reaped" as const }),
@@ -144,13 +149,11 @@ describe("resolveSupervisorExit (pure — who collected the supervisor?)", () =>
     );
     fc.assert(
       fc.property(outcomeArb, reapedArb, (outcome, reaped) => {
-        const { exitCode } = resolveSupervisorExit(outcome, reaped);
-        const allowed = [
-          ABNORMAL_SUPERVISOR_EXIT,
-          ...(outcome.kind === "resolved" ? [outcome.exitCode] : []),
-          ...(reaped === undefined ? [] : [exitCodeOf(reaped)]),
-        ];
-        expect(allowed).toContain(exitCode);
+        // A reap record wins over ANY rejection of the owner's wait; only a
+        // resolved owner wait outranks it (the reaper cannot have collected then).
+        const expected =
+          outcome.kind === "resolved" ? outcome.exitCode : reaped === undefined ? ABNORMAL_SUPERVISOR_EXIT : exitCodeOf(reaped);
+        expect(supervisorExitCode(resolveSupervisorExit(outcome, reaped))).toBe(expected);
       }),
     );
   });

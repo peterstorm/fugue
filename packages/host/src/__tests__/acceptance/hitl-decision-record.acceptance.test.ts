@@ -85,8 +85,8 @@ import type { AuditCall, IdentityDeployment, InMemoryRedis } from "./support/ide
 import { approvalChannelShapes, refusalSchema, storedDecisionSchema } from "./support/hitl-wire-schemas.js";
 import type { ApprovalRecord, HumanActionKind, StoredDecision } from "./support/hitl-wire-schemas.js";
 import {
+  ACCEPTANCE_INITIATOR,
   AGENT_CLIENT,
-  ENTRA_TENANT,
   TEAM_A,
   TENANT_ID,
   USER_OID,
@@ -149,8 +149,6 @@ const HITL_ENV: Readonly<Record<string, string>> = {
 
 // ── The acting principal each run kind must show (CT-1's ExecutesAs) ────────
 
-const INITIATOR = { realmSub: USER_SUB, entra: { oid: USER_OID, tid: ENTRA_TENANT } };
-
 type RunKind = "app" | "delegated";
 
 const EXECUTES_AS: Readonly<Record<RunKind, unknown>> = {
@@ -159,7 +157,7 @@ const EXECUTES_AS: Readonly<Record<RunKind, unknown>> = {
     kind: "delegating",
     agent: AGENT_CLIENT,
     asAgent: [MAIL_SEND],
-    onBehalfOf: { initiator: INITIATOR, capabilities: [SITES_READ] },
+    onBehalfOf: { initiator: ACCEPTANCE_INITIATOR, capabilities: [SITES_READ] },
   },
 };
 
@@ -572,7 +570,7 @@ const expectAuditAgrees = (accepted: HitlDecisionAudit, decision: StoredDecision
   if (decision.channel === "teams") {
     expect(teamsActivityIdOf(accepted)).toBe(decision.teamsActivityId);
   }
-  expect(accepted.initiator).toEqual(INITIATOR);
+  expect(accepted.initiator).toEqual(ACCEPTANCE_INITIATOR);
   expect(accepted.executesAs).toEqual(EXECUTES_AS[kind]);
   expectNoApproverIn(accepted.executesAs);
 };
@@ -602,7 +600,7 @@ const SEQUENCE_OUTCOMES: readonly AttemptOutcome[] = ["unauthorized", "accepted"
 
 const expectOneDecisionAcrossAttempts = (world: World, runId: string, stored: StoredDecision): void => {
   expect(decisionsEverStored(world, runId)).toEqual([stored]);
-  expect(decisionAudits(world).map((a) => a.record.outcome)).toEqual([...SEQUENCE_OUTCOMES]);
+  expect<typeof SEQUENCE_OUTCOMES>(decisionAudits(world).map((a) => a.record.outcome)).toEqual(SEQUENCE_OUTCOMES);
 };
 
 /** Deliver any held wakeups, let the executor consume the decision, then check both authoritative records and the audit. */
@@ -777,6 +775,14 @@ const teamsRacer = (approver: TeamsUser, activityId: string): Racer => ({
   status: { accepted: 200, "not-pending": 200 },
 });
 
+/**
+ * Whether an attempt (an audit record) is this racer's: the same channel and
+ * an equal approver, compared structurally (key order is no part of an
+ * ApproverRef), never through a serialization.
+ */
+const sameApprover = (racer: Racer, attempt: { readonly channel: string; readonly approver: unknown }): boolean =>
+  attempt.channel === racer.channel && Bun.deepEquals(attempt.approver, racer.approver, true);
+
 const RACES: readonly { readonly name: string; readonly racers: readonly [Racer, Racer] }[] = [
   { name: "two realm users over HTTP", racers: [httpRacer(APPROVER), httpRacer(SECOND_APPROVER)] },
   { name: "a realm user over HTTP and a Teams user from the card", racers: [httpRacer(APPROVER), teamsRacer(TEAMS_APPROVER, "activity-race")] },
@@ -811,13 +817,13 @@ describe("CT-5 concurrent approvals", () => {
         expect(accepted.decisionChangesBefore).toBe(changesBefore + 1);
 
         // The decision is the accepted racer's, and each racer was answered as its outcome says.
-        const winner = race.racers.find((racer) => racer.channel === accepted.record.channel && JSON.stringify(racer.approver) === JSON.stringify(accepted.record.approver));
+        const winner = race.racers.find((racer) => sameApprover(racer, accepted.record));
         if (winner === undefined) throw new Error(`the accepted record names no racer: ${JSON.stringify(accepted.record)}`);
         expect(decision.channel).toBe(winner.channel);
         expect(decision.approver).toEqual(winner.approver);
         race.racers.forEach((racer, i) => {
           const outcome = racer === winner ? "accepted" : "not-pending";
-          const audited = emitted.find((e) => e.record.channel === racer.channel && JSON.stringify(e.record.approver) === JSON.stringify(racer.approver));
+          const audited = emitted.find((e) => sameApprover(racer, e.record));
           expect(audited?.record.outcome).toBe(outcome);
           expect(replies[i]?.status).toBe(racer.status[outcome]);
         });

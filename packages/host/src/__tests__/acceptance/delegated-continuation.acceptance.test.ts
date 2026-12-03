@@ -53,9 +53,14 @@
  *   an approver canAccessDag refuses                  | 403, nothing recorded
  *   custody past its expiry                           | the ciphertext is gone (its TTL never outlives the binding)
  *
- * Laws (testcases below): custody is written once and never rotated; release
- * is total over every run ending; no credential material on any surface, and
- * custody at rest is ciphertext only, opening under its own binding alone.
+ * Laws (testcases below): custody is written once and never rotated; no
+ * credential material on any surface, and custody at rest is ciphertext
+ * only, opening under its own binding alone. Release is total over every run
+ * ending through the teardown testcases here (one per ending a world can
+ * reach); the pure tables live beside their functions:
+ * domain/__tests__/custody-release.property.test.ts (releaseCauseOf over
+ * every RunBracketEnding) and domain/__tests__/delegated-custody.property.test.ts
+ * (LC-1's transitions, refuse from held alone).
  *
  * What these tests decide about shapes (the implementation's freedom ends here):
  * - Custody lives at `fugue:<tenant>:authority:custody:<runId>` as
@@ -78,23 +83,22 @@ import { decodeJwt } from "jose";
 import { z } from "zod";
 import { DAG_INPUT, defineDag, nodeId as makeNodeId } from "@fuguejs/framework";
 import type { RegisteredDag } from "../../domain/registry.js";
-import type { CustodyReleaseCause, CustodyState, RunBracketEnding } from "../../domain/delegated-custody-contract.js";
-import { epochMsOf } from "../../domain/duration.js";
+import { toJson } from "@fuguejs/framework";
+import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import {
+  ACCEPTANCE_INITIATOR,
   AGENT_CLIENT,
   AGENT_ENTRA_ID,
-  ENTRA_TENANT,
   GRAPH_DEFAULT_SCOPE,
   TENANT_ID,
   USER_OID,
-  USER_SUB,
   identityDeploymentOf,
 } from "./support/acceptance-world.js";
-import { createCapturingAuditSink, stringClaim } from "./support/identity-fakes.js";
-import type { CapturingAuditSink, ClockControl, IssuedToken, JwtClaims } from "./support/identity-fakes.js";
+import { createCapturingAuditSink, createInMemoryRedis, observeRedis, oneShotFault, stringClaim } from "./support/identity-fakes.js";
+import type { CapturingAuditSink, ClockControl, InMemoryRedis, IssuedToken, JwtClaims } from "./support/identity-fakes.js";
 import { assertCustodyCiphertextOnly, assertNoCredentialMaterial, capturedSurfaces } from "./support/credential-sentinel.js";
 import type { CustodyOpenCheck } from "./support/credential-sentinel.js";
-import { transplantOpenCheck } from "./support/custody-transplant-probe.js";
+import { probeOutcomeOfRunView, transplantOpenCheck } from "./support/custody-transplant-probe.js";
 import { refusalSchema } from "./support/hitl-wire-schemas.js";
 import {
   APPROVER,
@@ -112,9 +116,11 @@ import {
   awaitStatus,
   buildHitlWorld,
   capabilityNode,
+  checkpointKeyOf,
   createNodeObservation,
   custodyAtRest,
   custodyKeyOf,
+  decodeStored,
   eventually,
   gatedWaveDag,
   isRecord,
@@ -247,20 +253,47 @@ type World = Omit<HitlWorld, "clickInTeams"> &
     readonly submit: (dag: DagKey) => Promise<Exchange>;
     /** Click `decision` on the review card the Bot Framework renderer delivered for `runId`. */
     readonly clickInTeams: (runId: string, from: TeamsUser, decision: "approve" | "reject", activityId: string) => Promise<BotReply>;
+    /** Arm one fault: the next HITL run record creation finds Redis unavailable at its first write, so nothing of the run is stored. */
+    readonly failNextRunCreation: () => void;
+    /** The Redis methods called on custody keys, in order. */
+    readonly custodyCalls: () => readonly string[];
   };
 
 type WorldOptions = { readonly env?: Readonly<Record<string, string>> };
+
+const CHECKPOINT_KEYSPACE = `${HITL_KEYSPACE}ckpt:`;
+
+/**
+ * The in-memory Redis behind one armed fault: the next create-once write of a
+ * checkpoint key (a run record creation's first write) answers
+ * redis-unavailable without reaching the store; every other call is the store's.
+ * Every call on a custody key is recorded by method.
+ */
+const faultableRunCreation = (storage: InMemoryRedis) => {
+  const fault = oneShotFault<"run-creation">();
+  const custodyCalls: string[] = [];
+  const redis = observeRedis(storage.redis, async (call, proceed) => {
+    if (call.args.some((arg) => typeof arg === "string" && arg.startsWith(CUSTODY_KEYSPACE))) custodyCalls.push(call.method);    const creating = call.method === "setNx" && typeof call.args[0] === "string" && call.args[0].startsWith(CHECKPOINT_KEYSPACE);
+    if (creating && fault.fire(() => true) !== undefined) return { ok: false, error: { kind: "redis-unavailable", operation: "setNx" } };
+    return proceed();
+  });
+  return { redis, failNextRunCreation: () => fault.arm("run-creation"), custodyCalls: (): readonly string[] => [...custodyCalls] };
+};
 
 const buildWorld = async (options: WorldOptions = {}): Promise<World> => {
   const observe = createNodeObservation();
   const dags = acceptanceDags(observe);
   const audit = createCapturingAuditSink();
+  const storage = createInMemoryRedis();
+  const { redis, failNextRunCreation, custodyCalls } = faultableRunCreation(storage);
   const world = await buildHitlWorld(scope, {
     dags: Object.values(dags),
     catalog: GRAPH_CATALOG,
     deployment: identityDeploymentOf({ mappedDags: Object.values(dags).map((d) => d.id) }),
     env: { ...HITL_ENV, ...options.env },
     audit: audit.sink,
+    storage,
+    redis,
     syncPath: "composed",
     runIdPrefix: "ct3-run",
   });
@@ -276,6 +309,8 @@ const buildWorld = async (options: WorldOptions = {}): Promise<World> => {
     start: async (dag) => startedRunId(await submit(dag)),
     submit,
     clickInTeams: async (runId, from, decision, activityId) => world.clickInTeams(actionOnCard(world, runId, decision), from, activityId),
+    failNextRunCreation,
+    custodyCalls,
   };
 };
 
@@ -333,7 +368,7 @@ describe("CT-3 app runs", () => {
       const runId = await world.start("hitlApp");
       await awaitReview(world, runId);
       // Every inbound token the run was started with has expired.
-      c.advance(3_601_000);
+      c.advance(durationOfMs(3_601_000));
       const approved = await world.approve(runId, APPROVER);
       expect(approved.status).toBe(200);
       await awaitStatus(world, runId, "completed");
@@ -343,7 +378,7 @@ describe("CT-3 app runs", () => {
       expect(onBehalfOfExchanges(world)).toHaveLength(0);
       const authority = recordedAuthority(world, runId);
       expect(authority.kind).toBe("user-app");
-      expect(authority.initiator).toEqual({ realmSub: USER_SUB, entra: { oid: USER_OID, tid: ENTRA_TENANT } });
+      expect(authority.initiator).toEqual(ACCEPTANCE_INITIATOR);
       // The resumed mint's audit names the initiator from the record, not the approver.
       const sendAudits = auditPayloads(world).filter((p) => p.runId === runId && p.nodeId === "send");
       expect(sendAudits.length).toBeGreaterThan(0);
@@ -362,7 +397,7 @@ describe("CT-3 app runs", () => {
       const world = await buildWorld();
       const runId = await world.start("hitlApp");
       await awaitReview(world, runId);
-      c.advance(7_200_000);
+      c.advance(durationOfMs(7_200_000));
       const clicked = await world.clickInTeams(runId, TEAMS_APPROVER, "approve", "activity-app-1");
       expect(clicked.status).toBe(200);
       await awaitStatus(world, runId, "completed");
@@ -379,7 +414,7 @@ describe("CT-3 app runs", () => {
       const { clock: c } = controlClock();
       const world = await buildWorld();
       world.hooks.set("later", async () => {
-        c.advance(3_601_000);
+        c.advance(durationOfMs(3_601_000));
       });
       const res = await world.submit("syncApp");
       expect(res.status).toBe(200);
@@ -430,7 +465,7 @@ describe("CT-3 delegated runs", () => {
       expect(delegation?.custodyExpiresAtMs).toBe(t0 + CUSTODY_DEFAULT_MAX_SEC * 1000);
       expect(delegation?.runDeadlineMs).toBe(t0 + CUSTODY_DEFAULT_MAX_SEC * 1000);
       const ttl = world.storage.ttlSecOf(custodyKeyOf(runId));
-      expect(ttl).toBe(custodyTtlSecOf(epochMsOf(t0 + CUSTODY_DEFAULT_MAX_SEC * 1000), epochMsOf(t0)));
+      expect(ttl).toBe(custodyTtlSecOf(epochMsOf(t0 + CUSTODY_DEFAULT_MAX_SEC * 1000), t0));
       expect(ttl).toBe(CUSTODY_DEFAULT_MAX_SEC);
     },
     TEST_TIMEOUT_MS,
@@ -447,7 +482,7 @@ describe("CT-3 delegated runs", () => {
       expect(stored).toHaveLength(1);
       const before = custodyAtRest(world, runId);
       const readsBefore = siteReads(world).length;
-      c.set(t0 + (CUSTODY_DEFAULT_MAX_SEC - 1) * 1000);
+      c.set(addDuration(t0, durationOfSeconds(CUSTODY_DEFAULT_MAX_SEC - 1)));
       const approved = await world.approve(runId, APPROVER);
       expect(approved.status).toBe(200);
       await awaitStatus(world, runId, "completed");
@@ -475,7 +510,7 @@ describe("CT-3 delegated runs", () => {
       const runId = await world.start("hitlDelegated");
       await awaitReview(world, runId);
       expect(world.storage.ttlSecOf(custodyKeyOf(runId))).toBe(3600);
-      c.set(t0 + 3_601_000);
+      c.set(addDuration(t0, durationOfMs(3_601_000)));
       expect(custodyAtRest(world, runId)).toHaveLength(0);
     },
     TEST_TIMEOUT_MS,
@@ -592,7 +627,7 @@ describe("CT-3 sync delegated refusals", () => {
     {
       reason: "custody-expired",
       env: { DELEGATED_CUSTODY_MAX_SEC: String(CUSTODY_MAX_SEC) },
-      lever: (clock) => ({ cause: "custody-expired", clock, custodyMaxSec: CUSTODY_MAX_SEC }),
+      lever: (clock) => ({ cause: "custody-expired", clock }),
       pulled: "at-first",
     },
   ];
@@ -633,6 +668,9 @@ describe("CT-3 sync delegated refusals", () => {
 });
 
 // ── Teardown: no delegated credential outlives its run ───────────────────────
+
+/** The stored checkpoint envelope (CT-5's `{checkpoint, approvals}`), its approvals kept whole for a rewrite. */
+const storedEnvelopeSchema = z.strictObject({ checkpoint: z.string(), approvals: z.array(z.unknown()) });
 
 /** FR-023: nothing under the run's custody key, and nothing in the custody keyspace at all. */
 const expectNoCredentialRetrievable = (world: World, runId: string): void => {
@@ -700,6 +738,53 @@ describe("CT-3 teardown", () => {
       expectNoCredentialRetrievable(world, runId);
       // An evicted run is never resumed: no redeem after the gate.
       expect(refreshRequests(world)).toHaveLength(redeemsAtGate);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "FR-023: a delegated HITL run whose checkpoint is corrupt at its resume wake settles failed and leaves no delegated credential retrievable",
+    async () => {
+      const world = await buildWorld();
+      const runId = await world.start("hitlDelegated");
+      await awaitReview(world, runId);
+      const redeemsAtGate = refreshRequests(world).length;
+      world.queue.hold();
+      expect((await world.approve(runId, APPROVER)).status).toBe(200);
+      // Tear the stored checkpoint the resume would load, keeping its envelope (and the approval) well-formed.
+      const key = checkpointKeyOf(runId);
+      const stored = world.storage.entries(key).find((e) => e.key === key);
+      const ttlSec = world.storage.ttlSecOf(key);
+      if (stored === undefined || ttlSec === undefined) throw new Error(`no expiring checkpoint stored for ${runId}`);
+      const envelope = parseOrFail(storedEnvelopeSchema, decodeStored(stored.value), "the stored checkpoint envelope");
+      unwrap(await world.storage.redis.set(key, toJson({ ...envelope, checkpoint: "}{ torn" }), { expiresInSec: ttlSec }), "checkpoint tear");
+      expect(custodyAtRest(world, runId)).toHaveLength(1);
+      await world.queue.release();
+      await awaitStatus(world, runId, "failed");
+      await eventually(`the corrupt run ${runId}'s custody is released`, () => custodyAtRest(world, runId).length === 0);
+      expectNoCredentialRetrievable(world, runId);
+      // A corrupt checkpoint is never resumed: no redeem after the gate.
+      expect(refreshRequests(world)).toHaveLength(redeemsAtGate);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "FR-023: a delegated HITL run whose record cannot be persisted is refused and leaves no delegated credential retrievable",
+    async () => {
+      const world = await buildWorld();
+      const hitlBefore = world.storage.entries(HITL_KEYSPACE);
+      world.failNextRunCreation();
+      const res = await world.submit("hitlDelegated");
+      expect(res.status).toBeGreaterThanOrEqual(500);
+      parseOrFail(refusalSchema, res.json, "the persist failure");
+      // Establishment ran (the one OBO exchange) and wrote custody; the abandoned persist then released it.
+      expect(onBehalfOfExchanges(world)).toHaveLength(1);
+      expect(world.custodyCalls().filter((method) => method.startsWith("set"))).not.toHaveLength(0);
+      expect(world.storage.entries(HITL_KEYSPACE)).toEqual(hitlBefore);
+      expect(world.storage.entries(CUSTODY_KEYSPACE)).toHaveLength(0);
+      // No run exists to resume, so nothing redeems the custody credential.
+      expect(refreshRequests(world)).toHaveLength(0);
     },
     TEST_TIMEOUT_MS,
   );
@@ -773,7 +858,7 @@ const custodyOpensIn = (world: World, ownRunId: string, establishedBytes: string
             await eventually(`the probe run ${probe} settles`, async () =>
               ["completed", "failed", "awaiting-reauthorization"].includes(await statusOf(world, probe)),
             );
-            return (await statusOf(world, probe)) === "completed";
+            return probeOutcomeOfRunView((await world.getRun(probe)).json);
           },
         });
       },
@@ -861,39 +946,4 @@ describe("CT-3 laws", () => {
     },
     TEST_TIMEOUT_MS,
   );
-
-  test("FR-017: LC-1 — refuse is declared from held alone (held → revoked{refused}); from absent or revoked it is undeclared", async () => {
-    const { transitionCustody } = await import("../../domain/delegated-custody.js");
-    const states: readonly CustodyState[] = [
-      { kind: "absent" },
-      { kind: "held", sealed: { kid: "k1", iv: "aXY", ciphertext: "Y2lwaGVy" } },
-      { kind: "revoked", reason: "refused" },
-    ];
-    for (const state of states) {
-      const refused = transitionCustody(state, { kind: "refuse" });
-      if (state.kind === "held") expect(refused).toEqual({ ok: true, value: { kind: "revoked", reason: "refused" } });
-      else expect(refused).toEqual({ ok: false, error: { kind: "undeclared", from: state.kind, event: "refuse" } });
-    }
-  });
-
-  test("FR-023: release is total — every run ending the lifecycle owner observes yields exactly one release cause", async () => {
-    const { releaseCauseOf } = await import("../../domain/custody-release.js");
-    // Every ending the owner observes, paired with the one cause it must yield.
-    const table: readonly (readonly [RunBracketEnding, CustodyReleaseCause])[] = [
-      [{ kind: "sync-settled", ending: { outcome: "completed" } }, { kind: "sync-ended", outcome: "completed" }],
-      [{ kind: "sync-settled", ending: { outcome: "failed" } }, { kind: "sync-ended", outcome: "failed" }],
-      [{ kind: "sync-settled", ending: { outcome: "aborted" } }, { kind: "sync-ended", outcome: "aborted" }],
-      [{ kind: "sync-rejected" }, { kind: "sync-ended", outcome: "failed" }],
-      [{ kind: "hitl-ended", ending: { outcome: "completed" } }, { kind: "hitl-ended", outcome: "completed" }],
-      [{ kind: "hitl-ended", ending: { outcome: "failed" } }, { kind: "hitl-ended", outcome: "failed" }],
-      [{ kind: "hitl-ended", ending: { outcome: "corrupt-checkpoint" } }, { kind: "hitl-ended", outcome: "corrupt-checkpoint" }],
-      [{ kind: "hitl-ended", ending: { outcome: "record-evicted" } }, { kind: "hitl-ended", outcome: "record-evicted" }],
-      [{ kind: "hitl-ended", ending: { outcome: "processing-abandoned" } }, { kind: "hitl-ended", outcome: "processing-abandoned" }],
-      [{ kind: "abandoned", path: "sync", step: "establish" }, { kind: "establishment-abandoned", path: "sync", step: "establish" }],
-      [{ kind: "abandoned", path: "hitl", step: "establish" }, { kind: "establishment-abandoned", path: "hitl", step: "establish" }],
-      [{ kind: "abandoned", path: "hitl", step: "persist" }, { kind: "establishment-abandoned", path: "hitl", step: "persist" }],
-    ];
-    const observed = table.map(([ending]) => [ending, releaseCauseOf(ending)] as const);
-    expect(observed).toEqual([...table]);
-  });
 });

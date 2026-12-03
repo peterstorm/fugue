@@ -12,7 +12,6 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import * as fc from "fast-check";
 import { err, nodeId, ok, type Result } from "@fuguejs/framework";
 import {
   BUILT_IN_BROKERED_NAMESPACES,
@@ -31,12 +30,12 @@ import {
   type CapabilityDefinitionInput,
   type CapabilityName,
   type CapabilityNameMalformed,
-  type AssignedScopes,
   type CatalogFault,
   type ScopeAssignment,
 } from "../capability-catalog.js";
 import type { AgentClientId } from "../auth.js";
-import { parsedCatalog } from "./fixtures.js";
+import { agentClientIdOf, parsedCatalog } from "./fixtures.js";
+import { assignedScopesOf as assignedOf } from "./fixtures/capabilities.js";
 import { formatHostError, httpStatusFor, type HostError } from "../host-error.js";
 import type { CapabilityCatalog } from "../run-authority-contract.js";
 
@@ -253,10 +252,8 @@ describe("parseCapabilityCatalog", () => {
 
 // ── parseCapabilityName: the key grammar's one owner ─────────────────────────
 
-/** Characters around every edge of the grammar: both cases, digits, each separator, whitespace and an invisible one. */
-const NAME_ALPHABET = ["a", "z", "Q", "0", "9", ":", ".", "_", "-", " ", cp(0x200b), "é"];
-const nameLike = fc.oneof(fc.string({ unit: fc.constantFrom(...NAME_ALPHABET), maxLength: 12 }), fc.string());
-
+// The catalog's key check agreeing with parseCapabilityName over every string
+// is the property in capability-catalog.property.test.ts; these pin examples.
 describe("parseCapabilityName", () => {
   it("returns a well-formed name unchanged", () => {
     for (const raw of ["msgraph:mail.send", "freshness:recordWrite", "crm:accounts-v2.read", "a1-b:x_y", "a:0", "dynamics:Read"]) {
@@ -289,39 +286,16 @@ describe("parseCapabilityName", () => {
       expect(parseCapabilityName(raw)).toEqual(err({ kind: "capability-name-malformed", raw }));
     }
   });
-
-  it("the catalog refuses a key scope-malformed exactly when parseCapabilityName refuses it", () => {
-    fc.assert(
-      fc.property(nameLike, (raw) => {
-        const result = parseCapabilityCatalog(Object.fromEntries([[raw, { authority: "app", resource: "graph" }]]));
-        const malformed = !result.ok && result.error.some((fault) => fault.kind === "scope-malformed");
-        expect(malformed).toBe(!parseCapabilityName(raw).ok);
-        if (result.ok) expect([...result.value.keys()]).toEqual([raw]);
-      }),
-    );
-  });
 });
 
 // ── uncataloguedAssignmentsOf: catalog membership of assigned scopes ─────────
 
+// The rule over generated assignments is the property in
+// capability-catalog.property.test.ts; these pin its types and examples.
 describe("uncataloguedAssignmentsOf", () => {
-  const AGENT_A = "agent-a" as AgentClientId;
-  const POOL = ["msgraph:mail.send", "msgraph:sites.read", "msgraph:calendar.read", "crm:contacts.read", "dynamics:accounts.read"] as const;
+  const AGENT_A = agentClientIdOf("agent-a");
   const catalogOf = (names: readonly string[]): CapabilityCatalog =>
     parsedCatalog(Object.fromEntries(names.map((name) => [name, { authority: "app", resource: "graph" }])));
-
-  /** AGENT_CLIENT_SCOPES as the host config hands it over: every key an agent client id, every name through parseCapabilityName. */
-  const assignedOf = (raw: Readonly<Record<string, readonly string[]>>): AssignedScopes =>
-    Object.fromEntries(
-      Object.entries(raw).map(([agent, names]) => [
-        agent as AgentClientId,
-        names.map((name) => {
-          const scope = parseCapabilityName(name);
-          if (!scope.ok) throw new Error(`fixture scope malformed: ${name}`);
-          return scope.value;
-        }),
-      ]),
-    );
 
   it("takes and names only parsed capability names: a raw string is no assignment", () => {
     const named: readonly ScopeAssignment[] = uncataloguedAssignmentsOf(assignedOf({ "agent-a": ["crm:contacts.read"] }), catalogOf([]));
@@ -353,24 +327,6 @@ describe("uncataloguedAssignmentsOf", () => {
       { agent: "agent-c", scope: "dynamics:accounts.read" },
     ]);
     expect(uncataloguedAssignmentsOf({}, catalogOf([]))).toEqual([]);
-  });
-
-  it("is exactly the assigned (agent, scope) pairs the catalog lacks, in assignment order", () => {
-    fc.assert(
-      fc.property(
-        fc.subarray([...POOL]),
-        fc.dictionary(fc.constantFrom("agent-a", "agent-b", "agent-c"), fc.subarray([...POOL])),
-        (catalogued, raw) => {
-          const expected = Object.entries(raw).flatMap(([agent, scopes]) =>
-            scopes.filter((scope) => !catalogued.includes(scope)).map((scope) => ({ agent, scope })),
-          );
-          const assigned = assignedOf(raw);
-          expect<unknown>(uncataloguedAssignmentsOf(assigned, catalogOf(catalogued))).toEqual(expected);
-          // A catalog defining every assigned scope leaves nothing to name.
-          expect(uncataloguedAssignmentsOf(assigned, catalogOf([...POOL]))).toEqual([]);
-        },
-      ),
-    );
   });
 });
 

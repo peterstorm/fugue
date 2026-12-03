@@ -39,7 +39,6 @@ import {
   DAG_INPUT,
   createFetchNode,
   createTransformNode,
-  dagId as makeDagId,
   defineDag,
   err,
   gitSha,
@@ -49,7 +48,7 @@ import {
   tryFromJson,
   withHumanReview,
 } from "@fuguejs/framework";
-import type { Capability, FrameworkError, QueueBackend, Result, WorkerHandle } from "@fuguejs/framework";
+import type { FrameworkError, QueueBackend, Result, WorkerHandle } from "@fuguejs/framework";
 import type { HttpPostResponse } from "../../../adapters/fetch-http-post.js";
 import type { GraphRequest, GraphResponse } from "../../../adapters/graph-capability.js";
 import { composeRunAuthorityWiring } from "../../../adapters/run-authority-wiring.js";
@@ -67,6 +66,7 @@ import { createRedisConversationStore } from "../../../hitl/adapters/bot/convers
 import { REVIEW_VERB } from "../../../hitl/adapters/bot/card.js";
 import { createWebhookNotifier } from "../../../hitl/adapters/webhook-notifier.js";
 import type { HumanReviewNotifierPort } from "../../../hitl/ports.js";
+import type { RunNotification } from "../../../hitl/types.js";
 import type { HitlRunService } from "../../../hitl/service.js";
 import { parseCapabilityCatalog } from "../../../domain/capability-catalog.js";
 import { freeze } from "../../../domain/registry.js";
@@ -77,9 +77,10 @@ import type { ConcurrencyState } from "../../../domain/concurrency.js";
 import { parseHostConfig } from "../../../domain/config.js";
 import type { HostConfig } from "../../../domain/config.js";
 import { createRedisTokenStore } from "../../../adapters/token-store.js";
-import { epochMsOf } from "../../../domain/duration.js";
+import { durationOfSeconds, epochMsOf } from "../../../domain/duration.js";
+import { custodySecondsOf } from "../../../domain/delegated-custody.js";
 import type { HitlRedisPort, LogPort, RedisPort, SharedInfra } from "../../../ports.js";
-import type { CapabilityCatalog, IdentityTransports } from "../../../domain/run-authority-contract.js";
+import type { CapabilityCatalog, EpochMs, IdentityTransports } from "../../../domain/run-authority-contract.js";
 import type { RunContinuityWiring } from "../../../domain/delegated-custody-contract.js";
 import {
   createCapturingLogger,
@@ -128,7 +129,9 @@ import {
   createAcceptanceSigners,
   createForwarder,
   custodyKeyOf,
+  declaredCapabilities,
   realmJwtDeps,
+  registeredDagOf,
   signEntraUserToken,
   signRealmUserToken,
   workerHarness,
@@ -136,7 +139,7 @@ import {
 import type { AcceptanceSigners, EntraUserTokenKind, HttpExchange, RealmUserClaims, RealmUserTokenKind } from "./acceptance-world.js";
 
 export { isRecord, parseOrFail, unwrap } from "./parse.js";
-export { CUSTODY_KEYSPACE, GRAPH_CATALOG, MAIL_SEND, SITES_READ, custodyKeyOf, onBehalfOfExchanges, refreshRequests } from "./acceptance-world.js";
+export { CUSTODY_KEYSPACE, GRAPH_CATALOG, MAIL_SEND, SITES_READ, custodyKeyOf, declaredCapabilities, onBehalfOfExchanges, refreshRequests } from "./acceptance-world.js";
 export { issuedOfKind } from "./identity-fakes.js";
 
 // ── The deployment's edges ───────────────────────────────────────────────────
@@ -215,20 +218,65 @@ const SITE_ID = "acme.sharepoint.com,site-1";
 /** A per-world lever on one node, acting on a fake edge; a returned error fails the node. */
 type NodeHook = () => Promise<FrameworkError | void>;
 
+/** The per-testcase levers on the capability nodes: a hook set for a node runs before it calls its handles. */
+export type NodeHooks = { readonly set: (nodeId: string, hook: NodeHook) => void };
+
+/** The append-only recorder the capability nodes write through: nothing it records can be reset or reordered. */
+export type NodeRecorder = {
+  readonly ran: (nodeId: string) => void;
+  /** The handles a node was handed (each handle, then its members) and the rest of its context. */
+  readonly handed: (handles: readonly unknown[], origin: unknown) => void;
+  readonly handleFailed: (failure: unknown) => void;
+  readonly hookOf: (nodeId: string) => NodeHook | undefined;
+};
+
 /**
  * What the capability nodes saw, for the FR-022 scan (surfacesOf): every
  * handle a node was handed, the rest of every node context (the run's
- * authority as the node sees it), and every failure a handle answered.
+ * authority as the node sees it), and every failure a handle answered. Every
+ * view is read-only and the nodes append through `recorder`, so no testcase
+ * can reset or reorder what the scan reads.
  */
 export type NodeObservation = {
-  readonly nodeRuns: Map<string, number>;
-  readonly hooks: Map<string, NodeHook>;
-  readonly handles: unknown[];
-  readonly origins: unknown[];
-  readonly handleFailures: unknown[];
+  readonly nodeRuns: ReadonlyMap<string, number>;
+  readonly hooks: NodeHooks;
+  readonly handles: readonly unknown[];
+  readonly origins: readonly unknown[];
+  readonly handleFailures: readonly unknown[];
+  readonly recorder: NodeRecorder;
 };
 
-export const createNodeObservation = (): NodeObservation => ({ nodeRuns: new Map(), hooks: new Map(), handles: [], origins: [], handleFailures: [] });
+export const createNodeObservation = (): NodeObservation => {
+  const nodeRuns = new Map<string, number>();
+  const hooks = new Map<string, NodeHook>();
+  const handles: unknown[] = [];
+  const origins: unknown[] = [];
+  const handleFailures: unknown[] = [];
+  return {
+    nodeRuns,
+    hooks: {
+      set: (nodeId, hook) => {
+        hooks.set(nodeId, hook);
+      },
+    },
+    handles,
+    origins,
+    handleFailures,
+    recorder: {
+      ran: (nodeId) => {
+        nodeRuns.set(nodeId, (nodeRuns.get(nodeId) ?? 0) + 1);
+      },
+      handed: (handed, origin) => {
+        handles.push(...handed);
+        origins.push(origin);
+      },
+      handleFailed: (failure) => {
+        handleFailures.push(failure);
+      },
+      hookOf: (nodeId) => hooks.get(nodeId),
+    },
+  };
+};
 
 /** The node context's own values besides the handles of `requires`, as the node was handed them. */
 const contextBesides = (ctx: unknown, requires: readonly string[]): Readonly<Record<string, unknown>> =>
@@ -249,14 +297,6 @@ const callHandle = async (ctx: unknown, capability: string, nodeId: string): Pro
 };
 
 /**
- * Requirement names as the framework's Capability. The registry is open and
- * keyed by string (ADR-0051), and the acceptance DAGs declare names outside
- * the host's code catalog on purpose (a crm operation, a passed-through
- * capability), so the names are widened here, once, instead of at each node.
- */
-export const declaredCapabilities = (names: readonly string[]): readonly Capability[] => names as readonly Capability[];
-
-/**
  * A fetch node declaring `requires` that counts its runs, runs its hook (if
  * any), then calls the narrowed handle of each capability in `calls` (every
  * requirement unless given): a requirement it declares but does not call is
@@ -269,18 +309,19 @@ export const capabilityNode = (observe: NodeObservation, id: string, requires: r
     outputSchema: z.unknown(),
     requires: declaredCapabilities(requires),
     fetch: async (_input: unknown, ctx: unknown) => {
-      observe.nodeRuns.set(id, (observe.nodeRuns.get(id) ?? 0) + 1);
-      for (const capability of requires) {
+      const { recorder } = observe;
+      recorder.ran(id);
+      const handed = requires.flatMap((capability) => {
         const handle = isRecord(ctx) ? ctx[capability] : undefined;
-        observe.handles.push(handle, ...(isRecord(handle) ? Object.values(handle) : []));
-      }
-      observe.origins.push(contextBesides(ctx, requires));
-      const hooked = await observe.hooks.get(id)?.();
+        return [handle, ...(isRecord(handle) ? Object.values(handle) : [])];
+      });
+      recorder.handed(handed, contextBesides(ctx, requires));
+      const hooked = await recorder.hookOf(id)?.();
       if (hooked !== undefined) return err(hooked);
       for (const capability of calls) {
         const used = await callHandle(ctx, capability, id);
         if (!used.ok) {
-          observe.handleFailures.push(used.error);
+          recorder.handleFailed(used.error);
           return used;
         }
       }
@@ -292,20 +333,8 @@ const collectNode = (id: string) =>
   createTransformNode({ id, inputSchema: z.unknown(), outputSchema: z.unknown(), transform: (input: unknown) => ok({ collected: input }) });
 
 /** A healthy team-a registration of `dag` under `id`, timing out after `timeout` ms. */
-export const registeredDag = (id: string, dag: RegisteredDag["dag"], timeout: number): RegisteredDag => ({
-  id: makeDagId(id),
-  team: TEAM_A,
-  route: `/dags/${id}/run`,
-  dag,
-  inputSchema: z.object({ query: z.string() }),
-  config: { timeout, maxConcurrency: 10, cacheTtlMs: 0, checkpointTtlMs: 3_600_000 },
-  meta: { description: `acceptance ${id}`, version: "1.0" },
-  loadedAt: Date.now(),
-  sha,
-  status: { kind: "healthy" },
-  prompts: new Map(),
-  modulePath: `/tmp/dags/${TEAM_A}/${id}/dag.ts`,
-});
+export const registeredDag = (id: string, dag: RegisteredDag["dag"], timeout: number): RegisteredDag =>
+  registeredDagOf({ id, team: TEAM_A, dag, timeout, sha });
 
 /** What each node of the gated wave DAG requires. */
 type GatedWaveRequires = { readonly draft: readonly string[]; readonly send: readonly string[]; readonly read: readonly string[] };
@@ -360,35 +389,39 @@ export type ParkCause = "refused" | "custody-absent" | "custody-expired";
  * The lever inducing one park cause on a world's own fake edges. refused:
  * Entra refuses every refresh redeem. custody-absent: the custody record of
  * `runId`, or of every run, is deleted. custody-expired: the clock moves one
- * second past the custody cap from now, so every custody record established
- * before it is past its cap.
+ * second past the custody cap the world was booted with (deployedCustodyMaxSec
+ * of its config) from now, so every custody record established before it is
+ * past its cap.
  */
 export type ParkLever =
   | { readonly cause: "refused" }
   | { readonly cause: "custody-absent"; readonly of: { readonly runId: string } | "every-run" }
-  | { readonly cause: "custody-expired"; readonly clock: ClockControl; readonly custodyMaxSec: number };
+  | { readonly cause: "custody-expired"; readonly clock: ClockControl };
 
-/** Undo the lever's scripted answer, so later requests take the default answer again. */
+/** Undo a scripted answer, so later requests take the answer before it again. */
 export type DisarmPark = () => void;
 
 const NOTHING_TO_DISARM: DisarmPark = () => undefined;
 
+/**
+ * The custody cap a world's config deploys, in seconds: DELEGATED_CUSTODY_MAX_SEC
+ * bounded by HITL_RUN_TTL_SEC (the default when unset), through the production
+ * custodySecondsOf the leg planner applies, so it is the cap custody is written under.
+ */
+export const deployedCustodyMaxSec = (config: Pick<HostConfig, "DELEGATED_CUSTODY_MAX_SEC" | "HITL_RUN_TTL_SEC">): number =>
+  unwrap(custodySecondsOf(config.DELEGATED_CUSTODY_MAX_SEC, config.HITL_RUN_TTL_SEC), "the deployed custody cap");
+
 /** Pull the lever on the world; resolves to its disarm once the cause is in place. */
-export const induceParkCause = async (world: Pick<HitlWorld, "respond" | "storage">, lever: ParkLever): Promise<DisarmPark> =>
+export const induceParkCause = async (world: Pick<HitlWorld, "scriptEntra" | "storage" | "config">, lever: ParkLever): Promise<DisarmPark> =>
   match(lever)
-    .with({ cause: "refused" }, (): DisarmPark => {
-      world.respond.entra = refuseRefresh;
-      return () => {
-        world.respond.entra = undefined;
-      };
-    })
+    .with({ cause: "refused" }, (): DisarmPark => world.scriptEntra(refuseRefresh))
     .with({ cause: "custody-absent" }, async ({ of }): Promise<DisarmPark> => {
       const keys = of === "every-run" ? world.storage.entries(CUSTODY_KEYSPACE).map((e) => e.key) : [custodyKeyOf(of.runId)];
       for (const key of keys) unwrap(await world.storage.redis.del(key), "custody delete");
       return NOTHING_TO_DISARM;
     })
-    .with({ cause: "custody-expired" }, ({ clock, custodyMaxSec }): DisarmPark => {
-      clock.advance((custodyMaxSec + 1) * 1000);
+    .with({ cause: "custody-expired" }, ({ clock }): DisarmPark => {
+      clock.advance(durationOfSeconds(deployedCustodyMaxSec(world.config) + 1));
       return NOTHING_TO_DISARM;
     })
     .exhaustive();
@@ -466,29 +499,24 @@ export const createHeldQueue = (): HeldQueue => {
 
 /**
  * Both production renderers behind the one notifier the composition takes:
- * each port method the renderers implement is called on both, its notification
- * recorded as handed over; the first renderer's failure, if any, is the answer.
- * Only the renderers' own methods are answered, so the notifier is never
- * mistaken for a promise.
+ * each notification is recorded as handed over, then handed to every renderer
+ * in order; the first renderer's failure, if any, is the answer. Every port
+ * method is implemented here at its own type, so a method added to, removed
+ * from or retyped on HumanReviewNotifierPort fails to compile.
  */
 export const fanOutNotifier = (
   renderers: readonly [HumanReviewNotifierPort, ...HumanReviewNotifierPort[]],
-  notifications: unknown[],
-): HumanReviewNotifierPort =>
-  new Proxy(renderers[0], {
-    get: (target, property, receiver) => {
-      if (typeof Reflect.get(target, property, receiver) !== "function") return undefined;
-      return async (...args: unknown[]) => {
-        if (args.length > 0) notifications.push(args[0]);
-        const results: unknown[] = [];
-        for (const renderer of renderers) {
-          const member: unknown = Reflect.get(renderer, property);
-          if (typeof member === "function") results.push(await Reflect.apply(member, renderer, args));
-        }
-        return results.find((r) => isRecord(r) && r.ok === false) ?? results[0];
-      };
-    },
-  });
+  notifications: RunNotification[],
+): HumanReviewNotifierPort => ({
+  notify: async (notification) => {
+    notifications.push(notification);
+    const [first, ...rest] = renderers;
+    const answer = await first.notify(notification);
+    const answers = [answer];
+    for (const renderer of rest) answers.push(await renderer.notify(notification));
+    return answers.find((a) => !a.ok) ?? answer;
+  },
+});
 
 // ── The sync path ────────────────────────────────────────────────────────────
 
@@ -527,7 +555,7 @@ const realmUserTokens = (deployment: IdentityDeployment, ledger: CredentialLedge
 
 // ── World scope: worlds closed and the clock restored after each testcase ────
 
-export type ClockAt = { readonly clock: ClockControl; readonly t0: number };
+export type ClockAt = { readonly clock: ClockControl; readonly t0: EpochMs };
 
 export type WorldScope = {
   /** Close `world` after the current testcase. */
@@ -557,9 +585,8 @@ export const closeWorldsAndRestoreClock = async (worlds: readonly Closable[], cl
   } finally {
     clock?.restore();
   }
-  const [only, ...rest] = failures;
-  if (failures.length === 1) throw only;
-  if (rest.length > 0) throw new AggregateError(failures, `${failures.length} worlds failed to close`);
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, `${failures.length} worlds failed to close`);
 };
 
 /** Registers the afterEach that closes every tracked world and restores the clock; call once, at a test file's top level. */
@@ -580,7 +607,7 @@ export const useWorldScope = (): WorldScope => {
     controlClock: () => {
       if (clock !== undefined) return clock;
       const control = createClockControl();
-      const t0 = Math.floor(Date.now() / 1000) * 1000;
+      const t0 = epochMsOf(Math.floor(Date.now() / 1000) * 1000);
       control.set(t0);
       clock = { clock: control, t0 };
       return clock;
@@ -613,8 +640,17 @@ export type HitlWorldOptions = {
   readonly runIdPrefix: string;
 };
 
-/** A re-authorization: who presents, with which X-Fugue-Delegated-Authorization value (undefined sends none). */
-export type Presentation = { readonly as: RealmUser; readonly delegated?: string };
+/**
+ * A re-authorization: who presents (a realm user, under a fresh token minted
+ * for them; a raw bearer such as the admin or a team CI token; or no
+ * Authorization header at all), with which X-Fugue-Delegated-Authorization
+ * value (undefined sends none).
+ */
+export type Presentation = { readonly delegated?: string } & (
+  | { readonly as: RealmUser }
+  | { readonly bearer: string }
+  | { readonly anonymous: true }
+);
 
 export type HitlWorld = {
   readonly config: HostConfig;
@@ -626,18 +662,25 @@ export type HitlWorld = {
   readonly issued: IssuedTokens;
   readonly fakes: IdentityTransportFakes;
   readonly storage: InMemoryRedis;
+  /** The worker's logger: the auth middleware, the routes, the wiring and the HITL composition log here. */
   readonly logger: CapturingLogger;
+  /** proxyToWorker's own logger: the supervisor side of every request. */
+  readonly proxyLogger: CapturingLogger;
   readonly tracer: CapturingTracer;
   readonly bot: RecordingBotConnector;
   readonly webhook: RecordingWebhookHttp;
   /** Every notification handed to the notifiers, as handed over. */
-  readonly notifications: readonly unknown[];
+  readonly notifications: readonly RunNotification[];
   readonly queue: HeldQueue;
   readonly service: HitlRunService;
   /** Every Entra token request, scripted ones included. */
   readonly calls: { readonly entra: readonly CapturedFormPost[] };
-  /** The per-testcase Entra script, read on every request. */
-  readonly respond: { entra?: Responder };
+  /**
+   * Script the Entra token endpoint for the testcase, read on every request: a
+   * request the given responder answers takes that answer, any other the answer
+   * before it. Returns the disarm that restores the answer before it.
+   */
+  readonly scriptEntra: (responder: Responder) => DisarmPark;
   readonly graph: readonly GraphCall[];
   readonly responses: readonly Exchange[];
   /** Every proxyToWorker failure, as the proxy reported it. */
@@ -657,15 +700,31 @@ export type HitlWorld = {
 };
 
 /** The fakes and capturing edges one world is assembled over. */
-type WorldEdges = Pick<HitlWorld, "config" | "env" | "ledger" | "issued" | "fakes" | "storage" | "logger" | "tracer" | "calls" | "respond" | "graph"> & {
+type WorldEdges = Pick<HitlWorld, "config" | "env" | "ledger" | "issued" | "fakes" | "storage" | "logger" | "tracer" | "calls" | "scriptEntra" | "graph"> & {
   readonly transports: IdentityTransports;
   readonly redis: RedisPort & HitlRedisPort;
+};
+
+/** The testcase's Entra script: the responder armed last, or none (the endpoint's own answer). */
+const entraScript = (): { readonly answer: Responder; readonly arm: HitlWorld["scriptEntra"] } => {
+  let current: Responder | undefined;
+  return {
+    answer: (request) => current?.(request),
+    arm: (responder) => {
+      const before = current;
+      // A request the responder leaves unanswered takes the answer before it.
+      current = (request) => responder(request) ?? before?.(request);
+      return () => {
+        current = before;
+      };
+    },
+  };
 };
 
 const worldEdges = (options: HitlWorldOptions, signers: AcceptanceSigners): WorldEdges => {
   const env = { ...identityDeploymentEnv(options.deployment), ...options.env };
   const ledger = options.ledger ?? createCredentialLedger();
-  const respond: HitlWorld["respond"] = {};
+  const script = entraScript();
   const fakes = createIdentityTransports({
     ledger,
     realm: { issuer: options.deployment.realm?.issuer ?? "", signer: signers.realm },
@@ -673,7 +732,7 @@ const worldEdges = (options: HitlWorldOptions, signers: AcceptanceSigners): Worl
     issued: options.issued ?? createIssuedTokens(),
     graphAnswer: siteAndMailAnswer,
     // The testcase's script, read on every request; undefined takes the endpoint's own answer.
-    script: { entraToken: (request) => respond.entra?.(request) },
+    script: { entraToken: script.answer },
   });
   const storage = options.storage ?? createInMemoryRedis();
   return {
@@ -683,7 +742,7 @@ const worldEdges = (options: HitlWorldOptions, signers: AcceptanceSigners): Worl
     issued: fakes.issued,
     fakes,
     calls: { entra: fakes.requests.entraToken },
-    respond,
+    scriptEntra: script.arm,
     graph: fakes.requests.graph,
     transports: fakes.transports,
     storage,
@@ -698,7 +757,7 @@ const productionNotifiers = (edges: WorldEdges) => {
   const conversations = createRedisConversationStore(edges.redis, TENANT_ID, edges.logger);
   const bot = createRecordingBotConnector();
   const webhook = createRecordingWebhookHttp();
-  const notifications: unknown[] = [];
+  const notifications: RunNotification[] = [];
   const notifier = fanOutNotifier(
     [
       createBotFrameworkNotifier({ connector: bot, conversations }),
@@ -783,6 +842,16 @@ const hitlWorker = (options: HitlWorldOptions, edges: WorldEdges, run: ComposedR
 
 type RouteRequests = Pick<HitlWorld, "startRun" | "getRun" | "approve" | "reauthorize">;
 
+/** A presentation's own headers: a realm user's fresh re-authorization token, a raw bearer, or no Authorization at all. */
+const presenterHeaders = async (
+  presentation: Presentation,
+  authorized: (as: RealmUser, kind?: RealmUserTokenKind) => Promise<Record<string, string>>,
+): Promise<Record<string, string>> => {
+  if ("as" in presentation) return authorized(presentation.as, "reauthorization-realm-user-token");
+  if ("bearer" in presentation) return { "Content-Type": "application/json", Authorization: `Bearer ${presentation.bearer}` };
+  return { "Content-Type": "application/json" };
+};
+
 /** The start, status, approve and re-authorization routes, each authenticated by a fresh realm user token. */
 const routeRequests = (forward: (inbound: Request) => Promise<Exchange>, realmToken: HitlWorld["realmToken"]): RouteRequests => {
   const authorized = async (as: RealmUser, kind?: RealmUserTokenKind): Promise<Record<string, string>> => ({
@@ -801,7 +870,7 @@ const routeRequests = (forward: (inbound: Request) => Promise<Exchange>, realmTo
       forward(new Request(`${BASE_URL}/runs/${runId}`, { method: "GET", headers: { Authorization: `Bearer ${await realmToken(as)}` } })),
     approve: async (runId, as, body = { decision: "approve" }) => post(`/runs/${runId}/approve`, await authorized(as), JSON.stringify(body)),
     reauthorize: async (runId, presentation) => {
-      const headers = await authorized(presentation.as, "reauthorization-realm-user-token");
+      const headers = await presenterHeaders(presentation, authorized);
       if (presentation.delegated !== undefined) headers[DELEGATED_HEADER] = presentation.delegated;
       return post(reauthorizationEndpointOf(runId), headers, "{}");
     },
@@ -839,13 +908,14 @@ export const buildHitlWorld = async (scope: WorldScope, options: HitlWorldOption
   const signers = await hitlSigners();
   const edges = worldEdges(options, signers);
   const run = composeRunPath(options, edges);
-  const { responses, errors, forward } = createForwarder(proxyToWorker, hitlWorker(options, edges, run, signers), createCapturingLogger());
+  const proxyLogger = createCapturingLogger();
+  const { responses, errors, forward } = createForwarder(proxyToWorker, hitlWorker(options, edges, run, signers), proxyLogger);
   const { deployment } = options;
   const realmToken = realmUserTokens(deployment, edges.ledger, signers.realm);
   const clickInTeams = await teamsChannel(edges, run);
   const { queue, worker } = run;
   let closed = false;
-  const { config, env, ledger, issued, fakes, storage, logger, tracer, calls, respond, graph } = edges;
+  const { config, env, ledger, issued, fakes, storage, logger, tracer, calls, scriptEntra, graph } = edges;
   return scope.track({
     config,
     env,
@@ -854,9 +924,10 @@ export const buildHitlWorld = async (scope: WorldScope, options: HitlWorldOption
     fakes,
     storage,
     logger,
+    proxyLogger,
     tracer,
     calls,
-    respond,
+    scriptEntra,
     graph,
     deployment,
     signers,
@@ -947,20 +1018,28 @@ export const actionOnCard = (
 
 // ── Reading the authoritative records ────────────────────────────────────────
 
+type StoredEntry = { readonly key: string; readonly value: string };
+
+/** The live entry stored under exactly `key` (entries reads by prefix, so a longer key sharing it is not this one), or undefined. */
+const exactEntry = (world: Pick<HitlWorld, "storage">, key: string): StoredEntry | undefined =>
+  world.storage.entries(key).find((e) => e.key === key);
+
 /** The run's custody record at rest: its key and stored bytes, or nothing. */
-export const custodyAtRest = (world: Pick<HitlWorld, "storage">, runId: string): readonly { readonly key: string; readonly value: string }[] =>
-  world.storage.entries(custodyKeyOf(runId)).filter((e) => e.key === custodyKeyOf(runId));
+export const custodyAtRest = (world: Pick<HitlWorld, "storage">, runId: string): readonly StoredEntry[] => {
+  const stored = exactEntry(world, custodyKeyOf(runId));
+  return stored === undefined ? [] : [stored];
+};
 
 /** The run record's stored value, decoded. */
 export const storedRunRecord = (world: Pick<HitlWorld, "storage">, runId: string): unknown => {
-  const stored = world.storage.entries(runKeyOf(runId)).find((e) => e.key === runKeyOf(runId));
+  const stored = exactEntry(world, runKeyOf(runId));
   if (stored === undefined) throw new Error(`no run record is stored for ${runId}`);
   return decodeStored(stored.value);
 };
 
 /** The persisted approvals of the run's checkpoint envelope, or undefined while no checkpoint is stored for it. */
 export const storedApprovals = (world: Pick<HitlWorld, "storage">, runId: string): readonly ApprovalRecord[] | undefined => {
-  const stored = world.storage.entries(checkpointKeyOf(runId)).find((e) => e.key === checkpointKeyOf(runId));
+  const stored = exactEntry(world, checkpointKeyOf(runId));
   return stored === undefined ? undefined : parseOrFail(checkpointEnvelopeSchema, decodeStored(stored.value), "the checkpoint envelope").approvals;
 };
 
@@ -975,21 +1054,23 @@ export const siteReads = (world: Pick<HitlWorld, "graph">): readonly GraphCall[]
   world.graph.filter((g) => g.method === "GET" && g.url.includes("/sites/"));
 
 /** Every source surfacesOf reads: the world's capturing edges, the wiring's audit channel and what its capability nodes saw. */
-type SurfaceSources = Pick<HitlWorld, "logger" | "tracer" | "responses" | "errors" | "storage" | "notifications" | "bot" | "webhook"> &
+type SurfaceSources = Pick<HitlWorld, "logger" | "proxyLogger" | "tracer" | "responses" | "errors" | "storage" | "bot" | "webhook"> &
   Pick<NodeObservation, "handles" | "origins" | "handleFailures"> & {
     readonly audit: CapturingAuditSink;
+    /** Every notification handed to the notifiers; the scan reads each as it was handed over, whatever its shape. */
+    readonly notifications: readonly unknown[];
   };
 
 /**
  * Every surface FR-022 names, each from where the HITL world captures it:
- * logs, audit, spans, HTTP responses, errors (proxy failures and failures a
+ * logs (the worker's and proxyToWorker's), audit, spans, HTTP responses, errors (proxy failures and failures a
  * handle answered), the handles the capability nodes were handed, the rest of
  * each node context (origins), the HITL and custody keyspaces, and everything
  * the notifiers and their transports received.
  */
 export const surfacesOf = (world: SurfaceSources): CapturedSurfaces =>
   capturedSurfaces({
-    logs: world.logger.lines,
+    logs: [...world.logger.lines, ...world.proxyLogger.lines],
     audit: world.audit.records,
     spans: world.tracer.spans,
     httpResponses: world.responses.flatMap((r) => [r.text, r.json]),

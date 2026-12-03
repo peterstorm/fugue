@@ -834,7 +834,6 @@
     "packages/framework/src/__tests__/tool-use-loop.test.ts::packages/framework/src/__tests__/tool-use-loop.test.ts@34411b07",
     "packages/framework/src/__tests__/wave-resolution.test.ts::packages/framework/src/__tests__/human-resolution.test.ts@0444a231",
     "packages/host/src/__tests__/concurrency.property.test.ts::packages/host/src/__tests__/concurrency.property.test.ts@eb12613a",
-    "packages/host/src/__tests__/handlers/run-dag.test.ts::packages/host/src/__tests__/handlers/run-dag.test.ts@d5f83f49",
     "packages/host/src/__tests__/http/handlers/admin/tenants.test.ts::packages/host/src/__tests__/supervisor/admin-dispatch.test.ts@5ae1cf21",
     "packages/host/src/__tests__/integration/error-taxonomy-concurrent.test.ts::packages/host/src/__tests__/integration/fail-closed-registry-down.test.ts@93a751cc",
     "packages/host/src/__tests__/integration/error-taxonomy-concurrent.test.ts::packages/host/src/__tests__/integration/fail-closed-registry-down.test.ts@f4d9c623",
@@ -1017,7 +1016,7 @@
           "roles",
           "traceparent"
         ],
-        "reason": "Microsoft Graph application permissions, Entra sign-in-log fields and token claims, Exchange Online cmdlets and error codes, OAuth error codes, JWT header fields and the W3C trace-context header: granted, logged and returned by Microsoft and the protocols, never spelled by the source"
+        "reason": "Microsoft Graph application permissions, the Graph sign-in resource and its fields, the roles token claim, Graph and Exchange Online error codes, the Exchange application access-policy right, the Exchange Online PowerShell module and the W3C trace-context header: granted, logged and returned by Microsoft and the protocols, never spelled by the source"
       },
       {
         "names": [
@@ -1231,7 +1230,7 @@
           "Proposed",
           "Accepted"
         ],
-        "reason": "status vocabulary the docs define for themselves: ADR lifecycle states and the provisioning-spike verification marker"
+        "reason": "status vocabulary the docs define for themselves: ADR lifecycle states"
       }
     ]
   },

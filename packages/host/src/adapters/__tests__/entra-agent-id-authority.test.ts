@@ -123,10 +123,10 @@ describe("createAgentIdAuthority — acquireApp", () => {
 
     const acquired = await authorityOver(http).acquireApp(IDENTITY, REALM_ASSERTION, GRAPH, liveSignal());
 
-    expect(calls).toHaveLength(2);
-    expectBlueprintExchange(calls[0]);
-    expect(calls[1]?.url).toBe(TOKEN_URL);
-    expect(calls[1]?.form).toEqual({
+    expect(calls()).toHaveLength(2);
+    expectBlueprintExchange(calls()[0]);
+    expect(calls()[1]?.url).toBe(TOKEN_URL);
+    expect(calls()[1]?.form).toEqual({
       grant_type: "client_credentials",
       client_id: AGENT_IDENTITY,
       client_assertion_type: JWT_BEARER_CLIENT_ASSERTION,
@@ -136,7 +136,7 @@ describe("createAgentIdAuthority — acquireApp", () => {
     if (!acquired.ok) throw new Error(`expected a credential, got ${JSON.stringify(acquired.error)}`);
     expect(revealSecret(acquired.value.accessToken)).toBe(ACCESS_TOKEN);
     expect<number>(acquired.value.expiresInSec).toBe(3599);
-    expectNoStaticCredential(calls);
+    expectNoStaticCredential(calls());
   });
 
   test("a refused blueprint exchange is its classified fault, and the agent identity is never asked", async () => {
@@ -144,7 +144,7 @@ describe("createAgentIdAuthority — acquireApp", () => {
 
     const acquired = await authorityOver(http).acquireApp(IDENTITY, REALM_ASSERTION, GRAPH, liveSignal());
 
-    expect(calls).toHaveLength(1);
+    expect(calls()).toHaveLength(1);
     expect<unknown>(acquired).toEqual({ ok: false, error: { kind: "federation-rejected", reason: "subject", aadsts: 700213 } });
   });
 
@@ -153,7 +153,7 @@ describe("createAgentIdAuthority — acquireApp", () => {
 
     const acquired = await authorityOver(http).acquireApp(IDENTITY, REALM_ASSERTION, GRAPH, liveSignal());
 
-    expect(calls).toHaveLength(2);
+    expect(calls()).toHaveLength(2);
     expect<unknown>(acquired).toEqual({ ok: false, error: { kind: "unreachable", hop: "entra", cause: { kind: "status", status: 503 } } });
   });
 
@@ -162,8 +162,8 @@ describe("createAgentIdAuthority — acquireApp", () => {
 
     const acquired = await authorityOver(http).acquireApp(IDENTITY, REALM_ASSERTION, GRAPH, aborting);
 
-    expect(calls).toHaveLength(1);
-    expectBlueprintExchange(calls[0]);
+    expect(calls()).toHaveLength(1);
+    expectBlueprintExchange(calls()[0]);
     expect<unknown>(acquired).toEqual(TIMED_OUT);
   });
 
@@ -175,8 +175,8 @@ describe("createAgentIdAuthority — acquireApp", () => {
 
         await authorityOver(http).acquireApp(identityRef(agentIdentity), REALM_ASSERTION, GRAPH, liveSignal());
 
-        expectBlueprintExchange(calls[0], agentIdentity);
-        expect(calls[1]?.form.client_id).toBe(agentIdentity);
+        expectBlueprintExchange(calls()[0], agentIdentity);
+        expect(calls()[1]?.form.client_id).toBe(agentIdentity);
       }),
       { numRuns: 50 },
     );
@@ -191,10 +191,10 @@ describe("createAgentIdAuthority — establishDelegation", () => {
 
     const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, liveSignal());
 
-    expect(calls).toHaveLength(2);
-    expectBlueprintExchange(calls[0]);
-    expect(calls[1]?.url).toBe(TOKEN_URL);
-    expect(calls[1]?.form).toEqual({
+    expect(calls()).toHaveLength(2);
+    expectBlueprintExchange(calls()[0]);
+    expect(calls()[1]?.url).toBe(TOKEN_URL);
+    expect(calls()[1]?.form).toEqual({
       grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
       client_id: AGENT_IDENTITY,
       client_assertion_type: JWT_BEARER_CLIENT_ASSERTION,
@@ -206,7 +206,7 @@ describe("createAgentIdAuthority — establishDelegation", () => {
     if (!established.ok) throw new Error(`expected an establishment, got ${JSON.stringify(established.error)}`);
     expect(revealSecret(established.value.access.accessToken)).toBe(ACCESS_TOKEN);
     expect(revealSecret(established.value.refresh)).toBe(REFRESH_TOKEN);
-    expectNoStaticCredential(calls);
+    expectNoStaticCredential(calls());
   });
 
   test("a refused blueprint exchange ends establishment before the user's token leaves", async () => {
@@ -214,8 +214,8 @@ describe("createAgentIdAuthority — establishDelegation", () => {
 
     const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, liveSignal());
 
-    expect(calls).toHaveLength(1);
-    expect(JSON.stringify(calls)).not.toContain(USER_TOKEN);
+    expect(calls()).toHaveLength(1);
+    expect(JSON.stringify(calls())).not.toContain(USER_TOKEN);
     expect<unknown>(established).toEqual({ ok: false, error: { kind: "federation-rejected", reason: "subject", aadsts: 700213 } });
   });
 
@@ -224,9 +224,9 @@ describe("createAgentIdAuthority — establishDelegation", () => {
 
     const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, aborting);
 
-    expect(calls).toHaveLength(1);
-    expectBlueprintExchange(calls[0]);
-    expect(JSON.stringify(calls)).not.toContain(USER_TOKEN);
+    expect(calls()).toHaveLength(1);
+    expectBlueprintExchange(calls()[0]);
+    expect(JSON.stringify(calls())).not.toContain(USER_TOKEN);
     expect<unknown>(established).toEqual(TIMED_OUT);
   });
 
@@ -253,9 +253,9 @@ describe("createAgentIdAuthority — redeemDelegation", () => {
       liveSignal(),
     );
 
-    expect(calls).toHaveLength(2);
-    expectBlueprintExchange(calls[0]);
-    expect(calls[1]?.form).toEqual({
+    expect(calls()).toHaveLength(2);
+    expectBlueprintExchange(calls()[0]);
+    expect(calls()[1]?.form).toEqual({
       grant_type: "refresh_token",
       client_id: AGENT_IDENTITY,
       client_assertion_type: JWT_BEARER_CLIENT_ASSERTION,
@@ -267,7 +267,7 @@ describe("createAgentIdAuthority — redeemDelegation", () => {
     expect(revealSecret(redeemed.value.accessToken)).toBe(ACCESS_TOKEN);
     expect(Object.keys(redeemed.value).sort()).toEqual(["accessToken", "expiresInSec"]);
     expect(Bun.inspect(redeemed)).not.toContain(ROTATED_REFRESH);
-    expectNoStaticCredential(calls);
+    expectNoStaticCredential(calls());
   });
 
   test("a refused blueprint exchange ends the redeem before the refresh credential leaves", async () => {
@@ -281,8 +281,8 @@ describe("createAgentIdAuthority — redeemDelegation", () => {
       liveSignal(),
     );
 
-    expect(calls).toHaveLength(1);
-    expect(JSON.stringify(calls)).not.toContain(REFRESH_TOKEN);
+    expect(calls()).toHaveLength(1);
+    expect(JSON.stringify(calls())).not.toContain(REFRESH_TOKEN);
     expect<unknown>(redeemed).toEqual({ ok: false, error: { kind: "unreachable", hop: "entra", cause: { kind: "status", status: 503 } } });
   });
 
@@ -291,9 +291,9 @@ describe("createAgentIdAuthority — redeemDelegation", () => {
 
     const redeemed = await authorityOver(http).redeemDelegation(IDENTITY, REALM_ASSERTION, redactSecret(REFRESH_TOKEN), GRAPH, aborting);
 
-    expect(calls).toHaveLength(1);
-    expectBlueprintExchange(calls[0]);
-    expect(JSON.stringify(calls)).not.toContain(REFRESH_TOKEN);
+    expect(calls()).toHaveLength(1);
+    expectBlueprintExchange(calls()[0]);
+    expect(JSON.stringify(calls())).not.toContain(REFRESH_TOKEN);
     expect<unknown>(redeemed).toEqual(TIMED_OUT);
   });
 

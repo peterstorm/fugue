@@ -45,7 +45,7 @@ import {
   type HitlWiringArgs,
 } from "./adapters/run-composition.js";
 import { composeRunAuthorityWiring, type RunAuthorityWiring } from "./adapters/run-authority-wiring.js";
-import { createFetchGraphHttp } from "./adapters/fetch-graph-http.js";
+import { fetchIdentityTransports } from "./adapters/fetch-identity-transports.js";
 import { epochMsOf } from "./domain/duration.js";
 import { createRedisTokenStore } from "./adapters/token-store.js";
 import { tenantId } from "./domain/tenant.js";
@@ -57,9 +57,8 @@ import { createRealmJwtVerifier } from "./adapters/realm-jwt-verifier.js";
 import type { RealmJwtDeps } from "./http/middleware/auth.js";
 import type { AuthenticatedUser, Team } from "./domain/auth.js";
 import { CAPABILITY_CATALOG, loadCapabilityCatalog, type CapabilityCatalogInvalid } from "./domain/capability-catalog.js";
-import type { CapabilityCatalog, IdentityTransports, JwksTransport } from "./domain/run-authority-contract.js";
+import type { CapabilityCatalog, IdentityTransports } from "./domain/run-authority-contract.js";
 import { unbrokeredIdentityWarning, unwiredLegsWarning } from "./domain/authority-legs.js";
-import { createFetchHttpPost } from "./adapters/fetch-http-post.js";
 import { createRouter } from "./http/router.js";
 import type { RouterDeps } from "./http/router.js";
 import type { QueueBackend, WorkerHandle } from "@fuguejs/framework";
@@ -236,7 +235,7 @@ export const stopBoundServerAfterBindFailure = (
   }
 };
 
-// ── Identity topology warnings and transports ─────────────────────────────
+// ── Identity topology warnings ────────────────────────────────────────────
 
 /**
  * Operability: a scope POLICY is configured but the host brokers nothing
@@ -287,56 +286,6 @@ const warnIdentityTopology = (config: HostConfig, wiring: Pick<RunAuthorityWirin
   const unwiredWarning = unwiredLegsWarning(wiring.legs);
   if (unwiredWarning !== undefined) logger.warn(unwiredWarning);
 };
-
-/** A response body as JSON, or `undefined` when it is not JSON. */
-const jsonBodyOf = (text: string): { readonly json: unknown } | undefined => {
-  try {
-    return { json: JSON.parse(text) };
-  } catch {
-    return undefined;
-  }
-};
-
-/**
- * Entra's signing-key endpoint over `fetch`. Settles on a response whose body
- * is JSON, at any status (the key-set reader judges a non-200). Rejects on a
- * transport fault, the caller's abort, or a body that is not JSON: an HTML
- * captive-portal or proxy page, even under a 200, means the key endpoint was
- * not reached. Read as an empty key set it would refuse a valid token as a
- * bad signature, blaming the token; as a rejection it is answered as the
- * outage it is, and logged.
- */
-const fetchJwksTransport =
-  (logger: LogPort): JwksTransport =>
-  async (url, init) => {
-    const res = await fetch(url, {
-      headers: { Accept: "application/json" },
-      ...(init?.signal !== undefined ? { signal: init.signal } : {}),
-    });
-    const body = jsonBodyOf(await res.text());
-    if (body === undefined) {
-      logWithoutThrowing(logger, "error", "Entra signing-key response is not JSON — answering it as a key-endpoint outage", {
-        url,
-        status: res.status,
-      });
-      throw new Error(`Entra signing-key response from ${url} is not JSON (HTTP ${res.status})`);
-    }
-    return { status: res.status, json: body.json };
-  };
-
-/**
- * The production identity transports (`HostDeps.identityTransports` unset):
- * the token endpoints over the form-POST fetch transport, Entra's signing keys
- * and Graph over fetch. Each resolves on a settled HTTP response and rejects
- * on a transport fault, which the adapters map to `unreachable`; the signing-key
- * transport also rejects, logged on `logger`, on a response body that is not JSON.
- */
-export const fetchIdentityTransports = (logger: LogPort): IdentityTransports => ({
-  realmToken: createFetchHttpPost(),
-  entraToken: createFetchHttpPost(),
-  entraJwks: fetchJwksTransport(logger),
-  graph: createFetchGraphHttp(),
-});
 
 // ── HITL notifier transport selection (ADR-0060) ──────────────────────────
 

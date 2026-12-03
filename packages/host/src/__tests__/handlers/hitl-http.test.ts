@@ -1,13 +1,13 @@
 // hitl-http.test.ts — HTTP surface for durable HITL runs (ADR-0060):
 // the run-dag async fork (202 vs inline 200 vs 501) and the /runs status +
-// approval endpoints. Uses a fake HitlRunService + a minimal Hono app.
+// approval endpoints. Uses a fake HitlRunService over the shared run-route mount.
 
 import { describe, it, expect, mock } from "bun:test";
-import { Hono } from "hono";
+import type { Hono } from "hono";
 import { dagId, err, gitSha, nonEmptyString, ok, runId as mkRunId } from "@fuguejs/framework";
-import type { HumanAction, NodeId, NodeContext, RunId } from "@fuguejs/framework";
+import type { NodeId, NodeContext, RunId } from "@fuguejs/framework";
 import { z } from "zod";
-import { createRunDagHandler } from "../../http/handlers/run-dag.js";
+import type { HostEnv } from "../../http/env.js";
 import type { RunDagDeps } from "../../http/handlers/run-dag.js";
 import { createGetRunHandler, createApproveRunHandler } from "../../http/handlers/runs.js";
 import type { RegisteredDag, Registry } from "../../domain/registry.js";
@@ -23,7 +23,7 @@ import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { openDelegationWindow, parseCustodySeconds } from "../../domain/delegated-custody.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { approvalAttemptOf } from "../../hitl/decision.js";
-import type { ActingPrincipal, ApprovalAttempt, ApprovalRequest, RunMetadata, RunTimestampMs, RunView } from "../../hitl/types.js";
+import type { ActingPrincipal, ApprovalAttempt, ApprovalRequest, DecidedAction, RunMetadata, RunTimestampMs, RunView } from "../../hitl/types.js";
 import { tryRunTimestampMs } from "../../hitl/types.js";
 import type { RunStatus } from "../../hitl/run-status.js";
 import { initConcurrency } from "../../domain/concurrency.js";
@@ -34,6 +34,7 @@ import { identityDeploymentOf } from "../acceptance/support/acceptance-world.js"
 import { createCapturingAuditSink, createInProcessUdsTransport } from "../acceptance/support/identity-fakes.js";
 import { agentOf, delegatingAccessFor, entraClientOf, initiatorOf, NO_APP_ACCESS, required } from "../fixtures/delegation-fixtures.js";
 import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY, UNMETERED } from "../fixtures/run-authority-fakes.js";
+import { runRouteApp } from "../fixtures/run-route.js";
 
 const sha = gitSha("a".repeat(40));
 
@@ -142,29 +143,30 @@ const DELEGATED_OPEN: RunAuthority = {
   delegation: openDelegationWindow(epochMsOf(1), durationOfSeconds(3_600), required(parseCustodySeconds(3_600, 3_600), "custody seconds")),
 };
 
-/** The attempts each fake service classified, in order. */
-const attemptsMade = new WeakMap<HitlRunService, ApprovalAttempt[]>();
+/** A fake service, carrying every attempt it classified the handler's requests as, in order (a spread copy carries the same array). */
+type FakeHitl = HitlRunService & { readonly attempts: readonly ApprovalAttempt[] };
 
 /**
  * A fake service over one run (`null`: unknown). Its recordApproval
  * authorizes each request exactly as the service does (the real
- * `approvalAttemptOf`, against the run's owning team), answers an
- * unauthorized attempt as such, and a decide attempt with `answer` (accepted
- * by default).
+ * `approvalAttemptOf`, against the run's owning team), answers run-unknown
+ * for an unknown run, an unauthorized attempt as such, and a decide attempt
+ * with `answer` (accepted by default).
  */
 const fakeHitl = (
   run: RunMetadata | null = record(),
-  answer: (view: RunView | undefined) => ApprovalAnswer = (view) =>
-    view === undefined ? { outcome: "not-pending", view } : { outcome: "accepted", view },
-): HitlRunService => {
+  answer: (view: RunView) => ApprovalAnswer = (view) => ({ outcome: "accepted", view }),
+): FakeHitl => {
   const view = run === null ? undefined : viewOf(run);
   const attempts: ApprovalAttempt[] = [];
-  const hitl: HitlRunService = {
+  return {
+    attempts,
     startRun: mock(async () => ok({ runId: mkRunId("run-1") })),
     processRun: async () => ok(undefined),
     recordApproval: mock(async (_runId: RunId, request: ApprovalRequest) => {
       const attempt = approvalAttemptOf(request, run?.ownerTeam);
       attempts.push(attempt);
+      if (view === undefined) return ok({ outcome: "run-unknown" as const });
       return ok(attempt.kind === "unauthorized" ? { outcome: "unauthorized" as const, view } : answer(view));
     }),
     // No route here posts a re-authorization (POST /runs/:runId/delegation is the matrices' and CT-3's).
@@ -172,27 +174,16 @@ const fakeHitl = (
     reconcileActiveRuns: async () => ok([]),
     getRun: mock(async () => ok(view ?? null)),
   };
-  attemptsMade.set(hitl, attempts);
-  return hitl;
 };
 
-/** Every attempt the fake service classified the handler's requests as, in order. */
-const attemptsOf = (hitl: HitlRunService): readonly ApprovalAttempt[] => attemptsMade.get(hitl) ?? [];
-
-const app = (deps: RunDagDeps, state: HostState, identity: AuthIdentity = { kind: "admin" }) => {
-  const a = new Hono();
-  a.use("*", async (c, next) => {
-    (c as unknown as { set: (k: string, v: unknown) => void }).set("hostState", state);
-    (c as unknown as { set: (k: string, v: unknown) => void }).set("authIdentity", identity);
-    await next();
+/** The run route mounted beside the runs routes (GET /runs/:runId, POST /runs/:runId/approve), over one deps. */
+const app = (deps: RunDagDeps, state: HostState, identity: AuthIdentity = { kind: "admin" }): Hono<HostEnv> =>
+  runRouteApp(deps, state, identity, (mount) => {
+    mount.get("/runs/:runId", createGetRunHandler(deps));
+    mount.post("/runs/:runId/approve", createApproveRunHandler(deps));
   });
-  a.post("/dags/:id/run", createRunDagHandler(deps) as unknown as (c: never) => Promise<Response>);
-  a.get("/runs/:runId", createGetRunHandler(deps) as unknown as (c: never) => Promise<Response>);
-  a.post("/runs/:runId/approve", createApproveRunHandler(deps) as unknown as (c: never) => Promise<Response>);
-  return a;
-};
 
-const postJson = (a: ReturnType<typeof app>, path: string, body: unknown) =>
+const postJson = (a: Hono<HostEnv>, path: string, body: unknown) =>
   a.request(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 // ── run-dag async fork ───────────────────────────────────────────────────────
@@ -378,13 +369,13 @@ describe("POST /runs/:runId/approve", () => {
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve" });
     expect(res.status).toBe(200);
     expect((await res.json()).data).toEqual({ runId: "run-1", status: "resuming", outcome: "accepted", executesAs: EXECUTES_AS });
-    expect(attemptsOf(hitl)).toEqual([
+    expect(hitl.attempts).toEqual([
       { kind: "decide", gate: { kind: "current" }, action: { kind: "approve" }, channel: "http", approver: { kind: "admin" } },
     ]);
   });
 
   it("AS-043: a duplicate (the same approver's retried request) answers 200 with outcome duplicate", async () => {
-    const hitl = fakeHitl(record(), (view) => (view === undefined ? { outcome: "not-pending", view } : { outcome: "duplicate", view }));
+    const hitl = fakeHitl(record(), (view) => ({ outcome: "duplicate", view }));
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve" });
     expect(res.status).toBe(200);
     expect((await res.json()).data.outcome).toBe("duplicate");
@@ -402,7 +393,7 @@ describe("POST /runs/:runId/approve", () => {
     const body = await res.json();
     expect(body.error).toBe("forbidden");
     expect(body.message).toBe("Token for 'other-team' cannot access run 'run-1' (run owned by 'test-team')");
-    expect(attemptsOf(hitl)).toEqual([{ kind: "unauthorized", channel: "http", approver: { kind: "team", team: markTeam("other-team") } }]);
+    expect(hitl.attempts).toEqual([{ kind: "unauthorized", channel: "http", approver: { kind: "team", team: markTeam("other-team") } }]);
   });
 
   it("AS-043: the approve route reads no run itself: authorization is the service's, against the run it loads", async () => {
@@ -422,7 +413,7 @@ describe("POST /runs/:runId/approve", () => {
       { decision: "maybe" },
     );
     expect(res.status).toBe(400);
-    expect(attemptsOf(hitl)).toEqual([]);
+    expect(hitl.attempts).toEqual([]);
   });
 
   it("AS-043: an unauthorized attempt the service cannot record answers the service's error", async () => {
@@ -441,10 +432,10 @@ describe("POST /runs/:runId/approve", () => {
   it("maps reject body to a reject HumanAction", async () => {
     const hitl = fakeHitl();
     await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "reject", reason: "no" });
-    expect(attemptsOf(hitl).map((a) => a.kind === "decide" && a.action)).toEqual([{ kind: "reject", reason: "no" }]);
+    expect(hitl.attempts.map((a) => a.kind === "decide" && a.action)).toEqual([{ kind: "reject", reason: "no" }]);
   });
 
-  const ACTION_BODIES: readonly (readonly [unknown, HumanAction])[] = [
+  const ACTION_BODIES: readonly (readonly [unknown, DecidedAction])[] = [
     [{ decision: "approve-with-edit", newOutput: { a: 1 } }, { kind: "approve-with-edit", newOutput: { a: 1 } }],
     [{ decision: "reroute", targetNodeId: "draft", reason: "redo" }, { kind: "reroute", targetNodeId: "draft" as NodeId, reason: "redo" }],
     [{ decision: "reroute", targetNodeId: "draft" }, { kind: "reroute", targetNodeId: "draft" as NodeId }],
@@ -453,7 +444,7 @@ describe("POST /runs/:runId/approve", () => {
   it.each(ACTION_BODIES)("maps %j to its HumanAction", async (body, action) => {
     const hitl = fakeHitl();
     await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", body);
-    expect(attemptsOf(hitl).map((a) => a.kind === "decide" && a.action)).toEqual([action]);
+    expect(hitl.attempts.map((a) => a.kind === "decide" && a.action)).toEqual([action]);
   });
 
   it("AS-043: ignores a client-forged actor: the approver is the authenticated principal, and the action carries no actor", async () => {
@@ -463,7 +454,7 @@ describe("POST /runs/:runId/approve", () => {
       "/runs/run-1/approve",
       { decision: "approve", actor: "forged-admin" },
     );
-    expect(attemptsOf(hitl)).toEqual([
+    expect(hitl.attempts).toEqual([
       { kind: "decide", gate: { kind: "current" }, action: { kind: "approve" }, channel: "http", approver: { kind: "team", team: markTeam("test-team") } },
     ]);
   });
@@ -477,11 +468,11 @@ describe("POST /runs/:runId/approve", () => {
     expect(body.details).toEqual({ status: "running" });
   });
 
-  it("AS-043: an approval for an unknown run is attempted, answered not-pending, and refused 404", async () => {
+  it("AS-043: an approval for an unknown run is attempted, answered run-unknown, and refused 404", async () => {
     const hitl = fakeHitl(null);
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/ghost/approve", { decision: "approve" });
     expect(res.status).toBe(404);
-    expect(attemptsOf(hitl).map((a) => a.kind)).toEqual(["decide"]);
+    expect(hitl.attempts.map((a) => a.kind)).toEqual(["unknown-run"]);
   });
 
   it("a decide attempt the service cannot record answers the service's error, its internal text never disclosed", async () => {
@@ -511,7 +502,7 @@ describe("POST /runs/:runId/approve", () => {
     });
     expect(res.status).toBe(400);
     expect((await res.json()).error).toBe("body-parse-failed");
-    expect(attemptsOf(hitl)).toEqual([]);
+    expect(hitl.attempts).toEqual([]);
   });
 
   it("AS-043: 400 on a JSON array body (parsed as a JSON object, never cast), attempting nothing", async () => {
@@ -521,14 +512,14 @@ describe("POST /runs/:runId/approve", () => {
     const body = await res.json();
     expect(body.error).toBe("invalid-decision");
     expect(body.message).toBe("body must be a JSON object");
-    expect(attemptsOf(hitl)).toEqual([]);
+    expect(hitl.attempts).toEqual([]);
   });
 
   it("400 on an invalid decision", async () => {
     const hitl = fakeHitl();
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "maybe" });
     expect(res.status).toBe(400);
-    expect(attemptsOf(hitl)).toEqual([]);
+    expect(hitl.attempts).toEqual([]);
   });
 
   it("400 when reject is missing a reason", async () => {
@@ -542,7 +533,7 @@ describe("POST /runs/:runId/approve", () => {
     // "../evil" has '/' and '.', neither permitted by the id grammar.
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "reroute", targetNodeId: "../evil" });
     expect(res.status).toBe(400);
-    expect(attemptsOf(hitl)).toEqual([]);
+    expect(hitl.attempts).toEqual([]);
   });
 
   it("404 on a malformed runId in the path without touching the store", async () => {
@@ -551,7 +542,7 @@ describe("POST /runs/:runId/approve", () => {
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/bad.id/approve", { decision: "approve" });
     expect(res.status).toBe(404);
     expect(hitl.getRun).toHaveBeenCalledTimes(0);
-    expect(attemptsOf(hitl)).toEqual([]);
+    expect(hitl.attempts).toEqual([]);
   });
 });
 

@@ -26,7 +26,7 @@ import { createCustodyCipher } from "../custody-cipher.js";
 import { createRunCustodyCell } from "../run-custody-cell.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import { brokeredNamespacesOf } from "../../domain/capability-catalog.js";
-import type { AuditPort, CapabilityAuthorityDeps, EntraIdentityRef, FederatedAssertion, RunCustodyCellOf } from "../../domain/capability-authority-contract.js";
+import type { AuditPort, CapabilityAuthorityDeps, EntraIdentityRef, RunCustodyCellOf } from "../../domain/capability-authority-contract.js";
 import type { DynamicsReadHandle, SitesReadHandle, MailSendHandle } from "../../domain/capability-scope.js";
 import { custodyBindingOf, parseCustodySeconds, transitionCustody } from "../../domain/delegated-custody.js";
 import { epochMsOf } from "../../domain/duration.js";
@@ -53,6 +53,7 @@ import {
   userAppRun,
 } from "./fixtures/capability-authority-kit.js";
 import { custodyKeyringOf } from "./fixtures/custody-keyring.js";
+import { realmAssertionFor } from "./fixtures/token-request.js";
 
 const ROUTED_TENANT = "tenant-a" as TenantId;
 const DELEGATED = [SITES_READ, DYNAMICS_READ] as const;
@@ -80,11 +81,7 @@ const boundOf = (spec: RunSpec, index: number): BoundAuthority<BrokeredRunAuthor
 const silent: LogPort = { info: () => undefined, warn: () => undefined, error: () => undefined };
 
 /** Every port but the custody cell: the app fakes resolve when the scheduler says, and count what they were asked. */
-const portsOf = (
-  s: fc.Scheduler,
-  counts: { mint: number; app: number },
-  custodyCellOf: RunCustodyCellOf,
-): CapabilityAuthorityDeps => ({
+const portsOf = (s: fc.Scheduler, counts: { mint: number; app: number }): Omit<CapabilityAuthorityDeps, "custodyCellOf"> => ({
   identityOf: (agent) => ok(identityFor(agent)),
   brokered: brokeredNamespacesOf(CATALOG),
   assignedScopes: () => new Set(Object.keys(MODE_OF)),
@@ -92,7 +89,7 @@ const portsOf = (
   mint: {
     mintFederationAssertion: (_agent, capability) => {
       counts.mint += 1;
-      return s.schedule(Promise.resolve(ok({ token: redactSecret("realm-assertion"), capability } as FederatedAssertion)), "mint");
+      return s.schedule(Promise.resolve(ok(realmAssertionFor(capability))), "mint");
     },
   },
   entra: {
@@ -104,7 +101,6 @@ const portsOf = (
     establishDelegation: () => Promise.reject(new Error("never on the mint path")),
     redeemDelegation: () => Promise.reject(new Error("only the custody cell redeems")),
   },
-  custodyCellOf,
   graph: { request: async () => ({ status: 200, json: { displayName: "site", value: [] } }) },
   tracer: { withSpan: (_name, _type, fn) => fn() },
   logger: silent,
@@ -144,7 +140,7 @@ describe("capability authority under scheduled interleavings", () => {
           },
         });
         const bearers: string[] = [];
-        const deps = { ...portsOf(s, counts, custodyCellOf), graph: { request: async (req: { readonly bearer: string }) => (bearers.push(req.bearer), { status: 200, json: { displayName: "site", value: [] } }) } };
+        const deps = { ...portsOf(s, counts), custodyCellOf, graph: { request: async (req: { readonly bearer: string }) => (bearers.push(req.bearer), { status: 200, json: { displayName: "site", value: [] } }) } };
         const authority = createCapabilityAuthority(deps);
         const runs = specs.map((spec, i) => ({ spec, minting: authority.forRun(boundOf(spec, i)) }));
         const plan = requests.map(({ run, capability }) => {
@@ -190,7 +186,8 @@ describe("capability authority under scheduled interleavings", () => {
         const presentedRefresh: string[] = [];
         let revokes = 0;
         const counts = { mint: 0, app: 0 };
-        const deps = portsOf(s, counts, (b) =>
+        const base = portsOf(s, counts);
+        const custodyCellOf: RunCustodyCellOf = (b) =>
           createRunCustodyCell(
             {
               custody: {
@@ -201,9 +198,9 @@ describe("capability authority under scheduled interleavings", () => {
                 },
               },
               cipher,
-              mint: deps.mint,
+              mint: base.mint,
               entra: {
-                ...deps.entra,
+                ...base.entra,
                 redeemDelegation: (_identity, _assertion, refresh, resource) => {
                   presentedRefresh.push(revealSecret(refresh));
                   return s.schedule(Promise.resolve(ok(credentialOf(`delegated|${resource}|${presentedRefresh.length}`))), "redeem");
@@ -213,9 +210,8 @@ describe("capability authority under scheduled interleavings", () => {
               now: () => epochMsOf(T0),
             },
             b,
-          ),
-        );
-        const minting = createCapabilityAuthority(deps).forRun(bound);
+          );
+        const minting = createCapabilityAuthority({ ...base, custodyCellOf }).forRun(bound);
         const minted = Promise.all(
           capabilities.map((capability, i) =>
             minting.broker.mintFor({ origin: minting.origin, runId: bound.runId, dagId: dagId("d"), nodeId: nodeId(`n${i}`) }, [capability as Capability]),

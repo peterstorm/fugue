@@ -21,22 +21,16 @@
 
 import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
-import { parseHostConfig, type HostConfig } from "../config.js";
+import type { HostConfig } from "../config.js";
 import { delegationOf, mintLegsOf, planAuthorityLegs } from "../authority-legs.js";
 import type { IdentityConfigFault } from "../run-authority-contract.js";
+import { hostConfigOf } from "./fixtures.js";
 
 const ISSUER = "https://kc.example.com/realms/fugue-platform";
 const TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
 const BLUEPRINT = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
 const CUSTODY_KEYS = JSON.stringify({ active: "k1", keys: { k1: Buffer.from(new Uint8Array(32).fill(3)).toString("base64") } });
 const CREDS = JSON.stringify({ "agent-0": { clientId: "kc", clientSecret: "s" } });
-
-const BASE_ENV: Readonly<Record<string, string>> = {
-  DAGS_REPO_URL: "https://example.com/dags.git",
-  REDIS_URL: "redis://localhost:6379",
-  ADMIN_TOKEN: "0123456789abcdef-admin-token",
-  ANTHROPIC_API_KEY: "sk-ant-test",
-};
 
 const AGENT_POOL = ["agent-0", "agent-1", "agent-2", "agent-3"] as const;
 const ENTRA_POOL = [
@@ -85,8 +79,8 @@ const scenarioArb: fc.Arbitrary<Scenario> = fc.record({
     .map(([agents, indices]) => new Map([...agents].map((a, i) => [a, indices[i] ?? 0]))),
 });
 
+/** The scenario's leg keys, laid over the fixtures' minimal valid env by configOf. */
 const envOf = (s: Scenario): Record<string, string | undefined> => ({
-  ...BASE_ENV,
   KEYCLOAK_AGENT_CLIENT_CREDENTIALS: s.keycloak ? CREDS : undefined,
   AGENT_CLIENT_MAP: JSON.stringify(Object.fromEntries([...s.mapped].map((a) => [`dag-of-${a}`, a]))),
   ENTRA_TENANT_ID: s.tenant ? TENANT : undefined,
@@ -103,11 +97,8 @@ const envOf = (s: Scenario): Record<string, string | undefined> => ({
   HITL_RUN_TTL_SEC: String(s.runTtlSec),
 });
 
-const configOf = (s: Scenario): HostConfig => {
-  const parsed = parseHostConfig(envOf(s));
-  if (!parsed.ok) throw new Error(`generator produced an unparseable config: ${JSON.stringify(parsed.error)}`);
-  return parsed.value;
-};
+/** The scenario's config through the production parser: a refusal means the generator produced a config loadConfig rejects. */
+const configOf = (s: Scenario): HostConfig => hostConfigOf(envOf(s));
 
 const configured = (s: Scenario): boolean => s.tenant && s.identities;
 const delegationComplete = (s: Scenario): boolean => s.custodyKeys && s.clients !== undefined && s.scope !== undefined;
@@ -210,10 +201,10 @@ describe("planAuthorityLegs — total over key presence", () => {
         if (!planned.ok || !configured(s)) return;
         const entra = planned.value.entra;
         if (entra.kind !== "wired") throw new Error("a configured leg that is not refused must be wired");
-        expect(entra.directory.model).toBe(s.model as never);
-        expect(new Set(entra.directory.agents.keys())).toEqual(new Set(s.mapped) as never);
+        expect<string | undefined>(entra.directory.model).toBe(s.model);
+        expect(new Set<string>(entra.directory.agents.keys())).toEqual(new Set(s.mapped));
         for (const [agentClientId, identity] of entra.directory.agents) {
-          expect(identity).toBe(ENTRA_POOL[s.identityOf.get(agentClientId) ?? -1] as never);
+          expect<string | undefined>(identity).toBe(ENTRA_POOL[s.identityOf.get(agentClientId) ?? -1]);
         }
       }),
       RUNS,
@@ -249,10 +240,10 @@ describe("delegationOf — delegating iff both legs are wired", () => {
         if (delegation.kind !== "delegating") throw new Error("expected delegating");
         const leg = delegation.leg.delegation;
         expect(leg.clients.size).toBeGreaterThan(0);
-        expect(new Set(leg.clients)).toEqual(new Set(s.clients) as never);
-        expect(leg.scope).toBe(s.scope as never);
+        expect(new Set<string>(leg.clients)).toEqual(new Set(s.clients));
+        expect<string | undefined>(leg.scope).toBe(s.scope);
         expect(Number.isInteger(leg.maxSec) && leg.maxSec > 0 && leg.maxSec <= s.runTtlSec).toBe(true);
-        expect(leg.maxSec).toBe(effectiveMaxSec(s) as never);
+        expect<number>(leg.maxSec).toBe(effectiveMaxSec(s));
       }),
       RUNS,
     );
@@ -271,9 +262,9 @@ describe("mintLegsOf — the dark-leg rule", () => {
         const entraMissing = legs.entra.kind === "dark" ? [...legs.entra.missing] : [];
         expect(legs.keycloak.kind === "wired").toBe(s.keycloak);
         if (s.keycloak && configured(s)) {
-          expect(mint).toEqual({ kind: "wired", keycloak: legs.keycloak, entra: legs.entra } as never);
+          expect<unknown>(mint).toEqual({ kind: "wired", keycloak: legs.keycloak, entra: legs.entra });
         } else {
-          expect(mint).toEqual({ kind: "dark", missing: [...keycloakMissing, ...entraMissing] } as never);
+          expect<unknown>(mint).toEqual({ kind: "dark", missing: [...keycloakMissing, ...entraMissing] });
           expect(mint.kind === "dark" && mint.missing.length).toBeGreaterThan(0);
         }
       }),

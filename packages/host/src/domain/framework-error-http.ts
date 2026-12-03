@@ -20,8 +20,10 @@
  *     `authority-changed` 409. Every cause is a settled answer or a
  *     configuration state a retry cannot clear: none counts as a circuit
  *     failure and none carries Retry-After. A transient identity failure is
- *     `infra-unreachable`, never this kind. Wrapped in `retry-exhausted` only
- *     the kind survives, so it falls back to 403, never 500.
+ *     `infra-unreachable`, never this kind. Wrapped in `retry-exhausted`, the
+ *     cause is read back from `lastError` (the framework's JSON of the whole
+ *     error) and classifies the same; an unreadable `lastError` falls back to
+ *     403, never 500.
  *   - `fan-budget-refused` → 429, the same class as `llm-budget-exceeded`:
  *     a fan's projection refusal is a settled per-run budget limit.
  *   - `fan-child-failed` → the class of its PRIMARY (lowest-index) child error.
@@ -72,9 +74,12 @@
  */
 
 import { match, P } from "ts-pattern";
-import type { AuthorityUnavailableCause, FrameworkError, FrameworkErrorKind } from "@fuguejs/framework";
+import { z } from "zod";
+import type { AuthorityUnavailableCause, FrameworkError } from "@fuguejs/framework";
 import type { HostError } from "./host-error.js";
 import { httpStatusFor, retryAfterSecondsFor } from "./host-error.js";
+
+type RetryExhausted = Extract<FrameworkError, { readonly kind: "retry-exhausted" }>;
 
 interface FrameworkErrorHttp {
   /** HTTP status to return to the client. */
@@ -94,15 +99,59 @@ const BUDGET_LIMIT: FrameworkErrorHttp = { status: 429, countsAsCircuitFailure: 
 const INFRA_OUTAGE: FrameworkErrorHttp = { status: 503, countsAsCircuitFailure: true, retryAfterSeconds: 5 };
 const EXECUTION_FAILURE: FrameworkErrorHttp = { status: 500, countsAsCircuitFailure: true };
 
-/** An identity failure's status by cause; none is a host fault (AD-8). */
-const classifyAuthorityUnavailable = (cause: AuthorityUnavailableCause): FrameworkErrorHttp =>
-  match(cause)
-    .with({ kind: P.union("federation-grant-missing", "capability-not-admitted") }, () => SETTLED_DENIAL)
-    .with({ kind: "authority-unconfigured" }, () => ({ status: 503, countsAsCircuitFailure: false }))
-    .with({ kind: "federation-rejected" }, () => ({ status: 502, countsAsCircuitFailure: false }))
-    .with({ kind: "reauthorization-required" }, () => ({ status: 401, countsAsCircuitFailure: false }))
-    .with({ kind: "authority-changed" }, () => ({ status: 409, countsAsCircuitFailure: false }))
-    .exhaustive();
+type AuthorityCauseKind = AuthorityUnavailableCause["kind"];
+
+/**
+ * An identity failure's status per cause kind; none is a host fault (AD-8).
+ * The mapped type makes the table total over the cause kinds at compile time,
+ * and its own keys are the one list a cause kind read from text is checked
+ * against.
+ */
+const AUTHORITY_UNAVAILABLE_STATUS: { readonly [K in AuthorityCauseKind]: FrameworkErrorHttp } = Object.freeze({
+  "federation-grant-missing": SETTLED_DENIAL,
+  "capability-not-admitted": SETTLED_DENIAL,
+  "authority-unconfigured": { status: 503, countsAsCircuitFailure: false },
+  "federation-rejected": { status: 502, countsAsCircuitFailure: false },
+  "reauthorization-required": { status: 401, countsAsCircuitFailure: false },
+  "authority-changed": { status: 409, countsAsCircuitFailure: false },
+});
+
+const isAuthorityCauseKind = (kind: string): kind is AuthorityCauseKind => Object.hasOwn(AUTHORITY_UNAVAILABLE_STATUS, kind);
+
+/** The fields of a wrapped identity failure the status depends on: its kind and its cause's kind. */
+const wrappedAuthorityUnavailableSchema = z.object({
+  kind: z.literal("authority-unavailable"),
+  cause: z.object({ kind: z.string() }),
+});
+
+/**
+ * The cause kind of the `authority-unavailable` a `retry-exhausted` wraps,
+ * read from its `lastError`: the framework writes that as the JSON of the
+ * whole error for this kind (`messageOf`). `undefined` when the text is not
+ * such JSON or names no known cause kind.
+ */
+const wrappedAuthorityCauseKind = (lastError: string): AuthorityCauseKind | undefined => {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(lastError);
+  } catch {
+    return undefined;
+  }
+  const parsed = wrappedAuthorityUnavailableSchema.safeParse(raw);
+  if (!parsed.success) return undefined;
+  const { kind } = parsed.data.cause;
+  return isAuthorityCauseKind(kind) ? kind : undefined;
+};
+
+/**
+ * A wrapped identity failure classifies by its cause, as it would unwrapped.
+ * An unreadable `lastError` still says "a settled authority answer", so it
+ * falls back to the 403 denial, never 500 + breaker.
+ */
+const classifyWrappedAuthorityUnavailable = (lastError: string): FrameworkErrorHttp => {
+  const kind = wrappedAuthorityCauseKind(lastError);
+  return kind === undefined ? SETTLED_DENIAL : AUTHORITY_UNAVAILABLE_STATUS[kind];
+};
 
 /**
  * Every kind that classifies as a genuine execution failure (500 + breaker).
@@ -145,16 +194,14 @@ const EXECUTION_FAILURE_KINDS = [
 /**
  * Classify the kind that exhausted a retry budget. `rootErrorKind` is a bare
  * discriminant (the wrapped error's payload is only available as `lastError`
- * text), so this matches on the kind string alone.
+ * text), so this matches on the kind string, reading `lastError` only for the
+ * one kind whose status needs its payload.
  */
-const classifyRootKind = (
-  kind: Exclude<FrameworkErrorKind, "retry-exhausted">,
-): FrameworkErrorHttp =>
-  match(kind)
+const classifyRootKind = ({ rootErrorKind, lastError }: RetryExhausted): FrameworkErrorHttp =>
+  match(rootErrorKind)
     .with("policy-refusal", "downstream-denied", () => SETTLED_DENIAL)
-    // The cause that picks its status does not survive the wrapper; the kind
-    // alone still says "a settled authority answer", so never 500 + breaker.
-    .with("authority-unavailable", () => SETTLED_DENIAL)
+    // The cause that picks its status is read back from `lastError`.
+    .with("authority-unavailable", () => classifyWrappedAuthorityUnavailable(lastError))
     .with("llm-budget-exceeded", "fan-budget-refused", () => BUDGET_LIMIT)
     .with("infra-unreachable", () => INFRA_OUTAGE)
     // A wrapped `fan-child-failed` is classified by its PRIMARY child error in
@@ -247,7 +294,7 @@ export const classifyFrameworkError = (error: FrameworkError): FrameworkErrorHtt
     // so the two classifiers cannot drift on what counts as a settled denial.
     .with({ kind: P.union("policy-refusal", "downstream-denied") }, () => SETTLED_DENIAL)
     // An identity failure — its cause decides the status (AD-8, FR-015).
-    .with({ kind: "authority-unavailable" }, (e) => classifyAuthorityUnavailable(e.cause))
+    .with({ kind: "authority-unavailable" }, (e) => AUTHORITY_UNAVAILABLE_STATUS[e.cause.kind])
     // Deterministic per-run usage limit — client should back off, not the host.
     // A fan's budget projection refusal is the same class of settled per-run
     // usage limit: the client must raise the budget, the host did its job.
@@ -258,7 +305,7 @@ export const classifyFrameworkError = (error: FrameworkError): FrameworkErrorHtt
     // Transient provider-reach failure — retriable AND a real infra signal.
     .with({ kind: "infra-unreachable" }, () => INFRA_OUTAGE)
     // Retry wrapper — classify by what actually exhausted the budget.
-    .with({ kind: "retry-exhausted" }, (e) => classifyRootKind(e.rootErrorKind))
+    .with({ kind: "retry-exhausted" }, classifyRootKind)
     // Every other kind is a genuine execution failure.
     .with({ kind: P.union(...EXECUTION_FAILURE_KINDS) }, () => EXECUTION_FAILURE)
     .exhaustive();

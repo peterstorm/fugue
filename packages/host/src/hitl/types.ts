@@ -115,11 +115,23 @@ export type ApprovalChannel =
   | { readonly channel: "teams"; readonly approver: TeamsApproverRef; readonly teamsActivityId: TeamsActivityId };
 
 /**
+ * A `HumanAction` as a decision stores it: no `actor`. The decision names its
+ * approver, the one statement of who decided; the action the run resumes with
+ * takes its actor from that approver (`approverDisplayOf`). `actor?: never`
+ * makes the rule a type error rather than a runtime strip: a `HumanAction`
+ * that may carry an actor is not assignable here.
+ */
+export type DecidedAction = ActionWithoutActor<HumanAction> & { readonly actor?: never };
+
+/** `Omit<A, "actor">` of each variant of `A` (a plain `Omit` would collapse the union). */
+type ActionWithoutActor<A extends HumanAction> = A extends HumanAction ? Omit<A, "actor"> : never;
+
+/**
  * A gate's one decision, written whole by one conditional create (SET NX
  * guarded on the gate's pending marker, in one optimistic transaction); the
  * persisted-decision parser refuses any other shape.
  */
-export type HitlDecision = ApprovalChannel & { readonly action: HumanAction; readonly decidedAtMs: EpochMs };
+export type HitlDecision = ApprovalChannel & { readonly action: DecidedAction; readonly decidedAtMs: EpochMs };
 
 /**
  * The gate an attempt decides: the run's current one (the HTTP route, which
@@ -127,14 +139,16 @@ export type HitlDecision = ApprovalChannel & { readonly action: HumanAction; rea
  */
 export type DecisionGate = { readonly kind: "current" } | { readonly kind: "card"; readonly nodeId: NodeId };
 
-/** What a decide attempt carries: the gate, the action, and the channel with its approver. */
-export type DecideAttemptFields = { readonly kind: "decide"; readonly gate: DecisionGate; readonly action: HumanAction } & ApprovalChannel;
+/** What a decide attempt carries: the gate, the actor-free action, and the channel with its approver. */
+export type DecideAttemptFields = { readonly kind: "decide"; readonly gate: DecisionGate; readonly action: DecidedAction } & ApprovalChannel;
 
 declare const decideAttemptBrand: unique symbol;
 /**
  * An authorized attempt to decide a gate; the service stamps its decision
  * time. Branded: only `approvalAttemptOf` issues one, after `authorizeApproval`
- * admitted its caller, so no unauthorized attempt can reach `resolvePending`.
+ * admitted its caller against a known run's owning team, so no unauthorized
+ * attempt (nor one at an unknown run, `UnknownRunAttempt`) can reach
+ * `resolvePending`.
  */
 export type DecideAttempt = DecideAttemptFields & { readonly [decideAttemptBrand]: "DecideAttempt" };
 
@@ -149,8 +163,16 @@ export type RefusedChannel =
 /** An attempt `authorizeApproval` refused, or one no approver could be derived for: audited, the store untouched. */
 export type UnauthorizedAttempt = { readonly kind: "unauthorized" } & RefusedChannel;
 
+/**
+ * An attempt at a run the store does not hold, by a caller naming a known
+ * approver: there is no owning team to authorize it against, so it is neither
+ * a `DecideAttempt` (nothing was authorized) nor refused. It is classified
+ * not-pending, audited, and never reaches `resolvePending`.
+ */
+export type UnknownRunAttempt = { readonly kind: "unknown-run" } & ApprovalChannel;
+
 /** An attempt as the service classified it against the run's owning team (`approvalAttemptOf`). */
-export type ApprovalAttempt = DecideAttempt | UnauthorizedAttempt;
+export type ApprovalAttempt = DecideAttempt | UnknownRunAttempt | UnauthorizedAttempt;
 
 /**
  * A Teams card clicker as the bot verified them: the approver the

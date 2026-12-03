@@ -45,6 +45,7 @@ import { boundAuthorityOf } from "../domain/bound-authority.js";
 import { accessOf, checkAdmittedAuthority, planRunAuthority, routeRequirement } from "../domain/run-authority.js";
 import { manifestAuthorityOf } from "../domain/manifest-authority.js";
 import type { LogPort } from "../ports.js";
+import { createCapturingAuditSink } from "./acceptance/support/identity-fakes.js";
 import {
   BUILT_IN_BROKERED_NAMESPACES,
   CAPABILITY_CATALOG,
@@ -605,8 +606,7 @@ describe("INV-2 sibling: the mint path acquires under the mode the owner answere
         const catalog = parsed(raw);
         const names = Object.keys(raw);
         const paths = new Map<string, AuthorityMode>();
-        const records: Record<string, unknown>[] = [];
-        const auditSink: LogPort = { info: (_m, d) => void records.push(d ?? {}), warn: (_m, d) => void records.push(d ?? {}), error: () => undefined };
+        const audit = createCapturingAuditSink();
         const silent: LogPort = { info: () => undefined, warn: () => undefined, error: () => undefined };
         const authority = createCapabilityAuthority({
           identityOf: () => ok(ENTRA_IDENTITY),
@@ -623,15 +623,21 @@ describe("INV-2 sibling: the mint path acquires under the mode the owner answere
           graph: { request: async () => ({ status: 200, json: {} }) },
           tracer: { withSpan: (_n, _t, fn) => fn() },
           logger: silent,
-          audit: auditSink as AuditPort,
+          audit: audit.sink as AuditPort,
           now: () => epochMsOf(0),
         });
         const minting = authority.forRun(admittedRun(raw, names));
         for (const name of names) {
-          await minting.broker.mintFor({ origin: minting.origin, runId: runId("r"), dagId: DAG, nodeId: nodeId("n") }, [name as Capability]);
+          const before = audit.records.length;
+          const minted = await minting.broker.mintFor({ origin: minting.origin, runId: runId("r"), dagId: DAG, nodeId: nodeId("n") }, [name as Capability]);
           const owner = authorityOf(catalog.get(name)!);
-          expect([name, records.at(-1)?.authority]).toEqual([name, owner]);
           const served = (HANDLE_KEYS as readonly string[]).includes(name) && HANDLE_RESOURCE[name as (typeof HANDLE_KEYS)[number]] === raw[name]!.resource;
+          // Exact per name: the mint answers Ok exactly when the handle serves the name, and adds exactly one
+          // audit record, this name's, under the owner's mode (a mint, or a capability-without-handle refusal).
+          expect([name, minted.ok]).toEqual([name, served]);
+          expect(
+            audit.records.slice(before).map(({ method, args: [, payload] }) => [method, payload?.scope, payload?.authority, payload?.result]),
+          ).toEqual([[served ? "info" : "warn", name, owner, served ? "mint" : "refusal"]]);
           expect([name, paths.get(name)]).toEqual([name, served ? owner : undefined]);
         }
       }),

@@ -10,9 +10,10 @@
  *                              same `canAccessDag` predicate every DAG access
  *                              uses, for an HTTP caller and a Teams clicker.
  *   approvalAttemptOf        — a channel's request, authorized against the
- *                              run's owning team: a decide attempt, or an
- *                              unauthorized one. The only producer of either,
- *                              and the only issuer of the `DecideAttempt` brand.
+ *                              run's owning team: a decide attempt, an attempt
+ *                              at an unknown run, or an unauthorized one. The
+ *                              only producer of each, and the only issuer of
+ *                              the `DecideAttempt` brand.
  *   decisionOf              — the whole `HitlDecision` an authorized attempt
  *                              writes, stamped with its decision time.
  *   classifyDecisionAttempt  — what the one write came to (IN-20): accepted
@@ -20,9 +21,9 @@
  *                              the same click; not-pending otherwise.
  *   approvalRecordOf         — the `ApprovalRecord` a consumed decision becomes.
  *   approvalAuditOf          — the one hitl-decision audit payload per attempt.
- *   approverDisplayOf        — the approver as the framework's `actor` shows it.
- *   describeActingPrincipal  — the principal a gated step acts as, as the
- *                              approver reads it on the review card.
+ *
+ * How an approver or acting principal reads is presentation, in
+ * `approval-display.ts`.
  */
 
 import { match } from "ts-pattern";
@@ -40,6 +41,7 @@ import type {
   ApproverRef,
   DecideAttempt,
   DecideAttemptFields,
+  DecidedAction,
   DecisionAttemptOutcome,
   HitlDecision,
   HttpApproverRef,
@@ -51,6 +53,7 @@ import type {
   TeamsClicker,
   UnauthorizedAttempt,
   UnknownApprover,
+  UnknownRunAttempt,
 } from "./types.js";
 import { httpApproverOf } from "./identity.js";
 
@@ -76,39 +79,43 @@ export const requestApproverOf = (request: ApprovalRequest): ApproverRef | Unkno
  * (`undefined`: the run is unknown). An identity `authorizeApproval` refuses,
  * a Teams object id the approver-team map holds no approver for, and a click
  * naming no approver are unauthorized attempts. A request for an unknown run
- * that names an approver is a decide attempt: there is no team to refuse it
- * against, and nothing pending for it to write.
+ * that names an approver is an `UnknownRunAttempt`: there is no team to refuse
+ * it against and nothing pending for it to write, and since nothing was
+ * authorized it is no `DecideAttempt`.
  */
 export const approvalAttemptOf = (request: ApprovalRequest, ownerTeam: Team | undefined): ApprovalAttempt => {
   const { gate } = request;
-  const action = decidedActionOf(request.action);
   if (request.channel === "http") {
     const approver = httpApproverOf(request.identity);
-    return ownerTeam !== undefined && !authorizeApproval(request.identity, ownerTeam).ok
-      ? { kind: "unauthorized", channel: "http", approver }
-      : decideAttempt({ kind: "decide", gate, action, channel: "http", approver });
+    if (ownerTeam === undefined) return unknownRunAttempt({ channel: "http", approver });
+    return authorizeApproval(request.identity, ownerTeam).ok
+      ? decideAttempt({ kind: "decide", gate, action: decidedActionOf(request.action), channel: "http", approver })
+      : { kind: "unauthorized", channel: "http", approver };
   }
   const { clicker, teamsActivityId } = request;
   if (clicker.kind === "unknown") return { kind: "unauthorized", channel: "teams", approver: clicker, teamsActivityId };
   const approver: TeamsApproverRef = { kind: "teams-user", aadObjectId: clicker.aadObjectId };
-  const admitted = ownerTeam === undefined || (clicker.kind === "teams-approver" && authorizeApproval(clicker, ownerTeam).ok);
-  return admitted
-    ? decideAttempt({ kind: "decide", gate, action, channel: "teams", approver, teamsActivityId })
+  if (ownerTeam === undefined) return unknownRunAttempt({ channel: "teams", approver, teamsActivityId });
+  return clicker.kind === "teams-approver" && authorizeApproval(clicker, ownerTeam).ok
+    ? decideAttempt({ kind: "decide", gate, action: decidedActionOf(request.action), channel: "teams", approver, teamsActivityId })
     : { kind: "unauthorized", channel: "teams", approver, teamsActivityId };
 };
 
 /** The one issuer of the `DecideAttempt` brand: module-private, reached only from `approvalAttemptOf` above. */
 const decideAttempt = (attempt: DecideAttemptFields): DecideAttempt => attempt as DecideAttempt;
 
+const unknownRunAttempt = (channel: ApprovalChannel): UnknownRunAttempt => ({ kind: "unknown-run", ...channel });
+
 /**
  * The action as a decide attempt carries it and its decision stores it: no
- * `actor`. The decision names its approver, the one statement of who decided;
- * the action the run resumes with takes its actor from that approver
- * (`approverDisplayOf`). Applied once, where `approvalAttemptOf` issues the
- * attempt, so the decision an attempt writes and the comparison of a retry
- * against it (`isSameClick`) read the one actor-free action.
+ * `actor` (`DecidedAction`). The decision names its approver, the one
+ * statement of who decided; the action the run resumes with takes its actor
+ * from that approver (`approverDisplayOf`). Applied once, where
+ * `approvalAttemptOf` issues the attempt, so the decision an attempt writes
+ * and the comparison of a retry against it (`isSameClick`) read the one
+ * actor-free action.
  */
-const decidedActionOf = (action: HumanAction): HumanAction => {
+const decidedActionOf = (action: HumanAction): DecidedAction => {
   const { actor: _actor, ...decided } = action;
   return decided;
 };
@@ -203,13 +210,19 @@ const initiatorOf = (authority: RunAuthority): Initiator | undefined =>
 /**
  * What one attempt came to (IN-20), with what its audit record and answer
  * need: an accepted or duplicate attempt resolved a known run's gate; a
- * not-pending one may name no run or gate; an unauthorized one wrote nothing.
- * `view` is the run as the service viewed it, `undefined` for an unknown run.
+ * not-pending one may name no run or gate (an attempt at an unknown run is
+ * one); an unauthorized one wrote nothing. `view` is the run as the service
+ * viewed it, `undefined` for an unknown run.
  */
 export type AttemptResolution =
   | { readonly outcome: "accepted"; readonly attempt: DecideAttempt; readonly view: RunView; readonly nodeId: NodeId }
   | { readonly outcome: "duplicate"; readonly attempt: DecideAttempt; readonly view: RunView; readonly nodeId: NodeId }
-  | { readonly outcome: "not-pending"; readonly attempt: DecideAttempt; readonly view: RunView | undefined; readonly nodeId?: NodeId }
+  | {
+      readonly outcome: "not-pending";
+      readonly attempt: DecideAttempt | UnknownRunAttempt;
+      readonly view: RunView | undefined;
+      readonly nodeId?: NodeId;
+    }
   | { readonly outcome: "unauthorized"; readonly attempt: UnauthorizedAttempt; readonly view: RunView | undefined };
 
 /** The outcome part of a decided attempt's audit record: the gate it was decided at, and the acting principal on an accepted one only (AS-043). */
@@ -255,36 +268,3 @@ export const approvalAuditOf = (runId: RunId, atMs: EpochMs, resolution: Attempt
     .with({ outcome: "unauthorized" }, ({ attempt }) => ({ ...run, ...channelOf(attempt), outcome: "unauthorized" }))
     .exhaustive();
 };
-
-// ── Display ──────────────────────────────────────────────────────────────────
-
-/**
- * The approver as the framework's `actor` shows it. A realm user is shown by
- * realm subject (never its Entra object id or tenant), a Teams clicker by the
- * object id it was verified by; nothing renders an id the approver does not carry.
- */
-export const approverDisplayOf = (approver: ApproverRef | UnknownApprover): string =>
-  match(approver)
-    .with({ kind: "realm-user" }, ({ realmSub }) => `realm user ${realmSub}`)
-    .with({ kind: "team" }, ({ team }) => `team ${team}`)
-    .with({ kind: "admin" }, () => "admin")
-    .with({ kind: "teams-user" }, ({ aadObjectId }) => `teams user ${aadObjectId}`)
-    .with({ kind: "unknown" }, () => "unknown approver")
-    .exhaustive();
-
-const ownPermissions = (asAgent: readonly string[]): string =>
-  asAgent.length === 0 ? "with no permissions of its own" : `with its own permissions: ${asAgent.join(", ")}`;
-
-/**
- * The principal the gated step acts as, as the approver reads it (FR-028): the
- * agent client and what it acts on as itself, and for a delegating run the
- * initiator it acts on behalf of and for exactly which capabilities.
- */
-export const describeActingPrincipal = (executesAs: ActingPrincipal): string =>
-  match(executesAs)
-    .with({ kind: "unbrokered" }, () => "Acts under no brokered identity (an unbrokered run).")
-    .with({ kind: "app" }, ({ agent, asAgent }) => `Acts as agent ${agent} ${ownPermissions(asAgent)}.`)
-    .with({ kind: "delegating" }, ({ agent, asAgent, onBehalfOf: { initiator, capabilities } }) =>
-      `Acts as agent ${agent} ${ownPermissions(asAgent)}, and on behalf of ${initiator.realmSub} ` +
-      `(Entra object ${initiator.entra.oid}) for: ${capabilities.join(", ")}.`)
-    .exhaustive();

@@ -14,7 +14,7 @@ import * as fc from "fast-check";
 import { nodeId, runId as mkRunId } from "@fuguejs/framework";
 import type { DagId } from "@fuguejs/framework";
 import { markTeam } from "../../domain/auth.js";
-import type { AuthIdentity, TeamsApprover } from "../../domain/auth.js";
+import type { TeamsApprover } from "../../domain/auth.js";
 import { parseEntraObjectId } from "../../domain/entra-guid.js";
 import { epochMsOf } from "../../domain/duration.js";
 import { unbrokeredAccessOf } from "../../domain/run-authority.js";
@@ -26,15 +26,14 @@ import { approvalAuditOf } from "../decision.js";
 import type { AttemptResolution } from "../decision.js";
 import { runViewOf } from "../run-view.js";
 import type { ReauthorizationPresenter } from "../run-view.js";
-import { decideAttemptOf, guidArb, oidArb, principalArb, realmSubArb, teamArb, unwrap } from "./fixtures/identity-generators.js";
+import { decideAttemptOf, guidArb, oidArb, principalArb, realmSubArb, teamArb, unwrap, userIdentityOf } from "./fixtures/identity-generators.js";
 
 // ── The approver an identity names ───────────────────────────────────────────
 
 describe("httpApproverOf — every AuthIdentity variant names its HTTP approver", () => {
   test("AS-043: a realm user is the realm-user approver with its realm subject and Entra principal, and nothing of its policy or client", () => {
     fc.assert(fc.property(realmSubArb, principalArb, (sub, entra) => {
-      const user: AuthIdentity = { kind: "user", sub, azp: "frontend", entra, canRunDag: () => true };
-      const approver = httpApproverOf(user);
+      const approver = httpApproverOf(userIdentityOf(sub, entra));
       expect(approver).toEqual({ kind: "realm-user", realmSub: sub, entra });
       expect(Object.keys(approver).sort()).toEqual(["entra", "kind", "realmSub"]);
     }));
@@ -154,7 +153,7 @@ const decideArb: fc.Arbitrary<DecideAttempt> = fc.oneof(
   fc.tuple(realmSubArb, principalArb).map(([sub, entra]) =>
     decideAttemptOf({
       channel: "http",
-      identity: { kind: "user", sub, azp: "frontend", entra, canRunDag: () => true },
+      identity: userIdentityOf(sub, entra),
       gate: { kind: "current" },
       action: { kind: "approve" },
     }, OWNER_TEAM)),

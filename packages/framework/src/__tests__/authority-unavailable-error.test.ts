@@ -230,7 +230,7 @@ describe("authority-unavailable: formatFrameworkError", () => {
 });
 
 describe("the types make a malformed failure unrepresentable", () => {
-  it("an empty grant or key list, and an authority-changed scope written by hand, do not compile and do not parse", () => {
+  it("an empty grant or key list is refused, a hand-written authority-changed scope does not compile, and a mismatched scope does not parse", () => {
     // @ts-expect-error a federation-grant-missing cause names at least one grant
     const noGrant: AuthorityUnavailableCause = { kind: "federation-grant-missing", grants: [] };
     // @ts-expect-error an authority-unconfigured cause names at least one key
@@ -245,7 +245,10 @@ describe("the types make a malformed failure unrepresentable", () => {
       expect(PersistedFrameworkErrorSchema.safeParse(record).success).toBe(false);
     }
     expect(PersistedFrameworkErrorSchema.safeParse(mismatched).success).toBe(false);
-    // A matching record read from the wire is recovered as the one construction builds it.
+    // The one deliberate exception to "does not parse": a hand-written record
+    // whose scope MATCHES its first change cannot be written in typed code, but
+    // read from the wire it is valid and is recovered as the one construction
+    // builds it.
     expect(asFrameworkError(viaWire(handWritten))).toEqual(authorityChangedError("a", [{ capability: "s", change: "removed" }]));
   });
 });

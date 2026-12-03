@@ -29,18 +29,16 @@
 
 import { z } from "zod";
 import { match } from "ts-pattern";
-import { fromJson, ok, err, safeErrorMessage, tryNodeId } from "@fuguejs/framework";
+import { fromJson, ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { Result, RunId, NodeId, HumanAction } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
 import type { TenantId } from "../../domain/tenant.js";
 import type { HitlRedisPort, LogPort } from "../../ports.js";
 import type { DecisionStorePort, PendingReview } from "../ports.js";
-import type { HitlDecision, ResolvePendingResult } from "../types.js";
+import type { DecidedAction, HitlDecision, ResolvePendingResult } from "../types.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import { serializeLossless } from "./lossless-json.js";
-import { DecidedAtMsSchema, approvalChannelShapes, brandedId } from "./persisted-approval.js";
-
-const PersistedNodeIdSchema: z.ZodType<NodeId> = brandedId(tryNodeId);
+import { DecidedAtMsSchema, NodeIdSchema, approvalChannelShapes } from "./persisted-approval.js";
 
 /**
  * Shape validator for a persisted `HumanAction` (ADR-0060). The decision is read
@@ -53,23 +51,24 @@ const PersistedNodeIdSchema: z.ZodType<NodeId> = brandedId(tryNodeId);
  * constructor the ingress paths use, so a persisted reroute target outside
  * `ID_PATTERN` is rejected rather than flowing in as a branded `NodeId`.
  *
- * Strict, and with no `actor`: the decision names its approver (FR-028), the
- * one statement of who decided, and the action the run resumes with takes its
- * actor from that approver (`approverDisplayOf`). A stored action naming an
- * actor of its own is corrupt, so the two can never disagree.
+ * Strict, and with no `actor` (a `DecidedAction`): the decision names its
+ * approver (FR-028), the one statement of who decided, and the action the run
+ * resumes with takes its actor from that approver (`approverDisplayOf`). A
+ * stored action naming an actor of its own is corrupt, so the two can never
+ * disagree.
  */
 const HumanActionSchemaDefinition = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("approve") }),
   z.strictObject({ kind: z.literal("approve-with-edit"), newOutput: z.unknown() }),
   z.strictObject({ kind: z.literal("reject"), reason: z.string() }),
-  z.strictObject({ kind: z.literal("reroute"), targetNodeId: PersistedNodeIdSchema, reason: z.string().optional() }),
+  z.strictObject({ kind: z.literal("reroute"), targetNodeId: NodeIdSchema, reason: z.string().optional() }),
 ]);
 type MissingHumanActionKind = Exclude<
   HumanAction["kind"],
   z.output<typeof HumanActionSchemaDefinition>["kind"]
 >;
 type ExhaustiveHumanActionSchema = [MissingHumanActionKind] extends [never]
-  ? z.ZodType<HumanAction>
+  ? z.ZodType<DecidedAction>
   : never;
 const HumanActionSchema: ExhaustiveHumanActionSchema = HumanActionSchemaDefinition;
 

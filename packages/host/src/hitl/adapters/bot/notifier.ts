@@ -21,7 +21,7 @@ import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../../../domain/host-error.js";
 import type { HumanReviewNotifierPort } from "../../ports.js";
 import type { ReauthorizationNotice, ReviewNotification, RunNotification } from "../../types.js";
-import { ADAPTIVE_CARD_CONTENT_TYPE, adaptiveCard, notificationContentOf } from "../notification-content.js";
+import { ADAPTIVE_CARD_CONTENT_TYPE, adaptiveCard, notificationContentOf, notificationSummaryOf } from "../notification-content.js";
 import { buildReviewCard } from "./card.js";
 import type { ConversationStorePort, BotConnectorPort } from "./ports.js";
 
@@ -38,7 +38,7 @@ const proactiveMessage = (summary: string, card: unknown): unknown => ({
  * message text above it, so the approver reads what their approval authorizes.
  */
 export const buildReviewMessage = (n: ReviewNotification): unknown =>
-  proactiveMessage(notificationContentOf(n).summary, buildReviewCard(n));
+  proactiveMessage(notificationSummaryOf(n), buildReviewCard(n));
 
 /** The proactive re-authorization message: the notice as a card, no buttons (the presentation is the initiator's own call). */
 export const buildReauthorizationMessage = (n: ReauthorizationNotice): unknown => {

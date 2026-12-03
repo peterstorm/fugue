@@ -33,11 +33,11 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { dagId as dagIdOf, err, ok, runId as runIdOf, type Result, type RunId } from "@fuguejs/framework";
+import { err, ok, runId as runIdOf, type Result, type RunId } from "@fuguejs/framework";
 import { establishDelegation, reestablishDelegation } from "../delegation-establishment.js";
 import { createCustodyCipher } from "../custody-cipher.js";
 import { createRedisDelegatedCustodyStore } from "../delegated-custody-store-redis.js";
-import type { AgentClientId, Team } from "../../domain/auth.js";
+import type { AgentClientId } from "../../domain/auth.js";
 import type {
   AppAcquisitionFault,
   DelegatedGrantFault,
@@ -67,14 +67,13 @@ import { custodyKeyOf, readCustody } from "../../domain/port/delegated-custody-s
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
 import type {
   AdmittedCapability,
-  AdmittedRun,
   BoundAuthority,
   CustodySeconds,
+  DelegatingAccess,
   EntraClientId,
   EntraObjectId,
   EntraTenantId,
   EpochMs,
-  PendingPlan,
   RealmSubject,
   RedactedSecret,
   UserDelegatedAuthority,
@@ -83,7 +82,7 @@ import type {
 import type { TenantId } from "../../domain/tenant-id.js";
 import { admittedCapabilityIn, credentialOf, entraIdentityOf, unwrap } from "./fixtures/capability-authority-kit.js";
 import { custodyBindingFieldsOf, custodyBindingFrom } from "./fixtures/custody-binding.js";
-import { delegationDeploymentOf, pendingPlanOf, verifiedGrantOf } from "./fixtures/delegation-deployment.js";
+import { admittedRunOf, delegationDeploymentOf, pendingPlanOf, verifiedGrantOf } from "./fixtures/delegation-deployment.js";
 import { createMemoryRedis } from "./fixtures/memory-redis.js";
 import { collectLogs } from "./fixtures/log-capture.js";
 import { realmAssertionFor } from "./fixtures/token-request.js";
@@ -132,14 +131,9 @@ const presentation = (delegated: readonly AdmittedCapability[], token: string) =
 /** The verified grant of the initiator's presentation of `token`. */
 const grantOf = (token: string): VerifiedDelegationGrant => verifiedGrantOf(DEPLOYMENT, presentation([SITES_READ], token));
 
-/** Test-only: the AdmittedRun brand over the pending plan admission built (admitRunAuthority is the shell around the two passes). */
+/** The pending plan both admission passes build for the initiator, admitted under `runId` (fixtures/delegation-deployment.ts's admittedRunOf). */
 const admittedOf = (opts: { readonly runId?: string; readonly delegated?: readonly AdmittedCapability[]; readonly token?: string } = {}) =>
-  ({
-    runId: runIdOf(opts.runId ?? "run-1"),
-    dagId: dagIdOf("dag-1"),
-    ownerTeam: "team-a" as Team,
-    plan: pendingPlanOf(DEPLOYMENT, presentation(opts.delegated ?? [SITES_READ], opts.token ?? "user-token-1")),
-  }) as AdmittedRun<PendingPlan>;
+  admittedRunOf(pendingPlanOf(DEPLOYMENT, presentation(opts.delegated ?? [SITES_READ], opts.token ?? "user-token-1")), runIdOf(opts.runId ?? "run-1"));
 
 const IDENTITY = entraIdentityOf(AGENT_ENTRA, { kind: "app-registration" }, ENTRA_TENANT);
 
@@ -231,6 +225,9 @@ const makeWorld = (opts: WorldOptions = {}) => {
     },
   };
 
+  // The log both establishments are built over: every dropped cause is named on it.
+  const { logger, logs } = collectLogs();
+
   const now = (): EpochMs => {
     clockReads += 1;
     return epochMsOf(nowMs);
@@ -258,6 +255,8 @@ const makeWorld = (opts: WorldOptions = {}) => {
   return {
     establishDeps,
     reestablishDeps,
+    logger,
+    logs,
     store,
     cipher,
     leg,
@@ -285,7 +284,7 @@ type World = ReturnType<typeof makeWorld>;
 const WINDOW_MS = 600_000;
 
 const establish = async (world: World, admitted = admittedOf(), windowMs = WINDOW_MS) =>
-  establishDelegation(world.establishDeps, admitted, durationOfMs(windowMs));
+  establishDelegation(world.logger)(world.establishDeps, admitted, durationOfMs(windowMs));
 
 const establishedIn = async (world: World, admitted = admittedOf(), windowMs = WINDOW_MS): Promise<BoundAuthority<UserDelegatedAuthority>> =>
   unwrap(await establish(world, admitted, windowMs));
@@ -369,6 +368,10 @@ describe("establishDelegation: every failure is a typed EstablishmentFault, noth
   test("a failed put: unreachable{custody-store}, the one put attempted and no compensation", async () => {
     const world = makeWorld({ putFails: true });
     expect(await establish(world)).toEqual(err({ kind: "unreachable", hop: "custody-store", cause: { kind: "network" } }));
+    // The fault drops the store's cause, so it is logged where it is dropped: the run and the HostError kind.
+    expect(world.logs).toEqual([
+      { level: "error", msg: "custody-establish-write-failed", data: { runId: admittedOf().runId, error: "redis-unavailable" } },
+    ]);
     expect(world.puts).toHaveLength(1);
     expect(world.custodyValue(admittedOf().runId)).toBeUndefined();
     expect(world.appAcquisitions).toHaveLength(0);
@@ -381,6 +384,24 @@ describe("establishDelegation: every failure is a typed EstablishmentFault, noth
     const first = world.custodyValue(admitted.runId);
     expect(await establish(world, admitted)).toEqual(err({ kind: "unreachable", hop: "custody-store", cause: { kind: "network" } }));
     expect(world.custodyValue(admitted.runId)).toBe(first);
+    // The duplicate-custody defect is named on the log, not read as a network outage.
+    expect(world.logs).toEqual([
+      { level: "error", msg: "custody-establish-write-failed", data: { runId: admitted.runId, error: "internal-invariant-violated" } },
+    ]);
+  });
+
+  test("a throwing log never makes a failed put or read reject: the closed fault is still the answer", async () => {
+    const down = (): never => {
+      throw new Error("log down");
+    };
+    const throwing = { info: down, warn: down, error: down };
+    const fault: EstablishmentFault = { kind: "unreachable", hop: "custody-store", cause: { kind: "network" } };
+    const unreachable = err(fault);
+    const putFails = makeWorld({ putFails: true });
+    expect(await establishDelegation(throwing)(putFails.establishDeps, admittedOf(), durationOfMs(WINDOW_MS))).toEqual(unreachable);
+    const bound = await establishedIn(makeWorld());
+    const getFails = makeWorld({ getFails: true });
+    expect(await reestablishDelegation(throwing)(getFails.reestablishDeps, bound, grantOf("user-token-2"))).toEqual(unreachable);
   });
 });
 
@@ -541,7 +562,7 @@ describe("establishDelegation: one clock read after the exchange, the LC-1 guard
 
 describe("reestablishDelegation: a fresh on-behalf-of, a fresh custody window, nothing written", () => {
   const reestablish = (world: World, bound: BoundAuthority<UserDelegatedAuthority>, token = "user-token-2") =>
-    reestablishDelegation(world.reestablishDeps, bound, grantOf(token));
+    reestablishDelegation(world.logger)(world.reestablishDeps, bound, grantOf(token));
 
   test("a fresh exchange for the new grant; the re-established expiry is custodyExpiryFor(t, max, runDeadlineMs), the deadline unchanged", async () => {
     const world = makeWorld({ maxSec: 3600 });
@@ -623,10 +644,14 @@ describe("reestablishDelegation: a fresh on-behalf-of, a fresh custody window, n
     world.setNow(T0 + 60_000);
     const staleBinding = custodyBindingOf(bound);
     const missealing: CustodyCipher = { ...world.cipher, seal: (_binding, plaintext) => world.cipher.seal(staleBinding, plaintext) };
-    const result = await reestablishDelegation({ ...world.reestablishDeps, cipher: missealing }, bound, grantOf("user-token-2"));
+    const result = await reestablishDelegation(world.logger)({ ...world.reestablishDeps, cipher: missealing }, bound, grantOf("user-token-2"));
     expect(result).toEqual(err({ kind: "custody-defect", fault: "undeclared" }));
     expect(world.puts).toHaveLength(1);
     expect(world.custodyValue(bound.runId)).toBe(before);
+    // The one fault is told apart where it is detected: logged naming which defect it is.
+    expect(world.logs).toEqual([
+      { level: "error", msg: "delegation-custody-defect", data: { runId: bound.runId, defect: "sealed-under-another-binding" } },
+    ]);
   });
 
   test("a failed exchange leaves the record untouched and reads nothing", async () => {
@@ -635,7 +660,7 @@ describe("reestablishDelegation: a fresh on-behalf-of, a fresh custody window, n
     const bound = await establishedIn(world);
     const before = world.custodyValue(bound.runId);
     const failing = makeWorld({ exchangeFault: fault });
-    const result = await reestablishDelegation({ ...failing.reestablishDeps, custody: world.reestablishDeps.custody }, bound, grantOf("user-token-2"));
+    const result = await reestablishDelegation(failing.logger)({ ...failing.reestablishDeps, custody: world.reestablishDeps.custody }, bound, grantOf("user-token-2"));
     expect(result).toEqual(err(fault));
     expect(world.gets).toHaveLength(0);
     expect(world.custodyValue(bound.runId)).toBe(before);
@@ -662,6 +687,8 @@ describe("reestablishDelegation: a fresh on-behalf-of, a fresh custody window, n
     const established = makeWorld();
     const bound = await establishedIn(established);
     expect(await reestablish(world, bound)).toEqual(err({ kind: "unreachable", hop: "custody-store", cause: { kind: "network" } }));
+    // The fault drops the store's cause, so it is logged where it is dropped: the run and the HostError kind.
+    expect(world.logs).toEqual([{ level: "warn", msg: "custody-reestablish-read-failed", data: { runId: bound.runId, error: "redis-unavailable" } }]);
   });
 
   test("the exchange is for the bound's first gated delegated capability, by the agent's identity", async () => {
@@ -689,47 +716,32 @@ describe("reestablishDelegation: a fresh on-behalf-of, a fresh custody window, n
 // ── The two custody defects: one fault, told apart where each is detected ────
 
 describe("a custody defect is logged naming which defect it is, where it is detected", () => {
-  test("a delegating access with no delegated capability: custody-defect, logged as delegates-nothing, zero egress", async () => {
+  test("a delegating access with no delegated capability fails closed: custody-defect, logged as delegates-nothing, zero realm, Entra or custody egress", async () => {
     const world = makeWorld();
-    const { logger, logs } = collectLogs();
-    const admitted = admittedOf();
-    // Test-only: the DelegatingAccess brand rules an empty delegated map out; this forges the state it guards against.
-    const delegatesNothing = {
-      ...admitted,
-      plan: { ...admitted.plan, access: { ...admitted.plan.access, delegated: new Map() } },
-    } as unknown as AdmittedRun<PendingPlan>;
-    expect(await establishDelegation({ ...world.establishDeps, logger }, delegatesNothing, durationOfMs(WINDOW_MS))).toEqual(
+    const { plan, runId } = admittedOf();
+    // accessOf never builds this: the DelegatingAccess type promises a non-empty delegated map. The
+    // admitted plan's own access with its delegated map emptied is the row's one forgery.
+    const empty: DelegatingAccess = { ...plan.access, delegated: new Map() as unknown as DelegatingAccess["delegated"] };
+    const delegatesNothing = admittedRunOf({ ...plan, access: empty }, runId);
+    expect(await establishDelegation(world.logger)(world.establishDeps, delegatesNothing, durationOfMs(WINDOW_MS))).toEqual(
       err({ kind: "custody-defect", fault: "undeclared" }),
     );
-    expect(logs).toEqual([
-      { level: "error", msg: "delegation-custody-defect", data: { runId: admitted.runId, defect: "delegates-nothing" } },
-    ]);
+    expect(world.logs).toEqual([{ level: "error", msg: "delegation-custody-defect", data: { runId, defect: "delegates-nothing" } }]);
     expect(world.mints).toHaveLength(0);
-    expectNothingWritten(world, admitted);
+    expect(world.exchanges).toHaveLength(0);
+    expectNothingWritten(world, delegatesNothing);
   });
 
-  test("a cipher sealing under another binding: custody-defect, logged as sealed-under-another-binding", async () => {
-    const world = makeWorld({ maxSec: 3600 });
-    const { logger, logs } = collectLogs();
-    const bound = await establishedIn(world, admittedOf(), 86_400_000);
-    world.setNow(T0 + 60_000);
-    const staleBinding = custodyBindingOf(bound);
-    const missealing: CustodyCipher = { ...world.cipher, seal: (_binding, plaintext) => world.cipher.seal(staleBinding, plaintext) };
-    const result = await reestablishDelegation({ ...world.reestablishDeps, cipher: missealing, logger }, bound, grantOf("user-token-2"));
-    expect(result).toEqual(err({ kind: "custody-defect", fault: "undeclared" }));
-    expect(logs).toEqual([
-      { level: "error", msg: "delegation-custody-defect", data: { runId: bound.runId, defect: "sealed-under-another-binding" } },
-    ]);
-  });
+  // A cipher sealing under another binding is the re-establishment row above, which asserts its sealed-under-another-binding line.
 
   test("every other outcome logs no custody defect", async () => {
     const world = makeWorld();
     const { logger, logs } = collectLogs();
-    const bound = unwrap(await establishDelegation({ ...world.establishDeps, logger }, admittedOf(), durationOfMs(WINDOW_MS)));
+    const bound = unwrap(await establishDelegation(logger)(world.establishDeps, admittedOf(), durationOfMs(WINDOW_MS)));
     world.setNow(T0 + 1000);
-    expect((await reestablishDelegation({ ...world.reestablishDeps, logger }, bound, grantOf("user-token-2"))).ok).toBe(true);
+    expect((await reestablishDelegation(logger)(world.reestablishDeps, bound, grantOf("user-token-2"))).ok).toBe(true);
     const unassigned = makeWorld({ assigned: [] });
-    expect((await establishDelegation({ ...unassigned.establishDeps, logger }, admittedOf(), durationOfMs(WINDOW_MS))).ok).toBe(false);
+    expect((await establishDelegation(logger)(unassigned.establishDeps, admittedOf(), durationOfMs(WINDOW_MS))).ok).toBe(false);
     expect(logs).toEqual([]);
   });
 });

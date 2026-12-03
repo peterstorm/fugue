@@ -50,6 +50,7 @@ import {
 } from "../file.js";
 import { journalCapacityError, rawCheckpointJson } from "../file/journal.js";
 import { asCacheError } from "./_cache-error-helpers.js";
+import { captureRejection, captureThrow } from "./_capture-helpers.js";
 import {
   CHECKPOINT_FILE,
   EVENTS_DIR,
@@ -100,36 +101,16 @@ const eventsOf = (dir: string): readonly { type: string }[] => {
   return result.ok ? result.value.map((e) => e.event as { type: string }) : [];
 };
 
+/**
+ * A checkpoint commit of `state` and `context` at the genesis ordinal: these
+ * tests are about the bytes the journal writes, never about the ordinal.
+ */
+const checkpointOf = (state: unknown, context: unknown) =>
+  serializeFileCheckpoint({ state, context, transitions: GENESIS_TRANSITIONS });
+
 // ---------------------------------------------------------------------------
 // Closed typed factory/runtime boundary
 // ---------------------------------------------------------------------------
-
-/**
- * Capture the value a rejecting promise / throwing call produces, so a test can
- * ASSERT on it.
- *
- * This idiom appeared 20+ times in two spellings. Sharing it also removes the
- * failure mode each hand-rolled copy had: forgetting to assert that anything
- * threw at all, which turns a silently-succeeding call into a passing test.
- */
-const captureRejection = async (promise: Promise<unknown>): Promise<unknown> => {
-  try {
-    await promise;
-  } catch (error) {
-    return error;
-  }
-  throw new Error("expected the operation to reject");
-};
-
-/** Synchronous twin of `captureRejection`, for constructor/parse boundaries. */
-const captureThrow = (fn: () => unknown): unknown => {
-  try {
-    fn();
-  } catch (error) {
-    return error;
-  }
-  throw new Error("expected the operation to throw");
-};
 
 describe("createFileJournal — closed typed throwing shell", () => {
   it("rejects invalid factory directory/options with cache-error(createFileJournal)", () => {
@@ -437,11 +418,11 @@ describe("createFileJournal — checkpoint/progress projections", () => {
     const journal = createFileJournal(dir);
     expect(journal.readCheckpoint()).toBeNull();
 
-    const first = serializeFileCheckpoint({ state: "s1", context: null, transitions: GENESIS_TRANSITIONS });
+    const first = checkpointOf("s1", null);
     await journal.writeCheckpoint(first);
     expect(journal.readCheckpoint()).toBe(rawCheckpointJson(first.json));
 
-    const second = serializeFileCheckpoint({ state: "s2", context: null, transitions: GENESIS_TRANSITIONS });
+    const second = checkpointOf("s2", null);
     await journal.writeCheckpoint(second);
     expect(journal.readCheckpoint()).toBe(rawCheckpointJson(second.json));
   });
@@ -449,7 +430,7 @@ describe("createFileJournal — checkpoint/progress projections", () => {
   it("writeCheckpoint creates a nonexistent nested run directory on the first write", async () => {
     const parent = tempDir();
     const dir = join(parent, "nested", "run");
-    const checkpoint = serializeFileCheckpoint({ state: "first", context: { n: 1 }, transitions: GENESIS_TRANSITIONS });
+    const checkpoint = checkpointOf("first", { n: 1 });
 
     await createFileJournal(dir).writeCheckpoint(checkpoint);
 
@@ -479,7 +460,7 @@ describe("createFileJournal — checkpoint/progress projections", () => {
     if (typeof process.getuid === "function" && process.getuid() === 0) return;
     const blocked = tempDir();
     const journal = createFileJournal(blocked);
-    const commit = serializeFileCheckpoint({ state: "s", context: null, transitions: GENESIS_TRANSITIONS });
+    const commit = checkpointOf("s", null);
     let failure: unknown = null;
     return journal.writeCheckpoint(commit).then(() => {
       expect(createFileJournal(blocked).readCheckpoint()).toBe(rawCheckpointJson(commit.json));
@@ -515,11 +496,11 @@ describe("createFileJournal — checkpoint/progress projections", () => {
     // exists and fail at mkdirSync, never reaching atomicWriteFile. This
     // pins the real write-failure branch of writeCheckpoint (round-24
     // pta-1).
-    await journal.writeCheckpoint(serializeFileCheckpoint({ state: "s", context: null, transitions: GENESIS_TRANSITIONS }));
+    await journal.writeCheckpoint(checkpointOf("s", null));
     chmodSync(dir, 0o500); // read+execute, no write — mkdir no-ops, the tmp write fails
 
     try {
-      const error: unknown = await captureRejection(journal.writeCheckpoint(serializeFileCheckpoint({ state: "s2", context: null, transitions: GENESIS_TRANSITIONS })));
+      const error: unknown = await captureRejection(journal.writeCheckpoint(checkpointOf("s2", null)));
       expect(error).toBeDefined();
       const typed = asCacheError(error as FrameworkError);
       expect(typed.operation).toBe("writeCheckpoint");
@@ -542,16 +523,8 @@ describe("createFileJournal — checkpoint/progress projections", () => {
   it("a reader never observes a partial checkpoint.json across many atomic writes, and no tmp litter remains", async () => {
     const dir = tempDir();
     const journal = createFileJournal(dir);
-    const a = serializeFileCheckpoint({
-      state: { kind: "A", payload: "x".repeat(200_000) },
-      context: null,
-      transitions: GENESIS_TRANSITIONS,
-    });
-    const b = serializeFileCheckpoint({
-      state: { kind: "B", payload: "y".repeat(40_000) },
-      context: null,
-      transitions: GENESIS_TRANSITIONS,
-    });
+    const a = checkpointOf({ kind: "A", payload: "x".repeat(200_000) }, null);
+    const b = checkpointOf({ kind: "B", payload: "y".repeat(40_000) }, null);
 
     for (let i = 0; i < 20; i++) {
       await journal.writeCheckpoint(i % 2 === 0 ? a : b);
@@ -1823,13 +1796,7 @@ describe("scale — N=1000 keyed appends + full-log resume (review pta-1)", () =
       // every 100th event plus a final one (crash lag ≤ 99 events — the
       // strict-prefix window the resume proof accepts).
       if ((i + 1) % 100 === 0 || i === N - 1) {
-        await journal.writeCheckpoint(
-          serializeFileCheckpoint({
-            state: { kind: "pending", count: i + 1 },
-            context: { value: i + 1 },
-            transitions: GENESIS_TRANSITIONS,
-          }),
-        );
+        await journal.writeCheckpoint(checkpointOf({ kind: "pending", count: i + 1 }, { value: i + 1 }));
       }
     }
 

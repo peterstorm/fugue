@@ -10,11 +10,12 @@
  * claims are verified at admission, and only for a run that needs delegation.
  */
 
-import type { DelegatedAuthorizationHeaderName, DelegatedHeader } from "../domain/run-authority-contract.js";
+import type { DelegatedHeader } from "../domain/run-authority-contract.js";
 import { redactSecret } from "../domain/redacted-secret.js";
 import { isJwtShape } from "./middleware/auth.js";
 
-export const DELEGATED_AUTHORIZATION_HEADER: DelegatedAuthorizationHeaderName = "X-Fugue-Delegated-Authorization";
+/** The header's name, declared once in the domain (run-authority-refusal.ts), beside the parser of its value. */
+export { DELEGATED_AUTHORIZATION_HEADER } from "../domain/run-authority-refusal.js";
 
 /** `Bearer` and one space; the scheme is case-insensitive (RFC 7235 §2.1). */
 const BEARER_PREFIX = /^bearer /i;

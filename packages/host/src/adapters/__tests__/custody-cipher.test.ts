@@ -16,18 +16,14 @@ import { custodyKeyOf, encodeCustody, establishmentOf, readCustody, revocationOf
 import { epochMsOf } from "../../domain/duration.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
 import type { CustodyBinding, HeldRead, SealedRefreshCredential } from "../../domain/delegated-custody-contract.js";
-import type { CustodyKeyring, EpochMs } from "../../domain/run-authority-contract.js";
+import type { EpochMs } from "../../domain/run-authority-contract.js";
 import { CUSTODY_BINDING_FIELDS, custodyBindingFrom, heldOf, tenantOf, type CustodyBindingFields } from "./fixtures/custody-binding.js";
+import { custodyKeyringOf, custodyKeyringWith, freshCustodyKey } from "./fixtures/custody-keyring.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
-const randomKey = (): Uint8Array => crypto.getRandomValues(new Uint8Array(32));
-
-/** Test-only: a keyring as loadConfig's parser would build it (every key 32 bytes, active among them). */
-const keyringOf = (active: string, keys: ReadonlyMap<string, Uint8Array>): CustodyKeyring =>
-  ({ active, keys }) as CustodyKeyring;
-
-const singleKeyring = (): CustodyKeyring => keyringOf("k1", new Map([["k1", randomKey()]]));
+// Every keyring here is built by parseCustodyKeyring (fixtures/custody-keyring.ts):
+// custodyKeyringOf for one fresh key under k1, custodyKeyringWith where keys are shared across keyrings.
 
 const SECRET = "sentinel-refresh-token-6b1f0c9e2d7a4b3c8e5f1a0d9c2b7e4f";
 
@@ -75,7 +71,7 @@ const bindingFieldsArb: fc.Arbitrary<CustodyBindingFields> = fc.record({
 
 describe("custody cipher: seal and open", () => {
   it("round-trips any plaintext under the binding it was sealed with", async () => {
-    const cipher = createCustodyCipher(singleKeyring());
+    const cipher = createCustodyCipher(custodyKeyringOf());
     await fc.assert(
       fc.asyncProperty(fc.string({ unit: "grapheme", maxLength: 200 }), bindingFieldsArb, async (plaintext, fields) => {
         const binding = custodyBindingFrom(fields);
@@ -88,7 +84,7 @@ describe("custody cipher: seal and open", () => {
 
   it("seals under the active kid and carries the binding it was sealed under", async () => {
     const binding = custodyBindingFrom();
-    const cipher = createCustodyCipher(keyringOf("k2", new Map([["k1", randomKey()], ["k2", randomKey()]])));
+    const cipher = createCustodyCipher(custodyKeyringWith("k2", { k1: freshCustodyKey(), k2: freshCustodyKey() }));
     const sealed = await cipher.seal(binding, redactSecret(SECRET));
     expect(sealed.credential.kid).toBe("k2");
     expect(sealed.binding).toBe(binding);
@@ -96,7 +92,7 @@ describe("custody cipher: seal and open", () => {
   });
 
   it("draws a fresh 96-bit iv on every seal, so equal plaintexts never share ciphertext", async () => {
-    const cipher = createCustodyCipher(singleKeyring());
+    const cipher = createCustodyCipher(custodyKeyringOf());
     const binding = custodyBindingFrom();
     const first = await cipher.seal(binding, redactSecret(SECRET));
     const second = await cipher.seal(binding, redactSecret(SECRET));
@@ -106,7 +102,7 @@ describe("custody cipher: seal and open", () => {
   });
 
   it("emits ciphertext and tag as unpadded base64url: plaintext bytes plus a 128-bit tag", async () => {
-    const cipher = createCustodyCipher(singleKeyring());
+    const cipher = createCustodyCipher(custodyKeyringOf());
     const sealed = await cipher.seal(custodyBindingFrom(), redactSecret(SECRET));
     expect(sealed.credential.ciphertext).toMatch(/^[A-Za-z0-9_-]+$/);
     expect(sealed.credential.iv).toMatch(/^[A-Za-z0-9_-]+$/);
@@ -119,7 +115,7 @@ describe("custody cipher: tampering is refused unopenable", () => {
 
   for (const field of FIELDS) {
     it(`refuses a binding that differs only in ${field} (the AAD binds every field)`, async () => {
-      const cipher = createCustodyCipher(singleKeyring());
+      const cipher = createCustodyCipher(custodyKeyringOf());
       const sealed = await cipher.seal(custodyBindingFrom(), redactSecret(SECRET));
       const tampered: CustodyBindingFields =
         field === "expiresAtMs" ? { ...CUSTODY_BINDING_FIELDS, expiresAtMs: CUSTODY_BINDING_FIELDS.expiresAtMs + 1 } : { ...CUSTODY_BINDING_FIELDS, [field]: `${CUSTODY_BINDING_FIELDS[field]}x` };
@@ -129,7 +125,7 @@ describe("custody cipher: tampering is refused unopenable", () => {
   }
 
   it("refuses every binding but its own (property)", async () => {
-    const cipher = createCustodyCipher(singleKeyring());
+    const cipher = createCustodyCipher(custodyKeyringOf());
     await fc.assert(
       fc.asyncProperty(bindingFieldsArb, bindingFieldsArb, async (own, other) => {
         fc.pre(JSON.stringify(own) !== JSON.stringify(other));
@@ -141,7 +137,7 @@ describe("custody cipher: tampering is refused unopenable", () => {
   });
 
   it("does not let field boundaries shift: moving a character between adjacent fields is another binding", async () => {
-    const cipher = createCustodyCipher(singleKeyring());
+    const cipher = createCustodyCipher(custodyKeyringOf());
     const own = { ...CUSTODY_BINDING_FIELDS, run: "run-a", agentClientId: "b-agent" };
     const shifted = { ...CUSTODY_BINDING_FIELDS, run: "run-a-b", agentClientId: "agent" };
     const sealed = await cipher.seal(custodyBindingFrom(own), redactSecret(SECRET));
@@ -149,7 +145,7 @@ describe("custody cipher: tampering is refused unopenable", () => {
   });
 
   it("refuses a ciphertext with any one byte flipped (property over the byte index)", async () => {
-    const cipher = createCustodyCipher(singleKeyring());
+    const cipher = createCustodyCipher(custodyKeyringOf());
     const binding = custodyBindingFrom();
     const sealed = await cipher.seal(binding, redactSecret(SECRET));
     await fc.assert(
@@ -162,7 +158,7 @@ describe("custody cipher: tampering is refused unopenable", () => {
   });
 
   it("refuses a truncated ciphertext, an empty one and a dropped tag", async () => {
-    const cipher = createCustodyCipher(singleKeyring());
+    const cipher = createCustodyCipher(custodyKeyringOf());
     const binding = custodyBindingFrom();
     const { credential } = await cipher.seal(binding, redactSecret(SECRET));
     const bytes = Buffer.from(credential.ciphertext, "base64url");
@@ -172,7 +168,7 @@ describe("custody cipher: tampering is refused unopenable", () => {
   });
 
   it("refuses a tampered, shortened or lengthened iv", async () => {
-    const cipher = createCustodyCipher(singleKeyring());
+    const cipher = createCustodyCipher(custodyKeyringOf());
     const binding = custodyBindingFrom();
     const { credential } = await cipher.seal(binding, redactSecret(SECRET));
     const ivBytes = Buffer.from(credential.iv, "base64url");
@@ -188,7 +184,7 @@ describe("custody cipher: tampering is refused unopenable", () => {
   });
 
   it("refuses non-base64url and non-canonical encodings instead of decoding them leniently", async () => {
-    const cipher = createCustodyCipher(singleKeyring());
+    const cipher = createCustodyCipher(custodyKeyringOf());
     const binding = custodyBindingFrom();
     const { credential } = await cipher.seal(binding, redactSecret(SECRET));
     const bytes = Buffer.from(credential.ciphertext, "base64url");
@@ -210,7 +206,7 @@ describe("custody cipher: tampering is refused unopenable", () => {
   });
 
   it("refuses a kid the keyring does not hold, and a record relabelled with another held kid", async () => {
-    const keyring = keyringOf("k1", new Map([["k1", randomKey()], ["k2", randomKey()]]));
+    const keyring = custodyKeyringWith("k1", { k1: freshCustodyKey(), k2: freshCustodyKey() });
     const cipher = createCustodyCipher(keyring);
     const binding = custodyBindingFrom();
     const { credential } = await cipher.seal(binding, redactSecret(SECRET));
@@ -220,25 +216,25 @@ describe("custody cipher: tampering is refused unopenable", () => {
 
   it("refuses a record sealed under another deployment's keyring with the same kid", async () => {
     const binding = custodyBindingFrom();
-    const sealed = await createCustodyCipher(singleKeyring()).seal(binding, redactSecret(SECRET));
-    expect(await opened(createCustodyCipher(singleKeyring()), binding, sealed.credential)).toBe("unopenable");
+    const sealed = await createCustodyCipher(custodyKeyringOf()).seal(binding, redactSecret(SECRET));
+    expect(await opened(createCustodyCipher(custodyKeyringOf()), binding, sealed.credential)).toBe("unopenable");
   });
 });
 
 describe("custody cipher: kid rotation", () => {
   it("opens a record under its retired kid while the keyring keeps it, and seals new records under the new active kid", async () => {
-    const k1 = randomKey();
-    const k2 = randomKey();
+    const k1 = freshCustodyKey();
+    const k2 = freshCustodyKey();
     const binding = custodyBindingFrom();
-    const before = await createCustodyCipher(keyringOf("k1", new Map([["k1", k1]]))).seal(binding, redactSecret(SECRET));
+    const before = await createCustodyCipher(custodyKeyringWith("k1", { k1 })).seal(binding, redactSecret(SECRET));
 
-    const rotated = createCustodyCipher(keyringOf("k2", new Map([["k1", k1], ["k2", k2]])));
+    const rotated = createCustodyCipher(custodyKeyringWith("k2", { k1, k2 }));
     expect(await opened(rotated, binding, before.credential)).toBe(SECRET);
     const after = await rotated.seal(binding, redactSecret("after-rotation"));
     expect(after.credential.kid).toBe("k2");
     expect(await opened(rotated, binding, after.credential)).toBe("after-rotation");
 
-    const dropped = createCustodyCipher(keyringOf("k2", new Map([["k2", k2]])));
+    const dropped = createCustodyCipher(custodyKeyringWith("k2", { k2 }));
     expect(await opened(dropped, binding, before.credential)).toBe("unopenable");
     expect(await opened(dropped, binding, after.credential)).toBe("after-rotation");
   });
@@ -252,7 +248,7 @@ const at = (ms: number): EpochMs => epochMsOf(ms);
 
 /** A cipher and one credential sealed under a binding expiring `ttlMs` after NOW. */
 const sealedWorld = async (ttlMs = 3_600_000, fields: CustodyBindingFields = CUSTODY_BINDING_FIELDS) => {
-  const cipher = createCustodyCipher(singleKeyring());
+  const cipher = createCustodyCipher(custodyKeyringOf());
   const binding = custodyBindingFrom({ ...fields, expiresAtMs: NOW + ttlMs });
   const sealed = await cipher.seal(binding, redactSecret(SECRET));
   return { cipher, binding, sealed };
@@ -270,7 +266,7 @@ describe("custody at rest: ciphertext only", () => {
   });
 
   it("encodes a held record as its sealed fields alone, and no encoding of the plaintext appears (property)", async () => {
-    const cipher = createCustodyCipher(singleKeyring());
+    const cipher = createCustodyCipher(custodyKeyringOf());
     await fc.assert(
       fc.asyncProperty(fc.string({ minLength: 8, maxLength: 120 }), async (secret) => {
         const sealed = await cipher.seal(custodyBindingFrom(), redactSecret(secret));

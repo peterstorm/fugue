@@ -68,7 +68,7 @@ import type {
 import { classifyTokenEndpointError } from "../domain/token-endpoint-error.js";
 import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
 import type { LogPort } from "../ports.js";
-import { askTokenEndpoint, type Unanswered } from "./token-endpoint-call.js";
+import { askTokenEndpoint, type TokenEndpointAnswer, type Unanswered } from "./token-endpoint-call.js";
 
 // ── Requests ─────────────────────────────────────────────────────────────────
 
@@ -239,11 +239,36 @@ const establishmentOf = (body: unknown): Result<DelegationEstablished, Delegated
 };
 
 /**
- * POST one form to the tenant's endpoint (token-endpoint-call.ts: the signal
- * bound and the timeout/network classification the realm hop shares) and read
- * the answer: a 2xx through the grant's `read` (undefined is no answer, logged
- * with the grant and status), anything else as the failure the classifier is
- * handed. Only `read` sees the 2xx body.
+ * What the tenant answered: what the grant's reading issued from a 2xx, a
+ * status failure for the classifier, or a 2xx the reading found no credential
+ * in (logged by `request` with its status).
+ */
+type EntraAnswer<T> =
+  | { readonly kind: "issued"; readonly issued: T }
+  | { readonly kind: "failed"; readonly failure: TokenEndpointFailure }
+  | { readonly kind: "unreadable"; readonly status: number };
+
+/**
+ * Pure: a settled answer through the grant's `read`, the only reader of a 2xx
+ * body; any other status is its status failure. The body is wire data, read
+ * as `unknown` on every status.
+ */
+const entraAnswerOf =
+  <T>(read: (body: unknown) => T | undefined) =>
+  ({ status, json }: TokenEndpointAnswer): EntraAnswer<T> => {
+    const body: unknown = json;
+    if (status < 200 || status > 299) return { kind: "failed", failure: statusFailureOf(status, body) };
+    const issued = read(body);
+    return issued === undefined ? { kind: "unreadable", status } : { kind: "issued", issued };
+  };
+
+/**
+ * POST one form to the tenant's endpoint and read the answer inside the
+ * request (token-endpoint-call.ts: the signal bound, the throw guard and the
+ * timeout/network classification the realm hop shares), so a read that throws
+ * fails as the realm hop's does. A 2xx with no credential is no answer, logged
+ * with the grant and status; anything else is the failure the classifier is
+ * handed.
  */
 const request = async <T>(
   { http, logger }: EntraTokenEndpoint,
@@ -255,15 +280,17 @@ const request = async <T>(
 ): Promise<Result<T, RequestFailure>> => {
   const url = tokenEndpointOf(tenant);
   if (url === undefined) return err({ kind: "tenant-rejected" });
-  const answer = await askTokenEndpoint(http, url, encoded(form), signal, (answered) => answered);
+  const answer = await askTokenEndpoint(http, url, encoded(form), signal, entraAnswerOf(read));
   if (!answer.ok) return err(unansweredFailureOf(logger, grant, answer.error));
-  const { status } = answer.value;
-  const body: unknown = answer.value.json;
-  if (status < 200 || status > 299) return err(statusFailureOf(status, body));
-  const issued = read(body);
-  if (issued !== undefined) return ok(issued);
-  logWithoutThrowing(logger, "warn", ANSWER_UNREADABLE, { grant, status });
-  return err(NETWORK);
+  return match(answer.value)
+    .returnType<Result<T, RequestFailure>>()
+    .with({ kind: "issued" }, ({ issued }) => ok(issued))
+    .with({ kind: "failed" }, ({ failure }) => err(failure))
+    .with({ kind: "unreadable" }, ({ status }) => {
+      logWithoutThrowing(logger, "warn", ANSWER_UNREADABLE, { grant, status });
+      return err(NETWORK);
+    })
+    .exhaustive();
 };
 
 // ── Faults ───────────────────────────────────────────────────────────────────

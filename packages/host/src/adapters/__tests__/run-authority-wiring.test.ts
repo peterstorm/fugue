@@ -52,6 +52,7 @@ import type {
 import { tenantId } from "../../domain/tenant-id.js";
 import type { LogPort } from "../../ports.js";
 import { composeRunAuthorityWiring, type RunAuthorityWiring } from "../run-authority-wiring.js";
+import { collectLogs, type CapturedLog } from "./fixtures/log-capture.js";
 import { createMemoryRedis, type MemoryRedis } from "./fixtures/memory-redis.js";
 
 // ── The deployment ───────────────────────────────────────────────────────────
@@ -262,7 +263,7 @@ type World = {
   readonly composed: Result<RunAuthorityWiring, unknown>;
   readonly recorded: Recorded;
   readonly redis: MemoryRedis;
-  readonly logs: { readonly level: string; readonly msg: string }[];
+  readonly logs: readonly CapturedLog[];
   readonly audit: unknown[];
 };
 
@@ -270,18 +271,11 @@ const worldOf = (env: Env): World => {
   const config = unwrap(parseHostConfig({ ...env }), "host config");
   const { transports, recorded } = recordingTransports(signer);
   const redis = createMemoryRedis();
-  const logs: { readonly level: string; readonly msg: string }[] = [];
+  const { logger, logs } = collectLogs();
   const audit: unknown[] = [];
-  const logger: LogPort = {
-    info: (msg) => logs.push({ level: "info", msg }),
-    warn: (msg) => logs.push({ level: "warn", msg }),
-    error: (msg) => logs.push({ level: "error", msg }),
-  };
-  const auditChannel: LogPort = {
-    info: (_msg, data) => audit.push(data),
-    warn: (_msg, data) => audit.push(data),
-    error: (_msg, data) => audit.push(data),
-  };
+  // The audit channel keeps each record's data, whatever its level.
+  const record = (_msg: string, data?: Record<string, unknown>): void => void audit.push(data);
+  const auditChannel: LogPort = { info: record, warn: record, error: record };
   const composed = composeRunAuthorityWiring({
     config,
     catalog: CATALOG,

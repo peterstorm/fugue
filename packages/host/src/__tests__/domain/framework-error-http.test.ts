@@ -317,7 +317,7 @@ describe("classifyFrameworkError", () => {
       expect(c.countsAsCircuitFailure).toBe(false);
     });
 
-    it("rooted in authority-unavailable → 403, does NOT trip the circuit (only the kind survives: a settled authority answer, never 500)", () => {
+    it("rooted in authority-unavailable with a lastError that is no JSON → 403, does NOT trip the circuit (no cause is readable: a settled authority answer, never 500)", () => {
       const c = classifyFrameworkError(wrapped("authority-unavailable"));
       expect(c.status).toBe(403);
       expect(c.countsAsCircuitFailure).toBe(false);

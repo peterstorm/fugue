@@ -22,7 +22,6 @@ import { createAgentClientCredentials } from "../agent-client-credentials.js";
 import type { HttpPostResponse } from "../fetch-http-post.js";
 import { createHttpRealmAssertionMint } from "../realm-assertion-mint-http.js";
 import type { AgentClientId } from "../../domain/auth.js";
-import { base64url } from "../../domain/base64url.js";
 import type {
   AppAcquisitionFault,
   FederationGrant,
@@ -33,28 +32,27 @@ import { revealSecret } from "../../domain/redacted-secret.js";
 import type { AdmittedCapability, NonEmptyArray, TokenEndpointTransport } from "../../domain/run-authority-contract.js";
 import { classifyTokenEndpointError } from "../../domain/token-endpoint-error.js";
 import { hanging, lawlessTransport, liveSignal, rejecting, scriptedTransport, type ScriptedStep } from "./fixtures/scripted-transport.js";
-import { ADMITTED_MAIL_SEND, admittedGraphCapability } from "./fixtures/token-request.js";
+import { ADMITTED_MAIL_SEND, admittedGraphCapability, EXCHANGE_AUDIENCE, jwtOf, realmJwtFor } from "./fixtures/token-request.js";
 import { collectLogs } from "./fixtures/log-capture.js";
 import type { LogPort } from "../../ports.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
 const TOKEN_URL = "https://realm.example/realms/fugue/protocol/openid-connect/token";
-const EXCHANGE_AUDIENCE = "api://AzureADTokenExchange";
 const AGENT = "fugue-agent-mail" as AgentClientId;
 const UNKNOWN_AGENT = "fugue-agent-unknown" as AgentClientId;
+/** The agent's realm client secret: it rides in the request body only, never in a log line or a fault. */
+const CLIENT_SECRET = "mail-secret-sentinel-3e8b";
 const CREDENTIALS = createAgentClientCredentials({
-  "fugue-agent-mail": { clientId: "fugue-agent-mail-client", clientSecret: "mail-secret" },
+  "fugue-agent-mail": { clientId: "fugue-agent-mail-client", clientSecret: CLIENT_SECRET },
 });
 
 const ENTRA_EXCHANGE: FederationGrant = { kind: "entra-exchange" };
 const capabilityGrant = (capability: AdmittedCapability): FederationGrant => ({ kind: "capability", capability });
 const REQUESTED: NonEmptyArray<FederationGrant> = [ENTRA_EXCHANGE, capabilityGrant(ADMITTED_MAIL_SEND)];
 
-const segment = (value: unknown): string => base64url(new TextEncoder().encode(JSON.stringify(value)));
-/** A compact JWT over the given claims; the signature is opaque to inspection. */
-const jwtOf = (claims: unknown): string => `${segment({ alg: "RS256", typ: "JWT" })}.${segment(claims)}.c2lnbmF0dXJl`;
-const GRANTED = jwtOf({ aud: [EXCHANGE_AUDIENCE], scope: "entra-exchange msgraph:mail.send", sub: "svc" });
+/** The realm's assertion for ADMITTED_MAIL_SEND, in the wire shape the shared fixture builds every realm assertion in. */
+const GRANTED = realmJwtFor(ADMITTED_MAIL_SEND);
 
 const minted = (jwt: string): HttpPostResponse => ({
   status: 200,
@@ -98,13 +96,13 @@ describe("createHttpRealmAssertionMint — the realm request", () => {
   test("FR-001: one client_credentials POST to the token URL, as the agent client, for entra-exchange and the capability, with no audience", async () => {
     const { realm, result } = mintWith(minted(GRANTED));
     await result;
-    expect(realm.calls).toEqual([
+    expect(realm.calls()).toEqual([
       {
         url: TOKEN_URL,
         form: {
           grant_type: "client_credentials",
           client_id: "fugue-agent-mail-client",
-          client_secret: "mail-secret",
+          client_secret: CLIENT_SECRET,
           scope: "entra-exchange msgraph:mail.send",
         },
       },
@@ -116,8 +114,8 @@ describe("createHttpRealmAssertionMint — the realm request", () => {
       fc.asyncProperty(fc.stringMatching(/^msgraph:[a-z]{1,8}\.[a-z]{1,8}$/), async (name) => {
         const realm = fakeRealm(minted(GRANTED));
         await mintFor(realm.http).mintFederationAssertion(AGENT, admittedGraphCapability(name), liveSignal());
-        expect(realm.calls).toHaveLength(1);
-        const [post] = realm.calls;
+        expect(realm.calls()).toHaveLength(1);
+        const [post] = realm.calls();
         expect(post?.form.grant_type).toBe("client_credentials");
         expect(post?.form.scope).toBe(`entra-exchange ${name}`);
         expect(Object.keys(post?.form ?? {}).sort()).toEqual(["client_id", "client_secret", "grant_type", "scope"]);
@@ -133,7 +131,7 @@ describe("createHttpRealmAssertionMint — the realm request", () => {
       ok: false,
       error: { kind: "unconfigured", why: "absent", keys: ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS"] },
     });
-    expect(realm.calls).toHaveLength(0);
+    expect(realm.calls()).toHaveLength(0);
   });
 });
 
@@ -237,9 +235,10 @@ describe("createHttpRealmAssertionMint — every non-2xx is handed to classifyTo
     }
   });
 
-  test("no fault carries response text", async () => {
+  test("no fault carries response text or the agent's client secret", async () => {
     const fault = await failedWith({ status: 400, json: { error: "invalid_scope", error_description: "SECRET-DESCRIPTION" } });
     expect(JSON.stringify(fault)).not.toContain("SECRET-DESCRIPTION");
+    expect(JSON.stringify(fault)).not.toContain(CLIENT_SECRET);
   });
 });
 
@@ -269,7 +268,7 @@ describe("createHttpRealmAssertionMint — transport rejections and the caller's
     controller.abort();
     const { realm, result } = mintWith(minted(GRANTED), controller.signal);
     expect(await result).toEqual({ ok: false, error: { kind: "unreachable", hop: "realm", cause: { kind: "timeout" } } });
-    expect(realm.calls).toHaveLength(0);
+    expect(realm.calls()).toHaveLength(0);
   });
 
   test("a signal aborted while the realm has not answered ends the mint as unreachable{realm, timeout}", async () => {
@@ -278,7 +277,7 @@ describe("createHttpRealmAssertionMint — transport rejections and the caller's
     await Promise.resolve();
     controller.abort();
     expect(await result).toEqual({ ok: false, error: { kind: "unreachable", hop: "realm", cause: { kind: "timeout" } } });
-    expect(realm.calls).toHaveLength(1);
+    expect(realm.calls()).toHaveLength(1);
   });
 
   test("a post that throws synchronously is a transport failure: network, or timeout for a deadline", async () => {
@@ -365,15 +364,17 @@ describe("createHttpRealmAssertionMint — a network failure the classifier cann
     expect(result).toEqual({ ok: false, error: NETWORK });
     expect(logs).toEqual([{ level: "warn", msg: "realm-token-transport-failed", data: { grant: "client_credentials", cause: "TypeError" } }]);
     expect(JSON.stringify(logs)).not.toContain("message-sentinel-5e0c");
+    expect(JSON.stringify([logs, result])).not.toContain(CLIENT_SECRET);
   });
 
   test("a post that throws synchronously is logged like a rejection", async () => {
-    const { logs } = await loggedMint(
+    const { result, logs } = await loggedMint(
       lawlessRealm(() => {
         throw new RangeError("message-sentinel-0a91");
       }),
     );
     expect(logs).toEqual([{ level: "warn", msg: "realm-token-transport-failed", data: { grant: "client_credentials", cause: "RangeError" } }]);
+    expect(JSON.stringify([logs, result])).not.toContain(CLIENT_SECRET);
   });
 
   test("an answer with no readable status warns naming the grant, never body text", async () => {
@@ -381,14 +382,24 @@ describe("createHttpRealmAssertionMint — a network failure the classifier cann
     expect(result).toEqual({ ok: false, error: NETWORK });
     expect(logs).toEqual([{ level: "warn", msg: "realm-token-answer-unreadable", data: { grant: "client_credentials" } }]);
     expect(JSON.stringify(logs)).not.toContain("body-sentinel-77aa");
+    expect(JSON.stringify([logs, result])).not.toContain(CLIENT_SECRET);
   });
 
-  test("a deadline, a status failure, a minted assertion and a 2xx without one log nothing", async () => {
+  test("a 2xx without a usable access_token warns naming the grant and status, never body text, and is still grant-missing", async () => {
+    for (const json of [{}, { access_token: "" }, { access_token: 7, error_description: "body-sentinel-3c1d" }]) {
+      const { result, logs } = await loggedMint(fakeRealm({ status: 200, json }).http);
+      expect(result).toEqual({ ok: false, error: { kind: "grant-missing", grants: REQUESTED } });
+      expect(logs).toEqual([{ level: "warn", msg: "realm-token-answer-unminted", data: { grant: "client_credentials", status: 200 } }]);
+      expect(JSON.stringify(logs)).not.toContain("body-sentinel-3c1d");
+      expect(JSON.stringify(logs)).not.toContain(CLIENT_SECRET);
+    }
+  });
+
+  test("a deadline, a status failure and a minted assertion log nothing", async () => {
     for (const step of [
       rejecting(new DOMException("deadline", "TimeoutError")),
       { status: 503, json: { error: "temporarily_unavailable" } },
       minted(GRANTED),
-      { status: 200, json: {} },
     ]) {
       expect((await loggedMint(fakeRealm(step).http)).logs).toEqual([]);
     }

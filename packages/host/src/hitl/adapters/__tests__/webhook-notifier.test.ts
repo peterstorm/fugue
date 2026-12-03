@@ -4,30 +4,18 @@
 // notice card (AD-13) built from the same shared body as the bot transport.
 
 import { describe, it, expect } from "bun:test";
-import { nonEmptyString } from "@fuguejs/framework";
-import type { DagId, RunId, NodeId } from "@fuguejs/framework";
-import { markTeam } from "../../../domain/auth.js";
 import type { AgentClientId } from "../../../domain/auth.js";
 import type { EntraObjectId, EntraTenantId, RealmSubject } from "../../../domain/run-authority-contract.js";
 import type { ReauthorizationNotice, ReviewNotification } from "../../types.js";
-import { epochMsOf } from "../../../domain/duration.js";
 import {
   buildAdaptiveCardPayload,
   approvalUrl,
   createWebhookNotifier,
   type WebhookHttp,
 } from "../webhook-notifier.js";
+import { REAUTHORIZATION_UNTIL, reauthorizationNoticeOf, reviewNotificationOf } from "./fixtures/run-notifications.js";
 
-const notification: ReviewNotification = {
-  kind: "review",
-  runId: "run-42" as RunId,
-  dagId: "lead-desk" as DagId,
-  ownerTeam: markTeam("sales"),
-  nodeId: "review" as NodeId,
-  prompt: nonEmptyString("Approve the drafted reply?"),
-  output: { reply: "Hello!" },
-  executesAs: { kind: "app", agent: "agent-mail" as AgentClientId, asAgent: ["mail.send"] },
-};
+const notification = reviewNotificationOf();
 
 const DELEGATING: ReviewNotification["executesAs"] = {
   kind: "delegating",
@@ -77,14 +65,14 @@ describe("webhook notifier — card payload", () => {
     const card = payload.attachments[0]!.content;
     const texts = card.body.map((b) => b.text ?? "").join("\n");
 
-    expect(texts).toContain("Approve the drafted reply?");
+    expect(texts).toContain("Approve the reply?");
     expect(texts).toContain("lead-desk");
     expect(texts).toContain("review");
-    expect(texts).toContain("run-42");
+    expect(texts).toContain("run-1");
 
     expect(card.actions).toHaveLength(1);
     expect(card.actions[0]!.type).toBe("Action.OpenUrl");
-    expect(card.actions[0]!.url).toBe("https://fugue.example.com/runs/run-42");
+    expect(card.actions[0]!.url).toBe("https://fugue.example.com/runs/run-1");
   });
 
   it("approvalUrl trims a trailing slash and encodes the run id", () => {
@@ -104,7 +92,7 @@ describe("webhook notifier — POST + status mapping", () => {
     expect(res.ok).toBe(true);
     expect(calls).toHaveLength(1);
     expect(calls[0]!.url).toBe("https://teams.example.com/hook");
-    expect(calls[0]!.body).toContain("Approve the drafted reply?");
+    expect(calls[0]!.body).toContain("Approve the reply?");
   });
 
   it("maps a non-2xx status to notification-failed", async () => {
@@ -147,16 +135,6 @@ describe("webhook notifier — POST + status mapping", () => {
 
 // ── The re-authorization notice (AD-13, AS-034): what to present, where, until when ──
 
-const UNTIL = 1_950_003_600_000;
-const notice = (audience: ReauthorizationNotice["view"]["audience"]): ReauthorizationNotice => ({
-  kind: "reauthorization-required",
-  runId: "run-77" as RunId,
-  dagId: "lead-desk" as DagId,
-  ownerTeam: markTeam("sales"),
-  status: { kind: "awaiting-reauthorization", nodeId: "read-sites" as NodeId, capability: "msgraph:sites.read", reason: "custody-expired" },
-  view: { until: epochMsOf(UNTIL), window: "open", audience, header: "X-Fugue-Delegated-Authorization", endpoint: "/runs/run-77/delegation" },
-});
-
 const noticeCard = (n: ReauthorizationNotice) => {
   const payload = buildAdaptiveCardPayload(n, "https://fugue.example.com") as {
     attachments: { content: { body: { text?: string }[]; actions: { type: string; title: string; url: string }[] } }[];
@@ -167,22 +145,22 @@ const noticeCard = (n: ReauthorizationNotice) => {
 
 describe("webhook notifier — the re-authorization notice (AS-034)", () => {
   it("AS-034: the notice names the run, node, capability and reason, the audience, header and endpoint to present to, and the deadline as ISO and epoch ms", () => {
-    const { texts } = noticeCard(notice({ kind: "audience", audience: "blueprint-app-id" as never }));
+    const { texts } = noticeCard(reauthorizationNoticeOf({ kind: "audience", audience: "blueprint-app-id" as never }));
     for (const field of ["run-77", "lead-desk", "read-sites", "msgraph:sites.read", "custody-expired", "blueprint-app-id", "X-Fugue-Delegated-Authorization", "/runs/run-77/delegation"]) {
       expect(texts).toContain(field);
     }
-    expect(texts).toContain(new Date(UNTIL).toISOString());
-    expect(texts).toContain(String(UNTIL));
+    expect(texts).toContain(new Date(REAUTHORIZATION_UNTIL).toISOString());
+    expect(texts).toContain(String(REAUTHORIZATION_UNTIL));
   });
 
   it("AS-034: the notice links to the run's status, never to an approval: one OpenUrl action titled View run", () => {
-    const { actions } = noticeCard(notice({ kind: "audience", audience: "blueprint-app-id" as never }));
+    const { actions } = noticeCard(reauthorizationNoticeOf({ kind: "audience", audience: "blueprint-app-id" as never }));
     expect(actions).toEqual([{ type: "Action.OpenUrl", title: "View run", url: "https://fugue.example.com/runs/run-77" }]);
   });
 
   it("AS-034: an unmapped agent or a dark delegation leg is named as the gap it is, never a default audience", () => {
-    expect(noticeCard(notice({ kind: "agent-unmapped", agentClientId: "agent-gone" as AgentClientId })).texts).toContain("agent `agent-gone` has no delegated audience");
-    expect(noticeCard(notice({ kind: "delegation-unconfigured" })).texts).toContain("delegation is not configured on this host");
+    expect(noticeCard(reauthorizationNoticeOf({ kind: "agent-unmapped", agentClientId: "agent-gone" as AgentClientId })).texts).toContain("agent `agent-gone` has no delegated audience");
+    expect(noticeCard(reauthorizationNoticeOf({ kind: "delegation-unconfigured" })).texts).toContain("delegation is not configured on this host");
   });
 
   it("AS-034: a review notification keeps its Review action: only the notice is re-routed", () => {
@@ -198,7 +176,7 @@ describe("webhook notifier — the re-authorization notice (AS-034)", () => {
     const res = await createWebhookNotifier(
       { webhookUrl: "https://teams.example.com/hook", approvalBaseUrl: "https://fugue.example.com" },
       http,
-    ).notify(notice({ kind: "audience", audience: "blueprint-app-id" as never }));
+    ).notify(reauthorizationNoticeOf({ kind: "audience", audience: "blueprint-app-id" as never }));
     expect(res.ok).toBe(true);
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toContain("Re-authorization required");

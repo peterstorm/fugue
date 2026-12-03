@@ -13,20 +13,24 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { nodeId } from "@fuguejs/framework";
-import type { HumanAction, NodeId } from "@fuguejs/framework";
-import { markTeam } from "../../domain/auth.js";
-import type { AuthIdentity, Team } from "../../domain/auth.js";
+import type { HumanAction } from "@fuguejs/framework";
+import type { AuthIdentity } from "../../domain/auth.js";
 import { epochMsOf } from "../../domain/duration.js";
 import { classifyDecisionAttempt, decisionOf } from "../decision.js";
-import { parseTeamsActivityId } from "../types.js";
 import type { DecideAttempt, DecisionGate, TeamsActivityId, TeamsClicker } from "../types.js";
-import { decideAttemptOf, oidArb, principalArb, realmSubArb, teamArb, unwrap } from "./fixtures/identity-generators.js";
+import {
+  activityIdArb,
+  admittedAttemptOf,
+  atArb,
+  nodeIdArb,
+  oidArb,
+  principalArb,
+  realmSubArb,
+  teamArb,
+  userIdentityOf,
+} from "./fixtures/identity-generators.js";
 
 // ── Generators ───────────────────────────────────────────────────────────────
-
-const nodeIdArb: fc.Arbitrary<NodeId> = fc.stringMatching(/^[a-z][a-z0-9_-]{0,15}$/).map(nodeId);
-const activityIdArb = fc.stringMatching(/^[A-Za-z0-9:-]{1,24}$/).map((s) => unwrap(parseTeamsActivityId(s)));
 
 /** Who a channel verified the caller as: an HTTP identity of each kind, or a mapped Teams clicker. */
 type Caller =
@@ -34,10 +38,7 @@ type Caller =
   | { readonly channel: "teams"; readonly clicker: TeamsClicker; readonly teamsActivityId: TeamsActivityId };
 
 const httpCallerArb: fc.Arbitrary<Caller> = fc.oneof(
-  fc.tuple(realmSubArb, principalArb).map(([sub, entra]): Caller => ({
-    channel: "http",
-    identity: { kind: "user", sub, azp: "frontend", entra, canRunDag: () => true },
-  })),
+  fc.tuple(realmSubArb, principalArb).map(([sub, entra]): Caller => ({ channel: "http", identity: userIdentityOf(sub, entra) })),
   teamArb.map((team): Caller => ({ channel: "http", identity: { kind: "team", team, label: `team:${team}` } })),
   fc.constant<Caller>({ channel: "http", identity: { kind: "admin" } }),
 );
@@ -67,15 +68,9 @@ const gateArb: fc.Arbitrary<DecisionGate> = fc.oneof(
   nodeIdArb.map((n): DecisionGate => ({ kind: "card", nodeId: n })),
 );
 
-const atArb = fc.nat({ max: 2 ** 40 }).map(epochMsOf);
-
-/** The team whose run admits `caller`: a team credential's own team, else sales (every other caller here may run any DAG). */
-const admittingTeamOf = (caller: Caller): Team =>
-  caller.channel === "http" && caller.identity.kind === "team" ? caller.identity.team : markTeam("sales");
-
-/** The decide attempt `caller`'s request for `action` at `gate` is, through its one issuer. */
+/** The decide attempt `caller`'s request for `action` at `gate` is, through its one issuer, at the run that admits `caller`. */
 const attemptBy = (caller: Caller, action: HumanAction, gate: DecisionGate): DecideAttempt =>
-  decideAttemptOf({ ...caller, gate, action }, admittingTeamOf(caller));
+  admittedAttemptOf({ ...caller, gate, action });
 
 const attemptArb: fc.Arbitrary<DecideAttempt> = fc.tuple(callerArb, actionArb, gateArb).map(([c, a, g]) => attemptBy(c, a, g));
 

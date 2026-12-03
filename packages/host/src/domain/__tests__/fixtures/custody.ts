@@ -11,12 +11,13 @@
  * needs a bound authority, CustodyCipher.seal is async crypto) or would refuse
  * the value a test needs (transitionCustody's guards, parseReestablished's
  * check), the cast is that builder's twin over Unbranded<...>, so a field the
- * contract adds or retypes fails to compile here.
+ * contract adds or retypes fails to compile here. The one documented exception
+ * to the parsed ids is forgedBindingOf, for the AAD-encoding probes.
  */
 
-import { nodeId, runId as runIdOf } from "@fuguejs/framework";
+import { nodeId, runId as runIdOf, type RunId } from "@fuguejs/framework";
 import { match } from "ts-pattern";
-import { parseAgentClientId, type AgentClientId } from "../../auth.js";
+import type { AgentClientId } from "../../auth.js";
 import { boundAuthorityOf } from "../../bound-authority.js";
 import type {
   CustodyBinding,
@@ -27,17 +28,18 @@ import type {
   SealedRefreshCredential,
 } from "../../delegated-custody-contract.js";
 import { epochMsOf } from "../../duration.js";
-import { parseRealmSubject } from "../../jwt-validation.js";
 import { readCustody } from "../../port/delegated-custody-store.js";
 import { accessOf, type Unbranded } from "../../run-authority.js";
 import type {
   BoundAuthority,
   DelegatingAccess,
   DelegationWindow,
+  EntraObjectId,
   EntraPrincipal,
+  EntraTenantId,
   UserDelegatedAuthority,
 } from "../../run-authority-contract.js";
-import { catalogScope, entraObject, entraTenant, unwrap } from "../fixtures.js";
+import { agentClientIdOf, catalogScope, entraObject, entraTenant, realmSubjectOf, unwrap } from "../fixtures.js";
 
 // ── Ids ──────────────────────────────────────────────────────────────────────
 
@@ -48,8 +50,6 @@ const FIXTURE_TENANT = entraTenant(guidOf(0xaa));
 
 /** Person `n`'s Entra principal: a distinct oid per `n`, one shared tenant. */
 export const principalOf = (n: number): EntraPrincipal => ({ oid: entraObject(guidOf(n)), tid: FIXTURE_TENANT });
-
-const agentClientIdOf = (raw: string): AgentClientId => unwrap(parseAgentClientId(raw));
 
 // ── The binding and the sealed credential ────────────────────────────────────
 
@@ -62,6 +62,27 @@ const brandBinding = (binding: Unbranded<CustodyBinding>): CustodyBinding => bin
 /** A binding of run `id` for person 1 under agent-a, expiring at `expiresAtMs`: the custody rules read only runId and expiresAtMs. */
 export const bindingOf = (expiresAtMs: number, id = "run-1"): CustodyBinding =>
   brandBinding({ runId: runIdOf(id), agentClientId: agentClientIdOf("agent-a"), entra: principalOf(1), expiresAtMs: epochMsOf(expiresAtMs) });
+
+/**
+ * UNSAFE: a binding whose ids are any string, branded without their parsers.
+ * It exists only for the AAD-encoding probes, which must show the AAD stays
+ * injective even over ids no parser would produce (the encoding's own quote,
+ * backslash, comma and colon). Never use it where a value stands for a
+ * production binding.
+ */
+export const forgedBindingOf = (forged: {
+  readonly runId: string;
+  readonly agentClientId: string;
+  readonly oid: string;
+  readonly tid: string;
+  readonly expiresAtMs: number;
+}): CustodyBinding =>
+  brandBinding({
+    runId: forged.runId as RunId,
+    agentClientId: forged.agentClientId as AgentClientId,
+    entra: { oid: forged.oid as EntraObjectId, tid: forged.tid as EntraTenantId },
+    expiresAtMs: epochMsOf(forged.expiresAtMs),
+  });
 
 /** CustodyCipher.seal's twin: the fixture ciphertext, sealed under `binding`. */
 export const sealedFor = (binding: CustodyBinding): SealedFor => brandSealed({ binding, credential: SEALED_CREDENTIAL });
@@ -145,7 +166,7 @@ export const boundOf = (args: {
     authority: {
       kind: "user-delegated",
       agentClientId: agentClientIdOf(args.agent ?? "agent-a"),
-      initiator: { realmSub: unwrap(parseRealmSubject("realm-user-1")), entra: principalOf(args.person ?? 1) },
+      initiator: { realmSub: realmSubjectOf("realm-user-1"), entra: principalOf(args.person ?? 1) },
       access: DELEGATING_ACCESS,
       delegation: args.delegation,
     },

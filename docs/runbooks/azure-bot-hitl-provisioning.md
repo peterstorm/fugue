@@ -1,10 +1,10 @@
-# Runbook — Azure Bot + Entra provisioning for HITL Teams approvals (Phase 1′)
+# Runbook — Azure Bot + Entra provisioning for HITL Teams approvals
 
 **Status:** authoring complete; **live provisioning + Teams smoke test DEFERRED to operator** (see [STATUS / HANDOFF](#status--handoff)).
 **Owner of the live steps:** operator (Peter Hansen).
 **Tracking:** GitHub issue [#24](https://github.com/peterstorm/fugue/issues/24) — must be completed before production HITL go-live.
-**Scope:** the *in-Teams interactive* HITL transport (Bot Framework Approve/Reject Adaptive Cards). This is the operator-executed half of **Phase 1′ — HITL go-live** in
-[`docs/team-security-and-capabilities.md` §7](../team-security-and-capabilities.md#7-human-in-the-loop-approvals).
+**Scope:** the *in-Teams interactive* HITL transport (Bot Framework Approve/Reject Adaptive Cards). This is the operator-executed provisioning for the Teams approval transport described in
+[`docs/team-security-and-capabilities.md` §7 Human-in-the-loop approvals](../team-security-and-capabilities.md#7-human-in-the-loop-approvals).
 
 > **What this runbook is NOT.** It is *not* the runbook for the agents' own Entra
 > identities (the per-agent identities capabilities mint with). That is a separate

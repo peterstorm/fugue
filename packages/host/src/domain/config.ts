@@ -38,7 +38,8 @@ import {
   type RecordTtlSeconds,
 } from "./delegated-custody.js";
 import { parseAgentClientId, type AgentClientId } from "./auth.js";
-import { isDynamicsOrgHost } from "./capability-gate.js";
+import { parseDelegatedScope } from "./delegated-scope.js";
+import { parseDynamicsOrgHost, type DynamicsOrgHost } from "./dynamics-org-host.js";
 import type {
   DelegatedScope,
   EntraClientId,
@@ -217,17 +218,7 @@ const delegatedClientApps = () =>
     return z.NEVER;
   });
 
-/** One OAuth scope token (RFC 6749 §3.3 scope-token: no space, no quote, no backslash). */
-const SCOPE_TOKEN = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
-
-/** Why a value is not one scope token: empty, or a character outside scope-token (whitespace, `"`, `\`, a control or non-ASCII). */
-export type DelegatedScopeRefusal = { readonly kind: "delegated-scope-invalid"; readonly raw: string };
-
-/** The only DelegatedScope builder: one OAuth scope token, unchanged. A scope is no secret, so the refusal carries it. */
-export const parseDelegatedScope = (raw: string): Result<DelegatedScope, DelegatedScopeRefusal> =>
-  SCOPE_TOKEN.test(raw) ? ok(raw as DelegatedScope) : err({ kind: "delegated-scope-invalid", raw });
-
-/** DELEGATED_SCOPE: unset stays `undefined` (no default, D4); set, it is parseDelegatedScope's scope or an issue at the key. */
+/** DELEGATED_SCOPE: unset stays `undefined` (no default, D4); set, it is parseDelegatedScope's scope (delegated-scope.ts) or an issue at the key. */
 const delegatedScope = () =>
   z.string().optional().transform((raw, ctx): DelegatedScope | undefined => {
     if (raw === undefined) return undefined;
@@ -559,13 +550,19 @@ const HostConfigFieldsSchema = z.object({
    * from (e.g. org.crm4.dynamics.com), used to build the per-org Graph/Dataverse
    * audience + handle (FR-042). Optional — DAGs requiring `dynamics` fail the
    * boot-time capability check when unset, exactly as today (SC-001). Set, it
-   * must name a host (`isDynamicsOrgHost`): a blank value would make the
-   * audience the bare `https://`, so it fails boot instead.
+   * is parsed by the host's one parser (`parseDynamicsOrgHost`,
+   * dynamics-org-host.ts) into a DynamicsOrgHost: a blank, padded, schemed or
+   * pathed value would make the audience something other than
+   * `https://<host>`, so it fails boot instead.
    */
   DYNAMICS_ORG_HOST: z
     .string()
-    .refine((host) => isDynamicsOrgHost(host), { message: "must name the Dynamics org host (not blank)" })
-    .optional(),
+    .optional()
+    .transform((raw, ctx): DynamicsOrgHost | undefined =>
+      raw === undefined
+        ? undefined
+        : valueOrIssue(mapErr(parseDynamicsOrgHost(raw), () => "must be the bare Dynamics org host name (e.g. org.crm4.dynamics.com)"), ctx),
+    ),
   /** OpenTelemetry OTLP exporter endpoint */
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional(),
   // ── Human-in-the-loop (ADR-0060) ───────────────────────────────────────

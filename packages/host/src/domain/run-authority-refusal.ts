@@ -261,8 +261,13 @@ export const runAuthorityRefusalStatus = (refusal: RunAuthorityRefusal): RunAuth
 
 // ── Describe ─────────────────────────────────────────────────────────────────
 
-/** The delegated-token header a refusal names; typed by the contract, so it cannot drift from the parser's. */
-const DELEGATED_AUTHORIZATION_HEADER: DelegatedAuthorizationHeaderName = "X-Fugue-Delegated-Authorization";
+/**
+ * The header a delegated token travels in (AD-7, FR-036): the one declaration.
+ * The refusals here and the manifest name it; the inbound parser's module
+ * (http/delegated-token-header.ts) exposes this same value to the handlers
+ * that read it. The contract's type admits exactly this literal.
+ */
+export const DELEGATED_AUTHORIZATION_HEADER: DelegatedAuthorizationHeaderName = "X-Fugue-Delegated-Authorization";
 
 const quotedList = (ids: readonly string[]): string => ids.map((id) => `'${id}'`).join(", ");
 

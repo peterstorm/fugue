@@ -17,10 +17,10 @@
  *      and the Entra adapter of the directory's model, and the resolver of
  *      each agent's Entra identity; dark (either leg), createUnwiredMintPath's
  *      mint, Entra authority and resolver, all answering unconfigured naming
- *      every missing key, with zero egress. Establishment's custody store
- *      failures are logged here (custodyFailuresLogged) before the fault drops
- *      their cause; establishment's custody defects, the realm mint and the
- *      Entra endpoint log on the wiring's logger.
+ *      every missing key, with zero egress. The realm mint, the Entra
+ *      endpoint and establishment (its custody defects and custody store
+ *      failures, each logged where its fault drops the cause) all log on the
+ *      wiring's logger.
  *   4. From one delegationOf decision, the delegated path: delegating, the
  *      custody cipher over the leg's keyring, establishDelegation and
  *      reestablishDelegation over the Redis custody store, and each run's
@@ -41,7 +41,6 @@ import { match } from "ts-pattern";
 import type { AgentClientId } from "../domain/auth.js";
 import { brokeringOf, delegatedAudienceFor, delegationOf, mintLegsOf, planAuthorityLegs, type DelegationAnswer } from "../domain/authority-legs.js";
 import type {
-  AcquisitionFault,
   AuditPort,
   EntraAgentAuthority,
   EntraIdentityRef,
@@ -79,7 +78,7 @@ import { createAgentClientCredentials } from "./agent-client-credentials.js";
 import { createCapabilityAuthority } from "./capability-authority.js";
 import { createCustodyCipher } from "./custody-cipher.js";
 import { createRedisDelegatedCustodyStore } from "./delegated-custody-store-redis.js";
-import { custodyFailuresLogged, establishDelegation, reestablishDelegation } from "./delegation-establishment.js";
+import { establishDelegation, reestablishDelegation } from "./delegation-establishment.js";
 import { createAgentIdAuthority } from "./entra-agent-id-authority.js";
 import { createAppRegistrationAuthority } from "./entra-app-registration-authority.js";
 import type { EntraTokenEndpoint } from "./entra-token-endpoint.js";
@@ -89,7 +88,7 @@ import { requireHitlRedisPort } from "./redis-connectivity.js";
 import { createReauthorizationVerifier, createRunAuthorityAdmission } from "./run-authority-admission.js";
 import { createRunAuthorityLifecycle } from "./run-authority-lifecycle.js";
 import { createRunCustodyCell } from "./run-custody-cell.js";
-import { createUnwiredMintPath, type MintPath } from "./unwired-mint-path.js";
+import { absentOf, createUnwiredMintPath, type Absent, type MintPath } from "./unwired-mint-path.js";
 
 /** The production wiring: the continuity view, plus the boot legs and BrokeringNow every consumer reads. */
 export type RunAuthorityWiring = RunContinuityWiring & {
@@ -98,10 +97,6 @@ export type RunAuthorityWiring = RunContinuityWiring & {
 };
 
 // ── The mint path: one mintLegsOf decision ───────────────────────────────────
-
-type Absent = Extract<AcquisitionFault, { readonly kind: "unconfigured"; readonly why: "absent" }>;
-
-const absentOf = (keys: Absent["keys"]): Absent => ({ kind: "unconfigured", why: "absent", keys });
 
 /** The one builder: the brand records that the identity was read from the wired directory of its model. */
 const entraIdentityRefOf = (directory: EntraDirectory, identity: EntraIdentityRef["identity"]): EntraIdentityRef =>
@@ -188,18 +183,14 @@ const delegatedPathOf = (delegation: DelegationAnswer, deps: DelegatedPathDeps):
       const { custody, logger, ...exchange } = deps;
       const cipher = createCustodyCipher(leg.delegation.keys);
       // Both establishments read exactly these fields; each one's deps type narrows custody to put or get.
-      // The logger names a custody defect where establishment detects it.
-      const establishment: EstablishDelegationDeps & ReestablishDelegationDeps & { readonly logger: LogPort } = {
-        ...exchange,
-        cipher,
-        custody: custodyFailuresLogged(custody, logger),
-        leg,
-        logger,
-      };
+      const establishment: EstablishDelegationDeps & ReestablishDelegationDeps = { ...exchange, cipher, custody, leg };
+      // Each is built over the logger its dropped causes (custody defects, store failures) are named on.
+      const establish = establishDelegation(logger);
+      const reestablish = reestablishDelegation(logger);
       const { mint, entra, now } = exchange;
       return {
-        establish: (admitted, window) => establishDelegation(establishment, admitted, window),
-        reestablish: (bound, grant) => reestablishDelegation(establishment, bound, grant),
+        establish: (admitted, window) => establish(establishment, admitted, window),
+        reestablish: (bound, grant) => reestablish(establishment, bound, grant),
         custodyCellOf: (bound) => createRunCustodyCell({ custody, cipher, mint, entra, logger, now }, bound),
         // INV-5: the owner's audience for the delegating leg's directory.
         audienceOf: (agent) => {

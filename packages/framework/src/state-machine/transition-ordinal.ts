@@ -18,6 +18,17 @@
 import { type Result, ok, err } from "../types/result.js";
 import { safeDiagnosticRender } from "../types/safe-error.js";
 
+/**
+ * The `{ state, context, transitions }` checkpoint a `JobLike` commits: the
+ * shape of `KernelCheckpoint`, spelled here so this leaf module imports
+ * nothing from the kernel types that import it.
+ */
+export interface CheckpointCommit<S, C> {
+  readonly state: S;
+  readonly context: C;
+  readonly transitions: TransitionOrdinal;
+}
+
 declare const TRANSITION_ORDINAL: unique symbol;
 
 /**
@@ -51,20 +62,58 @@ export const parseTransitionOrdinal = (raw: unknown): Result<TransitionOrdinal, 
  * but invalid one (negative, fractional, string, NaN, `undefined`) is
  * refused, never defaulted.
  *
- * Reading a legacy checkpoint as genesis is safe for dedup: the keys its run
- * already committed were derived from a different preimage,
+ * This is the READ rule. The write boundary is stricter
+ * (`parseCheckpointCommit`): no adapter commits a checkpoint without an
+ * ordinal. So an absent field means a legacy checkpoint, or one that LOST its
+ * ordinal after it was written (a partial write, a manual edit), and the read
+ * cannot tell the two apart. Each adapter bounds the second case:
+ *
+ * - the file adapter never resumes from the checkpoint's ordinal: it resumes
+ *   from its event log's length, the ordinal every logged key is below;
+ * - the BullMQ adapter writes the ordinal on enqueue and on every checkpoint,
+ *   and logs a warning for job data that records none before reading it as
+ *   genesis;
+ * - the host's run store journals no keyed events, so its ordinal keys nothing
+ *   a lost field could repeat.
+ *
+ * Reading a genuinely legacy checkpoint as genesis is safe for dedup: the keys
+ * its run already committed were derived from a different preimage,
  * `<prevStateKey>|<attempt digits>|<eventType>`, and the two shapes cannot
- * meet. Every new preimage starts with the ordinal's decimal digits
- * (`transitionDedupPreimage`), while every DAG machine state key starts with a
- * letter (its phase kind). For any machine whose state keys hold no `|`, the
- * old preimage's second field is digits only, while the new one's second
- * field always holds the `:` after the length prefix. Either way a legacy run
- * that resumes at genesis cannot re-derive one of its own old keys.
+ * meet. A new preimage (`transitionDedupPreimage`) starts with the ordinal's
+ * decimal digits and a `|`, and its second field always holds the `:` after
+ * the length prefix; a legacy preimage's second field is the attempt's digits
+ * only. So a legacy key and a new key coincide only when the legacy state key
+ * itself starts with decimal digits followed by `|` and embeds the new
+ * preimage's own length prefix (a state key such as `12|4:ab`). No DAG state
+ * key can: each starts with a letter (its phase kind). A custom machine whose
+ * `stateKey` (`Machine.stateKey`) returns such keys is exposed only on this
+ * legacy read; the precondition is stated on that contract.
  */
 export const parseCheckpointTransitions = (envelope: object): Result<TransitionOrdinal, string> =>
   Object.hasOwn(envelope, TRANSITIONS_FIELD)
     ? parseTransitionOrdinal(Reflect.get(envelope, TRANSITIONS_FIELD))
     : ok(GENESIS_TRANSITIONS);
+
+/**
+ * Parse the checkpoint a `JobLike` adapter is asked to commit (`updateData`).
+ * The write boundary is stricter than the read: the ordinal is REQUIRED. The
+ * kernel supplies it on every commit, so an absent one (an untyped caller, a
+ * custom executor) is refused, never defaulted, exactly as an invalid one is:
+ * committing it would reset the run to genesis and let later dedup keys repeat
+ * ones earlier slices logged. Returns the `{ state, context, transitions }`
+ * envelope with the ordinal parsed; any other field is dropped.
+ */
+export const parseCheckpointCommit = <S, C>(
+  checkpoint: CheckpointCommit<S, C>,
+): Result<CheckpointCommit<S, C>, string> => {
+  if (typeof checkpoint !== "object" || checkpoint === null || Array.isArray(checkpoint)) {
+    return err(`a checkpoint must be a { state, context, ${TRANSITIONS_FIELD} } object, got ${safeDiagnosticRender(checkpoint)}`);
+  }
+  const transitions = parseTransitionOrdinal(checkpoint.transitions);
+  return transitions.ok
+    ? ok({ state: checkpoint.state, context: checkpoint.context, transitions: transitions.value })
+    : transitions;
+};
 
 /**
  * The ordinal after one more committed transition. Throws only past

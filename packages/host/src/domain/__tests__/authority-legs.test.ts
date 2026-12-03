@@ -9,7 +9,7 @@
 
 import { describe, it, expect } from "bun:test";
 import type { Result } from "@fuguejs/framework";
-import { parseHostConfig, type HostConfig } from "../config.js";
+import { parseDelegatedScope } from "../delegated-scope.js";
 import { CAPABILITY_CATALOG, loadCapabilityCatalog } from "../capability-catalog.js";
 import {
   brokeringOf,
@@ -20,14 +20,14 @@ import {
   unbrokeredIdentityWarning,
   unwiredLegsWarning,
 } from "../authority-legs.js";
-import type { AgentClientId } from "../auth.js";
 import type {
   AuthorityLegs,
+  EntraClientId,
   EntraDirectory,
   EntraLeg,
   IdentityConfigFault,
 } from "../run-authority-contract.js";
-import { unwrap } from "./fixtures.js";
+import { agentClientIdOf as agent, entraClient, entraTenant, hostConfigOf as configOf, unwrap } from "./fixtures.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -42,19 +42,6 @@ const OPS = "fugue-agent-ops";
 const CREDS = JSON.stringify({ [MAIL]: { clientId: "kc-client", clientSecret: "sekret-value" } });
 const KEY_MATERIAL = Buffer.from(new Uint8Array(32).fill(7)).toString("base64");
 const CUSTODY_KEYS = JSON.stringify({ active: "k1", keys: { k1: KEY_MATERIAL } });
-
-const BASE_ENV: Readonly<Record<string, string>> = {
-  DAGS_REPO_URL: "https://example.com/dags.git",
-  REDIS_URL: "redis://localhost:6379",
-  ADMIN_TOKEN: "0123456789abcdef-admin-token",
-  ANTHROPIC_API_KEY: "sk-ant-test",
-};
-
-const configOf = (env: Readonly<Record<string, string | undefined>> = {}): HostConfig => {
-  const parsed = parseHostConfig({ ...BASE_ENV, ...env });
-  if (!parsed.ok) throw new Error(`fixture config invalid: ${JSON.stringify(parsed.error)}`);
-  return parsed.value;
-};
 
 /** Two DAGs mapped to two agent clients. */
 const MAPPED = { AGENT_CLIENT_MAP: JSON.stringify({ "mail-dag": MAIL, "ops-dag": OPS }) };
@@ -94,8 +81,6 @@ const wiredEntra = (leg: EntraLeg): Extract<EntraLeg, { kind: "wired" }> => {
   if (leg.kind !== "wired") throw new Error(`expected a wired Entra leg, got ${JSON.stringify(leg)}`);
   return leg;
 };
-
-const agent = (id: string): AgentClientId => id as AgentClientId;
 
 // ── The Keycloak leg ─────────────────────────────────────────────────────────
 
@@ -182,28 +167,30 @@ describe("planAuthorityLegs — the Entra leg is configured iff ENTRA_TENANT_ID 
 describe("planAuthorityLegs — a configured, consistent Entra leg is wired with its directory", () => {
   it("agent-id → the directory carries the tenant, the blueprint and every mapped agent's identity", () => {
     const leg = wiredEntra(legsOf(AGENT_ID_ENV).entra);
-    expect(leg.directory).toEqual({
+    const expected: EntraDirectory = {
       model: "agent-id",
-      tenant: TENANT,
-      blueprint: BLUEPRINT,
-      agents: new Map([[agent(MAIL), MAIL_ENTRA], [agent(OPS), OPS_ENTRA]]),
-    } as unknown as EntraDirectory);
+      tenant: entraTenant(TENANT),
+      blueprint: entraClient(BLUEPRINT),
+      agents: new Map([[agent(MAIL), entraClient(MAIL_ENTRA)], [agent(OPS), entraClient(OPS_ENTRA)]]),
+    };
+    expect(leg.directory).toEqual(expected);
   });
 
   it("app-registration → the directory carries no blueprint", () => {
     const leg = wiredEntra(legsOf(APP_REGISTRATION_ENV).entra);
-    expect(leg.directory).toEqual({
+    const expected: EntraDirectory = {
       model: "app-registration",
-      tenant: TENANT,
-      agents: new Map([[agent(MAIL), MAIL_ENTRA], [agent(OPS), OPS_ENTRA]]),
-    } as unknown as EntraDirectory);
+      tenant: entraTenant(TENANT),
+      agents: new Map([[agent(MAIL), entraClient(MAIL_ENTRA)], [agent(OPS), entraClient(OPS_ENTRA)]]),
+    };
+    expect(leg.directory).toEqual(expected);
   });
 
   it("GUIDs in either case read as one lowercase identity", () => {
     const leg = wiredEntra(
       legsOf({ ...AGENT_ID_ENV, ENTRA_AGENT_IDENTITIES: JSON.stringify({ [MAIL]: MAIL_ENTRA.toUpperCase(), [OPS]: OPS_ENTRA }) }).entra,
     );
-    expect(leg.directory.agents.get(agent(MAIL))).toBe(MAIL_ENTRA as never);
+    expect(leg.directory.agents.get(agent(MAIL))).toBe(entraClient(MAIL_ENTRA));
   });
 
   it("no delegation key set → the delegation leg is dark naming all three keys", () => {
@@ -231,9 +218,9 @@ describe("planAuthorityLegs — a configured, consistent Entra leg is wired with
     if (delegation.kind !== "wired") throw new Error("expected a wired delegation leg");
     expect(delegation.keys.active).toBe("k1");
     expect(delegation.keys.keys.get("k1")).toEqual(new Uint8Array(32).fill(7));
-    expect(delegation.clients).toEqual(new Set([CLIENT_APP, MAIL_ENTRA]) as never);
-    expect(delegation.scope).toBe("access_agent" as never);
-    expect(delegation.maxSec).toBe(604_800 as never);
+    expect<ReadonlySet<EntraClientId>>(delegation.clients).toEqual(new Set([CLIENT_APP, MAIL_ENTRA].map(entraClient)));
+    expect(delegation.scope).toBe(unwrap(parseDelegatedScope("access_agent")));
+    expect<number>(delegation.maxSec).toBe(604_800);
   });
 });
 
@@ -312,7 +299,7 @@ describe("planAuthorityLegs — a configured Entra leg must be complete and cons
       AGENT_CLIENT_MAP: JSON.stringify({ "mail-dag": MAIL, "ops-dag": OPS, "z-dag": "fugue-agent-z", "a-dag": "fugue-agent-a" }),
     };
     expect(refusedWith(env)).toEqual([
-      { kind: "agent-identity-missing", agentClientIds: ["fugue-agent-a", "fugue-agent-z"] as never },
+      { kind: "agent-identity-missing", agentClientIds: [agent("fugue-agent-a"), agent("fugue-agent-z")] },
     ]);
   });
 
@@ -321,7 +308,7 @@ describe("planAuthorityLegs — a configured Entra leg must be complete and cons
       ...APP_REGISTRATION_ENV,
       AGENT_CLIENT_MAP: JSON.stringify({ "mail-dag": MAIL, "ops-dag": OPS, "x-dag": "fugue-agent-x", "y-dag": "fugue-agent-x" }),
     };
-    expect(refusedWith(env)).toEqual([{ kind: "agent-identity-missing", agentClientIds: ["fugue-agent-x"] as never }]);
+    expect(refusedWith(env)).toEqual([{ kind: "agent-identity-missing", agentClientIds: [agent("fugue-agent-x")] }]);
   });
 
   it("an Entra identity for an agent client no DAG maps is refused agent-identity-orphan", () => {
@@ -332,7 +319,7 @@ describe("planAuthorityLegs — a configured Entra leg must be complete and cons
   it("one Entra identity shared by two agent clients is refused agent-identity-shared, naming both", () => {
     const env = { ...AGENT_ID_ENV, ENTRA_AGENT_IDENTITIES: JSON.stringify({ [OPS]: MAIL_ENTRA, [MAIL]: MAIL_ENTRA }) };
     expect(refusedWith(env)).toEqual([
-      { kind: "agent-identity-shared", entraClientId: MAIL_ENTRA, agentClientIds: [MAIL, OPS] as never },
+      { kind: "agent-identity-shared", entraClientId: MAIL_ENTRA, agentClientIds: [agent(MAIL), agent(OPS)] },
     ]);
   });
 
@@ -349,9 +336,9 @@ describe("planAuthorityLegs — a configured Entra leg must be complete and cons
     expect(refusedWith(env)).toEqual([
       { kind: "removed-key", key: "ENTRA_CLIENT_ID", replacement: expect.stringContaining("ENTRA_IDENTITY_MODEL") },
       { kind: "identity-model-missing" },
-      { kind: "agent-identity-missing", agentClientIds: [OPS] as never },
+      { kind: "agent-identity-missing", agentClientIds: [agent(OPS)] },
       { kind: "agent-identity-orphan", agentClientIds: ["fugue-agent-gone"] },
-      { kind: "agent-identity-shared", entraClientId: MAIL_ENTRA, agentClientIds: ["fugue-agent-gone", MAIL] as never },
+      { kind: "agent-identity-shared", entraClientId: MAIL_ENTRA, agentClientIds: [agent("fugue-agent-gone"), agent(MAIL)] },
       { kind: "custody-max-exceeds-run-ttl", maxSec: 601, runTtlSec: 600 },
     ]);
   });
@@ -405,9 +392,9 @@ describe("delegationOf — the one parse of whether a host delegates", () => {
     const entra = wiredEntra(legsOf({ ...AGENT_ID_ENV, ...DELEGATION_ENV }).entra);
     const delegation = delegationOf(entra);
     if (delegation.kind !== "delegating") throw new Error(`expected delegating, got ${JSON.stringify(delegation)}`);
-    expect(delegation.leg).toEqual(entra as never);
+    expect<unknown>(delegation.leg).toEqual(entra);
     expect(delegation.leg.directory).toBe(entra.directory);
-    expect(delegation.leg.delegation).toBe(entra.delegation as never);
+    expect<unknown>(delegation.leg.delegation).toBe(entra.delegation);
   });
 });
 
@@ -418,14 +405,14 @@ describe("delegatedAudienceFor — the one source of the delegated audience (INV
 
   it("agent-id → the blueprint, for every mapped agent", () => {
     const directory = directoryOf(AGENT_ID_ENV);
-    expect(delegatedAudienceFor(directory, agent(MAIL))).toEqual({ ok: true, value: BLUEPRINT as never });
-    expect(delegatedAudienceFor(directory, agent(OPS))).toEqual({ ok: true, value: BLUEPRINT as never });
+    expect(delegatedAudienceFor(directory, agent(MAIL))).toEqual({ ok: true, value: entraClient(BLUEPRINT) });
+    expect(delegatedAudienceFor(directory, agent(OPS))).toEqual({ ok: true, value: entraClient(BLUEPRINT) });
   });
 
   it("app-registration → the agent's own app id", () => {
     const directory = directoryOf(APP_REGISTRATION_ENV);
-    expect(delegatedAudienceFor(directory, agent(MAIL))).toEqual({ ok: true, value: MAIL_ENTRA as never });
-    expect(delegatedAudienceFor(directory, agent(OPS))).toEqual({ ok: true, value: OPS_ENTRA as never });
+    expect(delegatedAudienceFor(directory, agent(MAIL))).toEqual({ ok: true, value: entraClient(MAIL_ENTRA) });
+    expect(delegatedAudienceFor(directory, agent(OPS))).toEqual({ ok: true, value: entraClient(OPS_ENTRA) });
   });
 
   it("an agent absent from the directory → Err(agent-unmapped) under both models, never a default", () => {
@@ -443,7 +430,7 @@ describe("delegatedAudienceFor — the one source of the delegated audience (INV
 describe("mintLegsOf — THE dark-leg rule: wired iff both legs are", () => {
   it("both legs wired → wired, carrying both legs", () => {
     const legs = legsOf({ ...AGENT_ID_ENV, KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS });
-    expect(mintLegsOf(legs)).toEqual({ kind: "wired", keycloak: legs.keycloak, entra: legs.entra } as never);
+    expect<unknown>(mintLegsOf(legs)).toEqual({ kind: "wired", keycloak: legs.keycloak, entra: legs.entra });
   });
 
   it("both dark → dark, naming every missing key of both legs", () => {

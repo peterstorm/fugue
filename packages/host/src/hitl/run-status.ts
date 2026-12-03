@@ -26,7 +26,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { ok, err } from "@fuguejs/framework";
 import type { FrameworkError, NodeId, NonEmptyString, Result } from "@fuguejs/framework";
-import type { ReauthorizationReason } from "../domain/capability-authority-contract.js";
+import type { AwaitingReauthorizationStatus } from "../domain/delegated-custody-contract.js";
 
 /**
  * A run's lifecycle status (an ADT: illegal combinations are unrepresentable).
@@ -37,7 +37,10 @@ import type { ReauthorizationReason } from "../domain/capability-authority-contr
  *     output reaches a reviewer once, through the review notification).
  *   - awaiting-reauthorization: parked at `nodeId` because the delegated
  *     credential `capability` needs is unavailable for `reason`; only the
- *     run's initiator re-authorizing it moves it on.
+ *     run's initiator re-authorizing it moves it on. The arm IS the domain's
+ *     `AwaitingReauthorizationStatus` (CT-3), not a copy of its shape, so
+ *     `Exclude<RunStatus, AwaitingReauthorizationStatus>` (the run view's
+ *     not-awaiting record) always removes exactly this arm.
  *   - reauthorized: custody was re-established; the next slice resumes at
  *     `nodeId`.
  *   - completed / failed: the settled result.
@@ -46,12 +49,7 @@ export type RunStatus =
   | { readonly kind: "queued" }
   | { readonly kind: "running" }
   | { readonly kind: "suspended"; readonly nodeId: NodeId; readonly prompt: NonEmptyString }
-  | {
-      readonly kind: "awaiting-reauthorization";
-      readonly nodeId: NodeId;
-      readonly capability: string;
-      readonly reason: ReauthorizationReason;
-    }
+  | AwaitingReauthorizationStatus
   | { readonly kind: "reauthorized"; readonly nodeId: NodeId }
   | { readonly kind: "completed"; readonly output: unknown }
   | { readonly kind: "failed"; readonly error: FrameworkError };
@@ -71,18 +69,18 @@ export type WorkerStatusUpdate = Exclude<RunStatusUpdate, { readonly kind: "reau
 /** The two states no update leaves. */
 export type TerminalRunStatus = Extract<RunStatus, { readonly kind: "completed" | "failed" }>;
 
-/** Why LC-2 refused a requested update. */
+/**
+ * Why LC-2 refused a requested update. A terminal status is entered only from
+ * its own kind (`ENTERED_FROM`), so a refused terminal rewrite names one kind:
+ * the terminal status a different value of that same kind tried to replace.
+ */
 export type RunStatusRefusal =
   | {
       readonly kind: "undeclared-transition";
       readonly from: RunStatus["kind"];
       readonly to: RunStatusUpdate["kind"];
     }
-  | {
-      readonly kind: "terminal-rewrite";
-      readonly from: TerminalRunStatus["kind"];
-      readonly to: RunStatusUpdate["kind"];
-    };
+  | { readonly kind: "terminal-rewrite"; readonly status: TerminalRunStatus["kind"] };
 
 /** LC-2's declared transitions: for each requested update, the states it may leave. */
 const ENTERED_FROM: { readonly [K in RunStatusUpdate["kind"]]: readonly RunStatus["kind"][] } = {
@@ -110,7 +108,9 @@ export const transitionRunStatus = (
     return err({ kind: "undeclared-transition", from: current.kind, to: next.kind });
   }
   if (isTerminalRunStatus(current) && !isDeepStrictEqual(current, next)) {
-    return err({ kind: "terminal-rewrite", from: current.kind, to: next.kind });
+    // ENTERED_FROM admits a terminal current status only for its own kind,
+    // so here `next.kind === current.kind`.
+    return err({ kind: "terminal-rewrite", status: current.kind });
   }
   return ok(next);
 };
@@ -118,5 +118,5 @@ export const transitionRunStatus = (
 /** The refusal as one diagnostic line (no field values: kinds only). */
 export const describeRunStatusRefusal = (refusal: RunStatusRefusal): string =>
   refusal.kind === "terminal-rewrite"
-    ? `cannot rewrite terminal '${refusal.from}' run as a different '${refusal.to}'`
+    ? `cannot rewrite terminal '${refusal.status}' run with a different '${refusal.status}' status`
     : `cannot transition '${refusal.from}' run directly to '${refusal.to}'`;

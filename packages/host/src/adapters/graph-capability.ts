@@ -193,9 +193,9 @@ export const buildMailSendHandle = (token: string, http: GraphHttp): MailSendHan
     );
     if (!ran.ok) return err(ran.error);
     // Graph `sendMail` returns 202 Accepted with no id; synthesise a receipt from
-    // the response's request id if present, else a stable accepted marker. A3
-    // (intentional, documented best-effort): Graph guarantees no message id on a
-    // 202, so `"accepted"` is a deliberate sentinel, not a recoverable failure.
+    // the response body's id if present, else a stable accepted marker. This
+    // is deliberate best effort: Graph guarantees no message id on a 202, so
+    // `"accepted"` is an intentional sentinel, not a recoverable failure.
     const messageId =
       typeof ran.value.json.id === "string" ? ran.value.json.id : "accepted";
     return ok({ messageId });
@@ -210,9 +210,9 @@ export const buildSitesReadHandle = (token: string, http: GraphHttp): SitesReadH
     if (!ran.ok) return err(ran.error);
     const title = [ran.value.json.displayName, ran.value.json.name]
       .find((value): value is string => typeof value === "string");
-    // A 2xx whose body carries NO usable title is a malformed success — A4
-    // (200-without-usable-body → infra-unreachable) rather than silently
-    // returning an empty title that reads as a real (blank) site.
+    // A 2xx whose body carries NO usable title is a malformed success, not a
+    // half-built one: infra-unreachable, rather than an empty title that reads
+    // as a real (blank) site.
     if (title === undefined) {
       return err({
         kind: "infra-unreachable",
@@ -249,7 +249,7 @@ export const buildDynamicsReadHandle = (
     const value = ran.value.json.value;
     // A Dataverse collection response always carries a `value` array (possibly
     // empty). Its ABSENCE on a 2xx is a malformed success, not an empty result —
-    // map it to infra-unreachable (A4) instead of silently returning
+    // map it to infra-unreachable instead of silently returning
     // zero rows, which a caller would read as "the query legitimately matched
     // nothing".
     if (!Array.isArray(value)) {
@@ -262,7 +262,7 @@ export const buildDynamicsReadHandle = (
     }
     const rows = value.filter((r): r is Record<string, unknown> => r !== null && typeof r === "object");
     // A non-object row inside an otherwise-2xx `value` array is a PARTIALLY
-    // malformed success — same A4 precedent as the absent `value` above. Map it
+    // malformed success, as the absent `value` above is. Map it
     // to infra-unreachable rather than silently filtering: a quietly smaller row
     // set would read as "the query legitimately matched fewer records".
     if (rows.length !== value.length) {

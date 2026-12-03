@@ -17,8 +17,9 @@
  * @satisfies FR-307 — extracts user `sub` (and `azp`) from a valid token.
  *
  * The realm subject (`RealmSubject`) is minted only here, by `parseRealmSubject`;
- * the realm's Entra principal claims are parsed through the identity
- * subsystem's one Entra GUID parser (`entra-guid.ts`).
+ * the realm's `entra_oid` / `entra_tid` claims are mapped onto the identity
+ * subsystem's one Entra principal parser (`parseEntraPrincipal`,
+ * `entra-guid.ts`).
  */
 
 import { ok, err } from "@fuguejs/framework";
@@ -34,7 +35,7 @@ import type {
   VerifyRealmJwt,
 } from "./auth.js";
 import { markAuthenticatedUser, canonicalTeam } from "./auth.js";
-import { parseEntraObjectId, parseEntraTenantId } from "./entra-guid.js";
+import { parseEntraPrincipal, type EntraPrincipalField } from "./entra-guid.js";
 import type { EntraPrincipal, NonEmptyArray, RealmSubject } from "./run-authority-contract.js";
 
 // ── Realm subject ──────────────────────────────────────────────────────────
@@ -49,30 +50,13 @@ export const parseRealmSubject = (raw: unknown): Result<RealmSubject, "realm-sub
 
 // ── Entra principal ────────────────────────────────────────────────────────
 
-/** A field of the Entra principal (`oid`, `tid`). */
-type EntraPrincipalField = keyof EntraPrincipal;
-
-/**
- * The Entra principal's one parser, shared by the realm claims (below) and the
- * run store's persisted initiator: each field through the one Entra GUID
- * parser, or name every field that is absent or not a GUID (never its value).
- * A non-object `raw` has neither field.
- */
-export const parseEntraPrincipal = (raw: unknown): Result<EntraPrincipal, NonEmptyArray<EntraPrincipalField>> => {
-  const fields = typeof raw === "object" && raw !== null ? raw : {};
-  const oid = parseEntraObjectId("oid" in fields ? fields.oid : undefined);
-  const tid = parseEntraTenantId("tid" in fields ? fields.tid : undefined);
-  if (oid.ok && tid.ok) return ok({ oid: oid.value, tid: tid.value });
-  if (oid.ok) return err(["tid"]);
-  return err(tid.ok ? ["oid"] : ["oid", "tid"]);
-};
-
 /** A realm claim naming one field of the user's Entra principal. */
 type EntraPrincipalClaim = `entra_${EntraPrincipalField}`;
 
 /**
  * Parse the realm's `entra_oid` / `entra_tid` claims into the user's Entra
- * principal, or name every claim that is absent or not a GUID, in claim order.
+ * principal (through entra-guid.ts's parseEntraPrincipal), or name every claim
+ * that is absent or not a GUID, in claim order.
  */
 const parseRealmEntraPrincipal = (
   c: Readonly<Record<string, unknown>>,

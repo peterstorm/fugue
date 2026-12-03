@@ -13,6 +13,7 @@
  * (`../notification-content.ts`); this module adds only the bot's controls.
  */
 
+import type { NodeId, RunId } from "@fuguejs/framework";
 import type { ReviewNotification } from "../../types.js";
 import { adaptiveCard, reviewCardBody } from "../notification-content.js";
 
@@ -58,12 +59,23 @@ export const buildReviewCard = (n: ReviewNotification): unknown =>
   );
 
 /**
+ * A review a click resolved, as its refreshed card states it: the run and the
+ * gate the card was issued for (parsed ids, so the two cannot be swapped or
+ * given unparsed wire text), and the outcome line the reviewer reads.
+ */
+export type ResolvedReview = {
+  readonly runId: RunId;
+  readonly nodeId: NodeId;
+  readonly outcome: string;
+};
+
+/**
  * Build the Adaptive Card shown AFTER a decision (the invoke response refreshes
  * the original card in place, so the buttons are replaced by an outcome line).
  */
-export const buildResolvedCard = (n: { runId: string; nodeId: string; outcome: string }): unknown =>
+export const buildResolvedCard = (review: ResolvedReview): unknown =>
   adaptiveCard([
     { type: "TextBlock", size: "Large", weight: "Bolder", text: "Review recorded" },
-    { type: "TextBlock", wrap: true, text: n.outcome },
-    { type: "TextBlock", isSubtle: true, wrap: true, text: `run \`${n.runId}\` · node \`${n.nodeId}\`` },
+    { type: "TextBlock", wrap: true, text: review.outcome },
+    { type: "TextBlock", isSubtle: true, wrap: true, text: `run \`${review.runId}\` · node \`${review.nodeId}\`` },
   ]);

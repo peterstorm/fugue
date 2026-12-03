@@ -30,22 +30,48 @@ import { safeErrorMessage } from "@fuguejs/framework";
 import type { Tracer, RunId, NodeId } from "@fuguejs/framework";
 import type { LogPort } from "../ports.js";
 import type { AgentClientId } from "../domain/auth.js";
-import type { AcquisitionFault, EntraIdentityRef, GatedCapability } from "../domain/capability-authority-contract.js";
+import type { AadstsCode, AcquisitionFault, EntraIdentityRef, GatedCapability } from "../domain/capability-authority-contract.js";
 import type { GateRefusalReason } from "../domain/capability-gate.js";
 import type { AuthorityMode, Initiator } from "../domain/run-authority-contract.js";
 
 /** A failed acquisition as a refusal record names it: the fault's kind, never its fields. */
 export type MintFailedReason = `mint-failed:${AcquisitionFault["kind"]}`;
 
+/** A refusal the capability authority decided without an acquisition: the gate's, or a gated capability no narrowed handle serves. */
+export type PolicyRefusalReason = GateRefusalReason | "capability-without-handle";
+
 /**
  * Why the capability authority refused a requirement it has a federation
- * subject for: the gate's refusal, a gated capability no narrowed handle serves,
- * or a failed acquisition. Closed, so no free string reaches a refusal record.
+ * subject for: a policy refusal or a failed acquisition. Closed, so no free
+ * string reaches a refusal record.
  */
-export type BrokerRefusalReason = GateRefusalReason | "capability-without-handle" | MintFailedReason;
+export type BrokerRefusalReason = PolicyRefusalReason | MintFailedReason;
 
 /** The one builder of a MintFailedReason. */
 export const mintFailedReasonOf = (fault: AcquisitionFault): MintFailedReason => `mint-failed:${fault.kind}`;
+
+const FEDERATION_REJECTED = "mint-failed:federation-rejected";
+
+/**
+ * A failed acquisition as its refusal record names it: the fault's kind and,
+ * for an Entra rejection that named one, the AADSTS code the classifier
+ * kept. The code is digits, never Entra's description (INV-3), and it is what
+ * tells an operator an expired client secret (AADSTS7000215) from a refused
+ * federated credential when the rejection's reason is `unknown`. Only an Entra
+ * rejection can carry a code.
+ */
+export type MintFailedRefusal =
+  | { readonly reason: Exclude<MintFailedReason, typeof FEDERATION_REJECTED> }
+  | { readonly reason: typeof FEDERATION_REJECTED; readonly aadsts?: AadstsCode };
+
+/** The one builder of a MintFailedRefusal: an absent code is no key at all. */
+export const mintFailedRefusalOf = (fault: AcquisitionFault): MintFailedRefusal => {
+  if (fault.kind !== "federation-rejected") return { reason: `mint-failed:${fault.kind}` };
+  return fault.aadsts === undefined ? { reason: FEDERATION_REJECTED } : { reason: FEDERATION_REJECTED, aadsts: fault.aadsts };
+};
+
+/** Why one refusal record was written: a policy reason, or a failed acquisition with its AADSTS code. */
+export type BrokerRefusal = { readonly reason: PolicyRefusalReason } | MintFailedRefusal;
 
 /**
  * Who started the run a federation record belongs to. A user-origin run always
@@ -85,8 +111,9 @@ type Acquisition = "minted" | "cache-reuse";
 /**
  * The outcome an audit record describes. A discriminated union, not a boolean
  * plus optional fields: a `mint` carries its acquisition witness; a `refusal`
- * carries the reason it was denied. A mint names the federation path it went
- * by; a refusal record carries no minted-via tag.
+ * carries the reason it was denied and, for an Entra rejection, its AADSTS
+ * code. A mint names the federation path it went by; a refusal record carries
+ * no minted-via tag.
  */
 export type BrokerAuditOutcome =
   | {
@@ -102,7 +129,13 @@ export type BrokerAuditOutcome =
        */
       readonly acquisition: Acquisition;
     }
-  | { readonly result: "refusal"; readonly reason: BrokerRefusalReason };
+  | ({ readonly result: "refusal" } & BrokerRefusal);
+
+/** A refusal's outcome fields: its reason, and an AADSTS code only when one rode the rejection (no key otherwise). */
+const refusalRecord = (refusal: BrokerRefusal): Record<string, unknown> =>
+  "aadsts" in refusal && refusal.aadsts !== undefined
+    ? { reason: refusal.reason, aadsts: refusal.aadsts }
+    : { reason: refusal.reason };
 
 /** The Entra identity as a record names it: identifiers only, the blueprint exactly under the Agent ID model. */
 const entraIdentityRecord = (ref: EntraIdentityRef): Record<string, string> =>
@@ -138,15 +171,16 @@ export const brokerAuditPayload = (
   authority: fields.authority,
   ...initiatorRecord(fields.origin),
   result: outcome.result,
-  ...(outcome.result === "mint"
-    ? { via: FEDERATION_PATH, acquisition: outcome.acquisition }
-    : { reason: outcome.reason }),
+  ...(outcome.result === "mint" ? { via: FEDERATION_PATH, acquisition: outcome.acquisition } : refusalRecord(outcome)),
 });
 
 /**
  * A bound audit emitter over the shared tracer + logger spine. The capability
- * authority calls `mint(...)` on every successful authority resolution and `refusal(...)` on
- * every fail-closed denial. Both wrap the emission in a tracer span (so the
+ * authority calls `mint(...)` on every successful authority resolution,
+ * `refusal(...)` on every fail-closed policy denial and `failedAcquisition(...)`
+ * with the fault of every failed acquisition, which this module alone projects
+ * into its refusal record (mintFailedRefusalOf), so no caller can drop the
+ * AADSTS code an Entra rejection carries. Each wraps the emission in a tracer span (so the
  * record is trace-correlated) and write one structured log line (so it is
  * operator-queryable). Returns nothing — auditing NEVER alters control flow:
  * a throwing/rejecting tracer or logger is caught and swallowed-to-fallback
@@ -155,7 +189,8 @@ export const brokerAuditPayload = (
  */
 export interface BrokerAudit {
   readonly mint: (fields: FederationAuditFields, acquisition: Acquisition) => Promise<void>;
-  readonly refusal: (fields: FederationAuditFields, reason: BrokerRefusalReason) => Promise<void>;
+  readonly refusal: (fields: FederationAuditFields, reason: PolicyRefusalReason) => Promise<void>;
+  readonly failedAcquisition: (fields: FederationAuditFields, fault: AcquisitionFault) => Promise<void>;
 }
 
 /** Last-resort audit breadcrumb that bypasses the structured logger. */
@@ -218,5 +253,6 @@ export const createBrokerAudit = (tracer: Tracer, logger: LogPort): BrokerAudit 
   return {
     mint: (fields, acquisition) => emit(fields, { result: "mint", acquisition }),
     refusal: (fields, reason) => emit(fields, { result: "refusal", reason }),
+    failedAcquisition: (fields, fault) => emit(fields, { result: "refusal", ...mintFailedRefusalOf(fault) }),
   };
 };

@@ -10,10 +10,11 @@
  * its test has finished records that exit in the fake instead of ending the run.
  */
 
-import { describe, it, expect } from "bun:test";
+import { describe, it, expect, spyOn } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { err, ok } from "@fuguejs/framework";
+import { realProcessSignalPort } from "../../entrypoint-wiring.js";
 import { bootOwningProcess, registerSignalHandlers } from "../../lifecycle/signals.js";
 import type {
   ProcessExitCode,
@@ -202,6 +203,24 @@ describe("registerSignalHandlers", () => {
     expect(proc.exits).toEqual([1]);
   });
 
+  it.each(["uncaughtException", "unhandledRejection"] as const)(
+    "INVARIANT: a logger that throws while reporting a %s still requests exit 1",
+    (event) => {
+      const proc = fakeProcess();
+      const throwing: LogPort = {
+        info: () => { throw new Error("log sink down"); },
+        warn: () => { throw new Error("log sink down"); },
+        error: () => { throw new Error("log sink down"); },
+      };
+      registerSignalHandlers({ onShutdown: async () => {}, logger: throwing, process: proc.port });
+
+      // The real port ends the process inside exit(1), so the logger's throw never
+      // surfaces there; the fake returns, so the throw propagates after the exit.
+      expect(() => proc.emit(event, new Error("boom"))).toThrow("log sink down");
+      expect(proc.exits).toEqual([1]);
+    },
+  );
+
   it("INVARIANT: uncaught exception exits with code 1", () => {
     const proc = fakeProcess();
     const { logger, logs } = createTestLogger();
@@ -298,5 +317,64 @@ describe("bootOwningProcess (the entrypoints' boot step)", () => {
     expect(source.indexOf("createHost(")).toBeGreaterThan(step);
     expect(source.slice(step)).toMatch(/\{ logger, process: realProcessSignalPort \}/);
     expect(source).not.toMatch(/\bregisterSignalHandlers\(/);
+  });
+});
+
+// ── The real port (entrypoint-wiring.ts) ─────────────────────────────────────
+// Every other row runs a fake port, so this is the one place the binaries'
+// port is shown to reach the process: each member delegates to the matching
+// process method with the same arguments, and to no other. The process
+// methods are spied with no-op implementations, so nothing is installed on the
+// shared runner's process and nothing exits it.
+
+describe("realProcessSignalPort", () => {
+  /** What the spied process.exit throws in place of exiting: it returns `never`, as the real one does. */
+  const EXITED = new Error("process.exit reached");
+
+  const spied = () => {
+    const on = spyOn(process, "on").mockImplementation(() => process);
+    const off = spyOn(process, "off").mockImplementation(() => process);
+    const exit = spyOn(process, "exit").mockImplementation(() => {
+      throw EXITED;
+    });
+    return { on, off, exit, restore: () => [on, off, exit].forEach((spy) => spy.mockRestore()) };
+  };
+
+  const LISTENER: ProcessSignalListener = () => {};
+
+  it.each([...EVENTS])("on(%s) registers the listener on the process, and only there", (event) => {
+    const { on, off, exit, restore } = spied();
+    try {
+      realProcessSignalPort.on(event, LISTENER);
+      expect<unknown>(on.mock.calls).toEqual([[event, LISTENER]]);
+      expect(off).not.toHaveBeenCalled();
+      expect(exit).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it.each([...EVENTS])("off(%s) removes the listener from the process, and only there", (event) => {
+    const { on, off, exit, restore } = spied();
+    try {
+      realProcessSignalPort.off(event, LISTENER);
+      expect<unknown>(off.mock.calls).toEqual([[event, LISTENER]]);
+      expect(on).not.toHaveBeenCalled();
+      expect(exit).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it.each([0, 1] as const)("exit(%d) exits the process with that code", (code) => {
+    const { on, off, exit, restore } = spied();
+    try {
+      expect(() => realProcessSignalPort.exit(code)).toThrow(EXITED);
+      expect(exit.mock.calls).toEqual([[code]]);
+      expect(on).not.toHaveBeenCalled();
+      expect(off).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
   });
 });

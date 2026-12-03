@@ -1,13 +1,21 @@
 /**
- * The HitlRedisPort's guarded writes over one Map, for the HITL adapter tests'
- * in-memory Redis fakes: every guard is read, then every write made, in one
+ * The HitlRedisPort's guarded writes over one Map, shared by every in-memory
+ * Redis fake in the host's tests (the HITL adapters' and the adapters'
+ * createMemoryRedis alike): every guard is read, then every write made, in one
  * synchronous step, as the WATCH/MULTI transaction commits all or nothing.
  * `setIfValue` is `setAllIfValues`' one-guard, one-write case, as in the
  * production adapter, so a fake implements the transaction once.
+ *
+ * It lives here, beside admitted-run.ts, so neither subsystem's test fixtures
+ * depend on the other's, and inside the host's type-checked project (which
+ * excludes src/__tests__/): the adapters' memory-redis.ts and the HITL
+ * adapters' in-memory-hitl-redis.ts are both type-checked, and a type-checked
+ * file cannot import from an excluded one. It needs only the ports and the
+ * framework, both inside the domain boundary.
  */
 
 import { ok } from "@fuguejs/framework";
-import type { HitlRedisPort, RedisGuardedWrite } from "../../../../ports.js";
+import type { HitlRedisPort, RedisGuardedWrite } from "../../../ports.js";
 
 export type MapGuardedWrites = Pick<HitlRedisPort, "setIfValue" | "setAllIfValues">;
 

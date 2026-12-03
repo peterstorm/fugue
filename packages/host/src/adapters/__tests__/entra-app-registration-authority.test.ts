@@ -61,7 +61,7 @@ const clientAuthenticationAs = (app: EntraClientId) => ({
 const GRANTS = {
   acquireApp: {
     invoke: (authority: EntraAgentAuthority, ref: EntraIdentityRef) =>
-      authority.acquireApp(ref, REALM_ASSERTION,dataverse, liveSignal()),
+      authority.acquireApp(ref, REALM_ASSERTION, dataverse, liveSignal()),
     form: (app: EntraClientId) => ({
       grant_type: "client_credentials",
       ...clientAuthenticationAs(app),
@@ -71,7 +71,7 @@ const GRANTS = {
   },
   establishDelegation: {
     invoke: (authority: EntraAgentAuthority, ref: EntraIdentityRef) =>
-      authority.establishDelegation(ref, REALM_ASSERTION,user, dataverse, liveSignal()),
+      authority.establishDelegation(ref, REALM_ASSERTION, user, dataverse, liveSignal()),
     form: (app: EntraClientId) => ({
       grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
       ...clientAuthenticationAs(app),
@@ -83,7 +83,7 @@ const GRANTS = {
   },
   redeemDelegation: {
     invoke: (authority: EntraAgentAuthority, ref: EntraIdentityRef) =>
-      authority.redeemDelegation(ref, REALM_ASSERTION,redactSecret(storedRefresh), dataverse, liveSignal()),
+      authority.redeemDelegation(ref, REALM_ASSERTION, redactSecret(storedRefresh), dataverse, liveSignal()),
     form: (app: EntraClientId) => ({
       grant_type: "refresh_token",
       ...clientAuthenticationAs(app),
@@ -111,7 +111,7 @@ describe("createAppRegistrationAuthority — one request per grant, as the agent
       const result = await grant.invoke(authorityOver(http), appRef(AGENT_APP));
 
       expect(result.ok).toBe(true);
-      expect(calls).toEqual([{ url: ENDPOINT, form: grant.form(AGENT_APP) }]);
+      expect(calls()).toEqual([{ url: ENDPOINT, form: grant.form(AGENT_APP) }]);
     });
   }
 
@@ -123,8 +123,8 @@ describe("createAppRegistrationAuthority — one request per grant, as the agent
 
         await GRANTS[name].invoke(authorityOver(http), appRef(agentApp));
 
-        expect(calls).toHaveLength(1);
-        const form = calls[0]?.form ?? {};
+        expect(calls()).toHaveLength(1);
+        const form = calls()[0]?.form ?? {};
         expect(form.client_id).toBe(agentApp);
         expect(form.client_assertion).toBe(REALM_JWT);
         expect(Object.keys(form).filter((key) => key.includes("secret") || key.includes("certificate"))).toEqual([]);

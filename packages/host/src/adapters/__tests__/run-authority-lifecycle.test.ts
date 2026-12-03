@@ -1,10 +1,15 @@
 /**
  * Unit tests for run-authority-lifecycle.ts, the INV-4, INV-6 and INV-7 owner.
- * Its dependencies are ports and functions, so each is a plain fake here:
- * establish and reestablish answer from a script, custody is a Map behind
- * `delete`, forRun counts its handles, the clock ticks a second per read. The
- * matrices (custody-release, minting-handle, custody-reestablishment) drive
- * the same owner over the real establishment adapters and custody store.
+ * Its dependencies are ports and functions, so most are a plain fake here:
+ * establish answers from a script, custody is a Map behind `delete`, forRun
+ * counts its handles, the clock ticks a second per read. reestablish answers a
+ * scripted fault, or else is the real reestablishDelegation over fake realm,
+ * Entra and custody-read ports, so the renewed authority is production's, not
+ * a copy of its pipeline. Plans, accesses and catalogs come from the shared
+ * kit (fixtures/capability-authority-kit.ts) and the delegating leg from
+ * fixtures/delegation-deployment.ts. The matrices (custody-release,
+ * minting-handle, custody-reestablishment) drive the same owner over the real
+ * establishment adapters and custody store.
  *
  * Every behaviour of the RunAuthorityLifecycle interface:
  *
@@ -31,96 +36,75 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { dagId, err, nodeId, ok, runId, type CapabilityBroker, type RunId, type ScopedLlmMeter } from "@fuguejs/framework";
+import { err, nodeId, ok, runId, type CapabilityBroker, type RunId, type ScopedLlmMeter } from "@fuguejs/framework";
 import { createCustodyCipher } from "../custody-cipher.js";
+import { reestablishDelegation } from "../delegation-establishment.js";
 import { createRunAuthorityLifecycle, mintingAuthorityOf } from "../run-authority-lifecycle.js";
-import { unwrap } from "./fixtures/capability-authority-kit.js";
-import { heldOf } from "./fixtures/custody-binding.js";
-import { custodyKeyringOf } from "./fixtures/custody-keyring.js";
-import { brokeringOver, grantCarrying } from "./fixtures/delegation-deployment.js";
-import type { AgentClientId, Team } from "../../domain/auth.js";
-import type { EstablishmentFault } from "../../domain/capability-authority-contract.js";
-import { classifyCapabilities, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
-import type { HitlRunEnding, RunAuthorityLifecycleDeps } from "../../domain/delegated-custody-contract.js";
 import {
-  custodyBindingOf,
-  openDelegationWindow,
-  parseCustodySeconds,
-  parseReestablished,
-  renewedAuthority,
-} from "../../domain/delegated-custody.js";
+  appAccessFor,
+  CATALOG,
+  credentialOf,
+  delegatingAccessFor,
+  entraIdentityOf,
+  initiatorOf,
+  MAIL_SEND,
+  SITES_READ,
+  TENANT,
+  unwrap,
+} from "./fixtures/capability-authority-kit.js";
+import { custodyKeyringOf } from "./fixtures/custody-keyring.js";
+import { admittedRunOf, brokeringOver, delegationDeploymentOf, grantCarrying } from "./fixtures/delegation-deployment.js";
+import { realmAssertionFor } from "./fixtures/token-request.js";
+import type { AgentClientId } from "../../domain/auth.js";
+import type { EstablishmentFault } from "../../domain/capability-authority-contract.js";
+import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
+import type { HitlRunEnding, ReestablishDelegationDeps, RunAuthorityLifecycleDeps } from "../../domain/delegated-custody-contract.js";
+import { openDelegationWindow } from "../../domain/delegated-custody.js";
 import { addDuration, durationOfMs, epochMsOf } from "../../domain/duration.js";
 import { httpStatusFor, type HostError } from "../../domain/host-error.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
 import { boundAuthorityOf } from "../../domain/bound-authority.js";
-import { accessOf, originOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
+import { originOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
 import type {
   AdmittedRun,
-  AuthorityMode,
   AuthorizedRun,
   BoundAuthority,
   BrokeringNow,
-  CapabilityCatalog,
-  EntraObjectId,
-  EntraTenantId,
   EpochMs,
   PendingPlan,
   RawCapabilityRequirement,
-  RealmSubject,
   RunAuthority,
   RunAuthorityPlan,
   RunMintingAuthority,
   UserDelegatedAuthority,
   VerifiedDelegationGrant,
 } from "../../domain/run-authority-contract.js";
+import type { LogPort } from "../../ports.js";
 
 // ── Plans ────────────────────────────────────────────────────────────────────
 
 const START = 1_800_000_000_000;
 const SPAN = durationOfMs(900_000);
-const MAX = (() => {
-  const parsed = parseCustodySeconds(120, 86_400);
-  if (!parsed.ok) throw new Error("custody seconds");
-  return parsed.value;
-})();
 const STORE_DOWN: HostError = { kind: "redis-unavailable", operation: "custody delete" };
 
-const catalogWith = (calendarMode: AuthorityMode): CapabilityCatalog => {
-  const parsed = parseCapabilityCatalog({
-    "msgraph:calendars.read": { authority: calendarMode, resource: "graph" },
-    "msgraph:files.read": { authority: "app", resource: "graph" },
-  });
-  if (!parsed.ok) throw new Error("catalog");
-  return parsed.value;
-};
-
-const BOOT_CATALOG = catalogWith("delegated");
-const CALENDARS: RawCapabilityRequirement = { nodeId: nodeId("calendar"), capability: "msgraph:calendars.read" };
-const FILES: RawCapabilityRequirement = { nodeId: nodeId("files"), capability: "msgraph:files.read" };
-
-
-const accessOver = (requirements: readonly RawCapabilityRequirement[]) => {
-  const classified = classifyCapabilities(BOOT_CATALOG, requirements);
-  if (!classified.ok) throw new Error("classification");
-  return accessOf(classified.value);
-};
-
-const delegatingAccess = (() => {
-  const access = accessOver([CALENDARS, FILES]);
-  if (access.kind !== "delegating") throw new Error("a delegating access");
-  return access;
-})();
-const appAccess = (() => {
-  const access = accessOver([FILES]);
-  if (access.kind !== "app") throw new Error("an app access");
-  return access;
-})();
-
-const user = {
-  realmSub: "realm-sub-7" as RealmSubject,
-  entra: { oid: "7a7a7a7a-0000-4000-8000-000000000007" as EntraObjectId, tid: "7b7b7b7b-0000-4000-8000-000000000007" as EntraTenantId },
-};
 const agentId = "agent-unit" as AgentClientId;
+const AGENT_APP = "a9a9a9a9-0000-4000-8000-000000000009";
+
+/** The delegating leg both establishments run under: custody held at most two minutes. */
+const DEPLOYMENT = delegationDeploymentOf({ tenant: TENANT, agent: agentId, agentApp: AGENT_APP, maxSec: 120, delegated: { [SITES_READ]: "graph" } });
+const MAX = DEPLOYMENT.leg.delegation.maxSec;
+
+/** The boot catalog is the kit's; the drifted one has moved SITES_READ to app authority. */
+const BOOT_CATALOG = CATALOG;
+const DRIFTED_CATALOG = unwrap(parseCapabilityCatalog({ [SITES_READ]: { authority: "app", resource: "graph" } }), "drifted catalog");
+/** A delegated requirement and an app one of BOOT_CATALOG. */
+const SITES: RawCapabilityRequirement = { nodeId: nodeId("sites"), capability: SITES_READ };
+const MAIL: RawCapabilityRequirement = { nodeId: nodeId("mail"), capability: MAIL_SEND };
+
+const delegatingAccess = delegatingAccessFor([SITES_READ, MAIL_SEND]);
+const appAccess = appAccessFor([MAIL_SEND]);
+
+const user = initiatorOf("realm-sub-7", "7a7a7a7a-0000-4000-8000-000000000007");
 const grant = grantCarrying("unit-user-token");
 /** The cipher re-establishment seals each renewed custody under. */
 const CIPHER = createCustodyCipher(custodyKeyringOf());
@@ -130,16 +114,15 @@ type Kind = "user-delegated" | "user-app" | "agent" | "unbrokered";
 const decided: Readonly<Record<Exclude<Kind, "user-delegated">, Exclude<RunAuthority, { readonly kind: "user-delegated" }>>> = {
   "user-app": { kind: "user-app", agentClientId: agentId, initiator: user, access: appAccess },
   agent: { kind: "agent", agentClientId: agentId, access: appAccess },
-  unbrokered: { kind: "unbrokered", principal: { kind: "user", initiator: user }, access: unbrokeredAccessOf([CALENDARS]) },
+  unbrokered: { kind: "unbrokered", principal: { kind: "user", initiator: user }, access: unbrokeredAccessOf([SITES]) },
 };
 
 const pending: PendingPlan = { kind: "user-delegated-pending", agentClientId: agentId, initiator: user, access: delegatingAccess, grant };
 
 const planFor = (kind: Kind): RunAuthorityPlan => (kind === "user-delegated" ? pending : decided[kind]);
 
-/** Test-only: an AdmittedRun as admitRunAuthority would build it. */
-const admitted = (kind: Kind, id: string = kind): AdmittedRun =>
-  ({ runId: runId(id), dagId: dagId("unit-dag"), ownerTeam: "unit-team" as Team, plan: planFor(kind) }) as AdmittedRun;
+/** `kind`'s plan admitted under run id `id` (fixtures/delegation-deployment.ts's admittedRunOf). */
+const admitted = (kind: Kind, id: string = kind): AdmittedRun => admittedRunOf(planFor(kind), runId(id));
 
 const recordOf = (kind: Exclude<Kind, "user-delegated">, id: string = kind): BoundAuthority =>
   boundAuthorityOf({ runId: runId(id), authority: decided[kind] });
@@ -152,11 +135,36 @@ type Script = {
   /** What establish answers; undefined establishes (custody "held"). */
   establishFault?: EstablishmentFault;
   establishThrows?: Error;
-  /** What reestablish answers; undefined re-establishes under renewedAuthority. */
+  /** What reestablish answers; undefined is the real reestablishDelegation's answer over reestablishPorts. */
   reestablishFault?: EstablishmentFault;
   deleteFails?: boolean;
   brokering?: BrokeringNow;
 };
+
+const unreached = async (): Promise<never> => {
+  throw new Error("re-establishment never acquires app authority nor redeems");
+};
+
+/**
+ * The ports the real reestablishDelegation runs over: the realm mints the
+ * agent's assertion, Entra exchanges the presented grant for a fresh refresh
+ * credential, and the custody read answers absent (every custody state
+ * permits a re-establishment, and it writes nothing either way).
+ */
+const reestablishPorts = (now: () => EpochMs): ReestablishDelegationDeps => ({
+  identityOf: () => ok(entraIdentityOf(AGENT_APP)),
+  assignedScopes: () => new Set([SITES_READ, MAIL_SEND]),
+  mint: { mintFederationAssertion: async (_agent, capability) => ok(realmAssertionFor(capability)) },
+  entra: {
+    acquireApp: unreached,
+    establishDelegation: async () => ok({ access: credentialOf("unit-access"), refresh: redactSecret("unit-refresh") }),
+    redeemDelegation: unreached,
+  },
+  cipher: CIPHER,
+  custody: { get: async () => ok({ kind: "absent" }) },
+  leg: DEPLOYMENT.leg,
+  now,
+});
 
 const fakes = (script: Script = {}) => {
   let clock = START;
@@ -175,6 +183,7 @@ const fakes = (script: Script = {}) => {
     return read;
   };
   const log = (level: Logged["level"]) => (msg: string, data?: Record<string, unknown>) => void logged.push({ level, msg, ...(data !== undefined ? { data } : {}) });
+  const logger: LogPort = { info: log("info"), warn: log("warn"), error: log("error") };
 
   const deps: RunAuthorityLifecycleDeps = {
     establish: async (run, window) => {
@@ -189,12 +198,7 @@ const fakes = (script: Script = {}) => {
     reestablish: async (bound, presented) => {
       reestablished.push({ bound, grant: presented });
       if (script.reestablishFault !== undefined) return err(script.reestablishFault);
-      // As reestablishDelegation builds it: the renewed authority, custody sealed under its binding
-      // and established by LC-1's guard, paired by parseReestablished (its one builder).
-      const at = now();
-      const renewed = renewedAuthority(bound, at, MAX);
-      const sealed = await CIPHER.seal(custodyBindingOf(renewed), redactSecret("unit-refresh"));
-      return ok(unwrap(parseReestablished(renewed, heldOf(sealed, at, MAX, 86_400)), "parseReestablished"));
+      return reestablishDelegation(logger)(reestablishPorts(now), bound, presented);
     },
     brokering: script.brokering ?? brokeringOver(BOOT_CATALOG),
     capabilityAuthority: {
@@ -212,7 +216,7 @@ const fakes = (script: Script = {}) => {
         return ok(undefined);
       },
     },
-    logger: { info: log("info"), warn: log("warn"), error: log("error") },
+    logger,
     now,
   };
 
@@ -531,7 +535,7 @@ describe("withRecordedAuthority", () => {
     const world = fakes();
     const bound = await delegatedRecord(world);
     const runs: AuthorizedRun[] = [];
-    const result = await world.lifecycle.withRecordedAuthority(bound, [CALENDARS, FILES], async (run) => {
+    const result = await world.lifecycle.withRecordedAuthority(bound, [SITES, MAIL], async (run) => {
       runs.push(run);
       return "slice";
     });
@@ -549,30 +553,30 @@ describe("withRecordedAuthority", () => {
   });
 
   test("a drifted authority is authority-changed before any handle or body", async () => {
-    const world = fakes({ brokering: brokeringOver(catalogWith("app")) });
+    const world = fakes({ brokering: brokeringOver(DRIFTED_CATALOG) });
     const bound = await delegatedRecord(world);
     let bodies = 0;
-    const result = await world.lifecycle.withRecordedAuthority(bound, [CALENDARS], async () => {
+    const result = await world.lifecycle.withRecordedAuthority(bound, [SITES], async () => {
       bodies += 1;
     });
 
-    expect(result).toEqual(err({ kind: "authority-changed", changes: [{ capability: CALENDARS.capability, change: "mode-changed" }] }));
+    expect(result).toEqual(err({ kind: "authority-changed", changes: [{ capability: SITES.capability, change: "mode-changed" }] }));
     expect(bodies).toBe(0);
     expect(world.handles).toEqual([]);
   });
 
   test("the drift check reads the boot brokering state: on an unbrokered host an admitted capability is removed", async () => {
     const world = fakes({ brokering: { kind: "unbrokered" } });
-    const result = await world.lifecycle.withRecordedAuthority(recordOf("agent"), [FILES], async () => "never");
+    const result = await world.lifecycle.withRecordedAuthority(recordOf("agent"), [MAIL], async () => "never");
 
-    expect(result).toEqual(err({ kind: "authority-changed", changes: [{ capability: FILES.capability, change: "removed" }] }));
+    expect(result).toEqual(err({ kind: "authority-changed", changes: [{ capability: MAIL.capability, change: "removed" }] }));
     expect(world.handles).toEqual([]);
   });
 
   test("an unbrokered record builds no handle and runs its body", async () => {
     const world = fakes({ brokering: { kind: "unbrokered" } });
     const runs: AuthorizedRun[] = [];
-    const result = await world.lifecycle.withRecordedAuthority(recordOf("unbrokered"), [CALENDARS], async (run) => {
+    const result = await world.lifecycle.withRecordedAuthority(recordOf("unbrokered"), [SITES], async (run) => {
       runs.push(run);
       return 7;
     });
@@ -588,7 +592,7 @@ describe("withRecordedAuthority", () => {
     const thrown = new Error("slice failed");
 
     await expect(
-      world.lifecycle.withRecordedAuthority(bound, [CALENDARS], async () => {
+      world.lifecycle.withRecordedAuthority(bound, [SITES], async () => {
         throw thrown;
       }),
     ).rejects.toBe(thrown);
@@ -602,8 +606,8 @@ describe("withRecordedAuthority", () => {
   test("every slice builds its own handle", async () => {
     const world = fakes();
     const bound = recordOf("agent");
-    await world.lifecycle.withRecordedAuthority(bound, [FILES], async () => undefined);
-    await world.lifecycle.withRecordedAuthority(bound, [FILES], async () => undefined);
+    await world.lifecycle.withRecordedAuthority(bound, [MAIL], async () => undefined);
+    await world.lifecycle.withRecordedAuthority(bound, [MAIL], async () => undefined);
 
     expect(world.handles).toHaveLength(2);
     expect(world.handles[0]?.minting).not.toBe(world.handles[1]?.minting);

@@ -276,11 +276,17 @@ const base64url = z.string().regex(/^[A-Za-z0-9_-]+$/);
 
 const sealedSchema = z.strictObject({ kid: z.string().min(1), iv: base64url, ciphertext: base64url });
 
-/** What a custody record may be at rest: sealed ciphertext, or a revoked marker with the sealed bytes dropped. */
-const custodyAtRestSchema = z.discriminatedUnion("kind", [
+/**
+ * What a custody record may be at rest: sealed ciphertext, or a revoked marker
+ * with the sealed bytes dropped. The one definition of the stored custody
+ * shape: every suite that reads custody at rest parses through it.
+ */
+export const custodyAtRestSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("held"), sealed: sealedSchema }),
   z.strictObject({ kind: z.literal("revoked"), reason: z.literal("refused") }),
 ]);
+
+export type CustodyAtRest = z.infer<typeof custodyAtRestSchema>;
 
 export type SealedRefreshCredentialAtRest = z.infer<typeof sealedSchema>;
 

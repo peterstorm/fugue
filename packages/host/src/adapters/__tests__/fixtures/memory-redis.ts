@@ -8,10 +8,11 @@
  *     its server clock: a key past its expiry is gone on the next command.
  *   - An EX or PX that is not a positive whole number is refused, nothing
  *     written, as Redis refuses it ("value is not an integer or out of range").
- *   - The guarded transaction is map-guarded-writes': every guard read, then
- *     every write made, in one synchronous step, all or nothing.
- *     `setIfValue` is its one-guard, one-write case, as in the production
- *     adapter.
+ *   - The guarded transaction is the host tests' shared mapGuardedWrites
+ *     (src/domain/__tests__/fixtures/map-guarded-writes.ts), the same one the HITL
+ *     adapters' fakes use: every guard read, then every write made, in one
+ *     synchronous step, all or nothing. `setIfValue` is its one-guard,
+ *     one-write case, as in the production adapter.
  *
  * The inspection half reads what a test arranges or asserts on: the live keys
  * and their bytes, the whole seconds left on a key, and the count of string
@@ -21,7 +22,7 @@
 
 import { err, ok, type Result } from "@fuguejs/framework";
 import type { HostError } from "../../../domain/host-error.js";
-import { mapGuardedWrites } from "../../../hitl/adapters/__tests__/fixtures/map-guarded-writes.js";
+import { mapGuardedWrites } from "../../../domain/__tests__/fixtures/map-guarded-writes.js";
 import type { HitlRedisPort, RedisPort } from "../../../ports.js";
 
 /** A RedisPort whose transaction methods are all present: a HitlRedisPort too. */
@@ -83,6 +84,18 @@ export const createMemoryRedis = (options: { readonly now?: () => number } = {})
     expireAt(key, opts);
   };
   const exists = (key: string): boolean => strings.has(key) || (sets.get(key)?.size ?? 0) > 0;
+  /** A string key and its expiry gone together. */
+  const dropString = (key: string): void => {
+    strings.delete(key);
+    expiries.delete(key);
+  };
+  /** DEL of one key, whatever its type: whether it existed. */
+  const drop = (key: string): boolean => {
+    const present = exists(key);
+    dropString(key);
+    sets.delete(key);
+    return present;
+  };
   const setOf = (key: string): Set<string> => {
     const existing = sets.get(key);
     if (existing !== undefined) return existing;
@@ -116,18 +129,7 @@ export const createMemoryRedis = (options: { readonly now?: () => number } = {})
         put(key, value, opts);
         return ok("OK");
       }),
-    del: (key, ...more) =>
-      command(undefined, () =>
-        ok(
-          [key, ...more].filter((k) => {
-            const present = exists(k);
-            strings.delete(k);
-            expiries.delete(k);
-            sets.delete(k);
-            return present;
-          }).length,
-        ),
-      ),
+    del: (key, ...more) => command(undefined, () => ok([key, ...more].map(drop).filter((present) => present).length)),
     scan: (pattern) =>
       command(undefined, () => {
         const matching = globOf(pattern);
@@ -151,8 +153,7 @@ export const createMemoryRedis = (options: { readonly now?: () => number } = {})
     compareAndDelete: (key, expected) =>
       command(undefined, () => {
         if (strings.get(key) !== expected) return ok(false);
-        strings.delete(key);
-        expiries.delete(key);
+        dropString(key);
         return ok(true);
       }),
     compareAndExpire: (key, expected, expiresInSec) =>

@@ -3,6 +3,7 @@
 
 import type { JobLike, KernelCheckpoint, RecordedEvent } from "../state-machine/types.js";
 import { parseJobSeed, type JobSeed } from "../state-machine/job-seed.js";
+import { parseCheckpointCommit } from "../state-machine/transition-ordinal.js";
 
 export interface InMemoryJob<S, C> extends JobLike<S, unknown, C> {
   /**
@@ -49,7 +50,8 @@ export const createInMemoryJob = <S, C>(
   // drops too. The two differ only for a non-deterministic executor that
   // re-derives a different event at the same ordinal across two crashes
   // (A, then B, then A again): this Set drops the second A, BullMQ (newest
-  // entry B) appends it.
+  // entry B) appends it. `job-like-conformance.test.ts` pins the shared
+  // contract and each adapter's declared side of that divergence.
   const seenDedupKeys = new Set<string>();
 
   return {
@@ -58,7 +60,11 @@ export const createInMemoryJob = <S, C>(
     },
 
     async updateData(d: KernelCheckpoint<S, C>): Promise<void> {
-      snapshot = { state: d.state, context: d.context, transitions: d.transitions };
+      // The ordinal is parsed at this write boundary, as the seed's is: an
+      // absent or invalid one is refused and the committed snapshot stays.
+      const commit = parseCheckpointCommit(d);
+      if (!commit.ok) throw new TypeError(`createInMemoryJob updateData: ${commit.error}`);
+      snapshot = commit.value;
     },
 
     async updateProgress(pct: number): Promise<void> {

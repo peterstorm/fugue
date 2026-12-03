@@ -6,19 +6,23 @@
  *
  *   - the key is under the tenant prefix, from binding.runId; ciphertext only
  *     at rest
- *   - put never overwrites, and refuses under one second from the binding
- *     expiry
+ *   - put never overwrites, whatever the live key holds (a held record or a
+ *     revoked marker), keeps runs apart, and refuses under one second from
+ *     the binding expiry
  *   - revoke guards on the CustodyVersion bytes read: it never creates, nor
- *     overwrites a record replaced after its read, and at the binding expiry
- *     there is nothing current to revoke
- *   - delete is idempotent
- *   - expiry: a held record lives its whole-second TTL, then reads absent and
- *     frees the run's put slot; a revoked marker lives to its binding expiry
+ *     overwrites a record replaced or expired after its read; with under one
+ *     whole millisecond to the binding expiry, or a non-finite one, there is
+ *     nothing current to revoke
+ *   - delete is idempotent, releases a revoked marker too, and only its own run
+ *   - expiry: a held record lives exactly its whole-second TTL, then reads
+ *     absent and frees the run's put slot; a revoked marker lives to its
+ *     binding expiry, floored to whole milliseconds
  *
- * `runCustodyStoreContract(open)` registers one test per case, each over a
- * fresh world from `open`. custody-store.contract.test.ts runs it over every
- * store; `established`, `heldReadIn` and `sealedHeld` are the table's own
- * builders, shared with the rows beside it.
+ * `runCustodyStoreContract(open, clock)` registers one test per case, each
+ * over a fresh world from `open`; a case pinning an expiry to the millisecond
+ * runs only over an exact clock. custody-store.contract.test.ts runs it over
+ * every store; `established`, `heldReadIn` and `sealedHeld` are the table's
+ * own builders, shared with the rows beside it.
  *
  * The backends the table runs over live here too, beside the contract they
  * implement: `fakeCustodyBackend` (the in-memory store the owner rows trust)
@@ -31,10 +35,11 @@
  */
 
 import { expect, test } from "bun:test";
+import * as fc from "fast-check";
 import { ok, runId } from "@fuguejs/framework";
 import { createCustodyCipher } from "../../adapters/custody-cipher.js";
 import { createRedisDelegatedCustodyStore } from "../../adapters/delegated-custody-store-redis.js";
-import type { CustodyBinding, DelegatedCustodyStore, HeldFor, HeldRead } from "../../domain/delegated-custody-contract.js";
+import type { CustodyBinding, CustodyRead, DelegatedCustodyStore, HeldFor, HeldRead } from "../../domain/delegated-custody-contract.js";
 import { parseCustodySeconds, transitionCustody } from "../../domain/delegated-custody.js";
 import { epochMsOf } from "../../domain/duration.js";
 import { custodyKeyOf, encodeCustody } from "../../domain/port/delegated-custody-store.js";
@@ -133,7 +138,25 @@ export const established = async (world: ContractWorld, id: string, lifetimeMs =
   return { binding, held };
 };
 
-const CONTRACT_CASES: readonly { readonly name: string; readonly run: (world: ContractWorld) => Promise<void> }[] = [
+/**
+ * The clock a world's store judges expiry by: `exact`, a controlled clock
+ * stepped to the millisecond (the fake, the in-memory Redis); `server`, a live
+ * server's own, which time reaches only by waiting, so a case pinning an
+ * expiry to the millisecond cannot run over it.
+ */
+export type ContractClock = "exact" | "server";
+
+type ContractCase = {
+  readonly name: string;
+  /** The case pins an expiry boundary to the millisecond: it runs only over an exact clock. */
+  readonly exactClock?: true;
+  readonly run: (world: ContractWorld) => Promise<void>;
+};
+
+/** A revoked{refused} read, as get answers one. */
+const REVOKED_READ = ok<CustodyRead>({ kind: "revoked", reason: "refused" });
+
+const CONTRACT_CASES: readonly ContractCase[] = [
   {
     name: "a run never written reads absent, and nothing is at rest",
     run: async (world) => {
@@ -159,14 +182,42 @@ const CONTRACT_CASES: readonly { readonly name: string; readonly run: (world: Co
     },
   },
   {
-    name: "put never overwrites: a second establishment for the run is an Err and the first bytes stay",
+    name: "put never overwrites: a second establishment for the run is an Err naming the run, and the first bytes stay",
     run: async (world) => {
       const { binding } = await established(world, "written-once");
       const first = await world.atRest();
       const second = await world.store.put(await sealedHeld(binding, world.now()), world.now());
 
       expect(second.ok ? undefined : second.error.kind).toBe("internal-invariant-violated");
+      expect(JSON.stringify(second)).toContain(binding.runId);
       expect(await world.atRest()).toEqual(first);
+    },
+  },
+  {
+    name: "put over a live revoked marker is an Err: the key is live whatever it holds, and the marker stays",
+    run: async (world) => {
+      const { binding } = await established(world, "revoked-then-put");
+      expect(await world.store.revoke(await heldReadIn(world, binding), world.now())).toEqual(ok("revoked"));
+
+      const again = await world.store.put(await sealedHeld(binding, world.now()), world.now());
+
+      expect(again.ok ? undefined : again.error.kind).toBe("internal-invariant-violated");
+      expect(await world.store.get(binding)).toEqual(REVOKED_READ);
+      expect([...(await world.atRest()).values()]).toEqual([REVOKED_AT_REST]);
+    },
+  },
+  {
+    name: "runs are kept apart: one run's live record never blocks another run's put, and both are at rest under their own keys",
+    run: async (world) => {
+      const a = await established(world, "apart-a");
+      const b = await established(world, "apart-b");
+
+      expect(await world.atRest()).toEqual(
+        new Map([
+          [custodyKeyOf(world.tenant, a.binding.runId), encodeCustody(a.held)],
+          [custodyKeyOf(world.tenant, b.binding.runId), encodeCustody(b.held)],
+        ]),
+      );
     },
   },
   {
@@ -177,6 +228,7 @@ const CONTRACT_CASES: readonly { readonly name: string; readonly run: (world: Co
 
       expect(late.ok ? undefined : late.error.kind).toBe("internal-invariant-violated");
       expect((await world.atRest()).size).toBe(0);
+      expect(await world.store.get(binding)).toEqual(ok({ kind: "absent" }));
     },
   },
   {
@@ -195,7 +247,44 @@ const CONTRACT_CASES: readonly { readonly name: string; readonly run: (world: Co
       const { binding } = await established(world, "fractional-expiry", 600_000.5);
 
       expect(await world.store.revoke(await heldReadIn(world, binding), world.now())).toEqual(ok("revoked"));
-      expect(await world.store.get(binding)).toEqual(ok({ kind: "revoked", reason: "refused" }));
+      expect(await world.store.get(binding)).toEqual(REVOKED_READ);
+    },
+  },
+  {
+    name: "a fractional binding expiry floors the revoked marker's lifetime: it reads revoked to the last whole millisecond before the expiry, then absent",
+    exactClock: true,
+    run: async (world) => {
+      // 2_500.5 ms left at the revoke, floored to 2_500: gone half a millisecond before the binding expiry.
+      const { binding } = await established(world, "fractional-floor", 2_500.5);
+      expect(await world.store.revoke(await heldReadIn(world, binding), world.now())).toEqual(ok("revoked"));
+
+      await world.advance(2_499);
+      expect(await world.store.get(binding)).toEqual(REVOKED_READ);
+      await world.advance(1);
+      expect(await world.store.get(binding)).toEqual(ok({ kind: "absent" }));
+      expect((await world.atRest()).size).toBe(0);
+    },
+  },
+  {
+    name: "revoke with under one whole millisecond to the binding expiry is not-current, leaving the live record as it was",
+    run: async (world) => {
+      const { binding, held } = await established(world, "last-millisecond");
+
+      expect(await world.store.revoke(await heldReadIn(world, binding), epochMsOf(binding.expiresAtMs - 0.5))).toEqual(ok("not-current"));
+      expect([...(await world.atRest()).values()]).toEqual([encodeCustody(held)]);
+    },
+  },
+  {
+    name: "revoke of a read carrying a NaN or an infinite binding expiry is not-current: no marker that never expires is written",
+    run: async (world) => {
+      const { binding, held } = await established(world, "non-finite-expiry");
+      const read = await heldReadIn(world, binding);
+      for (const expiresAtMs of [Number.NaN, Number.POSITIVE_INFINITY]) {
+        // epochMsOf refuses a non-finite instant, so the case forges one past it: the shared rule fails closed regardless.
+        const forged: HeldRead = { ...read, binding: { ...read.binding, expiresAtMs: expiresAtMs as EpochMs } };
+        expect(await world.store.revoke(forged, world.now())).toEqual(ok("not-current"));
+      }
+      expect([...(await world.atRest()).values()]).toEqual([encodeCustody(held)]);
     },
   },
   {
@@ -210,7 +299,7 @@ const CONTRACT_CASES: readonly { readonly name: string; readonly run: (world: Co
     },
   },
   {
-    name: "revoke never creates: a record deleted after its read stays absent",
+    name: "revoke never creates: a record deleted after its read stays absent, and its put slot stays free",
     run: async (world) => {
       const { binding } = await established(world, "released-before-revoke");
       const read = await heldReadIn(world, binding);
@@ -219,19 +308,42 @@ const CONTRACT_CASES: readonly { readonly name: string; readonly run: (world: Co
       expect(await world.store.revoke(read, world.now())).toEqual(ok("not-current"));
       expect((await world.atRest()).size).toBe(0);
       expect(await world.store.get(binding)).toEqual(ok({ kind: "absent" }));
+      // No marker was left behind: the run is established anew.
+      const renewed = await sealedHeld(binding, world.now());
+      expect(await world.store.put(renewed, world.now())).toEqual(ok(undefined));
+      expect([...(await world.atRest()).values()]).toEqual([encodeCustody(renewed)]);
     },
   },
   {
-    name: "revoke never overwrites a record replaced after its read: the replacement's bytes stay",
+    name: "revoke after the held record's whole-second TTL elapsed, before its binding expiry, is not-current and recreates nothing",
     run: async (world) => {
-      const { binding } = await established(world, "replaced-after-read");
+      // 2.5 s to the binding expiry: a TTL of 2 s, so the revoke lands with the record gone and the binding open.
+      const { binding } = await established(world, "expired-before-revoke", 2_500);
+      const read = await heldReadIn(world, binding);
+      await world.advance(2_250);
+
+      expect(await world.store.revoke(read, world.now())).toEqual(ok("not-current"));
+      expect((await world.atRest()).size).toBe(0);
+      expect(await world.store.get(binding)).toEqual(ok({ kind: "absent" }));
+    },
+  },
+  {
+    name: "revoke never overwrites a record replaced after its read: the replacement's bytes stay, with their own TTL past the stale read's binding expiry",
+    run: async (world) => {
+      // The stale read's binding expires in 1.5 s; the replacement's record lives 3 s.
+      const { binding } = await established(world, "replaced-after-read", 1_500);
       const stale = await heldReadIn(world, binding);
       await world.store.delete(binding.runId);
-      const replacement = await sealedHeld(binding, world.now());
-      await world.store.put(replacement, world.now());
+      const later = contractBinding("replaced-after-read", epochMsOf(world.now() + 3_500));
+      const replacement = await sealedHeld(later, world.now());
+      expect(await world.store.put(replacement, world.now())).toEqual(ok(undefined));
 
       expect(await world.store.revoke(stale, world.now())).toEqual(ok("not-current"));
       expect([...(await world.atRest()).values()]).toEqual([encodeCustody(replacement)]);
+
+      // Nothing was written: past the stale binding's expiry, the replacement is still held as it was.
+      await world.advance(2_000);
+      expect(await heldReadIn(world, later)).toMatchObject({ version: { raw: encodeCustody(replacement) } });
     },
   },
   {
@@ -256,6 +368,30 @@ const CONTRACT_CASES: readonly { readonly name: string; readonly run: (world: Co
     },
   },
   {
+    name: "delete releases a revoked marker too, and frees the run's put slot",
+    run: async (world) => {
+      const { binding } = await established(world, "deleted-revoked");
+      expect(await world.store.revoke(await heldReadIn(world, binding), world.now())).toEqual(ok("revoked"));
+
+      expect(await world.store.delete(binding.runId)).toEqual(ok(undefined));
+      expect(await world.store.get(binding)).toEqual(ok({ kind: "absent" }));
+      expect((await world.atRest()).size).toBe(0);
+      const renewed = await sealedHeld(binding, world.now());
+      expect(await world.store.put(renewed, world.now())).toEqual(ok(undefined));
+      expect(await heldReadIn(world, binding)).toMatchObject({ version: { raw: encodeCustody(renewed) } });
+    },
+  },
+  {
+    name: "delete releases only its own run: another run's record stays at rest as it was",
+    run: async (world) => {
+      const a = await established(world, "deleted-own");
+      const b = await established(world, "kept-other");
+
+      expect(await world.store.delete(a.binding.runId)).toEqual(ok(undefined));
+      expect(await world.atRest()).toEqual(new Map([[custodyKeyOf(world.tenant, b.binding.runId), encodeCustody(b.held)]]));
+    },
+  },
+  {
     name: "a held record past its whole-second TTL reads absent, nothing at rest, and its put slot is free: the run is established anew",
     run: async (world) => {
       // 1.5 s to the binding expiry: a TTL of one whole second.
@@ -270,6 +406,25 @@ const CONTRACT_CASES: readonly { readonly name: string; readonly run: (world: Co
       const renewed = await sealedHeld(later, world.now());
       expect(await world.store.put(renewed, world.now())).toEqual(ok(undefined));
       expect([...(await world.atRest()).values()]).toEqual([encodeCustody(renewed)]);
+    },
+  },
+  {
+    name: "a held record reads held exactly while the clock is before put's instant plus its whole-second TTL (property)",
+    exactClock: true,
+    run: async (world) => {
+      let probed = 0;
+      await fc.assert(
+        fc.asyncProperty(fc.integer({ min: 1_000, max: 7_200_000 }), fc.integer({ min: 0, max: 7_200_000 }), async (remainingMs, probeMs) => {
+          probed += 1;
+          const { binding } = await established(world, `ttl-probe-${probed}`, remainingMs);
+          const ttlMs = Math.floor(remainingMs / 1_000) * 1_000;
+
+          await world.advance(probeMs);
+
+          expect(await world.store.get(binding)).toMatchObject(ok({ kind: probeMs < ttlMs ? "held" : "absent" }));
+        }),
+        { numRuns: 40 },
+      );
     },
   },
   {
@@ -290,9 +445,12 @@ const CONTRACT_CASES: readonly { readonly name: string; readonly run: (world: Co
   },
 ];
 
-/** Registers every contract case as a test, each over a fresh world from `open`. */
-export const runCustodyStoreContract = (open: () => Promise<ContractWorld> | ContractWorld): void => {
-  for (const { name, run } of CONTRACT_CASES) {
-    test(name, async () => run(await open()));
+/**
+ * Registers every contract case as a test, each over a fresh world from
+ * `open`. Over a server clock the exact-clock cases are skipped, named.
+ */
+export const runCustodyStoreContract = (open: () => Promise<ContractWorld> | ContractWorld, clock: ContractClock = "exact"): void => {
+  for (const { name, exactClock, run } of CONTRACT_CASES) {
+    test.skipIf(exactClock === true && clock === "server")(name, async () => run(await open()));
   }
 };

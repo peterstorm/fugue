@@ -28,23 +28,25 @@
  * The user token and the refresh credential stay RedactedSecrets and are
  * dropped when these return; no returned value carries either.
  *
- * Both custody defects, a delegating access that delegates nothing and custody
- * sealed under another binding, are the one CT-2 fault custody-defect{undeclared};
- * each is logged where it is detected, naming the run and which defect it is,
- * on the deps' logger (stderr when a caller hands none: never silent).
+ * Both are built over a required logger, `establishDelegation(logger)` and
+ * `reestablishDelegation(logger)`, each the CT-3 signature: the contract's deps
+ * carry no logger, so taking it first is what lets the type, not the wiring's
+ * discipline, rule out an establishment that logs nothing. Every failure whose
+ * cause the closed fault drops is logged where it is dropped, naming the run:
+ *
+ *   - both custody defects, a delegating access that delegates nothing and
+ *     custody sealed under another binding, are the one CT-2 fault
+ *     custody-defect{undeclared}; the line names which defect it is;
+ *   - a failed custody put or get is unreachable{custody-store, network}; the
+ *     line names the store's HostError kind (a duplicate-custody invariant
+ *     violation, a Redis failure), so neither reads as a network outage.
  */
 
 import { err, ok, type Result, type RunId } from "@fuguejs/framework";
 import type { AgentClientId } from "../domain/auth.js";
 import type { EstablishmentFault, FederationGrant, GatedCapability } from "../domain/capability-authority-contract.js";
 import { gateAdmitted } from "../domain/capability-gate.js";
-import type {
-  DelegatedCustodyStore,
-  EstablishDelegationDeps,
-  EstablishDelegationFn,
-  ReestablishDelegationDeps,
-  ReestablishDelegationFn,
-} from "../domain/delegated-custody-contract.js";
+import type { EstablishDelegationDeps, EstablishDelegationFn, ReestablishDelegationFn } from "../domain/delegated-custody-contract.js";
 import {
   custodyBindingOf,
   establishFaultOf,
@@ -54,13 +56,10 @@ import {
   transitionCustody,
 } from "../domain/delegated-custody.js";
 import { boundAuthorityOf } from "../domain/bound-authority.js";
+import type { HostError } from "../domain/host-error.js";
 import type {
   AdmittedCapability,
-  AdmittedRun,
-  BoundAuthority,
   DelegatingAccess,
-  DurationMs,
-  PendingPlan,
   RedactedSecret,
   UserDelegatedAuthority,
   VerifiedDelegationGrant,
@@ -69,48 +68,26 @@ import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
 import type { LogPort } from "../ports.js";
 import { federatedGrant, NEVER_ABORTED } from "./federated-grant.js";
 
-/**
- * Either establishment's deps and the log a custody defect is named on. The
- * contract's deps carry no logger, so it is optional here: both functions
- * still satisfy their CT-3 signatures, and the wiring always hands one.
- */
-type Diagnosed<D> = D & { readonly logger?: LogPort };
-
 /** What the exchange needs of either path's deps: no custody, cipher, leg or clock. */
-type ExchangeDeps = Diagnosed<Omit<EstablishDelegationDeps, "custody" | "cipher" | "leg" | "now">>;
+type ExchangeDeps = Omit<EstablishDelegationDeps, "custody" | "cipher" | "leg" | "now">;
 
 /**
  * The custody store did not take the write or answer the read. The fault has
  * no field for the store's own error (CT-2), so the store hop is reported as a
- * network failure, and custodyFailuresLogged has already logged the HostError
- * kind and the run; the lifecycle releases whatever was or was not written.
+ * network failure; the lifecycle releases whatever was or was not written.
  */
 const CUSTODY_STORE_UNREACHABLE: EstablishmentFault = { kind: "unreachable", hop: "custody-store", cause: { kind: "network" } };
 
-/** The custody store as both establishments use it: establishDelegation writes, reestablishDelegation reads. */
-type EstablishmentCustody = Pick<DelegatedCustodyStore, "put" | "get">;
-
 /**
- * The custody store, every failed put or get logged with its run id and the
- * store's HostError kind before CUSTODY_STORE_UNREACHABLE drops them, so an
- * operator sees a duplicate-custody defect or the Redis failure, not a
- * network outage. Every answer is handed on unchanged; the wiring, which holds
- * the logger, builds both establishments over it.
+ * The store's failure as the closed fault, after one line naming the run and
+ * the store's HostError kind, the cause the fault drops: a failed write
+ * (establishment) is an error, a failed read (re-establishment) a warning.
  */
-export const custodyFailuresLogged = (custody: EstablishmentCustody, logger: LogPort): EstablishmentCustody => ({
-  put: async (held, nowMs) => {
-    const put = await custody.put(held, nowMs);
-    if (!put.ok) {
-      logWithoutThrowing(logger, "error", "custody-establish-write-failed", { runId: held.sealed.binding.runId, error: put.error.kind });
-    }
-    return put;
-  },
-  get: async (binding) => {
-    const got = await custody.get(binding);
-    if (!got.ok) logWithoutThrowing(logger, "warn", "custody-reestablish-read-failed", { runId: binding.runId, error: got.error.kind });
-    return got;
-  },
-});
+const custodyStoreUnreachableOf = (logger: LogPort, path: "establish" | "reestablish", runId: RunId, error: HostError): EstablishmentFault => {
+  if (path === "establish") logWithoutThrowing(logger, "error", "custody-establish-write-failed", { runId, error: error.kind });
+  else logWithoutThrowing(logger, "warn", "custody-reestablish-read-failed", { runId, error: error.kind });
+  return CUSTODY_STORE_UNREACHABLE;
+};
 
 const capabilityGrantOf = (capability: AdmittedCapability): FederationGrant => ({ kind: "capability", capability });
 
@@ -136,7 +113,7 @@ const UNDECLARED_DEFECT: EstablishmentFault = { kind: "custody-defect", fault: "
 const CUSTODY_DEFECT_DETECTED = "delegation-custody-defect";
 
 /** The defect's fault, after one error line naming the run and which defect it is. */
-const custodyDefectOf = (logger: LogPort | undefined, runId: RunId, defect: CustodyDefect): EstablishmentFault => {
+const custodyDefectOf = (logger: LogPort, runId: RunId, defect: CustodyDefect): EstablishmentFault => {
   logWithoutThrowing(logger, "error", CUSTODY_DEFECT_DETECTED, { runId, defect });
   return UNDECLARED_DEFECT;
 };
@@ -172,6 +149,7 @@ const exchangeCapabilityOf = (
  */
 const exchangeOnBehalfOf = async (
   deps: ExchangeDeps,
+  logger: LogPort,
   runId: RunId,
   agent: AgentClientId,
   access: DelegatingAccess,
@@ -180,50 +158,48 @@ const exchangeOnBehalfOf = async (
   const identity = deps.identityOf(agent);
   if (!identity.ok) return identity;
   const gated = exchangeCapabilityOf(deps, agent, access);
-  if (!gated.ok) return err(gated.error === "delegates-nothing" ? custodyDefectOf(deps.logger, runId, gated.error) : gated.error);
+  if (!gated.ok) return err(gated.error === "delegates-nothing" ? custodyDefectOf(logger, runId, gated.error) : gated.error);
   const established = await federatedGrant(deps.mint, agent, gated.value, NEVER_ABORTED, (assertion, audience, signal) =>
     deps.entra.establishDelegation(identity.value, assertion, grant, audience, signal),
   );
   return established.ok ? ok(established.value.refresh) : established;
 };
 
-export const establishDelegation = (async (
-  deps: Diagnosed<EstablishDelegationDeps>,
-  admitted: AdmittedRun<PendingPlan>,
-  window: DurationMs,
-): ReturnType<EstablishDelegationFn> => {
-  const { agentClientId, initiator, access, grant } = admitted.plan;
-  const refresh = await exchangeOnBehalfOf(deps, admitted.runId, agentClientId, access, grant);
-  if (!refresh.ok) return refresh;
-  const t = deps.now();
-  const { maxSec } = deps.leg.delegation;
-  const bound = boundAuthorityOf<UserDelegatedAuthority>({
-    runId: admitted.runId,
-    authority: { kind: "user-delegated", agentClientId, initiator, access, delegation: openDelegationWindow(t, window, maxSec) },
-  });
-  const sealed = await deps.cipher.seal(custodyBindingOf(bound), refresh.value);
-  const held = transitionCustody({ kind: "absent" }, { kind: "establish", sealed, nowMs: t, cap: maxSec });
-  if (!held.ok) return err(establishFaultOf(held.error));
-  const put = await deps.custody.put(held.value, t);
-  return put.ok ? ok(bound) : err(CUSTODY_STORE_UNREACHABLE);
-}) satisfies EstablishDelegationFn;
+/** AD-6: establishment over `logger`, which every dropped cause is named on. */
+export const establishDelegation =
+  (logger: LogPort): EstablishDelegationFn =>
+  async (deps, admitted, window) => {
+    const { agentClientId, initiator, access, grant } = admitted.plan;
+    const refresh = await exchangeOnBehalfOf(deps, logger, admitted.runId, agentClientId, access, grant);
+    if (!refresh.ok) return refresh;
+    const t = deps.now();
+    const { maxSec } = deps.leg.delegation;
+    const bound = boundAuthorityOf<UserDelegatedAuthority>({
+      runId: admitted.runId,
+      authority: { kind: "user-delegated", agentClientId, initiator, access, delegation: openDelegationWindow(t, window, maxSec) },
+    });
+    const sealed = await deps.cipher.seal(custodyBindingOf(bound), refresh.value);
+    const held = transitionCustody({ kind: "absent" }, { kind: "establish", sealed, nowMs: t, cap: maxSec });
+    if (!held.ok) return err(establishFaultOf(held.error));
+    const put = await deps.custody.put(held.value, t);
+    return put.ok ? ok(bound) : err(custodyStoreUnreachableOf(logger, "establish", bound.runId, put.error));
+  };
 
-export const reestablishDelegation = (async (
-  deps: Diagnosed<ReestablishDelegationDeps>,
-  bound: BoundAuthority<UserDelegatedAuthority>,
-  grant: VerifiedDelegationGrant,
-): ReturnType<ReestablishDelegationFn> => {
-  const { agentClientId, access } = bound.authority;
-  const refresh = await exchangeOnBehalfOf(deps, bound.runId, agentClientId, access, grant);
-  if (!refresh.ok) return refresh;
-  const t = deps.now();
-  const { maxSec } = deps.leg.delegation;
-  const renewed = renewedAuthority(bound, t, maxSec);
-  const sealed = await deps.cipher.seal(custodyBindingOf(renewed), refresh.value);
-  const state = await deps.custody.get(sealed.binding);
-  if (!state.ok) return err(CUSTODY_STORE_UNREACHABLE);
-  const held = transitionCustody(state.value, { kind: "reestablish", sealed, nowMs: t, cap: maxSec });
-  if (!held.ok) return err(establishFaultOf(held.error));
-  const reestablished = parseReestablished(renewed, held.value);
-  return reestablished.ok ? reestablished : err(custodyDefectOf(deps.logger, bound.runId, "sealed-under-another-binding"));
-}) satisfies ReestablishDelegationFn;
+/** AD-13: re-establishment over `logger`, which every dropped cause is named on. */
+export const reestablishDelegation =
+  (logger: LogPort): ReestablishDelegationFn =>
+  async (deps, bound, grant) => {
+    const { agentClientId, access } = bound.authority;
+    const refresh = await exchangeOnBehalfOf(deps, logger, bound.runId, agentClientId, access, grant);
+    if (!refresh.ok) return refresh;
+    const t = deps.now();
+    const { maxSec } = deps.leg.delegation;
+    const renewed = renewedAuthority(bound, t, maxSec);
+    const sealed = await deps.cipher.seal(custodyBindingOf(renewed), refresh.value);
+    const state = await deps.custody.get(sealed.binding);
+    if (!state.ok) return err(custodyStoreUnreachableOf(logger, "reestablish", bound.runId, state.error));
+    const held = transitionCustody(state.value, { kind: "reestablish", sealed, nowMs: t, cap: maxSec });
+    if (!held.ok) return err(establishFaultOf(held.error));
+    const reestablished = parseReestablished(renewed, held.value);
+    return reestablished.ok ? reestablished : err(custodyDefectOf(logger, bound.runId, "sealed-under-another-binding"));
+  };

@@ -250,11 +250,7 @@ describe("HITL re-park (ADR-0060) — resume that finds no decision parks again"
     // (crash-replay protection). Each re-suspend leaves the persisted state
     // identical, so only the run's durable transition ordinal tells one
     // slice's re-suspend from the last.
-    const dag = makeDag(
-      [makeNode("a", { humanReview: { prompt: "Approve?" }, run: async () => ok("a-out") })],
-      [{ from: DAG_INPUT, to: "a" }],
-      "a",
-    );
+    const dag = gatedDag();
     const job = durableJob(dag, null);
 
     for (let slice = 0; slice < 4; slice += 1) {

@@ -4,12 +4,17 @@
 import type { Job } from "bullmq";
 import type Redis from "ioredis";
 import type { JobLike, KernelCheckpoint, RecordedEvent } from "../state-machine/types.js";
+import { match } from "ts-pattern";
 import {
-  parseCheckpointTransitions,
+  GENESIS_TRANSITIONS,
+  parseCheckpointCommit,
+  parseTransitionOrdinal,
+  TRANSITIONS_FIELD,
   type TransitionOrdinal,
 } from "../state-machine/transition-ordinal.js";
 import type { EventLogOpts } from "../queue/types.js";
-import { err, type Result } from "../types/result.js";
+import { err, ok, type Result } from "../types/result.js";
+import { logFrameworkWithoutThrowing } from "../logger.js";
 import type { FrameworkError } from "../types/errors.js";
 import { serializeValue, deserializeValue } from "../state-machine/serialize.js";
 
@@ -91,9 +96,10 @@ const appendEventShaByClient = new WeakMap<object, string>();
  * validator surfaces drift at the read boundary as `checkpoint-corrupt`.
  *
  * The kernel-owned `transitions` field is always parsed by the adapter itself,
- * with or without a validator (absent = genesis, present but invalid = a
- * thrown `corrupt job data` error). A validator decodes state and context
- * only: a `transitions` field in its result is ignored in favour of the parsed one.
+ * with or without a validator (absent = genesis with a logged warning, present
+ * but invalid = a thrown `corrupt job data` error). A validator decodes state
+ * and context only: a `transitions` field in its result is ignored in favour
+ * of the parsed one.
  */
 export type AdaptBullMQJobOpts = EventLogOpts & {
   readonly validateData?: (
@@ -102,15 +108,38 @@ export type AdaptBullMQJobOpts = EventLogOpts & {
 };
 
 /**
- * The transition ordinal of a deserialized BullMQ job envelope. A job
- * enqueued as `{ state, context }`, or checkpointed before the kernel
- * persisted ordinals, has none and reads as genesis; a present but invalid
- * one is refused, never defaulted.
+ * What a deserialized BullMQ job envelope says about its transition ordinal.
+ * Every job data this adapter writes records one (`enqueuedJobData`,
+ * `updateData`), so `unrecorded` is data written before ordinals were
+ * persisted, or data that lost its ordinal: the shell reads it as genesis and
+ * reports it rather than defaulting silently.
  */
-const parseJobTransitions = (raw: unknown): Result<TransitionOrdinal, string> =>
-  typeof raw === "object" && raw !== null && !Array.isArray(raw)
-    ? parseCheckpointTransitions(raw)
-    : err("job data must be a { state, context, transitions } object");
+type JobOrdinal =
+  | { readonly kind: "recorded"; readonly ordinal: TransitionOrdinal }
+  | { readonly kind: "unrecorded" };
+
+/** Parse the ordinal of a deserialized job envelope; a present but invalid one is refused, never defaulted. */
+const parseJobOrdinal = (raw: unknown): Result<JobOrdinal, string> => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return err("job data must be a { state, context, transitions } object");
+  }
+  if (!Object.hasOwn(raw, TRANSITIONS_FIELD)) return ok({ kind: "unrecorded" });
+  const ordinal = parseTransitionOrdinal(Reflect.get(raw, TRANSITIONS_FIELD));
+  return ordinal.ok ? ok({ kind: "recorded", ordinal: ordinal.value }) : ordinal;
+};
+
+/**
+ * The BullMQ job data an enqueue writes. An enqueue is a fresh run: the
+ * caller's state and context at the genesis transition ordinal, whatever else
+ * the caller's envelope carries. The ordinal is written explicitly, so every
+ * job data this adapter writes records one (enqueue here, every checkpoint in
+ * `updateData`): an absent ordinal on read means data written before ordinals
+ * were persisted, or one that lost its ordinal, and the read surfaces it.
+ * Map/Set in state or context are tagged for JSON; the `data` getter inverts
+ * the tagging.
+ */
+export const enqueuedJobData = <S, C>(data: { readonly state: S; readonly context: C }): unknown =>
+  serializeValue({ state: data.state, context: data.context, transitions: GENESIS_TRANSITIONS });
 
 /** The Redis Stream entry `type` field: the event's own string `type`, else "event". */
 const eventTypeOf = (event: unknown): string => {
@@ -147,7 +176,8 @@ const appendScriptArgv = (input: AppendScriptInput): string[] => [
   // non-deterministic executor that re-derives a DIFFERENT event at the same
   // ordinal across two crashes (A, then B, then A again): the Set drops the
   // second A, while this check (newest entry B) appends it, so the stream
-  // holds one more entry than the in-memory log.
+  // holds one more entry than the in-memory log. `job-like-conformance.test.ts`
+  // pins the shared contract and each adapter's declared side of it.
   "1",
 ];
 
@@ -228,6 +258,24 @@ export function adaptBullMQJob<S, C>(
     return result.value;
   };
 
+  // Job data with no recorded ordinal reads as genesis: data enqueued or
+  // checkpointed before ordinals were persisted. Every write this adapter makes
+  // records one, so it can also be data that LOST its ordinal (a partial
+  // write, a manual edit), whose resumed slice would re-derive keys earlier
+  // slices logged. The read cannot tell the two apart, so it says so, once per
+  // adapted job, rather than defaulting silently.
+  let unrecordedOrdinalReported = false;
+  const warnUnrecordedOrdinalOnce = (): void => {
+    if (unrecordedOrdinalReported) return;
+    unrecordedOrdinalReported = true;
+    logFrameworkWithoutThrowing(
+      "warn",
+      `[adaptBullMQJob] job data for queue "${queueName}" job "${bullJob.id}" records no transition ordinal; ` +
+        "reading it as genesis. Expected only for a job written before ordinals were persisted; otherwise its " +
+        "ordinal was lost and a resumed slice may re-derive dedup keys earlier slices already logged.",
+    );
+  };
+
   return {
     get data(): KernelCheckpoint<S, C> {
       // BullMQ stores the value enqueued/written via updateData. We tag Map/Set
@@ -243,24 +291,41 @@ export function adaptBullMQJob<S, C>(
       }
       // The transition ordinal is the kernel's own field: parsed for every
       // job, whether or not the caller supplied a state/context validator.
-      const transitions = parseJobTransitions(raw);
-      if (!transitions.ok) {
+      const parsedOrdinal = parseJobOrdinal(raw);
+      if (!parsedOrdinal.ok) {
         throw new Error(
-          `[adaptBullMQJob] corrupt job data for queue "${queueName}" job "${bullJob.id}": ${transitions.error}`,
+          `[adaptBullMQJob] corrupt job data for queue "${queueName}" job "${bullJob.id}": ${parsedOrdinal.error}`,
         );
       }
+      const transitions = match(parsedOrdinal.value)
+        .returnType<TransitionOrdinal>()
+        .with({ kind: "recorded" }, ({ ordinal }) => ordinal)
+        .with({ kind: "unrecorded" }, () => {
+          warnUnrecordedOrdinalOnce();
+          return GENESIS_TRANSITIONS;
+        })
+        .exhaustive();
       // Validation only changes where state and context come from; the
       // ordinal is the one parsed above either way.
       const { state, context } = (validateData === undefined ? raw : validatedPayloadOf(validateData, raw)) as {
         state: S;
         context: C;
       };
-      return { state, context, transitions: transitions.value };
+      return { state, context, transitions };
     },
 
     async updateData(d: KernelCheckpoint<S, C>): Promise<void> {
+      // The ordinal is parsed at this write boundary, as the file adapter's
+      // is: an absent or invalid one is refused before BullMQ is called, so an
+      // untyped caller can never store a checkpoint that reads back at genesis.
+      const commit = parseCheckpointCommit(d);
+      if (!commit.ok) {
+        throw new TypeError(
+          `[BullMQ] updateData refused for queue "${queueName}" job "${bullJob.id}": ${commit.error}`,
+        );
+      }
       try {
-        await bullJob.updateData(serializeValue(d) as { state: S; context: C });
+        await bullJob.updateData(serializeValue(commit.value) as { state: S; context: C });
       } catch (err) {
         throw new Error(
           `[BullMQ] updateData failed for queue "${queueName}" job "${bullJob.id}": ${err instanceof Error ? err.message : String(err)}`,

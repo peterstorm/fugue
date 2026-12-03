@@ -25,6 +25,8 @@ import {
   createBunInitProcessAdapter,
   createOwnedChildExits,
   settleSupervisorExit,
+  type OwnedChildExits,
+  type OwnedPid,
 } from "../../../supervisor/lifecycle/bun-init-process-adapter.js";
 import {
   parseThinInitEnv,
@@ -699,33 +701,43 @@ describe("createBunInitProcessAdapter (fork-failure resilience)", () => {
 /** A Bun-style `exited` rejection: the owner's waitpid saw `code`. */
 const waitRejection = (code: string): Error => Object.assign(new Error(`${code}: unknown error, waitpid`), { code });
 
+/** Claim `pid`, failing the test unless the claim was granted; answers the owned-pid token. */
+const claimed = (owned: OwnedChildExits, pid: number): OwnedPid => {
+  const claim = owned.claim(pid);
+  if (claim.kind !== "claimed") throw new Error(`expected pid ${pid} to be claimable, got ${claim.kind}`);
+  return claim.pid;
+};
+
 describe("OwnedChildExits (the reaper's record for Bun-owned pids)", () => {
   test("records the reaped status of a CLAIMED pid and hands it back exactly once on release", () => {
     const owned = createOwnedChildExits();
-    owned.claim(100);
+    const token = claimed(owned, 100);
     owned.record(100, 7 << 8);
-    expect(owned.release(100)).toEqual({ kind: "reaped", termination: { kind: "exited", code: 7 } });
-    expect(owned.release(100)).toEqual({ kind: "not-claimed" }); // released: the record is bounded, never replayed
+    expect(owned.release(token)).toEqual({ kind: "reaped", termination: { kind: "exited", code: 7 } });
+    expect(owned.release(token)).toEqual({ kind: "not-claimed" }); // released: the record is bounded, never replayed
   });
 
   test("ignores a reaped pid nobody claimed (a re-parented worker) — the record never grows for orphans", () => {
     const owned = createOwnedChildExits();
     owned.record(200, 0);
-    expect(owned.release(200)).toEqual({ kind: "not-claimed" }); // nothing was stored for the orphan
     owned.record(200, 0);
-    owned.claim(200); // a later claim of a reused pid starts clean
-    expect(owned.release(200)).toEqual({ kind: "pending" });
+    const token = claimed(owned, 200); // a later claim of a reused pid starts clean: nothing was stored for the orphan
+    expect(owned.release(token)).toEqual({ kind: "pending" });
   });
 
   test("a claimed pid the reaper never collected releases as pending (the owner collected it)", () => {
     const owned = createOwnedChildExits();
-    owned.claim(300);
-    expect(owned.release(300)).toEqual({ kind: "pending" });
+    expect(owned.release(claimed(owned, 300))).toEqual({ kind: "pending" });
   });
 
-  test("a pid never claimed releases as not-claimed, distinct from a claimed one nobody reaped", () => {
+  test("a pid already claimed is refused, so a second claim can never reset a recorded status to pending", () => {
     const owned = createOwnedChildExits();
-    expect(owned.release(301)).toEqual({ kind: "not-claimed" });
+    const first = claimed(owned, 400);
+    owned.record(400, 7 << 8);
+    expect(owned.claim(400)).toEqual({ kind: "already-claimed", pid: 400 });
+    expect(owned.release(first)).toEqual({ kind: "reaped", termination: { kind: "exited", code: 7 } });
+    // Once released, the pid may be claimed afresh (the kernel can reuse it).
+    expect(owned.claim(400).kind).toBe("claimed");
   });
 });
 
@@ -733,17 +745,16 @@ describe("settleSupervisorExit (never rejects; recovers a reaper-collected statu
   test("the owner resolved: that code, no reconciliation log", async () => {
     const { logger, logs } = capturingLogger();
     const owned = createOwnedChildExits();
-    owned.claim(41);
-    expect(await settleSupervisorExit(Promise.resolve(3), 41, owned, logger)).toBe(3);
+    expect(await settleSupervisorExit(Promise.resolve(3), owned.claim(41), owned, logger)).toBe(3);
     expect(logs).toEqual([]);
   });
 
   test("ECHILD for a pid the reaper collected: resolves the RECORDED exit code (the race the flake hit)", async () => {
     const { logger, logs } = capturingLogger();
     const owned = createOwnedChildExits();
-    owned.claim(42);
+    const claim = owned.claim(42);
     owned.record(42, 7 << 8); // the SIGCHLD reaper's waitpid(-1) won
-    expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), 42, owned, logger)).toBe(7);
+    expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), claim, owned, logger)).toBe(7);
     expect(logs).toEqual([
       {
         level: "info",
@@ -751,21 +762,20 @@ describe("settleSupervisorExit (never rejects; recovers a reaper-collected statu
         data: { pid: 42, exitCode: 7, termination: { kind: "exited", code: 7 } },
       },
     ]);
-    expect(owned.release(42)).toEqual({ kind: "not-claimed" }); // the claim was released on settle
+    expect(owned.claim(42).kind).toBe("claimed"); // the claim was released on settle, so the pid is free again
   });
 
   test("a signal death the reaper collected resolves 128+signal, exactly as Bun would have", async () => {
     const owned = createOwnedChildExits();
-    owned.claim(43);
+    const claim = owned.claim(43);
     owned.record(43, 15); // SIGTERM
-    expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), 43, owned)).toBe(143);
+    expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), claim, owned)).toBe(143);
   });
 
   test("ECHILD with no reap record is an abnormal exit (-1), logged at error — never a rejection", async () => {
     const { logger, logs } = capturingLogger();
     const owned = createOwnedChildExits();
-    owned.claim(44);
-    expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), 44, owned, logger)).toBe(-1);
+    expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), owned.claim(44), owned, logger)).toBe(-1);
     expect(logs).toEqual([
       {
         level: "error",
@@ -781,13 +791,41 @@ describe("settleSupervisorExit (never rejects; recovers a reaper-collected statu
     expect(logs[0]?.data).toEqual({ pid: undefined, cause: { kind: "echild-without-reap-record" }, claim: "not-claimed" });
   });
 
-  test("any other wait failure is an abnormal exit (-1) with its diagnostic, even if a status was recorded", async () => {
+  test("a supervisor pid refused as already claimed settles unowned: no other owner's record is consumed", async () => {
     const { logger, logs } = capturingLogger();
     const owned = createOwnedChildExits();
-    owned.claim(45);
-    owned.record(45, 0);
-    expect(await settleSupervisorExit(Promise.reject(waitRejection("EINVAL")), 45, owned, logger)).toBe(-1);
-    expect(logs[0]?.data).toEqual({ pid: 45, cause: { kind: "wait-failed", diagnostic: "EINVAL: unknown error, waitpid" }, claim: "reaped" });
+    const first = owned.claim(47);
+    owned.record(47, 7 << 8);
+    expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), owned.claim(47), owned, logger)).toBe(-1);
+    expect(logs[0]?.data).toEqual({ pid: 47, cause: { kind: "echild-without-reap-record" }, claim: "not-claimed" });
+    expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), first, owned)).toBe(7);
+  });
+
+  test("any other wait failure with no reap record is an abnormal exit (-1) with its diagnostic", async () => {
+    const { logger, logs } = capturingLogger();
+    const owned = createOwnedChildExits();
+    expect(await settleSupervisorExit(Promise.reject(waitRejection("EINVAL")), owned.claim(45), owned, logger)).toBe(-1);
+    expect(logs[0]?.data).toEqual({ pid: 45, cause: { kind: "wait-failed", diagnostic: "EINVAL: unknown error, waitpid" }, claim: "pending" });
+  });
+
+  test("any other wait failure when the reaper DID record a status: the real code stands and the wait error is logged beside it", async () => {
+    const { logger, logs } = capturingLogger();
+    const owned = createOwnedChildExits();
+    const claim = owned.claim(46);
+    owned.record(46, 7 << 8);
+    expect(await settleSupervisorExit(Promise.reject(waitRejection("EINVAL")), claim, owned, logger)).toBe(7);
+    expect(logs).toEqual([
+      {
+        level: "error",
+        msg: "[thin-init] supervisor wait failed (not ECHILD); the PID-1 reaper's recorded status stands",
+        data: {
+          pid: 46,
+          exitCode: 7,
+          termination: { kind: "exited", code: 7 },
+          waitError: "EINVAL: unknown error, waitpid",
+        },
+      },
+    ]);
   });
 
   test("composes with runThinInit: a reaper-won supervisor exit drives the restart budget instead of crashing PID 1", async () => {
@@ -800,9 +838,9 @@ describe("settleSupervisorExit (never rejects; recovers a reaper-collected statu
       {
         spawnSupervisor: () => {
           const pid = nextPid++;
-          owned.claim(pid);
+          const claim = owned.claim(pid);
           owned.record(pid, 7 << 8);
-          return { exited: settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), pid, owned) };
+          return { exited: settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), claim, owned) };
         },
         reapZombies: () => {},
         onSigchld: () => () => {},
@@ -827,6 +865,7 @@ describe("the reaper/owner race, forced for real (own process; Linux /proc)", ()
       expect(run.stdout, report).toContain("RESULT reaper-collected=2"); // the race path was really taken, both times
       expect(run.stdout, report).toContain("RESULT exit=7"); // pre-fix: "exit=rejected:ECHILD: unknown error, waitpid"
       expect(run.stdout, report).toContain("RESULT signal-exit=143");
+      expect(run.stdout, report).toContain("RESULT unexpected=0"); // the adapter logged no warn or error recovering either exit
     },
     25_000,
   );
@@ -855,6 +894,8 @@ describe("thin-init reaping end-to-end (real PID namespace)", () => {
       // race for it (pre-fix, that interleaving rejected `exited` with ECHILD and
       // crashed the harness ~1 run in 60 under load).
       expect(run.stdout, report).toContain("RESULT exitCodes=[7,7,7]");
+      // No warn or error beside the loop's restarts and give-up: an adapter error (an unaccounted exit, say) fails here.
+      expect(run.stdout, report).toContain("RESULT unexpected=0");
       expect(run.stdout, report).toContain("RESULT zombies=0"); // FFI waitpid reaped all orphans
     },
     25_000,

@@ -41,8 +41,8 @@ import type { HostError } from "../../domain/host-error.js";
 import type { LogPort } from "../../ports.js";
 import { markTeam } from "../../domain/auth.js";
 import type { AuthIdentity } from "../../domain/auth.js";
-import { parseEntraPrincipal, parseRealmSubject } from "../../domain/jwt-validation.js";
-import { parseEntraObjectId } from "../../domain/entra-guid.js";
+import { parseEntraObjectId, parseEntraPrincipal } from "../../domain/entra-guid.js";
+import { parseRealmSubject } from "../../domain/jwt-validation.js";
 import { parseTeamsActivityId } from "../types.js";
 import type { DecisionGate, TeamsClicker } from "../types.js";
 import { tenantId } from "../../domain/tenant.js";
@@ -62,15 +62,14 @@ import type {
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../adapters/run-store.js";
 import { createHitlRunService } from "../service.js";
 import type { HitlRunService } from "../service.js";
-import { accessOf } from "../../domain/run-authority.js";
 import type { AgentClientId } from "../../domain/auth.js";
-import { classifyCapabilities, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { openDelegationWindow, parseCustodySeconds } from "../../domain/delegated-custody.js";
 import type { DurationMs, EstablishmentRefusal, RunAuthority } from "../../domain/run-authority-contract.js";
 import type { EstablishForRecordFailure } from "../../domain/delegated-custody-contract.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { admittedOf } from "../../domain/__tests__/fixtures/admitted-run.js";
 import { unwrap } from "./fixtures/identity-generators.js";
+import { delegatedAccessOf } from "./fixtures/delegated-access.js";
 import { BINDING_RUN_AUTHORITY } from "./fixtures/run-authority-owner.js";
 import type { HitlRunAuthority } from "./fixtures/run-authority-owner.js";
 
@@ -362,20 +361,13 @@ const AWAITING_REAUTHORIZATION: RunStatusUpdate = {
  * parked with any other authority, or past its deadline, is expired by the
  * next wake (reauthorize-run.test.ts).
  */
-const DELEGATED_OPEN: RunAuthority = (() => {
-  const catalog = unwrap(parseCapabilityCatalog({ [AWAITING_REAUTHORIZATION.capability]: { authority: "delegated", resource: "graph" } }));
-  const classified = unwrap(classifyCapabilities(catalog, [{ nodeId: AWAITING_REAUTHORIZATION.nodeId, capability: AWAITING_REAUTHORIZATION.capability }]));
-  const access = accessOf(classified);
-  if (access.kind !== "delegating") throw new Error("a delegated capability's access is delegating");
-  const max = unwrap(parseCustodySeconds(3_600, 3_600));
-  return {
-    kind: "user-delegated",
-    agentClientId: "agent-parked" as AgentClientId,
-    initiator: { realmSub: BOB_SUB, entra: BOB_ENTRA },
-    access,
-    delegation: openDelegationWindow(epochMsOf(1_000), durationOfSeconds(3_600), max),
-  };
-})();
+const DELEGATED_OPEN: RunAuthority = {
+  kind: "user-delegated",
+  agentClientId: "agent-parked" as AgentClientId,
+  initiator: { realmSub: BOB_SUB, entra: BOB_ENTRA },
+  access: delegatedAccessOf(AWAITING_REAUTHORIZATION.capability, AWAITING_REAUTHORIZATION.nodeId),
+  delegation: openDelegationWindow(epochMsOf(1_000), durationOfSeconds(3_600), unwrap(parseCustodySeconds(3_600, 3_600))),
+};
 
 /**
  * Park an accepted delegated run awaiting re-authorization, its window open,
@@ -576,11 +568,11 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     expect(store.runs.size).toBe(0);
   });
 
-  it("AS-043: an attempt for an unknown run is not-pending, writes nothing and wakes nothing", async () => {
+  it("AS-043: an attempt for an unknown run is answered run-unknown, writes nothing and wakes nothing", async () => {
     const dag = twoWaveDag();
     const { service, dec, queue } = setup(dag);
     const res = await service.decide(mkRunId("nope"), "review" as NodeId, { kind: "approve" });
-    expect(res).toEqual(ok({ outcome: "not-pending", view: undefined }));
+    expect(res).toEqual(ok({ outcome: "run-unknown" }));
     expect(dec.decisions.size).toBe(0);
     expect(queue.pending).toHaveLength(0);
   });
@@ -1313,6 +1305,8 @@ describe("HITL run service — approval attempts (AS-043)", () => {
     ];
 
     expect(refused.map((r) => r.ok && r.value.outcome)).toEqual(["unauthorized", "unauthorized", "unauthorized", "unauthorized"]);
+    // A refusal is always against a known run's owning team, so it carries that run's view.
+    expect(refused.map((r) => r.ok && r.value.outcome === "unauthorized" && r.value.view.record.runId)).toEqual([runId, runId, runId, runId]);
     expect(dec.decisions.size).toBe(0);
     expect(queue.pending).toHaveLength(0);
     expect(audit.records.map((r) => r.data?.approver)).toEqual([
@@ -1346,10 +1340,12 @@ describe("HITL run service — approval attempts (AS-043)", () => {
     const unmapped = await service.recordApproval(unknown, { channel: "teams", clicker: { kind: "unmapped", aadObjectId: MEMBER_OID }, teamsActivityId: ACTIVITY, gate: REVIEW_CARD, action: { kind: "approve" } });
     const anonymous = await service.recordApproval(unknown, { channel: "teams", clicker: { kind: "unknown" }, teamsActivityId: ACTIVITY, gate: REVIEW_CARD, action: { kind: "approve" } });
 
+    // The channel is answered run-unknown whatever approver the attempt named;
+    // the audit record keeps the outcome each attempt came to.
     expect([overHttp, unmapped, anonymous]).toEqual([
-      ok({ outcome: "not-pending", view: undefined }),
-      ok({ outcome: "not-pending", view: undefined }),
-      ok({ outcome: "unauthorized", view: undefined }),
+      ok({ outcome: "run-unknown" }),
+      ok({ outcome: "run-unknown" }),
+      ok({ outcome: "run-unknown" }),
     ]);
     expect(dec.decisions.size).toBe(0);
     expect(audit.records.map((r) => r.data?.outcome)).toEqual(["not-pending", "not-pending", "unauthorized"]);

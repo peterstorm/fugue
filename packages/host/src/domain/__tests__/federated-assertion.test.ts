@@ -15,6 +15,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { base64url } from "../base64url.js";
+import { unwrap } from "./fixtures.js";
 import { admitted } from "./fixtures/capabilities.js";
 import type { FederationGrant } from "../capability-authority-contract.js";
 import { inspectFederatedAssertion } from "../federated-assertion.js";
@@ -40,13 +41,12 @@ const refusedWith = (grants: readonly FederationGrant[]) => ({ ok: false, error:
 describe("inspectFederatedAssertion — examples", () => {
   test("an assertion with the exchange audience and both grants is accepted for that capability, its token redacted", () => {
     const jwt = jwtOf({ aud: [EXCHANGE_AUDIENCE, "account"], scope: "entra-exchange msgraph:mail.send", sub: "svc" });
-    const inspected = inspectFederatedAssertion(jwt, MAIL_SEND);
-    if (!inspected.ok) throw new Error(`expected acceptance, got ${JSON.stringify(inspected.error)}`);
-    expect(inspected.value.capability).toBe(MAIL_SEND);
-    expect(revealSecret(inspected.value.token)).toBe(jwt);
-    expect(JSON.stringify(inspected.value)).not.toContain(jwt);
-    expect(String(inspected.value.token)).toBe("[redacted]");
-    expect(Bun.inspect(inspected.value)).not.toContain(jwt);
+    const accepted = unwrap(inspectFederatedAssertion(jwt, MAIL_SEND));
+    expect(accepted.capability).toBe(MAIL_SEND);
+    expect(revealSecret(accepted.token)).toBe(jwt);
+    expect(JSON.stringify(accepted)).not.toContain(jwt);
+    expect(String(accepted.token)).toBe("[redacted]");
+    expect(Bun.inspect(accepted)).not.toContain(jwt);
   });
 
   test("a string aud equal to the exchange audience is accepted", () => {

@@ -780,7 +780,7 @@ describe("HostConfigSchema", () => {
     const result = parseHostConfig({ ...validEnv, DYNAMICS_ORG_HOST: "org.crm4.dynamics.com" });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.value.DYNAMICS_ORG_HOST).toBe("org.crm4.dynamics.com");
+    expect<string | undefined>(result.value.DYNAMICS_ORG_HOST).toBe("org.crm4.dynamics.com");
   });
 
   it("leaves DYNAMICS_ORG_HOST undefined when unset (dynamics:read fails closed at the broker)", () => {

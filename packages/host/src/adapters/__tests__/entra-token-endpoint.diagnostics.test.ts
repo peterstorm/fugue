@@ -13,31 +13,15 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { redactSecret } from "../../domain/redacted-secret.js";
-import type { EntraClientId, EntraTenantId, TokenEndpointTransport } from "../../domain/run-authority-contract.js";
+import type { TokenEndpointTransport } from "../../domain/run-authority-contract.js";
 import type { LogPort } from "../../ports.js";
-import {
-  requestClientCredentials,
-  requestOnBehalfOf,
-  requestRefresh,
-  type EntraClient,
-  type EntraTokenEndpoint,
-} from "../entra-token-endpoint.js";
-import { grantCarrying } from "./fixtures/delegation-deployment.js";
+import { GRANT_NAMES, GRANTS, type GrantName } from "./fixtures/entra-grants.js";
 import { collectLogs } from "./fixtures/log-capture.js";
 import { liveSignal } from "./fixtures/scripted-transport.js";
-import { GRAPH, REALM_ASSERTION } from "./fixtures/token-request.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
-// The configuration parser that mints these brands is not this module's; the casts stand in for its validated output.
-const TENANT = "0f1e2d3c-4b5a-4968-8776-655443322110" as EntraTenantId;
-const AGENT_IDENTITY = "1a2b3c4d-0000-4000-8000-000000000002" as EntraClientId;
-
-const CLIENT: EntraClient = { tenant: TENANT, clientId: AGENT_IDENTITY, assertion: { kind: "realm-assertion", assertion: REALM_ASSERTION } };
-
-// A grant built by both admission passes (fixtures/delegation-deployment.ts); this module reads only its token.
-const USER = grantCarrying("user-token-sentinel");
+// The three grants, their client and the user's grant come from fixtures/entra-grants.ts.
 
 const BODY_SENTINEL = "body-sentinel-4c1d";
 const MESSAGE_SENTINEL = "message-sentinel-77e0";
@@ -46,19 +30,11 @@ const answering = (answer: () => Promise<{ readonly status: number; readonly jso
   post: answer,
 });
 
-const GRANTS = {
-  client_credentials: (endpoint: EntraTokenEndpoint) =>
-    requestClientCredentials(endpoint, { kind: "resource", client: CLIENT, resource: GRAPH }, liveSignal()),
-  "on-behalf-of": (endpoint: EntraTokenEndpoint) => requestOnBehalfOf(endpoint, CLIENT, USER, GRAPH, liveSignal()),
-  refresh: (endpoint: EntraTokenEndpoint) => requestRefresh(endpoint, CLIENT, redactSecret("refresh-sentinel"), GRAPH, liveSignal()),
-} as const;
-const GRANT_NAMES = ["client_credentials", "on-behalf-of", "refresh"] as const;
-
 const NETWORK = { kind: "unreachable", hop: "entra", cause: { kind: "network" } } as const;
 
-const run = async (grant: (typeof GRANT_NAMES)[number], http: TokenEndpointTransport) => {
+const run = async (grant: GrantName, http: TokenEndpointTransport) => {
   const { logger, logs } = collectLogs();
-  const result = await GRANTS[grant]({ http, logger });
+  const result = await GRANTS[grant]({ http, logger }, liveSignal());
   return { result, logs };
 };
 
@@ -96,6 +72,19 @@ describe("a non-deadline transport failure is logged by name, then handed over a
       const { result, logs } = await run(grant, http);
       expect(result).toEqual({ ok: false, error: NETWORK });
       expect(logs).toEqual([{ level: "warn", msg: "entra-token-transport-failed", data: { grant, cause: "RangeError" } }]);
+    });
+
+    test(`${grant}: an answer whose status throws is read inside the request, so it is logged the same way, never a rejection`, async () => {
+      const unreadable = {
+        get status(): number {
+          throw new SyntaxError(MESSAGE_SENTINEL);
+        },
+        json: {},
+      };
+      const { result, logs } = await run(grant, answering(async () => unreadable));
+      expect(result).toEqual({ ok: false, error: NETWORK });
+      expect(logs).toEqual([{ level: "warn", msg: "entra-token-transport-failed", data: { grant, cause: "SyntaxError" } }]);
+      expect(JSON.stringify(logs)).not.toContain(MESSAGE_SENTINEL);
     });
   }
 });
@@ -142,8 +131,8 @@ describe("a log that throws never makes a grant reject", () => {
     test(`${grant}: both diagnostics fall back and the grant still answers network`, async () => {
       const unreadable = answering(async () => ({ status: 200, json: {} }));
       const failing = answering(() => Promise.reject(new TypeError("boom")));
-      expect(await GRANTS[grant]({ http: unreadable, logger: throwing })).toEqual({ ok: false, error: NETWORK });
-      expect(await GRANTS[grant]({ http: failing, logger: throwing })).toEqual({ ok: false, error: NETWORK });
+      expect(await GRANTS[grant]({ http: unreadable, logger: throwing }, liveSignal())).toEqual({ ok: false, error: NETWORK });
+      expect(await GRANTS[grant]({ http: failing, logger: throwing }, liveSignal())).toEqual({ ok: false, error: NETWORK });
     });
   }
 });

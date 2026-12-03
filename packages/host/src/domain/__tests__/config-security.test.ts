@@ -14,17 +14,13 @@ import * as fc from "fast-check";
 import { CAPABILITY_CATALOG, loadCapabilityCatalog, parseCapabilityName, uncataloguedAssignmentsOf, type AssignedScopes } from "../capability-catalog.js";
 import { parseHostConfig } from "../config.js";
 import * as hostConfig from "../config.js";
-import { unwrap } from "./fixtures.js";
+import { parseDelegatedScope } from "../delegated-scope.js";
+import { unwrap, VALID_HOST_ENV } from "./fixtures.js";
 
 const CODE_CATALOG = unwrap(loadCapabilityCatalog(CAPABILITY_CATALOG));
 
-/** A minimal env that parses successfully (no security config set). */
-const baseEnv = (): Record<string, string | undefined> => ({
-  DAGS_REPO_URL: "https://example.com/dags.git",
-  REDIS_URL: "redis://localhost:6379",
-  ADMIN_TOKEN: "0123456789abcdef-admin-token",
-  ANTHROPIC_API_KEY: "sk-ant-test",
-});
+/** A fresh copy of the fixtures' minimal env that parses successfully (no security config set). */
+const baseEnv = (): Record<string, string | undefined> => ({ ...VALID_HOST_ENV });
 
 describe("HostConfig — zero-regression baseline (SC-001)", () => {
   it("boots with NONE of the new security fields set", () => {
@@ -224,7 +220,7 @@ describe("HostConfig — DELEGATED_CLIENT_APPS and DELEGATED_SCOPE (no defaults,
   it.each(["", "a b", "access\"agent", "access\\agent", "scope\t", "scöpe"])(
     "parseDelegatedScope's refusal of %p is the one config-invalid issue at DELEGATED_SCOPE",
     (raw) => {
-      expect(hostConfig.parseDelegatedScope(raw)).toEqual({ ok: false, error: { kind: "delegated-scope-invalid", raw } });
+      expect(parseDelegatedScope(raw)).toEqual({ ok: false, error: { kind: "delegated-scope-invalid", raw } });
       const result = parsedWith({ DELEGATED_SCOPE: raw });
       if (result.ok) throw new Error(`expected DELEGATED_SCOPE ${JSON.stringify(raw)} to be refused`);
       expect(result.error).toEqual({ kind: "config-invalid", message: "DELEGATED_SCOPE: must be one OAuth scope token (no whitespace)" });
@@ -234,7 +230,7 @@ describe("HostConfig — DELEGATED_CLIENT_APPS and DELEGATED_SCOPE (no defaults,
   it("the DelegatedScope loadConfig answers is parseDelegatedScope's", () => {
     const result = parsedWith({ DELEGATED_SCOPE: "api://fugue/access_agent" });
     if (!result.ok) throw new Error(JSON.stringify(result.error));
-    expect(result.value.DELEGATED_SCOPE).toEqual(unwrap(hostConfig.parseDelegatedScope("api://fugue/access_agent")));
+    expect(result.value.DELEGATED_SCOPE).toEqual(unwrap(parseDelegatedScope("api://fugue/access_agent")));
   });
 
   it("both unset load as undefined: never a default allowlist or scope", () => {
@@ -264,7 +260,7 @@ describe("parseDelegatedScope (RFC 6749 §3.3 scope-token)", () => {
   it("accepts exactly the non-empty strings of scope-token characters; every refusal is reported with the raw value", () => {
     fc.assert(
       fc.property(anyScopeArb, (raw) => {
-        const parsed = hostConfig.parseDelegatedScope(raw);
+        const parsed = parseDelegatedScope(raw);
         const wellFormed = raw.length > 0 && [...raw].every(isScopeTokenChar);
         expect<unknown>(parsed).toEqual(wellFormed ? { ok: true, value: raw } : { ok: false, error: { kind: "delegated-scope-invalid", raw } });
       }),
@@ -274,9 +270,9 @@ describe("parseDelegatedScope (RFC 6749 §3.3 scope-token)", () => {
   it("every accepted scope round-trips unchanged, and parsing it again answers the same scope", () => {
     fc.assert(
       fc.property(scopeTokenArb, (raw) => {
-        const scope = unwrap(hostConfig.parseDelegatedScope(raw));
+        const scope = unwrap(parseDelegatedScope(raw));
         expect<string>(scope).toBe(raw);
-        expect<unknown>(hostConfig.parseDelegatedScope(scope)).toEqual({ ok: true, value: scope });
+        expect<unknown>(parseDelegatedScope(scope)).toEqual({ ok: true, value: scope });
       }),
     );
   });
@@ -286,15 +282,15 @@ describe("parseDelegatedScope (RFC 6749 §3.3 scope-token)", () => {
       fc.property(scopeTokenArb, fc.constantFrom(" ", "\"", "\\", "\t", "\n", "\u007f", "\u00a0"), fc.nat(), (token, bad, at) => {
         const i = at % (token.length + 1);
         const raw = `${token.slice(0, i)}${bad}${token.slice(i)}`;
-        expect(hostConfig.parseDelegatedScope(raw)).toEqual({ ok: false, error: { kind: "delegated-scope-invalid", raw } });
+        expect(parseDelegatedScope(raw)).toEqual({ ok: false, error: { kind: "delegated-scope-invalid", raw } });
       }),
     );
   });
 
   it("examples: access_agent and api://fugue/.default parse; the empty string does not", () => {
-    expect<unknown>(hostConfig.parseDelegatedScope("access_agent")).toEqual({ ok: true, value: "access_agent" });
-    expect(hostConfig.parseDelegatedScope("api://fugue/.default").ok).toBe(true);
-    expect(hostConfig.parseDelegatedScope("")).toEqual({ ok: false, error: { kind: "delegated-scope-invalid", raw: "" } });
+    expect<unknown>(parseDelegatedScope("access_agent")).toEqual({ ok: true, value: "access_agent" });
+    expect(parseDelegatedScope("api://fugue/.default").ok).toBe(true);
+    expect(parseDelegatedScope("")).toEqual({ ok: false, error: { kind: "delegated-scope-invalid", raw: "" } });
   });
 });
 
@@ -522,7 +518,7 @@ describe("HostConfig — DYNAMICS_ORG_HOST", () => {
     const result = parseHostConfig({ ...baseEnv(), DYNAMICS_ORG_HOST: "org.crm4.dynamics.com" });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.value.DYNAMICS_ORG_HOST).toBe("org.crm4.dynamics.com");
+    expect<string | undefined>(result.value.DYNAMICS_ORG_HOST).toBe("org.crm4.dynamics.com");
   });
 
   it("refuses a blank org host at boot, naming the key: it would brand the bare https:// as an audience", () => {

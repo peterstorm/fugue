@@ -5,7 +5,8 @@
  * (`adapters/entra-token-endpoint.ts`). Both POST an
  * `application/x-www-form-urlencoded` body and consume the SAME `{ status, json }`
  * response shape, so they share ONE transport rather than each hardcoding `fetch`
- * (AD-2). The transport is the `TokenEndpointTransport` both take (the host
+ * (AD-2). The transport is the domain's `TokenEndpointTransport` both take, and
+ * `HttpPost` is only this module's alias of it, never a second declaration (the host
  * boot wires one per egress) — so a unit test drives the exact form body and
  * answer reading with a recorded fake, and ONLY this module ever touches the
  * network.
@@ -34,31 +35,21 @@
  *   transport fault propagates (not swallowed) for the caller's typed mapping.
  */
 
+import type { TokenEndpointTransport } from "../domain/run-authority-contract.js";
 import { parseJsonObject } from "./parse-json-object.js";
 
 /**
- * A minimal HTTP POST transport — the shape of the `TokenEndpointTransport`
- * every OAuth form-POST egress in this package takes (the Keycloak realm token
- * endpoint AND the Entra token endpoint). Declared here, with its one live
- * `fetch`-backed implementation (`createFetchHttpPost`), rather than in either
- * egress's adapter — so neither Keycloak nor Entra depends on the other for
- * this foundational transport type.
+ * The form-POST transport port: the domain's `TokenEndpointTransport`, the one
+ * declaration every OAuth form-POST egress takes (the Keycloak realm token
+ * endpoint AND the Entra token endpoint). `post` resolves to the status and
+ * parsed JSON body, or rejects on a transport-level failure (DNS/socket),
+ * which the caller reads as a network failure. This adapter's name for it, an
+ * alias rather than a second declaration, so the two can never drift.
  */
-export interface HttpPost {
-  /**
-   * POST `body` (already URL-encoded) to `url` with `application/x-www-form-urlencoded`.
-   * Resolves to the status + parsed JSON body, or rejects on a transport-level
-   * failure (DNS/socket) which the caller reads as a network failure.
-   */
-  readonly post: (url: string, body: string) => Promise<HttpPostResponse>;
-}
+export type HttpPost = TokenEndpointTransport;
 
-/** The response shape the live impl consumes from the transport. */
-export interface HttpPostResponse {
-  readonly status: number;
-  /** The parsed JSON body. Endpoints return `access_token`/`expires_in` on success, `error*` on denial. */
-  readonly json: Record<string, unknown>;
-}
+/** What `post` resolves to: the status and the parsed JSON body (`access_token`/`expires_in` on success, `error*` on denial). */
+export type HttpPostResponse = Awaited<ReturnType<HttpPost["post"]>>;
 
 /** The minimal `fetch` surface this transport uses — injected for network-free tests. */
 export type FetchLike = (
@@ -86,7 +77,7 @@ export type FetchLike = (
 const DEFAULT_HTTP_POST_TIMEOUT_MS = 30_000;
 
 /**
- * Build the live `HttpPost` transport over an injected `fetch`. The default is
+ * Build the live `TokenEndpointTransport` over an injected `fetch`. The default is
  * the global `fetch`; tests pass a recording fake so no socket is opened. The
  * returned `post` RESOLVES on any settled HTTP response (mapping the body to a
  * JSON object) and REJECTS only on a transport-level fault — exactly the contract
@@ -96,7 +87,7 @@ const DEFAULT_HTTP_POST_TIMEOUT_MS = 30_000;
 export const createFetchHttpPost = (
   fetchImpl: FetchLike = globalThis.fetch as FetchLike,
   timeoutMs: number = DEFAULT_HTTP_POST_TIMEOUT_MS,
-): HttpPost => ({
+): TokenEndpointTransport => ({
   post: async (url: string, body: string): Promise<HttpPostResponse> => {
     // A transport-level fault (DNS/socket/reject) OR a timeout abort propagates
     // untouched — the caller reads it as a network failure or a timeout (it

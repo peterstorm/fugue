@@ -15,15 +15,22 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { formatHostError } from "../domain/host-error.js";
-import { type Boot, bootHarness, expectRefusedBeforeBuild, MAIL_AGENT as MAIL, MAIL_DAG, refusalOf } from "./fixtures/boot-harness.js";
+import {
+  type Boot,
+  bootHarness,
+  ENTRA_BLUEPRINT as BLUEPRINT,
+  expectRefusedBeforeBuild,
+  MAIL_AGENT as MAIL,
+  MAIL_DAG,
+  MAIL_ENTRA,
+  REALM_ISSUER as ISSUER,
+  refusalOf,
+} from "./fixtures/boot-harness.js";
 
 const harness = bootHarness("fugue-boot-identity");
 afterEach(harness.teardown);
 
-const ISSUER = "https://kc.example.test/realms/fugue-platform";
 const TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
-const BLUEPRINT = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
-const MAIL_ENTRA = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 
 /** A brokered deployment: the realm, the Keycloak leg and one mapped agent client. */
 const BROKERED = {

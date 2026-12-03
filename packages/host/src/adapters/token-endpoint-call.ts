@@ -45,21 +45,27 @@ const nameOf = (thrown: unknown): unknown => {
   }
 };
 
+/** thrownNameOf over a `name` already read, so one classification reads a getter once. */
+const namedBy = (thrown: unknown, name: unknown): string => {
+  if (typeof name === "string") return name;
+  return thrown === null ? "null" : typeof thrown;
+};
+
 /**
  * What a diagnostic may say of a thrown value: its string `name` (TypeError,
  * AbortError), else its type. Never its message, which a transport may build
  * from the request it was given (FR-022).
  */
-export const thrownNameOf = (thrown: unknown): string => {
-  const name = nameOf(thrown);
-  if (typeof name === "string") return name;
-  return thrown === null ? "null" : typeof thrown;
-};
+export const thrownNameOf = (thrown: unknown): string => namedBy(thrown, nameOf(thrown));
 
-/** Pure: a request deadline or an abort is a timeout, whatever realm built it; anything else is the network's, named by thrownNameOf. */
+/**
+ * Pure: a request deadline or an abort is a timeout, whatever realm built it;
+ * anything else is the network's, named as thrownNameOf names it. The `name`
+ * is read once, so a getter cannot answer the two questions differently.
+ */
 export const unansweredOf = (thrown: unknown): Unanswered => {
   const name = nameOf(thrown);
-  return name === "TimeoutError" || name === "AbortError" ? TIMEOUT : { kind: "network", cause: thrownNameOf(thrown) };
+  return name === "TimeoutError" || name === "AbortError" ? TIMEOUT : { kind: "network", cause: namedBy(thrown, name) };
 };
 
 /**

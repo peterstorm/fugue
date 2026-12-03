@@ -9,11 +9,12 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { nodeId, nonEmptyString } from "@fuguejs/framework";
+import { nonEmptyString } from "@fuguejs/framework";
 import type { FrameworkError } from "@fuguejs/framework";
 import type { ReauthorizationReason } from "../../domain/capability-authority-contract.js";
 import { describeRunStatusRefusal, isTerminalRunStatus, transitionRunStatus } from "../run-status.js";
 import type { RunStatus, RunStatusUpdate } from "../run-status.js";
+import { nodeIdArb } from "./fixtures/identity-generators.js";
 
 type Kind = RunStatus["kind"];
 type UpdateKind = RunStatusUpdate["kind"];
@@ -51,7 +52,6 @@ const declared = (from: Kind, to: UpdateKind): boolean => LC2[to].includes(from)
 
 // ── Generators: only valid statuses, built through the production constructors ──
 
-const nodeIdArb = fc.stringMatching(/^[a-z][a-z0-9_-]{0,15}$/).map(nodeId);
 const reasonArb = fc.constantFrom<ReauthorizationReason>("refused", "custody-expired", "custody-absent");
 const frameworkErrorArb: fc.Arbitrary<FrameworkError> = fc.oneof(
   fc.string().map((reason): FrameworkError => ({ kind: "aborted", reason })),
@@ -178,7 +178,7 @@ describe("LC-2 terminal rows accept only a byte-equal rewrite", () => {
         fc.pre(current.kind === next.kind && JSON.stringify(current) !== JSON.stringify(next));
         expect<unknown>(transitionRunStatus(current, next as RunStatusUpdate)).toEqual({
           ok: false,
-          error: { kind: "terminal-rewrite", from: current.kind, to: next.kind },
+          error: { kind: "terminal-rewrite", status: current.kind },
         });
       }),
     );
@@ -264,7 +264,7 @@ describe("describeRunStatusRefusal", () => {
   test("names the refused transition's kinds and whether the source was terminal", () => {
     expect(describeRunStatusRefusal({ kind: "undeclared-transition", from: "suspended", to: "completed" }))
       .toBe("cannot transition 'suspended' run directly to 'completed'");
-    expect(describeRunStatusRefusal({ kind: "terminal-rewrite", from: "failed", to: "failed" }))
-      .toBe("cannot rewrite terminal 'failed' run as a different 'failed'");
+    expect(describeRunStatusRefusal({ kind: "terminal-rewrite", status: "failed" }))
+      .toBe("cannot rewrite terminal 'failed' run with a different 'failed' status");
   });
 });

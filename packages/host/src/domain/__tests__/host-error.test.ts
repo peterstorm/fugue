@@ -20,7 +20,7 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { dagId, nodeId } from "@fuguejs/framework";
+import { dagId, nodeId, runId } from "@fuguejs/framework";
 import { loadCapabilityCatalog, type CatalogFault } from "../capability-catalog.js";
 import {
   discloseHostError,
@@ -43,7 +43,7 @@ import type {
   RequirementRef,
   RunAuthorityRefusal,
 } from "../run-authority-contract.js";
-import { entraClient } from "./fixtures.js";
+import { agentClientIdOf, entraClient, unwrap } from "./fixtures.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -246,11 +246,10 @@ describe("SERVER_STATUS_DISCLOSURE", () => {
   });
 
   test("discloseHostError follows the kind's row at a 5xx status: redacted kinds hide their line, curated ones show it", () => {
-    const acme = tenantId("acme");
-    if (!acme.ok) throw new Error("fixture: tenant id");
+    const acme = unwrap(tenantId("acme"));
     const cases: ReadonlyArray<readonly [HostError, "server-fault" | "client-safe"]> = [
       [catalogInvalid(FAULTY_CATALOG), "server-fault"],
-      [{ kind: "worker-unavailable", tenant: acme.value }, "server-fault"],
+      [{ kind: "worker-unavailable", tenant: acme }, "server-fault"],
       [{ kind: "internal-invariant-violated", message: "forged id SENTINEL", context: {} }, "server-fault"],
       [refused({ kind: "capability-unknown", capabilities: [ref("read", "msgraph:files.write")] }), "client-safe"],
       [refused({ kind: "delegation-not-established", reason: "defect" }), "client-safe"],
@@ -349,12 +348,12 @@ const EVERY_IDENTITY_FAULT: NonEmptyArray<IdentityConfigFault> = [
   { kind: "identity-model-unknown", value: "per-tenant" },
   { kind: "blueprint-missing" },
   { kind: "blueprint-forbidden", model: "app-registration" },
-  { kind: "agent-identity-missing", agentClientIds: ["fugue-agent-mail", "fugue-agent-ops"] as never },
+  { kind: "agent-identity-missing", agentClientIds: ["fugue-agent-mail", "fugue-agent-ops"].map(agentClientIdOf) },
   { kind: "agent-identity-orphan", agentClientIds: ["fugue-agent-gone"] },
   {
     kind: "agent-identity-shared",
     entraClientId: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
-    agentClientIds: ["fugue-agent-x", "fugue-agent-y"] as never,
+    agentClientIds: ["fugue-agent-x", "fugue-agent-y"].map(agentClientIdOf),
   },
   { kind: "custody-max-exceeds-run-ttl", maxSec: 86_401, runTtlSec: 86_400 },
 ];
@@ -622,7 +621,7 @@ describe("run-authority-refused (CT-1)", () => {
 // ── run-not-awaiting-reauthorization (AD-13, FR-027) ─────────────────────────
 
 describe("run-not-awaiting-reauthorization (FR-027)", () => {
-  const notAwaiting = { kind: "run-not-awaiting-reauthorization", runId: "run-9" as never } as const satisfies HostError;
+  const notAwaiting = { kind: "run-not-awaiting-reauthorization", runId: runId("run-9") } as const satisfies HostError;
 
   test("FR-027: a presentation for a run not awaiting re-authorization is a 409 conflict with no Retry-After", () => {
     expect(HOST_ERROR_KINDS).toMatchObject({ "run-not-awaiting-reauthorization": true });

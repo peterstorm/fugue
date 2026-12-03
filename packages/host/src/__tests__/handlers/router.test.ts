@@ -1,19 +1,19 @@
 import { describe, it, expect } from "bun:test";
-import { err, gitSha, ok } from "@fuguejs/framework";
-import type { NodeContext, DagId, CapabilityHandle, RunId } from "@fuguejs/framework";
+import { gitSha } from "@fuguejs/framework";
+import type { CapabilityHandle } from "@fuguejs/framework";
 import { createRouter } from "../../http/router.js";
 import type { RouterDeps } from "../../http/router.js";
-import type { RunDagDeps } from "../../http/handlers/run-dag.js";
-import { initConcurrency } from "../../domain/concurrency.js";
-import { initCircuit } from "../../domain/circuit-breaker.js";
-import type { CircuitState } from "../../domain/circuit-breaker.js";
 import type { HostState } from "../../domain/host-state.js";
 import { freeze } from "../../domain/registry.js";
-import type { AdmissionRefusal, AuthorizedRun, RunAuthority } from "../../domain/run-authority-contract.js";
+import type { AdmissionRefusal } from "../../domain/run-authority-contract.js";
 import { createInMemoryTokenStore } from "../../adapters/token-store.js";
 import { canonicalTeam, hashToken } from "../../domain/auth.js";
 import type { TokenStorePort } from "../../ports.js";
-import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY, UNMETERED } from "../fixtures/run-authority-fakes.js";
+import { UNBROKERED_AUTHORITY } from "../fixtures/run-authority-fakes.js";
+import { routeOf } from "../fixtures/run-route-seams.js";
+
+/** The recorded run-start seams one router is built over. */
+type RouteSeams = ReturnType<typeof routeOf>;
 
 const ADMIN_TOKEN = "admin-secret-token-long-enough";
 const noopLogger = { info: () => {}, warn: () => {}, error: () => {} };
@@ -26,73 +26,23 @@ const readyState = (): HostState => ({
   lastSyncSha: SHA,
 });
 
-/** What the run route did with a submission: each admission's DAG, each bracket's run, each context's authority, each execution's run. */
-type RouteRecord = {
-  readonly admitted: DagId[];
-  readonly brackets: RunId[];
-  readonly contexts: RunAuthority[];
-  readonly executions: AuthorizedRun[];
-};
-
-/** The real lifecycle of an unbrokered host: every bracket binds the admitted plan as it stands. */
-const UNBROKERED_LIFECYCLE = lifecycleFake();
-
 /**
- * The route's run-start seams (run-dag-authority.test.ts's shape): admission
- * answers the unbrokered plan for the routed DAG, or `refusal`; the sync
- * bracket is the real lifecycle's, recorded; createContext and executeDag
- * record what the bracket handed them.
+ * The router over `route`'s run-start seams (fixtures/run-route-seams.ts, the
+ * set run-dag-authority.test.ts crosses too): by default admission answers the
+ * unbrokered plan for the routed DAG and the sync bracket is the real
+ * lifecycle's, each recorded; no HITL engine is wired.
  */
-const runStartDeps = (
-  record: RouteRecord,
-  refusal?: AdmissionRefusal,
-): Pick<RunDagDeps, "admitRunAuthority" | "runAuthority" | "createContext" | "executeDag"> => ({
-  admitRunAuthority: async (_identity, registered, _header, runId) => {
-    record.admitted.push(registered.id);
-    if (refusal !== undefined) return err(refusal);
-    return ok(admittedOf(registered, runId));
-  },
-  runAuthority: {
-    withEstablishedAuthority: (admitted, window, body) => {
-      record.brackets.push(admitted.runId);
-      return UNBROKERED_LIFECYCLE.withEstablishedAuthority(admitted, window, body);
-    },
-  },
-  createContext: async (_registered, runId, _signal, authority) => {
-    record.contexts.push(authority);
-    return { ctx: { runId } as unknown as NodeContext, authority, meterMintedLlm: UNMETERED };
-  },
-  executeDag: (async (_dag: unknown, _input: unknown, _ctx: NodeContext, run: AuthorizedRun) => {
-    record.executions.push(run);
-    return ok({});
-  }) as RunDagDeps["executeDag"],
+const makeRouterDeps = (tokenStore: TokenStorePort, route: RouteSeams = routeOf({ hitl: false })): RouterDeps => ({
+  ...route.deps,
+  getHostState: readyState,
+  adminToken: ADMIN_TOKEN,
+  tokenStore,
+  adminHandlerDeps: { tokenStore, clock: Date.now, generateRandomBytes: () => new Uint8Array(32) },
+  capabilityHealthDeps: { getHandles: () => [] },
+  logger: noopLogger,
+  brokering: { kind: "unbrokered" },
+  agentClientMap: {},
 });
-
-const newRouteRecord = (): RouteRecord => ({ admitted: [], brackets: [], contexts: [], executions: [] });
-
-const makeRouterDeps = (tokenStore: TokenStorePort, record: RouteRecord = newRouteRecord(), refusal?: AdmissionRefusal): RouterDeps => {
-  let concurrency = initConcurrency(50, 10);
-  const circuits = new Map<DagId, CircuitState>();
-  return {
-    getHostState: readyState,
-    ...runStartDeps(record, refusal),
-    getConcurrency: () => concurrency,
-    setConcurrency: (s) => { concurrency = s; },
-    circuit: {
-      get: (id) => circuits.get(id) ?? initCircuit(Date.now()),
-      set: (id, s) => { circuits.set(id, s); },
-    },
-    circuitConfig: { threshold: 5, windowMs: 60_000 },
-    clock: Date.now,
-    adminToken: ADMIN_TOKEN,
-    tokenStore,
-    adminHandlerDeps: { tokenStore, clock: Date.now, generateRandomBytes: () => new Uint8Array(32) },
-    capabilityHealthDeps: { getHandles: () => [] },
-    logger: noopLogger,
-    brokering: { kind: "unbrokered" },
-    agentClientMap: {},
-  };
-};
 
 describe("createRouter — Bot Framework /teams/messages mount (ADR-0060)", () => {
   it("dispatches to the bot handler WITHOUT a fugue team token (own JWT auth)", async () => {
@@ -229,25 +179,27 @@ describe("createRouter — custom route overrides", () => {
 
   it("admits a run at its custom route like the default one: one admission for the routed DAG, the context and execution inside its bracket under the admitted authority", async () => {
     const registry = freeze([makeRoutedDag("lead-scoring", "/score-leads")], SHA, Date.now());
-    const record = newRouteRecord();
-    const app = createRouter({ ...makeRouterDeps(createInMemoryTokenStore(), record), getHostState: () => stateWith(registry) });
+    const route = routeOf({ hitl: false });
+    const app = createRouter({ ...makeRouterDeps(createInMemoryTokenStore(), route), getHostState: () => stateWith(registry) });
     const res = await app.request("/score-leads", {
       method: "POST",
       headers: { Authorization: `Bearer ${ADMIN_TOKEN}`, "content-type": "application/json" },
       body: JSON.stringify({ query: "x" }),
     });
     expect(res.status).toBe(200);
-    expect(record.admitted).toEqual([dagId("lead-scoring")]);
-    expect(record.brackets).toHaveLength(1);
-    expect(record.contexts).toEqual([UNBROKERED_AUTHORITY]);
-    expect<unknown>(record.executions).toEqual([{ kind: "unbrokered", authority: UNBROKERED_AUTHORITY }]);
+    const { observed } = route;
+    expect(observed.admits.map(({ registered }) => registered.id)).toEqual([dagId("lead-scoring")]);
+    expect(observed.brackets).toHaveLength(1);
+    expect(observed.contexts).toEqual([UNBROKERED_AUTHORITY]);
+    expect<unknown>(observed.executions).toEqual([{ kind: "unbrokered", authority: UNBROKERED_AUTHORITY }]);
+    expect(observed.order).toEqual(["admit", "bracket", "context", "execute"]);
   });
 
   it("answers an admission refusal at a custom route with run-authority-refused, before any bracket, context or execution", async () => {
     const registry = freeze([makeRoutedDag("lead-scoring", "/score-leads")], SHA, Date.now());
-    const record = newRouteRecord();
     const refusal: AdmissionRefusal = { kind: "agent-client-unmapped", dagId: dagId("lead-scoring") };
-    const app = createRouter({ ...makeRouterDeps(createInMemoryTokenStore(), record, refusal), getHostState: () => stateWith(registry) });
+    const route = routeOf({ hitl: false, refuse: refusal });
+    const app = createRouter({ ...makeRouterDeps(createInMemoryTokenStore(), route), getHostState: () => stateWith(registry) });
     const res = await app.request("/score-leads", {
       method: "POST",
       headers: { Authorization: `Bearer ${ADMIN_TOKEN}`, "content-type": "application/json" },
@@ -255,10 +207,11 @@ describe("createRouter — custom route overrides", () => {
     });
     expect(res.status).toBe(503);
     expect(await res.json()).toMatchObject({ ok: false, error: "run-authority-refused", dagId: "lead-scoring", details: { refusal } });
-    expect(record.admitted).toEqual([dagId("lead-scoring")]);
-    expect(record.brackets).toEqual([]);
-    expect(record.contexts).toEqual([]);
-    expect(record.executions).toEqual([]);
+    const { observed } = route;
+    expect(observed.admits.map(({ registered }) => registered.id)).toEqual([dagId("lead-scoring")]);
+    expect(observed.brackets).toEqual([]);
+    expect(observed.contexts).toEqual([]);
+    expect(observed.executions).toEqual([]);
   });
 
   it("404s an unregistered path with a typed error (no handler fall-through)", async () => {

@@ -56,7 +56,17 @@ import {
 import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../duration.js";
 import type { BoundAuthority, CustodySeconds, UserDelegatedAuthority } from "../run-authority-contract.js";
 import { unwrap } from "./fixtures.js";
-import { BINDING_FIELDS, SEALED_CREDENTIAL, bindingOf, boundOf, heldForOf, perturbed, reestablishedOf, sealedFor } from "./fixtures/custody.js";
+import {
+  BINDING_FIELDS,
+  SEALED_CREDENTIAL,
+  bindingOf,
+  boundOf,
+  forgedBindingOf,
+  heldForOf,
+  perturbed,
+  reestablishedOf,
+  sealedFor,
+} from "./fixtures/custody.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -85,14 +95,23 @@ const DECLARED: ReadonlySet<string> = new Set([
   "revoked/reestablish",
 ]);
 
+/** The states LC-1 declares `event` from: read off the transition table. */
+const declaredSourcesOf = (event: CustodyEvent["kind"]): readonly CustodyState[] =>
+  STATES.filter((state) => DECLARED.has(`${state.kind}/${event}`));
+
+/** The AAD as one comparable string: two bindings share an AAD iff their keys are equal. */
+const aadKey = (binding: CustodyBinding): string => Array.from(custodyAadOf(binding)).join(",");
+
 // ── Arbitraries ──────────────────────────────────────────────────────────────
 
 const instantArb = fc.integer({ min: 1_600_000_000_000, max: 2_000_000_000_000 });
 const capSecondsArb = fc.integer({ min: 1, max: DEFAULT_HITL_RUN_TTL_SEC });
 const capArb = capSecondsArb.map(capOf);
 
+type SealingEvent = Extract<CustodyEvent, { readonly kind: "establish" | "reestablish" }>;
+
 /** A guard-passing event: expiry in [now + 1 s, now + cap]. */
-const guardedEventArb = (kind: "establish" | "reestablish"): fc.Arbitrary<CustodyEvent> =>
+const guardedEventArb = (kind: SealingEvent["kind"]): fc.Arbitrary<SealingEvent> =>
   fc
     .tuple(instantArb, capSecondsArb)
     .chain(([now, capSec]) =>
@@ -160,15 +179,18 @@ describe("transitionCustody: the successors", () => {
     expect(JSON.stringify(result)).not.toContain("Y2lwaGVy");
   });
 
-  test("an establish or reestablish successor is held over the event's own sealed value, and carries nothing else", () => {
+  test("a guard-passing establish or reestablish from each declared source state is accepted, held over the event's own sealed value, and carries nothing else", () => {
+    const declaredPairArb = fc
+      .constantFrom<SealingEvent["kind"]>("establish", "reestablish")
+      .chain((kind) => fc.tuple(fc.constantFrom(...declaredSourcesOf(kind)), guardedEventArb(kind)));
     fc.assert(
-      fc.property(fc.constantFrom(...STATES), fc.oneof(guardedEventArb("establish"), guardedEventArb("reestablish")), (state, event) => {
-        const result = transitionCustody(state, event);
-        if (!result.ok || event.kind === "refuse") return;
-        if (result.value.kind !== "held") throw new Error(`expected held, got ${result.value.kind}`);
-        expect(result.value.sealed).toBe(event.sealed);
+      fc.property(declaredPairArb, ([state, event]) => {
+        // A declared pair whose event passes the guards is never refused: a refusal fails the property.
+        const successor = unwrap(transitionCustody(state, event));
+        if (successor.kind !== "held") throw new Error(`expected held, got ${successor.kind}`);
+        expect(successor.sealed).toBe(event.sealed);
         // No caller-chosen expiry: the successor's only expiry is the sealed binding's.
-        expect(Object.keys(result.value).sort()).toEqual(["kind", "sealed"]);
+        expect(Object.keys(successor).sort()).toEqual(["kind", "sealed"]);
       }),
     );
   });
@@ -553,7 +575,7 @@ describe("custodyBindingOf and custodyAadOf", () => {
   test("the AAD is deterministic and changes with every binding field", () => {
     const delegation = openDelegationWindow(epochMsOf(1_900_000_000_000), durationOfSeconds(3600), capOf(3600));
     const base = boundOf({ delegation });
-    const aad = (b: BoundAuthority<UserDelegatedAuthority>) => Array.from(custodyAadOf(custodyBindingOf(b)));
+    const aad = (b: BoundAuthority<UserDelegatedAuthority>) => aadKey(custodyBindingOf(b));
     expect(aad(base)).toEqual(aad(boundOf({ delegation })));
     const variants = [
       boundOf({ id: "run-2", delegation }),
@@ -568,15 +590,11 @@ describe("custodyBindingOf and custodyAadOf", () => {
     const fieldArb = fc.stringMatching(/^[A-Za-z0-9_:"\\,-]{1,8}$/);
     fc.assert(
       fc.property(fc.tuple(fieldArb, fieldArb, fieldArb, fieldArb, instantArb), fc.tuple(fieldArb, fieldArb, fieldArb, fieldArb, instantArb), (a, b) => {
-        const binding = ([run, agent, oid, tid, expiry]: readonly [string, string, string, string, number]) =>
-          ({
-            runId: run,
-            agentClientId: agent,
-            entra: { oid, tid },
-            expiresAtMs: expiry,
-          }) as unknown as CustodyBinding;
+        // Off-grammar ids on purpose (the encoding's own quote, backslash and comma): forged, never parsed.
+        const binding = ([runId, agentClientId, oid, tid, expiresAtMs]: readonly [string, string, string, string, number]) =>
+          forgedBindingOf({ runId, agentClientId, oid, tid, expiresAtMs });
         const same = JSON.stringify(a) === JSON.stringify(b);
-        expect(Array.from(custodyAadOf(binding(a))).join(",") === Array.from(custodyAadOf(binding(b))).join(",")).toBe(same);
+        expect(aadKey(binding(a)) === aadKey(binding(b))).toBe(same);
       }),
     );
   });
@@ -656,7 +674,7 @@ describe("parseReestablished: the only Reestablished builder", () => {
     fc.assert(
       fc.property(renewedArb, renewedArb, (bound, other) => {
         const held = heldUnder(custodyBindingOf(other));
-        const sameAad = Array.from(custodyAadOf(held.sealed.binding)).join(",") === Array.from(custodyAadOf(custodyBindingOf(bound))).join(",");
+        const sameAad = aadKey(held.sealed.binding) === aadKey(custodyBindingOf(bound));
         expect(parseReestablished(bound, held).ok).toBe(sameAad);
       }),
     );

@@ -20,28 +20,19 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { match } from "ts-pattern";
 import { z } from "zod";
-import { dagId, err, frameworkError, gitSha, mapIndex, nodeId, ok, runId } from "@fuguejs/framework";
-import type { AuthorityUnavailableCause, DagId, FrameworkError, NodeContext, RunId } from "@fuguejs/framework";
+import { dagId, err, frameworkError, gitSha, mapIndex, nodeId, ok } from "@fuguejs/framework";
+import type { AuthorityUnavailableCause, FrameworkError, RunId } from "@fuguejs/framework";
 import { markTeam, type AuthIdentity } from "../../domain/auth.js";
-import { initCircuit, type CircuitState } from "../../domain/circuit-breaker.js";
+import type { CircuitState } from "../../domain/circuit-breaker.js";
 import { initConcurrency, type ConcurrencyState } from "../../domain/concurrency.js";
 import { epochMsOf } from "../../domain/duration.js";
-import type { HostState } from "../../domain/host-state.js";
-import { freeze, type RegisteredDag } from "../../domain/registry.js";
+import type { RegisteredDag } from "../../domain/registry.js";
 import type {
   AdmissionRefusal,
-  AdmittedRun,
-  AuthorizedRun,
-  DelegatedHeader,
   DelegationNotEstablishedReason,
-  EpochMs,
   EstablishmentRefusal,
-  RunAuthority,
-  RunAuthorityIdentity,
   RunAuthorityPlan,
-  SyncRunEnding,
 } from "../../domain/run-authority-contract.js";
 import type { RunDagDeps } from "../../http/handlers/run-dag.js";
 import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
@@ -56,8 +47,9 @@ import {
   required,
   userIdentityOf,
 } from "../fixtures/delegation-fixtures.js";
-import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY, UNMETERED } from "../fixtures/run-authority-fakes.js";
-import { requestRun, runRouteApp } from "../fixtures/run-route.js";
+import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY } from "../fixtures/run-authority-fakes.js";
+import { readyHostState, requestRun, runRouteApp } from "../fixtures/run-route.js";
+import { routeOf } from "../fixtures/run-route-seams.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -87,172 +79,8 @@ const SYNC = registeredDag("authority-sync");
 const HITL = registeredDag("authority-hitl", { hitl: true });
 const SHORT = registeredDag("authority-short", { timeout: 200 });
 
-const hostState = (dags: readonly RegisteredDag[]): HostState => ({
-  phase: "ready",
-  registry: freeze(dags, sha, Date.now()),
-  lastSyncAt: Date.now(),
-  lastSyncSha: sha,
-});
-
 /** The run's failure when a node crashes: non-retriable, so the route answers it at once. */
 const CRASH: FrameworkError = frameworkError.nodeCrash("n", "boom", { retriability: "non-retriable" });
-
-/** A controllable route clock (`RunDagDeps.clock`); the route's timer itself is real. */
-const routeClock = () => {
-  let at = 1_700_000_000_000;
-  return { now: () => at, advance: (ms: number) => void (at += ms) };
-};
-
-type AdmitCall = {
-  readonly identity: RunAuthorityIdentity;
-  readonly registered: RegisteredDag;
-  readonly header: DelegatedHeader;
-  readonly runId: RunId;
-};
-type BracketCall = { readonly admitted: AdmittedRun; readonly window: number };
-
-type Observed = {
-  readonly order: string[];
-  readonly admits: AdmitCall[];
-  readonly brackets: BracketCall[];
-  readonly endings: (SyncRunEnding | "rejected")[];
-  readonly hitlStarts: { readonly admitted: AdmittedRun; readonly input: unknown }[];
-  readonly contexts: RunAuthority[];
-  readonly executions: AuthorizedRun[];
-  readonly logs: { readonly level: string; readonly msg: string; readonly data: unknown }[];
-  /** Every circuit state the route wrote for the DAG, in order. */
-  readonly circuitWrites: CircuitState[];
-  concurrencyWrites: number;
-};
-
-/**
- * The sync bracket the route runs under: the recording one over the unbrokered
- * lifecycle, its establishment shaped by the row, or a real owner over the
- * route clock. A row names one, so an establishment knob a real owner would
- * ignore cannot be set beside it.
- */
-type Bracket =
-  | {
-      readonly kind: "recording";
-      readonly establishRefusal?: EstablishmentRefusal;
-      /** Clock ms the bracket's establishment takes before the body (an on-behalf-of exchange). */
-      readonly establishMs?: number;
-      /** The bracket's deadline, ms after its post-establishment clock read; the window by default. */
-      readonly deadlineAfterMs?: (window: number) => number;
-    }
-  | { readonly kind: "real"; readonly owner: (now: () => number) => RunDagDeps["runAuthority"] };
-
-type Options = {
-  readonly refuse?: AdmissionRefusal;
-  /** The recording bracket, establishing at once with the window as its deadline, by default. */
-  readonly bracket?: Bracket;
-  readonly execute?: (ctx: NodeContext, run: AuthorizedRun, signal: AbortSignal) => Promise<unknown>;
-  readonly hitl?: boolean;
-  /** The plan admission decides; UNBROKERED_AUTHORITY by default. */
-  readonly plan?: RunAuthorityPlan;
-  /** The DAG's circuit before the request; closed by default. */
-  readonly circuit?: CircuitState;
-  /** The host's concurrency before the request; 50 global and 10 per DAG, all free, by default. */
-  readonly concurrency?: ConcurrencyState;
-};
-
-/** The route's deps: a recording admission, a recording sync bracket (the real one is the lifecycle's), recording hops. */
-const routeOf = (options: Options = {}) => {
-  const clock = routeClock();
-  const observed: Observed = {
-    order: [],
-    admits: [],
-    brackets: [],
-    endings: [],
-    hitlStarts: [],
-    contexts: [],
-    executions: [],
-    logs: [],
-    circuitWrites: [],
-    concurrencyWrites: 0,
-  };
-  let concurrency: ConcurrencyState = options.concurrency ?? initConcurrency(50, 10);
-  const circuits = new Map<DagId, CircuitState>();
-  const seeded = options.circuit;
-  const signals: AbortSignal[] = [];
-  const log = (level: string) => (msg: string, data?: Record<string, unknown>) => void observed.logs.push({ level, msg, data });
-
-  /** The real lifecycle's bracket over the route clock, recording each call and ending; the deadline is the row's. */
-  const unbrokered = lifecycleFake({ now: () => epochMsOf(clock.now()) });
-  const recordingBracket = (recording: Extract<Bracket, { readonly kind: "recording" }>): RunDagDeps["runAuthority"] => ({
-    withEstablishedAuthority: async (admitted, window, body) => {
-      observed.order.push("bracket");
-      observed.brackets.push({ admitted, window });
-      if (recording.establishRefusal !== undefined) return err(recording.establishRefusal);
-      clock.advance(recording.establishMs ?? 0);
-      const deadline: EpochMs = epochMsOf(clock.now() + (recording.deadlineAfterMs?.(window) ?? window));
-      return unbrokered.withEstablishedAuthority(admitted, window, async (run) => {
-        try {
-          const settled = await body(run, deadline);
-          observed.endings.push(settled.ending);
-          return settled;
-        } catch (e: unknown) {
-          observed.endings.push("rejected");
-          throw e;
-        }
-      });
-    },
-  });
-  const bracketOf = (bracket: Bracket): RunDagDeps["runAuthority"] =>
-    match(bracket)
-      .with({ kind: "recording" }, recordingBracket)
-      .with({ kind: "real" }, ({ owner }) => owner(clock.now))
-      .exhaustive();
-
-  const deps: RunDagDeps = {
-    admitRunAuthority: async (identity, registered, header, id) => {
-      observed.order.push("admit");
-      observed.admits.push({ identity, registered, header, runId: id });
-      return options.refuse !== undefined ? err(options.refuse) : ok(admittedOf(registered, id, options.plan));
-    },
-    runAuthority: bracketOf(options.bracket ?? { kind: "recording" }),
-    ...(options.hitl === false
-      ? {}
-      : {
-          hitl: {
-            startRun: async (admitted: AdmittedRun, input: unknown) => {
-              observed.order.push("hitl");
-              observed.hitlStarts.push({ admitted, input });
-              return ok({ runId: admitted.runId });
-            },
-          } as unknown as NonNullable<RunDagDeps["hitl"]>,
-        }),
-    getConcurrency: () => concurrency,
-    setConcurrency: (next) => {
-      observed.concurrencyWrites += 1;
-      concurrency = next;
-    },
-    circuit: {
-      get: (id) => circuits.get(id) ?? seeded ?? initCircuit(clock.now()),
-      set: (id, s) => {
-        observed.circuitWrites.push(s);
-        circuits.set(id, s);
-      },
-    },
-    circuitConfig: { threshold: 5, windowMs: 60_000 },
-    createContext: async (_registered, id, signal, authority) => {
-      observed.order.push("context");
-      observed.contexts.push(authority);
-      signals.push(signal);
-      return { ctx: { runId: id } as unknown as NodeContext, authority, meterMintedLlm: UNMETERED };
-    },
-    executeDag: (async (_dag: unknown, _input: unknown, ctx: NodeContext, run: AuthorizedRun) => {
-      observed.order.push("execute");
-      observed.executions.push(run);
-      const signal = signals[signals.length - 1] ?? new AbortController().signal;
-      return options.execute !== undefined ? options.execute(ctx, run, signal) : ok({ result: "done" });
-    }) as RunDagDeps["executeDag"],
-    clock: clock.now,
-    newRunId: () => runId(`authority-run-${observed.admits.length}`),
-    logger: { info: log("info"), warn: log("warn"), error: log("error") },
-  };
-  return { deps, observed, clock, concurrency: () => concurrency };
-};
 
 /** The slots a concurrency state still holds: the global count and each registered DAG's own. */
 const slotsHeld = (state: ConcurrencyState) => ({ global: state.global.current, perDag: [...state.perDag.values()].map((dag) => dag.current) });
@@ -270,8 +98,9 @@ const USER = userIdentityOf(
   { azp: "authority-frontend" },
 );
 
-const appOf = (deps: RunDagDeps, dags: readonly RegisteredDag[], identity: AuthIdentity = { kind: "admin" }) =>
-  runRouteApp(deps, hostState(dags), identity);
+/** The run route over `deps`, a host ready with `dags` (each under this file's commit), served to `identity`. */
+const appOf = (deps: RunDagDeps, dags: readonly [RegisteredDag, ...RegisteredDag[]], identity: AuthIdentity = { kind: "admin" }) =>
+  runRouteApp(deps, readyHostState(dags), identity);
 
 const submit = async (app: ReturnType<typeof appOf>, dag: RegisteredDag, body: unknown, headers: Record<string, string> = {}) => {
   const res = await requestRun(app, dag.id, body, headers);
@@ -634,18 +463,21 @@ describe("run-dag: the route's own answers around the bracket", () => {
 // ── IN-3: the timer runs to the bracket's deadline ───────────────────────────
 
 describe("run-dag: the route's timer runs to the bracket's run deadline (IN-3)", () => {
-  test("a delegated sync run whose on-behalf-of exchange took 2 s still has its whole window: a node near the timeout completes", async () => {
-    // The bracket advances the route clock 2 s for the exchange, then fixes the
-    // deadline a whole window past its post-exchange read. A timer started at
-    // request arrival would fire 2 s early; the deadline's does not.
+  test("a delegated sync run whose on-behalf-of exchange outlasted the registered timeout still has its whole window: a node after the exchange completes", async () => {
+    // The bracket advances the route clock twice the registered timeout for the
+    // exchange, then fixes the deadline a whole window past its post-exchange
+    // read. A timer started at request arrival has already expired by then and
+    // fires at once, before the node's short wait ends; the deadline's has the
+    // whole window (5 s) left, so wall-clock overshoot on a loaded runner
+    // cannot turn the expected 200 into a 408.
     const { deps, observed } = routeOf({
-      bracket: { kind: "recording", establishMs: 2_000 },
+      bracket: { kind: "recording", establishMs: SYNC.config.timeout * 2 },
       execute: async () => {
-        await Bun.sleep(SHORT.config.timeout * 0.6);
+        await Bun.sleep(50);
         return ok({ result: "late node" });
       },
     });
-    const res = await submit(appOf(deps, [SHORT]), SHORT, { query: "q" });
+    const res = await submit(appOf(deps, [SYNC]), SYNC, { query: "q" });
     expect(res.status).toBe(200);
     expect(observed.endings).toEqual([{ outcome: "completed" }]);
   });
@@ -720,8 +552,8 @@ const PENDING_PLAN: RunAuthorityPlan = (() => {
     agent: agentOf(MINT_AGENT),
     initiator: initiatorOf("realm-user-authority", USER_OID, USER_TID),
     token: SENTINEL_TOKEN,
-    expiresAtMs: Date.now() + 3_600_000,
-    admittedAtMs: Date.now(),
+    expiresAtMs: epochMsOf(Date.now() + 3_600_000),
+    admittedAtMs: epochMsOf(Date.now()),
   });
 })();
 

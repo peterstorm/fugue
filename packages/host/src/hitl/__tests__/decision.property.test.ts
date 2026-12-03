@@ -14,8 +14,9 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { fromJson, nodeId, toJson } from "@fuguejs/framework";
-import type { HumanAction, NodeId } from "@fuguejs/framework";
+import { match } from "ts-pattern";
+import { fromJson, toJson } from "@fuguejs/framework";
+import type { HumanAction } from "@fuguejs/framework";
 import { canAccessDag, markTeam } from "../../domain/auth.js";
 import type { AgentClientId, AuthIdentity, Team, TeamsApprover } from "../../domain/auth.js";
 import { epochMsOf } from "../../domain/duration.js";
@@ -23,15 +24,13 @@ import type { ExecutesAs } from "../../domain/run-authority-contract.js";
 import {
   approvalAttemptOf,
   approvalRecordOf,
-  approverDisplayOf,
   authorizeApproval,
   classifyDecisionAttempt,
   decisionOf,
-  describeActingPrincipal,
   requestApproverOf,
 } from "../decision.js";
+import { approverDisplayOf, describeActingPrincipal } from "../approval-display.js";
 import { httpApproverOf } from "../identity.js";
-import { parseTeamsActivityId } from "../types.js";
 import type {
   ApprovalChannel,
   ApprovalRecord,
@@ -40,18 +39,29 @@ import type {
   ApprovalAttempt,
   DecideAttempt,
   DecideAttemptFields,
+  DecidedAction,
   DecisionGate,
   HitlDecision,
   HttpApproverRef,
   TeamsApproverRef,
   UnauthorizedAttempt,
+  UnknownRunAttempt,
 } from "../types.js";
 import { parseStoredDecision } from "../adapters/decision-store.js";
-import { TEAMS, decideAttemptOf, oidArb, principalArb, realmSubArb, teamArb, unwrap } from "./fixtures/identity-generators.js";
+import {
+  TEAMS,
+  activityIdArb,
+  admittedAttemptOf,
+  atArb,
+  nodeIdArb,
+  oidArb,
+  principalArb,
+  realmSubArb,
+  teamArb,
+  userIdentityOf,
+} from "./fixtures/identity-generators.js";
 
 // ── Generators ───────────────────────────────────────────────────────────────
-
-const nodeIdArb: fc.Arbitrary<NodeId> = fc.stringMatching(/^[a-z][a-z0-9_-]{0,15}$/).map(nodeId);
 
 const httpApproverArb: fc.Arbitrary<HttpApproverRef> = fc.oneof(
   fc.tuple(realmSubArb, principalArb).map(([realmSub, entra]): HttpApproverRef => ({ kind: "realm-user", realmSub, entra })),
@@ -60,13 +70,12 @@ const httpApproverArb: fc.Arbitrary<HttpApproverRef> = fc.oneof(
 );
 const teamsApproverArb: fc.Arbitrary<TeamsApproverRef> = oidArb.map((aadObjectId) => ({ kind: "teams-user", aadObjectId }));
 const approverArb: fc.Arbitrary<ApproverRef> = fc.oneof(httpApproverArb, teamsApproverArb);
-const activityIdArb = fc.stringMatching(/^[A-Za-z0-9:-]{1,24}$/).map((s) => unwrap(parseTeamsActivityId(s)));
 
-const actionArb: fc.Arbitrary<HumanAction> = fc.oneof(
-  fc.constant<HumanAction>({ kind: "approve" }),
-  fc.string().map((reason): HumanAction => ({ kind: "reject", reason })),
-  fc.oneof(fc.string(), fc.integer(), fc.record({ note: fc.string() })).map((newOutput): HumanAction => ({ kind: "approve-with-edit", newOutput })),
-  fc.tuple(nodeIdArb, fc.option(fc.string(), { nil: undefined })).map(([targetNodeId, reason]): HumanAction =>
+const actionArb: fc.Arbitrary<DecidedAction> = fc.oneof(
+  fc.constant<DecidedAction>({ kind: "approve" }),
+  fc.string().map((reason): DecidedAction => ({ kind: "reject", reason })),
+  fc.oneof(fc.string(), fc.integer(), fc.record({ note: fc.string() })).map((newOutput): DecidedAction => ({ kind: "approve-with-edit", newOutput })),
+  fc.tuple(nodeIdArb, fc.option(fc.string(), { nil: undefined })).map(([targetNodeId, reason]): DecidedAction =>
     reason === undefined ? { kind: "reroute", targetNodeId } : { kind: "reroute", targetNodeId, reason }),
 );
 
@@ -81,16 +90,14 @@ const gateArb: fc.Arbitrary<DecisionGate> = fc.oneof(
   nodeIdArb.map((n): DecisionGate => ({ kind: "card", nodeId: n })),
 );
 
-/** The run every generated attempt is authorized against. */
-const OWNER: Team = markTeam("sales");
-
-/** A caller the owner team admits, named by `approver` exactly as its channel verifies it. */
+/** A caller the run's owner team admits, named by `approver` exactly as its channel verifies it. */
 const admittedIdentityOf = (approver: HttpApproverRef): AuthIdentity =>
-  approver.kind === "realm-user"
-    ? { kind: "user", sub: approver.realmSub, azp: "frontend", entra: approver.entra, canRunDag: () => true }
-    : approver.kind === "team"
-      ? { kind: "team", team: approver.team, label: `team:${approver.team}` }
-      : { kind: "admin" };
+  match(approver)
+    .returnType<AuthIdentity>()
+    .with({ kind: "realm-user" }, ({ realmSub, entra }) => userIdentityOf(realmSub, entra))
+    .with({ kind: "team" }, ({ team }) => ({ kind: "team", team, label: `team:${team}` }))
+    .with({ kind: "admin" }, () => ({ kind: "admin" }))
+    .exhaustive();
 
 /** The request a channel hands the service for `channel`'s admitted caller. */
 const requestOf = (channel: ApprovalChannel, action: HumanAction, gate: DecisionGate): ApprovalRequest =>
@@ -106,18 +113,15 @@ const requestOf = (channel: ApprovalChannel, action: HumanAction, gate: Decision
 
 /**
  * A decide attempt as the service obtains one: `approvalAttemptOf` over an
- * admitted caller's request (a team credential at its own team's run). The
+ * admitted caller's request, at the run of the team that admits it. The
  * brand leaves no other way to build one.
  */
-const attemptFrom = (channel: ApprovalChannel, action: HumanAction, gate: DecisionGate): DecideAttempt => {
-  const owner = channel.channel === "http" && channel.approver.kind === "team" ? channel.approver.team : OWNER;
-  return decideAttemptOf(requestOf(channel, action, gate), owner);
-};
+const attemptFrom = (channel: ApprovalChannel, action: HumanAction, gate: DecisionGate): DecideAttempt =>
+  admittedAttemptOf(requestOf(channel, action, gate));
 
 const attemptOn = (channel: fc.Arbitrary<ApprovalChannel>): fc.Arbitrary<DecideAttempt> =>
   fc.tuple(channel, actionArb, gateArb).map(([c, action, gate]) => attemptFrom(c, action, gate));
 const attemptArb = attemptOn(channelArb);
-const atArb = fc.nat({ max: 2 ** 40 }).map(epochMsOf);
 const decisionArb: fc.Arbitrary<HitlDecision> = fc.tuple(attemptArb, atArb).map(([a, t]) => decisionOf(a, t));
 
 /** Two values are the same value, by their canonical JSON. */
@@ -269,17 +273,19 @@ const teamsMemberArb: fc.Arbitrary<TeamsApprover> = identityArb.filter((i): i is
 const ownerArb: fc.Arbitrary<Team | undefined> = fc.option(teamArb, { nil: undefined });
 
 /** An attempt as plain fields: the brand is compile-time only, so it compares with a literal. */
-const fieldsOf = (attempt: ApprovalAttempt): DecideAttemptFields | UnauthorizedAttempt => attempt;
+const fieldsOf = (attempt: ApprovalAttempt): DecideAttemptFields | UnknownRunAttempt | UnauthorizedAttempt => attempt;
 
 describe("approvalAttemptOf — the service's one authorization of a channel's request", () => {
-  test("AS-043: over HTTP, unauthorized exactly when the run is known and canAccessDag refuses; either way naming httpApproverOf", () => {
+  test("AS-043: over HTTP, unauthorized exactly when the run is known and canAccessDag refuses, unknown-run at an unknown run; always naming httpApproverOf", () => {
     fc.assert(fc.property(httpIdentityArb, ownerArb, gateArb, actionArb, (identity, owner, gate, action) => {
       const attempt = approvalAttemptOf({ channel: "http", identity, gate, action }, owner);
-      const refused = owner !== undefined && !canAccessDag(identity, owner);
+      const approver = httpApproverOf(identity);
       expect(fieldsOf(attempt)).toEqual(
-        refused
-          ? { kind: "unauthorized", channel: "http", approver: httpApproverOf(identity) }
-          : { kind: "decide", gate, action, channel: "http", approver: httpApproverOf(identity) },
+        owner === undefined
+          ? { kind: "unknown-run", channel: "http", approver }
+          : canAccessDag(identity, owner)
+            ? { kind: "decide", gate, action, channel: "http", approver }
+            : { kind: "unauthorized", channel: "http", approver },
       );
     }));
   });
@@ -288,19 +294,32 @@ describe("approvalAttemptOf — the service's one authorization of a channel's r
     fc.assert(fc.property(teamsMemberArb, ownerArb, activityIdArb, gateArb, actionArb, (clicker, owner, teamsActivityId, gate, action) => {
       const attempt = approvalAttemptOf({ channel: "teams", clicker, teamsActivityId, gate, action }, owner);
       const approver: TeamsApproverRef = { kind: "teams-user", aadObjectId: clicker.aadObjectId };
-      const refused = owner !== undefined && !canAccessDag(clicker, owner);
       expect(fieldsOf(attempt)).toEqual(
-        refused
-          ? { kind: "unauthorized", channel: "teams", approver, teamsActivityId }
-          : { kind: "decide", gate, action, channel: "teams", approver, teamsActivityId },
+        owner === undefined
+          ? { kind: "unknown-run", channel: "teams", approver, teamsActivityId }
+          : canAccessDag(clicker, owner)
+            ? { kind: "decide", gate, action, channel: "teams", approver, teamsActivityId }
+            : { kind: "unauthorized", channel: "teams", approver, teamsActivityId },
       );
+    }));
+  });
+
+  test("an unknown run is never issued a DecideAttempt: nothing was authorized, so nothing may reach resolvePending", () => {
+    fc.assert(fc.property(httpIdentityArb, teamsMemberArb, oidArb, activityIdArb, gateArb, actionArb, (identity, clicker, aadObjectId, teamsActivityId, gate, action) => {
+      const requests: readonly ApprovalRequest[] = [
+        { channel: "http", identity, gate, action },
+        { channel: "teams", clicker, teamsActivityId, gate, action },
+        { channel: "teams", clicker: { kind: "unmapped", aadObjectId }, teamsActivityId, gate, action },
+        { channel: "teams", clicker: { kind: "unknown" }, teamsActivityId, gate, action },
+      ];
+      for (const request of requests) expect(approvalAttemptOf(request, undefined).kind).not.toBe("decide");
     }));
   });
 
   test("AS-043: an object id the approver-team map does not hold is refused at every known run, and a click with none at every run", () => {
     fc.assert(fc.property(oidArb, ownerArb, activityIdArb, gateArb, actionArb, (aadObjectId, owner, teamsActivityId, gate, action) => {
       const unmapped = approvalAttemptOf({ channel: "teams", clicker: { kind: "unmapped", aadObjectId }, teamsActivityId, gate, action }, owner);
-      expect(unmapped.kind).toBe(owner === undefined ? "decide" : "unauthorized");
+      expect(unmapped.kind).toBe(owner === undefined ? "unknown-run" : "unauthorized");
       expect(unmapped.approver).toEqual({ kind: "teams-user", aadObjectId });
       const anonymous = approvalAttemptOf({ channel: "teams", clicker: { kind: "unknown" }, teamsActivityId, gate, action }, owner);
       expect(anonymous).toEqual({ kind: "unauthorized", channel: "teams", approver: { kind: "unknown" }, teamsActivityId });
@@ -316,6 +335,18 @@ describe("approvalAttemptOf — the service's one authorization of a channel's r
         { channel: "teams", clicker: { kind: "unknown" }, teamsActivityId, gate: { kind: "current" }, action: { kind: "approve" } },
       ];
       for (const request of requests) expect(requestApproverOf(request)).toEqual(approvalAttemptOf(request, owner).approver);
+    }));
+  });
+
+  test("a decide attempt's action is a DecidedAction: the actor is stripped, and the type admits none", () => {
+    const named: HumanAction = { kind: "reject", reason: "no", actor: "mallory" };
+    // @ts-expect-error a HumanAction may name an actor; a DecidedAction (what a decision stores) may not.
+    const unstripped: DecidedAction = named;
+    expect<unknown>(unstripped).toBe(named);
+    fc.assert(fc.property(teamArb, (owner) => {
+      const attempt = approvalAttemptOf({ channel: "http", identity: { kind: "admin" }, gate: { kind: "current" }, action: named }, owner);
+      const decided: DecidedAction | undefined = attempt.kind === "decide" ? attempt.action : undefined;
+      expect(decided).toEqual({ kind: "reject", reason: "no" });
     }));
   });
 });
