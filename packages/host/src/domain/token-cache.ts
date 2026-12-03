@@ -31,7 +31,8 @@
 
 import { match } from "ts-pattern";
 import type { EntraIdentityRef, GatedCapability } from "./capability-authority-contract.js";
-import type { Brand, EntraObjectId } from "./run-authority-contract.js";
+import { addDuration, durationOfMs, MS_PER_SECOND } from "./duration.js";
+import type { Brand, DurationMs, EntraObjectId, EpochMs } from "./run-authority-contract.js";
 
 /**
  * Join key parts into one composite key, injectively WHATEVER the parts
@@ -99,25 +100,26 @@ export const cacheKeyOf = (key: CredentialCacheKey): EncodedCacheKey =>
 
 /**
  * A minted token together with its absolute expiry. `expiresAt` is an absolute
- * epoch-millis instant (NOT a relative TTL): freshness is then a pure
+ * instant (an EpochMs, NOT a relative TTL): freshness is then a pure
  * comparison against the injected `now`, independent of when the entry is read.
  * Both fields are readonly — a cached token is an immutable value.
  */
 export type CachedToken = {
   readonly token: string;
-  /** Absolute expiry instant, epoch milliseconds. The entry is fresh while `now < expiresAt`. */
-  readonly expiresAt: number;
+  /** Absolute expiry instant. The entry is fresh while `now < expiresAt`. */
+  readonly expiresAt: EpochMs;
 };
 
 /**
- * Construct a `CachedToken` from a mint time, a relative TTL, and the token.
- * Centralises the `expiresAt = storedAt + ttl` arithmetic so callers never
- * thread a raw TTL alongside the entry. `storedAt` and `ttlMs` are injected
- * (no ambient clock).
+ * Construct a `CachedToken` from a mint instant, a relative TTL, and the token.
+ * Centralises the `expiresAt = storedAt + ttl` arithmetic (the identity
+ * subsystem's one instant arithmetic, `addDuration`) so callers never thread a
+ * raw TTL alongside the entry, and an instant cannot be passed as the span.
+ * `storedAt` and `ttl` are injected (no ambient clock).
  */
-export const cacheToken = (token: string, storedAt: number, ttlMs: number): CachedToken => ({
+export const cacheToken = (token: string, storedAt: EpochMs, ttl: DurationMs): CachedToken => ({
   token,
-  expiresAt: storedAt + ttlMs,
+  expiresAt: addDuration(storedAt, ttl),
 });
 
 /**
@@ -142,14 +144,15 @@ export const TOKEN_REFRESH_SKEW_MS = 60_000;
  * reads as stale at the store instant, and `store` never binds an entry that is
  * stale when stored — so an uncacheable token is used once and never reused.
  * A finite lifetime too large to express in milliseconds is clamped to
- * `Number.MAX_SAFE_INTEGER` ms, so the result is always a finite number `>= 0`.
+ * `Number.MAX_SAFE_INTEGER` ms, so the result is always a finite span `>= 0`:
+ * a DurationMs.
  */
-export const effectiveTtlMs = (expiresInSec: number): number => {
-  if (!Number.isFinite(expiresInSec) || expiresInSec <= 0) return 0;
+export const effectiveTtlMs = (expiresInSec: number): DurationMs => {
+  if (!Number.isFinite(expiresInSec) || expiresInSec <= 0) return durationOfMs(0);
   // Clamped so a huge-but-finite lifetime cannot overflow to Infinity in ms.
-  const lifetimeMs = Math.min(expiresInSec * 1000, Number.MAX_SAFE_INTEGER);
+  const lifetimeMs = Math.min(expiresInSec * MS_PER_SECOND, Number.MAX_SAFE_INTEGER);
   const margin = Math.min(TOKEN_REFRESH_SKEW_MS, Math.floor(lifetimeMs / 2));
-  return lifetimeMs - margin;
+  return durationOfMs(lifetimeMs - margin);
 };
 
 /**
@@ -160,7 +163,7 @@ export const effectiveTtlMs = (expiresInSec: number): number => {
  * window `[storedAt, expiresAt)` is the safe reuse window — reusing a token AT
  * its expiry risks presenting an already-rejected token downstream.
  */
-export const isFresh = (entry: CachedToken, now: number): boolean => now < entry.expiresAt;
+export const isFresh = (entry: CachedToken, now: EpochMs): boolean => now < entry.expiresAt;
 
 /**
  * The pure cache store: an immutable map from encoded credential cache key to cached token.
@@ -182,7 +185,7 @@ export const emptyCache: TokenCache = { entries: {} };
  * mean the same thing — "no reusable token, go mint". The return type has no
  * error channel, so a miss can never be mistaken for a failure.
  */
-export const lookup = (cache: TokenCache, key: EncodedCacheKey, now: number): CachedToken | undefined => {
+export const lookup = (cache: TokenCache, key: EncodedCacheKey, now: EpochMs): CachedToken | undefined => {
   const entry = cache.entries[key];
   if (entry === undefined) return undefined;
   return isFresh(entry, now) ? entry : undefined;
@@ -207,7 +210,7 @@ export const store = (
   cache: TokenCache,
   key: EncodedCacheKey,
   entry: CachedToken,
-  now: number,
+  now: EpochMs,
 ): TokenCache => {
   const entries: Record<string, CachedToken> = {};
   for (const [k, e] of Object.entries(cache.entries)) {

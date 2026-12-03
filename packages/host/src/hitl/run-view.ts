@@ -106,8 +106,10 @@ export const delegatedRunOf = (record: Pick<RunMetadata, "runId" | "authority">)
  * while ≥ 1 s of its run deadline is left. A run with no delegated authority
  * has no window at all, so it is never open.
  */
-export const reauthorizationWindowOpen = (record: Pick<RunMetadata, "runId" | "authority">, nowMs: EpochMs): boolean =>
-  record.authority.kind === "user-delegated" && reauthorizationOpen(record.authority.delegation, nowMs);
+export const reauthorizationWindowOpen = (record: Pick<RunMetadata, "runId" | "authority">, nowMs: EpochMs): boolean => {
+  const delegated = delegatedRunOf(record);
+  return delegated !== undefined && reauthorizationOpen(delegated.authority.delegation, nowMs);
+};
 
 /**
  * Why a record has no view: parked awaiting re-authorization while holding no

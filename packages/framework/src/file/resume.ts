@@ -158,7 +158,7 @@ export interface ResumeFileJobArgs<S, E, C> {
  * log (`replayed`) whenever the run is resumable: the checkpoint is a
  * projection that may lag or be absent, and even when it agrees, the log is
  * the source of the resumed state (FR-010). Its transition ordinal is the
- * log's length, so the checkpoint seeds `createFileJob` as-is and the resumed
+ * log's length, so the checkpoint seeds `createFileJob` as `{ resumed: checkpoint }` and the resumed
  * run's dedup keys never repeat a logged one. `Err` values are typed
  * `FrameworkError`: `checkpoint-missing` (no recoverable state — never a
  * silent fresh start, FR-014) or `checkpoint-corrupt` (strict read failure /

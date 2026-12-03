@@ -11,7 +11,9 @@
  *   AADSTS 70021/700211/700212/700213 → federation-rejected; AADSTS 65001/82014
  *   on on-behalf-of → unconfigured{delegated-permission-consent} whatever the
  *   error string (D8 b); invalid_grant, interaction_required, consent_required
- *   on on-behalf-of or refresh → reauthorization-required{refused}
+ *   on on-behalf-of or refresh → reauthorization-required{refused};
+ *   invalid_client, unauthorized_client on on-behalf-of or refresh →
+ *   client_credentials' Entra answer, federation-rejected{unknown}
  * - the explicit default row per hop × grant (IN-2)
  * - a client_credentials response never classifies to reauthorization-required
  * - no input reaches the fault but closed vocabulary, the requested grants and
@@ -63,6 +65,8 @@ const FEDERATION_CODES: readonly number[] = FEDERATION_ROWS.map((row) => row.cod
 const CONSENT_CODES = [65001, 82014] as const;
 const LISTED_CODES: readonly number[] = [...FEDERATION_CODES, ...CONSENT_CODES];
 const REAUTHORIZATION_ERRORS = ["invalid_grant", "interaction_required", "consent_required"] as const;
+/** Entra refusing the client itself (its client_assertion or its grant), which no re-authorization fixes. */
+const CLIENT_FAULT_ERRORS = ["invalid_client", "unauthorized_client"] as const;
 
 // ── Arbitraries ──────────────────────────────────────────────────────────────
 
@@ -76,16 +80,23 @@ const requestedArb: fc.Arbitrary<NonEmptyArray<FederationGrant>> = capabilityArb
   ),
 );
 
+/** Every non-2xx status: the classifier's whole status domain, partitioned below into transient and settled. */
+const nonSuccessStatus = fc.integer({ min: 100, max: 599 }).filter((status) => status < 200 || status > 299);
 const transientStatus = fc.oneof(fc.constant(429), fc.integer({ min: 500, max: 599 }));
-/** Every non-2xx status that is a settled answer: 1xx, 3xx and every 4xx but 429. */
-const settledStatus = fc
-  .integer({ min: 100, max: 499 })
-  .filter((status) => status !== 429 && (status < 200 || status > 299));
+/** Every non-2xx status that is a settled answer: 1xx, 3xx and every 4xx but 429 (the non-2xx statuses that are not transient). */
+const settledStatus = nonSuccessStatus.filter((status) => status !== 429 && status < 500);
 const clientErrorStatus = fc.integer({ min: 400, max: 499 }).filter((status) => status !== 429);
 
 const oauthError = fc.option(fc.constantFrom(...OAUTH_ERRORS), { nil: undefined });
 const unlistedCode = fc.integer({ min: 1, max: 99_999_999 }).filter((code) => !LISTED_CODES.includes(code));
 const anyCode = fc.oneof(fc.constantFrom(...LISTED_CODES), unlistedCode);
+/** Up to three AADSTS codes, none of them listed: codes that leave a response on its error-string row. */
+const unlistedCodes = fc.array(unlistedCode, { maxLength: 3 });
+/** Up to three AADSTS codes, none of them a federation code (a consent code may be among them). */
+const nonFederationCodes = fc.array(
+  anyCode.filter((code) => !FEDERATION_CODES.includes(code)),
+  { maxLength: 3 },
+);
 /** Raw `errorCodes` digits that are no AADSTS code: zero, negative, fractional, non-finite, beyond a safe integer. */
 const notACode = fc.oneof(
   fc.integer({ min: -99_999_999, max: 0 }),
@@ -109,7 +120,7 @@ const transportFailure: fc.Arbitrary<TokenEndpointFailure> = fc.constantFrom<Tok
   { kind: "network" },
 );
 const anyFailure: fc.Arbitrary<TokenEndpointFailure> = fc.oneof(
-  statusFailure(fc.integer({ min: 100, max: 599 }).filter((s) => s < 200 || s > 299)),
+  statusFailure(nonSuccessStatus),
   transportFailure,
 );
 
@@ -182,7 +193,7 @@ describe("classifyTokenEndpointError — transient answers", () => {
   test("IN-2: a 4xx with an unlisted error and unlisted AADSTS codes is a settled answer at every hop and grant", () => {
     fc.assert(
       fc.property(
-        anyResponse(statusFailure(clientErrorStatus, oauthError, fc.array(unlistedCode, { maxLength: 3 }))),
+        anyResponse(statusFailure(clientErrorStatus, oauthError, unlistedCodes)),
         (response) => {
           expect<unknown>(classify(response).kind).not.toBe("unreachable");
         },
@@ -243,7 +254,7 @@ describe("classifyTokenEndpointError — Entra rows", () => {
   for (const row of FEDERATION_ROWS) {
     test(`AADSTS${row.code} classifies to federation-rejected{${row.reason}} carrying the code, for every Entra grant and error string`, () => {
       const codes = fc
-        .tuple(fc.array(anyCode.filter((c) => !FEDERATION_CODES.includes(c)), { maxLength: 3 }), fc.nat())
+        .tuple(nonFederationCodes, fc.nat())
         .map(([others, at]) => {
           const position = at % (others.length + 1);
           return [...others.slice(0, position), row.code, ...others.slice(position)];
@@ -271,7 +282,7 @@ describe("classifyTokenEndpointError — Entra rows", () => {
     fc.assert(
       fc.property(
         fc.constantFrom(...CONSENT_CODES),
-        statusFailure(settledStatus, oauthError, fc.array(anyCode.filter((c) => !FEDERATION_CODES.includes(c)), { maxLength: 3 })),
+        statusFailure(settledStatus, oauthError, nonFederationCodes),
         (consent, failure) => {
           expect<unknown>(
             classifyTokenEndpointError({
@@ -317,7 +328,7 @@ describe("classifyTokenEndpointError — Entra rows", () => {
           statusFailure(
             settledStatus,
             fc.constantFrom(...REAUTHORIZATION_ERRORS),
-            fc.array(unlistedCode, { maxLength: 3 }),
+            unlistedCodes,
           ),
         ),
         (response) => {
@@ -328,7 +339,7 @@ describe("classifyTokenEndpointError — Entra rows", () => {
   });
 
   test("IN-2 default rows: an unlisted settled Entra answer is federation-rejected{unknown} on client_credentials and refused on on-behalf-of and refresh", () => {
-    const unlisted = statusFailure(settledStatus, oauthError, fc.array(unlistedCode, { maxLength: 3 }));
+    const unlisted = statusFailure(settledStatus, oauthError, unlistedCodes);
     fc.assert(
       fc.property(unlisted, (failure) => {
         const app = classifyTokenEndpointError({ hop: "entra", grant: "client_credentials", failure });
@@ -346,8 +357,10 @@ describe("classifyTokenEndpointError — Entra rows", () => {
         delegatedResponse(
           statusFailure(
             settledStatus,
-            oauthError.filter((e) => e === undefined || !(REAUTHORIZATION_ERRORS as readonly string[]).includes(e)),
-            fc.array(unlistedCode, { maxLength: 3 }),
+            oauthError.filter(
+              (e) => e === undefined || ![...REAUTHORIZATION_ERRORS, ...CLIENT_FAULT_ERRORS].some((listed) => listed === e),
+            ),
+            unlistedCodes,
           ),
         ),
         (response) => {
@@ -355,6 +368,33 @@ describe("classifyTokenEndpointError — Entra rows", () => {
         },
       ),
     );
+  });
+
+  test("invalid_client and unauthorized_client on on-behalf-of or refresh are the client_credentials Entra answer, federation-rejected{unknown} with the first AADSTS code, never refused", () => {
+    fc.assert(
+      fc.property(
+        delegatedResponse(statusFailure(settledStatus, fc.constantFrom(...CLIENT_FAULT_ERRORS), unlistedCodes)),
+        (response) => {
+          const delegated = classifyTokenEndpointError(response);
+          expect<unknown>(delegated).toEqual(classifyTokenEndpointError({ ...response, grant: "client_credentials" }));
+          const failure = response.failure;
+          const [first] = failure.kind === "status" ? failure.errorCodes : [];
+          expect<unknown>(delegated).toEqual(
+            first === undefined
+              ? { kind: "federation-rejected", reason: "unknown" }
+              : { kind: "federation-rejected", reason: "unknown", aadsts: first },
+          );
+        },
+      ),
+    );
+    // AADSTS7000215, an invalid client secret, as Entra answers it: the code stays visible to the operator.
+    expect<unknown>(
+      classifyTokenEndpointError({
+        hop: "entra",
+        grant: "on-behalf-of",
+        failure: { kind: "status", status: 401, error: "invalid_client", errorCodes: [7000215] },
+      }),
+    ).toEqual({ kind: "federation-rejected", reason: "unknown", aadsts: 7000215 });
   });
 
   test("AADSTS codes are parsed: an entry that is no positive safe integer is never copied, and the first code that is rides the default row", () => {

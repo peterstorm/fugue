@@ -22,8 +22,15 @@ import { tenantId, type TenantId } from "../domain/tenant-id.js";
 import type { RedisPort } from "../ports.js";
 import { purgeTenantKeyspace } from "../supervisor/lifecycle/purge-keyspace.js";
 import { createClockControl, createInMemoryRedis } from "./acceptance/support/identity-fakes.js";
-import { fakeCustodyBackend, inMemoryRedisCustodyBackend } from "./fixtures/custody-lifecycle-world.js";
-import { established, heldReadIn, runCustodyStoreContract, sealedHeld, type ContractWorld } from "./fixtures/custody-store-contract.js";
+import {
+  established,
+  fakeCustodyBackend,
+  heldReadIn,
+  inMemoryRedisCustodyBackend,
+  runCustodyStoreContract,
+  sealedHeld,
+  type ContractWorld,
+} from "./fixtures/custody-store-contract.js";
 import { required } from "./fixtures/delegation-fixtures.js";
 
 const OPENED_AT = 1_950_000_000_000;
@@ -33,12 +40,15 @@ const TENANT = required(tenantId("contract-tenant"), "tenant");
 const clock = createClockControl();
 afterEach(() => clock.restore());
 
+/** A step of the controlled clock: what the fake's and the in-memory Redis's expiry both judge by. */
+const advanceClock = async (ms: number): Promise<void> => clock.advance(ms);
+
 for (const backend of [fakeCustodyBackend(TENANT), inMemoryRedisCustodyBackend(TENANT)]) {
   describe(`the custody store contract: ${backend.name}`, () =>
     runCustodyStoreContract(() => {
       clock.set(OPENED_AT);
       const { store, atRest } = backend.open(clock.now);
-      return { tenant: TENANT, store, now: clock.now, atRest: async () => atRest() };
+      return { tenant: TENANT, store, now: clock.now, advance: advanceClock, atRest: async () => atRest() };
     }));
 }
 
@@ -53,6 +63,7 @@ describe("INV-4 tenant-purge cover: purgeTenantKeyspace reclaims the tenant's cu
       tenant: TENANT,
       store: createRedisDelegatedCustodyStore(memory.redis, TENANT),
       now: clock.now,
+      advance: advanceClock,
       atRest: async () => new Map(memory.entries(`fugue:${TENANT}:`).map(({ key, value }) => [key, value] as const)),
     };
     const kept = createRedisDelegatedCustodyStore(memory.redis, other);
@@ -77,7 +88,12 @@ const liveRedisUrl = process.env.REDIS_URL;
 describe.skipIf(liveRedisUrl === undefined)("the custody store contract: the Redis custody store over a live Redis", () => {
   const opened: { readonly redis: RedisPort; readonly tenant: TenantId; readonly disconnect: () => Promise<void> }[] = [];
 
-  /** Every live key under the tenant's custody prefix, by SCAN over the admin connection. */
+  /**
+   * Every live key under the tenant's custody prefix, by SCAN over the admin
+   * connection. A failed SCAN or GET fails the row: a key left out of the scan
+   * would let an "absent" or "nothing written" assertion pass vacuously. A key
+   * expired between the SCAN and its GET reads null and is not at rest.
+   */
   const scanCustody = async (redis: RedisPort, liveTenant: TenantId): Promise<ReadonlyMap<string, string>> => {
     const found = new Map<string, string>();
     let cursor = "0";
@@ -86,7 +102,8 @@ describe.skipIf(liveRedisUrl === undefined)("the custody store contract: the Red
       if (!page.ok) throw new Error(`scan failed: ${page.error.kind}`);
       for (const key of page.value.keys) {
         const value = await redis.get(key);
-        if (value.ok && value.value !== null) found.set(key, value.value);
+        if (!value.ok) throw new Error(`get of a scanned custody key failed: ${value.error.kind}`);
+        if (value.value !== null) found.set(key, value.value);
       }
       cursor = page.value.cursor;
     } while (cursor !== "0");
@@ -104,6 +121,8 @@ describe.skipIf(liveRedisUrl === undefined)("the custody store contract: the Red
       tenant: liveTenant,
       store: createRedisDelegatedCustodyStore(requireHitlRedisPort(redis), liveTenant),
       now: () => epochMsOf(Date.now()),
+      // The server judges expiry by its own clock: time passes for it only by waiting.
+      advance: (ms) => Bun.sleep(ms),
       atRest: () => scanCustody(redis, liveTenant),
     };
   };

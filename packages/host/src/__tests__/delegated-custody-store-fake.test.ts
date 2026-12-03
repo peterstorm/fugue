@@ -47,7 +47,7 @@ const INITIATOR = initiatorOf("realm-user-mail", "00000000-0000-0000-0000-000000
 
 /** custodyBindingOf a delegated run `id` expiring at `expiresAtMs`, over a parsed delegation window. */
 const bindingOf = (id: RunId, expiresAtMs: number): CustodyBinding =>
-  custodyBindingFor({ runId: id, agent: AGENT, initiator: INITIATOR, expiresAtMs });
+  custodyBindingFor({ runId: id, agent: AGENT, initiator: INITIATOR, expiresAtMs: epochMsOf(expiresAtMs) });
 
 /** The store's clock, advanced by the test: what Redis's server clock is to the Redis store. */
 type TestClock = { readonly now: () => EpochMs; readonly set: (ms: number) => void };

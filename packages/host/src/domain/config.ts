@@ -31,7 +31,14 @@ import { LlmBudgetDeclarationSchema } from "./llm-budget.js";
 import { parseEntraClientId, parseEntraTenantId } from "./entra-guid.js";
 import { parseCapabilityName, type AssignedScopes, type CapabilityName } from "./capability-catalog.js";
 import { parseCustodyKeyring } from "./custody-keyring.js";
+import {
+  parseCustodyMaxSeconds,
+  parseRecordTtlSeconds,
+  type CustodyMaxSeconds,
+  type RecordTtlSeconds,
+} from "./delegated-custody.js";
 import { parseAgentClientId, type AgentClientId } from "./auth.js";
+import { isDynamicsOrgHost } from "./capability-gate.js";
 import type {
   DelegatedScope,
   EntraClientId,
@@ -135,24 +142,6 @@ const optionalEntraId = <B>(
   return valueOrIssue(mapErr(parse(raw), () => "must be an Entra GUID (8-4-4-4-12 hex)"), ctx);
 });
 
-/**
- * Parse every entry once: all of them parsed, in entry order, or the key of
- * every entry that did not parse, in entry order. "Every entry parsed" is then
- * one fact, stated here, instead of a filter its caller repeats to narrow.
- */
-const parseEvery = <K, T>(
-  entries: readonly (readonly [K, Result<T, unknown>])[],
-): Result<readonly (readonly [K, T])[], NonEmptyArray<K>> => {
-  const parsed: (readonly [K, T])[] = [];
-  const failed: K[] = [];
-  for (const [key, entry] of entries) {
-    if (entry.ok) parsed.push([key, entry.value]);
-    else failed.push(key);
-  }
-  const [first, ...rest] = failed;
-  return first === undefined ? ok(parsed) : err([first, ...rest]);
-};
-
 // ---------------------------------------------------------------------------
 // Identity topology keys (AD-3, D4): parsed here, gated by planAuthorityLegs
 // ---------------------------------------------------------------------------
@@ -221,10 +210,9 @@ const parseAssignedNames = (scopes: readonly string[]): Result<readonly Capabili
 const delegatedClientApps = () =>
   z.string().optional().transform((raw, ctx): NonEmptyArray<EntraClientId> | undefined => {
     if (raw === undefined) return undefined;
-    const parsed = parseEvery(raw.split(",").map((entry) => [entry, parseEntraClientId(entry.trim())] as const));
-    // `split` answers at least one entry, so an all-parsed list is never empty.
-    const [first, ...rest] = parsed.ok ? parsed.value.map(([, id]) => id) : [];
-    if (first !== undefined) return [first, ...rest];
+    const entries = raw.split(",").map((entry) => parseEntraClientId(entry.trim()));
+    const [first, ...rest] = entries.flatMap((entry) => (entry.ok ? [entry.value] : []));
+    if (first !== undefined && rest.length + 1 === entries.length) return [first, ...rest];
     ctx.addIssue({ code: "custom", message: "must be comma-separated Entra GUIDs (at least one, no empty entry)" });
     return z.NEVER;
   });
@@ -427,7 +415,8 @@ const HostConfigFieldsSchema = z.object({
     // run-authority wiring names every assignment the loaded catalog lacks
     // (`uncataloguedAssignmentsOf`, `capability-catalog.ts`) in one boot warning.
     const parsed = parseAgentClientKeyed(scopesByClient, parseAssignedNames);
-    if (parsed.ok) return Object.fromEntries(parsed.value);
+    // Frozen, record and lists, as ENTRA_AGENT_IDENTITIES is: the policy that gates minting cannot change after boot.
+    if (parsed.ok) return Object.freeze(Object.fromEntries(parsed.value.map(([agent, names]) => [agent, Object.freeze([...names])])));
     const { keys, values } = parsed.error;
     const malformed = values.flatMap(([clientId, names]) => names.map((name) => `${clientId} → ${JSON.stringify(name)}`));
     const issues = [
@@ -516,11 +505,20 @@ const HostConfigFieldsSchema = z.object({
   /** The one scope a delegated user token must carry (`scp`, D4); a delegation leg presence key. */
   DELEGATED_SCOPE: delegatedScope(),
   /**
-   * How long one delegated custody may last, in whole seconds (FR-017).
+   * How long one delegated custody may last, in whole seconds (FR-017),
+   * parsed once here by the custody max's one parser (parseCustodyMaxSeconds:
+   * whole seconds > 0), so the leg plan holds a max it cannot find invalid.
    * Unset → the leg plan's min(604800, HITL_RUN_TTL_SEC); above
    * HITL_RUN_TTL_SEC → its `custody-max-exceeds-run-ttl` refusal.
    */
-  DELEGATED_CUSTODY_MAX_SEC: z.coerce.number().int().positive().optional(),
+  DELEGATED_CUSTODY_MAX_SEC: z.coerce
+    .number()
+    .optional()
+    .transform((raw, ctx): CustodyMaxSeconds | undefined =>
+      raw === undefined
+        ? undefined
+        : valueOrIssue(mapErr(parseCustodyMaxSeconds(raw), () => "must be a whole number of seconds > 0"), ctx),
+    ),
   /**
    * Override the Keycloak token endpoint URL the agent-client legs POST to
    * (the realm assertion mint, client_credentials). Optional; must be https — an
@@ -560,9 +558,14 @@ const HostConfigFieldsSchema = z.object({
    * The Dynamics 365 organization host the host's `dynamics:*` capabilities read
    * from (e.g. org.crm4.dynamics.com), used to build the per-org Graph/Dataverse
    * audience + handle (FR-042). Optional — DAGs requiring `dynamics` fail the
-   * boot-time capability check when unset, exactly as today (SC-001).
+   * boot-time capability check when unset, exactly as today (SC-001). Set, it
+   * must name a host (`isDynamicsOrgHost`): a blank value would make the
+   * audience the bare `https://`, so it fails boot instead.
    */
-  DYNAMICS_ORG_HOST: z.string().optional(),
+  DYNAMICS_ORG_HOST: z
+    .string()
+    .refine((host) => isDynamicsOrgHost(host), { message: "must name the Dynamics org host (not blank)" })
+    .optional(),
   /** OpenTelemetry OTLP exporter endpoint */
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional(),
   // ── Human-in-the-loop (ADR-0060) ───────────────────────────────────────
@@ -584,8 +587,20 @@ const HostConfigFieldsSchema = z.object({
    * TEAMS_WEBHOOK_URL is set; falls back to `http://localhost:<PORT>`.
    */
   HITL_APPROVAL_BASE_URL: z.string().url().optional(),
-  /** TTL (seconds) for persisted HITL runs + decisions. Default 7 days. */
-  HITL_RUN_TTL_SEC: z.coerce.number().int().min(60).default(604_800),
+  /**
+   * TTL (seconds) for persisted HITL runs + decisions. Default 7 days. The
+   * record TTL every run-record write sets, so it is minted here as one
+   * (parseRecordTtlSeconds, after `.int().min(60)` admitted it, so the parse
+   * cannot refuse): the custody max is bounded by it without re-parsing.
+   */
+  HITL_RUN_TTL_SEC: z.coerce
+    .number()
+    .int()
+    .min(60)
+    .default(604_800)
+    .transform((ttlSec, ctx): RecordTtlSeconds =>
+      valueOrIssue(mapErr(parseRecordTtlSeconds(ttlSec), () => "must be a whole number of seconds > 0"), ctx),
+    ),
   /** Single-flight lock TTL (seconds) per run execution slice. Default 5 min. */
   HITL_LOCK_TTL_SEC: z.coerce.number().int().min(1).default(300),
   /** Max concurrent HITL run slices the worker processes. Default 4. */

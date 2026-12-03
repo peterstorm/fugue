@@ -42,6 +42,7 @@ import type { BotConnectorPort, ConversationReference, VerifyBotToken } from "..
 import type { WebhookHttp } from "../../../hitl/adapters/webhook-notifier.js";
 import { fakeInfra } from "../../fixtures/host-boot-fakes.js";
 import type { CredentialLedger } from "./credential-sentinel.js";
+import { isRecord } from "./parse.js";
 
 /**
  * The in-process QueueBackend: delivers each enqueued job to the started
@@ -347,10 +348,37 @@ export type IssuedToken =
 /** The credential kinds the Entra endpoint issues. */
 export type IssuedKind = IssuedToken["kind"];
 
-/** Every credential the Entra endpoint issued, by value. The endpoint is its only writer. */
-export type IssuedTokens = Map<string, IssuedToken>;
+declare const issuedTokensBrand: unique symbol;
 
-export const createIssuedTokens = (): IssuedTokens => new Map<string, IssuedToken>();
+/**
+ * Every credential the Entra endpoint issued, by value: read-only to every
+ * consumer. Minted only by createIssuedTokens, which keeps the store's writer
+ * in this module for entraTokenAnswer, so the endpoint is its only writer.
+ */
+export type IssuedTokens = ReadonlyMap<string, IssuedToken> & { readonly [issuedTokensBrand]: "IssuedTokens" };
+
+type RecordIssue = (token: IssuedToken) => void;
+
+/** Each store's one writer, reachable only through writerOf, which only entraTokenAnswer calls. */
+const issuedTokenWriters = new WeakMap<IssuedTokens, RecordIssue>();
+
+export const createIssuedTokens = (): IssuedTokens => {
+  const tokens = new Map<string, IssuedToken>();
+  const readOnly: ReadonlyMap<string, IssuedToken> = tokens;
+  // The brand's one mint site: the store is the map this module alone writes.
+  const store = readOnly as IssuedTokens;
+  issuedTokenWriters.set(store, (token) => {
+    tokens.set(token.value, token);
+  });
+  return store;
+};
+
+const writerOf = (issued: IssuedTokens): RecordIssue => {
+  const write = issuedTokenWriters.get(issued);
+  // Unreachable: the brand is minted only by createIssuedTokens, which registers the writer.
+  if (write === undefined) throw new Error("an IssuedTokens store createIssuedTokens did not mint");
+  return write;
+};
 
 /** The credentials of `kind` the Entra endpoint issued to a world, in issue order, narrowed to that kind's variants. */
 export const issuedOfKind = <K extends IssuedKind>(
@@ -423,10 +451,11 @@ type Unissued = IssuedToken extends infer T ? (T extends IssuedToken ? Omit<T, "
  */
 export const entraTokenAnswer = (ledger: CredentialLedger, issued: IssuedTokens, values: EntraCredentialValues = "tagged") => {
   let serial = 0;
+  const recordIssue = writerOf(issued);
   const issue = (token: Unissued): string => {
     const value = values === "tagged" ? `${ledger.sentinels[token.kind]}.${++serial}` : ledger.sentinels[token.kind];
     ledger.record(token.kind, value);
-    issued.set(value, { ...token, value });
+    recordIssue({ ...token, value });
     return value;
   };
   const answer = (json: Readonly<Record<string, unknown>>): HttpPostResponse => ({
@@ -545,9 +574,15 @@ export const createInProcessUdsTransport = (worker: WorkerFetch): InProcessUdsTr
 
 type StoredValue = { readonly value: string; readonly expiresAtMs?: number };
 
+/** A RedisPort whose transaction and hash methods are all present, so it is also a HitlRedisPort. */
+export type InMemoryRedisPort = RedisPort &
+  HitlRedisPort & {
+    readonly hGetAll: NonNullable<RedisPort["hGetAll"]>;
+    readonly hSet: NonNullable<RedisPort["hSet"]>;
+  };
+
 export type InMemoryRedis = {
-  /** A RedisPort whose transaction methods are all present, so it is also a HitlRedisPort. */
-  readonly redis: RedisPort & HitlRedisPort;
+  readonly redis: InMemoryRedisPort;
   /** Every live string key (optionally under a prefix) with its stored bytes. */
   readonly entries: (prefix?: string) => readonly { readonly key: string; readonly value: string }[];
   /** Whole seconds left on a live key, or undefined for an absent or non-expiring key. */
@@ -556,7 +591,7 @@ export type InMemoryRedis = {
 
 type StoredHash = { readonly fields: Map<string, string>; expiresAtMs?: number };
 
-type RedisCommands = RedisPort & HitlRedisPort;
+type RedisCommands = InMemoryRedisPort;
 
 type ExpiryOptions = RedisExpiry | { readonly expiresInSec?: number };
 
@@ -670,24 +705,31 @@ const guardedWriteCommands = ({ strings, live, put }: RedisKeyspace): Pick<Redis
   },
 });
 
-const hashCommands = ({ hashes }: RedisKeyspace): Pick<RedisCommands, "hGetAll" | "hSet"> => ({
-  hGetAll: async (key) => {
+const hashCommands = ({ hashes }: RedisKeyspace): Pick<RedisCommands, "hGetAll" | "hSet"> => {
+  /** The live hash at `key`; an expired one is evicted, as Redis deletes it, so a later write starts empty. */
+  const liveHash = (key: string): StoredHash | undefined => {
     const hash = hashes.get(key);
-    if (hash === undefined || (hash.expiresAtMs !== undefined && hash.expiresAtMs <= Date.now())) {
+    if (hash?.expiresAtMs !== undefined && hash.expiresAtMs <= Date.now()) {
       hashes.delete(key);
-      return ok({});
+      return undefined;
     }
-    return ok(Object.fromEntries(hash.fields));
-  },
-  hSet: async (key, field, value, opts) => {
-    const hash = hashes.get(key) ?? { fields: new Map<string, string>() };
-    hash.fields.set(field, value);
-    const expiresAtMs = expiryOf(opts);
-    if (expiresAtMs !== undefined) hash.expiresAtMs = expiresAtMs;
-    hashes.set(key, hash);
-    return ok(undefined);
-  },
-});
+    return hash;
+  };
+  return {
+    hGetAll: async (key) => {
+      const hash = liveHash(key);
+      return ok(hash === undefined ? {} : Object.fromEntries(hash.fields));
+    },
+    hSet: async (key, field, value, opts) => {
+      const hash = liveHash(key) ?? { fields: new Map<string, string>() };
+      hash.fields.set(field, value);
+      const expiresAtMs = expiryOf(opts);
+      if (expiresAtMs !== undefined) hash.expiresAtMs = expiresAtMs;
+      hashes.set(key, hash);
+      return ok(undefined);
+    },
+  };
+};
 
 export const createInMemoryRedis = (): InMemoryRedis => {
   const keyspace = createRedisKeyspace();
@@ -727,7 +769,7 @@ export type RedisInterceptor = (call: RedisCall, proceed: () => Promise<unknown>
  * in call order, with the inner port's own result; every other member is the
  * inner port's. One seam for each acceptance file's call log or one-shot fault.
  */
-export const observeRedis = (inner: RedisPort & HitlRedisPort, intercept: RedisInterceptor): RedisPort & HitlRedisPort =>
+export const observeRedis = <R extends RedisPort & HitlRedisPort>(inner: R, intercept: RedisInterceptor): R =>
   new Proxy(inner, {
     get: (target, property, receiver) => {
       const member: unknown = Reflect.get(target, property, receiver);
@@ -894,8 +936,6 @@ export const createCapturingAuditSink = (): CapturingAuditSink => {
   return { sink, records };
 };
 
-const isObject = (v: unknown): v is Readonly<Record<string, unknown>> => typeof v === "object" && v !== null && !Array.isArray(v);
-
 /** A kebab-case audit tag's camelCase method name: hitl-decision becomes hitlDecision. */
 const methodNameOf = (tag: string): string => tag.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
 
@@ -907,7 +947,7 @@ const methodNameOf = (tag: string): string => tag.replace(/-([a-z])/g, (_, c: st
  * carrying an `outcome`, else the first object argument, else `{}`.
  */
 export const auditPayloadTagged = (call: AuditCall, tag: string): Readonly<Record<string, unknown>> | undefined => {
-  const objects = call.args.filter(isObject);
+  const objects = call.args.filter(isRecord);
   const tagged =
     call.method === tag ||
     call.method === methodNameOf(tag) ||

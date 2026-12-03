@@ -33,54 +33,34 @@ import { afterAll, describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
 import { err, ok, runId } from "@fuguejs/framework";
 import { createCustodyCipher } from "../custody-cipher.js";
-import { createReauthorizationCommit, createRedisDelegatedCustodyStore } from "../delegated-custody-store-redis.js";
+import { createReauthorizationCommit, createRedisDelegatedCustodyStore, decideReauthorizationCommit } from "../delegated-custody-store-redis.js";
 import { createRedisConnectivity, requireHitlRedisPort } from "../redis-connectivity.js";
+import { custodyBindingFrom, heldOf, HITL_RUN_TTL_SEC, tenantOf } from "./fixtures/custody-binding.js";
 import { custodyKeyringOf } from "./fixtures/custody-keyring.js";
 import { createMemoryRedis, type MemoryRedis } from "./fixtures/memory-redis.js";
-import type { AgentClientId } from "../../domain/auth.js";
 import type { CustodyBinding, DelegatedCustodyStore, HeldFor, HeldRead, ReauthorizedRecord, Reestablished } from "../../domain/delegated-custody-contract.js";
-import { custodyTtlSecOf, parseCustodySeconds, transitionCustody } from "../../domain/delegated-custody.js";
+import { custodyTtlSecOf } from "../../domain/delegated-custody.js";
 import { epochMsOf } from "../../domain/duration.js";
 import type { HostError } from "../../domain/host-error.js";
 import { custodyKeyOf, encodeCustody } from "../../domain/port/delegated-custody-store.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
-import type { EntraObjectId, EntraTenantId, EpochMs } from "../../domain/run-authority-contract.js";
-import { tenantId, type TenantId } from "../../domain/tenant-id.js";
+import type { EpochMs } from "../../domain/run-authority-contract.js";
+import type { TenantId } from "../../domain/tenant-id.js";
 import type { HitlRedisPort, RedisExpiry, RedisPort, RedisValueGuard } from "../../ports.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
-/** config.ts's HITL_RUN_TTL_SEC default: the run record's retention, which custody never outlives. */
-const HITL_RUN_TTL_SEC = 604_800;
 const START = 1_900_000_000_000;
 const SECRET = "custody-store-sentinel-refresh-3c9d1e7f0a2b4c6d8e0f1a3b5c7d9e1f";
 
-const tenantOf = (raw: string): TenantId => {
-  const parsed = tenantId(raw);
-  if (!parsed.ok) throw new Error(`test tenant "${raw}" is invalid`);
-  return parsed.value;
-};
-
 const cipher = createCustodyCipher(custodyKeyringOf());
 
-/** Test-only: custodyBindingOf's shape for a run expiring at `expiresAtMs`. */
-const bindingOf = (run: string, expiresAtMs: number): CustodyBinding =>
-  ({
-    runId: runId(run),
-    agentClientId: "agent-custody" as AgentClientId,
-    entra: { oid: "0c0c0c0c-0000-4000-8000-00000000000c" as EntraObjectId, tid: "0d0d0d0d-0000-4000-8000-00000000000d" as EntraTenantId },
-    expiresAtMs: epochMsOf(expiresAtMs),
-  }) as CustodyBinding;
+/** custodyBindingOf's binding for a run expiring at `expiresAtMs` (fixtures/custody-binding.ts). */
+const bindingOf = (run: string, expiresAtMs: number): CustodyBinding => custodyBindingFrom({ run, expiresAtMs });
 
 /** Establishment's successor through LC-1's own guard: sealed under `binding` at `nowMs`, capped at capSec ≤ runTtlSec. */
-const heldUnder = async (binding: CustodyBinding, nowMs: EpochMs, capSec = HITL_RUN_TTL_SEC, runTtlSec = HITL_RUN_TTL_SEC): Promise<HeldFor> => {
-  const cap = parseCustodySeconds(capSec, runTtlSec);
-  if (!cap.ok) throw new Error(`cap ${capSec} over run TTL ${runTtlSec}`);
-  const sealed = await cipher.seal(binding, redactSecret(SECRET));
-  const held = transitionCustody({ kind: "absent" }, { kind: "establish", sealed, nowMs, cap: cap.value });
-  if (!held.ok) throw new Error(`establish refused: ${held.error.kind}`);
-  return held.value;
-};
+const heldUnder = async (binding: CustodyBinding, nowMs: EpochMs, capSec?: number, runTtlSec?: number): Promise<HeldFor> =>
+  heldOf(await cipher.seal(binding, redactSecret(SECRET)), nowMs, capSec, runTtlSec);
 
 const heldReadOf = async (store: DelegatedCustodyStore, binding: CustodyBinding): Promise<HeldRead> => {
   const read = await store.get(binding);
@@ -524,6 +504,65 @@ describe("createReauthorizationCommit: one setAllIfValues guarded on the record 
     expect(answered.ok).toBe(false);
     if (!answered.ok && answered.error.kind === "store-failed") expect(answered.error.error.kind).toBe("internal-invariant-violated");
     expect(JSON.stringify(answered)).not.toContain(SECRET);
+  });
+});
+
+// ── The fenced commit's decision, without Redis ──────────────────────────────
+
+describe("decideReauthorizationCommit: the commit's three refusals and its one write, pure", () => {
+  const tenant = tenantOf("decide-tenant");
+  const NOW = epochMsOf(START);
+
+  /** A Reestablished (forged as reestablishedFor's are) whose held was established an hour before its expiry, so any expiry relative to NOW is representable. */
+  const reestablishedAt = async (heldRun: string, boundRun: string, expiresAtMs: number): Promise<Reestablished> => {
+    const held = heldOf(await cipher.seal(bindingOf(heldRun, expiresAtMs), redactSecret(SECRET)));
+    return { bound: { runId: runId(boundRun), authority: {} }, held } as unknown as Reestablished;
+  };
+
+  const runsArb = fc.constantFrom(
+    { held: "mine", bound: "mine" },
+    { held: "theirs", bound: "mine" },
+    { held: "mine", bound: "theirs" },
+  );
+
+  it("property: the refusals in order (another run, under one second of custody, custody outliving the record), else the one guarded write", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.integer({ min: -5_000, max: 2 * HITL_RUN_TTL_SEC * 1_000 }),
+        fc.integer({ min: 1, max: HITL_RUN_TTL_SEC }),
+        runsArb,
+        async (remainingMs, recordTtlSec, runs) => {
+          const reestablished = await reestablishedAt(runs.held, runs.bound, START + remainingMs);
+          const decided = decideReauthorizationCommit(tenant, recordFor(tenant, "mine", "awaiting", recordTtlSec), reestablished, NOW);
+
+          if (runs.held !== "mine" || runs.bound !== "mine") {
+            expect(decided).toEqual(err({ kind: "invariant-violated", check: "run-mismatch" }));
+            return;
+          }
+          if (remainingMs < 1_000) {
+            expect(decided).toEqual(err({ kind: "window-closed" }));
+            return;
+          }
+          if (!decided.ok) {
+            expect(decided.error).toEqual({ kind: "invariant-violated", check: "custody-outlives-record" });
+            expect(remainingMs).toBeGreaterThan(recordTtlSec * 1_000);
+            return;
+          }
+          const [recordWrite, custodyWrite] = decided.value.writes;
+          expect(decided.value.guards).toEqual([{ key: runRecordKeyOf(tenant, "mine"), expectedValue: "awaiting" }]);
+          expect(recordWrite).toEqual({ key: runRecordKeyOf(tenant, "mine"), value: "awaiting+reauthorized", opts: { expiresInSec: recordTtlSec } });
+          expect(custodyWrite?.key).toBe(custodyKeyOf(tenant, runId("mine")));
+          expect(custodyWrite?.value).toBe(encodeCustody(reestablished.held));
+          // Custody is idle-evicted by its binding expiry and never outlives the record it was committed with.
+          const custodyTtl = custodyWrite?.opts.expiresInSec ?? 0;
+          expect(custodyTtl).toBeGreaterThanOrEqual(1);
+          expect(custodyTtl).toBeLessThanOrEqual(recordTtlSec);
+          expect(custodyTtl * 1_000).toBeLessThanOrEqual(remainingMs);
+          expect(decided.value.writes).toHaveLength(2);
+        },
+      ),
+      { numRuns: 120 },
+    );
   });
 });
 

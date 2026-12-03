@@ -29,7 +29,8 @@ import type { NodeId, DagId } from "../types/ids.js";
 import { nodeErrorEmitter } from "./post-wave-context.js";
 import { applyJitter, DEFAULT_JITTER_RATIO } from "../shared/jitter.js";
 import { emitHumanIntervention } from "./human-emission.js";
-import { executeWave, type ParkPredicate, type WaveConfig } from "./wave-execution.js";
+import { executeWave, type WaveConfig } from "./wave-execution.js";
+import type { ParkOn } from "./park-verdict.js";
 import { enrichHumanRespondedEvent, type UnenrichedDagEvent } from "./reroute.js";
 import { type FreshnessIndex, InMemoryFreshnessIndex } from "./freshness-check.js";
 import { type NodeSpanOutcome } from "./node-span.js";
@@ -294,19 +295,19 @@ export const buildDagExecutor = (
      * The run's park predicate (AD-13), consulted on a wave's non-retriable
      * failures only (`waveFailureEvent`). Omitted ⇒ nothing parks.
      */
-    parkOn?: ParkPredicate;
+    parkOn?: ParkOn<FrameworkError>;
   },
 ): Executor<DagPhase, DagEvent, DagMachineContext> => {
-  const nodeMap = new Map<NodeId, DagDef["nodes"][number]>(
-    dag.nodes.map((n) => [n.id, n]),
-  );
-  const nowFn = hooks?.now ?? Date.now;
   const env: ExecutorEnv = {
-    dag, nodeMap, nodeCtx, hooks, nowFn,
+    hooks,
     recordOutcomes: hooks?.recordOutcomes,
     random: hooks?.random ?? Math.random,
     waveConfig: {
-      dag, nodeMap, nodeCtx, nowFn, executionScope,
+      dag,
+      nodeMap: new Map<NodeId, DagDef["nodes"][number]>(dag.nodes.map((n) => [n.id, n])),
+      nodeCtx,
+      nowFn: hooks?.now ?? Date.now,
+      executionScope,
       resumeCheckpoint: hooks?.resumeCheckpoint,
       freshnessIndex: hooks?.freshnessIndex ?? new InMemoryFreshnessIndex(),
       minting: hooks?.minting,
@@ -317,15 +318,16 @@ export const buildDagExecutor = (
     dispatchPhase(env, phase, machineCtx);
 };
 
-/** What one executor closes over, resolved once from `buildDagExecutor`'s arguments. */
+/**
+ * What one executor closes over, resolved once from `buildDagExecutor`'s
+ * arguments. The DAG, node map, node context and clock live only on
+ * `waveConfig`: the human-gate and backoff paths read them from there, so each
+ * has one source.
+ */
 interface ExecutorEnv {
-  readonly dag: DagDef;
-  readonly nodeMap: Map<NodeId, DagDef["nodes"][number]>;
-  readonly nodeCtx: ValidatedNodeContext;
   readonly hooks: { onHumanReview?: OnHumanReviewHook } | undefined;
   readonly recordOutcomes: ((outcomes: readonly NodeSpanOutcome[]) => void) | undefined;
   readonly random: () => number;
-  readonly nowFn: () => number;
   readonly waveConfig: WaveConfig;
 }
 
@@ -338,11 +340,12 @@ const sleepWithAbortCheck = async (
   delayMs: number,
   nodeId: NodeId,
 ): Promise<DagEvent | null> => {
-  const nodeDef = env.nodeMap.get(nodeId);
+  const { nodeMap, nodeCtx } = env.waveConfig;
+  const nodeDef = nodeMap.get(nodeId);
   const jitterRatio = nodeDef?.retry?.jitterRatio ?? DEFAULT_JITTER_RATIO;
   const delayWithJitter = applyJitter(delayMs, jitterRatio, env.random);
-  await sleep(delayWithJitter, env.nodeCtx.signal);
-  if (env.nodeCtx.signal?.aborted) {
+  await sleep(delayWithJitter, nodeCtx.signal);
+  if (nodeCtx.signal?.aborted) {
     return { type: "abort", reason: "signal" } satisfies DagEvent;
   }
   return null;
@@ -373,7 +376,8 @@ const handleHumanGate = async (
   machineCtx: DagMachineContext,
   delayMs?: number,
 ): Promise<DagEvent> => {
-  const { dag, nodeMap, nodeCtx, hooks, nowFn } = env;
+  const { hooks } = env;
+  const { dag, nodeMap, nodeCtx, nowFn } = env.waveConfig;
   const { nodeId, output } = gate;
   // Optional sleep (retrying-hook only)
   if (delayMs !== undefined) {

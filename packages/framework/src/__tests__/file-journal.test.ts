@@ -66,6 +66,7 @@ import type { Result } from "../types/result.js";
 import { err, ok } from "../types/result.js";
 import { runId } from "../types/ids.js";
 import { genesis, machine } from "./_file-resume-fixture.js";
+import { GENESIS_TRANSITIONS } from "../state-machine/transition-ordinal.js";
 import type { C, E, S } from "./_file-resume-fixture.js";
 
 // ---------------------------------------------------------------------------
@@ -436,11 +437,11 @@ describe("createFileJournal — checkpoint/progress projections", () => {
     const journal = createFileJournal(dir);
     expect(journal.readCheckpoint()).toBeNull();
 
-    const first = serializeFileCheckpoint({ state: "s1", context: null });
+    const first = serializeFileCheckpoint({ state: "s1", context: null, transitions: GENESIS_TRANSITIONS });
     await journal.writeCheckpoint(first);
     expect(journal.readCheckpoint()).toBe(rawCheckpointJson(first.json));
 
-    const second = serializeFileCheckpoint({ state: "s2", context: null });
+    const second = serializeFileCheckpoint({ state: "s2", context: null, transitions: GENESIS_TRANSITIONS });
     await journal.writeCheckpoint(second);
     expect(journal.readCheckpoint()).toBe(rawCheckpointJson(second.json));
   });
@@ -448,7 +449,7 @@ describe("createFileJournal — checkpoint/progress projections", () => {
   it("writeCheckpoint creates a nonexistent nested run directory on the first write", async () => {
     const parent = tempDir();
     const dir = join(parent, "nested", "run");
-    const checkpoint = serializeFileCheckpoint({ state: "first", context: { n: 1 } });
+    const checkpoint = serializeFileCheckpoint({ state: "first", context: { n: 1 }, transitions: GENESIS_TRANSITIONS });
 
     await createFileJournal(dir).writeCheckpoint(checkpoint);
 
@@ -478,7 +479,7 @@ describe("createFileJournal — checkpoint/progress projections", () => {
     if (typeof process.getuid === "function" && process.getuid() === 0) return;
     const blocked = tempDir();
     const journal = createFileJournal(blocked);
-    const commit = serializeFileCheckpoint({ state: "s", context: null });
+    const commit = serializeFileCheckpoint({ state: "s", context: null, transitions: GENESIS_TRANSITIONS });
     let failure: unknown = null;
     return journal.writeCheckpoint(commit).then(() => {
       expect(createFileJournal(blocked).readCheckpoint()).toBe(rawCheckpointJson(commit.json));
@@ -514,11 +515,11 @@ describe("createFileJournal — checkpoint/progress projections", () => {
     // exists and fail at mkdirSync, never reaching atomicWriteFile. This
     // pins the real write-failure branch of writeCheckpoint (round-24
     // pta-1).
-    await journal.writeCheckpoint(serializeFileCheckpoint({ state: "s", context: null }));
+    await journal.writeCheckpoint(serializeFileCheckpoint({ state: "s", context: null, transitions: GENESIS_TRANSITIONS }));
     chmodSync(dir, 0o500); // read+execute, no write — mkdir no-ops, the tmp write fails
 
     try {
-      const error: unknown = await captureRejection(journal.writeCheckpoint(serializeFileCheckpoint({ state: "s2", context: null })));
+      const error: unknown = await captureRejection(journal.writeCheckpoint(serializeFileCheckpoint({ state: "s2", context: null, transitions: GENESIS_TRANSITIONS })));
       expect(error).toBeDefined();
       const typed = asCacheError(error as FrameworkError);
       expect(typed.operation).toBe("writeCheckpoint");
@@ -544,10 +545,12 @@ describe("createFileJournal — checkpoint/progress projections", () => {
     const a = serializeFileCheckpoint({
       state: { kind: "A", payload: "x".repeat(200_000) },
       context: null,
+      transitions: GENESIS_TRANSITIONS,
     });
     const b = serializeFileCheckpoint({
       state: { kind: "B", payload: "y".repeat(40_000) },
       context: null,
+      transitions: GENESIS_TRANSITIONS,
     });
 
     for (let i = 0; i < 20; i++) {
@@ -1824,6 +1827,7 @@ describe("scale — N=1000 keyed appends + full-log resume (review pta-1)", () =
           serializeFileCheckpoint({
             state: { kind: "pending", count: i + 1 },
             context: { value: i + 1 },
+            transitions: GENESIS_TRANSITIONS,
           }),
         );
       }

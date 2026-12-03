@@ -29,12 +29,26 @@ import {
   createBrokerAudit,
   brokerAuditPayload,
   type BrokerAuditOutcome,
+  type BrokerRefusalReason,
   type FederationAuditFields,
   type FederationRunOrigin,
+  mintFailedReasonOf,
 } from "../broker-audit.js";
 
 const runId = makeRunId("run-001");
 const nodeId = makeNodeId("node-a");
+
+/** Every refusal reason the capability authority can audit: the closed BrokerRefusalReason set. */
+const REFUSAL_REASONS: readonly BrokerRefusalReason[] = [
+  "scope-not-assigned",
+  "dynamics-org-host-unset",
+  "capability-without-handle",
+  "mint-failed:grant-missing",
+  "mint-failed:unconfigured",
+  "mint-failed:federation-rejected",
+  "mint-failed:reauthorization-required",
+  "mint-failed:unreachable",
+];
 
 // ── Entra federation path fixtures ───────────────────────────────────────────
 
@@ -190,7 +204,7 @@ describe("brokerAuditPayload — Entra federation path (FR-021)", () => {
     );
     const outcomeArb: fc.Arbitrary<BrokerAuditOutcome> = fc.oneof(
       fc.constantFrom("minted", "cache-reuse").map((acquisition) => ({ result: "mint", acquisition }) as const),
-      fc.string().map((reason) => ({ result: "refusal", reason }) as const),
+      fc.constantFrom<BrokerRefusalReason>(...REFUSAL_REASONS).map((reason) => ({ result: "refusal", reason }) as const),
     );
     fc.assert(
       fc.property(
@@ -263,7 +277,7 @@ describe("brokerAuditPayload — Entra federation path (FR-021)", () => {
     const smuggled: FederationAuditFields = fieldsWithToken;
     const outcomes: readonly BrokerAuditOutcome[] = [
       { result: "mint", acquisition: "minted" },
-      { result: "refusal", reason: "mint-failed:infra-unreachable" },
+      { result: "refusal", reason: "mint-failed:unreachable" },
     ];
     for (const outcome of outcomes) {
       expect(JSON.stringify(brokerAuditPayload(smuggled, outcome))).not.toContain(SECRET);
@@ -291,11 +305,11 @@ describe("createBrokerAudit — emits over tracer + logger spine", () => {
     const { tracer, spans } = recordingTracer();
     const audit = createBrokerAudit(tracer, logger);
 
-    await audit.refusal(agentRunFields, "capability-not-admitted");
+    await audit.refusal(agentRunFields, "capability-without-handle");
 
     expect(logs).toHaveLength(1);
     expect(logs[0]?.level).toBe("warn");
-    expect(logs[0]?.data).toEqual(brokerAuditPayload(agentRunFields, { result: "refusal", reason: "capability-not-admitted" }));
+    expect(logs[0]?.data).toEqual(brokerAuditPayload(agentRunFields, { result: "refusal", reason: "capability-without-handle" }));
     expect(spans).toEqual([{ name: "capability.broker.refusal", type: "capability-broker" }]);
   });
 
@@ -364,10 +378,10 @@ describe("createBrokerAudit — emits over tracer + logger spine", () => {
   });
 
   it("FR-021: the stderr breadcrumb of a lost federation record still carries the whole record, initiator included", async () => {
-    const breadcrumb = await breadcrumbOf((audit) => audit.refusal(userRunFields, "capability-not-admitted"));
+    const breadcrumb = await breadcrumbOf((audit) => audit.refusal(userRunFields, "mint-failed:grant-missing"));
 
     expect(breadcrumb).toContain(
-      JSON.stringify(brokerAuditPayload(userRunFields, { result: "refusal", reason: "capability-not-admitted" })),
+      JSON.stringify(brokerAuditPayload(userRunFields, { result: "refusal", reason: "mint-failed:grant-missing" })),
     );
   });
 
@@ -375,5 +389,16 @@ describe("createBrokerAudit — emits over tracer + logger spine", () => {
     const breadcrumb = await breadcrumbOf((audit) => audit.mint(agentRunFields, "minted"));
 
     expect(breadcrumb).toContain(JSON.stringify(brokerAuditPayload(agentRunFields, { result: "mint", acquisition: "minted" })));
+  });
+});
+
+describe("mintFailedReasonOf — a failed acquisition's refusal reason names the fault's kind, never its fields", () => {
+  it.each([
+    [{ kind: "unreachable", hop: "realm", cause: { kind: "network" } }, "mint-failed:unreachable"],
+    [{ kind: "unconfigured", why: "absent", keys: ["ENTRA_AGENT_IDENTITIES"] }, "mint-failed:unconfigured"],
+    [{ kind: "reauthorization-required", reason: "refused" }, "mint-failed:reauthorization-required"],
+  ] as const)("%p → %s", (fault, reason) => {
+    expect(mintFailedReasonOf(fault)).toBe(reason);
+    expect(REFUSAL_REASONS).toContain(reason);
   });
 });

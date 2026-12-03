@@ -36,8 +36,9 @@ The enforcement point is forced by where the run lifecycle is observable:
 
 - The supervisor cannot do it — it does not see durable completion.
 - The per-tenant **worker** owns the full HITL lifecycle (`HitlRunService`:
-  `startRun` / `processRun` / recordDecision). It is the only place that sees a
-  run created and a run settled. So enforcement must live in the worker.
+  `startRun` / `processRun` / `recordApproval`, which replaced v1's
+  recordDecision, see ADR-0102). It is the only place that sees a run created
+  and a run settled. So enforcement must live in the worker.
 
 Counting "outstanding HITL runs for this tenant" is the hard part. The obvious
 approach — `SCAN`/`KEYS fugue:<tenant>:hitl:run:*` — is **unavailable**: under the

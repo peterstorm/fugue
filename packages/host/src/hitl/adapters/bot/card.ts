@@ -14,7 +14,7 @@
  */
 
 import type { ReviewNotification } from "../../types.js";
-import { ADAPTIVE_CARD_CONTENT_TYPE, adaptiveCard, reviewCardBody } from "../notification-content.js";
+import { adaptiveCard, reviewCardBody } from "../notification-content.js";
 
 /** The `verb` tagging our card actions, so the bot endpoint ignores foreign cards. */
 export const REVIEW_VERB = "fugue.review" as const;
@@ -56,15 +56,6 @@ export const buildReviewCard = (n: ReviewNotification): unknown =>
       },
     ],
   );
-
-/**
- * Build the proactive ACTIVITY body (a Bot Framework `message` with the review
- * card attached) the connector posts to a conversation. Exported for assertion.
- */
-export const buildReviewActivity = (n: ReviewNotification): unknown => ({
-  type: "message",
-  attachments: [{ contentType: ADAPTIVE_CARD_CONTENT_TYPE, content: buildReviewCard(n) }],
-});
 
 /**
  * Build the Adaptive Card shown AFTER a decision (the invoke response refreshes

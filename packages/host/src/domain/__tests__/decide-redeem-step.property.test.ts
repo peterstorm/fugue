@@ -18,7 +18,6 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { runId as runIdOf } from "@fuguejs/framework";
-import type { AgentClientId } from "../auth.js";
 import type {
   DelegatedGrantFault,
   ReauthorizationReason,
@@ -27,7 +26,6 @@ import type {
 } from "../capability-authority-contract.js";
 import type {
   CustodyBinding,
-  CustodyVersion,
   HeldRead,
   RedeemAwaiting,
   RedeemContext,
@@ -40,31 +38,13 @@ import type {
 import { beginRedeem, decideRedeemStep } from "../delegated-custody.js";
 import { epochMsOf } from "../duration.js";
 import type { HostError } from "../host-error.js";
-import type { EntraObjectId, EntraTenantId } from "../run-authority-contract.js";
+import { bindingOf, heldReadOf } from "./fixtures/custody.js";
 
-// ── Fixtures: the values the store's get and the cell would hand the decision ──
+// ── Fixtures: the values the store's get and the cell would hand the decision (fixtures/custody.ts builds each) ──
 
 const T0 = 1_800_000_000_000;
 
-/** Stands in for custodyBindingOf(bound): the decision reads only runId and expiresAtMs. */
-const bindingOf = (id: string, expiresAtMs: number): CustodyBinding =>
-  ({
-    runId: runIdOf(id),
-    agentClientId: "agent-a" as AgentClientId,
-    entra: { oid: "00000000-0000-4000-8000-000000000001" as EntraObjectId, tid: "00000000-0000-4000-8000-0000000000aa" as EntraTenantId },
-    expiresAtMs: epochMsOf(expiresAtMs),
-  }) as CustodyBinding;
-
-/** Stands in for the store's get: a held record with its version and the binding it was read under. */
-const heldReadOf = (binding: CustodyBinding, kid = "k1"): HeldRead =>
-  ({
-    kind: "held",
-    sealed: { kid, iv: "aXY", ciphertext: "Y2lwaGVy" },
-    version: { runId: binding.runId, raw: `{"kind":"held","kid":"${kid}"}` } as CustodyVersion,
-    binding,
-  }) as HeldRead;
-
-const BINDING = bindingOf("run-1", T0 + 3_600_000);
+const BINDING = bindingOf(T0 + 3_600_000, "run-1");
 const NOW = epochMsOf(T0);
 const CONTEXT: RedeemContext = { binding: BINDING, nowMs: NOW };
 const HELD = heldReadOf(BINDING);
@@ -151,7 +131,7 @@ const instantArb = fc.integer({ min: 1_600_000_000_000, max: 2_000_000_000_000 }
 /** A redeem context and its binding, with the binding expiry anywhere around the redeem instant. */
 const contextArb: fc.Arbitrary<RedeemContext> = fc
   .tuple(fc.stringMatching(/^[a-z0-9]{1,10}$/), instantArb, fc.integer({ min: -10_000_000, max: 10_000_000 }))
-  .map(([id, now, offset]) => ({ binding: bindingOf(`run-${id}`, now + offset), nowMs: epochMsOf(now) }));
+  .map(([id, now, offset]) => ({ binding: bindingOf(now + offset, `run-${id}`), nowMs: epochMsOf(now) }));
 const liveContextArb = contextArb.filter((c) => c.nowMs < c.binding.expiresAtMs);
 
 // ── The begin rows ───────────────────────────────────────────────────────────
@@ -160,7 +140,7 @@ describe("beginRedeem", () => {
   test("at or past the binding expiry the redeem finishes custody-expired with no effect at all", () => {
     fc.assert(
       fc.property(instantArb, fc.integer({ min: 0, max: 10_000_000 }), (expiry, late) => {
-        const context = { binding: bindingOf("run-x", expiry), nowMs: epochMsOf(expiry + late) };
+        const context = { binding: bindingOf(expiry, "run-x"), nowMs: epochMsOf(expiry + late) };
         const step = beginRedeem(context);
         expect(step).toEqual({ kind: "finish", result: reauthorizationRequired("custody-expired"), log: [] });
         // Zero store reads and zero Entra calls: no path has a single performed step.
@@ -178,8 +158,8 @@ describe("beginRedeem", () => {
   });
 
   test("the boundary: one ms before the expiry reads, at the expiry it does not", () => {
-    expect(beginRedeem({ binding: bindingOf("run-b", T0), nowMs: epochMsOf(T0 - 1) }).kind).toBe("perform");
-    expect(beginRedeem({ binding: bindingOf("run-b", T0), nowMs: epochMsOf(T0) }).kind).toBe("finish");
+    expect(beginRedeem({ binding: bindingOf(T0, "run-b"), nowMs: epochMsOf(T0 - 1) }).kind).toBe("perform");
+    expect(beginRedeem({ binding: bindingOf(T0, "run-b"), nowMs: epochMsOf(T0) }).kind).toBe("finish");
   });
 });
 
@@ -306,7 +286,7 @@ describe("decideRedeemStep: the revoke rows", () => {
   });
 
   test("the log names the run the HeldRead was read under", () => {
-    const other = heldReadOf(bindingOf("run-other", T0 + 1000));
+    const other = heldReadOf(bindingOf(T0 + 1000, "run-other"));
     const step = finishOf(
       decideRedeemStep({ context: { nowMs: NOW }, progress: { kind: "revoke", read: other }, outcome: { kind: "store-failed", error: "redis-unavailable" } }),
     );

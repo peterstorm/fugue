@@ -48,7 +48,7 @@ import type { DecisionGate, TeamsClicker } from "../types.js";
 import { tenantId } from "../../domain/tenant.js";
 import type { TenantId } from "../../domain/tenant.js";
 import type { HitlDecision, HttpApproverRef, RunRecord, RunNotification, ReviewNotification } from "../types.js";
-import type { RunStatusUpdate } from "../run-status.js";
+import type { RunStatusUpdate, WorkerStatusUpdate } from "../run-status.js";
 import type {
   RunStorePort,
   RunQueuePort,
@@ -62,14 +62,17 @@ import type {
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../adapters/run-store.js";
 import { createHitlRunService } from "../service.js";
 import type { HitlRunService } from "../service.js";
-import { accessOf, bindAdmission, unbrokeredAccessOf } from "../../domain/run-authority.js";
+import { accessOf } from "../../domain/run-authority.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import { classifyCapabilities, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { openDelegationWindow, parseCustodySeconds } from "../../domain/delegated-custody.js";
-import type { AdmittedRun, DurationMs, EstablishmentRefusal, RunAuthority } from "../../domain/run-authority-contract.js";
-import type { EstablishForRecordFailure, HitlRunEnding } from "../../domain/delegated-custody-contract.js";
+import type { DurationMs, EstablishmentRefusal, RunAuthority } from "../../domain/run-authority-contract.js";
+import type { EstablishForRecordFailure } from "../../domain/delegated-custody-contract.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { admittedOf } from "../../domain/__tests__/fixtures/admitted-run.js";
+import { unwrap } from "./fixtures/identity-generators.js";
+import { BINDING_RUN_AUTHORITY } from "./fixtures/run-authority-owner.js";
+import type { HitlRunAuthority } from "./fixtures/run-authority-owner.js";
 
 // ---------------------------------------------------------------------------
 // In-memory fakes
@@ -247,63 +250,16 @@ const realExecutor = (dag: DagDef): RunExecutorPort => ({
 
 type HitlRunServiceDeps = Parameters<typeof createHitlRunService>[0];
 
-/** An unbrokered host's authority for the admin's run: what admission decides for every run here. */
-const UNBROKERED: RunAuthority = { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) };
 const RUN_TTL: DurationMs = durationOfSeconds(3_600);
-
-/** The admission the route hands startRun: the admin's run of `dagId` under `runId`, decided unbrokered. */
-const admittedRun = (runId: RunId, dagId = "test-dag" as DagId, ownerTeam = OWNER_TEAM): AdmittedRun =>
-  admittedOf({ id: dagId, team: ownerTeam }, runId, UNBROKERED);
-
-/** What every re-authorization stub here does: no run here is re-authorized. */
-const neverReauthorized = async (): Promise<never> => {
-  throw new Error("no run here is re-authorized (reauthorize-run.test.ts drives re-authorization)");
-};
-
-/**
- * A recording run-authority owner. establishForRecord binds the decided plan
- * (the real bindAdmission) and persists it, as the lifecycle does for a
- * decided plan; every establishment and every endRun is recorded. No run here
- * is re-authorized, and a parked run's view names an unconfigured delegation
- * leg.
- */
-const recordingRunAuthority = () => {
-  const established: { readonly runId: RunId; readonly window: DurationMs }[] = [];
-  const endings: { readonly runId: RunId; readonly ending: HitlRunEnding }[] = [];
-  const port: HitlRunServiceDeps["runAuthority"] = {
-    lifecycle: {
-      async establishForRecord(run, window, persist) {
-        established.push({ runId: run.runId, window });
-        const binding = bindAdmission(run);
-        if (binding.kind !== "bound") throw new Error("the service tests admit decided plans only");
-        const persisted = await persist(binding.bound);
-        return persisted.ok ? persisted : err({ kind: "persist-failed", error: persisted.error });
-      },
-      async endRun(runId, ending) {
-        endings.push({ runId, ending });
-        return { kind: "released" };
-      },
-      reauthorize: neverReauthorized,
-    },
-    verifyReauthorization: neverReauthorized,
-    delegatedAudience: () => ({ kind: "delegation-unconfigured" }),
-  };
-  return { port, established, endings };
-};
 
 /**
  * What a test builds a service from: the service's deps, with the route's
  * run-id source in place of the owner, and the run-authority owner optional
- * (the recording one unless a test says otherwise).
+ * (the shared binding one unless a test says otherwise).
  */
 type TestServiceDeps = Omit<HitlRunServiceDeps, "runAuthority" | "runTtl"> & {
   readonly newRunId: () => RunId;
-  readonly runAuthority?: HitlRunServiceDeps["runAuthority"];
-};
-
-const fixture = <T, E>(r: Result<T, E>): T => {
-  if (!r.ok) throw new Error(`invalid test fixture: ${JSON.stringify(r.error)}`);
-  return r.value;
+  readonly runAuthority?: HitlRunAuthority;
 };
 
 /** The admin over HTTP: the identity every `decide` is made as unless told otherwise, and the approver it names. */
@@ -313,17 +269,17 @@ const ADMIN: HttpApproverRef = { kind: "admin" };
 const ALICE_IDENTITY: AuthIdentity = { kind: "team", team: markTeam("test-team"), label: "token:test-team" };
 const ALICE: HttpApproverRef = { kind: "team", team: markTeam("test-team") };
 /** A second approver the owning team admits: a realm user who is one of its members. */
-const BOB_SUB = fixture(parseRealmSubject("bob"));
-const BOB_ENTRA = fixture(parseEntraPrincipal({ oid: "0b0b0b0b-0000-4000-8000-00000000000b", tid: "0c0c0c0c-0000-4000-8000-00000000000c" }));
+const BOB_SUB = unwrap(parseRealmSubject("bob"));
+const BOB_ENTRA = unwrap(parseEntraPrincipal({ oid: "0b0b0b0b-0000-4000-8000-00000000000b", tid: "0c0c0c0c-0000-4000-8000-00000000000c" }));
 const BOB_IDENTITY: AuthIdentity = { kind: "user", sub: BOB_SUB, azp: "frontend", entra: BOB_ENTRA, canRunDag: (team) => team === markTeam("test-team") };
 const BOB: HttpApproverRef = { kind: "realm-user", realmSub: BOB_SUB, entra: BOB_ENTRA };
 /** Another team's credential: the owning team does not admit it. */
 const OUTSIDER_IDENTITY: AuthIdentity = { kind: "team", team: markTeam("other-team"), label: "token:other-team" };
 const OUTSIDER: HttpApproverRef = { kind: "team", team: markTeam("other-team") };
 /** A Teams clicker the approver-team map resolves to a member of the owning team, and the card they click. */
-const MEMBER_OID = fixture(parseEntraObjectId("0d0d0d0d-0000-4000-8000-00000000000d"));
+const MEMBER_OID = unwrap(parseEntraObjectId("0d0d0d0d-0000-4000-8000-00000000000d"));
 const MEMBER_CLICKER: TeamsClicker = { kind: "teams-approver", aadObjectId: MEMBER_OID, canRunDag: (team) => team === markTeam("test-team") };
-const ACTIVITY = fixture(parseTeamsActivityId("f:activity-1"));
+const ACTIVITY = unwrap(parseTeamsActivityId("f:activity-1"));
 const REVIEW_CARD: DecisionGate = { kind: "card", nodeId: "review" as NodeId };
 
 /**
@@ -339,12 +295,13 @@ type TestService = HitlRunService & {
 const createTestService = ({ newRunId, runAuthority, ...deps }: TestServiceDeps): TestService => {
   const service = createHitlRunService({
     ...deps,
-    runAuthority: runAuthority ?? recordingRunAuthority().port,
+    runAuthority: runAuthority ?? BINDING_RUN_AUTHORITY,
     runTtl: RUN_TTL,
   });
   return {
     ...service,
-    start: (input = null) => service.startRun(admittedRun(newRunId()), input),
+    // The route's half: the admin's run of the test DAG under the next id, admitted unbrokered.
+    start: (input = null) => service.startRun(admittedOf({ id: "test-dag" as DagId, team: OWNER_TEAM }, newRunId()), input),
     decide: (runId, nodeId, action, identity = ADMIN_IDENTITY) =>
       service.recordApproval(runId, { channel: "http", identity, gate: { kind: "card", nodeId }, action }),
   };
@@ -406,11 +363,11 @@ const AWAITING_REAUTHORIZATION: RunStatusUpdate = {
  * next wake (reauthorize-run.test.ts).
  */
 const DELEGATED_OPEN: RunAuthority = (() => {
-  const catalog = fixture(parseCapabilityCatalog({ [AWAITING_REAUTHORIZATION.capability]: { authority: "delegated", resource: "graph" } }));
-  const classified = fixture(classifyCapabilities(catalog, [{ nodeId: AWAITING_REAUTHORIZATION.nodeId, capability: AWAITING_REAUTHORIZATION.capability }]));
+  const catalog = unwrap(parseCapabilityCatalog({ [AWAITING_REAUTHORIZATION.capability]: { authority: "delegated", resource: "graph" } }));
+  const classified = unwrap(classifyCapabilities(catalog, [{ nodeId: AWAITING_REAUTHORIZATION.nodeId, capability: AWAITING_REAUTHORIZATION.capability }]));
   const access = accessOf(classified);
   if (access.kind !== "delegating") throw new Error("a delegated capability's access is delegating");
-  const max = fixture(parseCustodySeconds(3_600, 3_600));
+  const max = unwrap(parseCustodySeconds(3_600, 3_600));
   return {
     kind: "user-delegated",
     agentClientId: "agent-parked" as AgentClientId,
@@ -828,6 +785,8 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     const runId = await startRunOrThrow(service);
     queue.pending.length = 0;
     const lease = await parkAwaitingReauthorization(store, runId);
+    // Only markReauthorized writes `reauthorized`; this row drives the store past it to reach the reconcile it tests.
+    // @ts-expect-error -- a worker update cannot name reauthorized
     expect(await store.port.setStatus(lease, { kind: "reauthorized", nodeId: "only" as NodeId })).toEqual(ok(undefined));
 
     expect(await service.reconcileActiveRuns()).toEqual(ok([{ kind: "woken", runId }]));
@@ -945,7 +904,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     let terminalWrites = 0;
     const trackingStore: RunStorePort = {
       ...store.port,
-      async setStatus(lease, status: RunStatusUpdate) {
+      async setStatus(lease, status: WorkerStatusUpdate) {
         if (status.kind === "failed") terminalWrites++;
         return store.port.setStatus(lease, status);
       },
@@ -974,7 +933,7 @@ describe("HITL run service (ADR-0060) — durable requeue loop", () => {
     let counter = 0;
     const failingStore: RunStorePort = {
       ...store.port,
-      async setStatus(lease, status: RunStatusUpdate) {
+      async setStatus(lease, status: WorkerStatusUpdate) {
         if (status.kind === "completed") return err({ kind: "redis-unavailable", operation: "setStatus(completed)" });
         return store.port.setStatus(lease, status);
       },
@@ -1396,7 +1355,7 @@ describe("HITL run service — approval attempts (AS-043)", () => {
     expect(audit.records.map((r) => r.data?.outcome)).toEqual(["not-pending", "not-pending", "unauthorized"]);
   });
 
-  it("AS-043: an attempt whose decision write fails infrastructurally is not audited, and is logged with its run, channel, approver and error", async () => {
+  it("AS-043: an attempt whose decision write fails infrastructurally decides no outcome: an error, no audit record, no wakeup, and a log line naming its run, channel, approver and error", async () => {
     let held = (): number => 0;
     const audit = recordingAudit(() => held());
     const diagnostics = recordingAudit(() => 0);
@@ -1410,7 +1369,8 @@ describe("HITL run service — approval attempts (AS-043)", () => {
     const failed = await world.service.decide(runId, "review" as NodeId, { kind: "approve" }, BOB_IDENTITY);
 
     expect(failed).toEqual(err({ kind: "redis-unavailable", operation: "SET NX" }));
-    expect(audit.records.filter((r) => r.message === "hitl-decision")).toHaveLength(0);
+    // No outcome was decided, so the audit channel holds no record of any kind, and nothing is woken.
+    expect(audit.records).toHaveLength(0);
     expect(world.queue.pending).toHaveLength(0);
     expect(diagnostics.records.filter((r) => r.level === "error").map((r) => [r.message, r.data])).toEqual([
       ["hitl: approval attempt failed before its outcome was decided — not audited", { runId, channel: "http", approver: "realm user bob", error: "redis-unavailable" }],
@@ -1548,31 +1508,6 @@ describe("HITL run service — approval attempts (AS-043)", () => {
     expect(logged).toContain("hitl-decision");
   });
 
-  it("AS-043: a decision-store failure decides no outcome: an error, no audit record, no wakeup", async () => {
-    const audit = recordingAudit(() => 0);
-    const world = setup(twoWaveDag(), { audit: audit.port });
-    const runId = await startRunOrThrow(world.service);
-    await world.queue.drain();
-    world.queue.pending.length = 0;
-    const failing = createTestService({
-      runStore: world.store.port,
-      runQueue: world.queue.port,
-      decisions: { ...world.dec.port, async resolvePending() { return err({ kind: "redis-unavailable", operation: "SET NX" }); } },
-      tenant: TENANT,
-      notifier: world.notif.port,
-      executor: realExecutor(twoWaveDag()),
-      clock: () => 1_000,
-      newRunId: () => mkRunId("unused"),
-      audit: audit.port,
-    });
-
-    const res = await failing.decide(runId, "review" as NodeId, { kind: "approve" });
-
-    expect(res).toEqual(err({ kind: "redis-unavailable", operation: "SET NX" }));
-    expect(audit.records).toHaveLength(0);
-    expect(world.queue.pending).toHaveLength(0);
-  });
-
   it("AS-043: a clock failure decides no outcome: an error before any read or write", async () => {
     const audit = recordingAudit(() => 0);
     const store = inMemoryRunStore();
@@ -1698,7 +1633,6 @@ describe("HitlRunService — startRun when establishment does not establish", ()
   const establishingAs = (failure: EstablishForRecordFailure) => {
     const store = inMemoryRunStore();
     const queue = inMemoryRunQueue(store.acquireLease);
-    const recording = recordingRunAuthority().port;
     const service = createTestService({
       runStore: store.port,
       runQueue: queue.port,
@@ -1708,7 +1642,7 @@ describe("HitlRunService — startRun when establishment does not establish", ()
       executor: realExecutor(oneNodeDag()),
       clock: () => 1_000,
       newRunId: () => mkRunId("run-refused"),
-      runAuthority: { ...recording, lifecycle: { ...recording.lifecycle, establishForRecord: async () => err(failure) } },
+      runAuthority: { ...BINDING_RUN_AUTHORITY, lifecycle: { ...BINDING_RUN_AUTHORITY.lifecycle, establishForRecord: async () => err(failure) } },
     });
     return { service, store, queue };
   };

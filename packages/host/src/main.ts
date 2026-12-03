@@ -18,7 +18,7 @@ import { createHost } from "./host.js";
 import { createRedisConnectivity, disconnectRedisQuietly } from "./adapters/redis-connectivity.js";
 import { closeHitlQueueBackend, createHitlQueueBackend } from "./hitl/queue-backend.js";
 import { createJsonConsoleLogger, realProcessSignalPort } from "./entrypoint-wiring.js";
-import { registerSignalHandlers } from "./lifecycle/signals.js";
+import { bootOwningProcess } from "./lifecycle/signals.js";
 import type { LogPort } from "./ports.js";
 import type { RedisConnectivityBundle } from "./adapters/redis-connectivity.js";
 
@@ -59,30 +59,32 @@ const bootHost = async (
   // gate, lazy BullMQ import, and ownership log identical in both entrypoints.
   const queueBackend = await createHitlQueueBackend(config, logger);
 
-  // Step 7: Create and boot host
-  const hostResult = await createHost({
-    config,
-    git,
-    loader,
-    redis: redis.port,
-    sharedInfra,
-    logger,
-    queueBackend,
-    onShutdown: async () => {
-      await closeHitlQueueBackend(queueBackend, logger);
-      await redis.disconnect();
-    },
-  });
+  // Steps 7-8: create and boot the host; once booted, this binary owns the
+  // process — SIGTERM/SIGINT drain the host, then exit (FR-060); an uncaught
+  // exception or unhandled rejection exits 1.
+  const owned = await bootOwningProcess(
+    () =>
+      createHost({
+        config,
+        git,
+        loader,
+        redis: redis.port,
+        sharedInfra,
+        logger,
+        queueBackend,
+        onShutdown: async () => {
+          await closeHitlQueueBackend(queueBackend, logger);
+          await redis.disconnect();
+        },
+      }),
+    { logger, process: realProcessSignalPort },
+  );
 
-  if (!hostResult.ok) {
-    logger.error(`Host failed to start: ${formatHostError(hostResult.error)}`);
+  if (!owned.ok) {
+    logger.error(`Host failed to start: ${formatHostError(owned.error)}`);
     await redis.disconnect();
     process.exit(1);
   }
-
-  // Step 8: this binary owns the process — SIGTERM/SIGINT drain the host, then
-  // exit (FR-060); an uncaught exception or unhandled rejection exits 1.
-  registerSignalHandlers({ onShutdown: hostResult.value.shutdown, logger, process: realProcessSignalPort });
 
   logger.info("Fugue host is running");
 };

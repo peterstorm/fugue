@@ -39,9 +39,10 @@ import type { AuthIdentity, SignatureVerifiedClaims, JwtVerifyError } from "../.
 import { hashToken, isTeamTokenShape } from "../../domain/auth.js";
 import type { TokenGrant } from "../../domain/auth.js";
 import { realmUserIdentityOf, describeAuthError, unauthorizedMessageOf } from "../../domain/jwt-validation.js";
-import type { RealmJwtDeps } from "../../domain/jwt-validation.js";
-import type { TokenStorePort } from "../../ports.js";
-import { ok, err } from "@fuguejs/framework";
+import type { AuthError, RealmJwtDeps } from "../../domain/jwt-validation.js";
+import type { LogPort, TokenStorePort } from "../../ports.js";
+import { match } from "ts-pattern";
+import { ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import { errorResponse } from "../response.js";
 
@@ -179,47 +180,83 @@ const parseBearerToken = (c: Context): Result<string, Response> => {
   return ok(token);
 };
 
-/** Verify the token signature via the injected verifier; infra failure → 503, bad token → 401. */
-const verifyJwtSignature = async (
-  c: Context,
-  deps: AuthMiddlewareDeps,
+// ---------------------------------------------------------------------------
+// The realm-JWT path — THE one token → identity owner for both listeners
+// ---------------------------------------------------------------------------
+
+/**
+ * Why a realm JWT did not authenticate. `unavailable` is the verifier's
+ * infrastructure (it threw, or answered its JWKS/network outage): not the
+ * caller's fault, never a 401. `rejected` is the token itself: a bad signature
+ * or an unparsable token, or claims that fail validation (wrong iss/aud,
+ * expired, malformed, no Entra principal).
+ */
+export type RealmJwtAuthFailure =
+  | { readonly kind: "unavailable"; readonly source: "verifier-threw" | "verifier-unavailable"; readonly reason: string }
+  | { readonly kind: "rejected"; readonly error: RealmJwtRejection };
+
+export type RealmJwtRejection =
+  | { readonly stage: "signature"; readonly reason: string }
+  | { readonly stage: "claims"; readonly error: AuthError };
+
+/**
+ * Authenticate a JWT-shaped bearer on the realm path (FR-306): the injected
+ * verifier checks its signature, then `realmUserIdentityOf` validates its
+ * claims against the clock (`now`, UNIX seconds; the wall clock when absent)
+ * read after the signature verified. FAIL CLOSED: every failure is a typed
+ * Err, never a fall-through. The Hono middleware and the supervisor listener
+ * (authenticate-identity.ts) each map the Err to their own response.
+ */
+export const authenticateRealmJwt = async (
   realmJwt: RealmJwtDeps,
   token: string,
-): Promise<Result<SignatureVerifiedClaims, Response>> => {
+  now: (() => number) | undefined,
+): Promise<Result<AuthIdentity, RealmJwtAuthFailure>> => {
   let verified: Result<SignatureVerifiedClaims, JwtVerifyError>;
   try {
     verified = await realmJwt.verify(token);
   } catch (e) {
-    deps.logger?.error("[auth-middleware] JWT verifier threw unexpectedly", {
-      error: e instanceof Error ? e.message : String(e),
-    });
-    // Verifier infrastructure (JWKS fetch, key rotation) failure → 503.
-    return err(authServiceUnavailable(c));
+    return err({ kind: "unavailable", source: "verifier-threw", reason: safeErrorMessage(e) });
   }
-
-  if (verified.ok) return verified;
-
-  if (verified.error.kind === "unavailable") {
-    // JWKS/network failure — infra, not the client's fault → 503. The
-    // reason is logged server-side (it never reaches the client): without
-    // it, a JWKS outage is a 503 storm with zero diagnostics.
-    deps.logger?.error("[auth-middleware] JWT signature verification unavailable", {
-      reason: verified.error.reason,
-    });
-    return err(authServiceUnavailable(c));
+  if (!verified.ok) {
+    return err(
+      verified.error.kind === "unavailable"
+        ? { kind: "unavailable", source: "verifier-unavailable", reason: verified.error.reason }
+        : { kind: "rejected", error: { stage: "signature", reason: verified.error.reason } },
+    );
   }
-  // Bad signature / unparsable token → 401 (never leak the reason to the
-  // client; log it server-side, mirroring the claim-validation path).
-  deps.logger?.warn("[auth-middleware] JWT signature verification rejected token", {
-    reason: verified.error.reason,
-  });
-  return err(invalidBearerToken(c));
+  // `exp` is UNIX seconds (OIDC). Injected `now` is expected to already be
+  // in seconds (pure/testable); the default wall clock is ms → convert.
+  const nowSeconds = now ? now() : Math.floor(Date.now() / 1000);
+  // Attribution only: the verified bearer is not retained for any run (FR-004).
+  const identity = realmUserIdentityOf(verified.value, realmJwt, nowSeconds);
+  return identity.ok ? identity : err({ kind: "rejected", error: { stage: "claims", error: identity.error } });
 };
+
+/**
+ * Log a realm-JWT failure server-side under `origin` (the listener's log
+ * prefix). The reason never reaches the client, so without this log a JWKS
+ * outage is a 503 storm, and a rejection a 401, with zero diagnostics.
+ */
+export const logRealmJwtFailure = (logger: LogPort | undefined, origin: string, failure: RealmJwtAuthFailure): void =>
+  match(failure)
+    .with({ kind: "unavailable", source: "verifier-threw" }, ({ reason }) =>
+      logger?.error(`[${origin}] JWT verifier threw unexpectedly`, { error: reason }))
+    .with({ kind: "unavailable", source: "verifier-unavailable" }, ({ reason }) =>
+      logger?.error(`[${origin}] JWT signature verification unavailable`, { reason }))
+    .with({ kind: "rejected", error: { stage: "signature" } }, ({ error }) =>
+      logger?.warn(`[${origin}] JWT signature verification rejected token`, { reason: error.reason }))
+    .with({ kind: "rejected", error: { stage: "claims" } }, ({ error }) =>
+      logger?.warn(`[${origin}] JWT claim validation failed`, { reason: describeAuthError(error.error) }))
+    .exhaustive();
 
 /**
  * Path 2: fugue-platform OIDC JWT — first-class inbound mode (FR-306).
  * FAIL CLOSED: a JWT-shaped token that reaches here must be fully verified and
- * validated; it never falls through to the team path on failure.
+ * validated; it never falls through to the team path on failure. Verifier
+ * infrastructure failure → 503; a rejected signature → the invalid-token 401;
+ * failed claims → the invalid-token 401 with `unauthorizedMessageOf` (generic,
+ * except the missing principal's claim names).
  */
 const resolveJwtIdentity = async (
   c: Context,
@@ -227,22 +264,17 @@ const resolveJwtIdentity = async (
   realmJwt: RealmJwtDeps,
   token: string,
 ): Promise<Result<AuthIdentity, Response>> => {
-  const verified = await verifyJwtSignature(c, deps, realmJwt, token);
-  if (!verified.ok) return verified;
-
-  // `exp` is UNIX seconds (OIDC). Injected `now` is expected to already be
-  // in seconds (pure/testable); the default wall clock is ms → convert.
-  const nowSeconds = deps.now ? deps.now() : Math.floor(Date.now() / 1000);
-  const identity = realmUserIdentityOf(verified.value, realmJwt, nowSeconds);
-  if (identity.ok) return identity;
-
-  // wrong-iss / wrong-aud / expired / malformed / no Entra principal → 401.
-  // The reason is logged server-side; the client sees `unauthorizedMessageOf`
-  // (generic, except the missing principal's claim names).
-  deps.logger?.warn("[auth-middleware] JWT claim validation failed", {
-    reason: describeAuthError(identity.error),
-  });
-  return err(invalidBearerToken(c, unauthorizedMessageOf(identity.error)));
+  const authenticated = await authenticateRealmJwt(realmJwt, token, deps.now);
+  if (authenticated.ok) return authenticated;
+  const failure = authenticated.error;
+  logRealmJwtFailure(deps.logger, "auth-middleware", failure);
+  return err(
+    match(failure)
+      .with({ kind: "unavailable" }, () => authServiceUnavailable(c))
+      .with({ kind: "rejected", error: { stage: "signature" } }, () => invalidBearerToken(c))
+      .with({ kind: "rejected", error: { stage: "claims" } }, ({ error }) => invalidBearerToken(c, unauthorizedMessageOf(error.error)))
+      .exhaustive(),
+  );
 };
 
 /** Path 3: Team token — hash and look up in store. */

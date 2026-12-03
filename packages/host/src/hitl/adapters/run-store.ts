@@ -26,10 +26,11 @@
  */
 
 import { serializeLossless } from "./lossless-json.js";
-import { isJsonObject } from "./json-object.js";
+import { isJsonObject } from "../json-object.js";
+import { DecidedAtMsSchema, approvalChannelShapes, brandedId } from "./persisted-approval.js";
 import { z } from "zod";
 import { asNonEmptyString, ok, err, PersistedFrameworkErrorSchema, safeErrorMessage, tryRunId, tryNodeId, tryDagId, fromJson } from "@fuguejs/framework";
-import type { NonEmptyString, Result, RunId } from "@fuguejs/framework";
+import type { HumanAction, NonEmptyString, Result, RunId } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
 import { internalInvariantViolated } from "../../domain/host-error.js";
 import { markTeam } from "../../domain/auth.js";
@@ -43,7 +44,7 @@ import type {
 import { custodyTtlSecOf, parseDelegationWindow, parseRecordTtlSeconds, planReauthorizedRecord } from "../../domain/delegated-custody.js";
 import { encodeCustody } from "../../domain/port/delegated-custody-store.js";
 import type { ReauthorizedRecordRefusal } from "../../domain/delegated-custody.js";
-import { match, P } from "ts-pattern";
+import { match } from "ts-pattern";
 import type { TenantId } from "../../domain/tenant.js";
 import type { HitlRedisPort, LogPort } from "../../ports.js";
 import { createRunExecutionFenceAuthority, createRunLeaseAuthority } from "../ports.js";
@@ -58,29 +59,22 @@ import type {
   RunStorePort,
   VersionedRun,
 } from "../ports.js";
-import { parseTeamsActivityId, tryRunTimestampMs } from "../types.js";
+import { tryRunTimestampMs } from "../types.js";
 import type {
   ApprovalRecord,
   CheckpointEnvelope,
-  HttpApproverRef,
   QueuedRunRecord,
   RunMetadata,
   RunRecord,
   RunTimestampMs,
-  TeamsActivityId,
-  TeamsApproverRef,
 } from "../types.js";
-import type { HumanAction } from "@fuguejs/framework";
-import { parseEntraObjectId } from "../../domain/entra-guid.js";
-import { parseEntraPrincipal, parseRealmSubject } from "../../domain/jwt-validation.js";
 import { epochMsOf } from "../../domain/duration.js";
-import type { EpochMs } from "../../domain/run-authority-contract.js";
 import { delegatedBoundOf, parseRunAccess, parseRunAuthority, serializeRunAuthority } from "../../domain/run-authority.js";
 import type { RunAuthorityWire } from "../../domain/run-authority.js";
 import type { RunAuthority } from "../../domain/run-authority-contract.js";
 import { isDeepStrictEqual } from "node:util";
 import { describeRunStatusRefusal, isTerminalRunStatus, transitionRunStatus } from "../run-status.js";
-import type { RunStatus, RunStatusRefusal, RunStatusUpdate } from "../run-status.js";
+import type { RunStatus, RunStatusRefusal, WorkerStatusUpdate } from "../run-status.js";
 import type { ReauthorizationReason } from "../../domain/capability-authority-contract.js";
 
 // ── Persisted-shape validators (parse-don't-validate across the Redis boundary) ─
@@ -100,20 +94,6 @@ import type { ReauthorizationReason } from "../../domain/capability-authority-co
 // any char outside `ID_PATTERN`) is rejected here rather than flowing in as a
 // branded `NodeId` its own regex would reject — closing the last gap between
 // "parses" and "is a valid branded id".
-
-/**
- * THE one branded-id Zod transform for persisted HITL records: parse through the
- * smart constructor, reject anything it refuses. Exported because the decision
- * store persists branded ids on the same resume path and must apply the same
- * gate — a second copy could drift into `as`-casting a corrupt id back in.
- */
-export const brandedId = <T>(parse: (s: string) => Result<T, string>): z.ZodType<T> =>
-  z.string().transform((value, context) => {
-    const parsed = parse(value);
-    if (parsed.ok) return parsed.value;
-    context.addIssue({ code: "custom", message: "value is not a valid branded id" });
-    return z.NEVER;
-  });
 
 /**
  * Which part of a stored authority refused (IN-30): a field or an invariant,
@@ -205,52 +185,9 @@ type RunCreationIntent = z.output<typeof RunCreationIntentSchema>;
 
 // ── Approvals as persisted (AD-9, FR-028) ────────────────────────────────────
 //
-// The approver, channel and decision-time parsers every persisted approval
-// value goes through: the run's approvals in the checkpoint envelope here, and
-// the decision store's one stored decision (`decision-store.ts`). Exported for
-// that one sibling, like `brandedId`, so the two cannot drift.
-
-/** A Zod transform through a domain parser: the parsed value, or an issue naming `what`. */
-const parsedBy = <T>(parse: (raw: unknown) => Result<T, unknown>, what: string): z.ZodType<T> =>
-  z.unknown().transform((raw, context) => {
-    const parsed = parse(raw);
-    if (parsed.ok) return parsed.value;
-    context.addIssue({ code: "custom", message: `${what} is invalid` });
-    return z.NEVER;
-  });
-
-/** An HTTP approver: a realm user (realm subject and Entra principal), a team, or the admin; nothing else. */
-const HttpApproverSchema: z.ZodType<HttpApproverRef> = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("realm-user"),
-    realmSub: parsedBy(parseRealmSubject, "realm subject"),
-    entra: parsedBy(parseEntraPrincipal, "Entra principal"),
-  }),
-  z.strictObject({ kind: z.literal("team"), team: z.string().transform(markTeam) }),
-  z.strictObject({ kind: z.literal("admin") }),
-]);
-
-/** A Teams approver: the clicker's Entra object id, parsed. */
-const TeamsApproverSchema: z.ZodType<TeamsApproverRef> = z.strictObject({
-  kind: z.literal("teams-user"),
-  aadObjectId: parsedBy(parseEntraObjectId, "Entra object id"),
-});
-
-const TeamsActivityIdSchema: z.ZodType<TeamsActivityId> = parsedBy(parseTeamsActivityId, "Teams activity id");
-
-/** A decision time: a non-negative integer epoch millisecond. */
-export const DecidedAtMsSchema: z.ZodType<EpochMs> = z.number().int().nonnegative().transform(epochMsOf);
-
-/**
- * The fields of each `ApprovalChannel` variant: the HTTP approvers only on
- * `http`, a Teams user only on `teams` with its activity id. Spread into a
- * strict object, so no persisted value pairs a channel with another's approver
- * or carries an activity id it should not.
- */
-export const approvalChannelShapes = {
-  http: { channel: z.literal("http"), approver: HttpApproverSchema },
-  teams: { channel: z.literal("teams"), approver: TeamsApproverSchema, teamsActivityId: TeamsActivityIdSchema },
-} as const;
+// The run's approvals in the checkpoint envelope, through the approver,
+// channel and decision-time parsers every persisted approval value goes
+// through (`persisted-approval.ts`, shared with the decision store).
 
 /** Every `HumanAction` kind, keyed by itself: the mapped type makes the list exhaustive. */
 const HUMAN_ACTION_KINDS: { readonly [K in HumanAction["kind"]]: K } = {
@@ -524,7 +461,8 @@ const readInMemoryRunVersioned = (
  * markReauthorized in memory: the Redis store's plan (planMarkReauthorized,
  * at one clock read), then its commit in one synchronous step, so nothing
  * interleaves between guard and writes: the record must still read as the
- * version's bytes (else not-current, nothing written), then the planned
+ * version's bytes (else not-current, nothing written; a record the store
+ * cannot encode is the encoder's Err, as over Redis), then the planned
  * metadata replaces the record's (its checkpoint and approvals kept) and the
  * re-established custody is committed with the TTL the Redis commit sets.
  */
@@ -545,8 +483,12 @@ const markInMemoryReauthorized = async (
   if (!planned.ok) return planned;
   if (planned.value.kind === "answered") return ok(planned.value.answer);
   const stored = runs.get(runId);
-  const storedBytes = stored === undefined ? undefined : inMemoryBytesOf(stored);
-  if (stored === undefined || storedBytes === undefined || !storedBytes.ok || storedBytes.value !== version.raw) return ok("not-current");
+  if (stored === undefined) return ok("not-current");
+  // A record the store cannot encode is a defect, an Err as the Redis store
+  // answers it, never folded into a lost race.
+  const storedBytes = inMemoryBytesOf(stored);
+  if (!storedBytes.ok) return storedBytes;
+  if (storedBytes.value !== version.raw) return ok("not-current");
   const { held } = reestablished;
   runs.set(runId, { ...stored, ...planned.value.metadata });
   custody.set(runId, { value: encodeCustody(held), expiresInSec: custodyTtlSecOf(held.sealed.binding.expiresAtMs, epochMsOf(at.value)) });
@@ -621,7 +563,7 @@ const saveInMemoryCheckpoint = async (
 const setInMemoryStatus = async (
   { runs, active, leases, now }: InMemoryRunStoreState,
   lease: RunLease,
-  status: RunStatusUpdate,
+  status: WorkerStatusUpdate,
 ): Promise<Result<void, HostError>> => {
   if (!leases.owns(lease)) return leaseLost(lease);
   const r = runs.get(lease.runId);
@@ -1206,7 +1148,7 @@ const saveRedisCheckpoint = async (
 const setRedisStatus = async (
   deps: RedisRunStoreDeps,
   lease: RunLease,
-  status: RunStatusUpdate,
+  status: WorkerStatusUpdate,
 ): Promise<Result<void, HostError>> => {
   if (lease.signal.aborted) return leaseLost(lease);
   const metaRes = await readMeta(deps, lease.runId);
@@ -1280,7 +1222,7 @@ type PlannedMark =
  * under the re-established authority, its encoding proved to read back. A
  * version read not awaiting re-authorization is not-current; a closed window
  * is window-closed; planReauthorizedRecord's other refusals (a changed run
- * deadline, INV-8, a held of another binding or run, a custody that would
+ * deadline, INV-8, a held of another run, a custody that would
  * outlive the record) are defects. Both stores commit what this plans.
  */
 const planMarkReauthorized = (
@@ -1323,7 +1265,7 @@ const commitFaultAnswer = (runId: RunId, fault: ReauthorizedRecordRefusal | Reau
     .with({ kind: "window-closed" }, (): Result<"window-closed", HostError> => ok("window-closed"))
     .with({ kind: "store-failed" }, ({ error }) => err(error))
     .with({ kind: "invariant-violated" }, ({ check }) => err(internalInvariantViolated(`the re-authorization commit refused: ${check}`, { runId })))
-    .with({ kind: P.union("deadline-changed", "custody-binding-mismatch") }, ({ kind }) =>
+    .with({ kind: "deadline-changed" }, ({ kind }) =>
       err(internalInvariantViolated(`the re-authorization commit refused: ${kind}`, { runId })),
     )
     .exhaustive();

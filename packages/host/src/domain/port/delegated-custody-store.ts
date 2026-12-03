@@ -128,12 +128,12 @@ export type CustodyRevocation = {
  */
 export const revocationOf = (tenant: TenantId, read: HeldRead, nowMs: EpochMs): Result<CustodyRevocation, "not-current"> => {
   const expiresInMs = Math.floor(read.binding.expiresAtMs - nowMs);
-  return !(Number.isFinite(expiresInMs) && expiresInMs >= 1)
-    ? err("not-current")
-    : ok({
+  return Number.isFinite(expiresInMs) && expiresInMs >= 1
+    ? ok({
         key: custodyKeyOf(tenant, read.binding.runId),
         expected: read.version.raw,
         value: encodeCustody({ kind: "revoked", reason: "refused" }),
         expiresInMs: expiresInMs as RevocationTtlMs,
-      });
+      })
+    : err("not-current");
 };

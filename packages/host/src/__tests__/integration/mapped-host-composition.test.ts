@@ -28,11 +28,11 @@ import { accessOf, originOf } from "../../domain/run-authority.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { composeRunAuthorityWiring } from "../../adapters/run-authority-wiring.js";
 import { buildCacheKey, buildCheckpointKey, buildCheckpointNodesKey, buildSpendKey } from "../../domain/cache-keys.js";
-import { parseHostConfig, type HostConfig } from "../../domain/config.js";
+import type { HostConfig } from "../../domain/config.js";
 import { freeze, type RegisteredDag } from "../../domain/registry.js";
 import { composeHitlRunService, createDagExecutor, syncRunOptions } from "../../adapters/run-composition.js";
 import { createInMemoryRedis } from "../acceptance/support/identity-fakes.js";
-import { fakeGit, fakeInfra, fakeLoader, fakeRedis, makeConfig, testLogger } from "../fixtures/host-boot-fakes.js";
+import { fakeGit, fakeInfra, fakeLoader, fakeRedis, makeConfig, parseTestHostConfig, testLogger } from "../fixtures/host-boot-fakes.js";
 import { createHost, type HostDeps } from "../../host.js";
 import { CAPABILITY_CATALOG, loadCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { booting, type HostState } from "../../domain/host-state.js";
@@ -330,23 +330,9 @@ describe.skipIf(!redisUrl)("mapped child composition — actual host factory + r
 // factory and the Redis checkpointer, including the refusal seed's lifecycle
 // across a process restart and a budget-raising redeploy.
 
-const HOST_ENV = {
-  DAGS_REPO_URL: "https://github.com/org/dags.git",
-  REDIS_URL: "redis://localhost:6379",
-  ADMIN_TOKEN: "test-admin-token-long-enough",
-  ANTHROPIC_API_KEY: "sk-ant-test-key",
-};
-
-/** The host config exactly as startup parses it; an invalid setting never gets this far. */
-const hostConfig = (env: Readonly<Record<string, string>> = {}) => {
-  const parsed = parseHostConfig({ ...HOST_ENV, ...env });
-  if (!parsed.ok) throw new Error(`host config rejected: ${JSON.stringify(parsed.error)}`);
-  return parsed.value;
-};
-
-/** The operator cap exactly as the host derives it at startup. */
+/** The operator cap exactly as the host derives it at startup (the shared test config, parsed by `parseHostConfig`). */
 const operatorCap = (env: Readonly<Record<string, string>> = {}): FanConcurrencyCap =>
-  hostConfig(env).FAN_CHILD_CONCURRENCY_MAX;
+  makeConfig(env).FAN_CHILD_CONCURRENCY_MAX;
 
 /**
  * A map fan whose children record when they start and finish and hold for a
@@ -452,7 +438,7 @@ describe("host fan cap composition — env → startup config → kernel (FR-030
     for (const max of [1, 3]) {
       const { dag, stats } = occupancyFan({ childConcurrency: 12 });
       const run = watched(inMemoryCtx());
-      const executeDag = createDagExecutor(hostConfig({ FAN_CHILD_CONCURRENCY_MAX: String(max) }));
+      const executeDag = createDagExecutor(makeConfig({ FAN_CHILD_CONCURRENCY_MAX: String(max) }));
       const admitted = admittedUnbrokered(registeredMapDag(dag, mappedTestTenant("fan-cap-executor")));
 
       // The sync bracket hands the executor the run it authorized: unbrokered, so the kernel mints nothing.
@@ -470,7 +456,7 @@ describe("host fan cap composition — env → startup config → kernel (FR-030
 
   for (const bad of ["0", "-2", "1.5", "eight", ""]) {
     it(`AS-030: FAN_CHILD_CONCURRENCY_MAX=${JSON.stringify(bad)} fails host startup with an error naming the setting`, () => {
-      const parsed = parseHostConfig({ ...HOST_ENV, FAN_CHILD_CONCURRENCY_MAX: bad });
+      const parsed = parseTestHostConfig({ FAN_CHILD_CONCURRENCY_MAX: bad });
       expect(parsed.ok).toBe(false);
       if (parsed.ok) return;
       expect(parsed.error).toMatchObject({ kind: "config-invalid" });
@@ -479,8 +465,8 @@ describe("host fan cap composition — env → startup config → kernel (FR-030
   }
 
   it("AS-031: errors and warnings name the per-fan child setting, never the run-level limits, and vice versa", async () => {
-    const fanError = parseHostConfig({ ...HOST_ENV, FAN_CHILD_CONCURRENCY_MAX: "0" });
-    const runError = parseHostConfig({ ...HOST_ENV, MAX_GLOBAL_CONCURRENCY: "0" });
+    const fanError = parseTestHostConfig({ FAN_CHILD_CONCURRENCY_MAX: "0" });
+    const runError = parseTestHostConfig({ MAX_GLOBAL_CONCURRENCY: "0" });
     if (fanError.ok || runError.ok) throw new Error("both settings must reject 0");
     expect(JSON.stringify(fanError.error)).not.toMatch(/MAX_GLOBAL_CONCURRENCY|DEFAULT_DAG_CONCURRENCY/);
     expect(JSON.stringify(runError.error)).not.toContain("FAN_CHILD_CONCURRENCY_MAX");
@@ -539,7 +525,7 @@ describe("HITL run composition — composeHitlRunService resolves DAGs through t
   const composedService = (getHostState: () => HostState) => {
     const sharedInfra = fakeInfra(createInMemoryRedis().redis);
     return composeHitlRunService(
-      { config: hostConfig(), sharedInfra, routedTenant: tenant, runAuthority: { lifecycle: UNBROKERED_OWNER }, getHostState },
+      { config: makeConfig(), sharedInfra, routedTenant: tenant, runAuthority: { lifecycle: UNBROKERED_OWNER }, getHostState },
       createInMemoryBackend(),
       { notify: async () => ok(undefined) },
     ).service;
@@ -604,21 +590,25 @@ describe("host authority composition — the run-authority wiring run compositio
     return wiring.value;
   };
 
-  /** Boot a host over `env`, then shut it down: the warnings it logged on the way up. */
-  const bootWarnings = async (env: Record<string, string>) => {
+  /** The deps every boot here shares: the boot fakes, a fresh unix socket and `tenant`, over the test config for `env`. */
+  const bootDeps = (tenant: string, env?: Record<string, string | undefined>): HostDeps => {
     const redis = fakeRedis();
-    const logger = testLogger();
-    const result = await createHost({
+    return {
       config: makeConfig(env),
       git: fakeGit(),
       loader: fakeLoader(),
       redis: redis.port,
       sharedInfra: fakeInfra(redis.redis),
-      logger,
-      tenant: mappedTestTenant("authority-warnings"),
+      logger: testLogger(),
+      tenant: mappedTestTenant(tenant),
       bind: { unix: join(tmpdir(), `fugue-composition-${crypto.randomUUID()}.sock`) },
-      identityTransports: UNREACHED_TRANSPORTS,
-    });
+    };
+  };
+
+  /** Boot a host over `env`, then shut it down: the warnings it logged on the way up. */
+  const bootWarnings = async (env: Record<string, string>) => {
+    const logger = testLogger();
+    const result = await createHost({ ...bootDeps("authority-warnings", env), logger, identityTransports: UNREACHED_TRANSPORTS });
     if (!result.ok) throw new Error(`the host refused to boot: ${result.error.kind}`);
     await result.value.shutdown();
     return logger.logs.filter(({ level }) => level === "warn").map(({ msg }) => msg);
@@ -638,20 +628,8 @@ describe("host authority composition — the run-authority wiring run compositio
   });
 
   /** Boot a host that is expected to refuse; one that boots anyway is shut down before the refusal is asserted. */
-  const refusalOfBoot = async (overrides: Partial<HostDeps> & { readonly env?: Record<string, string | undefined> }) => {
-    const redis = fakeRedis();
-    const { env, ...deps } = overrides;
-    const result = await createHost({
-      config: makeConfig(env),
-      git: fakeGit(),
-      loader: fakeLoader(),
-      redis: redis.port,
-      sharedInfra: fakeInfra(redis.redis),
-      logger: testLogger(),
-      tenant: mappedTestTenant("boot-refusal"),
-      bind: { unix: join(tmpdir(), `fugue-composition-${crypto.randomUUID()}.sock`) },
-      ...deps,
-    });
+  const refusalOfBoot = async ({ env, ...deps }: Partial<HostDeps> & { readonly env?: Record<string, string | undefined> }) => {
+    const result = await createHost({ ...bootDeps("boot-refusal", env), ...deps });
     if (result.ok) {
       await result.value.shutdown();
       throw new Error("the host booted");

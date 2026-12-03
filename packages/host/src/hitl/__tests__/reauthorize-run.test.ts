@@ -1,7 +1,8 @@
 /**
  * The HITL service's re-authorization (AD-13, FR-017, FR-027), over the
  * production pieces it composes: the Redis run store and the Redis custody
- * store on one in-memory HitlRedisPort, the run-authority lifecycle over
+ * store on one in-memory HitlRedisPort (the adapters' shared memory-redis
+ * fake, its TTLs judged by the controlled clock), the run-authority lifecycle over
  * establishDelegation / reestablishDelegation (only the Entra exchange
  * scripted), and the service itself. The executor is scripted per slice: a
  * park is the `awaiting-reauthorization` outcome it settles, which the
@@ -57,13 +58,16 @@ import type {
   VerifiedDelegationGrant,
 } from "../../domain/run-authority-contract.js";
 import type { TenantId } from "../../domain/tenant-id.js";
-import type { HitlRedisPort, LogPort, RedisExpiry } from "../../ports.js";
+import type { LogPort } from "../../ports.js";
 import { createRedisDecisionStore } from "../adapters/decision-store.js";
 import { createRedisRunStore } from "../adapters/run-store.js";
 import { createRunLeaseAuthority } from "../ports.js";
 import type { RunExecOutcome, RunExecutionRequest, RunLease } from "../ports.js";
 import { createHitlRunService } from "../service.js";
 import type { RunNotification } from "../types.js";
+import { createMemoryRedis } from "../../adapters/__tests__/fixtures/memory-redis.js";
+import { admittedOf } from "../../domain/__tests__/fixtures/admitted-run.js";
+import { unwrap } from "./fixtures/identity-generators.js";
 
 // ── One delegated run ────────────────────────────────────────────────────────
 
@@ -81,54 +85,45 @@ const HEADER = "X-Fugue-Delegated-Authorization";
 /** Sentinels: none may appear on any record, notice, audit record or log line. */
 const SENTINEL = { first: "sentinel-first-user-token", second: "sentinel-second-user-token", refresh: "sentinel-refresh" } as const;
 
-const catalog = (() => {
-  const parsed = parseCapabilityCatalog({ [PARKED.capability]: { authority: "delegated", resource: "graph" } });
-  if (!parsed.ok) throw new Error("catalog");
-  return parsed.value;
-})();
+const catalog = unwrap(parseCapabilityCatalog({ [PARKED.capability]: { authority: "delegated", resource: "graph" } }));
 
 const delegatingAccess = (() => {
-  const classified = classifyCapabilities(catalog, [{ nodeId: PARKED.nodeId, capability: PARKED.capability }]);
-  const access = classified.ok ? accessOf(classified.value) : undefined;
-  if (access?.kind !== "delegating") throw new Error("delegating access");
+  const access = accessOf(unwrap(classifyCapabilities(catalog, [{ nodeId: PARKED.nodeId, capability: PARKED.capability }])));
+  if (access.kind !== "delegating") throw new Error("a delegated capability's access is delegating");
   return access;
 })();
 
 const presented = (token: string): VerifiedDelegationGrant =>
   ({ token: redactSecret(token), claims: { principal: person.entra, client: agentEntra, expiresAtMs: epochMsOf(ESTABLISHED_AT + 30 * 86_400_000) } }) as unknown as VerifiedDelegationGrant;
 
-/** Test-only: an AdmittedRun as admitRunAuthority would build it. */
+/** The initiator's run admitted pending its delegation, as admitRunAuthority builds it, through the shared AdmittedRun producer. */
 const delegatedRun = (id: string): AdmittedRun =>
-  ({
-    runId: runId(id),
-    dagId: dagId("reauth-run-dag"),
-    ownerTeam: OWNER,
-    plan: { kind: "user-delegated-pending", agentClientId: agent, initiator: person, access: delegatingAccess, grant: presented(SENTINEL.first) },
-  }) as AdmittedRun;
+  admittedOf({ id: dagId("reauth-run-dag"), team: OWNER }, runId(id), {
+    kind: "user-delegated-pending",
+    agentClientId: agent,
+    initiator: person,
+    access: delegatingAccess,
+    grant: presented(SENTINEL.first),
+  });
 
-const leg: DelegatingEntraLeg = (() => {
-  const max = parseCustodySeconds(RUN_TTL_SEC, RUN_TTL_SEC);
-  if (!max.ok) throw new Error("custody seconds");
-  return {
+const leg: DelegatingEntraLeg = {
+  kind: "wired",
+  directory: { model: "app-registration", tenant: entraTenant, agents: new Map([[agent, agentEntra]]) },
+  delegation: {
     kind: "wired",
-    directory: { model: "app-registration", tenant: entraTenant, agents: new Map([[agent, agentEntra]]) },
-    delegation: {
-      kind: "wired",
-      maxSec: max.value,
-      scope: "access_as_user",
-      clients: new Set(),
-      keys: { active: "kr", keys: new Map([["kr", crypto.getRandomValues(new Uint8Array(32))]]) } as unknown as CustodyKeyring,
-    },
-  } as unknown as DelegatingEntraLeg;
-})();
+    maxSec: unwrap(parseCustodySeconds(RUN_TTL_SEC, RUN_TTL_SEC)),
+    scope: "access_as_user",
+    clients: new Set(),
+    keys: { active: "kr", keys: new Map([["kr", crypto.getRandomValues(new Uint8Array(32))]]) } as unknown as CustodyKeyring,
+  },
+} as unknown as DelegatingEntraLeg;
 
 /** A real checkpoint: the one-node DAG's initial envelope, as the executor seeds it. */
 const SEEDED_CHECKPOINT = (() => {
   const read = createTransformNode({ id: "read", inputSchema: z.unknown(), outputSchema: z.unknown(), transform: () => ok(null) });
   const dag = defineDag({ id: "reauth-run-dag", nodes: { read }, edges: [{ from: DAG_INPUT, to: "read" }], outputNodeId: "read" });
-  const compiled = compileDagToMachine(dag, {});
-  if (!compiled.ok) throw new Error("compile");
-  return toJson({ state: compiled.value.initialState, context: persistDagContext(compiled.value.initialContext, dag) });
+  const compiled = unwrap(compileDagToMachine(dag, {}));
+  return toJson({ state: compiled.initialState, context: persistDagContext(compiled.initialContext, dag) });
 })();
 
 /** The one controlled clock: the lifecycle, the run store and the Redis TTLs all read it. */
@@ -137,76 +132,6 @@ const clock = {
   set: (atMs: number): void => void setSystemTime(new Date(atMs)),
 };
 afterEach(() => void setSystemTime());
-
-/**
- * An in-memory HitlRedisPort over one string keyspace with TTLs read against
- * the controlled clock: each guarded write checks and writes in one step, as
- * the WATCH/MULTI transaction does.
- */
-const createMemoryRedis = () => {
-  const strings = new Map<string, { value: string; expiresAtMs: number | undefined }>();
-  const sets = new Map<string, Set<string>>();
-  const live = (key: string): string | undefined => {
-    const stored = strings.get(key);
-    if (stored === undefined) return undefined;
-    if (stored.expiresAtMs !== undefined && stored.expiresAtMs <= Date.now()) {
-      strings.delete(key);
-      return undefined;
-    }
-    return stored.value;
-  };
-  const expiryOf = (opts: { readonly expiresInSec?: number; readonly expiresInMs?: number } | undefined): number | undefined => {
-    if (opts?.expiresInMs !== undefined) return Date.now() + opts.expiresInMs;
-    return opts?.expiresInSec !== undefined ? Date.now() + opts.expiresInSec * 1000 : undefined;
-  };
-  const put = (key: string, value: string, opts?: RedisExpiry | { readonly expiresInSec?: number }): void =>
-    void strings.set(key, { value, expiresAtMs: expiryOf(opts) });
-  type Guard = { readonly key: string; readonly expectedValue: string };
-  type Write = { readonly key: string; readonly value: string; readonly opts: RedisExpiry };
-  /** Every write, or none: the guards are read and the writes made in one step. */
-  const guarded = async (guards: readonly Guard[], writes: readonly Write[]) => {
-    if (guards.some((g) => live(g.key) !== g.expectedValue)) return ok(false);
-    writes.forEach((w) => put(w.key, w.value, w.opts));
-    return ok(true);
-  };
-  const redis: HitlRedisPort = {
-    get: async (key) => ok(live(key) ?? null),
-    del: async (key, ...more) => ok([key, ...more].filter((k) => live(k) !== undefined && strings.delete(k)).length),
-    sAdd: async (key, member) => {
-      const set = sets.get(key) ?? new Set<string>();
-      const added = set.has(member) ? 0 : 1;
-      sets.set(key, set.add(member));
-      return ok(added);
-    },
-    sRem: async (key, member) => ok(sets.get(key)?.delete(member) === true ? 1 : 0),
-    sMembers: async (key) => ok([...(sets.get(key) ?? [])]),
-    setNx: async (key, value, opts) => (live(key) === undefined ? guarded([], [{ key, value, opts: { expiresInSec: opts?.expiresInSec ?? 86_400 } }]) : ok(false)),
-    compareAndDelete: async (key, expected) => ok(live(key) === expected && strings.delete(key)),
-    compareAndExpire: (key, expectedValue, expiresInSec) => guarded([{ key, expectedValue }], [{ key, value: expectedValue, opts: { expiresInSec } }]),
-    setIfValue: (guardKey, expectedValue, key, value, opts) => guarded([{ key: guardKey, expectedValue }], [{ key, value, opts }]),
-    setAllIfValues: (guards, writes) => guarded(guards, writes),
-    setNxIfPresent: async (guardKey, key, value, opts) => {
-      if (live(guardKey) === undefined) return ok("not-present" as const);
-      if (live(key) !== undefined) return ok("exists" as const);
-      put(key, value, opts);
-      return ok("created" as const);
-    },
-  };
-  return {
-    redis,
-    entries: (prefix: string) =>
-      [...strings.keys()]
-        .filter((k) => k.startsWith(prefix))
-        .flatMap((key) => {
-          const value = live(key);
-          return value === undefined ? [] : [{ key, value }];
-        }),
-    ttlSecOf: (key: string): number | undefined => {
-      const stored = live(key) === undefined ? undefined : strings.get(key);
-      return stored?.expiresAtMs === undefined ? undefined : Math.floor((stored.expiresAtMs - Date.now()) / 1000);
-    },
-  };
-};
 
 type LogLine = { readonly msg: string; readonly data: Record<string, unknown> | undefined };
 
@@ -242,7 +167,7 @@ const unitCredential = (token: string): AcquiredCredential => ({ accessToken: re
 const buildWorld = () => {
   clock.set(ESTABLISHED_AT);
   const memory = createMemoryRedis();
-  const redis = memory.redis;
+  const redis = memory.port;
   const scripted: Scripted = { outcomes: [], verify: undefined, exchange: undefined, notifyFails: false, verifyThrows: false, commitAtMs: undefined };
   const audit = capturing();
   const logger = capturing();
@@ -363,7 +288,7 @@ const buildWorld = () => {
   };
 
   const record = (id: RunId): Record<string, unknown> => {
-    const raw = memory.entries(`fugue:${tenant}:hitl:run:${id}`)[0]?.value;
+    const raw = memory.value(`fugue:${tenant}:hitl:run:${id}`);
     if (raw === undefined) throw new Error("no run record");
     const parsed: unknown = JSON.parse(raw);
     return z.record(z.string(), z.unknown()).parse(parsed);
@@ -371,7 +296,7 @@ const buildWorld = () => {
   const delegationOf = (id: RunId) =>
     z.object({ delegation: z.object({ runDeadlineMs: z.number(), custodyExpiresAtMs: z.number() }) }).parse(record(id).authority).delegation;
   const statusOf = (id: RunId): unknown => z.object({ kind: z.string() }).parse(record(id).status).kind;
-  const custodyAtRest = (id: RunId) => memory.entries(custodyKeyOf(tenant, id));
+  const custodyAtRest = (id: RunId) => [...memory.entries(custodyKeyOf(tenant, id))].map(([key, value]) => ({ key, value }));
   const reauthorizationAudits = (id: RunId) =>
     audit.lines.filter((l) => l.msg === DELEGATION_REAUTHORIZATION && l.data?.runId === id).map((l) => l.data);
 
@@ -385,7 +310,7 @@ const buildWorld = () => {
    */
   const strippedOfDelegation = async (id: RunId): Promise<void> => {
     const key = `fugue:${tenant}:hitl:run:${id}`;
-    const raw = memory.entries(key)[0]?.value;
+    const raw = memory.value(key);
     if (raw === undefined) throw new Error("no run record");
     const unbrokered = serializeRunAuthority({ kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) });
     const rewritten = JSON.stringify({ ...record(id), authority: unbrokered });
@@ -423,7 +348,7 @@ type World = ReturnType<typeof buildWorld>;
 
 /** No credential sentinel on any record, notice, audit or log line. */
 const assertNoSentinel = (world: World): void => {
-  const text = JSON.stringify([world.memory.entries(`fugue:${tenant}:hitl:`), world.notices, world.audit.lines, world.logger.lines]);
+  const text = JSON.stringify([[...world.memory.entries(`fugue:${tenant}:hitl:`)], world.notices, world.audit.lines, world.logger.lines]);
   for (const needle of Object.values(SENTINEL)) expect(text).not.toContain(needle);
 };
 
@@ -736,11 +661,11 @@ describe("reauthorizeRun (AD-13)", () => {
         kind: "node-crash",
         retriability: "non-retriable",
         nodeId: EXECUTOR_NODE_ID,
-        message: "host invariant violated: a run that brokers no agent was parked awaiting re-authorization",
+        message: "host invariant violated: a run awaiting re-authorization holds no delegated authority",
       },
     });
     expect(world.logger.lines.slice(errorsBefore)).toContainEqual({
-      msg: "hitl: a run that brokers no agent was found parked — settling it failed",
+      msg: "hitl: a run awaiting re-authorization holds no delegated authority — settling it failed",
       data: { runId: id },
     });
     expect(world.releases).toContain(id);
@@ -750,7 +675,7 @@ describe("reauthorizeRun (AD-13)", () => {
     const world = buildWorld();
     const id = await world.parked("reauth-evicted");
     const custodyBefore = world.custodyAtRest(id);
-    await world.memory.redis.del(`fugue:${tenant}:hitl:run:${id}`);
+    await world.memory.port.del(`fugue:${tenant}:hitl:run:${id}`);
     expect(await world.present(id)).toEqual(err({ kind: "run-not-awaiting-reauthorization", runId: id }));
     expect(world.custodyAtRest(id)).toEqual(custodyBefore);
   });

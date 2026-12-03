@@ -13,25 +13,27 @@
 import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
 import { createUnwiredMintPath, type MintPath } from "../unwired-mint-path.js";
-import { GRAPH, MAIL_SEND, REALM_ASSERTION } from "./fixtures/token-request.js";
+import { entraIdentityOf } from "./fixtures/capability-authority-kit.js";
+import { grantCarrying } from "./fixtures/delegation-deployment.js";
+import { liveSignal } from "./fixtures/scripted-transport.js";
+import { ADMITTED_MAIL_SEND, GRAPH, REALM_ASSERTION } from "./fixtures/token-request.js";
 import type { AgentClientId } from "../../domain/auth.js";
-import type { EntraIdentityRef, IdentityLegKey } from "../../domain/capability-authority-contract.js";
+import type { IdentityLegKey } from "../../domain/capability-authority-contract.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
-import type { NonEmptyArray, VerifiedDelegationGrant } from "../../domain/run-authority-contract.js";
+import type { NonEmptyArray } from "../../domain/run-authority-contract.js";
 
 // agentClientIdForDag mints this brand at admission; the dark path never reads it.
 const AGENT = "fugue-agent-mail" as AgentClientId;
-// The resolver and admission mint these brands; the dark path reads neither, which is the point.
-const IDENTITY = { model: "agent-id", tenant: "t", blueprint: "b", identity: "i" } as unknown as EntraIdentityRef;
-const USER = { token: redactSecret("user-token"), claims: {} } as unknown as VerifiedDelegationGrant;
-const signal = (): AbortSignal => new AbortController().signal;
+// The kit brands the identity and both admission passes build the grant; the dark path reads neither, which is the point.
+const IDENTITY = entraIdentityOf("1a2b3c4d-0000-4000-8000-000000000002", { kind: "agent-id", blueprint: "1a2b3c4d-0000-4000-8000-000000000001" });
+const USER = grantCarrying("user-token");
 
 /** Every operation of the dark path, each answered once. */
 const answersOf = async (path: MintPath): Promise<readonly unknown[]> => [
-  await path.mint.mintFederationAssertion(AGENT, MAIL_SEND, signal()),
-  await path.entra.acquireApp(IDENTITY, REALM_ASSERTION, GRAPH, signal()),
-  await path.entra.establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, signal()),
-  await path.entra.redeemDelegation(IDENTITY, REALM_ASSERTION, redactSecret("refresh"), GRAPH, signal()),
+  await path.mint.mintFederationAssertion(AGENT, ADMITTED_MAIL_SEND, liveSignal()),
+  await path.entra.acquireApp(IDENTITY, REALM_ASSERTION, GRAPH, liveSignal()),
+  await path.entra.establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, liveSignal()),
+  await path.entra.redeemDelegation(IDENTITY, REALM_ASSERTION, redactSecret("refresh"), GRAPH, liveSignal()),
   path.identityOf(AGENT),
 ];
 
@@ -70,8 +72,8 @@ describe("createUnwiredMintPath — a dark mint leg fails every operation closed
 
   it("establishDelegation and redeemDelegation are never answered with app authority (FR-010)", async () => {
     const path = createUnwiredMintPath(["ENTRA_TENANT_ID"]);
-    const established = await path.entra.establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, signal());
-    const redeemed = await path.entra.redeemDelegation(IDENTITY, REALM_ASSERTION, redactSecret("refresh"), GRAPH, signal());
+    const established = await path.entra.establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, liveSignal());
+    const redeemed = await path.entra.redeemDelegation(IDENTITY, REALM_ASSERTION, redactSecret("refresh"), GRAPH, liveSignal());
     expect(established.ok).toBe(false);
     expect(redeemed.ok).toBe(false);
   });

@@ -23,15 +23,8 @@ import type { Result } from "@fuguejs/framework";
 import { epochMsOf } from "../duration.js";
 import { parseEntraClientId, parseEntraObjectId, parseEntraTenantId } from "../entra-guid.js";
 import { issuerFor, validateEntraUserTokenClaims } from "../entra-user-token.js";
-import type {
-  ClaimRefusal,
-  DelegatedScope,
-  DelegatedTokenExpectation,
-  EntraClientId,
-  EntraObjectId,
-  EntraTenantId,
-  NonEmptyReadonlySet,
-} from "../run-authority-contract.js";
+import type { ClaimRefusal, EntraClientId, EntraObjectId, EntraTenantId } from "../run-authority-contract.js";
+import { delegatedTokenExpectation, entraClient, entraObject, entraTenant } from "./fixtures.js";
 
 const GUID = "1111abcd-2222-4333-8444-555555555555";
 
@@ -152,25 +145,15 @@ describe("each parser's brand and refusal are one pairing", () => {
 // ── The Entra user-token validator reads oid and tid through this grammar ────
 
 describe("validateEntraUserTokenClaims reads oid and tid through the GUID grammar", () => {
-  /** A fixture id, minted through its parser: no cast to an Entra brand outside entra-guid.ts. */
-  const fixture = <Id>(parsed: Result<Id, string>): Id => {
-    if (!parsed.ok) throw new Error(`fixture refused: ${parsed.error}`);
-    return parsed.value;
-  };
-
-  const TENANT = fixture(parseEntraTenantId("1111abcd-1111-4111-8111-111111111111"));
-  const AUDIENCE = fixture(parseEntraClientId("22222222-2222-4222-8222-222222222222"));
-  const CLIENT = fixture(parseEntraClientId("33333333-3333-4333-8333-333333333333"));
-  const OID = fixture(parseEntraObjectId("5555abcd-5555-4555-8555-555555555555"));
+  // Fixture ids minted through their parsers (fixtures.ts): no cast to an Entra brand outside entra-guid.ts.
+  const TENANT = entraTenant("1111abcd-1111-4111-8111-111111111111");
+  const AUDIENCE = entraClient("22222222-2222-4222-8222-222222222222");
+  const CLIENT = entraClient("33333333-3333-4333-8333-333333333333");
+  const OID = entraObject("5555abcd-5555-4555-8555-555555555555");
   const NOW_SEC = 1_800_000_000;
 
   /** A test-built expectation; production builds it only through expectationFor. */
-  const EXPECT = {
-    tenant: TENANT,
-    audience: AUDIENCE,
-    clients: new Set([CLIENT]) as unknown as NonEmptyReadonlySet<EntraClientId>,
-    scope: "access_agent" as DelegatedScope,
-  } as DelegatedTokenExpectation;
+  const EXPECT = delegatedTokenExpectation({ tenant: TENANT, audience: AUDIENCE, clients: [CLIENT], scope: "access_agent" });
 
   const claimsWith = (overrides: Readonly<Record<string, unknown>>): Record<string, unknown> => ({
     ver: "2.0",

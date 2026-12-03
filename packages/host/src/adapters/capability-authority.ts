@@ -26,8 +26,9 @@
  *   4. A gated capability no narrowed handle serves at its audience is a
  *      `policy-refusal`, audited as `capability-without-handle`, with zero
  *      egress.
- *   5. The path's access cell: `app` mints the agent's realm assertion for
- *      exactly the capability, then acquireApp under the agent's own identity;
+ *   5. The path's access cell: `app` is the federated grant (federated-grant.ts),
+ *      the agent's realm assertion for exactly the capability, then acquireApp
+ *      under the agent's own identity;
  *      `delegated` asks the run's custody cell (it holds every custody decision).
  *      One acquisition per key in flight, no internal retry (NFR-021), a failure
  *      never cached.
@@ -41,8 +42,9 @@
  * (brokerAuditPayload, FR-021). A refusal with none (not admitted, a dark leg, a
  * gate refusal with no audience or no identity) is one diagnostic warning naming
  * the run, node, requirement and reason. A port that throws across its boundary
- * is one error line naming the run, node, capability, agent client and Entra
- * identity, never the thrown value. No credential reaches a record, a log or an
+ * is one error line naming the run, node, capability, agent client, Entra
+ * identity and the thrown value's name, never its message. Every refusal
+ * reason is a closed BrokerRefusalReason. No credential reaches a record, a log or an
  * error (FR-022): the access token is revealed only into the narrowed handle's
  * closure.
  */
@@ -92,9 +94,18 @@ import type {
   UserDelegatedAuthority,
 } from "../domain/run-authority-contract.js";
 import { cacheKeyOf } from "../domain/token-cache.js";
-import { createBrokerAudit, type BrokerAudit, type FederationAuditFields, type FederationRunOrigin } from "./broker-audit.js";
+import {
+  createBrokerAudit,
+  mintFailedReasonOf,
+  type BrokerAudit,
+  type BrokerRefusalReason,
+  type FederationAuditFields,
+  type FederationRunOrigin,
+} from "./broker-audit.js";
+import { federatedGrant, NEVER_ABORTED } from "./federated-grant.js";
 import { buildGraphHandle } from "./graph-capability.js";
 import { createTokenCell, type FreshToken, type TokenAcquisition, type TokenCell } from "./token-cell.js";
+import { thrownNameOf } from "./token-endpoint-call.js";
 
 // ── The per-requirement decision (pure) ──────────────────────────────────────
 
@@ -172,14 +183,6 @@ type AcquisitionPath<M extends AuthorityMode = AuthorityMode> = {
   readonly acquire: (fields: FederationAuditFields) => Promise<Access>;
 };
 
-/**
- * The signal every acquisition is handed. An Invocation carries no signal, each
- * transport keeps its own deadline (NFR-021: one call, no retry), and a
- * single-flight acquisition is shared by every caller that joins it, so no one
- * caller may abort it for the others.
- */
-const NEVER_ABORTED: AbortSignal = new AbortController().signal;
-
 /** The hop a broken port contract is reported at: where the path's egress starts. */
 const ENTRY_HOP: { readonly [M in AuthorityMode]: Hop } = { app: "realm", delegated: "custody-store" };
 
@@ -188,12 +191,15 @@ const unreachableAt = (mode: AuthorityMode): AcquisitionFault => ({ kind: "unrea
 const PORT_THREW = "capability acquisition threw across a port boundary";
 const CLOCK_THREW = "capability token cell's clock threw";
 
-/** The cell itself throws only when its clock does, which belongs to no one run: it is logged by mode alone. */
+/**
+ * The cell itself throws only when its clock does, which belongs to no one run:
+ * it is logged by mode and the thrown value's name alone.
+ */
 const accessCell = (deps: CapabilityAuthorityDeps, mode: AuthorityMode): AccessCell =>
   createTokenCell<AuthorityMode, AcquisitionFault>({
     now: deps.now,
-    onThrow: () => {
-      deps.logger.error(CLOCK_THREW, { authority: mode });
+    onThrow: (thrown) => {
+      deps.logger.error(CLOCK_THREW, { authority: mode, cause: thrownNameOf(thrown) });
       return unreachableAt(mode);
     },
   });
@@ -201,14 +207,16 @@ const accessCell = (deps: CapabilityAuthorityDeps, mode: AuthorityMode): AccessC
 /**
  * A port that throws breaks its never-throw contract: the acquisition reports
  * it unreachable at the path's entry hop, logged with the leading run's
- * context. The thrown value is never read, so its message cannot leak (FR-022).
+ * context and the thrown value's name (TypeError, a cipher's own error class),
+ * so an operator can tell a defect from an outage. Only the name is read,
+ * never the message, so no credential a message carries can leak (FR-022).
  */
 const guarded =
   (deps: CapabilityAuthorityDeps, mode: AuthorityMode, fields: FederationAuditFields, acquisition: Acquisition): Acquisition =>
   async () => {
     try {
       return await acquisition();
-    } catch {
+    } catch (thrown) {
       deps.logger.error(PORT_THREW, {
         runId: fields.runId,
         nodeId: fields.nodeId,
@@ -216,6 +224,7 @@ const guarded =
         agentClientId: fields.agentClientId,
         entraIdentity: fields.entraIdentity,
         authority: mode,
+        cause: thrownNameOf(thrown),
       });
       return err(unreachableAt(mode));
     }
@@ -235,9 +244,9 @@ const appPath = (deps: CapabilityAuthorityDeps, cell: AccessCell): AcquisitionPa
     cell.obtain(
       cacheKeyOf({ mode: "app", identity: fields.entraIdentity, capability: fields.capability }),
       guarded(deps, "app", fields, async () => {
-        const assertion = await deps.mint.mintFederationAssertion(fields.agentClientId, fields.capability.capability, NEVER_ABORTED);
-        if (!assertion.ok) return assertion;
-        const credential = await deps.entra.acquireApp(fields.entraIdentity, assertion.value, fields.capability.audience, NEVER_ABORTED);
+        const credential = await federatedGrant(deps.mint, fields.agentClientId, fields.capability, NEVER_ABORTED, (assertion, audience, signal) =>
+          deps.entra.acquireApp(fields.entraIdentity, assertion, audience, signal),
+        );
         return credential.ok ? ok(freshOf(credential.value, "app")) : credential;
       }),
     ),
@@ -352,7 +361,10 @@ type Step = Result<Resolved | undefined, FrameworkError>;
 
 const UNAUDITED_REFUSAL = "capability authority refused a requirement it has no federation subject to audit";
 
-const warnUnaudited = (run: Run, nodeId: NodeId, scope: string, reason: string): void =>
+/** Why a refusal with no federation subject was made: an audit reason, or a name the run's access never admitted. */
+type UnauditedReason = BrokerRefusalReason | "capability-not-admitted";
+
+const warnUnaudited = (run: Run, nodeId: NodeId, scope: string, reason: UnauditedReason): void =>
   run.boot.deps.logger.warn(UNAUDITED_REFUSAL, { runId: run.runId, nodeId, scope, reason });
 
 const policyRefusal = (scope: string, agent: AgentClientId): Step => err({ kind: "policy-refusal", scope, agentClientId: agent });
@@ -381,7 +393,7 @@ const acquireHandle = async (
   const { deps, audit } = run.boot;
   const access = await path.acquire(fields);
   if (!access.ok) {
-    await audit.refusal(fields, `mint-failed:${access.error.kind}`);
+    await audit.refusal(fields, mintFailedReasonOf(access.error));
     return err(frameworkErrorOf({ kind: "acquisition-failed", capability: fields.capability.capability, fault: access.error }, run.agent));
   }
   await audit.mint(fields, access.value.acquisition);
@@ -408,7 +420,7 @@ const mintAdmitted = (run: Run, nodeId: NodeId, requirement: Capability, admitte
       return policyRefusal(scope, run.agent);
     })
     .with({ kind: "identity-dark" }, ({ fault }) => {
-      warnUnaudited(run, nodeId, scope, `mint-failed:${fault.kind}`);
+      warnUnaudited(run, nodeId, scope, mintFailedReasonOf(fault));
       return err(frameworkErrorOf({ kind: "acquisition-failed", capability: admitted.capability, fault }, run.agent));
     })
     .with({ kind: "acquire" }, ({ subject, scope: served }) =>

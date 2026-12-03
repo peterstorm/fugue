@@ -15,16 +15,9 @@ import { createCustodyCipher } from "../custody-cipher.js";
 import { custodyKeyOf, encodeCustody, establishmentOf, readCustody, revocationOf } from "../../domain/port/delegated-custody-store.js";
 import { epochMsOf } from "../../domain/duration.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
-import type { AgentClientId } from "../../domain/auth.js";
-import type {
-  CustodyBinding,
-  HeldFor,
-  HeldRead,
-  SealedFor,
-  SealedRefreshCredential,
-} from "../../domain/delegated-custody-contract.js";
-import type { CustodyKeyring, EntraObjectId, EntraTenantId, EpochMs } from "../../domain/run-authority-contract.js";
-import type { TenantId } from "../../domain/tenant-id.js";
+import type { CustodyBinding, HeldRead, SealedRefreshCredential } from "../../domain/delegated-custody-contract.js";
+import type { CustodyKeyring, EpochMs } from "../../domain/run-authority-contract.js";
+import { CUSTODY_BINDING_FIELDS, custodyBindingFrom, heldOf, tenantOf, type CustodyBindingFields } from "./fixtures/custody-binding.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -35,34 +28,6 @@ const keyringOf = (active: string, keys: ReadonlyMap<string, Uint8Array>): Custo
   ({ active, keys }) as CustodyKeyring;
 
 const singleKeyring = (): CustodyKeyring => keyringOf("k1", new Map([["k1", randomKey()]]));
-
-type BindingFields = {
-  readonly runId: string;
-  readonly agentClientId: string;
-  readonly oid: string;
-  readonly tid: string;
-  readonly expiresAtMs: number;
-};
-
-const BASE: BindingFields = {
-  runId: "run-0001",
-  agentClientId: "agent-mail",
-  oid: "00000000-0000-0000-0000-00000000a11c",
-  tid: "00000000-0000-0000-0000-0000000071d0",
-  expiresAtMs: 1_800_000_000_000,
-};
-
-/** Test-only: custodyBindingOf's shape, built from plain fields. */
-const bindingOf = (fields: BindingFields = BASE): CustodyBinding =>
-  ({
-    runId: fields.runId as RunId,
-    agentClientId: fields.agentClientId as AgentClientId,
-    entra: { oid: fields.oid as EntraObjectId, tid: fields.tid as EntraTenantId },
-    expiresAtMs: epochMsOf(fields.expiresAtMs),
-  }) as CustodyBinding;
-
-/** Test-only: transitionCustody's establish successor for an already sealed credential. */
-const heldFor = (sealed: SealedFor): HeldFor => ({ kind: "held", sealed }) as HeldFor;
 
 const SECRET = "sentinel-refresh-token-6b1f0c9e2d7a4b3c8e5f1a0d9c2b7e4f";
 
@@ -98,8 +63,8 @@ const encodingsOf = (secret: string): readonly string[] => [
   JSON.stringify(secret),
 ];
 
-const bindingFieldsArb: fc.Arbitrary<BindingFields> = fc.record({
-  runId: fc.string({ minLength: 1, maxLength: 40 }),
+const bindingFieldsArb: fc.Arbitrary<CustodyBindingFields> = fc.record({
+  run: fc.string({ minLength: 1, maxLength: 40 }),
   agentClientId: fc.string({ minLength: 1, maxLength: 40 }),
   oid: fc.uuid(),
   tid: fc.uuid(),
@@ -113,7 +78,7 @@ describe("custody cipher: seal and open", () => {
     const cipher = createCustodyCipher(singleKeyring());
     await fc.assert(
       fc.asyncProperty(fc.string({ unit: "grapheme", maxLength: 200 }), bindingFieldsArb, async (plaintext, fields) => {
-        const binding = bindingOf(fields);
+        const binding = custodyBindingFrom(fields);
         const sealed = await cipher.seal(binding, redactSecret(plaintext));
         expect(await opened(cipher, binding, sealed.credential)).toBe(plaintext);
       }),
@@ -122,7 +87,7 @@ describe("custody cipher: seal and open", () => {
   });
 
   it("seals under the active kid and carries the binding it was sealed under", async () => {
-    const binding = bindingOf();
+    const binding = custodyBindingFrom();
     const cipher = createCustodyCipher(keyringOf("k2", new Map([["k1", randomKey()], ["k2", randomKey()]])));
     const sealed = await cipher.seal(binding, redactSecret(SECRET));
     expect(sealed.credential.kid).toBe("k2");
@@ -132,7 +97,7 @@ describe("custody cipher: seal and open", () => {
 
   it("draws a fresh 96-bit iv on every seal, so equal plaintexts never share ciphertext", async () => {
     const cipher = createCustodyCipher(singleKeyring());
-    const binding = bindingOf();
+    const binding = custodyBindingFrom();
     const first = await cipher.seal(binding, redactSecret(SECRET));
     const second = await cipher.seal(binding, redactSecret(SECRET));
     expect(Buffer.from(first.credential.iv, "base64url")).toHaveLength(12);
@@ -142,7 +107,7 @@ describe("custody cipher: seal and open", () => {
 
   it("emits ciphertext and tag as unpadded base64url: plaintext bytes plus a 128-bit tag", async () => {
     const cipher = createCustodyCipher(singleKeyring());
-    const sealed = await cipher.seal(bindingOf(), redactSecret(SECRET));
+    const sealed = await cipher.seal(custodyBindingFrom(), redactSecret(SECRET));
     expect(sealed.credential.ciphertext).toMatch(/^[A-Za-z0-9_-]+$/);
     expect(sealed.credential.iv).toMatch(/^[A-Za-z0-9_-]+$/);
     expect(Buffer.from(sealed.credential.ciphertext, "base64url")).toHaveLength(Buffer.byteLength(SECRET) + 16);
@@ -150,16 +115,16 @@ describe("custody cipher: seal and open", () => {
 });
 
 describe("custody cipher: tampering is refused unopenable", () => {
-  const FIELDS = ["runId", "agentClientId", "oid", "tid", "expiresAtMs"] as const;
+  const FIELDS = ["run", "agentClientId", "oid", "tid", "expiresAtMs"] as const;
 
   for (const field of FIELDS) {
     it(`refuses a binding that differs only in ${field} (the AAD binds every field)`, async () => {
       const cipher = createCustodyCipher(singleKeyring());
-      const sealed = await cipher.seal(bindingOf(), redactSecret(SECRET));
-      const tampered: BindingFields =
-        field === "expiresAtMs" ? { ...BASE, expiresAtMs: BASE.expiresAtMs + 1 } : { ...BASE, [field]: `${BASE[field]}x` };
-      expect(await opened(cipher, bindingOf(tampered), sealed.credential)).toBe("unopenable");
-      expect(await opened(cipher, bindingOf(), sealed.credential)).toBe(SECRET);
+      const sealed = await cipher.seal(custodyBindingFrom(), redactSecret(SECRET));
+      const tampered: CustodyBindingFields =
+        field === "expiresAtMs" ? { ...CUSTODY_BINDING_FIELDS, expiresAtMs: CUSTODY_BINDING_FIELDS.expiresAtMs + 1 } : { ...CUSTODY_BINDING_FIELDS, [field]: `${CUSTODY_BINDING_FIELDS[field]}x` };
+      expect(await opened(cipher, custodyBindingFrom(tampered), sealed.credential)).toBe("unopenable");
+      expect(await opened(cipher, custodyBindingFrom(), sealed.credential)).toBe(SECRET);
     });
   }
 
@@ -168,8 +133,8 @@ describe("custody cipher: tampering is refused unopenable", () => {
     await fc.assert(
       fc.asyncProperty(bindingFieldsArb, bindingFieldsArb, async (own, other) => {
         fc.pre(JSON.stringify(own) !== JSON.stringify(other));
-        const sealed = await cipher.seal(bindingOf(own), redactSecret(SECRET));
-        expect(await opened(cipher, bindingOf(other), sealed.credential)).toBe("unopenable");
+        const sealed = await cipher.seal(custodyBindingFrom(own), redactSecret(SECRET));
+        expect(await opened(cipher, custodyBindingFrom(other), sealed.credential)).toBe("unopenable");
       }),
       { numRuns: 40 },
     );
@@ -177,15 +142,15 @@ describe("custody cipher: tampering is refused unopenable", () => {
 
   it("does not let field boundaries shift: moving a character between adjacent fields is another binding", async () => {
     const cipher = createCustodyCipher(singleKeyring());
-    const own = { ...BASE, runId: "run-a", agentClientId: "b-agent" };
-    const shifted = { ...BASE, runId: "run-a-b", agentClientId: "agent" };
-    const sealed = await cipher.seal(bindingOf(own), redactSecret(SECRET));
-    expect(await opened(cipher, bindingOf(shifted), sealed.credential)).toBe("unopenable");
+    const own = { ...CUSTODY_BINDING_FIELDS, run: "run-a", agentClientId: "b-agent" };
+    const shifted = { ...CUSTODY_BINDING_FIELDS, run: "run-a-b", agentClientId: "agent" };
+    const sealed = await cipher.seal(custodyBindingFrom(own), redactSecret(SECRET));
+    expect(await opened(cipher, custodyBindingFrom(shifted), sealed.credential)).toBe("unopenable");
   });
 
   it("refuses a ciphertext with any one byte flipped (property over the byte index)", async () => {
     const cipher = createCustodyCipher(singleKeyring());
-    const binding = bindingOf();
+    const binding = custodyBindingFrom();
     const sealed = await cipher.seal(binding, redactSecret(SECRET));
     await fc.assert(
       fc.asyncProperty(fc.nat(), async (index) => {
@@ -198,7 +163,7 @@ describe("custody cipher: tampering is refused unopenable", () => {
 
   it("refuses a truncated ciphertext, an empty one and a dropped tag", async () => {
     const cipher = createCustodyCipher(singleKeyring());
-    const binding = bindingOf();
+    const binding = custodyBindingFrom();
     const { credential } = await cipher.seal(binding, redactSecret(SECRET));
     const bytes = Buffer.from(credential.ciphertext, "base64url");
     for (const ciphertext of [bytes.subarray(1).toString("base64url"), "", bytes.subarray(0, bytes.length - 16).toString("base64url")]) {
@@ -208,7 +173,7 @@ describe("custody cipher: tampering is refused unopenable", () => {
 
   it("refuses a tampered, shortened or lengthened iv", async () => {
     const cipher = createCustodyCipher(singleKeyring());
-    const binding = bindingOf();
+    const binding = custodyBindingFrom();
     const { credential } = await cipher.seal(binding, redactSecret(SECRET));
     const ivBytes = Buffer.from(credential.iv, "base64url");
     const ivs = [
@@ -224,7 +189,7 @@ describe("custody cipher: tampering is refused unopenable", () => {
 
   it("refuses non-base64url and non-canonical encodings instead of decoding them leniently", async () => {
     const cipher = createCustodyCipher(singleKeyring());
-    const binding = bindingOf();
+    const binding = custodyBindingFrom();
     const { credential } = await cipher.seal(binding, redactSecret(SECRET));
     const bytes = Buffer.from(credential.ciphertext, "base64url");
     // 71 bytes: the last character carries 4 bits, so its lowest 2 are unused.
@@ -247,14 +212,14 @@ describe("custody cipher: tampering is refused unopenable", () => {
   it("refuses a kid the keyring does not hold, and a record relabelled with another held kid", async () => {
     const keyring = keyringOf("k1", new Map([["k1", randomKey()], ["k2", randomKey()]]));
     const cipher = createCustodyCipher(keyring);
-    const binding = bindingOf();
+    const binding = custodyBindingFrom();
     const { credential } = await cipher.seal(binding, redactSecret(SECRET));
     expect(await opened(cipher, binding, { ...credential, kid: "k9" })).toBe("unopenable");
     expect(await opened(cipher, binding, { ...credential, kid: "k2" })).toBe("unopenable");
   });
 
   it("refuses a record sealed under another deployment's keyring with the same kid", async () => {
-    const binding = bindingOf();
+    const binding = custodyBindingFrom();
     const sealed = await createCustodyCipher(singleKeyring()).seal(binding, redactSecret(SECRET));
     expect(await opened(createCustodyCipher(singleKeyring()), binding, sealed.credential)).toBe("unopenable");
   });
@@ -264,7 +229,7 @@ describe("custody cipher: kid rotation", () => {
   it("opens a record under its retired kid while the keyring keeps it, and seals new records under the new active kid", async () => {
     const k1 = randomKey();
     const k2 = randomKey();
-    const binding = bindingOf();
+    const binding = custodyBindingFrom();
     const before = await createCustodyCipher(keyringOf("k1", new Map([["k1", k1]]))).seal(binding, redactSecret(SECRET));
 
     const rotated = createCustodyCipher(keyringOf("k2", new Map([["k1", k1], ["k2", k2]])));
@@ -281,14 +246,14 @@ describe("custody cipher: kid rotation", () => {
 
 // ── The record at rest (domain/port/delegated-custody-store.ts) ──────────────
 
-const TENANT = "tenant-a" as TenantId;
+const TENANT = tenantOf("tenant-a");
 const NOW = 1_700_000_000_000;
 const at = (ms: number): EpochMs => epochMsOf(ms);
 
 /** A cipher and one credential sealed under a binding expiring `ttlMs` after NOW. */
-const sealedWorld = async (ttlMs = 3_600_000, fields: BindingFields = BASE) => {
+const sealedWorld = async (ttlMs = 3_600_000, fields: CustodyBindingFields = CUSTODY_BINDING_FIELDS) => {
   const cipher = createCustodyCipher(singleKeyring());
-  const binding = bindingOf({ ...fields, expiresAtMs: NOW + ttlMs });
+  const binding = custodyBindingFrom({ ...fields, expiresAtMs: NOW + ttlMs });
   const sealed = await cipher.seal(binding, redactSecret(SECRET));
   return { cipher, binding, sealed };
 };
@@ -308,8 +273,8 @@ describe("custody at rest: ciphertext only", () => {
     const cipher = createCustodyCipher(singleKeyring());
     await fc.assert(
       fc.asyncProperty(fc.string({ minLength: 8, maxLength: 120 }), async (secret) => {
-        const sealed = await cipher.seal(bindingOf(), redactSecret(secret));
-        const bytes = encodeCustody(heldFor(sealed));
+        const sealed = await cipher.seal(custodyBindingFrom(), redactSecret(secret));
+        const bytes = encodeCustody(heldOf(sealed));
         expect(JSON.parse(bytes)).toEqual({ kind: "held", sealed: { ...sealed.credential } });
         for (const encoding of encodingsOf(secret)) expect(bytes.includes(encoding)).toBe(false);
       }),
@@ -319,7 +284,7 @@ describe("custody at rest: ciphertext only", () => {
 
   it("stores no binding field: the binding is the AAD and the key, never a stored copy", async () => {
     const { binding, sealed } = await sealedWorld();
-    const bytes = encodeCustody(heldFor(sealed));
+    const bytes = encodeCustody(heldOf(sealed));
     for (const field of [binding.agentClientId, binding.entra.oid, binding.entra.tid, String(binding.expiresAtMs)]) {
       expect(bytes.includes(field)).toBe(false);
     }
@@ -331,11 +296,11 @@ describe("custody at rest: ciphertext only", () => {
 
   it("establishes the sealed bytes alone under the binding's run key, which read back open to the plaintext", async () => {
     const { cipher, binding, sealed } = await sealedWorld();
-    const write = establishmentOf(TENANT, heldFor(sealed), at(NOW));
+    const write = establishmentOf(TENANT, heldOf(sealed), at(NOW));
     if (!write.ok) throw new Error("expected an establishment write");
     expect(write.value).toEqual({
       key: custodyKeyOf(TENANT, binding.runId),
-      value: encodeCustody(heldFor(sealed)),
+      value: encodeCustody(heldOf(sealed)),
       expiresInSec: 3600,
     });
     for (const encoding of encodingsOf(SECRET)) expect(write.value.value.includes(encoding)).toBe(false);
@@ -347,26 +312,26 @@ describe("custody at rest: ciphertext only", () => {
 describe("custody at rest: the establishment write", () => {
   it("expires in custodyTtlSecOf whole seconds, so the record never outlives its binding", async () => {
     const { sealed } = await sealedWorld(3_600_999);
-    const write = establishmentOf(TENANT, heldFor(sealed), at(NOW));
+    const write = establishmentOf(TENANT, heldOf(sealed), at(NOW));
     expect(write.ok && write.value.expiresInSec).toBe(3600);
   });
 
   it("refuses a binding with under one second left: a defect naming the run, nothing to write", async () => {
     const { binding, sealed } = await sealedWorld(999);
-    const write = establishmentOf(TENANT, heldFor(sealed), at(NOW));
+    const write = establishmentOf(TENANT, heldOf(sealed), at(NOW));
     expect(write.ok).toBe(false);
     if (!write.ok) {
       expect(write.error.kind).toBe("internal-invariant-violated");
       expect(JSON.stringify(write.error)).toContain(binding.runId);
     }
-    expect(establishmentOf(TENANT, heldFor(sealed), at(NOW - 1)).ok).toBe(true);
+    expect(establishmentOf(TENANT, heldOf(sealed), at(NOW - 1)).ok).toBe(true);
   });
 });
 
 describe("custody at rest: the revocation write", () => {
   it("replaces the read's exact bytes with the revoked marker, expiring at the binding's expiry", async () => {
     const { binding, sealed } = await sealedWorld(10_500);
-    const raw = encodeCustody(heldFor(sealed));
+    const raw = encodeCustody(heldOf(sealed));
     const write = revocationOf(TENANT, heldReadOf(binding, raw), at(NOW + 1_000));
     // Widened to unknown: the plain 9_500 compares equal to the branded RevocationTtlMs it is at runtime.
     expect<unknown>(write).toEqual({
@@ -389,27 +354,27 @@ describe("custody at rest: the revocation write", () => {
   });
 
   it("derives the key from the read's own binding, so a read revokes only its own run", async () => {
-    const { binding, sealed } = await sealedWorld(60_000, { ...BASE, runId: "run-0002" });
-    const write = revocationOf(TENANT, heldReadOf(binding, encodeCustody(heldFor(sealed))), at(NOW));
+    const { binding, sealed } = await sealedWorld(60_000, { ...CUSTODY_BINDING_FIELDS, run: "run-0002" });
+    const write = revocationOf(TENANT, heldReadOf(binding, encodeCustody(heldOf(sealed))), at(NOW));
     expect(write.ok && write.value.key).toBe("fugue:tenant-a:authority:custody:run-0002");
   });
 
   it("answers not-current once the binding expiry has passed: the record it read cannot still be live", async () => {
     const { binding, sealed } = await sealedWorld(5_000);
-    const read = heldReadOf(binding, encodeCustody(heldFor(sealed)));
+    const read = heldReadOf(binding, encodeCustody(heldOf(sealed)));
     expect(revocationOf(TENANT, read, at(NOW + 5_000))).toEqual({ ok: false, error: "not-current" });
     expect(revocationOf(TENANT, read, at(NOW + 4_999)).ok).toBe(true);
   });
 
   it("floors a fractional remainder to whole milliseconds, so the marker never outlives the binding expiry", async () => {
     const { binding, sealed } = await sealedWorld(9_500.75);
-    const write = revocationOf(TENANT, heldReadOf(binding, encodeCustody(heldFor(sealed))), at(NOW));
+    const write = revocationOf(TENANT, heldReadOf(binding, encodeCustody(heldOf(sealed))), at(NOW));
     expect(write).toMatchObject({ ok: true, value: { expiresInMs: 9_500 } });
   });
 
   it("answers not-current with under one whole millisecond left, and expires in exactly 1 ms with one to two left", async () => {
     const { binding, sealed } = await sealedWorld(5_000);
-    const read = heldReadOf(binding, encodeCustody(heldFor(sealed)));
+    const read = heldReadOf(binding, encodeCustody(heldOf(sealed)));
     expect(revocationOf(TENANT, read, at(NOW + 4_999.5))).toEqual({ ok: false, error: "not-current" });
     expect(revocationOf(TENANT, read, at(NOW + 4_999.25))).toEqual({ ok: false, error: "not-current" });
     expect(revocationOf(TENANT, read, at(NOW + 4_999))).toMatchObject({ ok: true, value: { expiresInMs: 1 } });
@@ -418,7 +383,7 @@ describe("custody at rest: the revocation write", () => {
 
   it("expires in the whole milliseconds left, at least 1 and never past the binding expiry; under 1 ms left is not-current (property)", async () => {
     const { binding, sealed } = await sealedWorld();
-    const raw = encodeCustody(heldFor(sealed));
+    const raw = encodeCustody(heldOf(sealed));
     // Hundredths of a millisecond either side of NOW: an expiry can fall between milliseconds (a JWT NumericDate's).
     const hundredths = fc.integer({ min: -500_000, max: 500_000 }).map((n) => n / 100);
     fc.assert(
@@ -452,7 +417,7 @@ describe("custody at rest: the revocation write", () => {
     ["infinite expiry and instant both", Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY],
   ])("answers not-current for %s: a non-finite remainder is never a marker TTL", async (_, expiresAtMs, nowMs) => {
     const { binding, sealed } = await sealedWorld();
-    const read = heldReadOf({ ...binding, expiresAtMs: nonFinite(expiresAtMs) }, encodeCustody(heldFor(sealed)));
+    const read = heldReadOf({ ...binding, expiresAtMs: nonFinite(expiresAtMs) }, encodeCustody(heldOf(sealed)));
     expect(revocationOf(TENANT, read, nonFinite(nowMs))).toEqual({ ok: false, error: "not-current" });
   });
 });
@@ -460,7 +425,7 @@ describe("custody at rest: the revocation write", () => {
 describe("custody at rest: the shared read", () => {
   it("parses stored bytes back to the state encodeCustody wrote, with the version and binding of the read", async () => {
     const { binding, sealed } = await sealedWorld();
-    const raw = encodeCustody(heldFor(sealed));
+    const raw = encodeCustody(heldOf(sealed));
     expect(readCustody(binding, raw)).toEqual({
       ok: true,
       value: { kind: "held", sealed: { ...sealed.credential }, version: { runId: binding.runId, raw }, binding } as HeldRead,
@@ -474,7 +439,7 @@ describe("custody at rest: the shared read", () => {
   });
 
   it("refuses bytes that are not a sealed record or a revoked marker, naming the run and never the bytes", () => {
-    const binding = bindingOf();
+    const binding = custodyBindingFrom();
     const corrupt = [
       "not json",
       "",
@@ -512,6 +477,6 @@ describe("custody cipher: no plaintext on any surface", () => {
 
   it("refuses with the bare unopenable tag: no key, iv, ciphertext or plaintext on the error", async () => {
     const { cipher, sealed } = await sealedWorld();
-    expect(await cipher.open(bindingOf({ ...BASE, runId: "run-other" }), sealed.credential)).toEqual({ ok: false, error: "unopenable" });
+    expect(await cipher.open(custodyBindingFrom({ run: "run-other" }), sealed.credential)).toEqual({ ok: false, error: "unopenable" });
   });
 });

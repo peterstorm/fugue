@@ -36,7 +36,10 @@ export {
 } from "./state-machine/transition-ordinal.js";
 export type { TransitionOrdinal } from "./state-machine/transition-ordinal.js";
 export { createInMemoryJob } from "./queue/in-memory-job.js";
-export type { InMemoryJob, InMemoryJobOptions, InMemoryJobSeed } from "./queue/in-memory-job.js";
+export type { InMemoryJob, InMemoryJobOptions } from "./queue/in-memory-job.js";
+// How a JobLike adapter (createInMemoryJob, createFileJob) is seeded: a fresh
+// run at genesis, or `{ resumed: checkpoint }` with its required ordinal.
+export type { JobSeed, FreshJobSeed, ResumedJobSeed } from "./state-machine/job-seed.js";
 export { replayEvents, replayEventsUntil, replayEventSlice } from "./state-machine/replay.js";
 // `toJson` / `fromJson` remain public — they're the documented serialization
 // helpers for callers building custom JobLike backends. The lower-level

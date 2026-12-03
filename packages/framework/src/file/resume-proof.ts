@@ -52,11 +52,14 @@
 //
 // Transition ordinal: the checkpoint `data` carries the kernel's
 // `transitions` next to `state` and `context`. The proof splits it off before
-// the caller's `parseCheckpoint` (which decodes `{ state, context }` only),
-// refuses a present-but-invalid one, refuses one larger than the log (a
-// checkpoint is never ahead of its log), and treats an absent one as a
-// legacy checkpoint. The resumed run continues from the LOG's length, the
-// ordinal every logged dedup key is below — never the checkpoint's own.
+// the caller's `parseCheckpoint` (which decodes `{ state, context }` only) and
+// reads it with the kernel's one checkpoint-ordinal parser,
+// `parseCheckpointTransitions`: a present-but-invalid one is refused, and an
+// absent one (a legacy checkpoint written before ordinals) reads as genesis,
+// exactly as every other adapter reads it. An ordinal larger than the log is
+// refused (a checkpoint is never ahead of its log). The resumed run continues
+// from the LOG's length, the ordinal every logged dedup key is below — never
+// the checkpoint's own.
 //
 // Totality (FR-040): the strict reader validates only the record ENVELOPE
 // (schemaVersion, sequence, recordedAtMs, dedupKey charset, filename
@@ -92,6 +95,7 @@ import {
   MAX_SAFE_RECORD_DEPTH,
 } from "../state-machine/serialize.js";
 import {
+  GENESIS_TRANSITIONS,
   parseCheckpointTransitions,
   parseTransitionOrdinal,
   TRANSITIONS_FIELD,
@@ -209,6 +213,10 @@ export interface ResumeProofArgs<S, E, C> {
   readonly parseCheckpoint: (data: unknown) => Result<{ state: S; context: C }, string>;
 }
 
+/** The checkpoint envelope as diagnostics name it: `transitions` is absent
+ * only in a legacy checkpoint written before the kernel persisted ordinals. */
+const CHECKPOINT_ENVELOPE_SHAPE = "{ schemaVersion, data: { state, context, transitions? } }";
+
 interface CheckpointDecodeArgs<S, C> {
   readonly runId: RunId;
   readonly checkpointPath: string;
@@ -217,43 +225,33 @@ interface CheckpointDecodeArgs<S, C> {
 }
 
 /**
- * A decoded checkpoint: the caller-parsed state and context, and the
- * transition ordinal the checkpoint recorded — `legacy` when it was written
- * before the kernel persisted ordinals (no `transitions` field).
- */
-interface DecodedCheckpoint<S, C> {
-  readonly state: S;
-  readonly context: C;
-  readonly transitions:
-    | { readonly kind: "recorded"; readonly ordinal: TransitionOrdinal }
-    | { readonly kind: "legacy" };
-}
-
-/**
  * Split the kernel-owned ordinal off a checkpoint `data` payload: the caller's
  * `parseCheckpoint` decodes `{ state, context }` exactly as it always has,
- * and the ordinal is parsed here (absent ⇒ legacy; present ⇒ must be a
- * non-negative safe integer).
+ * and the ordinal is read by `parseCheckpointTransitions` (absent ⇒ genesis;
+ * present ⇒ must be a non-negative safe integer). A non-object payload has no
+ * ordinal to split: it goes to the caller's decoder unchanged, which refuses it.
  */
 const splitCheckpointTransitions = (
   data: unknown,
-): Result<{ readonly payload: unknown; readonly transitions: DecodedCheckpoint<unknown, unknown>["transitions"] }, string> => {
-  if (typeof data !== "object" || data === null || Array.isArray(data) || !Object.hasOwn(data, TRANSITIONS_FIELD)) {
-    return ok({ payload: data, transitions: { kind: "legacy" } });
+): Result<{ readonly payload: unknown; readonly transitions: TransitionOrdinal }, string> => {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    return ok({ payload: data, transitions: GENESIS_TRANSITIONS });
   }
-  const ordinal = parseCheckpointTransitions(data);
-  if (!ordinal.ok) return ordinal;
+  const transitions = parseCheckpointTransitions(data);
+  if (!transitions.ok) return transitions;
   const payload = Object.fromEntries(Object.entries(data).filter(([key]) => key !== TRANSITIONS_FIELD));
-  return ok({ payload, transitions: { kind: "recorded", ordinal: ordinal.value } });
+  return ok({ payload, transitions: transitions.value });
 };
 
 /** Decode one checkpoint envelope through the canonical serializer grammar and
- * the caller-owned payload parser. Gate ordering and diagnostics are part of the
- * persistence contract: raw JSON → grammar → deserialize → envelope →
+ * the caller-owned payload parser into the caller-parsed state and context and
+ * the checkpoint's transition ordinal (genesis for a legacy checkpoint written
+ * before the kernel persisted ordinals). Gate ordering and diagnostics are part
+ * of the persistence contract: raw JSON → grammar → deserialize → envelope →
  * transition ordinal → payload. */
 const decodeCheckpointData = <S, C>(
   args: CheckpointDecodeArgs<S, C>,
-): Result<DecodedCheckpoint<S, C>, FrameworkError> => {
+): Result<KernelCheckpoint<S, C>, FrameworkError> => {
   const { runId, checkpointPath, checkpointJson, parseCheckpoint } = args;
   const corruptCheckpoint = (message: string): Result<never, FrameworkError> =>
     err(frameworkError.checkpointCorrupt(runId, `${checkpointPath}: ${message}`));
@@ -283,14 +281,14 @@ const decodeCheckpointData = <S, C>(
   const envelope = envelopeResult.value;
   if (typeof envelope !== "object" || envelope === null || Array.isArray(envelope)) {
     return corruptCheckpoint(
-      "checkpoint must be a JSON object with the shape { schemaVersion, data: { state, context } }",
+      `checkpoint must be a JSON object with the shape ${CHECKPOINT_ENVELOPE_SHAPE}`,
     );
   }
   const record = envelope as Record<string, unknown>;
   for (const key of Object.keys(record)) {
     if (key !== "schemaVersion" && key !== "data") {
       return corruptCheckpoint(
-        `unknown top-level field ${JSON.stringify(key)} — the checkpoint envelope is exactly { schemaVersion, data: { state, context } }`,
+        `unknown top-level field ${JSON.stringify(key)} — the checkpoint envelope is exactly ${CHECKPOINT_ENVELOPE_SHAPE}`,
       );
     }
   }
@@ -301,7 +299,7 @@ const decodeCheckpointData = <S, C>(
   }
   if (!("data" in record)) {
     return corruptCheckpoint(
-      "missing data payload — the checkpoint envelope is { schemaVersion, data: { state, context } }",
+      `missing data payload — the checkpoint envelope is ${CHECKPOINT_ENVELOPE_SHAPE}`,
     );
   }
   const split = splitCheckpointTransitions(record.data);
@@ -443,12 +441,13 @@ const proveReplayedState = <S, E, C>(
   //     that re-derives a different event after a crash between append and
   //     checkpoint leaves an extra record, so the log may run ahead of the
   //     ordinal by more than the benign one-transition lag. A legacy
-  //     checkpoint records no ordinal and is bounded by the state proof alone.)
-  if (checkpointData.transitions.kind === "recorded" && checkpointData.transitions.ordinal > events.length) {
+  //     checkpoint records no ordinal; it reads as genesis, which no log is
+  //     behind, so it is bounded by the state proof alone.)
+  if (checkpointData.transitions > events.length) {
     return err(
       frameworkError.checkpointCorrupt(
         runId,
-        `${checkpointPath}: checkpoint records ${checkpointData.transitions.ordinal} committed transitions but the event log holds ${events.length} (run ${runId}): a checkpoint is never ahead of its log (FR-005)`,
+        `${checkpointPath}: checkpoint records ${checkpointData.transitions} committed transitions but the event log holds ${events.length} (run ${runId}): a checkpoint is never ahead of its log (FR-005)`,
       ),
     );
   }

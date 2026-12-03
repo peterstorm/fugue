@@ -44,7 +44,6 @@ import type {
   EntraAgentAuthority,
   EntraIdentityRef,
   EstablishmentFault,
-  FederatedAssertion,
   RealmAssertionMint,
   ResourceAudience,
 } from "../../domain/capability-authority-contract.js";
@@ -82,9 +81,12 @@ import type {
   VerifiedDelegationGrant,
 } from "../../domain/run-authority-contract.js";
 import type { TenantId } from "../../domain/tenant-id.js";
-import { credentialOf } from "./fixtures/capability-authority-kit.js";
-import { admittedCapabilityIn, delegationDeploymentOf, pendingPlanOf, verifiedGrantOf } from "./fixtures/delegation-deployment.js";
+import { admittedCapabilityIn, credentialOf, entraIdentityOf, unwrap } from "./fixtures/capability-authority-kit.js";
+import { custodyBindingFieldsOf, custodyBindingFrom } from "./fixtures/custody-binding.js";
+import { delegationDeploymentOf, pendingPlanOf, verifiedGrantOf } from "./fixtures/delegation-deployment.js";
 import { createMemoryRedis } from "./fixtures/memory-redis.js";
+import { collectLogs } from "./fixtures/log-capture.js";
+import { realmAssertionFor } from "./fixtures/token-request.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -98,10 +100,6 @@ const USER = { oid: "00000000-0000-4000-8000-000000000001" as EntraObjectId, tid
 const GRAPH_AUDIENCE = "https://graph.microsoft.com";
 const DYNAMICS_HOST = "org.crm4.dynamics.com";
 
-const unwrap = <T, E>(r: Result<T, E>): T => {
-  if (!r.ok) throw new Error(`expected Ok, got ${JSON.stringify(r.error)}`);
-  return r.value;
-};
 const capOf = (seconds: number): CustodySeconds => unwrap(parseCustodySeconds(seconds, RUN_TTL_SEC));
 
 /** The deployment, with custody held at most `maxSec`: its leg, catalog and brokering, each built as boot builds them. */
@@ -116,9 +114,9 @@ const deploymentOf = (maxSec: number) =>
 
 const DEPLOYMENT = deploymentOf(RUN_TTL_SEC);
 
-const SITES_READ = admittedCapabilityIn(DEPLOYMENT, "msgraph:sites.read");
-const MAIL_SEND = admittedCapabilityIn(DEPLOYMENT, "msgraph:mail.send");
-const DYNAMICS_READ = admittedCapabilityIn(DEPLOYMENT, "dynamics:accounts.read");
+const SITES_READ = admittedCapabilityIn(DEPLOYMENT.catalog, "msgraph:sites.read");
+const MAIL_SEND = admittedCapabilityIn(DEPLOYMENT.catalog, "msgraph:mail.send");
+const DYNAMICS_READ = admittedCapabilityIn(DEPLOYMENT.catalog, "dynamics:accounts.read");
 
 const INITIATOR = { realmSub: "realm-user-1" as RealmSubject, entra: USER };
 
@@ -143,7 +141,7 @@ const admittedOf = (opts: { readonly runId?: string; readonly delegated?: readon
     plan: pendingPlanOf(DEPLOYMENT, presentation(opts.delegated ?? [SITES_READ], opts.token ?? "user-token-1")),
   }) as AdmittedRun<PendingPlan>;
 
-const IDENTITY = { model: "app-registration", tenant: ENTRA_TENANT, identity: AGENT_ENTRA } as EntraIdentityRef;
+const IDENTITY = entraIdentityOf(AGENT_ENTRA, { kind: "app-registration" }, ENTRA_TENANT);
 
 // ── The world: fakes that record every call ──────────────────────────────────
 
@@ -196,7 +194,7 @@ const makeWorld = (opts: WorldOptions = {}) => {
       mints.push({ agent, capability: capability.name });
       return opts.mintFault !== undefined
         ? err(opts.mintFault)
-        : ok({ token: redactSecret(`assertion-${capability.name}`), capability } as FederatedAssertion);
+        : ok(realmAssertionFor(capability));
     },
   };
 
@@ -446,11 +444,12 @@ describe("establishDelegation: the bound authority and its custody record", () =
     const opened = await openUnder(world, binding, raw);
     expect(opened.ok && revealSecret(opened.value)).toBe("refresh-1");
     // Any other binding (another run, another user, another expiry) cannot open it.
+    const fields = custodyBindingFieldsOf(binding);
     const others: readonly CustodyBinding[] = [
-      { ...binding, runId: runIdOf("run-2") } as CustodyBinding,
-      { ...binding, entra: { ...binding.entra, oid: "00000000-0000-4000-8000-000000000002" } } as CustodyBinding,
-      { ...binding, expiresAtMs: epochMsOf(binding.expiresAtMs + 1) } as CustodyBinding,
-      { ...binding, agentClientId: "agent-b" } as CustodyBinding,
+      custodyBindingFrom({ ...fields, run: "run-2" }),
+      custodyBindingFrom({ ...fields, oid: "00000000-0000-4000-8000-000000000002" }),
+      custodyBindingFrom({ ...fields, expiresAtMs: binding.expiresAtMs + 1 }),
+      custodyBindingFrom({ ...fields, agentClientId: "agent-b" }),
     ];
     for (const other of others) expect(await openUnder(world, other, raw)).toEqual(err("unopenable"));
   });
@@ -684,5 +683,53 @@ describe("reestablishDelegation: a fresh on-behalf-of, a fresh custody window, n
     const rendered = JSON.stringify(await reestablish(world, bound, "user-token-secret-2"));
     expect(rendered).not.toContain("user-token-secret-2");
     expect(rendered).not.toContain("refresh-2");
+  });
+});
+
+// ── The two custody defects: one fault, told apart where each is detected ────
+
+describe("a custody defect is logged naming which defect it is, where it is detected", () => {
+  test("a delegating access with no delegated capability: custody-defect, logged as delegates-nothing, zero egress", async () => {
+    const world = makeWorld();
+    const { logger, logs } = collectLogs();
+    const admitted = admittedOf();
+    // Test-only: the DelegatingAccess brand rules an empty delegated map out; this forges the state it guards against.
+    const delegatesNothing = {
+      ...admitted,
+      plan: { ...admitted.plan, access: { ...admitted.plan.access, delegated: new Map() } },
+    } as unknown as AdmittedRun<PendingPlan>;
+    expect(await establishDelegation({ ...world.establishDeps, logger }, delegatesNothing, durationOfMs(WINDOW_MS))).toEqual(
+      err({ kind: "custody-defect", fault: "undeclared" }),
+    );
+    expect(logs).toEqual([
+      { level: "error", msg: "delegation-custody-defect", data: { runId: admitted.runId, defect: "delegates-nothing" } },
+    ]);
+    expect(world.mints).toHaveLength(0);
+    expectNothingWritten(world, admitted);
+  });
+
+  test("a cipher sealing under another binding: custody-defect, logged as sealed-under-another-binding", async () => {
+    const world = makeWorld({ maxSec: 3600 });
+    const { logger, logs } = collectLogs();
+    const bound = await establishedIn(world, admittedOf(), 86_400_000);
+    world.setNow(T0 + 60_000);
+    const staleBinding = custodyBindingOf(bound);
+    const missealing: CustodyCipher = { ...world.cipher, seal: (_binding, plaintext) => world.cipher.seal(staleBinding, plaintext) };
+    const result = await reestablishDelegation({ ...world.reestablishDeps, cipher: missealing, logger }, bound, grantOf("user-token-2"));
+    expect(result).toEqual(err({ kind: "custody-defect", fault: "undeclared" }));
+    expect(logs).toEqual([
+      { level: "error", msg: "delegation-custody-defect", data: { runId: bound.runId, defect: "sealed-under-another-binding" } },
+    ]);
+  });
+
+  test("every other outcome logs no custody defect", async () => {
+    const world = makeWorld();
+    const { logger, logs } = collectLogs();
+    const bound = unwrap(await establishDelegation({ ...world.establishDeps, logger }, admittedOf(), durationOfMs(WINDOW_MS)));
+    world.setNow(T0 + 1000);
+    expect((await reestablishDelegation({ ...world.reestablishDeps, logger }, bound, grantOf("user-token-2"))).ok).toBe(true);
+    const unassigned = makeWorld({ assigned: [] });
+    expect((await establishDelegation({ ...unassigned.establishDeps, logger }, admittedOf(), durationOfMs(WINDOW_MS))).ok).toBe(false);
+    expect(logs).toEqual([]);
   });
 });

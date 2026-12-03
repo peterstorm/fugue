@@ -174,6 +174,13 @@ const queueHandleFor = <S, C>(queue: AnyQueue, name: string): QueueHandle<S, C> 
   },
 });
 
+/**
+ * Test seam: the queue handle over a caller-supplied BullMQ queue, so the
+ * enqueue contract (a fresh run is written as `{ state, context }` only, so it
+ * starts at the genesis ordinal) is pinned without Redis.
+ */
+export { queueHandleFor as __queueHandleFor };
+
 const createQueueOn = <S, C>(state: BullBackendState, name: string, opts?: QueueOpts): QueueHandle<S, C> => {
   assertPositiveInteger("defaultAttempts", opts?.defaultAttempts);
   return queueHandleFor<S, C>(openQueue(state, name, opts), name);

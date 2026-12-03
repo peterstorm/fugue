@@ -24,11 +24,9 @@ import {
   type SitesReadHandle,
   type DynamicsReadHandle,
 } from "../capability-scope.js";
-import { CAPABILITY_CATALOG, admittedCapabilityOf, type CatalogScope } from "../capability-catalog.js";
-import { gateAdmitted } from "../capability-gate.js";
-import type { GatedCapability } from "../capability-authority-contract.js";
+import { CAPABILITY_CATALOG, type CatalogScope } from "../capability-catalog.js";
 import type { CapabilityResource } from "../run-authority-contract.js";
-import { parsedCatalog } from "./fixtures.js";
+import { catalogScope, gatedCapability, parsedCatalog } from "./fixtures.js";
 
 const CATALOG_KEYS = Object.keys(CAPABILITY_CATALOG) as readonly CatalogScope[];
 
@@ -65,15 +63,6 @@ const servedAt = (name: string, resource: CapabilityResource): boolean =>
 
 const DYN_HOST = "org.crm4.dynamics.com";
 
-/** A capability gated the way the mint path gates one: a catalog entry stated against `resource`, admitted, then gated. */
-const gatedAgainst = (name: string, resource: CapabilityResource, dynamicsOrgHost: string = DYN_HOST): GatedCapability => {
-  const scope = parsedCatalog({ [name]: { authority: "app", resource } }).get(name);
-  if (scope === undefined) throw new Error(`fixture: ${name} did not parse`);
-  const decision = gateAdmitted(admittedCapabilityOf(scope), new Set([name]), dynamicsOrgHost);
-  if (decision.kind !== "gated") throw new Error(`fixture: ${name} did not gate`);
-  return decision.gated;
-};
-
 describe("servingScopeOf — the narrowed handle a gated capability is served by", () => {
   it("is the parsed scope exactly when the name is a code-catalog key whose handle calls the admitted resource", () => {
     fc.assert(
@@ -82,7 +71,7 @@ describe("servingScopeOf — the narrowed handle a gated capability is served by
         fc.constantFrom<CapabilityResource>("graph", "dynamics"),
         fc.constantFrom(DYN_HOST, "graph.microsoft.com"),
         (name, resource, host) => {
-          expect(servingScopeOf(gatedAgainst(name, resource, host))).toEqual(servedAt(name, resource) ? parseScope(name) : undefined);
+          expect(servingScopeOf(gatedCapability(name, resource, host))).toEqual(servedAt(name, resource) ? parseScope(name) : undefined);
         },
       ),
     );
@@ -90,7 +79,7 @@ describe("servingScopeOf — the narrowed handle a gated capability is served by
 
   it("serves every code-catalog capability gated as the code catalog states it", () => {
     for (const name of CATALOG_KEYS) {
-      expect(servingScopeOf(gatedAgainst(name, CAPABILITY_CATALOG[name].resource))).toEqual(parseScope(name));
+      expect(servingScopeOf(gatedCapability(name, CAPABILITY_CATALOG[name].resource, DYN_HOST))).toEqual(parseScope(name));
     }
   });
 
@@ -99,17 +88,17 @@ describe("servingScopeOf — the narrowed handle a gated capability is served by
     ["msgraph:sites.read", "dynamics"],
     ["dynamics:read", "graph"],
   ] as const)("does not serve %p admitted against the %p resource: the token's audience is not the one its handle calls", (name, resource) => {
-    expect(servingScopeOf(gatedAgainst(name, resource))).toBeUndefined();
+    expect(servingScopeOf(gatedCapability(name, resource, DYN_HOST))).toBeUndefined();
   });
 
   it("does not serve msgraph:mail.send admitted against dynamics even when the org host spells Graph's audience", () => {
-    const gated = gatedAgainst("msgraph:mail.send", "dynamics", "graph.microsoft.com");
+    const gated = gatedCapability("msgraph:mail.send", "dynamics", "graph.microsoft.com");
     expect<string>(gated.audience).toBe("https://graph.microsoft.com");
     expect(servingScopeOf(gated)).toBeUndefined();
   });
 
   it("does not serve a gated key outside the code catalog (msgraph:calendar.read): no handle exists for it", () => {
-    expect(servingScopeOf(gatedAgainst("msgraph:calendar.read", "graph"))).toBeUndefined();
+    expect(servingScopeOf(gatedCapability("msgraph:calendar.read", "graph", DYN_HOST))).toBeUndefined();
   });
 });
 
@@ -120,9 +109,7 @@ describe("handleScopeOf — the narrowed handle a catalog scope can be served by
         fc.constantFrom(...NAME_POOL),
         fc.constantFrom<CapabilityResource>("graph", "dynamics"),
         (name, resource) => {
-          const scope = parsedCatalog({ [name]: { authority: "app", resource } }).get(name);
-          if (scope === undefined) throw new Error(`fixture: ${name} did not parse`);
-          expect(handleScopeOf(scope)).toEqual(servedAt(name, resource) ? parseScope(name) : undefined);
+          expect(handleScopeOf(catalogScope(name, "app", resource))).toEqual(servedAt(name, resource) ? parseScope(name) : undefined);
         },
       ),
     );
@@ -130,11 +117,8 @@ describe("handleScopeOf — the narrowed handle a catalog scope can be served by
 
   it("serves every code-catalog scope as the code catalog states it", () => {
     const catalog = parsedCatalog(CAPABILITY_CATALOG);
-    for (const name of CATALOG_KEYS) {
-      const scope = catalog.get(name);
-      if (scope === undefined) throw new Error(`fixture: ${name} did not parse`);
-      expect(handleScopeOf(scope)).toEqual(parseScope(name));
-    }
+    expect([...catalog.keys()]).toEqual([...CATALOG_KEYS]);
+    for (const [name, scope] of catalog) expect(handleScopeOf(scope)).toEqual(parseScope(name));
   });
 
   it.each([
@@ -142,15 +126,11 @@ describe("handleScopeOf — the narrowed handle a catalog scope can be served by
     ["msgraph:sites.read", "dynamics"],
     ["dynamics:read", "graph"],
   ] as const)("does not serve %p stated against the %p resource: its handle calls the other one", (name, resource) => {
-    const scope = parsedCatalog({ [name]: { authority: "app", resource } }).get(name);
-    if (scope === undefined) throw new Error(`fixture: ${name} did not parse`);
-    expect(handleScopeOf(scope)).toBeUndefined();
+    expect(handleScopeOf(catalogScope(name, "app", resource))).toBeUndefined();
   });
 
   it("does not serve a catalog key outside the code catalog (msgraph:calendar.read): no handle exists for it", () => {
-    const scope = parsedCatalog({ "msgraph:calendar.read": { authority: "app", resource: "graph" } }).get("msgraph:calendar.read");
-    if (scope === undefined) throw new Error("fixture: msgraph:calendar.read did not parse");
-    expect(handleScopeOf(scope)).toBeUndefined();
+    expect(handleScopeOf(catalogScope("msgraph:calendar.read", "app", "graph"))).toBeUndefined();
   });
 });
 

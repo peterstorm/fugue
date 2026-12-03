@@ -10,7 +10,8 @@
  *
  * Every value a delegated run carries is built through production's own door
  * (delegation-fixtures.ts): the leg from the host env, the plan and its
- * VerifiedDelegationGrant through admission's two passes.
+ * VerifiedDelegationGrant through admission's two passes. The custody store
+ * backends are the contract's (custody-store-contract.ts).
  *
  * Every fault knob is read at call time, so a row arms it between steps.
  * Everything the owner did is recorded: each custody write (put), each
@@ -19,18 +20,18 @@
 
 import { err, ok, type RunId } from "@fuguejs/framework";
 import { createCustodyCipher } from "../../adapters/custody-cipher.js";
-import { createRedisDelegatedCustodyStore } from "../../adapters/delegated-custody-store-redis.js";
 import { establishDelegation, reestablishDelegation } from "../../adapters/delegation-establishment.js";
+import { createAppRegistrationAuthority } from "../../adapters/entra-app-registration-authority.js";
+import type { EntraTokenEndpoint } from "../../adapters/entra-token-endpoint.js";
 import { createRunAuthorityLifecycle } from "../../adapters/run-authority-lifecycle.js";
+import { identityResolverOf } from "../../adapters/run-authority-wiring.js";
 import type { AgentClientId } from "../../domain/auth.js";
+import { base64url } from "../../domain/base64url.js";
+import { inspectFederatedAssertion } from "../../domain/federated-assertion.js";
 import type {
-  AcquiredCredential,
   AppAcquisitionFault,
   DelegatedGrantFault,
   EntraAgentAuthority,
-  EntraIdentityRef,
-  ExpiresInSec,
-  FederatedAssertion,
   RealmAssertionMint,
 } from "../../domain/capability-authority-contract.js";
 import type {
@@ -42,7 +43,6 @@ import type {
 } from "../../domain/delegated-custody-contract.js";
 import { epochMsOf } from "../../domain/duration.js";
 import type { HostError } from "../../domain/host-error.js";
-import { redactSecret } from "../../domain/redacted-secret.js";
 import type { RegisteredDag } from "../../domain/registry.js";
 import { delegatedBoundOf } from "../../domain/run-authority.js";
 import type {
@@ -61,43 +61,10 @@ import type {
   VerifiedDelegationGrant,
 } from "../../domain/run-authority-contract.js";
 import type { TenantId } from "../../domain/tenant-id.js";
-import { createInMemoryRedis } from "../acceptance/support/identity-fakes.js";
+import type { CustodyBackend } from "./custody-store-contract.js";
 import { createDelegatedCustodyStoreFake } from "./delegated-custody-store-fake.js";
-import { delegatingLegOf, pendingPlanOf } from "./delegation-fixtures.js";
+import { delegatingLegOf, pendingPlanOf, required } from "./delegation-fixtures.js";
 import { admittedWith, handlesThrough } from "./run-authority-fakes.js";
-
-// ── Custody store backends ───────────────────────────────────────────────────
-
-/** A custody store and a scan of every live custody record it holds, key → stored bytes. */
-export type OpenedCustody = { readonly store: DelegatedCustodyStore; readonly atRest: () => ReadonlyMap<string, string> };
-
-/** A custody store backend, opened over the clock it judges expiry by. */
-export type CustodyBackend = { readonly name: string; readonly open: (now: () => EpochMs) => OpenedCustody };
-
-/** The in-memory test fake, the store the owner rows trust. */
-export const fakeCustodyBackend = (tenant: TenantId): CustodyBackend => ({
-  name: "the custody store fake",
-  open: (now) => {
-    const fake = createDelegatedCustodyStoreFake({ tenant, now });
-    return { store: fake, atRest: fake.atRest };
-  },
-});
-
-/** The production Redis store over an in-memory HitlRedisPort (a fresh one per open by default), its TTLs on the wall clock. */
-export const inMemoryRedisCustodyBackend = (
-  tenant: TenantId,
-  options: { readonly memory?: ReturnType<typeof createInMemoryRedis>; readonly name?: string } = {},
-): CustodyBackend => ({
-  name: options.name ?? "the Redis custody store over the in-memory HitlRedisPort",
-  open: () => {
-    const memory = options.memory ?? createInMemoryRedis();
-    const custodyPrefix = `fugue:${tenant}:authority:custody:`;
-    return {
-      store: createRedisDelegatedCustodyStore(memory.redis, tenant),
-      atRest: () => new Map(memory.entries(custodyPrefix).map(({ key, value }) => [key, value] as const)),
-    };
-  },
-});
 
 // ── The delegating party ─────────────────────────────────────────────────────
 
@@ -172,30 +139,63 @@ export type CustodyFaults = {
 export const refreshSecretOf = (n: number): string => `refresh-secret-${n}`;
 
 /**
- * Transport fakes answer what the production adapters build once their wire
- * response parsed (entra-token-endpoint.ts, federated-assertion.ts,
- * run-authority-wiring.ts); a fake transport has no wire to parse, so these
- * are those builders' outputs, each spelled once, here.
+ * Every branded value the transports answer is built by its production owner,
+ * never forged: the realm's assertion by inspectFederatedAssertion over a
+ * compact JWT granting the exchange and the capability, Entra's credentials by
+ * the app-registration authority reading a 2xx token-endpoint answer
+ * (entra-token-endpoint.ts), and the agent's Entra identity by the wiring's
+ * resolver over the leg's directory. A grant, an expiry rule or a field those
+ * owners gain reaches the fakes from the same place.
  */
-const credentialOf = (token: string): AcquiredCredential =>
-  ({ accessToken: redactSecret(token), expiresInSec: 3600 as ExpiresInSec }) as AcquiredCredential;
+const segment = (value: unknown): string => base64url(new TextEncoder().encode(JSON.stringify(value)));
+
+/** The compact JWT the realm mints for `capability`: the Entra-exchange audience, and the exchange and capability grants. */
+const realmJwtFor = (capability: string): string =>
+  `${segment({ alg: "RS256" })}.${segment({ aud: "api://AzureADTokenExchange", scope: `entra-exchange ${capability}` })}.c2ln`;
 
 const realmMint = (faults: CustodyFaults): RealmAssertionMint => ({
   mintFederationAssertion: async (_agent, capability) =>
-    faults.mint === undefined ? ok({ capability, token: redactSecret("federated") } as FederatedAssertion) : err(faults.mint),
+    faults.mint === undefined ? ok(required(inspectFederatedAssertion(realmJwtFor(capability.name), capability), "realm assertion")) : err(faults.mint),
 });
 
-const entraOf = (faults: CustodyFaults, onExchange: () => void): EntraAgentAuthority => {
-  let issued = 0;
+const SILENT = { info: () => {}, warn: () => {}, error: () => {} };
+
+/** A 2xx token-endpoint answer: the access credential `token`, and the refresh credential an on-behalf-of answer carries. */
+const issued = (token: string, refresh?: string) => ({
+  status: 200,
+  json: { access_token: token, expires_in: 3600, ...(refresh === undefined ? {} : { refresh_token: refresh }) },
+});
+
+/**
+ * The app-registration authority over the leg's directory, its token endpoint
+ * answering every grant with a credential: the nth on-behalf-of's refresh
+ * credential is refreshSecretOf(n). An armed exchange fault answers in place
+ * of the endpoint, after the exchange hook ran.
+ */
+const entraOf = (leg: DelegatingEntraLeg, faults: CustodyFaults, onExchange: () => void): EntraAgentAuthority => {
+  const { directory } = leg;
+  if (directory.model !== "app-registration") throw new Error("the world's leg is an app-registration deployment");
+  let exchanges = 0;
+  const endpoint: EntraTokenEndpoint = {
+    http: {
+      post: async (_url, body) => {
+        const grant = new URLSearchParams(body).get("grant_type");
+        if (grant === "client_credentials") return issued("app-access");
+        if (grant === "refresh_token") return issued("redeemed-access");
+        return issued("delegated-access", refreshSecretOf(exchanges));
+      },
+    },
+    logger: SILENT,
+  };
+  const authority = createAppRegistrationAuthority({ directory, endpoint });
   return {
-    establishDelegation: async () => {
+    ...authority,
+    establishDelegation: async (identity, assertion, user, resource, signal) => {
       onExchange();
       if (faults.exchange !== undefined) return err(faults.exchange);
-      issued += 1;
-      return ok({ access: credentialOf("delegated-access"), refresh: redactSecret(refreshSecretOf(issued)) });
+      exchanges += 1;
+      return authority.establishDelegation(identity, assertion, user, resource, signal);
     },
-    acquireApp: async () => ok(credentialOf("never-app")),
-    redeemDelegation: async () => ok(credentialOf("never-redeemed")),
   };
 };
 
@@ -213,10 +213,10 @@ export const delegationExchangeOf = (spec: {
   /** Called as each on-behalf-of exchange is made: a row advances its clock here to make the exchange take time. */
   readonly onExchange?: () => void;
 }): Omit<ReestablishDelegationDeps, "custody"> => ({
-  identityOf: () => ok({ model: "app-registration", tenant: spec.party.entraTenant, identity: spec.party.agentEntra } as EntraIdentityRef),
+  identityOf: identityResolverOf(spec.leg.directory),
   assignedScopes: () => new Set(spec.party.requirements.map(({ capability }) => capability)),
   mint: realmMint(spec.faults),
-  entra: entraOf(spec.faults, spec.onExchange ?? (() => {})),
+  entra: entraOf(spec.leg, spec.faults, spec.onExchange ?? (() => {})),
   cipher: createCustodyCipher(spec.leg.delegation.keys),
   leg: spec.leg,
   now: spec.now,

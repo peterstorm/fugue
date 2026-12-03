@@ -44,7 +44,6 @@ import {
   readFileJobSnapshot,
   serializeFileCheckpoint,
   type CreateFileJobArgs,
-  type FileCheckpointData,
 } from "../file.js"; // the @fuguejs/framework/file barrel under test
 import { CHECKPOINT_FILE, EVENTS_DIR, PROGRESS_FILE } from "../file/layout.js";
 import { rawCheckpointJson } from "../file/journal.js";
@@ -566,7 +565,11 @@ describe("createFileJob.data — deep-frozen clone snapshot contract", () => {
 
     // And the durable checkpoint is untouched: committing the CURRENT (unmutated)
     // snapshot reproduces the seed commit bytes exactly.
-    const expectedJson = serializeFileCheckpoint({ state: seed.state, context: seed.context }).json;
+    const expectedJson = serializeFileCheckpoint({
+      state: seed.state,
+      context: seed.context,
+      transitions: GENESIS_TRANSITIONS,
+    }).json;
     await job.updateData({ ...seed, transitions: GENESIS_TRANSITIONS });
     expect(createFileJournal(dir).readCheckpoint()).toBe(rawCheckpointJson(expectedJson));
   });
@@ -830,7 +833,7 @@ describe("serializeFileCheckpoint — non-object data gate (round-14 A8)", () =>
   const rejectShape = (value: unknown): Extract<FrameworkError, { readonly kind: "cache-error" }> | null => {
     let error: unknown = null;
     try {
-      serializeFileCheckpoint(value as unknown as FileCheckpointData<unknown, unknown>);
+      serializeFileCheckpoint(value as unknown as KernelCheckpoint<unknown, unknown>);
     } catch (e) {
       error = e;
     }
@@ -867,13 +870,31 @@ describe("serializeFileCheckpoint — non-object data gate (round-14 A8)", () =>
     expect(typed.failureClass).toBe("permanent");
   });
 
-  it("still round-trips a plain-object data envelope while keeping decoded data opaque; an omitted ordinal commits as genesis", () => {
-    const commit = serializeFileCheckpoint({ state: { kind: "pending", count: 1 }, context: { value: 1 } });
+  it("still round-trips a plain-object data envelope while keeping decoded data opaque", () => {
+    const commit = serializeFileCheckpoint({
+      state: { kind: "pending", count: 1 },
+      context: { value: 1 },
+      transitions: GENESIS_TRANSITIONS,
+    });
     expect("data" in commit).toBe(false);
     expect(Object.keys(commit)).toEqual(["json"]);
     const parsed = JSON.parse(commit.json) as { schemaVersion: number; data: unknown };
     expect(parsed.schemaVersion).toBe(1);
     expect(parsed.data).toEqual({ state: { kind: "pending", count: 1 }, context: { value: 1 }, transitions: 0 });
+  });
+
+  it("refuses a checkpoint without its transition ordinal instead of committing genesis over it", () => {
+    const typed = rejectShape({ state: { kind: "pending", count: 1 }, context: { value: 1 } });
+    expect(typed).not.toBeNull();
+    if (typed === null) return;
+    expect(typed.message).toContain("exactly");
+    expect(typed.message).toContain("transitions");
+    expect(typed.failureClass).toBe("permanent");
+  });
+
+  it("requires the ordinal in the type the writer accepts", () => {
+    // @ts-expect-error the checkpoint writer requires the transition ordinal
+    expect(() => serializeFileCheckpoint({ state: "s", context: null })).toThrow();
   });
 
   it("commits a valid transition ordinal next to state and context", () => {
@@ -901,7 +922,7 @@ describe("serializeFileCheckpoint — non-object data gate (round-14 A8)", () =>
 describe("createFileJob — transition ordinal", () => {
   it("seeds from a resumed checkpoint's ordinal and persists every committed ordinal", async () => {
     const dir = tempDir();
-    const job = createFileJob<S, C>({ directory: dir, initial: { ...genesis(), transitions: T(5) } });
+    const job = createFileJob<S, C>({ directory: dir, initial: { resumed: { ...genesis(), transitions: T(5) } } });
     expect<number>(job.data.transitions).toBe(5);
 
     await job.updateData({ state: { kind: "pending", count: 1 }, context: { value: 1 }, transitions: T(6) });
@@ -913,7 +934,7 @@ describe("createFileJob — transition ordinal", () => {
     const dir = tempDir();
     const seedFailure = (() => {
       try {
-        createFileJob({ directory: dir, initial: { ...genesis(), transitions: -1 as unknown as TransitionOrdinal } });
+        createFileJob({ directory: dir, initial: { resumed: { ...genesis(), transitions: -1 as unknown as TransitionOrdinal } } });
         return null;
       } catch (error) {
         return error;
@@ -928,5 +949,48 @@ describe("createFileJob — transition ordinal", () => {
     expect(asCacheError(updateFailure, "updateData").message).toContain("transitions must be a non-negative safe integer");
     expect(job.data).toEqual(genesisCheckpoint());
     expect(createFileJournal(dir).readCheckpoint()).toBeNull();
+  });
+
+  it("refuses an updateData checkpoint without its own ordinal: the persisted ordinal is never reset to genesis", async () => {
+    const dir = tempDir();
+    const job = createFileJob<S, C>({ directory: dir, initial: { resumed: { ...genesis(), transitions: T(4) } } });
+    await job.updateData({ state: { kind: "pending", count: 1 }, context: { value: 1 }, transitions: T(5) });
+
+    const untyped = { state: { kind: "pending", count: 1 }, context: { value: 2 } } as unknown as KernelCheckpoint<S, C>;
+    const failure = await job.updateData(untyped).then(() => null, (e: unknown) => e);
+    const typed = asCacheError(failure, "updateData");
+    expect(typed.message).toContain("transitions");
+    expect(typed.failureClass).toBe("permanent");
+
+    // Neither the snapshot nor the durable checkpoint moved back to genesis.
+    expect<number>(job.data.transitions).toBe(5);
+    expect(job.data.context).toEqual({ value: 1 });
+    expect(JSON.parse(createFileJournal(dir).readCheckpoint()!).data).toEqual({
+      state: { kind: "pending", count: 1 },
+      context: { value: 1 },
+      transitions: 5,
+    });
+  });
+
+  it("refuses a resumed seed without its ordinal, and a fresh seed that carries one", () => {
+    const seedFailure = (initial: unknown): unknown => {
+      try {
+        createFileJob({ directory: tempDir(), initial: initial as CreateFileJobArgs<S, C>["initial"] });
+        return null;
+      } catch (error) {
+        return error;
+      }
+    };
+    expect(asCacheError(seedFailure({ resumed: genesis() }), "createFileJob").message).toContain(
+      "transitions must be a non-negative safe integer",
+    );
+    expect(asCacheError(seedFailure({ ...genesis(), transitions: 3 }), "createFileJob").message).toContain("resumed");
+  });
+
+  it("makes the resume obligation visible in the seed type", () => {
+    const checkpoint = genesisCheckpoint();
+    // @ts-expect-error a resumed checkpoint is seeded as { resumed }, never as a fresh { state, context }
+    const wrong: CreateFileJobArgs<S, C> = { directory: tempDir(), initial: checkpoint };
+    expect<unknown>(wrong.initial).toBe(checkpoint);
   });
 });

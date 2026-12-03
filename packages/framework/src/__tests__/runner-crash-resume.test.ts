@@ -167,7 +167,7 @@ const scriptOpts = { errorEventOf: (c: { message: string }): ScriptE => ({ type:
  * checkpoint it commits, and can crash once after a given append.
  */
 const recordingJob = (seed: KernelCheckpoint<ScriptS, ScriptC>, crashAfterAppend?: number) => {
-  const inner = createInMemoryJob<ScriptS, ScriptC>(seed);
+  const inner = createInMemoryJob<ScriptS, ScriptC>({ resumed: seed });
   const keys: string[] = [];
   const checkpoints: KernelCheckpoint<ScriptS, ScriptC>[] = [seed];
   let appends = 0;

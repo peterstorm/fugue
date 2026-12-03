@@ -33,6 +33,7 @@ import {
   openDelegationWindow,
   parseCustodySeconds,
   parseDelegationWindow,
+  parseReestablished,
   renewedAuthority,
   transitionCustody,
 } from "../../../domain/delegated-custody.js";
@@ -40,7 +41,7 @@ import { durationOfSeconds } from "../../../domain/duration.js";
 import { redactSecret } from "../../../domain/redacted-secret.js";
 import { createCustodyCipher } from "../../../adapters/custody-cipher.js";
 import { accessOf, serializeRunAuthority, unbrokeredAccessOf } from "../../../domain/run-authority.js";
-import type { RunStatusUpdate } from "../../run-status.js";
+import type { RunStatusUpdate, WorkerStatusUpdate } from "../../run-status.js";
 import {
   createInMemoryRunLeaseAuthority,
   createInMemoryRunStore,
@@ -217,14 +218,16 @@ describe("RunTimestampMs", () => {
 });
 
 // LC-2's machine itself is proven in hitl/__tests__/run-status.property.test.ts;
-// these rows prove both run stores route every status write through it and
-// persist its two re-authorization states.
+// these rows prove both run stores route every worker status write through it
+// and persist its two re-authorization states. A worker parks a run awaiting
+// re-authorization; only markReauthorized (the fenced commit below) marks it
+// reauthorized, and the worker then resumes it.
 const AWAITING = {
   kind: "awaiting-reauthorization",
   nodeId: "read-sites" as NodeId,
   capability: "msgraph:sites.read",
   reason: "custody-expired",
-} as const satisfies RunStatusUpdate;
+} as const satisfies WorkerStatusUpdate;
 const REAUTHORIZED = { kind: "reauthorized", nodeId: "read-sites" as NodeId } as const satisfies RunStatusUpdate;
 
 /**
@@ -259,7 +262,7 @@ describe("LC-2 re-authorization states — both run stores", () => {
   ];
 
   for (const { name, open } of stores) {
-    it(`${name}: a running run parks awaiting-reauthorization{node, capability, reason}, is marked reauthorized, resumes running`, async () => {
+    it(`${name}: a running run parks awaiting-reauthorization{node, capability, reason}, still an active run`, async () => {
       const { store, lease } = await open();
       expect(await store.setStatus(lease, { kind: "running" })).toEqual(ok(undefined));
       expect(await store.setStatus(lease, AWAITING)).toEqual(ok(undefined));
@@ -267,13 +270,6 @@ describe("LC-2 re-authorization states — both run stores", () => {
       expect(parked.ok && parked.value?.status).toEqual(AWAITING);
       expect(parked.ok && parked.value?.updatedAtMs).toBe(timestamp(200));
       expect(await store.countActiveRuns()).toEqual(ok(1));
-
-      expect(await store.setStatus(lease, REAUTHORIZED)).toEqual(ok(undefined));
-      const reauthorized = await store.get("run-1" as RunId);
-      expect(reauthorized.ok && reauthorized.value?.status).toEqual(REAUTHORIZED);
-      expect(await store.countActiveRuns()).toEqual(ok(1));
-
-      expect(await store.setStatus(lease, { kind: "running" })).toEqual(ok(undefined));
     });
 
     it(`${name}: a parked run fails from awaiting-reauthorization and leaves the active index`, async () => {
@@ -287,10 +283,10 @@ describe("LC-2 re-authorization states — both run stores", () => {
 
     it(`${name}: an undeclared LC-2 write is refused internal-invariant-violated naming both kinds, the status unchanged`, async () => {
       const { store, lease } = await open();
-      const refused = await store.setStatus(lease, REAUTHORIZED); // queued → reauthorized
+      const refused = await store.setStatus(lease, AWAITING); // queued → awaiting-reauthorization
       expect(refused).toEqual(err({
         kind: "internal-invariant-violated",
-        message: "invalid run 'run-1' lifecycle update: cannot transition 'queued' run directly to 'reauthorized'",
+        message: "invalid run 'run-1' lifecycle update: cannot transition 'queued' run directly to 'awaiting-reauthorization'",
         context: {},
       }));
       await store.setStatus(lease, { kind: "running" });
@@ -301,6 +297,12 @@ describe("LC-2 re-authorization states — both run stores", () => {
       expect(metadata.ok && metadata.value?.status).toEqual(AWAITING);
     });
   }
+
+  it("LC-2: no worker update names reauthorized: setStatus's type excludes it, so only markReauthorized writes it", () => {
+    type WorkerReauthorized = Extract<Parameters<RunStorePort["setStatus"]>[1], { readonly kind: "reauthorized" }>;
+    const excluded: [WorkerReauthorized] extends [never] ? true : false = true;
+    expect(excluded).toBe(true);
+  });
 
   it("RedisRunStore: a persisted awaiting-reauthorization status with an unknown reason or no node, or a reauthorized one with an invalid node, is corrupt", async () => {
     for (const status of [
@@ -408,6 +410,51 @@ describe("RedisRunStore — the persisted run authority (FR-020, IN-30, IN-40)",
   });
 });
 
+// The store proves every record it writes reads back, through its own reader,
+// as exactly the record written (encodeReadable): a record its reader would
+// refuse or alter is an internal-invariant-violated Err, and nothing is written.
+describe("RedisRunStore — a record its own reader would refuse or alter is never written", () => {
+  const RUN_KEY = "fugue:tenant-a:hitl:run:run-1";
+  const CKPT_KEY = "fugue:tenant-a:hitl:ckpt:run-1";
+  const notReadBack = (subject: string): Result<never, HostError> =>
+    err({ kind: "internal-invariant-violated", message: `${subject} does not read back as written`, context: {} });
+
+  it("create refuses a run carrying a field the reader strips: no run, checkpoint or active-index key written", async () => {
+    const { redis, kv, sets } = setBackedRedis();
+    const smuggled = { ...record(), smuggled: "the reader drops this" };
+
+    expect(await createRedisRunStore(redis, TENANT, { ttlSec: 3600 }).create(smuggled)).toEqual(notReadBack("run metadata"));
+    expect([...kv.keys()]).toEqual([]);
+    expect(sets.get("fugue:tenant-a:hitl:active")?.size ?? 0).toBe(0);
+  });
+
+  it("setStatus refuses a status the reader rejects (a gate node id outside the id alphabet): the record at rest unchanged", async () => {
+    const { redis, kv } = setBackedRedis();
+    const store = createRedisRunStore(redis, TENANT, { ttlSec: 3600 });
+    unwrap(await store.create(record()));
+    const lease = await acquireLease(redis, "run-1" as RunId);
+    unwrap(await store.setStatus(lease, { kind: "running" }));
+    const before = kv.get(RUN_KEY);
+
+    const suspended = { kind: "suspended", nodeId: "not a node id" as NodeId, prompt: nonEmptyString("Approve?") } as const;
+    expect(await store.setStatus(lease, suspended)).toEqual(notReadBack("run metadata"));
+    expect(kv.get(RUN_KEY)).toBe(before);
+  });
+
+  it("saveCheckpoint refuses an approval the reader rejects (a gate node id outside the id alphabet): the checkpoint at rest unchanged", async () => {
+    const { redis, kv } = setBackedRedis();
+    const store = createRedisRunStore(redis, TENANT, { ttlSec: 3600 });
+    unwrap(await store.create(record()));
+    const lease = await acquireLease(redis, "run-1" as RunId);
+    const fence = unwrap(await store.beginExecution(lease, 30_000));
+    const before = kv.get(CKPT_KEY);
+
+    const corrupt: ApprovalRecord = { ...HTTP_APPROVAL, nodeId: "not a node id" as NodeId };
+    expect(await store.saveCheckpoint(lease, fence, { checkpoint: "{}", approvals: [corrupt] })).toEqual(notReadBack("checkpoint envelope"));
+    expect(kv.get(CKPT_KEY)).toBe(before);
+  });
+});
+
 // AD-13, INV-7, INV-8, IN-12, IN-23: getRunVersioned reads the bytes the fenced
 // commit is guarded on; markReauthorized parses them, reads the clock once,
 // plans the reauthorized record and hands it with the custody to the one
@@ -450,10 +497,41 @@ describe("RedisRunStore — getRunVersioned and markReauthorized: the run store'
     return { bound: renewed, held: held.value } as Reestablished;
   };
 
-  /** A delegated run parked awaiting re-authorization in the Redis run store, under a settable clock that counts its reads. */
-  const parkedRun = async (status: RunStatusUpdate = AWAITING) => {
+  /** A run store opened over a clock, and how its worker acquires a run's lease. */
+  type OpenedStore<S extends RunStorePort> = { readonly store: S; readonly leaseOf: (runId: RunId) => Promise<RunLease> };
+
+  /**
+   * The one definition of a parked run both stores' rows share: a delegated
+   * run created in the store `open` returns, leased by its worker, moved to
+   * running and then to `status` (awaiting re-authorization by default), under
+   * a settable clock that counts its reads.
+   */
+  const parkedIn = async <S extends RunStorePort>(open: (now: () => number) => OpenedStore<S>, status: WorkerStatusUpdate) => {
     let now = ESTABLISHED_AT;
     let clockReads = 0;
+    const { store, leaseOf } = open(() => { clockReads += 1; return now; });
+    const authority = delegatedAuthority();
+    const bound = { runId: "run-1" as RunId, authority } as BoundAuthority<UserDelegatedAuthority>;
+    unwrap(await store.create(record({ authority })));
+    const lease = await leaseOf("run-1" as RunId);
+    unwrap(await store.setStatus(lease, { kind: "running" }));
+    if (status.kind !== "running") unwrap(await store.setStatus(lease, status));
+    return {
+      store,
+      bound,
+      lease,
+      moveTo: (ms: number) => { now = ms; },
+      clockReads: () => clockReads,
+      versioned: async () => {
+        const read = unwrap(await store.getRunVersioned("run-1" as RunId));
+        if (read === undefined) throw new Error("record missing");
+        return read;
+      },
+    };
+  };
+
+  /** The parked run in the Redis run store, recording each commit's keys and reading its record at rest. */
+  const parkedRun = async (status: WorkerStatusUpdate = AWAITING) => {
     const redis = fakeRedis();
     const commits: (readonly string[])[] = [];
     const port: HitlRedisPort = {
@@ -463,27 +541,11 @@ describe("RedisRunStore — getRunVersioned and markReauthorized: the run store'
         return redis.setAllIfValues(guards, writes);
       },
     };
-    const store = createRedisRunStore(port, TENANT, { ttlSec: RECORD_TTL_SEC, now: () => { clockReads += 1; return now; } });
-    const authority = delegatedAuthority();
-    const bound = { runId: "run-1" as RunId, authority } as BoundAuthority<UserDelegatedAuthority>;
-    unwrap(await store.create(record({ authority })));
-    const lease = await acquireLease(port, "run-1" as RunId);
-    unwrap(await store.setStatus(lease, { kind: "running" }));
-    if (status.kind !== "running") unwrap(await store.setStatus(lease, status));
-    return {
-      redis,
-      store,
-      bound,
-      commits,
-      moveTo: (ms: number) => { now = ms; },
-      clockReads: () => clockReads,
-      versioned: async () => {
-        const read = unwrap(await store.getRunVersioned("run-1" as RunId));
-        if (read === undefined) throw new Error("record missing");
-        return read;
-      },
-      atRest: async () => unwrap(await redis.get(runKeyOf("run-1"))),
-    };
+    const run = await parkedIn((now) => ({
+      store: createRedisRunStore(port, TENANT, { ttlSec: RECORD_TTL_SEC, now }),
+      leaseOf: (runId) => acquireLease(port, runId),
+    }), status);
+    return { ...run, redis, commits, atRest: async () => unwrap(await redis.get(runKeyOf("run-1"))) };
   };
 
   it("getRunVersioned answers the parsed record and the exact bytes at rest it was parsed from; an absent run is undefined", async () => {
@@ -529,7 +591,7 @@ describe("RedisRunStore — getRunVersioned and markReauthorized: the run store'
     expect(unwrap(await run.redis.get(custodyKeyOfRun("run-1")))).toBeNull();
   });
 
-  it.each<[string, RunStatusUpdate]>([
+  it.each<[string, WorkerStatusUpdate]>([
     ["running", { kind: "running" }],
     ["suspended at its gate", { kind: "suspended", nodeId: "review" as NodeId, prompt: nonEmptyString("Approve?") }],
   ])("a version read of a run %s is not-current, an Ok answer, before any write", async (_label, status) => {
@@ -559,16 +621,15 @@ describe("RedisRunStore — getRunVersioned and markReauthorized: the run store'
     expect(run.commits).toEqual([]);
   });
 
-  it("custody sealed under another binding than the re-established authority's is refused as a defect before any write", async () => {
+  it("custody sealed under another binding than the re-established authority's never reaches the store: parseReestablished, the brand's one builder, refuses it", async () => {
+    // The Reestablished brand proves the binding (one owner, parseReestablished),
+    // so markReauthorized does not re-check it: the mismatch is refused where it is parsed.
     const run = await parkedRun();
-    const { version } = await run.versioned();
     const reestablished = await reestablishedAt(run.bound, ESTABLISHED_AT + 60_000);
     const stale = await reestablishedAt(run.bound, ESTABLISHED_AT + 30_000);
-    const mismatched = { ...reestablished, held: stale.held } as Reestablished;
 
-    const answered = await run.store.markReauthorized(version, mismatched);
-
-    expect(answered.ok ? undefined : answered.error.kind).toBe("internal-invariant-violated");
+    expect(parseReestablished(reestablished.bound, stale.held)).toEqual(err({ kind: "custody-binding-mismatch" }));
+    expect(parseReestablished(reestablished.bound, reestablished.held).ok).toBe(true);
     expect(run.commits).toEqual([]);
   });
 
@@ -597,28 +658,49 @@ describe("RedisRunStore — getRunVersioned and markReauthorized: the run store'
     expect(run.commits).toEqual([]);
   });
 
-  /** The same delegated run parked in the in-memory run store, under a settable clock. */
-  const parkedInMemory = async (status: RunStatusUpdate = AWAITING) => {
-    let now = ESTABLISHED_AT;
+  /** The same parked run in the in-memory run store. */
+  const parkedInMemory = (status: WorkerStatusUpdate = AWAITING) =>
+    parkedIn((now) => {
+      const leases = createInMemoryRunLeaseAuthority();
+      return { store: createInMemoryRunStore(leases, now), leaseOf: async (runId) => leases.acquire(runId, "worker") };
+    }, status);
+
+  it.each([
+    ["RedisRunStore", () => parkedRun()],
+    ["InMemoryRunStore", () => parkedInMemory()],
+  ])("LC-2 / %s: a run markReauthorized marked is reauthorized, and its worker resumes it running", async (_name, park) => {
+    const run = await park();
+    const { version } = await run.versioned();
+    run.moveTo(ESTABLISHED_AT + 60_000);
+    expect(await run.store.markReauthorized(version, await reestablishedAt(run.bound, ESTABLISHED_AT + 60_000))).toEqual(ok("marked"));
+    expect(unwrap(await run.store.get("run-1" as RunId))?.status).toEqual(REAUTHORIZED);
+
+    expect(await run.store.setStatus(run.lease, { kind: "running" })).toEqual(ok(undefined));
+    expect(unwrap(await run.store.getMetadata("run-1" as RunId))?.status).toEqual({ kind: "running" });
+  });
+
+  it("the in-memory run store: a stored record it cannot encode is its encoder's Err, as over Redis, never not-current; nothing written", async () => {
+    // The version is read from a sibling store holding the same parked run;
+    // this store's record carries an input no encoding can hold (a bigint).
+    const sibling = await parkedInMemory();
+    const { version } = await sibling.versioned();
     const leases = createInMemoryRunLeaseAuthority();
-    const store = createInMemoryRunStore(leases, () => now);
-    const authority = delegatedAuthority();
-    const bound = { runId: "run-1" as RunId, authority } as BoundAuthority<UserDelegatedAuthority>;
-    unwrap(await store.create(record({ authority })));
+    const store = createInMemoryRunStore(leases, () => ESTABLISHED_AT);
+    unwrap(await store.create(record({ authority: sibling.bound.authority, input: { unencodable: 1n } })));
     const lease = leases.acquire("run-1" as RunId, "worker");
     unwrap(await store.setStatus(lease, { kind: "running" }));
-    if (status.kind !== "running") unwrap(await store.setStatus(lease, status));
-    return {
-      store,
-      bound,
-      moveTo: (ms: number) => { now = ms; },
-      versioned: async () => {
-        const read = unwrap(await store.getRunVersioned("run-1" as RunId));
-        if (read === undefined) throw new Error("record missing");
-        return read;
-      },
-    };
-  };
+    unwrap(await store.setStatus(lease, AWAITING));
+
+    const answered = await store.markReauthorized(version, await reestablishedAt(sibling.bound, ESTABLISHED_AT + 60_000));
+
+    expect(answered.ok ? undefined : answered.error).toEqual({
+      kind: "internal-invariant-violated",
+      message: expect.stringContaining("run metadata is not losslessly serializable"),
+      context: {},
+    });
+    expect(unwrap(await store.getMetadata("run-1" as RunId))?.status).toEqual(AWAITING);
+    expect(store._custody.size).toBe(0);
+  });
 
   it("the in-memory run store honours the same commit: the record marked reauthorized under the re-established authority, its deadline kept, and its custody committed with it", async () => {
     const run = await parkedInMemory();
@@ -652,7 +734,7 @@ describe("RedisRunStore — getRunVersioned and markReauthorized: the run store'
     expect(run.store._custody.get("run-1")?.value).toBe(encodeCustody(first.held));
   });
 
-  it.each<[string, RunStatusUpdate]>([
+  it.each<[string, WorkerStatusUpdate]>([
     ["running", { kind: "running" }],
     ["suspended at its gate", { kind: "suspended", nodeId: "review" as NodeId, prompt: nonEmptyString("Approve?") }],
   ])("the in-memory run store: a version read of a run %s is not-current, nothing written", async (_label, status) => {

@@ -14,6 +14,8 @@
  *                        AADSTS 700213               federation-rejected{subject}
  *                        AADSTS 70021                federation-rejected{unknown}
  *   entra, on-behalf-of  AADSTS 65001, 82014         unconfigured{delegated-permission-consent, rejected} (D8 b)
+ *   entra, on-behalf-of  invalid_client,             federation-rejected{unknown}, the first AADSTS
+ *   or refresh           unauthorized_client         code riding along: client_credentials' Entra row
  *   entra, on-behalf-of  invalid_grant,              reauthorization-required{refused} (D8 d)
  *   or refresh           interaction_required,
  *                        consent_required
@@ -39,6 +41,7 @@ import type {
   DelegatedGrantFault,
   FederationRejectionReason,
   Hop,
+  OAuthErrorCode,
   TokenEndpointErrorResponse,
   TokenEndpointFailure,
   TokenEndpointGrant,
@@ -113,6 +116,15 @@ const classifyApp = (response: AppResponse): AppAcquisitionFault => {
   return federationRejectionOf(codes) ?? unknownFederationRejection(codes);
 };
 
+/**
+ * Entra refusing the client itself: its client_assertion (invalid_client, e.g.
+ * AADSTS 7000215) or its right to the grant (unauthorized_client, e.g. AADSTS
+ * 700016). The assertion and the identity are the ones client_credentials
+ * presents, so a delegated grant answers as client_credentials' Entra row
+ * does: no re-authorization by the user can fix either.
+ */
+const CLIENT_FAULT_ERRORS: ReadonlySet<OAuthErrorCode> = new Set(["invalid_client", "unauthorized_client"]);
+
 const classifyDelegated = (response: DelegatedResponse): DelegatedGrantFault => {
   const settled = transientRows(response.hop, response.failure);
   if (settled.kind === "unreachable") return settled;
@@ -122,6 +134,7 @@ const classifyDelegated = (response: DelegatedResponse): DelegatedGrantFault => 
   if (response.grant === "on-behalf-of" && codes.some((c) => CONSENT_CODES.has(c))) {
     return { kind: "unconfigured", why: "rejected", keys: ["delegated-permission-consent"] };
   }
+  if (settled.error !== undefined && CLIENT_FAULT_ERRORS.has(settled.error)) return unknownFederationRejection(codes);
   // The error-string rows (invalid_grant, interaction_required, consent_required) and IN-2's default
   // answer alike: every other settled answer is Entra refusing the delegated grant.
   return { kind: "reauthorization-required", reason: "refused" };

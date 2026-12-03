@@ -10,9 +10,10 @@
  *   leak into, filled only from the capturing sinks and transports.
  * - `assertNoCredentialMaterial` renders every captured value with
  *   `JSON.stringify`, `String()` and `Bun.inspect`, and fails on any sentinel or
- *   ledger value, its base64, base64url or hex encoding, or any JWT segment of
- *   16+ characters. A failure names the surface, the rendering, the credential
- *   kind and the form, never the credential itself.
+ *   ledger value, its base64, base64url or hex encoding (base64 and base64url
+ *   also embedded in a larger payload at any byte alignment), or any JWT
+ *   segment of 16+ characters. A failure names the surface, the rendering, the
+ *   credential kind and the form, never the credential itself.
  * - `assertCustodyCiphertextOnly`: every custody record at rest is a sealed
  *   refresh credential (or a revoked marker with no sealed bytes), carries no
  *   credential material, and opens only under its own binding.
@@ -69,9 +70,27 @@ export type CredentialLedger = {
   readonly needles: () => readonly Needle[];
 };
 
+/**
+ * Each sentinel by its value, built only over sentinels that are non-empty and
+ * pairwise distinct: an empty one matches every rendering and fails every
+ * scan, and two kinds sharing one would make a leak report name the wrong kind.
+ * Throws naming the kinds, never the value.
+ */
+const sentinelKindsOf = (sentinels: CredentialSentinels): ReadonlyMap<string, CredentialKind> => {
+  const kinds = new Map<string, CredentialKind>();
+  for (const kind of CREDENTIAL_KINDS) {
+    const value = sentinels[kind];
+    if (value.length === 0) throw new Error(`credential ledger: the ${kind} sentinel is empty and cannot be scanned for`);
+    const holder = kinds.get(value);
+    if (holder !== undefined) throw new Error(`credential ledger: the ${kind} sentinel is already the ${holder} sentinel`);
+    kinds.set(value, kind);
+  }
+  return kinds;
+};
+
 export const createCredentialLedger = (sentinels: CredentialSentinels = createCredentialSentinels()): CredentialLedger => {
   const recorded = new Map<string, CredentialKind>();
-  const sentinelKinds = new Map<string, CredentialKind>(CREDENTIAL_KINDS.map((kind) => [sentinels[kind], kind]));
+  const sentinelKinds = sentinelKindsOf(sentinels);
   return {
     sentinels,
     record: (kind, value) => {
@@ -162,9 +181,36 @@ export const MIN_JWT_SEGMENT_LENGTH = 16;
 
 const JWT_SHAPE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/;
 
+/** Minimum length of an alignment-shifted encoding core that counts as credential material: a shorter one could match unrelated text. */
+export const MIN_ENCODED_CORE_LENGTH = 16;
+
 type Form = { readonly form: string; readonly text: string; readonly caseInsensitive: boolean };
 
-/** Every form of a credential that must not appear: itself, its encodings and its JWT segments. */
+/** The byte offsets a credential can sit at inside a larger payload, modulo base64's three-byte groups. */
+const BASE64_OFFSETS = [0, 1, 2] as const;
+
+/**
+ * The part of `bytes`' encoding that is the same wherever in a larger payload
+ * it starts `offset` bytes into a three-byte group, whatever surrounds it: the
+ * four-character groups holding only its own bytes. The group it shares with a
+ * prefix and the partial group it shares with what follows are dropped.
+ */
+const encodedCoreAt = (bytes: Buffer, offset: (typeof BASE64_OFFSETS)[number], encoding: "base64" | "base64url"): string => {
+  const encoded = Buffer.concat([Buffer.alloc(offset), bytes]).toString(encoding);
+  const firstOwnGroup = offset === 0 ? 0 : 1;
+  const wholeGroups = Math.floor((offset + bytes.length) / 3);
+  return encoded.slice(firstOwnGroup * 4, wholeGroups * 4);
+};
+
+/** A credential's base64 and base64url cores at every byte alignment, so one embedded in a larger encoded payload is still found. */
+const embeddedEncodingsOf = (bytes: Buffer): readonly Form[] =>
+  (["base64", "base64url"] as const).flatMap((encoding) =>
+    BASE64_OFFSETS.map((offset) => ({ form: `${encoding}@offset-${offset}`, text: encodedCoreAt(bytes, offset, encoding), caseInsensitive: false })).filter(
+      (f) => f.text.length >= MIN_ENCODED_CORE_LENGTH,
+    ),
+  );
+
+/** Every form of a credential that must not appear: itself, its encodings (standalone and embedded at any alignment) and its JWT segments. */
 const forbiddenFormsOf = (value: string): readonly Form[] => {
   const bytes = Buffer.from(value, "utf8");
   const segments = JWT_SHAPE.test(value)
@@ -177,6 +223,7 @@ const forbiddenFormsOf = (value: string): readonly Form[] => {
     { form: "raw", text: value, caseInsensitive: false },
     { form: "base64", text: bytes.toString("base64"), caseInsensitive: false },
     { form: "base64url", text: bytes.toString("base64url"), caseInsensitive: false },
+    ...embeddedEncodingsOf(bytes),
     { form: "hex", text: bytes.toString("hex"), caseInsensitive: true },
     ...segments,
   ];

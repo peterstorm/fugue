@@ -62,8 +62,9 @@
  *   `data.executesAs` of a successful approve response (beside
  *   `data.outcome`), and on the accepted audit record.
  *
- * The wiring and HITL composition modules load per world, so while either is
- * missing each testcase fails on its import, never collection.
+ * The world imports the wiring and HITL composition statically, at their own
+ * types (support/hitl-world.ts), so a drift between the world and production
+ * fails to compile.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -81,12 +82,7 @@ import type { RegisteredDag } from "../../domain/registry.js";
 import type { HitlRedisPort, LogPort, RedisPort } from "../../ports.js";
 import { auditPayloadTagged, createCapturingAuditSink, createInMemoryRedis, observeRedis, oneShotFault } from "./support/identity-fakes.js";
 import type { AuditCall, IdentityDeployment, InMemoryRedis } from "./support/identity-fakes.js";
-import {
-  approvalChannelShapes,
-  checkpointEnvelopeSchema,
-  refusalSchema,
-  storedDecisionSchema,
-} from "./support/hitl-wire-schemas.js";
+import { approvalChannelShapes, refusalSchema, storedDecisionSchema } from "./support/hitl-wire-schemas.js";
 import type { ApprovalRecord, HumanActionKind, StoredDecision } from "./support/hitl-wire-schemas.js";
 import {
   AGENT_CLIENT,
@@ -99,15 +95,18 @@ import {
 } from "./support/acceptance-world.js";
 import {
   APPROVER,
+  GRAPH_CATALOG,
   MAIL_SEND,
   OUTSIDER,
   SITES_READ,
   TEAMS_APPROVER,
   TEAM_A_GROUP,
   actionOnCard,
+  approvalsOf,
   awaitReview,
   awaitStatus,
   buildHitlWorld,
+  checkpointKeyOf,
   declaredCapabilities,
   decodeStored,
   eventually,
@@ -117,6 +116,7 @@ import {
   realmUserRef,
   startedRunId,
   statusOf,
+  storedApprovals,
   teamsUserRef,
   useWorldScope,
 } from "./support/hitl-world.js";
@@ -126,12 +126,6 @@ import type { Exchange, HitlWorld, RealmUser, TeamsUser } from "./support/hitl-w
 const scope = useWorldScope();
 
 // ── Deployment ───────────────────────────────────────────────────────────────
-
-/** The parsed test catalog (OOS-004): one app and one delegated capability. */
-const TEST_CATALOG = {
-  [MAIL_SEND]: { authority: "app", resource: "graph" },
-  [SITES_READ]: { authority: "delegated", resource: "graph" },
-} as const;
 
 /** The gated node every acceptance DAG parks at. */
 const GATE = "review";
@@ -289,7 +283,6 @@ const HTTP_DECISIONS: Readonly<Record<HumanActionKind, HttpDecision>> = {
 // ── Keys (the production HITL keyspace under the routed tenant) ──────────────
 
 const decisionKeyPrefix = (runId: string): string => `fugue:${TENANT_ID}:hitl:decision:${runId}`;
-const checkpointKey = (runId: string): string => `fugue:${TENANT_ID}:hitl:ckpt:${runId}`;
 const leaseKey = (runId: string): string => `fugue:${TENANT_ID}:hitl:lock:${runId}`;
 
 // ── Edge decorations: observed Redis, observed audit, held queue, fan-out notifier ──
@@ -344,19 +337,19 @@ const observeDecisionsAndLease = (storage: InMemoryRedis): ObservedRedis => {
   const valueAt = (key: string): string | undefined => storage.entries(key).find((e) => e.key === key)?.value;
 
   const redis = observeRedis(storage.redis, async (call, proceed) => {
-    const runId = call.method === "setAllIfValues" ? leaseLoss.fire((armed) => writesKey(call.args[1], checkpointKey(armed))) : undefined;
+    const runId = call.method === "setAllIfValues" ? leaseLoss.fire((armed) => writesKey(call.args[1], checkpointKeyOf(armed))) : undefined;
     if (runId === undefined) {
       const result = await proceed();
       recordDecisionChanges();
       return result;
     }
-    const checkpointBefore = valueAt(checkpointKey(runId));
+    const checkpointBefore = valueAt(checkpointKeyOf(runId));
     await storage.redis.del(leaseKey(runId));
     const result = await proceed();
     recordDecisionChanges();
     snapshot = {
       checkpointBefore,
-      checkpointAfter: valueAt(checkpointKey(runId)),
+      checkpointAfter: valueAt(checkpointKeyOf(runId)),
       decisionAfter: storage.entries(decisionKeyPrefix(runId)),
       written: result,
     };
@@ -417,7 +410,8 @@ const buildWorld = async (): Promise<World> => {
   const audit = observeAudit(redis.decisionHistory);
   const base = await buildHitlWorld(scope, {
     dags: Object.values(dags),
-    catalog: TEST_CATALOG,
+    // The parsed test catalog (OOS-004): one app and one delegated capability.
+    catalog: GRAPH_CATALOG,
     deployment,
     env: HITL_ENV,
     audit: audit.sink,
@@ -451,25 +445,16 @@ const decisionsEverStored = (world: World, runId: string): readonly StoredDecisi
 const liveDecisionKeys = (world: World, runId: string): readonly string[] =>
   world.storage.entries(decisionKeyPrefix(runId)).map((e) => e.key);
 
-/** The persisted approvals, or undefined while no checkpoint is stored for the run. */
-const storedApprovals = (world: World, runId: string): readonly ApprovalRecord[] | undefined => {
-  const stored = world.storage.entries(checkpointKey(runId)).find((e) => e.key === checkpointKey(runId));
-  return stored === undefined
-    ? undefined
-    : parseOrFail(checkpointEnvelopeSchema, decodeStored(stored.value), "the checkpoint envelope").approvals;
-};
-
-const approvalsOf = (world: World, runId: string): readonly ApprovalRecord[] => {
-  const approvals = storedApprovals(world, runId);
-  if (approvals === undefined) throw new Error(`no checkpoint is stored for ${runId}`);
-  return approvals;
-};
-
 /** The ApprovalRecord the executor must persist for a consumed decision: equal to it, at the gate. */
 const approvalRecordOf = (decision: StoredDecision): ApprovalRecord =>
   decision.channel === "teams"
     ? { channel: "teams", approver: decision.approver, teamsActivityId: decision.teamsActivityId, nodeId: GATE, action: decision.action.kind, decidedAtMs: decision.decidedAtMs }
     : { channel: "http", approver: decision.approver, nodeId: GATE, action: decision.action.kind, decidedAtMs: decision.decidedAtMs };
+
+/** The Teams activity id a decision or its audit record carries; undefined on the http channel, which has none. */
+const teamsActivityIdOf = (
+  decision: { readonly channel: "http" } | { readonly channel: "teams"; readonly teamsActivityId: string },
+): string | undefined => (decision.channel === "teams" ? decision.teamsActivityId : undefined);
 
 type DecisionAuditEmission = { readonly record: HitlDecisionAudit; readonly decisionChangesBefore: number };
 
@@ -585,7 +570,7 @@ const expectAuditAgrees = (accepted: HitlDecisionAudit, decision: StoredDecision
   expect(accepted.channel).toBe(decision.channel);
   expect(accepted.approver).toEqual(decision.approver);
   if (decision.channel === "teams") {
-    expect(accepted.channel === "teams" ? accepted.teamsActivityId : undefined).toBe(decision.teamsActivityId);
+    expect(teamsActivityIdOf(accepted)).toBe(decision.teamsActivityId);
   }
   expect(accepted.initiator).toEqual(INITIATOR);
   expect(accepted.executesAs).toEqual(EXECUTES_AS[kind]);
@@ -701,7 +686,7 @@ describe("CT-5 approval attempts", () => {
       expect(accepted.audit.approver).toEqual(teamsUserRef(TEAMS_APPROVER));
       expect(accepted.decision.channel).toBe("teams");
       expect(accepted.decision.approver).toEqual(teamsUserRef(TEAMS_APPROVER));
-      expect(accepted.decision.channel === "teams" ? accepted.decision.teamsActivityId : undefined).toBe("activity-approve-1");
+      expect(teamsActivityIdOf(accepted.decision)).toBe("activity-approve-1");
 
       const redelivered = await attempt(world, "duplicate", () => world.clickInTeams(approve, TEAMS_APPROVER, "activity-approve-1"));
       expect(redelivered.reply).toEqual(accepted.reply);
@@ -765,6 +750,83 @@ describe("CT-5 approval attempts", () => {
     },
     TEST_TIMEOUT_MS,
   );
+});
+
+// ── FR-028: concurrent first approvals race to one decision ──────────────────
+
+/** One authorized approver's first approval: who it is, the channel it arrives on, and how it is answered. */
+type Racer = {
+  readonly approver: StoredDecision["approver"];
+  readonly channel: "http" | "teams";
+  readonly act: (world: World, runId: string) => Promise<{ readonly status: number }>;
+  /** The status this racer is answered with when it wins, and when it loses. */
+  readonly status: { readonly accepted: number; readonly "not-pending": number };
+};
+
+const httpRacer = (approver: RealmUser): Racer => ({
+  approver: realmUserRef(approver),
+  channel: "http",
+  act: (world, runId) => world.approveOverHttp(runId, approver),
+  status: { accepted: 200, "not-pending": 409 },
+});
+
+const teamsRacer = (approver: TeamsUser, activityId: string): Racer => ({
+  approver: teamsUserRef(approver),
+  channel: "teams",
+  act: (world, runId) => world.clickInTeams(actionOnCard(world, runId, "approve"), approver, activityId),
+  status: { accepted: 200, "not-pending": 200 },
+});
+
+const RACES: readonly { readonly name: string; readonly racers: readonly [Racer, Racer] }[] = [
+  { name: "two realm users over HTTP", racers: [httpRacer(APPROVER), httpRacer(SECOND_APPROVER)] },
+  { name: "a realm user over HTTP and a Teams user from the card", racers: [httpRacer(APPROVER), teamsRacer(TEAMS_APPROVER, "activity-race")] },
+];
+
+describe("CT-5 concurrent approvals", () => {
+  for (const race of RACES) {
+    test(
+      `FR-028, AS-043: ${race.name} approving one pending gate at the same time store exactly one decision — one attempt accepted, the other not-pending, each audited once`,
+      async () => {
+        const world = await buildWorld();
+        const runId = await world.start("app");
+        await awaitReview(world, runId);
+        world.queue.hold();
+        const auditsBefore = decisionAudits(world).length;
+        const changesBefore = world.redis.decisionHistory.length;
+
+        // Both first approvals are in flight together: neither is sent after the other is answered.
+        const replies = await Promise.all(race.racers.map((racer) => racer.act(world, runId)));
+
+        const emitted = decisionAudits(world).slice(auditsBefore);
+        expect(emitted).toHaveLength(2);
+        expect(emitted.map((e) => e.record.outcome).toSorted()).toEqual(["accepted", "not-pending"]);
+        // Exactly one decision-key write, made before the accepted record was emitted.
+        expect(world.redis.decisionHistory.length).toBe(changesBefore + 1);
+        const stored = decisionsEverStored(world, runId);
+        expect(stored).toHaveLength(1);
+        const [decision] = stored;
+        if (decision === undefined) throw new Error(`the race stored no decision for ${runId}`);
+        const accepted = emitted.find((e) => e.record.outcome === "accepted");
+        if (accepted === undefined) throw new Error("no attempt was accepted");
+        expect(accepted.decisionChangesBefore).toBe(changesBefore + 1);
+
+        // The decision is the accepted racer's, and each racer was answered as its outcome says.
+        const winner = race.racers.find((racer) => racer.channel === accepted.record.channel && JSON.stringify(racer.approver) === JSON.stringify(accepted.record.approver));
+        if (winner === undefined) throw new Error(`the accepted record names no racer: ${JSON.stringify(accepted.record)}`);
+        expect(decision.channel).toBe(winner.channel);
+        expect(decision.approver).toEqual(winner.approver);
+        race.racers.forEach((racer, i) => {
+          const outcome = racer === winner ? "accepted" : "not-pending";
+          const audited = emitted.find((e) => e.record.channel === racer.channel && JSON.stringify(e.record.approver) === JSON.stringify(racer.approver));
+          expect(audited?.record.outcome).toBe(outcome);
+          expect(replies[i]?.status).toBe(racer.status[outcome]);
+        });
+
+        await completeWithOneApproval(world, runId, accepted.record, "app");
+      },
+      TEST_TIMEOUT_MS,
+    );
+  }
 });
 
 // ── AS-043: the acting principal shown to approvers ──────────────────────────
@@ -855,7 +917,7 @@ describe("CT-5 decision record", () => {
       const decision = expectApprovalPersisted(world, runId);
       expect(decision.channel).toBe("teams");
       expect(decision.approver).toEqual(teamsUserRef(TEAMS_SECOND_APPROVER));
-      expect(decision.channel === "teams" ? decision.teamsActivityId : undefined).toBe("activity-fr028");
+      expect(teamsActivityIdOf(decision)).toBe("activity-fr028");
       expectAuditAgrees(accepted.audit, decision, "app");
     },
     TEST_TIMEOUT_MS,
@@ -907,7 +969,7 @@ describe("CT-5 decision record", () => {
       );
       expect(accepted.reply.status).toBe(200);
       expect(accepted.decision.approver).toEqual(teamsUserRef(TEAMS_APPROVER));
-      expect(accepted.decision.channel === "teams" ? accepted.decision.teamsActivityId : undefined).toBe("activity-reject");
+      expect(teamsActivityIdOf(accepted.decision)).toBe("activity-reject");
 
       await world.queue.release();
       await awaitStatus(world, runId, "failed");

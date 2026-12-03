@@ -2,7 +2,7 @@
  * INV-4 matrix: a run's custody is released at every ending by one lifecycle
  * owner, `adapters/run-authority-lifecycle.ts`.
  *
- * The owner rows (Phase 3) run the real owner over the in-memory custody store
+ * The owner rows run the real owner over the in-memory custody store
  * with a delegated plan established through the real establishDelegation (fake
  * realm and Entra transports, the real custody cipher). After each path
  * custody for the run is absent, the owner issued exactly one delete for it,
@@ -54,7 +54,6 @@ import {
   nonEmptyString,
   ok,
   runId as runIdOf,
-  type Result,
   type RunId,
 } from "@fuguejs/framework";
 import { markTeam } from "../domain/auth.js";
@@ -75,7 +74,6 @@ import type {
 } from "../domain/run-authority-contract.js";
 import { tenantId } from "../domain/tenant-id.js";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../hitl/adapters/run-store.js";
-import type { RunStatusUpdate } from "../hitl/run-status.js";
 import { createHitlRunService } from "../hitl/service.js";
 import { initCircuit } from "../domain/circuit-breaker.js";
 import { initConcurrency, type ConcurrencyState } from "../domain/concurrency.js";
@@ -86,12 +84,13 @@ import {
   custodyLifecycleWorld,
   delegatedGrantOf,
   delegatedPlanOf,
-  fakeCustodyBackend,
   refreshSecretOf,
   type CustodyFaults,
   type DelegationParty,
 } from "./fixtures/custody-lifecycle-world.js";
-import { agentOf, appAccessFor, entraClientOf, entraTenantOf, initiatorOf } from "./fixtures/delegation-fixtures.js";
+import { fakeCustodyBackend } from "./fixtures/custody-store-contract.js";
+import { agentOf, appAccessFor, entraClientOf, entraTenantOf, initiatorOf, required } from "./fixtures/delegation-fixtures.js";
+import { parkRun, type AwaitingReauthorization } from "./fixtures/parked-run.js";
 import { admittedOf, UNMETERED } from "./fixtures/run-authority-fakes.js";
 import { readyHostState, requestRun, runRouteApp } from "./fixtures/run-route.js";
 
@@ -103,16 +102,12 @@ const WINDOW = durationOfMs(600_000);
 const REDIS_DOWN: HostError = { kind: "redis-unavailable", operation: "custody" };
 const REFUSED: DelegatedGrantFault = { kind: "reauthorization-required", reason: "refused" };
 
-const unwrap = <T, E>(r: Result<T, E>): T => {
-  if (!r.ok) throw new Error(`expected Ok, got ${JSON.stringify(r.error)}`);
-  return r.value;
-};
-
-const CATALOG = unwrap(
+const CATALOG = required(
   parseCapabilityCatalog({
     "msgraph:sites.read": { authority: "delegated", resource: "graph" },
     "msgraph:mail.send": { authority: "app", resource: "graph" },
   }),
+  "catalog",
 );
 const SITES_READ: RawCapabilityRequirement = { nodeId: nodeId("read-sites"), capability: "msgraph:sites.read" };
 const MAIL_SEND: RawCapabilityRequirement = { nodeId: nodeId("send-mail"), capability: "msgraph:mail.send" };
@@ -122,7 +117,7 @@ const ENTRA_TENANT = "00000000-0000-4000-8000-0000000000aa";
 
 /** The one delegating party every run here belongs to. */
 const PARTY: DelegationParty = {
-  tenant: unwrap(tenantId("acme")),
+  tenant: required(tenantId("acme"), "tenant"),
   agent: agentOf("agent-a"),
   agentEntra: entraClientOf("11111111-1111-4111-8111-111111111111"),
   entraTenant: entraTenantOf(ENTRA_TENANT),
@@ -210,7 +205,7 @@ const recordedDelegated = (world: World, id = "run-recorded"): Promise<BoundAuth
   world.recorded(runIdOf(id), WINDOW);
 
 const isHeld = async (world: World, bound: BoundAuthority<UserDelegatedAuthority>): Promise<boolean> =>
-  unwrap(await world.store.get(custodyBindingOf(bound))).kind === "held";
+  required(await world.store.get(custodyBindingOf(bound)), "custody read").kind === "held";
 
 const syncOutcomeArb = fc.constantFrom<SyncRunEnding["outcome"]>("completed", "failed", "aborted");
 const hitlOutcomes: HitlRunEnding["outcome"][] = ["completed", "failed", "corrupt-checkpoint", "record-evicted", "processing-abandoned"];
@@ -379,7 +374,7 @@ describe("INV-4 owner rows: the HITL operations", () => {
     const world = makeWorld();
     const bound = await recordedDelegated(world);
     expect(await world.lifecycle.withRecordedAuthority(bound, REQUIREMENTS, async (run) => `slice-${run.kind}`)).toEqual(ok("slice-brokered"));
-    unwrap(await world.lifecycle.reauthorize(bound, GRANT));
+    required(await world.lifecycle.reauthorize(bound, GRANT), "re-authorization");
 
     expect(await isHeld(world, bound)).toBe(true);
     expect(world.releases).toEqual([]);
@@ -468,7 +463,7 @@ const SEEDED: string = (() => {
     edges: [{ from: DAG_INPUT, to: "only" }],
     outputNodeId: "only",
   });
-  const compiled = unwrap(compileDagToMachine(dag, null));
+  const compiled = required(compileDagToMachine(dag, null), "compiled seed DAG");
   return toJson({ state: compiled.initialState, context: persistDagContext(compiled.initialContext, dag) });
 })();
 
@@ -480,22 +475,20 @@ type HitlRig = ReturnType<typeof hitlServiceOver>;
 const startedDelegated = async (hitl: HitlRig, id: string): Promise<BoundAuthority<UserDelegatedAuthority>> => {
   const admitted = admittedPlan("user-delegated", id);
   expect(await hitl.service.startRun(admitted, null)).toEqual(ok({ runId: admitted.runId }));
-  const record = unwrap(await hitl.runStore.get(admitted.runId));
+  const record = required(await hitl.runStore.get(admitted.runId), "run record read");
   if (record === null) throw new Error("the started run has no record");
-  return unwrap(delegatedBoundOf(record));
+  return required(delegatedBoundOf(record), "delegated bound");
 };
 
 /** The service's run recorded through the owner, parked `awaiting-reauthorization` through the store's real LC-2 writes. */
 const parkedDelegated = async (hitl: HitlRig, id: string): Promise<BoundAuthority<UserDelegatedAuthority>> => {
   const bound = await startedDelegated(hitl, id);
-  const parking = hitl.leases.acquire(bound.runId, "parking-worker");
-  unwrap(await hitl.runStore.setStatus(parking, { kind: "running" }));
-  unwrap(await hitl.runStore.setStatus(parking, PARKED));
+  await parkRun({ runStore: hitl.runStore, lease: () => hitl.leases.acquire(bound.runId, "parking-worker"), parked: PARKED });
   hitl.woken.length = 0;
   return bound;
 };
 
-const PARKED: RunStatusUpdate = {
+const PARKED: AwaitingReauthorization = {
   kind: "awaiting-reauthorization",
   nodeId: SITES_READ.nodeId,
   capability: SITES_READ.capability,
@@ -522,7 +515,7 @@ describe("INV-4 sibling rows: the HITL service's establishForRecord and endRun c
     const admitted = admittedPlan("user-delegated", "run-persist-failed");
 
     expect(await hitl.service.startRun(admitted, null)).toEqual(err(REDIS_DOWN));
-    expect(unwrap(await hitl.runStore.get(admitted.runId))).toBeNull();
+    expect(required(await hitl.runStore.get(admitted.runId), "run record read")).toBeNull();
     expect(hitl.woken).toEqual([]);
     expectReleased(world, admitted.runId, { kind: "abandoned", path: "hitl", step: "persist" });
   });
@@ -535,7 +528,7 @@ describe("INV-4 sibling rows: the HITL service's establishForRecord and endRun c
     expect(await hitl.service.startRun(admitted, null)).toEqual(
       err({ kind: "run-authority-refused", refusal: { kind: "delegation-not-established", reason: "refused" } }),
     );
-    expect(unwrap(await hitl.runStore.get(admitted.runId))).toBeNull();
+    expect(required(await hitl.runStore.get(admitted.runId), "run record read")).toBeNull();
     expect(hitl.woken).toEqual([]);
     expect(world.releases).toEqual([admitted.runId]);
     expect(world.causes()).toEqual([releaseCauseOf({ kind: "abandoned", path: "hitl", step: "establish" })]);
@@ -555,7 +548,7 @@ describe("INV-4 sibling rows: the HITL service's establishForRecord and endRun c
       expect(await hitl.service.processRun(hitl.leases.acquire(bound.runId, "worker"))).toEqual(ok(undefined));
 
       expect(hitl.slices()).toBe(1);
-      expect(unwrap(await hitl.service.getRun(bound.runId))?.record.status.kind).toBe(outcome === "completed" ? "completed" : "failed");
+      expect(required(await hitl.service.getRun(bound.runId), "run view")?.record.status.kind).toBe(outcome === "completed" ? "completed" : "failed");
       expectReleased(world, bound.runId, { kind: "hitl-ended", ending: { outcome } });
     });
   }
@@ -567,7 +560,7 @@ describe("INV-4 sibling rows: the HITL service's establishForRecord and endRun c
 
     expect(await hitl.service.processRun(hitl.leases.acquire(bound.runId, "worker"))).toEqual(ok(undefined));
 
-    expect(unwrap(await hitl.service.getRun(bound.runId))?.record.status.kind).toBe("suspended");
+    expect(required(await hitl.service.getRun(bound.runId), "run view")?.record.status.kind).toBe("suspended");
     expect(await isHeld(world, bound)).toBe(true);
     expect(world.releases).toEqual([]);
   });
@@ -610,7 +603,7 @@ describe("INV-4 sibling rows: the HITL service keeps a parked run's custody", ()
 
     expect(hitl.slices()).toBe(0);
     expect(hitl.woken).toEqual([]);
-    const parked = unwrap(await hitl.service.getRun(bound.runId));
+    const parked = required(await hitl.service.getRun(bound.runId), "run view");
     expect(parked?.record.status).toEqual(PARKED);
     expect(await isHeld(world, bound)).toBe(true);
     expect(world.releases).toEqual([]);
@@ -627,7 +620,7 @@ describe("INV-4 sibling rows: the HITL service keeps a parked run's custody", ()
     expect(await hitl.service.processRun(hitl.leases.acquire(bound.runId, "expiry-worker"))).toEqual(ok(undefined));
 
     expect(hitl.slices()).toBe(0);
-    expect(unwrap(await hitl.service.getRun(bound.runId))?.record.status).toEqual({
+    expect(required(await hitl.service.getRun(bound.runId), "run view")?.record.status).toEqual({
       kind: "failed",
       error: { kind: "authority-unavailable", agentClientId: AGENT, scope: SITES_READ.capability, cause: { kind: "reauthorization-required", reason: "custody-expired" } },
     });
@@ -643,7 +636,7 @@ describe("INV-4 sibling rows: the HITL service keeps a parked run's custody", ()
     expect(await hitl.service.reconcileActiveRuns()).toEqual(ok([]));
     expect(await hitl.service.processRun(hitl.leases.acquire(bound.runId, "waking-worker"))).toEqual(ok(undefined));
 
-    expect(unwrap(await hitl.service.getRun(bound.runId))?.record.status).toEqual(PARKED);
+    expect(required(await hitl.service.getRun(bound.runId), "run view")?.record.status).toEqual(PARKED);
     expect(await isHeld(world, bound)).toBe(true);
     expect(world.releases).toEqual([]);
   });
@@ -653,7 +646,7 @@ describe("INV-4 sibling rows: the HITL service keeps a parked run's custody", ()
     const hitl = hitlServiceOver(world);
     const bound = await parkedDelegated(hitl, "run-parked-failed");
     const failing = hitl.leases.acquire(bound.runId, "expiry-worker");
-    unwrap(await hitl.runStore.setStatus(failing, { kind: "failed", error: { kind: "aborted", reason: "re-authorization window closed" } }));
+    required(await hitl.runStore.setStatus(failing, { kind: "failed", error: { kind: "aborted", reason: "re-authorization window closed" } }), "failed status");
     expect(await isHeld(world, bound)).toBe(true);
     expect(world.releases).toEqual([]);
 

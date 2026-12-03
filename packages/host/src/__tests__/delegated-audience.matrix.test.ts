@@ -13,11 +13,11 @@
  * through `parseHostConfig`, then `planAuthorityLegs`. So every row reads the
  * directory the host would boot with, never a hand-assembled one.
  *
- * Owner rows (Phase 2), then the sibling entry points in the Waves that add
- * them: the run-authority planner (here: pass 1's expectation driven through
- * pass 2, and re-authorization's shared expectation), then the manifest
- * handler, the run-authority wiring's delegated audience, the HITL service's
- * awaiting view and the runs handler's awaiting block.
+ * The owner rows, then the sibling entry points: the run-authority planner
+ * (here: pass 1's expectation driven through pass 2, and re-authorization's
+ * shared expectation), then the manifest handler, the run-authority wiring's
+ * delegated audience, the HITL service's awaiting view and the runs handler's
+ * awaiting block (over fixtures/parked-run.ts's parked run).
  *
  * The HITL service and the runs handler read a parked run's audience only
  * through the wiring's `delegatedAudience` (hitl/run-view.ts's
@@ -30,7 +30,7 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { CAPABILITY_CATALOG, classifyCapabilities } from "../domain/capability-catalog.js";
+import { CAPABILITY_CATALOG } from "../domain/capability-catalog.js";
 import {
   brokeringOf,
   delegatedAudienceFor,
@@ -41,15 +41,11 @@ import {
   unwiredLegsWarning,
 } from "../domain/authority-legs.js";
 import { dagId, nodeId, noopTracer, runId } from "@fuguejs/framework";
-import { Hono } from "hono";
 import { composeRunAuthorityWiring, type RunAuthorityWiring } from "../adapters/run-authority-wiring.js";
 import { markTeam, type AgentClientId } from "../domain/auth.js";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../hitl/adapters/run-store.js";
 import { createHitlRunService } from "../hitl/service.js";
-import { tryRunTimestampMs } from "../hitl/types.js";
-import type { HostEnv } from "../http/env.js";
-import { createGetRunHandler } from "../http/handlers/runs.js";
-import { manifestAuthorityOf } from "../http/handlers/manifest.js";
+import { manifestAuthorityOf } from "../domain/manifest-authority.js";
 import { createCapturingLogger, createInMemoryRedis } from "./acceptance/support/identity-fakes.js";
 import {
   BASE_ENV,
@@ -62,6 +58,8 @@ import {
   legsOf as legsUnder,
   withoutKeys,
 } from "./fixtures/identity-deployment-env.js";
+import { delegatingAccessFor, initiatorOf, required } from "./fixtures/delegation-fixtures.js";
+import { parkRun, runsAppOver, unreachedPort } from "./fixtures/parked-run.js";
 import { UNBROKERED_AUTHORITY } from "./fixtures/run-authority-fakes.js";
 import { tenantId } from "../domain/tenant-id.js";
 import { openDelegationWindow, parseCustodySeconds } from "../domain/delegated-custody.js";
@@ -69,7 +67,7 @@ import { durationOfSeconds, epochMsOf } from "../domain/duration.js";
 import { issuerFor } from "../domain/entra-user-token.js";
 import { redactSecret } from "../domain/redacted-secret.js";
 import { boundAuthorityOf } from "../domain/bound-authority.js";
-import { accessOf, admitDelegatedPresentation, planReauthorization, planRunAuthority } from "../domain/run-authority.js";
+import { admitDelegatedPresentation, planReauthorization, planRunAuthority } from "../domain/run-authority.js";
 import type {
   AgentMapping,
   AuthorityLegs,
@@ -629,29 +627,16 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
     const PARKED = { kind: "awaiting-reauthorization", nodeId: nodeId("read-sites"), capability: "msgraph:sites.read", reason: "refused" } as const;
     const DEADLINE = T + 600_000;
 
-    /** A collaborator a status poll never reaches: any method call fails the row. */
-    const unreachedPort = <P extends object>(port: string): P =>
-      new Proxy({} as P, {
-        get: (_target, method) => () => {
-          throw new Error(`a status poll reached ${port}.${String(method)}`);
-        },
-      });
-
     /** A delegated run of `owner`'s agent, its custody window open until DEADLINE. */
     const delegatedAuthorityOf = (owner: string): RunAuthority => {
       const sitesCatalog = catalogOf({ [PARKED.capability]: { authority: "delegated", resource: "graph" } });
-      const classified = classifyCapabilities(sitesCatalog, [{ nodeId: PARKED.nodeId, capability: PARKED.capability }]);
-      if (!classified.ok) throw new Error("classification fixture");
-      const access = accessOf(classified.value);
-      if (access.kind !== "delegating") throw new Error("a delegating access expected");
-      const custodyMax = parseCustodySeconds(600, 3600);
-      if (!custodyMax.ok) throw new Error("custody max fixture");
+      const custodyMax = required(parseCustodySeconds(600, 3600), "custody max");
       return {
         kind: "user-delegated",
         agentClientId: agent(owner),
-        initiator: { realmSub: "realm-user-parked" as RealmSubject, entra: { oid: "0c0c0c0c-0000-4000-8000-000000000005" as EntraObjectId, tid: TENANT as EntraTenantId } },
-        access,
-        delegation: openDelegationWindow(epochMsOf(T), durationOfSeconds(600), custodyMax.value),
+        initiator: initiatorOf("realm-user-parked", "0c0c0c0c-0000-4000-8000-000000000005", TENANT),
+        access: delegatingAccessFor(sitesCatalog, [{ nodeId: PARKED.nodeId, capability: PARKED.capability }]),
+        delegation: openDelegationWindow(epochMsOf(T), durationOfSeconds(600), custodyMax),
       };
     };
 
@@ -659,28 +644,18 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
      * A run of `owner` parked awaiting re-authorization through the run store's
      * real LC-2 writes, served by the real service and handler, whose audience
      * source is `wiring`'s delegatedAudience as run-composition.ts passes it.
+     * A status poll reaches no other collaborator.
      */
     const parkedRunServed = async (owner: string, wiring: RunAuthorityWiring, authority: RunAuthority) => {
       const leases = createInMemoryRunLeaseAuthority();
       const runStore = createInMemoryRunStore(leases, () => T);
       const id = runId(`parked-${owner}`);
-      const at = tryRunTimestampMs(T);
-      if (!at.ok) throw new Error("timestamp fixture");
-      const created = await runStore.create({
-        runId: id,
-        dagId: dagId(`dag-of-${owner}`),
-        ownerTeam: markTeam("owners"),
-        input: null,
-        authority,
-        status: { kind: "queued" },
-        checkpoint: "{}",
-        createdAtMs: at.value,
-        updatedAtMs: at.value,
+      await parkRun({
+        runStore,
+        create: { runId: id, dagId: dagId(`dag-of-${owner}`), ownerTeam: markTeam("owners"), authority, atMs: T },
+        lease: () => leases.acquire(id, "parking-worker"),
+        parked: PARKED,
       });
-      const lease = leases.acquire(id, "parking-worker");
-      const running = await runStore.setStatus(lease, { kind: "running" });
-      const parked = await runStore.setStatus(lease, PARKED);
-      if (!created.ok || !running.ok || !parked.ok) throw new Error("could not park the run");
       const service = createHitlRunService({
         runStore,
         runQueue: unreachedPort("runQueue"),
@@ -696,12 +671,7 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
         runTtl: durationOfSeconds(600),
         tenant: ROUTED,
       });
-      const app = new Hono<HostEnv>();
-      app.use("*", async (c, next) => {
-        c.set("authIdentity", { kind: "admin" });
-        await next();
-      });
-      app.get("/runs/:runId", createGetRunHandler({ hitl: service }));
+      const app = runsAppOver(service, { kind: "admin" });
       return { id, get: () => app.request(`/runs/${id}`) };
     };
 
@@ -778,13 +748,16 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
       const served = await parkedRunServed("agent-x", counting, UNBROKERED_AUTHORITY);
       const res = await served.get();
       expect(res.status).toBe(500);
-      const body: unknown = JSON.parse(await res.text());
+      const text = await res.text();
+      const body: unknown = JSON.parse(text);
+      // One disclosure path (discloseHostError): the breach answers the generic server-fault message; its detail is logged, never disclosed.
       expect(body).toEqual({
         ok: false,
         error: "internal-invariant-violated",
-        message: "internal invariant violated: a run awaiting re-authorization holds no delegated authority",
+        message: "An unexpected error occurred",
         runId: served.id,
       });
+      expect(text).not.toContain("delegated authority");
       expect(asked).toEqual([]);
     });
   });

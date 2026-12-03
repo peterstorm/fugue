@@ -300,29 +300,42 @@ export interface OwnedChildExits {
   readonly claim: (pid: number) => void;
   /** The reaper collected `pid`; kept only when `pid` is claimed. */
   readonly record: (pid: number, rawStatus: number) => void;
-  /** The owner's wait settled: drop the claim, returning what the reaper recorded (if it won). */
-  readonly release: (pid: number) => ChildTermination | undefined;
+  /** The owner's wait settled: drop the claim, answering what the reaper recorded for it. */
+  readonly release: (pid: number) => OwnedChildRelease;
 }
 
+/**
+ * What `release` found for a pid: never claimed (or already released), claimed
+ * with no reap recorded (the owner's own wait collected it, or nobody has), or
+ * reaped by the PID-1 reaper with its decoded termination.
+ */
+export type OwnedChildRelease =
+  | { readonly kind: "not-claimed" }
+  | { readonly kind: "pending" }
+  | { readonly kind: "reaped"; readonly termination: ChildTermination };
+
+const NOT_CLAIMED: OwnedChildRelease = { kind: "not-claimed" };
+const PENDING: OwnedChildRelease = { kind: "pending" };
+
 export const createOwnedChildExits = (): OwnedChildExits => {
-  const owned = new Map<number, ChildTermination | undefined>();
+  const owned = new Map<number, OwnedChildRelease>();
   return {
     claim: (pid) => {
-      owned.set(pid, undefined);
+      owned.set(pid, PENDING);
     },
     record: (pid, rawStatus) => {
-      if (owned.has(pid)) owned.set(pid, decodeWaitStatus(rawStatus));
+      if (owned.has(pid)) owned.set(pid, { kind: "reaped", termination: decodeWaitStatus(rawStatus) });
     },
     release: (pid) => {
-      const reaped = owned.get(pid);
+      const claimed = owned.get(pid) ?? NOT_CLAIMED;
       owned.delete(pid);
-      return reaped;
+      return claimed;
     },
   };
 };
 
 /** Observability for a supervisor exit the OWNER did not collect; the owner's own exit is logged by the loop. */
-const reportSupervisorExit = (exit: SupervisorExit, pid: number | undefined, logger?: LogPort): void =>
+const reportSupervisorExit = (exit: SupervisorExit, pid: number | undefined, released: OwnedChildRelease, logger?: LogPort): void =>
   match(exit)
     .with({ kind: "collected-by-owner" }, () => undefined)
     .with({ kind: "collected-by-reaper" }, ({ exitCode, termination }) =>
@@ -333,7 +346,7 @@ const reportSupervisorExit = (exit: SupervisorExit, pid: number | undefined, log
       }),
     )
     .with({ kind: "unaccounted" }, ({ cause }) =>
-      logger?.error?.("[thin-init] supervisor exit status unaccounted; counting it as an abnormal exit", { pid, cause }),
+      logger?.error?.("[thin-init] supervisor exit status unaccounted; counting it as an abnormal exit", { pid, cause, claim: released.kind }),
     )
     .exhaustive();
 
@@ -358,8 +371,9 @@ export const settleSupervisorExit = async (
       return classifyOwnerWaitRejection(probe.kind === "code" ? probe.code : undefined, safeErrorMessage(error));
     },
   );
-  const exit = resolveSupervisorExit(outcome, pid === undefined ? undefined : ownedExits.release(pid));
-  reportSupervisorExit(exit, pid, logger);
+  const released = pid === undefined ? NOT_CLAIMED : ownedExits.release(pid);
+  const exit = resolveSupervisorExit(outcome, released.kind === "reaped" ? released.termination : undefined);
+  reportSupervisorExit(exit, pid, released, logger);
   return exit.exitCode;
 };
 
@@ -513,7 +527,7 @@ export const createBunInitProcessAdapter = (
         currentPid = undefined;
         logger?.error?.("[thin-init] supervisor spawn failed; treating as a crash for the restart budget", {
           supervisorEntry: cfg.supervisorEntry,
-          error: e instanceof Error ? e.message : String(e),
+          error: safeErrorMessage(e),
         });
         return { exited: Promise.resolve(ABNORMAL_SUPERVISOR_EXIT) };
       }

@@ -2,9 +2,10 @@
  * LC-2: the HITL run-status machine (a typed reducer).
  *
  * A run's lifecycle status, and the one function that decides every status
- * write: the lease-fenced settles a worker makes and, once the re-authorization
- * commit lands, the unleased fenced mark alike. The event is the requested
- * update; `queued` is create-only, so no update can name it.
+ * write: the lease-fenced settles a worker makes (`WorkerStatusUpdate`, never
+ * `reauthorized`) and the re-authorization commit's unleased fenced mark (the
+ * only writer of `reauthorized`) alike. The event is the requested update;
+ * `queued` is create-only, so no update can name it.
  *
  *   | Update                   | From                                      |
  *   |--------------------------|-------------------------------------------|
@@ -57,6 +58,15 @@ export type RunStatus =
 
 /** A requested lifecycle update after durable creation; `queued` is create-only. */
 export type RunStatusUpdate = Exclude<RunStatus, { readonly kind: "queued" }>;
+
+/**
+ * An update a lease-holding worker may request (`RunStorePort.setStatus`):
+ * every update but `reauthorized`. That status states custody was
+ * re-established, which only the fenced re-authorization commit
+ * (`RunStorePort.markReauthorized`) writes, record and custody together; a
+ * worker naming it would bypass that commit, so its type cannot.
+ */
+export type WorkerStatusUpdate = Exclude<RunStatusUpdate, { readonly kind: "reauthorized" }>;
 
 /** The two states no update leaves. */
 export type TerminalRunStatus = Extract<RunStatus, { readonly kind: "completed" | "failed" }>;

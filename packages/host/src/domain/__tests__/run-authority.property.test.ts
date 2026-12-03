@@ -56,6 +56,8 @@ import {
   serializeRunAccess,
   serializeRunAuthority,
   unbrokeredAccessOf,
+  type AuthorityCorruptReason,
+  type AuthorityCorruption,
 } from "../run-authority.js";
 import type {
   AdmissionRefusal,
@@ -644,7 +646,13 @@ describe("describeRunAuthority (pass 1's decision order, before the caller)", ()
         expect(run.brokered.map(({ nodeId: node, scope }) => [node, scope.name])).toEqual(
           s.requirements.filter(({ capability }) => classOf(s.raw, capability) === "brokered").map(({ nodeId: node, capability }) => [node, capability]),
         );
-        if (run.kind !== "delegating" || run.delegation.kind === "unconfigured") return;
+        if (run.kind !== "delegating") {
+          expect(delegatedRequirementsOf(s)).toEqual([]);
+          return;
+        }
+        // A delegating run names the requirements it delegates, non-empty by type, in inventory order.
+        expect<readonly RawCapabilityRequirement[]>(run.delegated).toEqual(delegatedRequirementsOf(s));
+        if (run.delegation.kind === "unconfigured") return;
         expect([run.delegation.leg.directory.tenant, run.delegation.leg.delegation.scope]).toEqual([TENANT, SCOPE] as never);
         if (run.delegation.kind === "ready") expect(run.delegation.expect.audience).toBe(audienceFor(s.model));
       }),
@@ -862,11 +870,44 @@ describe("a delegating access with no delegated entry", () => {
 
 /** A serialized access as a mutable wire record, for corrupting one field. */
 type WireRecord = Record<string, unknown>;
+
+/** parseRunAuthority's refusal naming the check that failed. */
+const corrupt = (reason: AuthorityCorruptReason): AuthorityCorruption => ({ kind: "authority-corrupt", reason });
 const wireOf = (access: AdmittedAccess): WireRecord => roundTrip(serializeRunAccess(access)) as WireRecord;
 
 const delegatingAccessArb: fc.Arbitrary<RunAccess> = admittedArb
   .filter(({ authority }) => authority.kind === "user-delegated")
   .map(({ authority }) => authority.access as RunAccess);
+
+describe("a run's access is immutable in fact", () => {
+  /** Every collection an access holds, as the mutable views a cast would reach. */
+  const collectionsOf = (access: AdmittedAccess): readonly (Map<string, unknown> | Set<string>)[] => [
+    access.passThrough as Set<string>,
+    ...(access.kind === "unbrokered" ? [] : [access.app as Map<string, unknown>]),
+    ...(access.kind === "delegating" ? [access.delegated as unknown as Map<string, unknown>] : []),
+  ];
+
+  test("every RunAccess accessOf or parseRunAccess builds is frozen, and its maps and set refuse every mutation", () => {
+    fc.assert(
+      fc.property(admittedArb, ({ authority }) => {
+        if (authority.access.kind === "unbrokered") return;
+        const parsed = parseRunAccess(roundTrip(serializeRunAccess(authority.access)));
+        if (!parsed.ok) throw new Error("expected the round trip to parse");
+        for (const access of [authority.access, parsed.value]) {
+          expect(Object.isFrozen(access)).toBe(true);
+          for (const collection of collectionsOf(access)) {
+            const before = [...collection];
+            expect(() => (collection instanceof Map ? collection.set("injected:name", undefined) : collection.add("injected:name"))).toThrow();
+            const held = collection instanceof Map ? [...collection.keys()][0] : [...collection][0];
+            expect(() => collection.delete(held ?? "absent")).toThrow();
+            expect(() => collection.clear()).toThrow();
+            expect([...collection]).toEqual(before);
+          }
+        }
+      }),
+    );
+  });
+});
 
 describe("parseRunAccess", () => {
   test("parseRunAccess(serialize(a)) = a for every access pass 1 builds, unbrokered included", () => {
@@ -956,6 +997,38 @@ describe("parseRunAuthority", () => {
     );
   });
 
+  test("a corrupt access is refused naming the access check that failed, never a bare authority-corrupt", () => {
+    fc.assert(
+      fc.property(delegatingAccessArb, (access) => {
+        const authorityWire = (accessWire: unknown): WireRecord => ({
+          kind: "user-delegated",
+          agentClientId: AGENT,
+          initiator: { realmSub: "realm-user-1", entra: { oid: USER_OID, tid: TENANT } },
+          access: accessWire,
+          delegation: { runDeadlineMs: 2_000, custodyExpiresAtMs: 1_000 },
+        });
+        const wire = wireOf(access);
+        expect(parseRunAuthority(authorityWire(wire)).ok).toBe(true);
+        const delegated = wire["delegated"] as [string, WireRecord][];
+        const [[name, entry], ...rest] = delegated as [[string, WireRecord], ...[string, WireRecord][]];
+        const capability = entry["capability"] as WireRecord;
+        const cases: readonly (readonly [unknown, AuthorityCorruptReason])[] = [
+          [{ ...wire, delegated: [] }, "access-shape"],
+          [{ ...wire, passThrough: [...(wire["passThrough"] as string[]), name] }, "access-name-repeated"],
+          [{ ...wire, delegated: [...delegated, delegated[0]] }, "access-name-repeated"],
+          [{ ...wire, delegated: [[`${name}-renamed`, entry], ...rest] }, "access-key-mismatch"],
+          [{ ...wire, delegated: [["no-colon", { ...entry, capability: { ...capability, name: "no-colon" } }], ...rest] }, "access-capability-name"],
+        ];
+        for (const [accessWire, reason] of cases) {
+          expect(parseRunAuthority(authorityWire(accessWire))).toEqual({ ok: false, error: corrupt(reason) });
+          // The contract's parseRunAccess answers the same record with its one closed value.
+          expect(parseRunAccess(accessWire)).toEqual({ ok: false, error: "access-corrupt" });
+        }
+      }),
+      { numRuns: 50 },
+    );
+  });
+
   test("every authority kind is read: unbrokered, agent, user-app and user-delegated", () => {
     const kinds = new Set<string>();
     fc.assert(fc.property(admittedArb, ({ authority }) => void kinds.add(authority.kind)), { numRuns: 300 });
@@ -975,21 +1048,22 @@ describe("parseRunAuthority", () => {
         };
         const swapped = parseRunAuthority({ ...wire, access: otherAccess });
         expect(swapped.ok).toBe(compatible[authority.kind].includes(other.authority.access.kind));
+        if (!swapped.ok) expect(swapped.error).toEqual(corrupt("access-kind-mismatch"));
         if (authority.kind === "user-delegated") {
           const { runDeadlineMs } = authority.delegation;
-          expect(parseRunAuthority({ ...wire, delegation: { runDeadlineMs, custodyExpiresAtMs: runDeadlineMs + 1 } })).toEqual({ ok: false, error: "authority-corrupt" });
+          expect(parseRunAuthority({ ...wire, delegation: { runDeadlineMs, custodyExpiresAtMs: runDeadlineMs + 1 } })).toEqual({ ok: false, error: corrupt("delegation-window") });
         }
         if ("initiator" in wire) {
           const initiator = wire["initiator"] as WireRecord;
-          expect(parseRunAuthority({ ...wire, initiator: { ...initiator, entra: { oid: "not-a-guid", tid: TENANT } } })).toEqual({ ok: false, error: "authority-corrupt" });
+          expect(parseRunAuthority({ ...wire, initiator: { ...initiator, entra: { oid: "not-a-guid", tid: TENANT } } })).toEqual({ ok: false, error: corrupt("initiator") });
         }
         const access = wireOf(authority.access);
         const passThrough = access["passThrough"] as string[];
         if (passThrough.length > 0) {
-          expect(parseRunAuthority({ ...wire, access: { ...access, passThrough: [...passThrough, passThrough[0]] } })).toEqual({ ok: false, error: "authority-corrupt" });
+          expect(parseRunAuthority({ ...wire, access: { ...access, passThrough: [...passThrough, passThrough[0]] } })).toEqual({ ok: false, error: corrupt("access-name-repeated") });
         }
-        expect(parseRunAuthority({ ...wire, kind: "user-delegated-pending" })).toEqual({ ok: false, error: "authority-corrupt" });
-        expect(parseRunAuthority(null)).toEqual({ ok: false, error: "authority-corrupt" });
+        expect(parseRunAuthority({ ...wire, kind: "user-delegated-pending" })).toEqual({ ok: false, error: corrupt("authority-shape") });
+        expect(parseRunAuthority(null)).toEqual({ ok: false, error: corrupt("authority-shape") });
       }),
     );
   });
@@ -999,7 +1073,11 @@ describe("parseRunAuthority", () => {
     fc.assert(
       fc.property(brokered, fc.constantFrom<unknown>("", 0, null), ({ authority }, agentClientId) => {
         const wire = roundTrip(serializeRunAuthority(authority)) as WireRecord;
-        expect(parseRunAuthority({ ...wire, agentClientId })).toEqual({ ok: false, error: "authority-corrupt" });
+        // A string the brand's parser refuses is the agent client id's refusal; a non-string, the record's shape.
+        expect(parseRunAuthority({ ...wire, agentClientId })).toEqual({
+          ok: false,
+          error: corrupt(typeof agentClientId === "string" ? "agent-client-id" : "authority-shape"),
+        });
       }),
     );
   });
@@ -1018,7 +1096,10 @@ describe("parseRunAuthority", () => {
           principal === undefined
             ? { ...wire, initiator: withRealmSub(wire["initiator"], realmSub) }
             : { ...wire, principal: { ...principal, initiator: withRealmSub(principal["initiator"], realmSub) } };
-        expect(parseRunAuthority(corrupted)).toEqual({ ok: false, error: "authority-corrupt" });
+        expect(parseRunAuthority(corrupted)).toEqual({
+          ok: false,
+          error: corrupt(typeof realmSub === "string" ? "initiator" : "authority-shape"),
+        });
       }),
     );
   });
@@ -1032,7 +1113,7 @@ describe("parseRunAuthority", () => {
         const initiator = principal["initiator"] as WireRecord;
         expect(parseRunAuthority({ ...wire, principal: { ...principal, initiator: { ...initiator, entra: { oid: USER_OID, tid: "not-a-guid" } } } })).toEqual({
           ok: false,
-          error: "authority-corrupt",
+          error: corrupt("initiator"),
         });
       }),
     );

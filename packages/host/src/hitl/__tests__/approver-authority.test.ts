@@ -20,13 +20,13 @@ import { epochMsOf } from "../../domain/duration.js";
 import { unbrokeredAccessOf } from "../../domain/run-authority.js";
 import type { Initiator, RunAuthority } from "../../domain/run-authority-contract.js";
 import { tryRunTimestampMs, parseTeamsActivityId } from "../types.js";
-import type { ApprovalRequest, DecideAttempt, RunMetadata, RunView, UnauthorizedAttempt } from "../types.js";
+import type { DecideAttempt, RunMetadata, RunView, UnauthorizedAttempt } from "../types.js";
 import { describeRejectedApproverKey, httpApproverOf, parseApproverTeams, teamsApproverIn } from "../identity.js";
-import { approvalAttemptOf, approvalAuditOf } from "../decision.js";
+import { approvalAuditOf } from "../decision.js";
 import type { AttemptResolution } from "../decision.js";
 import { runViewOf } from "../run-view.js";
 import type { ReauthorizationPresenter } from "../run-view.js";
-import { guidArb, oidArb, principalArb, realmSubArb, teamArb, unwrap } from "./fixtures/identity-generators.js";
+import { decideAttemptOf, guidArb, oidArb, principalArb, realmSubArb, teamArb, unwrap } from "./fixtures/identity-generators.js";
 
 // ── The approver an identity names ───────────────────────────────────────────
 
@@ -149,29 +149,23 @@ const userViewArb: fc.Arbitrary<{ readonly view: RunView; readonly initiator: In
 
 const agentView: RunView = unwrap(runViewOf(metadataOf({ kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) }), PRESENTER));
 
-/** A decide attempt as the service obtains one: `approvalAttemptOf` over a caller the run's owner team admits. */
-const admitted = (request: ApprovalRequest): DecideAttempt => {
-  const attempt = approvalAttemptOf(request, OWNER_TEAM);
-  if (attempt.kind !== "decide") throw new Error("an admitted caller's request is a decide attempt");
-  return attempt;
-};
-
+/** Decide attempts as the service obtains them: each by a caller the run's owner team admits. */
 const decideArb: fc.Arbitrary<DecideAttempt> = fc.oneof(
   fc.tuple(realmSubArb, principalArb).map(([sub, entra]) =>
-    admitted({
+    decideAttemptOf({
       channel: "http",
       identity: { kind: "user", sub, azp: "frontend", entra, canRunDag: () => true },
       gate: { kind: "current" },
       action: { kind: "approve" },
-    })),
+    }, OWNER_TEAM)),
   oidArb.map((aadObjectId) =>
-    admitted({
+    decideAttemptOf({
       channel: "teams",
       clicker: { kind: "teams-approver", aadObjectId, canRunDag: () => true },
       teamsActivityId: ACTIVITY,
       gate: { kind: "card", nodeId: GATE },
       action: { kind: "reject", reason: "no" },
-    })),
+    }, OWNER_TEAM)),
 );
 
 const refusedArb: fc.Arbitrary<UnauthorizedAttempt> = fc.oneof(

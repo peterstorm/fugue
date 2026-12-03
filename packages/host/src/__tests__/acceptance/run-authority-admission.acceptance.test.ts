@@ -36,7 +36,6 @@
  */
 
 import { beforeAll, describe, expect, test } from "bun:test";
-import { z } from "zod";
 import { nodeId as makeNodeId } from "@fuguejs/framework";
 import { proxyToWorker } from "../../supervisor/uds-proxy.js";
 import { parseEntraClientId } from "../../domain/entra-guid.js";
@@ -45,9 +44,11 @@ import { createRunDagHandler } from "../../http/handlers/run-dag.js";
 import { errorResponse } from "../../http/response.js";
 import { canonicalTeam, formatToken } from "../../domain/auth.js";
 import { TENANT_HEADER_NAME, signTenantHeader } from "../../domain/tenant-header.js";
-import type { RunAuthorityRefusal, RunAuthorityRefusalHttpStatus } from "../../domain/run-authority-contract.js";
+import type { RunAuthorityRefusal } from "../../domain/run-authority-contract.js";
 import { assertNoCredentialMaterial, capturedSurfaces } from "./support/credential-sentinel.js";
 import { parseOrFail, unwrap } from "./support/parse.js";
+import { refusalStatusOf, runAuthorityRefusedSchema } from "./support/hitl-wire-schemas.js";
+import type { ServedRefusal } from "./support/hitl-wire-schemas.js";
 import {
   ADMIN_TOKEN,
   AGENT_CLIENT,
@@ -58,6 +59,7 @@ import {
   ENTRA_TENANT,
   FOREIGN_TENANT,
   INVALID_ENTRA_TOKEN_CASES,
+  MAIL_SEND,
   SUPERVISOR_HMAC_KEY,
   TEAM_A,
   TENANT_ID,
@@ -86,16 +88,15 @@ const OTHER_OID = "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e";
 const BLUEPRINT_CLIENT_ID = unwrap(parseEntraClientId(BLUEPRINT), "the blueprint client id");
 const TEAM_B = canonicalTeam("team-b");
 
-/** The parsed test catalog (OOS-004): msgraph:files.write is deliberately absent, so it is unknown. */
-const TEST_CATALOG = {
-  "msgraph:mail.send": { authority: "app", resource: "graph" },
-  "msgraph:calendar.read": { authority: "delegated", resource: "graph" },
-} as const;
-
-const MAIL_SEND = "msgraph:mail.send";
 const CALENDAR_READ = "msgraph:calendar.read";
 const FILES_WRITE = "msgraph:files.write";
 const FILES_SHARE = "msgraph:files.share";
+
+/** The parsed test catalog (OOS-004): msgraph:files.write is deliberately absent, so it is unknown. */
+const TEST_CATALOG = {
+  [MAIL_SEND]: { authority: "app", resource: "graph" },
+  [CALENDAR_READ]: { authority: "delegated", resource: "graph" },
+} as const;
 
 // ── DAGs ─────────────────────────────────────────────────────────────────────
 
@@ -156,58 +157,19 @@ const buildWorld = async (options: WorldOptions = {}): Promise<World> =>
 
 // ── Assertions ───────────────────────────────────────────────────────────────
 
-const REFUSAL_STATUS: RunAuthorityRefusalHttpStatus = {
-  "capability-unknown": 503,
-  "delegated-capability-requires-user": 403,
-  "delegated-token-required": 401,
-  "delegated-token-invalid": 401,
-  "identity-binding-mismatch": 403,
-  "reauthorization-initiator-mismatch": 403,
-  "reauthorization-window-closed": 410,
-  "reauthorization-agent-unmapped": 503,
-  "reauthorization-token-required": 401,
-  "delegated-token-unexpected": 400,
-  "delegation-unconfigured": 503,
-  "agent-client-unmapped": 503,
-  "delegation-not-established": {
-    refused: 403,
-    "federation-rejected": 502,
-    "grant-missing": 403,
-    unreachable: 503,
-    unconfigured: 503,
-    defect: 500,
-    "window-closed": 503,
-  },
-};
+// The refused body and the status-by-refusal table are CT-1's and CT-3's one
+// parse point (support/hitl-wire-schemas.ts: runAuthorityRefusedSchema,
+// RUN_AUTHORITY_REFUSAL_STATUS, refusalStatusOf).
 
-/** A refusal as errorResponse serves it in `details.refusal`: a kind RunAuthorityRefusal names, its other fields as sent. */
-type ServedRefusal = { readonly kind: RunAuthorityRefusal["kind"] } & Readonly<Record<string, unknown>>;
-
-const isRefusalKind = (kind: unknown): kind is RunAuthorityRefusal["kind"] => typeof kind === "string" && Object.hasOwn(REFUSAL_STATUS, kind);
-
-const refusedBodySchema = z.object({
-  details: z.object({ refusal: z.object({ kind: z.custom<RunAuthorityRefusal["kind"]>(isRefusalKind) }).passthrough() }),
-});
-
-/** The refusal a refused submission served, parsed (never cast). */
+/** The refusal a refused submission served, parsed (never cast) through the run-authority-refused body. */
 const refusalOf = (submitted: Submitted): ServedRefusal =>
-  parseOrFail(refusedBodySchema, submitted.json, "the refused submission's details").details.refusal;
-
-/** The status the refusal table gives: by kind, and for delegation-not-established by its reason. */
-const statusOf = (refusal: ServedRefusal): number => {
-  const status = REFUSAL_STATUS[refusal.kind];
-  if (typeof status === "number") return status;
-  const byReason = new Map<unknown, number>(Object.entries(status));
-  const reasoned = byReason.get(refusal.reason);
-  if (reasoned === undefined) throw new Error(`a ${refusal.kind} refusal with no reason the table knows: ${JSON.stringify(refusal)}`);
-  return reasoned;
-};
+  parseOrFail(runAuthorityRefusedSchema, submitted.json, "the refused submission").details.refusal;
 
 const bearer = (token: string): string => `Bearer ${token}`;
 
 /** A refused submission: the status the table gives, errorResponse's body with the typed refusal, and nothing past admission. */
 const expectRefused = (world: World, submitted: Submitted, refusal: RunAuthorityRefusal, dag: DagKey): void => {
-  expect(submitted.status).toBe(statusOf(refusal));
+  expect(submitted.status).toBe(refusalStatusOf(refusal));
   expect(submitted.json.ok).toBe(false);
   expect(submitted.json.error).toBe("run-authority-refused");
   expect(typeof submitted.json.message).toBe("string");
@@ -596,7 +558,7 @@ describe("CT-1 laws", () => {
     for (const s of submissions) {
       const res = await world.submit(s);
       const refusal = refusalOf(res);
-      expect(res.status).toBe(statusOf(refusal));
+      expect(res.status).toBe(refusalStatusOf(refusal));
       expect(res.json.error).toBe("run-authority-refused");
     }
     expectNothingPastAdmission(world);

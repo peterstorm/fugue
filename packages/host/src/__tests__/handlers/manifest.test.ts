@@ -18,7 +18,8 @@ import {
   createTransformNode,
   ok,
 } from "@fuguejs/framework";
-import { createManifestHandler, buildManifest, type ManifestPublication } from "../../http/handlers/manifest.js";
+import { createManifestHandler, buildManifest } from "../../http/handlers/manifest.js";
+import type { ManifestPublication } from "../../domain/manifest-authority.js";
 import type { HostState } from "../../domain/host-state.js";
 import { freeze } from "../../domain/registry.js";
 import type { RegisteredDag } from "../../domain/registry.js";

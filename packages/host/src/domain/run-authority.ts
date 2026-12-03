@@ -66,6 +66,7 @@ import {
 import type { AgentUnmapped } from "./delegated-custody-contract.js";
 import { parseDelegationWindow, reauthorizationOpen } from "./delegated-custody.js";
 import { validateEntraUserTokenClaims } from "./entra-user-token.js";
+import { frozenMapOf, frozenSetOf } from "./frozen-collections.js";
 import { parseEntraPrincipal, parseRealmSubject } from "./jwt-validation.js";
 import type {
   AccessEntry,
@@ -108,6 +109,7 @@ import type {
   PresentationRefusal,
   RawCapabilityRequirement,
   RedactedSecret,
+  RequirementRef,
   RequirementRoute,
   RouteRequirementFn,
   RunAccess,
@@ -154,34 +156,54 @@ const initiatorOf = (identity: Extract<RunAuthorityIdentity, { readonly kind: "u
 
 type AppEntries = ReadonlyMap<string, AccessEntry<"app">>;
 type DelegatedEntries = ReadonlyMap<string, AccessEntry<"delegated">>;
+type NonEmptyDelegatedEntries = NonEmptyReadonlyMap<string, AccessEntry<"delegated">>;
 
-/**
- * IN-4 and AD-12, the RunAccess brand's invariant: every entry keyed by its
- * own capability's name, and no name twice across the app map, the delegated
- * map and the names passed through.
- */
-const isConsistentAccess = (app: AppEntries, delegated: DelegatedEntries, passThrough: ReadonlySet<string>): boolean => {
-  const keyed = [...app, ...delegated];
-  const names = [...keyed.map(([name]) => name), ...passThrough];
-  return new Set(names).size === names.length && keyed.every(([name, entry]) => entry.capability.name === name);
+const NO_DELEGATED: DelegatedEntries = frozenMapOf(new Map());
+
+/** AD-12: no name twice across the app map, the delegated map and the names passed through. */
+const namesDisjoint = (app: AppEntries, delegated: DelegatedEntries, passThrough: ReadonlySet<string>): boolean => {
+  const names = [...app.keys(), ...delegated.keys(), ...passThrough];
+  return new Set(names).size === names.length;
 };
 
+/** IN-4: every entry keyed by its own capability's name. */
+const keyedByOwnName = (app: AppEntries, delegated: DelegatedEntries): boolean =>
+  [...app, ...delegated].every(([name, entry]) => entry.capability.name === name);
+
 /**
- * The one RunAccess constructor: delegating iff a delegated entry exists, so
- * the delegated map of a delegating access is never empty. It holds the
- * brand's invariant itself (isConsistentAccess): an inconsistent access is a
- * defect it refuses to build, never a value routeRequirement would resolve by
- * map precedence. accessOf cannot violate it (one catalog gives a name one
- * scope) and parseRunAccess refuses an inconsistent record before calling it.
+ * The RunAccess brand's invariant, held by its two constructors themselves: an
+ * inconsistent access is a defect they refuse to build, never a value
+ * routeRequirement would resolve by map precedence. Pass 1 cannot violate it
+ * (one catalog gives a name one scope) and parseRunAccess refuses an
+ * inconsistent record, naming the check, before building.
  */
-const runAccessOf = (app: AppEntries, delegated: DelegatedEntries, passThrough: ReadonlySet<string>): RunAccess => {
-  if (!isConsistentAccess(app, delegated, passThrough)) {
+const assertConsistentAccess = (app: AppEntries, delegated: DelegatedEntries, passThrough: ReadonlySet<string>): void => {
+  if (!namesDisjoint(app, delegated, passThrough) || !keyedByOwnName(app, delegated)) {
     throw new Error("invariant: a run's access names a capability twice or under another capability's name");
   }
-  return delegated.size === 0
-    ? ({ kind: "app", app, passThrough } as RunAccess)
-    : ({ kind: "delegating", delegated: delegated as NonEmptyReadonlyMap<string, AccessEntry<"delegated">>, app, passThrough } as RunAccess);
 };
+
+/**
+ * The AppAccess constructor. The access holds frozen copies of its map and
+ * set (frozen-collections.ts), so neither the builder's alias nor any holder
+ * can break the invariant after it was checked.
+ */
+const appAccessOf = (app: AppEntries, passThrough: ReadonlySet<string>): AppAccess => {
+  assertConsistentAccess(app, NO_DELEGATED, passThrough);
+  return Object.freeze({ kind: "app", app: frozenMapOf(app), passThrough: frozenSetOf(passThrough) }) as AppAccess;
+};
+
+/** The DelegatingAccess constructor: its delegated map non-empty by type; frozen copies, as appAccessOf. */
+const delegatingAccessOf = (app: AppEntries, delegated: NonEmptyDelegatedEntries, passThrough: ReadonlySet<string>): DelegatingAccess => {
+  assertConsistentAccess(app, delegated, passThrough);
+  // A copy of a non-empty map is non-empty: the argument's type is the brand's proof.
+  const delegatedCopy = frozenMapOf(delegated) as NonEmptyDelegatedEntries;
+  return Object.freeze({ kind: "delegating", delegated: delegatedCopy, app: frozenMapOf(app), passThrough: frozenSetOf(passThrough) }) as DelegatingAccess;
+};
+
+/** A stored access's constructor: delegating iff a delegated entry exists, so a delegating access's map is never empty. */
+const runAccessOf = (app: AppEntries, delegated: DelegatedEntries, passThrough: ReadonlySet<string>): RunAccess =>
+  delegated.size === 0 ? appAccessOf(app, passThrough) : delegatingAccessOf(app, delegated as NonEmptyDelegatedEntries, passThrough);
 
 /** The entries of every requirement whose scope the owner answers `mode` for, keyed by name. */
 const entriesUnder = <M extends AuthorityMode>(
@@ -194,12 +216,30 @@ const entriesUnder = <M extends AuthorityMode>(
       .map(({ scope }) => [scope.name, { mode, capability: admittedCapabilityOf(scope) }] as const),
   );
 
+/** The delegated entries of at least one delegated requirement: a map built from a NonEmptyArray is non-empty, the argument's type its proof. */
+const delegatedEntriesOf = (delegated: NonEmptyArray<CapabilityRequirement>): NonEmptyDelegatedEntries =>
+  entriesUnder(delegated, "delegated") as NonEmptyDelegatedEntries;
+
+/**
+ * Pass 1's per-run mode resolution, with the delegated requirements it found:
+ * an app access, or a delegating one together with every requirement it
+ * delegates, in inventory order, non-empty by construction.
+ */
+type ResolvedAccess =
+  | { readonly kind: "app"; readonly access: AppAccess }
+  | { readonly kind: "delegating"; readonly access: DelegatingAccess; readonly delegated: NonEmptyArray<CapabilityRequirement> };
+
 /** Pass 1's per-run mode resolution: each brokered name once, under authorityOf's mode (INV-2), beside the names passed through. */
-const resolvedAccess = (requirements: readonly CapabilityRequirement[], passThrough: ReadonlySet<string>): RunAccess =>
-  runAccessOf(entriesUnder(requirements, "app"), entriesUnder(requirements, "delegated"), passThrough);
+const resolveAccess = (requirements: readonly CapabilityRequirement[], passThrough: ReadonlySet<string>): ResolvedAccess => {
+  const app = entriesUnder(requirements, "app");
+  const [first, ...rest] = requirements.filter(({ scope }) => authorityOf(scope) === "delegated");
+  if (first === undefined) return { kind: "app", access: appAccessOf(app, passThrough) };
+  const delegated: NonEmptyArray<CapabilityRequirement> = [first, ...rest];
+  return { kind: "delegating", access: delegatingAccessOf(app, delegatedEntriesOf(delegated), passThrough), delegated };
+};
 
 /** Pass 1's per-run mode resolution, passing nothing through. */
-export const accessOf: AccessOfFn = (requirements) => resolvedAccess(requirements, new Set());
+export const accessOf: AccessOfFn = (requirements) => resolveAccess(requirements, new Set()).access;
 
 /** An unbrokered host brokers nothing: every requirement name passes through. */
 export const unbrokeredAccessOf: UnbrokeredAccessOfFn = (requirements) =>
@@ -324,10 +364,22 @@ type DescribedRun<A extends RunAccess> = {
   readonly access: A;
 };
 
-/** A brokered run as far as admission decides it before the caller: acting as the agent alone, or delegating. */
+/**
+ * A brokered run as far as admission decides it before the caller: acting as
+ * the agent alone, or delegating, with every requirement it delegates (in
+ * inventory order, non-empty by type: the refusals that name them need no
+ * proof).
+ */
 export type RunAuthorityDescription =
   | ({ readonly kind: "app" } & DescribedRun<AppAccess>)
-  | ({ readonly kind: "delegating"; readonly delegation: DelegationReadiness } & DescribedRun<DelegatingAccess>);
+  | ({
+      readonly kind: "delegating";
+      readonly delegated: NonEmptyArray<RequirementRef>;
+      readonly delegation: DelegationReadiness;
+    } & DescribedRun<DelegatingAccess>);
+
+/** A brokered requirement as the refusals name it: its node and its capability's name. */
+const requirementRefOf = ({ nodeId, scope }: CapabilityRequirement): RequirementRef => ({ nodeId, capability: scope.name });
 
 const readinessOf = (entra: EntraLeg, agentClientId: AgentClientId, dagId: DagId): DelegationReadiness => {
   const delegation = delegationOf(entra);
@@ -355,19 +407,23 @@ export const describeRunAuthority = (
   if (input.agent.kind === "unmapped") return err({ kind: "agent-client-unmapped", dagId: input.dagId });
   const { agentClientId } = input.agent;
   const brokered = classified.value;
-  const access = resolvedAccess(brokered, notBrokeredNames(input.requirements, brokered));
-  return ok(
-    access.kind === "app"
-      ? { kind: "app", agentClientId, brokered, access }
-      : { kind: "delegating", agentClientId, brokered, access, delegation: readinessOf(brokering.entra, agentClientId, input.dagId) },
-  );
+  const resolved = resolveAccess(brokered, notBrokeredNames(input.requirements, brokered));
+  if (resolved.kind === "app") return ok({ kind: "app", agentClientId, brokered, access: resolved.access });
+  const [first, ...rest] = resolved.delegated;
+  return ok({
+    kind: "delegating",
+    agentClientId,
+    brokered,
+    access: resolved.access,
+    delegated: [requirementRefOf(first), ...rest.map(requirementRefOf)],
+    delegation: readinessOf(brokering.entra, agentClientId, input.dagId),
+  });
 };
 
 /** A run whose access delegates: only a user, only over a ready delegation, only with a token to verify. */
 const planDelegating = (input: RunAuthorityInput, run: Extract<RunAuthorityDescription, { readonly kind: "delegating" }>): Planned => {
   const { identity, header } = input;
-  const { agentClientId, access, delegation } = run;
-  const delegated = atLeastOne(input.requirements.filter(({ capability }) => access.delegated.has(capability)));
+  const { agentClientId, access, delegated, delegation } = run;
   if (identity.kind !== "user") return err({ kind: "delegated-capability-requires-user", ...delegated[0] });
   if (delegation.kind !== "ready") return err(delegation.refusal);
   const { expect } = delegation;
@@ -613,33 +669,61 @@ const admittedFromWire = ({ name, resource }: z.output<typeof capabilityWireSche
   return { name: admittedName, resource } as AdmittedCapability;
 };
 
-/** One map's wire entries, or undefined for a name twice or a capability admittedFromWire refuses. */
-const entriesFromWire = <M extends AuthorityMode>(entries: readonly EntryWire<M>[]): ReadonlyMap<string, AccessEntry<M>> | undefined => {
+/**
+ * Which check refused a stored access (IN-30): a check, never a value.
+ *
+ *   - access-shape: not an access record (an unknown kind, mode or resource, a
+ *     missing or extra field, an empty delegated map);
+ *   - access-capability-name: a capability name outside the catalog grammar;
+ *   - access-name-repeated: a name twice, in one map, across the maps or with
+ *     the names passed through (AD-12);
+ *   - access-key-mismatch: an entry keyed by another capability's name (IN-4).
+ */
+export type AccessCorruptReason = "access-shape" | "access-capability-name" | "access-name-repeated" | "access-key-mismatch";
+
+/** One map's wire entries, or the check that refused them: a capability admittedFromWire refuses, or a name twice. */
+const entriesFromWire = <M extends AuthorityMode>(
+  entries: readonly EntryWire<M>[],
+): Result<ReadonlyMap<string, AccessEntry<M>>, "access-capability-name" | "access-name-repeated"> => {
   const parsed = entries.flatMap(([name, { mode, capability }]) => {
     const admitted = admittedFromWire(capability);
     return admitted === undefined ? [] : [[name, { mode, capability: admitted }] as const];
   });
+  if (parsed.length !== entries.length) return err("access-capability-name");
   const map = new Map(parsed);
-  return parsed.length === entries.length && map.size === entries.length ? map : undefined;
+  return map.size === entries.length ? ok(map) : err("access-name-repeated");
 };
 
 /**
- * The run-store boundary: a duplicate name (in or across maps), an empty
- * delegated map, a key unequal to its capability, a name outside the catalog
- * grammar, an unknown mode or resource → Err. A record that passes holds
- * runAccessOf's invariant, so the constructor's defect check never fires here.
+ * A stored access, or the check that refused it. A record that passes holds
+ * the constructors' invariant, so their defect check never fires here.
  */
-export const parseRunAccess: ParseRunAccessFn = (raw) => {
+const accessFromWire = (raw: unknown): Result<AdmittedAccess, AccessCorruptReason> => {
   const parsed = accessWireSchema.safeParse(raw);
-  if (!parsed.success) return err("access-corrupt");
+  if (!parsed.success) return err("access-shape");
   const wire = parsed.data;
   const passThrough = new Set(wire.passThrough);
-  if (passThrough.size !== wire.passThrough.length) return err("access-corrupt");
+  if (passThrough.size !== wire.passThrough.length) return err("access-name-repeated");
   if (wire.kind === "unbrokered") return ok(unbrokeredAccessWith(passThrough));
   const app = entriesFromWire(wire.app);
-  const delegated = wire.kind === "delegating" ? entriesFromWire(wire.delegated) : new Map<string, AccessEntry<"delegated">>();
-  if (app === undefined || delegated === undefined || !isConsistentAccess(app, delegated, passThrough)) return err("access-corrupt");
-  return ok(runAccessOf(app, delegated, passThrough));
+  if (!app.ok) return app;
+  const delegated = wire.kind === "delegating" ? entriesFromWire(wire.delegated) : ok(NO_DELEGATED);
+  if (!delegated.ok) return delegated;
+  if (!namesDisjoint(app.value, delegated.value, passThrough)) return err("access-name-repeated");
+  if (!keyedByOwnName(app.value, delegated.value)) return err("access-key-mismatch");
+  return ok(runAccessOf(app.value, delegated.value, passThrough));
+};
+
+/**
+ * The run-store boundary (CT-1's ParseRunAccessFn): a duplicate name (in or
+ * across maps), an empty delegated map, a key unequal to its capability, a
+ * name outside the catalog grammar, an unknown mode or resource → Err. The
+ * contract's answer is the one closed `access-corrupt`; parseRunAuthority
+ * reads the same record and names the check (AccessCorruptReason).
+ */
+export const parseRunAccess: ParseRunAccessFn = (raw) => {
+  const access = accessFromWire(raw);
+  return access.ok ? access : err("access-corrupt");
 };
 
 const initiatorWireSchema = z.strictObject({
@@ -695,73 +779,100 @@ export const serializeRunAuthority = (authority: RunAuthority): RunAuthorityWire
     .exhaustive();
 };
 
-type AuthorityCorrupt = "authority-corrupt";
-const CORRUPT: Result<never, AuthorityCorrupt> = err("authority-corrupt");
+/**
+ * Which check refused a stored authority (IN-30), closed, naming a check and
+ * never a value: the access's own (AccessCorruptReason), or
+ *
+ *   - authority-shape: not an authority record of a known kind with exactly its fields;
+ *   - access-kind-mismatch: an authority kind over an access kind it cannot hold;
+ *   - agent-client-id: an agent client id parseAgentClientId refuses;
+ *   - initiator: a realm subject or an Entra principal its parser refuses;
+ *   - delegation-window: a window parseDelegationWindow refuses (INV-8 included).
+ */
+export type AuthorityCorruptReason =
+  | AccessCorruptReason
+  | "authority-shape"
+  | "access-kind-mismatch"
+  | "agent-client-id"
+  | "initiator"
+  | "delegation-window";
+
+/** parseRunAuthority's refusal: corrupt, and the check that said so. */
+export type AuthorityCorruption = { readonly kind: "authority-corrupt"; readonly reason: AuthorityCorruptReason };
+
+type FromWire<T> = Result<T, AuthorityCorruption>;
+
+const corrupt = (reason: AuthorityCorruptReason): FromWire<never> => err({ kind: "authority-corrupt", reason });
 
 /**
  * A persisted initiator: its realm subject and Entra principal each through
- * their one parser, any refusal answering authority-corrupt. The realm subject
+ * their one parser, either refusal answering `initiator`. The realm subject
  * was verified when the run was admitted; here it is only parsed back, never
  * re-verified.
  */
-const initiatorFromWire = ({ realmSub, entra }: InitiatorWire): Result<Initiator, AuthorityCorrupt> => {
+const initiatorFromWire = ({ realmSub, entra }: InitiatorWire): FromWire<Initiator> => {
   const sub = parseRealmSubject(realmSub);
   const principal = parseEntraPrincipal(entra);
-  return sub.ok && principal.ok ? ok({ realmSub: sub.value, entra: principal.value }) : CORRUPT;
+  return sub.ok && principal.ok ? ok({ realmSub: sub.value, entra: principal.value }) : corrupt("initiator");
 };
 
 /** The agent client the run was admitted under, back through the brand's one parser; a refused id is a corrupt record. */
-const agentClientIdFromWire = (agentClientId: string): Result<AgentClientId, AuthorityCorrupt> => {
+const agentClientIdFromWire = (agentClientId: string): FromWire<AgentClientId> => {
   const parsed = parseAgentClientId(agentClientId);
-  return parsed.ok ? parsed : CORRUPT;
+  return parsed.ok ? parsed : corrupt("agent-client-id");
 };
 
-const unbrokeredFromWire = (wire: Extract<AuthorityWire, { readonly kind: "unbrokered" }>, access: AdmittedAccess): Result<RunAuthority, AuthorityCorrupt> => {
-  if (access.kind !== "unbrokered") return CORRUPT;
+const unbrokeredFromWire = (wire: Extract<AuthorityWire, { readonly kind: "unbrokered" }>, access: AdmittedAccess): FromWire<RunAuthority> => {
+  if (access.kind !== "unbrokered") return corrupt("access-kind-mismatch");
   if (wire.principal.kind === "agent") return ok({ kind: "unbrokered", principal: { kind: "agent" }, access });
   const initiator = initiatorFromWire(wire.principal.initiator);
   return initiator.ok ? ok({ kind: "unbrokered", principal: { kind: "user", initiator: initiator.value }, access }) : initiator;
 };
 
-const agentFromWire = (wire: Extract<AuthorityWire, { readonly kind: "agent" }>, access: AdmittedAccess): Result<RunAuthority, AuthorityCorrupt> => {
-  if (access.kind !== "app") return CORRUPT;
+const agentFromWire = (wire: Extract<AuthorityWire, { readonly kind: "agent" }>, access: AdmittedAccess): FromWire<RunAuthority> => {
+  if (access.kind !== "app") return corrupt("access-kind-mismatch");
   const agentClientId = agentClientIdFromWire(wire.agentClientId);
   return agentClientId.ok ? ok({ kind: "agent", agentClientId: agentClientId.value, access }) : agentClientId;
 };
 
-const userAppFromWire = (wire: Extract<AuthorityWire, { readonly kind: "user-app" }>, access: AdmittedAccess): Result<RunAuthority, AuthorityCorrupt> => {
-  if (access.kind !== "app") return CORRUPT;
+const userAppFromWire = (wire: Extract<AuthorityWire, { readonly kind: "user-app" }>, access: AdmittedAccess): FromWire<RunAuthority> => {
+  if (access.kind !== "app") return corrupt("access-kind-mismatch");
   const agentClientId = agentClientIdFromWire(wire.agentClientId);
+  if (!agentClientId.ok) return agentClientId;
   const initiator = initiatorFromWire(wire.initiator);
-  if (!agentClientId.ok || !initiator.ok) return CORRUPT;
+  if (!initiator.ok) return initiator;
   return ok({ kind: "user-app", agentClientId: agentClientId.value, initiator: initiator.value, access });
 };
 
-const userDelegatedFromWire = (
-  wire: Extract<AuthorityWire, { readonly kind: "user-delegated" }>,
-  access: AdmittedAccess,
-): Result<RunAuthority, AuthorityCorrupt> => {
-  if (access.kind !== "delegating") return CORRUPT;
+const userDelegatedFromWire = (wire: Extract<AuthorityWire, { readonly kind: "user-delegated" }>, access: AdmittedAccess): FromWire<RunAuthority> => {
+  if (access.kind !== "delegating") return corrupt("access-kind-mismatch");
   const agentClientId = agentClientIdFromWire(wire.agentClientId);
+  if (!agentClientId.ok) return agentClientId;
   const initiator = initiatorFromWire(wire.initiator);
+  if (!initiator.ok) return initiator;
   const delegation = parseDelegationWindow(wire.delegation);
-  if (!agentClientId.ok || !initiator.ok || !delegation.ok) return CORRUPT;
+  if (!delegation.ok) return corrupt("delegation-window");
   return ok({ kind: "user-delegated", agentClientId: agentClientId.value, initiator: initiator.value, access, delegation: delegation.value });
 };
 
 /** Each authority kind over exactly its access kind: no agent over delegating access, no unbrokered over a RunAccess. */
-const authorityFromWire = (wire: AuthorityWire, access: AdmittedAccess): Result<RunAuthority, AuthorityCorrupt> =>
-  match<AuthorityWire, Result<RunAuthority, AuthorityCorrupt>>(wire)
+const authorityFromWire = (wire: AuthorityWire, access: AdmittedAccess): FromWire<RunAuthority> =>
+  match<AuthorityWire, FromWire<RunAuthority>>(wire)
     .with({ kind: "unbrokered" }, (w) => unbrokeredFromWire(w, access))
     .with({ kind: "agent" }, (w) => agentFromWire(w, access))
     .with({ kind: "user-app" }, (w) => userAppFromWire(w, access))
     .with({ kind: "user-delegated" }, (w) => userDelegatedFromWire(w, access))
     .exhaustive();
 
-/** The run store's one parser of a run's authority: refuses every record no admission could build. */
-export const parseRunAuthority = (raw: unknown): Result<RunAuthority, AuthorityCorrupt> => {
+/**
+ * The run store's one parser of a run's authority: refuses every record no
+ * admission could build, naming the check that refused it (never a value), so
+ * a schema drift reads apart from a forged principal. A caller that needs only
+ * "corrupt or not" reads `ok`.
+ */
+export const parseRunAuthority = (raw: unknown): FromWire<RunAuthority> => {
   const wire = authorityWireSchema.safeParse(raw);
-  if (!wire.success) return CORRUPT;
-  const access = parseRunAccess(wire.data.access);
-  return access.ok ? authorityFromWire(wire.data, access.value) : CORRUPT;
+  if (!wire.success) return corrupt("authority-shape");
+  const access = accessFromWire(wire.data.access);
+  return access.ok ? authorityFromWire(wire.data, access.value) : corrupt(access.error);
 };

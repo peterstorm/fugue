@@ -20,7 +20,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBunInitProcessAdapter } from "../../../supervisor/lifecycle/bun-init-process-adapter.js";
-import type { LogPort } from "../../../ports.js";
+import { supervisorExitObserver } from "./supervisor-exit-observer.js";
 
 const dir = mkdtempSync(join(tmpdir(), "thininit-owned-exit-"));
 const exit7 = join(dir, "exit7.ts");
@@ -28,14 +28,8 @@ const sigterm = join(dir, "sigterm.ts");
 writeFileSync(exit7, "process.exit(7);\n");
 writeFileSync(sigterm, `process.kill(process.pid, "SIGTERM");\nawait Bun.sleep(60000);\n`);
 
-let reaperCollected = 0;
-const logger: LogPort = {
-  info: (msg) => {
-    if (msg.includes("collected by the PID-1 reaper")) reaperCollected += 1;
-  },
-  warn: () => {},
-  error: (msg, data) => console.error(msg, JSON.stringify(data)),
-};
+const observer = supervisorExitObserver();
+const { logger } = observer;
 
 const isZombie = (pid: number): boolean => {
   try {
@@ -81,7 +75,7 @@ const main = async (): Promise<void> => {
   try {
     console.info("RESULT exit=" + (await forceReaperWin(exit7)));
     console.info("RESULT signal-exit=" + (await forceReaperWin(sigterm)));
-    console.info("RESULT reaper-collected=" + reaperCollected);
+    console.info("RESULT reaper-collected=" + observer.reaperCollected());
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

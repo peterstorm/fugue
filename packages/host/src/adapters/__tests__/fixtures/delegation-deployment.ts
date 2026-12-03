@@ -6,8 +6,8 @@
  *   - the delegating Entra leg (its directory, custody keyring, custody cap,
  *     client apps and scope): host env through parseHostConfig, then
  *     planAuthorityLegs, then delegationOf;
- *   - an admitted delegated capability: the catalog through
- *     parseCapabilityCatalog, then admittedCapabilityOf;
+ *   - an admitted delegated capability: the deployment's catalog through the
+ *     kit's admittedCapabilityIn (classifyCapability, then admittedCapabilityOf);
  *   - a pending plan (its initiator, its delegating access in admission order
  *     and its verified grant): planRunAuthority over the deployment's
  *     brokering, then admitDelegatedPresentation over claims the expectation
@@ -17,13 +17,14 @@
  * one builder, is the shell around the two passes this module runs.
  */
 
-import { dagId as dagIdOf, nodeId, type Result } from "@fuguejs/framework";
+import { dagId as dagIdOf, nodeId } from "@fuguejs/framework";
 import type { AgentClientId } from "../../../domain/auth.js";
 import { brokeringOf, delegationOf, planAuthorityLegs } from "../../../domain/authority-legs.js";
-import { admittedCapabilityOf, classifyCapability, parseCapabilityCatalog } from "../../../domain/capability-catalog.js";
+import { parseCapabilityCatalog } from "../../../domain/capability-catalog.js";
 import { parseHostConfig } from "../../../domain/config.js";
 import { parseEntraObjectId, parseEntraTenantId } from "../../../domain/entra-guid.js";
 import { issuerFor } from "../../../domain/entra-user-token.js";
+import { epochMsOf } from "../../../domain/duration.js";
 import { redactSecret } from "../../../domain/redacted-secret.js";
 import { admitDelegatedPresentation, planRunAuthority } from "../../../domain/run-authority.js";
 import type {
@@ -37,18 +38,21 @@ import type {
   RealmSubject,
   VerifiedDelegationGrant,
 } from "../../../domain/run-authority-contract.js";
+import { admittedCapabilityIn, unwrap } from "./capability-authority-kit.js";
 import { freshCustodyKey } from "./custody-keyring.js";
-
-const must = <T, E>(r: Result<T, E>, what: string): T => {
-  if (!r.ok) throw new Error(`fixture: ${what}: ${JSON.stringify(r.error)}`);
-  return r.value;
-};
 
 const ISSUER = "https://realm.fixture.test/realms/fugue";
 const CLIENT_APP = "22222222-2222-4222-8222-222222222222";
 const SCOPE = "access_as_user";
 /** The one DAG the deployment maps to its agent. */
 const FIXTURE_DAG = "fixture-dag";
+/** The minimum host env parseHostConfig accepts: no Entra, Keycloak or delegation key set. */
+const BARE_HOST_ENV = {
+  DAGS_REPO_URL: "https://example.com/dags.git",
+  REDIS_URL: "redis://localhost:6379",
+  ADMIN_TOKEN: "0123456789abcdef-admin-token",
+  ANTHROPIC_API_KEY: "sk-ant-test",
+};
 
 export type DelegationDeploymentSpec = {
   /** The Entra tenant every identity and user belongs to. */
@@ -71,12 +75,9 @@ export type DelegationDeployment = {
 
 /** An app-registration deployment delegating for `spec.agent`, with a fresh custody key. */
 export const delegationDeploymentOf = (spec: DelegationDeploymentSpec): DelegationDeployment => {
-  const config = must(
+  const config = unwrap(
     parseHostConfig({
-      DAGS_REPO_URL: "https://example.com/dags.git",
-      REDIS_URL: "redis://localhost:6379",
-      ADMIN_TOKEN: "0123456789abcdef-admin-token",
-      ANTHROPIC_API_KEY: "sk-ant-test",
+      ...BARE_HOST_ENV,
       AGENT_CLIENT_MAP: JSON.stringify({ [FIXTURE_DAG]: spec.agent }),
       ENTRA_TENANT_ID: spec.tenant,
       ENTRA_IDENTITY_MODEL: "app-registration",
@@ -88,21 +89,14 @@ export const delegationDeploymentOf = (spec: DelegationDeploymentSpec): Delegati
     }),
     "host config",
   );
-  const legs = must(planAuthorityLegs(config, ISSUER), "authority legs");
+  const legs = unwrap(planAuthorityLegs(config, ISSUER), "authority legs");
   const delegation = delegationOf(legs.entra);
   if (delegation.kind !== "delegating") throw new Error(`fixture: the deployment does not delegate: ${delegation.missing.join(", ")}`);
-  const catalog = must(
+  const catalog = unwrap(
     parseCapabilityCatalog(Object.fromEntries(Object.entries(spec.delegated).map(([name, resource]) => [name, { authority: "delegated", resource }]))),
     "catalog",
   );
   return { leg: delegation.leg, catalog, brokering: brokeringOf(ISSUER, legs, catalog), spec };
-};
-
-/** A catalog key of the deployment as admission admits it. */
-export const admittedCapabilityIn = (deployment: DelegationDeployment, name: string): AdmittedCapability => {
-  const classified = classifyCapability(deployment.catalog, name);
-  if (classified.kind !== "brokered") throw new Error(`fixture: ${name} is not a catalog key`);
-  return admittedCapabilityOf(classified.scope);
 };
 
 export type PendingPlanSpec = {
@@ -119,14 +113,17 @@ export type PendingPlanSpec = {
 
 /** The pending plan both admission passes build for the initiator's delegated run. */
 export const pendingPlanOf = (deployment: DelegationDeployment, plan: PendingPlanSpec): PendingPlan => {
-  const step = must(
+  const step = unwrap(
     planRunAuthority({
       dagId: dagIdOf(FIXTURE_DAG),
       identity: {
         kind: "user",
         sub: plan.sub as RealmSubject,
         azp: "fixture-portal",
-        entra: { oid: must(parseEntraObjectId(plan.oid), "initiator oid"), tid: must(parseEntraTenantId(deployment.spec.tenant), "initiator tid") },
+        entra: {
+          oid: unwrap(parseEntraObjectId(plan.oid), "initiator oid"),
+          tid: unwrap(parseEntraTenantId(deployment.spec.tenant), "initiator tid"),
+        },
       },
       agent: { kind: "mapped", agentClientId: deployment.spec.agent },
       requirements: plan.requirements.map((capability, i) => ({ nodeId: nodeId(`n${i}`), capability: capability.name })),
@@ -148,8 +145,43 @@ export const pendingPlanOf = (deployment: DelegationDeployment, plan: PendingPla
     nbf: nowSec - 3600,
     exp: nowSec + 3600,
   };
-  return must(admitDelegatedPresentation(step, { kind: "signature-verified", claims }, plan.nowMs), "admitDelegatedPresentation");
+  return unwrap(admitDelegatedPresentation(step, { kind: "signature-verified", claims }, plan.nowMs), "admitDelegatedPresentation");
 };
 
 /** The verified grant of a presentation of `token` by the plan's initiator. */
 export const verifiedGrantOf = (deployment: DelegationDeployment, plan: PendingPlanSpec): VerifiedDelegationGrant => pendingPlanOf(deployment, plan).grant;
+
+/**
+ * The brokering a realm-brokered host with no Entra leg builds over `catalog`:
+ * the bare host env through parseHostConfig and planAuthorityLegs (its Entra
+ * leg dark), then brokeringOf. For tests that read only the brokering's catalog.
+ */
+export const brokeringOver = (catalog: CapabilityCatalog): BrokeringNow => {
+  const legs = unwrap(planAuthorityLegs(unwrap(parseHostConfig(BARE_HOST_ENV), "bare host config"), ISSUER), "authority legs");
+  if (legs.entra.kind !== "dark") throw new Error("fixture: a bare host's Entra leg is dark");
+  return brokeringOf(ISSUER, legs, catalog);
+};
+
+/** The deployment grantCarrying presents to: one agent, one delegated Graph capability. */
+const GRANT_DEPLOYMENT = delegationDeploymentOf({
+  tenant: "0a0b0c0d-0000-4000-8000-0000000000aa",
+  agent: "grant-fixture-agent" as AgentClientId,
+  agentApp: "0a0b0c0d-0000-4000-8000-0000000000bb",
+  maxSec: 3600,
+  delegated: { "msgraph:sites.read": "graph" },
+});
+
+/**
+ * A verified grant whose token is `token`, built by both admission passes over
+ * GRANT_DEPLOYMENT. For the adapter tests that read only the grant's token: a
+ * change to VerifiedDelegationGrant breaks this builder at compile time, not a
+ * cast in each suite.
+ */
+export const grantCarrying = (token: string): VerifiedDelegationGrant =>
+  verifiedGrantOf(GRANT_DEPLOYMENT, {
+    sub: "grant-fixture-user",
+    oid: "0a0b0c0d-0000-4000-8000-0000000000cc",
+    requirements: [admittedCapabilityIn(GRANT_DEPLOYMENT.catalog, "msgraph:sites.read")],
+    token,
+    nowMs: epochMsOf(1_800_000_000_000),
+  });

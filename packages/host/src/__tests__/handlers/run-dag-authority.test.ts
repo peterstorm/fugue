@@ -20,10 +20,11 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
+import { match } from "ts-pattern";
 import { z } from "zod";
 import { dagId, err, frameworkError, gitSha, mapIndex, nodeId, ok, runId } from "@fuguejs/framework";
 import type { AuthorityUnavailableCause, DagId, FrameworkError, NodeContext, RunId } from "@fuguejs/framework";
-import type { AuthIdentity, Team } from "../../domain/auth.js";
+import { markTeam, type AuthIdentity } from "../../domain/auth.js";
 import { initCircuit, type CircuitState } from "../../domain/circuit-breaker.js";
 import { initConcurrency, type ConcurrencyState } from "../../domain/concurrency.js";
 import { epochMsOf } from "../../domain/duration.js";
@@ -53,6 +54,7 @@ import {
   NO_APP_ACCESS,
   pendingPlanOf,
   required,
+  userIdentityOf,
 } from "../fixtures/delegation-fixtures.js";
 import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY, UNMETERED } from "../fixtures/run-authority-fakes.js";
 import { requestRun, runRouteApp } from "../fixtures/run-route.js";
@@ -60,7 +62,7 @@ import { requestRun, runRouteApp } from "../fixtures/run-route.js";
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
 const sha = gitSha("b".repeat(40));
-const TEAM = "authority-team" as Team;
+const TEAM = markTeam("authority-team");
 
 const registeredDag = (id: string, options: { readonly timeout?: number; readonly hitl?: boolean } = {}): RegisteredDag => ({
   id: dagId(id),
@@ -123,21 +125,33 @@ type Observed = {
   concurrencyWrites: number;
 };
 
+/**
+ * The sync bracket the route runs under: the recording one over the unbrokered
+ * lifecycle, its establishment shaped by the row, or a real owner over the
+ * route clock. A row names one, so an establishment knob a real owner would
+ * ignore cannot be set beside it.
+ */
+type Bracket =
+  | {
+      readonly kind: "recording";
+      readonly establishRefusal?: EstablishmentRefusal;
+      /** Clock ms the bracket's establishment takes before the body (an on-behalf-of exchange). */
+      readonly establishMs?: number;
+      /** The bracket's deadline, ms after its post-establishment clock read; the window by default. */
+      readonly deadlineAfterMs?: (window: number) => number;
+    }
+  | { readonly kind: "real"; readonly owner: (now: () => number) => RunDagDeps["runAuthority"] };
+
 type Options = {
   readonly refuse?: AdmissionRefusal;
-  readonly establishRefusal?: EstablishmentRefusal;
-  /** Clock ms the bracket's establishment takes before the body (an on-behalf-of exchange). */
-  readonly establishMs?: number;
-  /** The bracket's deadline, ms after its post-establishment clock read; the window by default. */
-  readonly deadlineAfterMs?: (window: number) => number;
+  /** The recording bracket, establishing at once with the window as its deadline, by default. */
+  readonly bracket?: Bracket;
   readonly execute?: (ctx: NodeContext, run: AuthorizedRun, signal: AbortSignal) => Promise<unknown>;
   readonly hitl?: boolean;
   /** The plan admission decides; UNBROKERED_AUTHORITY by default. */
   readonly plan?: RunAuthorityPlan;
   /** The DAG's circuit before the request; closed by default. */
   readonly circuit?: CircuitState;
-  /** A real sync bracket over the route clock, in place of the recording one. */
-  readonly owner?: (now: () => number) => RunDagDeps["runAuthority"];
   /** The host's concurrency before the request; 50 global and 10 per DAG, all free, by default. */
   readonly concurrency?: ConcurrencyState;
 };
@@ -165,13 +179,13 @@ const routeOf = (options: Options = {}) => {
 
   /** The real lifecycle's bracket over the route clock, recording each call and ending; the deadline is the row's. */
   const unbrokered = lifecycleFake({ now: () => epochMsOf(clock.now()) });
-  const recordingBracket: RunDagDeps["runAuthority"] = {
+  const recordingBracket = (recording: Extract<Bracket, { readonly kind: "recording" }>): RunDagDeps["runAuthority"] => ({
     withEstablishedAuthority: async (admitted, window, body) => {
       observed.order.push("bracket");
       observed.brackets.push({ admitted, window });
-      if (options.establishRefusal !== undefined) return err(options.establishRefusal);
-      clock.advance(options.establishMs ?? 0);
-      const deadline: EpochMs = epochMsOf(clock.now() + (options.deadlineAfterMs?.(window) ?? window));
+      if (recording.establishRefusal !== undefined) return err(recording.establishRefusal);
+      clock.advance(recording.establishMs ?? 0);
+      const deadline: EpochMs = epochMsOf(clock.now() + (recording.deadlineAfterMs?.(window) ?? window));
       return unbrokered.withEstablishedAuthority(admitted, window, async (run) => {
         try {
           const settled = await body(run, deadline);
@@ -183,7 +197,12 @@ const routeOf = (options: Options = {}) => {
         }
       });
     },
-  };
+  });
+  const bracketOf = (bracket: Bracket): RunDagDeps["runAuthority"] =>
+    match(bracket)
+      .with({ kind: "recording" }, recordingBracket)
+      .with({ kind: "real" }, ({ owner }) => owner(clock.now))
+      .exhaustive();
 
   const deps: RunDagDeps = {
     admitRunAuthority: async (identity, registered, header, id) => {
@@ -191,7 +210,7 @@ const routeOf = (options: Options = {}) => {
       observed.admits.push({ identity, registered, header, runId: id });
       return options.refuse !== undefined ? err(options.refuse) : ok(admittedOf(registered, id, options.plan));
     },
-    runAuthority: options.owner?.(clock.now) ?? recordingBracket,
+    runAuthority: bracketOf(options.bracket ?? { kind: "recording" }),
     ...(options.hitl === false
       ? {}
       : {
@@ -246,14 +265,10 @@ const REAUTHORIZATION_REASONS = ["refused", "custody-absent", "custody-expired"]
 const authorityUnavailableOf = (cause: AuthorityUnavailableCause): FrameworkError =>
   ({ kind: "authority-unavailable", scope: MINT_SCOPE, agentClientId: MINT_AGENT, cause }) as FrameworkError;
 
-const USER: AuthIdentity = {
-  kind: "user",
-  sub: "realm-user-authority" as never,
-  azp: "authority-frontend",
-  entra: { oid: "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f" as never, tid: "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9" as never },
-  teams: [TEAM],
-  canRunDag: () => true,
-} as unknown as AuthIdentity;
+const USER = userIdentityOf(
+  initiatorOf("realm-user-authority", "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f", "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9"),
+  { azp: "authority-frontend" },
+);
 
 const appOf = (deps: RunDagDeps, dags: readonly RegisteredDag[], identity: AuthIdentity = { kind: "admin" }) =>
   runRouteApp(deps, hostState(dags), identity);
@@ -268,8 +283,8 @@ const SENTINEL_SIGNATURE = "c2VudGluZWwtc2lnbmF0dXJlLXNlZ21lbnQ";
 const SENTINEL_TOKEN = `eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzZW50aW5lbCJ9.${SENTINEL_SIGNATURE}`;
 
 const REFUSALS: readonly { readonly refusal: AdmissionRefusal; readonly status: number }[] = [
-  { refusal: { kind: "capability-unknown", capabilities: [{ nodeId: "n" as never, capability: "msgraph:nope" }] }, status: 503 },
-  { refusal: { kind: "delegated-capability-requires-user", nodeId: "n" as never, capability: "msgraph:sites.read" }, status: 403 },
+  { refusal: { kind: "capability-unknown", capabilities: [{ nodeId: nodeId("n"), capability: "msgraph:nope" }] }, status: 503 },
+  { refusal: { kind: "delegated-capability-requires-user", nodeId: nodeId("n"), capability: "msgraph:sites.read" }, status: 403 },
   { refusal: { kind: "delegated-token-invalid", reason: "signature" } as AdmissionRefusal, status: 401 },
   { refusal: { kind: "identity-binding-mismatch", field: "oid" }, status: 403 },
   { refusal: { kind: "delegated-token-unexpected" }, status: 400 },
@@ -329,8 +344,8 @@ describe("run-dag: admission precedes the HITL fork, concurrency and every conte
     await expectRefusedBeforeAnything(
       {
         kind: "delegated-token-required",
-        requirements: [{ nodeId: "read" as never, capability: "msgraph:sites.read" }],
-        audience: "c0ffee00-1234-4abc-8def-0123456789ab" as never,
+        requirements: [{ nodeId: nodeId("read"), capability: "msgraph:sites.read" }],
+        audience: entraClientOf("c0ffee00-1234-4abc-8def-0123456789ab"),
       },
       401,
     );
@@ -375,7 +390,7 @@ describe("run-dag: admission precedes the HITL fork, concurrency and every conte
     await submit(appOf(deps, [SYNC], USER), SYNC, { query: "q" }, { "X-Fugue-Delegated-Authorization": "Bearer not-a-jwt" });
     await submit(appOf(deps, [SYNC], USER), SYNC, { query: "q" }, { "X-Fugue-Delegated-Authorization": "Bearer aaaa.bbbb.cccc" });
 
-    expect(observed.admits.map((a) => a.identity)).toEqual([USER, USER, USER] as unknown as RunAuthorityIdentity[]);
+    expect(observed.admits.map((a) => a.identity)).toEqual([USER, USER, USER]);
     expect(observed.admits.map((a) => a.registered.id)).toEqual([SYNC.id, SYNC.id, SYNC.id]);
     expect(observed.admits.map((a) => a.header.kind)).toEqual(["absent", "malformed", "present"]);
     expect(new Set(observed.admits.map((a) => a.runId)).size).toBe(3);
@@ -531,7 +546,7 @@ describe("run-dag: one sync bracket per run", () => {
       { reason: "window-closed", status: 503 },
     ];
     for (const { reason, status } of reasons) {
-      const { deps, observed, clock } = routeOf({ circuit: HALF_OPEN, establishRefusal: { kind: "delegation-not-established", reason } });
+      const { deps, observed, clock } = routeOf({ circuit: HALF_OPEN, bracket: { kind: "recording", establishRefusal: { kind: "delegation-not-established", reason } } });
       const res = await submit(appOf(deps, [SYNC]), SYNC, { query: "q" });
 
       expect(res.status).toBe(status);
@@ -547,7 +562,7 @@ describe("run-dag: one sync bracket per run", () => {
 
   test("an establishment refusal answers run-authority-refused at its status after the slot was taken, and gives it back", async () => {
     const refusal: EstablishmentRefusal = { kind: "delegation-not-established", reason: "refused" };
-    const { deps, observed, concurrency } = routeOf({ establishRefusal: refusal });
+    const { deps, observed, concurrency } = routeOf({ bracket: { kind: "recording", establishRefusal: refusal } });
     const res = await submit(appOf(deps, [SYNC]), SYNC, { query: "q" });
 
     expect(res.status).toBe(403);
@@ -558,7 +573,7 @@ describe("run-dag: one sync bracket per run", () => {
   });
 
   test("an establishment refusal at 500 or above is logged once with its reason", async () => {
-    const { deps, observed } = routeOf({ establishRefusal: { kind: "delegation-not-established", reason: "unreachable" } });
+    const { deps, observed } = routeOf({ bracket: { kind: "recording", establishRefusal: { kind: "delegation-not-established", reason: "unreachable" } } });
     const res = await submit(appOf(deps, [SYNC]), SYNC, { query: "q" });
     expect(res.status).toBe(503);
     expect(observed.logs.filter((l) => l.level === "error").map((l) => l.data)).toEqual([
@@ -624,7 +639,7 @@ describe("run-dag: the route's timer runs to the bracket's run deadline (IN-3)",
     // deadline a whole window past its post-exchange read. A timer started at
     // request arrival would fire 2 s early; the deadline's does not.
     const { deps, observed } = routeOf({
-      establishMs: 2_000,
+      bracket: { kind: "recording", establishMs: 2_000 },
       execute: async () => {
         await Bun.sleep(SHORT.config.timeout * 0.6);
         return ok({ result: "late node" });
@@ -638,7 +653,7 @@ describe("run-dag: the route's timer runs to the bracket's run deadline (IN-3)",
   test("a deadline nearer than the registered timeout ends the run at the deadline, 408, aborted", async () => {
     const started = performance.now();
     const { deps, observed } = routeOf({
-      deadlineAfterMs: () => 40,
+      bracket: { kind: "recording", deadlineAfterMs: () => 40 },
       execute: (_ctx, _run, signal) =>
         new Promise((resolve) => signal.addEventListener("abort", () => resolve(err({ kind: "aborted" } as unknown as FrameworkError)))),
     });
@@ -674,7 +689,7 @@ describe("run-dag: the route's timer runs to the bracket's run deadline (IN-3)",
   });
 
   test("a deadline already passed answers 408, aborted, and builds no context", async () => {
-    const { deps, observed } = routeOf({ establishMs: 10_000, deadlineAfterMs: () => -1 });
+    const { deps, observed } = routeOf({ bracket: { kind: "recording", establishMs: 10_000, deadlineAfterMs: () => -1 } });
     const res = await submit(appOf(deps, [SYNC]), SYNC, { query: "q" });
     expect(res.status).toBe(408);
     expect(observed.contexts).toEqual([]);
@@ -759,7 +774,7 @@ describe("run-dag: a bracket that throws marks the half-open probe failed once, 
   for (const site of ["establish", "forRun", "delete"] as const) {
     test(`a ${site} that throws opens the half-open circuit once, gives the slot back, and the throw reaches the error handler`, async () => {
       const thrown = new Error(`${site} exploded`);
-      const { deps, observed, clock, concurrency } = routeOf({ plan: PLAN_REACHING[site], circuit: HALF_OPEN, owner: ownerThrowingAt(site, thrown) });
+      const { deps, observed, clock, concurrency } = routeOf({ plan: PLAN_REACHING[site], circuit: HALF_OPEN, bracket: { kind: "real", owner: ownerThrowingAt(site, thrown) } });
       const { status, caught } = await submitCatching(deps);
 
       expect(status).toBe(500);
@@ -776,7 +791,7 @@ describe("run-dag: a bracket that throws marks the half-open probe failed once, 
   }
 
   test("a forRun that throws never reaches the body: no context, no execution", async () => {
-    const { deps, observed } = routeOf({ plan: PLAN_REACHING.forRun, circuit: HALF_OPEN, owner: ownerThrowingAt("forRun", new Error("no handle")) });
+    const { deps, observed } = routeOf({ plan: PLAN_REACHING.forRun, circuit: HALF_OPEN, bracket: { kind: "real", owner: ownerThrowingAt("forRun", new Error("no handle")) } });
     await submitCatching(deps);
     expect(observed.contexts).toEqual([]);
     expect(observed.executions).toEqual([]);
@@ -785,7 +800,7 @@ describe("run-dag: a bracket that throws marks the half-open probe failed once, 
   test("a body whose pipeline throws marks the probe failed once, not again when the bracket rethrows", async () => {
     const { deps, observed, clock, concurrency } = routeOf({
       circuit: HALF_OPEN,
-      owner: ownerThrowingAt("establish", new Error("never reached")),
+      bracket: { kind: "real", owner: ownerThrowingAt("establish", new Error("never reached")) },
       execute: async () => {
         throw new Error("pipeline exploded");
       },
@@ -805,7 +820,7 @@ describe("run-dag: a bracket that throws marks the half-open probe failed once, 
   });
 
   test("a bracket that returns still resolves the probe by its answer's verdict: a completed run heals the circuit", async () => {
-    const { deps, observed, clock } = routeOf({ circuit: HALF_OPEN, owner: ownerThrowingAt("establish", new Error("never reached")) });
+    const { deps, observed, clock } = routeOf({ circuit: HALF_OPEN, bracket: { kind: "real", owner: ownerThrowingAt("establish", new Error("never reached")) } });
     const res = await submit(appOf(deps, [SYNC]), SYNC, { query: "q" });
 
     expect(res.status).toBe(200);

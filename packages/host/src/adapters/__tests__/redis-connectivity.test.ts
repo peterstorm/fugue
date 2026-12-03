@@ -12,7 +12,7 @@
  * plus the typed-`Result` error wrapping every method does, and init failure.
  */
 
-import { afterAll, beforeAll, describe, it, expect } from "bun:test";
+import { afterAll, beforeAll, describe, it, expect, expectTypeOf } from "bun:test";
 import {
   createIoredisRedisPort,
   createRedisConnectivity,
@@ -47,7 +47,7 @@ const mkTenant = (id: string) => {
   if (!parsed.ok) throw new Error(`bad tenant ${id}`);
   return parsed.value;
 };
-import type { LogPort, RedisSpendAppend } from "../../ports.js";
+import type { LogPort, RedisGuardedWrite, RedisPort, RedisSpendAppend, RedisValueGuard } from "../../ports.js";
 import type { Redis as IoRedis } from "ioredis";
 import { unpricedModelHashField } from "../../domain/spend-record.js";
 
@@ -61,6 +61,10 @@ interface FakeOverrides {
   readonly setnxResult?: unknown;
   readonly getResult?: string | null;
   readonly execNullOnce?: boolean;
+  /** EXEC answers null (a watched key moved) this many times before it runs; overrides execNullOnce. */
+  readonly execNullTimes?: number;
+  /** The competing writer behind each null EXEC: runs as the EXEC is aborted. */
+  readonly onExecNull?: (fake: FakeRedis) => void;
   readonly execCommandError?: Error;
   readonly execCommandErrorAt?: number;
   readonly throwOn?: readonly string[];
@@ -81,7 +85,7 @@ class FakeRedis {
     this.status = o.initialStatus ?? "wait";
     this.throwOn = new Set(o.throwOn ?? []);
     this.o = o;
-    this.execNullRemaining = o.execNullOnce ? 1 : 0;
+    this.execNullRemaining = o.execNullTimes ?? (o.execNullOnce ? 1 : 0);
   }
 
   private rec(m: string, args: readonly unknown[]): void {
@@ -190,6 +194,7 @@ class FakeRedis {
         this.rec("multi.exec", []);
         if (this.execNullRemaining > 0) {
           this.execNullRemaining -= 1;
+          this.o.onExecNull?.(this);
           return null;
         }
         return operations.map((operation, index): [Error | null, unknown] => {
@@ -635,6 +640,49 @@ describe("createRedisConnectivity — data port", () => {
     const retried = await (await wire(raced)).bundle.redis.setAllIfValues?.([{ key: "record", expectedValue: "awaiting" }], writes);
     expect(retried && isOk(retried) && retried.value).toBe(true);
     expect(raced.calls.filter((call) => call.m === "multi.exec")).toHaveLength(2);
+  });
+
+  it("setAllIfValues under repeated WATCH conflicts re-watches and re-reads every guard per attempt, then writes every key exactly once", async () => {
+    const writes = [
+      { key: "record", value: "reauthorized", opts: { expiresInSec: 604_800 } },
+      { key: "custody", value: "sealed", opts: { expiresInSec: 3_600 } },
+    ] as const;
+    const contended = new FakeRedis({ execNullTimes: 5 });
+    contended.seed("record", "awaiting");
+    const result = await (await wire(contended)).bundle.redis.setAllIfValues?.([{ key: "record", expectedValue: "awaiting" }], writes);
+
+    expect(result && isOk(result) && result.value).toBe(true);
+    expect(contended.calls.filter((call) => call.m === "multi.exec")).toHaveLength(6);
+    expect(contended.calls.filter((call) => call.m === "watch")).toHaveLength(6);
+    expect(contended.calls.filter((call) => call.m === "get").map((call) => call.args)).toEqual(Array.from({ length: 6 }, () => ["record"]));
+    expect(await contended.get("record")).toBe("reauthorized");
+    expect(await contended.get("custody")).toBe("sealed");
+  });
+
+  it("setAllIfValues whose conflicting writer moved the guard refuses on the retry: false, and no write of the batch lands", async () => {
+    const winner = new FakeRedis({ execNullTimes: 1, onExecNull: (fake) => fake.seed("record", "a concurrent winner's bytes") });
+    winner.seed("record", "awaiting");
+    const result = await (await wire(winner)).bundle.redis.setAllIfValues?.(
+      [{ key: "record", expectedValue: "awaiting" }],
+      [
+        { key: "record", value: "reauthorized", opts: { expiresInSec: 604_800 } },
+        { key: "custody", value: "sealed", opts: { expiresInSec: 3_600 } },
+      ],
+    );
+
+    expect(result && isOk(result) && result.value).toBe(false);
+    expect(winner.calls.filter((call) => call.m === "multi.exec")).toHaveLength(1);
+    expect(winner.calls.filter((call) => call.m === "unwatch")).toHaveLength(1);
+    expect(await winner.get("record")).toBe("a concurrent winner's bytes");
+    expect(await winner.get("custody")).toBeNull();
+  });
+
+  it("setAllIfValues takes no empty guard or write list: a WATCH of no key and a commit of no write are unrepresentable", () => {
+    type SetAllIfValues = NonNullable<RedisPort["setAllIfValues"]>;
+    expectTypeOf<readonly []>().not.toExtend<Parameters<SetAllIfValues>[0]>();
+    expectTypeOf<readonly []>().not.toExtend<Parameters<SetAllIfValues>[1]>();
+    expectTypeOf<readonly [RedisValueGuard]>().toExtend<Parameters<SetAllIfValues>[0]>();
+    expectTypeOf<readonly [RedisGuardedWrite]>().toExtend<Parameters<SetAllIfValues>[1]>();
   });
 
   it("setAllIfValues answers a client failure as Err(redis-unavailable), never a rejection", async () => {

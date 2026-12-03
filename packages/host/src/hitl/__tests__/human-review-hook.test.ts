@@ -11,15 +11,17 @@
 
 import { describe, it, expect } from "bun:test";
 import { nonEmptyString, ok, err } from "@fuguejs/framework";
-import type { RunId, NodeId, DagId } from "@fuguejs/framework";
+import type { DagId, HumanAction, NodeId, RunId } from "@fuguejs/framework";
 import type { DecisionStorePort, HumanReviewNotifierPort } from "../ports.js";
 import { markTeam } from "../../domain/auth.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import { epochMsOf } from "../../domain/duration.js";
-import type { EntraObjectId, EntraTenantId, RealmSubject } from "../../domain/run-authority-contract.js";
-import type { ActingPrincipal, HitlDecision, ReviewNotification } from "../types.js";
+import { parseEntraPrincipal, parseRealmSubject } from "../../domain/jwt-validation.js";
+import { parseTeamsActivityId } from "../types.js";
+import type { ActingPrincipal, ApprovalChannel, HitlDecision, ReviewNotification } from "../types.js";
 import { makeOnHumanReview, makeOnDecisionConsumed } from "../human-review-hook.js";
 import { createDeliveredDecisions } from "../run-store-job.js";
+import { oidOf, unwrap } from "./fixtures/identity-generators.js";
 
 const RUN = "run-1" as RunId;
 const NODE = "review" as NodeId;
@@ -27,18 +29,40 @@ const DAG = "dag-1" as DagId;
 const OWNER_TEAM = markTeam("test-team");
 const req = { nodeId: NODE, output: { x: 1 }, prompt: nonEmptyString("ok?") };
 const EXECUTES_AS: ActingPrincipal = { kind: "unbrokered" };
-/** What every hook needs beyond the run's identity: the acting principal and where a decision is delivered. */
-const GATE_DEPS = { executesAs: EXECUTES_AS, delivered: createDeliveredDecisions() };
-const REALM_APPROVER: HitlDecision = {
-  channel: "http",
-  approver: {
-    kind: "realm-user",
-    realmSub: "realm-alice" as RealmSubject,
-    entra: { oid: "11111111-2222-3333-4444-555555555555" as EntraObjectId, tid: "99999999-8888-7777-6666-555555555555" as EntraTenantId },
+/**
+ * What every hook needs beyond the run's identity: the acting principal and
+ * where a decision is delivered. A factory, so each hook owns its own
+ * delivered-decision store and no test sees a decision another one delivered.
+ */
+const gateDeps = () => ({ executesAs: EXECUTES_AS, delivered: createDeliveredDecisions() });
+
+const DECIDED_AT = epochMsOf(1_700_000_000_000);
+const ALICE_SUB = unwrap(parseRealmSubject("realm-alice"));
+const ALICE_ENTRA = unwrap(parseEntraPrincipal({ oid: "11111111-2222-4333-8444-555555555555", tid: "99999999-8888-4777-8666-555555555555" }));
+const CLICKER_OID = oidOf("aaaaaaaa-0000-4000-8000-00000000000a");
+const ACTIVITY = unwrap(parseTeamsActivityId("f:activity-1"));
+
+/**
+ * Every approver kind a decision can name, with the exact actor text the gate
+ * resolves with: the framework records it as who decided.
+ */
+const APPROVERS: readonly { readonly channel: ApprovalChannel; readonly actor: string }[] = [
+  { channel: { channel: "http", approver: { kind: "realm-user", realmSub: ALICE_SUB, entra: ALICE_ENTRA } }, actor: "realm user realm-alice" },
+  { channel: { channel: "http", approver: { kind: "team", team: markTeam("sales") } }, actor: "team sales" },
+  { channel: { channel: "http", approver: { kind: "admin" } }, actor: "admin" },
+  {
+    channel: { channel: "teams", approver: { kind: "teams-user", aadObjectId: CLICKER_OID }, teamsActivityId: ACTIVITY },
+    actor: "teams user aaaaaaaa-0000-4000-8000-00000000000a",
   },
-  action: { kind: "reject", reason: "wrong recipients" },
-  decidedAtMs: epochMsOf(1_700_000_000_000),
-};
+];
+
+/** Every action kind, each carrying every field its kind can carry. */
+const ACTIONS: readonly HumanAction[] = [
+  { kind: "approve" },
+  { kind: "approve-with-edit", newOutput: { edited: true, recipients: ["ops"] } },
+  { kind: "reject", reason: "wrong recipients" },
+  { kind: "reroute", targetNodeId: "draft" as NodeId, reason: "redo the draft" },
+];
 
 const notifierSpy = () => {
   const sent: ReviewNotification[] = [];
@@ -67,7 +91,7 @@ describe("makeOnHumanReview", () => {
   it("retries the hook and does NOT notify when the decision lookup errors", async () => {
     const notifier = notifierSpy();
     const decisions = decisionStore({ async getDecision() { return err({ kind: "redis-unavailable", operation: "GET decision" }); } });
-    const hook = makeOnHumanReview({ decisions, notifier: notifier.port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...GATE_DEPS });
+    const hook = makeOnHumanReview({ decisions, notifier: notifier.port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...gateDeps() });
 
     await expect(hook(req)).rejects.toThrow("decision lookup failed");
 
@@ -76,29 +100,35 @@ describe("makeOnHumanReview", () => {
     expect(notifier.sent).toHaveLength(0);
   });
 
-  it("AS-043: resolves the gate with the recorded decision's action, its actor the approver, WITHOUT consuming it (read-only — clear is deferred)", async () => {
-    let clearCalls = 0;
-    const decisions = decisionStore({
-      async getDecision() { return ok(REALM_APPROVER); },
-      async clear() { clearCalls += 1; return ok(undefined); },
-    });
-    const delivered = createDeliveredDecisions();
-    const hook = makeOnHumanReview({ decisions, notifier: notifierSpy().port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...GATE_DEPS, delivered });
+  for (const { channel, actor } of APPROVERS) {
+    for (const action of ACTIONS) {
+      it(`AS-043: a ${action.kind} by the ${channel.approver.kind} approver resolves the gate with the whole action, its actor '${actor}', WITHOUT consuming it (read-only — clear is deferred)`, async () => {
+        const decision: HitlDecision = { ...channel, action, decidedAtMs: DECIDED_AT };
+        let clearCalls = 0;
+        const decisions = decisionStore({
+          async getDecision() { return ok(decision); },
+          async clear() { clearCalls += 1; return ok(undefined); },
+        });
+        const deps = gateDeps();
+        const hook = makeOnHumanReview({ decisions, notifier: notifierSpy().port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...deps });
 
-    const outcome = await hook(req);
+        const outcome = await hook(req);
 
-    expect(outcome).toEqual({ kind: "reject", reason: "wrong recipients", actor: "realm user realm-alice" });
-    // The job records exactly the decision the gate resolved with.
-    expect(delivered.deliveredAt(NODE)).toEqual(REALM_APPROVER);
-    // The hook must NOT clear here — consumption is deferred to onDecisionConsumed
-    // so a crash before the durable post-gate checkpoint re-reads the decision.
-    expect(clearCalls).toBe(0);
-  });
+        // Every field of the action passes through (newOutput, reason, targetNodeId), plus the approver as actor.
+        expect(outcome).toEqual({ ...action, actor });
+        // The job records exactly the decision the gate resolved with.
+        expect(deps.delivered.deliveredAt(NODE)).toEqual(decision);
+        // The hook must NOT clear here — consumption is deferred to onDecisionConsumed
+        // so a crash before the durable post-gate checkpoint re-reads the decision.
+        expect(clearCalls).toBe(0);
+      });
+    }
+  }
 
   it("AS-043: the review notification states the principal the gated step acts as", async () => {
     const notifier = notifierSpy();
     const executesAs: ActingPrincipal = { kind: "app", agent: "agent-mail" as AgentClientId, asAgent: ["mail.send"] };
-    const hook = makeOnHumanReview({ decisions: decisionStore(), notifier: notifier.port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...GATE_DEPS, executesAs });
+    const hook = makeOnHumanReview({ decisions: decisionStore(), notifier: notifier.port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...gateDeps(), executesAs });
 
     await hook(req);
 
@@ -106,11 +136,11 @@ describe("makeOnHumanReview", () => {
   });
 
   it("delivers no decision when there is none to resolve the gate with", async () => {
-    const delivered = createDeliveredDecisions();
-    const hook = makeOnHumanReview({ decisions: decisionStore(), notifier: notifierSpy().port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...GATE_DEPS, delivered });
+    const deps = gateDeps();
+    const hook = makeOnHumanReview({ decisions: decisionStore(), notifier: notifierSpy().port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...deps });
 
     expect(await hook(req)).toEqual({ kind: "pending" });
-    expect(delivered.deliveredAt(NODE)).toBeUndefined();
+    expect(deps.delivered.deliveredAt(NODE)).toBeUndefined();
   });
 
   it("parks and notifies on the FIRST park, then re-parks without re-notifying", async () => {
@@ -124,7 +154,7 @@ describe("makeOnHumanReview", () => {
       },
       async markNotified() { delivered = true; return ok(true); },
     });
-    const hook = makeOnHumanReview({ decisions, notifier: notifier.port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...GATE_DEPS });
+    const hook = makeOnHumanReview({ decisions, notifier: notifier.port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...gateDeps() });
 
     expect(await hook(req)).toEqual({ kind: "pending" });
     expect(await hook(req)).toEqual({ kind: "pending" });
@@ -151,7 +181,7 @@ describe("makeOnHumanReview", () => {
           : ok(undefined);
       },
     };
-    const hook = makeOnHumanReview({ decisions, notifier, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...GATE_DEPS });
+    const hook = makeOnHumanReview({ decisions, notifier, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...gateDeps() });
 
     await expect(hook(req)).rejects.toThrow("review notification failed");
     expect(await hook(req)).toEqual({ kind: "pending" });
@@ -167,7 +197,7 @@ describe("makeOnHumanReview", () => {
       runId: RUN,
       dagId: DAG,
       ownerTeam: OWNER_TEAM,
-      ...GATE_DEPS,
+      ...gateDeps(),
     });
 
     await expect(hook({ ...req, prompt: "   " })).rejects.toThrow("blank review prompt");
@@ -179,7 +209,7 @@ describe("makeOnHumanReview", () => {
     const decisions = decisionStore({
       async preparePending() { return err({ kind: "redis-unavailable", operation: "SET NX pending" }); },
     });
-    const hook = makeOnHumanReview({ decisions, notifier: notifier.port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...GATE_DEPS });
+    const hook = makeOnHumanReview({ decisions, notifier: notifier.port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...gateDeps() });
 
     await expect(hook(req)).rejects.toThrow("preparePending failed");
     expect(notifier.sent).toHaveLength(0);
@@ -196,7 +226,7 @@ describe("makeOnHumanReview", () => {
       // ok, but `false`: the marker this hook prepared is no longer the live one.
       async markNotified() { return ok(false); },
     });
-    const hook = makeOnHumanReview({ decisions, notifier: notifier.port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...GATE_DEPS });
+    const hook = makeOnHumanReview({ decisions, notifier: notifier.port, runId: RUN, dagId: DAG, ownerTeam: OWNER_TEAM, ...gateDeps() });
 
     await expect(hook(req)).rejects.toThrow("notification state commit failed");
     // The notification DID go out — this is not the delivery-failure branch.
@@ -210,7 +240,7 @@ describe("makeOnHumanReview", () => {
       runId: RUN,
       dagId: DAG,
       ownerTeam: OWNER_TEAM,
-      ...GATE_DEPS,
+      ...gateDeps(),
     });
     const storeError = makeOnHumanReview({
       decisions: decisionStore({
@@ -220,7 +250,7 @@ describe("makeOnHumanReview", () => {
       runId: RUN,
       dagId: DAG,
       ownerTeam: OWNER_TEAM,
-      ...GATE_DEPS,
+      ...gateDeps(),
     });
 
     // Same fail-closed outcome, DIFFERENT operator-facing cause.
@@ -242,7 +272,7 @@ describe("makeOnHumanReview", () => {
       runId: RUN,
       dagId: DAG,
       ownerTeam: OWNER_TEAM,
-      ...GATE_DEPS,
+      ...gateDeps(),
       logger,
     });
     const markerFailure = makeOnHumanReview({
@@ -253,7 +283,7 @@ describe("makeOnHumanReview", () => {
       runId: RUN,
       dagId: DAG,
       ownerTeam: OWNER_TEAM,
-      ...GATE_DEPS,
+      ...gateDeps(),
       logger,
     });
     const notificationFailure = makeOnHumanReview({
@@ -264,7 +294,7 @@ describe("makeOnHumanReview", () => {
       runId: RUN,
       dagId: DAG,
       ownerTeam: OWNER_TEAM,
-      ...GATE_DEPS,
+      ...gateDeps(),
       logger,
     });
 

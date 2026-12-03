@@ -22,6 +22,11 @@ import {
   workerUnavailable,
 } from "../../domain/host-error.js";
 import type { HostError } from "../../domain/host-error.js";
+import type {
+  DelegationNotEstablishedReason,
+  RunAuthorityRefusal,
+  RunAuthorityRefusalStatus,
+} from "../../domain/run-authority-contract.js";
 
 // ── Test Logger ────────────────────────────────────────────────────────────
 
@@ -267,6 +272,8 @@ describe("error-handler middleware", () => {
       });
 
       it("every delegation-not-established reason keeps its details at its own status", async () => {
+        // A Record over the production reason union: a reason added there fails
+        // to compile here until its row is written, and a stale row is refused.
         const statuses = {
           refused: 403,
           "federation-rejected": 502,
@@ -275,10 +282,12 @@ describe("error-handler middleware", () => {
           unconfigured: 503,
           defect: 500,
           "window-closed": 503,
-        } as const;
+        } as const satisfies Record<DelegationNotEstablishedReason, RunAuthorityRefusalStatus>;
+        const isReason = (key: string): key is DelegationNotEstablishedReason => Object.hasOwn(statuses, key);
         for (const [reason, expected] of Object.entries(statuses)) {
-          const refusal = { kind: "delegation-not-established", reason };
-          const { status, body } = await dispatch({ kind: "run-authority-refused", refusal } as never);
+          if (!isReason(reason)) throw new Error(`not a reason: ${reason}`);
+          const refusal: RunAuthorityRefusal = { kind: "delegation-not-established", reason };
+          const { status, body } = await dispatch({ kind: "run-authority-refused", refusal });
           expect([reason, status]).toEqual([reason, expected]);
           expect(body.details).toEqual({ refusal });
         }

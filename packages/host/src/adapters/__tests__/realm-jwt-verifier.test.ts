@@ -131,6 +131,13 @@ const signValid = (claims: Record<string, unknown>, expSecondsFromNow = 3600) =>
 
 const issuerFor = () => `${baseUrl}/realms/fugue-platform`;
 
+/** Verify `token`'s signature (failing the test if it does not verify), then run the pure validator for this realm and audience. */
+const validatedUser = async (token: string) => {
+  const verified = await createRealmJwtVerifier({ issuer: issuerFor() })(token);
+  if (!verified.ok) throw new Error(`expected ok, got ${JSON.stringify(verified.error)}`);
+  return validateRealmJwtClaims(verified.value, { expectedIss: issuerFor(), expectedAud: "fugue-host", now: Math.floor(Date.now() / 1000) });
+};
+
 describe("realmJwksUri — derives the Keycloak certs endpoint (FR-003)", () => {
   it("appends the openid-connect certs path", () => {
     expect(realmJwksUri(ISSUER)).toBe(`${ISSUER}/protocol/openid-connect/certs`);
@@ -192,22 +199,16 @@ describe("createRealmJwtVerifier — valid signature → SignatureVerified (FR-0
   );
 
   it("FR-020: a realm-signed token's entra_oid/entra_tid reach the validator, which yields the user's Entra principal", async () => {
-    const verify = createRealmJwtVerifier({ issuer: issuerFor() });
-    const token = await signValid({
-      iss: issuerFor(),
-      aud: "fugue-host",
-      sub: "user-123",
-      azp: "fugue-platform-frontend",
-      entra_oid: "6F1C1D2E-3B4A-4C5D-8E6F-7A8B9C0D1E2F",
-      entra_tid: "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9",
-    });
-    const verified = await verify(token);
-    if (!verified.ok) throw new Error(`expected ok, got ${JSON.stringify(verified.error)}`);
-    const user = validateRealmJwtClaims(verified.value, {
-      expectedIss: issuerFor(),
-      expectedAud: "fugue-host",
-      now: Math.floor(Date.now() / 1000),
-    });
+    const user = await validatedUser(
+      await signValid({
+        iss: issuerFor(),
+        aud: "fugue-host",
+        sub: "user-123",
+        azp: "fugue-platform-frontend",
+        entra_oid: "6F1C1D2E-3B4A-4C5D-8E6F-7A8B9C0D1E2F",
+        entra_tid: "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9",
+      }),
+    );
     expect<unknown>(user.ok && { sub: user.value.sub, entra: user.value.entra }).toEqual({
       sub: "user-123",
       entra: { oid: "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f", tid: "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9" },
@@ -215,15 +216,7 @@ describe("createRealmJwtVerifier — valid signature → SignatureVerified (FR-0
   });
 
   it("FR-009: a realm-signed token WITHOUT entra claims passes the signature check but the validator refuses it, naming them", async () => {
-    const verify = createRealmJwtVerifier({ issuer: issuerFor() });
-    const token = await signValid({ iss: issuerFor(), aud: "fugue-host", sub: "u", azp: "x" });
-    const verified = await verify(token);
-    if (!verified.ok) throw new Error(`expected ok, got ${JSON.stringify(verified.error)}`);
-    const user = validateRealmJwtClaims(verified.value, {
-      expectedIss: issuerFor(),
-      expectedAud: "fugue-host",
-      now: Math.floor(Date.now() / 1000),
-    });
+    const user = await validatedUser(await signValid({ iss: issuerFor(), aud: "fugue-host", sub: "u", azp: "x" }));
     expect(user).toEqual({ ok: false, error: { kind: "entra-principal-invalid", claims: ["entra_oid", "entra_tid"] } });
   });
 

@@ -326,24 +326,40 @@ consumption. Clear failures no longer add another path into that residual.
 One narrow, recoverable race is accepted rather than fixed; recorded here so it
 is a conscious decision, not an oversight.
 
-- **Transient `running`-window 409 at the approve pre-checks.** recordDecision
-  is the authority and gates on the decision-store *pending marker* (present for
-  the whole window a reviewer can respond), so the engine never drops an approval
-  that lands after `notify` but before `processRun` folds `suspended` back into
-  the store. The HTTP (`runs.ts`) and bot (`messages-handler.ts`) handlers,
-  however, pre-check the *lagging* run status to derive the gate node id and
-  render distinct UX before delegating — so a decision that arrives in that
-  sub-second window is rejected at the boundary (HTTP 409 / "already running")
-  even though the engine would accept it. **Recoverable:** no decision is
+> **Successor ([ADR-0102](0102-approval-is-recorded-with-its-decision-in-one-write-and-lends-no-authority.md)).**
+> The v1 decision path these bullets name, recordDecision, no longer exists.
+> `HitlRunService.recordApproval` (`packages/host/src/hitl/service.ts`) replaced
+> it for both channels, and a decision is now written by one first-writer-wins
+> conditional create: `resolvePending`
+> (`packages/host/src/hitl/adapters/decision-store.ts`) publishes it with one
+> `setNxIfPresent`, a `SET NX` guarded on the gate's pending marker. The
+> duplicate-approval bullet below is therefore historical; each bullet says what
+> still holds.
+
+- **Transient `running`-window 409 at the approve pre-checks.** In v1,
+  recordDecision was the authority and gated on the decision-store *pending
+  marker* (present for the whole window a reviewer can respond), so the engine
+  never dropped an approval that landed after `notify` but before `processRun`
+  folded `suspended` back into the store. The HTTP (`runs.ts`) and bot
+  (`messages-handler.ts`) handlers, however, pre-checked the *lagging* run status
+  to derive the gate node id and render distinct UX before delegating — so a
+  decision that arrived in that sub-second window was rejected at the boundary (HTTP 409 / "already running")
+  even though the engine would have accepted it. **Recoverable:** no decision is
   recorded, so a retry once the status settles succeeds; the run is not stranded.
   The clean fix is a redesign (the HTTP body carries no node id, so accepting in
   the window needs either a body `nodeId` — a breaking API change — or a
   "list pending markers for run" store/port operation), disproportionate to a
   sub-second recoverable window. Deferred to a dedicated design cycle.
+  **Still holds over HTTP:** `resolvePending` still gates on the pending marker,
+  but `recordApproval` derives an HTTP decision's gate node from the lagging run
+  status (`gateNodeOf`), so an HTTP decision in the window is `not-pending` and
+  answered 409 `run-not-suspended`. A Teams card names its gate node, so a click
+  in the window is written; only a click that finds no pending marker is asked to
+  retry ("still being prepared").
 
-- **Duplicate approval → redundant resume slice.** recordDecision is a
-  read-check-write (isPending → putDecision → `enqueue`) that is not a single
-  atomic compare-and-set. Two valid approvals racing the *same* open gate (e.g. an
+- **Duplicate approval → redundant resume slice (historical).** v1's
+  recordDecision was a read-check-write (isPending → putDecision → `enqueue`)
+  that is not a single atomic compare-and-set. Two valid approvals racing the *same* open gate (e.g. an
   HTTP call and a Teams click landing together) can both pass isPending and both
   `enqueue`. This does **not** double-execute the gated node nor emit a duplicate
   card for the resolved gate: the worker's single-flight Redis lock
@@ -355,6 +371,12 @@ is a conscious decision, not an oversight.
   resolve to whichever wrote last — acceptable for v1; a true CAS (`SET` with a
   pending-marker guard, or making the enqueue idempotent per `(runId, nodeId)`)
   would tighten it if approve/reject contention ever becomes a concern.
+  **Closed by ADR-0102:** `resolvePending` is that guarded `SET NX`. The first
+  write wins; a racing second approval reads `already-resolved` and is
+  classified `duplicate` (the same click) or `not-pending`, so approve-then-reject
+  can no longer overwrite, and only an accepted or duplicate attempt requests a
+  wakeup. A duplicate's wakeup can still cost one redundant slice, absorbed by
+  the same lock and `processRun` guards.
 
 - **Creation publication uncertainty is acknowledged only with a recovery source.**
   Metadata is the normal executable publication point. The checkpoint key first

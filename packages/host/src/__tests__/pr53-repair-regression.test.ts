@@ -43,8 +43,8 @@ import {
 } from "@fuguejs/framework";
 import type { DagDef, LlmPricingModel } from "@fuguejs/framework";
 import { createHost } from "../host.js";
-import type { HostConfig, HostInstance } from "../host.js";
-import { parseHostConfig } from "../domain/config.js";
+import type { HostInstance } from "../host.js";
+import type { HostConfig } from "../domain/config.js";
 import type {
   BulkLoadResult,
   GitPort,
@@ -55,7 +55,7 @@ import type {
 } from "../ports.js";
 import { createRedisConnectivity } from "../adapters/redis-connectivity.js";
 import { createInMemorySpendLedger } from "../adapters/spend-ledger-memory.js";
-import { testLogger } from "./fixtures/host-boot-fakes.js";
+import { makeConfigOnEphemeralPort, testLogger } from "./fixtures/host-boot-fakes.js";
 
 const redisUrl = process.env.REDIS_URL;
 
@@ -116,33 +116,18 @@ const fanCapDag = (): DagDef => {
 // ── Host boot fakes (modelled on integration/full-lifecycle.test.ts) ───────
 
 /**
- * Built through `parseHostConfig`, as full-lifecycle.test.ts does, so the
- * config carries every schema default `createHost` reads (the identity
- * topology among them) instead of a hand-written literal that drifts as the
- * schema grows. `PORT: 0` (let Bun pick a free port) is below the schema's
- * minimum, so it is applied after parsing.
+ * The shared test config (parsed by `parseHostConfig`, so it carries every
+ * schema default `createHost` reads, served on a free port), with the
+ * operator fan cap under test and the shorter run timeout and drain this
+ * suite pins.
  */
-const testConfig = (fanCap: number): HostConfig => {
-  const parsed = parseHostConfig({
-    DAGS_REPO_URL: "https://github.com/test/dags.git",
-    DAGS_REPO_BRANCH: "main",
-    DAGS_POLL_INTERVAL_MS: "60000", // Long interval — the run is triggered over HTTP
-    REDIS_PROBE_INTERVAL_MS: "60000", // Long interval — the probe must not fire mid-run
+const testConfig = (fanCap: number): HostConfig =>
+  makeConfigOnEphemeralPort({
     DAGS_LOCAL_PATH: "/tmp/pr53-fan-cap-dags",
-    REDIS_URL: "redis://localhost:6379",
-    MAX_GLOBAL_CONCURRENCY: "50",
-    DEFAULT_DAG_CONCURRENCY: "10",
     DEFAULT_DAG_TIMEOUT_MS: "30000",
-    MAX_DAG_TIMEOUT_MS: "120000",
     DRAIN_TIMEOUT_MS: "5000",
-    LLM_PROVIDER: "anthropic",
-    ANTHROPIC_API_KEY: "test-key",
-    ADMIN_TOKEN: "test-admin-token-long-enough",
     FAN_CHILD_CONCURRENCY_MAX: String(fanCap),
   });
-  if (!parsed.ok) throw new Error(`bad test config: ${JSON.stringify(parsed.error)}`);
-  return { ...parsed.value, PORT: 0 };
-};
 
 const fakeGit = (): GitPort => ({
   clone: async () => ok(undefined),

@@ -15,7 +15,9 @@
  *     classifies brokered.
  *   - authorityOf(scope) equals the parsed entry's mode for every minted scope.
  *   - A parsed catalog is immutable: no set, delete, clear or property write
- *     on the catalog, a scope or a definition changes any scope or its mode.
+ *     on the catalog, a scope or a definition changes any scope, its name, its
+ *     mode or its resource (the statement of the rule; the example suite keeps
+ *     only the edges this does not reach).
  *   - Only a plain object parses: an object source with any other prototype is
  *     refused catalog-not-a-record whatever entries it carries.
  */
@@ -84,22 +86,29 @@ describe("capability catalog properties", () => {
     );
   });
 
-  it("no mutation attempt on a parsed catalog, its scopes or their definitions changes any mode", () => {
+  it("no mutation attempt on a parsed catalog, its scopes or their definitions changes any scope, its name, its mode or its resource", () => {
     fc.assert(
       fc.property(rawCatalogArb, capabilityNameArb, definitionArb, (raw, name, definition) => {
         const catalog = parsedCatalog(raw);
-        const before = serialize(catalog);
+        const before = [...catalog];
         const writable = catalog as unknown as Map<string, unknown>;
+        // The map: no entry set (a new scope or an existing one, under any name), deleted or cleared.
         expect(() => writable.set(name, { name, definition })).toThrow(TypeError);
+        for (const [, scope] of before) expect(() => writable.set(name, scope)).toThrow(TypeError);
         expect(() => writable.delete(name)).toThrow(TypeError);
         expect(() => writable.clear()).toThrow(TypeError);
-        expect(Reflect.set(catalog, "get", () => undefined)).toBe(false);
-        for (const scope of catalog.values()) {
+        // The catalog object: no method replaced, no property added.
+        for (const property of ["get", "set", "extra"]) expect([property, Reflect.set(catalog, property, () => undefined)]).toEqual([property, false]);
+        // Each scope and its definition: no field rewritten.
+        for (const [, scope] of before) {
           expect(Reflect.set(scope.definition, "authority", definition.authority === "app" ? "delegated" : "app")).toBe(false);
+          expect(Reflect.set(scope.definition, "resource", definition.resource === "graph" ? "dynamics" : "graph")).toBe(false);
           expect(Reflect.set(scope, "definition", definition)).toBe(false);
+          expect(Reflect.set(scope, "name", name)).toBe(false);
         }
-        expect(serialize(catalog)).toEqual(before);
-        expect(before).toEqual(raw);
+        expect([...catalog.keys()]).toEqual(Object.keys(raw));
+        for (const [key, scope] of before) expect(catalog.get(key)).toBe(scope);
+        expect(serialize(catalog)).toEqual(raw);
       }),
     );
   });

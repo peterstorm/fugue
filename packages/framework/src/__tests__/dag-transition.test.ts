@@ -8,6 +8,7 @@ import { DAG_INPUT } from "../types/ids.js";
 import { N, NO_SIDE_EFFECTS, NO_CONFIDENCE } from "./_id-helpers.js";
 import { FE, RN, witness } from "./_freshness-helpers.js";
 import { dagTransition } from "../dag-runtime/transition.js";
+import { compileDagToMachine, type CompiledDagMachine } from "../dag-runtime/machine.js";
 import { computeOutgoingByNode, computeUnconditionalAdj } from "../dag-runtime/topology.js";
 import {
   handleWaveDone,
@@ -97,6 +98,14 @@ const makeDag = (overrides: MakeDagOverrides = {}): DagDef => {
     retryLimits: overrides.retryLimits,
     defaultRetryLimit: overrides.defaultRetryLimit,
   });
+};
+
+/** The compiled machine of a one-node DAG, for tests of the machine's phase predicates. */
+const singleNodeMachine = (): CompiledDagMachine["machine"] => {
+  const dag = defineDagFromArray({ id: "d", nodes: [makeNode("a")], edges: [{ from: DAG_INPUT, to: "a" }] });
+  const compiled = compileDagToMachine(dag, null);
+  if (!compiled.ok) throw new Error("compile failed in test setup");
+  return compiled.value.machine;
 };
 
 /** Build the retry policy projection used by runtime-context fixtures. */
@@ -1020,8 +1029,7 @@ describe("waveNodes / waveIndexOf", () => {
 // ---------------------------------------------------------------------------
 
 describe("compileDagToMachine", () => {
-  it("returns err on cyclic DAG", async () => {
-    const { compileDagToMachine } = await import("../dag-runtime/machine.js");
+  it("returns err on cyclic DAG", () => {
     const cyclicDag = defineDagFromArray({
       id: "cycle",
       nodes: [makeNode("a"), makeNode("b")],
@@ -1035,8 +1043,7 @@ describe("compileDagToMachine", () => {
     if (!r.ok) expect(r.error.kind).toBe("cycle-detected");
   });
 
-  it("compiles a valid DAG and returns machine with correct terminal predicates", async () => {
-    const { compileDagToMachine } = await import("../dag-runtime/machine.js");
+  it("compiles a valid DAG and returns machine with correct terminal predicates", () => {
     const dag = defineDagFromArray({
       id: "linear",
       nodes: [makeNode("a"), makeNode("b")],
@@ -1057,24 +1064,15 @@ describe("compileDagToMachine", () => {
     expect(initialContext.initialInput).toEqual({ input: "hello" });
   });
 
-  it("threads initialInput into context", async () => {
-    const { compileDagToMachine } = await import("../dag-runtime/machine.js");
+  it("threads initialInput into context", () => {
     const dag = defineDagFromArray({ id: "d", nodes: [makeNode("a")], edges: [{ from: DAG_INPUT, to: "a" }] });
     const compiled = compileDagToMachine(dag, "my-input");
     if (!compiled.ok) throw new Error("compile failed in test setup");
     expect(compiled.value.initialContext.initialInput).toBe("my-input");
   });
 
-  it("stateProgress maps phases to expected values", async () => {
-    const { compileDagToMachine } = await import("../dag-runtime/machine.js");
-    const dag = defineDagFromArray({
-      id: "simple",
-      nodes: [makeNode("a")],
-      edges: [{ from: DAG_INPUT, to: "a" }],
-    });
-    const compiled = compileDagToMachine(dag, null);
-    if (!compiled.ok) throw new Error("compile failed in test setup");
-    const { machine } = compiled.value;
+  it("stateProgress maps phases to expected values", () => {
+    const machine = singleNodeMachine();
     expect(machine.stateProgress({ kind: "pending" })).toBe(0);
     expect(machine.stateProgress({ kind: "running", wave: 0 })).toBe(10);
     expect(machine.stateProgress({ kind: "retrying", wave: 0, nodeId: "a" as NodeId, attempt: 1, nextDelayMs: 1000 })).toBe(10);
@@ -1665,12 +1663,8 @@ describe("dagTransition — suspended (ADR-0060)", () => {
 // ---------------------------------------------------------------------------
 
 describe("compileDagToMachine — retrying-hook predicates", () => {
-  it("retrying-hook is not terminal and not failed, progress=50", async () => {
-    const { compileDagToMachine } = await import("../dag-runtime/machine.js");
-    const dag = defineDagFromArray({ id: "d", nodes: [makeNode("a")], edges: [{ from: DAG_INPUT, to: "a" }] });
-    const compiled = compileDagToMachine(dag, null);
-    if (!compiled.ok) throw new Error("compile failed in test setup");
-    const { machine } = compiled.value;
+  it("retrying-hook is not terminal and not failed, progress=50", () => {
+    const machine = singleNodeMachine();
     const phase: DagPhase = {
       kind: "retrying-hook",
       nodeId: "a" as NodeId,
@@ -1836,12 +1830,8 @@ describe("dagTransition — parked (LC-3 park seam)", () => {
 });
 
 describe("compileDagToMachine — parked predicates (LC-3)", () => {
-  it("parked is a durable halt: not terminal, not failed, not a retry; keyed by wave and node", async () => {
-    const { compileDagToMachine } = await import("../dag-runtime/machine.js");
-    const dag = defineDagFromArray({ id: "d", nodes: [makeNode("a")], edges: [{ from: DAG_INPUT, to: "a" }] });
-    const compiled = compileDagToMachine(dag, null);
-    if (!compiled.ok) throw new Error("compile failed in test setup");
-    const { machine } = compiled.value;
+  it("parked is a durable halt: not terminal, not failed, not a retry; keyed by wave and node", () => {
+    const machine = singleNodeMachine();
     const phase: DagPhase = {
       kind: "parked",
       wave: 3,
@@ -1858,12 +1848,8 @@ describe("compileDagToMachine — parked predicates (LC-3)", () => {
     expect(machine.isHalted?.(running(0))).toBe(false);
   });
 
-  it("suspended is a durable halt keyed by node and wave", async () => {
-    const { compileDagToMachine } = await import("../dag-runtime/machine.js");
-    const dag = defineDagFromArray({ id: "d", nodes: [makeNode("a")], edges: [{ from: DAG_INPUT, to: "a" }] });
-    const compiled = compileDagToMachine(dag, null);
-    if (!compiled.ok) throw new Error("compile failed in test setup");
-    const { machine } = compiled.value;
+  it("suspended is a durable halt keyed by node and wave", () => {
+    const machine = singleNodeMachine();
     const phase: DagPhase = { ...awaitingHuman("a"), wave: 3, kind: "suspended" };
     expect(machine.isHalted?.(phase)).toBe(true);
     expect(machine.isTerminal(phase)).toBe(false);

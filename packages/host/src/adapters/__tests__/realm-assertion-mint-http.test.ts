@@ -11,6 +11,9 @@
  *   classifyTokenEndpointError: the adapter classifies nothing itself
  * - no KEYCLOAK_AGENT_CLIENT_CREDENTIALS entry → unconfigured{absent}, zero egress
  * - an aborted caller signal ends the mint as unreachable{timeout}
+ * - the two network failures the classifier cannot tell from an outage (a
+ *   non-deadline transport failure, an unreadable answer) are each logged
+ *   first, naming the grant and the thrown value's name, never message text
  */
 
 import { describe, expect, test } from "bun:test";
@@ -30,7 +33,9 @@ import { revealSecret } from "../../domain/redacted-secret.js";
 import type { AdmittedCapability, NonEmptyArray, TokenEndpointTransport } from "../../domain/run-authority-contract.js";
 import { classifyTokenEndpointError } from "../../domain/token-endpoint-error.js";
 import { hanging, lawlessTransport, liveSignal, rejecting, scriptedTransport, type ScriptedStep } from "./fixtures/scripted-transport.js";
-import { MAIL_SEND, admittedGraphCapability } from "./fixtures/token-request.js";
+import { ADMITTED_MAIL_SEND, admittedGraphCapability } from "./fixtures/token-request.js";
+import { collectLogs } from "./fixtures/log-capture.js";
+import type { LogPort } from "../../ports.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -42,10 +47,9 @@ const CREDENTIALS = createAgentClientCredentials({
   "fugue-agent-mail": { clientId: "fugue-agent-mail-client", clientSecret: "mail-secret" },
 });
 
-const admitted = admittedGraphCapability;
 const ENTRA_EXCHANGE: FederationGrant = { kind: "entra-exchange" };
 const capabilityGrant = (capability: AdmittedCapability): FederationGrant => ({ kind: "capability", capability });
-const REQUESTED: NonEmptyArray<FederationGrant> = [ENTRA_EXCHANGE, capabilityGrant(MAIL_SEND)];
+const REQUESTED: NonEmptyArray<FederationGrant> = [ENTRA_EXCHANGE, capabilityGrant(ADMITTED_MAIL_SEND)];
 
 const segment = (value: unknown): string => base64url(new TextEncoder().encode(JSON.stringify(value)));
 /** A compact JWT over the given claims; the signature is opaque to inspection. */
@@ -60,8 +64,12 @@ const minted = (jwt: string): HttpPostResponse => ({
 /** A fake realm token endpoint: records every request, answers with the scripted step. */
 const fakeRealm = (step: ScriptedStep) => scriptedTransport(step);
 
-const mintOver = (http: TokenEndpointTransport, signal: AbortSignal = liveSignal()) =>
-  createHttpRealmAssertionMint({ tokenUrl: TOKEN_URL, credentials: CREDENTIALS, http }).mintFederationAssertion(AGENT, MAIL_SEND, signal);
+/** The one place the mint is wired: the realm's token URL and the agents' credentials, over `http`. */
+const mintFor = (http: TokenEndpointTransport, logger: LogPort = collectLogs().logger) =>
+  createHttpRealmAssertionMint({ tokenUrl: TOKEN_URL, credentials: CREDENTIALS, http, logger });
+
+const mintOver = (http: TokenEndpointTransport, signal: AbortSignal = liveSignal(), logger?: LogPort) =>
+  mintFor(http, logger).mintFederationAssertion(AGENT, ADMITTED_MAIL_SEND, signal);
 
 const mintWith = (step: ScriptedStep, signal: AbortSignal = liveSignal()) => {
   const realm = fakeRealm(step);
@@ -106,10 +114,8 @@ describe("createHttpRealmAssertionMint — the realm request", () => {
   test("FR-003: no realm request is a token exchange, whatever the capability (every body client_credentials, two grants, no subject)", async () => {
     await fc.assert(
       fc.asyncProperty(fc.stringMatching(/^msgraph:[a-z]{1,8}\.[a-z]{1,8}$/), async (name) => {
-        const capability = admitted(name);
         const realm = fakeRealm(minted(GRANTED));
-        const mint = createHttpRealmAssertionMint({ tokenUrl: TOKEN_URL, credentials: CREDENTIALS, http: realm.http });
-        await mint.mintFederationAssertion(AGENT, capability, liveSignal());
+        await mintFor(realm.http).mintFederationAssertion(AGENT, admittedGraphCapability(name), liveSignal());
         expect(realm.calls).toHaveLength(1);
         const [post] = realm.calls;
         expect(post?.form.grant_type).toBe("client_credentials");
@@ -122,8 +128,7 @@ describe("createHttpRealmAssertionMint — the realm request", () => {
 
   test("an agent with no KEYCLOAK_AGENT_CLIENT_CREDENTIALS entry is unconfigured{absent}, with zero egress", async () => {
     const realm = fakeRealm(minted(GRANTED));
-    const mint = createHttpRealmAssertionMint({ tokenUrl: TOKEN_URL, credentials: CREDENTIALS, http: realm.http });
-    const r = await mint.mintFederationAssertion(UNKNOWN_AGENT, MAIL_SEND, liveSignal());
+    const r = await mintFor(realm.http).mintFederationAssertion(UNKNOWN_AGENT, ADMITTED_MAIL_SEND, liveSignal());
     expect(r).toEqual({
       ok: false,
       error: { kind: "unconfigured", why: "absent", keys: ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS"] },
@@ -138,7 +143,7 @@ describe("createHttpRealmAssertionMint — the minted assertion is inspected bef
   test("an assertion carrying the exchange audience and both grants is the federated assertion for that capability", async () => {
     const r = await mintWith(minted(GRANTED)).result;
     if (!r.ok) throw new Error(`expected a federated assertion, got ${JSON.stringify(r.error)}`);
-    expect(r.value.capability).toBe(MAIL_SEND);
+    expect(r.value.capability).toBe(ADMITTED_MAIL_SEND);
     expect(revealSecret(r.value.token)).toBe(GRANTED);
     expect(JSON.stringify(r)).not.toContain(GRANTED);
   });
@@ -150,7 +155,7 @@ describe("createHttpRealmAssertionMint — the minted assertion is inspected bef
 
   test("AS-003: an assertion without the capability grant is grant-missing naming it, before any Entra egress", async () => {
     const jwt = jwtOf({ aud: [EXCHANGE_AUDIENCE], scope: "entra-exchange" });
-    expect(await failedWith(minted(jwt))).toEqual({ kind: "grant-missing", grants: [capabilityGrant(MAIL_SEND)] });
+    expect(await failedWith(minted(jwt))).toEqual({ kind: "grant-missing", grants: [capabilityGrant(ADMITTED_MAIL_SEND)] });
   });
 
   test("AS-003: an assertion not audienced for Entra federation is grant-missing naming entra-exchange", async () => {
@@ -343,5 +348,57 @@ describe("createHttpRealmAssertionMint — transport rejections and the caller's
     const r = await result;
     controller.abort();
     expect(r.ok).toBe(true);
+  });
+});
+
+// ── The two logged network failures (the Entra hop's diagnostics, on the realm hop) ──
+
+describe("createHttpRealmAssertionMint — a network failure the classifier cannot tell from an outage is logged first", () => {
+  const loggedMint = async (http: TokenEndpointTransport) => {
+    const { logger, logs } = collectLogs();
+    const result = await mintOver(http, liveSignal(), logger);
+    return { result, logs };
+  };
+
+  test("a non-deadline transport failure warns naming the grant and the thrown value's name, never its message", async () => {
+    const { result, logs } = await loggedMint(fakeRealm(rejecting(new TypeError("message-sentinel-5e0c"))).http);
+    expect(result).toEqual({ ok: false, error: NETWORK });
+    expect(logs).toEqual([{ level: "warn", msg: "realm-token-transport-failed", data: { grant: "client_credentials", cause: "TypeError" } }]);
+    expect(JSON.stringify(logs)).not.toContain("message-sentinel-5e0c");
+  });
+
+  test("a post that throws synchronously is logged like a rejection", async () => {
+    const { logs } = await loggedMint(
+      lawlessRealm(() => {
+        throw new RangeError("message-sentinel-0a91");
+      }),
+    );
+    expect(logs).toEqual([{ level: "warn", msg: "realm-token-transport-failed", data: { grant: "client_credentials", cause: "RangeError" } }]);
+  });
+
+  test("an answer with no readable status warns naming the grant, never body text", async () => {
+    const { result, logs } = await loggedMint(lawlessRealm(async () => ({ status: "200", json: { access_token: "body-sentinel-77aa" } })));
+    expect(result).toEqual({ ok: false, error: NETWORK });
+    expect(logs).toEqual([{ level: "warn", msg: "realm-token-answer-unreadable", data: { grant: "client_credentials" } }]);
+    expect(JSON.stringify(logs)).not.toContain("body-sentinel-77aa");
+  });
+
+  test("a deadline, a status failure, a minted assertion and a 2xx without one log nothing", async () => {
+    for (const step of [
+      rejecting(new DOMException("deadline", "TimeoutError")),
+      { status: 503, json: { error: "temporarily_unavailable" } },
+      minted(GRANTED),
+      { status: 200, json: {} },
+    ]) {
+      expect((await loggedMint(fakeRealm(step).http)).logs).toEqual([]);
+    }
+  });
+
+  test("a throwing logger never makes the mint reject", async () => {
+    const down = (): never => {
+      throw new Error("log down");
+    };
+    const throwing: LogPort = { info: down, warn: down, error: down };
+    expect(await mintOver(fakeRealm(rejecting(new TypeError("x"))).http, liveSignal(), throwing)).toEqual({ ok: false, error: NETWORK });
   });
 });

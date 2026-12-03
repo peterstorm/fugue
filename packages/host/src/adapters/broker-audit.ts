@@ -30,8 +30,22 @@ import { safeErrorMessage } from "@fuguejs/framework";
 import type { Tracer, RunId, NodeId } from "@fuguejs/framework";
 import type { LogPort } from "../ports.js";
 import type { AgentClientId } from "../domain/auth.js";
-import type { EntraIdentityRef, GatedCapability } from "../domain/capability-authority-contract.js";
+import type { AcquisitionFault, EntraIdentityRef, GatedCapability } from "../domain/capability-authority-contract.js";
+import type { GateRefusalReason } from "../domain/capability-gate.js";
 import type { AuthorityMode, Initiator } from "../domain/run-authority-contract.js";
+
+/** A failed acquisition as a refusal record names it: the fault's kind, never its fields. */
+export type MintFailedReason = `mint-failed:${AcquisitionFault["kind"]}`;
+
+/**
+ * Why the capability authority refused a requirement it has a federation
+ * subject for: the gate's refusal, a gated capability no narrowed handle serves,
+ * or a failed acquisition. Closed, so no free string reaches a refusal record.
+ */
+export type BrokerRefusalReason = GateRefusalReason | "capability-without-handle" | MintFailedReason;
+
+/** The one builder of a MintFailedReason. */
+export const mintFailedReasonOf = (fault: AcquisitionFault): MintFailedReason => `mint-failed:${fault.kind}`;
 
 /**
  * Who started the run a federation record belongs to. A user-origin run always
@@ -88,7 +102,7 @@ export type BrokerAuditOutcome =
        */
       readonly acquisition: Acquisition;
     }
-  | { readonly result: "refusal"; readonly reason: string };
+  | { readonly result: "refusal"; readonly reason: BrokerRefusalReason };
 
 /** The Entra identity as a record names it: identifiers only, the blueprint exactly under the Agent ID model. */
 const entraIdentityRecord = (ref: EntraIdentityRef): Record<string, string> =>
@@ -141,7 +155,7 @@ export const brokerAuditPayload = (
  */
 export interface BrokerAudit {
   readonly mint: (fields: FederationAuditFields, acquisition: Acquisition) => Promise<void>;
-  readonly refusal: (fields: FederationAuditFields, reason: string) => Promise<void>;
+  readonly refusal: (fields: FederationAuditFields, reason: BrokerRefusalReason) => Promise<void>;
 }
 
 /** Last-resort audit breadcrumb that bypasses the structured logger. */

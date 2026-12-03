@@ -23,23 +23,43 @@ import { parseHostConfig } from "../../domain/config.js";
 import { tenantId } from "../../domain/tenant.js";
 import { createInMemorySpendLedger } from "../../adapters/spend-ledger-memory.js";
 
+/**
+ * The one test host env: the keys the schema requires, plus poll and probe
+ * intervals long enough that neither fires mid-test. Every other key is the
+ * schema's default, so a key the schema adds reaches every test config here.
+ */
+const TEST_HOST_ENV = {
+  DAGS_REPO_URL: "https://github.com/test/dags.git",
+  DAGS_LOCAL_PATH: "/tmp/test-dags",
+  REDIS_URL: "redis://localhost:6379",
+  // PORT is unused in UDS mode (we bind a socket), but parse requires >=1.
+  PORT: "8080",
+  DAGS_POLL_INTERVAL_MS: "60000",
+  REDIS_PROBE_INTERVAL_MS: "60000",
+  LLM_PROVIDER: "anthropic",
+  ANTHROPIC_API_KEY: "test-key",
+  ADMIN_TOKEN: "test-admin-token-long-enough",
+} as const;
+
+/** The test host env with `overrides`, exactly as startup parses it: for a test that asserts a refusal. */
+export const parseTestHostConfig = (overrides?: Record<string, string | undefined>): ReturnType<typeof parseHostConfig> =>
+  parseHostConfig({ ...TEST_HOST_ENV, ...overrides });
+
 export const makeConfig = (overrides?: Record<string, string | undefined>): HostConfig => {
-  const r = parseHostConfig({
-    DAGS_REPO_URL: "https://github.com/test/dags.git",
-    DAGS_LOCAL_PATH: "/tmp/test-dags",
-    REDIS_URL: "redis://localhost:6379",
-    // PORT is unused in UDS mode (we bind a socket), but parse requires >=1.
-    PORT: "8080",
-    DAGS_POLL_INTERVAL_MS: "60000",
-    REDIS_PROBE_INTERVAL_MS: "60000",
-    LLM_PROVIDER: "anthropic",
-    ANTHROPIC_API_KEY: "test-key",
-    ADMIN_TOKEN: "test-admin-token-long-enough",
-    ...overrides,
-  });
+  const r = parseTestHostConfig(overrides);
   if (!r.ok) throw new Error(`bad test config: ${JSON.stringify(r.error)}`);
   return r.value;
 };
+
+/**
+ * A test host config served over TCP on an ephemeral port: `PORT: 0` lets Bun
+ * pick a free one. 0 is below the schema's minimum, so it is applied after
+ * parsing.
+ */
+export const makeConfigOnEphemeralPort = (overrides?: Record<string, string | undefined>): HostConfig => ({
+  ...makeConfig(overrides),
+  PORT: 0,
+});
 
 export const fakeGit = (): GitPort => ({
   clone: async () => ok(undefined),

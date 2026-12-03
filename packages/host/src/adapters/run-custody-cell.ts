@@ -47,6 +47,7 @@ import type {
   RunCustodyCellDeps,
 } from "../domain/delegated-custody-contract.js";
 import type { RedactedSecret } from "../domain/run-authority-contract.js";
+import { federatedGrant } from "./federated-grant.js";
 
 type Redeemed = Result<AcquiredCredential, AcquisitionFault>;
 
@@ -100,10 +101,9 @@ const revoke = async (redemption: Redemption, { context, progress }: PerformOf<"
 
 const redeem = async (redemption: Redemption, { context, progress }: PerformOf<"redeem">, refresh: RedactedSecret): Promise<Redeemed> => {
   const { deps, request, signal } = redemption;
-  const assertion = await deps.mint.mintFederationAssertion(progress.held.binding.agentClientId, request.gated.capability, signal);
-  const granted = assertion.ok
-    ? await deps.entra.redeemDelegation(request.identity, assertion.value, refresh, request.gated.audience, signal)
-    : assertion;
+  const granted = await federatedGrant(deps.mint, progress.held.binding.agentClientId, request.gated, signal, (assertion, audience, bounded) =>
+    deps.entra.redeemDelegation(request.identity, assertion, refresh, audience, bounded),
+  );
   if (granted.ok) {
     return match(decideRedeemStep({ context, progress, outcome: { kind: "redeemed" } }))
       .with(GRANTED, (step) => finish(redemption, step, ok(granted.value)))

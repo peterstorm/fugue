@@ -17,30 +17,23 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import type {
-  EntraAgentAuthority,
-  EntraIdentityRef,
-  FederatedAssertion,
-  ResourceAudience,
-} from "../../domain/capability-authority-contract.js";
+import type { EntraAgentAuthority, EntraIdentityRef, ResourceAudience } from "../../domain/capability-authority-contract.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
-import type {
-  EntraClientId,
-  EntraDirectory,
-  EntraTenantId,
-  TokenEndpointTransport,
-  VerifiedDelegationGrant,
-} from "../../domain/run-authority-contract.js";
+import type { EntraClientId, EntraDirectory, EntraTenantId, TokenEndpointTransport } from "../../domain/run-authority-contract.js";
 import { createAppRegistrationAuthority } from "../entra-app-registration-authority.js";
+import { entraIdentityOf } from "./fixtures/capability-authority-kit.js";
+import { grantCarrying } from "./fixtures/delegation-deployment.js";
 import { collectLogs } from "./fixtures/log-capture.js";
-import { liveSignal, scriptedTransport, type EndpointAnswer } from "./fixtures/scripted-transport.js";
+import { liveSignal, scriptedTransport } from "./fixtures/scripted-transport.js";
+import { REALM_ASSERTION, REALM_JWT } from "./fixtures/token-request.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
-// Each brand below is minted by another module (the configuration parser, the
-// identity resolver, gateAdmitted, inspectFederatedAssertion,
-// admitDelegatedPresentation); the casts stand in for their output, of which
-// the adapter reads only the ids, the audience and the tokens.
+// The configuration parser mints the tenant, app and audience brands; the casts
+// stand in for its output, of which the adapter reads only the ids and the
+// audience. The identity is branded by the kit, the realm assertion built by
+// inspectFederatedAssertion (fixtures/token-request.ts) and the user's grant by
+// both admission passes (fixtures/delegation-deployment.ts).
 const TENANT = "7c6b5a49-3827-4165-a4b3-c2d1e0f9a8b7" as EntraTenantId;
 const AGENT_APP = "9e8d7c6b-0000-4000-8000-0000000000aa" as EntraClientId;
 const ENDPOINT = `https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`;
@@ -51,33 +44,24 @@ const directory: Extract<EntraDirectory, { readonly model: "app-registration" }>
   agents: new Map(),
 };
 
-const appRef = (identity: EntraClientId): EntraIdentityRef =>
-  ({ model: "app-registration", tenant: TENANT, identity }) as EntraIdentityRef;
+const appRef = (identity: EntraClientId): EntraIdentityRef => entraIdentityOf(identity, { kind: "app-registration" }, TENANT);
 
 const dataverse = "https://org.crm.dynamics.com" as ResourceAudience;
-const realmJwt = "realm-assertion-sentinel-a07c";
-const assertion = { token: redactSecret(realmJwt), capability: {} } as unknown as FederatedAssertion;
 const userJwt = "user-token-issued-to-agent-app-sentinel-11ef";
-const user = { token: redactSecret(userJwt), claims: {} } as unknown as VerifiedDelegationGrant;
+const user = grantCarrying(userJwt);
 const storedRefresh = "stored-refresh-sentinel-5a5a";
-
-/** A transport recording each request and answering every one with `answer`. */
-const recordingTransport = (answer: EndpointAnswer) => {
-  const { http, calls } = scriptedTransport(answer);
-  return { http, posted: calls };
-};
 
 const clientAuthenticationAs = (app: EntraClientId) => ({
   client_id: app,
   client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-  client_assertion: realmJwt,
+  client_assertion: REALM_JWT,
 });
 
 /** The three grants, each with the one request it must make as `app` and a 2xx it reads. */
 const GRANTS = {
   acquireApp: {
     invoke: (authority: EntraAgentAuthority, ref: EntraIdentityRef) =>
-      authority.acquireApp(ref, assertion, dataverse, liveSignal()),
+      authority.acquireApp(ref, REALM_ASSERTION,dataverse, liveSignal()),
     form: (app: EntraClientId) => ({
       grant_type: "client_credentials",
       ...clientAuthenticationAs(app),
@@ -87,7 +71,7 @@ const GRANTS = {
   },
   establishDelegation: {
     invoke: (authority: EntraAgentAuthority, ref: EntraIdentityRef) =>
-      authority.establishDelegation(ref, assertion, user, dataverse, liveSignal()),
+      authority.establishDelegation(ref, REALM_ASSERTION,user, dataverse, liveSignal()),
     form: (app: EntraClientId) => ({
       grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
       ...clientAuthenticationAs(app),
@@ -99,7 +83,7 @@ const GRANTS = {
   },
   redeemDelegation: {
     invoke: (authority: EntraAgentAuthority, ref: EntraIdentityRef) =>
-      authority.redeemDelegation(ref, assertion, redactSecret(storedRefresh), dataverse, liveSignal()),
+      authority.redeemDelegation(ref, REALM_ASSERTION,redactSecret(storedRefresh), dataverse, liveSignal()),
     form: (app: EntraClientId) => ({
       grant_type: "refresh_token",
       ...clientAuthenticationAs(app),
@@ -122,12 +106,12 @@ describe("createAppRegistrationAuthority — one request per grant, as the agent
   for (const name of GRANT_NAMES) {
     test(`AS-012: ${name} makes exactly one request, as the agent app, with the realm assertion and no fmi_path`, async () => {
       const grant = GRANTS[name];
-      const { http, posted } = recordingTransport({ status: 200, json: grant.answer });
+      const { http, calls } = scriptedTransport({ status: 200, json: grant.answer });
 
       const result = await grant.invoke(authorityOver(http), appRef(AGENT_APP));
 
       expect(result.ok).toBe(true);
-      expect(posted).toEqual([{ url: ENDPOINT, form: grant.form(AGENT_APP) }]);
+      expect(calls).toEqual([{ url: ENDPOINT, form: grant.form(AGENT_APP) }]);
     });
   }
 
@@ -135,14 +119,14 @@ describe("createAppRegistrationAuthority — one request per grant, as the agent
     const app = fc.uuid({ version: 4 }).map((value) => value as EntraClientId);
     await fc.assert(
       fc.asyncProperty(app, fc.constantFrom(...GRANT_NAMES), async (agentApp, name) => {
-        const { http, posted } = recordingTransport({ status: 200, json: GRANTS[name].answer });
+        const { http, calls } = scriptedTransport({ status: 200, json: GRANTS[name].answer });
 
         await GRANTS[name].invoke(authorityOver(http), appRef(agentApp));
 
-        expect(posted).toHaveLength(1);
-        const form = posted[0]?.form ?? {};
+        expect(calls).toHaveLength(1);
+        const form = calls[0]?.form ?? {};
         expect(form.client_id).toBe(agentApp);
-        expect(form.client_assertion).toBe(realmJwt);
+        expect(form.client_assertion).toBe(REALM_JWT);
         expect(Object.keys(form).filter((key) => key.includes("secret") || key.includes("certificate"))).toEqual([]);
       }),
       { numRuns: 60 },
@@ -154,7 +138,7 @@ describe("createAppRegistrationAuthority — one request per grant, as the agent
 
 describe("createAppRegistrationAuthority — the credentials each grant returns", () => {
   test("acquireApp returns the agent app's access credential", async () => {
-    const { http } = recordingTransport({ status: 200, json: GRANTS.acquireApp.answer });
+    const { http } = scriptedTransport({ status: 200, json: GRANTS.acquireApp.answer });
 
     const acquired = await GRANTS.acquireApp.invoke(authorityOver(http), appRef(AGENT_APP));
 
@@ -164,7 +148,7 @@ describe("createAppRegistrationAuthority — the credentials each grant returns"
   });
 
   test("establishDelegation returns the first access credential and the refresh credential custody seals", async () => {
-    const { http } = recordingTransport({ status: 200, json: GRANTS.establishDelegation.answer });
+    const { http } = scriptedTransport({ status: 200, json: GRANTS.establishDelegation.answer });
 
     const established = await GRANTS.establishDelegation.invoke(authorityOver(http), appRef(AGENT_APP));
 
@@ -174,7 +158,7 @@ describe("createAppRegistrationAuthority — the credentials each grant returns"
   });
 
   test("an on-behalf-of 2xx without a refresh credential is unconfigured{offline_access, rejected}", async () => {
-    const { http } = recordingTransport({ status: 200, json: { access_token: "obo-access-sentinel-d4", expires_in: 3000 } });
+    const { http } = scriptedTransport({ status: 200, json: { access_token: "obo-access-sentinel-d4", expires_in: 3000 } });
 
     const established = await GRANTS.establishDelegation.invoke(authorityOver(http), appRef(AGENT_APP));
 
@@ -182,7 +166,7 @@ describe("createAppRegistrationAuthority — the credentials each grant returns"
   });
 
   test("redeemDelegation returns the access credential only; a rotated refresh credential is dropped unread", async () => {
-    const { http } = recordingTransport({ status: 200, json: GRANTS.redeemDelegation.answer });
+    const { http } = scriptedTransport({ status: 200, json: GRANTS.redeemDelegation.answer });
 
     const redeemed = await GRANTS.redeemDelegation.invoke(authorityOver(http), appRef(AGENT_APP));
 
@@ -198,7 +182,7 @@ describe("createAppRegistrationAuthority — the credentials each grant returns"
 describe("createAppRegistrationAuthority — failures are the classified faults", () => {
   test("Entra refusing the federated assertion's issuer is federation-rejected{issuer} on every grant", async () => {
     for (const name of GRANT_NAMES) {
-      const { http } = recordingTransport({ status: 401, json: { error: "invalid_client", error_codes: [700211] } });
+      const { http } = scriptedTransport({ status: 401, json: { error: "invalid_client", error_codes: [700211] } });
 
       const result = await GRANTS[name].invoke(authorityOver(http), appRef(AGENT_APP));
 
@@ -209,7 +193,7 @@ describe("createAppRegistrationAuthority — failures are the classified faults"
   test("a refused delegated grant is reauthorization-required{refused}; the same refusal of the app grant never is", async () => {
     const refused = { status: 400, json: { error: "invalid_grant" } };
     const outcomeOf = async (name: GrantName): Promise<string> => {
-      const { http } = recordingTransport(refused);
+      const { http } = scriptedTransport(refused);
       const result = await GRANTS[name].invoke(authorityOver(http), appRef(AGENT_APP));
       return result.ok ? "ok" : result.error.kind;
     };
@@ -225,7 +209,7 @@ describe("createAppRegistrationAuthority — failures are the classified faults"
   });
 
   test("a 503 is unreachable{entra, status 503}", async () => {
-    const { http } = recordingTransport({ status: 503, json: {} });
+    const { http } = scriptedTransport({ status: 503, json: {} });
 
     const acquired = await GRANTS.acquireApp.invoke(authorityOver(http), appRef(AGENT_APP));
 

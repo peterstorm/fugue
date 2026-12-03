@@ -37,6 +37,7 @@ import {
   llmModelId,
   type Capability,
   type CapabilityBroker,
+  type DagDef,
   type FrameworkError,
   type Invocation,
   type LlmClient,
@@ -46,7 +47,7 @@ import {
   type RunId,
   type ScopedLlmMeter,
 } from "@fuguejs/framework";
-import type { AgentClientId, Team } from "../../domain/auth.js";
+import { markTeam, type AgentClientId, type Team } from "../../domain/auth.js";
 import { classifyCapabilities, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import type { HitlRunEnding, RunAuthorityLifecycleDeps } from "../../domain/delegated-custody-contract.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
@@ -68,8 +69,6 @@ import type {
   RealmSubject,
   RunAuthority,
 } from "../../domain/run-authority-contract.js";
-import type { DagDef } from "@fuguejs/framework";
-import { markTeam } from "../../domain/auth.js";
 import { parseHostConfig } from "../../domain/config.js";
 import { tenantId } from "../../domain/tenant.js";
 import type { HumanReviewNotifierPort } from "../../hitl/ports.js";

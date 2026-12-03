@@ -391,6 +391,8 @@ describe("proveResumeAgreement — checkpoint envelope decode gates", () => {
     if (result.error.kind !== "checkpoint-corrupt") return;
     expect(result.error.message).toContain("checkpoint.json");
     expect(result.error.message).toContain("missing data payload");
+    // The diagnostic names the whole envelope, the kernel's ordinal included.
+    expect(result.error.message).toContain("{ schemaVersion, data: { state, context, transitions? } }");
   });
 
   it("a payload the caller's parseCheckpoint rejects ⇒ checkpoint-corrupt carrying the decoder's message", () => {
@@ -452,10 +454,10 @@ describe("proveResumeAgreement — checkpoint envelope decode gates", () => {
 
     // Write boundary: exactly-at-ceiling data is accepted; one past throws.
     expect(() =>
-      serializeFileCheckpoint({ state, context: deepArrayValue(510) }),
+      serializeFileCheckpoint({ state, context: deepArrayValue(510), transitions: GENESIS_TRANSITIONS }),
     ).not.toThrow();
     expect(() =>
-      serializeFileCheckpoint({ state, context: deepArrayValue(511) }),
+      serializeFileCheckpoint({ state, context: deepArrayValue(511), transitions: GENESIS_TRANSITIONS }),
     ).toThrow(/safe depth ceiling/);
 
     // Read boundary — the same ceiling-depth payload passes the proof's raw

@@ -13,8 +13,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { z } from "zod";
-import { createFetchNode, DAG_INPUT, dagId, defineDagFromArray, err, gitSha, ok, runId as mkRunId } from "@fuguejs/framework";
+import { err, ok, runId as mkRunId } from "@fuguejs/framework";
 import type { DagId, RunId } from "@fuguejs/framework";
 import { createRouter, type RouterDeps } from "../../http/router.js";
 import { createInMemoryTokenStore } from "../../adapters/token-store.js";
@@ -23,88 +22,30 @@ import { initCircuit } from "../../domain/circuit-breaker.js";
 import type { CircuitState } from "../../domain/circuit-breaker.js";
 import type { HostState } from "../../domain/host-state.js";
 import { freeze, type RegisteredDag } from "../../domain/registry.js";
-import { brokeringOf, planAuthorityLegs } from "../../domain/authority-legs.js";
-import { loadCapabilityCatalog } from "../../domain/capability-catalog.js";
-import { parseHostConfig } from "../../domain/config.js";
-import type { AgentClientMap } from "../../domain/auth.js";
-import type { BrokeringNow, CapabilityCatalog } from "../../domain/run-authority-contract.js";
+import type { ManifestPublication } from "../../domain/manifest-authority.js";
 import type { HitlRunService, ReauthorizationPresentation } from "../../hitl/service.js";
 import { revealSecret } from "../../domain/redacted-secret.js";
+import {
+  FILES_BLUEPRINT,
+  FILES_DAG as DAG,
+  FILES_DIRECTORY,
+  FILES_READ,
+  FILES_SHA as SHA,
+  FILES_TENANT,
+  filesPublicationOf,
+  registeredFilesDag as registeredDag,
+} from "../fixtures/files-deployment.js";
+import { DELEGATION_ENV } from "../fixtures/identity-deployment-env.js";
 
 const ADMIN_TOKEN = "admin-secret-token-long-enough";
-const SHA = gitSha("a".repeat(40));
 const noopLogger = { info: () => {}, warn: () => {}, error: () => {} };
 const JWT = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJlX2J5dGVz";
 const RUN_ID = "run-parked-1";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
-const ISSUER = "https://kc.example.test/realms/fugue-platform";
-const TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
-const BLUEPRINT = "b1b1b1b1-0000-4000-8000-000000000001";
-const AGENT = "fugue-agent-files";
-const AGENT_OWN_APP = "a1a1a1a1-0000-4000-8000-000000000002";
-const DAG = "files-dag";
-const FILES_READ = "msgraph:files.read";
-
-/** The host config a brokered agent-id host boots with: realm issuer, Entra directory and delegation leg. */
-const brokeredPublication = (): { readonly brokering: BrokeringNow; readonly agentClientMap: AgentClientMap } => {
-  const config = parseHostConfig({
-    DAGS_REPO_URL: "https://example.com/dags.git",
-    REDIS_URL: "redis://localhost:6379",
-    ADMIN_TOKEN,
-    ANTHROPIC_API_KEY: "sk-ant-test",
-    AGENT_CLIENT_MAP: JSON.stringify({ [DAG]: AGENT }),
-    ENTRA_TENANT_ID: TENANT,
-    ENTRA_AGENT_IDENTITIES: JSON.stringify({ [AGENT]: AGENT_OWN_APP }),
-    ENTRA_IDENTITY_MODEL: "agent-id",
-    ENTRA_BLUEPRINT_CLIENT_ID: BLUEPRINT,
-    DELEGATED_CUSTODY_KEYS: JSON.stringify({ active: "k1", keys: { k1: Buffer.alloc(32, 7).toString("base64") } }),
-    DELEGATED_CLIENT_APPS: "c0ffee00-1234-4abc-8def-0123456789ab",
-    DELEGATED_SCOPE: "access_agent",
-  });
-  if (!config.ok) throw new Error(`fixture config invalid: ${JSON.stringify(config.error)}`);
-  const legs = planAuthorityLegs(config.value, ISSUER);
-  if (!legs.ok) throw new Error(`fixture legs refused: ${JSON.stringify(legs.error)}`);
-  const catalog: CapabilityCatalog = (() => {
-    const loaded = loadCapabilityCatalog({ [FILES_READ]: { authority: "delegated", resource: "graph" } });
-    if (!loaded.ok) throw new Error(`fixture catalog refused: ${JSON.stringify(loaded.error)}`);
-    return loaded.value;
-  })();
-  return { brokering: brokeringOf(ISSUER, legs.value, catalog), agentClientMap: config.value.AGENT_CLIENT_MAP };
-};
-
-const filesDag = () =>
-  defineDagFromArray({
-    id: DAG,
-    nodes: [
-      createFetchNode({
-        id: "read",
-        inputSchema: z.object({ path: z.string() }),
-        outputSchema: z.object({ bytes: z.number() }),
-        requires: [FILES_READ, "http"] as const,
-        fetch: async () => ok({ bytes: 1 }),
-      }),
-    ],
-    edges: [{ from: DAG_INPUT, to: "read" }],
-    outputNodeId: "read",
-  });
-
-/** A registered DAG; `route` overrides its custom route (the fallback resolves a POST to it). */
-const registeredDag = (route: string): RegisteredDag => ({
-  id: dagId(DAG),
-  team: "eng",
-  route,
-  dag: filesDag(),
-  inputSchema: z.object({ path: z.string() }),
-  config: { timeout: 30_000, maxConcurrency: 2 },
-  meta: { description: "reads files", version: "1.0.0" },
-  loadedAt: 1000,
-  sha: SHA,
-  status: { kind: "healthy" },
-  prompts: new Map(),
-  modulePath: `/tmp/dags/eng/${DAG}/dag.ts`,
-});
+/** The publication a brokered agent-id host boots with: realm issuer, Entra directory and delegation leg. */
+const brokeredPublication = (): ManifestPublication => filesPublicationOf({ ...FILES_DIRECTORY["agent-id"], ...DELEGATION_ENV });
 
 const readyState = (dags: readonly RegisteredDag[]): HostState => ({
   phase: "ready",
@@ -139,7 +80,7 @@ const recordingHitl = (recorded: Recorded): HitlRunService => ({
 const routerDeps = (
   dags: readonly RegisteredDag[],
   recorded: Recorded,
-  publication: { readonly brokering: BrokeringNow; readonly agentClientMap: AgentClientMap } = {
+  publication: ManifestPublication = {
     brokering: { kind: "unbrokered" },
     agentClientMap: {},
   },
@@ -249,8 +190,8 @@ describe("createRouter — GET /dags/:id/manifest publishes from the router's br
         delegatedHeader: {
           kind: "required",
           header: "X-Fugue-Delegated-Authorization",
-          tenant: TENANT,
-          audience: { kind: "audience", audience: BLUEPRINT },
+          tenant: FILES_TENANT,
+          audience: { kind: "audience", audience: FILES_BLUEPRINT },
           scope: "access_agent",
         },
       },

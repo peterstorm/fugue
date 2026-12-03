@@ -20,6 +20,8 @@ import type {
   AdmittedCapability,
   BoundAuthority,
   BrokeredRunAuthority,
+  CapabilityCatalog,
+  DelegatingAccess,
   EntraClientId,
   EntraObjectId,
   EntraTenantId,
@@ -28,9 +30,20 @@ import type {
   RunAccess,
 } from "../../../domain/run-authority-contract.js";
 
-export const unwrap = <T, E>(r: Result<T, E>): T => {
-  if (!r.ok) throw new Error(`fixture: expected Ok, got ${JSON.stringify(r.error)}`);
+/** The adapter tests' one Ok-or-throw: `what` names the step in the failure, when a fixture builds through several. */
+export const unwrap = <T, E>(r: Result<T, E>, what = "expected Ok"): T => {
+  if (!r.ok) throw new Error(`fixture: ${what}: ${JSON.stringify(r.error)}`);
   return r.value;
+};
+
+/**
+ * A catalog key as admission admits it: classified against `catalog`, then
+ * admittedCapabilityOf. The one copy of that step every fixture shares.
+ */
+export const admittedCapabilityIn = (catalog: CapabilityCatalog, name: string): AdmittedCapability => {
+  const classified = classifyCapability(catalog, name);
+  if (classified.kind !== "brokered") throw new Error(`fixture: ${name} is not a catalog key`);
+  return admittedCapabilityOf(classified.scope);
 };
 
 export const T0 = 1_800_000_000_000;
@@ -53,12 +66,8 @@ export const CATALOG = unwrap(
   }),
 );
 
-/** A catalog key as admission admits it. */
-export const admittedOf = (name: string): AdmittedCapability => {
-  const classified = classifyCapability(CATALOG, name);
-  if (classified.kind !== "brokered") throw new Error(`fixture: ${name} is not a catalog key`);
-  return admittedCapabilityOf(classified.scope);
-};
+/** A key of CATALOG as admission admits it. */
+export const admittedOf = (name: string): AdmittedCapability => admittedCapabilityIn(CATALOG, name);
 
 /** The access the real admission module builds for `names`: classified against the catalog, then accessOf. */
 export const accessFor = (names: readonly string[]): RunAccess =>
@@ -70,7 +79,8 @@ const appAccessFor = (names: readonly string[]) => {
   return access;
 };
 
-const delegatingAccessFor = (names: readonly string[]) => {
+/** The delegating access admission builds for `names` (at least one delegated key of CATALOG). */
+export const delegatingAccessFor = (names: readonly string[]): DelegatingAccess => {
   const access = accessFor(names);
   if (access.kind !== "delegating") throw new Error("fixture: expected delegating access");
   return access;
@@ -97,14 +107,18 @@ export const delegatedRun = (runId: RunId, agent: AgentClientId, initiator: Init
     authority: { kind: "user-delegated", agentClientId: agent, initiator, access: delegatingAccessFor(names), delegation: WINDOW },
   });
 
-/** The wiring's private EntraIdentityResolver is the only builder; this is the one place the tests brand an identity. */
+/**
+ * The wiring's private EntraIdentityResolver is the only builder; this is the
+ * one place the adapter tests brand an identity, of `tenant` (TENANT by default).
+ */
 export const entraIdentityOf = (
   identity: string,
   model: { readonly kind: "app-registration" } | { readonly kind: "agent-id"; readonly blueprint: string } = { kind: "app-registration" },
+  tenant: EntraTenantId = TENANT,
 ): EntraIdentityRef =>
   (model.kind === "agent-id"
-    ? { model: "agent-id", tenant: TENANT, blueprint: model.blueprint as EntraClientId, identity: identity as EntraClientId }
-    : { model: "app-registration", tenant: TENANT, identity: identity as EntraClientId }) as EntraIdentityRef;
+    ? { model: "agent-id", tenant, blueprint: model.blueprint as EntraClientId, identity: identity as EntraClientId }
+    : { model: "app-registration", tenant, identity: identity as EntraClientId }) as EntraIdentityRef;
 
 /** An acquired credential as the Entra token endpoint parses one (its private acquiredCredentialOf is the only builder). */
 export const credentialOf = (token: string, expiresInSec = 3600): AcquiredCredential =>

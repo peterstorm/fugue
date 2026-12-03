@@ -275,20 +275,17 @@ const hasColumns = (table: Table, names: readonly string[]): boolean =>
   names.every((name) => columnOf(table, name) >= 0);
 
 // ---------------------------------------------------------------------------
-// Status cells: a Deployed or Live-verified cell parses into one of two
-// statuses. "No" may carry detail ("No: PENDING-…", "Not provisioned", "No
-// evidence recorded"); "Yes" exists only with the link to its evidence record,
-// a filled copy of the template dated with a real calendar day.
+// Status cells: a Deployed or Live-verified cell parses into exactly one of
+// four readings. "No" may carry detail ("No: PENDING-…", "Not provisioned",
+// "No evidence recorded"); "Yes" is valid only with the link to its evidence
+// record, a filled copy of the template dated with a real calendar day.
 
-type Result<T, E> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: E }>;
-
-const ok = <T>(value: T): Result<T, never> => ({ ok: true, value });
-const err = <E>(error: E): Result<never, E> => ({ ok: false, error });
-
-/** "yes" is minted only for a cell that links a dated evidence record; no rule reads the link itself. */
-type StatusCell = "no" | "yes";
-
-type StatusCellError = "yes-without-evidence" | "neither-yes-nor-no";
+/**
+ * What a status cell says. Two readings are valid statuses ("no", and
+ * "evidenced-yes", minted only for a cell that links a dated evidence record;
+ * no rule reads the link itself); two are the problems a rule reports.
+ */
+type StatusCell = "no" | "evidenced-yes" | "yes-without-evidence" | "neither-yes-nor-no";
 
 /** A YYYY-MM-DD string that names a real calendar day (no 2026-02-30). */
 const isCalendarDay = (date: string): boolean => {
@@ -296,12 +293,12 @@ const isCalendarDay = (date: string): boolean => {
   return !Number.isNaN(day.getTime()) && day.toISOString().startsWith(date);
 };
 
-const parseStatusCell = (cell: string): Result<StatusCell, StatusCellError> => {
+const parseStatusCell = (cell: string): StatusCell => {
   const text = plain(cell);
-  if (SAYS_NO.test(text)) return ok("no");
-  if (!SAYS_YES.test(text)) return err("neither-yes-nor-no");
+  if (SAYS_NO.test(text)) return "no";
+  if (!SAYS_YES.test(text)) return "neither-yes-nor-no";
   const evidenced = matchesOf(EVIDENCE_RECORD_LINK, cell).some(([, date]) => isCalendarDay(date ?? ""));
-  return evidenced ? ok("yes") : err("yes-without-evidence");
+  return evidenced ? "evidenced-yes" : "yes-without-evidence";
 };
 
 // ---------------------------------------------------------------------------
@@ -332,14 +329,11 @@ const pendingWithoutEvidence = (path: string, blocks: readonly Block[]): readonl
 const statusRowProblems = (path: string, matrix: Table, row: Row): readonly Problem[] =>
   EVIDENCED_COLUMNS.flatMap((column): readonly Problem[] => {
     const cell = row.cells[columnOf(matrix, column)] ?? "";
-    const parsed = parseStatusCell(cell);
-    if (parsed.ok) return [];
-    return [
-      match(parsed.error)
-        .with("yes-without-evidence", (): Problem => ({ kind: "status-claim-without-evidence", path, line: row.line, column }))
-        .with("neither-yes-nor-no", (): Problem => ({ kind: "invalid-status-cell", path, line: row.line, column, text: cell }))
-        .exhaustive(),
-    ];
+    return match(parseStatusCell(cell))
+      .with("no", "evidenced-yes", (): readonly Problem[] => [])
+      .with("yes-without-evidence", (): readonly Problem[] => [{ kind: "status-claim-without-evidence", path, line: row.line, column }])
+      .with("neither-yes-nor-no", (): readonly Problem[] => [{ kind: "invalid-status-cell", path, line: row.line, column, text: cell }])
+      .exhaustive();
   });
 
 /** A doc needs a status matrix; a matrix needs a data row, since a header alone evidences nothing. */

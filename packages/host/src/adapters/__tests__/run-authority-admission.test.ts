@@ -12,7 +12,7 @@
 
 import { beforeAll, describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { SignJWT, exportJWK, generateKeyPair, type CryptoKey, type JWK } from "jose";
+import { SignJWT, errors, exportJWK, generateKeyPair, type CryptoKey, type JWK } from "jose";
 import { dagId as makeDagId, nodeId as makeNodeId, runId as makeRunId } from "@fuguejs/framework";
 import type { Result, RunId } from "@fuguejs/framework";
 import { canonicalTeam, type AgentClientId } from "../../domain/auth.js";
@@ -322,7 +322,10 @@ describe("admitRunAuthority: refusal precedence through the composition", () => 
 
   test("an Entra signing-key outage is not a verdict on the token: admission rejects, for the shell to answer as an outage", async () => {
     const a = admissionFor(DELEGATING, false);
-    await expect(a.admit(USER, DAGS.delegated, present(await userToken()), nextRunId())).rejects.toBeDefined();
+    const outage = a.admit(USER, DAGS.delegated, present(await userToken()), nextRunId());
+    // The key fetch's own fault, unwrapped: never a delegated-token-invalid refusal, never another error.
+    await expect(outage).rejects.toBeInstanceOf(errors.JOSEError);
+    await expect(outage).rejects.toMatchObject({ code: "ERR_JOSE_GENERIC", message: "Expected 200 OK from the JSON Web Key Set HTTP response" });
     expect(a.jwksRequests).toHaveLength(1);
   });
 });

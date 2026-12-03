@@ -626,6 +626,17 @@ describe("HostConfigSchema", () => {
     expect(result.value.AGENT_CLIENT_SCOPES[MAIL_AGENT]).toEqual(["msgraph:mail.send"]);
   });
 
+  it("freezes the parsed AGENT_CLIENT_SCOPES policy and every client's scope list, as ENTRA_AGENT_IDENTITIES is", () => {
+    const result = parseHostConfig({
+      ...validEnv,
+      AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-mail": ["msgraph:mail.send"], "fugue-agent-sites": ["msgraph:sites.read", "dynamics:read"] }),
+    });
+    if (!result.ok) throw new Error("expected AGENT_CLIENT_SCOPES to parse");
+    const scopes = result.value.AGENT_CLIENT_SCOPES;
+    expect(Object.isFrozen(scopes)).toBe(true);
+    for (const names of Object.values(scopes)) expect(Object.isFrozen(names)).toBe(true);
+  });
+
   it("REJECTS at boot an AGENT_CLIENT_SCOPES entry keyed by an empty client id, naming the key parseAgentClientId refused", () => {
     const result = parseHostConfig({
       ...validEnv,

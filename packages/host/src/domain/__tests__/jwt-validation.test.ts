@@ -10,9 +10,15 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import { validateRealmJwtClaims, describeAuthError, unauthorizedMessageOf, parseRealmSubject } from "../jwt-validation.js";
-import type { SignatureVerifiedClaims } from "../jwt-validation.js";
-import { markTeam } from "../auth.js";
+import {
+  validateRealmJwtClaims,
+  describeAuthError,
+  unauthorizedMessageOf,
+  parseRealmSubject,
+  realmUserIdentityOf,
+} from "../jwt-validation.js";
+import type { AuthenticatedUser, RealmJwtDeps, SignatureVerifiedClaims } from "../jwt-validation.js";
+import { markTeam, type Team } from "../auth.js";
 
 const EXPECTED_ISS = "https://kc.example.com/realms/fugue-platform";
 const EXPECTED_AUD = "fugue-host";
@@ -392,3 +398,83 @@ describe("validateRealmJwtClaims", () => {
     });
   });
 });
+
+describe("realmUserIdentityOf (the one verified-JWT → user identity mapping)", () => {
+  /** An authorizeUserRun spy: every (user, team) it was asked about, answering `answer(team)`. */
+  const spyPolicy = (answer: (team: Team) => boolean) => {
+    const calls: (readonly [AuthenticatedUser, Team])[] = [];
+    const deps: RealmJwtDeps = {
+      verify: () => Promise.reject(new Error("realmUserIdentityOf never verifies: its claims arrive verified")),
+      expectedIss: EXPECTED_ISS,
+      expectedAud: EXPECTED_AUD,
+      authorizeUserRun: (user, team) => {
+        calls.push([user, team]);
+        return answer(team);
+      },
+    };
+    return { calls, deps };
+  };
+  const identityOf = (claims: Record<string, unknown>, deps: RealmJwtDeps, now = NOW) =>
+    realmUserIdentityOf(claims as unknown as SignatureVerifiedClaims, deps, now);
+
+  it("builds the user identity from the validated user: sub, azp and the canonical Entra principal, nothing else", () => {
+    const { calls, deps } = spyPolicy(() => true);
+    const identity = identityOf(baseClaims(), deps);
+    if (!identity.ok || identity.value.kind !== "user") throw new Error("expected a user identity");
+    const { canRunDag, ...attribution } = identity.value;
+    expect(attribution).toEqual({
+      kind: "user",
+      sub: parseRealmSubjectOrThrow("user-123"),
+      azp: "fugue-frontend",
+      entra: { oid: ENTRA_OID.toLowerCase(), tid: ENTRA_TID.toLowerCase() },
+    } as typeof attribution);
+    expect(typeof canRunDag).toBe("function");
+    expect(calls).toEqual([]);
+  });
+
+  it("canRunDag asks the wiring site's policy once per call, with the very user this token authenticated, and answers its boolean", () => {
+    const allowed = markTeam("team-a");
+    const { calls, deps } = spyPolicy((team) => team === allowed);
+    const identity = identityOf(baseClaims(), deps);
+    if (!identity.ok || identity.value.kind !== "user") throw new Error("expected a user identity");
+    const authenticated = validate(baseClaims());
+    if (!authenticated.ok) throw new Error("expected the claims to validate");
+
+    expect(identity.value.canRunDag(allowed)).toBe(true);
+    expect(identity.value.canRunDag(markTeam("team-z"))).toBe(false);
+    expect(calls).toEqual([
+      [authenticated.value, allowed],
+      [authenticated.value, markTeam("team-z")],
+    ]);
+    // The user handed to the policy carries the token's own teams and Entra principal.
+    const [[user]] = calls as [readonly [AuthenticatedUser, Team]];
+    expect(user.teams).toEqual([markTeam("team-a"), markTeam("team-b")]);
+    expect(user.entra).toEqual(authenticated.value.entra);
+  });
+
+  it("a refused token answers its AuthError and builds no identity: the policy is never consulted", () => {
+    const { calls, deps } = spyPolicy(() => true);
+    expect(identityOf(without(baseClaims(), "entra_oid"), deps)).toEqual({
+      ok: false,
+      error: { kind: "entra-principal-invalid", claims: ["entra_oid"] },
+    });
+    expect(identityOf(baseClaims({ iss: "https://evil.example.com" }), deps)).toEqual({
+      ok: false,
+      error: { kind: "wrong-issuer", expected: EXPECTED_ISS, actual: "https://evil.example.com" },
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it("judges expiry at the instant it is given (nowSeconds), not at any ambient clock", () => {
+    const { deps } = spyPolicy(() => true);
+    expect(identityOf(baseClaims(), deps, NOW).ok).toBe(true);
+    expect(identityOf(baseClaims(), deps, NOW + 300)).toEqual({ ok: false, error: { kind: "expired", exp: NOW + 300, now: NOW + 300 } });
+  });
+});
+
+/** The realm subject the validator mints for `raw`, through its one parser. */
+const parseRealmSubjectOrThrow = (raw: string) => {
+  const parsed = parseRealmSubject(raw);
+  if (!parsed.ok) throw new Error(`fixture: ${raw} is no realm subject`);
+  return parsed.value;
+};

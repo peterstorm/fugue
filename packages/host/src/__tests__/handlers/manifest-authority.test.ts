@@ -28,78 +28,49 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { Hono } from "hono";
 import { z } from "zod";
-import { createFetchNode, DAG_INPUT, dagId, defineDagFromArray, err, gitSha, nodeId, ok } from "@fuguejs/framework";
-import type { DagId } from "@fuguejs/framework";
+import { dagId, err, nodeId, ok } from "@fuguejs/framework";
 import * as fc from "fast-check";
-import {
-  buildManifest,
-  createManifestHandler,
-  manifestAuthorityOf,
-  publishedRefusalOf,
-  type ManifestPublication,
-} from "../../http/handlers/manifest.js";
-import { brokeringOf } from "../../domain/authority-legs.js";
+import { buildManifest, createManifestHandler } from "../../http/handlers/manifest.js";
+import { manifestAuthorityOf, publishedRefusalOf } from "../../domain/manifest-authority.js";
 import { agentClientIdForDag, type AuthIdentity } from "../../domain/auth.js";
 import type { DagRegistration } from "../../domain/dag-registration.js";
 import type { HostState } from "../../domain/host-state.js";
-import { freeze, type RegisteredDag } from "../../domain/registry.js";
+import { freeze } from "../../domain/registry.js";
 import { planRunAuthority } from "../../domain/run-authority.js";
-import type { EntraObjectId, EntraTenantId, RawCapabilityRequirement, RealmSubject } from "../../domain/run-authority-contract.js";
+import type { RawCapabilityRequirement } from "../../domain/run-authority-contract.js";
 import type { BulkLoadResult, LoadResult, ModuleLoaderPort } from "../../ports.js";
 import { bootHarness, getAsAdmin, hostOf, postAsAdmin, warningsOf } from "../fixtures/boot-harness.js";
+import { initiatorOf, userIdentityOf } from "../fixtures/delegation-fixtures.js";
 import {
-  catalogOf,
-  configOf,
+  FILES_AGENT as AGENT,
+  FILES_AGENT_APP as AGENT_OWN_APP,
+  FILES_AGENT_MAP as MAPPED,
+  FILES_BLUEPRINT as BLUEPRINT,
+  FILES_CATALOG as DATA_CATALOG,
+  FILES_DAG as DAG,
+  FILES_DIRECTORY as DIRECTORY,
+  FILES_ISSUER,
+  FILES_READ,
+  FILES_SHA,
+  FILES_TENANT as TENANT,
+  filesDag,
+  filesPublicationOf as publicationOf,
+  MAIL_SEND,
+  registeredFilesDag,
+} from "../fixtures/files-deployment.js";
+import {
   DELEGATED_CLIENT as CLIENT,
   DELEGATED_SCOPE,
   DELEGATION_ENV as DELEGATION,
   deploymentEnv,
-  legsOf,
 } from "../fixtures/identity-deployment-env.js";
 
-const ISSUER = "https://kc.example.test/realms/fugue-platform";
-const TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
-const BLUEPRINT = "b1b1b1b1-0000-4000-8000-000000000001";
-const AGENT = "fugue-agent-files";
-const AGENT_OWN_APP = "a1a1a1a1-0000-4000-8000-000000000002";
-const DAG = "files-dag";
 const DAG_ID = dagId(DAG);
-const FILES_READ = "msgraph:files.read";
-const MAIL_SEND = "msgraph:mail.send";
-
-/** The DAG mapped to the agent the directory holds. */
-const MAPPED = { [DAG]: AGENT };
-const IDENTITIES = { [AGENT]: AGENT_OWN_APP };
-
-/** A deployment mapping the DAG's agent, with a complete Entra leg of each model. */
-const DIRECTORY = {
-  "agent-id": deploymentEnv({ agentClientMap: MAPPED, entra: { tenant: TENANT, model: "agent-id", blueprint: BLUEPRINT, agentIdentities: IDENTITIES } }),
-  "app-registration": deploymentEnv({ agentClientMap: MAPPED, entra: { tenant: TENANT, model: "app-registration", agentIdentities: IDENTITIES } }),
-} as const;
-
-const DATA_CATALOG = {
-  [FILES_READ]: { authority: "delegated", resource: "graph" },
-  [MAIL_SEND]: { authority: "app", resource: "graph" },
-} as const;
-
-/** The publication a host would boot with over `env` (brokered unless the realm issuer is unset): brokeringOf over the planned legs, and AGENT_CLIENT_MAP. */
-const publicationOf = (
-  env: Readonly<Record<string, string>>,
-  { realmIssuer }: { readonly realmIssuer: string | undefined } = { realmIssuer: ISSUER },
-): ManifestPublication => ({
-  brokering: brokeringOf(realmIssuer, legsOf(env, realmIssuer), catalogOf(DATA_CATALOG)),
-  agentClientMap: configOf(env).AGENT_CLIENT_MAP,
-});
 
 const UNMAPPED_DAG = dagId("unmapped-dag");
 
 /** A user the realm and Entra both name: what a user-origin run's identity carries. */
-const USER = {
-  kind: "user",
-  sub: "realm-user-1" as RealmSubject,
-  azp: "fugue-portal",
-  entra: { oid: "0b0b0b0b-0000-4000-8000-000000000004" as EntraObjectId, tid: TENANT as EntraTenantId },
-} as const;
+const USER = userIdentityOf(initiatorOf("realm-user-1", "0b0b0b0b-0000-4000-8000-000000000004", TENANT), { azp: "fugue-portal" });
 
 const requirements = (...names: readonly string[]): readonly RawCapabilityRequirement[] =>
   names.map((capability, i) => ({ nodeId: nodeId(`n${i}`), capability }));
@@ -162,7 +133,7 @@ describe("manifestAuthorityOf — the authority block per identity model", () =>
   test("an agent the directory does not hold publishes agent-unmapped in the audience's place", () => {
     for (const model of ["agent-id", "app-registration"] as const) {
       const booted = publicationOf({ ...DIRECTORY[model], ...DELEGATION });
-      const publication: ManifestPublication = { ...booted, agentClientMap: { [DAG]: "fugue-agent-removed" } };
+      const publication: typeof booted = { ...booted, agentClientMap: { [DAG]: "fugue-agent-removed" } };
       const block = manifestAuthorityOf(publication, DAG_ID, requirements(FILES_READ));
       expect(block).toEqual({
         kind: "brokered",
@@ -289,32 +260,6 @@ describe("publishedRefusalOf — the manifest publishes the refusal admission de
 
 // ── Through the handler and a booted host ────────────────────────────────────
 
-const filesDag = () => {
-  const node = createFetchNode({
-    id: "read" as never,
-    inputSchema: z.object({ path: z.string() }),
-    outputSchema: z.object({ bytes: z.number() }),
-    requires: [FILES_READ, "http"] as const,
-    fetch: async () => ok({ bytes: 1 }),
-  } as never);
-  return defineDagFromArray({ id: DAG, nodes: [node], edges: [{ from: DAG_INPUT, to: "read" }], outputNodeId: "read" });
-};
-
-const registeredFilesDag = (): RegisteredDag => ({
-  id: dagId(DAG),
-  team: "eng",
-  route: `/dags/${DAG}/run`,
-  dag: filesDag(),
-  inputSchema: z.object({ path: z.string() }),
-  config: { timeout: 30_000, maxConcurrency: 2 },
-  meta: { description: "reads files", version: "1.0.0" },
-  loadedAt: 1000,
-  sha: gitSha("abc123"),
-  status: { kind: "healthy" },
-  prompts: new Map(),
-  modulePath: `/tmp/dags/eng/${DAG}/dag.ts`,
-});
-
 const noopLogger = { info: () => {}, warn: () => {}, error: () => {} };
 
 describe("buildManifest and the handler publish the authority block beside the describe payload", () => {
@@ -332,7 +277,7 @@ describe("buildManifest and the handler publish the authority block beside the d
 
   test("GET /dags/:id/manifest answers the block over its injected publication", async () => {
     const registered = registeredFilesDag();
-    const state: HostState = { phase: "ready", registry: freeze([registered], gitSha("abc123"), 1000), lastSyncAt: 1000, lastSyncSha: gitSha("abc123") };
+    const state: HostState = { phase: "ready", registry: freeze([registered], FILES_SHA, 1000), lastSyncAt: 1000, lastSyncSha: FILES_SHA };
     const publication = publicationOf({ ...DIRECTORY["agent-id"], ...DELEGATION });
     const app = new Hono<{ Variables: { hostState: HostState; authIdentity: AuthIdentity } }>();
     app.use("*", async (c, next) => {
@@ -366,7 +311,7 @@ const filesLoader = (): ModuleLoaderPort => {
     config: { timeoutMs: 5_000, maxConcurrent: 2 },
     meta: { description: "reads files", version: "1.0.0" },
   };
-  const loaded: LoadResult = { id: dag.id as DagId, registration, modulePath: `/tmp/test-dags/dags/eng/${DAG}/dag.ts`, prompts: new Map(), team: "eng" };
+  const loaded: LoadResult = { id: DAG_ID, registration, modulePath: `/tmp/test-dags/dags/eng/${DAG}/dag.ts`, prompts: new Map(), team: "eng" };
   return {
     loadDagModule: async () => ok(loaded),
     discoverDagPaths: async () => ok([loaded.modulePath]),
@@ -381,8 +326,8 @@ type BootedHost = {
   readonly run: () => Promise<{ readonly status: number; readonly body: unknown }>;
 };
 
-/** The host env a booted row starts from: brokered over ISSUER and the files deployment; `env` overrides either. */
-const bootEnv = (env: Readonly<Record<string, string | undefined>>) => ({ REALM_JWT_ISSUER: ISSUER, ...env });
+/** The host env a booted row starts from: brokered over FILES_ISSUER and the files deployment; `env` overrides either. */
+const bootEnv = (env: Readonly<Record<string, string | undefined>>) => ({ REALM_JWT_ISSUER: FILES_ISSUER, ...env });
 
 /** Boot a host over `env` and the data catalog, then GET the DAG's manifest over its socket. */
 const bootHost = async (env: Readonly<Record<string, string | undefined>>): Promise<BootedHost> => {

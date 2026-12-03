@@ -41,8 +41,8 @@
  *
  * The wiring, run-composition and run-authority modules are imported per world,
  * so a module that fails to load fails each testcase, never collection. The
- * seam types below are declared here against the CT-1/CT-2 contract, and the
- * production factories are cast to them.
+ * seams are typed by the production factories' own signatures and the route's
+ * RunDagDeps, never restated here, so a drift fails to compile.
  */
 
 import { beforeAll, describe, expect, test } from "bun:test";
@@ -78,6 +78,8 @@ import type { RunDagDeps } from "../../http/handlers/run-dag.js";
 import { createErrorHandler } from "../../http/middleware/error-handler.js";
 import type { HostEnv } from "../../http/env.js";
 import { createNodeContextForDag } from "../../adapters/node-context-factory.js";
+import type { createDagExecutor, createRunContextFactory } from "../../adapters/run-composition.js";
+import type { NodeContextForDag } from "../../domain/run-context.js";
 import { createRedisTokenStore } from "../../adapters/token-store.js";
 import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { parseHostConfig } from "../../domain/config.js";
@@ -87,7 +89,6 @@ import type { RegisteredDag } from "../../domain/registry.js";
 import type { HostState } from "../../domain/host-state.js";
 import { initConcurrency } from "../../domain/concurrency.js";
 import type { ConcurrencyState } from "../../domain/concurrency.js";
-import type { TenantId } from "../../domain/tenant-id.js";
 import type { AuthenticatedUser, Team } from "../../domain/auth.js";
 import type { MailSendHandle, SitesReadHandle } from "../../domain/capability-scope.js";
 import { epochMsOf } from "../../domain/duration.js";
@@ -278,52 +279,27 @@ const attributionDag = (): RegisteredDag => {
 
 // ── The production seams, loaded per world ───────────────────────────────────
 
-/** NodeContextForDag as this contract pins it: the context and the RunAuthority beside it, no origin. */
-type NodeContextForDagSeam = {
-  readonly ctx: NodeContext;
-  readonly authority: RunAuthority;
-  readonly meterMintedLlm: ScopedLlmMeter;
-};
-
-/** RunDagDeps.createContext: the bracket's RunAuthority in, its context out. */
-type CreateContextSeam = (
-  registered: RegisteredDag,
-  runId: RunId,
-  signal: AbortSignal,
-  authority: RunAuthority,
-) => Promise<NodeContextForDagSeam>;
-
-/** RunDagDeps.executeDag: minting only through mintingAuthorityOf over the bracket's AuthorizedRun. */
-type ExecuteDagSeam = (
-  dag: DagDef,
-  input: unknown,
-  ctx: NodeContext,
-  run: AuthorizedRun,
-  meterMintedLlm: ScopedLlmMeter,
-) => Promise<Result<unknown, FrameworkError>>;
-
-type CreateNodeContextForDagSeam = (
-  shared: SharedInfra,
-  registered: RegisteredDag,
-  runId: RunId,
-  signal: AbortSignal,
-  authority: RunAuthority,
-  options: { readonly routedTenant: TenantId },
-) => Promise<NodeContextForDagSeam>;
-
+/**
+ * The run path's production factories, typed by their own signatures and the
+ * CT-1 contract's function types: a drift in production fails to compile here.
+ * The hops they build are the route's RunDagDeps fields, so the route and this
+ * test cross one typed interface.
+ */
 type ProductionSeams = {
   readonly composeRunAuthorityWiring: ComposeRunAuthorityWiringFn;
-  readonly createRunContextFactory: (sharedInfra: SharedInfra, routedTenant: TenantId) => CreateContextSeam;
-  readonly createDagExecutor: (config: HostConfig) => ExecuteDagSeam;
-  readonly createNodeContextForDag: CreateNodeContextForDagSeam;
+  readonly createRunContextFactory: typeof createRunContextFactory;
+  readonly createDagExecutor: typeof createDagExecutor;
+  readonly createNodeContextForDag: typeof createNodeContextForDag;
   readonly originOf: OriginOfFn;
 };
 
+/** The route's two observed hops, as RunDagDeps names them. */
+type RunHops = Pick<RunDagDeps, "createContext" | "executeDag">;
+
 /**
- * The run path's production factories, imported per world so a load failure
- * fails a testcase, never collection. The run-composition factories and
- * createNodeContextForDag are cast to the seam types this file declares
- * against the CT-1/CT-2 contract, which name the signatures CT-4 pins.
+ * The run path's production factories, the wiring, run-composition and
+ * run-authority modules imported per world so a load failure fails a testcase,
+ * never collection.
  */
 const productionSeams = async (): Promise<ProductionSeams> => {
   const { composeRunAuthorityWiring } = await import("../../adapters/run-authority-wiring.js");
@@ -331,9 +307,9 @@ const productionSeams = async (): Promise<ProductionSeams> => {
   const { originOf } = await import("../../domain/run-authority.js");
   return {
     composeRunAuthorityWiring,
-    createRunContextFactory: composition.createRunContextFactory as unknown as ProductionSeams["createRunContextFactory"],
-    createDagExecutor: composition.createDagExecutor as unknown as ProductionSeams["createDagExecutor"],
-    createNodeContextForDag: createNodeContextForDag as unknown as CreateNodeContextForDagSeam,
+    createRunContextFactory: composition.createRunContextFactory,
+    createDagExecutor: composition.createDagExecutor,
+    createNodeContextForDag,
     originOf,
   };
 };
@@ -345,7 +321,7 @@ type ObservedInvocation = { readonly runId: RunId; readonly nodeId: string; read
 
 /** What the production hops were handed and returned, keyed by run id. */
 type Observed = {
-  readonly contexts: { readonly runId: RunId; readonly authority: RunAuthority; readonly built: NodeContextForDagSeam }[];
+  readonly contexts: { readonly runId: RunId; readonly authority: RunAuthority; readonly built: NodeContextForDag }[];
   readonly executions: { readonly runId: RunId; readonly run: AuthorizedRun }[];
   readonly invocations: ObservedInvocation[];
   readonly handles: ScopedCapabilityHandle[];
@@ -412,16 +388,11 @@ const observedMinting = (minting: RunMintingAuthority, observed: Observed): RunM
 /**
  * The two production hops, observed: each records what it was handed and
  * returned, and calls the production factory's function with the same
- * arguments. The AuthorizedRun handed on carries the bracket's own kind and
- * authority, and its observed minting handle: the one cast, since only the
- * lifecycle constructs an AuthorizedRun.
+ * arguments. The AuthorizedRun handed on is the bracket's own, spread with its
+ * brand, kind and authority, and only its minting handle swapped for the
+ * observed one.
  */
-const observedHops = (
-  seams: ProductionSeams,
-  config: HostConfig,
-  sharedInfra: SharedInfra,
-  observed: Observed,
-): { readonly createContext: CreateContextSeam; readonly executeDag: ExecuteDagSeam } => {
+const observedHops = (seams: ProductionSeams, config: HostConfig, sharedInfra: SharedInfra, observed: Observed): RunHops => {
   const createContext = seams.createRunContextFactory(sharedInfra, TENANT_ID);
   const executeDag = seams.createDagExecutor(config);
   return {
@@ -430,10 +401,10 @@ const observedHops = (
       observed.contexts.push({ runId, authority, built });
       return built;
     },
-    executeDag: (dag, input, ctx, run, meterMintedLlm) => {
+    executeDag: <I, O>(dag: DagDef, input: I, ctx: NodeContext, run: AuthorizedRun, meterMintedLlm: ScopedLlmMeter) => {
       observed.executions.push({ runId: ctx.runId, run });
-      const handedOn = run.kind === "brokered" ? ({ ...run, minting: observedMinting(run.minting, observed) } as AuthorizedRun) : run;
-      return executeDag(dag, input, ctx, handedOn, meterMintedLlm);
+      const handedOn: AuthorizedRun = run.kind === "brokered" ? { ...run, minting: observedMinting(run.minting, observed) } : run;
+      return executeDag<I, O>(dag, input, ctx, handedOn, meterMintedLlm);
     },
   };
 };
@@ -441,17 +412,11 @@ const observedHops = (
 /**
  * The route's deps: admission and the sync bracket from the one wiring, the
  * observed production hops, and in-memory concurrency and circuit state.
- * The hops are typed by the seam types declared here against the CT-1/CT-2
- * contract, so the deps object is cast to RunDagDeps.
  */
-const routeDeps = (
-  wiring: RunStartWiring,
-  hops: ReturnType<typeof observedHops>,
-  logger: CapturingLogger,
-): RunDagDeps => {
+const routeDeps = (wiring: RunStartWiring, hops: RunHops, logger: CapturingLogger): RunDagDeps => {
   let concurrency: ConcurrencyState = initConcurrency(50, 10);
   let runCounter = 0;
-  const deps = {
+  return {
     admitRunAuthority: wiring.admitRunAuthority,
     runAuthority: wiring.lifecycle,
     createContext: hops.createContext,
@@ -466,7 +431,6 @@ const routeDeps = (
     newRunId: () => makeRunId(`attribution-run-${++runCounter}`),
     logger,
   };
-  return deps as unknown as RunDagDeps;
 };
 
 const buildWorld = async (model: Model): Promise<World> => {
@@ -561,7 +525,7 @@ type ObservedRun = {
   /** The RunAuthority the route handed createContext. */
   readonly authority: RunAuthority;
   /** The NodeContextForDag createContext returned. */
-  readonly context: NodeContextForDagSeam;
+  readonly context: NodeContextForDag;
   /** The AuthorizedRun the route handed executeDag. */
   readonly authorized: AuthorizedRun;
   readonly invocations: readonly ObservedInvocation[];

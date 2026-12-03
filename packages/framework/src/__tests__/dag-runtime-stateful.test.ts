@@ -8,7 +8,7 @@ import type { NodeId } from "../types/ids.js";
 import { DAG_INPUT } from "../types/ids.js";
 import { describe, it, expect, mock } from "bun:test";
 import { z } from "zod";
-import { runDagStateful, runDagStatefulOutcome } from "../dag-runtime/run-dag-stateful.js";
+import { runDagStateful } from "../dag-runtime/run-dag-stateful.js";
 import { createInMemoryJob } from "../queue/in-memory-job.js";
 import type { KernelCheckpoint } from "../state-machine/types.js";
 import { GENESIS_TRANSITIONS, type TransitionOrdinal } from "../state-machine/transition-ordinal.js";
@@ -18,7 +18,7 @@ import type { DagDef, EdgeDefRawInput } from "../types/dag.js";
 import type { NodeDef, NodeContext } from "../types/node.js";
 import { type NodeOverride, brandedOverride } from "./_node-override.js";
 import type { FrameworkError } from "../types/errors.js";
-import type { HumanAction } from "../dag-runtime/types.js";
+import type { DagMachineContext, DagPhase, HumanAction } from "../dag-runtime/types.js";
 import { ok, err } from "../types/result.js";
 import { N } from "./_id-helpers.js";
 import { RecordingObserver } from "../observer/observer.js";
@@ -46,6 +46,8 @@ const makeNode = (
 });
 
 const makeCtx = (): NodeContext => testNodeContext({ runId: "test-run-id" as RunId });
+
+type DagCheckpoint = KernelCheckpoint<DagPhase, DagMachineContext>;
 
 interface MakeDagOverrides {
   readonly id?: string;
@@ -968,9 +970,9 @@ describe("runDagStateful — durable job checkpointing", () => {
     };
     const innerJob = {
       get data() {
-        return snapshot as KernelCheckpoint<import("../dag-runtime/types.js").DagPhase, import("../dag-runtime/types.js").DagMachineContext>;
+        return snapshot as DagCheckpoint;
       },
-      async updateData(d: KernelCheckpoint<import("../dag-runtime/types.js").DagPhase, import("../dag-runtime/types.js").DagMachineContext>) {
+      async updateData(d: DagCheckpoint) {
         snapshots.push({ state: d.state, context: d.context as unknown as Record<string, unknown> });
         snapshot = d;
       },
@@ -1313,54 +1315,4 @@ describe("runDagStateful — runWave partial output staleness (M2)", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Park seam (LC-3, AD-13): a parked run is a durable halt, not an end
-// ---------------------------------------------------------------------------
-
-describe("runDagStatefulOutcome — park seam", () => {
-  const reauthorization: FrameworkError = {
-    kind: "authority-unavailable",
-    scope: "dynamics:accounts.read",
-    agentClientId: "agent-park",
-    cause: { kind: "reauthorization-required", reason: "custody-expired" },
-  };
-  const parkOnAuthority = (e: FrameworkError): e is Extract<FrameworkError, { kind: "authority-unavailable" }> =>
-    e.kind === "authority-unavailable";
-
-  const refusedDag = () =>
-    makeDag({
-      nodes: [
-        makeNode("a", { run: async () => ok("a-out") }),
-        makeNode("b", { run: async () => err(reauthorization) }),
-      ],
-      edges: [{ from: DAG_INPUT, to: "a" }, { from: DAG_INPUT, to: "b" }],
-    });
-
-  it("parks under the in-memory job: the outcome names the node and carries the guard-narrowed error", async () => {
-    const outcome = await runDagStatefulOutcome(refusedDag(), null, makeCtx(), { parkOn: parkOnAuthority });
-    expect(outcome).toEqual({ ok: true, value: { kind: "parked", nodeId: N("b"), error: reauthorization } });
-    if (outcome.ok && outcome.value.kind === "parked") {
-      expect(outcome.value.error.scope).toBe("dynamics:accounts.read");
-    }
-  });
-
-  it("a parked run emits run-start but no run-end: the run resumes under the same id", async () => {
-    const observer = new RecordingObserver();
-    await runDagStatefulOutcome(refusedDag(), null, { ...makeCtx(), observer }, { parkOn: parkOnAuthority });
-    const types = observer.events.map((e) => e.type);
-    expect(types).toContain("run-start");
-    expect(types).not.toContain("run-end");
-  });
-
-  it("without parkOn the same failure is terminal and emits a balanced run-end", async () => {
-    const observer = new RecordingObserver();
-    const outcome = await runDagStatefulOutcome(refusedDag(), null, { ...makeCtx(), observer });
-    expect(outcome).toEqual({ ok: false, error: reauthorization });
-    expect(observer.events.map((e) => e.type)).toContain("run-end");
-  });
-
-  it("the flat runDagStateful maps a parked run to err with the parked error", async () => {
-    const result = await runDagStateful(refusedDag(), null, makeCtx(), { parkOn: parkOnAuthority });
-    expect(result).toEqual({ ok: false, error: reauthorization });
-  });
-});
+// The park seam (LC-3, AD-13) is pinned in dag-park-seam.test.ts.

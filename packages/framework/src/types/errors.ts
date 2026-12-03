@@ -882,6 +882,9 @@ const canonicalFrameworkErrorOf = (parsed: PersistedFrameworkErrorRecord): Frame
   const { cause } = parsed;
   return cause.kind === "authority-changed"
     ? { ...parsed, ...authorityChangedError(parsed.agentClientId, cause.changes) }
+    // Type-only copy, observably identical to `parsed`: re-attaching the
+    // narrowed `cause` is what lets the compiler see a non-authority-changed
+    // record (narrowing `cause` alone never narrows `parsed`).
     : { ...parsed, cause };
 };
 

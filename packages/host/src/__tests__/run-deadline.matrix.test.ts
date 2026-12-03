@@ -72,6 +72,7 @@ import {
   parseCustodySeconds,
   parseDelegationWindow,
   parseRecordTtlSeconds,
+  parseReestablished,
   planReauthorizedRecord,
   reauthorizationOpen,
   reauthorizationReasonOf,
@@ -95,6 +96,7 @@ import { createRunLeaseAuthority } from "../hitl/ports.js";
 import type { RunStatusUpdate } from "../hitl/run-status.js";
 import { tryRunTimestampMs } from "../hitl/types.js";
 import { createInMemoryRedis } from "./acceptance/support/identity-fakes.js";
+import { isRecord } from "./acceptance/support/parse.js";
 import { delegationAdapterWorld, type DelegationParty } from "./fixtures/custody-lifecycle-world.js";
 import {
   agentOf,
@@ -426,30 +428,32 @@ describe("INV-8 owner: the run-store boundary", () => {
       expect(planReauthorizedRecord(recordOf(), await reestablishedOf(renewed), at).ok).toBe(true);
     });
 
-    test("a held sealed under any binding but the re-established authority's (agent, initiator or expiry): custody-binding-mismatch", async () => {
+    test("a held sealed under any binding but the re-established authority's (agent, initiator or expiry) never becomes a Reestablished: custody-binding-mismatch at parseReestablished, the brand's one owner", async () => {
       await fc.assert(
         fc.asyncProperty(fc.integer({ min: 1, max: 3_600_000 }), fc.boolean(), capArb, async (shift, later, max) => {
           const at = epochMsOf(T + 1000);
           const renewed = renewedAuthority(recorded, at, max);
           const binding = custodyBindingOf(renewed);
           const mismatch = { ok: false, error: { kind: "custody-binding-mismatch" } } as const;
-          /** The re-established authority, its custody sealed under `b`. */
-          const sealedBy = async (b: CustodyBinding) => reestablishedHolding(renewed, await sealedUnder(b));
+          /** parseReestablished over the re-established authority, its custody sealed under `b`. */
+          const sealedBy = async (b: CustodyBinding) => parseReestablished(renewed, reestablishedHolding(renewed, await sealedUnder(b)).held);
           /** custodyBindingOf the same run under another agent, initiator or expiry. */
           const otherBinding = (other: { readonly agent?: string; readonly oid?: string; readonly tid?: string; readonly expiresAtMs?: number }) =>
             custodyBindingFor({
               runId: binding.runId,
               agent: other.agent === undefined ? binding.agentClientId : agentOf(other.agent),
               initiator: initiatorOf("realm-user-1", other.oid ?? binding.entra.oid, other.tid ?? binding.entra.tid),
-              expiresAtMs: other.expiresAtMs ?? binding.expiresAtMs,
+              expiresAtMs: other.expiresAtMs === undefined ? binding.expiresAtMs : epochMsOf(other.expiresAtMs),
             });
           // An expiry the re-established authority does not carry, nearer or farther: the deadline-bounded one is the only one committed.
           const moved = later ? binding.expiresAtMs + shift : binding.expiresAtMs - shift;
-          expect(planReauthorizedRecord(recordOf(), await sealedBy(otherBinding({ expiresAtMs: moved })), at)).toEqual(mismatch);
-          expect(planReauthorizedRecord(recordOf(), await sealedBy(otherBinding({ agent: "agent-b" })), at)).toEqual(mismatch);
-          expect(planReauthorizedRecord(recordOf(), await sealedBy(otherBinding({ oid: "00000000-0000-4000-8000-000000000002" })), at)).toEqual(mismatch);
-          expect(planReauthorizedRecord(recordOf(), await sealedBy(otherBinding({ tid: "00000000-0000-4000-8000-0000000000bb" })), at)).toEqual(mismatch);
-          expect(planReauthorizedRecord(recordOf(), await sealedBy(binding), at).ok).toBe(true);
+          expect(await sealedBy(otherBinding({ expiresAtMs: moved }))).toEqual(mismatch);
+          expect(await sealedBy(otherBinding({ agent: "agent-b" }))).toEqual(mismatch);
+          expect(await sealedBy(otherBinding({ oid: "00000000-0000-4000-8000-000000000002" }))).toEqual(mismatch);
+          expect(await sealedBy(otherBinding({ tid: "00000000-0000-4000-8000-0000000000bb" }))).toEqual(mismatch);
+          const own = await sealedBy(binding);
+          if (!own.ok) throw new Error("expected the bound's own binding to parse");
+          expect(planReauthorizedRecord(recordOf(), own.value, at).ok).toBe(true);
         }),
       );
     });
@@ -574,14 +578,17 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
     const locked = unwrap(await memory.redis.setNx(lockKey, "worker", { expiresInSec: 60 }));
     if (!locked) throw new Error("could not take the run lock");
     const lease = leases.issuer.issue(runIdOf("run-1"), "worker", new AbortController().signal);
-    /** The status as it sits at rest, parsed from the raw record bytes. */
-    const statusAtRest = async (): Promise<unknown> => {
+    /** The record as it sits at rest, parsed from the raw record bytes. */
+    const recordAtRest = async (): Promise<Readonly<Record<string, unknown>>> => {
       const raw = unwrap(await memory.redis.get(runKey));
       if (raw === null) throw new Error("record missing");
       const parsed: unknown = JSON.parse(raw);
-      return typeof parsed === "object" && parsed !== null && "status" in parsed ? parsed.status : undefined;
+      if (!isRecord(parsed)) throw new Error("record is not an object");
+      return parsed;
     };
-    return { store, lease, memory, statusAtRest };
+    /** The status as it sits at rest. */
+    const statusAtRest = async (): Promise<unknown> => (await recordAtRest()).status;
+    return { store, lease, memory, recordAtRest, statusAtRest };
   };
 
   test("park, re-authorized mark and resume through the store persist only LC-2's fields, and re-establishment afterwards still answers the established deadline", async () => {
@@ -599,6 +606,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
         unwrap(await run.store.setStatus(run.lease, parked));
         expect(await run.statusAtRest()).toEqual(parked);
         world.advance(elapsed);
+        // @ts-expect-error -- a worker update cannot name reauthorized (only markReauthorized writes it); this row drives the store LC-2 directly
         unwrap(await run.store.setStatus(run.lease, marked));
         expect(await run.statusAtRest()).toEqual(marked);
         unwrap(await run.store.setStatus(run.lease, { kind: "running" }));
@@ -616,10 +624,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
     unwrap(await run.store.setStatus(run.lease, { kind: "running" }));
     const parked: RunStatusUpdate = { kind: "awaiting-reauthorization", nodeId: nodeIdOf("read-sites"), capability: "msgraph:sites.read", reason: "refused" };
     unwrap(await run.store.setStatus(run.lease, parked));
-    const raw = unwrap(await run.memory.redis.get(runKey));
-    if (raw === null) throw new Error("record missing");
-    const record: unknown = JSON.parse(raw);
-    if (typeof record !== "object" || record === null) throw new Error("record is not an object");
+    const record = await run.recordAtRest();
     unwrap(await run.memory.redis.set(runKey, JSON.stringify({ ...record, status: { ...parked, runDeadlineMs: 9_999_999_999_999 } })));
 
     const read = unwrap(await run.store.getMetadata(runIdOf("run-1")));
@@ -640,6 +645,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
         unwrap(await run.store.setStatus(run.lease, { kind: "awaiting-reauthorization", nodeId: nodeIdOf("read-sites"), capability: "msgraph:sites.read", reason }));
         expect(await authorityAtRest()).toEqual(established.authority);
         world.advance(elapsed);
+        // @ts-expect-error -- a worker update cannot name reauthorized (only markReauthorized writes it); this row drives the store LC-2 directly
         unwrap(await run.store.setStatus(run.lease, { kind: "reauthorized", nodeId: nodeIdOf("read-sites") }));
         unwrap(await run.store.setStatus(run.lease, { kind: "running" }));
         const atRest = await authorityAtRest();
@@ -658,16 +664,16 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
     const world = establishmentWorld(1_900_000_000_000, capOf(900), 0);
     const established = unwrap(await establishDelegation(world.establishDeps, world.admitted, durationOfMs(600_000)));
     const run = await runStoreOver(() => 1_900_000_000_000, established.authority);
-    const raw = unwrap(await run.memory.redis.get(runKey));
-    if (raw === null) throw new Error("record missing");
-    const record = JSON.parse(raw) as { authority: { initiator: Record<string, unknown> } };
+    const record = await run.recordAtRest();
+    const { authority } = record;
+    if (!isRecord(authority) || !isRecord(authority.initiator)) throw new Error("the record holds no authority initiator");
     expect(unwrap(await run.store.getMetadata(runIdOf("run-1")))?.authority).toEqual(established.authority);
 
-    unwrap(await run.memory.redis.set(runKey, JSON.stringify({ ...record, authority: { ...record.authority, runDeadlineMs: 9_999_999_999_999 } })));
+    unwrap(await run.memory.redis.set(runKey, JSON.stringify({ ...record, authority: { ...authority, runDeadlineMs: 9_999_999_999_999 } })));
     expect((await run.store.getMetadata(runIdOf("run-1"))).ok).toBe(false);
 
-    const { entra: _dropped, ...withoutPrincipal } = record.authority.initiator;
-    unwrap(await run.memory.redis.set(runKey, JSON.stringify({ ...record, authority: { ...record.authority, initiator: withoutPrincipal } })));
+    const { entra: _dropped, ...withoutPrincipal } = authority.initiator;
+    unwrap(await run.memory.redis.set(runKey, JSON.stringify({ ...record, authority: { ...authority, initiator: withoutPrincipal } })));
     expect((await run.store.getMetadata(runIdOf("run-1"))).ok).toBe(false);
   });
 
@@ -725,7 +731,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
         const { delegation } = reestablished.bound.authority;
         // Adversarial input: a re-established authority with a later deadline, as no owner builds one.
         const moved = reestablishedHolding(
-          boundOf(delegationWindowAt(delegation.runDeadlineMs + later, delegation.custodyExpiresAtMs), reestablished.bound.runId),
+          boundOf(delegationWindowAt(epochMsOf(delegation.runDeadlineMs + later), delegation.custodyExpiresAtMs), reestablished.bound.runId),
           reestablished.held.sealed,
         );
         const before = parked.run.memory.entries(`fugue:${TENANT_ID}:`);

@@ -6,13 +6,16 @@
  * - a token signed by the tenant's published key is signature-verified, carrying
  *   its claims only (never the token); claim policy (expiry included) is the
  *   pure validator's, so an expired but well-signed token still verifies here
- * - a forged, tampered or unknown-kid token is signature-rejected{signature}
+ * - a forged, tampered or unknown-kid token is signature-rejected{signature},
+ *   and so is a kid-less token against several published keys; a kid-less
+ *   token against a single published key is checked against that key
  * - alg allowlist: RS256 only; HS256, RS384, PS256, ES256 and none are refused
  *   {signature} before any key fetch
  * - an unparseable JWS is signature-rejected{malformed}, with no key fetch
  * - the keys are fetched from jwksUriFor(step.expect.tenant) through the injected
  *   JWKS transport, once per tenant (lazyJwks, single flight), and key rotation
- *   is picked up through that same transport
+ *   is picked up through that same transport; unknown-kid tokens inside jose's
+ *   refetch cooldown do not each refetch
  * - a JWKS outage or an abort is never a token verdict: the call rejects
  *
  * The JWKS transport is an in-process fake publishing jose-generated keys: a
@@ -171,6 +174,37 @@ describe("verifyEntraUserToken: signature", () => {
       });
     }
   });
+
+  test("AS-023: a kid-less RS256 token against a tenant publishing several RS256 keys is signature-rejected{signature}, never an outage", async () => {
+    const first = await keySigner("entra-a");
+    const second = await keySigner("entra-b");
+    const jwks = createEntraJwks(fakeJwks({ kind: "publish", keys: [first.jwk, second.jwk] }).transport);
+
+    // Signed by a published key: only the missing kid leaves the key ambiguous.
+    const kidless = await sign(second, CLAIMS, { kid: undefined });
+    expect(JSON.parse(Buffer.from(kidless.split(".")[0] ?? "", "base64url").toString("utf8"))).not.toHaveProperty("kid");
+
+    expect(await verifyEntraUserToken(stepFor(kidless), jwks, never())).toEqual({
+      kind: "signature-rejected",
+      reason: "signature",
+    });
+  });
+
+  test("AS-023: a kid-less RS256 token against a single-key set is matched to that key (jose's contract, pinned)", async () => {
+    const entra = await keySigner("entra-1");
+    const rogue = await keySigner("entra-1");
+    const jwks = createEntraJwks(fakeJwks({ kind: "publish", keys: [entra.jwk] }).transport);
+
+    expect(await verifyEntraUserToken(stepFor(await sign(entra, CLAIMS, { kid: undefined })), jwks, never())).toEqual({
+      kind: "signature-verified",
+      claims: { ...CLAIMS },
+    });
+    // The lone key is still checked: a kid-less token under any other key is refused.
+    expect(await verifyEntraUserToken(stepFor(await sign(rogue, CLAIMS, { kid: undefined })), jwks, never())).toEqual({
+      kind: "signature-rejected",
+      reason: "signature",
+    });
+  });
 });
 
 // ── Alg allowlist ────────────────────────────────────────────────────────────
@@ -306,6 +340,31 @@ describe("verifyEntraUserToken: the tenant's signing keys", () => {
       kind: "signature-rejected",
       reason: "signature",
     });
+  });
+
+  test("FR-008: repeated unknown-kid tokens inside the refetch cooldown fetch the JWKS once; the next after it refetches once", async () => {
+    const entra = await keySigner("entra-1");
+    const unknown = await keySigner("unpublished");
+    const jwks = fakeJwks({ kind: "publish", keys: [entra.jwk] });
+    const resolver = createEntraJwks(jwks.transport);
+    const start = Date.now();
+    setSystemTime(new Date(start));
+    const flood = await sign(unknown);
+
+    for (let i = 0; i < 5; i += 1) {
+      expect(await verifyEntraUserToken(stepFor(flood), resolver, never())).toEqual({
+        kind: "signature-rejected",
+        reason: "signature",
+      });
+    }
+    expect(jwks.calls).toEqual([jwksUriFor(TENANT)]);
+
+    setSystemTime(new Date(start + 31_000));
+    expect(await verifyEntraUserToken(stepFor(flood), resolver, never())).toEqual({
+      kind: "signature-rejected",
+      reason: "signature",
+    });
+    expect(jwks.calls).toEqual([jwksUriFor(TENANT), jwksUriFor(TENANT)]);
   });
 });
 

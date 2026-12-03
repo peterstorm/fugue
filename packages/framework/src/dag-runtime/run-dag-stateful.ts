@@ -53,19 +53,20 @@ import type { CompiledDagMachine } from "./machine.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
 import { DEFAULT_FAN_CONCURRENCY_CAP, type FanConcurrencyCap } from "../types/fan-scheduling.js";
 import { hasExactOwnKeys, ownDescriptors } from "../types/own-data.js";
+import { parkVerdict, type ParkOn } from "./park-verdict.js";
 
 // ---------------------------------------------------------------------------
 // DagRunOpts — caller-supplied options for runDagStateful
 // ---------------------------------------------------------------------------
 
 /**
- * The caller's park predicate (AD-13, ADR 0096): a type guard over the
- * framework's error union. The executor consults it on a wave's non-retriable
- * failures only, and parks the run only when it holds for EVERY failed node of
- * the wave. The framework stays vendor-neutral: it knows only that `P` is a
- * `FrameworkError`; the caller's guard decides which ones a remedy can clear.
+ * The caller's park predicate (AD-13, ADR 0096), declared beside its one total
+ * consultation, `parkVerdict`. The executor consults it on a wave's
+ * non-retriable failures only, and parks the run only when it holds for EVERY
+ * failed node of the wave; the parked terminal re-applies it to narrow the
+ * persisted error to `P`.
  */
-export type ParkOn<P extends FrameworkError> = (error: FrameworkError) => error is P;
+export type { ParkOn } from "./park-verdict.js";
 
 /**
  * A run parked at `nodeId` on a failure the caller's `parkOn` classified. The
@@ -701,19 +702,23 @@ const handleTerminalState = <O, P extends FrameworkError, T>(
     .with({ kind: "suspended" }, async (s) =>
       resolvePaused({ kind: "suspended", nodeId: s.nodeId, prompt: s.prompt, output: s.output }, deps))
     // AD-13: the run parked on a caller-classified failure. The caller's guard
-    // is re-applied here, the one narrowing of the persisted error to its `P`.
-    // A guard that no longer holds (an inconsistent predicate) cannot produce a
-    // parked outcome: it is an invariant violation attributed to the parked
-    // node. Otherwise the entry's `resolvePaused` decides what the park means,
-    // as it does for a suspend.
-    .with({ kind: "parked" }, async (s) => {
-      const { error, nodeId } = s;
-      const parkOn = deps.opts?.parkOn;
-      if (parkOn === undefined || !parkOn(error)) {
-        return unexpectedNonTerminal(deps.rootSpan, deps.emitRunEnd, s.kind, nodeId);
-      }
-      return resolvePaused({ kind: "parked", nodeId, error }, deps);
-    })
+    // is re-applied here through `parkVerdict` — the same total consultation
+    // the wave made — and this is the one narrowing of the persisted error to
+    // its `P`. A guard that no longer holds (an inconsistent predicate) cannot
+    // produce a parked outcome: it is an invariant violation attributed to the
+    // parked node. A guard that throws fails the run with the same
+    // non-retriable `node-crash` the wave would have made of it, never an
+    // escaping throw. Otherwise the entry's `resolvePaused` decides what the
+    // park means, as it does for a suspend.
+    .with({ kind: "parked" }, async (s) =>
+      match(parkVerdict(deps.opts?.parkOn, s.nodeId, s.error))
+        .returnType<Result<CompletedOutcome<O> | T, FrameworkError>>()
+        .with({ kind: "parkable" }, ({ error }) =>
+          resolvePaused({ kind: "parked", nodeId: s.nodeId, error }, deps))
+        .with({ kind: "not-parkable" }, () =>
+          unexpectedNonTerminal(deps.rootSpan, deps.emitRunEnd, s.kind, s.nodeId))
+        .with({ kind: "guard-threw" }, ({ crash }) => failClosed(deps.rootSpan, deps.emitRunEnd, crash))
+        .exhaustive())
     // Phases that carry no node identity: the violation is the executor's.
     .with(
       { kind: "pending" },

@@ -69,8 +69,9 @@
  *   carries `runId` and `outcome` (`accepted`, `refused` with `refusal`, or
  *   `expired`), and no claim value.
  *
- * The wiring, composition and re-authorization handler load per world, so
- * while any is missing each testcase fails on its import, never collection.
+ * The world imports the wiring, composition and re-authorization handler
+ * statically, at their own types (support/hitl-world.ts), so a drift between
+ * the world and production fails to compile.
  */
 
 import { beforeAll, describe, expect, test } from "bun:test";
@@ -91,6 +92,7 @@ import {
 import type { CapturingAuditSink, IdentityDeployment, InMemoryRedis, JwtClaims, JwtSigner } from "./support/identity-fakes.js";
 import { assertNoCredentialMaterial, capturedSurfaces } from "./support/credential-sentinel.js";
 import { unwrap } from "./support/parse.js";
+import { refusalStatusOf, runAuthorityRefusedSchema } from "./support/hitl-wire-schemas.js";
 import { parseEntraClientId } from "../../domain/entra-guid.js";
 import {
   AGENT_CLIENT,
@@ -104,8 +106,8 @@ import {
 import type { AcceptanceSigners } from "./support/acceptance-world.js";
 import {
   APPROVER,
-  CONTINUITY_CATALOG,
   CUSTODY_KEYSPACE,
+  GRAPH_CATALOG,
   HITL_KEYSPACE,
   INITIATOR,
   MAIL_SEND,
@@ -179,12 +181,7 @@ const awaitingSchema = z.object({
   data: z.object({ status: z.literal("awaiting-reauthorization"), reauthorization: reauthorizationViewSchema }).passthrough(),
 });
 const acceptedSchema = z.object({ ok: z.literal(true) }).passthrough();
-const refusedSchema = z.object({
-  ok: z.literal(false),
-  error: z.literal("run-authority-refused"),
-  message: z.string(),
-  details: z.object({ refusal: z.object({ kind: z.string() }).passthrough() }),
-}).passthrough();
+// A refused presentation parses through the one run-authority-refused shape (support/hitl-wire-schemas.ts).
 const notAwaitingSchema = z.object({ ok: z.literal(false), error: z.literal("run-not-awaiting-reauthorization") }).passthrough();
 const recordedDelegationSchema = z.object({
   authority: z.object({ delegation: z.object({ runDeadlineMs: z.number().int(), custodyExpiresAtMs: z.number().int() }) }).passthrough(),
@@ -194,6 +191,22 @@ const reauthorizationAuditSchema = z.object({
   outcome: z.enum(["accepted", "refused", "expired"]),
   refusal: z.object({ kind: z.string() }).passthrough().optional(),
 }).passthrough();
+/** A custody record at rest: sealed ciphertext, or the revoked marker with the sealed bytes dropped. */
+const custodyRecordSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("held"), sealed: z.object({ kid: z.string(), iv: z.string(), ciphertext: z.string() }).strict() }).strict(),
+  z.object({ kind: z.literal("revoked"), reason: z.literal("refused") }).strict(),
+]);
+type CustodyRecord = z.infer<typeof custodyRecordSchema>;
+
+/** Each custody record at rest, parsed once; a value that is neither held nor revoked fails the testcase. */
+const custodyRecordsIn = (entries: readonly { readonly key: string; readonly value: string }[]): readonly CustodyRecord[] =>
+  entries.map((e) => {
+    const raw: unknown = JSON.parse(e.value);
+    return parseOrFail(custodyRecordSchema, raw, `the custody record ${e.key}`);
+  });
+
+const custodyKinds = (entries: readonly { readonly key: string; readonly value: string }[]): readonly CustodyRecord["kind"][] =>
+  custodyRecordsIn(entries).map((r) => r.kind);
 
 // ── The DAGs ─────────────────────────────────────────────────────────────────
 
@@ -278,7 +291,7 @@ const buildWorld = async (options: WorldOptions = {}): Promise<World> => {
   const audit = createCapturingAuditSink();
   const world = await buildHitlWorld(scope, {
     dags: [dag, syncDag],
-    catalog: CONTINUITY_CATALOG,
+    catalog: GRAPH_CATALOG,
     deployment: removed ? withoutAgent(original) : original,
     env: { ...baseEnv(removed ? SUCCESSOR_AGENT : AGENT_CLIENT), ...options.over?.carriedEnv, ...options.env },
     audit: audit.sink,
@@ -373,7 +386,10 @@ const expectRefusedUnchanged = async (
   auditsBefore: number,
 ): Promise<void> => {
   expect(res.status).toBe(status);
-  expect(parseOrFail(refusedSchema, res.json, "the refusal").details.refusal).toEqual(refusal);
+  const served = parseOrFail(runAuthorityRefusedSchema, res.json, "the refusal").details.refusal;
+  expect(served).toEqual(refusal);
+  // The status is the one the refusal table gives that refusal.
+  expect(refusalStatusOf(served)).toBe(status);
   expect(await statusOf(world, runId)).toBe("awaiting-reauthorization");
   expect(custodyAtRest(world, runId)).toEqual(custodyBefore);
   const audits = reauthorizationAudits(world, runId);
@@ -462,7 +478,7 @@ describe("CT-3 park", () => {
           expect(custodyReads(world, runId).length).toBe(readsBefore);
           expect(refreshRequests(world).length).toBe(refreshesBefore);
         }
-        if (cause.reason === "refused") expect(JSON.parse(custodyAtRest(world, runId)[0]?.value ?? "null")).toEqual({ kind: "revoked", reason: "refused" });
+        if (cause.reason === "refused") expect(custodyRecordsIn(custodyAtRest(world, runId))).toEqual([{ kind: "revoked", reason: "refused" }]);
       },
       TEST_TIMEOUT_MS,
     );
@@ -479,7 +495,8 @@ describe("CT-3 park", () => {
         return n.bot.length > 0 && n.webhook.length > 0;
       });
       await world.service.reconcileActiveRuns();
-      await Bun.sleep(50);
+      // Every delivery the reconcile (or any job it woke) could still make has been made.
+      await world.queue.settle();
       const notices = noticesFor(world, runId);
       expect(notices.bot).toHaveLength(1);
       expect(notices.webhook).toHaveLength(1);
@@ -541,7 +558,7 @@ describe("CT-3 re-authorization", () => {
         const custodyTtl = world.storage.ttlSecOf(custodyKeyOf(runId));
         expect(custodyTtl).toBe(Math.floor((delegation.custodyExpiresAtMs - now) / 1000));
         expect(custodyTtl ?? Infinity).toBeLessThanOrEqual(world.storage.ttlSecOf(runKeyOf(runId)) ?? 0);
-        expect(JSON.parse(custodyAtRest(world, runId)[0]?.value ?? "null")).toMatchObject({ kind: "held" });
+        expect(custodyKinds(custodyAtRest(world, runId))).toEqual(["held"]);
 
         const readsBefore = siteReads(world).length;
         const refreshesBefore = refreshRequests(world).length;
@@ -668,9 +685,12 @@ describe("CT-3 re-authorization refusals", () => {
       control.clock.set(deadline - 500);
       const res = await world.reauthorize(runId, presentation);
       expect(res.status).toBe(410);
-      expect(parseOrFail(refusedSchema, res.json, "the refusal").details.refusal).toEqual({ kind: "reauthorization-window-closed" });
-      expect(custodyAtRest(world, runId).filter((e) => JSON.parse(e.value).kind === "held")).toHaveLength(0);
-      expect(custodyBefore.filter((e) => JSON.parse(e.value).kind === "held")).toHaveLength(0);
+      const served = parseOrFail(runAuthorityRefusedSchema, res.json, "the refusal").details.refusal;
+      expect(served).toEqual({ kind: "reauthorization-window-closed" });
+      expect(refusalStatusOf(served)).toBe(410);
+      // No held record before the presentation or after it.
+      expect(custodyKinds(custodyAtRest(world, runId))).not.toContain("held");
+      expect(custodyKinds(custodyBefore)).not.toContain("held");
       expect(reauthorizationAudits(world, runId)).toEqual([expect.objectContaining({ outcome: "refused", refusal: { kind: "reauthorization-window-closed" } })]);
     },
     TEST_TIMEOUT_MS,
@@ -809,7 +829,7 @@ describe("CT-3 re-authorization laws", () => {
       await world.service.reconcileActiveRuns();
       await awaitStatus(world, runId, "failed");
       await world.service.reconcileActiveRuns();
-      await Bun.sleep(50);
+      await world.queue.settle();
       expect(reauthorizationAudits(world, runId).filter((a) => a.outcome === "expired")).toHaveLength(1);
       expect(custodyAtRest(world, runId)).toHaveLength(0);
       expect(world.storage.entries(CUSTODY_KEYSPACE)).toHaveLength(0);

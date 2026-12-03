@@ -9,14 +9,15 @@
  * into the supervisor factory just to reuse the auth path.
  */
 
+import { match } from "ts-pattern";
 import { ok, err } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
-import type { AuthIdentity, SignatureVerifiedClaims } from "../domain/auth.js";
+import type { AuthIdentity } from "../domain/auth.js";
 import { hashToken, isTeamTokenShape } from "../domain/auth.js";
-import { constantTimeEqual, isJwtShape } from "./middleware/auth.js";
-import type { JwtVerifyError } from "./middleware/auth.js";
-import { describeAuthError, realmUserIdentityOf, unauthorizedMessageOf } from "../domain/jwt-validation.js";
+import { authenticateRealmJwt, constantTimeEqual, isJwtShape, logRealmJwtFailure } from "./middleware/auth.js";
+import type { RealmJwtAuthFailure } from "./middleware/auth.js";
+import { unauthorizedMessageOf } from "../domain/jwt-validation.js";
 import type { RealmJwtDeps } from "../domain/jwt-validation.js";
 import type { TokenStorePort, LogPort } from "../ports.js";
 
@@ -75,36 +76,29 @@ export const authenticateIdentity = async (
   return resolveTeamToken(deps, token);
 };
 
-/** Path 2: verify the realm JWT's signature, then its claims, to a user identity. */
+/**
+ * Path 2: the realm JWT, authenticated by the middleware's own owner
+ * (`authenticateRealmJwt`) and logged by its `logRealmJwtFailure`. Verifier
+ * infrastructure failure → redis-unavailable (503); a rejected signature →
+ * unauthorized "invalid token"; failed claims → unauthorized with
+ * `unauthorizedMessageOf`.
+ */
 const authenticateRealmUser = async (
   deps: AuthDeps,
   realmJwt: RealmJwtDeps,
   token: string,
 ): Promise<Result<AuthIdentity, HostError>> => {
-  let verified: Result<SignatureVerifiedClaims, JwtVerifyError>;
-  try {
-    verified = await realmJwt.verify(token);
-  } catch (e) {
-    deps.logger?.error("[supervisor] JWT verifier threw unexpectedly", {
-      error: e instanceof Error ? e.message : String(e),
-    });
-    return err({ kind: "redis-unavailable", operation: "jwt-verify" });
-  }
-  if (!verified.ok) {
-    if (verified.error.kind === "unavailable") {
-      deps.logger?.error("[supervisor] JWT signature verification unavailable", { reason: verified.error.reason });
-      return err({ kind: "redis-unavailable", operation: "jwt-verify" });
-    }
-    deps.logger?.warn("[supervisor] JWT signature verification rejected token", { reason: verified.error.reason });
-    return err({ kind: "unauthorized", reason: "invalid token" });
-  }
-  const nowSeconds = deps.now ? deps.now() : Math.floor(Date.now() / 1000);
-  // The same claims → identity mapping the middleware uses (attribution only:
-  // the verified bearer is not retained for any run, FR-004).
-  const identity = realmUserIdentityOf(verified.value, realmJwt, nowSeconds);
-  if (identity.ok) return identity;
-  deps.logger?.warn("[supervisor] JWT claim validation failed", { reason: describeAuthError(identity.error) });
-  return err({ kind: "unauthorized", reason: unauthorizedMessageOf(identity.error) });
+  const authenticated = await authenticateRealmJwt(realmJwt, token, deps.now);
+  if (authenticated.ok) return authenticated;
+  const failure = authenticated.error;
+  logRealmJwtFailure(deps.logger, "supervisor", failure);
+  return err(
+    match<RealmJwtAuthFailure, HostError>(failure)
+      .with({ kind: "unavailable" }, () => ({ kind: "redis-unavailable", operation: "jwt-verify" }))
+      .with({ kind: "rejected", error: { stage: "signature" } }, () => ({ kind: "unauthorized", reason: "invalid token" }))
+      .with({ kind: "rejected", error: { stage: "claims" } }, ({ error }) => ({ kind: "unauthorized", reason: unauthorizedMessageOf(error.error) }))
+      .exhaustive(),
+  );
 };
 
 /** Path 3: hash the team token and resolve its grant from the token store. */

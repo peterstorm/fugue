@@ -15,7 +15,10 @@
  *
  * Those five production seams (RunPathSeams) are injected by each acceptance
  * file, never imported here: the file under test names in code every seam it
- * exercises, and this module only assembles them.
+ * exercises, and this module only assembles them. The worker harness
+ * (workerHarness, realmJwtDeps) and the forwarder (createForwarder) are the one
+ * request path every world is assembled over; the HITL world hands them its
+ * own production imports and mounts its runs routes beside the run route.
  *
  * Two variants of one path: the behaviour variant mints a CI token per named
  * team; the lean variant (the AS-036 budget) mints none, so its setup carries
@@ -65,7 +68,8 @@ import type {
   RunStartWiring,
   SyncRunBracket,
 } from "../../../domain/run-authority-contract.js";
-import { unwrap } from "./parse.js";
+import type { brokerAuditPayload } from "../../../adapters/broker-audit.js";
+import { isRecord, parseOrFail, unwrap } from "./parse.js";
 import {
   REALM_ASSERTION_KID,
   createCapturingAuditSink,
@@ -79,6 +83,8 @@ import {
   identityDeploymentEnv,
 } from "./identity-fakes.js";
 import type {
+  AuditCall,
+  CapturedFormPost,
   CapturingLogger,
   IdentityDeployment,
   IdentityTransportFakes,
@@ -112,6 +118,15 @@ const DELEGATED_SCOPE = "access_agent";
 export const MAIL_SEND = "msgraph:mail.send";
 export const SITES_READ = "msgraph:sites.read";
 
+/** The raw test catalog (OOS-004) of the two Graph capabilities: mail.send by the agent's app, sites.read delegated. */
+export const GRAPH_CATALOG = {
+  [MAIL_SEND]: { authority: "app", resource: "graph" },
+  [SITES_READ]: { authority: "delegated", resource: "graph" },
+} as const;
+
+/** The scope every Graph credential the Entra fake issues is for. */
+export const GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default";
+
 /** The scopes the realm assigns AGENT_CLIENT: the app and the delegated capability the acceptance DAGs require. */
 const AGENT_SCOPES: readonly string[] = [MAIL_SEND, "msgraph:calendar.read"];
 
@@ -135,8 +150,15 @@ export const nowSec = (): number => Math.floor(Date.now() / 1000);
 /** The Entra identity models a deployment's agent identity can take. */
 export type EntraIdentityModel = NonNullable<NonNullable<IdentityDeployment["entra"]>["model"]>;
 
+/** Every Entra identity model, in the order the per-model suites iterate them. */
+export const ENTRA_IDENTITY_MODELS: readonly EntraIdentityModel[] = ["agent-id", "app-registration"];
+
 /** Entra token requests one cold acquisition makes: blueprint then agent identity (agent-id), or the app alone. */
 export const ENTRA_STEPS: Readonly<Record<EntraIdentityModel, number>> = { "agent-id": 2, "app-registration": 1 };
+
+/** The audience a user's delegated Entra token is issued for (INV-5): the blueprint under agent-id, the agent's own app under app-registration. */
+export const delegatedAudienceOf = (model: EntraIdentityModel, agentEntraId: string): string =>
+  model === "agent-id" ? BLUEPRINT : agentEntraId;
 
 /** The identity a team CI token's run is admitted under: team-a's CI token. */
 export const TEAM_IDENTITY: RunAuthorityIdentity = { kind: "team", team: TEAM_A, label: "team-a-ci" };
@@ -145,6 +167,32 @@ export const TEAM_IDENTITY: RunAuthorityIdentity = { kind: "team", team: TEAM_A,
 export const NO_LLM_METER = (): never => {
   throw new Error("no LLM capability is minted on the capability authority path");
 };
+
+// ── Keys, token requests and audit records every world reads ─────────────────
+
+/** The production custody keyspace under the routed tenant, and a run's custody key in it. */
+export const CUSTODY_KEYSPACE = `fugue:${TENANT_ID}:authority:custody:`;
+export const custodyKeyOf = (runId: string): string => `${CUSTODY_KEYSPACE}${runId}`;
+
+/** A world that records every request its Entra token endpoint received. */
+type EntraRequests = { readonly calls: { readonly entra: readonly CapturedFormPost[] } };
+
+/** Every refresh redeem Entra received: the custody credential presented for a delegated access credential. */
+export const refreshRequests = (world: EntraRequests): readonly CapturedFormPost[] =>
+  world.calls.entra.filter((r) => r.form.grant_type === "refresh_token");
+
+/** Every on-behalf-of exchange Entra received: a delegation's establishment. */
+export const onBehalfOfExchanges = (world: EntraRequests): readonly CapturedFormPost[] =>
+  world.calls.entra.filter((r) => r.form.requested_token_use === "on_behalf_of");
+
+/** One mint, reuse or refusal record: brokerAuditPayload's fields, as one structured line on the wiring's audit channel. */
+export type BrokerAuditRecord = ReturnType<typeof brokerAuditPayload>;
+
+/** The broker audit records among `calls` for `runId`: every structured payload naming the run, a scope and a node. */
+export const brokerAuditRecordsOf = (calls: readonly AuditCall[], runId: string): readonly BrokerAuditRecord[] =>
+  calls
+    .flatMap((r) => r.args.filter(isRecord))
+    .filter((payload) => payload.runId === runId && typeof payload.scope === "string" && typeof payload.nodeId === "string");
 
 /** The shape of a deployment under test; identityDeploymentOf spells it with the constants above. */
 export type DeploymentShape = {
@@ -274,12 +322,15 @@ export type Submission<D extends string> = {
   readonly forgedTenant?: string;
 };
 
-export type Submitted = {
+/** One HTTP exchange through proxyToWorker: the status, the body text and its parsed JSON object. Every world reads its answers as this. */
+export type HttpExchange = {
   readonly status: number;
   readonly text: string;
-  readonly json: Record<string, unknown>;
-  readonly response: Response;
+  readonly json: Readonly<Record<string, unknown>>;
 };
+
+/** An exchange with the proxied Response itself, for the headers a submission's answer carries. */
+export type Submitted = HttpExchange & { readonly response: Response };
 
 export type AcceptanceWorld<D extends string, T extends string> = {
   readonly ledger: CredentialLedger;
@@ -422,34 +473,48 @@ const observedRouteDeps = (wiring: RunStartWiring, logger: CapturingLogger): { o
   return { observed, deps };
 };
 
-type WorkerAppInput = {
-  readonly seams: RunPathSeams;
+// ── The worker harness: one request path every world is assembled over ───────
+
+/**
+ * createAuthMiddleware's realm JWT path over `realm` (the acceptance realm
+ * unless given), verified by the fake realm verifier over `signer`: a realm
+ * user may run a DAG of a team it belongs to.
+ */
+export const realmJwtDeps = (
+  signer: JwtSigner,
+  realm: { readonly issuer: string; readonly audience: string } = ACCEPTANCE_REALM,
+): NonNullable<AuthMiddlewareDeps["realmJwt"]> => ({
+  verify: createFakeRealmVerifier(signer),
+  expectedIss: realm.issuer,
+  expectedAud: realm.audience,
+  authorizeUserRun: (user: AuthenticatedUser, dagTeam: Team) => user.teams.includes(dagTeam),
+});
+
+export type WorkerHarnessInput = {
+  readonly seams: Pick<RunPathSeams, "createAuthMiddleware" | "errorResponse">;
   readonly hostState: HostState;
-  readonly deps: RunDagDeps;
-  readonly tokenStore: TokenStorePort;
   readonly logger: CapturingLogger;
-  readonly realmSigner: JwtSigner;
-  readonly brokered: boolean;
+  readonly auth: AuthMiddlewareDeps;
+  /** Mounts the world's routes, after the auth middleware and before the not-found answer. */
+  readonly routes: (app: Hono<HostEnv>) => void;
 };
 
-/** The worker app in createRouter's order: host state, auth middleware, the run route; the realm JWT path only when brokered. */
-const workerApp = ({ seams, hostState, deps, tokenStore, logger, realmSigner, brokered }: WorkerAppInput): Hono<HostEnv> => {
+/**
+ * The worker in createRouter's order (error handler, host state, auth
+ * middleware, the world's routes, not-found through errorResponse), behind
+ * host.ts's fail-closed tenant-header check, on an in-process UDS transport.
+ */
+export const workerHarness = ({ seams, hostState, logger, auth, routes }: WorkerHarnessInput): InProcessUdsTransport => {
   const app = new Hono<HostEnv>();
   app.onError(createErrorHandler(logger));
   app.use("*", async (c, next) => {
     c.set("hostState", hostState);
     await next();
   });
-  const realmJwt = {
-    verify: createFakeRealmVerifier(realmSigner),
-    expectedIss: ACCEPTANCE_REALM.issuer,
-    expectedAud: ACCEPTANCE_REALM.audience,
-    authorizeUserRun: (user: AuthenticatedUser, dagTeam: Team) => user.teams.includes(dagTeam),
-  };
-  app.use("*", seams.createAuthMiddleware({ adminToken: ADMIN_TOKEN, tokenStore, logger, ...(brokered ? { realmJwt } : {}) }));
-  app.post("/dags/:id/run", seams.createRunDagHandler(deps));
+  app.use("*", seams.createAuthMiddleware(auth));
+  routes(app);
   app.notFound((c) => seams.errorResponse(c, 404, "not-found", "No route"));
-  return app;
+  return createInProcessUdsTransport(tenantCheckedWorker(app));
 };
 
 /**
@@ -488,6 +553,33 @@ export const mintTeamTokens = async <T extends string>(
 
 const jsonBody = z.record(z.string(), z.unknown());
 
+/** Requests through proxyToWorker into a worker; every answer and every proxy error is captured, for the credential scan. */
+export type Forwarder = {
+  readonly responses: readonly Submitted[];
+  readonly errors: readonly unknown[];
+  /** Send an inbound request through proxyToWorker; throws when the proxy fails, after capturing its error. */
+  readonly forward: (inbound: Request) => Promise<Submitted>;
+};
+
+export const createForwarder = (proxyToWorker: RunPathSeams["proxyToWorker"], uds: InProcessUdsTransport, proxyLogger: CapturingLogger): Forwarder => {
+  const responses: Submitted[] = [];
+  const errors: unknown[] = [];
+  const forward = async (inbound: Request): Promise<Submitted> => {
+    const proxied = await proxyToWorker({ hmacKey: SUPERVISOR_HMAC_KEY, transport: uds.transport, logger: proxyLogger }, inbound, TENANT, SOCKET_PATH);
+    if (!proxied.ok) {
+      errors.push(proxied.error);
+      throw new Error(`proxyToWorker failed: ${JSON.stringify(proxied.error)}`);
+    }
+    const response = proxied.value;
+    const text = await response.text();
+    const raw: unknown = text.length > 0 ? JSON.parse(text) : {};
+    const submitted = { status: response.status, text, json: parseOrFail(jsonBody, raw, "an HTTP response body"), response };
+    responses.push(submitted);
+    return submitted;
+  };
+  return { responses, errors, forward };
+};
+
 export type Submitter<D extends string> = Pick<AcceptanceWorld<D, never>, "responses" | "errors" | "requestOf" | "forward" | "submit">;
 
 /** Submissions through proxyToWorker, every response and proxy error captured for the credential scan. */
@@ -497,8 +589,7 @@ export const createSubmitter = <D extends string>(
   uds: InProcessUdsTransport,
   proxyLogger: CapturingLogger,
 ): Submitter<D> => {
-  const responses: Submitted[] = [];
-  const errors: unknown[] = [];
+  const { responses, errors, forward } = createForwarder(proxyToWorker, uds, proxyLogger);
   const requestOf = (s: Submission<D>): Request => {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (s.authorization !== undefined) headers.Authorization = s.authorization;
@@ -509,19 +600,6 @@ export const createSubmitter = <D extends string>(
       headers,
       body: JSON.stringify({ query: "acceptance" }),
     });
-  };
-  const forward = async (inbound: Request): Promise<Submitted> => {
-    const proxied = await proxyToWorker({ hmacKey: SUPERVISOR_HMAC_KEY, transport: uds.transport, logger: proxyLogger }, inbound, TENANT, SOCKET_PATH);
-    if (!proxied.ok) {
-      errors.push(proxied.error);
-      throw new Error(`proxyToWorker failed: ${JSON.stringify(proxied.error)}`);
-    }
-    const response = proxied.value;
-    const text = await response.text();
-    const json = text.length > 0 ? jsonBody.parse(JSON.parse(text)) : {};
-    const submitted = { status: response.status, text, json, response };
-    responses.push(submitted);
-    return submitted;
   };
   return { responses, errors, requestOf, forward, submit: (s) => forward(requestOf(s)) };
 };
@@ -584,19 +662,21 @@ export const signRealmUserToken = async (
 };
 
 /**
- * A v2.0 Entra user token from the acceptance tenant for the blueprint, azp the
- * allow-listed client, the user USER_OID, scp `User.Read <delegatedScope>`,
- * valid 3600 s, its jti the `kind` sentinel; recorded in the ledger under `kind`.
+ * A v2.0 Entra user token from the acceptance tenant for `audience` (the
+ * blueprint unless given: delegatedAudienceOf names it per identity model),
+ * azp the allow-listed client, the user USER_OID, scp `User.Read
+ * <delegatedScope>`, valid 3600 s, its jti the `kind` sentinel; recorded in the
+ * ledger under `kind`.
  */
 export const signEntraUserToken = async (
-  request: UserTokenRequest<EntraUserTokenKind> & { readonly delegatedScope: string | undefined },
+  request: UserTokenRequest<EntraUserTokenKind> & { readonly delegatedScope: string | undefined; readonly audience?: string },
 ): Promise<string> => {
-  const { signer, ledger, kind, claims = {}, delegatedScope } = request;
+  const { signer, ledger, kind, claims = {}, delegatedScope, audience = BLUEPRINT } = request;
   const token = await signer.sign(
     withoutUndefined({
       iss: `https://login.microsoftonline.com/${ENTRA_TENANT}/v2.0`,
       tid: ENTRA_TENANT,
-      aud: BLUEPRINT,
+      aud: audience,
       azp: ALLOWED_CLIENT,
       oid: USER_OID,
       sub: "entra-pairwise-subject",
@@ -672,9 +752,17 @@ export const createAcceptanceWorld = async <D extends string, T extends string =
   const registry = freeze(Object.values<RegisteredDag>(options.dags), sha, Date.now());
   const hostState: HostState = { phase: "ready", registry, lastSyncAt: Date.now(), lastSyncSha: sha };
   const { observed, deps } = observedRouteDeps(composed.wiring, logger);
-  const brokered = options.deployment.realm !== undefined;
-  const app = workerApp({ seams: options.seams, hostState, deps, tokenStore, logger, realmSigner: options.signers.realm, brokered });
-  const uds = createInProcessUdsTransport(tenantCheckedWorker(app));
+  // The realm JWT path only when brokered.
+  const realmJwt = options.deployment.realm === undefined ? {} : { realmJwt: realmJwtDeps(options.signers.realm) };
+  const uds = workerHarness({
+    seams: options.seams,
+    hostState,
+    logger,
+    auth: { adminToken: ADMIN_TOKEN, tokenStore, logger, ...realmJwt },
+    routes: (app) => {
+      app.post("/dags/:id/run", options.seams.createRunDagHandler(deps));
+    },
+  });
   const proxyLogger = createCapturingLogger();
   return {
     ledger,

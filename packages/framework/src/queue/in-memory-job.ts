@@ -2,7 +2,7 @@
 // Provides event-journal append and in-memory recorded-event storage
 
 import type { JobLike, KernelCheckpoint, RecordedEvent } from "../state-machine/types.js";
-import { GENESIS_TRANSITIONS, type TransitionOrdinal } from "../state-machine/transition-ordinal.js";
+import { parseJobSeed, type JobSeed } from "../state-machine/job-seed.js";
 
 export interface InMemoryJob<S, C> extends JobLike<S, unknown, C> {
   /**
@@ -22,36 +22,34 @@ export interface InMemoryJobOptions {
 }
 
 /**
- * The seed of an in-memory job: a fresh run's `{ state, context }`, which
- * starts at the genesis transition ordinal, or a whole checkpoint.
- */
-export type InMemoryJobSeed<S, C> = {
-  readonly state: S;
-  readonly context: C;
-  readonly transitions?: TransitionOrdinal;
-};
-
-/**
  * Constructs an in-memory JobLike backed by a simple array event log and
- * mutable snapshot. Suitable for tests and one-shot (non-durable) runs. The
- * snapshot keeps the transition ordinal, so successive run calls over the
- * same job continue from it exactly as a durable adapter's resumed slices do.
+ * mutable snapshot. Suitable for tests and one-shot (non-durable) runs.
+ *
+ * The seed is a `JobSeed`, parsed by the same rule as the file adapter's: a
+ * fresh `{ state, context }` starts at the genesis transition ordinal, and
+ * `{ resumed: checkpoint }` continues from the checkpoint's own ordinal,
+ * which is required. The snapshot keeps the ordinal, so successive run calls
+ * over the same job continue from it exactly as a durable adapter's resumed
+ * slices do. Throws a `TypeError` on a seed the rule refuses.
  */
 export const createInMemoryJob = <S, C>(
-  initial: InMemoryJobSeed<S, C>,
+  initial: JobSeed<S, C>,
   opts: InMemoryJobOptions = {},
 ): InMemoryJob<S, C> => {
-  let snapshot: KernelCheckpoint<S, C> = {
-    state: initial.state,
-    context: initial.context,
-    transitions: initial.transitions ?? GENESIS_TRANSITIONS,
-  };
+  const seeded = parseJobSeed(initial);
+  if (!seeded.ok) throw new TypeError(`createInMemoryJob initial: ${seeded.error}`);
+  let snapshot: KernelCheckpoint<S, C> = seeded.value;
   const eventLog: RecordedEvent<unknown>[] = [];
   let currentProgress = 0;
   const now = opts.now ?? Date.now;
-  // Track all seen dedupKeys so the runner can guarantee at-most-once delivery
-  // when a transition is re-derived after a crash. A Set (not last-seen-only)
-  // handles non-adjacent crash-resume scenarios where earlier events replay.
+  // Remember every key seen, so a transition re-derived after a crash between
+  // appendEvent and updateData is dropped. Ordinal keys of distinct committed
+  // transitions never collide, so a deterministic re-derivation only ever
+  // repeats the NEWEST entry, which the BullMQ adapter's last-seen-only check
+  // drops too. The two differ only for a non-deterministic executor that
+  // re-derives a different event at the same ordinal across two crashes
+  // (A, then B, then A again): this Set drops the second A, BullMQ (newest
+  // entry B) appends it.
   const seenDedupKeys = new Set<string>();
 
   return {

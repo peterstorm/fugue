@@ -4,7 +4,9 @@
  * it is reported at and its exact message, and the composed schema is pinned
  * to report the checks' issues in HOST_CONFIG_CHECKS order. The schema-level
  * behaviour of the same rules is covered in config.test.ts and
- * config-security.test.ts; these pin the checks themselves.
+ * config-security.test.ts; these pin the checks themselves, and are the one
+ * home of the direct cases for the four checks below (config-security.test.ts
+ * pins the other checks directly).
  */
 
 import { describe, expect, it } from "bun:test";
@@ -38,6 +40,7 @@ describe("realmIssuerIssues", () => {
     ["an http issuer the agent secret's token URL derives from", { KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDENTIALS, KEYCLOAK_TOKEN_URL: undefined, REALM_JWT_ISSUER: "http://kc/realms/r", REALM_JWKS_URL: undefined }, [REALM_HTTP_ISSUER]],
     ["a JWKS override with no issuer", { KEYCLOAK_AGENT_CLIENT_CREDENTIALS: {}, KEYCLOAK_TOKEN_URL: undefined, REALM_JWT_ISSUER: undefined, REALM_JWKS_URL: "https://kc/certs" }, [REALM_JWKS_ALONE]],
     ["an issuer with a JWKS override", { KEYCLOAK_AGENT_CLIENT_CREDENTIALS: {}, KEYCLOAK_TOKEN_URL: undefined, REALM_JWT_ISSUER: "https://kc/realms/r", REALM_JWKS_URL: "https://kc/certs" }, []],
+    ["agent credentials with no issuer (no realm JWT path, no derived token URL)", { KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDENTIALS, KEYCLOAK_TOKEN_URL: undefined, REALM_JWT_ISSUER: undefined, REALM_JWKS_URL: undefined }, []],
   ] as const)("%s", (_case, fields, issues) => {
     expect(realmIssuerIssues(fields)).toEqual(issues);
   });
@@ -81,6 +84,7 @@ describe("documentsAdapterIssues", () => {
     ["fs with no root", { ...NONE, DOCUMENTS_ADAPTER: "fs" }, [{ field: "DOCUMENTS_FS_ROOT", message: "Required when DOCUMENTS_ADAPTER is 'fs'" }]],
     ["ms-graph with every credential", { ...NONE, ...GRAPH, DOCUMENTS_ADAPTER: "ms-graph" }, []],
     ["ms-graph with no client secret", { ...NONE, ...GRAPH, MSGRAPH_CLIENT_SECRET: undefined, DOCUMENTS_ADAPTER: "ms-graph" }, [GRAPH_MISSING]],
+    ["ms-graph with no client id", { ...NONE, ...GRAPH, MSGRAPH_CLIENT_ID: undefined, DOCUMENTS_ADAPTER: "ms-graph" }, [GRAPH_MISSING]],
     ["ms-graph with no tenant", { ...NONE, ...GRAPH, MSGRAPH_TENANT_ID: undefined, DOCUMENTS_ADAPTER: "ms-graph" }, [GRAPH_MISSING]],
   ] as const)("%s", (_case, fields, issues) => {
     expect(documentsAdapterIssues(fields)).toEqual(issues);

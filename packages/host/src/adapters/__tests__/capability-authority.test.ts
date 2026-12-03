@@ -404,7 +404,7 @@ describe("the app path", () => {
     expect(w.calls.app).toHaveLength(1);
   });
 
-  it("a port that throws across its boundary is infra-unreachable at the path's entry hop, logged once naming the run, node, capability and Entra identity but never the thrown message, and never cached", async () => {
+  it("a port that throws across its boundary is infra-unreachable at the path's entry hop, logged once naming the run, node, capability, Entra identity and the thrown value's name but never its message, and never cached", async () => {
     const w = createWorld();
     const bound = agentRun(AGENT, [MAIL_SEND]);
     const { mint } = openRun(w, bound);
@@ -421,14 +421,22 @@ describe("the app path", () => {
       {
         level: "error",
         msg: "capability acquisition threw across a port boundary",
-        data: { runId: bound.runId, nodeId: "send", scope: MAIL_SEND, agentClientId: AGENT, entraIdentity: IDENTITIES.get(AGENT), authority: "app" },
+        data: {
+          runId: bound.runId,
+          nodeId: "send",
+          scope: MAIL_SEND,
+          agentClientId: AGENT,
+          entraIdentity: IDENTITIES.get(AGENT),
+          authority: "app",
+          cause: "Error",
+        },
       },
     ]);
     w.script.app = undefined;
     expectHandle(await mint("send", [MAIL_SEND]));
     expect(w.calls.app).toHaveLength(2);
     w.script.redeem = () => {
-      throw new Error("custody cell defect");
+      throw new TypeError("custody cell defect");
     };
     const delegatedBound = delegatedRun(AGENT, USER, [SITES_READ]);
     const delegated = openRun(w, delegatedBound);
@@ -440,19 +448,21 @@ describe("the app path", () => {
       agentClientId: AGENT,
       entraIdentity: IDENTITIES.get(AGENT),
       authority: "delegated",
+      cause: "TypeError",
     });
     expect(w.logLines).toHaveLength(2);
     const logged = JSON.stringify(w.logLines);
     for (const message of ["leaked", ASSERTION, "custody cell defect"]) expect(logged).not.toContain(message);
   });
 
-  it("a clock that throws is infra-unreachable at the path's entry hop, logged once by mode, and the next mint with a sound clock acquires", async () => {
+  it("a clock that throws is infra-unreachable at the path's entry hop, logged once by mode and the thrown value's name, and the next mint with a sound clock acquires", async () => {
     const w = createWorld();
     const { mint } = openRun(w, agentRun(AGENT, [MAIL_SEND]));
     w.clock.now = Number.NaN;
     expect(expectFailure(await mint("send", [MAIL_SEND]))).toMatchObject({ kind: "infra-unreachable", hop: "realm" });
     expect(egressOf(w)).toEqual(NO_EGRESS);
-    expect(w.logLines).toEqual([{ level: "error", msg: "capability token cell's clock threw", data: { authority: "app" } }]);
+    expect(w.logLines).toEqual([{ level: "error", msg: "capability token cell's clock threw", data: { authority: "app", cause: "RangeError" } }]);
+    expect(JSON.stringify(w.logLines)).not.toContain("NaN");
     w.clock.now = T0;
     expectHandle(await mint("send", [MAIL_SEND]));
     expect(egressOf(w)).toEqual({ ...NO_EGRESS, mint: 1, app: 1 });

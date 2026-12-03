@@ -23,14 +23,14 @@ against `main` at authoring time):
 
 | Concern | Code (verified path) | Notes |
 |---|---|---|
-| Inbound messaging endpoint | `packages/host/src/http/router.ts:86` mounts `app.post("/teams/messages", …)` | Registered **before** the team-token auth middleware (Teams authenticates with a Bot Framework JWT, not a `fug_` token). Only mounted when `deps.teamsBot` is wired, i.e. when `BOT_APP_ID`/`BOT_APP_PASSWORD` are set. |
+| Inbound messaging endpoint | `packages/host/src/http/router.ts` — `registerTeamsBotRoute` mounts `app.post("/teams/messages", …)` | Registered **before** the team-token auth middleware (Teams authenticates with a Bot Framework JWT, not a `fug_` token). Only mounted when `deps.teamsBot` is wired, i.e. when `BOT_APP_ID`/`BOT_APP_PASSWORD` are set. |
 | Inbound auth (fail-closed) | `packages/host/src/hitl/adapters/bot/verify.ts` | Verifies the inbound `Authorization: Bearer <jwt>` against the Bot Framework JWKS; enforces issuer `https://api.botframework.com` and **audience = the bot's app id** (`BOT_APP_ID`), RS256 only. Any failure → 401; JWKS fetch failure → 503. |
 | Activity handling | `packages/host/src/hitl/adapters/bot/messages-handler.ts` | `conversationUpdate` (bot added) → persist conversation reference (default + per-team via `HITL_TEAM_CHANNELS`); `invoke adaptiveCard/action` with our verb → **authorize the clicker against the run's team** (see below), then record the decision and refresh the card. |
 | **In-Teams approver authz (per-team)** | `messages-handler.ts` + `packages/host/src/hitl/identity.ts` (`parseApproverTeams`, `teamsApproverIn`) | The button click carries the clicker's `from.aadObjectId`; it is resolved through `HITL_APPROVER_TEAMS`, parsed once at boot (fail-closed on an unknown id; a key that is not an Entra object id, or a duplicate of one, is logged as a boot warning) and gated on the SAME `canAccessDag` predicate the HTTP approve path uses, against the run's DAG-owning team. A non-member's (or unknown user's) click is refused and `recordApproval` is never called (SC-006). |
 | Adaptive Card | `packages/host/src/hitl/adapters/bot/card.ts` | AdaptiveCard v1.4, Approve/Reject `Action.Execute` (verb `fugue.review`) with a required reason on reject. |
 | Proactive send | `packages/host/src/hitl/adapters/bot/connector.ts` | Mints an app-only connector token via `client_credentials` using `BOT_APP_ID` + `BOT_APP_PASSWORD`; default token endpoint `https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token`, scope `https://api.botframework.com/.default`. Single-tenant bots override via `BOT_TOKEN_URL`. |
 | `serviceUrl` allowlist | `packages/host/src/hitl/adapters/bot/trusted-host.ts` | The connector only ever sends its bearer token to `*.botframework.com` / `*.skype.com` / `smba.trafficmanager.net` (SSRF / credential-leak defence). |
-| Suspend → 202 → poll | `packages/host/src/http/handlers/run-dag.ts:185` (`startRun`), returns `202 {runId}` | A DAG with a `humanReview` gate runs on the durable HITL engine instead of inline. |
+| Suspend → 202 → poll | `packages/host/src/http/handlers/run-dag.ts` — `startHitlRun` calls `deps.hitl.startRun(admitted, input)`, returns `202 { runId, status: "queued" }` | A DAG with a `humanReview` gate runs on the durable HITL engine instead of inline. |
 | Approve (HTTP parity path) | `packages/host/src/http/handlers/runs.ts` — `POST /runs/:runId/approve`, `GET /runs/:runId` | The button path mirrors this; both end in `HitlRunService.recordApproval` (`packages/host/src/hitl/service.ts`). |
 | Boot-time config pairing | `packages/host/src/domain/config.ts` (`superRefine`) | `BOT_APP_ID` set ⇒ `BOT_APP_PASSWORD` **required**; `BOT_TOKEN_URL` must be `https://`. The pair is enforced at startup, not on first review. |
 
@@ -97,7 +97,7 @@ The Azure Bot's **Messaging endpoint** must point at the fugue host's bot route.
 
 - Azure Bot → Configuration → **Messaging endpoint** =
   `https://<your-fugue-host>/teams/messages`
-  (route verified at `packages/host/src/http/router.ts:86`).
+  (route verified at `registerTeamsBotRoute` in `packages/host/src/http/router.ts`).
 
 **Acceptance:** the endpoint is saved and is HTTPS. (The route is only live once
 `BOT_APP_ID`/`BOT_APP_PASSWORD` are configured on the host — see step 4 — because
@@ -165,7 +165,7 @@ a `humanReview` gate so the run parks instead of completing inline.
 1. **Suspend.** Trigger the DAG (`POST /dags/:dagId/run` with a valid team token).
    Because it gates on `humanReview`, the host hands it to the durable HITL engine
    and returns **`202 { runId, status: "queued" }`** instead of an
-   inline result (`run-dag.ts:185-192`). Poll `GET /runs/:runId` until
+   inline result (`startHitlRun` in `run-dag.ts`). Poll `GET /runs/:runId` until
    `status: "suspended"` with a `review.{nodeId,prompt}` (`runs.ts` `statusView`).
 2. **Card delivered.** The `onHumanReview` hook fires the notifier, which posts the
    Adaptive Card (Approve/Reject, verb `fugue.review`) proactively into the channel

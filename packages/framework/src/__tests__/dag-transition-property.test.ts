@@ -310,6 +310,23 @@ const eventsFrom = (phase: PhaseKind): readonly EventType[] =>
 const isWavePhase = (phase: DagPhase): phase is Extract<DagPhase, { kind: "running" | "retrying" | "parked" }> =>
   WAVE_PHASES.includes(phase.kind);
 
+/** A parked phase, and a running and a retrying phase on the same wave. */
+const waveTriple = fc
+  .record({
+    wave: fc.nat(5),
+    nodeId: arbNodeId,
+    error: arbFrameworkError,
+    attempt: fc.integer({ min: 1, max: 5 }),
+    nextDelayMs: fc.integer({ min: 100, max: 5000 }),
+  })
+  .map(({ wave, nodeId, error, attempt, nextDelayMs }) => ({
+    parked: { kind: "parked", wave, nodeId, error } satisfies DagPhase,
+    peers: [
+      { kind: "running", wave },
+      { kind: "retrying", wave, nodeId, attempt, nextDelayMs },
+    ] satisfies readonly DagPhase[],
+  }));
+
 const arbNodeParked = arbDagEvent.filter(
   (e): e is Extract<DagEvent, { type: "node-parked" }> => e.type === "node-parked",
 );
@@ -348,8 +365,27 @@ describe("LC-3 — the DAG run phase machine accepts only its declared transitio
   });
 
   it("parked accepts exactly the running/retrying events, so a resumed parked wave re-runs as a retry does", () => {
+    // The oracle: the hand-written LC-3 table declares the same rows for all three.
     expect(eventsFrom("parked")).toEqual(eventsFrom("running"));
     expect(eventsFrom("parked")).toEqual(eventsFrom("retrying"));
+    // The production transition agrees: on the same wave, for any event, a
+    // parked phase moves exactly when a running or retrying one does, to the
+    // same phase and context.
+    fc.assert(
+      fc.property(waveTriple, arbDagEvent, ({ parked, peers }, event) => {
+        const fromParked = dagTransition(parked, event, minimalCtx);
+        const parkedMoves = fromParked.state !== parked;
+        for (const peer of peers) {
+          const fromPeer = dagTransition(peer, event, minimalCtx);
+          expect(fromPeer.state !== peer).toBe(parkedMoves);
+          if (parkedMoves) {
+            expect(fromParked.state).toEqual(fromPeer.state);
+            expect(fromParked.context).toEqual(fromPeer.context);
+          }
+        }
+      }),
+      { numRuns: 1000 },
+    );
   });
 
   it("node-parked from a wave phase parks at the event's node, on the phase's wave, with the event's error, the retry budget untouched", () => {

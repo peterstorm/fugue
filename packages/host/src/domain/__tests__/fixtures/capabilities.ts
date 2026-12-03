@@ -4,13 +4,10 @@
  * forges the AdmittedCapability brand.
  */
 
-import { admittedCapabilityOf, parseCapabilityCatalog } from "../../capability-catalog.js";
+import { admittedCapabilityOf } from "../../capability-catalog.js";
 import type { AdmittedCapability, AuthorityMode, CapabilityResource } from "../../run-authority-contract.js";
+import { catalogScope } from "../fixtures.js";
 
-/** `name` admitted under `authority` against `resource`; a name outside the catalog grammar is a fixture defect. */
-export const admitted = (name: string, authority: AuthorityMode = "app", resource: CapabilityResource = "graph"): AdmittedCapability => {
-  const catalog = parseCapabilityCatalog({ [name]: { authority, resource } });
-  const scope = catalog.ok ? catalog.value.get(name) : undefined;
-  if (scope === undefined) throw new Error(`fixture: '${name}' is not a catalog name`);
-  return admittedCapabilityOf(scope);
-};
+/** `name` admitted under `authority` against `resource`; a name the catalog parser refuses fails the fixture with its fault. */
+export const admitted = (name: string, authority: AuthorityMode = "app", resource: CapabilityResource = "graph"): AdmittedCapability =>
+  admittedCapabilityOf(catalogScope(name, authority, resource));

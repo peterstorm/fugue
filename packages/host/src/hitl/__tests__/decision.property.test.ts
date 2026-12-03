@@ -47,7 +47,7 @@ import type {
   UnauthorizedAttempt,
 } from "../types.js";
 import { parseStoredDecision } from "../adapters/decision-store.js";
-import { TEAMS, oidArb, principalArb, realmSubArb, teamArb, unwrap } from "./fixtures/identity-generators.js";
+import { TEAMS, decideAttemptOf, oidArb, principalArb, realmSubArb, teamArb, unwrap } from "./fixtures/identity-generators.js";
 
 // ── Generators ───────────────────────────────────────────────────────────────
 
@@ -111,9 +111,7 @@ const requestOf = (channel: ApprovalChannel, action: HumanAction, gate: Decision
  */
 const attemptFrom = (channel: ApprovalChannel, action: HumanAction, gate: DecisionGate): DecideAttempt => {
   const owner = channel.channel === "http" && channel.approver.kind === "team" ? channel.approver.team : OWNER;
-  const attempt = approvalAttemptOf(requestOf(channel, action, gate), owner);
-  if (attempt.kind !== "decide") throw new Error("an admitted caller's request is a decide attempt");
-  return attempt;
+  return decideAttemptOf(requestOf(channel, action, gate), owner);
 };
 
 const attemptOn = (channel: fc.Arbitrary<ApprovalChannel>): fc.Arbitrary<DecideAttempt> =>

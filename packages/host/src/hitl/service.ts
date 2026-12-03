@@ -45,8 +45,11 @@
  * `runViewOf`), from the stored authority: the review notification, the
  * re-authorization notice, the status poll, the approve response and the
  * accepted audit record all state those values. A record parked awaiting
- * re-authorization while holding no delegated authority has no view: it is an
- * internal invariant breach, and if woken it settles failed as one.
+ * re-authorization while holding no delegated authority (unbrokered or
+ * app-only alike) is an internal invariant breach wherever it is reached, and
+ * logged there: its status poll and approval are refused, a presentation for
+ * it is refused before any verification, and woken (or parked by a slice) it
+ * settles failed as that breach, never audited as an expired window.
  *
  * The service owns the run-store-backed `JobLike` and the `onHumanReview` hook;
  * the `RunExecutorPort` owns the framework call + NodeContext. Everything is
@@ -75,11 +78,11 @@ import type {
 import type {
   AdmittedRun,
   BoundAuthority,
-  BrokeredRunAuthority,
   DelegatedHeader,
   DurationMs,
   EpochMs,
   RunAuthorityIdentity,
+  UserDelegatedAuthority,
 } from "../domain/run-authority-contract.js";
 import { boundAuthorityOf } from "../domain/bound-authority.js";
 import { delegatedBoundOf } from "../domain/run-authority.js";
@@ -275,6 +278,7 @@ type ExecuteCtx = Pick<HitlRunContext, "runStore" | "decisions" | "notifier" | "
 type ProcessCtx = ExecuteCtx & Pick<HitlRunContext, "runAuthority">;
 type StartCtx = Pick<HitlRunContext, "runStore" | "runQueue" | "executor" | "clock" | "runAuthority" | "runTtl" | "admission" | "logger">;
 type ViewCtx = Pick<HitlRunContext, "runStore" | "clock" | "delegatedAudience">;
+type PollCtx = ViewCtx & Pick<HitlRunContext, "logger">;
 type ApprovalCtx = ViewCtx & Pick<HitlRunContext, "decisions" | "runQueue" | "audit" | "logger">;
 type ReauthorizeCtx = Pick<HitlRunContext, "runStore" | "runQueue" | "runAuthority" | "verifyReauthorization" | "audit" | "logger">;
 type ReconcileCtx = Pick<HitlRunContext, "runStore" | "decisions" | "runQueue" | "clock" | "delegatedAudience" | "logger">;
@@ -358,16 +362,19 @@ const runViewAt = (ctx: Pick<HitlRunContext, "delegatedAudience">, record: RunMe
   return view.ok ? view : err(awaitingWithoutDelegation(view.error.runId));
 };
 
+/** The one breach every site names: a run awaiting re-authorization that holds no delegated authority. */
+const AWAITING_WITHOUT_DELEGATION = "a run awaiting re-authorization holds no delegated authority";
+
 /** The invariant breach of a run awaiting re-authorization that holds no delegated authority. */
 const awaitingWithoutDelegation = (runId: RunId): HostError =>
-  internalInvariantViolated("a run awaiting re-authorization holds no delegated authority", { runId });
+  internalInvariantViolated(AWAITING_WITHOUT_DELEGATION, { runId });
 
 /**
- * The failure a parked run settles with once its window has closed: the
- * capability's delegated credential stays unavailable, for the reason it
+ * The failure a parked delegated run settles with once its window has closed:
+ * the capability's delegated credential stays unavailable, for the reason it
  * parked, naming the run's agent client.
  */
-const reauthorizationExpiredFailure = (authority: BrokeredRunAuthority, status: AwaitingReauthorizationStatus): FrameworkError => ({
+const reauthorizationExpiredFailure = (authority: UserDelegatedAuthority, status: AwaitingReauthorizationStatus): FrameworkError => ({
   kind: "authority-unavailable",
   agentClientId: authority.agentClientId,
   scope: status.capability,
@@ -375,16 +382,18 @@ const reauthorizationExpiredFailure = (authority: BrokeredRunAuthority, status: 
 });
 
 /**
- * What a run that brokers no agent settles with if found parked: only a
- * brokered credential can go missing, so no slice parks one. The record is
- * corrupt or hand-edited, and settles as that broken invariant, never as an
- * authority failure naming a blank agent client.
+ * What a run holding no delegated authority (unbrokered or app-only) settles
+ * with if found parked: only a delegated credential waits on its initiator's
+ * re-authorization, so no admission or settle parks one. The record is corrupt
+ * or hand-edited, and settles as that broken invariant, never as an authority
+ * failure (naming a blank agent client, or an app-only agent whose credential
+ * no initiator can renew).
  */
-const UNBROKERED_PARK_FAILURE: FrameworkError = {
+const PARKED_WITHOUT_DELEGATION_FAILURE: FrameworkError = {
   kind: "node-crash",
   retriability: "non-retriable",
   nodeId: EXECUTOR_NODE_ID,
-  message: "host invariant violated: a run that brokers no agent was parked awaiting re-authorization",
+  message: `host invariant violated: ${AWAITING_WITHOUT_DELEGATION}`,
 };
 
 /** Map a host infra failure to a `FrameworkError` so it can settle a run's `failed` status. */
@@ -662,7 +671,10 @@ const auditReauthorization = (ctx: Pick<HitlRunContext, "audit">, runId: RunId, 
 /**
  * A parked run whose window has closed (FR-027): settled failed with its
  * re-authorization failure, audited `expired` once after that write, and
- * ended, so the lifecycle releases its custody.
+ * ended, so the lifecycle releases its custody. A parked run holding no
+ * delegated authority has no window to close: it is the invariant breach,
+ * logged, settled failed as that breach and ended, and not audited (no
+ * delegation of it expired).
  */
 const expireParkedRun = async (
   ctx: Pick<ExecuteCtx, "runStore" | "audit" | "logger">,
@@ -670,12 +682,13 @@ const expireParkedRun = async (
   record: RunMetadata,
   status: AwaitingReauthorizationStatus,
 ): Promise<Result<ProcessRunOutcome, HostError>> => {
-  const { authority } = record;
-  if (authority.kind === "unbrokered") {
-    logWithoutThrowing(ctx.logger, "error", "hitl: a run that brokers no agent was found parked — settling it failed", { runId: lease.runId });
+  const delegated = delegatedRunOf(record);
+  if (delegated === undefined) {
+    logWithoutThrowing(ctx.logger, "error", `hitl: ${AWAITING_WITHOUT_DELEGATION} — settling it failed`, { runId: lease.runId });
+    const settled = await ctx.runStore.setStatus(lease, { kind: "failed", error: PARKED_WITHOUT_DELEGATION_FAILURE });
+    return settled.ok ? ok(endedAs("failed")) : settled;
   }
-  const error = authority.kind === "unbrokered" ? UNBROKERED_PARK_FAILURE : reauthorizationExpiredFailure(authority, status);
-  const settled = await ctx.runStore.setStatus(lease, { kind: "failed", error });
+  const settled = await ctx.runStore.setStatus(lease, { kind: "failed", error: reauthorizationExpiredFailure(delegated.authority, status) });
   if (!settled.ok) return settled;
   auditReauthorization(ctx, lease.runId, { outcome: "expired" });
   return ok(endedAs("failed"));
@@ -939,9 +952,22 @@ const viewRun = async (ctx: ViewCtx, runId: RunId, nowMs: EpochMs): Promise<Resu
   return fetched.value === null ? ok(null) : runViewAt(ctx, fetched.value, nowMs);
 };
 
-const getRun = async (ctx: ViewCtx, runId: RunId): Promise<Result<RunView | null, HostError>> => {
+/**
+ * A status poll. A failure (a store fault, a clock fault, a record with no
+ * view) is logged here with its detail, since the HTTP surface discloses a
+ * server fault only generically.
+ */
+const getRun = async (ctx: PollCtx, runId: RunId): Promise<Result<RunView | null, HostError>> => {
   const now = readEpochMs(ctx.clock);
-  return now.ok ? viewRun(ctx, runId, now.value) : now;
+  const viewed = now.ok ? await viewRun(ctx, runId, now.value) : now;
+  if (!viewed.ok) {
+    logWithoutThrowing(ctx.logger, "error", "hitl: run status poll failed", {
+      runId,
+      error: viewed.error.kind,
+      message: formatHostError(viewed.error),
+    });
+  }
+  return viewed;
 };
 
 /**

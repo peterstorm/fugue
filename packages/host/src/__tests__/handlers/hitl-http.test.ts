@@ -14,11 +14,12 @@ import type { RegisteredDag, Registry } from "../../domain/registry.js";
 import { freeze } from "../../domain/registry.js";
 import type { HostState } from "../../domain/host-state.js";
 import { markTeam } from "../../domain/auth.js";
-import type { AgentClientId, AuthIdentity } from "../../domain/auth.js";
+import type { AuthIdentity } from "../../domain/auth.js";
+import { GENERIC_SERVER_FAULT_MESSAGE, internalInvariantViolated } from "../../domain/host-error.js";
 import { runViewOf } from "../../hitl/run-view.js";
 import type { ReauthorizationPresenter } from "../../hitl/run-view.js";
 import type { ApprovalAnswer, HitlRunService } from "../../hitl/service.js";
-import { classifyCapabilities, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
+import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { openDelegationWindow, parseCustodySeconds } from "../../domain/delegated-custody.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { approvalAttemptOf } from "../../hitl/decision.js";
@@ -27,18 +28,11 @@ import { tryRunTimestampMs } from "../../hitl/types.js";
 import type { RunStatus } from "../../hitl/run-status.js";
 import { initConcurrency } from "../../domain/concurrency.js";
 import { initCircuit } from "../../domain/circuit-breaker.js";
-import { accessOf } from "../../domain/run-authority.js";
-import type {
-  AdmittedRun,
-  EntraClientId,
-  EntraObjectId,
-  EntraTenantId,
-  RealmSubject,
-  RunAuthority,
-} from "../../domain/run-authority-contract.js";
+import type { AdmittedRun, RunAuthority } from "../../domain/run-authority-contract.js";
 import { APPROVER, INITIATOR, buildHitlWorld, useWorldScope } from "../acceptance/support/hitl-world.js";
 import { identityDeploymentOf } from "../acceptance/support/acceptance-world.js";
 import { createCapturingAuditSink, createInProcessUdsTransport } from "../acceptance/support/identity-fakes.js";
+import { agentOf, delegatingAccessFor, entraClientOf, initiatorOf, NO_APP_ACCESS, required } from "../fixtures/delegation-fixtures.js";
 import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY, UNMETERED } from "../fixtures/run-authority-fakes.js";
 
 const sha = gitSha("a".repeat(40));
@@ -92,12 +86,11 @@ const AT: RunTimestampMs = (() => {
   return parsed.value;
 })();
 
+/** The agent every run here runs as. */
+const AGENT = agentOf("agent-hitl");
+
 /** An agent's own run on a brokering host: what the runs' records here carry, so their gated steps act as the agent. */
-const AGENT_RUN: RunAuthority = (() => {
-  const access = accessOf([]);
-  if (access.kind !== "app") throw new Error("an agent run with no requirements has app access");
-  return { kind: "agent", agentClientId: "agent-hitl" as AgentClientId, access };
-})();
+const AGENT_RUN: RunAuthority = { kind: "agent", agentClientId: AGENT, access: NO_APP_ACCESS };
 
 const record = (overrides: Partial<RunMetadata> = {}): RunMetadata => ({
   runId: mkRunId("run-1"),
@@ -112,7 +105,7 @@ const record = (overrides: Partial<RunMetadata> = {}): RunMetadata => ({
 });
 
 /** The audience the owner names for every agent here: what an open re-authorization window tells its initiator to request. */
-const AUDIENCE = "7a7a7a7a-0000-4000-8000-00000000007a" as EntraClientId;
+const AUDIENCE = entraClientOf("7a7a7a7a-0000-4000-8000-00000000007a");
 
 /** The service's view clock: 1 ms, the instant every record here was last updated. */
 const PRESENTER: ReauthorizationPresenter = { audienceOf: () => ({ kind: "audience", audience: AUDIENCE }), nowMs: epochMsOf(1) };
@@ -138,25 +131,16 @@ const AWAITING_REAUTHORIZATION: RunStatus = {
 const RUN_DEADLINE_MS = 1 + 3_600_000;
 
 /** A delegated run's authority, its re-authorization window open at the view clock until RUN_DEADLINE_MS. */
-const DELEGATED_OPEN: RunAuthority = (() => {
-  const catalog = parseCapabilityCatalog({ [AWAITING_REAUTHORIZATION.capability]: { authority: "delegated", resource: "graph" } });
-  if (!catalog.ok) throw new Error("catalog");
-  const classified = classifyCapabilities(catalog.value, [{ nodeId: AWAITING_REAUTHORIZATION.nodeId, capability: AWAITING_REAUTHORIZATION.capability }]);
-  const access = classified.ok ? accessOf(classified.value) : undefined;
-  if (access?.kind !== "delegating") throw new Error("a delegated capability's access is delegating");
-  const max = parseCustodySeconds(3_600, 3_600);
-  if (!max.ok) throw new Error("custody seconds");
-  return {
-    kind: "user-delegated",
-    agentClientId: "agent-hitl" as AgentClientId,
-    initiator: {
-      realmSub: "realm-initiator" as RealmSubject,
-      entra: { oid: "7b7b7b7b-0000-4000-8000-00000000007b" as EntraObjectId, tid: "7c7c7c7c-0000-4000-8000-00000000007c" as EntraTenantId },
-    },
-    access,
-    delegation: openDelegationWindow(epochMsOf(1), durationOfSeconds(3_600), max.value),
-  };
-})();
+const DELEGATED_OPEN: RunAuthority = {
+  kind: "user-delegated",
+  agentClientId: AGENT,
+  initiator: initiatorOf("realm-initiator", "7b7b7b7b-0000-4000-8000-00000000007b", "7c7c7c7c-0000-4000-8000-00000000007c"),
+  access: delegatingAccessFor(
+    required(parseCapabilityCatalog({ [AWAITING_REAUTHORIZATION.capability]: { authority: "delegated", resource: "graph" } }), "catalog"),
+    [{ nodeId: AWAITING_REAUTHORIZATION.nodeId, capability: AWAITING_REAUTHORIZATION.capability }],
+  ),
+  delegation: openDelegationWindow(epochMsOf(1), durationOfSeconds(3_600), required(parseCustodySeconds(3_600, 3_600), "custody seconds")),
+};
 
 /** The attempts each fake service classified, in order. */
 const attemptsMade = new WeakMap<HitlRunService, ApprovalAttempt[]>();
@@ -326,11 +310,23 @@ describe("GET /runs/:runId", () => {
     expect(res.status).toBe(404);
   });
 
-  it("a getRun failure is answered with the store's error, never a view", async () => {
+  it("a getRun failure is answered with the store's error, never a view, its internal text never disclosed", async () => {
     const hitl: HitlRunService = { ...fakeHitl(), getRun: async () => err({ kind: "redis-unavailable", operation: "GET" }) };
     const res = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1");
     expect(res.status).toBe(503);
-    expect((await res.json()).error).toBe("redis-unavailable");
+    const body = await res.json();
+    expect(body.error).toBe("redis-unavailable");
+    expect(body.message).toBe(GENERIC_SERVER_FAULT_MESSAGE);
+  });
+
+  it("a getRun internal invariant breach answers 500 with the generic message, never the breach's internal text", async () => {
+    const breach = internalInvariantViolated("a run awaiting re-authorization holds no delegated authority", { runId: "run-1" });
+    const hitl: HitlRunService = { ...fakeHitl(), getRun: async () => err(breach) };
+    const res = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1");
+    expect(res.status).toBe(500);
+    const text = await res.text();
+    expect(JSON.parse(text)).toMatchObject({ ok: false, error: "internal-invariant-violated", message: GENERIC_SERVER_FAULT_MESSAGE, runId: "run-1" });
+    expect(text).not.toContain("delegated authority");
   });
 
   it("403 when the caller cannot access the run's immutable owner team", async () => {
@@ -372,6 +368,9 @@ describe("GET /runs/:runId", () => {
 // ── POST /runs/:runId/approve ────────────────────────────────────────────────
 
 describe("POST /runs/:runId/approve", () => {
+  /** A caller outside the run's owning team (test-team). */
+  const OTHER_TEAM: AuthIdentity = { kind: "team", team: markTeam("other-team"), label: "Other" };
+
   const state = readyState([makeRegisteredDag("hitl-dag", true)]);
 
   it("AS-043: an approve is one decide attempt at the current gate by the authenticated approver; accepted answers 200 with the outcome and the acting principal", async () => {
@@ -394,11 +393,7 @@ describe("POST /runs/:runId/approve", () => {
   it("SC-006 / AS-043: a cross-team approval is handed to the service, which refuses it: an unauthorized attempt naming the caller, 403 naming the caller's team and the run's owner", async () => {
     const hitl = fakeHitl();
     const res = await postJson(
-      app(
-        baseRunDagDeps({ hitl }),
-        state,
-        { kind: "team", team: markTeam("other-team"), label: "Other" },
-      ),
+      app(baseRunDagDeps({ hitl }), state, OTHER_TEAM),
       "/runs/run-1/approve",
       { decision: "approve" },
     );
@@ -422,7 +417,7 @@ describe("POST /runs/:runId/approve", () => {
   it("a cross-team caller's malformed body is refused 400 like anyone's, attempting nothing", async () => {
     const hitl = fakeHitl();
     const res = await postJson(
-      app(baseRunDagDeps({ hitl }), state, { kind: "team", team: markTeam("other-team"), label: "Other" }),
+      app(baseRunDagDeps({ hitl }), state, OTHER_TEAM),
       "/runs/run-1/approve",
       { decision: "maybe" },
     );
@@ -436,7 +431,7 @@ describe("POST /runs/:runId/approve", () => {
       recordApproval: async () => err({ kind: "redis-unavailable", operation: "audit" }),
     };
     const res = await postJson(
-      app(baseRunDagDeps({ hitl }), state, { kind: "team", team: markTeam("other-team"), label: "Other" }),
+      app(baseRunDagDeps({ hitl }), state, OTHER_TEAM),
       "/runs/run-1/approve",
       { decision: "approve" },
     );
@@ -489,11 +484,13 @@ describe("POST /runs/:runId/approve", () => {
     expect(attemptsOf(hitl).map((a) => a.kind)).toEqual(["decide"]);
   });
 
-  it("a decide attempt the service cannot record answers the service's error", async () => {
+  it("a decide attempt the service cannot record answers the service's error, its internal text never disclosed", async () => {
     const hitl: HitlRunService = { ...fakeHitl(), recordApproval: async () => err({ kind: "redis-unavailable", operation: "SET NX" }) };
     const res = await postJson(app(baseRunDagDeps({ hitl }), state), "/runs/run-1/approve", { decision: "approve" });
     expect(res.status).toBe(503);
-    expect((await res.json()).error).toBe("redis-unavailable");
+    const body = await res.json();
+    expect(body.error).toBe("redis-unavailable");
+    expect(body.message).toBe(GENERIC_SERVER_FAULT_MESSAGE);
   });
 
   it("LC-2: a run awaiting re-authorization is not awaiting review — 409 naming its status", async () => {

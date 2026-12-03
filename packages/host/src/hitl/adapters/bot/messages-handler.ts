@@ -62,7 +62,7 @@ import type { ApproverTeams } from "../../identity.js";
 import type { ConversationStorePort, VerifyBotToken, ConversationReference } from "./ports.js";
 import { REVIEW_VERB, buildResolvedCard } from "./card.js";
 import { isTrustedBotServiceUrl } from "./trusted-host.js";
-import { isJsonObject } from "../json-object.js";
+import { isJsonObject } from "../../json-object.js";
 
 interface BotMessagesDeps {
   readonly verify: VerifyBotToken;
@@ -287,18 +287,25 @@ interface ReviewClick {
   readonly action: HumanAction;
 }
 
-/** Why a review-card click of ours makes no approval attempt. */
-type MalformedClickReason = "missing-run-or-node-id" | "invalid-run-id" | "invalid-node-id" | "missing-activity-id";
+/**
+ * Why a review-card click of ours makes no approval attempt, with exactly the
+ * ids that parsed before it was refused: none before the run id parses, the
+ * run once it does, the run and node once both do.
+ */
+type MalformedClick =
+  | { readonly kind: "malformed"; readonly reason: "missing-run-or-node-id" | "invalid-run-id" }
+  | { readonly kind: "malformed"; readonly reason: "invalid-node-id"; readonly runId: RunId }
+  | { readonly kind: "malformed"; readonly reason: "missing-activity-id"; readonly runId: RunId; readonly nodeId: NodeId };
 
 /**
  * An activity that ends at step 3: not a click on one of our cards, a click
- * whose payload or activity id is malformed (with the ids that did parse),
- * or a click naming a decision the card never offers.
+ * whose payload or activity id is malformed, or a well-formed click on a
+ * run's gate naming a decision the card never offers.
  */
 type ClickRejection =
   | { readonly kind: "not-a-review-click" }
-  | { readonly kind: "malformed"; readonly reason: MalformedClickReason; readonly runId?: RunId; readonly nodeId?: NodeId }
-  | { readonly kind: "unknown-decision"; readonly decision: string };
+  | MalformedClick
+  | { readonly kind: "unknown-decision"; readonly decision: string; readonly runId: RunId; readonly nodeId: NodeId };
 
 /** Step 3: parse a card click, or why the activity ends here. */
 const parseReviewClick = (activity: ParsedActivity): Result<ReviewClick, ClickRejection> => {
@@ -330,29 +337,29 @@ const parseReviewClick = (activity: ParsedActivity): Result<ReviewClick, ClickRe
   const aadObjectId = activity.fromAadObjectId;
   const displayName = activity.fromName ?? aadObjectId ?? "teams-user";
   const action = toAction(decision, str(data.reason));
-  if (action === null) return err({ kind: "unknown-decision", decision });
+  if (action === null) return err({ kind: "unknown-decision", decision, runId, nodeId });
   return ok({ runId, nodeId, teamsActivityId, aadObjectId, displayName, action });
 };
 
 /**
- * The response to an activity that is no approval attempt. A malformed click
- * is logged with why, and with the run and node when they parsed, so an
- * operator can trace refused approvals from a client (e.g. invokes delivered
- * without an activity id); its clicker sees only the generic message.
+ * The response to an activity that is no approval attempt. A refused click is
+ * logged with why and the run and node that parsed, so an operator can trace
+ * refused approvals from a client (e.g. invokes delivered without an activity
+ * id, or a stale or tampered card naming a decision it never offers); its
+ * clicker sees only the reply.
  */
 const refuseClick = (deps: BotMessagesDeps, rejection: ClickRejection): BotResponse =>
   match(rejection)
     .returnType<BotResponse>()
     .with({ kind: "not-a-review-click" }, () => ({ status: 200 }))
-    .with({ kind: "malformed" }, ({ reason, runId, nodeId }) => {
-      deps.logger?.warn?.("hitl/bot: malformed review action refused", {
-        reason,
-        ...(runId !== undefined ? { runId } : {}),
-        ...(nodeId !== undefined ? { nodeId } : {}),
-      });
+    .with({ kind: "malformed" }, ({ kind: _kind, ...refused }) => {
+      deps.logger?.warn?.("hitl/bot: malformed review action refused", refused);
       return messageInvokeResponse("Malformed review action.");
     })
-    .with({ kind: "unknown-decision" }, ({ decision }) => messageInvokeResponse(`Unknown decision '${decision}'.`))
+    .with({ kind: "unknown-decision" }, ({ decision, runId, nodeId }) => {
+      deps.logger?.warn?.("hitl/bot: review action with an unknown decision refused", { runId, nodeId, decision });
+      return messageInvokeResponse(`Unknown decision '${decision}'.`);
+    })
     .exhaustive();
 
 const NOT_AUTHORIZED = "You are not authorized to act on this review.";

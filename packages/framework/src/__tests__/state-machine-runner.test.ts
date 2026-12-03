@@ -629,7 +629,7 @@ describe("runStateMachine", () => {
       expect(crashCheckpoint.state.kind).toBe("running");
 
       // Phase 2: construct a NEW runner from the same checkpoint (simulates fresh process)
-      const job2 = createInMemoryJob(crashCheckpoint);
+      const job2 = createInMemoryJob({ resumed: crashCheckpoint });
       let freshCalls = 0;
       const freshExecutor: Executor<State, Event, Context> = async (state) => {
         freshCalls++;

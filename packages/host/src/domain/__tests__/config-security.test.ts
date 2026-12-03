@@ -16,11 +16,7 @@ import { parseHostConfig } from "../config.js";
 import * as hostConfig from "../config.js";
 import { unwrap } from "./fixtures.js";
 
-const CODE_CATALOG = (() => {
-  const loaded = loadCapabilityCatalog(CAPABILITY_CATALOG);
-  if (!loaded.ok) throw new Error("the code catalog parses");
-  return loaded.value;
-})();
+const CODE_CATALOG = unwrap(loadCapabilityCatalog(CAPABILITY_CATALOG));
 
 /** A minimal env that parses successfully (no security config set). */
 const baseEnv = (): Record<string, string | undefined> => ({
@@ -195,7 +191,7 @@ describe("HostConfig — DELEGATED_CUSTODY_MAX_SEC (optional positive integer, F
 
   it("a positive integer parses", () => {
     const result = parsedWith({ DELEGATED_CUSTODY_MAX_SEC: "3600" });
-    expect(result.ok && result.value.DELEGATED_CUSTODY_MAX_SEC).toBe(3600);
+    expect<number | false | undefined>(result.ok && result.value.DELEGATED_CUSTODY_MAX_SEC).toBe(3600);
   });
 
   it.each(["0", "-1", "1.5", "", "7d"])("%p fails loadConfig naming the key", (raw) => {
@@ -528,13 +524,22 @@ describe("HostConfig — DYNAMICS_ORG_HOST", () => {
     if (!result.ok) return;
     expect(result.value.DYNAMICS_ORG_HOST).toBe("org.crm4.dynamics.com");
   });
+
+  it("refuses a blank org host at boot, naming the key: it would brand the bare https:// as an audience", () => {
+    for (const blank of ["", " ", "\t"]) {
+      const result = parseHostConfig({ ...baseEnv(), DYNAMICS_ORG_HOST: blank });
+      if (result.ok || result.error.kind !== "config-invalid") throw new Error(`expected config-invalid for ${JSON.stringify(blank)}`);
+      expect(result.error.message).toContain("DYNAMICS_ORG_HOST");
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
 // The cross-field checks: each a pure function of the parsed fields, answering
 // the issues it finds (field + message); HostConfigSchema's superRefine only
 // composes them. Reached through the module namespace so each check is pinned
-// by its exported name.
+// by its exported name. realmIssuerIssues, workerModeIssues, botTransportIssues
+// and documentsAdapterIssues are pinned in config-checks.test.ts, their one home.
 // ---------------------------------------------------------------------------
 
 describe("HostConfig cross-field check — llmProviderIssues", () => {
@@ -575,37 +580,6 @@ describe("HostConfig cross-field check — llmProviderIssues", () => {
         {
           field: "AZURE_OPENAI_ENDPOINT",
           message: "AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_API_KEY, AZURE_OPENAI_DEPLOYMENT, and AZURE_OPENAI_MODEL required when LLM_PROVIDER is 'azure'",
-        },
-      ]);
-    }
-  });
-});
-
-describe("HostConfig cross-field check — documentsAdapterIssues", () => {
-  it("no adapter has no issue", () => {
-    expect(hostConfig.documentsAdapterIssues({})).toEqual([]);
-  });
-
-  it("fs needs DOCUMENTS_FS_ROOT", () => {
-    expect(hostConfig.documentsAdapterIssues({ DOCUMENTS_ADAPTER: "fs" })).toEqual([
-      { field: "DOCUMENTS_FS_ROOT", message: "Required when DOCUMENTS_ADAPTER is 'fs'" },
-    ]);
-    expect(hostConfig.documentsAdapterIssues({ DOCUMENTS_ADAPTER: "fs", DOCUMENTS_FS_ROOT: "/docs" })).toEqual([]);
-  });
-
-  it("ms-graph needs its tenant, client id and secret, reported at MSGRAPH_TENANT_ID", () => {
-    const graph = {
-      DOCUMENTS_ADAPTER: "ms-graph" as const,
-      MSGRAPH_TENANT_ID: "t",
-      MSGRAPH_CLIENT_ID: "c",
-      MSGRAPH_CLIENT_SECRET: "s",
-    };
-    expect(hostConfig.documentsAdapterIssues(graph)).toEqual([]);
-    for (const missing of ["MSGRAPH_TENANT_ID", "MSGRAPH_CLIENT_ID", "MSGRAPH_CLIENT_SECRET"] as const) {
-      expect(hostConfig.documentsAdapterIssues({ ...graph, [missing]: undefined })).toEqual([
-        {
-          field: "MSGRAPH_TENANT_ID",
-          message: "MSGRAPH_TENANT_ID, MSGRAPH_CLIENT_ID, and MSGRAPH_CLIENT_SECRET required when DOCUMENTS_ADAPTER is 'ms-graph'",
         },
       ]);
     }
@@ -714,66 +688,6 @@ describe("HostConfig cross-field check — oracleCapabilityIssues", () => {
     expect(hostConfig.oracleCapabilityIssues({ ORACLE_POOL_MIN: 4, ORACLE_POOL_MAX: 4 })).toEqual([]);
     expect(hostConfig.oracleCapabilityIssues({ ORACLE_POOL_MIN: 5 })).toEqual([]);
     expect(hostConfig.oracleCapabilityIssues({ ORACLE_POOL_MAX: 1 })).toEqual([]);
-  });
-});
-
-describe("HostConfig cross-field check — botTransportIssues", () => {
-  it("BOT_APP_ID needs BOT_APP_PASSWORD; neither, or both, has no issue", () => {
-    expect(hostConfig.botTransportIssues({ BOT_APP_ID: "app" })).toEqual([
-      { field: "BOT_APP_PASSWORD", message: "Required when BOT_APP_ID is set" },
-    ]);
-    expect(hostConfig.botTransportIssues({ BOT_APP_ID: "app", BOT_APP_PASSWORD: "pw" })).toEqual([]);
-    expect(hostConfig.botTransportIssues({})).toEqual([]);
-  });
-});
-
-describe("HostConfig cross-field check — realmIssuerIssues", () => {
-  const creds = { agent: { clientId: "agent", clientSecret: "s" } };
-  const derivedTokenUrlIssue = {
-    field: "REALM_JWT_ISSUER" as const,
-    message:
-      "must be an https:// URL when KEYCLOAK_AGENT_CLIENT_CREDENTIALS is set and KEYCLOAK_TOKEN_URL is unset (the agent client secret is POSTed to the token URL derived from this issuer)",
-  };
-
-  it("an http issuer is refused only when an agent secret would be POSTed to the token URL derived from it", () => {
-    expect(hostConfig.realmIssuerIssues({ KEYCLOAK_AGENT_CLIENT_CREDENTIALS: creds, REALM_JWT_ISSUER: "http://kc.example/realms/r" }))
-      .toEqual([derivedTokenUrlIssue]);
-    expect(hostConfig.realmIssuerIssues({ KEYCLOAK_AGENT_CLIENT_CREDENTIALS: {}, REALM_JWT_ISSUER: "http://kc.example/realms/r" }))
-      .toEqual([]);
-    expect(hostConfig.realmIssuerIssues({
-      KEYCLOAK_AGENT_CLIENT_CREDENTIALS: creds,
-      REALM_JWT_ISSUER: "http://kc.example/realms/r",
-      KEYCLOAK_TOKEN_URL: "https://kc.example/token",
-    })).toEqual([]);
-    expect(hostConfig.realmIssuerIssues({ KEYCLOAK_AGENT_CLIENT_CREDENTIALS: creds, REALM_JWT_ISSUER: "https://kc.example/realms/r" }))
-      .toEqual([]);
-    expect(hostConfig.realmIssuerIssues({ KEYCLOAK_AGENT_CLIENT_CREDENTIALS: creds })).toEqual([]);
-  });
-
-  it("REALM_JWKS_URL without REALM_JWT_ISSUER is refused; with it, it is not", () => {
-    expect(hostConfig.realmIssuerIssues({ KEYCLOAK_AGENT_CLIENT_CREDENTIALS: {}, REALM_JWKS_URL: "https://kc.internal/certs" })).toEqual([
-      {
-        field: "REALM_JWKS_URL",
-        message:
-          "REALM_JWKS_URL requires REALM_JWT_ISSUER (the JWKS override only takes effect when the realm JWT path is enabled by the issuer)",
-      },
-    ]);
-    expect(hostConfig.realmIssuerIssues({
-      KEYCLOAK_AGENT_CLIENT_CREDENTIALS: {},
-      REALM_JWKS_URL: "https://kc.internal/certs",
-      REALM_JWT_ISSUER: "https://kc.example/realms/r",
-    })).toEqual([]);
-  });
-});
-
-describe("HostConfig cross-field check — workerModeIssues", () => {
-  it("TENANT_ID and FUGUE_SECRETS_REF are set together or not at all, naming the missing one", () => {
-    const message =
-      "TENANT_ID and FUGUE_SECRETS_REF must be set together (worker mode requires both: the bound tenant and where to resolve its secrets)";
-    expect(hostConfig.workerModeIssues({})).toEqual([]);
-    expect(hostConfig.workerModeIssues({ TENANT_ID: "acme", FUGUE_SECRETS_REF: "/secrets/acme.env" })).toEqual([]);
-    expect(hostConfig.workerModeIssues({ TENANT_ID: "acme" })).toEqual([{ field: "FUGUE_SECRETS_REF", message }]);
-    expect(hostConfig.workerModeIssues({ FUGUE_SECRETS_REF: "/secrets/acme.env" })).toEqual([{ field: "TENANT_ID", message }]);
   });
 });
 

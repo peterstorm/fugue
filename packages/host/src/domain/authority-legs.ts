@@ -30,7 +30,7 @@ import { err, ok, type Result } from "@fuguejs/framework";
 import { agentClientIdForDag, parseAgentClientId, type AgentClientId } from "./auth.js";
 import type { HostConfig } from "./config.js";
 import type { AgentUnmapped } from "./delegated-custody-contract.js";
-import { parseCustodySeconds } from "./delegated-custody.js";
+import { custodySecondsOf } from "./delegated-custody.js";
 import type {
   AuthorityLegs,
   BrokeringNow,
@@ -216,7 +216,9 @@ const planAgents = (
 /**
  * The delegation leg: wired iff its three presence keys are set; any unset key
  * makes it dark. With all three set, a custody max above the run TTL is a
- * refusal (custody-max-exceeds-run-ttl), never dark (FR-017).
+ * refusal (custody-max-exceeds-run-ttl), never dark (FR-017). Total: the
+ * custody max and the run TTL arrive parsed (CustodyMaxSeconds,
+ * RecordTtlSeconds), so nothing here re-parses them or can find them invalid.
  */
 const planDelegationLeg = (config: LegConfig): Planned<DelegationLeg> => {
   const presence = both(
@@ -228,12 +230,9 @@ const planDelegationLeg = (config: LegConfig): Planned<DelegationLeg> => {
     return ok({ kind: "dark", missing });
   }
   const [[keys, apps], scope] = presence.value;
-  const maxSec = parseCustodySeconds(config.DELEGATED_CUSTODY_MAX_SEC, config.HITL_RUN_TTL_SEC);
-  if (!maxSec.ok) {
-    // loadConfig admits only a positive whole DELEGATED_CUSTODY_MAX_SEC and a HITL_RUN_TTL_SEC ≥ 60.
-    if (maxSec.error.kind === "custody-max-invalid") throw new Error("invariant: loadConfig admitted an invalid custody max");
-    return err([maxSec.error]);
-  }
+  // Config parsed both into their brands, so the only custody fault left is a max above the run TTL.
+  const maxSec = custodySecondsOf(config.DELEGATED_CUSTODY_MAX_SEC, config.HITL_RUN_TTL_SEC);
+  if (!maxSec.ok) return err([maxSec.error]);
   return ok({ kind: "wired", keys, maxSec: maxSec.value, clients: nonEmptySetOf(apps), scope });
 };
 

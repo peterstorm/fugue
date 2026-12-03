@@ -4,13 +4,13 @@
  * `FAN_CHILD_CONCURRENCY_MAX` is one host-wide ceiling on map-fan child
  * concurrency. `createDagExecutor` (adapters/run-composition.ts) builds its
  * kernel options through the exported `syncRunOptions` seam, whose cap argument
- * is required, so a sync HTTP run cannot be started without the operator cap. Resumable (HITL) slices build
- * theirs through `sliceRunOptions` (run-executor.ts), whose cap argument is
- * required in the same way and is fed by the executor's required
- * `fanConcurrencyCap` dependency. Both receive the one value the host config
- * parse brands; the executor-level proof that a non-default cap actually
- * reaches a running fan lives in run-executor.test.ts; the sync-side proof,
- * through the real `createDagExecutor`, lives in
+ * is required, so a sync HTTP run cannot be started without the operator cap.
+ * Resumable (HITL) slices build theirs through `sliceRunOptions`
+ * (run-executor.ts), whose cap argument is required in the same way and is fed
+ * by the executor's required `fanConcurrencyCap` dependency. Both receive the
+ * one value the host config parse brands; the executor-level proof that a
+ * non-default cap actually reaches a running fan lives in run-executor.test.ts;
+ * the sync-side proof, through the real `createDagExecutor`, lives in
  * integration/mapped-host-composition.test.ts.
  *
  * Pins:

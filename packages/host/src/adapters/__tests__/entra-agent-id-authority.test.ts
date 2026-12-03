@@ -18,28 +18,20 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import type {
-  EntraIdentityRef,
-  FederatedAssertion,
-  ResourceAudience,
-} from "../../domain/capability-authority-contract.js";
+import type { EntraIdentityRef } from "../../domain/capability-authority-contract.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
-import type {
-  EntraClientId,
-  EntraDirectory,
-  EntraTenantId,
-  TokenEndpointTransport,
-  VerifiedDelegationGrant,
-} from "../../domain/run-authority-contract.js";
+import type { EntraClientId, EntraDirectory, TokenEndpointTransport } from "../../domain/run-authority-contract.js";
 import { createAgentIdAuthority } from "../entra-agent-id-authority.js";
+import { entraIdentityOf, TENANT } from "./fixtures/capability-authority-kit.js";
+import { grantCarrying } from "./fixtures/delegation-deployment.js";
 import { collectLogs } from "./fixtures/log-capture.js";
 import { liveSignal, scriptedTransport, type EndpointAnswer, type Posted } from "./fixtures/scripted-transport.js";
+import { GRAPH, REALM_ASSERTION, REALM_JWT } from "./fixtures/token-request.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
 // The configuration parser that mints these brands is not this module's; the
 // casts stand in for its already-validated output.
-const TENANT = "0f1e2d3c-4b5a-4968-8776-655443322110" as EntraTenantId;
 const BLUEPRINT = "1a2b3c4d-0000-4000-8000-000000000001" as EntraClientId;
 const AGENT_IDENTITY = "1a2b3c4d-0000-4000-8000-000000000002" as EntraClientId;
 const TOKEN_URL = `https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`;
@@ -54,17 +46,14 @@ const DIRECTORY: Extract<EntraDirectory, { readonly model: "agent-id" }> = {
   agents: new Map(),
 };
 
-// The wiring's EntraIdentityResolver is the only builder of an EntraIdentityRef.
-const identityRef = (identity: EntraClientId): EntraIdentityRef =>
-  ({ model: "agent-id", tenant: TENANT, blueprint: BLUEPRINT, identity }) as EntraIdentityRef;
+/** An agent identity under the directory's blueprint, branded by the kit (fixtures/capability-authority-kit.ts). */
+const identityRef = (identity: EntraClientId): EntraIdentityRef => entraIdentityOf(identity, { kind: "agent-id", blueprint: BLUEPRINT });
 
 const IDENTITY = identityRef(AGENT_IDENTITY);
 
-// gateAdmitted is the only builder of a ResourceAudience and inspectFederatedAssertion
-// of a FederatedAssertion; the adapter reads only the audience and the assertion's token.
-const GRAPH = "https://graph.microsoft.com" as ResourceAudience;
-const REALM_JWT = "realm-assertion-sentinel-4d1e";
-const REALM_ASSERTION = { token: redactSecret(REALM_JWT), capability: {} } as unknown as FederatedAssertion;
+// GRAPH (gateAdmitted's audience) and REALM_ASSERTION (inspectFederatedAssertion over
+// REALM_JWT) come from fixtures/token-request.ts; the adapter reads only the audience
+// and the assertion's token.
 
 const USER_TOKEN = "user-token-sentinel-6f0c";
 const T1_TOKEN = "t1-token-sentinel-58fe";
@@ -72,12 +61,8 @@ const ACCESS_TOKEN = "access-token-sentinel-91aa";
 const REFRESH_TOKEN = "refresh-token-sentinel-3b7e";
 const ROTATED_REFRESH = "rotated-refresh-sentinel-d2c4";
 
-// admitDelegatedPresentation is the only builder of a VerifiedDelegationGrant;
-// the adapter reads only its token.
-const USER = { token: redactSecret(USER_TOKEN), claims: {} } as unknown as VerifiedDelegationGrant;
-
-const scripted = scriptedTransport;
-const signal = liveSignal;
+// A grant built by both admission passes (fixtures/delegation-deployment.ts); the adapter reads only its token.
+const USER = grantCarrying(USER_TOKEN);
 
 const T1_ANSWER: EndpointAnswer = { status: 200, json: { access_token: T1_TOKEN, expires_in: 3600 } };
 const ACCESS_ANSWER: EndpointAnswer = { status: 200, json: { access_token: ACCESS_TOKEN, expires_in: 3599 } };
@@ -97,7 +82,7 @@ const FEDERATION_REFUSED: EndpointAnswer = {
 /** The blueprint answers T1, and the caller's signal aborts as that answer arrives: between the two steps. */
 const abortingAfterT1 = () => {
   const controller = new AbortController();
-  const { http, calls } = scripted(async () => {
+  const { http, calls } = scriptedTransport(async () => {
     controller.abort();
     return T1_ANSWER;
   });
@@ -134,9 +119,9 @@ const expectNoStaticCredential = (calls: readonly Posted[]): void => {
 
 describe("createAgentIdAuthority — acquireApp", () => {
   test("AS-011: exchanges the realm assertion at the blueprint for T1, then acquires as the agent identity with T1", async () => {
-    const { http, calls } = scripted(T1_ANSWER, ACCESS_ANSWER);
+    const { http, calls } = scriptedTransport(T1_ANSWER, ACCESS_ANSWER);
 
-    const acquired = await authorityOver(http).acquireApp(IDENTITY, REALM_ASSERTION, GRAPH, signal());
+    const acquired = await authorityOver(http).acquireApp(IDENTITY, REALM_ASSERTION, GRAPH, liveSignal());
 
     expect(calls).toHaveLength(2);
     expectBlueprintExchange(calls[0]);
@@ -155,18 +140,18 @@ describe("createAgentIdAuthority — acquireApp", () => {
   });
 
   test("a refused blueprint exchange is its classified fault, and the agent identity is never asked", async () => {
-    const { http, calls } = scripted(FEDERATION_REFUSED);
+    const { http, calls } = scriptedTransport(FEDERATION_REFUSED);
 
-    const acquired = await authorityOver(http).acquireApp(IDENTITY, REALM_ASSERTION, GRAPH, signal());
+    const acquired = await authorityOver(http).acquireApp(IDENTITY, REALM_ASSERTION, GRAPH, liveSignal());
 
     expect(calls).toHaveLength(1);
     expect<unknown>(acquired).toEqual({ ok: false, error: { kind: "federation-rejected", reason: "subject", aadsts: 700213 } });
   });
 
   test("a failed agent-identity step is its classified fault", async () => {
-    const { http, calls } = scripted(T1_ANSWER, { status: 503, json: {} });
+    const { http, calls } = scriptedTransport(T1_ANSWER, { status: 503, json: {} });
 
-    const acquired = await authorityOver(http).acquireApp(IDENTITY, REALM_ASSERTION, GRAPH, signal());
+    const acquired = await authorityOver(http).acquireApp(IDENTITY, REALM_ASSERTION, GRAPH, liveSignal());
 
     expect(calls).toHaveLength(2);
     expect<unknown>(acquired).toEqual({ ok: false, error: { kind: "unreachable", hop: "entra", cause: { kind: "status", status: 503 } } });
@@ -186,9 +171,9 @@ describe("createAgentIdAuthority — acquireApp", () => {
     const guid = fc.uuid({ version: 4 }).map((value) => value as EntraClientId);
     await fc.assert(
       fc.asyncProperty(guid, async (agentIdentity) => {
-        const { http, calls } = scripted(T1_ANSWER, ACCESS_ANSWER);
+        const { http, calls } = scriptedTransport(T1_ANSWER, ACCESS_ANSWER);
 
-        await authorityOver(http).acquireApp(identityRef(agentIdentity), REALM_ASSERTION, GRAPH, signal());
+        await authorityOver(http).acquireApp(identityRef(agentIdentity), REALM_ASSERTION, GRAPH, liveSignal());
 
         expectBlueprintExchange(calls[0], agentIdentity);
         expect(calls[1]?.form.client_id).toBe(agentIdentity);
@@ -202,9 +187,9 @@ describe("createAgentIdAuthority — acquireApp", () => {
 
 describe("createAgentIdAuthority — establishDelegation", () => {
   test("AS-011: T1 from the blueprint, then on-behalf-of the user as the agent identity with T1 and offline_access", async () => {
-    const { http, calls } = scripted(T1_ANSWER, OBO_ANSWER);
+    const { http, calls } = scriptedTransport(T1_ANSWER, OBO_ANSWER);
 
-    const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, signal());
+    const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, liveSignal());
 
     expect(calls).toHaveLength(2);
     expectBlueprintExchange(calls[0]);
@@ -225,9 +210,9 @@ describe("createAgentIdAuthority — establishDelegation", () => {
   });
 
   test("a refused blueprint exchange ends establishment before the user's token leaves", async () => {
-    const { http, calls } = scripted(FEDERATION_REFUSED);
+    const { http, calls } = scriptedTransport(FEDERATION_REFUSED);
 
-    const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, signal());
+    const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, liveSignal());
 
     expect(calls).toHaveLength(1);
     expect(JSON.stringify(calls)).not.toContain(USER_TOKEN);
@@ -246,9 +231,9 @@ describe("createAgentIdAuthority — establishDelegation", () => {
   });
 
   test("Entra's refusal of the on-behalf-of grant is reauthorization-required{refused}", async () => {
-    const { http } = scripted(T1_ANSWER, { status: 400, json: { error: "invalid_grant", error_codes: [50173] } });
+    const { http } = scriptedTransport(T1_ANSWER, { status: 400, json: { error: "invalid_grant", error_codes: [50173] } });
 
-    const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, signal());
+    const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, liveSignal());
 
     expect<unknown>(established).toEqual({ ok: false, error: { kind: "reauthorization-required", reason: "refused" } });
   });
@@ -258,14 +243,14 @@ describe("createAgentIdAuthority — establishDelegation", () => {
 
 describe("createAgentIdAuthority — redeemDelegation", () => {
   test("AS-011: T1 from the blueprint, then the refresh as the agent identity with T1; a rotated refresh credential is dropped", async () => {
-    const { http, calls } = scripted(T1_ANSWER, REFRESH_ANSWER);
+    const { http, calls } = scriptedTransport(T1_ANSWER, REFRESH_ANSWER);
 
     const redeemed = await authorityOver(http).redeemDelegation(
       IDENTITY,
       REALM_ASSERTION,
       redactSecret(REFRESH_TOKEN),
       GRAPH,
-      signal(),
+      liveSignal(),
     );
 
     expect(calls).toHaveLength(2);
@@ -286,14 +271,14 @@ describe("createAgentIdAuthority — redeemDelegation", () => {
   });
 
   test("a refused blueprint exchange ends the redeem before the refresh credential leaves", async () => {
-    const { http, calls } = scripted({ status: 503, json: {} });
+    const { http, calls } = scriptedTransport({ status: 503, json: {} });
 
     const redeemed = await authorityOver(http).redeemDelegation(
       IDENTITY,
       REALM_ASSERTION,
       redactSecret(REFRESH_TOKEN),
       GRAPH,
-      signal(),
+      liveSignal(),
     );
 
     expect(calls).toHaveLength(1);
@@ -313,14 +298,14 @@ describe("createAgentIdAuthority — redeemDelegation", () => {
   });
 
   test("Entra's refusal of the refresh is reauthorization-required{refused}", async () => {
-    const { http } = scripted(T1_ANSWER, { status: 400, json: { error: "invalid_grant", error_codes: [70043] } });
+    const { http } = scriptedTransport(T1_ANSWER, { status: 400, json: { error: "invalid_grant", error_codes: [70043] } });
 
     const redeemed = await authorityOver(http).redeemDelegation(
       IDENTITY,
       REALM_ASSERTION,
       redactSecret(REFRESH_TOKEN),
       GRAPH,
-      signal(),
+      liveSignal(),
     );
 
     expect<unknown>(redeemed).toEqual({ ok: false, error: { kind: "reauthorization-required", reason: "refused" } });

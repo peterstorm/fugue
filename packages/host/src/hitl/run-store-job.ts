@@ -54,6 +54,7 @@ import { internalInvariantViolated } from "../domain/host-error.js";
 import type { RunExecutionFence, RunExecutionJob, RunLease, RunStorePort } from "./ports.js";
 import type { ApprovalRecord, HitlDecision, RunRecord } from "./types.js";
 import { approvalRecordOf } from "./decision.js";
+import { isJsonObject } from "./json-object.js";
 
 /** The kernel checkpoint as the run store persists it, transition ordinal included. */
 type Envelope = KernelCheckpoint<DagPhase, DagMachineContextPersisted>;
@@ -62,9 +63,6 @@ type DagPhaseParserMap = {
     state: Readonly<Record<string, unknown>>,
   ) => Extract<DagPhase, { readonly kind: Kind }> | null;
 };
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const nonNegativeInteger = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0;
@@ -169,7 +167,7 @@ const DAG_PHASE_PARSERS = {
 } satisfies DagPhaseParserMap;
 
 const parseDagPhase = (value: unknown): DagPhase | null => {
-  if (!isRecord(value) || !isDagPhaseKind(value.kind)) return null;
+  if (!isJsonObject(value) || !isDagPhaseKind(value.kind)) return null;
   return DAG_PHASE_PARSERS[value.kind](value);
 };
 
@@ -181,7 +179,7 @@ const parseDagPhase = (value: unknown): DagPhase | null => {
  * events), while a present but invalid one is corrupt.
  */
 const parseEnvelope = (value: unknown): Envelope | null => {
-  if (!isRecord(value)) return null;
+  if (!isJsonObject(value)) return null;
   const state = parseDagPhase(value.state);
   if (state === null) return null;
   const transitions = parseCheckpointTransitions(value);
@@ -350,7 +348,7 @@ interface RunCheckpoint {
 
 /** The gate a `human-responded` event consumed a decision at, or `null` for any other event. */
 const consumedGateOf = (event: unknown): NodeId | null =>
-  isRecord(event) && event.type === "human-responded" ? parseNodeId(event.nodeId) : null;
+  isJsonObject(event) && event.type === "human-responded" ? parseNodeId(event.nodeId) : null;
 
 /** Fail the slice closed with a typed host error the executor restores (JobLike has no Result channel). */
 const failCheckpoint = (checkpoint: RunCheckpoint, failure: HostError, what: string): never => {

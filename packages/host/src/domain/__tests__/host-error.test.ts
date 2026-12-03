@@ -38,17 +38,17 @@ import type {
   DelegatedTokenInvalidReason,
   DelegationNotEstablishedReason,
   DelegationUnavailableKey,
-  EntraClientId,
   IdentityConfigFault,
   NonEmptyArray,
   RequirementRef,
   RunAuthorityRefusal,
 } from "../run-authority-contract.js";
+import { entraClient } from "./fixtures.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
 const HEADER = "X-Fugue-Delegated-Authorization";
-const AUDIENCE = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6" as EntraClientId;
+const AUDIENCE = entraClient("b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6");
 
 const TOKEN_INVALID_REASONS = [
   "malformed",
@@ -155,6 +155,27 @@ const catalogInvalid = (raw: unknown): HostError => {
   return loaded.error;
 };
 
+/** Every object in `copy`, at every depth, is frozen and is not the object at the same path in `original`. */
+const expectFrozenCopy = (copy: unknown, original: unknown, path = "parsed"): void => {
+  if (typeof copy !== "object" || copy === null) return;
+  expect([path, Object.isFrozen(copy)]).toEqual([path, true]);
+  expect([path, copy === original]).toEqual([path, false]);
+  for (const [key, value] of Object.entries(copy)) {
+    expectFrozenCopy(value, typeof original === "object" && original !== null ? Reflect.get(original, key) : undefined, `${path}.${key}`);
+  }
+};
+
+/**
+ * `source` is recognised at the throwing seam (parseHostError) as a fresh,
+ * deeply frozen snapshot: equal to it, sharing no object with it, frozen at
+ * every depth.
+ */
+const expectFreshFrozenSnapshot = (source: HostError): void => {
+  const parsed = parseHostError(source);
+  expect(parsed).toEqual(source);
+  expectFrozenCopy(parsed, source);
+};
+
 const FAULTY_CATALOG = {
   "msgraph:files.read": { resource: "graph" },
   "msgraph:files.write": { authority: "owner-SENTINEL", resource: "graph" },
@@ -170,7 +191,7 @@ const idArb = fc.stringMatching(/^[a-z][a-z0-9-]{0,10}$/);
 const nonEmpty = <T>(item: fc.Arbitrary<T>): fc.Arbitrary<NonEmptyArray<T>> =>
   fc.tuple(item, fc.array(item, { maxLength: 3 })).map(([first, rest]): NonEmptyArray<T> => [first, ...rest]);
 const refArb = fc.tuple(idArb, fc.stringMatching(/^[a-z]{1,8}:[a-z.]{1,10}$/)).map(([n, c]) => ref(n, c));
-const audienceArb = fc.uuid().map((id) => id as EntraClientId);
+const audienceArb = fc.uuid().map(entraClient);
 
 const refusalArb: fc.Arbitrary<RunAuthorityRefusal> = fc.oneof(
   nonEmpty(refArb).map((capabilities): RunAuthorityRefusal => ({ kind: "capability-unknown", capabilities })),
@@ -291,14 +312,7 @@ describe("capability-catalog-invalid (AS-009 boot refusal)", () => {
   });
 
   test("is recognised at the throwing seam as a fresh, deeply frozen snapshot", () => {
-    const error = catalogInvalid(FAULTY_CATALOG);
-    const parsed = parseHostError(error);
-    expect(parsed).toEqual(error);
-    expect(parsed).not.toBe(error);
-    expect(Object.isFrozen(parsed)).toBe(true);
-    if (parsed?.kind !== "capability-catalog-invalid") throw new Error("expected capability-catalog-invalid");
-    expect(Object.isFrozen(parsed.faults)).toBe(true);
-    expect(parsed.faults.every((fault) => Object.isFrozen(fault))).toBe(true);
+    expectFreshFrozenSnapshot(catalogInvalid(FAULTY_CATALOG));
     expect(parseHostError(catalogInvalid([]))).toEqual({
       kind: "capability-catalog-invalid",
       faults: [{ kind: "catalog-not-a-record" }],
@@ -400,14 +414,7 @@ describe("identity-config-invalid (AS-013, AS-033 boot refusal)", () => {
   });
 
   test("is recognised at the throwing seam as a fresh, deeply frozen snapshot", () => {
-    const error = identityInvalid(EVERY_IDENTITY_FAULT);
-    const parsed = parseHostError(error);
-    expect(parsed).toEqual(error);
-    expect(parsed).not.toBe(error);
-    expect(Object.isFrozen(parsed)).toBe(true);
-    if (parsed?.kind !== "identity-config-invalid") throw new Error("expected identity-config-invalid");
-    expect(Object.isFrozen(parsed.faults)).toBe(true);
-    expect(parsed.faults.every((fault) => Object.isFrozen(fault))).toBe(true);
+    expectFreshFrozenSnapshot(identityInvalid(EVERY_IDENTITY_FAULT));
   });
 
   test.each([
@@ -532,24 +539,7 @@ describe("run-authority-refused (CT-1)", () => {
   });
 
   test("is recognised at the throwing seam as a fresh, deeply frozen snapshot", () => {
-    for (const refusal of REFUSALS) {
-      const source = refused(refusal);
-      const parsed = parseHostError(source);
-      expect(parsed).toEqual(source);
-      expect(parsed).not.toBe(source);
-      expect(Object.isFrozen(parsed)).toBe(true);
-      if (parsed?.kind !== "run-authority-refused") throw new Error("expected run-authority-refused");
-      expect(parsed.refusal).not.toBe(refusal);
-      expect(Object.isFrozen(parsed.refusal)).toBe(true);
-      for (const nested of Object.values(parsed.refusal)) {
-        if (typeof nested === "object" && nested !== null) {
-          expect(Object.isFrozen(nested)).toBe(true);
-          for (const element of Object.values(nested)) {
-            if (typeof element === "object" && element !== null) expect(Object.isFrozen(element)).toBe(true);
-          }
-        }
-      }
-    }
+    for (const refusal of REFUSALS) expectFreshFrozenSnapshot(refused(refusal));
   });
 
   test.each([
@@ -647,9 +637,7 @@ describe("run-not-awaiting-reauthorization (FR-027)", () => {
   });
 
   test("is recognised at the throwing seam as a fresh, deeply frozen snapshot; a malformed run id is refused", () => {
-    const parsed = parseHostError({ ...notAwaiting });
-    expect(parsed).toEqual(notAwaiting);
-    expect(Object.isFrozen(parsed)).toBe(true);
+    expectFreshFrozenSnapshot(notAwaiting);
     expect(parseHostError({ kind: "run-not-awaiting-reauthorization", runId: "bad id" })).toBeUndefined();
     expect(parseHostError({ kind: "run-not-awaiting-reauthorization" })).toBeUndefined();
   });

@@ -47,6 +47,7 @@ import {
   type EncodedCacheKey,
   type TokenCache,
 } from "../domain/token-cache.js";
+import type { EpochMs } from "../domain/run-authority-contract.js";
 
 /** What an acquisition returns: the token, its issuer-reported lifetime and the caller's witness. */
 export type FreshToken<W> = {
@@ -73,8 +74,8 @@ export interface TokenCell<W, E> {
 }
 
 export interface TokenCellDeps<E> {
-  /** Injected clock (epoch millis). Read once per lookup and once per store. */
-  readonly now: () => number;
+  /** Injected clock (an EpochMs instant). Read once per lookup and once per store. */
+  readonly now: () => EpochMs;
   /** Map a value thrown by `acquire` (or by the clock at lookup or store time) onto the error channel. */
   readonly onThrow: (thrown: unknown) => E;
 }

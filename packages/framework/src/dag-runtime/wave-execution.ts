@@ -19,7 +19,8 @@ import type { DagDef } from "../types/dag.js";
 import type { ValidatedNodeContext } from "../types/node.js";
 import type { ExecutionScope } from "./execution-scope.js";
 import type { MintingAuthority } from "../types/capability-broker.js";
-import { messageOf, asNodeFrameworkError, retriabilityOf, type FrameworkError } from "../types/errors.js";
+import { match } from "ts-pattern";
+import { messageOf, asNodeFrameworkError, type FrameworkError } from "../types/errors.js";
 import type { NodeId } from "../types/ids.js";
 import { nodeId } from "../types/ids.js";
 import { type Result, ok, err } from "../types/result.js";
@@ -33,7 +34,7 @@ import { emitRoutingDecisions } from "./route-emission.js";
 import { type FreshnessIndex } from "./freshness-check.js";
 import { emitFreshnessWitnessEvents } from "./freshness-emission.js";
 import type { Witness } from "../types/witness.js";
-import { safeErrorMessage } from "../types/safe-error.js";
+import { parkVerdict, type ParkOn } from "./park-verdict.js";
 
 /** Sentinel for wave-level invariant violations. */
 const WAVE_NODE_ID: NodeId = nodeId("__wave__");
@@ -59,88 +60,59 @@ const sizedOrUndefined = (
   outputs: ReadonlyMap<NodeId, unknown>,
 ): ReadonlyMap<NodeId, unknown> | undefined => (outputs.size > 0 ? outputs : undefined);
 
-/**
- * The caller's park predicate (AD-13), as the executor consults it: the erased
- * yes/no form of `DagRunOpts.parkOn` (a `ParkOn<P>` type guard). The re-check in
- * `run-dag-stateful.ts` at the outcome boundary is the sole point that narrows
- * `parked.error` to `P`; a guard that no longer holds there becomes
- * `unexpectedNonTerminal`. Nothing upstream may treat `parked.error` as `P`.
- */
-export type ParkPredicate = (error: FrameworkError) => boolean;
-
 interface WaveFailure {
   readonly nodeId: NodeId;
   readonly error: FrameworkError;
 }
 
-/** How the run's park predicate classified one failure of the wave. */
-type ParkClassification =
-  | { readonly kind: "parkable"; readonly failure: WaveFailure }
-  | { readonly kind: "hard"; readonly failure: WaveFailure };
-
 /**
- * Classify one failure. Total: the predicate is caller code, and a throw from
- * it is a defect in the caller's classification, so — like a throwing
- * `confidence.extract` in routing — it becomes a non-retriable `node-crash` at
- * the failed node (naming the guard's throw and the failure it was
- * classifying), never a rejection of `executeWave` and never a park. No
- * `node-error` is emitted: the node already reported its own failure, and the
- * contract is one `node-error` per failing node.
- */
-const classifyFailure = (failure: WaveFailure, parkOn: ParkPredicate | undefined): ParkClassification => {
-  const { nodeId, error } = failure;
-  if (parkOn === undefined || retriabilityOf(error) !== "non-retriable") return { kind: "hard", failure };
-  try {
-    return { kind: parkOn(error) ? "parkable" : "hard", failure };
-  } catch (thrown) {
-    const crash: FrameworkError = {
-      kind: "node-crash",
-      nodeId,
-      retriability: "non-retriable",
-      message: `parkOn threw while classifying the ${error.kind} failure of node '${nodeId}' ` +
-        `(${messageOf(error)}): ${safeErrorMessage(thrown)}`,
-    };
-    return { kind: "hard", failure: { nodeId, error: crash } };
-  }
-};
-
-/**
- * The first non-parkable failure in wave order, as `classifyFailure` makes it,
- * or `undefined` when every failure is parkable. Stops at the first hard
- * failure: the predicate is not consulted for the failures after it.
+ * The first non-parkable failure in wave order, or `undefined` when every
+ * failure is parkable. A failure the guard threw on is replaced by the guard's
+ * non-retriable `node-crash` at that node (`parkVerdict`) — like a throwing
+ * `confidence.extract` in routing — never a rejection of `executeWave` and
+ * never a park. No `node-error` is emitted for it: the node already reported
+ * its own failure, and the contract is one `node-error` per failing node.
+ * Stops at the first hard failure: the predicate is not consulted for the
+ * failures after it.
  */
 const firstHardFailure = (
   failures: readonly WaveFailure[],
-  parkOn: ParkPredicate | undefined,
+  parkOn: ParkOn<FrameworkError> | undefined,
 ): WaveFailure | undefined => {
   for (const failure of failures) {
-    const classified = classifyFailure(failure, parkOn);
-    if (classified.kind === "hard") return classified.failure;
+    const hard = match(parkVerdict(parkOn, failure.nodeId, failure.error))
+      .returnType<WaveFailure | undefined>()
+      .with({ kind: "parkable" }, () => undefined)
+      .with({ kind: "not-parkable" }, () => failure)
+      .with({ kind: "guard-threw" }, ({ crash }) => ({ nodeId: failure.nodeId, error: crash }))
+      .exhaustive();
+    if (hard !== undefined) return hard;
   }
   return undefined;
 };
 
 /**
- * THE one consultation of the run's park predicate (AD-13, ADR 0096).
+ * The wave's park decision (AD-13, ADR 0096), over `parkVerdict` — the one
+ * consultation of the run's park predicate, shared with the parked terminal.
  *
  * A failure is parkable only when it is non-retriable AND the predicate holds:
  * a retriable failure goes through the retry machinery and the predicate never
  * sees it. The wave parks only when EVERY failure is parkable, at the first in
  * wave order; otherwise it is `node-failed` with the first NON-parkable failure
  * in wave order, so `parked` never holds a hard failure a resume would retry.
- * A predicate that throws makes that failure hard (see `classifyFailure`).
+ * A predicate that throws makes that failure hard (see `firstHardFailure`).
  * Without a predicate nothing is parkable and the first failure is primary,
  * exactly as before the seam. Every other failure is co-failed, in wave order.
  */
 const waveFailureEvent = (
   failures: readonly [WaveFailure, ...WaveFailure[]],
   partialOutputs: ReadonlyMap<NodeId, unknown>,
-  parkOn: ParkPredicate | undefined,
+  parkOn: ParkOn<FrameworkError> | undefined,
 ): DagEvent => {
   const hard = firstHardFailure(failures, parkOn);
   const primary = hard ?? failures[0];
   // A wave names each node once, so the node id identifies the primary even
-  // when `classifyFailure` replaced its error.
+  // when `firstHardFailure` replaced its error.
   const coFailedNodeIds = failures.map((failure) => failure.nodeId).filter((id) => id !== primary.nodeId);
   const failed = {
     nodeId: primary.nodeId,
@@ -165,8 +137,13 @@ export interface WaveConfig {
   readonly freshnessIndex: FreshnessIndex;
   /** Per-invocation minting authority (broker + origin) — resolves each node's `requires` at dispatch. */
   readonly minting?: MintingAuthority;
-  /** The run's park predicate (AD-13); absent ⇒ nothing parks. */
-  readonly parkOn?: ParkPredicate;
+  /**
+   * The run's park predicate (AD-13), in its `FrameworkError` form: the wave
+   * needs only the verdict, and the parked terminal re-narrows the persisted
+   * error to the caller's `P` through the same `parkVerdict`. Absent ⇒ nothing
+   * parks.
+   */
+  readonly parkOn?: ParkOn<FrameworkError>;
 }
 
 import { nodeErrorEmitter, type PostWaveContext } from "./post-wave-context.js";
@@ -417,7 +394,7 @@ const postWaveEvent = async (
   postWaveCtx: WitnessingPostWaveContext,
   newOutputs: Map<NodeId, unknown>,
 ): Promise<DagEvent> => {
-  const { machineCtx, waveNodeIds, witnessAccumulator: priorWitnesses } = postWaveCtx;
+  const { machineCtx, waveNodeIds, witnessAccumulator } = postWaveCtx;
   // A node is owed NO witness emission only when this executor has proof that
   // its bookkeeping completed. A node-output checkpoint proves only that the
   // node result was persisted: `runNodeShared` writes it BEFORE this post-wave
@@ -445,20 +422,25 @@ const postWaveEvent = async (
       // re-execute them. Freshness bookkeeping is what the retry re-attempts,
       // and the durable completion set tells it which nodes still owe it.
       partialOutputs: sizedOrUndefined(carriedOutputs(newOutputs, machineCtx.outputs)),
-      priorWitnesses,
+      priorWitnesses: witnessAccumulator,
       freshnessCompletedNodeIds,
     };
   }
-  return routedEvent(waveIndex, postWaveCtx, newOutputs, { priorWitnesses, freshnessCompletedNodeIds });
+  return routedEvent(waveIndex, postWaveCtx, newOutputs, freshnessCompletedNodeIds);
 };
 
-/** Routing decisions for a freshness-complete wave, then `wave-done`. */
+/**
+ * Routing decisions for a freshness-complete wave, then `wave-done`. The event
+ * carries `postWaveCtx.witnessAccumulator` as its witnesses, read from the
+ * context rather than passed beside it.
+ */
 const routedEvent = (
   waveIndex: number,
-  postWaveCtx: PostWaveContext,
+  postWaveCtx: WitnessingPostWaveContext,
   newOutputs: Map<NodeId, unknown>,
-  carried: Readonly<{ priorWitnesses: Map<string, Witness>; freshnessCompletedNodeIds: Set<NodeId> }>,
+  freshnessCompletedNodeIds: Set<NodeId>,
 ): DagEvent => {
+  const carried = { priorWitnesses: postWaveCtx.witnessAccumulator, freshnessCompletedNodeIds };
   const routing = emitRoutingDecisions(
     postWaveCtx, newOutputs,
   );

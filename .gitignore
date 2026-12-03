@@ -1,5 +1,7 @@
 .memory/
 .claude/cortex-memory.local.md
+# Nested copies too: a slash-bearing pattern is anchored to the repo root.
+**/.claude/cortex-memory.local.md
 
 node_modules/
 dist/

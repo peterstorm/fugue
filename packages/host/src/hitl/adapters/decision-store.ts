@@ -38,7 +38,7 @@ import type { DecisionStorePort, PendingReview } from "../ports.js";
 import type { HitlDecision, ResolvePendingResult } from "../types.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 import { serializeLossless } from "./lossless-json.js";
-import { DecidedAtMsSchema, approvalChannelShapes, brandedId } from "./run-store.js";
+import { DecidedAtMsSchema, approvalChannelShapes, brandedId } from "./persisted-approval.js";
 
 const PersistedNodeIdSchema: z.ZodType<NodeId> = brandedId(tryNodeId);
 

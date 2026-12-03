@@ -12,11 +12,21 @@ import {
   redisOperationFailure,
   redisUrlRedactions,
 } from "../entrypoint-wiring.js";
-import { createFetchNode, DAG_INPUT, defineDagFromArray, ok } from "@fuguejs/framework";
-import type { DagId, LlmClient } from "@fuguejs/framework";
+import { createFetchNode, DAG_INPUT, dagId, defineDagFromArray, gitSha, nodeId, ok, tokensOnly } from "@fuguejs/framework";
+import type { CapabilityBroker, DagId, LlmClient, ScopedCapabilityHandle } from "@fuguejs/framework";
 import { z } from "zod";
+import { createDagExecutor, createRunContextFactory } from "../adapters/run-composition.js";
+import { canonicalTeam } from "../domain/auth.js";
+import { initCircuit } from "../domain/circuit-breaker.js";
+import { initConcurrency } from "../domain/concurrency.js";
+import type { RegisteredDag } from "../domain/registry.js";
 import { createHost, type HostInstance } from "../host.js";
+import type { RunDagDeps } from "../http/handlers/run-dag.js";
 import type { BulkLoadResult, LoadResult, ModuleLoaderPort } from "../ports.js";
+import { agentOf, DARK_ENTRA_LEG, NO_APP_ACCESS } from "./fixtures/delegation-fixtures.js";
+import { catalogOf } from "./fixtures/identity-deployment-env.js";
+import { admittedOf, handlesThrough, lifecycleFake } from "./fixtures/run-authority-fakes.js";
+import { readyHostState, requestRun, runRouteApp } from "./fixtures/run-route.js";
 import {
   fakeGit,
   fakeInfra,
@@ -26,6 +36,15 @@ import {
   mkTenant,
   testLogger,
 } from "./fixtures/host-boot-fakes.js";
+
+/** The broker-minted LLM capability of the spend-meter rows: no base context holds it, the broker mints it per node. */
+const METERED_LLM = "meteredBrokerLlm";
+
+declare module "@fuguejs/framework" {
+  interface CapabilityRegistry {
+    readonly meteredBrokerLlm: LlmClient;
+  }
+}
 
 /** A promise plus its resolver — parks a node so a request stays in flight. */
 const deferred = <T>() => {
@@ -432,5 +451,96 @@ describe("createHost broker-LLM composition", () => {
     host = booted.value;
 
     expect(logger.logs.some((entry) => entry.msg.includes("HITL"))).toBe(false);
+  });
+});
+
+describe("the sync route meters a broker-minted LLM against the run's spend budget", () => {
+  /**
+   * One sync run of a DAG whose one node calls a broker-minted LLM twice, over
+   * host.ts's own sync wiring: createRunContextFactory builds the run's
+   * context and spend meter over the shared infra (an in-memory spend ledger),
+   * and createDagExecutor mints each node's declared LLM through the owner's
+   * handle, metered by that context's meterMintedLlm. The run is the agent's
+   * own on a brokering host, so the owner's sync bracket hands the body the
+   * handle over the broker.
+   */
+  const meteredRun = async (calls: number) => {
+    let providerCalls = 0;
+    const provider: LlmClient = {
+      sendStructured: async (req) => {
+        providerCalls += 1;
+        return ok({ output: req.schema.parse({}), rawText: "{}", ...tokensOnly(1, 0) });
+      },
+      sendWithTools: async (req) => {
+        providerCalls += 1;
+        return ok({ output: req.schema.parse({}), rawText: "{}", ...tokensOnly(1, 0) });
+      },
+    };
+    const minted: ScopedCapabilityHandle = {
+      [METERED_LLM]: { clientKind: "llm", client: provider, pricingModel: { kind: "request" }, runScopedOperations: {} },
+    };
+    const broker: CapabilityBroker = {
+      provides: (capability) => capability === METERED_LLM,
+      mintFor: async (_inv, requires) => ok(requires.includes(METERED_LLM) ? minted : {}),
+    };
+    const twice = createFetchNode({
+      id: "call-broker",
+      inputSchema: z.object({ query: z.string() }),
+      outputSchema: z.object({ done: z.boolean() }),
+      requires: [METERED_LLM] as const,
+      fetch: async (_input, ctx) => {
+        const request = { system: "s", user: "u", model: "gpt-4o", schema: z.object({}), nodeId: nodeId("call-broker") };
+        const first = await ctx[METERED_LLM].sendStructured(request);
+        if (!first.ok) return first;
+        const second = await ctx[METERED_LLM].sendStructured(request);
+        return second.ok ? ok({ done: true }) : second;
+      },
+    });
+    const dag = defineDagFromArray({ id: "metered-dag", nodes: [twice], edges: [{ from: DAG_INPUT, to: "call-broker" }], outputNodeId: "call-broker" });
+    const registered: RegisteredDag = {
+      id: dagId("metered-dag"),
+      team: canonicalTeam("eng"),
+      route: "/dags/metered-dag/run",
+      dag,
+      inputSchema: z.object({ query: z.string() }),
+      config: { timeout: 5_000, maxConcurrency: 2, cacheTtlMs: 60_000, checkpointTtlMs: 60_000, llmBudget: { calls } },
+      meta: { description: "metered", version: "1.0.0" },
+      loadedAt: Date.now(),
+      sha: gitSha("c".repeat(40)),
+      status: { kind: "healthy" },
+      prompts: new Map(),
+      modulePath: "/tmp/dags/eng/metered-dag/dag.ts",
+    };
+    const config = makeConfig();
+    let concurrency = initConcurrency(50, 10);
+    const deps: RunDagDeps = {
+      admitRunAuthority: async (_identity, admittedDag, _header, id) =>
+        ok(admittedOf(admittedDag, id, { kind: "agent", agentClientId: agentOf("fugue-agent-metered"), access: NO_APP_ACCESS })),
+      runAuthority: lifecycleFake({
+        brokering: { kind: "brokered", catalog: catalogOf({}), entra: DARK_ENTRA_LEG },
+        capabilityAuthority: handlesThrough(broker),
+      }),
+      createContext: createRunContextFactory(fakeInfra(fakeRedis().redis), mkTenant("acme")),
+      executeDag: createDagExecutor(config),
+      getConcurrency: () => concurrency,
+      setConcurrency: (next) => { concurrency = next; },
+      circuit: { get: () => initCircuit(Date.now()), set: () => {} },
+      circuitConfig: { threshold: 5, windowMs: 60_000 },
+      clock: Date.now,
+    };
+    const res = await requestRun(runRouteApp(deps, readyHostState([registered])), "metered-dag", { query: "go" });
+    return { status: res.status, body: await res.json(), providerCalls: () => providerCalls };
+  };
+
+  it("a call budget of one refuses the node's second minted call 429, the provider called once", async () => {
+    const run = await meteredRun(1);
+    expect(run.status).toBe(429);
+    expect(run.providerCalls()).toBe(1);
+  });
+
+  it("a call budget of two lets both minted calls through: 200, the provider called twice", async () => {
+    const run = await meteredRun(2);
+    expect(run.status).toBe(200);
+    expect(run.providerCalls()).toBe(2);
   });
 });

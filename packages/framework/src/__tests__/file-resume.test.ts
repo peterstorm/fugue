@@ -2038,7 +2038,7 @@ describe("resumeFileJob — transition ordinal", () => {
     expect<number>(resumed.value.transitions).toBe(2);
 
     // Slice 2 continues over a job seeded with the resumed checkpoint.
-    const jobB = createFileJob<S, C>({ directory: dir, initial: resumed.value });
+    const jobB = createFileJob<S, C>({ directory: dir, initial: { resumed: resumed.value } });
     const result = await runStateMachine(jobB, pokeMachine, pokeExecutor, pokeOpts());
 
     const events = readFileEvents(dir);

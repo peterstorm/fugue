@@ -2,11 +2,11 @@
 // MUST NOT import bullmq, ioredis, or queue-bullmq/** (enforced by check-imports.ts)
 
 import type { JobLike, RecordedEvent } from "../state-machine/types.js";
+import type { JobSeed } from "../state-machine/job-seed.js";
 import {
   createInMemoryJob,
   type InMemoryJob,
   type InMemoryJobOptions,
-  type InMemoryJobSeed,
 } from "./in-memory-job.js";
 import { fwLogger, logFrameworkWithoutThrowing } from "../logger.js";
 import type {
@@ -55,7 +55,7 @@ type ExhaustedHandler = (
  * import from `state-machine/`.
  */
 export function adaptInMemoryJob<S, C>(
-  initial: InMemoryJobSeed<S, C>,
+  initial: JobSeed<S, C>,
   opts?: InMemoryJobOptions,
 ): JobLike<S, unknown, C> & { readonly events: readonly RecordedEvent<unknown>[] } {
   return createInMemoryJob(initial, opts);

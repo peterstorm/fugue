@@ -70,9 +70,8 @@ import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../hitl
 import { createDeliveredDecisions, makeRunStoreJobLike } from "../hitl/run-store-job.js";
 import { tryRunTimestampMs } from "../hitl/types.js";
 import type { RunExecutionRequest } from "../hitl/ports.js";
-import { fakeRedis } from "./fixtures/host-boot-fakes.js";
+import { fakeRedis, makeConfig } from "./fixtures/host-boot-fakes.js";
 import { mappedHostInfra, registeredMapDag } from "./fixtures/mapped-host.js";
-import { parseHostConfig } from "../domain/config.js";
 import { tenantId } from "../domain/tenant.js";
 import { markTeam } from "../domain/auth.js";
 import type { EstablishmentFault } from "../domain/capability-authority-contract.js";
@@ -233,6 +232,13 @@ const recordedBound = (kind: Exclude<RunKind, "user-delegated">, id: string): Bo
   return boundAuthorityOf({ runId: runId(id), authority: plan });
 };
 
+/** Record the party's delegated run under `id` through establishForRecord: the bound its persist was handed. */
+const recordedDelegatedBound = async (lifecycle: ReturnType<typeof ownerWith>["lifecycle"], id: string): Promise<BoundAuthority> => {
+  const recorded = await lifecycle.establishForRecord(admittedRun("user-delegated", id), WINDOW, async (bound) => ok(bound));
+  if (!recorded.ok) throw new Error(`not recorded: ${JSON.stringify(recorded.error)}`);
+  return recorded.value;
+};
+
 /** The body's run must hold exactly the bracket's handle, and mint only through it. */
 const expectMintsThrough = (run: AuthorizedRun, handles: readonly Handle[], authority: RunAuthority): void => {
   const [handle] = handles;
@@ -342,13 +348,7 @@ describe("INV-6 owner rows: one handle per brokered HITL slice", () => {
 
   test("a delegated record's slice builds one handle over the recorded user-delegated bound", async () => {
     const { lifecycle, handles } = ownerWith();
-    const recorded: BoundAuthority[] = [];
-    await lifecycle.establishForRecord(admittedRun("user-delegated", "slice-delegated"), WINDOW, async (bound) => {
-      recorded.push(bound);
-      return ok(undefined);
-    });
-    const [bound] = recorded;
-    if (bound === undefined) throw new Error("not recorded");
+    const bound = await recordedDelegatedBound(lifecycle, "slice-delegated");
 
     expect(handles).toEqual([]);
     await lifecycle.withRecordedAuthority(bound, ALL, async (run) => expectMintsThrough(run, handles, bound.authority));
@@ -369,13 +369,7 @@ describe("INV-6 owner rows: one handle per brokered HITL slice", () => {
 
   test("a mode drift in the boot catalog refuses a delegated slice before any handle", async () => {
     const { lifecycle, handles } = ownerWith({ brokering: brokeringOf(parsedCatalog("app")) });
-    const recorded: BoundAuthority[] = [];
-    await lifecycle.establishForRecord(admittedRun("user-delegated", "drift-delegated"), WINDOW, async (bound) => {
-      recorded.push(bound);
-      return ok(undefined);
-    });
-    const [bound] = recorded;
-    if (bound === undefined) throw new Error("not recorded");
+    const bound = await recordedDelegatedBound(lifecycle, "drift-delegated");
     const result = await lifecycle.withRecordedAuthority(bound, [ACCOUNTS], async () => "never");
 
     expect(result.ok).toBe(false);
@@ -390,13 +384,8 @@ describe("INV-6 owner rows: no handle outside a bracket", () => {
     const recorded = ownerWith();
     expect(await recorded.lifecycle.establishForRecord(admittedRun("agent", "record-ok"), WINDOW, async () => ok("written"))).toEqual(ok("written"));
 
-    const delegated: BoundAuthority[] = [];
-    await recorded.lifecycle.establishForRecord(admittedRun("user-delegated", "record-delegated"), WINDOW, async (bound) => {
-      delegated.push(bound);
-      return ok(undefined);
-    });
-    const [bound] = delegated;
-    if (bound === undefined || bound.authority.kind !== "user-delegated") throw new Error("not recorded");
+    const bound = await recordedDelegatedBound(recorded.lifecycle, "record-delegated");
+    if (bound.authority.kind !== "user-delegated") throw new Error("not a delegated record");
     const reauthorized = await recorded.lifecycle.reauthorize(boundAuthorityOf({ runId: bound.runId, authority: bound.authority }), DELEGATED_PLAN.grant);
     expect(reauthorized.ok ? reauthorized.value.bound.runId : reauthorized).toBe(bound.runId);
 
@@ -439,16 +428,7 @@ describe("INV-6 owner rows: no handle outside a bracket", () => {
 
 // ── Sibling row: run-composition.ts's createDagExecutor ──────────────────────
 
-const HOST_CONFIG = (() => {
-  const parsed = parseHostConfig({
-    DAGS_REPO_URL: "https://github.com/org/dags.git",
-    REDIS_URL: "redis://localhost:6379",
-    ADMIN_TOKEN: "test-admin-token-long-enough",
-    ANTHROPIC_API_KEY: "sk-ant-test-key",
-  });
-  if (!parsed.ok) throw new Error("host config");
-  return parsed.value;
-})();
+const HOST_CONFIG = makeConfig();
 
 const ROUTED_TENANT = (() => {
   const parsed = tenantId("handles");

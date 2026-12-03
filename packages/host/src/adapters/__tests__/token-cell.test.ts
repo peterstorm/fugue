@@ -10,6 +10,7 @@ import * as fc from "fast-check";
 import { ok, err, type Result } from "@fuguejs/framework";
 import { createTokenCell, type FreshToken } from "../token-cell.js";
 import { cacheKeyFor } from "../../domain/__tests__/fixtures.js";
+import { epochMsOf } from "../../domain/duration.js";
 
 type Failure = { readonly kind: "failed"; readonly why: string };
 
@@ -19,7 +20,7 @@ const fresh = (token: string, expiresInSec = 3600): Result<FreshToken<string>, F
   ok({ token, expiresInSec, witness: `minted:${token}` });
 
 const cellAt = (clock: { now: number }) =>
-  createTokenCell<string, Failure>({ now: () => clock.now, onThrow: thrownFailure });
+  createTokenCell<string, Failure>({ now: () => epochMsOf(clock.now), onThrow: thrownFailure });
 
 /** A gate an acquisition awaits, so concurrent obtains are all registered before it settles. */
 const gated = (): { readonly gate: Promise<void>; readonly release: () => void } => {
@@ -131,7 +132,7 @@ describe("TokenCell.obtain — total over a throwing clock (never throws, never 
     let breakAtStore = false;
     const cell = createTokenCell<string, Failure>({
       now: () => {
-        if (!breakAtStore) return 0;
+        if (!breakAtStore) return epochMsOf(0);
         breakAtStore = false;
         throw new Error("clock failed at store");
       },
@@ -165,7 +166,7 @@ describe("TokenCell.obtain — total over a throwing clock (never throws, never 
     const cell = createTokenCell<string, Failure>({
       now: () => {
         if (clockBroken) throw new Error("clock failed at lookup");
-        return 0;
+        return epochMsOf(0);
       },
       onThrow: thrownFailure,
     });

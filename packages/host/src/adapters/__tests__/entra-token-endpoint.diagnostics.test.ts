@@ -14,12 +14,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { redactSecret } from "../../domain/redacted-secret.js";
-import type {
-  EntraClientId,
-  EntraTenantId,
-  TokenEndpointTransport,
-  VerifiedDelegationGrant,
-} from "../../domain/run-authority-contract.js";
+import type { EntraClientId, EntraTenantId, TokenEndpointTransport } from "../../domain/run-authority-contract.js";
 import type { LogPort } from "../../ports.js";
 import {
   requestClientCredentials,
@@ -28,7 +23,9 @@ import {
   type EntraClient,
   type EntraTokenEndpoint,
 } from "../entra-token-endpoint.js";
+import { grantCarrying } from "./fixtures/delegation-deployment.js";
 import { collectLogs } from "./fixtures/log-capture.js";
+import { liveSignal } from "./fixtures/scripted-transport.js";
 import { GRAPH, REALM_ASSERTION } from "./fixtures/token-request.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
@@ -39,13 +36,11 @@ const AGENT_IDENTITY = "1a2b3c4d-0000-4000-8000-000000000002" as EntraClientId;
 
 const CLIENT: EntraClient = { tenant: TENANT, clientId: AGENT_IDENTITY, assertion: { kind: "realm-assertion", assertion: REALM_ASSERTION } };
 
-// admitDelegatedPresentation is the only builder of a VerifiedDelegationGrant; this module reads only its token.
-const USER = { token: redactSecret("user-token-sentinel"), claims: {} } as unknown as VerifiedDelegationGrant;
+// A grant built by both admission passes (fixtures/delegation-deployment.ts); this module reads only its token.
+const USER = grantCarrying("user-token-sentinel");
 
 const BODY_SENTINEL = "body-sentinel-4c1d";
 const MESSAGE_SENTINEL = "message-sentinel-77e0";
-
-const signal = (): AbortSignal => new AbortController().signal;
 
 const answering = (answer: () => Promise<{ readonly status: number; readonly json: Record<string, unknown> }>): TokenEndpointTransport => ({
   post: answer,
@@ -53,9 +48,9 @@ const answering = (answer: () => Promise<{ readonly status: number; readonly jso
 
 const GRANTS = {
   client_credentials: (endpoint: EntraTokenEndpoint) =>
-    requestClientCredentials(endpoint, { kind: "resource", client: CLIENT, resource: GRAPH }, signal()),
-  "on-behalf-of": (endpoint: EntraTokenEndpoint) => requestOnBehalfOf(endpoint, CLIENT, USER, GRAPH, signal()),
-  refresh: (endpoint: EntraTokenEndpoint) => requestRefresh(endpoint, CLIENT, redactSecret("refresh-sentinel"), GRAPH, signal()),
+    requestClientCredentials(endpoint, { kind: "resource", client: CLIENT, resource: GRAPH }, liveSignal()),
+  "on-behalf-of": (endpoint: EntraTokenEndpoint) => requestOnBehalfOf(endpoint, CLIENT, USER, GRAPH, liveSignal()),
+  refresh: (endpoint: EntraTokenEndpoint) => requestRefresh(endpoint, CLIENT, redactSecret("refresh-sentinel"), GRAPH, liveSignal()),
 } as const;
 const GRANT_NAMES = ["client_credentials", "on-behalf-of", "refresh"] as const;
 

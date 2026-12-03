@@ -68,7 +68,7 @@ import type {
 import { classifyTokenEndpointError } from "../domain/token-endpoint-error.js";
 import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
 import type { LogPort } from "../ports.js";
-import { askTokenEndpoint, thrownNameOf, type TokenEndpointAnswer, type Unanswered } from "./token-endpoint-call.js";
+import { askTokenEndpoint, type Unanswered } from "./token-endpoint-call.js";
 
 // ── Requests ─────────────────────────────────────────────────────────────────
 
@@ -194,7 +194,7 @@ const TRANSPORT_FAILED = "entra-token-transport-failed";
  */
 const unansweredFailureOf = (logger: LogPort, grant: TokenEndpointGrant, unanswered: Unanswered): TokenEndpointFailure => {
   if (unanswered.kind === "timeout") return TIMEOUT;
-  logWithoutThrowing(logger, "warn", TRANSPORT_FAILED, { grant, cause: thrownNameOf(unanswered.thrown) });
+  logWithoutThrowing(logger, "warn", TRANSPORT_FAILED, { grant, cause: unanswered.cause });
   return NETWORK;
 };
 
@@ -238,8 +238,6 @@ const establishmentOf = (body: unknown): Result<DelegationEstablished, Delegated
   return refresh.success ? ok({ access, refresh: redactSecret(refresh.data.refresh_token) }) : err(OFFLINE_ACCESS_REJECTED);
 };
 
-const asAnswered = (answer: TokenEndpointAnswer): TokenEndpointAnswer => answer;
-
 /**
  * POST one form to the tenant's endpoint (token-endpoint-call.ts: the signal
  * bound and the timeout/network classification the realm hop shares) and read
@@ -257,7 +255,7 @@ const request = async <T>(
 ): Promise<Result<T, RequestFailure>> => {
   const url = tokenEndpointOf(tenant);
   if (url === undefined) return err({ kind: "tenant-rejected" });
-  const answer = await askTokenEndpoint(http, url, encoded(form), signal, asAnswered);
+  const answer = await askTokenEndpoint(http, url, encoded(form), signal, (answered) => answered);
   if (!answer.ok) return err(unansweredFailureOf(logger, grant, answer.error));
   const { status } = answer.value;
   const body: unknown = answer.value.json;

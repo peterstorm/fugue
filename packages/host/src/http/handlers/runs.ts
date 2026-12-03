@@ -35,7 +35,7 @@ import { canAccessDag } from "../../domain/auth.js";
 import type { AuthIdentity } from "../../domain/auth.js";
 import { errorResponse, successResponse } from "../response.js";
 import type { HostError } from "../../domain/host-error.js";
-import { discloseHostError, httpStatusFor, formatHostError } from "../../domain/host-error.js";
+import { discloseHostError } from "../../domain/host-error.js";
 import type { ReauthorizationView } from "../../domain/delegated-custody-contract.js";
 import type { ApprovalAnswer, HitlRunService } from "../../hitl/service.js";
 import type { RunView } from "../../hitl/types.js";
@@ -141,8 +141,22 @@ const loadRunCaller = (c: Context<HostEnv>): Loaded<RunCaller> => {
   return { ok: true, value: { runId: parsed.value, identity: authed.identity } };
 };
 
-const hostErrorResponse = (c: Context<HostEnv>, error: HostError, runId: RunId): Response =>
-  errorResponse(c, httpStatusFor(error), error.kind, formatHostError(error), { runId });
+/**
+ * THE one rendering of a service error on these routes, through
+ * `discloseHostError`: a server fault (a store outage, an internal invariant
+ * breach) answers its status with the generic message, never its internal
+ * text (the service logged it); a caller-facing error keeps its curated
+ * message. A refused re-authorization is `run-authority-refused` at its
+ * refusal's status with `details: {refusal}` (CT-1's refusal table; a refusal
+ * names no claim value).
+ */
+const hostErrorResponse = (c: Context<HostEnv>, error: HostError, runId: RunId): Response => {
+  const { status, message } = discloseHostError(error);
+  return errorResponse(c, status, error.kind, message, {
+    runId,
+    ...(error.kind === "run-authority-refused" ? { details: { refusal: error.refusal } } : {}),
+  });
+};
 
 export const createGetRunHandler = (deps: RunsHandlerDeps) =>
   async (c: Context<HostEnv>): Promise<Response> => {
@@ -261,27 +275,12 @@ export const createApproveRunHandler = (deps: RunsHandlerDeps) =>
 // ── Re-authorization (AD-13) ─────────────────────────────────────────────────
 
 /**
- * A re-authorization the service did not accept: a refused presentation is
- * `run-authority-refused` at its refusal's status with `details: {refusal}`
- * (CT-1's refusal table; a refusal names no claim value); every other error
- * through `discloseHostError`, so a server fault's internal text is not
- * disclosed (the service logged it).
- */
-const reauthorizationErrorResponse = (c: Context<HostEnv>, runId: RunId, error: HostError): Response => {
-  const { status, message } = discloseHostError(error);
-  return errorResponse(c, status, error.kind, message, {
-    runId,
-    ...(error.kind === "run-authority-refused" ? { details: { refusal: error.refusal } } : {}),
-  });
-};
-
-/**
  * POST /runs/:runId/delegation: the initiator's re-authorization of a run
  * parked awaiting it (AD-13, FR-027). The caller's identity and the
  * X-Fugue-Delegated-Authorization header (parsed here, verified by the
  * service) go to the service, which audits the call and answers it: 202
  * `{ok: true}` once the run is re-authorized and woken; a refusal per
- * `reauthorizationErrorResponse`; 409 `run-not-awaiting-reauthorization` for
+ * `hostErrorResponse`; 409 `run-not-awaiting-reauthorization` for
  * a run that is unknown, not awaiting, or re-authorized by another
  * presentation first. Only the run's recorded initiator can be accepted, so
  * no owner-team check precedes the service's.
@@ -297,5 +296,5 @@ export const createReauthorizeRunHandler = (deps: RunsHandlerDeps) =>
     const reauthorized = await hitl.reauthorizeRun(runId, { identity, header });
     return reauthorized.ok
       ? c.json({ ok: true as const, data: { runId, status: "reauthorized" }, runId }, 202)
-      : reauthorizationErrorResponse(c, runId, reauthorized.error);
+      : hostErrorResponse(c, reauthorized.error, runId);
   };

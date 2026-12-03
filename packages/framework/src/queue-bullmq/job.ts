@@ -89,6 +89,11 @@ const appendEventShaByClient = new WeakMap<object, string>();
  * produced a `{ state, context }` envelope; a corrupted or schema-drifted
  * payload surfaces only when the consumer misinterprets it. Supplying a
  * validator surfaces drift at the read boundary as `checkpoint-corrupt`.
+ *
+ * The kernel-owned `transitions` field is always parsed by the adapter itself,
+ * with or without a validator (absent = genesis, present but invalid = a
+ * thrown `corrupt job data` error). A validator decodes state and context
+ * only: a `transitions` field in its result is ignored in favour of the parsed one.
  */
 export type AdaptBullMQJobOpts = EventLogOpts & {
   readonly validateData?: (
@@ -135,10 +140,14 @@ const appendScriptArgv = (input: AppendScriptInput): string[] => [
   // The per-job lock serializes appends to this job's stream, so there is
   // no concurrent interleaving to scan deeper for. Keys carry the run's
   // durable transition ordinal, so distinct committed transitions never share
-  // a key; the only repeat is a transition re-derived after a crash between
-  // `appendEvent` and `updateData`, and it repeats the newest entry. The
-  // in-memory job (queue/in-memory-job.ts) keeps a Set of every key it has
-  // seen; with ordinal keys both adapters drop exactly the same appends.
+  // a key; a deterministic transition re-derived after a crash between
+  // `appendEvent` and `updateData` repeats the newest entry, and is dropped
+  // here exactly as the in-memory job's Set of every seen key
+  // (queue/in-memory-job.ts) drops it. The two differ only for a
+  // non-deterministic executor that re-derives a DIFFERENT event at the same
+  // ordinal across two crashes (A, then B, then A again): the Set drops the
+  // second A, while this check (newest entry B) appends it, so the stream
+  // holds one more entry than the in-memory log.
   "1",
 ];
 
@@ -204,6 +213,21 @@ export function adaptBullMQJob<S, C>(
   const now = opts?.now ?? Date.now;
   const validateData = opts?.validateData;
 
+  /** The validator's decoded `{ state, context }`; a refusal throws, naming the job. */
+  const validatedPayloadOf = (
+    validate: NonNullable<AdaptBullMQJobOpts["validateData"]>,
+    raw: unknown,
+  ): { state: unknown; context: unknown } => {
+    const result = validate(raw);
+    if (!result.ok) {
+      throw new Error(
+        `[adaptBullMQJob] data validation failed for queue "${queueName}" job "${bullJob.id}": ${result.error.kind === "checkpoint-corrupt" ? result.error.message : String(result.error)}`,
+        { cause: result.error },
+      );
+    }
+    return result.value;
+  };
+
   return {
     get data(): KernelCheckpoint<S, C> {
       // BullMQ stores the value enqueued/written via updateData. We tag Map/Set
@@ -225,19 +249,13 @@ export function adaptBullMQJob<S, C>(
           `[adaptBullMQJob] corrupt job data for queue "${queueName}" job "${bullJob.id}": ${transitions.error}`,
         );
       }
-      if (validateData) {
-        const result = validateData(raw);
-        if (!result.ok) {
-          throw new Error(
-            `[adaptBullMQJob] data validation failed for queue "${queueName}" job "${bullJob.id}": ${result.error.kind === "checkpoint-corrupt" ? result.error.message : String(result.error)}`,
-            { cause: result.error },
-          );
-        }
-        const validated = result.value as { state: S; context: C };
-        return { state: validated.state, context: validated.context, transitions: transitions.value };
-      }
-      const envelope = raw as { state: S; context: C };
-      return { state: envelope.state, context: envelope.context, transitions: transitions.value };
+      // Validation only changes where state and context come from; the
+      // ordinal is the one parsed above either way.
+      const { state, context } = (validateData === undefined ? raw : validatedPayloadOf(validateData, raw)) as {
+        state: S;
+        context: C;
+      };
+      return { state, context, transitions: transitions.value };
     },
 
     async updateData(d: KernelCheckpoint<S, C>): Promise<void> {

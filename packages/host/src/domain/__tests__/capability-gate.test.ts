@@ -14,26 +14,20 @@ import * as fc from "fast-check";
 import { audienceOfResource, gateAdmitted } from "../capability-gate.js";
 import { CAPABILITY_CATALOG, admittedCapabilityOf } from "../capability-catalog.js";
 import { parsedCatalog } from "./fixtures.js";
-import type {
-  AdmittedCapability,
-  CapabilityCatalog,
-  CapabilityResource,
-  CapabilityScope,
-} from "../run-authority-contract.js";
+import { admitted } from "./fixtures/capabilities.js";
+import type { AdmittedCapability, CapabilityResource } from "../run-authority-contract.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
 const CODE_CATALOG = parsedCatalog(CAPABILITY_CATALOG);
 const DYN_HOST = "org.crm4.dynamics.com";
 
-const scopeIn = (catalog: CapabilityCatalog, name: string): CapabilityScope => {
-  const scope = catalog.get(name);
-  if (scope === undefined) throw new Error(`fixture: ${name} is not in the catalog`);
-  return scope;
+/** `name` admitted as the code catalog states it; a name outside the code catalog is a fixture defect. */
+const admittedFromCode = (name: string): AdmittedCapability => {
+  const scope = CODE_CATALOG.get(name);
+  if (scope === undefined) throw new Error(`fixture: ${name} is not in the code catalog`);
+  return admittedCapabilityOf(scope);
 };
-
-const admitted = (name: string, catalog: CapabilityCatalog = CODE_CATALOG): AdmittedCapability =>
-  admittedCapabilityOf(scopeIn(catalog, name));
 
 /** The audience a resource's credential is narrowed to, written out independently of the gate. */
 const expectedAudience = (resource: CapabilityResource, host: string | undefined): string | undefined =>
@@ -59,7 +53,7 @@ const orgHostArb = fc.option(fc.domain(), { nil: undefined });
 
 const admittedArb: fc.Arbitrary<AdmittedCapability> = fc
   .tuple(fc.constantFrom(...KEY_POOL), fc.constantFrom<CapabilityResource>("graph", "dynamics"))
-  .map(([name, resource]) => admitted(name, parsedCatalog({ [name]: { authority: "app", resource } })));
+  .map(([name, resource]) => admitted(name, "app", resource));
 
 // ── gateAdmitted ─────────────────────────────────────────────────────────────
 
@@ -116,7 +110,7 @@ describe("gateAdmitted — properties", () => {
 
 describe("gateAdmitted — examples", () => {
   it("refuses an unassigned capability scope-not-assigned, even with every audience available", () => {
-    const capability = admitted("msgraph:mail.send");
+    const capability = admittedFromCode("msgraph:mail.send");
     expect(gateAdmitted(capability, new Set(["msgraph:sites.read"]), DYN_HOST)).toEqual({
       kind: "refused",
       capability,
@@ -125,7 +119,7 @@ describe("gateAdmitted — examples", () => {
   });
 
   it("refuses an assigned dynamics capability with no org host dynamics-org-host-unset (FR-042)", () => {
-    const capability = admitted("dynamics:read");
+    const capability = admittedFromCode("dynamics:read");
     expect(gateAdmitted(capability, new Set(["dynamics:read"]), undefined)).toEqual({
       kind: "refused",
       capability,
@@ -134,12 +128,12 @@ describe("gateAdmitted — examples", () => {
   });
 
   it("an unassigned dynamics capability with no org host reports scope-not-assigned: the assignment check comes first", () => {
-    const decision = gateAdmitted(admitted("dynamics:read"), new Set<string>(), undefined);
+    const decision = gateAdmitted(admittedFromCode("dynamics:read"), new Set<string>(), undefined);
     expect(decision.kind === "refused" && decision.reason).toBe("scope-not-assigned");
   });
 
   it("gates an assigned graph capability to Microsoft Graph", () => {
-    const capability = admitted("msgraph:sites.read");
+    const capability = admittedFromCode("msgraph:sites.read");
     expect<unknown>(gateAdmitted(capability, new Set(["msgraph:sites.read"]), undefined)).toEqual({
       kind: "gated",
       gated: { capability, audience: "https://graph.microsoft.com" },
@@ -147,7 +141,7 @@ describe("gateAdmitted — examples", () => {
   });
 
   it("gates an assigned dynamics capability to the configured Dataverse host", () => {
-    const capability = admitted("dynamics:read");
+    const capability = admittedFromCode("dynamics:read");
     expect<unknown>(gateAdmitted(capability, new Set(["dynamics:read"]), DYN_HOST)).toEqual({
       kind: "gated",
       gated: { capability, audience: `https://${DYN_HOST}` },
@@ -155,7 +149,7 @@ describe("gateAdmitted — examples", () => {
   });
 
   it("the audience follows the catalog's resource, not the name's namespace", () => {
-    const capability = admitted("msgraph:mail.send", parsedCatalog({ "msgraph:mail.send": { authority: "app", resource: "dynamics" } }));
+    const capability = admitted("msgraph:mail.send", "app", "dynamics");
     const decision = gateAdmitted(capability, new Set(["msgraph:mail.send"]), DYN_HOST);
     expect<string | false>(decision.kind === "gated" && decision.gated.audience).toBe(`https://${DYN_HOST}`);
   });
@@ -170,5 +164,23 @@ describe("audienceOfResource", () => {
   it("narrows dynamics to the configured Dataverse host, and has no audience without one (FR-042)", () => {
     expect(audienceOfResource("dynamics", DYN_HOST)).toBe(`https://${DYN_HOST}`);
     expect(audienceOfResource("dynamics", undefined)).toBeUndefined();
+  });
+
+  it("a blank org host is no host: no audience, never the bare https:// (FR-042)", () => {
+    for (const blank of ["", " ", "\t\n"]) expect(audienceOfResource("dynamics", blank)).toBeUndefined();
+  });
+});
+
+describe("gateAdmitted — a blank Dynamics org host", () => {
+  it("refuses dynamics-org-host-unset and brands no ResourceAudience, while graph stays gated", () => {
+    for (const blank of ["", " ", "\t\n"]) {
+      const dynamics = admittedFromCode("dynamics:read");
+      expect(gateAdmitted(dynamics, new Set(["dynamics:read"]), blank)).toEqual({
+        kind: "refused",
+        capability: dynamics,
+        reason: "dynamics-org-host-unset",
+      });
+      expect(gateAdmitted(admittedFromCode("msgraph:sites.read"), new Set(["msgraph:sites.read"]), blank).kind).toBe("gated");
+    }
   });
 });

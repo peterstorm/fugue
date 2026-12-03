@@ -51,7 +51,7 @@ import { closeHitlQueueBackend, createHitlQueueBackend } from "./hitl/queue-back
 import { ok, err } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import { createJsonConsoleLogger, realProcessSignalPort } from "./entrypoint-wiring.js";
-import { registerSignalHandlers } from "./lifecycle/signals.js";
+import { bootOwningProcess } from "./lifecycle/signals.js";
 import type { LogPort } from "./ports.js";
 
 // ── Pure bootstrap planner (functional core — unit-testable, no I/O) ──────────
@@ -254,32 +254,34 @@ const bootWorkerHost = async (
   const queueBackend = await createHitlQueueBackend(config, logger);
 
   // Step 6: createHost bound to THIS tenant, serving on the per-tenant UDS.
-  const hostResult = await createHost({
-    config,
-    git,
-    loader,
-    redis: redis.port,
-    sharedInfra,
-    logger,
-    queueBackend,
-    tenant,
-    bind: { unix: socketPath },
-    onShutdown: async () => {
-      await closeHitlQueueBackend(queueBackend, logger);
-      await redis.disconnect();
-    },
-  });
+  // Step 7: once booted, this binary owns the process — SIGTERM/SIGINT (the
+  // supervisor's eviction, the pod's shutdown broadcast) drain the host, then
+  // exit (FR-060); an uncaught exception or unhandled rejection exits 1.
+  const owned = await bootOwningProcess(
+    () =>
+      createHost({
+        config,
+        git,
+        loader,
+        redis: redis.port,
+        sharedInfra,
+        logger,
+        queueBackend,
+        tenant,
+        bind: { unix: socketPath },
+        onShutdown: async () => {
+          await closeHitlQueueBackend(queueBackend, logger);
+          await redis.disconnect();
+        },
+      }),
+    { logger, process: realProcessSignalPort },
+  );
 
-  if (!hostResult.ok) {
-    logger.error(`Worker failed to start: ${formatHostError(hostResult.error)}`);
+  if (!owned.ok) {
+    logger.error(`Worker failed to start: ${formatHostError(owned.error)}`);
     await redis.disconnect();
     process.exit(1);
   }
-
-  // Step 7: this binary owns the process — SIGTERM/SIGINT (the supervisor's
-  // eviction, the pod's shutdown broadcast) drain the host, then exit (FR-060);
-  // an uncaught exception or unhandled rejection exits 1.
-  registerSignalHandlers({ onShutdown: hostResult.value.shutdown, logger, process: realProcessSignalPort });
 
   logger.info("Fugue worker is running", { tenant, socketPath });
 };

@@ -19,7 +19,8 @@
  *      mint, Entra authority and resolver, all answering unconfigured naming
  *      every missing key, with zero egress. Establishment's custody store
  *      failures are logged here (custodyFailuresLogged) before the fault drops
- *      their cause, and the Entra endpoint logs on the wiring's logger.
+ *      their cause; establishment's custody defects, the realm mint and the
+ *      Entra endpoint log on the wiring's logger.
  *   4. From one delegationOf decision, the delegated path: delegating, the
  *      custody cipher over the leg's keyring, establishDelegation and
  *      reestablishDelegation over the Redis custody store, and each run's
@@ -109,8 +110,12 @@ const entraIdentityRefOf = (directory: EntraDirectory, identity: EntraIdentityRe
     .with({ model: "app-registration" }, ({ tenant }) => ({ model: "app-registration" as const, tenant, identity }) as EntraIdentityRef)
     .exhaustive();
 
-/** Each agent's own Entra identity in the wired directory; an agent outside it has none (ENTRA_AGENT_IDENTITIES). */
-const identityResolverOf =
+/**
+ * Each agent's own Entra identity in the wired directory; an agent outside it
+ * has none (ENTRA_AGENT_IDENTITIES). Exported so test fakes resolve identities
+ * through this one builder instead of forging the EntraIdentityRef brand.
+ */
+export const identityResolverOf =
   (directory: EntraDirectory): EntraIdentityResolver =>
   (agent) => {
     const identity = directory.agents.get(agent);
@@ -131,6 +136,7 @@ const mintPathOf = (legs: MintLegs, transports: IdentityTransports, logger: LogP
         tokenUrl: keycloak.tokenUrl,
         credentials: createAgentClientCredentials(keycloak.credentials),
         http: transports.realmToken,
+        logger,
       }),
       entra: entraAuthorityOf(entra.directory, { http: transports.entraToken, logger }),
       identityOf: identityResolverOf(entra.directory),
@@ -182,11 +188,13 @@ const delegatedPathOf = (delegation: DelegationAnswer, deps: DelegatedPathDeps):
       const { custody, logger, ...exchange } = deps;
       const cipher = createCustodyCipher(leg.delegation.keys);
       // Both establishments read exactly these fields; each one's deps type narrows custody to put or get.
-      const establishment: EstablishDelegationDeps & ReestablishDelegationDeps = {
+      // The logger names a custody defect where establishment detects it.
+      const establishment: EstablishDelegationDeps & ReestablishDelegationDeps & { readonly logger: LogPort } = {
         ...exchange,
         cipher,
         custody: custodyFailuresLogged(custody, logger),
         leg,
+        logger,
       };
       const { mint, entra, now } = exchange;
       return {

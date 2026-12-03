@@ -18,39 +18,34 @@ import { issuerFor, jwksUriFor, validateEntraUserTokenClaims } from "../entra-us
 import { epochMsOf } from "../duration.js";
 import type {
   ClaimRefusal,
-  DelegatedScope,
   DelegatedTokenExpectation,
   DelegatedTokenInvalidReason,
-  EntraClientId,
-  EntraTenantId,
   EpochMs,
-  NonEmptyReadonlySet,
+  NonEmptyArray,
 } from "../run-authority-contract.js";
+import { delegatedTokenExpectation, entraClient, entraTenant } from "./fixtures.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
-const TENANT = "1111abcd-1111-4111-8111-111111111111" as EntraTenantId;
+// Each Entra id is minted through its parser (fixtures.ts), so it holds the
+// GUID grammar and the lowercase spelling every production value holds.
+const TENANT = entraTenant("1111abcd-1111-4111-8111-111111111111");
 const FOREIGN_TENANT = "99999999-9999-4999-8999-999999999999";
-const AUDIENCE = "22222222-2222-4222-8222-222222222222" as EntraClientId;
+const AUDIENCE = entraClient("22222222-2222-4222-8222-222222222222");
 const OTHER_AUDIENCE = "88888888-8888-4888-8888-888888888888";
-const CLIENT = "3333abcd-3333-4333-8333-333333333333" as EntraClientId;
-const SECOND_CLIENT = "44444444-4444-4444-8444-444444444444" as EntraClientId;
+const CLIENT = entraClient("3333abcd-3333-4333-8333-333333333333");
+const SECOND_CLIENT = entraClient("44444444-4444-4444-8444-444444444444");
 const UNLISTED_CLIENT = "77777777-7777-4777-8777-777777777777";
 const OID = "55555555-5555-4555-8555-555555555555";
-const SCOPE = "access_agent" as DelegatedScope;
+const SCOPE = "access_agent";
 
 const SKEW_MS = 60_000;
 const NOW_SEC = 1_800_000_000;
 const NOW = epochMsOf(NOW_SEC * 1000);
 
-/** A test-built expectation; production builds it only through expectationFor. */
-const expectation = (clients: readonly EntraClientId[] = [CLIENT, SECOND_CLIENT]): DelegatedTokenExpectation =>
-  ({
-    tenant: TENANT,
-    audience: AUDIENCE,
-    clients: new Set(clients) as unknown as NonEmptyReadonlySet<EntraClientId>,
-    scope: SCOPE,
-  }) as DelegatedTokenExpectation;
+/** A test-built expectation over parsed ids and scope (fixtures.ts); production builds it only through expectationFor. */
+const expectation = (clients: NonEmptyArray<string> = [CLIENT, SECOND_CLIENT], tenant: string = TENANT): DelegatedTokenExpectation =>
+  delegatedTokenExpectation({ tenant, audience: AUDIENCE, clients, scope: SCOPE });
 
 const EXPECT = expectation();
 
@@ -100,8 +95,8 @@ describe("issuerFor and jwksUriFor", () => {
   test("FR-008: the validator checks iss against issuerFor(expect.tenant), so the two cannot drift", () => {
     fc.assert(
       fc.property(fc.uuid(), (tenant) => {
-        const expect = { ...EXPECT, tenant: tenant as EntraTenantId } as DelegatedTokenExpectation;
-        const claims = withClaims({ tid: tenant, iss: issuerFor(tenant as EntraTenantId) });
+        const expect = expectation(undefined, tenant);
+        const claims = withClaims({ tid: tenant, iss: issuerFor(entraTenant(tenant)) });
         return validateEntraUserTokenClaims(claims, expect, NOW).ok;
       }),
     );
@@ -329,7 +324,7 @@ const breakers: { readonly [C in Check]: fc.Arbitrary<(claims: Claims) => unknow
   ),
   version: fc.constantFrom<unknown>("1.0", undefined, 2).map((ver) => (claims: Claims) => ({ ...claims, ver })),
   issuer: fc
-    .constantFrom(`https://sts.windows.net/${TENANT}/`, issuerFor(FOREIGN_TENANT as EntraTenantId), "")
+    .constantFrom(`https://sts.windows.net/${TENANT}/`, issuerFor(entraTenant(FOREIGN_TENANT)), "")
     .map((iss) => (claims: Claims) => ({ ...claims, iss })),
   tenant: fc
     .uuid()
@@ -344,10 +339,7 @@ const breakers: { readonly [C in Check]: fc.Arbitrary<(claims: Claims) => unknow
       .uuid()
       .filter((azp) => azp !== CLIENT && azp !== SECOND_CLIENT)
       .map((azp) => (claims: Claims) => ({ ...claims, azp })),
-    fc.constant((claims: Claims) => {
-      const { azp: _azp, ...rest } = claims;
-      return rest;
-    }),
+    fc.constant((claims: Claims) => applyOverrides(claims, { azp: undefined })),
   ),
   expired: fc
     .integer({ min: SKEW_MS, max: 10 * 365 * 86_400_000 })
@@ -355,10 +347,7 @@ const breakers: { readonly [C in Check]: fc.Arbitrary<(claims: Claims) => unknow
   "not-yet-valid": fc
     .integer({ min: SKEW_MS + 1, max: 10 * 365 * 86_400_000 })
     .map((aheadBy) => (claims: Claims) => ({ ...claims, nbf: (NOW + aheadBy) / 1000 })),
-  "not-delegated": fc.constant((claims: Claims) => {
-    const { scp: _scp, ...rest } = claims;
-    return { ...rest, roles: ["Mail.Send"] };
-  }),
+  "not-delegated": fc.constant((claims: Claims) => applyOverrides(claims, { scp: undefined, roles: ["Mail.Send"] })),
   scope: fc
     .array(fc.stringMatching(/^[A-Za-z._]{1,12}$/), { maxLength: 4 })
     .filter((scopes) => !scopes.includes(SCOPE))
@@ -410,7 +399,7 @@ describe("validateEntraUserTokenClaims property", () => {
           expect(result.ok).toBe(true);
           if (!result.ok) return;
           expect(result.value.principal).toEqual({ oid: claims.oid, tid: TENANT } as never);
-          expect(result.value.client).toBe(claims.azp as EntraClientId);
+          expect<string>(result.value.client).toBe(claims.azp);
           expect<number>(result.value.expiresAtMs).toBe(claims.exp * 1000);
         } else {
           expect(result).toEqual(refusal(first));

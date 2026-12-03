@@ -20,10 +20,10 @@
 //     the consumer's concern — the backend performs no background or
 //     out-of-band directory management (FR-044).
 //
-// `data` is the in-memory snapshot seeded with `initial` — pass the genesis
-// `{ state, context }` on a fresh run, or the resumed checkpoint (state,
-// context and transition ordinal) on a re-run
-// (`resumeFileJob` reconstructs it; this adapter is deliberately
+// `data` is the in-memory snapshot seeded with `initial`, a `JobSeed`: the
+// genesis `{ state, context }` on a fresh run (it starts at the genesis
+// transition ordinal), or `{ resumed: checkpoint }` on a re-run, ordinal
+// required (`resumeFileJob` reconstructs the checkpoint; this adapter is deliberately
 // resumption-free so the kernel contract stays byte-identical with the
 // in-memory/Redis adapters). SNAPSHOT CONTRACT: each `data` read returns a
 // DEEPLY IMMUTABLE CLONE (structuredClone + recursive freeze/read-only proxies), so caller
@@ -46,7 +46,7 @@
 
 import { join } from "node:path";
 import type { JobLike, KernelCheckpoint } from "../state-machine/types.js";
-import type { TransitionOrdinal } from "../state-machine/transition-ordinal.js";
+import { parseJobSeed, type JobSeed } from "../state-machine/job-seed.js";
 import { createFileJournal } from "./journal.js";
 import type { FileJournalOptions } from "./journal.js";
 import { checkpointDataOf, serializeFileCheckpoint } from "./checkpoint-record.js";
@@ -61,10 +61,11 @@ export interface CreateFileJobArgs<S, C> extends FileJournalOptions {
   /** Run directory — the journal lives under it (see single-writer contract
    * in the module header). */
   readonly directory: string;
-  /** Seed for the in-memory snapshot: genesis state on a fresh run (its
-   * transition ordinal defaults to genesis), or the checkpoint
-   * `resumeFileJob` returns on a re-run, ordinal included. */
-  readonly initial: { state: S; context: C; transitions?: TransitionOrdinal };
+  /** Seed for the in-memory snapshot: `{ state, context }` on a fresh run,
+   * which starts at the genesis transition ordinal, or
+   * `{ resumed: checkpoint }` with the checkpoint `resumeFileJob` returns on a
+   * re-run, its ordinal required. */
+  readonly initial: JobSeed<S, C>;
 }
 
 const fileJobBrand: unique symbol = Symbol("@fuguejs/framework/file-job");
@@ -119,19 +120,6 @@ export const readFileJobSnapshot = <S, E, C>(
 export { deepFreeze as __testDeepFreeze };
 
 /**
- * The checkpoint fields the codec commits, read off a caller's value once: the
- * ordinal only when it is an OWN field. The codec parses it, so an absent one
- * commits as genesis while a present-but-invalid one (even `undefined`) is
- * refused.
- */
-const checkpointFieldsOf = <S, C>(
-  d: { state: S; context: C; transitions?: TransitionOrdinal },
-): { state: S; context: C; transitions?: TransitionOrdinal } =>
-  Object.hasOwn(d, "transitions")
-    ? { state: d.state, context: d.context, transitions: d.transitions }
-    : { state: d.state, context: d.context };
-
-/**
  * Construct the durable `JobLike<S, unknown, C>` over a file journal.
  *
  * - `get data()` — the current in-memory snapshot (seeded with `initial`),
@@ -162,16 +150,15 @@ const createFileJobUnchecked = <S, C>(args: CreateFileJobArgs<S, C>): FileJob<S,
     throw new TypeError("createFileJob arguments must be an object");
   }
   const directory = args.directory;
-  const initial = args.initial;
   const configuredNow = args.now;
-  if (typeof initial !== "object" || initial === null || Array.isArray(initial)) {
-    throw new TypeError("createFileJob initial must be an object with state and context");
-  }
-  // Parse the seed through the same lossless codec used by updateData. The
-  // returned snapshot is reconstructed from the exact canonical bytes and is
-  // therefore detached from caller-owned state/context before the factory
-  // returns.
-  const initialCommit = serializeFileCheckpoint(checkpointFieldsOf(initial));
+  // The seed decides the starting ordinal (fresh ⇒ genesis, resumed ⇒ the
+  // checkpoint's own, required), then crosses the same lossless codec used by
+  // updateData. The returned snapshot is reconstructed from the exact
+  // canonical bytes and is therefore detached from caller-owned state/context
+  // before the factory returns.
+  const seeded = parseJobSeed(args.initial);
+  if (!seeded.ok) throw new TypeError(`createFileJob initial: ${seeded.error}`);
+  const initialCommit = serializeFileCheckpoint(seeded.value);
   const initialSnapshot = checkpointDataOf(initialCommit);
   const journal = createFileJournal(
     directory,
@@ -229,7 +216,10 @@ const createFileJobUnchecked = <S, C>(args: CreateFileJobArgs<S, C>): FileJob<S,
         if (typeof d !== "object" || d === null || Array.isArray(d)) {
           throw new TypeError("checkpoint data must be an object with state, context and transitions");
         }
-        const captured = checkpointFieldsOf(d);
+        // Read each field once. The ordinal is required: an absent one is
+        // captured as `undefined` and refused by the codec, so updateData
+        // never commits genesis over a later ordinal.
+        const captured: KernelCheckpoint<S, C> = { state: d.state, context: d.context, transitions: d.transitions };
         // Mint both the opaque bytes and detached snapshot synchronously,
         // before the first await. Later caller mutation cannot affect either
         // the in-flight commit or the snapshot installed after it succeeds.

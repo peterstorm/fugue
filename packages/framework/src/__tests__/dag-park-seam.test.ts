@@ -1,43 +1,21 @@
 // dag-park-seam.test.ts — the framework park seam (AD-13, LC-3, ADR 0096).
 //
-// A caller-classified node failure parks the run at that node instead of
-// failing it: the parkOn run option is a type guard the
-// executor consults on a wave's NON-RETRIABLE failures only. The wave parks
-// (a node-parked event) only when EVERY failed node of the wave satisfies it; one
-// non-parkable failure makes it `node-failed` with the first non-parkable error
-// in wave order, so `parked` never holds a hard failure a resume would retry.
-// A resumed parked wave re-runs as a retry does: only the parked node(s) and
-// unfinished siblings run again; completed siblings are carried.
+// The ONE home of the park seam's behaviour, through the real entry points.
 //
-// Pinned here, through the real entry points (runResumableDagJob, runDag,
-// runDagStatefulOutcome) over durable jobs:
-//   - no parkOn: a failure is terminal exactly as before (regression)
-//   - parkOn holds: parked outcome narrowed to the guard's type, siblings'
-//     partial outputs kept, retry counts unchanged
-//   - parkOn refuses: node-failed (terminal for a non-retriable error)
-//   - parkOn is never consulted for a retriable failure
-//   - the parked phase round-trips through the serialized checkpoint
-//   - sync runDag returns err(error) for a parked run
-//   - property: any failing wave parks, and a resume with the node now
-//     succeeding ends succeeded with every completed sibling run exactly once
-//   - mixed wave (parkable + hard non-retriable), both orders: node-failed with
-//     the hard error, never parked
-//   - two parkable failures park, and both re-run on resume
-//   - a dedup-keyed event log keeps every re-park's node-parked event, and
-//     every event of resumed slices that repeat a retry-then-park cycle
-//   - a sync entry closes the run's telemetry (balanced run-start/run-end)
-//     when the run parks; runDagAsWorkerJob rethrows the parked error
-//   - runResumableDagJob without a durable jobLike cannot park: the parked
-//     error fails the job instead of being acked as a lost pause
-//   - a throwing parkOn fails the wave with a typed node-crash at the node
-//   - the executor runs a parked wave without the retry delay, and its
-//     parkOn wiring reaches the wave's park decision
+// A caller-classified node failure parks the run at that node instead of
+// failing it: the parkOn run option is a type guard the executor consults on a
+// wave's NON-RETRIABLE failures only. The wave parks (a node-parked event) only
+// when EVERY failed node of the wave satisfies it; one non-parkable failure
+// makes it `node-failed` with the first non-parkable error in wave order, so
+// `parked` never holds a hard failure a resume would retry. A resumed parked
+// wave re-runs as a retry does: only the parked node(s) and unfinished
+// siblings run again; completed siblings are carried.
 
 import { describe, it, expect } from "bun:test";
 import fc from "fast-check";
 import { z } from "zod";
 import { runDag, runDagAsWorkerJob, runResumableDagJob } from "../executor/run-dag.js";
-import { runDagStateful, runDagStatefulOutcome } from "../dag-runtime/run-dag-stateful.js";
+import { runDagStateful, runDagStatefulOutcome, type ParkOn } from "../dag-runtime/run-dag-stateful.js";
 import { compileDagToMachine } from "../dag-runtime/machine.js";
 import { buildDagExecutor } from "../dag-runtime/executor.js";
 import { persistDagContext } from "../dag-runtime/persistence.js";
@@ -152,6 +130,29 @@ const waveDag = (
 /** Fail with `error` on the first `times` runs, then succeed. */
 const failFirst = (times: number, error: FrameworkError): Script => (run) => (run <= times ? err(error) : undefined);
 
+interface ParkingWaveOpts {
+  /** The wave's siblings, in wave order. Default: one sibling, s0. */
+  readonly siblings?: readonly string[];
+  /** The sibling refused re-authorization. Default: the first sibling. */
+  readonly parking?: string;
+  /** How many runs it is refused before it succeeds. Default: 1. */
+  readonly times?: number;
+  readonly defaultRetryLimit?: number;
+}
+
+/** A wave whose `parking` sibling is refused re-authorization (`error`) on its first `times` runs. */
+const parkingWave = (opts: ParkingWaveOpts = {}): Wave & { readonly error: Reauthorization } => {
+  const siblings = opts.siblings ?? ["s0"];
+  const parking = opts.parking ?? siblings[0] ?? "s0";
+  const error = reauthorization("x");
+  const wave = waveDag(
+    siblings,
+    { [parking]: failFirst(opts.times ?? 1, error) },
+    opts.defaultRetryLimit !== undefined ? { defaultRetryLimit: opts.defaultRetryLimit } : {},
+  );
+  return { ...wave, error };
+};
+
 const makeCtx = (): NodeContext => testNodeContext({ runId: "park-run" as RunId });
 
 const observedCtx = (observer: RecordingObserver): NodeContext =>
@@ -216,14 +217,9 @@ const parkOpts = (job: JobLike<DagPhase, unknown, DagMachineContextPersisted>) =
   parkOn: isReauthorization,
 });
 
-// ---------------------------------------------------------------------------
-// Regression: without parkOn nothing parks
-// ---------------------------------------------------------------------------
-
 describe("park seam — without parkOn a failure is terminal exactly as before", () => {
   it("a re-authorization failure fails the run with that error; no parked phase is ever entered", async () => {
-    const error = reauthorization("s0");
-    const { dag, runs } = waveDag(["s0", "s1"], { s0: failFirst(1, error) });
+    const { dag, runs, error } = parkingWave({ siblings: ["s0", "s1"] });
     const { job, events } = serializedJob(dag);
 
     await expect(
@@ -235,21 +231,23 @@ describe("park seam — without parkOn a failure is terminal exactly as before",
   });
 
   it("sync runDag without parkOn returns err(error), unchanged", async () => {
-    const error = reauthorization("s0");
-    const { dag } = waveDag(["s0"], { s0: failFirst(1, error) });
+    const { dag, error } = parkingWave();
     const result = await runDag(dag, null, makeCtx(), { suppressRoutingWarnings: true });
     expect(result).toEqual({ ok: false, error });
   });
-});
 
-// ---------------------------------------------------------------------------
-// parkOn holds / refuses
-// ---------------------------------------------------------------------------
+  it("runDagStatefulOutcome without parkOn fails with that error and closes the run's telemetry", async () => {
+    const { dag, error } = parkingWave({ siblings: ["s0", "s1"], parking: "s1" });
+    const observer = new RecordingObserver();
+    const outcome = await runDagStatefulOutcome(dag, null, observedCtx(observer));
+    expect(outcome).toEqual({ ok: false, error });
+    expect(runTelemetryOf(observer)).toEqual({ starts: 1, ends: ["error"] });
+  });
+});
 
 describe("park seam — parkOn holds for every failed node", () => {
   it("parks: the outcome carries the node and the guard-narrowed error, nothing is thrown", async () => {
-    const error = reauthorization("dynamics:accounts.read");
-    const { dag, runs } = waveDag(["s0", "s1"], { s1: failFirst(1, error) });
+    const { dag, runs, error } = parkingWave({ siblings: ["s0", "s1"], parking: "s1" });
     const { job } = serializedJob(dag);
 
     const outcome = await runResumableDagJob(dag, null, makeCtx(), parkOpts(job));
@@ -264,8 +262,7 @@ describe("park seam — parkOn holds for every failed node", () => {
   });
 
   it("the parked phase keeps the siblings' partial outputs and leaves every retry count unchanged", async () => {
-    const error = reauthorization("x");
-    const { dag } = waveDag(["s0", "s1"], { s0: failFirst(1, error) }, { defaultRetryLimit: 2 });
+    const { dag, error } = parkingWave({ siblings: ["s0", "s1"], defaultRetryLimit: 2 });
     const { job } = serializedJob(dag);
 
     await runResumableDagJob(dag, null, makeCtx(), parkOpts(job));
@@ -278,8 +275,7 @@ describe("park seam — parkOn holds for every failed node", () => {
   });
 
   it("the parked phase round-trips through the serialized checkpoint and resumes from it", async () => {
-    const error = reauthorization("x");
-    const { dag, runs } = waveDag(["s0"], { s0: failFirst(1, error) });
+    const { dag, runs, error } = parkingWave();
     const { job, stored } = serializedJob(dag);
 
     await runResumableDagJob(dag, null, makeCtx(), parkOpts(job));
@@ -298,8 +294,7 @@ describe("park seam — parkOn holds for every failed node", () => {
   });
 
   it("a resume that is refused again re-parks at the node", async () => {
-    const error = reauthorization("x");
-    const { dag, runs } = waveDag(["s0", "s1"], { s0: failFirst(2, error) });
+    const { dag, runs, error } = parkingWave({ siblings: ["s0", "s1"], times: 2 });
     const { job } = serializedJob(dag);
 
     expect((await runResumableDagJob(dag, null, makeCtx(), parkOpts(job))).kind).toBe("parked");
@@ -317,8 +312,7 @@ describe("park seam — parkOn holds for every failed node", () => {
     // (crash-replay protection). Each re-park leaves the persisted state
     // identical, so only the run's durable transition ordinal tells one
     // slice's re-park from the last.
-    const error = reauthorization("x");
-    const { dag } = waveDag(["s0"], { s0: failFirst(3, error) });
+    const { dag, error } = parkingWave({ times: 3 });
     const job = inMemoryJobOf(dag);
 
     for (let slice = 0; slice < 3; slice += 1) {
@@ -378,18 +372,24 @@ describe("park seam — parkOn holds for every failed node", () => {
   });
 
   it("runDagStatefulOutcome surfaces the same parked outcome", async () => {
-    const error = reauthorization("x");
-    const { dag } = waveDag(["s0"], { s0: failFirst(1, error) });
+    const { dag, error } = parkingWave();
     const { job } = serializedJob(dag);
     const outcome = await runDagStatefulOutcome(dag, null, makeCtx(), { jobLike: job, parkOn: isReauthorization });
     expect(outcome).toEqual({ ok: true, value: { kind: "parked", nodeId: N("s0"), error } });
+  });
+
+  it("runDagStatefulOutcome parks under its in-memory fallback job too: a pause, so run-start with no run-end", async () => {
+    const { dag, error } = parkingWave({ siblings: ["s0", "s1"], parking: "s1" });
+    const observer = new RecordingObserver();
+    const outcome = await runDagStatefulOutcome(dag, null, observedCtx(observer), { parkOn: isReauthorization });
+    expect(outcome).toEqual({ ok: true, value: { kind: "parked", nodeId: N("s1"), error } });
+    expect(runTelemetryOf(observer)).toEqual({ starts: 1, ends: [] });
   });
 });
 
 describe("park seam — parkOn refuses, or the failure is retriable", () => {
   it("parkOn false: node-failed — a non-retriable error fails the run", async () => {
-    const error = reauthorization("x");
-    const { dag, runs } = waveDag(["s0"], { s0: failFirst(1, error) });
+    const { dag, runs, error } = parkingWave();
     const { job, events } = serializedJob(dag);
     const result = await runDagStatefulOutcome(dag, null, makeCtx(), {
       jobLike: job,
@@ -457,28 +457,21 @@ describe("park seam — a mixed wave never parks", () => {
   }
 });
 
-// ---------------------------------------------------------------------------
-// Sync entry points cannot pause
-// ---------------------------------------------------------------------------
-
 describe("park seam — synchronous entries map a parked run to err(error)", () => {
   it("runDag with parkOn returns err with the parked error", async () => {
-    const error = reauthorization("x");
-    const { dag } = waveDag(["s0"], { s0: failFirst(1, error) });
+    const { dag, error } = parkingWave();
     const result = await runDag(dag, null, makeCtx(), { suppressRoutingWarnings: true, parkOn: isReauthorization });
     expect(result).toEqual({ ok: false, error });
   });
 
   it("the back-compat runDagStateful maps parked to err with the parked error", async () => {
-    const error = reauthorization("x");
-    const { dag } = waveDag(["s0"], { s0: failFirst(1, error) });
+    const { dag, error } = parkingWave();
     const result = await runDagStateful(dag, null, makeCtx(), { parkOn: isReauthorization });
     expect(result).toEqual({ ok: false, error });
   });
 
   it("sync runDag closes the run's telemetry like a failed run: one run-start, one run-end with error status", async () => {
-    const error = reauthorization("x");
-    const { dag } = waveDag(["s0"], { s0: failFirst(1, error) });
+    const { dag, error } = parkingWave();
     const observer = new RecordingObserver();
     const result = await runDag(dag, null, observedCtx(observer), { suppressRoutingWarnings: true, parkOn: isReauthorization });
     expect(result).toEqual({ ok: false, error });
@@ -486,8 +479,7 @@ describe("park seam — synchronous entries map a parked run to err(error)", () 
   });
 
   it("the back-compat runDagStateful closes the run's telemetry too, also over a durable job", async () => {
-    const error = reauthorization("x");
-    const { dag } = waveDag(["s0"], { s0: failFirst(1, error) });
+    const { dag, error } = parkingWave();
     const { job } = serializedJob(dag);
     const observer = new RecordingObserver();
     const result = await runDagStateful(dag, null, observedCtx(observer), { jobLike: job, parkOn: isReauthorization });
@@ -496,8 +488,7 @@ describe("park seam — synchronous entries map a parked run to err(error)", () 
   });
 
   it("a resumable park is a pause, not an end: run-start with no run-end until the resume ends", async () => {
-    const error = reauthorization("x");
-    const { dag } = waveDag(["s0"], { s0: failFirst(1, error) });
+    const { dag } = parkingWave();
     const { job } = serializedJob(dag);
     const parkedObserver = new RecordingObserver();
     expect((await runResumableDagJob(dag, null, observedCtx(parkedObserver), parkOpts(job))).kind).toBe("parked");
@@ -509,16 +500,14 @@ describe("park seam — synchronous entries map a parked run to err(error)", () 
   });
 
   it("runDagAsWorkerJob with parkOn rejects with the parked error as the cause, so the queue retries or dead-letters", async () => {
-    const error = reauthorization("x");
-    const { dag } = waveDag(["s0"], { s0: failFirst(1, error) });
+    const { dag, error } = parkingWave();
     await expect(
       runDagAsWorkerJob(dag, null, makeCtx(), { suppressRoutingWarnings: true, parkOn: isReauthorization }),
     ).rejects.toMatchObject({ cause: error });
   });
 
   it("a guard that stops holding by the end of the slice is an invariant failure, never a parked outcome", async () => {
-    const error = reauthorization("x");
-    const { dag } = waveDag(["s0"], { s0: failFirst(1, error) });
+    const { dag } = parkingWave();
     let calls = 0;
     const flaky = (e: FrameworkError): e is Reauthorization => {
       calls += 1;
@@ -532,14 +521,9 @@ describe("park seam — synchronous entries map a parked run to err(error)", () 
   });
 });
 
-// ---------------------------------------------------------------------------
-// runResumableDagJob without a durable job cannot park
-// ---------------------------------------------------------------------------
-
 describe("park seam — runResumableDagJob without a durable jobLike", () => {
   it("fails the job with the parked error instead of acking a pause nothing can resume", async () => {
-    const error = reauthorization("x");
-    const { dag, runs } = waveDag(["s0"], { s0: failFirst(1, error) });
+    const { dag, runs, error } = parkingWave();
     const observer = new RecordingObserver();
     await expect(
       runResumableDagJob(dag, null, observedCtx(observer), { suppressRoutingWarnings: true, parkOn: isReauthorization }),
@@ -557,14 +541,9 @@ describe("park seam — runResumableDagJob without a durable jobLike", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// A throwing park predicate
-// ---------------------------------------------------------------------------
-
 describe("park seam — a parkOn that throws", () => {
   it("resolves err with a non-retriable node-crash at the failed node, naming the guard defect and the failure", async () => {
-    const error = reauthorization("x");
-    const { dag, runs } = waveDag(["s0", "s1"], { s0: failFirst(1, error) });
+    const { dag, runs } = parkingWave({ siblings: ["s0", "s1"] });
     const { job, events } = serializedJob(dag);
     const throwingGuard = (_e: FrameworkError): _e is Reauthorization => {
       throw new Error("guard defect");
@@ -600,14 +579,34 @@ describe("park seam — a parkOn that throws", () => {
     expect(result).toMatchObject({ ok: false, error: { kind: "node-crash", nodeId: N("s1") } });
     expect(events.some((e) => e.type === "node-parked")).toBe(false);
   });
+
+  it("a guard that throws on the parked terminal's re-check fails the run the same way: a non-retriable node-crash at the parked node", async () => {
+    const { dag } = parkingWave();
+    let calls = 0;
+    const throwsOnRecheck = (e: FrameworkError): e is Reauthorization => {
+      calls += 1;
+      if (calls > 1) throw new Error("guard defect on re-check");
+      return isReauthorization(e);
+    };
+    const observer = new RecordingObserver();
+
+    const result = await runDagStatefulOutcome(dag, null, observedCtx(observer), { parkOn: throwsOnRecheck });
+
+    expect(calls).toBe(2);
+    expect(result).toMatchObject({
+      ok: false,
+      error: { kind: "node-crash", nodeId: N("s0"), retriability: "non-retriable" },
+    });
+    const message = !result.ok && result.error.kind === "node-crash" ? result.error.message : "";
+    expect(message).toContain("parkOn threw");
+    expect(message).toContain("guard defect on re-check");
+    expect(message).toContain("authority-unavailable");
+    expect(runTelemetryOf(observer)).toEqual({ starts: 1, ends: ["error"] });
+  });
 });
 
-// ---------------------------------------------------------------------------
-// The executor's park wiring
-// ---------------------------------------------------------------------------
-
 describe("park seam — the executor", () => {
-  const executorFor = (dag: DagDef, parkOn?: (e: FrameworkError) => boolean) => {
+  const executorFor = (dag: DagDef, parkOn?: ParkOn<FrameworkError>) => {
     const randomReads: number[] = [];
     const random = (): number => {
       randomReads.push(0.5);
@@ -663,11 +662,6 @@ describe("park seam — the executor", () => {
     });
   });
 });
-
-// ---------------------------------------------------------------------------
-// Property: any failing wave parks, and a resume ends succeeded with every
-// completed sibling run exactly once
-// ---------------------------------------------------------------------------
 
 describe("park seam — property: parked then resumed ends succeeded, completed siblings run once", () => {
   it("for any wave and any non-empty set of parkable failures", async () => {

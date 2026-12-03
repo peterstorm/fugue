@@ -55,12 +55,14 @@ export const createBotFrameworkNotifier = (deps: {
   readonly conversations: ConversationStorePort;
 }): HumanReviewNotifierPort => ({
   async notify(notification): Promise<Result<void, HostError>> {
-    // The card build runs in the guarded body of notify: `buildReviewMessage`
-    // renders the output preview through the TOTAL shared renderer, so a
-    // hostile output (null-prototype, throwing toString) resolves to a preview
-    // string — but any residual throw still maps to `notification-failed`
-    // instead of escaping as a raw rejection (which the review hook would
-    // escalate to a retriable node-failed on a PARKED run).
+    // The message build runs in the guarded body of notify: `buildRunMessage`
+    // builds either kind of notification, a review card or a re-authorization
+    // notice. A review renders its output preview through the TOTAL shared
+    // renderer, so a hostile output (null-prototype, throwing toString)
+    // resolves to a preview string — but any residual throw from either build
+    // still maps to `notification-failed` instead of escaping as a raw
+    // rejection (which the review hook would escalate to a retriable
+    // node-failed on a PARKED run).
     let activity: unknown;
     try {
       activity = buildRunMessage(notification);

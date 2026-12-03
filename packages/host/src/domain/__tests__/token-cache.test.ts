@@ -9,21 +9,42 @@
 
 import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
+import { durationOfMs, epochMsOf } from "../duration.js";
 import {
   cacheKeyOf,
-  cacheToken,
-  isFresh,
-  lookup,
-  store,
+  cacheToken as cacheTokenAt,
+  isFresh as isFreshAt,
+  lookup as lookupAt,
+  store as storeAt,
   emptyCache,
   effectiveTtlMs,
   TOKEN_REFRESH_SKEW_MS,
   type CachedToken,
   type CredentialCacheKey,
+  type EncodedCacheKey,
+  type TokenCache,
 } from "../token-cache.js";
+
+// The cache's clock reads are EpochMs instants and its TTLs DurationMs spans:
+// the scenarios below are written in plain millis, parsed through the brands'
+// own constructors here, at the test boundary.
+const cacheToken = (token: string, storedAtMs: number, ttlMs: number): CachedToken =>
+  cacheTokenAt(token, epochMsOf(storedAtMs), durationOfMs(ttlMs));
+const isFresh = (entry: CachedToken, nowMs: number): boolean => isFreshAt(entry, epochMsOf(nowMs));
+const lookup = (cache: TokenCache, key: EncodedCacheKey, nowMs: number): CachedToken | undefined =>
+  lookupAt(cache, key, epochMsOf(nowMs));
+const store = (cache: TokenCache, key: EncodedCacheKey, entry: CachedToken, nowMs: number): TokenCache =>
+  storeAt(cache, key, entry, epochMsOf(nowMs));
 import type { EntraIdentityRef, GatedCapability } from "../capability-authority-contract.js";
 import type { CapabilityResource, EntraObjectId } from "../run-authority-contract.js";
-import { agentIdIdentity, appRegistrationIdentity, cacheKeyFor, gatedCapability as gated } from "./fixtures.js";
+import {
+  agentIdIdentity,
+  appRegistrationIdentity,
+  cacheKeyFor,
+  forgedAgentIdIdentity,
+  forgedAppRegistrationIdentity,
+  gatedCapability as gated,
+} from "./fixtures.js";
 
 // ── Credential cache key fixtures ────────────────────────────────────────────
 
@@ -143,13 +164,14 @@ describe("cacheKeyOf — injective whatever its components contain", () => {
   const confusableKeyArb: fc.Arbitrary<CredentialCacheKey> = fc
     .tuple(
       fc.oneof(
-        fc.tuple(partArb, partArb, partArb).map(([t, b, i]) => agentIdIdentity(t, b, i)),
-        fc.tuple(partArb, partArb).map(([t, i]) => appRegistrationIdentity(t, i)),
+        fc.tuple(partArb, partArb, partArb).map(([t, b, i]) => forgedAgentIdIdentity(t, b, i)),
+        fc.tuple(partArb, partArb).map(([t, i]) => forgedAppRegistrationIdentity(t, i)),
       ),
       fc.option(partArb, { nil: undefined }),
       fc.constantFrom("msgraph:mail.send", "crm:read"),
       fc.constantFrom<CapabilityResource>("graph", "dynamics"),
-      partArb,
+      // A blank org host is refused by the gate (it is unset), so a gated key's host is never empty.
+      partArb.filter((host) => host.trim() !== ""),
     )
     .map(([identity, oid, name, resource, host]): CredentialCacheKey => {
       const capability = gated(name, resource, host);
@@ -168,14 +190,14 @@ describe("cacheKeyOf — injective whatever its components contain", () => {
   });
 
   it("FR-014: a component carrying the unit separator does not alias two components split at it", () => {
-    expect(cacheKeyOf({ mode: "app", identity: appRegistrationIdentity("a\u001f", "b"), capability: MAIL_SEND })).not.toBe(
-      cacheKeyOf({ mode: "app", identity: appRegistrationIdentity("a", "\u001fb"), capability: MAIL_SEND }),
+    expect(cacheKeyOf({ mode: "app", identity: forgedAppRegistrationIdentity("a\u001f", "b"), capability: MAIL_SEND })).not.toBe(
+      cacheKeyOf({ mode: "app", identity: forgedAppRegistrationIdentity("a", "\u001fb"), capability: MAIL_SEND }),
     );
   });
 
   it("FR-014: an empty component is a component: no identity aliases one with an extra empty component", () => {
-    expect(cacheKeyOf({ mode: "app", identity: agentIdIdentity("", "", "x"), capability: MAIL_SEND })).not.toBe(
-      cacheKeyOf({ mode: "app", identity: appRegistrationIdentity("", "x"), capability: MAIL_SEND }),
+    expect(cacheKeyOf({ mode: "app", identity: forgedAgentIdIdentity("", "", "x"), capability: MAIL_SEND })).not.toBe(
+      cacheKeyOf({ mode: "app", identity: forgedAppRegistrationIdentity("", "x"), capability: MAIL_SEND }),
     );
   });
 
@@ -188,7 +210,20 @@ describe("cacheKeyOf — injective whatever its components contain", () => {
 });
 
 describe("isFresh — half-open boundary [storedAt, expiresAt)", () => {
-  const entry: CachedToken = { token: "tok", expiresAt: 1000 };
+  const entry: CachedToken = { token: "tok", expiresAt: epochMsOf(1000) };
+
+  it("takes its instants and spans only as EpochMs and DurationMs: a raw number, or an instant as the span, does not type", () => {
+    const at = epochMsOf(500);
+    // @ts-expect-error a raw millis count is not an EpochMs instant
+    expect(isFreshAt(entry, 999)).toBe(true);
+    // @ts-expect-error an EpochMs instant is not a DurationMs span
+    cacheTokenAt("tok", at, at);
+    // @ts-expect-error a raw millis count is not an EpochMs instant
+    lookupAt(emptyCache, cacheKeyFor("a"), 0);
+    // @ts-expect-error an expiry must be an EpochMs instant
+    const raw: CachedToken = { token: "tok", expiresAt: 1000 };
+    expect(raw.expiresAt).toBe(entry.expiresAt);
+  });
 
   it("is fresh strictly before expiry (just-fresh)", () => {
     expect(isFresh(entry, 999)).toBe(true);
@@ -204,7 +239,7 @@ describe("isFresh — half-open boundary [storedAt, expiresAt)", () => {
 
   it("cacheToken encodes expiresAt = storedAt + ttl", () => {
     const t = cacheToken("tok", 500, 250);
-    expect(t.expiresAt).toBe(750);
+    expect(t.expiresAt).toBe(epochMsOf(750));
     expect(isFresh(t, 749)).toBe(true);
     expect(isFresh(t, 750)).toBe(false);
   });
@@ -400,7 +435,7 @@ describe("effectiveTtlMs — early-refresh margin with a half-lifetime floor", (
 
   it("names the uncacheable lifetimes explicitly: NaN, ±Infinity, 0 and negatives all yield 0", () => {
     for (const sec of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -0, -1, -86_400]) {
-      expect(effectiveTtlMs(sec)).toBe(0);
+      expect(effectiveTtlMs(sec)).toBe(durationOfMs(0));
     }
   });
 });

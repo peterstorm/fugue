@@ -385,10 +385,17 @@ describe("adaptInMemoryJob", () => {
   });
 
   it("seeds and keeps a whole checkpoint, transition ordinal included", async () => {
-    const job = adaptInMemoryJob({ state: "parked", context: { n: 4 }, transitions: T(4) });
+    const job = adaptInMemoryJob({ resumed: { state: "parked", context: { n: 4 }, transitions: T(4) } });
     expect(job.data).toEqual({ state: "parked", context: { n: 4 }, transitions: T(4) });
     await job.updateData({ state: "running", context: { n: 5 }, transitions: T(5) });
     expect(job.data).toEqual({ state: "running", context: { n: 5 }, transitions: T(5) });
+  });
+
+  it("refuses a fresh seed carrying an ordinal and a resumed seed without one (no silent genesis)", () => {
+    const fresh = { state: "parked", context: { n: 4 }, transitions: T(4) } as unknown as Parameters<typeof adaptInMemoryJob>[0];
+    expect(() => adaptInMemoryJob(fresh)).toThrow(/resumed/);
+    const resumed = { resumed: { state: "parked", context: { n: 4 } } } as unknown as Parameters<typeof adaptInMemoryJob>[0];
+    expect(() => adaptInMemoryJob(resumed)).toThrow(/transitions must be a non-negative safe integer/);
   });
 
   it("appendEvent stores events in order, wrapped in RecordedEvent envelopes", async () => {

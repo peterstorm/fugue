@@ -80,7 +80,8 @@ export const requestApproverOf = (request: ApprovalRequest): ApproverRef | Unkno
  * against, and nothing pending for it to write.
  */
 export const approvalAttemptOf = (request: ApprovalRequest, ownerTeam: Team | undefined): ApprovalAttempt => {
-  const { gate, action } = request;
+  const { gate } = request;
+  const action = decidedActionOf(request.action);
   if (request.channel === "http") {
     const approver = httpApproverOf(request.identity);
     return ownerTeam !== undefined && !authorizeApproval(request.identity, ownerTeam).ok
@@ -99,6 +100,19 @@ export const approvalAttemptOf = (request: ApprovalRequest, ownerTeam: Team | un
 /** The one issuer of the `DecideAttempt` brand: module-private, reached only from `approvalAttemptOf` above. */
 const decideAttempt = (attempt: DecideAttemptFields): DecideAttempt => attempt as DecideAttempt;
 
+/**
+ * The action as a decide attempt carries it and its decision stores it: no
+ * `actor`. The decision names its approver, the one statement of who decided;
+ * the action the run resumes with takes its actor from that approver
+ * (`approverDisplayOf`). Applied once, where `approvalAttemptOf` issues the
+ * attempt, so the decision an attempt writes and the comparison of a retry
+ * against it (`isSameClick`) read the one actor-free action.
+ */
+const decidedActionOf = (action: HumanAction): HumanAction => {
+  const { actor: _actor, ...decided } = action;
+  return decided;
+};
+
 // ── The decision value ───────────────────────────────────────────────────────
 
 /**
@@ -116,19 +130,12 @@ const channelOf = <A extends TeamsApproverRef | UnknownApprover>(c: ChannelNamin
     : { channel: "http", approver: c.approver };
 
 /**
- * The action as a decision stores it: no `actor`. The decision names its
- * approver, the one statement of who decided; the action the run resumes with
- * takes its actor from that approver (`approverDisplayOf`).
+ * The whole decision an authorized attempt writes (FR-028): its channel,
+ * approver, action (actor-free since the attempt was issued) and decision time.
  */
-const decidedActionOf = (action: HumanAction): HumanAction => {
-  const { actor: _actor, ...decided } = action;
-  return decided;
-};
-
-/** The whole decision an authorized attempt writes (FR-028): its channel, approver, action and decision time. */
 export const decisionOf = (attempt: DecideAttempt, decidedAtMs: EpochMs): HitlDecision => ({
   ...channelOf(attempt),
-  action: decidedActionOf(attempt.action),
+  action: attempt.action,
   decidedAtMs,
 });
 
@@ -158,7 +165,8 @@ const sameValue = (a: unknown, b: unknown): boolean => {
 /**
  * Is the stored decision this same click? A Teams click is identified by its
  * activity id (a redelivery carries the same one); an HTTP approval by its
- * approver and action, compared by value. A decision stored from the other
+ * approver and action, compared by value (both actor-free: the attempt's
+ * action was normalized when it was issued). A decision stored from the other
  * channel never is.
  */
 const isSameClick = (attempt: DecideAttempt, stored: HitlDecision): boolean =>

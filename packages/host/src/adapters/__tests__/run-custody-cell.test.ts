@@ -32,8 +32,10 @@ import { err, ok, runId as runIdOf, type Result } from "@fuguejs/framework";
 import { createRunCustodyCell } from "../run-custody-cell.js";
 import { createCustodyCipher } from "../custody-cipher.js";
 import { createRedisDelegatedCustodyStore } from "../delegated-custody-store-redis.js";
+import { admittedCapabilityIn, unwrap } from "./fixtures/capability-authority-kit.js";
 import { custodyKeyringOf } from "./fixtures/custody-keyring.js";
 import { createMemoryRedis } from "./fixtures/memory-redis.js";
+import { liveSignal } from "./fixtures/scripted-transport.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import type {
   AcquiredCredential,
@@ -48,7 +50,7 @@ import type {
   RunCustodyCell,
   TransientStatus,
 } from "../../domain/capability-authority-contract.js";
-import { admittedCapabilityOf, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
+import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { gateAdmitted } from "../../domain/capability-gate.js";
 import {
   beginRedeem,
@@ -99,11 +101,6 @@ const ACCESS = "sentinel-access-credential-8c1e4b7a2d9f0e3c6a5b1d8f";
 const ASSERTION = "sentinel-realm-assertion-5d2a9c0f7e1b4d3a6c8e2f0b";
 const SENTINELS: readonly string[] = [REFRESH, ACCESS, ASSERTION];
 
-const unwrap = <T, E>(r: Result<T, E>): T => {
-  if (!r.ok) throw new Error(`fixture: expected Ok, got ${JSON.stringify(r.error)}`);
-  return r.value;
-};
-
 const CAP = unwrap(parseCustodySeconds(3600, 604_800));
 
 /** The run's bound authority as establishDelegation returns it: custody expires an hour after T0, the run a day after. */
@@ -136,9 +133,7 @@ const IDENTITY = {
 /** A delegated capability gated the way the mint path gates one. */
 const gatedOf = (name: string): GatedCapability => {
   const catalog = unwrap(parseCapabilityCatalog({ [name]: { authority: "delegated", resource: "graph" } }));
-  const scope = catalog.get(name);
-  if (scope === undefined) throw new Error(`fixture: '${name}' is not a catalog name`);
-  const decision = gateAdmitted(admittedCapabilityOf(scope), new Set([name]), "org.crm4.dynamics.com");
+  const decision = gateAdmitted(admittedCapabilityIn(catalog, name), new Set([name]), "org.crm4.dynamics.com");
   if (decision.kind !== "gated") throw new Error(`fixture: '${name}' did not gate`);
   return decision.gated;
 };
@@ -318,14 +313,13 @@ const createWorld = async (options: WorldOptions = {}): Promise<World> => {
   return { bound, binding, store, deps, clock, effects, reads, mintCalls, redeemCalls, revokeCalls, appCalls, signals, logs, reestablish };
 };
 
-const live = (): AbortSignal => new AbortController().signal;
 const aborted = (): AbortSignal => {
   const controller = new AbortController();
   controller.abort();
   return controller.signal;
 };
 
-const redeemOnce = async (world: World, signal: AbortSignal = live()) =>
+const redeemOnce = async (world: World, signal: AbortSignal = liveSignal()) =>
   createRunCustodyCell(world.deps, world.bound).redeem({ identity: IDENTITY, gated: MAIL_READ }, signal);
 
 const accessOf = (result: Result<AcquiredCredential, AcquisitionFault>): string => revealSecret(unwrap(result).accessToken);
@@ -436,7 +430,7 @@ describe("run custody cell: exactly decideRedeemStep's effects, in order", () =>
         });
         const expected = expectedOf(scenario, await world.store.get(world.binding), world.binding);
 
-        const result = await redeemOnce(world, scenario.aborted ? aborted() : live());
+        const result = await redeemOnce(world, scenario.aborted ? aborted() : liveSignal());
 
         expect(world.effects).toEqual([...expected.effects]);
         const { result: finished, log } = expected.finish;
@@ -479,7 +473,7 @@ describe("run custody cell: a held record redeemed", () => {
 
   it("hands the redeem's own abort signal to the realm mint and to Entra", async () => {
     const world = await createWorld();
-    const signal = live();
+    const signal = liveSignal();
     await redeemOnce(world, signal);
     expect(world.signals.map((s) => s.effect)).toEqual(["mint", "redeem"]);
     expect(world.signals.every((s) => s.signal === signal)).toBe(true);
@@ -628,7 +622,7 @@ describe("run custody cell: concurrent redeems", () => {
 
     const results = await Promise.all(
       [MAIL_READ, gatedOf("msgraph:mail.send"), MAIL_READ, gatedOf("msgraph:sites.read")].map((gated) =>
-        cell.redeem({ identity: IDENTITY, gated }, live()),
+        cell.redeem({ identity: IDENTITY, gated }, liveSignal()),
       ),
     );
 
@@ -705,7 +699,7 @@ describe("run custody cell: a credential travels only into the effect that uses 
     expectTypeOf<string>().not.toExtend<RedactedSecret>();
 
     const assertion = assertionFor(MAIL_READ.capability);
-    const signal = live();
+    const signal = liveSignal();
     expectTypeOf<RedeemDelegation>().toBeCallableWith(IDENTITY, assertion, redactSecret(REFRESH), MAIL_READ.audience, signal);
     // @ts-expect-error — no refresh credential at all.
     expectTypeOf<RedeemDelegation>().toBeCallableWith(IDENTITY, assertion, MAIL_READ.audience, signal);

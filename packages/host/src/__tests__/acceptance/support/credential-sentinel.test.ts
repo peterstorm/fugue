@@ -138,6 +138,47 @@ describe("assertNoCredentialMaterial", () => {
     }
   }
 
+  /**
+   * A credential inside a larger payload (a Basic-auth `id:secret`, a base64
+   * JSON blob) encodes at whatever byte alignment its prefix leaves it, and is
+   * followed by more bytes, so neither its standalone encoding nor its padding
+   * appears. Prefixes of 0, 1, 2 and 3+ bytes cover every alignment.
+   */
+  const EMBEDDINGS: readonly { readonly name: string; readonly wrap: (sentinel: string) => string }[] = [
+    { name: "aligned, followed by more bytes", wrap: (s) => `${s}:trailing-bytes` },
+    { name: "one byte in", wrap: (s) => `x${s}!` },
+    { name: "two bytes in", wrap: (s) => `xy${s}!!` },
+    { name: "a Basic-auth id:secret", wrap: (s) => `fugue-agent-mail:${s}` },
+    { name: "a JSON blob", wrap: (s) => JSON.stringify({ grant: "refresh_token", refresh_token: s, scope: "offline_access" }) },
+  ];
+
+  for (const encoding of ["base64", "base64url"] as const) {
+    for (const embedding of EMBEDDINGS) {
+      test(`finds every kind's sentinel embedded ${embedding.name} inside a larger ${encoding} payload, never naming the value`, () => {
+        for (const kind of CREDENTIAL_KINDS) {
+          const ledger = createCredentialLedger();
+          const payload = Buffer.from(embedding.wrap(ledger.sentinels[kind]), "utf8").toString(encoding);
+          const surfaces = capturedSurfaces({ logs: [`Authorization: Basic ${payload}`] });
+
+          const error = thrownBy(() => assertNoCredentialMaterial(surfaces, ledger.needles()));
+
+          expect(error.message).toContain("logs[0]");
+          expect(error.message).toContain(`${kind} as ${encoding}@offset-`);
+          expect(error.message).not.toContain(payload);
+          expect(error.message).not.toContain(ledger.sentinels[kind]);
+        }
+      });
+    }
+  }
+
+  test("an encoded core shorter than 16 characters is not scanned for: a short recorded value never matches unrelated base64", () => {
+    const ledger = createCredentialLedger();
+    ledger.record("obo-access-token", "abcdef");
+    const unrelated = Buffer.from("zzabcdefzz", "utf8").toString("base64");
+    const leaks = findCredentialMaterial(capturedSurfaces({ logs: [unrelated] }), ledger.needles());
+    expect(leaks.filter((l) => l.form.includes("@offset-"))).toEqual([]);
+  });
+
   test("a JWT segment under 16 characters is not credential material on its own", () => {
     const ledger = createCredentialLedger();
     const jwt = recordedJwtOf(ledger, "entra-user-token");
@@ -226,6 +267,22 @@ describe("createCredentialLedger", () => {
     expect(error.message).toContain("obo-access-token");
     expect(error.message).not.toContain("shared-credential-value");
     expect(ledger.needles().filter((n) => n.value === "shared-credential-value")).toEqual([{ kind: "obo-access-token", value: "shared-credential-value" }]);
+  });
+
+  test("refuses to build over an empty sentinel, which would match every rendering, naming the kind", () => {
+    const sentinels = { ...createCredentialLedger().sentinels, "t1-token": "" };
+    const error = thrownBy(() => createCredentialLedger(sentinels));
+    expect(error.message).toContain("t1-token");
+  });
+
+  test("refuses to build over two kinds sharing one sentinel, which would mislabel a leak, naming both kinds and never the value", () => {
+    const fresh = createCredentialLedger().sentinels;
+    const shared = fresh["refresh-token"];
+    const sentinels = { ...fresh, "redeem-refresh-token": shared };
+    const error = thrownBy(() => createCredentialLedger(sentinels));
+    expect(error.message).toContain("refresh-token");
+    expect(error.message).toContain("redeem-refresh-token");
+    expect(error.message).not.toContain(shared);
   });
 
   test("refuses a value that is another kind's sentinel, and takes a kind's own sentinel as a no-op", () => {

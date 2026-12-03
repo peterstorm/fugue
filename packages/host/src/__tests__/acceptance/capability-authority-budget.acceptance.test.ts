@@ -27,7 +27,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { dagId as makeDagId, invocationFor, nodeId as makeNodeId, runId as makeRunId } from "@fuguejs/framework";
 import type { Invocation, RunId } from "@fuguejs/framework";
-import type { brokerAuditPayload } from "../../adapters/broker-audit.js";
 import { durationOfMs, epochMsOf } from "../../domain/duration.js";
 import { parseHostConfig } from "../../domain/config.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
@@ -58,10 +57,11 @@ import { createCredentialLedger } from "./support/credential-sentinel.js";
 import {
   AGENT_CLIENT,
   AGENT_ENTRA_ID,
-  ALLOWED_CLIENT,
   BLUEPRINT,
+  ENTRA_IDENTITY_MODELS as MODELS,
   ENTRA_STEPS,
   ENTRA_TENANT,
+  GRAPH_CATALOG,
   MAIL_SEND,
   NO_LLM_METER,
   SITES_READ,
@@ -71,29 +71,24 @@ import {
   USER_OID,
   USER_SUB,
   acceptanceDag,
+  brokerAuditRecordsOf,
   createAcceptanceSigners,
+  delegatedAudienceOf,
   identityDeploymentOf,
   nowSec,
+  signEntraUserToken,
 } from "./support/acceptance-world.js";
-import type { AcceptanceSigners } from "./support/acceptance-world.js";
-import { isRecord, unwrap } from "./support/parse.js";
+import type { AcceptanceSigners, BrokerAuditRecord, EntraIdentityModel as Model } from "./support/acceptance-world.js";
+import { unwrap } from "./support/parse.js";
 import { TIMED_SAMPLES, WARM_UP_ITERATIONS, measureLatency } from "./support/latency-budget.js";
 
 const COLD_BUDGET_MS = 10;
 const HIT_BUDGET_MS = 5;
 
-type Model = "agent-id" | "app-registration";
 type Mode = "app" | "delegated";
-const MODELS: readonly Model[] = ["agent-id", "app-registration"];
 const MODES: readonly Mode[] = ["app", "delegated"];
 
-
 const CAPABILITY: Readonly<Record<Mode, typeof MAIL_SEND | typeof SITES_READ>> = { app: MAIL_SEND, delegated: SITES_READ };
-
-const TEST_CATALOG = {
-  [MAIL_SEND]: { authority: "app", resource: "graph" },
-  [SITES_READ]: { authority: "delegated", resource: "graph" },
-} as const;
 
 const DAGS: Readonly<Record<Mode, ReturnType<typeof acceptanceDag>>> = {
   app: acceptanceDag("budget-app-dag", TEAM_A, [{ id: "send", requires: [MAIL_SEND] }]),
@@ -153,7 +148,7 @@ const bootInputsFor = async (model: Model): Promise<BootInputs> => {
     }),
     "host config",
   );
-  const catalog = unwrap(parseCapabilityCatalog(TEST_CATALOG), "test catalog");
+  const catalog = unwrap(parseCapabilityCatalog(GRAPH_CATALOG), "test catalog");
   const assertions = new Map<string, string>();
   for (const capability of [MAIL_SEND, SITES_READ]) {
     const scope = `entra-exchange ${capability}`;
@@ -170,18 +165,13 @@ const bootInputsFor = async (model: Model): Promise<BootInputs> => {
       }),
     );
   }
-  const userToken = await signers.entra.sign({
-    iss: `https://login.microsoftonline.com/${ENTRA_TENANT}/v2.0`,
-    tid: ENTRA_TENANT,
-    aud: model === "agent-id" ? BLUEPRINT : AGENT_ENTRA_ID,
-    azp: ALLOWED_CLIENT,
-    oid: USER_OID,
-    sub: "entra-pairwise-subject",
-    scp: `User.Read ${DELEGATED_SCOPE}`,
-    ver: "2.0",
-    iat: nowSec(),
-    nbf: nowSec() - 30,
-    exp: nowSec() + 3600,
+  // The world's one Entra user-token claim set, for the model's delegated audience; its sentinel ledger is the budget's own.
+  const userToken = await signEntraUserToken({
+    signer: signers.entra,
+    ledger: createCredentialLedger(),
+    kind: "entra-user-token",
+    delegatedScope: DELEGATED_SCOPE,
+    audience: delegatedAudienceOf(model, AGENT_ENTRA_ID),
   });
   return { model, compose: composeRunAuthorityWiring, config, catalog, assertions, userToken };
 };
@@ -284,15 +274,9 @@ const tokenEgress = (fakes: IdentityTransportFakes): { readonly realm: number; r
 
 // ── Audit records ────────────────────────────────────────────────────────────
 
-/** One mint, reuse or refusal record: brokerAuditPayload's fields, as one structured line on the wiring's audit channel. */
-type BrokerAuditRecord = ReturnType<typeof brokerAuditPayload>;
-
 /** The broker audit records the bracket's run emitted between two positions of its audit channel. */
 const brokerAuditBetween = (bracket: OpenBracket, from: number, to: number): readonly BrokerAuditRecord[] =>
-  bracket.audit.records
-    .slice(from, to)
-    .flatMap((r) => r.args.filter(isRecord))
-    .filter((payload) => payload.runId === bracket.runId && typeof payload.scope === "string" && typeof payload.nodeId === "string");
+  brokerAuditRecordsOf(bracket.audit.records.slice(from, to), bracket.runId);
 
 /** A record's outcome and subject, the fields this budget pins. */
 const mintSummary = (record: BrokerAuditRecord) => ({

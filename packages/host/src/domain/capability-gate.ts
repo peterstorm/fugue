@@ -12,7 +12,7 @@
  *   1. `scope-not-assigned` — the agent client was never assigned the scope
  *      (SC-006 / FR-303 / FR-013). Checked before any cache read or egress.
  *   2. `dynamics-org-host-unset` — a `dynamics` resource with no configured
- *      `DYNAMICS_ORG_HOST` has no audience (FR-042). Checked AFTER the
+ *      `DYNAMICS_ORG_HOST` (unset or blank) has no audience (FR-042). Checked AFTER the
  *      assignment, so an unassigned scope is always reported as such.
  *
  * @satisfies SC-006 FR-303 FR-042 FR-013
@@ -26,9 +26,18 @@ import type { GatedCapability, ResourceAudience } from "./capability-authority-c
 export type GateRefusalReason = "scope-not-assigned" | "dynamics-org-host-unset";
 
 /**
+ * Whether a Dynamics org host names a host: set and not blank. The one rule
+ * config's DYNAMICS_ORG_HOST parse and the gate share, so a blank host is
+ * refused at boot and, from any other caller, read as unset: never the bare
+ * `https://` audience.
+ */
+export const isDynamicsOrgHost = (host: string | undefined): host is string => host !== undefined && host.trim() !== "";
+
+/**
  * The downstream audience a resource's credential is narrowed to: Microsoft
  * Graph, or the configured per-org Dataverse host (FR-042). `undefined` for a
- * `dynamics` resource with no host configured, never a placeholder audience.
+ * `dynamics` resource with no host configured (unset or blank), never a
+ * placeholder audience.
  */
 export const audienceOfResource = (
   resource: CapabilityResource,
@@ -36,7 +45,7 @@ export const audienceOfResource = (
 ): string | undefined =>
   match(resource)
     .with("graph", () => "https://graph.microsoft.com")
-    .with("dynamics", () => (dynamicsOrgHost !== undefined ? `https://${dynamicsOrgHost}` : undefined))
+    .with("dynamics", () => (isDynamicsOrgHost(dynamicsOrgHost) ? `https://${dynamicsOrgHost}` : undefined))
     .exhaustive();
 
 /** The mint path's verdict for one admitted capability. */

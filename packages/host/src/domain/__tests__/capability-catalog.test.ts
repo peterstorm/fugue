@@ -43,6 +43,35 @@ import type { CapabilityCatalog } from "../run-authority-contract.js";
 /** A string of code points: keeps invisible characters visible in this source. */
 const cp = (...points: readonly number[]): string => String.fromCodePoint(...points);
 
+/**
+ * Names in a brokered namespace (msgraph, dynamics, crm) spelt with an
+ * invisible format (Cf), control (Cc) or default-ignorable character, none
+ * of them a catalog key: each stays in its namespace, so it classifies
+ * unknown. One list for the inBrokeredNamespace and classifyCapability
+ * examples; the property suite states the rule over generated names.
+ */
+const INVISIBLE_VARIANTS: readonly (readonly [string, string])[] = [
+  ["zero-width space, Cf", `msgraph${cp(0x200b)}:mail.send`],
+  ["soft hyphen, Cf", `ms${cp(0xad)}graph:mail.send`],
+  ["zero-width joiner, Cf", `msg${cp(0x200d)}raph:x`],
+  ["zero-width non-joiner, Cf", `${cp(0x200c)}msgraph:x`],
+  ["word joiner, Cf", `msgraph${cp(0x2060)}:x`],
+  ["leading word joiner, Cf", `${cp(0x2060)}dynamics:read`],
+  ["left-to-right mark, Cf", `dyn${cp(0x200e)}amics:read`],
+  ["right-to-left override, Cf", `msgraph${cp(0x202e)}:x`],
+  ["tag letter, Cf, astral", `msgraph${cp(0xe0041)}:x`],
+  ["tag space, Cf, astral", `crm${cp(0xe0020)}:read`],
+  ["Arabic number sign, Cf, not default-ignorable", `msgraph${cp(0x600)}:x`],
+  ["combining grapheme joiner, Mn, default-ignorable", `ms${cp(0x34f)}graph:x`],
+  ["variation selector, Mn, default-ignorable", `msgraph${cp(0xfe0f)}:x`],
+  ["Hangul filler, Lo, default-ignorable", `msgraph${cp(0x3164)}:x`],
+  ["NUL, Cc", `msgraph${cp(0x0)}:x`],
+  ["next line, Cc, outside \\s", `msgraph${cp(0x85)}:x`],
+  ["zero-width space with a case and a whitespace variant", `MS${cp(0x200b)}GRAPH :x`],
+  ["byte-order mark and zero-width joiner with a case variant", `MSGRAPH${cp(0xfeff, 0x200d)}:mail.send`],
+  ["soft hyphen in a catalog-introduced namespace", `crm${cp(0xad)}:write`],
+];
+
 const faultsOf = (raw: unknown): readonly CatalogFault[] => {
   const result = parseCapabilityCatalog(raw);
   if (result.ok) throw new Error("expected the catalog to be refused");
@@ -347,43 +376,13 @@ describe("uncataloguedAssignmentsOf", () => {
 
 // ── Immutability of a parsed catalog ─────────────────────────────────────────
 
+// The rule (no set, delete, clear or property write on the catalog, a scope or
+// a definition changes anything) is the property in capability-catalog.property.test.ts;
+// these pin the edges it does not reach.
 describe("a parsed catalog is immutable", () => {
   const source = (): Record<string, { authority: string; resource: string }> => ({
     "msgraph:a": { authority: "delegated", resource: "graph" },
     "crm:b": { authority: "app", resource: "dynamics" },
-  });
-
-  it("set, delete and clear throw and leave every scope and its mode in place", () => {
-    const catalog = parsedCatalog(source());
-    const scope = catalog.get("msgraph:a")!;
-    const writable = catalog as unknown as Map<string, unknown>;
-    expect(() => writable.set("msgraph:a", { name: "msgraph:a", definition: { authority: "app", resource: "graph" } })).toThrow(TypeError);
-    expect(() => writable.set("msgraph:c", scope)).toThrow(TypeError);
-    expect(() => writable.delete("msgraph:a")).toThrow(TypeError);
-    expect(() => writable.clear()).toThrow(TypeError);
-    expect([...catalog.keys()]).toEqual(["msgraph:a", "crm:b"]);
-    expect(catalog.get("msgraph:a")).toBe(scope);
-    expect(authorityOf(scope)).toBe("delegated");
-    expect(catalog.get("crm:b") && authorityOf(catalog.get("crm:b")!)).toBe("app");
-  });
-
-  it("no property can be added to or replaced on the catalog", () => {
-    const catalog = parsedCatalog(source());
-    expect(Reflect.set(catalog, "get", () => undefined)).toBe(false);
-    expect(Reflect.set(catalog, "set", () => catalog)).toBe(false);
-    expect(Reflect.set(catalog, "extra", 1)).toBe(false);
-    expect(authorityOf(catalog.get("msgraph:a")!)).toBe("delegated");
-  });
-
-  it("a scope and its definition are frozen: neither its name nor its mode can be rewritten", () => {
-    const scope = parsedCatalog(source()).get("msgraph:a")!;
-    expect(Reflect.set(scope.definition, "authority", "app")).toBe(false);
-    expect(Reflect.set(scope.definition, "resource", "dynamics")).toBe(false);
-    expect(Reflect.set(scope, "definition", { authority: "app", resource: "graph" })).toBe(false);
-    expect(Reflect.set(scope, "name", "msgraph:b")).toBe(false);
-    expect(authorityOf(scope)).toBe("delegated");
-    expect(resourceOf(scope)).toBe("graph");
-    expect(scope.name).toBe("msgraph:a");
   });
 
   it("changing the source after the parse changes nothing in the catalog", () => {
@@ -487,28 +486,9 @@ describe("brokeredNamespacesOf / inBrokeredNamespace", () => {
     }
   });
 
-  it("an invisible format, control or default-ignorable character does not take a name out of a brokered namespace", () => {
+  it.each(INVISIBLE_VARIANTS)("an invisible character (%s) does not take a name out of a brokered namespace", (_character, variant) => {
     const namespaces = brokeredNamespacesOf(parsedCatalog({ "crm:read": { authority: "app", resource: "dynamics" } }));
-    for (const variant of [
-      `msgraph${cp(0x200b)}:mail.send`, // zero-width space (Cf)
-      `ms${cp(0xad)}graph:mail.send`, // soft hyphen (Cf)
-      `msg${cp(0x200d)}raph:x`, // zero-width joiner (Cf)
-      `${cp(0x200c)}msgraph:x`, // zero-width non-joiner (Cf)
-      `msgraph${cp(0x2060)}:x`, // word joiner (Cf)
-      `dyn${cp(0x200e)}amics:read`, // left-to-right mark (Cf)
-      `msgraph${cp(0x202e)}:x`, // right-to-left override (Cf)
-      `msgraph${cp(0xe0041)}:x`, // tag letter (Cf, astral)
-      `msgraph${cp(0x600)}:x`, // Arabic number sign (Cf, not default-ignorable)
-      `ms${cp(0x34f)}graph:x`, // combining grapheme joiner (Mn, default-ignorable)
-      `msgraph${cp(0xfe0f)}:x`, // variation selector (Mn, default-ignorable)
-      `msgraph${cp(0x3164)}:x`, // Hangul filler (Lo, default-ignorable)
-      `msgraph${cp(0x0)}:x`, // NUL (Cc)
-      `msgraph${cp(0x85)}:x`, // next line (Cc, outside \s)
-      `MS${cp(0x200b)}GRAPH :x`, // with a case and a whitespace variant
-      `crm${cp(0xad)}:write`,
-    ]) {
-      expect([variant, inBrokeredNamespace(namespaces, variant)]).toEqual([variant, true]);
-    }
+    expect(inBrokeredNamespace(namespaces, variant)).toBe(true);
   });
 
   it("a name with no colon claims no namespace, whatever its spelling", () => {
@@ -551,16 +531,8 @@ describe("classifyCapability", () => {
     }
   });
 
-  it("classifies an invisible-character variant of a brokered namespace unknown, never not-brokered", () => {
-    for (const variant of [
-      `msgraph${cp(0x200b)}:mail.send`,
-      `ms${cp(0xad)}graph:mail.send`,
-      `${cp(0x2060)}dynamics:read`,
-      `crm${cp(0xe0020)}:read`,
-      `MSGRAPH${cp(0xfeff, 0x200d)}:mail.send`,
-    ]) {
-      expect(classifyCapability(catalog, variant)).toEqual({ kind: "unknown", capability: variant });
-    }
+  it.each(INVISIBLE_VARIANTS)("classifies a variant with an invisible character (%s) unknown, never not-brokered", (_character, variant) => {
+    expect(classifyCapability(catalog, variant)).toEqual({ kind: "unknown", capability: variant });
   });
 
   it("classifies any other name not-brokered", () => {

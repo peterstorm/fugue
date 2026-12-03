@@ -40,11 +40,7 @@ import type { DeliveredDecisions, RunStoreJob } from "../run-store-job.js";
 import { approvalRecordOf } from "../decision.js";
 import { parseEntraObjectId } from "../../domain/entra-guid.js";
 import { epochMsOf } from "../../domain/duration.js";
-
-const parseOrThrow = <T>(parsed: Result<T, unknown>): T => {
-  if (!parsed.ok) throw new Error(`test fixture failed to parse: ${String(parsed.error)}`);
-  return parsed.value;
-};
+import { unwrap } from "./fixtures/identity-generators.js";
 
 const RUN = "run-1" as RunId;
 const EXECUTION_FENCES = createRunExecutionFenceAuthority();
@@ -54,7 +50,7 @@ const LEASE = createRunLeaseAuthority().issuer.issue(
   new AbortController().signal,
 );
 type Envelope = KernelCheckpoint<DagPhase, DagMachineContextPersisted>;
-const ordinal = (n: number): TransitionOrdinal => parseOrThrow(parseTransitionOrdinal(n));
+const ordinal = (n: number): TransitionOrdinal => unwrap(parseTransitionOrdinal(n));
 const GATE = {
   nodeId: "review" as NodeId,
   output: null,
@@ -157,12 +153,12 @@ const jobOver = (
   approvals: readonly ApprovalRecord[] = [],
 ) => makeRunStoreJobLike(port, LEASE, { checkpoint, approvals }, delivered);
 
-const APPROVER_OID = parseOrThrow(parseEntraObjectId("11111111-2222-3333-4444-555555555555"));
+const APPROVER_OID = unwrap(parseEntraObjectId("11111111-2222-3333-4444-555555555555"));
 const DECIDED_AT = epochMsOf(1_700_000_000_000);
 const TEAMS_DECISION: HitlDecision = {
   channel: "teams",
   approver: { kind: "teams-user", aadObjectId: APPROVER_OID },
-  teamsActivityId: parseOrThrow(parseTeamsActivityId("activity-1")),
+  teamsActivityId: unwrap(parseTeamsActivityId("activity-1")),
   action: { kind: "approve" },
   decidedAtMs: DECIDED_AT,
 };

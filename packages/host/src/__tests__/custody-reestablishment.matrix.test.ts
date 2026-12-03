@@ -4,7 +4,7 @@
  * `reestablishDelegation`, which writes nothing and alone builds a
  * `Reestablished`.
  *
- * The owner rows (Phase 3) establish a delegated run through the real owner
+ * The owner rows establish a delegated run through the real owner
  * and the real delegation adapters (fake realm and Entra transports, the real
  * custody cipher) over the in-memory custody store, then re-authorize it at
  * generated instants under generated custody maxima, and assert:
@@ -29,8 +29,9 @@
  * stays, so no store write but the fenced commit's re-opens custody.
  *
  * The owner and its fakes are fixtures/custody-lifecycle-world.ts's, shared
- * with INV-4's custody-release matrix. The store's own contract, which keeps
- * the fake the owner rows trust from drifting from the production store, is
+ * with INV-4's custody-release matrix, and the parked run and its routes are
+ * fixtures/parked-run.ts's. The store's own contract, which keeps the fake the
+ * owner rows trust from drifting from the production store, is
  * custody-store.contract.test.ts's.
  *
  * A mutant owner that writes custody inside reauthorize, releases on it, or
@@ -61,26 +62,21 @@ import { custodyKeyOf } from "../domain/port/delegated-custody-store.js";
 import type { CustodySeconds, EpochMs, UserDelegatedAuthority, VerifiedDelegationGrant } from "../domain/run-authority-contract.js";
 import { tenantId } from "../domain/tenant-id.js";
 import { createClockControl, createInMemoryRedis } from "./acceptance/support/identity-fakes.js";
-import { Hono } from "hono";
 import { createRedisRunStore } from "../hitl/adapters/run-store.js";
 import { createRunLeaseAuthority, type RunLease } from "../hitl/ports.js";
 import { createHitlRunService } from "../hitl/service.js";
-import { tryRunTimestampMs } from "../hitl/types.js";
-import type { HostEnv } from "../http/env.js";
-import { createApproveRunHandler, createGetRunHandler, createReauthorizeRunHandler } from "../http/handlers/runs.js";
 import { DELEGATED_AUTHORIZATION_HEADER } from "../http/delegated-token-header.js";
 import {
   admittedDelegated,
   custodyLifecycleWorld,
   delegatedGrantOf,
-  fakeCustodyBackend,
-  inMemoryRedisCustodyBackend,
   refreshSecretOf,
-  type CustodyBackend,
   type CustodyFaults,
   type DelegationParty,
 } from "./fixtures/custody-lifecycle-world.js";
-import { agentOf, appAccessFor, entraClientOf, entraTenantOf, initiatorOf, required } from "./fixtures/delegation-fixtures.js";
+import { fakeCustodyBackend, inMemoryRedisCustodyBackend, type CustodyBackend } from "./fixtures/custody-store-contract.js";
+import { agentOf, appAccessFor, entraClientOf, entraTenantOf, initiatorOf, required, userIdentityOf } from "./fixtures/delegation-fixtures.js";
+import { parkRun, runsAppOver, unreachedPort } from "./fixtures/parked-run.js";
 import { admittedOf } from "./fixtures/run-authority-fakes.js";
 
 // ── One delegated run ────────────────────────────────────────────────────────
@@ -423,23 +419,12 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
       if (!locked.ok || !locked.value) throw new Error("could not take the run lock");
       return leases.issuer.issue(bound.runId, owner, new AbortController().signal);
     };
-    const createdAtMs = tryRunTimestampMs(ESTABLISHED_AT);
-    if (!createdAtMs.ok) throw new Error("timestamp fixture");
-    const created = await runStore.create({
-      runId: bound.runId,
-      dagId: dagId("reauth-dag"),
-      ownerTeam: markTeam("reauth-team"),
-      input: null,
-      authority: bound.authority,
-      status: { kind: "queued" },
-      checkpoint: "{}",
-      createdAtMs: createdAtMs.value,
-      updatedAtMs: createdAtMs.value,
+    await parkRun({
+      runStore,
+      create: { runId: bound.runId, dagId: PARTY.dag.id, ownerTeam: PARTY.dag.team, authority: bound.authority, atMs: ESTABLISHED_AT },
+      lease: () => leaseOf("parking-worker"),
+      parked: PARKED,
     });
-    const parking = await leaseOf("parking-worker");
-    const running = await runStore.setStatus(parking, { kind: "running" });
-    const parked = await runStore.setStatus(parking, PARKED);
-    if (!created.ok || !running.ok || !parked.ok) throw new Error("could not park the run");
 
     /**
      * Every collaborator but the run store and the lifecycle's reauthorize: a
@@ -447,8 +432,7 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
      * only the re-authorization route reaches reauthorize.
      */
     const untouched = { calls: [] as string[] };
-    const refuse = <P extends object>(port: string): P =>
-      new Proxy({} as P, { get: (_t, method) => () => { untouched.calls.push(`${port}.${String(method)}`); throw new Error(`${port} reached`); } });
+    const refuse = <P extends object>(port: string): P => unreachedPort<P>(port, (call) => void untouched.calls.push(call));
     const reauthorizations: RunId[] = [];
     const enqueued: RunId[] = [];
     const service = createHitlRunService({
@@ -478,14 +462,7 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
       runTtl: durationOfSeconds(RUN_WINDOW_SEC),
       tenant,
     });
-    const app = new Hono<HostEnv>();
-    app.use("*", async (c, next) => {
-      c.set("authIdentity", { kind: "user", sub: person.realmSub, azp: "realm-client", entra: person.entra, canRunDag: () => true });
-      await next();
-    });
-    app.get("/runs/:runId", createGetRunHandler({ hitl: service }));
-    app.post("/runs/:runId/approve", createApproveRunHandler({ hitl: service }));
-    app.post("/runs/:runId/delegation", createReauthorizeRunHandler({ hitl: service }));
+    const app = runsAppOver(service, userIdentityOf(person, { azp: "realm-client" }));
     const present = () =>
       app.request(`/runs/${bound.runId}/delegation`, { method: "POST", headers: { [DELEGATED_AUTHORIZATION_HEADER]: "Bearer second-token" } });
 
@@ -602,13 +579,16 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
     const custody = parked.world.atRest();
     const lease = await parked.leaseOf("marking-worker");
 
+    // @ts-expect-error -- a worker update cannot name reauthorized (only markReauthorized writes it); this row drives the store LC-2 directly
     expect(await parked.runStore.setStatus(lease, REAUTHORIZED)).toEqual(ok(undefined));
     expect(parked.world.atRest()).toEqual(custody);
 
     // A second mark finds the run no longer awaiting: refused, nothing written.
+    // @ts-expect-error -- a worker update cannot name reauthorized (only markReauthorized writes it); this row drives the store LC-2 directly
     const again = await parked.runStore.setStatus(lease, REAUTHORIZED);
     expect(again.ok).toBe(false);
     expect(await parked.runStore.setStatus(lease, { kind: "running" })).toEqual(ok(undefined));
+    // @ts-expect-error -- a worker update cannot name reauthorized (only markReauthorized writes it); this row drives the store LC-2 directly
     const fromRunning = await parked.runStore.setStatus(lease, REAUTHORIZED);
     expect(fromRunning.ok).toBe(false);
     const record = await parked.service.getRun(parked.bound.runId);
@@ -628,6 +608,7 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
     expect(await authorityOf()).toEqual(parked.bound.authority);
 
     const lease = await parked.leaseOf("marking-worker");
+    // @ts-expect-error -- a worker update cannot name reauthorized (only markReauthorized writes it); this row drives the store LC-2 directly
     expect(await parked.runStore.setStatus(lease, REAUTHORIZED)).toEqual(ok(undefined));
     expect(await authorityOf()).toEqual(parked.bound.authority);
 

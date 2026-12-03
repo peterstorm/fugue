@@ -14,9 +14,9 @@
  *   `performShutdown`)
  *
  * It never touches the process: no process-wide listener, no exit. The binary
- * entrypoint (`main.ts`, `worker-main.ts`) wires SIGTERM/SIGINT to `shutdown`
- * and exits (`registerSignalHandlers` over `realProcessSignalPort`), so a test
- * or an embedder that boots a host keeps its own process.
+ * entrypoint (`main.ts`, `worker-main.ts`) boots it through `bootOwningProcess`
+ * over `realProcessSignalPort`, which wires SIGTERM/SIGINT to `shutdown` and
+ * exits, so a test or an embedder that boots a host keeps its own process.
  *
  * @satisfies FR-060 — Host MUST exit cleanly on SIGTERM after draining in-flight requests
  * @satisfies NFR-020 — Host MUST log startup/shutdown lifecycle events
@@ -288,35 +288,53 @@ const warnIdentityTopology = (config: HostConfig, wiring: Pick<RunAuthorityWirin
   if (unwiredWarning !== undefined) logger.warn(unwiredWarning);
 };
 
-/** Entra's signing-key endpoint over `fetch`: settles on any response (a non-JSON body reads as `{}`), rejects only on a transport fault or the caller's abort. */
-const fetchJwksTransport: JwksTransport = async (url, init) => {
-  const res = await fetch(url, {
-    headers: { Accept: "application/json" },
-    ...(init?.signal !== undefined ? { signal: init.signal } : {}),
-  });
-  const text = await res.text();
-  return { status: res.status, json: jsonBodyOf(text) };
-};
-
-/** A response body as JSON, or `{}` when it is not JSON: the verifier reads a keyless set as no key. */
-const jsonBodyOf = (text: string): unknown => {
+/** A response body as JSON, or `undefined` when it is not JSON. */
+const jsonBodyOf = (text: string): { readonly json: unknown } | undefined => {
   try {
-    return JSON.parse(text);
+    return { json: JSON.parse(text) };
   } catch {
-    return {};
+    return undefined;
   }
 };
+
+/**
+ * Entra's signing-key endpoint over `fetch`. Settles on a response whose body
+ * is JSON, at any status (the key-set reader judges a non-200). Rejects on a
+ * transport fault, the caller's abort, or a body that is not JSON: an HTML
+ * captive-portal or proxy page, even under a 200, means the key endpoint was
+ * not reached. Read as an empty key set it would refuse a valid token as a
+ * bad signature, blaming the token; as a rejection it is answered as the
+ * outage it is, and logged.
+ */
+const fetchJwksTransport =
+  (logger: LogPort): JwksTransport =>
+  async (url, init) => {
+    const res = await fetch(url, {
+      headers: { Accept: "application/json" },
+      ...(init?.signal !== undefined ? { signal: init.signal } : {}),
+    });
+    const body = jsonBodyOf(await res.text());
+    if (body === undefined) {
+      logWithoutThrowing(logger, "error", "Entra signing-key response is not JSON — answering it as a key-endpoint outage", {
+        url,
+        status: res.status,
+      });
+      throw new Error(`Entra signing-key response from ${url} is not JSON (HTTP ${res.status})`);
+    }
+    return { status: res.status, json: body.json };
+  };
 
 /**
  * The production identity transports (`HostDeps.identityTransports` unset):
  * the token endpoints over the form-POST fetch transport, Entra's signing keys
  * and Graph over fetch. Each resolves on a settled HTTP response and rejects
- * only on a transport fault, which the adapters map to `unreachable`.
+ * on a transport fault, which the adapters map to `unreachable`; the signing-key
+ * transport also rejects, logged on `logger`, on a response body that is not JSON.
  */
-export const fetchIdentityTransports = (): IdentityTransports => ({
+export const fetchIdentityTransports = (logger: LogPort): IdentityTransports => ({
   realmToken: createFetchHttpPost(),
   entraToken: createFetchHttpPost(),
-  entraJwks: fetchJwksTransport,
+  entraJwks: fetchJwksTransport(logger),
   graph: createFetchGraphHttp(),
 });
 
@@ -636,7 +654,7 @@ const routerHitlDeps = (hitl: HitlWiring): Pick<RouterDeps, "hitl" | "teamsBot">
 // ── Host shell state ─────────────────────────────────────────────────────
 
 /** A live, replaceable value shared between the host and the subsystems it wires. */
-interface Cell<T> {
+export interface Cell<T> {
   readonly get: () => T;
   readonly set: (value: T) => void;
 }
@@ -650,7 +668,7 @@ const cell = <T>(initial: T): Cell<T> => {
  * The live state the host shares with the router, the sync loop, the Redis
  * probe and the drain: read and replaced while the host serves.
  */
-interface HostRuntime {
+export interface HostRuntime {
   readonly hostState: Cell<HostState>;
   readonly concurrency: Cell<ConcurrencyState>;
   readonly circuitBreakers: Map<DagId, CircuitState>;
@@ -676,7 +694,8 @@ interface HostResources {
 /** What boot holds before the HTTP server binds: all a pre-server teardown may release. */
 type AcquiredBeforeServer = Pick<HostResources, "hitl" | "capabilities">;
 
-const createHostRuntime = (config: HostConfig): HostRuntime => ({
+/** A host's live state at boot: booting, the configured concurrency limits, no circuit breaker yet. */
+export const createHostRuntime = (config: HostConfig): HostRuntime => ({
   hostState: cell(booting(Date.now())),
   concurrency: cell(initConcurrency(config.MAX_GLOBAL_CONCURRENCY, config.DEFAULT_DAG_CONCURRENCY)),
   circuitBreakers: new Map<DagId, CircuitState>(),
@@ -796,7 +815,10 @@ const buildRealmJwtDeps = (config: HostConfig): RealmJwtDeps | undefined =>
     : undefined;
 
 /**
- * Assemble the router dependencies.
+ * Assemble the router dependencies: the host's one router composition.
+ * Exported so a test that serves a host's routes over its own wiring and HITL
+ * composition (the unbrokered acceptance host) crosses this production
+ * assembly instead of a hand-written copy that could drift from it.
  *
  * SECURITY (FR-013 / US2 / SC-001): the token store is bound to the
  * `routedTenant` so every `fugue:<tenant>:tokens:*` / `fugue:<tenant>:teams:*`
@@ -806,22 +828,25 @@ const buildRealmJwtDeps = (config: HostConfig): RealmJwtDeps | undefined =>
  *
  * The fugue-platform OIDC (`user`) inbound path is the grouped `realmJwt` dep
  * (JWKS verifier + iss/aud policy + the REQUIRED `authorizeUserRun` policy,
- * AD-5): when `REALM_JWT_ISSUER` is unset it is absent and the JWT path is
- * disabled (fail-closed).
+ * AD-5), built from the config: when `REALM_JWT_ISSUER` is unset it is absent
+ * and the JWT path is disabled (fail-closed).
  */
-const buildRouterDeps = (
-  deps: HostDeps,
+export const buildRouterDeps = (
+  deps: Pick<HostDeps, "config" | "sharedInfra" | "logger">,
   runtime: HostRuntime,
   getCapabilities: () => readonly CapabilityHandle[],
-  run: { readonly wiring: RunAuthorityWiring; readonly routedTenant: TenantId },
-  hitl: HitlWiring,
-  realmJwt: RealmJwtDeps | undefined,
+  run: {
+    readonly wiring: Pick<RunAuthorityWiring, "admitRunAuthority" | "lifecycle" | "brokering">;
+    readonly routedTenant: TenantId;
+  },
+  hitl: Pick<RouterDeps, "hitl" | "teamsBot">,
 ): RouterDeps => {
   const { config, sharedInfra, logger } = deps;
   const { wiring, routedTenant } = run;
+  const realmJwt = buildRealmJwtDeps(config);
   const tokenStore = createRedisTokenStore(sharedInfra.redis, routedTenant, sharedInfra.logger);
   return {
-    ...routerHitlDeps(hitl),
+    ...hitl,
     getHostState: runtime.hostState.get,
     getConcurrency: runtime.concurrency.get,
     setConcurrency: runtime.concurrency.set,
@@ -1378,7 +1403,7 @@ const bootRunAuthorityWiring = (deps: HostDeps, routedTenant: TenantId): Result<
     catalog: catalog.value,
     redis: sharedInfra.redis,
     routedTenant,
-    transports: deps.identityTransports ?? fetchIdentityTransports(),
+    transports: deps.identityTransports ?? fetchIdentityTransports(deps.logger),
     logger: sharedInfra.logger,
     tracer: sharedInfra.tracer,
     // Identity audit records are structured lines on the host's log channel.
@@ -1434,7 +1459,7 @@ const hostInstanceOf = (
  * This is the imperative shell — it constructs mutable state, wires subsystems,
  * and manages lifecycle, in a fixed order: startup → capability catalog → run-authority wiring →
  * capabilities → ready → HITL → router → HTTP server → sync loop → Redis probe.
- * Signal handling is the entrypoint's (`registerSignalHandlers`), not the host's.
+ * Signal handling is the entrypoint's (`bootOwningProcess`), not the host's.
  * A capability catalog or identity topology refusal stops the boot before any
  * capability connects, any route is built or any socket is bound. The one
  * wiring feeds both the router (admission and the sync bracket) and the HITL
@@ -1464,7 +1489,6 @@ export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, H
 
   foldRegistryConcurrency(runtime.concurrency, registry);
 
-  const realmJwt = buildRealmJwtDeps(config);
   const hitl = await wireHitlRunEngine({
     config,
     sharedInfra,
@@ -1477,7 +1501,9 @@ export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, H
   if (hitl.kind === "enabled") resources.hitl.set(hitl.engine);
 
   const getCapabilities = (): readonly CapabilityHandle[] => resources.capabilities.peek() ?? [];
-  const app = createRouter(buildRouterDeps(deps, runtime, getCapabilities, { wiring: wiring.value, routedTenant }, hitl, realmJwt));
+  const app = createRouter(
+    buildRouterDeps(deps, runtime, getCapabilities, { wiring: wiring.value, routedTenant }, routerHitlDeps(hitl)),
+  );
   const bound = await bindHttpServer(deps, resources, app, routedTenant);
   if (!bound.ok) return bound;
   resources.server.set(bound.value);

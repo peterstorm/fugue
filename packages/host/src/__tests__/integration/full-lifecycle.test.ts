@@ -21,44 +21,23 @@ import type { ModuleLoaderPort, LoadResult, BulkLoadResult } from "../../ports.j
 import type { SharedInfra, RedisPort } from "../../ports.js";
 import type { RedisConnectivityPort } from "../../ports.js";
 import type { HostConfig } from "../../domain/config.js";
-import { parseHostConfig } from "../../domain/config.js";
 import { formatHostError } from "../../domain/host-error.js";
 import type { HostInstance } from "../../host.js";
 import { createHost } from "../../host.js";
 import type { DagRegistration } from "../../domain/dag-registration.js";
 import type { IdentityTransports } from "../../domain/run-authority-contract.js";
-import { fakeRedis, testLogger } from "../fixtures/host-boot-fakes.js";
+import { fakeRedis, makeConfigOnEphemeralPort, testLogger } from "../fixtures/host-boot-fakes.js";
 
 // ── Test Helpers ───────────────────────────────────────────────────────────
 
 /**
- * The config every test boots with, built through `parseHostConfig` so it
- * carries every schema default `createHost` reads (identity topology, HITL
- * retention, ...) instead of a hand-written literal that drifts as the schema
- * grows. `PORT: 0` (let Bun pick a free port) is below the schema's minimum,
- * so it is applied after parsing, together with each test's overrides.
+ * The keys these tests pin away from the schema defaults: a shorter run
+ * timeout and drain. Everything else is the shared test config
+ * (`makeConfigOnEphemeralPort`: parsed by `parseHostConfig`, served on a free
+ * port), so it carries every schema default `createHost` reads.
  */
-const BASE_ENV = {
-  DAGS_REPO_URL: "https://github.com/test/dags.git",
-  DAGS_REPO_BRANCH: "main",
-  DAGS_POLL_INTERVAL_MS: "60000", // Long interval — we trigger manually
-  REDIS_PROBE_INTERVAL_MS: "60000", // Long interval — probe shouldn't fire mid-test
-  DAGS_LOCAL_PATH: "/tmp/test-dags",
-  REDIS_URL: "redis://localhost:6379",
-  MAX_GLOBAL_CONCURRENCY: "50",
-  DEFAULT_DAG_CONCURRENCY: "10",
-  DEFAULT_DAG_TIMEOUT_MS: "30000",
-  MAX_DAG_TIMEOUT_MS: "120000",
-  DRAIN_TIMEOUT_MS: "5000",
-  LLM_PROVIDER: "anthropic",
-  ANTHROPIC_API_KEY: "test-key",
-  ADMIN_TOKEN: "test-admin-token-long-enough",
-} as const;
-const baseTestConfig = ((): HostConfig => {
-  const parsed = parseHostConfig(BASE_ENV);
-  if (!parsed.ok) throw new Error(`bad test config: ${JSON.stringify(parsed.error)}`);
-  return parsed.value;
-})();
+const PINNED_ENV = { DEFAULT_DAG_TIMEOUT_MS: "30000", DRAIN_TIMEOUT_MS: "5000" } as const;
+const baseTestConfig = makeConfigOnEphemeralPort(PINNED_ENV);
 
 /**
  * Only the scalar keys these tests vary. A Pick (not an Omit) keeps every
@@ -75,8 +54,7 @@ type TestConfigOverrides = Partial<
   >
 >;
 
-const testConfig = (overrides?: TestConfigOverrides): HostConfig =>
-  ({ ...baseTestConfig, PORT: 0, ...overrides });
+const testConfig = (overrides?: TestConfigOverrides): HostConfig => ({ ...baseTestConfig, ...overrides });
 
 const fakeDag = (id: string): DagDef => ({
   id,
@@ -103,9 +81,9 @@ const MAIL_DAG = "mail-dag";
 const MAIL_AGENT = "fugue-agent-mail";
 
 /** A brokered host: the realm, the agent's Keycloak and Entra legs, and `msgraph:mail.send` granted to the mail DAG's agent. */
-const brokeredTestConfig = (issuer: string): HostConfig => {
-  const parsed = parseHostConfig({
-    ...BASE_ENV,
+const brokeredTestConfig = (issuer: string): HostConfig =>
+  makeConfigOnEphemeralPort({
+    ...PINNED_ENV,
     REALM_JWT_ISSUER: issuer,
     KEYCLOAK_AGENT_CLIENT_CREDENTIALS: JSON.stringify({ [MAIL_AGENT]: { clientId: MAIL_AGENT, clientSecret: "realm-secret" } }),
     AGENT_CLIENT_MAP: JSON.stringify({ [MAIL_DAG]: MAIL_AGENT }),
@@ -114,9 +92,6 @@ const brokeredTestConfig = (issuer: string): HostConfig => {
     ENTRA_AGENT_IDENTITIES: JSON.stringify({ [MAIL_AGENT]: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d" }),
     ENTRA_IDENTITY_MODEL: "app-registration",
   });
-  if (!parsed.ok) throw new Error(`bad brokered test config: ${JSON.stringify(parsed.error)}`);
-  return { ...parsed.value, PORT: 0 };
-};
 
 /** The mail DAG: one node requiring `msgraph:mail.send`, so its run mints before it executes. */
 const mailLoadResult = (): LoadResult => {
@@ -984,7 +959,26 @@ describe("Full Host Lifecycle", () => {
       headers: { Authorization: `Bearer ${config.ADMIN_TOKEN}`, "Content-Type": "application/json" },
       body: JSON.stringify({ input: "go" }),
     });
-    expect(res.status).not.toBe(200);
+    // The realm's invalid_client is the classifier's realm default, unconfigured
+    // {KEYCLOAK_AGENT_CLIENT_CREDENTIALS}: the run fails authority-unavailable
+    // {authority-unconfigured} at 503, never a generic 500 or a 4xx.
+    expect({ status: res.status, body: await res.json() }).toEqual({
+      status: 503,
+      body: {
+        ok: false,
+        error: "authority-unavailable",
+        message:
+          "authority unavailable for scope 'msgraph:mail.send' (agent client 'fugue-agent-mail'): " +
+          "the authority is not configured (missing [KEYCLOAK_AGENT_CLIENT_CREDENTIALS])",
+        details: {
+          scope: "msgraph:mail.send",
+          agentClientId: MAIL_AGENT,
+          cause: { kind: "authority-unconfigured", missing: ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS"] },
+        },
+        dagId: MAIL_DAG,
+        runId: expect.any(String),
+      },
+    });
     expect(calls[0]).toBe(`realmToken ${issuer}/protocol/openid-connect/token`);
   });
 

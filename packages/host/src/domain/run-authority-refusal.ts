@@ -212,27 +212,14 @@ const REFUSAL_PARSERS = Object.freeze({
   })),
 } satisfies { readonly [K in RefusalKind]: RefusalParser<K> });
 
-const refusalKindOf = memberOf<RefusalKind>({
-  "capability-unknown": "capability-unknown",
-  "delegated-capability-requires-user": "delegated-capability-requires-user",
-  "delegated-token-required": "delegated-token-required",
-  "delegated-token-invalid": "delegated-token-invalid",
-  "identity-binding-mismatch": "identity-binding-mismatch",
-  "reauthorization-initiator-mismatch": "reauthorization-initiator-mismatch",
-  "reauthorization-window-closed": "reauthorization-window-closed",
-  "reauthorization-agent-unmapped": "reauthorization-agent-unmapped",
-  "reauthorization-token-required": "reauthorization-token-required",
-  "delegated-token-unexpected": "delegated-token-unexpected",
-  "delegation-unconfigured": "delegation-unconfigured",
-  "agent-client-unmapped": "agent-client-unmapped",
-  "delegation-not-established": "delegation-not-established",
-});
+/** A refusal kind is exactly a key of the parser table: the table that parses each kind is the one list that names them. */
+const isRefusalKind = (value: unknown): value is RefusalKind => isString(value) && Object.hasOwn(REFUSAL_PARSERS, value);
 
 /** A refusal snapshot: its kind, then that kind's exact keys; frozen. */
 export const parseRunAuthorityRefusal = (value: unknown): RunAuthorityRefusal | undefined => {
   if (!isRecord(value)) return undefined;
-  const kind = refusalKindOf(value.kind);
-  return kind === undefined ? undefined : REFUSAL_PARSERS[kind](value);
+  const { kind } = value;
+  return isRefusalKind(kind) ? REFUSAL_PARSERS[kind](value) : undefined;
 };
 
 // ── Run-authority refusals: status ───────────────────────────────────────────

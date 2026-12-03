@@ -68,7 +68,6 @@ import {
   runId as makeRunId,
 } from "@fuguejs/framework";
 import type { FrameworkError, Result, RunId, ScopedCapabilityHandle } from "@fuguejs/framework";
-import type { brokerAuditPayload } from "../../adapters/broker-audit.js";
 import type { HttpPostResponse } from "../../adapters/fetch-http-post.js";
 import { durationOfMs, epochMsOf } from "../../domain/duration.js";
 import { parseHostConfig } from "../../domain/config.js";
@@ -121,10 +120,13 @@ import type { CredentialLedger, CustodyOpenCheck, CustodyRecordAtRest } from "./
 import {
   AGENT_CLIENT,
   AGENT_ENTRA_ID,
-  ALLOWED_CLIENT,
   BLUEPRINT,
+  CUSTODY_KEYSPACE,
+  ENTRA_IDENTITY_MODELS as MODELS,
   ENTRA_STEPS,
   ENTRA_TENANT,
+  GRAPH_CATALOG,
+  GRAPH_DEFAULT_SCOPE,
   MAIL_SEND,
   NO_LLM_METER,
   SITES_READ,
@@ -134,17 +136,21 @@ import {
   USER_OID,
   USER_SUB,
   acceptanceDag,
+  brokerAuditRecordsOf,
   createAcceptanceSigners,
+  custodyKeyOf,
+  delegatedAudienceOf,
   identityDeploymentOf,
   nowSec,
+  onBehalfOfExchanges,
+  refreshRequests,
+  signEntraUserToken,
 } from "./support/acceptance-world.js";
-import type { AcceptanceSigners } from "./support/acceptance-world.js";
-import { isRecord, unwrap } from "./support/parse.js";
+import type { AcceptanceSigners, BrokerAuditRecord, EntraIdentityModel as Model } from "./support/acceptance-world.js";
+import { transplantOpenCheck } from "./support/custody-transplant-probe.js";
+import { unwrap } from "./support/parse.js";
 
 // ── Deployment ───────────────────────────────────────────────────────────────
-
-type Model = "agent-id" | "app-registration";
-const MODELS: readonly Model[] = ["agent-id", "app-registration"];
 
 const OPS_CLIENT = "fugue-agent-ops";
 const IDLE_CLIENT = "fugue-agent-idle";
@@ -161,10 +167,9 @@ const ENTRA_IDENTITY_OF: Readonly<Record<Agent, string>> = {
 const DYNAMICS_READ = "dynamics:read";
 type BrokeredCapability = typeof MAIL_SEND | typeof SITES_READ | typeof DYNAMICS_READ;
 
-/** The parsed test catalog (OOS-004), identical under both models (FR-011). */
+/** The parsed test catalog (OOS-004), identical under both models (FR-011): the Graph pair and a Dataverse capability. */
 const TEST_CATALOG = {
-  [MAIL_SEND]: { authority: "app", resource: "graph" },
-  [SITES_READ]: { authority: "delegated", resource: "graph" },
+  ...GRAPH_CATALOG,
   [DYNAMICS_READ]: { authority: "delegated", resource: "dynamics" },
 } as const;
 
@@ -176,7 +181,6 @@ const AGENT_SCOPES: Readonly<Record<Agent, readonly BrokeredCapability[]>> = {
 };
 
 const DYNAMICS_HOST = "acme.crm4.dynamics.com";
-const GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default";
 const DYNAMICS_DEFAULT_SCOPE = `https://${DYNAMICS_HOST}/.default`;
 const CLIENT_ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
@@ -235,10 +239,6 @@ const userIdentity = (user: TestUser): RunAuthorityIdentity => ({
   entra: { oid: user.oid as EntraObjectId, tid: ENTRA_TENANT as EntraTenantId },
 });
 
-/** The delegated audience a user's Entra token is issued for: the blueprint, or the agent's own app (INV-5). */
-const delegatedAudienceOf = (model: Model, agent: Agent): string =>
-  model === "agent-id" ? BLUEPRINT : ENTRA_IDENTITY_OF[agent];
-
 // ── The world ────────────────────────────────────────────────────────────────
 
 /** How the Entra leg is configured: wired for a model, or dark with no presence key or only the tenant. */
@@ -249,7 +249,6 @@ type Responder = (request: CapturedFormPost) => HttpPostResponse | { readonly re
 
 type World = {
   readonly leg: Leg;
-  readonly model: Model;
   readonly wiring: RunStartWiring;
   readonly ledger: CredentialLedger;
   readonly fakes: IdentityTransportFakes;
@@ -267,6 +266,7 @@ type World = {
   readonly errors: FrameworkError[];
   readonly handles: ScopedCapabilityHandle[];
   readonly origins: unknown[];
+  /** A user's Entra token for the wired leg's delegated audience (delegatedAudienceOf); a dark leg has no model to audience one for. */
   readonly entraUserToken: (user: TestUser, agent: Agent) => Promise<string>;
   readonly signedRealmAssertion: (agent: Agent, claims: { readonly aud: readonly string[]; readonly scope: string }) => Promise<string>;
   nextRun: number;
@@ -375,7 +375,6 @@ const createWorld = async (leg: Leg, envOverrides: Readonly<Record<string, strin
   );
   return {
     leg,
-    model: leg.kind === "wired" ? leg.model : "agent-id",
     wiring,
     ledger,
     fakes,
@@ -393,22 +392,15 @@ const createWorld = async (leg: Leg, envOverrides: Readonly<Record<string, strin
     origins: [],
     nextRun: 0,
     entraUserToken: async (user, agent) => {
-      const model = leg.kind === "wired" ? leg.model : "agent-id";
-      const token = await signers.entra.sign({
-        iss: `https://login.microsoftonline.com/${ENTRA_TENANT}/v2.0`,
-        tid: ENTRA_TENANT,
-        aud: delegatedAudienceOf(model, agent),
-        azp: ALLOWED_CLIENT,
-        oid: user.oid,
-        sub: `entra-pairwise-${user.oid}`,
-        scp: `User.Read ${DELEGATED_SCOPE}`,
-        ver: "2.0",
-        iat: nowSec(),
-        nbf: nowSec() - 30,
-        exp: nowSec() + 3600,
-        jti: ledger.sentinels["entra-user-token"],
+      if (leg.kind === "dark") throw new Error("a dark Entra leg has no identity model, so no delegated audience to issue a user token for");
+      const token = await signEntraUserToken({
+        signer: signers.entra,
+        ledger,
+        kind: "entra-user-token",
+        claims: { oid: user.oid, sub: `entra-pairwise-${user.oid}` },
+        delegatedScope: DELEGATED_SCOPE,
+        audience: delegatedAudienceOf(leg.model, ENTRA_IDENTITY_OF[agent]),
       });
-      ledger.record("entra-user-token", token);
       userTokens.push(token);
       return token;
     },
@@ -549,53 +541,35 @@ const authorityCause = (error: FrameworkError): unknown =>
 
 // ── Audit records ────────────────────────────────────────────────────────────
 
-/** One mint, reuse or refusal record: brokerAuditPayload's fields, as one structured line on the wiring's audit channel. */
-type BrokerAuditRecord = ReturnType<typeof brokerAuditPayload>;
-
-const brokerAuditRecords = (w: World, runId: RunId): readonly BrokerAuditRecord[] =>
-  w.audit.records
-    .flatMap((r) => r.args.filter(isRecord))
-    .filter((payload) => payload.runId === runId && typeof payload.scope === "string" && typeof payload.nodeId === "string");
+/** The run's broker audit records: every mint, reuse or refusal line on the wiring's audit channel. */
+const brokerAuditRecords = (w: World, runId: RunId): readonly BrokerAuditRecord[] => brokerAuditRecordsOf(w.audit.records, runId);
 
 // ── Custody ──────────────────────────────────────────────────────────────────
-
-const custodyKeyOf = (runId: RunId): string => `fugue:${TENANT_ID}:authority:custody:${runId}`;
 
 const custodyAtRest = (w: World, runId: RunId): readonly CustodyRecordAtRest[] =>
   w.storage.entries(custodyKeyOf(runId)).filter((e) => e.key === custodyKeyOf(runId));
 
-const allCustodyAtRest = (w: World): readonly CustodyRecordAtRest[] =>
-  w.storage.entries(`fugue:${TENANT_ID}:authority:custody:`);
-
-const refreshRequests = (w: World): readonly CapturedFormPost[] =>
-  w.calls.entra.filter((r) => r.form.grant_type === "refresh_token");
+const allCustodyAtRest = (w: World): readonly CustodyRecordAtRest[] => w.storage.entries(CUSTODY_KEYSPACE);
 
 /**
- * The behavioural open check: a record opens under its own binding when its
- * run's redeems presented the refresh credential establishment stored; it
- * opens under a foreign binding when its bytes, transplanted into another
- * user-delegated run's custody key, redeem there. A cipher that ignored its
- * binding would let the transplanted record redeem.
+ * The binding-integrity open check over one world, through support's
+ * transplant probe: a record is its own run's when it sits under that run's
+ * key; the probe is another user-delegated run for `user`, whose act is a
+ * delegated mint over the transplanted custody.
  */
-const custodyOpens =
-  (w: World, user: TestUser): CustodyOpenCheck =>
-  async (record) => {
-    const stored = new Set(issuedOfKind(w, "refresh-token").map((t) => t.value));
-    const presented = refreshRequests(w).map((r) => r.form.refresh_token ?? "");
-    const ownBinding = presented.length > 0 && presented.every((p) => stored.has(p));
-    const foreignBinding = await inRun(
-      w,
-      { dag: "mailDelegated", identity: userIdentity(user), delegatedFor: user },
-      async (probe) => {
-        const ttl = w.storage.ttlSecOf(custodyKeyOf(probe.runId)) ?? 60;
-        unwrap(await w.storage.redis.set(custodyKeyOf(probe.runId), record.value, { expiresInSec: ttl }), "transplant");
-        const before = egressOf(w);
-        const minted = await probe.mint("read-site", [SITES_READ]);
-        return minted.ok || egressSince(w, before).entra > 0;
-      },
-    );
-    return { ownBinding, foreignBinding };
-  };
+const custodyOpens = (w: World, user: TestUser, ownRunId: RunId): CustodyOpenCheck =>
+  transplantOpenCheck(
+    {
+      storage: w.storage,
+      storedRefreshTokens: () => issuedOfKind(w, "refresh-token").map((t) => t.value),
+      presentedRefreshTokens: () => refreshRequests(w).map((r) => r.form.refresh_token ?? ""),
+      withProbeRun: (body) =>
+        inRun(w, { dag: "mailDelegated", identity: userIdentity(user), delegatedFor: user }, (probe) =>
+          body({ custodyKey: custodyKeyOf(probe.runId), act: async () => (await probe.mint("read-site", [SITES_READ])).ok }),
+        ),
+    },
+    (record) => record.key === custodyKeyOf(ownRunId),
+  );
 
 // ── Request-body checks ──────────────────────────────────────────────────────
 
@@ -980,7 +954,7 @@ for (const model of MODELS) {
           w,
           { dag: "mailDelegated", identity: userIdentity(USER), delegatedFor: USER },
           async (run) => {
-            const exchanges = w.calls.entra.filter((r) => r.form.requested_token_use === "on_behalf_of");
+            const exchanges = onBehalfOfExchanges(w);
             expect(exchanges).toHaveLength(1);
             const credential = await presentedCredential(w, expectHandle(await run.mint("read-site", [SITES_READ])), SITES_READ);
             expect(credential).toMatchObject({ kind: "obo-access-token", grant: "refresh", client: AGENT_ENTRA_ID, oid: USER.oid });
@@ -1034,6 +1008,81 @@ for (const model of MODELS) {
           expect(issuedOfKind(w, "redeem-refresh-token")).toHaveLength(2);
           expect(custodyAtRest(w, run.runId)).toEqual(before);
         });
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    test(
+      `FR-014: concurrent acquisitions of one delegated capability in one run single-flight to one redeem of the stored refresh credential, every handle presenting the same bearer (${model})`,
+      async () => {
+        const w = await wiredWorld(model);
+        await inRun(w, { dag: "mailDelegated", identity: userIdentity(USER), delegatedFor: USER }, async (run) => {
+          const before = custodyAtRest(w, run.runId);
+          expect(before).toHaveLength(1);
+          const redeemsBefore = refreshRequests(w).length;
+          // Four acquisitions of sites.read in flight together, from both nodes that require it.
+          const minted = await Promise.all([
+            run.mint("read-site", [SITES_READ]),
+            run.mint("read-site-again", [SITES_READ]),
+            run.mint("read-site", [SITES_READ]),
+            run.mint("read-site-again", [SITES_READ]),
+          ]);
+          // One downstream call at a time, so each bearer is read from its own request.
+          const presented: Awaited<ReturnType<typeof presentedCredential>>[] = [];
+          for (const m of minted) presented.push(await presentedCredential(w, expectHandle(m), SITES_READ));
+          const stored = issuedOfKind(w, "refresh-token");
+          expect(stored).toHaveLength(1);
+          const redeems = refreshRequests(w).slice(redeemsBefore);
+          expect(redeems).toHaveLength(1);
+          expect(redeems[0]?.form).toMatchObject({ refresh_token: stored[0]?.value, client_id: AGENT_ENTRA_ID, scope: GRAPH_DEFAULT_SCOPE });
+          expect(issuedOfKind(w, "redeem-refresh-token")).toHaveLength(1);
+          // One credential, served to every concurrent acquisition.
+          expect(new Set(presented.map((p) => p.value)).size).toBe(1);
+          expect(presented[0]).toMatchObject({ kind: "obo-access-token", grant: "refresh", client: AGENT_ENTRA_ID, oid: USER.oid, scope: GRAPH_DEFAULT_SCOPE });
+          expect(onBehalfOfExchanges(w)).toHaveLength(1);
+          expect(custodyAtRest(w, run.runId)).toEqual(before);
+        });
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    test(
+      `FR-014: a delegated credential is reused within its expires_in and redeemed again, from the stored refresh credential, once the clock passes it (${model})`,
+      async () => {
+        const clock = createClockControl();
+        clock.set(Math.floor(Date.now() / 1000) * 1000);
+        try {
+          const w = await wiredWorld(model);
+          const windowMs = 4 * ENTRA_EXPIRES_IN_SEC * 1000;
+          await inRun(w, { dag: "mailDelegated", identity: userIdentity(USER), delegatedFor: USER, windowMs }, async (run) => {
+            const before = custodyAtRest(w, run.runId);
+            const stored = issuedOfKind(w, "refresh-token");
+            expect(stored).toHaveLength(1);
+            const readOnce = async (node: string) => presentedCredential(w, expectHandle(await run.mint(node, [SITES_READ])), SITES_READ);
+            const first = await readOnce("read-site");
+            const redeemsAfterFirst = refreshRequests(w).length;
+            expect(redeemsAfterFirst).toBe(1);
+            // Halfway through its lifetime the cached delegated credential is served: no egress at all.
+            clock.advance((ENTRA_EXPIRES_IN_SEC * 1000) / 2);
+            const beforeReuse = egressOf(w);
+            const reused = await readOnce("read-site-again");
+            expect(egressSince(w, beforeReuse)).toEqual({ realm: 0, entra: 0, graph: 1 });
+            expect(reused.value).toBe(first.value);
+            // Past its expires_in it is never served: one more redeem of the stored refresh credential, a new bearer.
+            clock.advance((ENTRA_EXPIRES_IN_SEC * 1000) / 2 + 1000);
+            const fresh = await readOnce("read-site");
+            const redeems = refreshRequests(w);
+            expect(redeems).toHaveLength(redeemsAfterFirst + 1);
+            expect(redeems[redeemsAfterFirst]?.form).toMatchObject({ refresh_token: stored[0]?.value, client_id: AGENT_ENTRA_ID });
+            expect(fresh).toMatchObject({ kind: "obo-access-token", grant: "refresh", client: AGENT_ENTRA_ID, oid: USER.oid });
+            expect(fresh.value).not.toBe(first.value);
+            // Reacquisition redeems custody; it never re-establishes, and custody is still establishment's bytes.
+            expect(onBehalfOfExchanges(w)).toHaveLength(1);
+            expect(custodyAtRest(w, run.runId)).toEqual(before);
+          });
+        } finally {
+          clock.restore();
+        }
       },
       TEST_TIMEOUT_MS,
     );
@@ -1167,7 +1216,7 @@ for (const model of MODELS) {
             expect(egressSince(w, before)).toEqual(NO_EGRESS);
           });
         }
-        expect(w.calls.entra.filter((r) => r.form.requested_token_use === "on_behalf_of")).toHaveLength(0);
+        expect(onBehalfOfExchanges(w)).toHaveLength(0);
       },
       TEST_TIMEOUT_MS,
     );
@@ -1654,7 +1703,7 @@ for (const model of MODELS) {
           const handle = expectHandle(await run.mint("act", [MAIL_SEND, SITES_READ]));
           await invoke(handle, MAIL_SEND);
           await invoke(handle, SITES_READ);
-          await assertCustodyCiphertextOnly(custodyAtRest(w, run.runId), w.ledger.needles(), custodyOpens(w, USER));
+          await assertCustodyCiphertextOnly(custodyAtRest(w, run.runId), w.ledger.needles(), custodyOpens(w, USER, run.runId));
         });
         // Every credential kind of the mint path was issued, so the scan below is not vacuous.
         for (const kind of ["realm-assertion", "entra-app-access-token", "obo-access-token", "refresh-token", "redeem-refresh-token"] as const) {
@@ -1713,7 +1762,7 @@ for (const model of MODELS) {
               : undefined;
           expectFailure(await run.mint("read-site", [SITES_READ]));
           expectFailure(await run.mint("read-crm", [DYNAMICS_READ]));
-          await assertCustodyCiphertextOnly(custodyAtRest(w, run.runId), w.ledger.needles(), custodyOpens(w, USER));
+          await assertCustodyCiphertextOnly(custodyAtRest(w, run.runId), w.ledger.needles(), custodyOpens(w, USER, run.runId));
         });
         w.respond.entra = () => ({ reject: "timeout" });
         await inRun(w, { dag: "opsApp", identity: TEAM_IDENTITY }, async (run) => {

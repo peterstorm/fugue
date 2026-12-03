@@ -67,8 +67,8 @@ once into a branded `AdmittedRun` before the HITL fork and `acquire`.**
 
 - **Pass 1:** `planRunAuthority` in
   `packages/host/src/domain/run-authority.ts`. It reads the requirements from
-  `requirementsOf`, which is built on the framework's `runtimeNodeInventory`
-  (now exported from `@fuguejs/framework`). It classifies them against the
+  `requirementsOf`, built on the `runtimeNodeInventory` that
+  `@fuguejs/framework` exports. It classifies them against the
   catalog first, then decides every refusal that needs no signature or claim
   check, in this order:
   1. `capability-unknown`

@@ -13,13 +13,17 @@
  * INVARIANT: Uncaught exceptions and unhandled rejections exit with code 1 (fail-fast)
  */
 
-import { safeErrorMessage } from "@fuguejs/framework";
+import { ok, safeErrorMessage } from "@fuguejs/framework";
+import type { Result } from "@fuguejs/framework";
 import type { LogPort } from "../ports.js";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
 /** The process events the host's lifecycle handlers listen to. */
 export type ProcessSignalEvent = "SIGTERM" | "SIGINT" | "uncaughtException" | "unhandledRejection";
+
+/** The signals that begin a graceful shutdown. */
+type ShutdownSignal = Extract<ProcessSignalEvent, "SIGTERM" | "SIGINT">;
 
 /** A listener for a process event; the payload is the error or rejection reason, absent for a signal. */
 export type ProcessSignalListener = (payload?: unknown) => void;
@@ -31,6 +35,12 @@ export type ProcessExitCode = 0 | 1;
  * The process-wide edge signal handling attaches to: listener registration and
  * exit. Only a binary entrypoint supplies the real process; everything else
  * (tests included) supplies a fake.
+ *
+ * `exit` is TERMINAL: the real process ends inside it (`process.exit` returns
+ * `never`). A fake records the code and returns, so the handlers never rely on
+ * `exit` not returning: a registration requests it at most once, and every
+ * later path that would exit is a no-op. The trace a fake records is therefore
+ * one a real process can produce.
  */
 export type ProcessSignalPort = {
   readonly on: (event: ProcessSignalEvent, listener: ProcessSignalListener) => void;
@@ -57,18 +67,36 @@ export interface SignalHandlerHandle {
 
 // ── Implementation ─────────────────────────────────────────────────────────
 
+/** Request the process exit: the port's `exit` is terminal, so a registration requests it at most once. */
+type ExitOnce = (code: ProcessExitCode) => void;
+
 /**
- * Each path ends at exactly one `exit` and returns there: the injected exit may
- * return (a test fake does), so no path may fall through into a second shutdown.
+ * The one exit request of a registration. The real process ends at the first
+ * request; every later one (a drain finishing after a forced exit, a crash
+ * during a drain, a second rejection) is unreachable there, so it is a no-op
+ * here too, whatever the port does after the first.
  */
-const createShutdownHandler = (deps: SignalHandlerDeps): ((signal: string) => Promise<void>) => {
-  const { onShutdown, logger, process: proc } = deps;
+const exitOnceThrough = (proc: ProcessSignalPort): ExitOnce => {
+  let requested = false;
+  return (code) => {
+    if (requested) return;
+    requested = true;
+    proc.exit(code);
+  };
+};
+
+/** Each path ends at one exit request and returns there, so no path falls through into a second shutdown. */
+const createShutdownHandler = (
+  deps: Pick<SignalHandlerDeps, "onShutdown" | "logger">,
+  exit: ExitOnce,
+): ((signal: ShutdownSignal) => Promise<void>) => {
+  const { onShutdown, logger } = deps;
   let shutdownInProgress = false;
 
-  return async (signal: string) => {
+  return async (signal) => {
     if (shutdownInProgress) {
       logger.warn(`Received ${signal} again — forcing immediate exit`);
-      proc.exit(1);
+      exit(1);
       return;
     }
     shutdownInProgress = true;
@@ -78,33 +106,24 @@ const createShutdownHandler = (deps: SignalHandlerDeps): ((signal: string) => Pr
       await onShutdown();
     } catch (e) {
       logger.error("Error during shutdown", { error: safeErrorMessage(e) });
-      proc.exit(1);
+      exit(1);
       return;
     }
     logger.info("Graceful shutdown complete");
-    proc.exit(0);
+    exit(0);
   };
 };
 
-const createCrashHandlers = (
-  logger: LogPort,
-  proc: ProcessSignalPort,
-): { readonly uncaughtException: ProcessSignalListener; readonly unhandledRejection: ProcessSignalListener } => ({
-  uncaughtException: (err) => {
-    logger.error("Uncaught exception — exiting", {
-      error: safeErrorMessage(err),
-      stack: err instanceof Error ? err.stack : undefined,
+/** A crash listener: log the error or rejection reason under `message`, then exit 1. */
+const crashListener =
+  (logger: LogPort, exit: ExitOnce, message: string): ProcessSignalListener =>
+  (payload) => {
+    logger.error(message, {
+      error: safeErrorMessage(payload),
+      stack: payload instanceof Error ? payload.stack : undefined,
     });
-    proc.exit(1);
-  },
-  unhandledRejection: (reason) => {
-    logger.error("Unhandled promise rejection — exiting", {
-      error: safeErrorMessage(reason),
-      stack: reason instanceof Error ? reason.stack : undefined,
-    });
-    proc.exit(1);
-  },
-});
+    exit(1);
+  };
 
 /**
  * Register signal handlers for graceful shutdown on the injected process port.
@@ -116,18 +135,21 @@ const createCrashHandlers = (
  */
 export const registerSignalHandlers = (deps: SignalHandlerDeps): SignalHandlerHandle => {
   const proc = deps.process;
-  const handleShutdown = createShutdownHandler(deps);
-  const { uncaughtException, unhandledRejection } = createCrashHandlers(deps.logger, proc);
+  const exit = exitOnceThrough(proc);
+  const handleShutdown = createShutdownHandler(deps, exit);
 
-  // A logger that throws inside the handler must still end the process.
-  const sigterm: ProcessSignalListener = () => { handleShutdown("SIGTERM").catch(() => proc.exit(1)); };
-  const sigint: ProcessSignalListener = () => { handleShutdown("SIGINT").catch(() => proc.exit(1)); };
+  // One fail-safe for both signals: a logger that throws inside the handler must still end the process.
+  const onSignal =
+    (signal: ShutdownSignal): ProcessSignalListener =>
+    () => {
+      handleShutdown(signal).catch(() => exit(1));
+    };
 
   const listeners: ReadonlyArray<readonly [ProcessSignalEvent, ProcessSignalListener]> = [
-    ["SIGTERM", sigterm],
-    ["SIGINT", sigint],
-    ["uncaughtException", uncaughtException],
-    ["unhandledRejection", unhandledRejection],
+    ["SIGTERM", onSignal("SIGTERM")],
+    ["SIGINT", onSignal("SIGINT")],
+    ["uncaughtException", crashListener(deps.logger, exit, "Uncaught exception — exiting")],
+    ["unhandledRejection", crashListener(deps.logger, exit, "Unhandled promise rejection — exiting")],
   ];
   for (const [event, listener] of listeners) proc.on(event, listener);
 
@@ -136,4 +158,27 @@ export const registerSignalHandlers = (deps: SignalHandlerDeps): SignalHandlerHa
       for (const [event, listener] of listeners) proc.off(event, listener);
     },
   };
+};
+
+// ── Entrypoint wiring ──────────────────────────────────────────────────────
+
+/** What a booted host hands its binary: the drain the signal handlers run. */
+export type BootedHost = { readonly shutdown: () => Promise<void> };
+
+/**
+ * A binary's boot step (FR-060): boot the host, and only once it has booted
+ * take ownership of the process through `proc` (SIGTERM/SIGINT drain the host
+ * and then exit; an uncaught exception or unhandled rejection exits 1). A
+ * refused boot registers nothing and answers its own error, so the binary's
+ * failure path decides the exit; a boot that throws registers nothing either.
+ * Both entrypoints (`main.ts`, `worker-main.ts`) boot through this one step,
+ * so neither can boot a host without its signal handlers.
+ */
+export const bootOwningProcess = async <E>(
+  boot: () => Promise<Result<BootedHost, E>>,
+  deps: Pick<SignalHandlerDeps, "logger" | "process">,
+): Promise<Result<SignalHandlerHandle, E>> => {
+  const booted = await boot();
+  if (!booted.ok) return booted;
+  return ok(registerSignalHandlers({ onShutdown: booted.value.shutdown, logger: deps.logger, process: deps.process }));
 };

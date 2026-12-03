@@ -31,8 +31,13 @@ import type {
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
 import type { EntraClientId, EntraTenantId, TokenEndpointTransport, VerifiedDelegationGrant } from "../../domain/run-authority-contract.js";
 import { classifyTokenEndpointError } from "../../domain/token-endpoint-error.js";
-import * as endpoint from "../entra-token-endpoint.js";
-import type { EntraClient } from "../entra-token-endpoint.js";
+import {
+  requestClientCredentials,
+  requestOnBehalfOf,
+  requestRefresh,
+  type EntraClient,
+  type EntraTokenEndpoint,
+} from "../entra-token-endpoint.js";
 import { collectLogs } from "./fixtures/log-capture.js";
 import {
   hanging,
@@ -44,16 +49,10 @@ import {
   type Posted,
 } from "./fixtures/scripted-transport.js";
 import { GRAPH, REALM_ASSERTION, REALM_JWT } from "./fixtures/token-request.js";
+import { grantCarrying } from "./fixtures/delegation-deployment.js";
 
-// The grants over a transport, their diagnostics discarded: entra-token-endpoint.diagnostics.test.ts asserts those.
-type Rest<F> = F extends (first: never, ...rest: infer R) => unknown ? R : never;
-const over = (http: TokenEndpointTransport): endpoint.EntraTokenEndpoint => ({ http, logger: collectLogs().logger });
-const requestClientCredentials = (http: TokenEndpointTransport, ...rest: Rest<typeof endpoint.requestClientCredentials>) =>
-  endpoint.requestClientCredentials(over(http), ...rest);
-const requestOnBehalfOf = (http: TokenEndpointTransport, ...rest: Rest<typeof endpoint.requestOnBehalfOf>) =>
-  endpoint.requestOnBehalfOf(over(http), ...rest);
-const requestRefresh = (http: TokenEndpointTransport, ...rest: Rest<typeof endpoint.requestRefresh>) =>
-  endpoint.requestRefresh(over(http), ...rest);
+/** The endpoint over a transport, its diagnostics discarded: entra-token-endpoint.diagnostics.test.ts asserts those. */
+const over = (http: TokenEndpointTransport): EntraTokenEndpoint => ({ http, logger: collectLogs().logger });
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -72,21 +71,14 @@ const ROTATED_REFRESH = "rotated-refresh-sentinel-d2c4";
 const T1_TOKEN = "t1-token-sentinel-58fe";
 const DESCRIPTION_SENTINEL = "description-sentinel-a1b2";
 
-// admitDelegatedPresentation is the only builder of a VerifiedDelegationGrant;
-// this module reads only its token, so the fixture carries that and opaque claims.
-const USER: VerifiedDelegationGrant = {
-  token: redactSecret(USER_TOKEN),
-  claims: {},
-} as unknown as VerifiedDelegationGrant;
+// A grant built by both admission passes (fixtures/delegation-deployment.ts); this module reads only its token.
+const USER: VerifiedDelegationGrant = grantCarrying(USER_TOKEN);
 
 const appClient: EntraClient = {
   tenant: TENANT,
   clientId: AGENT_IDENTITY,
   assertion: { kind: "realm-assertion", assertion: REALM_ASSERTION },
 };
-
-const scripted = scriptedTransport;
-const signal = liveSignal;
 
 const issued = (json: Record<string, unknown>): EndpointAnswer => ({ status: 200, json });
 const ACCESS_BODY = { token_type: "Bearer", access_token: ACCESS_TOKEN, expires_in: 3599 };
@@ -99,11 +91,11 @@ const formOf = (calls: readonly Posted[], index = 0): Readonly<Record<string, st
 
 /** T1 as production obtains it: the blueprint exchange's credential. */
 const obtainT1 = async (): Promise<AcquiredCredential> => {
-  const { http } = scripted(issued({ access_token: T1_TOKEN, expires_in: 3600 }));
+  const { http } = scriptedTransport(issued({ access_token: T1_TOKEN, expires_in: 3600 }));
   const t1 = await requestClientCredentials(
-    http,
+    over(http),
     { kind: "blueprint-exchange", tenant: TENANT, blueprint: BLUEPRINT, agentIdentity: AGENT_IDENTITY, assertion: REALM_ASSERTION },
-    signal(),
+    liveSignal(),
   );
   if (!t1.ok) throw new Error(`fixture: expected T1, got ${JSON.stringify(t1.error)}`);
   return t1.value;
@@ -125,9 +117,9 @@ const expectNoMaterial = (value: unknown, ...sentinels: readonly string[]): void
 // The three grants, each with the scripted answer its 2xx parser needs.
 const GRANTS = {
   client_credentials: (http: TokenEndpointTransport, s: AbortSignal) =>
-    requestClientCredentials(http, { kind: "resource", client: appClient, resource: GRAPH }, s),
-  "on-behalf-of": (http: TokenEndpointTransport, s: AbortSignal) => requestOnBehalfOf(http, appClient, USER, GRAPH, s),
-  refresh: (http: TokenEndpointTransport, s: AbortSignal) => requestRefresh(http, appClient, redactSecret(REFRESH_TOKEN), GRAPH, s),
+    requestClientCredentials(over(http), { kind: "resource", client: appClient, resource: GRAPH }, s),
+  "on-behalf-of": (http: TokenEndpointTransport, s: AbortSignal) => requestOnBehalfOf(over(http), appClient, USER, GRAPH, s),
+  refresh: (http: TokenEndpointTransport, s: AbortSignal) => requestRefresh(over(http), appClient, redactSecret(REFRESH_TOKEN), GRAPH, s),
 } as const;
 const GRANT_NAMES = ["client_credentials", "on-behalf-of", "refresh"] as const;
 type GrantName = (typeof GRANT_NAMES)[number];
@@ -162,8 +154,8 @@ const OAUTH_ERRORS: readonly OAuthErrorCode[] = [
 
 describe("form bodies", () => {
   test("client_credentials to a resource: the agent's app with its realm assertion, scope <resource>/.default", async () => {
-    const { http, calls } = scripted(issued(ACCESS_BODY));
-    await GRANTS.client_credentials(http, signal());
+    const { http, calls } = scriptedTransport(issued(ACCESS_BODY));
+    await GRANTS.client_credentials(http, liveSignal());
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe(TOKEN_URL);
     expect(formOf(calls)).toEqual({
@@ -176,11 +168,11 @@ describe("form bodies", () => {
   });
 
   test("the blueprint exchange: client_id the blueprint, the token-exchange scope, fmi_path the agent identity", async () => {
-    const { http, calls } = scripted(issued({ access_token: T1_TOKEN, expires_in: 3600 }));
+    const { http, calls } = scriptedTransport(issued({ access_token: T1_TOKEN, expires_in: 3600 }));
     const t1 = await requestClientCredentials(
-      http,
+      over(http),
       { kind: "blueprint-exchange", tenant: TENANT, blueprint: BLUEPRINT, agentIdentity: AGENT_IDENTITY, assertion: REALM_ASSERTION },
-      signal(),
+      liveSignal(),
     );
     expect(calls[0]?.url).toBe(TOKEN_URL);
     expect(formOf(calls)).toEqual({
@@ -197,9 +189,9 @@ describe("form bodies", () => {
 
   test("client_credentials as the agent identity presents T1 as its client_assertion", async () => {
     const t1 = await obtainT1();
-    const { http, calls } = scripted(issued(ACCESS_BODY));
+    const { http, calls } = scriptedTransport(issued(ACCESS_BODY));
     const client: EntraClient = { tenant: TENANT, clientId: AGENT_IDENTITY, assertion: { kind: "t1", t1 } };
-    const acquired = await requestClientCredentials(http, { kind: "resource", client, resource: GRAPH }, signal());
+    const acquired = await requestClientCredentials(over(http), { kind: "resource", client, resource: GRAPH }, liveSignal());
     expect(formOf(calls).client_assertion).toBe(T1_TOKEN);
     expect(formOf(calls).client_id).toBe(AGENT_IDENTITY);
     expect(formOf(calls).fmi_path).toBeUndefined();
@@ -208,8 +200,8 @@ describe("form bodies", () => {
   });
 
   test("on-behalf-of: the user's token is the assertion, the agent's own assertion authenticates, offline_access requested", async () => {
-    const { http, calls } = scripted(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }));
-    await GRANTS["on-behalf-of"](http, signal());
+    const { http, calls } = scriptedTransport(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }));
+    await GRANTS["on-behalf-of"](http, liveSignal());
     expect(calls[0]?.url).toBe(TOKEN_URL);
     expect(formOf(calls)).toEqual({
       grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
@@ -224,16 +216,16 @@ describe("form bodies", () => {
 
   test("on-behalf-of as the agent identity presents T1, never the user's token, as its client_assertion (FR-002)", async () => {
     const t1 = await obtainT1();
-    const { http, calls } = scripted(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }));
+    const { http, calls } = scriptedTransport(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }));
     const client: EntraClient = { tenant: TENANT, clientId: AGENT_IDENTITY, assertion: { kind: "t1", t1 } };
-    await requestOnBehalfOf(http, client, USER, GRAPH, signal());
+    await requestOnBehalfOf(over(http), client, USER, GRAPH, liveSignal());
     expect(formOf(calls).client_assertion).toBe(T1_TOKEN);
     expect(formOf(calls).assertion).toBe(USER_TOKEN);
   });
 
   test("refresh: the stored refresh credential, the agent's own assertion, scope <resource>/.default", async () => {
-    const { http, calls } = scripted(issued(ACCESS_BODY));
-    await GRANTS.refresh(http, signal());
+    const { http, calls } = scriptedTransport(issued(ACCESS_BODY));
+    await GRANTS.refresh(http, liveSignal());
     expect(calls[0]?.url).toBe(TOKEN_URL);
     expect(formOf(calls)).toEqual({
       grant_type: "refresh_token",
@@ -248,15 +240,15 @@ describe("form bodies", () => {
   test("FR-012: no request of any grant carries a client secret or a certificate", async () => {
     const t1 = await obtainT1();
     const t1Client: EntraClient = { tenant: TENANT, clientId: AGENT_IDENTITY, assertion: { kind: "t1", t1 } };
-    const { http, calls } = scripted(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }));
-    for (const grant of GRANT_NAMES) await GRANTS[grant](http, signal());
-    await requestClientCredentials(http, { kind: "resource", client: t1Client, resource: GRAPH }, signal());
-    await requestOnBehalfOf(http, t1Client, USER, GRAPH, signal());
-    await requestRefresh(http, t1Client, redactSecret(REFRESH_TOKEN), GRAPH, signal());
+    const { http, calls } = scriptedTransport(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }));
+    for (const grant of GRANT_NAMES) await GRANTS[grant](http, liveSignal());
+    await requestClientCredentials(over(http), { kind: "resource", client: t1Client, resource: GRAPH }, liveSignal());
+    await requestOnBehalfOf(over(http), t1Client, USER, GRAPH, liveSignal());
+    await requestRefresh(over(http), t1Client, redactSecret(REFRESH_TOKEN), GRAPH, liveSignal());
     await requestClientCredentials(
-      http,
+      over(http),
       { kind: "blueprint-exchange", tenant: TENANT, blueprint: BLUEPRINT, agentIdentity: AGENT_IDENTITY, assertion: REALM_ASSERTION },
-      signal(),
+      liveSignal(),
     );
     expect(calls).toHaveLength(7);
     for (const { form } of calls) {
@@ -274,16 +266,16 @@ describe("the tenant's endpoint", () => {
     "a tenant that is no GUID (%p) is refused unconfigured{ENTRA_TENANT_ID, rejected} for every grant, with zero egress",
     async (tenant) => {
       const client: EntraClient = { ...appClient, tenant: tenant as EntraTenantId };
-      const { http, calls } = scripted(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }));
+      const { http, calls } = scriptedTransport(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }));
       const results = [
-        await requestClientCredentials(http, { kind: "resource", client, resource: GRAPH }, signal()),
+        await requestClientCredentials(over(http), { kind: "resource", client, resource: GRAPH }, liveSignal()),
         await requestClientCredentials(
-          http,
+          over(http),
           { kind: "blueprint-exchange", tenant: tenant as EntraTenantId, blueprint: BLUEPRINT, agentIdentity: AGENT_IDENTITY, assertion: REALM_ASSERTION },
-          signal(),
+          liveSignal(),
         ),
-        await requestOnBehalfOf(http, client, USER, GRAPH, signal()),
-        await requestRefresh(http, client, redactSecret(REFRESH_TOKEN), GRAPH, signal()),
+        await requestOnBehalfOf(over(http), client, USER, GRAPH, liveSignal()),
+        await requestRefresh(over(http), client, redactSecret(REFRESH_TOKEN), GRAPH, liveSignal()),
       ];
       for (const result of results) {
         expect(result).toEqual({ ok: false, error: { kind: "unconfigured", why: "rejected", keys: ["ENTRA_TENANT_ID"] } });
@@ -294,11 +286,11 @@ describe("the tenant's endpoint", () => {
 
   test("an upper-case GUID tenant is accepted, the URL carrying its lowercase spelling", async () => {
     const upper = TENANT.toUpperCase() as EntraTenantId;
-    const { http, calls } = scripted(issued(ACCESS_BODY));
+    const { http, calls } = scriptedTransport(issued(ACCESS_BODY));
     const acquired = await requestClientCredentials(
-      http,
+      over(http),
       { kind: "resource", client: { ...appClient, tenant: upper }, resource: GRAPH },
-      signal(),
+      liveSignal(),
     );
     expect(acquired.ok).toBe(true);
     expect(calls[0]?.url).toBe(TOKEN_URL);
@@ -309,8 +301,8 @@ describe("the tenant's endpoint", () => {
 
 describe("2xx answers", () => {
   test("client_credentials yields the credential, its token redacted under every rendering", async () => {
-    const { http } = scripted(issued({ ...ACCESS_BODY, refresh_token: ROTATED_REFRESH }));
-    const acquired = await GRANTS.client_credentials(http, signal());
+    const { http } = scriptedTransport(issued({ ...ACCESS_BODY, refresh_token: ROTATED_REFRESH }));
+    const acquired = await GRANTS.client_credentials(http, liveSignal());
     if (!acquired.ok) throw new Error(`expected a credential, got ${JSON.stringify(acquired.error)}`);
     expectCredential(acquired.value, ACCESS_TOKEN, 3599);
     expectNoMaterial(acquired, ACCESS_TOKEN, ROTATED_REFRESH, REALM_JWT);
@@ -319,16 +311,16 @@ describe("2xx answers", () => {
   test("every 2xx status is an issued answer", async () => {
     await fc.assert(
       fc.asyncProperty(fc.integer({ min: 200, max: 299 }), fc.constantFrom(...GRANT_NAMES), async (status, grant) => {
-        const { http } = scripted({ status, json: { ...ACCESS_BODY, refresh_token: REFRESH_TOKEN } });
-        const result = await GRANTS[grant](http, signal());
+        const { http } = scriptedTransport({ status, json: { ...ACCESS_BODY, refresh_token: REFRESH_TOKEN } });
+        const result = await GRANTS[grant](http, liveSignal());
         expect(result.ok).toBe(true);
       }),
     );
   });
 
   test("on-behalf-of yields the access credential and the refresh credential, both redacted", async () => {
-    const { http } = scripted(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }));
-    const established = await GRANTS["on-behalf-of"](http, signal());
+    const { http } = scriptedTransport(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }));
+    const established = await GRANTS["on-behalf-of"](http, liveSignal());
     if (!established.ok) throw new Error(`expected establishment, got ${JSON.stringify(established.error)}`);
     expectCredential(established.value.access, ACCESS_TOKEN, 3599);
     expect(revealSecret(established.value.refresh)).toBe(REFRESH_TOKEN);
@@ -341,23 +333,23 @@ describe("2xx answers", () => {
     ["empty", { refresh_token: "" }],
     ["not a string", { refresh_token: 42 }],
   ])("D8 a: an on-behalf-of 2xx whose refresh_token is %s is unconfigured{offline_access, rejected}", async (_, extra) => {
-    const { http } = scripted(issued({ ...ACCESS_BODY, ...extra }));
-    const established = await GRANTS["on-behalf-of"](http, signal());
+    const { http } = scriptedTransport(issued({ ...ACCESS_BODY, ...extra }));
+    const established = await GRANTS["on-behalf-of"](http, liveSignal());
     expect(established).toEqual({ ok: false, error: { kind: "unconfigured", why: "rejected", keys: ["offline_access"] } });
     expectNoMaterial(established, ACCESS_TOKEN);
   });
 
   test("D1: a refresh_token in a 2xx refresh answer never reaches the result", async () => {
-    const { http } = scripted(issued({ ...ACCESS_BODY, refresh_token: ROTATED_REFRESH }));
-    const redeemed = await GRANTS.refresh(http, signal());
+    const { http } = scriptedTransport(issued({ ...ACCESS_BODY, refresh_token: ROTATED_REFRESH }));
+    const redeemed = await GRANTS.refresh(http, liveSignal());
     if (!redeemed.ok) throw new Error(`expected a credential, got ${JSON.stringify(redeemed.error)}`);
     expectCredential(redeemed.value, ACCESS_TOKEN, 3599);
     expectNoMaterial(redeemed, ROTATED_REFRESH, REFRESH_TOKEN, ACCESS_TOKEN);
   });
 
   test("a refresh 2xx without a refresh_token is still a credential", async () => {
-    const { http } = scripted(issued(ACCESS_BODY));
-    const redeemed = await GRANTS.refresh(http, signal());
+    const { http } = scriptedTransport(issued(ACCESS_BODY));
+    const redeemed = await GRANTS.refresh(http, liveSignal());
     expect(redeemed.ok).toBe(true);
   });
 
@@ -376,8 +368,8 @@ describe("2xx answers", () => {
 
   for (const grant of GRANT_NAMES) {
     test.each(UNREADABLE)(`a ${grant} 2xx with %s is no answer: the classifier's network fault`, async (_, json) => {
-      const { http } = scripted(issued(json));
-      const result = await GRANTS[grant](http, signal());
+      const { http } = scriptedTransport(issued(json));
+      const result = await GRANTS[grant](http, liveSignal());
       expect(result).toEqual({ ok: false, error: classified(grant, { kind: "network" }) });
       expect(result).toEqual({ ok: false, error: { kind: "unreachable", hop: "entra", cause: { kind: "network" } } });
       expectNoMaterial(result, ACCESS_TOKEN, REFRESH_TOKEN);
@@ -429,8 +421,8 @@ describe("non-2xx answers", () => {
             expires_in: 3599,
             refresh_token: REFRESH_TOKEN,
           };
-          const { http, calls } = scripted({ status, json });
-          const result = await GRANTS[grant](http, signal());
+          const { http, calls } = scriptedTransport({ status, json });
+          const result = await GRANTS[grant](http, liveSignal());
           expect(calls).toHaveLength(1);
           expect(result).toEqual({ ok: false, error: classified(grant, expectedFailure(status, error, errorCodes)) });
           expectNoMaterial(result, DESCRIPTION_SENTINEL, USER_TOKEN, ACCESS_TOKEN, REFRESH_TOKEN, REALM_JWT);
@@ -449,16 +441,16 @@ describe("non-2xx answers", () => {
     ] as const;
     for (const grant of GRANT_NAMES) {
       for (const [aadsts, reason] of cases) {
-        const { http } = scripted({
+        const { http } = scriptedTransport({
           status: 400,
           json: { error: "invalid_client", error_codes: [aadsts], error_description: DESCRIPTION_SENTINEL },
         });
-        const result = await GRANTS[grant](http, signal());
+        const result = await GRANTS[grant](http, liveSignal());
         expect<unknown>(result).toEqual({ ok: false, error: { kind: "federation-rejected", reason, aadsts } });
         expectNoMaterial(result, DESCRIPTION_SENTINEL);
       }
-      const { http } = scripted({ status: 503, json: {} });
-      expect<unknown>(await GRANTS[grant](http, signal())).toEqual({
+      const { http } = scriptedTransport({ status: 503, json: {} });
+      expect<unknown>(await GRANTS[grant](http, liveSignal())).toEqual({
         ok: false,
         error: { kind: "unreachable", hop: "entra", cause: { kind: "status", status: 503 } },
       });
@@ -466,23 +458,23 @@ describe("non-2xx answers", () => {
   });
 
   test("Entra's refusal of a refresh is reauthorization-required{refused}, never an app fallback", async () => {
-    const { http, calls } = scripted({ status: 400, json: { error: "invalid_grant", error_codes: [70043] } });
-    const redeemed = await GRANTS.refresh(http, signal());
+    const { http, calls } = scriptedTransport({ status: 400, json: { error: "invalid_grant", error_codes: [70043] } });
+    const redeemed = await GRANTS.refresh(http, liveSignal());
     expect(redeemed).toEqual({ ok: false, error: { kind: "reauthorization-required", reason: "refused" } });
     expect(calls).toHaveLength(1);
   });
 
   test("D8 b: a missing delegated-permission consent on on-behalf-of is unconfigured", async () => {
-    const { http } = scripted({ status: 400, json: { error: "invalid_grant", error_codes: [65001] } });
-    expect(await GRANTS["on-behalf-of"](http, signal())).toEqual({
+    const { http } = scriptedTransport({ status: 400, json: { error: "invalid_grant", error_codes: [65001] } });
+    expect(await GRANTS["on-behalf-of"](http, liveSignal())).toEqual({
       ok: false,
       error: { kind: "unconfigured", why: "rejected", keys: ["delegated-permission-consent"] },
     });
   });
 
   test("a client_credentials refusal never classifies to reauthorization-required", async () => {
-    const { http } = scripted({ status: 400, json: { error: "invalid_grant" } });
-    const result = await GRANTS.client_credentials(http, signal());
+    const { http } = scriptedTransport({ status: 400, json: { error: "invalid_grant" } });
+    const result = await GRANTS.client_credentials(http, liveSignal());
     expect<unknown>(result).toEqual({ ok: false, error: classified("client_credentials", expectedFailure(400, "invalid_grant", undefined)) });
     expect(result.ok ? undefined : result.error.kind).not.toBe("reauthorization-required");
   });
@@ -491,7 +483,7 @@ describe("non-2xx answers", () => {
 // ── Transport failures ───────────────────────────────────────────────────────
 
 describe("transport failures", () => {
-  const rejectedWith = (error: unknown) => scripted(rejecting(error));
+  const rejectedWith = (error: unknown) => scriptedTransport(rejecting(error));
 
   /** A transport whose post throws before returning any promise. */
   const throwing = (error: unknown) =>
@@ -502,7 +494,7 @@ describe("transport failures", () => {
   for (const grant of GRANT_NAMES) {
     test(`${grant}: a transport that throws synchronously is the classifier's network fault, its text dropped`, async () => {
       const { http, calls } = throwing(new TypeError(`invalid url: ${DESCRIPTION_SENTINEL}`));
-      const result = await GRANTS[grant](http, signal());
+      const result = await GRANTS[grant](http, liveSignal());
       expect(result).toEqual({ ok: false, error: classified(grant, { kind: "network" }) });
       expect(result).toEqual({ ok: false, error: { kind: "unreachable", hop: "entra", cause: { kind: "network" } } });
       expect(calls).toHaveLength(1);
@@ -511,12 +503,12 @@ describe("transport failures", () => {
 
     test(`${grant}: a synchronously thrown deadline is the classifier's timeout fault`, async () => {
       const { http } = throwing(new DOMException("The operation timed out.", "TimeoutError"));
-      expect(await GRANTS[grant](http, signal())).toEqual({ ok: false, error: classified(grant, { kind: "timeout" }) });
+      expect(await GRANTS[grant](http, liveSignal())).toEqual({ ok: false, error: classified(grant, { kind: "timeout" }) });
     });
 
     test(`${grant}: a request deadline is the classifier's timeout fault`, async () => {
       const { http, calls } = rejectedWith(new DOMException("The operation timed out.", "TimeoutError"));
-      const result = await GRANTS[grant](http, signal());
+      const result = await GRANTS[grant](http, liveSignal());
       expect(result).toEqual({ ok: false, error: classified(grant, { kind: "timeout" }) });
       expect(result).toEqual({ ok: false, error: { kind: "unreachable", hop: "entra", cause: { kind: "timeout" } } });
       expect(calls).toHaveLength(1);
@@ -524,12 +516,12 @@ describe("transport failures", () => {
 
     test(`${grant}: an aborted request is the classifier's timeout fault`, async () => {
       const { http } = rejectedWith(new DOMException("aborted", "AbortError"));
-      expect(await GRANTS[grant](http, signal())).toEqual({ ok: false, error: classified(grant, { kind: "timeout" }) });
+      expect(await GRANTS[grant](http, liveSignal())).toEqual({ ok: false, error: classified(grant, { kind: "timeout" }) });
     });
 
     test(`${grant}: any other transport rejection is the classifier's network fault, its text dropped`, async () => {
       const { http, calls } = rejectedWith(new TypeError(`fetch failed: ${DESCRIPTION_SENTINEL}`));
-      const result = await GRANTS[grant](http, signal());
+      const result = await GRANTS[grant](http, liveSignal());
       expect(result).toEqual({ ok: false, error: classified(grant, { kind: "network" }) });
       expect(result).toEqual({ ok: false, error: { kind: "unreachable", hop: "entra", cause: { kind: "network" } } });
       expect(calls).toHaveLength(1);
@@ -537,7 +529,7 @@ describe("transport failures", () => {
     });
 
     test(`${grant}: an already-aborted signal is a timeout with zero egress`, async () => {
-      const { http, calls } = scripted(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }));
+      const { http, calls } = scriptedTransport(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }));
       const controller = new AbortController();
       controller.abort();
       const result = await GRANTS[grant](http, controller.signal);
@@ -546,7 +538,7 @@ describe("transport failures", () => {
     });
 
     test(`${grant}: an abort while the request is in flight settles it as a timeout`, async () => {
-      const { http, calls } = scripted(hanging);
+      const { http, calls } = scriptedTransport(hanging);
       const controller = new AbortController();
       const pending = GRANTS[grant](http, controller.signal);
       await Promise.resolve();
@@ -556,7 +548,7 @@ describe("transport failures", () => {
     });
 
     test(`${grant}: an answer that arrives first wins over a later abort`, async () => {
-      const { http } = scripted(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }));
+      const { http } = scriptedTransport(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }));
       const controller = new AbortController();
       const result = await GRANTS[grant](http, controller.signal);
       controller.abort();
@@ -564,7 +556,7 @@ describe("transport failures", () => {
     });
 
     test(`${grant}: an abort with the caller's own reason is still a timeout, the reason dropped`, async () => {
-      const { http } = scripted(hanging);
+      const { http } = scriptedTransport(hanging);
       const controller = new AbortController();
       const pending = GRANTS[grant](http, controller.signal);
       await Promise.resolve();
@@ -592,12 +584,12 @@ describe("a body that is no JSON object", () => {
   for (const grant of GRANT_NAMES) {
     test.each(NON_OBJECTS)(`${grant}: a 2xx with %s is no answer, the classifier's network fault`, async (_, json) => {
       const { http } = answering(200, json);
-      expect(await GRANTS[grant](http, signal())).toEqual({ ok: false, error: classified(grant, { kind: "network" }) });
+      expect(await GRANTS[grant](http, liveSignal())).toEqual({ ok: false, error: classified(grant, { kind: "network" }) });
     });
 
     test.each(NON_OBJECTS)(`${grant}: a settled 4xx with %s is classified by its status alone`, async (_, json) => {
       const { http } = answering(400, json);
-      expect(await GRANTS[grant](http, signal())).toEqual({
+      expect(await GRANTS[grant](http, liveSignal())).toEqual({
         ok: false,
         error: classified(grant, { kind: "status", status: 400, errorCodes: [] }),
       });
@@ -605,7 +597,7 @@ describe("a body that is no JSON object", () => {
 
     test.each(NON_OBJECTS)(`${grant}: a 503 with %s is unreachable{status 503}`, async (_, json) => {
       const { http } = answering(503, json);
-      expect<unknown>(await GRANTS[grant](http, signal())).toEqual({
+      expect<unknown>(await GRANTS[grant](http, liveSignal())).toEqual({
         ok: false,
         error: { kind: "unreachable", hop: "entra", cause: { kind: "status", status: 503 } },
       });
@@ -625,8 +617,8 @@ describe("refresh_token is read by on-behalf-of only", () => {
   });
 
   test.each(["client_credentials", "refresh"] as const)("D1: a %s 2xx yields its credential without reading refresh_token", async (grant) => {
-    const { http } = scripted(issued(trapped()));
-    const result = await GRANTS[grant](http, signal());
+    const { http } = scriptedTransport(issued(trapped()));
+    const result = await GRANTS[grant](http, liveSignal());
     if (!result.ok) throw new Error(`expected a credential, got ${JSON.stringify(result.error)}`);
     expectCredential(result.value, ACCESS_TOKEN, 3599);
   });
@@ -640,8 +632,8 @@ describe("refresh_token is read by on-behalf-of only", () => {
         return REFRESH_TOKEN;
       },
     };
-    const { http } = scripted(issued(body));
-    const established = await GRANTS["on-behalf-of"](http, signal());
+    const { http } = scriptedTransport(issued(body));
+    const established = await GRANTS["on-behalf-of"](http, liveSignal());
     if (!established.ok) throw new Error(`expected establishment, got ${JSON.stringify(established.error)}`);
     expect(revealSecret(established.value.refresh)).toBe(REFRESH_TOKEN);
     expect(reads).toBeGreaterThan(0);
@@ -656,8 +648,8 @@ describe("status boundaries", () => {
       [299, true],
       [300, false],
     ])(`${grant}: status %p issues a credential: %p`, async (status, issues) => {
-      const { http } = scripted({ status, json: { ...ACCESS_BODY, refresh_token: REFRESH_TOKEN } });
-      const result = await GRANTS[grant](http, signal());
+      const { http } = scriptedTransport({ status, json: { ...ACCESS_BODY, refresh_token: REFRESH_TOKEN } });
+      const result = await GRANTS[grant](http, liveSignal());
       expect(result.ok).toBe(issues);
       if (!issues) expect(result).toEqual({ ok: false, error: classified(grant, expectedFailure(status, undefined, undefined)) });
     });

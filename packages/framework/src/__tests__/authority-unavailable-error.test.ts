@@ -13,8 +13,7 @@
  *     list, `scope` = the first change's capability for `authority-changed`);
  *   - it is non-retriable for every cause;
  *   - the formatted text names the scope, agent client and cause, and never
- *     carries an injected sentinel or a credential field name (INV-3);
- *   - the framework barrel exports `runtimeNodeInventory`.
+ *     carries an injected sentinel or a credential field name (INV-3).
  */
 
 import { describe, expect, it } from "bun:test";
@@ -26,14 +25,12 @@ import {
   isFrameworkError,
   isFrameworkErrorKind,
   PersistedFrameworkErrorSchema,
-  runtimeNodeInventory,
   type AuthorityChangedCapability,
   type AuthorityUnavailableCause,
   type AuthorityUnavailableError,
   type FrameworkError,
 } from "../index.js";
 import { FRAMEWORK_ERROR_KINDS, messageOf, retriabilityOf } from "../types/errors.js";
-import { runtimeNodeInventory as sharedRuntimeNodeInventory } from "../shared/runtime-node-inventory.js";
 
 // ---------------------------------------------------------------------------
 // Generators — valid domain values only (property-testing.md).
@@ -143,20 +140,33 @@ describe("authority-unavailable: persisted wire schema", () => {
     );
   });
 
+  /**
+   * A wire record in the `authority-unavailable` envelope with `cause`, so a
+   * row shows only its defect. `overrides` replaces or (as `undefined`) drops
+   * an envelope field; `cause` may itself be `undefined` to drop it.
+   */
+  const record = (
+    cause: unknown,
+    overrides: Readonly<{ scope?: string | undefined; agentClientId?: string | undefined }> = {},
+  ): Record<string, unknown> => {
+    const fields: Record<string, unknown> = { kind: "authority-unavailable", scope: "s", agentClientId: "a", cause, ...overrides };
+    return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+  };
+
   const refused: ReadonlyArray<readonly [string, unknown]> = [
-    ["an unknown cause kind", { kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "made-up" } }],
-    ["a federation-rejected reason outside the closed set", { kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "federation-rejected", reason: "expired" } }],
-    ["a reauthorization-required reason outside the closed set", { kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "reauthorization-required", reason: "timeout" } }],
-    ["an authority-changed cause with no change", { kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "authority-changed", changes: [] } }],
-    ["an authority-changed change outside the closed set", { kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "authority-changed", changes: [{ capability: "s", change: "renamed" }] } }],
-    ["an authority-changed scope that is not the first change's capability", { kind: "authority-unavailable", scope: "other", agentClientId: "a", cause: { kind: "authority-changed", changes: [{ capability: "s", change: "removed" }] } }],
-    ["a missing agent client", { kind: "authority-unavailable", scope: "s", cause: { kind: "capability-not-admitted" } }],
-    ["a missing scope", { kind: "authority-unavailable", agentClientId: "a", cause: { kind: "capability-not-admitted" } }],
-    ["a missing cause", { kind: "authority-unavailable", scope: "s", agentClientId: "a" }],
-    ["a federation-grant-missing cause naming no grant", { kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "federation-grant-missing", grants: [] } }],
-    ["an authority-unconfigured cause naming no key", { kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "authority-unconfigured", missing: [] } }],
-    ["a non-string grant", { kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "federation-grant-missing", grants: [1] } }],
-    ["a non-string missing key", { kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "authority-unconfigured", missing: [null] } }],
+    ["an unknown cause kind", record({ kind: "made-up" })],
+    ["a federation-rejected reason outside the closed set", record({ kind: "federation-rejected", reason: "expired" })],
+    ["a reauthorization-required reason outside the closed set", record({ kind: "reauthorization-required", reason: "timeout" })],
+    ["an authority-changed cause with no change", record({ kind: "authority-changed", changes: [] })],
+    ["an authority-changed change outside the closed set", record({ kind: "authority-changed", changes: [{ capability: "s", change: "renamed" }] })],
+    ["an authority-changed scope that is not the first change's capability", record({ kind: "authority-changed", changes: [{ capability: "s", change: "removed" }] }, { scope: "other" })],
+    ["a missing agent client", record({ kind: "capability-not-admitted" }, { agentClientId: undefined })],
+    ["a missing scope", record({ kind: "capability-not-admitted" }, { scope: undefined })],
+    ["a missing cause", record(undefined)],
+    ["a federation-grant-missing cause naming no grant", record({ kind: "federation-grant-missing", grants: [] })],
+    ["an authority-unconfigured cause naming no key", record({ kind: "authority-unconfigured", missing: [] })],
+    ["a non-string grant", record({ kind: "federation-grant-missing", grants: [1] })],
+    ["a non-string missing key", record({ kind: "authority-unconfigured", missing: [null] })],
   ];
   for (const [label, record] of refused) {
     it(`refuses ${label}`, () => {
@@ -251,11 +261,5 @@ describe("authorityChangedError — the one construction of an authority-changed
         expect(isFrameworkError(e)).toBe(true);
       }),
     );
-  });
-});
-
-describe("framework barrel", () => {
-  it("exports runtimeNodeInventory, the same function the runtime preflight uses", () => {
-    expect(runtimeNodeInventory).toBe(sharedRuntimeNodeInventory);
   });
 });

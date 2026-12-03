@@ -31,7 +31,7 @@ import type {
   RunNotification,
   RunRecord,
 } from "./types.js";
-import type { RunStatusUpdate } from "./run-status.js";
+import type { WorkerStatusUpdate } from "./run-status.js";
 
 const RUN_LEASE: unique symbol = Symbol("RunLease");
 const RUN_EXECUTION_FENCE: unique symbol = Symbol("RunExecutionFence");
@@ -163,7 +163,7 @@ export interface RunStorePort {
    * (`completed`/`failed`) also removes the run from the per-tenant active-run
    * index (ADR-0074); a non-terminal status leaves the index untouched.
    */
-  setStatus(lease: RunLease, status: RunStatusUpdate): Promise<Result<void, HostError>>;
+  setStatus(lease: RunLease, status: WorkerStatusUpdate): Promise<Result<void, HostError>>;
   /**
    * Count this tenant's NON-terminal (queued / running / suspended /
    * awaiting-reauthorization / reauthorized) runs — the

@@ -26,10 +26,12 @@ export type TokenEndpointAnswer = Awaited<ReturnType<TokenEndpointTransport["pos
 
 /**
  * A request with no answer to read: its deadline elapsed or the caller aborted
- * (`timeout`), else the transport failed (`network`), carrying what it threw
- * so a caller can name it in a diagnostic. Neither hop hands `thrown` on.
+ * (`timeout`), else the transport failed (`network`), carrying only the thrown
+ * value's name (thrownNameOf) as its `cause`, so a hop can name the failure in
+ * a diagnostic. The thrown value itself is never carried: no caller can reach
+ * its message, which a transport may build from the request (FR-022).
  */
-export type Unanswered = { readonly kind: "timeout" } | { readonly kind: "network"; readonly thrown: unknown };
+export type Unanswered = { readonly kind: "timeout" } | { readonly kind: "network"; readonly cause: string };
 
 const TIMEOUT: Unanswered = { kind: "timeout" };
 
@@ -43,12 +45,6 @@ const nameOf = (thrown: unknown): unknown => {
   }
 };
 
-/** Pure: a request deadline or an abort is a timeout, whatever realm built it; anything else is the network's. */
-export const unansweredOf = (thrown: unknown): Unanswered => {
-  const name = nameOf(thrown);
-  return name === "TimeoutError" || name === "AbortError" ? TIMEOUT : { kind: "network", thrown };
-};
-
 /**
  * What a diagnostic may say of a thrown value: its string `name` (TypeError,
  * AbortError), else its type. Never its message, which a transport may build
@@ -58,6 +54,12 @@ export const thrownNameOf = (thrown: unknown): string => {
   const name = nameOf(thrown);
   if (typeof name === "string") return name;
   return thrown === null ? "null" : typeof thrown;
+};
+
+/** Pure: a request deadline or an abort is a timeout, whatever realm built it; anything else is the network's, named by thrownNameOf. */
+export const unansweredOf = (thrown: unknown): Unanswered => {
+  const name = nameOf(thrown);
+  return name === "TimeoutError" || name === "AbortError" ? TIMEOUT : { kind: "network", cause: thrownNameOf(thrown) };
 };
 
 /**

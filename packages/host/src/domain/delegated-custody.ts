@@ -70,26 +70,28 @@ const DEFAULT_CUSTODY_MAX_SEC = 604_800;
 
 // ── Custody seconds and time ─────────────────────────────────────────────────
 
-/** Why DELEGATED_CUSTODY_MAX_SEC cannot be a custody cap. */
-export type CustodySecondsFault =
-  | Extract<IdentityConfigFault, { readonly kind: "custody-max-exceeds-run-ttl" }>
-  /** Zero, negative, fractional or non-finite: custody is never unbounded and never instantaneous. */
-  | { readonly kind: "custody-max-invalid"; readonly maxSec: number };
+/** A custody max above HITL_RUN_TTL_SEC: custody would outlive the run record it continues. */
+type CustodyMaxExceedsRunTtl = Extract<IdentityConfigFault, { readonly kind: "custody-max-exceeds-run-ttl" }>;
 
-/** Whole, finite and > 0: Number.isInteger refuses NaN, ±Infinity and fractions. */
+/** Zero, negative, fractional or non-finite: custody is never unbounded and never instantaneous. */
+export type CustodyMaxInvalid = { readonly kind: "custody-max-invalid"; readonly maxSec: number };
+
+/** Why DELEGATED_CUSTODY_MAX_SEC cannot be a custody cap. */
+export type CustodySecondsFault = CustodyMaxExceedsRunTtl | CustodyMaxInvalid;
+
+/** Whole, finite and > 0: Number.isInteger refuses NaN, ±Infinity and fractions. The one owner of the rule. */
 const isWholePositive = (seconds: number): boolean => Number.isInteger(seconds) && seconds > 0;
 
 /**
- * The only CustodySeconds builder: a whole number of seconds, 0 < s ≤
- * HITL_RUN_TTL_SEC, so custody never outlives the run record it continues.
- * Unset → min(604800, HITL_RUN_TTL_SEC).
+ * DELEGATED_CUSTODY_MAX_SEC parsed: whole seconds > 0, not yet bounded by the
+ * run TTL. Built only by parseCustodyMaxSeconds, which config's parse of the
+ * key calls, so the leg planner holds a max it cannot find invalid.
  */
-export const parseCustodySeconds = (raw: number | undefined, runTtlSec: number): Result<CustodySeconds, CustodySecondsFault> => {
-  const maxSec = raw ?? Math.min(DEFAULT_CUSTODY_MAX_SEC, runTtlSec);
-  if (!isWholePositive(maxSec)) return err({ kind: "custody-max-invalid", maxSec });
-  if (maxSec > runTtlSec) return err({ kind: "custody-max-exceeds-run-ttl", maxSec, runTtlSec });
-  return ok(maxSec as CustodySeconds);
-};
+export type CustodyMaxSeconds = Brand<number, "CustodyMaxSeconds">;
+
+/** The only CustodyMaxSeconds builder: a whole, finite number of seconds > 0, unchanged. */
+export const parseCustodyMaxSeconds = (maxSec: number): Result<CustodyMaxSeconds, CustodyMaxInvalid> =>
+  isWholePositive(maxSec) ? ok(maxSec as CustodyMaxSeconds) : err({ kind: "custody-max-invalid", maxSec });
 
 /** The TTL a run-record write sets, in whole seconds > 0; built only by parseRecordTtlSeconds. */
 export type RecordTtlSeconds = Brand<number, "RecordTtlSeconds">;
@@ -100,6 +102,37 @@ export type RecordTtlSecondsFault = { readonly kind: "record-ttl-invalid"; reado
 /** The only RecordTtlSeconds builder: a whole, finite number of seconds > 0. */
 export const parseRecordTtlSeconds = (ttlSec: number): Result<RecordTtlSeconds, RecordTtlSecondsFault> =>
   isWholePositive(ttlSec) ? ok(ttlSec as RecordTtlSeconds) : err({ kind: "record-ttl-invalid", ttlSec });
+
+/** A parsed max as custody seconds when it is at most the run TTL: the one bound every CustodySeconds passes. */
+const boundedByRunTtl = (max: CustodyMaxSeconds, runTtlSec: number): Result<CustodySeconds, CustodyMaxExceedsRunTtl> => {
+  const maxSec: number = max;
+  return maxSec > runTtlSec ? err({ kind: "custody-max-exceeds-run-ttl", maxSec, runTtlSec }) : ok(maxSec as CustodySeconds);
+};
+
+/**
+ * The custody max of a configured delegation leg, total over parsed inputs: the
+ * max, or min(604800, HITL_RUN_TTL_SEC) when unset (whole seconds > 0, as the
+ * minimum of two such values), bounded by the run TTL. Its only fault is a max
+ * above the run TTL; an invalid max cannot reach it.
+ */
+export const custodySecondsOf = (
+  max: CustodyMaxSeconds | undefined,
+  runTtlSec: RecordTtlSeconds,
+): Result<CustodySeconds, CustodyMaxExceedsRunTtl> => {
+  const defaultMax: number = Math.min(DEFAULT_CUSTODY_MAX_SEC, runTtlSec);
+  return boundedByRunTtl(max ?? (defaultMax as CustodyMaxSeconds), runTtlSec);
+};
+
+/**
+ * A CustodySeconds from unparsed seconds: a whole number of seconds, 0 < s ≤
+ * runTtlSec, so custody never outlives the run record it continues. Unset →
+ * min(604800, runTtlSec). parseCustodyMaxSeconds then the run-TTL bound
+ * custodySecondsOf applies.
+ */
+export const parseCustodySeconds = (raw: number | undefined, runTtlSec: number): Result<CustodySeconds, CustodySecondsFault> => {
+  const max = parseCustodyMaxSeconds(raw ?? Math.min(DEFAULT_CUSTODY_MAX_SEC, runTtlSec));
+  return max.ok ? boundedByRunTtl(max.value, runTtlSec) : max;
+};
 
 export const custodySecondsToMs: CustodySecondsToMsFn = (seconds) => durationOfSeconds(seconds);
 
@@ -324,15 +357,14 @@ export type ReauthorizingRecord = {
 export type ReauthorizedRecordRefusal =
   | Extract<ReauthorizationCommitFault, { readonly kind: "window-closed" | "invariant-violated" }>
   /** INV-8: the re-established authority names another run deadline than the record's. */
-  | { readonly kind: "deadline-changed" }
-  /** parseReestablished's refusal, checked again over the Reestablished the commit is handed. */
-  | CustodyBindingMismatch;
+  | { readonly kind: "deadline-changed" };
 
 /**
  * The re-authorized record to commit in place of `record.version`: the same
- * run, the same run deadline (INV-8), custody sealed under the re-established
- * authority's own binding, with ≥ 1 s of TTL at `nowMs` and never outliving
- * the record.
+ * run, the same run deadline (INV-8), with ≥ 1 s of custody TTL at `nowMs`
+ * and never outliving the record. That the custody is sealed under the
+ * re-established authority's own binding is the Reestablished brand's
+ * (parseReestablished, its only builder), not re-checked here.
  */
 export const planReauthorizedRecord = (
   record: ReauthorizingRecord,
@@ -347,7 +379,6 @@ export const planReauthorizedRecord = (
   if (bound.authority.delegation.runDeadlineMs !== record.authority.delegation.runDeadlineMs) {
     return err({ kind: "deadline-changed" });
   }
-  if (!sealedUnder(held, custodyBindingOf(bound))) return err({ kind: "custody-binding-mismatch" });
   const custodyTtlSec = custodyTtlSecOf(held.sealed.binding.expiresAtMs, nowMs);
   if (custodyTtlSec < 1) return err({ kind: "window-closed" });
   if (custodyTtlSec > record.ttlSec) return err({ kind: "invariant-violated", check: "custody-outlives-record" });

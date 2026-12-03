@@ -30,7 +30,6 @@ describe("teamsApproverIn(parseApproverTeams(map)) — HITL approver resolution 
 
   it("resolves a mapped approver to a TeamsApprover whose canAccessDag clears ONLY their teams", () => {
     const alice = approverIn(MAP, ALICE);
-    expect(alice).toBeDefined();
     if (alice === undefined) throw new Error("expected an approver");
     expect(alice.kind).toBe("teams-approver");
     expect(canAccessDag(alice, markTeam("sales"))).toBe(true);

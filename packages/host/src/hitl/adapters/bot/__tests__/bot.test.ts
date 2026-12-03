@@ -14,7 +14,7 @@ import { approvalAttemptOf } from "../../../decision.js";
 import { parseApproverTeams } from "../../../identity.js";
 import type { ApproverTeamMap, ApproverTeams } from "../../../identity.js";
 import type { LogPort } from "../../../../ports.js";
-import { buildReviewCard, buildReviewActivity, REVIEW_VERB } from "../card.js";
+import { buildReviewCard, REVIEW_VERB } from "../card.js";
 import { buildReauthorizationMessage, buildReviewMessage, createBotFrameworkNotifier } from "../notifier.js";
 import type { AgentClientId } from "../../../../domain/auth.js";
 import { createInMemoryConversationStore, createRedisConversationStore } from "../conversation-store.js";
@@ -75,7 +75,7 @@ describe("bot card", () => {
   });
 
   it("wraps the card in a message activity attachment", () => {
-    const act = buildReviewActivity(notification) as { type: string; attachments: { contentType: string }[] };
+    const act = buildReviewMessage(notification) as { type: string; attachments: { contentType: string }[] };
     expect(act.type).toBe("message");
     expect(act.attachments[0]!.contentType).toBe("application/vnd.microsoft.card.adaptive");
   });
@@ -259,6 +259,15 @@ const attemptsOf = (hitl: HitlRunService): readonly ApprovalAttempt[] => attempt
 /** Every request the handler handed the service, in order. */
 const requestsOf = (hitl: HitlRunService): readonly ApprovalRequest[] =>
   (hitl.recordApproval as ReturnType<typeof mock>).mock.calls.map((call) => call[1] as ApprovalRequest);
+
+/** A warning the handler logged. */
+type Warning = { readonly message: string; readonly data?: Readonly<Record<string, unknown>> };
+
+/** A logger that records every warning, and the warnings it recorded, in order. */
+const warningLogger = (): { readonly logger: LogPort; readonly warnings: readonly Warning[] } => {
+  const warnings: Warning[] = [];
+  return { logger: { info: () => {}, warn: (message, data) => { warnings.push({ message, data }); }, error: () => {} }, warnings };
+};
 
 /** The decide attempts: the only ones that may write a decision. */
 const decideAttemptsOf = (hitl: HitlRunService): DecideAttempt[] =>
@@ -455,8 +464,7 @@ describe("bot messages handler", () => {
     ["empty", ""],
     ["not a string", 7],
   ])("AS-043: a click whose activity id is %s is no attempt: 'Malformed review action.', nothing recorded or audited, and a warning names the run and node", async (_label, id) => {
-    const warnings: { readonly message: string; readonly data?: Readonly<Record<string, unknown>> }[] = [];
-    const logger: LogPort = { info: () => {}, warn: (message, data) => { warnings.push({ message, data }); }, error: () => {} };
+    const { logger, warnings } = warningLogger();
     const hitl = fakeHitl();
     const { id: _dropped, ...withoutId } = invokeActivity(approveCard);
     const activity = id === "missing" ? withoutId : invokeActivity(approveCard, undefined, id);
@@ -474,11 +482,35 @@ describe("bot messages handler", () => {
     ["the runId is malformed", { ...approveCard, runId: "../secret" }, "invalid-run-id"],
     ["the nodeId is malformed", { ...approveCard, nodeId: "../secret" }, "invalid-node-id"],
   ])("a malformed review action (%s) is logged with why it was refused", async (_label, data, reason) => {
-    const warnings: { readonly message: string; readonly data?: Readonly<Record<string, unknown>> }[] = [];
-    const logger: LogPort = { info: () => {}, warn: (message, data) => { warnings.push({ message, data }); }, error: () => {} };
+    const { logger, warnings } = warningLogger();
     const res = await handleBotActivity(botDeps(fakeHitl(), undefined, { logger }), { authHeader: "Bearer x", activity: invokeActivity(data) });
     expect((res.body as { value: string }).value).toBe("Malformed review action.");
     expect(warnings.map((w) => [w.message, w.data?.reason])).toEqual([["hitl/bot: malformed review action refused", reason]]);
+  });
+
+  it("a click naming a decision the card never offers is no attempt: 'Unknown decision', nothing recorded, and a warning names the run, node and decision", async () => {
+    const { logger, warnings } = warningLogger();
+    const hitl = fakeHitl();
+    const res = await handleBotActivity(botDeps(hitl, undefined, { logger }), {
+      authHeader: "Bearer x",
+      activity: invokeActivity({ ...approveCard, decision: "bogus" }),
+    });
+    expect(res.status).toBe(200);
+    expect((res.body as { type: string; value: string }).value).toBe("Unknown decision 'bogus'.");
+    expect(attemptsOf(hitl)).toHaveLength(0);
+    expect(warnings).toEqual([
+      { message: "hitl/bot: review action with an unknown decision refused", data: { runId: "run-1", nodeId: "review", decision: "bogus" } },
+    ]);
+  });
+
+  it("a click with an unknown decision and no activity id is malformed first: the activity id is checked before the decision", async () => {
+    const { logger, warnings } = warningLogger();
+    const hitl = fakeHitl();
+    const { id: _dropped, ...withoutId } = invokeActivity({ ...approveCard, decision: "bogus" });
+    const res = await handleBotActivity(botDeps(hitl, undefined, { logger }), { authHeader: "Bearer x", activity: withoutId });
+    expect((res.body as { value: string }).value).toBe("Malformed review action.");
+    expect(attemptsOf(hitl)).toHaveLength(0);
+    expect(warnings.map((w) => w.data?.reason)).toEqual(["missing-activity-id"]);
   });
 
   it("AS-043: an approve click is one decide attempt at the card's gate, naming the clicker by object id and the activity id, and refreshes the card", async () => {
@@ -659,8 +691,10 @@ describe("bot messages handler — approver authorization (FR-041, SC-006)", () 
     // Mallory (MALLORY_OID) ∈ "marketing" only — NOT the lead-desk team "sales".
     // The load-bearing parity assertion: NO decision recorded for a non-member.
     expectRefusedUnrecorded(await clickApprove(hitl, { name: "Mallory", aadObjectId: MALLORY_OID }), hitl);
-    expect(attemptsOf(hitl)).toEqual([
-      { kind: "unauthorized", channel: "teams", approver: { kind: "teams-user", aadObjectId: MALLORY_OID }, teamsActivityId: "activity-1" } as ApprovalAttempt,
+    // Compared as plain values: only approvalAttemptOf issues an attempt.
+    const attempts: readonly unknown[] = attemptsOf(hitl);
+    expect(attempts).toEqual([
+      { kind: "unauthorized", channel: "teams", approver: { kind: "teams-user", aadObjectId: MALLORY_OID }, teamsActivityId: "activity-1" },
     ]);
   });
 
@@ -672,8 +706,7 @@ describe("bot messages handler — approver authorization (FR-041, SC-006)", () 
   });
 
   it("a refused click is logged as refused, naming the run", async () => {
-    const warnings: { readonly message: string; readonly data?: Readonly<Record<string, unknown>> }[] = [];
-    const logger: LogPort = { info: () => {}, warn: (message, data) => { warnings.push({ message, data }); }, error: () => {} };
+    const { logger, warnings } = warningLogger();
     const hitl = fakeHitl();
     await clickApprove(hitl, { name: "Mallory", aadObjectId: MALLORY_OID }, { logger });
     expect(warnings).toEqual([{ message: "hitl/bot: decision refused — approver not authorized for the run's team", data: { runId: "run-1" } }]);

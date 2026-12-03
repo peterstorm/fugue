@@ -68,27 +68,38 @@
  * - The checkpoint key `fugue:<tenant>:hitl:ckpt:<runId>` holds `{checkpoint,
  *   approvals}` (CT-5), and a hitl-decision audit record names the approver.
  *
- * The wiring, composition and custody modules load per world, so while any is
- * missing each testcase fails on its import, never collection.
+ * The world imports the wiring and composition statically, at their own
+ * types (support/hitl-world.ts); the custody domain modules load in the
+ * testcases that decide them.
  */
 
 import { describe, expect, test } from "bun:test";
 import { decodeJwt } from "jose";
 import { z } from "zod";
-import { DAG_INPUT, defineDag } from "@fuguejs/framework";
+import { DAG_INPUT, defineDag, nodeId as makeNodeId } from "@fuguejs/framework";
 import type { RegisteredDag } from "../../domain/registry.js";
-import type { CustodyReleaseCause, RunBracketEnding } from "../../domain/delegated-custody-contract.js";
+import type { CustodyReleaseCause, CustodyState, RunBracketEnding } from "../../domain/delegated-custody-contract.js";
 import { epochMsOf } from "../../domain/duration.js";
-import { AGENT_CLIENT, AGENT_ENTRA_ID, ENTRA_TENANT, TENANT_ID, USER_OID, USER_SUB, identityDeploymentOf } from "./support/acceptance-world.js";
+import {
+  AGENT_CLIENT,
+  AGENT_ENTRA_ID,
+  ENTRA_TENANT,
+  GRAPH_DEFAULT_SCOPE,
+  TENANT_ID,
+  USER_OID,
+  USER_SUB,
+  identityDeploymentOf,
+} from "./support/acceptance-world.js";
 import { createCapturingAuditSink, stringClaim } from "./support/identity-fakes.js";
 import type { CapturingAuditSink, ClockControl, IssuedToken, JwtClaims } from "./support/identity-fakes.js";
 import { assertCustodyCiphertextOnly, assertNoCredentialMaterial, capturedSurfaces } from "./support/credential-sentinel.js";
 import type { CustodyOpenCheck } from "./support/credential-sentinel.js";
-import { checkpointEnvelopeSchema, refusalSchema } from "./support/hitl-wire-schemas.js";
+import { transplantOpenCheck } from "./support/custody-transplant-probe.js";
+import { refusalSchema } from "./support/hitl-wire-schemas.js";
 import {
   APPROVER,
-  CONTINUITY_CATALOG,
   CUSTODY_KEYSPACE,
+  GRAPH_CATALOG,
   HITL_KEYSPACE,
   MAIL_SEND,
   OUTSIDER,
@@ -96,15 +107,14 @@ import {
   TEAMS_APPROVER,
   TEAM_A_GROUP,
   actionOnCard,
+  approvalsOf,
   awaitReview,
   awaitStatus,
   buildHitlWorld,
   capabilityNode,
-  checkpointKeyOf,
   createNodeObservation,
   custodyAtRest,
   custodyKeyOf,
-  decodeStored,
   eventually,
   gatedWaveDag,
   isRecord,
@@ -129,7 +139,6 @@ import type { BotReply, Exchange, GraphCall, HitlWorld, NodeObservation, ParkCau
 
 // ── Deployment ───────────────────────────────────────────────────────────────
 
-const GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default";
 const CUSTODY_DEFAULT_MAX_SEC = 604_800;
 const TEST_TIMEOUT_MS = 30_000;
 
@@ -248,7 +257,7 @@ const buildWorld = async (options: WorldOptions = {}): Promise<World> => {
   const audit = createCapturingAuditSink();
   const world = await buildHitlWorld(scope, {
     dags: Object.values(dags),
-    catalog: CONTINUITY_CATALOG,
+    catalog: GRAPH_CATALOG,
     deployment: identityDeploymentOf({ mappedDags: Object.values(dags).map((d) => d.id) }),
     env: { ...HITL_ENV, ...options.env },
     audit: audit.sink,
@@ -274,12 +283,6 @@ const buildWorld = async (options: WorldOptions = {}): Promise<World> => {
 
 const recordedAuthority = (world: World, runId: string) =>
   parseOrFail(recordedAuthoritySchema, storedRunRecord(world, runId), "the run record").authority;
-
-const approvalsOf = (world: World, runId: string) => {
-  const stored = world.storage.entries(checkpointKeyOf(runId)).find((e) => e.key === checkpointKeyOf(runId));
-  if (stored === undefined) throw new Error(`no checkpoint is stored for ${runId}`);
-  return parseOrFail(checkpointEnvelopeSchema, decodeStored(stored.value), "the checkpoint envelope").approvals;
-};
 
 /** The credential a Graph call presented, as the fake Entra endpoint issued it. */
 const credentialOf = (world: World, call: GraphCall): IssuedToken => {
@@ -672,7 +675,7 @@ describe("CT-3 teardown", () => {
     "FR-023: a delegated HITL run whose node fails after resume settles failed and leaves no delegated credential retrievable",
     async () => {
       const world = await buildWorld();
-      world.hooks.set("send", async () => ({ kind: "validation", nodeId: "send" as never, message: "the drafted mail was refused downstream" }));
+      world.hooks.set("send", async () => ({ kind: "validation", nodeId: makeNodeId("send"), message: "the drafted mail was refused downstream" }));
       const runId = await world.start("hitlDelegated");
       await awaitReview(world, runId);
       expect((await world.approve(runId, APPROVER)).status).toBe(200);
@@ -716,7 +719,7 @@ describe("CT-3 teardown", () => {
     "FR-023: a sync delegated run whose node failed leaves no delegated credential retrievable",
     async () => {
       const world = await buildWorld();
-      world.hooks.set("later", async () => ({ kind: "validation", nodeId: "later" as never, message: "scripted node failure" }));
+      world.hooks.set("later", async () => ({ kind: "validation", nodeId: makeNodeId("later"), message: "scripted node failure" }));
       const res = await world.submit("syncDelegated");
       expect(res.status).toBeGreaterThanOrEqual(400);
       parseOrFail(refusalSchema, res.json, "the sync failure");
@@ -748,29 +751,35 @@ describe("CT-3 teardown", () => {
 // ── Laws ─────────────────────────────────────────────────────────────────────
 
 /**
- * The behavioural open check over one world: a record opens under its own
- * binding when the bytes are those its run stored at establishment and the
- * run's redeems presented the refresh credential establishment issued; it
- * opens under a foreign binding when its bytes, transplanted into another
- * suspended delegated run's custody key, redeem there.
+ * The binding-integrity open check over one world, through support's
+ * transplant probe: a record is its own run's when it holds the bytes its run
+ * stored at establishment, under that run's key; the probe is another
+ * suspended delegated run, approved after the transplant, that acted when it
+ * completed.
  */
-const custodyOpensIn = (world: World, ownRunId: string, establishedBytes: string): CustodyOpenCheck => async (record) => {
-  const stored = new Set(issuedOfKind(world, "refresh-token").filter((t) => t.oid === USER_OID).map((t) => t.value));
-  const presented = refreshRequests(world).map((r) => r.form.refresh_token ?? "");
-  const ownBinding =
-    record.key === custodyKeyOf(ownRunId) && record.value === establishedBytes && presented.length > 0 && presented.every((p) => stored.has(p));
-  const probe = await world.start("hitlDelegated");
-  await awaitReview(world, probe);
-  const ttl = world.storage.ttlSecOf(custodyKeyOf(probe)) ?? 60;
-  unwrap(await world.storage.redis.set(custodyKeyOf(probe), record.value, { expiresInSec: ttl }), "transplant");
-  const redeemsBefore = refreshRequests(world).length;
-  expect((await world.approve(probe, APPROVER)).status).toBe(200);
-  await eventually(`the probe run ${probe} settles`, async () =>
-    ["completed", "failed", "awaiting-reauthorization"].includes(await statusOf(world, probe)),
+const custodyOpensIn = (world: World, ownRunId: string, establishedBytes: string): CustodyOpenCheck =>
+  transplantOpenCheck(
+    {
+      storage: world.storage,
+      storedRefreshTokens: () => issuedOfKind(world, "refresh-token").filter((t) => t.oid === USER_OID).map((t) => t.value),
+      presentedRefreshTokens: () => refreshRequests(world).map((r) => r.form.refresh_token ?? ""),
+      withProbeRun: async (body) => {
+        const probe = await world.start("hitlDelegated");
+        await awaitReview(world, probe);
+        return body({
+          custodyKey: custodyKeyOf(probe),
+          act: async () => {
+            expect((await world.approve(probe, APPROVER)).status).toBe(200);
+            await eventually(`the probe run ${probe} settles`, async () =>
+              ["completed", "failed", "awaiting-reauthorization"].includes(await statusOf(world, probe)),
+            );
+            return (await statusOf(world, probe)) === "completed";
+          },
+        });
+      },
+    },
+    (record) => record.key === custodyKeyOf(ownRunId) && record.value === establishedBytes,
   );
-  const foreignBinding = (await statusOf(world, probe)) === "completed" || refreshRequests(world).length > redeemsBefore;
-  return { ownBinding, foreignBinding };
-};
 
 describe("CT-3 laws", () => {
   test(
@@ -782,6 +791,9 @@ describe("CT-3 laws", () => {
       const established = custodyAtRest(world, runId);
       expect(established).toHaveLength(1);
       const establishedBytes = established[0]?.value ?? "";
+      // The node-context surfaces are captured, not empty: the gated node was handed its handle and its context.
+      expect(world.handles.length).toBeGreaterThan(0);
+      expect(world.origins.length).toBeGreaterThan(0);
       assertNoCredentialMaterial(surfacesOf(world), world.ledger.needles());
 
       // An identity the approver authorization refuses, then the approver.
@@ -820,17 +832,29 @@ describe("CT-3 laws", () => {
       const runId = await world.start("hitlDelegated");
       await awaitReview(world, runId);
       const before = custodyAtRest(world, runId);
+      expect(before).toHaveLength(1);
+      const established = before[0]?.value;
+      // The gated node's own delegated acquisition redeemed before the gate.
+      const redeemsAtGate = refreshRequests(world).length;
+      expect(redeemsAtGate).toBeGreaterThan(0);
+      // The custody bytes each resumed node finds when it runs, after its dispatch's acquisition.
       const custodyWrites: string[] = [];
-      world.hooks.set("read", async () => {
-        const now = custodyAtRest(world, runId);
-        custodyWrites.push(now[0]?.value ?? "");
-      });
+      const snapshotCustody = async (): Promise<void> => {
+        custodyWrites.push(...custodyAtRest(world, runId).map((r) => r.value));
+      };
+      world.hooks.set("send", snapshotCustody);
+      world.hooks.set("read", snapshotCustody);
       expect((await world.approve(runId, APPROVER)).status).toBe(200);
       await awaitStatus(world, runId, "completed");
       const stored = issuedOfKind(world, "refresh-token").map((t) => t.value);
       expect(stored).toHaveLength(1);
-      for (const r of refreshRequests(world)) expect(r.form.refresh_token).toBe(stored[0]);
-      for (const seen of custodyWrites) expect(seen).toBe(before[0]?.value ?? "");
+      // Redeems before the gate and after the resume, each presenting the one stored credential.
+      const redeems = refreshRequests(world);
+      expect(redeems.length).toBeGreaterThanOrEqual(2);
+      expect(redeems.length).toBeGreaterThan(redeemsAtGate);
+      for (const r of redeems) expect(r.form.refresh_token).toBe(stored[0]);
+      // Both resumed nodes ran, and each found custody holding establishment's bytes.
+      expect(custodyWrites).toEqual([established, established]);
       // Every redeem-returned refresh credential was dropped unread.
       const redeemed = issuedOfKind(world, "redeem-refresh-token").map((t) => t.value);
       for (const value of redeemed) expect(JSON.stringify(world.storage.entries())).not.toContain(value);
@@ -840,13 +864,13 @@ describe("CT-3 laws", () => {
 
   test("FR-017: LC-1 — refuse is declared from held alone (held → revoked{refused}); from absent or revoked it is undeclared", async () => {
     const { transitionCustody } = await import("../../domain/delegated-custody.js");
-    const states = [
+    const states: readonly CustodyState[] = [
       { kind: "absent" },
       { kind: "held", sealed: { kid: "k1", iv: "aXY", ciphertext: "Y2lwaGVy" } },
       { kind: "revoked", reason: "refused" },
-    ] as const;
+    ];
     for (const state of states) {
-      const refused = transitionCustody(state as never, { kind: "refuse" });
+      const refused = transitionCustody(state, { kind: "refuse" });
       if (state.kind === "held") expect(refused).toEqual({ ok: true, value: { kind: "revoked", reason: "refused" } });
       else expect(refused).toEqual({ ok: false, error: { kind: "undeclared", from: state.kind, event: "refuse" } });
     }
@@ -870,6 +894,6 @@ describe("CT-3 laws", () => {
       [{ kind: "abandoned", path: "hitl", step: "persist" }, { kind: "establishment-abandoned", path: "hitl", step: "persist" }],
     ];
     const observed = table.map(([ending]) => [ending, releaseCauseOf(ending)] as const);
-    expect(observed).toEqual(table);
+    expect(observed).toEqual([...table]);
   });
 });

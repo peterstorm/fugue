@@ -78,10 +78,14 @@ describe("parseCustodyKeyring — immutable after the parse", () => {
     expect(keyring.keys.get("k1")).toEqual(new Uint8Array(32).fill(5));
   });
 
-  it("keeps the active kid: the keyring itself is frozen", () => {
-    const keyring = keyringOf("k1", { k1: KEY_32 });
+  it("keeps the active kid: the keyring and its key map are frozen, so rewriting the active kid or the map fails", () => {
+    const keyring = keyringOf("k1", { k1: KEY_32, k2: KEY_32 });
     expect(Object.isFrozen(keyring)).toBe(true);
     expect(Object.isFrozen(keyring.keys)).toBe(true);
+    expect(Reflect.set(keyring, "active", "k2")).toBe(false);
+    expect(Reflect.set(keyring, "keys", new Map())).toBe(false);
+    expect(keyring.active).toBe("k1");
+    expect([...keyring.keys.keys()]).toEqual(["k1", "k2"]);
   });
 
   it("answers the ReadonlyMap reads: size, has, and the entries' kids", () => {

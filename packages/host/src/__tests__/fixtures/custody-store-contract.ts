@@ -12,11 +12,18 @@
  *     overwrites a record replaced after its read, and at the binding expiry
  *     there is nothing current to revoke
  *   - delete is idempotent
+ *   - expiry: a held record lives its whole-second TTL, then reads absent and
+ *     frees the run's put slot; a revoked marker lives to its binding expiry
  *
  * `runCustodyStoreContract(open)` registers one test per case, each over a
  * fresh world from `open`. custody-store.contract.test.ts runs it over every
  * store; `established`, `heldReadIn` and `sealedHeld` are the table's own
  * builders, shared with the rows beside it.
+ *
+ * The backends the table runs over live here too, beside the contract they
+ * implement: `fakeCustodyBackend` (the in-memory store the owner rows trust)
+ * and `inMemoryRedisCustodyBackend` (the production Redis store over an
+ * in-memory HitlRedisPort). The INV-4 and INV-7 matrices open the same ones.
  *
  * Every value is built through production's own door: the keyring through
  * parseCustodyKeyring, the binding through custodyBindingOf over a parsed
@@ -26,6 +33,7 @@
 import { expect, test } from "bun:test";
 import { ok, runId } from "@fuguejs/framework";
 import { createCustodyCipher } from "../../adapters/custody-cipher.js";
+import { createRedisDelegatedCustodyStore } from "../../adapters/delegated-custody-store-redis.js";
 import type { CustodyBinding, DelegatedCustodyStore, HeldFor, HeldRead } from "../../domain/delegated-custody-contract.js";
 import { parseCustodySeconds, transitionCustody } from "../../domain/delegated-custody.js";
 import { epochMsOf } from "../../domain/duration.js";
@@ -33,13 +41,52 @@ import { custodyKeyOf, encodeCustody } from "../../domain/port/delegated-custody
 import { redactSecret } from "../../domain/redacted-secret.js";
 import type { EpochMs } from "../../domain/run-authority-contract.js";
 import type { TenantId } from "../../domain/tenant-id.js";
+import { createInMemoryRedis, type InMemoryRedis } from "../acceptance/support/identity-fakes.js";
+import { createDelegatedCustodyStoreFake } from "./delegated-custody-store-fake.js";
 import { agentOf, custodyBindingFor, custodyKeyringOf, initiatorOf, required } from "./delegation-fixtures.js";
+
+// ── The custody store backends ───────────────────────────────────────────────
+
+/** A custody store and a scan of every live custody record it holds, key → stored bytes. */
+export type OpenedCustody = { readonly store: DelegatedCustodyStore; readonly atRest: () => ReadonlyMap<string, string> };
+
+/** A custody store backend, opened over the clock it judges expiry by. */
+export type CustodyBackend = { readonly name: string; readonly open: (now: () => EpochMs) => OpenedCustody };
+
+/** The in-memory test fake, the store the owner rows trust. */
+export const fakeCustodyBackend = (tenant: TenantId): CustodyBackend => ({
+  name: "the custody store fake",
+  open: (now) => {
+    const fake = createDelegatedCustodyStoreFake({ tenant, now });
+    return { store: fake, atRest: fake.atRest };
+  },
+});
+
+/** The production Redis store over an in-memory HitlRedisPort (a fresh one per open by default), its TTLs on the wall clock. */
+export const inMemoryRedisCustodyBackend = (
+  tenant: TenantId,
+  options: { readonly memory?: InMemoryRedis; readonly name?: string } = {},
+): CustodyBackend => ({
+  name: options.name ?? "the Redis custody store over the in-memory HitlRedisPort",
+  open: () => {
+    const memory = options.memory ?? createInMemoryRedis();
+    const custodyPrefix = `fugue:${tenant}:authority:custody:`;
+    return {
+      store: createRedisDelegatedCustodyStore(memory.redis, tenant),
+      atRest: () => new Map(memory.entries(custodyPrefix).map(({ key, value }) => [key, value] as const)),
+    };
+  },
+});
+
+// ── The contract ─────────────────────────────────────────────────────────────
 
 /** One custody store under test, with its tenant and clock. */
 export type ContractWorld = {
   readonly tenant: TenantId;
   readonly store: DelegatedCustodyStore;
   readonly now: () => EpochMs;
+  /** Moves the clock the store judges expiry by `ms` forward: a controlled clock's step, or a real wait for a live server's. */
+  readonly advance: (ms: number) => Promise<void>;
   /** Every live custody record of the tenant, key → stored bytes, as a scan of the backend finds it. */
   readonly atRest: () => Promise<ReadonlyMap<string, string>>;
 };
@@ -60,7 +107,7 @@ const CONTRACT_CIPHER = createCustodyCipher(custodyKeyringOf());
 const MAX_CUSTODY = required(parseCustodySeconds(604_800, 604_800), "custody max");
 
 /** The binding of the contract's delegated run `id`, its custody expiring at `expiresAtMs`. */
-export const contractBinding = (id: string, expiresAtMs: number): CustodyBinding =>
+export const contractBinding = (id: string, expiresAtMs: EpochMs): CustodyBinding =>
   custodyBindingFor({ runId: runId(id), agent: CONTRACT_AGENT, initiator: CONTRACT_INITIATOR, expiresAtMs });
 
 /** Establishment's successor through LC-1's own guard: CONTRACT_SECRET sealed under `binding` at `nowMs`. */
@@ -80,7 +127,7 @@ export const heldReadIn = async (world: ContractWorld, binding: CustodyBinding):
 
 /** Establishes `id` in the world, expiring `lifetimeMs` from now; answers its binding and what was written. */
 export const established = async (world: ContractWorld, id: string, lifetimeMs = 600_000) => {
-  const binding = contractBinding(id, world.now() + lifetimeMs);
+  const binding = contractBinding(id, epochMsOf(world.now() + lifetimeMs));
   const held = await sealedHeld(binding, world.now());
   expect(await world.store.put(held, world.now())).toEqual(ok(undefined));
   return { binding, held };
@@ -90,7 +137,7 @@ const CONTRACT_CASES: readonly { readonly name: string; readonly run: (world: Co
   {
     name: "a run never written reads absent, and nothing is at rest",
     run: async (world) => {
-      expect(await world.store.get(contractBinding("never-written", world.now() + 60_000))).toEqual(ok({ kind: "absent" }));
+      expect(await world.store.get(contractBinding("never-written", epochMsOf(world.now() + 60_000)))).toEqual(ok({ kind: "absent" }));
       expect((await world.atRest()).size).toBe(0);
     },
   },
@@ -125,7 +172,7 @@ const CONTRACT_CASES: readonly { readonly name: string; readonly run: (world: Co
   {
     name: "put under one second from the binding expiry is an Err, nothing written",
     run: async (world) => {
-      const binding = contractBinding("past-expiry", world.now() + 5_000);
+      const binding = contractBinding("past-expiry", epochMsOf(world.now() + 5_000));
       const late = await world.store.put(await sealedHeld(binding, world.now()), epochMsOf(world.now() + 4_500));
 
       expect(late.ok ? undefined : late.error.kind).toBe("internal-invariant-violated");
@@ -204,6 +251,39 @@ const CONTRACT_CASES: readonly { readonly name: string; readonly run: (world: Co
       expect(await world.store.delete(binding.runId)).toEqual(ok(undefined));
       expect(await world.store.delete(binding.runId)).toEqual(ok(undefined));
       expect(await world.store.delete(runId("never-written"))).toEqual(ok(undefined));
+      expect(await world.store.get(binding)).toEqual(ok({ kind: "absent" }));
+      expect((await world.atRest()).size).toBe(0);
+    },
+  },
+  {
+    name: "a held record past its whole-second TTL reads absent, nothing at rest, and its put slot is free: the run is established anew",
+    run: async (world) => {
+      // 1.5 s to the binding expiry: a TTL of one whole second.
+      const { binding } = await established(world, "expired-held", 1_500);
+      const later = contractBinding("expired-held", epochMsOf(world.now() + 600_000));
+      const refused = await world.store.put(await sealedHeld(later, world.now()), world.now());
+      expect(refused.ok ? undefined : refused.error.kind).toBe("internal-invariant-violated");
+
+      await world.advance(1_600);
+      expect(await world.store.get(binding)).toEqual(ok({ kind: "absent" }));
+      expect((await world.atRest()).size).toBe(0);
+      const renewed = await sealedHeld(later, world.now());
+      expect(await world.store.put(renewed, world.now())).toEqual(ok(undefined));
+      expect([...(await world.atRest()).values()]).toEqual([encodeCustody(renewed)]);
+    },
+  },
+  {
+    name: "a revoked marker lives to its binding expiry, past the held record's whole-second TTL: revoked until then, then absent with nothing at rest",
+    run: async (world) => {
+      // 2.5 s to the binding expiry: the held record's TTL is 2 s, the marker's what is left of the 2.5 s.
+      const { binding } = await established(world, "expired-revoked", 2_500);
+      expect(await world.store.revoke(await heldReadIn(world, binding), world.now())).toEqual(ok("revoked"));
+
+      await world.advance(2_100);
+      expect(await world.store.get(binding)).toEqual(ok({ kind: "revoked", reason: "refused" }));
+      expect([...(await world.atRest()).values()]).toEqual([REVOKED_AT_REST]);
+
+      await world.advance(700);
       expect(await world.store.get(binding)).toEqual(ok({ kind: "absent" }));
       expect((await world.atRest()).size).toBe(0);
     },

@@ -22,15 +22,12 @@ import {
   maxQueuedRuns as parseMaxQueuedRuns,
   DEFAULT_QUEUED_RUN_RETRY_AFTER_SECONDS,
 } from "../service.js";
-import { bindAdmission, unbrokeredAccessOf } from "../../domain/run-authority.js";
-import type { AdmittedRun } from "../../domain/run-authority-contract.js";
 import { durationOfSeconds } from "../../domain/duration.js";
+import { admittedOf } from "../../domain/__tests__/fixtures/admitted-run.js";
+import { unwrap } from "./fixtures/identity-generators.js";
+import { BINDING_RUN_AUTHORITY } from "./fixtures/run-authority-owner.js";
 
-const tid = (s: string): TenantId => {
-  const t = tenantId(s);
-  if (!t.ok) throw new Error(`bad tenant fixture ${s}`);
-  return t.value;
-};
+const tid = (s: string): TenantId => unwrap(tenantId(s));
 
 const TENANT = tid("acme-prod");
 
@@ -164,35 +161,13 @@ describe("createHitlRunService — admission I/O", () => {
       executor,
       clock: () => 1_000,
       // A decided plan is bound and persisted as it stands, as the lifecycle does.
-      runAuthority: {
-        lifecycle: {
-          async establishForRecord(run, _window, persist) {
-            const binding = bindAdmission(run);
-            if (binding.kind !== "bound") throw new Error("an unbrokered admission is decided");
-            const persisted = await persist(binding.bound);
-            return persisted.ok ? persisted : err({ kind: "persist-failed", error: persisted.error });
-          },
-          endRun: unused,
-          reauthorize: unused,
-        },
-        verifyReauthorization: unused,
-        delegatedAudience: unused,
-      },
+      runAuthority: BINDING_RUN_AUTHORITY,
       runTtl: durationOfSeconds(3_600),
       tenant: TENANT,
       ...limits,
     });
     // The route's half: a fresh unbrokered admission of the admin's run per start.
-    const start = () =>
-      service.startRun(
-        {
-          runId: mkRunId(`run-${++n}`),
-          dagId: "test-dag" as DagId,
-          ownerTeam: markTeam("team"),
-          plan: { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) },
-        } as AdmittedRun,
-        null,
-      );
+    const start = () => service.startRun(admittedOf({ id: "test-dag" as DagId, team: markTeam("team") }, mkRunId(`run-${++n}`)), null);
     return {
       start,
       counts: () => counts,

@@ -28,21 +28,25 @@ import type { CircuitState } from "../../domain/circuit-breaker.js";
 import type { AuthIdentity } from "../../domain/auth.js";
 import type {
   BrokeringNow,
-  EntraObjectId,
   EntraPrincipal,
-  EntraTenantId,
-  RealmSubject,
   RunAuthority,
   RunAuthorityIdentity,
 } from "../../domain/run-authority-contract.js";
 import { createDagExecutor } from "../../adapters/run-composition.js";
-import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
-import { parseHostConfig } from "../../domain/config.js";
-import { accessOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
+import { unbrokeredAccessOf } from "../../domain/run-authority.js";
 import { epochMsOf } from "../../domain/duration.js";
 import type { HitlRunService } from "../../hitl/service.js";
 import type { HostError } from "../../domain/host-error.js";
-import { agentOf, DARK_ENTRA_LEG } from "../fixtures/delegation-fixtures.js";
+import {
+  agentOf,
+  DARK_ENTRA_LEG,
+  entraObjectOf,
+  entraTenantOf,
+  NO_APP_ACCESS,
+  realmSubjectOf,
+  userIdentityOf,
+} from "../fixtures/delegation-fixtures.js";
+import { BASE_ENV, catalogOf, configOf } from "../fixtures/identity-deployment-env.js";
 import { admittedOf, handlesThrough, lifecycleFake, UNMETERED } from "../fixtures/run-authority-fakes.js";
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -51,8 +55,8 @@ const sha = gitSha("a".repeat(40));
 
 /** The realm Entra principal every user identity carries (FR-020). */
 const USER_ENTRA: EntraPrincipal = {
-  oid: "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f" as EntraObjectId,
-  tid: "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9" as EntraTenantId,
+  oid: entraObjectOf("6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f"),
+  tid: entraTenantOf("0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9"),
 };
 
 const makeDag = (id: string, team = "test-team"): RegisteredDag => ({
@@ -575,7 +579,7 @@ describe("run-dag handler", () => {
     };
 
     it("admits a user-initiated run under its identity, and builds the context under the authority naming that initiator", async () => {
-      const identity: AuthIdentity = { kind: "user", sub: "user-abc" as RealmSubject, azp: "fugue-frontend", entra: USER_ENTRA, canRunDag: () => true };
+      const identity = userIdentityOf({ realmSub: realmSubjectOf("user-abc"), entra: USER_ENTRA }, { azp: "fugue-frontend" });
       const { res, admitted, contexts } = await runWith(identity);
       expect(res.status).toBe(200);
       expect(admitted).toEqual([identity]);
@@ -609,14 +613,11 @@ describe("run-dag handler", () => {
   // called (no slot mutation happened).
   describe("SC-005 — user denial precedes concurrency acquisition", () => {
     it("returns 403 (not 429) for a denied user even when concurrency is exhausted, and never touches the slot counter", async () => {
-      const denied: AuthIdentity = {
-        kind: "user",
-        sub: "outsider" as RealmSubject,
-        azp: "fugue-frontend",
-        entra: USER_ENTRA,
+      const denied = userIdentityOf(
+        { realmSub: realmSubjectOf("outsider"), entra: USER_ENTRA },
         // Not a member of the DAG's team ("test-team") → denied.
-        canRunDag: (dagTeam) => ["some-other-team"].includes(dagTeam),
-      };
+        { azp: "fugue-frontend", canRunDag: (dagTeam) => ["some-other-team"].includes(dagTeam) },
+      );
       let setCalls = 0;
       const deps = defaultDeps({
         // Zero global slots: if acquire were reached, this would be a 429.
@@ -635,13 +636,10 @@ describe("run-dag handler", () => {
     });
 
     it("returns 200 for a member user (positive control — the gate admits members)", async () => {
-      const member: AuthIdentity = {
-        kind: "user",
-        sub: "insider" as RealmSubject,
-        azp: "fugue-frontend",
-        entra: USER_ENTRA,
-        canRunDag: (dagTeam) => ["test-team"].includes(dagTeam),
-      };
+      const member = userIdentityOf(
+        { realmSub: realmSubjectOf("insider"), entra: USER_ENTRA },
+        { azp: "fugue-frontend", canRunDag: (dagTeam) => ["test-team"].includes(dagTeam) },
+      );
       const app = createTestApp(defaultDeps(), readyState, member);
       const res = await post(app, "test-dag", { query: "hi" });
       expect(res.status).toBe(200);
@@ -954,19 +952,10 @@ describe("run-dag handler", () => {
 
     // The agent's app run on a brokered host: the real sync bracket hands the
     // body the one handle carrying the refusing broker.
-    const catalog = parseCapabilityCatalog({});
-    const access = accessOf([]);
-    const config = parseHostConfig({
-      DAGS_REPO_URL: "https://github.com/org/dags.git",
-      REDIS_URL: "redis://localhost:6379",
-      ADMIN_TOKEN: "test-admin-token-long-enough",
-      ANTHROPIC_API_KEY: "sk-ant-test-key",
-    });
-    if (!catalog.ok || !config.ok || access.kind !== "app") throw new Error("fixtures");
-    const brokering: BrokeringNow = { kind: "brokered", catalog: catalog.value, entra: DARK_ENTRA_LEG };
+    const brokering: BrokeringNow = { kind: "brokered", catalog: catalogOf({}), entra: DARK_ENTRA_LEG };
     const deps = defaultDeps({
       admitRunAuthority: async (_identity, admittedDag, _header, id) =>
-        ok(admittedOf(admittedDag, id, { kind: "agent", agentClientId: agentOf("minting-dag"), access })),
+        ok(admittedOf(admittedDag, id, { kind: "agent", agentClientId: agentOf("minting-dag"), access: NO_APP_ACCESS })),
       runAuthority: ownerOver(brokering, refusingBroker),
       createContext: async (_registered, id, _signal, authority) => ({
         ctx: makeNodeContext({ runId: id, dagId: "minting-dag" }),
@@ -974,7 +963,7 @@ describe("run-dag handler", () => {
         meterMintedLlm: UNMETERED,
       }),
       // host.ts's executeDag itself: the real runDag minting through the bracket's handle.
-      executeDag: createDagExecutor(config.value),
+      executeDag: createDagExecutor(configOf(BASE_ENV)),
       circuitConfig: { threshold: 1, windowMs: 60_000 },
     });
     const app = createTestApp(deps, makeReadyState(reg));

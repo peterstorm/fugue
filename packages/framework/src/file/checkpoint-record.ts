@@ -12,27 +12,20 @@
 // structurally similar object.
 
 import { deepJsonEqual, serializeValue } from "../state-machine/serialize.js";
-import {
-  parseCheckpointTransitions,
-  TRANSITIONS_FIELD,
-  type TransitionOrdinal,
-} from "../state-machine/transition-ordinal.js";
+import { parseTransitionOrdinal, TRANSITIONS_FIELD } from "../state-machine/transition-ordinal.js";
 import type { KernelCheckpoint } from "../state-machine/types.js";
 import { safeDiagnosticRender } from "../types/safe-error.js";
 import { fileOperationError, fileThrownValueMessage } from "./boundary-error.js";
 import { assertLosslessEvent, losslessRoundTrip } from "./event-record.js";
 import { JOURNAL_SCHEMA_VERSION } from "./layout.js";
 
-/**
- * What a checkpoint commit is minted from: the kernel's state and context,
- * and the run's transition ordinal. An omitted `transitions` is the genesis
- * ordinal; the committed bytes always carry the field.
- */
-export interface FileCheckpointData<S, C> {
-  readonly state: S;
-  readonly context: C;
-  readonly transitions?: TransitionOrdinal;
-}
+// What a checkpoint commit is minted from is the whole `KernelCheckpoint`:
+// state, context AND the run's transition ordinal. The ordinal is required on
+// write, by the type and by the exact-field gate below, so a caller can never
+// drop it and commit genesis over a later ordinal. Absent-means-genesis is a
+// READ rule for legacy bytes only (`parseCheckpointTransitions`).
+
+const CHECKPOINT_DATA_FIELDS: readonly string[] = ["state", "context", TRANSITIONS_FIELD];
 
 /**
  * Runtime brand carried by every issued commit — the type says `true` and
@@ -61,8 +54,7 @@ const checkpointDataKind = (data: unknown): string => {
 
 const hasExactCheckpointDataKeys = (data: object): boolean => {
   const keys = Object.keys(data);
-  const optional = keys.includes(TRANSITIONS_FIELD) ? 1 : 0;
-  return keys.length === 2 + optional && keys.includes("state") && keys.includes("context");
+  return keys.length === CHECKPOINT_DATA_FIELDS.length && CHECKPOINT_DATA_FIELDS.every((field) => keys.includes(field));
 };
 
 // Module-instance-scoped by design: a commit minted under a DUPLICATED module
@@ -101,11 +93,12 @@ export const checkpointDataOf = <S, C>(
  * `-0` equals `0` — are documented on `state-machine/serialize.ts`).
  */
 const serializeFileCheckpointUnchecked = <S, C>(
-  data: FileCheckpointData<S, C>,
+  data: KernelCheckpoint<S, C>,
 ): FileCheckpointCommit<S, C> => {
   // Write-boundary shape gate, mirroring the strict reader's contract: `data`
-  // is the `{ state, context }` envelope the caller's `parseCheckpoint`
-  // decodes at resume. This gate EXCLUSIVELY catches shapes the rest of the
+  // is the `{ state, context, transitions }` envelope; at resume the proof
+  // splits `transitions` off and the caller's `parseCheckpoint` decodes
+  // `{ state, context }`. This gate EXCLUSIVELY catches shapes the rest of the
   // pipeline admits: a non-object `data` (undefined, null, array, primitive —
   // e.g. `data: [1, 2]`) keeps the envelope own-key check below, passes the
   // FR-009 losslessness pre-scan, and the deep-equal verdict can only catch
@@ -117,17 +110,17 @@ const serializeFileCheckpointUnchecked = <S, C>(
   // `undefined` event with a named FR-009 reason.
   if (typeof data !== "object" || data === null || Array.isArray(data)) {
     throw new Error(
-      `serializeFileCheckpoint: data must be a plain object (the { state, context } envelope), got ${checkpointDataKind(data)}: ${safeDiagnosticRender(data)} (FR-009)`,
+      `serializeFileCheckpoint: data must be a plain object (the { state, context, transitions } envelope), got ${checkpointDataKind(data)}: ${safeDiagnosticRender(data)} (FR-009)`,
     );
   }
   if (!hasExactCheckpointDataKeys(data)) {
     throw new Error(
-      `serializeFileCheckpoint: data must contain exactly the own enumerable fields { state, context } and optionally transitions, got ${safeDiagnosticRender(Object.keys(data))} (FR-009)`,
+      `serializeFileCheckpoint: data must contain exactly the own enumerable fields { state, context, transitions }, got ${safeDiagnosticRender(Object.keys(data))} (FR-009)`,
     );
   }
   // The ordinal is wire data from an untyped caller too: parse it, never
-  // trust the brand. Absent ⇒ genesis; the committed bytes always carry it.
-  const transitions = parseCheckpointTransitions(data);
+  // trust the brand. The gate above proved it is an own field.
+  const transitions = parseTransitionOrdinal(data.transitions);
   if (!transitions.ok) {
     throw new Error(`serializeFileCheckpoint: ${transitions.error} (FR-009)`);
   }
@@ -214,7 +207,7 @@ const serializeFileCheckpointUnchecked = <S, C>(
  * This exported throwing codec never leaks raw exceptions.
  */
 export const serializeFileCheckpoint = <S, C>(
-  data: FileCheckpointData<S, C>,
+  data: KernelCheckpoint<S, C>,
 ): FileCheckpointCommit<S, C> => {
   try {
     return serializeFileCheckpointUnchecked(data);
