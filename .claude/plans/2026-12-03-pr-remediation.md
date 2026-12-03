@@ -39,6 +39,16 @@ There are no surviving criticals, so there is no Declared Repair Group, no Histo
 - s20 silent-failure-hunter-1: `authority-unavailable` is non-retriable, so `retry-exhausted` never wraps it.
 - s23 type-design-analyzer-2: the Teams display name is never parsed, and the verified identity travels as `aadObjectId`.
 
+### Corrections after implementation (published as `pr72r2-<slice>-policy-r2`)
+
+Three accepted findings were reported NOT-FIXED with evidence and re-decided by a correction revision. The final totals are 220 accepted, 51 deferred and 7 dismissed. (Commit `72dde0c1`'s message says 53 deferred and 5 dismissed. These are the correct counts.)
+
+- s16 architecture-tech-lead-1 → deferred. `composeRunAuthorityWiring`'s Err (`IdentityConfigFault`) and its `redis: RedisPort` input are fixed by frozen CT-1.
+- s05 code-simplifier-1 → dismissed. The suggested cast would add a `TransitionOrdinal` mint site that `transition-ordinal.ts` forbids.
+- s24 code-simplifier-3 → dismissed. `notificationContentOf` is the single notification-kind dispatch point.
+
+Left open by implementers (noted, no finding covers them): the Redis guarded-write retry loops in `adapters/redis-connectivity.ts` have no bound under persistent WATCH conflict. Delegated `unsupported_grant_type` and `invalid_resource` still classify as `reauthorization-required{refused}`. The team-token paths still format thrown values with `String(e)`.
+
 ## Implementation clusters (parallel, disjoint file sets)
 
 | Cluster | Slices | Area | Accepted |
