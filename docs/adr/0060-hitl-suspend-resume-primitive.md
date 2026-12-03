@@ -74,6 +74,19 @@ executor emits when the hook returns `pending`.
 `suspended` is **not** terminal and **not** failed, so the kernel checkpoints it
 (durability) and never reports it as an error.
 
+**Re-suspend dedup (2026-12-03 amendment).** A resume that still finds no
+decision takes `suspended → suspended` with the same payload, so the prior
+state key is identical on every re-suspend. The kernel used to derive each
+event's dedup key from that prior state key plus an attempt counter that every
+run call restarted, so a resumed run re-derived the previous slice's key and the
+in-memory and BullMQ jobs dropped the second consecutive re-suspend's
+`human-suspend` event. The dedup key now includes the kernel's **transition
+ordinal**, the count of committed transitions that every checkpoint persists
+beside `state` and `context` (ADR 0014), so each re-suspend is a new transition
+with a new key. The phase carries no counter of its own: `suspended` keeps
+exactly the `awaiting-human` payload, and its state key is
+`suspended:<nodeId>:<wave>`. `parked` re-parks the same way (ADR 0096).
+
 ### 3. The kernel can *halt* (not just terminate)
 
 `Machine` gains an optional `isHalted(state)` predicate. After each transition,
@@ -97,13 +110,27 @@ work with one predicate and no extra bookkeeping.
   it unwraps `completed → ok(output)`. A `suspended` outcome under plain `runDag`
   is a misuse (the caller supplied a `pending`-returning hook to a synchronous
   run) and surfaces as an invariant `err` — the synchronous contract never
-  silently swallows a paused run.
+  silently swallows a paused run. Since the 2026-12-03 amendment the kernel
+  fails that run closed (`runDagStatefulUnpaused`): the run's telemetry is
+  closed as a failed run's, a balanced run-start and run-end with error status.
 - A new worker entry, `runResumableDagJob`, returns
   `WorkerJobOutcome<O> = { kind: "completed"; output } | { kind: "suspended"; nodeId; prompt }`.
   It **throws on a genuine `err`** (so the queue retries real failures, like
   `runDagAsWorkerJob`) but **returns `suspended` without throwing** — so the
   queue acks the job and the run stays parked in its durable `JobLike` until an
   approval re-enqueues it.
+- **No durable job, no pause (2026-12-03 amendment).** `runResumableDagJob`
+  returns `suspended` only over a durable `opts.jobLike`. Without one the
+  kernel's in-memory fallback would hold the only copy of the paused state, so
+  acking it would lose the pause on process exit. Such a run fails closed
+  exactly as the synchronous `runDag` does: it rethrows a non-retriable
+  `node-crash` whose message ends "cannot pause; use runResumableDagJob with a
+  durable jobLike for HITL runs.", carried as the thrown error's `cause`, and
+  the run's telemetry is closed as a failed run's. The kernel entry
+  `runDagStatefulOutcome` still surfaces `suspended` under its in-memory job:
+  only the worker entry fails closed. A park behaves the same way (ADR 0096);
+  both pauses go through one kernel resolution policy (`PauseResolution`:
+  `pauseOnPause` or `failOnPause`).
 
 ### Resume mechanics (host, informative)
 
@@ -255,7 +282,7 @@ execution read and therefore fail closed on a torn active record.
     conversation fails closed and never falls back to the default channel; DAG
     reassignment/removal cannot transfer historical-run access.
 - The host's run-store-backed `JobLike.appendEvent` is a **no-op**: the durable
-  run record carries the latest `{state, context}` checkpoint (sufficient for
+  run record carries the latest `{state, context, transitions}` checkpoint (sufficient for
   suspend/resume correctness) but **not** the kernel's per-transition event
   journal. So HITL runs have no at-most-once event audit trail the way a
   Redis-Streams-backed durable job would. Acceptable for v1 (the status record +

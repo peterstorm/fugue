@@ -4,26 +4,28 @@
  * Tests SIGTERM/SIGINT → onShutdown, double-signal → force exit,
  * and uncaught exceptions → exit(1).
  *
- * Strategy: We mock process.exit to capture exit calls without
- * actually terminating the test runner. Signals are emitted directly
- * via process.emit().
- *
- * ISOLATION: this file emits real process-level events (SIGTERM/SIGINT/
- * uncaughtException/unhandledRejection) that bun's test runner also listens to.
- * Run in the same process as other test files, those emits abort the whole run
- * (it reports "0 tests"). The package `test` script therefore runs this file in
- * its own `bun test` invocation, separate from the rest of the suite.
+ * Strategy: every handler runs against a fake `ProcessSignalPort` that records
+ * its listeners and exits. Nothing here touches the real process, so this file
+ * shares the test runner with every other suite: a handler that exits after
+ * its test has finished records that exit in the fake instead of ending the run.
  */
 
-import { describe, it, expect, afterEach, beforeEach, mock } from "bun:test";
+import { describe, it, expect } from "bun:test";
 import { registerSignalHandlers } from "../../lifecycle/signals.js";
-import type { SignalHandlerHandle } from "../../lifecycle/signals.js";
+import type {
+  ProcessExitCode,
+  ProcessSignalEvent,
+  ProcessSignalListener,
+  ProcessSignalPort,
+} from "../../lifecycle/signals.js";
 import type { LogPort } from "../../ports.js";
 
-// ── Test Logger ────────────────────────────────────────────────────────────
+// ── Fakes ──────────────────────────────────────────────────────────────────
 
-const createTestLogger = (): { logger: LogPort; logs: Array<{ level: string; msg: string; data?: Record<string, unknown> }> } => {
-  const logs: Array<{ level: string; msg: string; data?: Record<string, unknown> }> = [];
+type LogLine = { readonly level: string; readonly msg: string; readonly data?: Record<string, unknown> };
+
+const createTestLogger = (): { readonly logger: LogPort; readonly logs: LogLine[] } => {
+  const logs: LogLine[] = [];
   const logger: LogPort = {
     info: (msg, data) => { logs.push({ level: "info", msg, data }); },
     warn: (msg, data) => { logs.push({ level: "warn", msg, data }); },
@@ -32,168 +34,205 @@ const createTestLogger = (): { logger: LogPort; logs: Array<{ level: string; msg
   return { logger, logs };
 };
 
+type FakeProcess = {
+  readonly port: ProcessSignalPort;
+  readonly exits: readonly ProcessExitCode[];
+  readonly emit: (event: ProcessSignalEvent, payload?: unknown) => void;
+  readonly listenerCount: (event: ProcessSignalEvent) => number;
+};
+
+const fakeProcess = (): FakeProcess => {
+  const listeners = new Map<ProcessSignalEvent, ProcessSignalListener[]>();
+  const exits: ProcessExitCode[] = [];
+  const of = (event: ProcessSignalEvent): ProcessSignalListener[] => listeners.get(event) ?? [];
+  return {
+    port: {
+      on: (event, listener) => { listeners.set(event, [...of(event), listener]); },
+      off: (event, listener) => { listeners.set(event, of(event).filter((l) => l !== listener)); },
+      exit: (code) => { exits.push(code); },
+    },
+    exits,
+    emit: (event, payload) => { for (const listener of of(event)) listener(payload); },
+    listenerCount: (event) => of(event).length,
+  };
+};
+
+const deferred = (): { readonly promise: Promise<void>; readonly resolve: () => void } => {
+  let resolve: () => void = () => {};
+  const promise = new Promise<void>((r) => { resolve = r; });
+  return { promise, resolve };
+};
+
+/** One macrotask turn: every microtask an emitted handler queued has run. */
+const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+
+const EVENTS: readonly ProcessSignalEvent[] = ["SIGTERM", "SIGINT", "uncaughtException", "unhandledRejection"];
+
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 describe("registerSignalHandlers", () => {
-  let handle: SignalHandlerHandle | null = null;
-  const originalExit = process.exit;
-  let exitCalls: number[] = [];
+  it("registers one listener per lifecycle event on the injected port, and unregister removes them all", () => {
+    const proc = fakeProcess();
+    const handle = registerSignalHandlers({ onShutdown: async () => {}, logger: createTestLogger().logger, process: proc.port });
 
-  beforeEach(() => {
-    exitCalls = [];
-    // @ts-expect-error — mocking process.exit for testing
-    process.exit = (code?: number) => { exitCalls.push(code ?? 0); };
-  });
-
-  afterEach(() => {
-    if (handle) {
-      handle.unregister();
-      handle = null;
-    }
-    process.exit = originalExit;
-  });
-
-  it("returns a handle with unregister function", () => {
-    const { logger } = createTestLogger();
-    handle = registerSignalHandlers({
-      onShutdown: async () => {},
-      logger,
-    });
-
-    expect(handle).toBeDefined();
-    expect(typeof handle.unregister).toBe("function");
-  });
-
-  it("unregister removes all listeners without error", () => {
-    const { logger } = createTestLogger();
-    handle = registerSignalHandlers({
-      onShutdown: async () => {},
-      logger,
-    });
-
+    for (const event of EVENTS) expect(proc.listenerCount(event)).toBe(1);
     handle.unregister();
-    handle = null;
+    for (const event of EVENTS) expect(proc.listenerCount(event)).toBe(0);
   });
 
-  it("SIGTERM calls onShutdown", async () => {
+  it("never touches the real process: no process-wide listener, no real exit", async () => {
+    const before = EVENTS.map((event) => process.listenerCount(event));
+    const proc = fakeProcess();
+    const handle = registerSignalHandlers({ onShutdown: async () => {}, logger: createTestLogger().logger, process: proc.port });
+
+    proc.emit("SIGTERM");
+    await settle();
+
+    expect(EVENTS.map((event) => process.listenerCount(event))).toEqual(before);
+    expect(proc.exits).toEqual([0]);
+    handle.unregister();
+  });
+
+  it("SIGTERM calls onShutdown, logs the signal and exits 0", async () => {
+    const proc = fakeProcess();
     const { logger, logs } = createTestLogger();
-    let shutdownCalled = false;
-    handle = registerSignalHandlers({
-      onShutdown: async () => { shutdownCalled = true; },
-      logger,
-    });
+    let shutdowns = 0;
+    registerSignalHandlers({ onShutdown: async () => { shutdowns += 1; }, logger, process: proc.port });
 
-    process.emit("SIGTERM");
-    // Allow async onShutdown to complete
-    await new Promise((r) => setTimeout(r, 10));
+    proc.emit("SIGTERM");
+    await settle();
 
-    expect(shutdownCalled).toBe(true);
-    expect(logs.some(l => l.msg.includes("SIGTERM"))).toBe(true);
+    expect(shutdowns).toBe(1);
+    expect(logs.some((l) => l.msg.includes("SIGTERM"))).toBe(true);
+    expect(proc.exits).toEqual([0]);
   });
 
-  it("SIGINT calls onShutdown", async () => {
-    const { logger } = createTestLogger();
-    let shutdownCalled = false;
-    handle = registerSignalHandlers({
-      onShutdown: async () => { shutdownCalled = true; },
-      logger,
-    });
+  it("SIGINT calls onShutdown and exits 0", async () => {
+    const proc = fakeProcess();
+    let shutdowns = 0;
+    registerSignalHandlers({ onShutdown: async () => { shutdowns += 1; }, logger: createTestLogger().logger, process: proc.port });
 
-    process.emit("SIGINT");
-    await new Promise((r) => setTimeout(r, 10));
+    proc.emit("SIGINT");
+    await settle();
 
-    expect(shutdownCalled).toBe(true);
+    expect(shutdowns).toBe(1);
+    expect(proc.exits).toEqual([0]);
   });
 
-  it("successful shutdown exits with code 0", async () => {
-    const { logger } = createTestLogger();
-    handle = registerSignalHandlers({
-      onShutdown: async () => {},
-      logger,
-    });
+  it("does not exit before onShutdown has finished", async () => {
+    const proc = fakeProcess();
+    const drained = deferred();
+    registerSignalHandlers({ onShutdown: () => drained.promise, logger: createTestLogger().logger, process: proc.port });
 
-    process.emit("SIGTERM");
-    await new Promise((r) => setTimeout(r, 10));
+    proc.emit("SIGTERM");
+    await settle();
+    expect(proc.exits).toEqual([]);
 
-    expect(exitCalls).toContain(0);
+    drained.resolve();
+    await settle();
+    expect(proc.exits).toEqual([0]);
   });
 
-  it("INVARIANT: double-SIGTERM forces immediate exit with code 1", async () => {
+  it("INVARIANT: double-SIGTERM forces immediate exit with code 1 and never starts a second shutdown", async () => {
+    const proc = fakeProcess();
     const { logger, logs } = createTestLogger();
-    handle = registerSignalHandlers({
-      onShutdown: async () => {
-        // Simulate slow shutdown — doesn't resolve before second signal
-        await new Promise((r) => setTimeout(r, 100));
-      },
+    const drained = deferred();
+    let shutdowns = 0;
+    registerSignalHandlers({
+      onShutdown: () => { shutdowns += 1; return drained.promise; },
       logger,
+      process: proc.port,
     });
 
-    // First signal starts shutdown
-    process.emit("SIGTERM");
-    // Second signal before first completes
-    await new Promise((r) => setTimeout(r, 5));
-    process.emit("SIGTERM");
+    proc.emit("SIGTERM");
+    await settle();
+    proc.emit("SIGTERM");
 
-    await new Promise((r) => setTimeout(r, 10));
+    expect(proc.exits).toEqual([1]);
+    expect(logs.some((l) => l.level === "warn" && l.msg.includes("forcing immediate exit"))).toBe(true);
+    expect(shutdowns).toBe(1);
 
-    // Should have force-exited with code 1
-    expect(exitCalls).toContain(1);
-    expect(logs.some(l => l.msg.includes("again") || l.msg.includes("forcing"))).toBe(true);
+    // The first shutdown finishing later exits through the same port; with the
+    // real process the forced exit has already ended it.
+    drained.resolve();
+    await settle();
+    expect(proc.exits).toEqual([1, 0]);
+    expect(shutdowns).toBe(1);
   });
 
-  it("onShutdown throwing exits with code 1", async () => {
+  it("onShutdown throwing exits with code 1 and logs the error", async () => {
+    const proc = fakeProcess();
     const { logger, logs } = createTestLogger();
-    handle = registerSignalHandlers({
+    registerSignalHandlers({
       onShutdown: async () => { throw new Error("shutdown failed"); },
       logger,
+      process: proc.port,
     });
 
-    process.emit("SIGTERM");
-    await new Promise((r) => setTimeout(r, 10));
+    proc.emit("SIGTERM");
+    await settle();
 
-    expect(exitCalls).toContain(1);
-    expect(logs.some(l => l.level === "error" && l.msg.includes("shutdown"))).toBe(true);
+    expect(proc.exits).toEqual([1]);
+    expect(logs.some((l) => l.level === "error" && l.msg.includes("shutdown") && l.data?.error === "shutdown failed")).toBe(true);
   });
 
-  it("INVARIANT: uncaught exception exits with code 1", async () => {
-    const { logger, logs } = createTestLogger();
-    handle = registerSignalHandlers({
-      onShutdown: async () => {},
-      logger,
-    });
+  it("a logger that throws during shutdown still exits with code 1", async () => {
+    const proc = fakeProcess();
+    const throwing: LogPort = {
+      info: () => { throw new Error("log sink down"); },
+      warn: () => { throw new Error("log sink down"); },
+      error: () => { throw new Error("log sink down"); },
+    };
+    registerSignalHandlers({ onShutdown: async () => {}, logger: throwing, process: proc.port });
 
-    // Emit uncaughtException event directly
-    process.emit("uncaughtException", new Error("boom"));
-    await new Promise((r) => setTimeout(r, 5));
+    proc.emit("SIGTERM");
+    await settle();
 
-    expect(exitCalls).toContain(1);
-    expect(logs.some(l => l.level === "error" && l.msg.includes("Uncaught exception"))).toBe(true);
+    expect(proc.exits).toEqual([1]);
   });
 
-  it("INVARIANT: unhandled rejection exits with code 1", async () => {
+  it("INVARIANT: uncaught exception exits with code 1", () => {
+    const proc = fakeProcess();
     const { logger, logs } = createTestLogger();
-    handle = registerSignalHandlers({
-      onShutdown: async () => {},
-      logger,
-    });
+    registerSignalHandlers({ onShutdown: async () => {}, logger, process: proc.port });
 
-    // Emit unhandledRejection event directly
-    process.emit("unhandledRejection", new Error("rejected"), Promise.resolve());
-    await new Promise((r) => setTimeout(r, 5));
+    proc.emit("uncaughtException", new Error("boom"));
 
-    expect(exitCalls).toContain(1);
-    expect(logs.some(l => l.level === "error" && l.msg.includes("Unhandled promise rejection"))).toBe(true);
+    expect(proc.exits).toEqual([1]);
+    expect(logs.some((l) => l.level === "error" && l.msg.includes("Uncaught exception") && l.data?.error === "boom")).toBe(true);
+  });
+
+  it("INVARIANT: unhandled rejection exits with code 1, whatever the reason", () => {
+    const proc = fakeProcess();
+    const { logger, logs } = createTestLogger();
+    registerSignalHandlers({ onShutdown: async () => {}, logger, process: proc.port });
+
+    proc.emit("unhandledRejection", new Error("rejected"));
+    proc.emit("unhandledRejection", "a bare string");
+
+    expect(proc.exits).toEqual([1, 1]);
+    const rejections = logs.filter((l) => l.level === "error" && l.msg.includes("Unhandled promise rejection"));
+    expect(rejections.map((l) => l.data?.error)).toEqual(["rejected", "a bare string"]);
+  });
+
+  it("an unregistered handler set ignores later events", async () => {
+    const proc = fakeProcess();
+    let shutdowns = 0;
+    const handle = registerSignalHandlers({ onShutdown: async () => { shutdowns += 1; }, logger: createTestLogger().logger, process: proc.port });
+    handle.unregister();
+
+    for (const event of EVENTS) proc.emit(event, new Error("late"));
+    await settle();
+
+    expect(shutdowns).toBe(0);
+    expect(proc.exits).toEqual([]);
   });
 
   it("can register and unregister multiple times without leaks", () => {
-    const { logger } = createTestLogger();
-
+    const proc = fakeProcess();
     for (let i = 0; i < 5; i++) {
-      const h = registerSignalHandlers({
-        onShutdown: async () => {},
-        logger,
-      });
-      h.unregister();
+      registerSignalHandlers({ onShutdown: async () => {}, logger: createTestLogger().logger, process: proc.port }).unregister();
     }
+    for (const event of EVENTS) expect(proc.listenerCount(event)).toBe(0);
   });
 });

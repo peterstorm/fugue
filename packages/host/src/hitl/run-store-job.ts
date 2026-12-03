@@ -1,6 +1,6 @@
 /**
  * Run-store-backed `JobLike` (ADR-0060). The framework's resumable kernel
- * checkpoints `{state, context}` after every transition through this handle; we
+ * checkpoints `{state, context, transitions}` after every transition through this handle; we
  * back it with the durable `RunStorePort` rather than a queue backend's job
  * data, so a run survives queue retention and resumes from the store.
  *
@@ -32,6 +32,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   PersistedFrameworkErrorSchema,
   isDagPhaseKind,
+  parseCheckpointTransitions,
   toJson,
   tryFromJson,
   tryNodeId,
@@ -43,6 +44,7 @@ import type {
   DagPhase,
   HumanGatePayload,
   JobLike,
+  KernelCheckpoint,
   NodeId,
 } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
@@ -53,7 +55,8 @@ import type { RunExecutionFence, RunExecutionJob, RunLease, RunStorePort } from 
 import type { ApprovalRecord, HitlDecision, RunRecord } from "./types.js";
 import { approvalRecordOf } from "./decision.js";
 
-type Envelope = { state: DagPhase; context: DagMachineContextPersisted };
+/** The kernel checkpoint as the run store persists it, transition ordinal included. */
+type Envelope = KernelCheckpoint<DagPhase, DagMachineContextPersisted>;
 type DagPhaseParserMap = {
   readonly [Kind in DagPhase["kind"]]: (
     state: Readonly<Record<string, unknown>>,
@@ -149,13 +152,12 @@ const DAG_PHASE_PARSERS = {
       : null;
   },
   // The framework park seam (LC-3, AD-13): parked at a node on a failure the
-  // run's park predicate classified; the error is parsed like `failed`'s, and
-  // the 1-based park episode like `retrying`'s attempt.
+  // run's park predicate classified; the error is parsed like `failed`'s.
   parked: (state) => {
     const nodeId = parseNodeId(state.nodeId);
     const error = PersistedFrameworkErrorSchema.safeParse(state.error);
-    return nodeId !== null && nonNegativeInteger(state.wave) && positiveInteger(state.episode) && error.success
-      ? { kind: "parked", wave: state.wave, nodeId, error: error.data, episode: state.episode }
+    return nodeId !== null && nonNegativeInteger(state.wave) && error.success
+      ? { kind: "parked", wave: state.wave, nodeId, error: error.data }
       : null;
   },
   succeeded: (state) =>
@@ -171,13 +173,21 @@ const parseDagPhase = (value: unknown): DagPhase | null => {
   return DAG_PHASE_PARSERS[value.kind](value);
 };
 
-/** Parse a deserialized checkpoint into the trusted execution envelope. */
+/**
+ * Parse a deserialized checkpoint into the trusted execution envelope. The
+ * kernel's transition ordinal is parsed like the phase: a checkpoint written
+ * before the kernel persisted ordinals has none and reads as genesis (its
+ * events were keyed by a different preimage, and this store journals no keyed
+ * events), while a present but invalid one is corrupt.
+ */
 const parseEnvelope = (value: unknown): Envelope | null => {
   if (!isRecord(value)) return null;
   const state = parseDagPhase(value.state);
   if (state === null) return null;
+  const transitions = parseCheckpointTransitions(value);
+  if (!transitions.ok) return null;
   const context = parsePersistedDagContext(value.context);
-  return context.ok ? { state, context: context.value } : null;
+  return context.ok ? { state, context: context.value, transitions: transitions.value } : null;
 };
 
 const envelopeSnapshot = (serialized: string): Envelope => {
@@ -353,10 +363,10 @@ const sliceJobLike = (
   checkpoint: RunCheckpoint,
   fence: RunExecutionFence,
 ): JobLike<DagPhase, unknown, DagMachineContextPersisted> => ({
-  get data(): { state: DagPhase; context: DagMachineContextPersisted } {
+  get data(): Envelope {
     return envelopeSnapshot(toJson(checkpoint.envelope));
   },
-  async updateData(d: { state: DagPhase; context: DagMachineContextPersisted }): Promise<void> {
+  async updateData(d: Envelope): Promise<void> {
     const serialized = toJson(d);
     const nextEnvelope = envelopeSnapshot(serialized);
     const approvals = [...checkpoint.approvals, ...checkpoint.staged];

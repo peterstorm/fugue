@@ -23,8 +23,8 @@
 //   - mixed wave (parkable + hard non-retriable), both orders: node-failed with
 //     the hard error, never parked
 //   - two parkable failures park, and both re-run on resume
-//   - each re-park is its own episode: a dedup-keyed event log keeps every
-//     re-park's node-parked event
+//   - a dedup-keyed event log keeps every re-park's node-parked event, and
+//     every event of resumed slices that repeat a retry-then-park cycle
 //   - a sync entry closes the run's telemetry (balanced run-start/run-end)
 //     when the run parks; runDagAsWorkerJob rethrows the parked error
 //   - runResumableDagJob without a durable jobLike cannot park: the parked
@@ -47,6 +47,7 @@ import { brandAsValidatedNodeContext } from "../types/node.js";
 import { unmappedRootScope } from "./_execution-scope.js";
 import { defineDag } from "../executor/define-dag.js";
 import { toJson, fromJson } from "../state-machine/serialize.js";
+import { parseCheckpointTransitions } from "../state-machine/transition-ordinal.js";
 import type { JobLike, TraceEvent } from "../state-machine/types.js";
 import type { DagPhase, DagEvent, DagMachineContextPersisted } from "../dag-runtime/types.js";
 import type { DagDef, EdgeDefRawInput } from "../types/dag.js";
@@ -118,7 +119,7 @@ interface Wave {
 const waveDag = (
   siblings: readonly string[],
   scripts: Readonly<Record<string, Script>>,
-  opts: { readonly defaultRetryLimit?: number } = {},
+  opts: { readonly defaultRetryLimit?: number; readonly immediateRetry?: boolean } = {},
 ): Wave => {
   const runs = new Map<string, number>();
   const counted = (id: string, body: () => Promise<Result<unknown, FrameworkError>>) => async () => {
@@ -129,6 +130,7 @@ const waveDag = (
     ...siblings.map((id) =>
       makeNode(id, {
         run: counted(id, async () => scripts[id]?.(runs.get(id) ?? 0) ?? ok(`${id}-out`)) as never,
+        ...(opts.immediateRetry === true ? { retry: { backoffMs: [0], jitterRatio: 0 } } : {}),
       }),
     ),
     makeNode("join", { run: counted("join", async () => ok("joined")) as never }),
@@ -176,8 +178,12 @@ const serializedJob = (dag: DagDef) => {
   });
   const events: DagEvent[] = [];
   const job: JobLike<DagPhase, unknown, DagMachineContextPersisted> = {
-    get data(): Envelope {
-      return fromJson(stored) as Envelope;
+    get data() {
+      const envelope = fromJson(stored) as Envelope;
+      // The kernel's ordinal is wire data: parsed (absent ⇒ genesis), never cast.
+      const transitions = parseCheckpointTransitions(envelope);
+      if (!transitions.ok) throw new Error(transitions.error);
+      return { state: envelope.state, context: envelope.context, transitions: transitions.value };
     },
     async updateData(d) {
       stored = toJson(d);
@@ -188,6 +194,16 @@ const serializedJob = (dag: DagDef) => {
     },
   };
   return { job, stored: () => stored, events };
+};
+
+/** An in-memory job seeded from the compiled DAG: it drops a dedup key it has already seen. */
+const inMemoryJobOf = (dag: DagDef) => {
+  const compiled = compileDagToMachine(dag, null);
+  if (!compiled.ok) throw new Error("compile failed in test setup");
+  return createInMemoryJob<DagPhase, DagMachineContextPersisted>({
+    state: compiled.value.initialState,
+    context: persistDagContext(compiled.value.initialContext, dag),
+  });
 };
 
 /** A recorded journal entry is a `node-parked` event. */
@@ -255,7 +271,7 @@ describe("park seam — parkOn holds for every failed node", () => {
     await runResumableDagJob(dag, null, makeCtx(), parkOpts(job));
 
     const { state, context } = job.data;
-    expect(state).toEqual({ kind: "parked", wave: 0, nodeId: N("s0"), error, episode: 1 });
+    expect(state).toEqual({ kind: "parked", wave: 0, nodeId: N("s0"), error });
     expect(context.outputs.get(N("s1"))).toBe("s1-out");
     expect(context.outputs.has(N("s0"))).toBe(false);
     expect(context.retries.size).toBe(0);
@@ -268,15 +284,20 @@ describe("park seam — parkOn holds for every failed node", () => {
 
     await runResumableDagJob(dag, null, makeCtx(), parkOpts(job));
     const raw = fromJson(stored()) as Envelope;
-    expect(raw.state).toEqual({ kind: "parked", wave: 0, nodeId: N("s0"), error, episode: 1 });
+    expect(raw.state).toEqual({ kind: "parked", wave: 0, nodeId: N("s0"), error });
     expect(toJson(fromJson(stored()))).toBe(stored());
+    // The checkpoint persists the kernel's transition ordinal next to the phase.
+    const parkedAt = job.data.transitions;
+    expect<number>(parkedAt).toBeGreaterThan(0);
+    expect(raw).toMatchObject({ transitions: parkedAt });
 
     const resumed = await runResumableDagJob(dag, null, makeCtx(), parkOpts(job));
     expect(resumed).toEqual({ kind: "completed", output: "joined" });
     expect(runs.get("s0")).toBe(2);
+    expect<number>(job.data.transitions).toBeGreaterThan(parkedAt);
   });
 
-  it("a resume that is refused again re-parks at the node, as the next park episode", async () => {
+  it("a resume that is refused again re-parks at the node", async () => {
     const error = reauthorization("x");
     const { dag, runs } = waveDag(["s0", "s1"], { s0: failFirst(2, error) });
     const { job } = serializedJob(dag);
@@ -287,31 +308,53 @@ describe("park seam — parkOn holds for every failed node", () => {
       nodeId: N("s0"),
       error,
     });
-    expect(job.data.state).toEqual({ kind: "parked", wave: 0, nodeId: N("s0"), error, episode: 2 });
+    expect(job.data.state).toEqual({ kind: "parked", wave: 0, nodeId: N("s0"), error });
     expect(runs.get("s1")).toBe(1);
   });
 
-  it("every re-park reaches a dedup-keyed event log: each episode is a distinct transition", async () => {
+  it("every re-park reaches a dedup-keyed event log, though the parked state is unchanged", async () => {
     // The in-memory job drops an event whose dedup key it has already seen
-    // (crash-replay protection). A re-park that left the persisted state
-    // identical would re-derive the previous resume's key and be dropped.
+    // (crash-replay protection). Each re-park leaves the persisted state
+    // identical, so only the run's durable transition ordinal tells one
+    // slice's re-park from the last.
     const error = reauthorization("x");
     const { dag } = waveDag(["s0"], { s0: failFirst(3, error) });
-    const compiled = compileDagToMachine(dag, null);
-    if (!compiled.ok) throw new Error("compile failed in test setup");
-    const job = createInMemoryJob<DagPhase, DagMachineContextPersisted>({
-      state: compiled.value.initialState,
-      context: persistDagContext(compiled.value.initialContext, dag),
-    });
+    const job = inMemoryJobOf(dag);
 
     for (let slice = 0; slice < 3; slice += 1) {
       expect((await runResumableDagJob(dag, null, makeCtx(), parkOpts(job))).kind).toBe("parked");
     }
     const parkedEvents = job.events.filter(({ event }) => isNodeParked(event));
     expect(parkedEvents).toHaveLength(3);
-    expect(job.data.state).toMatchObject({ kind: "parked", episode: 3 });
+    expect(job.data.state).toEqual({ kind: "parked", wave: 0, nodeId: N("s0"), error });
 
     expect(await runResumableDagJob(dag, null, makeCtx(), parkOpts(job))).toEqual({ kind: "completed", output: "joined" });
+  });
+
+  it("a resumed slice that repeats an earlier slice's retry-then-park cycle keeps every event in the dedup-keyed log", async () => {
+    // Each slice walks the same transition kinds: a retriable failure
+    // (`node-failed` → retrying), then a parkable one (`node-parked` → parked).
+    // A dedup key that a fresh run call can re-derive from an earlier slice
+    // would make the in-memory job drop the later slice's events.
+    const error = reauthorization("x");
+    const script: Script = (run) => (run % 2 === 1 ? err(transient("s0")) : run <= 6 ? err(error) : undefined);
+    const { dag, runs } = waveDag(["s0"], { s0: script }, { defaultRetryLimit: 5, immediateRetry: true });
+    const job = inMemoryJobOf(dag);
+
+    for (let slice = 0; slice < 3; slice += 1) {
+      expect((await runResumableDagJob(dag, null, makeCtx(), parkOpts(job))).kind).toBe("parked");
+    }
+    expect(await runResumableDagJob(dag, null, makeCtx(), parkOpts(job))).toEqual({ kind: "completed", output: "joined" });
+
+    const types = job.events.map(({ event }) => (event as DagEvent).type);
+    expect(types).toEqual([
+      "start",
+      "node-failed", "node-parked",
+      "node-failed", "node-parked",
+      "node-failed", "node-parked",
+      "node-failed", "wave-done", "wave-done",
+    ]);
+    expect(runs.get("s0")).toBe(8);
   });
 
   it("two parkable failures park at the first in wave order, and both re-run on resume", async () => {
@@ -584,7 +627,7 @@ describe("park seam — the executor", () => {
     const { dag, runs } = waveDag(["s0"], {});
     const { executor, ctx, randomReads } = executorFor(dag, isReauthorization);
 
-    const event = await executor({ kind: "parked", wave: 0, nodeId: N("s0"), error, episode: 1 }, ctx);
+    const event = await executor({ kind: "parked", wave: 0, nodeId: N("s0"), error }, ctx);
 
     expect(event).toMatchObject({ type: "wave-done", wave: 0 });
     expect(runs.get("s0")).toBe(1);

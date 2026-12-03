@@ -50,6 +50,14 @@
 // replay — the proof above rejects a manufactured failed-state checkpoint
 // against the log, and a real crash can never leave one behind (FR-012).
 //
+// Transition ordinal: the checkpoint `data` carries the kernel's
+// `transitions` next to `state` and `context`. The proof splits it off before
+// the caller's `parseCheckpoint` (which decodes `{ state, context }` only),
+// refuses a present-but-invalid one, refuses one larger than the log (a
+// checkpoint is never ahead of its log), and treats an absent one as a
+// legacy checkpoint. The resumed run continues from the LOG's length, the
+// ordinal every logged dedup key is below — never the checkpoint's own.
+//
 // Totality (FR-040): the strict reader validates only the record ENVELOPE
 // (schemaVersion, sequence, recordedAtMs, dedupKey charset, filename
 // digest), never the event payloads' shape or the checkpoint STATE's shape —
@@ -83,7 +91,13 @@ import {
   validateSerializedValueGrammar,
   MAX_SAFE_RECORD_DEPTH,
 } from "../state-machine/serialize.js";
-import type { Machine, RecordedEvent } from "../state-machine/types.js";
+import {
+  parseCheckpointTransitions,
+  parseTransitionOrdinal,
+  TRANSITIONS_FIELD,
+  type TransitionOrdinal,
+} from "../state-machine/transition-ordinal.js";
+import type { KernelCheckpoint, Machine, RecordedEvent } from "../state-machine/types.js";
 import type { RunId } from "../types/ids.js";
 import type { Result } from "../types/result.js";
 import { ok, err } from "../types/result.js";
@@ -202,12 +216,44 @@ interface CheckpointDecodeArgs<S, C> {
   readonly parseCheckpoint: (data: unknown) => Result<{ state: S; context: C }, string>;
 }
 
+/**
+ * A decoded checkpoint: the caller-parsed state and context, and the
+ * transition ordinal the checkpoint recorded — `legacy` when it was written
+ * before the kernel persisted ordinals (no `transitions` field).
+ */
+interface DecodedCheckpoint<S, C> {
+  readonly state: S;
+  readonly context: C;
+  readonly transitions:
+    | { readonly kind: "recorded"; readonly ordinal: TransitionOrdinal }
+    | { readonly kind: "legacy" };
+}
+
+/**
+ * Split the kernel-owned ordinal off a checkpoint `data` payload: the caller's
+ * `parseCheckpoint` decodes `{ state, context }` exactly as it always has,
+ * and the ordinal is parsed here (absent ⇒ legacy; present ⇒ must be a
+ * non-negative safe integer).
+ */
+const splitCheckpointTransitions = (
+  data: unknown,
+): Result<{ readonly payload: unknown; readonly transitions: DecodedCheckpoint<unknown, unknown>["transitions"] }, string> => {
+  if (typeof data !== "object" || data === null || Array.isArray(data) || !Object.hasOwn(data, TRANSITIONS_FIELD)) {
+    return ok({ payload: data, transitions: { kind: "legacy" } });
+  }
+  const ordinal = parseCheckpointTransitions(data);
+  if (!ordinal.ok) return ordinal;
+  const payload = Object.fromEntries(Object.entries(data).filter(([key]) => key !== TRANSITIONS_FIELD));
+  return ok({ payload, transitions: { kind: "recorded", ordinal: ordinal.value } });
+};
+
 /** Decode one checkpoint envelope through the canonical serializer grammar and
  * the caller-owned payload parser. Gate ordering and diagnostics are part of the
- * persistence contract: raw JSON → grammar → deserialize → envelope → payload. */
+ * persistence contract: raw JSON → grammar → deserialize → envelope →
+ * transition ordinal → payload. */
 const decodeCheckpointData = <S, C>(
   args: CheckpointDecodeArgs<S, C>,
-): Result<{ state: S; context: C }, FrameworkError> => {
+): Result<DecodedCheckpoint<S, C>, FrameworkError> => {
   const { runId, checkpointPath, checkpointJson, parseCheckpoint } = args;
   const corruptCheckpoint = (message: string): Result<never, FrameworkError> =>
     err(frameworkError.checkpointCorrupt(runId, `${checkpointPath}: ${message}`));
@@ -258,11 +304,14 @@ const decodeCheckpointData = <S, C>(
       "missing data payload — the checkpoint envelope is { schemaVersion, data: { state, context } }",
     );
   }
+  const split = splitCheckpointTransitions(record.data);
+  if (!split.ok) return corruptCheckpoint(split.error);
+  const { payload, transitions } = split.value;
   const decodedAttempt = guardCheckpointCorrupt(
     runId,
     `${checkpointPath}: parseCheckpoint threw while decoding the checkpoint payload`,
     () => {
-      const decoded = parseCheckpoint(record.data);
+      const decoded = parseCheckpoint(payload);
       if (decoded === null || typeof decoded !== "object" || !("ok" in decoded)) {
         return {
           kind: "rejected",
@@ -276,8 +325,30 @@ const decodeCheckpointData = <S, C>(
   );
   if (!decodedAttempt.ok) return decodedAttempt;
   return decodedAttempt.value.kind === "decoded"
-    ? ok(decodedAttempt.value.value)
+    ? ok({
+        state: decodedAttempt.value.value.state,
+        context: decodedAttempt.value.value.context,
+        transitions,
+      })
     : corruptCheckpoint(decodedAttempt.value.message);
+};
+
+/**
+ * The transition ordinal a resumed run continues from: the number of events
+ * the authoritative log holds. Every committed transition appended exactly
+ * one event before its checkpoint, and an event is only ever dropped as a
+ * duplicate of a key (hence an ordinal) already in the log, so every logged
+ * key carries an ordinal below the log's length — continuing from it can
+ * never re-derive a logged key, whatever the checkpoint lags by.
+ */
+const resumedTransitions = (
+  runId: RunId,
+  events: readonly RecordedEvent<unknown>[],
+): Result<TransitionOrdinal, FrameworkError> => {
+  const ordinal = parseTransitionOrdinal(events.length);
+  return ordinal.ok
+    ? ordinal
+    : err(frameworkError.checkpointCorrupt(runId, `event log length: ${ordinal.error}`));
 };
 
 /**
@@ -285,13 +356,28 @@ const decodeCheckpointData = <S, C>(
  * module header for the algorithm and the totality discipline. Always
  * returns a `Result`: `ok` with the PURE replay of the authoritative event
  * log whenever the run is resumable (the checkpoint is a projection that may
- * lag or be absent — the log is the source of the resumed state, FR-010);
+ * lag or be absent — the log is the source of the resumed state, FR-010),
+ * stamped with the transition ordinal the resumed run continues from: the
+ * log's length, never the possibly-lagging checkpoint's own ordinal;
  * `err` with a typed `FrameworkError` (`checkpoint-corrupt`: decode failure,
  * machine OR CALLER-DECODER throw, or disagreement — the message names the
  * file/step and reason, FR-009/FR-010). Never throws on its inputs, never
  * re-invokes the executor, never performs I/O (FR-011).
  */
 export const proveResumeAgreement = <S, E, C>(
+  args: ResumeProofArgs<S, E, C>,
+): Result<KernelCheckpoint<S, C>, FrameworkError> => {
+  const { events } = args;
+  const transitions = resumedTransitions(args.runId, events);
+  if (!transitions.ok) return transitions;
+  const proved = proveReplayedState(args);
+  return proved.ok
+    ? ok({ state: proved.value.state, context: proved.value.context, transitions: transitions.value })
+    : proved;
+};
+
+/** The state half of the proof: the pure replay, once the checkpoint agrees. */
+const proveReplayedState = <S, E, C>(
   args: ResumeProofArgs<S, E, C>,
 ): Result<{ state: S; context: C }, FrameworkError> => {
   const { runId, directory, events, checkpointJson, machine, genesis, parseCheckpoint } = args;
@@ -348,6 +434,24 @@ export const proveResumeAgreement = <S, E, C>(
   });
   if (!checkpointDataResult.ok) return checkpointDataResult;
   const checkpointData = checkpointDataResult.value;
+
+  // 3b. Ordinal bound: a checkpoint is written only after its transition's
+  //     event was appended (FR-005) and the projection is acquired before the
+  //     log, so a recorded ordinal can never exceed the log's length — one
+  //     that does claims transitions the log never recorded ⇒ corruption.
+  //     (Ordinal ↔ prefix EQUALITY is deliberately not demanded: an executor
+  //     that re-derives a different event after a crash between append and
+  //     checkpoint leaves an extra record, so the log may run ahead of the
+  //     ordinal by more than the benign one-transition lag. A legacy
+  //     checkpoint records no ordinal and is bounded by the state proof alone.)
+  if (checkpointData.transitions.kind === "recorded" && checkpointData.transitions.ordinal > events.length) {
+    return err(
+      frameworkError.checkpointCorrupt(
+        runId,
+        `${checkpointPath}: checkpoint records ${checkpointData.transitions.ordinal} committed transitions but the event log holds ${events.length} (run ${runId}): a checkpoint is never ahead of its log (FR-005)`,
+      ),
+    );
+  }
 
   // 4. Agreement (ADR-0077 step 6): the checkpoint equals the FULL replay ⇒
   //    resume from `replayed`. Context is deliberately not compared — the

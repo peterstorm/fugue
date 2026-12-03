@@ -147,7 +147,6 @@ const arbDagPhase: fc.Arbitrary<DagPhase> = fc.oneof(
     wave: fc.nat(5),
     nodeId: arbNodeId,
     error: arbFrameworkError,
-    episode: fc.integer({ min: 1, max: 5 }),
   }),
   fc.record({
     kind: fc.constant("succeeded" as const),
@@ -315,6 +314,15 @@ const arbNodeParked = arbDagEvent.filter(
   (e): e is Extract<DagEvent, { type: "node-parked" }> => e.type === "node-parked",
 );
 
+const isGatePhase = (
+  phase: DagPhase,
+): phase is Extract<DagPhase, { kind: "awaiting-human" | "suspended" | "retrying-hook" }> =>
+  GATE_PHASES.includes(phase.kind);
+
+const arbHumanSuspend = arbDagEvent.filter(
+  (e): e is Extract<DagEvent, { type: "human-suspend" }> => e.type === "human-suspend",
+);
+
 describe("LC-3 — the DAG run phase machine accepts only its declared transitions", () => {
   it("an undeclared (phase, event) pair never changes the phase or the context", () => {
     fc.assert(
@@ -344,7 +352,7 @@ describe("LC-3 — the DAG run phase machine accepts only its declared transitio
     expect(eventsFrom("parked")).toEqual(eventsFrom("retrying"));
   });
 
-  it("node-parked from a wave phase parks at the event's node, on the phase's wave, with the event's error, the retry budget untouched, as the next park episode", () => {
+  it("node-parked from a wave phase parks at the event's node, on the phase's wave, with the event's error, the retry budget untouched", () => {
     fc.assert(
       fc.property(arbDagPhase.filter(isWavePhase), arbNodeParked, (phase, event) => {
         const { state, context } = dagTransition(phase, event, minimalCtx);
@@ -353,9 +361,28 @@ describe("LC-3 — the DAG run phase machine accepts only its declared transitio
           state.wave === phase.wave &&
           state.nodeId === event.nodeId &&
           state.error === event.error &&
-          // A re-park is the next episode; entering from running/retrying is the first.
-          state.episode === (phase.kind === "parked" ? phase.episode + 1 : 1) &&
           context.retries === minimalCtx.retries
+        );
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  it("human-suspend from a gate phase suspends at the same gate, its payload and the context untouched", () => {
+    fc.assert(
+      fc.property(arbDagPhase.filter(isGatePhase), arbHumanSuspend, (phase, event) => {
+        // awaiting-human / retrying-hook honour the node guard; a suspended gate
+        // re-suspends unconditionally.
+        fc.pre(phase.kind === "suspended" || event.nodeId === phase.nodeId);
+        const { state, context } = dagTransition(phase, event, minimalCtx);
+        return (
+          state.kind === "suspended" &&
+          state.nodeId === phase.nodeId &&
+          state.output === phase.output &&
+          state.prompt === phase.prompt &&
+          state.pendingReviews === phase.pendingReviews &&
+          state.wave === phase.wave &&
+          context === minimalCtx
         );
       }),
       { numRuns: 500 },

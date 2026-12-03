@@ -7,7 +7,14 @@
 //   - re-running the SAME durable job resumes at the gate and re-dispatches the
 //     hook (decision now present -> completes; still pending -> re-parks)
 //   - the gated node does NOT re-run on resume (its output is preserved)
-//   - synchronous runDag treats a pending hook as a misuse (invariant err)
+//   - synchronous runDag treats a pending hook as a misuse (invariant err) and
+//     closes the run's telemetry as a failed run's
+//   - a dedup-keyed event log keeps every re-suspend's human-suspend event,
+//     and every event of a run that revisits a state (reroute), within one
+//     slice and across resumed slices
+//   - runResumableDagJob without a durable jobLike cannot suspend: the
+//     cannot-pause error fails the job instead of being acked as a lost pause;
+//     the kernel's runDagStatefulOutcome under an in-memory job still suspends
 
 import { RecordingObserver } from "../observer/observer.js";
 import type { HumanInterventionEvent } from "../types/events.js";
@@ -16,7 +23,11 @@ import { DAG_INPUT } from "../types/ids.js";
 import { describe, it, expect, mock } from "bun:test";
 import { z } from "zod";
 import { runResumableDagJob, runDag } from "../executor/run-dag.js";
+import { runDagStatefulOutcome } from "../dag-runtime/run-dag-stateful.js";
+import { EXECUTOR_NODE_ID } from "../dag-runtime/types.js";
+import type { FrameworkError } from "../types/errors.js";
 import { createInMemoryJob } from "../queue/in-memory-job.js";
+import type { KernelCheckpoint } from "../state-machine/types.js";
 import { compileDagToMachine } from "../dag-runtime/machine.js";
 import { defineDag } from "../executor/define-dag.js";
 import type { DagDef, EdgeDefRawInput } from "../types/dag.js";
@@ -59,6 +70,14 @@ const makeDag = (nodes: readonly NodeDef<unknown, unknown>[], edges: readonly Ed
     outputNodeId,
   });
 
+/** One gated node, a, whose own output is the run's output. */
+const gatedDag = (): DagDef =>
+  makeDag(
+    [makeNode("a", { humanReview: { prompt: "Approve?" }, run: async () => ok("a-out") })],
+    [{ from: DAG_INPUT, to: "a" }],
+    "a",
+  );
+
 /** A durable job seeded from the compiled DAG — survives across run calls. */
 const durableJob = (dag: DagDef, input: unknown) => {
   const compiled = compileDagToMachine(dag, input);
@@ -67,6 +86,27 @@ const durableJob = (dag: DagDef, input: unknown) => {
 };
 
 const PENDING: HumanReviewOutcome = { kind: "pending" };
+
+const observedCtx = (observer: RecordingObserver): NodeContext =>
+  testNodeContext({ runId: "test-run-id" as RunId, observer });
+
+/** One run's run-start count and its run-end statuses, in order. */
+const runTelemetryOf = (observer: RecordingObserver) => ({
+  starts: observer.events.filter((e) => e.type === "run-start").length,
+  ends: observer.events.flatMap((e) => (e.type === "run-end" ? [e.status] : [])),
+});
+
+/** The error an entry that cannot pause fails a run suspended at the gate of this suite's DAG with. */
+const cannotPause = (entry: string, reason: string): FrameworkError => ({
+  kind: "node-crash",
+  retriability: "non-retriable",
+  nodeId: EXECUTOR_NODE_ID,
+  message: `${entry} DAG 'test-dag' suspended at human gate 'a' — ${reason}; use runResumableDagJob with a durable jobLike for HITL runs.`,
+});
+
+/** A recorded journal entry is a `human-suspend` event. */
+const isHumanSuspend = (event: unknown): boolean =>
+  typeof event === "object" && event !== null && "type" in event && event.type === "human-suspend";
 
 // ---------------------------------------------------------------------------
 // 1. pending -> suspended (park)
@@ -190,7 +230,7 @@ describe("HITL resume (ADR-0060) — re-enqueue picks up the decision", () => {
 // ---------------------------------------------------------------------------
 
 describe("HITL re-park (ADR-0060) — resume that finds no decision parks again", () => {
-  it("resuming a suspended run with pending stays suspended (idempotent)", async () => {
+  it("resuming a suspended run with pending stays suspended at the same gate", async () => {
     const dag = makeDag(
       [makeNode("a", { humanReview: { prompt: "Approve?" }, run: async () => ok("a-out") })],
       [{ from: DAG_INPUT, to: "a" }],
@@ -202,7 +242,81 @@ describe("HITL re-park (ADR-0060) — resume that finds no decision parks again"
 
     expect(first.kind).toBe("suspended");
     expect(second.kind).toBe("suspended");
-    expect(job.data.state.kind).toBe("suspended");
+    expect(job.data.state).toMatchObject({ kind: "suspended", nodeId: "a", output: "a-out" });
+  });
+
+  it("every re-suspend reaches a dedup-keyed event log, though the suspended state is unchanged", async () => {
+    // The in-memory job drops an event whose dedup key it has already seen
+    // (crash-replay protection). Each re-suspend leaves the persisted state
+    // identical, so only the run's durable transition ordinal tells one
+    // slice's re-suspend from the last.
+    const dag = makeDag(
+      [makeNode("a", { humanReview: { prompt: "Approve?" }, run: async () => ok("a-out") })],
+      [{ from: DAG_INPUT, to: "a" }],
+      "a",
+    );
+    const job = durableJob(dag, null);
+
+    for (let slice = 0; slice < 4; slice += 1) {
+      const outcome = await runResumableDagJob(dag, null, makeCtx(), { jobLike: job, onHumanReview: async () => PENDING });
+      expect(outcome.kind).toBe("suspended");
+    }
+    const suspendEvents = job.events.filter(({ event }) => isHumanSuspend(event));
+    expect(suspendEvents).toHaveLength(4);
+    expect(job.data.state).toMatchObject({ kind: "suspended", nodeId: "a" });
+
+    const resumed = await runResumableDagJob<unknown, string>(dag, null, makeCtx(), {
+      jobLike: job,
+      onHumanReview: async () => ({ kind: "approve" }),
+    });
+    expect(resumed).toEqual({ kind: "completed", output: "a-out" });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 3a. a run that revisits a state keeps every transition's event
+// ---------------------------------------------------------------------------
+
+describe("HITL reroute (ADR-0060) — a revisited state's transitions all reach the dedup-keyed log", () => {
+  const reviews = (...outcomes: readonly HumanReviewOutcome[]) => {
+    let call = 0;
+    return async (): Promise<HumanReviewOutcome> => outcomes[call++] ?? PENDING;
+  };
+  const eventTypesOf = (job: ReturnType<typeof durableJob>): readonly string[] =>
+    job.events.map(({ event }) => (event as { readonly type: string }).type);
+
+  it("a resumed slice that reroutes back to the gate's wave re-runs it, and both visits' events are kept", async () => {
+    const dag = gatedDag();
+    const job = durableJob(dag, null);
+    const onHumanReview = reviews(PENDING, { kind: "reroute", targetNodeId: "a" as NodeId }, PENDING, { kind: "approve" });
+
+    for (let slice = 0; slice < 2; slice += 1) {
+      expect((await runResumableDagJob(dag, null, makeCtx(), { jobLike: job, onHumanReview })).kind).toBe("suspended");
+    }
+    expect(await runResumableDagJob(dag, null, makeCtx(), { jobLike: job, onHumanReview })).toEqual({
+      kind: "completed",
+      output: "a-out",
+    });
+
+    // Slice 2 walks `running:0 → awaiting-human → suspended` again: the same
+    // prior states and event types as slice 1.
+    expect(eventTypesOf(job)).toEqual([
+      "start", "wave-done", "human-suspend",
+      "human-responded", "wave-done", "human-suspend",
+      "human-responded",
+    ]);
+  });
+
+  it("a reroute inside one slice re-runs the wave, and both visits' events are kept", async () => {
+    const dag = gatedDag();
+    const job = durableJob(dag, null);
+    const onHumanReview = reviews({ kind: "reroute", targetNodeId: "a" as NodeId }, { kind: "approve" });
+
+    expect(await runResumableDagJob(dag, null, makeCtx(), { jobLike: job, onHumanReview })).toEqual({
+      kind: "completed",
+      output: "a-out",
+    });
+    expect(eventTypesOf(job)).toEqual(["start", "wave-done", "human-responded", "wave-done", "human-responded"]);
   });
 });
 
@@ -282,7 +396,7 @@ describe("HITL effectively-once consumption (ADR-0060) — crash before commit k
     let failNextPostGateWrite = false;
     const job = {
       get data() { return inner.data; },
-      async updateData(d: { state: DagPhase; context: DagMachineContext }) {
+      async updateData(d: KernelCheckpoint<DagPhase, DagMachineContext>) {
         if (failNextPostGateWrite && d.state.kind !== "suspended") {
           failNextPostGateWrite = false;
           throw new Error("simulated crash: worker died before the durable post-gate checkpoint");
@@ -373,5 +487,66 @@ describe("HITL suspend (ADR-0060) — synchronous runDag rejects a pending hook"
       expect(result.error.kind).toBe("node-crash");
       expect("message" in result.error && result.error.message).toMatch(/suspend/i);
     }
+  });
+
+  it("runDag closes the suspended run's telemetry like a failed run: one run-start, one run-end with error status", async () => {
+    const dag = makeDag(
+      [makeNode("a", { humanReview: { prompt: "Approve?" }, run: async () => ok("a-out") })],
+      [{ from: DAG_INPUT, to: "a" }],
+    );
+    const observer = new RecordingObserver();
+
+    const result = await runDag(dag, null, observedCtx(observer), { onHumanReview: async () => PENDING });
+
+    expect(result).toEqual({ ok: false, error: cannotPause("[runDag]", "a synchronous runDag cannot pause") });
+    expect(runTelemetryOf(observer)).toEqual({ starts: 1, ends: ["error"] });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5. runResumableDagJob without a durable job cannot suspend
+// ---------------------------------------------------------------------------
+
+describe("HITL suspend (ADR-0060) — runResumableDagJob without a durable jobLike", () => {
+  it("fails the job with the cannot-pause error as its cause instead of acking a pause nothing can resume", async () => {
+    const observer = new RecordingObserver();
+
+    await expect(
+      runResumableDagJob(gatedDag(), null, observedCtx(observer), { onHumanReview: async () => PENDING }),
+    ).rejects.toMatchObject({
+      cause: cannotPause("[runResumableDagJob]", "a runResumableDagJob without a durable jobLike cannot pause"),
+    });
+    // A failed run, so its telemetry is closed as one.
+    expect(runTelemetryOf(observer)).toEqual({ starts: 1, ends: ["error"] });
+  });
+
+  it("still completes normally when the gate is decided in the same pass", async () => {
+    expect(
+      await runResumableDagJob<unknown, string>(gatedDag(), null, makeCtx(), { onHumanReview: async () => ({ kind: "approve" }) }),
+    ).toEqual({ kind: "completed", output: "a-out" });
+  });
+
+  it("with a durable jobLike a suspend is still a pause, not an end: suspended, run-start with no run-end", async () => {
+    const dag = gatedDag();
+    const job = durableJob(dag, null);
+    const observer = new RecordingObserver();
+
+    const outcome = await runResumableDagJob(dag, null, observedCtx(observer), { jobLike: job, onHumanReview: async () => PENDING });
+
+    expect(outcome).toEqual({ kind: "suspended", nodeId: "a" as NodeId, prompt: nonEmptyString("Approve?") });
+    expect(runTelemetryOf(observer)).toEqual({ starts: 1, ends: [] });
+    expect(job.data.state).toMatchObject({ kind: "suspended", nodeId: "a" });
+  });
+
+  it("the kernel entry runDagStatefulOutcome under its in-memory job still surfaces suspended", async () => {
+    const observer = new RecordingObserver();
+
+    const outcome = await runDagStatefulOutcome(gatedDag(), null, observedCtx(observer), { onHumanReview: async () => PENDING });
+
+    expect(outcome).toEqual({
+      ok: true,
+      value: { kind: "suspended", nodeId: "a" as NodeId, prompt: nonEmptyString("Approve?"), output: "a-out" },
+    });
+    expect(runTelemetryOf(observer)).toEqual({ starts: 1, ends: [] });
   });
 });

@@ -1,7 +1,7 @@
 // run-store-job.test.ts — the run-store-backed JobLike (ADR-0060).
 //
-// The kernel checkpoints {state, context} after every transition through this
-// handle. Two load-bearing invariants are pinned here:
+// The kernel checkpoints {state, context, transitions} after every transition
+// through this handle. Two load-bearing invariants are pinned here:
 //   1. A PERSIST FAILURE is fatal — updateData() throws so the kernel aborts and
 //      the host terminalizes the run rather than replaying side effects from the
 //      last good checkpoint or silently advancing unpersisted state.
@@ -11,8 +11,25 @@
 //      exhaustive transition with a NonExhaustiveError.
 
 import { describe, it, expect } from "bun:test";
-import { ok, err, toJson, fromJson, freshnessExecutionEpoch, nonEmptyString } from "@fuguejs/framework";
-import type { RunId, NodeId, DagPhase, DagMachineContextPersisted, Result } from "@fuguejs/framework";
+import {
+  ok,
+  err,
+  toJson,
+  fromJson,
+  freshnessExecutionEpoch,
+  nonEmptyString,
+  parseTransitionOrdinal,
+  GENESIS_TRANSITIONS,
+} from "@fuguejs/framework";
+import type {
+  RunId,
+  NodeId,
+  DagPhase,
+  DagMachineContextPersisted,
+  KernelCheckpoint,
+  Result,
+  TransitionOrdinal,
+} from "@fuguejs/framework";
 import { createRunExecutionFenceAuthority, createRunLeaseAuthority } from "../ports.js";
 import type { RunExecutionJob, RunStorePort } from "../ports.js";
 import { parseTeamsActivityId } from "../types.js";
@@ -36,7 +53,8 @@ const LEASE = createRunLeaseAuthority().issuer.issue(
   "test-owner",
   new AbortController().signal,
 );
-type Envelope = { state: DagPhase; context: DagMachineContextPersisted };
+type Envelope = KernelCheckpoint<DagPhase, DagMachineContextPersisted>;
+const ordinal = (n: number): TransitionOrdinal => parseOrThrow(parseTransitionOrdinal(n));
 const GATE = {
   nodeId: "review" as NodeId,
   output: null,
@@ -80,14 +98,14 @@ const VALID_PHASES: Record<DagPhase["kind"], DagPhase> = {
       agentClientId: "agent-park",
       cause: { kind: "reauthorization-required", reason: "refused" },
     },
-    episode: 1,
   },
   succeeded: { kind: "succeeded", output: null },
   failed: { kind: "failed", error: { kind: "aborted", reason: "test" } },
 };
-const envelope = (kind: DagPhase["kind"]): Envelope => ({
+const envelope = (kind: DagPhase["kind"], transitions: TransitionOrdinal = GENESIS_TRANSITIONS): Envelope => ({
   state: { ...VALID_PHASES[kind] } as DagPhase,
   context: VALID_CONTEXT,
+  transitions,
 });
 const initial = toJson(envelope("pending"));
 
@@ -282,7 +300,7 @@ describe("makeRunStoreJobLike", () => {
     expect(reread.data).toEqual(parked);
   });
 
-  it("REJECTS a parked phase whose wave, node id, error or episode is invalid", () => {
+  it("REJECTS a parked phase whose wave, node id or error is invalid", () => {
     const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
     const invalidStates: readonly unknown[] = [
       { ...VALID_PHASES.parked, wave: -1 },
@@ -290,14 +308,51 @@ describe("makeRunStoreJobLike", () => {
       { ...VALID_PHASES.parked, nodeId: "not a node id" },
       { ...VALID_PHASES.parked, error: { kind: "totally-bogus" } },
       { ...VALID_PHASES.parked, error: undefined },
-      { ...VALID_PHASES.parked, episode: 0 },
-      { ...VALID_PHASES.parked, episode: 1.5 },
-      { ...VALID_PHASES.parked, episode: undefined },
     ];
 
     for (const state of invalidStates) {
       const result = jobOver(port, toJson({ state, context: VALID_CONTEXT }));
       expect(result.ok, `invalid parked phase was accepted: ${JSON.stringify(state)}`).toBe(false);
+    }
+  });
+
+  it("round-trips a suspended checkpoint and its transition ordinal through updateData, data and a re-read", async () => {
+    const { port, saved } = fakeStore(() => Promise.resolve(ok(undefined)));
+    const jobLike = await startJob(expectJob(jobOver(port, initial)));
+    const suspended = envelope("suspended", ordinal(7));
+
+    await jobLike.updateData(suspended);
+
+    expect(jobLike.data).toEqual(suspended);
+    const reread = await startJob(expectJob(jobOver(port, saved[0] ?? "")));
+    expect(reread.data).toEqual(suspended);
+    expect<number>(reread.data.transitions).toBe(7);
+  });
+
+  it("reads a checkpoint persisted before transition ordinals (no transitions field) at the genesis ordinal", async () => {
+    const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
+    const legacy = toJson({ state: { kind: "suspended", ...GATE }, context: VALID_CONTEXT });
+    expect(legacy).not.toContain("transitions");
+
+    const jobLike = await startJob(expectJob(jobOver(port, legacy)));
+
+    expect(jobLike.data.state).toEqual({ kind: "suspended", ...GATE });
+    expect(jobLike.data.transitions).toBe(GENESIS_TRANSITIONS);
+  });
+
+  it("REJECTS a checkpoint whose transition ordinal is present but not a non-negative safe integer", () => {
+    const { port } = fakeStore(() => Promise.resolve(ok(undefined)));
+    const invalidOrdinals: readonly unknown[] = [-1, 1.5, "1", Number.NaN, null, undefined, true, {}, Number.MAX_SAFE_INTEGER + 1];
+
+    for (const transitions of invalidOrdinals) {
+      const result = jobOver(port, toJson({ state: VALID_PHASES.suspended, context: VALID_CONTEXT, transitions }));
+      expect(result.ok, `invalid transition ordinal was accepted: ${String(transitions)}`).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toMatchObject({
+          kind: "internal-invariant-violated",
+          message: expect.stringContaining("invalid envelope shape"),
+        });
+      }
     }
   });
 

@@ -21,7 +21,8 @@
 //     out-of-band directory management (FR-044).
 //
 // `data` is the in-memory snapshot seeded with `initial` — pass the genesis
-// `{ state, context }` on a fresh run, or the resumed state on a re-run
+// `{ state, context }` on a fresh run, or the resumed checkpoint (state,
+// context and transition ordinal) on a re-run
 // (`resumeFileJob` reconstructs it; this adapter is deliberately
 // resumption-free so the kernel contract stays byte-identical with the
 // in-memory/Redis adapters). SNAPSHOT CONTRACT: each `data` read returns a
@@ -44,7 +45,8 @@
 // Import discipline (INV-1): `node:path` is the only Node built-in used here.
 
 import { join } from "node:path";
-import type { JobLike } from "../state-machine/types.js";
+import type { JobLike, KernelCheckpoint } from "../state-machine/types.js";
+import type { TransitionOrdinal } from "../state-machine/transition-ordinal.js";
 import { createFileJournal } from "./journal.js";
 import type { FileJournalOptions } from "./journal.js";
 import { checkpointDataOf, serializeFileCheckpoint } from "./checkpoint-record.js";
@@ -59,9 +61,10 @@ export interface CreateFileJobArgs<S, C> extends FileJournalOptions {
   /** Run directory — the journal lives under it (see single-writer contract
    * in the module header). */
   readonly directory: string;
-  /** Seed for the in-memory snapshot: genesis state on a fresh run, or the
-   * resumed state on a re-run. */
-  readonly initial: { state: S; context: C };
+  /** Seed for the in-memory snapshot: genesis state on a fresh run (its
+   * transition ordinal defaults to genesis), or the checkpoint
+   * `resumeFileJob` returns on a re-run, ordinal included. */
+  readonly initial: { state: S; context: C; transitions?: TransitionOrdinal };
 }
 
 const fileJobBrand: unique symbol = Symbol("@fuguejs/framework/file-job");
@@ -83,10 +86,7 @@ export interface FileJob<S, E = unknown, C = unknown> extends JobLike<S, E, C> {
 }
 
 /** Recursively immutable view backed by the file job's deep-frozen data getter. */
-export type FileJobSnapshot<S, C> = DeepReadonly<{
-  readonly state: S;
-  readonly context: C;
-}>;
+export type FileJobSnapshot<S, C> = DeepReadonly<KernelCheckpoint<S, C>>;
 
 /**
  * Read a file job snapshot with its stronger recursive static contract.
@@ -117,6 +117,19 @@ export const readFileJobSnapshot = <S, E, C>(
  * "fully immutable" contract without a test failing.
  */
 export { deepFreeze as __testDeepFreeze };
+
+/**
+ * The checkpoint fields the codec commits, read off a caller's value once: the
+ * ordinal only when it is an OWN field. The codec parses it, so an absent one
+ * commits as genesis while a present-but-invalid one (even `undefined`) is
+ * refused.
+ */
+const checkpointFieldsOf = <S, C>(
+  d: { state: S; context: C; transitions?: TransitionOrdinal },
+): { state: S; context: C; transitions?: TransitionOrdinal } =>
+  Object.hasOwn(d, "transitions")
+    ? { state: d.state, context: d.context, transitions: d.transitions }
+    : { state: d.state, context: d.context };
 
 /**
  * Construct the durable `JobLike<S, unknown, C>` over a file journal.
@@ -158,10 +171,7 @@ const createFileJobUnchecked = <S, C>(args: CreateFileJobArgs<S, C>): FileJob<S,
   // returned snapshot is reconstructed from the exact canonical bytes and is
   // therefore detached from caller-owned state/context before the factory
   // returns.
-  const initialCommit = serializeFileCheckpoint({
-    state: initial.state,
-    context: initial.context,
-  });
+  const initialCommit = serializeFileCheckpoint(checkpointFieldsOf(initial));
   const initialSnapshot = checkpointDataOf(initialCommit);
   const journal = createFileJournal(
     directory,
@@ -173,7 +183,7 @@ const createFileJobUnchecked = <S, C>(args: CreateFileJobArgs<S, C>): FileJob<S,
   // CLONE (see the snapshot contract in the module header), so this working
   // copy stays mutable for `updateData` while callers can never mutate it
   // through the returned value.
-  let snapshot: { state: S; context: C } = initialSnapshot;
+  let snapshot: KernelCheckpoint<S, C> = initialSnapshot;
 
   return {
     [fileJobBrand]: true,
@@ -187,12 +197,9 @@ const createFileJobUnchecked = <S, C>(args: CreateFileJobArgs<S, C>): FileJob<S,
      * at the file-specific type surface; the kernel-facing getter retains the
      * exact `JobLike` shape for substitutability.
      */
-    get data(): { readonly state: S; readonly context: C } {
+    get data(): KernelCheckpoint<S, C> {
       try {
-        return deepFreeze(structuredClone(snapshot)) as {
-          readonly state: S;
-          readonly context: C;
-        };
+        return deepFreeze(structuredClone(snapshot)) as KernelCheckpoint<S, C>;
       } catch (error) {
         // structuredClone cannot clone functions/symbols — state that is
         // non-durable by FR-009 anyway; name the contract instead of leaking
@@ -206,7 +213,7 @@ const createFileJobUnchecked = <S, C>(args: CreateFileJobArgs<S, C>): FileJob<S,
     },
 
     /**
-     * Durable checkpoint: commit `{ schemaVersion: 1, data: { state, context } }`
+     * Durable checkpoint: commit `{ schemaVersion: 1, data: { state, context, transitions } }`
      * to `checkpoint.json` FIRST, then advance the in-memory snapshot. A crash
      * between `appendEvent` and here is the benign append-before-checkpoint
      * window (FR-004/FR-005) — the event log is authoritative and the retry
@@ -217,15 +224,12 @@ const createFileJobUnchecked = <S, C>(args: CreateFileJobArgs<S, C>): FileJob<S,
      * round-trip verification. Every rejection is typed
      * `cache-error(updateData)` with checkpoint-path context.
      */
-    async updateData(d: { state: S; context: C }): Promise<void> {
+    async updateData(d: KernelCheckpoint<S, C>): Promise<void> {
       try {
         if (typeof d !== "object" || d === null || Array.isArray(d)) {
-          throw new TypeError("checkpoint data must be an object with state and context");
+          throw new TypeError("checkpoint data must be an object with state, context and transitions");
         }
-        const captured = {
-          state: d.state,
-          context: d.context,
-        };
+        const captured = checkpointFieldsOf(d);
         // Mint both the opaque bytes and detached snapshot synchronously,
         // before the first await. Later caller mutation cannot affect either
         // the in-flight commit or the snapshot installed after it succeeds.

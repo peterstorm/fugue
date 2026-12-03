@@ -144,8 +144,10 @@ const queueHandleFor = <S, C>(queue: AnyQueue, name: string): QueueHandle<S, C> 
   async enqueue(id: string, data: { state: S; context: C }, opts?: EnqueueOpts): Promise<void> {
     try {
       // Map/Set in state or context must be tagged for JSON; the getter on
-      // adaptBullMQJob inverts this on read.
-      await queue.add(id, serializeValue(data), {
+      // adaptBullMQJob inverts this on read. An enqueue is a fresh run: only
+      // state and context are written, so its job starts at the genesis
+      // transition ordinal whatever else the caller's envelope carries.
+      await queue.add(id, serializeValue({ state: data.state, context: data.context }), {
         priority: opts?.priority,
         delay: opts?.delayMs,
         attempts: opts?.attempts,

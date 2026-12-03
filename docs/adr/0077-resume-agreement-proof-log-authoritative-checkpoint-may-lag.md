@@ -78,6 +78,17 @@ The original Decision enumerated reading the event log first and `checkpoint.jso
 
 The amendment makes the acquisition order part of the contract: `resumeFileJob` reads `checkpoint.json` before the event log. For every append-first writer the pair is then monotone — checkpoint(t₁) ≤ log(t₁) ≤ log(t₂) — so a concurrent reader can only ever observe an agreeing or lagging checkpoint: the space the proof already accepts. The proof algorithm (steps 3–8), the returned state (always the full log replay), and the failure kinds are unchanged. One observable difference: when BOTH seams fail at once (an unreadable `checkpoint.json` AND a corrupt log), the checkpoint's typed `cache-error` now surfaces ahead of the log's `checkpoint-corrupt`; the two-failure precedence is pinned in `file-resume.test.ts`.
 
+## Amendment (2026-12-03): the transition ordinal
+
+The checkpoint now also records the kernel's transition ordinal, `transitions`, the count of transitions the run had committed when it was written (ADR-0014). The proof treats it the way it treats the rest of the projection: as a witness, never as the resumed value.
+
+- The proof splits `transitions` off `checkpoint.json`'s data before the caller's `parseCheckpoint` sees it, so a caller's decoder never has to know the field exists. A checkpoint with no `transitions` field was written before ordinals existed and is read as legacy. A present field that is not a non-negative safe integer is `checkpoint-corrupt`.
+- New step 3b, after the log is read: a recorded ordinal larger than the number of log records is `checkpoint-corrupt`. A checkpoint is written only after its transition's record (FR-005), so it can never count more transitions than the log holds.
+- The resumed run's ordinal is the number of log records, never the checkpoint's own value, which may lag. That keeps the next derived dedup key past every key the log already committed.
+- The proof does not require the recorded ordinal to equal the length of the prefix the checkpoint's state key matches. After a crash between append and checkpoint, a non-deterministic executor can derive a different event at the same ordinal. Its key differs, so the log keeps both records and is then longer than the transitions the checkpoint saw. Requiring equality would turn that recoverable case into a refusal.
+
+These cases are pinned in `packages/framework/src/__tests__/file-resume.test.ts` and `packages/framework/src/__tests__/file-resume-proof.test.ts`.
+
 ## Related
 
 - [ADR-0076 — On-disk layout: ProgramJournal parity with the digest-filename adaptation](./0076-on-disk-layout-programjournal-parity-with-the-digest-filename-adaptation.md)

@@ -626,15 +626,33 @@ describe("HostConfigSchema", () => {
     expect(result.value.AGENT_CLIENT_SCOPES[MAIL_AGENT]).toEqual(["msgraph:mail.send"]);
   });
 
-  it("REJECTS at boot an AGENT_CLIENT_SCOPES entry keyed by an empty client id: every key is an agent client id", () => {
+  it("REJECTS at boot an AGENT_CLIENT_SCOPES entry keyed by an empty client id, naming the key parseAgentClientId refused", () => {
     const result = parseHostConfig({
       ...validEnv,
       AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-mail": ["msgraph:mail.send"], "": ["msgraph:sites.read"] }),
     });
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.error.kind).toBe("config-invalid");
-    expect(result.error.message).toContain("AGENT_CLIENT_SCOPES must be a JSON object of non-empty agent client id → string[]");
+    expect(result.error).toEqual({
+      kind: "config-invalid",
+      message: 'AGENT_CLIENT_SCOPES: AGENT_CLIENT_SCOPES must key each entry by an agent client id (not: "")',
+    });
+  });
+
+  it("REJECTS at boot an empty AGENT_CLIENT_SCOPES key and a malformed scope name together, one issue each", () => {
+    const result = parseHostConfig({
+      ...validEnv,
+      AGENT_CLIENT_SCOPES: JSON.stringify({ "": ["msgraph:sites.read"], "fugue-agent-mail": ["mail.send"] }),
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toEqual({
+      kind: "config-invalid",
+      message: [
+        'AGENT_CLIENT_SCOPES: AGENT_CLIENT_SCOPES must key each entry by an agent client id (not: "")',
+        'AGENT_CLIENT_SCOPES: AGENT_CLIENT_SCOPES contains malformed scope name(s): fugue-agent-mail → "mail.send" (expected "<provider>:<operation>", e.g. "msgraph:mail.send")',
+      ].join("; "),
+    });
   });
 
   it("parses AGENT_CLIENT_SCOPES into each client's assigned set: a repeated scope is held once, in first-listed order", () => {

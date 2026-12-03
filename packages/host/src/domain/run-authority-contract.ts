@@ -19,7 +19,8 @@
  *   - delegated-custody.ts   CustodySeconds, DelegationWindow (INV-8)
  *   - entra-user-token.ts    VerifiedEntraClaims (validateEntraUserTokenClaims), issuerFor
  *   - run-authority.ts       RunAccess, UnbrokeredAccess, DelegatedTokenExpectation, VerifiedDelegationGrant,
- *                            BoundAuthority (with establishment and the custody module), and every Fn below
+ *                            and every Fn below
+ *   - bound-authority.ts     BoundAuthority (boundAuthorityOf, which every binder calls)
  *   - run-authority-admission.ts  AdmittedRun (admitRunAuthority)
  *   - run-authority-lifecycle.ts  AuthorizedRun (authorizedRunOf)
  *
@@ -429,9 +430,10 @@ export type AdmittedRun<P extends RunAuthorityPlan = RunAuthorityPlan> = Brand<
 >;
 
 /**
- * An authority paired with its run id. Built only by bindAdmission,
- * establishDelegation, boundAuthorityOf (the record's own runId) and
- * renewedAuthority: no loose pair anywhere.
+ * An authority paired with its run id. Minted only by bound-authority.ts's
+ * boundAuthorityOf, which bindAdmission, delegatedBoundOf, establishDelegation,
+ * renewedAuthority and every record path (the record's own runId) call: no
+ * loose pair anywhere.
  */
 export type BoundAuthority<A extends RunAuthority = RunAuthority> = Brand<
   { readonly runId: RunId; readonly authority: A },

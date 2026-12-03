@@ -87,6 +87,11 @@ import { pathToFileURL } from "node:url";
 import * as fc from "fast-check";
 import { runStateMachine } from "../state-machine/runner.js";
 import type { JobLike, Machine, KernelRunOpts } from "../state-machine/types.js";
+import {
+  GENESIS_TRANSITIONS,
+  transitionDedupPreimage,
+  type TransitionOrdinal,
+} from "../state-machine/transition-ordinal.js";
 import type { ResumeFileJobArgs } from "../file.js";
 import {
   createFileJob,
@@ -200,13 +205,11 @@ const hostileThrownValueMatrix = (): readonly HostileThrownValue[] => [
  * Deterministic, FR-015-safe dedup keyer — mirrors the DAG layer's injected
  * keyer (see file-job.test.ts): the same transition re-derives the same key
  * across worker invocations, which is exactly what makes the crash window
- * safe (FR-004). The runner's string-concat fallback is NOT used (it emits
- * "|"-bearing keys FR-015 excludes).
+ * safe (FR-004). The runner's fallback (the raw preimage) is NOT used (it
+ * emits "|"-bearing keys FR-015 excludes).
  */
-const sha256DedupKey = (prevStateKey: string, attemptNumber: number, event: E): string =>
-  `k:${createHash("sha256")
-    .update(`${prevStateKey}|${attemptNumber}|${(event as { type: string }).type}`)
-    .digest("hex")}`;
+const sha256DedupKey = (ordinal: TransitionOrdinal, prevStateKey: string, event: unknown): string =>
+  `k:${createHash("sha256").update(transitionDedupPreimage(ordinal, prevStateKey, event)).digest("hex")}`;
 
 const runOpts = (): KernelRunOpts<S, E, C> => ({
   errorEventOf: () => ({ type: "DONE" }),
@@ -309,6 +312,10 @@ describe("resumeFileJob — SC-002 crash window", () => {
     expect(
       (JSON.parse(readFileSync(join(dir, CHECKPOINT_FILE), "utf-8")).data as { state: S }).state,
     ).toEqual({ kind: "pending", count: 1 });
+    // The lagging checkpoint recorded ordinal 1; the resumed run continues
+    // from the LOG's length, 2.
+    expect(JSON.parse(readFileSync(join(dir, CHECKPOINT_FILE), "utf-8")).data.transitions).toBe(1);
+    expect<number>(resumed.value.transitions).toBe(2);
   });
 
   it("(b) a manufactured checkpoint/log disagreement fails closed with the typed checkpoint-corrupt naming both keys", async () => {
@@ -731,7 +738,8 @@ describe("resumeFileJob — completed journal round-trip (US1)", () => {
     const resumed = await resume(dir, "round-trip");
     expect(resumed.ok).toBe(true);
     if (!resumed.ok) return;
-    expect(resumed.value).toEqual(result); // IDENTICAL final state (replay proves it)
+    expect(resumed.value).toEqual({ ...result, transitions: resumed.value.transitions }); // IDENTICAL final state (replay proves it)
+    expect<number>(resumed.value.transitions).toBe(2); // the log's length
 
     // Events, checkpoint AND progress survive the round-trip.
     const records = readFileEventRecords(dir);
@@ -766,6 +774,8 @@ describe("resumeFileJob — strict-prefix benign lag (ADR-0077 step 7)", () => {
     if (!resumed.ok) return;
     expect(resumed.value.state).toEqual({ kind: "succeeded", count: 2 });
     expect(resumed.value.context).toEqual({ value: 2 });
+    // A legacy checkpoint (no transitions field) resumes at the log's length.
+    expect<number>(resumed.value.transitions).toBe(3);
   });
 
   it("a checkpoint lagging by MANY transitions (strict prefix, not lag-by-one) is benign; resume returns the replay", async () => {
@@ -796,7 +806,7 @@ describe("resumeFileJob — strict-prefix benign lag (ADR-0077 step 7)", () => {
     const resumed = await resume(dir, "checkpoint-only-agree");
     expect(resumed.ok).toBe(true);
     if (!resumed.ok) return;
-    expect(resumed.value).toEqual(genesis());
+    expect(resumed.value).toEqual({ ...genesis(), transitions: GENESIS_TRANSITIONS });
   });
 
   it("a checkpoint-only directory whose checkpoint disagrees with genesis fails closed", async () => {
@@ -1021,7 +1031,7 @@ describe("resumeFileJob — checkpoint decode failures", () => {
       expect(resumed.ok, scenario).toBe(true);
       if (!resumed.ok) continue;
       expect(parseCalls, scenario).toBe(1);
-      expect(resumed.value).toEqual(expected);
+      expect({ state: resumed.value.state, context: resumed.value.context }).toEqual(expected);
       expect(resumed.value.state.index).toBeInstanceOf(Map);
       expect(resumed.value.state.labels).toBeInstanceOf(Set);
       expect(resumed.value.state.happenedAt).toBeInstanceOf(Date);
@@ -1800,7 +1810,7 @@ describe("resumeFileJob — cross-process reader under an active writer (round-1
         `  // — the lag window is exactly the hazard under test.`,
         `  await job.appendEvent({ type: "STEP" });`,
         `  await new Promise((r) => setTimeout(r, 2));`,
-        `  await job.updateData({ state: { kind: "pending", count: i + 1 }, context: { value: i + 1 } });`,
+        `  await job.updateData({ state: { kind: "pending", count: i + 1 }, context: { value: i + 1 }, transitions: i + 1 });`,
         `  await new Promise((r) => setTimeout(r, 10));`,
         `}`,
         `writeFileSync(process.env.R_MARKER, "1");`,
@@ -1913,5 +1923,139 @@ describe("resumeFileJob — two-seam failure precedence (round-17 checkpoint-fir
     } finally {
       chmodSync(checkpointPath, 0o600); // leave the temp dir rm-able
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Transition ordinal — the checkpoint's `transitions` field and the ordinal a
+// resumed run continues from
+// ---------------------------------------------------------------------------
+
+describe("resumeFileJob — transition ordinal", () => {
+  /** Write a checkpoint whose `data` is the genesis seed plus the given raw `transitions` JSON. */
+  const writeCheckpointWithTransitions = (dir: string, transitionsJson: string): void => {
+    const data = JSON.parse(toJson(genesis())) as Record<string, unknown>;
+    writeFileSync(
+      join(dir, CHECKPOINT_FILE),
+      `{"schemaVersion":1,"data":${JSON.stringify(data).slice(0, -1)},"transitions":${transitionsJson}}}`,
+    );
+  };
+
+  it.each([
+    ["negative", "-1"],
+    ["fractional", "1.5"],
+    ["string", '"0"'],
+    ["null", "null"],
+    ["unsafe", "9007199254740993"],
+  ])("refuses a %s recorded ordinal as checkpoint-corrupt naming checkpoint.json", async (_label, transitionsJson) => {
+    const dir = tempDir();
+    writeCheckpointWithTransitions(dir, transitionsJson);
+
+    const resumed = await resume(dir, "invalid-ordinal");
+    expect(resumed.ok).toBe(false);
+    if (resumed.ok) return;
+    expect(resumed.error.kind).toBe("checkpoint-corrupt");
+    if (resumed.error.kind !== "checkpoint-corrupt") return;
+    expect(resumed.error.message).toContain(CHECKPOINT_FILE);
+    expect(resumed.error.message).toContain("transitions must be a non-negative safe integer");
+  });
+
+  it("refuses a checkpoint that records more transitions than the log holds (a checkpoint is never ahead of its log)", async () => {
+    const dir = tempDir();
+    await createFileJournal(dir, { now: () => 7 }).appendEvent({ type: "STEP" }, "k0");
+    writeFileSync(
+      join(dir, CHECKPOINT_FILE),
+      toJson({ schemaVersion: 1, data: { state: { kind: "pending", count: 1 }, context: { value: 1 }, transitions: 2 } }),
+    );
+
+    const resumed = await resume(dir, "ordinal-ahead");
+    expect(resumed.ok).toBe(false);
+    if (resumed.ok) return;
+    expect(resumed.error.kind).toBe("checkpoint-corrupt");
+    if (resumed.error.kind !== "checkpoint-corrupt") return;
+    expect(resumed.error.message).toContain("records 2 committed transitions but the event log holds 1");
+  });
+
+  it("strips the ordinal before the caller's parseCheckpoint, which sees exactly { state, context }", async () => {
+    const dir = tempDir();
+    const job = createFileJob<S, C>({ directory: dir, initial: genesis() });
+    await runStateMachine(job, machine, executor, runOpts());
+    const seen: unknown[] = [];
+
+    const resumed = await resumeFileJob<S, E, C>({
+      runId: runId("ordinal-stripped"),
+      directory: dir,
+      machine,
+      genesis: genesis(),
+      parseCheckpoint(data) {
+        seen.push(data);
+        return parseCheckpoint(data);
+      },
+    });
+
+    expect(resumed.ok).toBe(true);
+    expect(seen).toEqual([{ state: { kind: "succeeded", count: 1 }, context: { value: 1 } }]);
+  });
+
+  it("a resumed run that repeats a stay transition after a crash keeps every event: it continues from the log's length, not the lagging checkpoint's ordinal", async () => {
+    // A machine whose POKE leaves the state unchanged (a re-suspend / re-park
+    // shape): the only thing telling two POKEs apart is the ordinal.
+    type PokeE = { type: "POKE" } | { type: "DONE" };
+    const pokeMachine: Machine<S, PokeE, C> = {
+      transition: (state, event, context) =>
+        event.type === "POKE" || state.kind !== "pending"
+          ? { state, context: { value: context.value + 1 } }
+          : { state: { kind: "succeeded", count: state.count }, context },
+      isTerminal: (state) => state.kind !== "pending",
+      isFailed: (state) => state.kind === "failed",
+      stateProgress: () => 0,
+      stateKey: (state) => JSON.stringify(state),
+    };
+    const pokeExecutor = (_state: S, context: C): Promise<PokeE> =>
+      Promise.resolve(context.value < 3 ? { type: "POKE" } : { type: "DONE" });
+    const pokeOpts = (): KernelRunOpts<S, PokeE, C> => ({
+      errorEventOf: () => ({ type: "DONE" }),
+      computeDedupKey: sha256DedupKey,
+    });
+    const dir = tempDir();
+
+    // Slice 1 crashes on its second checkpoint: two POKEs logged, the
+    // checkpoint lags at ordinal 1.
+    const jobA = createFileJob<S, C>({ directory: dir, initial: genesis() });
+    await expect(
+      runStateMachine(crashingJob(jobA, 2) as JobLike<S, PokeE, C>, pokeMachine, pokeExecutor, pokeOpts()),
+    ).rejects.toThrow(/simulated crash/);
+
+    const resumed = await resumeFileJob<S, PokeE, C>({
+      runId: runId("stay-after-crash"),
+      directory: dir,
+      machine: pokeMachine,
+      genesis: genesis(),
+      parseCheckpoint,
+    });
+    expect(resumed.ok).toBe(true);
+    if (!resumed.ok) return;
+    expect<number>(resumed.value.transitions).toBe(2);
+
+    // Slice 2 continues over a job seeded with the resumed checkpoint.
+    const jobB = createFileJob<S, C>({ directory: dir, initial: resumed.value });
+    const result = await runStateMachine(jobB, pokeMachine, pokeExecutor, pokeOpts());
+
+    const events = readFileEvents(dir);
+    expect(events.ok).toBe(true);
+    if (!events.ok) return;
+    expect(events.value.map((e) => (e.event as PokeE).type)).toEqual(["POKE", "POKE", "POKE", "DONE"]);
+    // The log alone reproduces the live run: nothing was dropped as a duplicate.
+    const replayed = await resumeFileJob<S, PokeE, C>({
+      runId: runId("stay-after-crash-final"),
+      directory: dir,
+      machine: pokeMachine,
+      genesis: genesis(),
+      parseCheckpoint,
+    });
+    expect(replayed.ok).toBe(true);
+    if (!replayed.ok) return;
+    expect(replayed.value).toEqual({ ...result, transitions: replayed.value.transitions });
+    expect<number>(replayed.value.transitions).toBe(4);
   });
 });

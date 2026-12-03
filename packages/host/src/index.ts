@@ -61,8 +61,12 @@ export type { HostDeps, HostInstance } from "./host.js";
 export { executeStartup, validateRedis, buildSyncConfig } from "./lifecycle/startup.js";
 export type { StartupDeps, BootResult } from "./lifecycle/startup.js";
 export type { RedisConnectivityPort } from "./ports.js";
+// `createHost` never touches the process: an embedder that owns its process wires
+// SIGTERM/SIGINT to `HostInstance.shutdown` exactly as `main.ts` does, with
+// `registerSignalHandlers({ onShutdown: host.shutdown, logger, process: realProcessSignalPort })`.
 export { registerSignalHandlers } from "./lifecycle/signals.js";
-export type { SignalHandlerDeps, SignalHandlerHandle } from "./lifecycle/signals.js";
+export { realProcessSignalPort } from "./entrypoint-wiring.js";
+export type { SignalHandlerDeps, SignalHandlerHandle, ProcessSignalPort } from "./lifecycle/signals.js";
 
 // ── Sync ───────────────────────────────────────────────────────────────────
 

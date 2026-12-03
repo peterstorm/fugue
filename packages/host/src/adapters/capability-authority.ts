@@ -79,7 +79,8 @@ import type {
 import { gateAdmitted, type GateRefusalReason } from "../domain/capability-gate.js";
 import { servingScopeOf, type DownstreamScope, type OperationNarrowedHandle } from "../domain/capability-scope.js";
 import { revealSecret } from "../domain/redacted-secret.js";
-import { boundAuthorityOf, originOf, routeRequirement } from "../domain/run-authority.js";
+import { boundAuthorityOf } from "../domain/bound-authority.js";
+import { originOf, routeRequirement } from "../domain/run-authority.js";
 import type {
   AdmittedCapability,
   AppAccess,

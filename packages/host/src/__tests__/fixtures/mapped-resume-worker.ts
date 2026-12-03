@@ -13,7 +13,7 @@ import { composeRunAuthorityWiring } from "../../adapters/run-authority-wiring.j
 import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { parseHostConfig } from "../../domain/config.js";
 import { epochMsOf } from "../../domain/duration.js";
-import { boundAuthorityOf } from "../../domain/run-authority.js";
+import { boundAuthorityOf } from "../../domain/bound-authority.js";
 import type { IdentityTransports } from "../../domain/run-authority-contract.js";
 import { tenantId } from "../../domain/tenant.js";
 import { createRunExecutor } from "../../hitl/adapters/run-executor.js";

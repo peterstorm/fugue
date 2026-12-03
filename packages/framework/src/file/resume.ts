@@ -108,7 +108,7 @@ import { readFileEvents, readCheckpointFile } from "./event-log.js";
 import type { RawCheckpointJson } from "./event-log.js";
 import { proveResumeAgreement } from "./resume-proof.js";
 import { isBoundaryId } from "./layout.js";
-import type { Machine } from "../state-machine/types.js";
+import type { KernelCheckpoint, Machine } from "../state-machine/types.js";
 import type { RunId } from "../types/ids.js";
 import { ID_PATTERN } from "../types/ids.js";
 import type { Result } from "../types/result.js";
@@ -157,7 +157,9 @@ export interface ResumeFileJobArgs<S, E, C> {
  * The returned state is ALWAYS the pure replay of the authoritative event
  * log (`replayed`) whenever the run is resumable: the checkpoint is a
  * projection that may lag or be absent, and even when it agrees, the log is
- * the source of the resumed state (FR-010). `Err` values are typed
+ * the source of the resumed state (FR-010). Its transition ordinal is the
+ * log's length, so the checkpoint seeds `createFileJob` as-is and the resumed
+ * run's dedup keys never repeat a logged one. `Err` values are typed
  * `FrameworkError`: `checkpoint-missing` (no recoverable state — never a
  * silent fresh start, FR-014) or `checkpoint-corrupt` (strict read failure /
  * broken sequence / checkpoint decode failure / machine OR CALLER-DECODER
@@ -170,7 +172,7 @@ export interface ResumeFileJobArgs<S, E, C> {
  */
 const resumeFileJobUnchecked = async <S, E, C>(
   args: ResumeFileJobArgs<S, E, C>,
-): Promise<Result<{ state: S; context: C }, FrameworkError>> => {
+): Promise<Result<KernelCheckpoint<S, C>, FrameworkError>> => {
   const { runId, directory, machine, genesis, parseCheckpoint } = args;
 
   // 0. Boundary re-validation of the caller's `runId` — bypassed brands are
@@ -279,7 +281,7 @@ const resumeFileJobUnchecked = async <S, E, C>(
 /** Result-bearing public shell: no hostile argument or runtime throw rejects. */
 export const resumeFileJob = async <S, E, C>(
   args: ResumeFileJobArgs<S, E, C>,
-): Promise<Result<{ state: S; context: C }, FrameworkError>> => {
+): Promise<Result<KernelCheckpoint<S, C>, FrameworkError>> => {
   try {
     return await resumeFileJobUnchecked(args);
   } catch (error) {

@@ -33,6 +33,7 @@ import { openDelegationWindow, parseCustodySeconds, reauthorizationOpen } from "
 import { durationOfSeconds, epochMsOf } from "../duration.js";
 import { parseEntraClientId, parseEntraObjectId, parseEntraTenantId } from "../entra-guid.js";
 import { issuerFor, validateEntraUserTokenClaims } from "../entra-user-token.js";
+import { boundAuthorityOf } from "../bound-authority.js";
 import { redactSecret } from "../redacted-secret.js";
 import {
   accessOf,
@@ -41,7 +42,6 @@ import {
   agentMappingOf,
   bindAdmission,
   bindDelegatedPrincipal,
-  boundAuthorityOf,
   checkAdmittedAuthority,
   delegatedBoundOf,
   describeRunAuthority,

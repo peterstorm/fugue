@@ -14,7 +14,8 @@ import { admittedCapabilityOf, classifyCapabilities, classifyCapability, parseCa
 import { openDelegationWindow, parseCustodySeconds } from "../../../domain/delegated-custody.js";
 import { durationOfMs, epochMsOf } from "../../../domain/duration.js";
 import { redactSecret } from "../../../domain/redacted-secret.js";
-import { accessOf, boundAuthorityOf } from "../../../domain/run-authority.js";
+import { boundAuthorityOf } from "../../../domain/bound-authority.js";
+import { accessOf } from "../../../domain/run-authority.js";
 import type {
   AdmittedCapability,
   BoundAuthority,

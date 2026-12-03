@@ -25,7 +25,7 @@
  */
 
 import { match } from "ts-pattern";
-import { asNonEmptyString, authorityChangedError, runResumableDagJob, ok, err, EXECUTOR_NODE_ID, asFrameworkError, safeErrorMessage } from "@fuguejs/framework";
+import { asNonEmptyString, authorityChangedError, runResumableDagJob, ok, err, EXECUTOR_NODE_ID, asFrameworkError, safeErrorMessage, GENESIS_TRANSITIONS } from "@fuguejs/framework";
 import type {
   Result,
   FrameworkError,
@@ -179,7 +179,8 @@ const seedRunCheckpoint = (
     return err({ kind: "dag-validation-failed", dagId, reason: compiled.error.kind, message: `compile failed: ${compiled.error.kind}` });
   }
   const persisted = persistDagContext(compiled.value.initialContext, registered.dag);
-  return ok(toJson({ state: compiled.value.initialState, context: persisted }));
+  // A fresh run starts at the kernel's genesis transition ordinal.
+  return ok(toJson({ state: compiled.value.initialState, context: persisted, transitions: GENESIS_TRANSITIONS }));
 };
 
 /**

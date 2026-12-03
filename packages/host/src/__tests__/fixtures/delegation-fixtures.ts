@@ -31,7 +31,8 @@ import { parseEntraClientId, parseEntraObjectId, parseEntraTenantId } from "../.
 import { issuerFor } from "../../domain/entra-user-token.js";
 import { parseRealmSubject } from "../../domain/jwt-validation.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
-import { accessOf, admitDelegatedPresentation, boundAuthorityOf, planRunAuthority, type Unbranded } from "../../domain/run-authority.js";
+import { boundAuthorityOf } from "../../domain/bound-authority.js";
+import { accessOf, admitDelegatedPresentation, planRunAuthority, type Unbranded } from "../../domain/run-authority.js";
 import type {
   AppAccess,
   BoundAuthority,

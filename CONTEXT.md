@@ -21,7 +21,7 @@ gates, freshness-aware state management, and production observability.
 | **Edge** | A connection between nodes. Three kinds: `unconditional`, `conditional` (with a predicate), `default` (fallback when no conditional matches). |
 | **Wave** | A set of nodes at the same topological depth that can execute concurrently. The DAG is compiled into an ordered sequence of waves. |
 | **Run** | A single execution of a DAG with a specific input. Identified by a `RunId`. |
-| **Phase** | The current state of a run: `pending`, `running`, `retrying`, `awaiting-human`, `suspended`, `retrying-hook`, `parked`, `succeeded`, `failed`. `parked` is a durable, non-terminal halt on a caller-classified node failure (`DagRunOpts.parkOn`, ADR 0096): a resume re-runs the wave without spending the retry budget. |
+| **Phase** | The current state of a run: `pending`, `running`, `retrying`, `awaiting-human`, `suspended`, `retrying-hook`, `parked`, `succeeded`, `failed`. `parked` is a durable, non-terminal halt on a caller-classified node failure (`DagRunOpts.parkOn`, ADR 0096): a resume re-runs the wave without spending the retry budget. A resume that halts again in the same phase repeats the prior state key; the **Transition Ordinal** (not the phase) keeps each re-halt its own transition with its own event dedup key. Only a resumable entry over a durable job surfaces either halt as a pause; every other entry fails the run closed. |
 
 ### State Machine Kernel
 
@@ -30,7 +30,9 @@ gates, freshness-aware state management, and production observability.
 | **Machine** | A generic state machine: `transition(state, event, context) → (state, context)`. |
 | **Executor** | An async function that observes the current phase and produces the next event. Lives in the imperative shell. |
 | **Transition** | A pure function that computes the next (phase, context) from (phase, event, context). No I/O. |
-| **JobLike** | Durable job handle: `updateData`, `updateProgress`, `appendEvent`. Backed by in-memory, BullMQ+Redis, or the file backend (`@fuguejs/framework/file` subpath). |
+| **JobLike** | Durable job handle: `data` and `updateData` over a `KernelCheckpoint`, `updateProgress`, `appendEvent`. Backed by in-memory, BullMQ+Redis, or the file backend (`@fuguejs/framework/file` subpath). |
+| **KernelCheckpoint** | What every `JobLike` persists after a transition: `{ state, context, transitions }` (`packages/framework/src/state-machine/types.ts`). |
+| **Transition Ordinal** | `TransitionOrdinal`: how many transitions a run has committed, persisted with every checkpoint (`packages/framework/src/state-machine/transition-ordinal.ts`, ADR 0014). A parsed brand, a non-negative safe integer; an absent field (a checkpoint written before ordinals) reads as 0, and a present invalid one is refused. Each event's dedup key is derived from the prior checkpoint's ordinal, the prior state key and the event type (`transitionDedupPreimage`, digested by `sha256DedupKey` in `packages/framework/src/dag-runtime/dedup-key.ts`), so a crash between append and checkpoint re-derives the same key while no two transitions of a run, in any slice, share one. The file backend resumes at the log's length, not the checkpoint's ordinal (ADR 0077). |
 | **Checkpoint** | A persisted snapshot of node outputs for crash-resume. |
 | **Node State Record** | A persisted checkpoint node record whose `nodeId` and `completedAt` grammar `parseNodeStateRecord` has proven, with `output` still in its stored form; JSON backends use it as the node state, the file codec decodes the output first (`packages/framework/src/checkpoint/checkpointer.ts`). |
 | **Fingerprint** | A content-hash of DAG topology + predicate versions. Detects shape drift between checkpoint write and resume. |
@@ -294,11 +296,11 @@ The host is the **imperative shell** that wires the framework into a production 
 | `packages/host/src/http/router.ts` | Hono app with route-level auth guards |
 | `packages/host/src/sync/sync-loop.ts` | Timer-driven git poll + registry rebuild |
 | `packages/host/src/lifecycle/startup.ts` | Boot sequence: Redis ping → clone → load |
-| `packages/host/src/lifecycle/signals.ts` | SIGTERM/SIGINT → drain → stop |
+| `packages/host/src/lifecycle/signals.ts` | SIGTERM/SIGINT → drain → exit, over an injected `ProcessSignalPort`; only a binary entrypoint registers it with the real process (`realProcessSignalPort`), so `createHost` and tests never install a process-wide listener or exit |
 | `packages/host/src/lifecycle/redis-probe.ts` | Post-boot Redis liveness probe → degraded/recovered transitions |
 | `packages/host/src/lifecycle/owned.ts` | `Owned<T>` one-shot ownership cell: a resource is released only by `take()`, so teardown cannot stop it twice; `set` refuses a cell that still holds one, so no resource is dropped unreleased |
 | `packages/host/src/host.ts` | Top-level imperative shell wiring all subsystems; shutdown attempts every owned teardown step, rejects with an `AggregateError` when any step fails, and memoizes that terminal outcome for idempotent callers |
-| `packages/host/src/main.ts` | Binary entry point (process.exit, real Redis, real git) |
+| `packages/host/src/main.ts` | Binary entry point (process signal handlers, process.exit, real Redis, real git) |
 
 | Term | Definition |
 |------|------------|
@@ -323,6 +325,7 @@ The host is the **imperative shell** that wires the framework into a production 
 |-----------|---------------|
 | `packages/host/src/domain/capability-catalog.ts` | The **Capability Catalog** (`CAPABILITY_CATALOG`, parsed once at boot by `loadCapabilityCatalog`): each brokered capability's authority mode and resource; the brokered-namespace rule; `authorityOf`, the INV-2 owner |
 | `packages/host/src/domain/run-authority.ts` | Pure two-pass run-start planner (pass 1: every refusal that needs no signature check; pass 2: the delegated presentation's signature, claims and identity binding), the run's access and `routeRequirement`, the resume-slice drift check `checkAdmittedAuthority` (AD-12), and `planReauthorization` (AD-13) |
+| `packages/host/src/domain/bound-authority.ts` | `boundAuthorityOf`, the one constructor of the `BoundAuthority` brand (IN-6): admission, establishment, re-establishment and every run-record reader bind an authority to its own run id through it. A leaf below `run-authority.ts` and `delegated-custody.ts`, so neither import cycles |
 | `packages/host/src/domain/authority-legs.ts` | The identity topology: which legs are wired from their own keys (`planAuthorityLegs`, `mintLegsOf`, `delegationOf`, `brokeringOf`), and the delegated audience (`delegatedAudienceFor`, INV-5 owner) |
 | `packages/host/src/domain/delegated-custody.ts` | Pure custody rules: the LC-1 custody machine (`absent`, `held`, `revoked{refused}`), the delegation window (INV-8: the run deadline is fixed at establishment), the custody binding and its AAD, and the redeem protocol |
 | `packages/host/src/adapters/run-authority-wiring.ts` | `composeRunAuthorityWiring`: the one production composition of the identity subsystem, selecting HTTP or unwired adapters from one `mintLegsOf` and one `delegationOf` decision |

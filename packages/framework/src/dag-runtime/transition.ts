@@ -44,14 +44,6 @@ const asSuspended = (p: HumanGatePayload): Extract<DagPhase, { kind: "suspended"
 /** The phases that execute a wave: the LC-3 rows they share are written once. */
 const WAVE_PHASES = ["running", "retrying", "parked"] as const;
 
-/**
- * The park episode a `node-parked` event opens from a wave phase: a resumed
- * `parked` wave that parks again is the next episode; any other wave phase
- * starts the first. Pure.
- */
-const nextParkEpisode = (phase: Extract<DagPhase, { kind: (typeof WAVE_PHASES)[number] }>): number =>
-  phase.kind === "parked" ? phase.episode + 1 : 1;
-
 /** Merge new confidence values into the context's accumulated map. Pure. */
 const mergeConfidence = (
   ctx: DagMachineContextPersisted,
@@ -166,7 +158,7 @@ export const dagTransition = (
     // AD-13: park at the node. Completed siblings are carried so a resume
     // does not re-run them; the retry budget is untouched (a park is not a retry).
     .with([{ kind: P.union(...WAVE_PHASES) }, { type: "node-parked" }], ([p, e]) => ({
-      state: { kind: "parked" as const, wave: p.wave, nodeId: e.nodeId, error: e.error, episode: nextParkEpisode(p) },
+      state: { kind: "parked" as const, wave: p.wave, nodeId: e.nodeId, error: e.error },
       context: withPartialOutputs(ctx, e.partialOutputs),
     }))
     .with(
@@ -212,8 +204,10 @@ export const dagTransition = (
       return { state: r.state, context: r.context };
     })
     .with([{ kind: "suspended" }, { type: "human-suspend" }], ([p]) => {
-      // Resumed but still no decision — stay parked (idempotent re-park). The
-      // event nodeId is irrelevant here: a suspended run re-parks unconditionally.
+      // Resumed but still no decision — stay suspended at the same gate. The
+      // event nodeId is irrelevant here: a suspended run re-suspends
+      // unconditionally. The unchanged state is still a committed transition:
+      // the kernel keys its event by the run's transition ordinal.
       return stay(p, ctx);
     })
     .with([{ kind: "suspended" }, { type: "node-failed" }], ([p, e]) => {

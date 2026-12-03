@@ -9,8 +9,14 @@
  * - Creates the live state cells (HostState, ConcurrencyState, CircuitBreaker map)
  * - Wires sync loop → registry swap + circuit breaker force-reset
  * - Wires HTTP router → read current state
- * - Handles SIGTERM → stop sync loop + Redis probe → draining state → await
- *   in-flight drain → close server → stopped → exit (see `performShutdown`)
+ * - Shuts down on `HostInstance.shutdown`: stop sync loop + Redis probe →
+ *   draining state → await in-flight drain → close server → stopped (see
+ *   `performShutdown`)
+ *
+ * It never touches the process: no process-wide listener, no exit. The binary
+ * entrypoint (`main.ts`, `worker-main.ts`) wires SIGTERM/SIGINT to `shutdown`
+ * and exits (`registerSignalHandlers` over `realProcessSignalPort`), so a test
+ * or an embedder that boots a host keeps its own process.
  *
  * @satisfies FR-060 — Host MUST exit cleanly on SIGTERM after draining in-flight requests
  * @satisfies NFR-020 — Host MUST log startup/shutdown lifecycle events
@@ -73,8 +79,6 @@ import { startSyncLoop } from "./sync/sync-loop.js";
 import type { SyncLoopHandle, SyncLogger, SyncConfig } from "./sync/sync-loop.js";
 import { createSyncCallbacks } from "./sync/sync-callbacks.js";
 import { executeStartup } from "./lifecycle/startup.js";
-import { registerSignalHandlers } from "./lifecycle/signals.js";
-import type { SignalHandlerHandle } from "./lifecycle/signals.js";
 import { startRedisProbe } from "./lifecycle/redis-probe.js";
 import type { RedisProbeHandle } from "./lifecycle/redis-probe.js";
 import { owned } from "./lifecycle/owned.js";
@@ -663,7 +667,6 @@ interface HostResources {
   readonly server: Owned<BoundServer>;
   readonly syncLoop: Owned<SyncLoopHandle>;
   readonly redisProbe: Owned<RedisProbeHandle>;
-  readonly signalHandle: Owned<SignalHandlerHandle>;
   /** The connected capability handles, in dependency order. */
   readonly capabilities: Owned<readonly CapabilityHandle[]>;
   /** The running HITL engine: its queue worker and reconciliation sweep, released together. */
@@ -683,7 +686,6 @@ const createHostResources = (): HostResources => ({
   server: owned(),
   syncLoop: owned(),
   redisProbe: owned(),
-  signalHandle: owned(),
   capabilities: owned(),
   hitl: owned(),
 });
@@ -1416,10 +1418,7 @@ const hostInstanceOf = (
   getState: runtime.hostState.get,
   getConcurrency: runtime.concurrency.get,
   getCircuitBreakers: () => runtime.circuitBreakers,
-  shutdown: () => {
-    resources.signalHandle.take()?.unregister();
-    return shutdown();
-  },
+  shutdown,
   triggerSync: async () => {
     const syncLoop = resources.syncLoop.peek();
     if (syncLoop !== undefined) {
@@ -1434,7 +1433,8 @@ const hostInstanceOf = (
  *
  * This is the imperative shell — it constructs mutable state, wires subsystems,
  * and manages lifecycle, in a fixed order: startup → capability catalog → run-authority wiring →
- * capabilities → ready → HITL → router → HTTP server → sync loop → Redis probe → signals.
+ * capabilities → ready → HITL → router → HTTP server → sync loop → Redis probe.
+ * Signal handling is the entrypoint's (`registerSignalHandlers`), not the host's.
  * A capability catalog or identity topology refusal stops the boot before any
  * capability connects, any route is built or any socket is bound. The one
  * wiring feeds both the router (admission and the sync bracket) and the HITL
@@ -1486,8 +1486,6 @@ export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, H
   resources.redisProbe.set(startHostRedisProbe(deps, runtime));
 
   const shutdown = createShutdown(deps, runtime, resources);
-  resources.signalHandle.set(registerSignalHandlers({ onShutdown: shutdown, logger }));
-
   logHostBooted(bound.value.port, registry, logger);
   return ok(hostInstanceOf(runtime, resources, shutdown));
 };

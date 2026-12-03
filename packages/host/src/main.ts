@@ -5,7 +5,8 @@
  * Catches config errors, logs them, and exits.
  *
  * This file has side effects (Redis connect, git clone, HTTP server start,
- * process.exit). It is NOT re-exported from the library surface.
+ * process-wide signal handlers, process.exit). It is NOT re-exported from the
+ * library surface.
  *
  * @satisfies NFR-020 — Host MUST log startup/shutdown lifecycle events
  */
@@ -16,7 +17,8 @@ import { formatHostError } from "./domain/host-error.js";
 import { createHost } from "./host.js";
 import { createRedisConnectivity, disconnectRedisQuietly } from "./adapters/redis-connectivity.js";
 import { closeHitlQueueBackend, createHitlQueueBackend } from "./hitl/queue-backend.js";
-import { createJsonConsoleLogger } from "./entrypoint-wiring.js";
+import { createJsonConsoleLogger, realProcessSignalPort } from "./entrypoint-wiring.js";
+import { registerSignalHandlers } from "./lifecycle/signals.js";
 import type { LogPort } from "./ports.js";
 import type { RedisConnectivityBundle } from "./adapters/redis-connectivity.js";
 
@@ -77,6 +79,10 @@ const bootHost = async (
     await redis.disconnect();
     process.exit(1);
   }
+
+  // Step 8: this binary owns the process — SIGTERM/SIGINT drain the host, then
+  // exit (FR-060); an uncaught exception or unhandled rejection exits 1.
+  registerSignalHandlers({ onShutdown: hostResult.value.shutdown, logger, process: realProcessSignalPort });
 
   logger.info("Fugue host is running");
 };

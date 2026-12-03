@@ -50,7 +50,8 @@ import type { ResumeProofArgs } from "../file/resume-proof.js";
 import { serializeFileCheckpoint } from "../file/checkpoint-record.js";
 import { rawCheckpointJson } from "../file/event-log.js";
 import type { RawCheckpointJson } from "../file/event-log.js";
-import type { Machine, RecordedEvent } from "../state-machine/types.js";
+import type { KernelCheckpoint, Machine, RecordedEvent } from "../state-machine/types.js";
+import { GENESIS_TRANSITIONS } from "../state-machine/transition-ordinal.js";
 import { toJson } from "../state-machine/serialize.js";
 import type { Result } from "../types/result.js";
 import { ok, err } from "../types/result.js";
@@ -110,7 +111,7 @@ const prove = (
   overrides: Partial<Omit<ResumeProofArgs<S, E, C>, "checkpointJson">> & {
     readonly checkpointJson?: string | null;
   },
-): Result<{ state: S; context: C }, FrameworkError> => {
+): Result<KernelCheckpoint<S, C>, FrameworkError> => {
   const { checkpointJson: raw, ...rest } = overrides;
   return proveResumeAgreement<S, E, C>({
     runId: runId("pure-proof"),
@@ -243,7 +244,7 @@ describe("proveResumeAgreement — strict-prefix benign lag (ADR-0077 step 7)", 
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.value).toEqual(genesis());
+    expect(result.value).toEqual({ ...genesis(), transitions: GENESIS_TRANSITIONS });
   });
 });
 

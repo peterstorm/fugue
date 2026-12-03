@@ -63,7 +63,8 @@ import type {
 import type { AgentClientId } from "../../../domain/auth.js";
 import { classifyCapabilities, parseCapabilityCatalog } from "../../../domain/capability-catalog.js";
 import { epochMsOf } from "../../../domain/duration.js";
-import { accessOf, boundAuthorityOf, originOf, unbrokeredAccessOf } from "../../../domain/run-authority.js";
+import { boundAuthorityOf } from "../../../domain/bound-authority.js";
+import { accessOf, originOf, unbrokeredAccessOf } from "../../../domain/run-authority.js";
 import { createRunAuthorityLifecycle } from "../../../adapters/run-authority-lifecycle.js";
 import type { RunExecutionJob } from "../../ports.js";
 import { makeRunStoreJobLike } from "../../run-store-job.js";

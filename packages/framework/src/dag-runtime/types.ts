@@ -115,14 +115,6 @@ export type DagPhase =
       readonly wave: number;
       readonly nodeId: NodeId;
       readonly error: FrameworkError;
-      /**
-       * Which consecutive park of this wave this is (1-based): entering
-       * `parked` from `running`/`retrying` starts at 1, and a resume that
-       * re-parks increments it. It keeps each park episode's state distinct,
-       * so a re-park is a new transition (with its own event dedup key) and
-       * not a replay of the previous resume's identical re-park.
-       */
-      readonly episode: number;
     }
   | { readonly kind: "succeeded"; readonly output: unknown }
   | { readonly kind: "failed"; readonly error: FrameworkError };

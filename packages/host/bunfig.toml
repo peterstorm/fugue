@@ -1,0 +1,6 @@
+# Every `bun test` run in this package shares one process across all test files.
+# The preload makes a real process exit inside that run throw instead of ending
+# the run early (which would hide every unrun file's result behind its exit code).
+# See src/__tests__/preload/exit-guard.ts.
+[test]
+preload = ["./src/__tests__/preload/exit-guard.ts"]

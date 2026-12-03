@@ -3,9 +3,13 @@
 
 import type { Job } from "bullmq";
 import type Redis from "ioredis";
-import type { JobLike, RecordedEvent } from "../state-machine/types.js";
+import type { JobLike, KernelCheckpoint, RecordedEvent } from "../state-machine/types.js";
+import {
+  parseCheckpointTransitions,
+  type TransitionOrdinal,
+} from "../state-machine/transition-ordinal.js";
 import type { EventLogOpts } from "../queue/types.js";
-import type { Result } from "../types/result.js";
+import { err, type Result } from "../types/result.js";
 import type { FrameworkError } from "../types/errors.js";
 import { serializeValue, deserializeValue } from "../state-machine/serialize.js";
 
@@ -92,6 +96,17 @@ export type AdaptBullMQJobOpts = EventLogOpts & {
   ) => Result<{ state: unknown; context: unknown }, FrameworkError>;
 };
 
+/**
+ * The transition ordinal of a deserialized BullMQ job envelope. A job
+ * enqueued as `{ state, context }`, or checkpointed before the kernel
+ * persisted ordinals, has none and reads as genesis; a present but invalid
+ * one is refused, never defaulted.
+ */
+const parseJobTransitions = (raw: unknown): Result<TransitionOrdinal, string> =>
+  typeof raw === "object" && raw !== null && !Array.isArray(raw)
+    ? parseCheckpointTransitions(raw)
+    : err("job data must be a { state, context, transitions } object");
+
 /** The Redis Stream entry `type` field: the event's own string `type`, else "event". */
 const eventTypeOf = (event: unknown): string => {
   const eventObj = event as Record<string, unknown>;
@@ -118,10 +133,12 @@ const appendScriptArgv = (input: AppendScriptInput): string[] => [
   input.payload,
   // ADR 0014: dedup against the MOST RECENT entry only (last-seen-only).
   // The per-job lock serializes appends to this job's stream, so there is
-  // no concurrent interleaving to scan deeper for — and a deeper scan would
-  // wrongly drop a legitimately-recurring transition key (e.g. k1, k2, k1).
-  // This also keeps the BullMQ adapter consistent with the in-memory one,
-  // which remembers only the last-seen key.
+  // no concurrent interleaving to scan deeper for. Keys carry the run's
+  // durable transition ordinal, so distinct committed transitions never share
+  // a key; the only repeat is a transition re-derived after a crash between
+  // `appendEvent` and `updateData`, and it repeats the newest entry. The
+  // in-memory job (queue/in-memory-job.ts) keeps a Set of every key it has
+  // seen; with ordinal keys both adapters drop exactly the same appends.
   "1",
 ];
 
@@ -188,7 +205,7 @@ export function adaptBullMQJob<S, C>(
   const validateData = opts?.validateData;
 
   return {
-    get data(): { state: S; context: C } {
+    get data(): KernelCheckpoint<S, C> {
       // BullMQ stores the value enqueued/written via updateData. We tag Map/Set
       // on write (serializeValue), so reading must invert that tagging.
       let raw: unknown;
@@ -200,6 +217,14 @@ export function adaptBullMQJob<S, C>(
           { cause: e },
         );
       }
+      // The transition ordinal is the kernel's own field: parsed for every
+      // job, whether or not the caller supplied a state/context validator.
+      const transitions = parseJobTransitions(raw);
+      if (!transitions.ok) {
+        throw new Error(
+          `[adaptBullMQJob] corrupt job data for queue "${queueName}" job "${bullJob.id}": ${transitions.error}`,
+        );
+      }
       if (validateData) {
         const result = validateData(raw);
         if (!result.ok) {
@@ -208,12 +233,14 @@ export function adaptBullMQJob<S, C>(
             { cause: result.error },
           );
         }
-        return result.value as { state: S; context: C };
+        const validated = result.value as { state: S; context: C };
+        return { state: validated.state, context: validated.context, transitions: transitions.value };
       }
-      return raw as { state: S; context: C };
+      const envelope = raw as { state: S; context: C };
+      return { state: envelope.state, context: envelope.context, transitions: transitions.value };
     },
 
-    async updateData(d: { state: S; context: C }): Promise<void> {
+    async updateData(d: KernelCheckpoint<S, C>): Promise<void> {
       try {
         await bullJob.updateData(serializeValue(d) as { state: S; context: C });
       } catch (err) {

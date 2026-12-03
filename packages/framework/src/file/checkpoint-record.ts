@@ -12,14 +12,26 @@
 // structurally similar object.
 
 import { deepJsonEqual, serializeValue } from "../state-machine/serialize.js";
+import {
+  parseCheckpointTransitions,
+  TRANSITIONS_FIELD,
+  type TransitionOrdinal,
+} from "../state-machine/transition-ordinal.js";
+import type { KernelCheckpoint } from "../state-machine/types.js";
 import { safeDiagnosticRender } from "../types/safe-error.js";
 import { fileOperationError, fileThrownValueMessage } from "./boundary-error.js";
 import { assertLosslessEvent, losslessRoundTrip } from "./event-record.js";
 import { JOURNAL_SCHEMA_VERSION } from "./layout.js";
 
+/**
+ * What a checkpoint commit is minted from: the kernel's state and context,
+ * and the run's transition ordinal. An omitted `transitions` is the genesis
+ * ordinal; the committed bytes always carry the field.
+ */
 export interface FileCheckpointData<S, C> {
   readonly state: S;
   readonly context: C;
+  readonly transitions?: TransitionOrdinal;
 }
 
 /**
@@ -35,11 +47,11 @@ export interface FileCheckpointCommit<S, C> {
   readonly json: string;
   readonly [FILE_CHECKPOINT_COMMIT]: true;
   /** Compile-time-only invariant carried by the private module symbol. */
-  readonly [FILE_CHECKPOINT_DATA_TYPE]?: FileCheckpointData<S, C>;
+  readonly [FILE_CHECKPOINT_DATA_TYPE]?: KernelCheckpoint<S, C>;
 }
 
 const issuedCommits = new WeakSet<object>();
-const issuedCommitData = new WeakMap<object, FileCheckpointData<unknown, unknown>>();
+const issuedCommitData = new WeakMap<object, KernelCheckpoint<unknown, unknown>>();
 
 const checkpointDataKind = (data: unknown): string => {
   if (data === null) return "null";
@@ -49,7 +61,8 @@ const checkpointDataKind = (data: unknown): string => {
 
 const hasExactCheckpointDataKeys = (data: object): boolean => {
   const keys = Object.keys(data);
-  return keys.length === 2 && keys.includes("state") && keys.includes("context");
+  const optional = keys.includes(TRANSITIONS_FIELD) ? 1 : 0;
+  return keys.length === 2 + optional && keys.includes("state") && keys.includes("context");
 };
 
 // Module-instance-scoped by design: a commit minted under a DUPLICATED module
@@ -72,10 +85,10 @@ export const isFileCheckpointCommit = (
  */
 export const checkpointDataOf = <S, C>(
   commit: FileCheckpointCommit<S, C>,
-): FileCheckpointData<S, C> => {
+): KernelCheckpoint<S, C> => {
   const data = issuedCommitData.get(commit);
   if (data === undefined) throw new TypeError("checkpoint commit was not minted by this module instance");
-  return data as FileCheckpointData<S, C>;
+  return data as KernelCheckpoint<S, C>;
 };
 
 /**
@@ -109,11 +122,22 @@ const serializeFileCheckpointUnchecked = <S, C>(
   }
   if (!hasExactCheckpointDataKeys(data)) {
     throw new Error(
-      `serializeFileCheckpoint: data must contain exactly the own enumerable fields { state, context }, got ${safeDiagnosticRender(Object.keys(data))} (FR-009)`,
+      `serializeFileCheckpoint: data must contain exactly the own enumerable fields { state, context } and optionally transitions, got ${safeDiagnosticRender(Object.keys(data))} (FR-009)`,
     );
   }
+  // The ordinal is wire data from an untyped caller too: parse it, never
+  // trust the brand. Absent ⇒ genesis; the committed bytes always carry it.
+  const transitions = parseCheckpointTransitions(data);
+  if (!transitions.ok) {
+    throw new Error(`serializeFileCheckpoint: ${transitions.error} (FR-009)`);
+  }
+  const kernelData: KernelCheckpoint<S, C> = {
+    state: data.state,
+    context: data.context,
+    transitions: transitions.value,
+  };
 
-  const payload = { schemaVersion: JOURNAL_SCHEMA_VERSION, data };
+  const payload = { schemaVersion: JOURNAL_SCHEMA_VERSION, data: kernelData };
   try {
     // The shared FR-009 walk names this codec (not the event codec) and the
     // payload root (not "event") so a rejected checkpoint data value is
@@ -156,15 +180,21 @@ const serializeFileCheckpointUnchecked = <S, C>(
       }
     },
     (parsedValue) => {
-      const detached = (parsedValue as { readonly data: FileCheckpointData<S, C> }).data;
-      return deepJsonEqual(serializeValue(detached), serializeValue(data));
+      const detached = (parsedValue as { readonly data: KernelCheckpoint<S, C> }).data;
+      return deepJsonEqual(serializeValue(detached), serializeValue(kernelData));
     },
   );
 
   // `parsed` is the RESTORED round-trip value (Map/Set/Date tags decoded):
   // the detached snapshot is what the caller's own parseCheckpoint would
   // receive, so the commit's data and the persisted bytes can never diverge.
-  const detached = (parsed as { readonly data: FileCheckpointData<S, C> }).data;
+  // The ordinal is the one parsed above (the verdict proved the bytes agree).
+  const restored = (parsed as { readonly data: KernelCheckpoint<S, C> }).data;
+  const detached: KernelCheckpoint<S, C> = {
+    state: restored.state,
+    context: restored.context,
+    transitions: transitions.value,
+  };
 
   const commit = Object.freeze({
     json,
@@ -175,7 +205,7 @@ const serializeFileCheckpointUnchecked = <S, C>(
     [FILE_CHECKPOINT_COMMIT]: true as const,
   }) as FileCheckpointCommit<S, C>;
   issuedCommits.add(commit);
-  issuedCommitData.set(commit, detached as FileCheckpointData<unknown, unknown>);
+  issuedCommitData.set(commit, detached as KernelCheckpoint<unknown, unknown>);
   return commit;
 };
 

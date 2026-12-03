@@ -41,7 +41,8 @@ import { parseHostConfig } from "../domain/config.js";
 import { openDelegationWindow, parseCustodySeconds } from "../domain/delegated-custody.js";
 import { durationOfMs, epochMsOf } from "../domain/duration.js";
 import { redactSecret } from "../domain/redacted-secret.js";
-import { accessOf, boundAuthorityOf, checkAdmittedAuthority, planRunAuthority, routeRequirement } from "../domain/run-authority.js";
+import { boundAuthorityOf } from "../domain/bound-authority.js";
+import { accessOf, checkAdmittedAuthority, planRunAuthority, routeRequirement } from "../domain/run-authority.js";
 import { manifestAuthorityOf } from "../http/handlers/manifest.js";
 import type { LogPort } from "../ports.js";
 import {

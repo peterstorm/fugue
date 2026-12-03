@@ -68,7 +68,8 @@ import { openDelegationWindow, parseCustodySeconds } from "../domain/delegated-c
 import { durationOfSeconds, epochMsOf } from "../domain/duration.js";
 import { issuerFor } from "../domain/entra-user-token.js";
 import { redactSecret } from "../domain/redacted-secret.js";
-import { accessOf, admitDelegatedPresentation, boundAuthorityOf, planReauthorization, planRunAuthority } from "../domain/run-authority.js";
+import { boundAuthorityOf } from "../domain/bound-authority.js";
+import { accessOf, admitDelegatedPresentation, planReauthorization, planRunAuthority } from "../domain/run-authority.js";
 import type {
   AgentMapping,
   AuthorityLegs,

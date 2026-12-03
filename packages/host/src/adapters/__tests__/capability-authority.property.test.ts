@@ -32,7 +32,7 @@ import { custodyBindingOf, parseCustodySeconds, transitionCustody } from "../../
 import { epochMsOf } from "../../domain/duration.js";
 import { custodyKeyOf, establishmentOf, readCustody } from "../../domain/port/delegated-custody-store.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
-import { boundAuthorityOf } from "../../domain/run-authority.js";
+import { boundAuthorityOf } from "../../domain/bound-authority.js";
 import type { BoundAuthority, BrokeredRunAuthority, UserDelegatedAuthority } from "../../domain/run-authority-contract.js";
 import type { TenantId } from "../../domain/tenant-id.js";
 import type { LogPort } from "../../ports.js";

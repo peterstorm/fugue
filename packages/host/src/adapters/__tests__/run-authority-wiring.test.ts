@@ -34,7 +34,8 @@ import { durationOfMs, durationOfSeconds, epochMsOf } from "../../domain/duratio
 import { jwksUriFor } from "../../domain/entra-user-token.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
 import type { RegisteredDag } from "../../domain/registry.js";
-import { boundAuthorityOf, requirementsOf } from "../../domain/run-authority.js";
+import { boundAuthorityOf } from "../../domain/bound-authority.js";
+import { requirementsOf } from "../../domain/run-authority.js";
 import type {
   AdmittedRun,
   BoundAuthority,

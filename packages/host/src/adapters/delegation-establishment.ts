@@ -45,9 +45,9 @@ import {
   renewedAuthority,
   transitionCustody,
 } from "../domain/delegated-custody.js";
+import { boundAuthorityOf } from "../domain/bound-authority.js";
 import type {
   AdmittedCapability,
-  BoundAuthority,
   DelegatingAccess,
   RedactedSecret,
   UserDelegatedAuthority,
@@ -152,10 +152,10 @@ export const establishDelegation: EstablishDelegationFn = async (deps, admitted,
   if (!refresh.ok) return refresh;
   const t = deps.now();
   const { maxSec } = deps.leg.delegation;
-  const bound = {
+  const bound = boundAuthorityOf<UserDelegatedAuthority>({
     runId: admitted.runId,
     authority: { kind: "user-delegated", agentClientId, initiator, access, delegation: openDelegationWindow(t, window, maxSec) },
-  } as BoundAuthority<UserDelegatedAuthority>;
+  });
   const sealed = await deps.cipher.seal(custodyBindingOf(bound), refresh.value);
   const held = transitionCustody({ kind: "absent" }, { kind: "establish", sealed, nowMs: t, cap: maxSec });
   if (!held.ok) return err(establishFaultOf(held.error));

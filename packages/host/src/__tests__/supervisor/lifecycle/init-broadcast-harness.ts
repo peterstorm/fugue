@@ -16,7 +16,7 @@ import { createBunInitProcessAdapter } from "../../../supervisor/lifecycle/bun-i
 const adapter = createBunInitProcessAdapter({ supervisorEntry: "/dev/null/unused" });
 
 // Fake "workers" that TRAP SIGTERM and exit 0 (graceful drain) — like real
-// createHost workers (host.ts registerSignalHandlers). `wait` makes SIGTERM
+// createHost workers (worker-main.ts registerSignalHandlers). `wait` makes SIGTERM
 // interrupt immediately so the trap runs without delay.
 const workers = [1, 2, 3].map(() =>
   Bun.spawn(["bash", "-c", "trap 'exit 0' TERM; sleep 30 & wait"], {

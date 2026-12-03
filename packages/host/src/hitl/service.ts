@@ -81,7 +81,8 @@ import type {
   EpochMs,
   RunAuthorityIdentity,
 } from "../domain/run-authority-contract.js";
-import { boundAuthorityOf, delegatedBoundOf } from "../domain/run-authority.js";
+import { boundAuthorityOf } from "../domain/bound-authority.js";
+import { delegatedBoundOf } from "../domain/run-authority.js";
 import { epochMsOf } from "../domain/duration.js";
 import type { LogPort } from "../ports.js";
 import type {

@@ -45,7 +45,8 @@ import type {
   EstablishmentRefusal,
   RunAuthority,
 } from "../domain/run-authority-contract.js";
-import { bindAdmission, boundAuthorityOf, checkAdmittedAuthority, type Unbranded } from "../domain/run-authority.js";
+import { boundAuthorityOf } from "../domain/bound-authority.js";
+import { bindAdmission, checkAdmittedAuthority, type Unbranded } from "../domain/run-authority.js";
 
 /**
  * IN-18: the module's one brand cast. Its argument is checked arm by arm, so an

@@ -125,7 +125,9 @@ export type RunCreationOutcome =
 /**
  * Durable persistence for runs. `checkpoint` is updated on every state-machine
  * transition (via the run-store-backed `JobLike`), so a worker crash resumes
- * from the last persisted state.
+ * from the last persisted state. The checkpoint is the serialized kernel
+ * checkpoint (`state`, `context` and the `transitions` ordinal); the store
+ * keeps it as opaque bytes, and the run-store job parses it back.
  */
 export interface RunStorePort {
   /**

@@ -29,9 +29,9 @@ import type { HostError } from "./host-error.js";
 import type { TenantId } from "./tenant.js";
 import { LlmBudgetDeclarationSchema } from "./llm-budget.js";
 import { parseEntraClientId, parseEntraTenantId } from "./entra-guid.js";
-import { parseCapabilityName, type AssignedScopes } from "./capability-catalog.js";
+import { parseCapabilityName, type AssignedScopes, type CapabilityName } from "./capability-catalog.js";
 import { parseCustodyKeyring } from "./custody-keyring.js";
-import type { AgentClientId } from "./auth.js";
+import { parseAgentClientId, type AgentClientId } from "./auth.js";
 import type {
   DelegatedScope,
   EntraClientId,
@@ -157,24 +157,64 @@ const parseEvery = <K, T>(
 // Identity topology keys (AD-3, D4): parsed here, gated by planAuthorityLegs
 // ---------------------------------------------------------------------------
 
+/** The env maps keyed by agent client id. */
+type AgentClientKeyedField = "AGENT_CLIENT_SCOPES" | "ENTRA_AGENT_IDENTITIES";
+
 /**
- * An AGENT_CLIENT_SCOPES or ENTRA_AGENT_IDENTITIES key as the agent client id
- * it names: each key schema has already refused an empty one, the one
- * invariant an `AGENT_CLIENT_MAP` value (an agent's client id) carries. The
- * brand keeps a DAG id from standing in for it.
+ * Why an agent-client-keyed map did not parse: every key `parseAgentClientId`
+ * refused, and every key whose value was refused with why, each in entry order.
+ * At least one of the two is non-empty.
  */
-const agentClientIdOfKey = (key: string): AgentClientId => key as AgentClientId;
+type AgentClientKeyedRefusal<E> = Readonly<{
+  keys: readonly string[];
+  values: readonly (readonly [key: string, error: E])[];
+}>;
+
+/**
+ * Parse an agent-client-keyed map: each key through the brand's one parser
+ * (`parseAgentClientId`), each value through `parseValue`. Every entry parsed,
+ * in entry order, or every refusal, so a refused key is named and never dropped.
+ */
+const parseAgentClientKeyed = <V, T, E>(
+  record: Readonly<Record<string, V>>,
+  parseValue: (value: V) => Result<T, E>,
+): Result<readonly (readonly [AgentClientId, T])[], AgentClientKeyedRefusal<E>> => {
+  const parsed: (readonly [AgentClientId, T])[] = [];
+  const keys: string[] = [];
+  const values: (readonly [string, E])[] = [];
+  for (const [key, raw] of Object.entries(record)) {
+    const agent = parseAgentClientId(key);
+    const value = parseValue(raw);
+    if (!agent.ok) keys.push(key);
+    if (!value.ok) values.push([key, value.error]);
+    if (agent.ok && value.ok) parsed.push([agent.value, value.value]);
+  }
+  return keys.length === 0 && values.length === 0 ? ok(parsed) : err({ keys, values });
+};
+
+/** The diagnostic naming every key `parseAgentClientId` refused, quoted (an empty key reads `""`); none when every key parsed. */
+const refusedAgentClientKeys = (field: AgentClientKeyedField, keys: readonly string[]): readonly string[] =>
+  keys.length === 0 ? [] : [`${field} must key each entry by an agent client id (not: ${keys.map((key) => JSON.stringify(key)).join(", ")})`];
 
 /** Agent client id → its Entra identity (application) id, every id a GUID. */
 const parseAgentIdentities = (
   identities: Readonly<Record<string, string>>,
 ): Result<Readonly<Record<AgentClientId, EntraClientId>>, string> => {
-  const parsed = parseEvery(
-    Object.entries(identities).map(([agent, id]) => [agentClientIdOfKey(agent), parseEntraClientId(id)] as const),
-  );
-  return parsed.ok
-    ? ok(Object.freeze(Object.fromEntries(parsed.value)))
-    : err(`ENTRA_AGENT_IDENTITIES must map each agent client to an Entra GUID (not one for: ${parsed.error.join(", ")})`);
+  const parsed = parseAgentClientKeyed(identities, parseEntraClientId);
+  if (parsed.ok) return ok(Object.freeze(Object.fromEntries(parsed.value)));
+  const { keys, values } = parsed.error;
+  const notGuids = values.length === 0
+    ? []
+    : [`ENTRA_AGENT_IDENTITIES must map each agent client to an Entra GUID (not one for: ${values.map(([key]) => key).join(", ")})`];
+  return err([...refusedAgentClientKeys("ENTRA_AGENT_IDENTITIES", keys), ...notGuids].join("; "));
+};
+
+/** One client's assigned scope names, each through the catalog's one name parser: its distinct names in first-listed order, or every malformed one as given. */
+const parseAssignedNames = (scopes: readonly string[]): Result<readonly CapabilityName[], NonEmptyArray<string>> => {
+  const names = scopes.map(parseCapabilityName);
+  const [first, ...rest] = names.flatMap((name) => (name.ok ? [] : [name.error.raw]));
+  // A name the policy repeats is held once, in first-listed order.
+  return first === undefined ? ok([...new Set(names.flatMap((name) => (name.ok ? [name.value] : [])))]) : err([first, ...rest]);
 };
 
 /** DELEGATED_CLIENT_APPS: comma-separated Entra GUIDs, at least one, no empty entry. */
@@ -348,9 +388,10 @@ const HostConfigFieldsSchema = z.object({
    * fails closed — so brokering grants nothing until configured.
    *
    * Parsed here so a malformed policy fails at boot, never at runtime: each
-   * key must be a non-empty client id (as every `AGENT_CLIENT_MAP` value is)
-   * and is held as an `AgentClientId`, and each name goes through the
-   * catalog's one name parser (`parseCapabilityName`). The value is
+   * key goes through the brand's one parser (`parseAgentClientId`, which
+   * refuses an empty client id, as `AGENT_CLIENT_MAP` does) and each name
+   * through the catalog's one name parser (`parseCapabilityName`); a refused
+   * key and a malformed name are each an issue naming it. The value is
    * `AssignedScopes` (`Record<AgentClientId, CapabilityName[]>`), each client's
    * distinct names as that parser minted them (a repeated name held once, in
    * first-listed order); absent → `{}`.
@@ -362,28 +403,27 @@ const HostConfigFieldsSchema = z.object({
    * placeholder identity is gone.
    */
   AGENT_CLIENT_SCOPES: jsonObjectEnv(
-    z.record(z.string().min(1), z.array(z.string())),
+    z.record(z.string(), z.array(z.string())),
     "AGENT_CLIENT_SCOPES must be valid JSON",
-    "AGENT_CLIENT_SCOPES must be a JSON object of non-empty agent client id → string[]",
+    "AGENT_CLIENT_SCOPES must be a JSON object of agent client id → string[]",
   ).transform((scopesByClient, ctx): AssignedScopes => {
     // Config owns each scope NAME's shape only: a malformed name refuses boot
     // here. Whether a well-formed name is DEFINED is the boot catalog's answer
     // (the data catalog may define scopes the code catalog lacks), so the
     // run-authority wiring names every assignment the loaded catalog lacks
     // (`uncataloguedAssignmentsOf`, `capability-catalog.ts`) in one boot warning.
-    const parsed = Object.entries(scopesByClient).map(([clientId, scopes]) => [agentClientIdOfKey(clientId), scopes.map(parseCapabilityName)] as const);
-    const malformed = parsed.flatMap(([clientId, names]) =>
-      names.flatMap((name) => (name.ok ? [] : [`${clientId} → ${JSON.stringify(name.error.raw)}`])),
-    );
-    if (malformed.length > 0) {
-      ctx.addIssue({
-        code: "custom",
-        message: `AGENT_CLIENT_SCOPES contains malformed scope name(s): ${malformed.join(", ")} (expected "<provider>:<operation>", e.g. "msgraph:mail.send")`,
-      });
-      return z.NEVER;
-    }
-    // Each client's assigned SET: a name the policy repeats is held once, in first-listed order.
-    return Object.fromEntries(parsed.map(([clientId, names]) => [clientId, [...new Set(names.flatMap((name) => (name.ok ? [name.value] : [])))]]));
+    const parsed = parseAgentClientKeyed(scopesByClient, parseAssignedNames);
+    if (parsed.ok) return Object.fromEntries(parsed.value);
+    const { keys, values } = parsed.error;
+    const malformed = values.flatMap(([clientId, names]) => names.map((name) => `${clientId} → ${JSON.stringify(name)}`));
+    const issues = [
+      ...refusedAgentClientKeys("AGENT_CLIENT_SCOPES", keys),
+      ...(malformed.length === 0
+        ? []
+        : [`AGENT_CLIENT_SCOPES contains malformed scope name(s): ${malformed.join(", ")} (expected "<provider>:<operation>", e.g. "msgraph:mail.send")`]),
+    ];
+    for (const message of issues) ctx.addIssue({ code: "custom", message });
+    return z.NEVER;
   }),
   /**
    * The DAG-id → REAL Keycloak agent-type client-id map (FR-040 (keycloak-entra-wiring), ADR-0056
@@ -428,10 +468,11 @@ const HostConfigFieldsSchema = z.object({
   /**
    * Agent client id → its Entra identity (application) id, as a JSON object of
    * GUIDs; an Entra leg presence key. Unset stays `undefined` (presence
-   * matters); set, it must be a JSON object of non-empty keys to GUIDs.
+   * matters); set, it must be a JSON object of agent client ids (each through
+   * `parseAgentClientId`) to GUIDs, every refused key or id named.
    */
   ENTRA_AGENT_IDENTITIES: presentJsonEnv(
-    z.record(z.string().min(1), z.string()),
+    z.record(z.string(), z.string()),
     "ENTRA_AGENT_IDENTITIES must be valid JSON",
     "ENTRA_AGENT_IDENTITIES must be a JSON object of agentClientId → Entra application id",
     parseAgentIdentities,

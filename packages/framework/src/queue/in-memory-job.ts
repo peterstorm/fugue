@@ -1,7 +1,8 @@
 // createInMemoryJob — in-memory JobLike for tests and non-durable callers
 // Provides event-journal append and in-memory recorded-event storage
 
-import type { JobLike, RecordedEvent } from "../state-machine/types.js";
+import type { JobLike, KernelCheckpoint, RecordedEvent } from "../state-machine/types.js";
+import { GENESIS_TRANSITIONS, type TransitionOrdinal } from "../state-machine/transition-ordinal.js";
 
 export interface InMemoryJob<S, C> extends JobLike<S, unknown, C> {
   /**
@@ -21,14 +22,30 @@ export interface InMemoryJobOptions {
 }
 
 /**
+ * The seed of an in-memory job: a fresh run's `{ state, context }`, which
+ * starts at the genesis transition ordinal, or a whole checkpoint.
+ */
+export type InMemoryJobSeed<S, C> = {
+  readonly state: S;
+  readonly context: C;
+  readonly transitions?: TransitionOrdinal;
+};
+
+/**
  * Constructs an in-memory JobLike backed by a simple array event log and
- * mutable snapshot. Suitable for tests and one-shot (non-durable) runs.
+ * mutable snapshot. Suitable for tests and one-shot (non-durable) runs. The
+ * snapshot keeps the transition ordinal, so successive run calls over the
+ * same job continue from it exactly as a durable adapter's resumed slices do.
  */
 export const createInMemoryJob = <S, C>(
-  initial: { state: S; context: C },
+  initial: InMemoryJobSeed<S, C>,
   opts: InMemoryJobOptions = {},
 ): InMemoryJob<S, C> => {
-  let snapshot = { ...initial };
+  let snapshot: KernelCheckpoint<S, C> = {
+    state: initial.state,
+    context: initial.context,
+    transitions: initial.transitions ?? GENESIS_TRANSITIONS,
+  };
   const eventLog: RecordedEvent<unknown>[] = [];
   let currentProgress = 0;
   const now = opts.now ?? Date.now;
@@ -38,12 +55,12 @@ export const createInMemoryJob = <S, C>(
   const seenDedupKeys = new Set<string>();
 
   return {
-    get data() {
+    get data(): KernelCheckpoint<S, C> {
       return { ...snapshot };
     },
 
-    async updateData(d: { state: S; context: C }): Promise<void> {
-      snapshot = { ...d };
+    async updateData(d: KernelCheckpoint<S, C>): Promise<void> {
+      snapshot = { state: d.state, context: d.context, transitions: d.transitions };
     },
 
     async updateProgress(pct: number): Promise<void> {

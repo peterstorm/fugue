@@ -2,7 +2,12 @@
 // MUST NOT import bullmq, ioredis, or queue-bullmq/** (enforced by check-imports.ts)
 
 import type { JobLike, RecordedEvent } from "../state-machine/types.js";
-import { createInMemoryJob, type InMemoryJob, type InMemoryJobOptions } from "./in-memory-job.js";
+import {
+  createInMemoryJob,
+  type InMemoryJob,
+  type InMemoryJobOptions,
+  type InMemoryJobSeed,
+} from "./in-memory-job.js";
 import { fwLogger, logFrameworkWithoutThrowing } from "../logger.js";
 import type {
   QueueBackend,
@@ -50,7 +55,7 @@ type ExhaustedHandler = (
  * import from `state-machine/`.
  */
 export function adaptInMemoryJob<S, C>(
-  initial: { state: S; context: C },
+  initial: InMemoryJobSeed<S, C>,
   opts?: InMemoryJobOptions,
 ): JobLike<S, unknown, C> & { readonly events: readonly RecordedEvent<unknown>[] } {
   return createInMemoryJob(initial, opts);
@@ -183,7 +188,9 @@ const createJobTable = () => {
       const key = jobKey(name, entry.id);
       const existing = jobsByKey.get(key);
       if (existing !== undefined) return existing;
-      const created = createInMemoryJob(entry.data);
+      // An enqueue is a fresh run: its job starts at the genesis transition
+      // ordinal whatever else the enqueued envelope carries.
+      const created = createInMemoryJob({ state: entry.data.state, context: entry.data.context });
       jobsByKey.set(key, created);
       return created;
     },

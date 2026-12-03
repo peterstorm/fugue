@@ -138,6 +138,21 @@ describe("HostConfig — the Entra identity keys parse without pairing: leg pres
   ])("ENTRA_AGENT_IDENTITIES as %s is refused naming the key", (_case, raw) => {
     refusedNaming({ ENTRA_AGENT_IDENTITIES: raw }, "ENTRA_AGENT_IDENTITIES");
   });
+
+  it("an agent client id parseAgentClientId refuses (the empty key) is refused naming that key", () => {
+    const message = refusedNaming({ ENTRA_AGENT_IDENTITIES: JSON.stringify({ "": MAIL_ENTRA }) }, "ENTRA_AGENT_IDENTITIES");
+    expect(message).toBe('ENTRA_AGENT_IDENTITIES: ENTRA_AGENT_IDENTITIES must key each entry by an agent client id (not: "")');
+  });
+
+  it("a refused agent client id and a non-GUID identity are both named, neither dropped", () => {
+    const message = refusedNaming(
+      { ENTRA_AGENT_IDENTITIES: JSON.stringify({ "": MAIL_ENTRA, "fugue-agent-mail": "not-a-guid" }) },
+      "ENTRA_AGENT_IDENTITIES",
+    );
+    expect(message).toBe(
+      'ENTRA_AGENT_IDENTITIES: ENTRA_AGENT_IDENTITIES must key each entry by an agent client id (not: ""); ENTRA_AGENT_IDENTITIES must map each agent client to an Entra GUID (not one for: fugue-agent-mail)',
+    );
+  });
 });
 
 describe("HostConfig — DELEGATED_CUSTODY_KEYS keyring shape (every key 32 bytes, active among them)", () => {

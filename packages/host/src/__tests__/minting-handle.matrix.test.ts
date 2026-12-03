@@ -79,7 +79,8 @@ import type { EstablishmentFault } from "../domain/capability-authority-contract
 import { parseCapabilityCatalog } from "../domain/capability-catalog.js";
 import { openDelegationWindow } from "../domain/delegated-custody.js";
 import { durationOfSeconds, epochMsOf } from "../domain/duration.js";
-import { boundAuthorityOf, originOf, unbrokeredAccessOf } from "../domain/run-authority.js";
+import { boundAuthorityOf } from "../domain/bound-authority.js";
+import { originOf, unbrokeredAccessOf } from "../domain/run-authority.js";
 import type {
   AuthorizedRun,
   BoundAuthority,

@@ -10,6 +10,8 @@ import { describe, it, expect, mock } from "bun:test";
 import { z } from "zod";
 import { runDagStateful, runDagStatefulOutcome } from "../dag-runtime/run-dag-stateful.js";
 import { createInMemoryJob } from "../queue/in-memory-job.js";
+import type { KernelCheckpoint } from "../state-machine/types.js";
+import { GENESIS_TRANSITIONS, type TransitionOrdinal } from "../state-machine/transition-ordinal.js";
 import { compileDagToMachine } from "../dag-runtime/machine.js";
 import { defineDag } from "../executor/define-dag.js";
 import type { DagDef, EdgeDefRawInput } from "../types/dag.js";
@@ -959,15 +961,16 @@ describe("runDagStateful — durable job checkpointing", () => {
 
     // Snoop on every updateData write to the inner store.
     const snapshots: Array<{ state: unknown; context: Record<string, unknown> }> = [];
-    let snapshot: { state: unknown; context: unknown } = {
+    let snapshot: { state: unknown; context: unknown; transitions: TransitionOrdinal } = {
       state: { kind: "pending" } as const,
       context: {} as unknown,
+      transitions: GENESIS_TRANSITIONS,
     };
     const innerJob = {
       get data() {
-        return snapshot as { state: import("../dag-runtime/types.js").DagPhase; context: import("../dag-runtime/types.js").DagMachineContext };
+        return snapshot as KernelCheckpoint<import("../dag-runtime/types.js").DagPhase, import("../dag-runtime/types.js").DagMachineContext>;
       },
-      async updateData(d: { state: import("../dag-runtime/types.js").DagPhase; context: import("../dag-runtime/types.js").DagMachineContext }) {
+      async updateData(d: KernelCheckpoint<import("../dag-runtime/types.js").DagPhase, import("../dag-runtime/types.js").DagMachineContext>) {
         snapshots.push({ state: d.state, context: d.context as unknown as Record<string, unknown> });
         snapshot = d;
       },
@@ -978,7 +981,7 @@ describe("runDagStateful — durable job checkpointing", () => {
     // Seed the inner with the proper initial context BEFORE running.
     const compiled = compileDagToMachine(dag, null);
     if (!compiled.ok) throw new Error("compile failed in test setup");
-    snapshot = { state: compiled.value.initialState, context: compiled.value.initialContext };
+    snapshot = { state: compiled.value.initialState, context: compiled.value.initialContext, transitions: GENESIS_TRANSITIONS };
 
     const result = await runDagStateful(dag, null, makeCtx(), { jobLike: innerJob });
     expect(result.ok).toBe(true);

@@ -24,10 +24,19 @@ export type { FrameworkLogger } from "./logger.js";
 // ---------------------------------------------------------------------------
 // State-machine kernel — public surface only
 // ---------------------------------------------------------------------------
-export type { Machine, Executor, JobLike, RecordedEvent, KernelRunOpts, TraceEvent } from "./state-machine/types.js";
+export type { Machine, Executor, JobLike, KernelCheckpoint, RecordedEvent, KernelRunOpts, TraceEvent } from "./state-machine/types.js";
 export { runStateMachine } from "./state-machine/runner.js";
+// The durable transition ordinal every checkpoint carries: custom JobLike
+// backends parse it back with `parseCheckpointTransitions` (absent = genesis).
+export {
+  GENESIS_TRANSITIONS,
+  parseCheckpointTransitions,
+  parseTransitionOrdinal,
+  transitionDedupPreimage,
+} from "./state-machine/transition-ordinal.js";
+export type { TransitionOrdinal } from "./state-machine/transition-ordinal.js";
 export { createInMemoryJob } from "./queue/in-memory-job.js";
-export type { InMemoryJob, InMemoryJobOptions } from "./queue/in-memory-job.js";
+export type { InMemoryJob, InMemoryJobOptions, InMemoryJobSeed } from "./queue/in-memory-job.js";
 export { replayEvents, replayEventsUntil, replayEventSlice } from "./state-machine/replay.js";
 // `toJson` / `fromJson` remain public — they're the documented serialization
 // helpers for callers building custom JobLike backends. The lower-level

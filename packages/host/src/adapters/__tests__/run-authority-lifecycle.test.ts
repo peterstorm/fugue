@@ -41,7 +41,8 @@ import { openDelegationWindow, parseCustodySeconds, renewedAuthority } from "../
 import { addDuration, durationOfMs, epochMsOf } from "../../domain/duration.js";
 import { httpStatusFor, type HostError } from "../../domain/host-error.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
-import { accessOf, boundAuthorityOf, originOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
+import { boundAuthorityOf } from "../../domain/bound-authority.js";
+import { accessOf, originOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
 import type {
   AdmittedRun,
   AuthorityMode,

@@ -52,6 +52,7 @@ import { match } from "ts-pattern";
 import { z } from "zod";
 import { agentClientIdForDag, parseAgentClientId, type AgentClientId, type AgentClientMap } from "./auth.js";
 import { delegatedAudienceFor, delegationOf } from "./authority-legs.js";
+import { boundAuthorityOf } from "./bound-authority.js";
 import {
   admittedCapabilityOf,
   authorityOf,
@@ -452,12 +453,6 @@ export const admitRunStart = async (
 export type AdmissionBinding =
   | { readonly kind: "bound"; readonly bound: BoundAuthority<Exclude<RunAuthority, { readonly kind: "user-delegated" }>> }
   | { readonly kind: "pending"; readonly admitted: AdmittedRun<PendingPlan> };
-
-/** IN-6: the record's authority, bound to the record's own run id where it is used. */
-export const boundAuthorityOf = <A extends RunAuthority>(record: {
-  readonly runId: RunId;
-  readonly authority: A;
-}): BoundAuthority<A> => ({ runId: record.runId, authority: record.authority }) as BoundAuthority<A>;
 
 /** The lifecycle's one split of an admitted run. */
 export const bindAdmission = (admitted: AdmittedRun): AdmissionBinding => {
