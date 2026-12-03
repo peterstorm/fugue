@@ -10,7 +10,8 @@
  *     revoked marker), keeps runs apart, and refuses under one second from
  *     the binding expiry
  *   - revoke guards on the CustodyVersion bytes read: it never creates, nor
- *     overwrites a record replaced or expired after its read; with under one
+ *     overwrites a record replaced (under the same binding or another) or
+ *     expired after its read; with under one
  *     whole millisecond to the binding expiry, or a non-finite one, there is
  *     nothing current to revoke
  *   - delete is idempotent, releases a revoked marker too, and only its own run
@@ -325,6 +326,22 @@ const CONTRACT_CASES: readonly ContractCase[] = [
       expect(await world.store.revoke(read, world.now())).toEqual(ok("not-current"));
       expect((await world.atRest()).size).toBe(0);
       expect(await world.store.get(binding)).toEqual(ok({ kind: "absent" }));
+    },
+  },
+  {
+    name: "revoke guards on the bytes, not the binding: a record replaced after its read under the SAME binding, with new ciphertext, stays held",
+    run: async (world) => {
+      const { binding } = await established(world, "resealed-after-read");
+      const stale = await heldReadIn(world, binding);
+      await world.store.delete(binding.runId);
+      const resealed = await sealedHeld(binding, world.now());
+      expect(await world.store.put(resealed, world.now())).toEqual(ok(undefined));
+      // Only the stored bytes tell the two apart: a guard on the binding's fields would see the stale read as current.
+      expect(encodeCustody(resealed)).not.toBe(stale.version.raw);
+
+      expect(await world.store.revoke(stale, world.now())).toEqual(ok("not-current"));
+      expect([...(await world.atRest()).values()]).toEqual([encodeCustody(resealed)]);
+      expect(await heldReadIn(world, binding)).toMatchObject({ version: { raw: encodeCustody(resealed) }, binding });
     },
   },
   {

@@ -12,12 +12,12 @@ import type {
   QueueBackend,
   QueueHandle,
   WorkerHandle,
-  EnqueueOpts,
   QueueOpts,
   WorkerOpts,
   EventLogOpts,
 } from "../queue/types.js";
-import { adaptBullMQJob, enqueuedJobData } from "./job.js";
+import { adaptBullMQJob } from "./job.js";
+import { queueHandleOver } from "./queue-handle.js";
 import { fwLogger } from "../logger.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 
@@ -139,45 +139,10 @@ const openQueue = (state: BullBackendState, name: string, opts: QueueOpts | unde
   return queue;
 };
 
-const queueHandleFor = <S, C>(queue: AnyQueue, name: string): QueueHandle<S, C> => ({
-  async enqueue(id: string, data: { state: S; context: C }, opts?: EnqueueOpts): Promise<void> {
-    try {
-      // An enqueue is a fresh run at the genesis ordinal (enqueuedJobData).
-      await queue.add(id, enqueuedJobData(data), {
-        priority: opts?.priority,
-        delay: opts?.delayMs,
-        attempts: opts?.attempts,
-        jobId: opts?.jobId,
-        // Dedup: BullMQ rejects a duplicate jobId only while the original
-        // is still in waiting/delayed/active state. Once the original
-        // completes/fails and is removed (per BullMQ retention), a
-        // re-enqueue with the same jobId is accepted as a fresh job.
-      });
-    } catch (err) {
-      throw new Error(
-        `[BullMQ] enqueue failed for queue "${name}" job "${id}": ${err instanceof Error ? err.message : String(err)}`,
-        { cause: err },
-      );
-    }
-  },
-
-  async drain(): Promise<void> {
-    await queue.drain();
-  },
-
-  async close(): Promise<void> {
-    await queue.close();
-  },
-});
-
-/**
- * Test seam: the queue handle over a caller-supplied BullMQ queue, so the
- * enqueue contract (a fresh run is written as `{ state, context }` only, so it
- * starts at the genesis ordinal) is pinned without Redis.
- */
+/** A producer's handle over a new queue the backend tracks for `close()`; the handle itself is `queueHandleOver`. */
 const createQueueOn = <S, C>(state: BullBackendState, name: string, opts?: QueueOpts): QueueHandle<S, C> => {
   assertPositiveInteger("defaultAttempts", opts?.defaultAttempts);
-  return queueHandleFor<S, C>(openQueue(state, name, opts), name);
+  return queueHandleOver<S, C>(openQueue(state, name, opts), name);
 };
 
 // Single `worker.on("failed")` listener with internal dispatch.

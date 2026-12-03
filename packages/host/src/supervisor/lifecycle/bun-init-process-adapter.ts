@@ -47,6 +47,7 @@ import { cleanEnvRecord } from "./spawn-port.js";
 import { dlopen, FFIType, ptr } from "bun:ffi";
 import { readdirSync } from "node:fs";
 import { match } from "ts-pattern";
+import { logWithoutThrowing } from "../../hitl/diagnostic-logging.js";
 import type { LogPort } from "../../ports.js";
 import type { InitProcessPort } from "./thin-init.js";
 import {
@@ -361,7 +362,11 @@ export const createOwnedChildExits = (): OwnedChildExits => {
   };
 };
 
-/** Observability for a supervisor exit the OWNER did not collect; the owner's own exit is logged by the loop. */
+/**
+ * Observability for a supervisor exit the OWNER did not collect; the owner's own
+ * exit is logged by the loop. Never throws: the settle it reports on must not
+ * reject (see `settleSupervisorExit`).
+ */
 const reportSupervisorExit = (exit: SupervisorExit, pid: number | undefined, released: OwnedChildRelease, logger?: LogPort): void =>
   match(exit)
     .with({ kind: "collected-by-owner" }, () => undefined)
@@ -369,10 +374,10 @@ const reportSupervisorExit = (exit: SupervisorExit, pid: number | undefined, rel
       const recovered = { pid, exitCode: supervisorExitCode(exit), termination };
       return match(ownerWait)
         .with({ kind: "already-reaped" }, () =>
-          logger?.info?.("[thin-init] supervisor exit collected by the PID-1 reaper; status recovered from its reap record", recovered),
+          logWithoutThrowing(logger, "info", "[thin-init] supervisor exit collected by the PID-1 reaper; status recovered from its reap record", recovered),
         )
         .with({ kind: "wait-failed" }, ({ diagnostic }) =>
-          logger?.error?.("[thin-init] supervisor wait failed (not ECHILD); the PID-1 reaper's recorded status stands", {
+          logWithoutThrowing(logger, "error", "[thin-init] supervisor wait failed (not ECHILD); the PID-1 reaper's recorded status stands", {
             ...recovered,
             waitError: diagnostic,
           }),
@@ -380,7 +385,7 @@ const reportSupervisorExit = (exit: SupervisorExit, pid: number | undefined, rel
         .exhaustive();
     })
     .with({ kind: "unaccounted" }, ({ cause }) =>
-      logger?.error?.("[thin-init] supervisor exit status unaccounted; counting it as an abnormal exit", { pid, cause, claim: released.kind }),
+      logWithoutThrowing(logger, "error", "[thin-init] supervisor exit status unaccounted; counting it as an abnormal exit", { pid, cause, claim: released.kind }),
     )
     .exhaustive();
 
@@ -531,27 +536,15 @@ export const createBunInitProcessAdapter = (
         // PID-namespace teardown SIGKILLs anything still running).
         return { exited: new Promise<number | null>(() => {}) };
       }
+      let proc: SpawnedSupervisorProcess;
       try {
         // No custom process group: workers inherit PID 1's group and re-parent to
         // PID 1 (this process) on supervisor exit — they are NOT killed (AD-2).
-        const proc = spawn(["bun", "run", cfg.supervisorEntry], {
+        proc = spawn(["bun", "run", cfg.supervisorEntry], {
           env: buildEnv(),
           stdout: "inherit",
           stderr: "inherit",
         });
-        const pid = typeof proc.pid === "number" ? proc.pid : undefined;
-        currentPid = pid;
-        // Claim BEFORE yielding to the event loop: the SIGCHLD-driven reaper only
-        // runs from a later task, so it can never collect this pid unclaimed.
-        const claim = pid === undefined ? undefined : ownedExits.claim(pid);
-        if (claim?.kind === "already-claimed") {
-          // Unreachable while each supervisor's wait settles before the next spawn;
-          // if it ever happens, the earlier owner keeps its record and this exit
-          // settles unowned (an ECHILD then counts as an abnormal exit).
-          logger?.error?.("[thin-init] supervisor pid still claimed by an earlier owner; its exit cannot be recovered from the reap record", { pid });
-        }
-        logger?.info?.("[thin-init] supervisor spawned", { pid });
-        return { exited: settleSupervisorExit(proc.exited, claim, ownedExits, logger) };
       } catch (e) {
         // A SYNCHRONOUS fork failure (EAGAIN/ENOMEM under memory pressure, EMFILE on
         // fd exhaustion, ENOENT if the entry vanished) is a supervisor NON-START, not
@@ -567,12 +560,30 @@ export const createBunInitProcessAdapter = (
         // pid. Logged at `error` (not swallowed): a non-start that burns restart budget
         // must be diagnosable.
         currentPid = undefined;
-        logger?.error?.("[thin-init] supervisor spawn failed; treating as a crash for the restart budget", {
+        logWithoutThrowing(logger, "error", "[thin-init] supervisor spawn failed; treating as a crash for the restart budget", {
           supervisorEntry: cfg.supervisorEntry,
           error: safeErrorMessage(e),
         });
         return { exited: Promise.resolve(ABNORMAL_SUPERVISOR_EXIT) };
       }
+      // The supervisor STARTED: from here nothing may throw. A throw between the
+      // claim and handing back `settleSupervisorExit` would strand the claim (a
+      // later supervisor reusing the pid is then refused, its exit unaccounted)
+      // and misread a running supervisor as a non-start; so the diagnostics
+      // below are subordinate and never throw.
+      const pid = typeof proc.pid === "number" ? proc.pid : undefined;
+      currentPid = pid;
+      // Claim BEFORE yielding to the event loop: the SIGCHLD-driven reaper only
+      // runs from a later task, so it can never collect this pid unclaimed.
+      const claim = pid === undefined ? undefined : ownedExits.claim(pid);
+      if (claim?.kind === "already-claimed") {
+        // Unreachable while each supervisor's wait settles before the next spawn;
+        // if it ever happens, the earlier owner keeps its record and this exit
+        // settles unowned (an ECHILD then counts as an abnormal exit).
+        logWithoutThrowing(logger, "error", "[thin-init] supervisor pid still claimed by an earlier owner; its exit cannot be recovered from the reap record", { pid });
+      }
+      logWithoutThrowing(logger, "info", "[thin-init] supervisor spawned", { pid });
+      return { exited: settleSupervisorExit(proc.exited, claim, ownedExits, logger) };
     },
 
     reapZombies,

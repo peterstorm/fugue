@@ -3,17 +3,19 @@
 // starts there, whatever stray `transitions` a caller's envelope carries. A
 // caller-supplied ordinal must never seed a new run's dedup keys.
 //
-// The BullMQ side is pinned twice: a pure unit test over the enqueue codec
-// (`enqueuedJobData`, which the queue handle writes) read back through the
-// worker's adapter (no Redis), and a Redis-gated end-to-end test through a
-// real worker (`REDIS_URL`).
+// The BullMQ side is pinned three times, two of them without Redis: the
+// enqueue codec (`enqueuedJobData`) read back through the worker's adapter;
+// the queue handle (`queueHandleOver`) over a plain fake queue, proving an
+// enqueue writes through that codec; and a Redis-gated end-to-end test
+// through a real worker (`REDIS_URL`).
 
 import { describe, it, expect } from "bun:test";
-import type { Job } from "bullmq";
+import type { Job, JobsOptions } from "bullmq";
 import type Redis from "ioredis";
 import { createInMemoryBackend } from "../queue/index.js";
 import { createBullMQBackend } from "../queue-bullmq/adapter.js";
 import { adaptBullMQJob, enqueuedJobData } from "../queue-bullmq/job.js";
+import { queueHandleOver, type BullQueuePort } from "../queue-bullmq/queue-handle.js";
 import type { JobLike } from "../state-machine/types.js";
 import { GENESIS_TRANSITIONS } from "../state-machine/transition-ordinal.js";
 
@@ -23,6 +25,22 @@ type C = { readonly n: number };
 /** An envelope from an untyped caller that smuggles an ordinal into an enqueue. */
 const strayEnvelope = (): { state: S; context: C } =>
   ({ state: { kind: "pending" }, context: { n: 1 }, transitions: 5 }) as unknown as { state: S; context: C };
+
+type AddedJob = { readonly id: string; readonly data: unknown; readonly opts: JobsOptions };
+
+/** A plain fake BullMQ queue: records every add, or refuses each with `refusal`. */
+const recordingQueue = (refusal?: Error): BullQueuePort & { readonly added: readonly AddedJob[] } => {
+  const added: AddedJob[] = [];
+  return {
+    added,
+    add: async (id, data, opts) => {
+      if (refusal !== undefined) throw refusal;
+      added.push({ id, data, opts });
+    },
+    drain: async () => {},
+    close: async () => {},
+  };
+};
 
 const waitFor = async (predicate: () => boolean, timeoutMs = 5000): Promise<void> => {
   const deadline = Date.now() + timeoutMs;
@@ -57,6 +75,34 @@ describe("BullMQ enqueue codec — enqueue starts a fresh run at genesis (no Red
     const bullJob = { id: "j1", data: written } as unknown as Job<{ state: S; context: C }>;
     const job = adaptBullMQJob<S, C>(bullJob, {} as unknown as Redis, "genesis-q");
     expect(job.data).toEqual({ state: { kind: "pending" }, context: { n: 1 }, transitions: GENESIS_TRANSITIONS });
+  });
+
+  it("the queue handle writes what an enqueue hands it through the codec: genesis ordinal, stray one dropped, options mapped", async () => {
+    const queue = recordingQueue();
+    await queueHandleOver<S, C>(queue, "genesis-q").enqueue("j1", strayEnvelope(), {
+      priority: 2,
+      delayMs: 50,
+      attempts: 3,
+      jobId: "dedup-j1",
+    });
+
+    expect(queue.added).toEqual([
+      {
+        id: "j1",
+        data: { state: { kind: "pending" }, context: { n: 1 }, transitions: GENESIS_TRANSITIONS },
+        opts: { priority: 2, delay: 50, attempts: 3, jobId: "dedup-j1" },
+      },
+    ]);
+  });
+
+  it("the queue handle names the queue and job of a refused enqueue, keeping BullMQ's error as the cause", async () => {
+    const refusal = new Error("connection refused");
+    const queue = recordingQueue(refusal);
+
+    const enqueued = queueHandleOver<S, C>(queue, "genesis-q").enqueue("j1", strayEnvelope());
+
+    await expect(enqueued).rejects.toThrow('[BullMQ] enqueue failed for queue "genesis-q" job "j1": connection refused');
+    await enqueued.catch((error: unknown) => expect(error instanceof Error ? error.cause : undefined).toBe(refusal));
   });
 
   it("tags Map context for JSON, and the worker's adapter restores it at genesis", () => {

@@ -676,6 +676,38 @@ describe("createBunInitProcessAdapter (fork-failure resilience)", () => {
     expect(() => adapter.beginTermination("SIGTERM")).not.toThrow();
   });
 
+  test("a logger that throws on every call never turns a started supervisor into a non-start: its real exit code is answered, nothing thrown", async () => {
+    const throwingLogger: LogPort = {
+      info: () => { throw new Error("logger info down"); },
+      warn: () => { throw new Error("logger warn down"); },
+      error: () => { throw new Error("logger error down"); },
+    };
+    const adapter = createBunInitProcessAdapter(
+      { supervisorEntry: "/irrelevant/main-supervisor.ts", spawn: () => ({ pid: 4243, exited: Promise.resolve(7) }) },
+      throwingLogger,
+    );
+    let spawned: ReturnType<typeof adapter.spawnSupervisor> | undefined;
+    expect(() => { spawned = adapter.spawnSupervisor(); }).not.toThrow();
+    expect(await spawned?.exited).toBe(7);
+  });
+
+  test("a throwing spawn log never strands the supervisor's pid claim: a later supervisor reusing the pid is claimed afresh", async () => {
+    const errors: CapturedLog[] = [];
+    const infoThrows: LogPort = {
+      info: () => { throw new Error("logger info down"); },
+      warn: () => {},
+      error: (msg, data) => { errors.push({ level: "error", msg, data }); },
+    };
+    const adapter = createBunInitProcessAdapter(
+      { supervisorEntry: "/irrelevant/main-supervisor.ts", spawn: () => ({ pid: 4244, exited: Promise.resolve(0) }) },
+      infoThrows,
+    );
+    expect(await adapter.spawnSupervisor().exited).toBe(0);
+    // The kernel reuses the pid for the next supervisor: the first claim was released on settle.
+    expect(await adapter.spawnSupervisor().exited).toBe(0);
+    expect(errors).toEqual([]);
+  });
+
   test("a persistent spawn failure drives the supervise loop to a clean crash-loop give-up (never hangs, never throws)", async () => {
     // INTEGRATION: the adapter's -1 synthetic exit must compose with runThinInit's
     // pure budget so a node that can NEVER fork ends the pod cleanly (give-up) rather
@@ -826,6 +858,20 @@ describe("settleSupervisorExit (never rejects; recovers a reaper-collected statu
         },
       },
     ]);
+  });
+
+  test("a logger that throws on the reconciliation log never rejects the settle: the recovered and the unaccounted exit codes stand", async () => {
+    const throwingLogger: LogPort = {
+      info: () => { throw new Error("logger info down"); },
+      warn: () => { throw new Error("logger warn down"); },
+      error: () => { throw new Error("logger error down"); },
+    };
+    const owned = createOwnedChildExits();
+    const claim = owned.claim(48);
+    owned.record(48, 7 << 8);
+    expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), claim, owned, throwingLogger)).toBe(7);
+    expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), owned.claim(49), owned, throwingLogger)).toBe(-1);
+    expect(owned.claim(48).kind).toBe("claimed"); // released before the log, so a throwing log strands nothing
   });
 
   test("composes with runThinInit: a reaper-won supervisor exit drives the restart budget instead of crashing PID 1", async () => {
