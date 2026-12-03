@@ -14,7 +14,7 @@
  *                            addDuration, remainingUntil: the only instant arithmetic)
  *   - redacted-secret.ts     RedactedSecret (redactSecret; revealSecret is its only reader)
  *   - capability-catalog.ts  CapabilityScope, CapabilityCatalog, BrokeredNamespaces, AdmittedCapability
- *   - config.ts              DelegatedScope (loadConfig's parser)
+ *   - config.ts              DelegatedScope (parseDelegatedScope, which loadConfig calls)
  *   - custody-keyring.ts     CustodyKeyring (parseCustodyKeyring, which loadConfig calls)
  *   - delegated-custody.ts   CustodySeconds, DelegationWindow (INV-8)
  *   - entra-user-token.ts    VerifiedEntraClaims (validateEntraUserTokenClaims), issuerFor
@@ -194,7 +194,7 @@ export type AdmittedAccess = RunAccess | UnbrokeredAccess;
 
 // ── Identity topology (owned by authority-legs.ts and delegated-custody.ts) ──
 
-/** One scope token, no whitespace (DELEGATED_SCOPE); parsed by loadConfig. No default (D4). */
+/** One scope token, no whitespace (DELEGATED_SCOPE); built only by config.ts's parseDelegatedScope. No default (D4). */
 export type DelegatedScope = Brand<string, "DelegatedScope">;
 /** 0 < seconds ≤ HITL_RUN_TTL_SEC; built only by parseCustodySeconds. */
 export type CustodySeconds = Brand<number, "CustodySeconds">;

@@ -39,6 +39,7 @@ import { createDagExecutor } from "../../adapters/run-composition.js";
 import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { parseHostConfig } from "../../domain/config.js";
 import { accessOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
+import { epochMsOf } from "../../domain/duration.js";
 import type { HitlRunService } from "../../hitl/service.js";
 import type { HostError } from "../../domain/host-error.js";
 import { agentOf, DARK_ENTRA_LEG } from "../fixtures/delegation-fixtures.js";
@@ -141,6 +142,52 @@ const defaultDeps = (overrides?: Partial<RunDagDeps>): RunDagDeps => {
     newRunId: () => runId("test-run-id"),
     ...overrides,
   };
+};
+
+/**
+ * One instant for BOTH clocks on the deadline path: the lifecycle fixes the
+ * deadline (`now + window`) and the route recomputes `remaining` from
+ * `deps.clock`. On wall clocks a millisecond can pass between those reads, so a
+ * 1 ms timeout answered 408 through `remaining === 0` WITHOUT ever starting the
+ * pipeline (measured at ~2-3% of requests, idle) — and any late-settlement
+ * diagnostic or hang the row meant to exercise was unreachable. Frozen,
+ * `remaining` is exactly the DAG's timeout, the pipeline always starts, and only
+ * the route's own deadline timer decides the 408.
+ */
+const FROZEN_NOW = 1_750_000_000_000;
+const frozenClockDeps = (overrides?: Partial<RunDagDeps>): RunDagDeps =>
+  defaultDeps({
+    clock: () => FROZEN_NOW,
+    runAuthority: lifecycleFake({ now: () => epochMsOf(FROZEN_NOW) }),
+    ...overrides,
+  });
+
+interface LoggedLine {
+  readonly level: "info" | "warn" | "error";
+  readonly message: string;
+  readonly data?: Record<string, unknown>;
+}
+
+/**
+ * A logger recording every line, and `logged(message)`: a promise of the first
+ * line carrying `message`, whether it already landed or lands later. A row
+ * awaits the diagnostic itself instead of sleeping and hoping it arrived; if it
+ * never arrives the row fails on the test timeout, never passes by luck.
+ */
+const awaitableLogger = () => {
+  const lines: LoggedLine[] = [];
+  const waiters: Array<{ readonly message: string; readonly resolve: (line: LoggedLine) => void }> = [];
+  const record = (level: LoggedLine["level"]) => (message: string, data?: Record<string, unknown>): void => {
+    const line: LoggedLine = { level, message, data };
+    lines.push(line);
+    for (const waiter of waiters) if (waiter.message === message) waiter.resolve(line);
+  };
+  const logger: NonNullable<RunDagDeps["logger"]> = { info: record("info"), warn: record("warn"), error: record("error") };
+  const logged = (message: string): Promise<LoggedLine> => {
+    const landed = lines.find((line) => line.message === message);
+    return landed !== undefined ? Promise.resolve(landed) : new Promise((resolve) => waiters.push({ message, resolve }));
+  };
+  return { logger, logged };
 };
 
 const createTestApp = (
@@ -947,7 +994,8 @@ describe("run-dag handler", () => {
     const timedDag: RegisteredDag = { ...base, config: { ...base.config, timeout: 5 } };
     const reg = freeze([timedDag], sha, Date.now());
     let concurrency = initConcurrency(50, 10);
-    const deps = defaultDeps({
+    // Frozen clocks: the context hang is always reached (see `frozenClockDeps`).
+    const deps = frozenClockDeps({
       getConcurrency: () => concurrency,
       setConcurrency: (next) => { concurrency = next; },
       createContext: (() => new Promise(() => {})) as RunDagDeps["createContext"],
@@ -971,18 +1019,11 @@ describe("run-dag handler", () => {
     const pending = new Promise<ReturnType<typeof ok<{ done: boolean }>>>((resolve) => {
       resolveExecution = resolve;
     });
-    const diagnostics: Array<{
-      readonly level: string;
-      readonly message: string;
-      readonly data?: Record<string, unknown>;
-    }> = [];
-    const deps = defaultDeps({
+    const { logger, logged } = awaitableLogger();
+    // Frozen clocks: the pipeline always starts, so `pending` is what the route waits on.
+    const deps = frozenClockDeps({
       executeDag: (() => pending) as RunDagDeps["executeDag"],
-      logger: {
-        info(message, data) { diagnostics.push({ level: "info", message, data }); },
-        warn(message, data) { diagnostics.push({ level: "warn", message, data }); },
-        error(message, data) { diagnostics.push({ level: "error", message, data }); },
-      },
+      logger,
     });
 
     const response = await post(
@@ -992,9 +1033,8 @@ describe("run-dag handler", () => {
     );
     expect(response.status).toBe(408);
     resolveExecution(ok({ done: true }));
-    await Bun.sleep(5);
 
-    expect(diagnostics).toContainEqual({
+    expect(await logged("host: DAG execution completed after request deadline")).toEqual({
       level: "warn",
       message: "host: DAG execution completed after request deadline",
       data: {
@@ -1006,33 +1046,36 @@ describe("run-dag handler", () => {
   });
 
   it("returns 408 when execution exceeds the host timeout (cooperative abort surfaces)", async () => {
-    // Tiny per-DAG timeout; execution outlives it and then surfaces the abort the way
-    // the framework would (a thrown AbortError once ctx.signal fires). Confirms the
-    // 408 branch is actually reachable end-to-end, not just defensively written.
+    // Tiny per-DAG timeout; execution runs until the route's deadline aborts its
+    // signal, then surfaces that abort the way the framework would (a thrown
+    // AbortError once ctx.signal fires). Confirms the 408 branch is reachable
+    // end-to-end, and that the post-deadline rejection is logged, not lost.
     const base = makeDag("slow-dag");
     const slowDag: RegisteredDag = { ...base, config: { ...base.config, timeout: 1 } };
     const reg = freeze([slowDag], sha, Date.now());
-    const timeoutExecute = (async () => {
-      await new Promise((r) => setTimeout(r, 50));
-      const e = new Error("aborted");
-      e.name = "AbortError";
-      throw e;
-    }) as RunDagDeps["executeDag"];
-    const diagnostics: Array<{ readonly message: string; readonly data?: Record<string, unknown> }> = [];
-    const app = createTestApp(defaultDeps({
-      executeDag: timeoutExecute,
-      logger: {
-        info() {},
-        warn() {},
-        error(message, data) { diagnostics.push({ message, data }); },
-      },
+    const abortError = (): Error => Object.assign(new Error("aborted"), { name: "AbortError" });
+    const abortSurfacingExecute = ((_dag: unknown, _input: unknown, ctx: NodeContext) =>
+      new Promise((_resolve, reject) => {
+        if (ctx.signal?.aborted) return reject(abortError());
+        ctx.signal?.addEventListener("abort", () => reject(abortError()), { once: true });
+      })) as RunDagDeps["executeDag"];
+    const { logger, logged } = awaitableLogger();
+    // Frozen clocks: the pipeline always starts and only the route's deadline aborts it.
+    const app = createTestApp(frozenClockDeps({
+      createContext: async (_registered, id, signal, authority) => ({
+        ctx: { runId: id, signal } as unknown as NodeContext,
+        authority,
+        meterMintedLlm: UNMETERED,
+      }),
+      executeDag: abortSurfacingExecute,
+      logger,
     }), makeReadyState(reg));
     const res = await post(app, "slow-dag", { query: "hi" });
     expect(res.status).toBe(408);
     expect((await res.json()).error).toBe("timeout");
 
-    await Bun.sleep(60);
-    expect(diagnostics).toContainEqual({
+    expect(await logged("host: DAG pipeline rejected after request deadline")).toEqual({
+      level: "error",
       message: "host: DAG pipeline rejected after request deadline",
       data: { dagId: "slow-dag", runId: "test-run-id", error: "aborted" },
     });
@@ -1065,7 +1108,8 @@ describe("run-dag handler", () => {
     const timedDag: RegisteredDag = { ...base, config: { ...base.config, timeout: 5 } };
     const reg = freeze([timedDag], sha, Date.now());
     let concurrency = initConcurrency(50, 10);
-    const deps = defaultDeps({
+    // Frozen clocks: the abort-insensitive execution is always reached (see `frozenClockDeps`).
+    const deps = frozenClockDeps({
       getConcurrency: () => concurrency,
       setConcurrency: (next) => { concurrency = next; },
       executeDag: (() => new Promise(() => {})) as RunDagDeps["executeDag"],
@@ -1206,18 +1250,35 @@ describe("settleBeforeDeadline diagnostics", () => {
   });
 
   it("contains a throwing late-rejection diagnostic", async () => {
+    // The operation is rejected by hand only AFTER the deadline answered, so the
+    // rejection is late by construction — a timer racing the 1 ms deadline was not
+    // (a >9 ms preemption between scheduling the two let it win under load).
+    let rejectOperation!: (error: Error) => void;
     const operation = new Promise<never>((_resolve, reject) => {
-      setTimeout(() => reject(new Error("late failure")), 10);
+      rejectOperation = reject;
+    });
+    let markReported!: () => void;
+    const lateRejectionReported = new Promise<void>((resolve) => {
+      markReported = resolve;
     });
     const result = await settleBeforeDeadline(
       operation,
       1,
       () => {},
-      { onLateRejection: () => { throw new Error("logger failed"); } },
+      {
+        onLateRejection: () => {
+          markReported();
+          throw new Error("logger failed");
+        },
+      },
     );
 
     expect(result).toEqual({ kind: "timed-out" });
-    await expect(Bun.sleep(20)).resolves.toBeUndefined();
+    rejectOperation(new Error("late failure"));
+    await lateRejectionReported;
+    // One full event-loop turn: an uncontained throw from the diagnostic would
+    // surface here as an unhandled rejection and fail this row.
+    await new Promise<void>((resolve) => setImmediate(resolve));
   });
 
   it("a thenable whose `then` throws synchronously propagates the rejection without firing onTimeout", async () => {

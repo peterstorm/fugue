@@ -20,8 +20,9 @@
  *   - reestablishDelegation: the re-established authority is built only by
  *     renewedAuthority (the deadline kept, a fresh custody expiry); custody is
  *     sealed under its binding, the current state is read and the LC-1
- *     reestablish guard decides. Nothing is written: the fenced commit persists
- *     the Reestablished with the run record (INV-7).
+ *     reestablish guard decides, then parseReestablished pairs the two, refusing
+ *     a held sealed under any other binding. Nothing is written: the fenced
+ *     commit persists the Reestablished with the run record (INV-7).
  *
  * The user token and the refresh credential stay RedactedSecrets and are
  * dropped when these return; no returned value carries either.
@@ -35,13 +36,13 @@ import type {
   DelegatedCustodyStore,
   EstablishDelegationDeps,
   EstablishDelegationFn,
-  Reestablished,
   ReestablishDelegationFn,
 } from "../domain/delegated-custody-contract.js";
 import {
   custodyBindingOf,
   establishFaultOf,
   openDelegationWindow,
+  parseReestablished,
   renewedAuthority,
   transitionCustody,
 } from "../domain/delegated-custody.js";
@@ -105,6 +106,16 @@ const capabilityGrantOf = (capability: AdmittedCapability): FederationGrant => (
  * nothing to exchange for, so it fails closed as a defect with zero egress.
  */
 const DELEGATES_NOTHING: EstablishmentFault = { kind: "custody-defect", fault: "undeclared" };
+
+/**
+ * The cipher sealed the refresh credential under another binding than the
+ * re-established authority's (parseReestablished's custody-binding-mismatch),
+ * which CustodyCipher.seal's contract rules out: the custody could never be
+ * opened, so it fails closed as a defect with nothing written. CT-2's
+ * custody-defect names no binding fault, so it rides `undeclared`, as
+ * DELEGATES_NOTHING does.
+ */
+const SEALED_UNDER_ANOTHER_BINDING: EstablishmentFault = { kind: "custody-defect", fault: "undeclared" };
 
 /**
  * The capability the exchange is for: the first delegated one (in admission
@@ -174,5 +185,7 @@ export const reestablishDelegation: ReestablishDelegationFn = async (deps, bound
   const state = await deps.custody.get(sealed.binding);
   if (!state.ok) return err(CUSTODY_STORE_UNREACHABLE);
   const held = transitionCustody(state.value, { kind: "reestablish", sealed, nowMs: t, cap: maxSec });
-  return held.ok ? ok({ bound: renewed, held: held.value } as Reestablished) : err(establishFaultOf(held.error));
+  if (!held.ok) return err(establishFaultOf(held.error));
+  const reestablished = parseReestablished(renewed, held.value);
+  return reestablished.ok ? reestablished : err(SEALED_UNDER_ANOTHER_BINDING);
 };

@@ -10,9 +10,11 @@
  */
 
 import { describe, it, expect } from "bun:test";
+import * as fc from "fast-check";
 import { CAPABILITY_CATALOG, loadCapabilityCatalog, parseCapabilityName, uncataloguedAssignmentsOf, type AssignedScopes } from "../capability-catalog.js";
 import { parseHostConfig } from "../config.js";
 import * as hostConfig from "../config.js";
+import { unwrap } from "./fixtures.js";
 
 const CODE_CATALOG = (() => {
   const loaded = loadCapabilityCatalog(CAPABILITY_CATALOG);
@@ -223,10 +225,80 @@ describe("HostConfig — DELEGATED_CLIENT_APPS and DELEGATED_SCOPE (no defaults,
     refusedNaming({ DELEGATED_SCOPE: raw }, "DELEGATED_SCOPE");
   });
 
+  it.each(["", "a b", "access\"agent", "access\\agent", "scope\t", "scöpe"])(
+    "parseDelegatedScope's refusal of %p is the one config-invalid issue at DELEGATED_SCOPE",
+    (raw) => {
+      expect(hostConfig.parseDelegatedScope(raw)).toEqual({ ok: false, error: { kind: "delegated-scope-invalid", raw } });
+      const result = parsedWith({ DELEGATED_SCOPE: raw });
+      if (result.ok) throw new Error(`expected DELEGATED_SCOPE ${JSON.stringify(raw)} to be refused`);
+      expect(result.error).toEqual({ kind: "config-invalid", message: "DELEGATED_SCOPE: must be one OAuth scope token (no whitespace)" });
+    },
+  );
+
+  it("the DelegatedScope loadConfig answers is parseDelegatedScope's", () => {
+    const result = parsedWith({ DELEGATED_SCOPE: "api://fugue/access_agent" });
+    if (!result.ok) throw new Error(JSON.stringify(result.error));
+    expect(result.value.DELEGATED_SCOPE).toEqual(unwrap(hostConfig.parseDelegatedScope("api://fugue/access_agent")));
+  });
+
   it("both unset load as undefined: never a default allowlist or scope", () => {
     const result = parsedWith({});
     expect(result.ok && result.value.DELEGATED_CLIENT_APPS).toBeUndefined();
     expect(result.ok && result.value.DELEGATED_SCOPE).toBeUndefined();
+  });
+});
+
+// ── parseDelegatedScope: the only DelegatedScope builder ─────────────────────
+
+/** RFC 6749 §3.3 scope-token, stated by code point: %x21 / %x23-5B / %x5D-7E. */
+const isScopeTokenChar = (c: string): boolean => {
+  const code = c.codePointAt(0) ?? -1;
+  return code === 0x21 || (code >= 0x23 && code <= 0x5b) || (code >= 0x5d && code <= 0x7e);
+};
+
+const SCOPE_TOKEN_CHARS: readonly string[] = Array.from({ length: 0x7f }, (_, code) => String.fromCodePoint(code)).filter(isScopeTokenChar);
+
+/** A well-formed scope token: one or more scope-token characters. */
+const scopeTokenArb = fc.array(fc.constantFrom(...SCOPE_TOKEN_CHARS), { minLength: 1, maxLength: 40 }).map((chars) => chars.join(""));
+
+/** Any string: ASCII (space, quote, backslash and controls included) and beyond. */
+const anyScopeArb = fc.oneof(fc.string({ unit: "grapheme-ascii", maxLength: 40 }), fc.string({ unit: "binary", maxLength: 20 }), scopeTokenArb);
+
+describe("parseDelegatedScope (RFC 6749 §3.3 scope-token)", () => {
+  it("accepts exactly the non-empty strings of scope-token characters; every refusal is reported with the raw value", () => {
+    fc.assert(
+      fc.property(anyScopeArb, (raw) => {
+        const parsed = hostConfig.parseDelegatedScope(raw);
+        const wellFormed = raw.length > 0 && [...raw].every(isScopeTokenChar);
+        expect<unknown>(parsed).toEqual(wellFormed ? { ok: true, value: raw } : { ok: false, error: { kind: "delegated-scope-invalid", raw } });
+      }),
+    );
+  });
+
+  it("every accepted scope round-trips unchanged, and parsing it again answers the same scope", () => {
+    fc.assert(
+      fc.property(scopeTokenArb, (raw) => {
+        const scope = unwrap(hostConfig.parseDelegatedScope(raw));
+        expect<string>(scope).toBe(raw);
+        expect<unknown>(hostConfig.parseDelegatedScope(scope)).toEqual({ ok: true, value: scope });
+      }),
+    );
+  });
+
+  it("a scope token with a space, a quote, a backslash or a control character spliced in is refused", () => {
+    fc.assert(
+      fc.property(scopeTokenArb, fc.constantFrom(" ", "\"", "\\", "\t", "\n", "\u007f", "\u00a0"), fc.nat(), (token, bad, at) => {
+        const i = at % (token.length + 1);
+        const raw = `${token.slice(0, i)}${bad}${token.slice(i)}`;
+        expect(hostConfig.parseDelegatedScope(raw)).toEqual({ ok: false, error: { kind: "delegated-scope-invalid", raw } });
+      }),
+    );
+  });
+
+  it("examples: access_agent and api://fugue/.default parse; the empty string does not", () => {
+    expect<unknown>(hostConfig.parseDelegatedScope("access_agent")).toEqual({ ok: true, value: "access_agent" });
+    expect(hostConfig.parseDelegatedScope("api://fugue/.default").ok).toBe(true);
+    expect(hostConfig.parseDelegatedScope("")).toEqual({ ok: false, error: { kind: "delegated-scope-invalid", raw: "" } });
   });
 });
 

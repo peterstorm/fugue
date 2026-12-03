@@ -56,6 +56,7 @@ import type {
 import { boundAuthorityOf } from "./bound-authority.js";
 import { addDuration, durationOfSeconds, epochMsOf, MS_PER_SECOND } from "./duration.js";
 import type {
+  BoundAuthority,
   Brand,
   CustodySeconds,
   DelegationWindow,
@@ -281,7 +282,30 @@ export const decideRedeemStep: DecideRedeemStepFn = (awaiting) =>
     .with({ progress: { kind: "revoke" } }, afterRevoke)
     .exhaustive();
 
-// ── Re-authorization: the record rules of the fenced commit (IN-23) ──────────
+// ── Re-authorization: the Reestablished and the record rules of the fenced commit (IN-23) ──
+
+/**
+ * The held was sealed under another binding than custodyBindingOf(bound):
+ * another run, agent, initiator or expiry. Its AAD is not the one the bound
+ * authority derives, so the custody could never be opened under it.
+ */
+export type CustodyBindingMismatch = { readonly kind: "custody-binding-mismatch" };
+
+/** The held's AAD is exactly the one `binding` derives: it opens under that binding and no other. */
+const sealedUnder = (held: HeldFor, binding: CustodyBinding): boolean =>
+  custodyAadTextOf(held.sealed.binding) === custodyAadTextOf(binding);
+
+/**
+ * The only Reestablished builder: a re-established authority and its
+ * guard-checked custody, when that custody is sealed under the authority's own
+ * binding. reestablishDelegation calls it over renewedAuthority's bound and
+ * transitionCustody's reestablish successor; nothing is written either way.
+ */
+export const parseReestablished = (
+  bound: BoundAuthority<UserDelegatedAuthority>,
+  held: HeldFor,
+): Result<Reestablished, CustodyBindingMismatch> =>
+  sealedUnder(held, custodyBindingOf(bound)) ? ok({ bound, held } as Reestablished) : err({ kind: "custody-binding-mismatch" });
 
 /**
  * The run record markReauthorized read and parsed: the version the commit is
@@ -301,12 +325,8 @@ export type ReauthorizedRecordRefusal =
   | Extract<ReauthorizationCommitFault, { readonly kind: "window-closed" | "invariant-violated" }>
   /** INV-8: the re-established authority names another run deadline than the record's. */
   | { readonly kind: "deadline-changed" }
-  /**
-   * The held was sealed under another binding than custodyBindingOf(bound):
-   * another agent, initiator or expiry. Its AAD is not the one the record's
-   * authority derives, so the committed custody could never be opened.
-   */
-  | { readonly kind: "custody-binding-mismatch" };
+  /** parseReestablished's refusal, checked again over the Reestablished the commit is handed. */
+  | CustodyBindingMismatch;
 
 /**
  * The re-authorized record to commit in place of `record.version`: the same
@@ -327,9 +347,7 @@ export const planReauthorizedRecord = (
   if (bound.authority.delegation.runDeadlineMs !== record.authority.delegation.runDeadlineMs) {
     return err({ kind: "deadline-changed" });
   }
-  if (custodyAadTextOf(held.sealed.binding) !== custodyAadTextOf(custodyBindingOf(bound))) {
-    return err({ kind: "custody-binding-mismatch" });
-  }
+  if (!sealedUnder(held, custodyBindingOf(bound))) return err({ kind: "custody-binding-mismatch" });
   const custodyTtlSec = custodyTtlSecOf(held.sealed.binding.expiresAtMs, nowMs);
   if (custodyTtlSec < 1) return err({ kind: "window-closed" });
   if (custodyTtlSec > record.ttlSec) return err({ kind: "invariant-violated", check: "custody-outlives-record" });

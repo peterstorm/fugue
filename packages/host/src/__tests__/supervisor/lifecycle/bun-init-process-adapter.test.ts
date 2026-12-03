@@ -3,6 +3,9 @@
  *   - PURE helpers (`parseThinInitEnv`, `muslArchName`, `libcCandidates`) — always.
  *   - The REAL `createBunInitProcessAdapter` behavior (spawn → exit code,
  *     beginTermination forwards a signal, onSigchld install/uninstall) — always.
+ *   - The reaper/owner race: `OwnedChildExits` + `settleSupervisorExit` with plain
+ *     fakes — always; and the REAL race forced deterministically in its own process
+ *     via `init-owned-exit-harness.ts` — gated on `/proc` (Linux), no namespace needed.
  *   - End-to-end PID-1 reaping under a real PID namespace via `init-reap-harness.ts`
  *     — gated on `unshare` (skipped where PID namespaces are unavailable, e.g. some
  *     CI sandboxes); the harness asserts zero zombies + a non-hanging restart loop.
@@ -20,6 +23,8 @@ import {
   createReapFaultEscalation,
   broadcastSignalToWorkers,
   createBunInitProcessAdapter,
+  createOwnedChildExits,
+  settleSupervisorExit,
 } from "../../../supervisor/lifecycle/bun-init-process-adapter.js";
 import {
   parseThinInitEnv,
@@ -666,6 +671,132 @@ describe("createBunInitProcessAdapter (fork-failure resilience)", () => {
   }, 10_000);
 });
 
+// ── The reaper/owner race: who collected the supervisor? ─────────────────────────
+
+/** A Bun-style `exited` rejection: the owner's waitpid saw `code`. */
+const waitRejection = (code: string): Error => Object.assign(new Error(`${code}: unknown error, waitpid`), { code });
+
+describe("OwnedChildExits (the reaper's record for Bun-owned pids)", () => {
+  test("records the reaped status of a CLAIMED pid and hands it back exactly once on release", () => {
+    const owned = createOwnedChildExits();
+    owned.claim(100);
+    owned.record(100, 7 << 8);
+    expect(owned.release(100)).toEqual({ kind: "exited", code: 7 });
+    expect(owned.release(100)).toBeUndefined(); // released: the record is bounded, never replayed
+  });
+
+  test("ignores a reaped pid nobody claimed (a re-parented worker) — the record never grows for orphans", () => {
+    const owned = createOwnedChildExits();
+    owned.record(200, 0);
+    owned.claim(200); // a later claim of a reused pid starts clean
+    expect(owned.release(200)).toBeUndefined();
+  });
+
+  test("a claimed pid the reaper never collected releases as undefined (the owner collected it)", () => {
+    const owned = createOwnedChildExits();
+    owned.claim(300);
+    expect(owned.release(300)).toBeUndefined();
+  });
+});
+
+describe("settleSupervisorExit (never rejects; recovers a reaper-collected status)", () => {
+  test("the owner resolved: that code, no reconciliation log", async () => {
+    const { logger, logs } = capturingLogger();
+    const owned = createOwnedChildExits();
+    owned.claim(41);
+    expect(await settleSupervisorExit(Promise.resolve(3), 41, owned, logger)).toBe(3);
+    expect(logs).toEqual([]);
+  });
+
+  test("ECHILD for a pid the reaper collected: resolves the RECORDED exit code (the race the flake hit)", async () => {
+    const { logger, logs } = capturingLogger();
+    const owned = createOwnedChildExits();
+    owned.claim(42);
+    owned.record(42, 7 << 8); // the SIGCHLD reaper's waitpid(-1) won
+    expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), 42, owned, logger)).toBe(7);
+    expect(logs).toEqual([
+      {
+        level: "info",
+        msg: "[thin-init] supervisor exit collected by the PID-1 reaper; status recovered from its reap record",
+        data: { pid: 42, exitCode: 7, termination: { kind: "exited", code: 7 } },
+      },
+    ]);
+    expect(owned.release(42)).toBeUndefined(); // the claim was released on settle
+  });
+
+  test("a signal death the reaper collected resolves 128+signal, exactly as Bun would have", async () => {
+    const owned = createOwnedChildExits();
+    owned.claim(43);
+    owned.record(43, 15); // SIGTERM
+    expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), 43, owned)).toBe(143);
+  });
+
+  test("ECHILD with no reap record is an abnormal exit (-1), logged at error — never a rejection", async () => {
+    const { logger, logs } = capturingLogger();
+    const owned = createOwnedChildExits();
+    owned.claim(44);
+    expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), 44, owned, logger)).toBe(-1);
+    expect(logs).toEqual([
+      {
+        level: "error",
+        msg: "[thin-init] supervisor exit status unaccounted; counting it as an abnormal exit",
+        data: { pid: 44, cause: { kind: "echild-without-reap-record" } },
+      },
+    ]);
+  });
+
+  test("any other wait failure is an abnormal exit (-1) with its diagnostic, even if a status was recorded", async () => {
+    const { logger, logs } = capturingLogger();
+    const owned = createOwnedChildExits();
+    owned.claim(45);
+    owned.record(45, 0);
+    expect(await settleSupervisorExit(Promise.reject(waitRejection("EINVAL")), 45, owned, logger)).toBe(-1);
+    expect(logs[0]?.data).toEqual({ pid: 45, cause: { kind: "wait-failed", diagnostic: "EINVAL: unknown error, waitpid" } });
+  });
+
+  test("composes with runThinInit: a reaper-won supervisor exit drives the restart budget instead of crashing PID 1", async () => {
+    // The flake's production consequence: a rejected `exited` escaped runThinInit to
+    // main().catch → process.exit(1), SIGKILLing every live worker. Every spawn here
+    // loses the race; the loop must still reach a clean crash-loop give-up.
+    const owned = createOwnedChildExits();
+    let nextPid = 500;
+    const result = await runThinInit(
+      {
+        spawnSupervisor: () => {
+          const pid = nextPid++;
+          owned.claim(pid);
+          owned.record(pid, 7 << 8);
+          return { exited: settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), pid, owned) };
+        },
+        reapZombies: () => {},
+        onSigchld: () => () => {},
+      },
+      { maxRestartsPerWindow: 2, windowMs: 60_000 },
+      () => 1000,
+      noopLogger,
+    );
+    expect(result.stoppedReason).toBe("crash-loop");
+  });
+});
+
+const hasProcfs = existsSync("/proc/self/stat");
+
+describe("the reaper/owner race, forced for real (own process; Linux /proc)", () => {
+  test.skipIf(!hasProcfs)(
+    "the REAL FFI reaper collecting the Bun-owned supervisor never rejects exited — the real exit code (7) and signal death (143) are recovered",
+    async () => {
+      const harness = join(__dirname, "init-owned-exit-harness.ts");
+      const proc = Bun.spawn(["bun", "run", harness], { stdout: "pipe", stderr: "pipe" });
+      const out = await new Response(proc.stdout).text();
+      await proc.exited;
+      expect(out).toContain("RESULT reaper-collected=2"); // the race path was really taken, both times
+      expect(out).toContain("RESULT exit=7"); // pre-fix: "exit=rejected:ECHILD: unknown error, waitpid"
+      expect(out).toContain("RESULT signal-exit=143");
+    },
+    25_000,
+  );
+});
+
 // ── End-to-end PID-1 reaping (gated on PID-namespace support) ────────────────────
 
 const canUnshare = (() => {
@@ -689,6 +820,10 @@ describe("thin-init reaping end-to-end (real PID namespace)", () => {
       await proc.exited;
       expect(out).toContain("RESULT pid=1"); // ran as PID 1 in the namespace
       expect(out).toContain("RESULT stoppedReason=crash-loop"); // loop completed, never hung
+      // Every cycle saw the supervisor's REAL exit code, even when the reaper won the
+      // race for it (pre-fix, that interleaving rejected `exited` with ECHILD and
+      // crashed the harness ~1 run in 60 under load).
+      expect(out).toContain("RESULT exitCodes=[7,7,7]");
       expect(out).toContain("RESULT zombies=0"); // FFI waitpid reaped all orphans
     },
     25_000,

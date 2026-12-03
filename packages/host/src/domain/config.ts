@@ -232,6 +232,20 @@ const delegatedClientApps = () =>
 /** One OAuth scope token (RFC 6749 §3.3 scope-token: no space, no quote, no backslash). */
 const SCOPE_TOKEN = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
 
+/** Why a value is not one scope token: empty, or a character outside scope-token (whitespace, `"`, `\`, a control or non-ASCII). */
+export type DelegatedScopeRefusal = { readonly kind: "delegated-scope-invalid"; readonly raw: string };
+
+/** The only DelegatedScope builder: one OAuth scope token, unchanged. A scope is no secret, so the refusal carries it. */
+export const parseDelegatedScope = (raw: string): Result<DelegatedScope, DelegatedScopeRefusal> =>
+  SCOPE_TOKEN.test(raw) ? ok(raw as DelegatedScope) : err({ kind: "delegated-scope-invalid", raw });
+
+/** DELEGATED_SCOPE: unset stays `undefined` (no default, D4); set, it is parseDelegatedScope's scope or an issue at the key. */
+const delegatedScope = () =>
+  z.string().optional().transform((raw, ctx): DelegatedScope | undefined => {
+    if (raw === undefined) return undefined;
+    return valueOrIssue(mapErr(parseDelegatedScope(raw), () => "must be one OAuth scope token (no whitespace)"), ctx);
+  });
+
 // ---------------------------------------------------------------------------
 // Host Config — parsed from environment variables
 // ---------------------------------------------------------------------------
@@ -500,11 +514,7 @@ const HostConfigFieldsSchema = z.object({
    */
   DELEGATED_CLIENT_APPS: delegatedClientApps(),
   /** The one scope a delegated user token must carry (`scp`, D4); a delegation leg presence key. */
-  DELEGATED_SCOPE: z
-    .string()
-    .regex(SCOPE_TOKEN, "must be one OAuth scope token (no whitespace)")
-    .optional()
-    .transform((scope) => scope as DelegatedScope | undefined),
+  DELEGATED_SCOPE: delegatedScope(),
   /**
    * How long one delegated custody may last, in whole seconds (FR-017).
    * Unset → the leg plan's min(604800, HITL_RUN_TTL_SEC); above

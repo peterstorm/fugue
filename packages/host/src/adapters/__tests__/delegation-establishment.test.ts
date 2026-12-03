@@ -26,6 +26,8 @@
  *     before the Reestablished is built; zero store writes
  *   - the re-established expiry is custodyExpiryFor(t, max, runDeadlineMs),
  *     runDeadlineMs unchanged; the held is sealed under custodyBindingOf(bound')
+ *   - the Reestablished is built only by parseReestablished: a held sealed under
+ *     another binding is a custody-defect, nothing built and nothing written
  *   - a failed exchange or a failed read leaves the record untouched
  */
 
@@ -612,6 +614,20 @@ describe("reestablishDelegation: a fresh on-behalf-of, a fresh custody window, n
       if (late < 60_000) expect(world.custodyValue(bound.runId)).toBe(before);
     }
     expect(world.puts).toHaveLength(1);
+  });
+
+  test("a cipher sealing under another binding than the re-established one: custody-defect, no Reestablished, nothing written", async () => {
+    // The cap governs the expiry, so a later re-establishment's binding differs from establishment's.
+    const world = makeWorld({ maxSec: 3600 });
+    const bound = await establishedIn(world, admittedOf(), 86_400_000);
+    const before = world.custodyValue(bound.runId);
+    world.setNow(T0 + 60_000);
+    const staleBinding = custodyBindingOf(bound);
+    const missealing: CustodyCipher = { ...world.cipher, seal: (_binding, plaintext) => world.cipher.seal(staleBinding, plaintext) };
+    const result = await reestablishDelegation({ ...world.reestablishDeps, cipher: missealing }, bound, grantOf("user-token-2"));
+    expect(result).toEqual(err({ kind: "custody-defect", fault: "undeclared" }));
+    expect(world.puts).toHaveLength(1);
+    expect(world.custodyValue(bound.runId)).toBe(before);
   });
 
   test("a failed exchange leaves the record untouched and reads nothing", async () => {

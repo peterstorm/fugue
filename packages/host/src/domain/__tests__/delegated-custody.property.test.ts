@@ -17,7 +17,8 @@
  * - custodyExpiryFor ≤ both bounds; under the default HITL_RUN_TTL_SEC it lands
  *   604800000 ms after now
  * - parseCustodySeconds' and parseRecordTtlSeconds' bounds; the binding, its canonical AAD; the window
- *   builders and the run-store parse; renewedAuthority; planReauthorizedRecord
+ *   builders and the run-store parse; renewedAuthority; parseReestablished (Ok
+ *   iff the held is sealed under custodyBindingOf(bound)); planReauthorizedRecord
  */
 
 import { describe, expect, test } from "bun:test";
@@ -47,6 +48,7 @@ import {
   parseCustodySeconds,
   parseDelegationWindow,
   parseRecordTtlSeconds,
+  parseReestablished,
   planReauthorizedRecord,
   reauthorizationOpen,
   reauthorizationReasonOf,
@@ -646,6 +648,87 @@ describe("renewedAuthority", () => {
         expect(renewed.authority.initiator).toBe(bound.authority.initiator);
       }),
     );
+  });
+});
+
+describe("parseReestablished: the only Reestablished builder", () => {
+  type BindingField = "runId" | "agentClientId" | "oid" | "tid" | "expiresAtMs";
+  const BINDING_FIELDS: readonly BindingField[] = ["runId", "agentClientId", "oid", "tid", "expiresAtMs"];
+
+  /** `b` with exactly `field` changed (n ≥ 1). */
+  const perturbed = (b: CustodyBinding, field: BindingField, n: number): CustodyBinding =>
+    ({
+      runId: { ...b, runId: runIdOf(`${b.runId}-${n}`) },
+      agentClientId: { ...b, agentClientId: `${b.agentClientId}-${n}` },
+      oid: { ...b, entra: { ...b.entra, oid: principal(n + 1).oid } },
+      tid: { ...b, entra: { ...b.entra, tid: `${b.entra.tid}-${n}` } },
+      expiresAtMs: { ...b, expiresAtMs: b.expiresAtMs + (n % 2 === 0 ? n : -n) },
+    })[field] as CustodyBinding;
+
+  /** A HeldFor as the LC-1 reestablish guard mints it, over custody sealed under `binding` (one second of TTL left). */
+  const heldUnder = (binding: CustodyBinding): HeldFor =>
+    unwrap(
+      transitionCustody(ABSENT, {
+        kind: "reestablish" as const,
+        sealed: sealedFor(binding),
+        nowMs: epochMsOf(binding.expiresAtMs - 1000),
+        cap: capOf(1),
+      }),
+    );
+
+  /** A re-established authority: renewedAuthority over an established one, `later` ms on. */
+  const renewedArb = fc
+    .tuple(establishmentArb, fc.integer({ min: 0, max: 40 * 24 * 3_600_000 }), capArb, fc.integer({ min: 1, max: 1000 }))
+    .map(([{ t, windowMs, capSec }, later, max, person]) =>
+      renewedAuthority(
+        boundOf({ person, delegation: openDelegationWindow(epochMsOf(t), durationOfMs(windowMs), capOf(capSec)) }),
+        epochMsOf(t + later),
+        max,
+      ),
+    );
+
+  test("a held sealed under custodyBindingOf(bound) is Reestablished, carrying that bound and that held unchanged", () => {
+    fc.assert(
+      fc.property(renewedArb, (bound) => {
+        const held = heldUnder(custodyBindingOf(bound));
+        const parsed = parseReestablished(bound, held);
+        if (!parsed.ok) throw new Error(`expected Ok, got ${JSON.stringify(parsed.error)}`);
+        expect(parsed.value.bound).toBe(bound);
+        expect(parsed.value.held).toBe(held);
+        expect(Object.keys(parsed.value).sort()).toEqual(["bound", "held"]);
+      }),
+    );
+  });
+
+  test("a held sealed under a binding differing from custodyBindingOf(bound) in any one field: custody-binding-mismatch", () => {
+    fc.assert(
+      fc.property(renewedArb, fc.constantFrom(...BINDING_FIELDS), fc.integer({ min: 1, max: 3_600_000 }), (bound, field, n) => {
+        expect(parseReestablished(bound, heldUnder(perturbed(custodyBindingOf(bound), field, n)))).toEqual({
+          ok: false,
+          error: { kind: "custody-binding-mismatch" },
+        });
+      }),
+    );
+  });
+
+  test("the invariant: Ok iff the held's AAD is the AAD the bound derives, so a Reestablished's custody opens under its own authority", () => {
+    fc.assert(
+      fc.property(renewedArb, renewedArb, (bound, other) => {
+        const held = heldUnder(custodyBindingOf(other));
+        const sameAad = Array.from(custodyAadOf(held.sealed.binding)).join(",") === Array.from(custodyAadOf(custodyBindingOf(bound))).join(",");
+        expect(parseReestablished(bound, held).ok).toBe(sameAad);
+      }),
+    );
+  });
+
+  test("an authority renewed after the custody was sealed is refused: the held is the earlier binding's", () => {
+    const established = boundOf({ delegation: openDelegationWindow(epochMsOf(1_900_000_000_000), durationOfSeconds(86_400), capOf(3600)) });
+    const renewed = renewedAuthority(established, epochMsOf(1_900_000_060_000), capOf(3600));
+    expect(parseReestablished(renewed, heldUnder(custodyBindingOf(established)))).toEqual({
+      ok: false,
+      error: { kind: "custody-binding-mismatch" },
+    });
+    expect(parseReestablished(renewed, heldUnder(custodyBindingOf(renewed))).ok).toBe(true);
   });
 });
 

@@ -16,12 +16,12 @@
  *   - delegated-custody.ts          CustodyBinding (custodyBindingOf), HeldFor (transitionCustody's
  *                                   establish and reestablish successors), DelegationWindow
  *                                   (openDelegationWindow, renewDelegationWindow, parseDelegationWindow),
- *                                   CustodySeconds (parseCustodySeconds)
+ *                                   CustodySeconds (parseCustodySeconds), Reestablished
+ *                                   (parseReestablished, which reestablishDelegation calls)
  *   - custody-cipher.ts             SealedFor (CustodyCipher.seal: AAD = the binding)
  *   - delegated-custody-store-redis.ts  CustodyVersion (the store's get), CommitReauthorization
  *                                   (createReauthorizationCommit)
  *   - hitl/adapters/run-store.ts    RecordVersion (getRunVersioned), ReauthorizedRecord
- *   - delegation-establishment.ts   Reestablished (reestablishDelegation)
  *   - run-authority-lifecycle.ts    createRunAuthorityLifecycle: the INV-4, INV-6 and INV-7 owner
  *
  * Custody is written once (D1): establishment (`put`) and re-establishment (the
@@ -307,8 +307,9 @@ export type RunCustodyCellDeps = {
 
 /**
  * A re-established authority and its guard-checked custody, NOTHING written.
- * Built only by reestablishDelegation: bound = renewedAuthority(old, t, max),
- * held sealed under custodyBindingOf(bound).
+ * Built only by parseReestablished (delegated-custody.ts), which refuses a held
+ * not sealed under custodyBindingOf(bound); reestablishDelegation calls it with
+ * bound = renewedAuthority(old, t, max).
  */
 export type Reestablished = Brand<
   { readonly bound: BoundAuthority<UserDelegatedAuthority>; readonly held: HeldFor },
@@ -615,7 +616,8 @@ export type EstablishDelegationFn = (
  * Mint → fresh on-behalf-of; t; bound' = renewedAuthority(bound, t, maxSec);
  * sealed under custodyBindingOf(bound'); get → transitionCustody(state,
  * reestablish{sealed, t, cap}): Err → establishFaultOf; Ok(held) →
- * Reestablished{bound', held}. No store write.
+ * parseReestablished(bound', held): a held under another binding is a
+ * custody-defect. No store write.
  */
 export type ReestablishDelegationFn = (
   deps: ReestablishDelegationDeps,
