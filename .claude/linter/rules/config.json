@@ -676,6 +676,22 @@
       ]
     },
     {
+      "module": "examples/live-e2e/",
+      "description": "The live end-to-end identity example: DAGs the host loads against a throwaway realm and tenant; public framework surface and the host registration contract only.",
+      "allow": [
+        "./",
+        "examples/live-e2e/",
+        "@fuguejs/framework",
+        "@fuguejs/host/contract",
+        "zod",
+        "node:",
+        "bun:test"
+      ],
+      "deny": [
+        "packages/"
+      ]
+    },
+    {
       "module": "scripts/",
       "description": "Repo tooling and connectivity smokes: may drive any workspace package (including its source, to smoke one adapter in isolation); nothing imports scripts/.",
       "allow": [
@@ -1002,8 +1018,6 @@
       {
         "names": [
           "Mail.Send",
-          "Sites.Selected",
-          "Sites.Read.All",
           "Files.Read.All",
           "Sites.FullControl.All",
           "AuditLog.Read.All",
@@ -1013,7 +1027,6 @@
           "ExchangeOnlineManagement",
           "ErrorAccessDenied",
           "accessDenied",
-          "roles",
           "traceparent"
         ],
         "reason": "Microsoft Graph application permissions, the Graph sign-in resource and its fields, the roles token claim, Graph and Exchange Online error codes, the Exchange application access-policy right, the Exchange Online PowerShell module and the W3C trace-context header: granted, logged and returned by Microsoft and the protocols, never spelled by the source"
@@ -1151,7 +1164,6 @@
           "simple-git",
           "bunx",
           "apk",
-          "az",
           "oc",
           "openssl",
           "openssh-client",
