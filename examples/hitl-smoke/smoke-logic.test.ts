@@ -3,7 +3,7 @@
 // path the live `smoke` run only exercises when SMOKE_DECISION=reject).
 
 import { describe, expect, it } from "bun:test";
-import { decisionBody, expectedTerminal, isPollDone, parseDecision } from "./smoke-logic.js";
+import { cardDelivery, decisionBody, expectedTerminal, isAdaptiveCardMessage, isPollDone, parseDecision } from "./smoke-logic.js";
 
 describe("parseDecision", () => {
   it("parses the explicit decisions", () => {
@@ -68,5 +68,45 @@ describe("isPollDone", () => {
     expect(isPollDone("running", "completed")).toBe(false);
     expect(isPollDone("suspended", "completed")).toBe(false); // suspended is not terminal
     expect(isPollDone(undefined, "suspended")).toBe(false);
+  });
+});
+
+describe("isAdaptiveCardMessage", () => {
+  const message = (contentType: string): string =>
+    JSON.stringify({ type: "message", attachments: [{ contentType, content: { type: "AdaptiveCard" } }] });
+
+  it("accepts the Teams message the webhook notifier posts for a review", () => {
+    expect(isAdaptiveCardMessage(message("application/vnd.microsoft.card.adaptive"))).toBe(true);
+  });
+
+  it("rejects anything that is not a message carrying an Adaptive Card", () => {
+    expect(isAdaptiveCardMessage("not json")).toBe(false);
+    expect(isAdaptiveCardMessage("[]")).toBe(false);
+    expect(isAdaptiveCardMessage(JSON.stringify({ type: "message" }))).toBe(false);
+    expect(isAdaptiveCardMessage(JSON.stringify({ type: "message", attachments: "card" }))).toBe(false);
+    expect(
+      isAdaptiveCardMessage(JSON.stringify({ type: "event", attachments: [{ contentType: "application/vnd.microsoft.card.adaptive" }] })),
+    ).toBe(false);
+    expect(isAdaptiveCardMessage(message("application/vnd.microsoft.card.hero"))).toBe(false);
+  });
+});
+
+describe("cardDelivery", () => {
+  it("reads one card or more as delivered", () => {
+    expect(cardDelivery(JSON.stringify({ cards: 1 }))).toEqual({ ok: true, cards: 1 });
+    expect(cardDelivery(JSON.stringify({ cards: 3 }))).toEqual({ ok: true, cards: 3 });
+  });
+
+  it("fails a park that notified no one", () => {
+    expect(cardDelivery(JSON.stringify({ cards: 0 }))).toEqual({
+      ok: false,
+      reason: "the run parked, but no review card reached the receiver",
+    });
+  });
+
+  it("refuses an answer it cannot read instead of guessing a count", () => {
+    for (const body of ["oops", "[]", "{}", JSON.stringify({ cards: "1" }), JSON.stringify({ cards: -1 }), JSON.stringify({ cards: 1.5 })]) {
+      expect(cardDelivery(body)).toEqual({ ok: false, reason: `unreadable receiver answer: ${body}` });
+    }
   });
 });

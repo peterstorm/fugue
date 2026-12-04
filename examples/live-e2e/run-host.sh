@@ -55,8 +55,9 @@ if [ -s "$TENANT_JSON" ]; then
     E2E_CAPABILITY_CATALOG="$(jq -c '.delegation.catalog // empty' "$TENANT_JSON")"
     export DELEGATED_CLIENT_APPS DELEGATED_SCOPE DELEGATED_CUSTODY_KEYS E2E_CAPABILITY_CATALOG
     # Delegated runs park for human review, so HITL must be on, and the host
-    # fails a review whose notification is not delivered (#79): the webhook
-    # must answer 2xx. Run webhook-receiver.ts behind a quick tunnel.
+    # fails a review whose notification is not delivered (ADR-0060, durable-
+    # delivery amendment): the webhook must answer 2xx. Run webhook-receiver.ts
+    # behind a quick tunnel.
     : "${TEAMS_WEBHOOK_URL:?set TEAMS_WEBHOOK_URL to an https URL that answers 2xx (webhook-receiver.ts behind a tunnel)}"
     export TEAMS_WEBHOOK_URL
   fi

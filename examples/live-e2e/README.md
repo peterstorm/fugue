@@ -15,7 +15,7 @@ This is a functional test of the code, not live verification of a deployment. Th
 | `run-host.sh` | Boots `packages/host` with this directory as the DAG repo, configured from the state files. Without `tenant.json` the Entra leg stays dark. |
 | `provision-delegation.sh` | Delegated mode for the dynamics agent (runbook §11): the agent's app exposes an admin-only `access_agent` scope with v2 tokens; `fugue-e2e-user-client` is the only pre-authorized client; the agent is admin-consented for Dataverse `user_impersonation` and `offline_access`; a custody key is generated. It records a catalog marking `dynamics:read` delegated. |
 | `sign-in-user.sh` | Device-code sign-in of the test user on the allowlisted client; writes the user's Entra token for `X-Fugue-Delegated-Authorization`. |
-| `webhook-receiver.ts` | Answers the review notifications with 200 (the host fails an undelivered review, #79). Run it behind a quick tunnel. |
+| `webhook-receiver.ts` | Answers the review notifications with 200 (the host fails a review whose notification is not delivered, ADR-0060). Run it behind a quick tunnel. |
 | `../../scripts/live-e2e-host.ts` | The host entry `run-host.sh` uses when a delegated catalog is configured: `main.ts` plus the embedder's `capabilityCatalog`, the only way a catalog marking a capability delegated reaches the host. |
 | `dags/e2e/sites`, `dags/e2e/mail`, `dags/e2e/dynamics` | One node each, calling `readSite`, `sendMail` or the Dataverse `read` through the brokered handle. |
 | `dags/e2e/dynamics-review` | A human-review gate, then the Dataverse read: the delegated flow (establish at start, park with sealed custody, redeem on resume). |

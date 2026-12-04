@@ -1165,7 +1165,6 @@
           "bunx",
           "apk",
           "oc",
-          "openssl",
           "openssh-client",
           "COPY",
           "binaryData",

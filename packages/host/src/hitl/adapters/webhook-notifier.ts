@@ -73,9 +73,11 @@ export const buildAdaptiveCardPayload = (
 
 /**
  * Construct the webhook notifier. `notify` POSTs the card; a non-2xx status is
- * surfaced as a `notification-failed` (HTTP 502) on the Result channel — the
- * review hook treats a notify failure as non-fatal (the run stays parked) and
- * logs it — and a transport rejection is mapped the same way rather than thrown.
+ * surfaced as a `notification-failed` (HTTP 502) on the Result channel, and a
+ * transport rejection is mapped the same way rather than thrown. The review hook
+ * logs the failure and retries; a review whose card is never delivered does not
+ * park, and the run fails when the node's retries run out (ADR-0060,
+ * durable-delivery amendment).
  */
 export const createWebhookNotifier = (
   config: WebhookNotifierConfig,
@@ -84,8 +86,8 @@ export const createWebhookNotifier = (
   async notify(notification): Promise<Result<void, HostError>> {
     // The whole card build runs INSIDE the try so any residual throw (a
     // hostile output that defeats both JSON.stringify and the total fallback)
-    // maps to `notification-failed` instead of escaping as a raw rejection
-    // (the review hook would escalate a PARKED run to a retriable node-failed).
+    // maps to `notification-failed`, naming the failed operation in the hook's
+    // log, instead of escaping as a raw rejection.
     let body: string;
     try {
       body = JSON.stringify(buildAdaptiveCardPayload(notification, config.approvalBaseUrl));

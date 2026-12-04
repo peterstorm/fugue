@@ -1,11 +1,11 @@
 /**
  * The review-notification receiver for the live e2e. A delegated DAG parks at
  * a human-review gate, and the host fails the review node when its
- * notification is not delivered (#79), so TEAMS_WEBHOOK_URL must answer 2xx.
- * The host only accepts an https URL: run this behind a quick tunnel
- * (`cloudflared tunnel --url http://127.0.0.1:8190`) and point the webhook at
- * the tunnel. It answers 200 to every POST and logs only a delivery count,
- * never the card's content.
+ * notification is not delivered (ADR-0060, durable-delivery amendment), so
+ * TEAMS_WEBHOOK_URL must answer 2xx. The host only accepts an https URL: run
+ * this behind a quick tunnel (`cloudflared tunnel --url http://127.0.0.1:8190`)
+ * and point the webhook at the tunnel. It answers 200 to every POST and logs
+ * only a delivery count, never the card's content.
  *
  *   bun examples/live-e2e/webhook-receiver.ts        # PORT defaults to 8190
  */

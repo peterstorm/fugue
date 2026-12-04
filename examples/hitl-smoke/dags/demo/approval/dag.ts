@@ -7,9 +7,10 @@
 //   - `finalize` runs only AFTER the reviewer approves, marking the refund executed.
 //
 // This exercises the whole ADR-0060 durable suspend → decision → resume loop with
-// NO Azure / Teams / bot credentials: the host's webhook notifier fires (a failure
-// is non-fatal — the run still parks) and the decision is delivered over the
-// authenticated HTTP API (`POST /runs/:id/approve`). See ../../README.md.
+// NO Azure / Teams / bot credentials: the host's webhook notifier posts the review
+// card to the smoke's local receiver (the run parks only once the card is
+// delivered) and the decision is delivered over the authenticated HTTP API
+// (`POST /runs/:id/approve`). See ../../README.md.
 //
 // The review gate uses `createHumanReviewNode` — the first-class HITL gate helper
 // (a typed passthrough that pauses for a human decision). For gating a node that

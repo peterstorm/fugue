@@ -6,8 +6,9 @@
  * unchanged; only delivery + the in-Teams Approve/Reject buttons differ.
  *
  * A notification before the bot has been added anywhere (no stored conversation
- * reference) surfaces `notification-failed` — the review hook treats that as
- * non-fatal (the run stays parked) and logs it.
+ * reference) surfaces `notification-failed`. The review hook logs it and
+ * retries; a review whose card is never delivered does not park, and the run
+ * fails when the node's retries run out (ADR-0060, durable-delivery amendment).
  *
  * Per-team routing (FR-041, keycloak-entra-wiring — a CONFIDENTIALITY measure):
  * the notification carries the run's immutable owning team. Delivery uses only
@@ -60,9 +61,8 @@ export const createBotFrameworkNotifier = (deps: {
     // notice. A review renders its output preview through the TOTAL shared
     // renderer, so a hostile output (null-prototype, throwing toString)
     // resolves to a preview string — but any residual throw from either build
-    // still maps to `notification-failed` instead of escaping as a raw
-    // rejection (which the review hook would escalate to a retriable
-    // node-failed on a PARKED run).
+    // still maps to `notification-failed`, naming the failed operation in the
+    // hook's log, instead of escaping as a raw rejection.
     let activity: unknown;
     try {
       activity = buildRunMessage(notification);
