@@ -10,11 +10,12 @@ This is a functional test of the code, not live verification of a deployment. Th
 |---|---|
 | `provision-realm.sh` | Deletes and recreates the `fugue-e2e` realm to the host's realm contract (runbook §6.1): agent clients `fugue-e2e-agent-mail`, `fugue-e2e-agent-sites` and `fugue-e2e-agent-dynamics`, the `entra-exchange` audience scope, capability scopes, and a frontend client plus test user whose tokens carry `aud=fugue-host`, `entra_oid`, `entra_tid` and `teams`. |
 | `provision-tenant.sh` | Under the app-registration model (runbook §9): one app per agent client, one federated credential each, pinned to that agent's service-account `sub`, and `Sites.Selected` for the sites agent. It is idempotent, so re-run it after the issuer URL changes. |
-| `provision-dataverse.sh` | For each agent granted `dynamics:read`: a Dataverse application user holding one custom role that can only read accounts (runbook §10.3). Records the org host for `DYNAMICS_ORG_HOST`. |
+| `provision-agent-id.sh` | Under the Entra Agent ID model (runbook §8), beside the app registrations: one blueprint (`fugue-e2e-blueprint`, Graph beta) and its principal, one federated credential per agent client on the blueprint, one agent identity per agent client, and `Sites.Selected` for the sites agent's identity. Idempotent; records `.agentId` in `tenant.json`. |
+| `provision-dataverse.sh` | For each agent granted `dynamics:read`: a Dataverse application user for each of its Entra identities (app registration, and agent identity when provisioned), holding one custom role that can only read accounts (runbook §10.3). Records the org host for `DYNAMICS_ORG_HOST`. |
 | `restart-host.sh` | Stops the host on its port, flushes its Redis (so no cached token survives) and starts `run-host.sh` again. |
-| `run-host.sh` | Boots `packages/host` with this directory as the DAG repo, configured from the state files. Without `tenant.json` the Entra leg stays dark. |
-| `provision-delegation.sh` | Delegated mode for the dynamics agent (runbook §11): the agent's app exposes an admin-only `access_agent` scope with v2 tokens; `fugue-e2e-user-client` is the only pre-authorized client; the agent is admin-consented for Dataverse `user_impersonation` and `offline_access`; a custody key is generated. It records a catalog marking `dynamics:read` delegated. |
-| `sign-in-user.sh` | Device-code sign-in of the test user on the allowlisted client; writes the user's Entra token for `X-Fugue-Delegated-Authorization`. |
+| `run-host.sh` | Boots `packages/host` with this directory as the DAG repo, configured from the state files. Without `tenant.json` the Entra leg stays dark. `E2E_IDENTITY_MODEL=agent-id` boots the Agent ID objects, `E2E_DELEGATION=off` boots app mode with delegation provisioned, and `E2E_AGENT_IDENTITIES` / `E2E_AGENT_CLIENT_MAP` / `E2E_AGENT_CLIENT_SCOPES` override the maps for negative controls. |
+| `provision-delegation.sh` | Delegated mode for the dynamics agent (runbook §11), under either model (`E2E_IDENTITY_MODEL`): the delegated audience (the agent's app, or the blueprint) exposes an admin-only `access_agent` scope with v2 tokens; `fugue-e2e-user-client` is the only pre-authorized client; Dataverse `user_impersonation` and `offline_access` are admin-consented to the agent's app, or under Agent ID declared inheritable on the blueprint and granted to its principal; a custody key is generated. It records a catalog marking `dynamics:read` delegated. |
+| `sign-in-user.sh` | Device-code sign-in of the test user on the allowlisted client, for the delegated audience of `E2E_IDENTITY_MODEL`; writes the user's Entra token for `X-Fugue-Delegated-Authorization`. |
 | `webhook-receiver.ts` | Answers the review notifications with 200 (the host fails a review whose notification is not delivered, ADR-0060). Run it behind a quick tunnel. |
 | `../../scripts/live-e2e-host.ts` | The host entry `run-host.sh` uses when a delegated catalog is configured: `main.ts` plus the embedder's `capabilityCatalog`, the only way a catalog marking a capability delegated reaches the host. |
 | `dags/e2e/sites`, `dags/e2e/mail`, `dags/e2e/dynamics` | One node each, calling `readSite`, `sendMail` or the Dataverse `read` through the brokered handle. |
@@ -63,3 +64,29 @@ curl -H "Authorization: Bearer <realm user token>" -H "X-Fugue-Delegated-Authori
 ```
 
 The run establishes delegation at start (on-behalf-of with `offline_access`, as the agent), parks holding one sealed custody record, redeems it on approval and reads with the user's own Dataverse rights: with every role removed from the test user's Dataverse record the same read is refused, naming that user.
+
+## Entra Agent ID model
+
+```sh
+REALM_ISSUER=… ./provision-agent-id.sh                    # blueprint, credentials, agent identities
+DATAVERSE_HOST=orgXXXX.crm4.dynamics.com ./provision-dataverse.sh   # a Dataverse user for the agent identity too
+E2E_IDENTITY_MODEL=agent-id E2E_DELEGATION=off REALM_ISSUER=… ./restart-host.sh                       # app mode
+E2E_IDENTITY_MODEL=agent-id ./provision-delegation.sh                                               # delegated audience = the blueprint
+E2E_IDENTITY_MODEL=agent-id TEAMS_WEBHOOK_URL=… REALM_ISSUER=… ./restart-host.sh && E2E_IDENTITY_MODEL=agent-id ./sign-in-user.sh
+```
+
+Agent ID is a Microsoft preview, created through Graph beta; a free developer tenant accepted it on 2026-12-04. The host acquires a resource credential in two steps: the blueprint exchanges the agent's realm assertion for a T1 naming the agent identity (`fmi_path`), and the agent identity spends the T1. What the 2026-12-04 run showed, against the runbook's §7 items:
+
+| Item | Result |
+|---|---|
+| S1 | Graph accepted the Keycloak issuer on the blueprint, and step 1 returned a T1 (`azp` the blueprint, `sub` naming the agent identity) |
+| S2 | The T1 yielded Graph and Dataverse credentials issued to the agent identity (`oid` and `azp` the agent identity, `xms_par_app_azp` the blueprint) |
+| S3 | One changed hex digit of the subject: `AADSTS700213`, 200 again after reverting. Step 1 issues a T1 for **any** `fmi_path`; step 2 refuses an identity outside the blueprint (`700211`) and a T1 presented as a sibling (`7002142`). The agent identity cannot use the realm assertion directly (`70025`) |
+| S5 | A Dataverse application user for the agent identity reads accounts; contacts are denied |
+| S6 | Sign-ins: step 1 under the blueprint (`agentIdentityBlueprintPrincipal`, with `federatedCredentialId`), step 2 under the agent identity (`agenticAppInstance`, `parentAppId` the blueprint) |
+| S7 | No secret or certificate on the blueprint, its principal or the agent identities |
+| D8 (a) to (c) | v2 user token with `aud` the blueprint; on-behalf-of as the agent identity through inherited, blueprint-granted consent returned a refresh credential; the delegated read ran with the user's rights (refused when the user had no Dataverse role) |
+| Host | `ENTRA_IDENTITY_MODEL=agent-id`: real rows in app and delegated mode, audit naming blueprint and identity, cache reuse; refusals for an identity outside the blueprint (`federation-rejected`, `700211`) and a subject mismatch (`700213`) |
+| Not run | S4 (Exchange) and the SharePoint half of S5 (no licences), D8 (d) |
+
+**The per-agent trade-off.** Because step 1 issues a T1 for any identity under the blueprint, one agent's realm credential reaches every agent identity there. With two agents' identities swapped in `E2E_AGENT_IDENTITIES`, Entra minted a credential for the other agent's identity and only its Dataverse role stopped the read; under the app-registration model Entra refuses the same swap (`700213`). Runbook §2 records this.

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # provision-dataverse.sh: make the test Dataverse environment accept the
 # dynamics agent (runbook §10.3). For every realm agent granted `dynamics:read`
-# it creates (or reuses) a Dataverse application user for that agent's Entra
-# app, in the root business unit, holding ONE custom role that can only read
-# accounts (prvReadAccount, organization depth). No other agent gets a
-# Dataverse user, so they are the negative control.
+# it creates (or reuses) a Dataverse application user for each of that agent's
+# Entra identities (its app registration and, once provision-agent-id.sh ran,
+# its agent identity), in the root business unit, holding ONE custom role that
+# can only read accounts (prvReadAccount, organization depth). No other agent
+# gets a Dataverse user, so they are the negative control.
 #
 # Idempotent. Records dynamicsOrgHost in $E2E_STATE/tenant.json.
 #
@@ -36,7 +37,7 @@ dv POST "roles($ROLE)/Microsoft.Dynamics.CRM.AddPrivilegesRole" \
 echo "role $ROLE_NAME: read accounts (organization depth), nothing else"
 
 for client in $(jq -r '.agents | to_entries[] | select(.value.scopes | index("dynamics:read")) | .key' "$E2E_STATE/realm.json"); do
-  app=$(jq -r --arg c "$client" '.agents[$c].appId' "$E2E_STATE/tenant.json")
+ for app in $(jq -r --arg c "$client" '.agents[$c].appId, (.agentId.agents[$c].appId // empty)' "$E2E_STATE/tenant.json"); do
   user=$(dv GET "systemusers?\$select=systemuserid&\$filter=$(q "applicationid eq $app")" | jq -r '.value[0].systemuserid // empty')
   if [ -z "$user" ]; then
     dv POST systemusers -d "$(jq -nc --arg a "$app" --arg bu "$BU" '{applicationid:$a, "businessunitid@odata.bind":"/businessunits(\($bu))"}')" >/dev/null
@@ -44,7 +45,8 @@ for client in $(jq -r '.agents | to_entries[] | select(.value.scopes | index("dy
   fi
   has=$(dv GET "systemusers($user)/systemuserroles_association?\$select=roleid" | jq -r --arg r "$ROLE" '[.value[] | select(.roleid==$r)] | length')
   [ "$has" != 0 ] || dv POST "systemusers($user)/systemuserroles_association/\$ref" -d "$(jq -nc --arg u "$D/roles($ROLE)" '{"@odata.id":$u}')" >/dev/null
-  echo "agent $client -> Dataverse application user $user with $ROLE_NAME"
+  echo "agent $client ($app) -> Dataverse application user $user with $ROLE_NAME"
+ done
 done
 
 # The delegated user (tenant.json .user, from provision-tenant.sh E2E_TEST_UPN):
@@ -60,8 +62,15 @@ if [ -n "${DATAVERSE_ENV_ID:-}" ] && [ "$(jq -r '.user.oid // empty' "$E2E_STATE
   "$AZ" rest --method post --url "$G/users/$OID/assignLicense" --headers Content-Type=application/json \
     --body "$(jq -nc --arg s "$SKU" '{addLicenses:[{skuId:$s, disabledPlans:[]}], removeLicenses:[]}')" >/dev/null
   BAP=$("$AZ" account get-access-token --resource https://service.powerapps.com/ --query accessToken -o tsv)
-  curl -sf -X POST -H "Authorization: Bearer $BAP" -H "Content-Type: application/json" -d "$(jq -nc --arg o "$OID" '{objectId:$o}')" \
-    "https://api.bap.microsoft.com/providers/Microsoft.BusinessAppPlatform/scopes/admin/environments/$DATAVERSE_ENV_ID/addUser?api-version=2020-10-01" >/dev/null
+  # The sync answers a transient non-2xx now and then (seen right after a role
+  # change): retry, and on giving up name the status instead of exiting silently.
+  status=""
+  for _ in 1 2 3 4 5; do
+    status=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $BAP" -H "Content-Type: application/json" -d "$(jq -nc --arg o "$OID" '{objectId:$o}')" \
+      "https://api.bap.microsoft.com/providers/Microsoft.BusinessAppPlatform/scopes/admin/environments/$DATAVERSE_ENV_ID/addUser?api-version=2020-10-01")
+    case "$status" in 2??) break ;; esac; sleep 6
+  done
+  case "$status" in 2??) ;; *) echo "syncing the delegated user into the environment failed: HTTP $status" >&2; exit 1 ;; esac
   user=""
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     user=$(dv GET "systemusers?\$select=systemuserid&\$filter=$(q "azureactivedirectoryobjectid eq $OID and isdisabled eq false")" | jq -r '.value[0].systemuserid // empty')

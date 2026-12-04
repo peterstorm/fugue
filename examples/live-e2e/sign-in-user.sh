@@ -8,14 +8,19 @@
 # Writes the token response to $E2E_STATE/user-entra.json (mode 600). Pass its
 # access_token in X-Fugue-Delegated-Authorization; it lives about an hour.
 #
-# Env: E2E_STATE (required; tenant.json with .delegation present).
+# Env: E2E_STATE (required; tenant.json with .delegation present),
+#      E2E_IDENTITY_MODEL (app-registration, the default, or agent-id).
 set -euo pipefail
 : "${E2E_STATE:?}"
 TENANT_JSON="$E2E_STATE/tenant.json"
 TID=$(jq -r .tenantId "$TENANT_JSON")
 CLIENT=$(jq -r '.delegation.clientApps[0]' "$TENANT_JSON")
 AGENT=$(jq -r '.delegation.agent' "$TENANT_JSON")
-AUDIENCE=$(jq -r --arg a "$AGENT" '.agents[$a].appId' "$TENANT_JSON")
+# The delegated audience: the agent's app, or under Agent ID its blueprint.
+case "${E2E_IDENTITY_MODEL:-app-registration}" in
+  agent-id) AUDIENCE=$(jq -r .agentId.blueprint.appId "$TENANT_JSON") ;;
+  *) AUDIENCE=$(jq -r --arg a "$AGENT" '.agents[$a].appId' "$TENANT_JSON") ;;
+esac
 SCOPE=$(jq -r '.delegation.scope' "$TENANT_JSON")
 AUTHORITY="https://login.microsoftonline.com/$TID/oauth2/v2.0"
 

@@ -5,13 +5,17 @@
 # Reads $E2E_STATE/realm.json (provision-realm.sh) and, when present,
 # $E2E_STATE/tenant.json (provision-tenant.sh). Without tenant.json the Entra
 # leg stays dark, so brokered runs fail authority-unconfigured with no egress.
-# With .delegation in tenant.json the delegation leg is configured too, and the
-# host boots through scripts/live-e2e-host.ts with the delegated catalog.
+# With .agentId (provision-agent-id.sh) the host can boot under the Agent ID
+# model instead. With .delegation in tenant.json the delegation leg is
+# configured too, and the host boots through scripts/live-e2e-host.ts with the
+# delegated catalog.
 #
 # Env: E2E_STATE (required), REALM_ISSUER (required: the realm issuer URL as
 #      Keycloak stamps it), PORT (default 3077), REDIS_URL (default
 #      redis://127.0.0.1:6406), ADMIN_TOKEN (default: generated into
-#      $E2E_STATE/admin-token). The host logs to $E2E_STATE/host.log.
+#      $E2E_STATE/admin-token), E2E_IDENTITY_MODEL (app-registration, the
+#      default, or agent-id), E2E_DELEGATION (on, the default, or off). The host
+#      logs to $E2E_STATE/host.log.
 set -euo pipefail
 : "${E2E_STATE:?}" "${REALM_ISSUER:?}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -41,12 +45,28 @@ export AGENT_CLIENT_MAP AGENT_CLIENT_SCOPES KEYCLOAK_AGENT_CLIENT_CREDENTIALS
 
 if [ -s "$TENANT_JSON" ]; then
   ENTRA_TENANT_ID="$(jq -r .tenantId "$TENANT_JSON")"
-  ENTRA_AGENT_IDENTITIES="$(jq -c '.agents | map_values(.appId)' "$TENANT_JSON")"
-  ENTRA_IDENTITY_MODEL="$(jq -r '.model // "app-registration"' "$TENANT_JSON")"
-  export ENTRA_TENANT_ID ENTRA_AGENT_IDENTITIES ENTRA_IDENTITY_MODEL
+  export ENTRA_TENANT_ID
+  # E2E_IDENTITY_MODEL=agent-id boots the Agent ID objects provision-agent-id.sh
+  # recorded (.agentId); the default is the app registrations of provision-tenant.sh.
+  # E2E_AGENT_IDENTITIES overrides the agent → Entra identity map under either
+  # model, for the negative controls (an identity outside the blueprint).
+  case "${E2E_IDENTITY_MODEL:-app-registration}" in
+    agent-id)
+      [ "$(jq -r '.agentId != null' "$TENANT_JSON")" = true ] || { echo "E2E_IDENTITY_MODEL=agent-id needs provision-agent-id.sh first" >&2; exit 1; }
+      export ENTRA_IDENTITY_MODEL=agent-id
+      ENTRA_BLUEPRINT_CLIENT_ID="$(jq -r .agentId.blueprint.appId "$TENANT_JSON")"
+      ENTRA_AGENT_IDENTITIES="${E2E_AGENT_IDENTITIES:-$(jq -c '.agentId.agents | map_values(.appId)' "$TENANT_JSON")}"
+      export ENTRA_BLUEPRINT_CLIENT_ID ENTRA_AGENT_IDENTITIES ;;
+    app-registration)
+      export ENTRA_IDENTITY_MODEL=app-registration
+      ENTRA_AGENT_IDENTITIES="${E2E_AGENT_IDENTITIES:-$(jq -c '.agents | map_values(.appId)' "$TENANT_JSON")}"
+      export ENTRA_AGENT_IDENTITIES ;;
+    *) echo "E2E_IDENTITY_MODEL must be app-registration or agent-id" >&2; exit 1 ;;
+  esac
   DYNAMICS_ORG_HOST="$(jq -r '.dynamicsOrgHost // empty' "$TENANT_JSON")"
   [ -n "$DYNAMICS_ORG_HOST" ] && export DYNAMICS_ORG_HOST
-  if [ "$(jq -r '.delegation != null' "$TENANT_JSON")" = true ]; then
+  # E2E_DELEGATION=off boots app mode (the code catalog) even when .delegation is provisioned.
+  if [ "${E2E_DELEGATION:-on}" != off ] && [ "$(jq -r '.delegation != null' "$TENANT_JSON")" = true ]; then
     DELEGATED_CLIENT_APPS="$(jq -r '.delegation.clientApps | join(",")' "$TENANT_JSON")"
     DELEGATED_SCOPE="$(jq -r .delegation.scope "$TENANT_JSON")"
     DELEGATED_CUSTODY_KEYS="$(jq -c .delegation.custodyKeys "$TENANT_JSON")"

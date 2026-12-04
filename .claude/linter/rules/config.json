@@ -1027,9 +1027,19 @@
           "ExchangeOnlineManagement",
           "ErrorAccessDenied",
           "accessDenied",
-          "traceparent"
+          "traceparent",
+          "signInEventTypes",
+          "createdDateTime",
+          "Authentication_RequestFromNonPremiumTenantOrB2CTenant",
+          "agent.parentAppId",
+          "parentAppId",
+          "agenticAppInstance",
+          "oauth2PermissionGrant",
+          "delegatedPermissionIds",
+          "publishedPermissionScopes",
+          "xms_par_app_azp"
         ],
-        "reason": "Microsoft Graph application permissions, the Graph sign-in resource and its fields, the roles token claim, Graph and Exchange Online error codes, the Exchange application access-policy right, the Exchange Online PowerShell module and the W3C trace-context header: granted, logged and returned by Microsoft and the protocols, never spelled by the source"
+        "reason": "Microsoft Graph application permissions, the Graph sign-in resource and its fields, the roles and xms_par_app_azp token claims, Graph sign-in filter fields and Agent ID sign-in values, Graph beta and v1.0 permission shapes, Graph and Exchange Online error codes, the Exchange application access-policy right, the Exchange Online PowerShell module and the W3C trace-context header: granted, logged and returned by Microsoft and the protocols, never spelled by the source"
       },
       {
         "names": [
