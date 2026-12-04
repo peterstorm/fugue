@@ -215,6 +215,9 @@ describe("auth middleware", () => {
     const EXPECTED_AUD = "fugue-host";
     const NOW_SECONDS = 1_700_000_000;
 
+    const ENTRA_OID = "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
+    const ENTRA_TID = "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9";
+
     const validClaims: RealmJwtClaims = {
       iss: EXPECTED_ISS,
       aud: EXPECTED_AUD,
@@ -222,6 +225,8 @@ describe("auth middleware", () => {
       sub: "user-123",
       azp: "fugue-frontend",
       teams: ["team-a"],
+      entra_oid: ENTRA_OID,
+      entra_tid: ENTRA_TID,
     };
 
     const jwtDeps = (
@@ -235,7 +240,7 @@ describe("auth middleware", () => {
       ...over,
     });
 
-    it("accepts a valid fugue-platform JWT and sets a user identity carrying the verified subject_token (FR-030)", async () => {
+    it("FR-004: accepts a valid fugue-platform JWT and sets a user identity that retains no copy of the bearer", async () => {
       const verify: VerifyRealmJwt = async () => ok(markSignatureVerified(validClaims));
       const app = createApp(jwtDeps(verify));
       const res = await app.request("/protected", {
@@ -244,15 +249,86 @@ describe("auth middleware", () => {
       expect(res.status).toBe(200);
       const body = await res.json();
       // `canRunDag` is a function (dropped by JSON); the identity carries the
-      // string `sub`/`azp` AND the branded `subjectToken` — the EXACT raw bearer
-      // whose signature the verifier just confirmed (the FR-030 proof). The middleware
-      // is the sole producer site for the SubjectToken brand.
+      // initiator's `sub`/`azp` and realm Entra principal as attribution and
+      // nothing else: the verified bearer is not retained for any run (FR-004).
+      expect(Object.keys(body.identity).sort()).toEqual(["azp", "entra", "kind", "sub"]);
       expect(body.identity).toEqual({
         kind: "user",
         sub: "user-123",
         azp: "fugue-frontend",
-        subjectToken: FAKE_JWT,
+        entra: { oid: ENTRA_OID, tid: ENTRA_TID },
       });
+      expect(JSON.stringify(body.identity)).not.toContain(FAKE_JWT);
+    });
+
+    it("FR-020: the user identity carries the realm Entra principal, canonical lowercase", async () => {
+      const upper = { ...validClaims, entra_oid: ENTRA_OID.toUpperCase(), entra_tid: ENTRA_TID.toUpperCase() };
+      const verify: VerifyRealmJwt = async () => ok(markSignatureVerified(upper));
+      const res = await createApp(jwtDeps(verify)).request("/protected", {
+        headers: { Authorization: `Bearer ${FAKE_JWT}` },
+      });
+      expect(res.status).toBe(200);
+      expect((await res.json()).identity.entra).toEqual({ oid: ENTRA_OID, tid: ENTRA_TID });
+    });
+
+    it.each(["entra_oid", "entra_tid"] as const)("FR-009: a realm JWT without %s is a 401 naming the claim, never a user without a principal", async (claim) => {
+      const { [claim]: _omitted, ...rest } = validClaims;
+      const logged: string[] = [];
+      const verify: VerifyRealmJwt = async () => ok(markSignatureVerified(rest as unknown as RealmJwtClaims));
+      const app = createApp(jwtDeps(verify, {
+        logger: { info: () => {}, error: () => {}, warn: (msg, meta) => { logged.push(`${msg} ${JSON.stringify(meta)}`); } },
+      }));
+      const res = await app.request("/protected", { headers: { Authorization: `Bearer ${FAKE_JWT}` } });
+      expect(res.status).toBe(401);
+      expect(res.headers.get("WWW-Authenticate")).toContain("invalid_token");
+      const body = await res.json();
+      expect(body.error).toBe("unauthorized");
+      expect(body.message).toBe(`Realm token lacks a valid Entra principal: ${claim}`);
+      expect(body.identity).toBeUndefined();
+      expect(logged.some((line) => line.includes(`Entra principal: ${claim}`))).toBe(true);
+    });
+
+    it("FR-009: a realm JWT with neither claim names both", async () => {
+      const { entra_oid: _oid, entra_tid: _tid, ...bare } = validClaims;
+      const neither = await createApp(jwtDeps(async () => ok(markSignatureVerified(bare as unknown as RealmJwtClaims))))
+        .request("/protected", { headers: { Authorization: `Bearer ${FAKE_JWT}` } });
+      expect(neither.status).toBe(401);
+      expect((await neither.json()).message).toBe("Realm token lacks a valid Entra principal: entra_oid, entra_tid");
+    });
+
+    // Each Entra claim goes through the same GUID parse: a malformed value in
+    // either one is a 401 naming only that claim, never its value.
+    const MALFORMED_GUIDS = [
+      ["not a GUID", "not-a-guid"],
+      ["braced", `{${ENTRA_OID.toUpperCase()}}`],
+      ["one hex digit short", ENTRA_OID.slice(0, -1)],
+      ["one hex digit long", `${ENTRA_OID}0`],
+    ] as const;
+    it.each((["entra_oid", "entra_tid"] as const).flatMap((claim) => MALFORMED_GUIDS.map(([shape, value]) => [claim, shape, value] as const)))(
+      "FR-009: a realm JWT whose %s is malformed (%s) is a 401 naming only that claim",
+      async (claim, _shape, value) => {
+        const verify: VerifyRealmJwt = async () => ok(markSignatureVerified({ ...validClaims, [claim]: value }));
+        const res = await createApp(jwtDeps(verify)).request("/protected", { headers: { Authorization: `Bearer ${FAKE_JWT}` } });
+        expect(res.status).toBe(401);
+        expect(res.headers.get("WWW-Authenticate")).toContain("invalid_token");
+        const body = await res.json();
+        expect(body.error).toBe("unauthorized");
+        expect(body.message).toBe(`Realm token lacks a valid Entra principal: ${claim}`);
+        expect(body.identity).toBeUndefined();
+        expect(JSON.stringify(body)).not.toContain(value);
+      },
+    );
+
+    it("keeps every other claim refusal generic (no claim name or value reaches the client)", async () => {
+      const verify: VerifyRealmJwt = async () =>
+        ok(markSignatureVerified({ ...validClaims, iss: "https://evil.example.com/realms/x" }));
+      const res = await createApp(jwtDeps(verify)).request("/protected", {
+        headers: { Authorization: `Bearer ${FAKE_JWT}` },
+      });
+      expect(res.status).toBe(401);
+      const body = await res.json();
+      expect(body.message).toBe("Invalid bearer token");
+      expect(JSON.stringify(body)).not.toContain("evil.example.com");
     });
 
     it("rejects a wrong-aud JWT with 401 (does not fall through to team path)", async () => {

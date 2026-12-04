@@ -92,7 +92,7 @@ describe("mapped execution belongs to its root Run", () => {
       beforeExecute: (_phase, ctx) => ctx.freshnessExecutionEpoch === 0,
     })).rejects.toThrow();
     expect(Number(firstJob.data.context.freshnessExecutionEpoch)).toBe(1);
-    const replacement = createInMemoryJob<DagPhase, DagMachineContextPersisted>(firstJob.data);
+    const replacement = createInMemoryJob<DagPhase, DagMachineContextPersisted>({ resumed: firstJob.data });
     expect(await runResumableDagJob(dag, {}, context(cp), { jobLike: replacement, onHumanReview: async () => ({ kind: "approve" }) })).toEqual({ kind: "completed", output: [18] });
     expect(calls).toEqual([1, 9]);
   });
@@ -316,7 +316,7 @@ describe("mapped persistence and option ownership", () => {
     // Model the last committed root checkpoint before a process interrupted
     // the fan, not its later in-process error checkpoint. Host integration owns
     // the real process-kill proof; here the kernel/port contract is the oracle.
-    const replacement = createInMemoryJob<DagPhase, DagMachineContextPersisted>(await checkpointBeforeFan.promise);
+    const replacement = createInMemoryJob<DagPhase, DagMachineContextPersisted>({ resumed: await checkpointBeforeFan.promise });
     resumed = true;
     expect(await runResumableDagJob(dag, {}, ctx(), { jobLike: replacement, onHumanReview: async () => ({ kind: "approve" }) })).toEqual({ kind: "completed", output: [18, 20] });
     expect(calls).toEqual([1, 2, 9, 10, 10]);

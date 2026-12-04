@@ -9,14 +9,16 @@
  * into the supervisor factory just to reuse the auth path.
  */
 
+import { match } from "ts-pattern";
 import { ok, err } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
-import type { AuthIdentity, Team, SignatureVerifiedClaims } from "../domain/auth.js";
-import { hashToken, isTeamTokenShape, markSubjectToken } from "../domain/auth.js";
-import { constantTimeEqual, isJwtShape } from "./middleware/auth.js";
-import type { RealmJwtDeps, JwtVerifyError } from "./middleware/auth.js";
-import { validateRealmJwtClaims } from "../domain/jwt-validation.js";
+import type { AuthIdentity } from "../domain/auth.js";
+import { hashToken, isTeamTokenShape } from "../domain/auth.js";
+import { authenticateRealmJwt, constantTimeEqual, isJwtShape, logRealmJwtFailure } from "./middleware/auth.js";
+import type { RealmJwtAuthFailure } from "./middleware/auth.js";
+import { unauthorizedMessageOf } from "../domain/jwt-validation.js";
+import type { RealmJwtDeps } from "../domain/jwt-validation.js";
 import type { TokenStorePort, LogPort } from "../ports.js";
 
 /**
@@ -67,46 +69,43 @@ export const authenticateIdentity = async (
   // is JWT-shaped and NOT `fug_`-shaped. FAIL CLOSED — never falls through to the
   // team path on a verification/claim failure.
   if (deps.realmJwt && !isTeamTokenShape(token) && isJwtShape(token)) {
-    const realmJwt = deps.realmJwt;
-    let verified: Result<SignatureVerifiedClaims, JwtVerifyError>;
-    try {
-      verified = await realmJwt.verify(token);
-    } catch (e) {
-      deps.logger?.error("[supervisor] JWT verifier threw unexpectedly", {
-        error: e instanceof Error ? e.message : String(e),
-      });
-      return err({ kind: "redis-unavailable", operation: "jwt-verify" });
-    }
-    if (!verified.ok) {
-      if (verified.error.kind === "unavailable") {
-        deps.logger?.error("[supervisor] JWT signature verification unavailable", { reason: verified.error.reason });
-        return err({ kind: "redis-unavailable", operation: "jwt-verify" });
-      }
-      deps.logger?.warn("[supervisor] JWT signature verification rejected token", { reason: verified.error.reason });
-      return err({ kind: "unauthorized", reason: "invalid token" });
-    }
-    const nowSeconds = deps.now ? deps.now() : Math.floor(Date.now() / 1000);
-    const claimsResult = validateRealmJwtClaims(verified.value, {
-      expectedIss: realmJwt.expectedIss,
-      expectedAud: realmJwt.expectedAud,
-      now: nowSeconds,
-    });
-    if (!claimsResult.ok) {
-      deps.logger?.warn("[supervisor] JWT claim validation failed");
-      return err({ kind: "unauthorized", reason: "invalid token" });
-    }
-    const user = claimsResult.value;
-    const subjectToken = markSubjectToken(token);
-    return ok({
-      kind: "user",
-      sub: user.sub,
-      azp: user.azp,
-      canRunDag: (dagTeam: Team) => realmJwt.authorizeUserRun(user, dagTeam),
-      subjectToken,
-    });
+    return authenticateRealmUser(deps, deps.realmJwt, token);
   }
 
   // Path 3: team token — hash and look up.
+  return resolveTeamToken(deps, token);
+};
+
+/**
+ * Path 2: the realm JWT, authenticated by the middleware's own owner
+ * (`authenticateRealmJwt`) and logged by its `logRealmJwtFailure`. Verifier
+ * infrastructure failure → redis-unavailable (503); a rejected signature →
+ * unauthorized "invalid token"; failed claims → unauthorized with
+ * `unauthorizedMessageOf`.
+ */
+const authenticateRealmUser = async (
+  deps: AuthDeps,
+  realmJwt: RealmJwtDeps,
+  token: string,
+): Promise<Result<AuthIdentity, HostError>> => {
+  const authenticated = await authenticateRealmJwt(realmJwt, token, deps.now);
+  if (authenticated.ok) return authenticated;
+  const failure = authenticated.error;
+  logRealmJwtFailure(deps.logger, "supervisor", failure);
+  return err(
+    match<RealmJwtAuthFailure, HostError>(failure)
+      .with({ kind: "unavailable" }, () => ({ kind: "redis-unavailable", operation: "jwt-verify" }))
+      .with({ kind: "rejected", error: { stage: "signature" } }, () => ({ kind: "unauthorized", reason: "invalid token" }))
+      .with({ kind: "rejected", error: { stage: "claims" } }, ({ error }) => ({ kind: "unauthorized", reason: unauthorizedMessageOf(error.error) }))
+      .exhaustive(),
+  );
+};
+
+/** Path 3: hash the team token and resolve its grant from the token store. */
+const resolveTeamToken = async (
+  deps: AuthDeps,
+  token: string,
+): Promise<Result<AuthIdentity, HostError>> => {
   try {
     const hash = await hashToken(token);
     const resolveResult = await deps.tokenStore.resolve(hash);

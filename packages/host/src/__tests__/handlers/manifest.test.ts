@@ -19,6 +19,7 @@ import {
   ok,
 } from "@fuguejs/framework";
 import { createManifestHandler, buildManifest } from "../../http/handlers/manifest.js";
+import type { ManifestPublication } from "../../domain/manifest-authority.js";
 import type { HostState } from "../../domain/host-state.js";
 import { freeze } from "../../domain/registry.js";
 import type { RegisteredDag } from "../../domain/registry.js";
@@ -34,6 +35,10 @@ type HostEnv = {
 // Noop logger for handler constructions whose test does not assert on logs.
 const noopLogger = { info: () => {}, warn: () => {}, error: () => {} };
 
+// An unbrokered host's publication: these rows pin the describe payload; the
+// authority block per identity model is manifest-authority.test.ts's.
+const UNBROKERED: ManifestPublication = { brokering: { kind: "unbrokered" }, agentClientMap: {} };
+
 const makeApp = (state: HostState, identity: AuthIdentity) => {
   const app = new Hono<HostEnv>();
   app.use("*", async (c, next) => {
@@ -41,7 +46,7 @@ const makeApp = (state: HostState, identity: AuthIdentity) => {
     c.set("authIdentity", identity);
     await next();
   });
-  app.get("/dags/:id/manifest", createManifestHandler({ logger: noopLogger }));
+  app.get("/dags/:id/manifest", createManifestHandler({ logger: noopLogger, ...UNBROKERED }));
   return app;
 };
 
@@ -102,7 +107,7 @@ const expectManifest = (
 describe("buildManifest", () => {
   it("returns a manifest with stable shape", () => {
     const registered = makeRegisteredDag();
-    const manifest = expectManifest(buildManifest(registered));
+    const manifest = expectManifest(buildManifest(registered, UNBROKERED));
 
     expect(manifest.id).toBe("manifest-test");
     expect(manifest.route).toBe("/dags/manifest-test/run");
@@ -135,11 +140,16 @@ describe("buildManifest", () => {
     expect((manifest.outputSchema as Record<string, unknown>).type).toBe("object");
   });
 
+  it("publishes the authority block beside the describe payload", () => {
+    const manifest = expectManifest(buildManifest(makeRegisteredDag(), UNBROKERED));
+    expect(manifest.authority).toEqual({ kind: "unbrokered", delegatedHeader: { kind: "refused" } });
+  });
+
   it("flags unhealthy DAGs", () => {
     const registered = makeRegisteredDag({
       status: { kind: "disabled", reason: "circuit-open" },
     });
-    const manifest = expectManifest(buildManifest(registered));
+    const manifest = expectManifest(buildManifest(registered, UNBROKERED));
     expect(manifest.healthy).toBe(false);
   });
 
@@ -150,7 +160,7 @@ describe("buildManifest", () => {
         ["synthesis-system", "You are a summarizer."],
       ]),
     });
-    const manifest = expectManifest(buildManifest(registered));
+    const manifest = expectManifest(buildManifest(registered, UNBROKERED));
     expect(manifest.prompts).toEqual(["synthesis", "synthesis-system"]);
   });
 
@@ -202,7 +212,7 @@ describe("buildManifest", () => {
       modulePath: "/tmp/dags/eng/router-manifest/dag.ts",
     };
 
-    const manifest = expectManifest(buildManifest(registered));
+    const manifest = expectManifest(buildManifest(registered, UNBROKERED));
     const conditional = manifest.edges.find((e) => e.kind === "conditional");
     const defaultEdge = manifest.edges.find((e) => e.kind === "default");
 
@@ -242,7 +252,7 @@ describe("buildManifest", () => {
       prompts: new Map(),
       modulePath: "/tmp/dags/eng/no-output/dag.ts",
     };
-    const manifest = expectManifest(buildManifest(registered));
+    const manifest = expectManifest(buildManifest(registered, UNBROKERED));
     // defineLinearDag sets the last node as outputNodeId, so this DAG
     // actually surfaces "fetch-user" as the output. Verify the schema field
     // matches that node's outputSchema.
@@ -271,6 +281,7 @@ describe("manifestHandler", () => {
     const body = await res.json();
     expect(body.id).toBe("manifest-test");
     expect(body.waves).toEqual([["fetch-user"], ["summarize"]]);
+    expect(body.authority).toEqual({ kind: "unbrokered", delegatedHeader: { kind: "refused" } });
   });
 
   it("returns 404 when the DAG id is not registered", async () => {
@@ -365,7 +376,7 @@ describe("manifestHandler", () => {
       c.set("hostState", state);
       await next();
     });
-    app.get("/dags/:id/manifest", createManifestHandler({ logger: noopLogger }));
+    app.get("/dags/:id/manifest", createManifestHandler({ logger: noopLogger, ...UNBROKERED }));
 
     const res = await app.request("/dags/manifest-test/manifest");
     expect(res.status).toBe(401);
@@ -386,7 +397,7 @@ describe("manifestHandler", () => {
     });
     const registered = makeRegisteredDag({ inputSchema: hostileSchema });
     const warnings: string[] = [];
-    const manifest = expectManifest(buildManifest(registered, (message) => warnings.push(message)));
+    const manifest = expectManifest(buildManifest(registered, UNBROKERED, (message) => warnings.push(message)));
     expect(manifest.inputSchema).toBeNull();
     expect(warnings).toEqual(["inputSchema: schema getter exploded"]);
 
@@ -404,6 +415,7 @@ describe("manifestHandler", () => {
       await next();
     });
     app.get("/dags/:id/manifest", createManifestHandler({
+      ...UNBROKERED,
       logger: { info: () => {}, warn: (msg, data) => logs.push(`${msg} ${String(data?.detail ?? "")}`), error: () => {} },
     }));
     const res = await app.request("/dags/manifest-test/manifest");

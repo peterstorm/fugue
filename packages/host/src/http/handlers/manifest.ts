@@ -6,13 +6,26 @@
  * their source: it exposes input/output JSON Schemas, the resolved wave plan,
  * declared capabilities, and referenced prompts.
  *
+ * Beside that describe payload it publishes the DAG's authority block, the
+ * pure projection domain/manifest-authority.ts owns (manifestAuthorityOf over
+ * the same boot values run-start admission reads). This module keeps the
+ * Hono wiring and the payload assembly.
+ *
  * Auth: same team-isolation rules as `POST /dags/:id/run` — a team token can
  * only manifest its own DAGs. Schemas can be sensitive (PII field names,
  * internal model identifiers); admin tokens see everything.
  */
 
 import type { Context } from "hono";
-import { tryDagId, buildDescribedDag, formatFrameworkError, err, type FrameworkError, type Result } from "@fuguejs/framework";
+import {
+  tryDagId,
+  buildDescribedDag,
+  formatFrameworkError,
+  err,
+  ok,
+  type FrameworkError,
+  type Result,
+} from "@fuguejs/framework";
 import type { HostEnv } from "../env.js";
 import type { LogPort } from "../../ports.js";
 import { authorizeDagAccess } from "./dag-access.js";
@@ -21,17 +34,22 @@ import type { DagManifestResponse } from "../response.js";
 import { getRegistry } from "../../domain/host-state.js";
 import { lookupDag } from "../../domain/registry.js";
 import type { RegisteredDag } from "../../domain/registry.js";
+import { requirementsOf } from "../../domain/run-authority.js";
+import { manifestAuthorityOf, type ManifestAuthority, type ManifestPublication } from "../../domain/manifest-authority.js";
 
 // ---------------------------------------------------------------------------
 // Pure assembly — delegates the per-DAG describe payload to the framework's
 // shared builder so this surface stays in lockstep with `fugue describe`.
 // ---------------------------------------------------------------------------
 
+/** The manifest body: the describe payload, the host's deployment metadata and the authority block. */
+export type DagManifest = DagManifestResponse & { readonly authority: ManifestAuthority };
+
 /**
- * Build a manifest payload from a `RegisteredDag` snapshot. Returns `Err`
- * only when the framework's describe assembly fails (a registry/validator
- * invariant violation — see `buildDescribedDag`). Exposed so tests can
- * exercise the shape without spinning up a Hono context.
+ * Build a manifest payload from a `RegisteredDag` snapshot and the boot
+ * publication. Returns `Err` only when the framework's describe assembly fails
+ * (a registry/validator invariant violation — see `buildDescribedDag`).
+ * Exposed so tests can exercise the shape without spinning up a Hono context.
  *
  * `onSchemaWarning`, when provided, is invoked for each NON-FATAL schema
  * serialization failure. The payload still ships with `null` in place of the
@@ -43,8 +61,9 @@ import type { RegisteredDag } from "../../domain/registry.js";
  */
 export const buildManifest = (
   registered: RegisteredDag,
+  publication: ManifestPublication,
   onSchemaWarning?: (message: string) => void,
-): Result<DagManifestResponse, FrameworkError> => {
+): Result<DagManifest, FrameworkError> => {
   const built = buildDescribedDag({
     dag: registered.dag,
     inputSchema: registered.inputSchema,
@@ -66,31 +85,28 @@ export const buildManifest = (
 
   if (!built.ok) return err(built.error);
 
-  const described = built.value;
-  return {
-    ok: true,
-    value: {
-      ...described,
-      team: registered.team,
-      healthy: registered.status.kind === "healthy",
-      sha: registered.sha,
-      loadedAt: registered.loadedAt,
-    },
-  };
+  return ok({
+    ...built.value,
+    team: registered.team,
+    healthy: registered.status.kind === "healthy",
+    sha: registered.sha,
+    loadedAt: registered.loadedAt,
+    authority: manifestAuthorityOf(publication, registered.id, requirementsOf(registered.dag)),
+  });
 };
 
 // ---------------------------------------------------------------------------
 // Handler
 // ---------------------------------------------------------------------------
 
-interface ManifestHandlerDeps {
+export type ManifestHandlerDeps = ManifestPublication & {
   /** Logger — records non-fatal schema-serialization degradations server-side. Required so a degraded schema is always observable by default. */
   readonly logger: LogPort;
-}
+};
 
 const assembleManifest = (
   c: Context<HostEnv>,
-  onSchemaWarning?: (message: string) => void,
+  build: (registered: RegisteredDag) => Result<DagManifest, FrameworkError>,
 ): Response => {
   const rawId = c.req.param("id") ?? "";
   const dagIdResult = tryDagId(rawId);
@@ -129,7 +145,7 @@ const assembleManifest = (
   const access = authorizeDagAccess(c, dagId, registered);
   if (!access.ok) return access.response;
 
-  const built = buildManifest(registered, onSchemaWarning);
+  const built = build(registered);
   if (!built.ok) {
     return errorResponse(c, 500, "manifest-build-failed",
       `Failed to assemble manifest for DAG '${dagId}': ${formatFrameworkError(built.error)}`,
@@ -140,14 +156,16 @@ const assembleManifest = (
 };
 
 /**
- * Creates the manifest handler. The logger is required (not optional with an
- * empty default) so a degraded schema is always observable server-side by
- * default — the same degradations `fugue describe` writes to stderr — instead
- * of recreating the absent-vs-degraded indistinguishability the framework's
- * required warning sink designed away.
+ * Creates the manifest handler over the boot publication. The logger is
+ * required (not optional with an empty default) so a degraded schema is always
+ * observable server-side by default — the same degradations `fugue describe`
+ * writes to stderr — instead of recreating the absent-vs-degraded
+ * indistinguishability the framework's required warning sink designed away.
  */
-export const createManifestHandler = (deps: ManifestHandlerDeps) =>
+export const createManifestHandler = ({ logger, ...publication }: ManifestHandlerDeps) =>
   (c: Context<HostEnv>): Response =>
-    assembleManifest(c, (message) =>
-      deps.logger?.warn(`[manifest] schema serialization degraded to null`, { detail: message }),
+    assembleManifest(c, (registered) =>
+      buildManifest(registered, publication, (message) =>
+        logger.warn(`[manifest] schema serialization degraded to null`, { detail: message }),
+      ),
     );

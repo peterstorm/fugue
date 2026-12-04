@@ -20,12 +20,14 @@ import { listDagsHandler } from "./handlers/list-dags.js";
 import { createManifestHandler } from "./handlers/manifest.js";
 import { createRunDagHandler } from "./handlers/run-dag.js";
 import type { RunDagDeps } from "./handlers/run-dag.js";
-import { createGetRunHandler, createApproveRunHandler } from "./handlers/runs.js";
+import { createGetRunHandler, createApproveRunHandler, createReauthorizeRunHandler } from "./handlers/runs.js";
 import { createCreateTeamHandler, createListTeamsHandler, createRevokeTeamHandler } from "./handlers/admin/teams.js";
 import type { AdminHandlerDeps } from "./handlers/admin/teams.js";
 import { createCapabilityHealthHandler } from "./handlers/admin/capabilities.js";
 import type { CapabilityHealthHandlerDeps } from "./handlers/admin/capabilities.js";
 import type { LogPort } from "../ports.js";
+import type { AgentClientMap } from "../domain/auth.js";
+import type { BrokeringNow } from "../domain/run-authority-contract.js";
 import { errorResponse, hostUnavailableResponse } from "./response.js";
 
 import type { HostEnv } from "./env.js";
@@ -37,6 +39,10 @@ import type { HostEnv } from "./env.js";
 export interface RouterDeps extends RunDagDeps, AuthMiddlewareDeps {
   readonly getHostState: () => HostState;
   readonly logger: LogPort;
+  /** The boot BrokeringNow the run-authority wiring built (IN-21): the manifest publishes each DAG's modes and delegated header from it. */
+  readonly brokering: BrokeringNow;
+  /** AGENT_CLIENT_MAP: the agent whose delegated audience the manifest publishes. */
+  readonly agentClientMap: AgentClientMap;
   readonly adminHandlerDeps: AdminHandlerDeps;
   /**
    * Connected capability handles, for the admin capability-health diagnostic.
@@ -104,7 +110,8 @@ const registerDagRoutes = (app: Router, deps: RouterDeps): void => {
 
   // GET /dags/:id/manifest — registered before the param-less /run route so
   // both bind cleanly; auth + team-isolation is enforced inside the handler.
-  app.get("/dags/:id/manifest", createManifestHandler({ logger: deps.logger }));
+  const { logger, brokering, agentClientMap } = deps;
+  app.get("/dags/:id/manifest", createManifestHandler({ logger, brokering, agentClientMap }));
 
   // POST /dags/:id/run
   const runDagHandler = createRunDagHandler(deps);
@@ -115,6 +122,8 @@ const registerDagRoutes = (app: Router, deps: RouterDeps): void => {
   // binds rather than being swallowed as a custom DAG route.
   app.get("/runs/:runId", createGetRunHandler(deps));
   app.post("/runs/:runId/approve", createApproveRunHandler(deps));
+  // AD-13: the initiator's re-authorization of a run parked awaiting it.
+  app.post("/runs/:runId/delegation", createReauthorizeRunHandler(deps));
 };
 
 /** Resolve the request path to the DAG id owning that custom route ("" when none). */

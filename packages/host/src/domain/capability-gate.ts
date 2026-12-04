@@ -1,73 +1,73 @@
 /**
- * Capability Gate — the broker's fail-closed policy decision, pure.
+ * Capability Gate — the fail-closed policy decision before any egress, pure.
  *
- * For one capability a node declares, decide whether the Keycloak broker
- * passes it through (not a scope it mints), refuses it locally, or lets it on
- * to minting with the downstream audience its token is narrowed to. The
- * decision reads only the capability name, the agent client's assigned scopes
- * and the configured Dynamics org host: no I/O, no audit. The broker
- * (`adapters/keycloak-broker.ts`) audits a refusal and does the egress for a
- * gated scope; this module only says which.
+ * `gateAdmitted` (the mint path's gate) reads the verdict from the admitted
+ * capability's name and resource, the agent client's assigned scopes and the
+ * configured Dynamics org host, with no I/O and no audit. It classifies
+ * nothing: its AdmittedCapability already carries the name and the resource,
+ * and the verdict builds the GatedCapability, so the audience is derived from
+ * the capability's own resource and no caller can pair it with another's.
  *
- * Order, and why it is load-bearing:
- *   1. Pass-through EXACTLY when `parseScope` does not recognise the name (a
- *      static client such as `http`, or an ADR-0051 custom `mycorp:widget`), so
- *      the broker mints precisely what its `provides()` claims and everything
- *      else stays run-start-validated against the base context.
- *   2. `scope-not-assigned` — the agent client was never assigned the scope
- *      (SC-006 / FR-303). Checked before any cache read or egress.
- *   3. `dynamics-org-host-unset` — a `dynamics:read` scope with no configured
- *      `DYNAMICS_ORG_HOST` has no audience (FR-042). Checked AFTER the
- *      assignment check, so an unassigned scope is always reported as such.
+ * The verdict's order is load-bearing:
+ *   1. `scope-not-assigned` — the agent client was never assigned the scope
+ *      (SC-006 / FR-303 / FR-013). Checked before any cache read or egress.
+ *   2. `dynamics-org-host-unset` — a `dynamics` resource with no configured
+ *      `DYNAMICS_ORG_HOST` (unset, or not a host name) has no audience
+ *      (FR-042). Checked AFTER the assignment, so an unassigned scope is
+ *      always reported as such.
  *
- * @satisfies SC-006 FR-303 FR-042
+ * The host arrives as the contracts' plain string (CapabilityAuthorityDeps',
+ * EstablishmentGate's `dynamicsOrgHost`), so the gate reads it back through
+ * its one parser (`dynamicsOrgHostOf`, dynamics-org-host.ts) before building
+ * an audience from it.
+ *
+ * @satisfies SC-006 FR-303 FR-042 FR-013
  */
 
-import {
-  audienceForScope,
-  parseScope,
-  scopeName,
-  type DownstreamScope,
-} from "./capability-scope.js";
+import { match } from "ts-pattern";
+import type { AdmittedCapability, CapabilityResource } from "./run-authority-contract.js";
+import type { GatedCapability, ResourceAudience } from "./capability-authority-contract.js";
+import { dynamicsOrgHostOf } from "./dynamics-org-host.js";
 
-/** Why the gate refused a recognised scope; each is one audit refusal reason. */
+/** Why the gate refused a brokered capability; each is one audit refusal reason. */
 export type GateRefusalReason = "scope-not-assigned" | "dynamics-org-host-unset";
 
 /**
- * A scope the gate let through: the parsed scope and the downstream audience
- * its token is narrowed to. The scope string is derived (`scopeName(scope)`),
- * never stored beside the scope, so the two cannot disagree.
+ * The downstream audience a resource's credential is narrowed to: Microsoft
+ * Graph, or the configured per-org Dataverse host (FR-042), built from the
+ * parsed host only. `undefined` for a `dynamics` resource with no host
+ * configured (unset, blank or not a host name), never a placeholder or a
+ * malformed audience.
  */
-export type GatedScope = {
-  readonly kind: "gated";
-  readonly scope: DownstreamScope;
-  readonly audience: string;
-};
+export const audienceOfResource = (
+  resource: CapabilityResource,
+  dynamicsOrgHost: string | undefined,
+): string | undefined =>
+  match(resource)
+    .with("graph", () => "https://graph.microsoft.com")
+    .with("dynamics", () => {
+      const host = dynamicsOrgHostOf(dynamicsOrgHost);
+      return host === undefined ? undefined : `https://${host}`;
+    })
+    .exhaustive();
 
-/** A recognised scope the gate refused locally, with zero egress. */
-export type GateRefusal = {
-  readonly kind: "refused";
-  readonly scope: DownstreamScope;
-  readonly reason: GateRefusalReason;
-};
-
-/** The gate's verdict for one declared capability. */
-export type GateDecision = { readonly kind: "pass-through" } | GateRefusal | GatedScope;
+/** The mint path's verdict for one admitted capability. */
+export type AdmittedGateDecision =
+  | { readonly kind: "refused"; readonly capability: AdmittedCapability; readonly reason: GateRefusalReason }
+  | { readonly kind: "gated"; readonly gated: GatedCapability };
 
 /**
- * Decide one declared capability against the agent client's assigned scope
- * names (canonical `"<provider>:<operation>"`) and the configured Dynamics org
- * host. Pure and total.
+ * Gate one admitted capability: refuse it with zero egress, or build the
+ * GatedCapability narrowed to the audience its resource names. The only
+ * builder of GatedCapability and ResourceAudience. Pure and total.
  */
-export const decideGate = (
-  capability: string,
+export const gateAdmitted = (
+  capability: AdmittedCapability,
   assigned: ReadonlySet<string>,
   dynamicsOrgHost: string | undefined,
-): GateDecision => {
-  const scope = parseScope(capability);
-  if (scope === undefined) return { kind: "pass-through" };
-  if (!assigned.has(scopeName(scope))) return { kind: "refused", scope, reason: "scope-not-assigned" };
-  const audience = audienceForScope(scope, dynamicsOrgHost);
-  if (audience === undefined) return { kind: "refused", scope, reason: "dynamics-org-host-unset" };
-  return { kind: "gated", scope, audience };
+): AdmittedGateDecision => {
+  if (!assigned.has(capability.name)) return { kind: "refused", capability, reason: "scope-not-assigned" };
+  const audience = audienceOfResource(capability.resource, dynamicsOrgHost);
+  if (audience === undefined) return { kind: "refused", capability, reason: "dynamics-org-host-unset" };
+  return { kind: "gated", gated: { capability, audience: audience as ResourceAudience } as GatedCapability };
 };

@@ -1,12 +1,15 @@
 /**
  * createFetchHttpPost — the ONE live `fetch`-backed transport behind every OAuth
- * form-POST egress in this package: both the Keycloak token endpoint AND the
- * Entra WIF exchange (`adapters/entra-wif.ts`). Both POST an
+ * form-POST egress in this package: both the Keycloak realm token endpoint
+ * (`adapters/realm-assertion-mint-http.ts`) AND the Entra v2.0 token endpoint
+ * (`adapters/entra-token-endpoint.ts`). Both POST an
  * `application/x-www-form-urlencoded` body and consume the SAME `{ status, json }`
  * response shape, so they share ONE transport rather than each hardcoding `fetch`
- * (AD-2). The transport is itself the injected `HttpPost` port the exchanges take
- * — so a unit test drives the exact form body + response mapping with a recorded
- * fake, and ONLY this module ever touches the network.
+ * (AD-2). The transport is the domain's `TokenEndpointTransport` both take, and
+ * `HttpPost` is only this module's alias of it, never a second declaration (the host
+ * boot wires one per egress) — so a unit test drives the exact form body and
+ * answer reading with a recorded fake, and ONLY this module ever touches the
+ * network.
  *
  * `fetch` is INJECTED (defaulting to the global) so this module's own tests are
  * network-free: a fake `fetch` records the request and returns a scripted
@@ -16,15 +19,15 @@
  * the seam):
  *   - A SETTLED HTTP response (any status, parseable or not) RESOLVES to
  *     `{ status, json }`. A non-JSON / empty body resolves with `json = {}` so
- *     the caller's pure `mapWifResponse`/Keycloak mapper still classifies it by
- *     STATUS (a 4xx with an HTML error page is a denial, a 5xx a reach failure) —
- *     a parse hiccup never masquerades as a transport failure.
+ *     the caller's answer reader (the realm mint's, or the Entra endpoint's
+ *     `classifyTokenEndpointError` input) still reads it by STATUS — a parse
+ *     hiccup never masquerades as a transport failure.
  *   - A TRANSPORT-LEVEL failure (DNS/socket/`fetch` reject) REJECTS, exactly as
- *     the `HttpPost` port documents: the caller's try/catch maps it to
- *     `infra-unreachable`. This module deliberately does NOT translate to the
- *     framework error channel — the per-egress caller owns that mapping (it knows
- *     its own `hop`/`operation`), and re-throwing keeps this transport a single
- *     responsibility: speak HTTP, surface what HTTP did.
+ *     the `HttpPost` port documents: the caller reads the rejection as a
+ *     network failure, or a timeout for a deadline abort. This module
+ *     deliberately does NOT classify it — the per-egress caller owns that
+ *     mapping (it knows its own hop), and re-throwing keeps this transport a
+ *     single responsibility: speak HTTP, surface what HTTP did.
  *
  * @satisfies FR-002 — a live transport for OAuth form-POST exchanges (Keycloak + Entra).
  * @satisfies AD-2 — ONE `HttpPost` reused by both form-POST egresses.
@@ -32,30 +35,21 @@
  *   transport fault propagates (not swallowed) for the caller's typed mapping.
  */
 
+import type { TokenEndpointTransport } from "../domain/run-authority-contract.js";
 import { parseJsonObject } from "./parse-json-object.js";
 
 /**
- * A minimal HTTP POST transport — the SHARED port behind every OAuth form-POST
- * egress in this package (the Keycloak token endpoint AND the Entra WIF
- * exchange). Declared here, with its one live `fetch`-backed implementation
- * (`createFetchHttpPost`), rather than in either egress's adapter — so neither
- * Keycloak nor Entra depends on the other for this foundational transport type.
+ * The form-POST transport port: the domain's `TokenEndpointTransport`, the one
+ * declaration every OAuth form-POST egress takes (the Keycloak realm token
+ * endpoint AND the Entra token endpoint). `post` resolves to the status and
+ * parsed JSON body, or rejects on a transport-level failure (DNS/socket),
+ * which the caller reads as a network failure. This adapter's name for it, an
+ * alias rather than a second declaration, so the two can never drift.
  */
-export interface HttpPost {
-  /**
-   * POST `body` (already URL-encoded) to `url` with `application/x-www-form-urlencoded`.
-   * Resolves to the status + parsed JSON body, or rejects on a transport-level
-   * failure (DNS/socket) which the live impl maps to `infra-unreachable`.
-   */
-  readonly post: (url: string, body: string) => Promise<HttpPostResponse>;
-}
+export type HttpPost = TokenEndpointTransport;
 
-/** The response shape the live impl consumes from the transport. */
-export interface HttpPostResponse {
-  readonly status: number;
-  /** The parsed JSON body. Endpoints return `access_token`/`expires_in` on success, `error*` on denial. */
-  readonly json: Record<string, unknown>;
-}
+/** What `post` resolves to: the status and the parsed JSON body (`access_token`/`expires_in` on success, `error*` on denial). */
+export type HttpPostResponse = Awaited<ReturnType<HttpPost["post"]>>;
 
 /** The minimal `fetch` surface this transport uses — injected for network-free tests. */
 export type FetchLike = (
@@ -75,29 +69,29 @@ export type FetchLike = (
 
 /**
  * The default request deadline (ms) for an OAuth form-POST egress. Bounds the
- * `await` so a black-holed Keycloak/Entra endpoint can never wedge the broker
- * indefinitely (and stall every single-flight waiter behind it). The resulting
- * `AbortError` rejection is mapped by the caller's try/catch to the retriable
- * `infra-unreachable` — the same channel a DNS/socket fault uses (NFR-020).
+ * `await` so a black-holed Keycloak/Entra endpoint can never wedge an
+ * acquisition indefinitely (and stall every single-flight waiter behind it).
+ * The resulting rejection is read by the caller as a timeout — a failure
+ * beside the network one a DNS/socket fault gives (NFR-020).
  */
 const DEFAULT_HTTP_POST_TIMEOUT_MS = 30_000;
 
 /**
- * Build the live `HttpPost` transport over an injected `fetch`. The default is
+ * Build the live `TokenEndpointTransport` over an injected `fetch`. The default is
  * the global `fetch`; tests pass a recording fake so no socket is opened. The
  * returned `post` RESOLVES on any settled HTTP response (mapping the body to a
  * JSON object) and REJECTS only on a transport-level fault — exactly the contract
- * `createEntraWifExchange` / the Keycloak exchange rely on. A hung endpoint REJECTS
- * with an `AbortError` once `timeoutMs` elapses (mapped to `infra-unreachable`).
+ * `createHttpRealmAssertionMint` and the Entra token endpoint's requests rely
+ * on. A hung endpoint REJECTS once `timeoutMs` elapses (read as a timeout).
  */
 export const createFetchHttpPost = (
   fetchImpl: FetchLike = globalThis.fetch as FetchLike,
   timeoutMs: number = DEFAULT_HTTP_POST_TIMEOUT_MS,
-): HttpPost => ({
+): TokenEndpointTransport => ({
   post: async (url: string, body: string): Promise<HttpPostResponse> => {
     // A transport-level fault (DNS/socket/reject) OR a timeout abort propagates
-    // untouched — the caller's try/catch owns the `infra-unreachable` mapping
-    // (it knows its hop). Swallowing it here would erase the distinction (NFR-020).
+    // untouched — the caller reads it as a network failure or a timeout (it
+    // knows its hop). Swallowing it here would erase the distinction (NFR-020).
     const res = await fetchImpl(url, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },

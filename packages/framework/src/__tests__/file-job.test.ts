@@ -23,13 +23,16 @@
  */
 
 import { describe, it, expect, afterEach } from "bun:test";
-import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runStateMachine } from "../state-machine/runner.js";
 import { replayEvents } from "../state-machine/replay.js";
-import type { JobLike, Machine, KernelRunOpts } from "../state-machine/types.js";
+import type { JobLike, KernelCheckpoint, Machine, KernelRunOpts } from "../state-machine/types.js";
+import { GENESIS_TRANSITIONS, type TransitionOrdinal } from "../state-machine/transition-ordinal.js";
+import { sha256DedupKey } from "../dag-runtime/dedup-key.js";
+import { T } from "./_transition-helpers.js";
+import { captureThrow } from "./_capture-helpers.js";
 import {
   createFileJob,
   createFileJournal,
@@ -38,7 +41,6 @@ import {
   readFileJobSnapshot,
   serializeFileCheckpoint,
   type CreateFileJobArgs,
-  type FileCheckpointData,
 } from "../file.js"; // the @fuguejs/framework/file barrel under test
 import { CHECKPOINT_FILE, EVENTS_DIR, PROGRESS_FILE } from "../file/layout.js";
 import { rawCheckpointJson } from "../file/journal.js";
@@ -89,20 +91,15 @@ const machine: Machine<S, E, C> = {
 
 const genesis = (): { state: S; context: C } => ({ state: { kind: "pending", count: 0 }, context: { value: 0 } });
 
-/**
- * Deterministic, FR-015-safe dedup keyer — mirrors what the DAG layer injects
- * (`sha256DedupKey`): the same transition re-derives the same key across
- * worker invocations, which is exactly what makes the crash window safe
- * (FR-004). The runner's string-concat fallback is intentionally NOT used
- * here (kernel fallback, documented in ADR-0076): the default-keyer ×
- * file-adapter path is pinned separately in the "kernel without
- * computeDedupKey" describe below, while real shells inject a digest keyer.
- */
-const sha256DedupKey = (prevStateKey: string, attemptNumber: number, event: E): string =>
-  `k:${createHash("sha256")
-    .update(`${prevStateKey}|${attemptNumber}|${(event as { type: string }).type}`)
-    .digest("hex")}`;
+/** The genesis seed as the job's `data` exposes it: at the genesis transition ordinal. */
+const genesisCheckpoint = (): KernelCheckpoint<S, C> => ({ ...genesis(), transitions: GENESIS_TRANSITIONS });
 
+// The keyer is the production one the DAG shell injects (`sha256DedupKey`,
+// FR-015-safe): the same transition re-derives the same key across worker
+// invocations, which is exactly what makes the crash window safe (FR-004).
+// The runner's fallback (the raw preimage) is intentionally NOT used here
+// (kernel fallback, documented in ADR-0076): the default-keyer × file-adapter
+// path is pinned separately in the "kernel without computeDedupKey" describe.
 const runOpts = (): KernelRunOpts<S, E, C> => ({
   errorEventOf: () => ({ type: "DONE" }),
   computeDedupKey: sha256DedupKey,
@@ -181,6 +178,9 @@ describe("createFileJob — kernel-driven crash-window dedup via runStateMachine
     const checkpoint = JSON.parse(readFileSync(join(dir, CHECKPOINT_FILE), "utf-8"));
     expect(checkpoint.schemaVersion).toBe(1);
     expect(checkpoint.data.state).toEqual({ kind: "succeeded", count: 1 });
+    // Two committed transitions; the crashed one was re-derived at the same
+    // ordinal (hence the same key), not counted twice.
+    expect(checkpoint.data.transitions).toBe(2);
     expect(JSON.parse(readFileSync(join(dir, PROGRESS_FILE), "utf-8"))).toEqual({ percent: 100 });
   });
 
@@ -225,7 +225,7 @@ describe("createFileJob — durability across fresh instances", () => {
     // `data` is the seed passed in (deliberately NOT auto-resumed — that is
     // resumeFileJob's job); the durable side is what survives.
     const jobB = createFileJob<S, C>({ directory: dir, initial: genesis() });
-    expect(jobB.data).toEqual(genesis());
+    expect(jobB.data).toEqual(genesisCheckpoint());
 
     // The journal round-trips through the fresh process: 2 contiguous
     // records reproducing A's terminal state...
@@ -270,7 +270,7 @@ describe("createFileJob — typed FrameworkError on fs failure (ADR-0080)", () =
       kind: "cache-error",
       operation: "appendEvent",
     });
-    await expect(job.updateData({ state: { kind: "pending", count: 1 }, context: { value: 1 } })).rejects.toMatchObject({
+    await expect(job.updateData({ state: { kind: "pending", count: 1 }, context: { value: 1 }, transitions: T(1) })).rejects.toMatchObject({
       kind: "cache-error",
       operation: "updateData",
     });
@@ -288,7 +288,7 @@ describe("createFileJob — typed FrameworkError on fs failure (ADR-0080)", () =
 
     // A failed updateData must not advance the in-memory snapshot: the
     // transition is not committed and the retry re-derives it (FR-004).
-    expect(job.data).toEqual(genesis());
+    expect(job.data).toEqual(genesisCheckpoint());
   });
 
   it("readCheckpoint throws a typed cache-error on fs failure", () => {
@@ -322,7 +322,7 @@ describe("createFileJob.updateData — checkpoint losslessness (FR-009)", () => 
     const fnState = { kind: "pending", count: 0, fn: () => 1 };
 
     const error = await job
-      .updateData({ state: fnState as unknown as S, context: { value: 1 } })
+      .updateData({ state: fnState as unknown as S, context: { value: 1 }, transitions: T(1) })
       .then(() => null, (e: unknown) => e);
     const typed = asCacheError(error, "updateData");
     expect(typed.message).toContain("updateData");
@@ -331,7 +331,7 @@ describe("createFileJob.updateData — checkpoint losslessness (FR-009)", () => 
     expect(typed.message).toContain(join(dir, CHECKPOINT_FILE));
     // No checkpoint was written, and the snapshot never advanced.
     expect(createFileJournal(dir).readCheckpoint()).toBeNull();
-    expect(job.data).toEqual(genesis());
+    expect(job.data).toEqual(genesisCheckpoint());
   });
 
   it("rejects BigInt context with typed cache-error(updateData) naming FR-009", async () => {
@@ -339,7 +339,7 @@ describe("createFileJob.updateData — checkpoint losslessness (FR-009)", () => 
     const job = createFileJob<S, C>({ directory: dir, initial: genesis() });
 
     const error = await job
-      .updateData({ state: { kind: "pending", count: 1 }, context: { value: 10n } as unknown as C })
+      .updateData({ state: { kind: "pending", count: 1 }, context: { value: 10n } as unknown as C, transitions: T(1) })
       .then(() => null, (e: unknown) => e);
     const typed = asCacheError(error, "updateData");
     expect(typed.message).toContain("updateData");
@@ -347,7 +347,7 @@ describe("createFileJob.updateData — checkpoint losslessness (FR-009)", () => 
     expect(typed.message).toMatch(/BigInt/);
     expect(typed.message).toContain(join(dir, CHECKPOINT_FILE));
     expect(createFileJournal(dir).readCheckpoint()).toBeNull();
-    expect(job.data).toEqual(genesis());
+    expect(job.data).toEqual(genesisCheckpoint());
   });
 
   it("rejects cyclic state with typed cache-error(updateData) naming FR-009", async () => {
@@ -357,7 +357,7 @@ describe("createFileJob.updateData — checkpoint losslessness (FR-009)", () => 
     cyc.self = cyc;
 
     const error = await job
-      .updateData({ state: cyc as unknown as S, context: { value: 1 } })
+      .updateData({ state: cyc as unknown as S, context: { value: 1 }, transitions: T(1) })
       .then(() => null, (e: unknown) => e);
     const typed = asCacheError(error, "updateData");
     expect(typed.message).toContain("updateData");
@@ -367,7 +367,7 @@ describe("createFileJob.updateData — checkpoint losslessness (FR-009)", () => 
     expect(typed.message).not.toContain("serializeFileEventRecord:");
     expect(typed.message).toContain(join(dir, CHECKPOINT_FILE));
     expect(createFileJournal(dir).readCheckpoint()).toBeNull();
-    expect(job.data).toEqual(genesis());
+    expect(job.data).toEqual(genesisCheckpoint());
   });
 
   it("rejects NaN state via the round-trip backstop (the pre-scan defers non-finite numbers by design)", async () => {
@@ -375,7 +375,7 @@ describe("createFileJob.updateData — checkpoint losslessness (FR-009)", () => 
     const job = createFileJob<S, C>({ directory: dir, initial: genesis() });
 
     const error = await job
-      .updateData({ state: { kind: "pending", count: Number.NaN }, context: { value: 1 } })
+      .updateData({ state: { kind: "pending", count: Number.NaN }, context: { value: 1 }, transitions: T(1) })
       .then(() => null, (e: unknown) => e);
     const typed = asCacheError(error, "updateData");
     expect(typed.message).toContain("updateData");
@@ -384,7 +384,7 @@ describe("createFileJob.updateData — checkpoint losslessness (FR-009)", () => 
     // A bare toJson would have persisted `{"state":{"kind":"pending","count":null}}`
     // — the exact silent mutation the backstop exists to refuse.
     expect(createFileJournal(dir).readCheckpoint()).toBeNull();
-    expect(job.data).toEqual(genesis());
+    expect(job.data).toEqual(genesisCheckpoint());
   });
 
   it("non-lossless checkpoint rejections are classified permanent (deterministic — retriabilityOf fast-fails)", async () => {
@@ -392,7 +392,7 @@ describe("createFileJob.updateData — checkpoint losslessness (FR-009)", () => 
     const job = createFileJob<S, C>({ directory: dir, initial: genesis() });
 
     const error = await job
-      .updateData({ state: { kind: "pending", count: 0, fn: () => 1 } as unknown as S, context: { value: 1 } })
+      .updateData({ state: { kind: "pending", count: 0, fn: () => 1 } as unknown as S, context: { value: 1 }, transitions: T(1) })
       .then(() => null, (e: unknown) => e);
     const typed = asCacheError(error, "updateData");
     // The checkpoint-side twin of the event codec's permanent class: the same
@@ -405,11 +405,11 @@ describe("createFileJob.updateData — checkpoint losslessness (FR-009)", () => 
   it("a valid updateData still commits and advances after the losslessness gate", async () => {
     const dir = tempDir();
     const job = createFileJob<S, C>({ directory: dir, initial: genesis(), now: () => 7 });
-    await job.updateData({ state: { kind: "pending", count: 1 }, context: { value: 1 } });
-    expect(job.data).toEqual({ state: { kind: "pending", count: 1 }, context: { value: 1 } });
+    await job.updateData({ state: { kind: "pending", count: 1 }, context: { value: 1 }, transitions: T(1) });
+    expect(job.data).toEqual({ state: { kind: "pending", count: 1 }, context: { value: 1 }, transitions: T(1) });
     expect(JSON.parse(createFileJournal(dir).readCheckpoint()!)).toEqual({
       schemaVersion: 1,
-      data: { state: { kind: "pending", count: 1 }, context: { value: 1 } },
+      data: { state: { kind: "pending", count: 1 }, context: { value: 1 }, transitions: 1 },
     });
   });
 });
@@ -449,7 +449,7 @@ describe("createFileJob.data — deep-frozen clone snapshot contract", () => {
     initial.state.count = 99;
     initial.context.value = 99;
 
-    expect(job.data).toEqual(genesis());
+    expect(job.data).toEqual(genesisCheckpoint());
     expect(createFileJournal(dir).readCheckpoint()).toBeNull();
   });
 
@@ -459,6 +459,7 @@ describe("createFileJob.data — deep-frozen clone snapshot contract", () => {
     const update = {
       state: { kind: "pending" as const, count: 1 },
       context: { value: 1 },
+      transitions: T(1),
     };
 
     const pending = job.updateData(update);
@@ -466,9 +467,10 @@ describe("createFileJob.data — deep-frozen clone snapshot contract", () => {
     update.context.value = 99;
     await pending;
 
-    const committed: { state: S; context: C } = {
+    const committed: KernelCheckpoint<S, C> = {
       state: { kind: "pending", count: 1 },
       context: { value: 1 },
+      transitions: T(1),
     };
     expect(job.data).toEqual(committed);
     expect(JSON.parse(createFileJournal(dir).readCheckpoint()!).data).toEqual(committed);
@@ -497,11 +499,11 @@ describe("createFileJob.data — deep-frozen clone snapshot contract", () => {
     } catch {
       /* frozen — throws in strict mode; assertion below is the real check */
     }
-    expect(job.data).toEqual(genesis());
+    expect(job.data).toEqual(genesisCheckpoint());
 
     // After a committed updateData, mutating the returned copy neither
     // changes subsequent reads nor the durable checkpoint.
-    await job.updateData({ state: { kind: "pending", count: 1 }, context: { value: 1 } });
+    await job.updateData({ state: { kind: "pending", count: 1 }, context: { value: 1 }, transitions: T(1) });
     const copy = job.data;
     try {
       (copy.state as { count: number }).count = 99;
@@ -509,10 +511,10 @@ describe("createFileJob.data — deep-frozen clone snapshot contract", () => {
     } catch {
       /* frozen */
     }
-    expect(job.data).toEqual({ state: { kind: "pending", count: 1 }, context: { value: 1 } });
+    expect(job.data).toEqual({ state: { kind: "pending", count: 1 }, context: { value: 1 }, transitions: T(1) });
     expect(JSON.parse(createFileJournal(dir).readCheckpoint()!)).toEqual({
       schemaVersion: 1,
-      data: { state: { kind: "pending", count: 1 }, context: { value: 1 } },
+      data: { state: { kind: "pending", count: 1 }, context: { value: 1 }, transitions: 1 },
     });
   });
 
@@ -554,8 +556,12 @@ describe("createFileJob.data — deep-frozen clone snapshot contract", () => {
 
     // And the durable checkpoint is untouched: committing the CURRENT (unmutated)
     // snapshot reproduces the seed commit bytes exactly.
-    const expectedJson = serializeFileCheckpoint({ state: seed.state, context: seed.context }).json;
-    await job.updateData(seed);
+    const expectedJson = serializeFileCheckpoint({
+      state: seed.state,
+      context: seed.context,
+      transitions: GENESIS_TRANSITIONS,
+    }).json;
+    await job.updateData({ ...seed, transitions: GENESIS_TRANSITIONS });
     expect(createFileJournal(dir).readCheckpoint()).toBe(rawCheckpointJson(expectedJson));
   });
 
@@ -649,8 +655,8 @@ describe("createFileJob — typed factory validation", () => {
 
 // ---------------------------------------------------------------------------
 // Default-keyer attribution (FR-015 gate) — the kernel WITHOUT an injected
-// computeDedupKey uses the runner's string-concat fallback, which always
-// emits "|"-bearing keys; the file adapter's FR-015 gate must reject them
+// computeDedupKey uses the runner's fallback (the raw dedup-key preimage),
+// which always emits "|"-bearing keys; the file adapter's FR-015 gate must reject them
 // with a message ATTRIBUTING the cause, not a bare charset rejection
 // ---------------------------------------------------------------------------
 
@@ -661,8 +667,8 @@ describe("createFileJob — kernel without computeDedupKey (default fallback key
     const executor = (state: S): Promise<E> =>
       Promise.resolve(state.kind === "pending" && state.count === 0 ? { type: "STEP" } : { type: "DONE" });
 
-    // NO computeDedupKey: the runner's fallback emits
-    // `${prevStateKey}|${attemptNumber}|${eventType}` — a "|"-bearing key
+    // NO computeDedupKey: the runner's fallback emits the preimage
+    // `<ordinal>|<stateKey length>:<stateKey>|<eventType>` — a "|"-bearing key
     // that FR-015 excludes ("|" is the keyless digest field separator, ADR-0076).
     const error = await runStateMachine(job, machine, executor, {
       errorEventOf: (): E => ({ type: "DONE" }),
@@ -782,9 +788,9 @@ describe("createFileJob — hostile getters on state/context (round-14 A6)", () 
   it("a throwing getter on an updateData state or context field fails typed cache-error(updateData) without advancing the snapshot", async () => {
     const dir = tempDir();
     const job = createFileJob<S, C>({ directory: dir, initial: genesis() });
-    const cases: ReadonlyArray<readonly [string, { state: S; context: C }]> = [
-      ["state", { state: withThrowingGetter({ kind: "pending", count: 1 }) as unknown as S, context: { value: 2 } }],
-      ["context", { state: { kind: "pending", count: 1 } as S, context: withThrowingGetter({ value: 2 }) as unknown as C }],
+    const cases: ReadonlyArray<readonly [string, KernelCheckpoint<S, C>]> = [
+      ["state", { state: withThrowingGetter({ kind: "pending", count: 1 }) as unknown as S, context: { value: 2 }, transitions: T(1) }],
+      ["context", { state: { kind: "pending", count: 1 } as S, context: withThrowingGetter({ value: 2 }) as unknown as C, transitions: T(1) }],
     ];
     for (const [label, d] of cases) {
       const error = await job.updateData(d).then(() => null, (e: unknown) => e);
@@ -795,7 +801,7 @@ describe("createFileJob — hostile getters on state/context (round-14 A6)", () 
       expect(typed.failureClass).toBe("permanent");
       // No checkpoint written, and the snapshot never advanced.
       expect(createFileJournal(dir).readCheckpoint()).toBeNull();
-      expect(job.data).toEqual(genesis());
+      expect(job.data).toEqual(genesisCheckpoint());
       void label;
     }
   });
@@ -818,7 +824,7 @@ describe("serializeFileCheckpoint — non-object data gate (round-14 A8)", () =>
   const rejectShape = (value: unknown): Extract<FrameworkError, { readonly kind: "cache-error" }> | null => {
     let error: unknown = null;
     try {
-      serializeFileCheckpoint(value as unknown as FileCheckpointData<unknown, unknown>);
+      serializeFileCheckpoint(value as unknown as KernelCheckpoint<unknown, unknown>);
     } catch (e) {
       error = e;
     }
@@ -856,11 +862,115 @@ describe("serializeFileCheckpoint — non-object data gate (round-14 A8)", () =>
   });
 
   it("still round-trips a plain-object data envelope while keeping decoded data opaque", () => {
-    const commit = serializeFileCheckpoint({ state: { kind: "pending", count: 1 }, context: { value: 1 } });
+    const commit = serializeFileCheckpoint({
+      state: { kind: "pending", count: 1 },
+      context: { value: 1 },
+      transitions: GENESIS_TRANSITIONS,
+    });
     expect("data" in commit).toBe(false);
     expect(Object.keys(commit)).toEqual(["json"]);
-    const parsed = JSON.parse(commit.json) as { schemaVersion: number; data: { state: unknown; context: unknown } };
+    const parsed = JSON.parse(commit.json) as { schemaVersion: number; data: unknown };
     expect(parsed.schemaVersion).toBe(1);
-    expect(parsed.data).toEqual({ state: { kind: "pending", count: 1 }, context: { value: 1 } });
+    expect(parsed.data).toEqual({ state: { kind: "pending", count: 1 }, context: { value: 1 }, transitions: 0 });
+  });
+
+  it("refuses a checkpoint without its transition ordinal instead of committing genesis over it", () => {
+    const typed = rejectShape({ state: { kind: "pending", count: 1 }, context: { value: 1 } });
+    expect(typed).not.toBeNull();
+    if (typed === null) return;
+    expect(typed.message).toContain("exactly");
+    expect(typed.message).toContain("transitions");
+    expect(typed.failureClass).toBe("permanent");
+  });
+
+  it("requires the ordinal in the type the writer accepts", () => {
+    // @ts-expect-error the checkpoint writer requires the transition ordinal
+    expect(() => serializeFileCheckpoint({ state: "s", context: null })).toThrow();
+  });
+
+  it("commits a valid transition ordinal next to state and context", () => {
+    const commit = serializeFileCheckpoint({ state: "s", context: null, transitions: T(41) });
+    expect(JSON.parse(commit.json)).toEqual({ schemaVersion: 1, data: { state: "s", context: null, transitions: 41 } });
+  });
+
+  it.each([
+    ["negative", -1],
+    ["fractional", 1.5],
+    ["string", "3"],
+    ["NaN", Number.NaN],
+    ["present but undefined", undefined],
+    ["null", null],
+    ["unsafe", Number.MAX_SAFE_INTEGER + 1],
+  ] as const)("refuses a %s transition ordinal (typed, permanent)", (_label, transitions) => {
+    const typed = rejectShape({ state: "s", context: null, transitions });
+    expect(typed).not.toBeNull();
+    if (typed === null) return;
+    expect(typed.message).toContain("transitions must be a non-negative safe integer");
+    expect(typed.failureClass).toBe("permanent");
+  });
+});
+
+describe("createFileJob — transition ordinal", () => {
+  it("seeds from a resumed checkpoint's ordinal and persists every committed ordinal", async () => {
+    const dir = tempDir();
+    const job = createFileJob<S, C>({ directory: dir, initial: { resumed: { ...genesis(), transitions: T(5) } } });
+    expect<number>(job.data.transitions).toBe(5);
+
+    await job.updateData({ state: { kind: "pending", count: 1 }, context: { value: 1 }, transitions: T(6) });
+    expect<number>(job.data.transitions).toBe(6);
+    expect(JSON.parse(createFileJournal(dir).readCheckpoint()!).data.transitions).toBe(6);
+  });
+
+  it("refuses an invalid seed or updateData ordinal at the typed boundary, never advancing the snapshot", async () => {
+    const dir = tempDir();
+    const seedFailure = captureThrow(() =>
+      createFileJob({ directory: dir, initial: { resumed: { ...genesis(), transitions: -1 as unknown as TransitionOrdinal } } }),
+    );
+    expect(asCacheError(seedFailure, "createFileJob").message).toContain("transitions must be a non-negative safe integer");
+
+    const job = createFileJob<S, C>({ directory: dir, initial: genesis() });
+    const updateFailure = await job
+      .updateData({ ...genesis(), transitions: 2.5 as unknown as TransitionOrdinal })
+      .then(() => null, (e: unknown) => e);
+    expect(asCacheError(updateFailure, "updateData").message).toContain("transitions must be a non-negative safe integer");
+    expect(job.data).toEqual(genesisCheckpoint());
+    expect(createFileJournal(dir).readCheckpoint()).toBeNull();
+  });
+
+  it("refuses an updateData checkpoint without its own ordinal: the persisted ordinal is never reset to genesis", async () => {
+    const dir = tempDir();
+    const job = createFileJob<S, C>({ directory: dir, initial: { resumed: { ...genesis(), transitions: T(4) } } });
+    await job.updateData({ state: { kind: "pending", count: 1 }, context: { value: 1 }, transitions: T(5) });
+
+    const untyped = { state: { kind: "pending", count: 1 }, context: { value: 2 } } as unknown as KernelCheckpoint<S, C>;
+    const failure = await job.updateData(untyped).then(() => null, (e: unknown) => e);
+    const typed = asCacheError(failure, "updateData");
+    expect(typed.message).toContain("transitions");
+    expect(typed.failureClass).toBe("permanent");
+
+    // Neither the snapshot nor the durable checkpoint moved back to genesis.
+    expect<number>(job.data.transitions).toBe(5);
+    expect(job.data.context).toEqual({ value: 1 });
+    expect(JSON.parse(createFileJournal(dir).readCheckpoint()!).data).toEqual({
+      state: { kind: "pending", count: 1 },
+      context: { value: 1 },
+      transitions: 5,
+    });
+  });
+
+  it("refuses a resumed seed without its ordinal, and a fresh seed that carries one", () => {
+    const seedFailure = (initial: unknown): unknown =>
+      captureThrow(() => createFileJob({ directory: tempDir(), initial: initial as CreateFileJobArgs<S, C>["initial"] }));
+    expect(asCacheError(seedFailure({ resumed: genesis() }), "createFileJob").message).toContain(
+      "transitions must be a non-negative safe integer",
+    );
+    expect(asCacheError(seedFailure({ ...genesis(), transitions: 3 }), "createFileJob").message).toContain("resumed");
+  });
+
+  it("makes the resume obligation visible in the seed type", () => {
+    const checkpoint = genesisCheckpoint();
+    // @ts-expect-error a resumed checkpoint is seeded as { resumed }, never as a fresh { state, context }
+    const wrong: CreateFileJobArgs<S, C> = { directory: tempDir(), initial: checkpoint };
+    expect<unknown>(wrong.initial).toBe(checkpoint);
   });
 });

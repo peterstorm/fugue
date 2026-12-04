@@ -10,6 +10,7 @@ import { match, P } from "ts-pattern";
 import type { DagPhase, DagEvent, DagMachineContextPersisted, HumanGatePayload } from "./types.js";
 import { handleWaveDone } from "./wave-resolution.js";
 import { handleNodeFailed, handleHookCrash } from "./retry-policy.js";
+import { withPartialOutputs } from "./partial-outputs.js";
 import { handleHumanResponse } from "./human-resolution.js";
 import { EXECUTOR_NODE_ID } from "./types.js";
 import type { Confidence } from "../types/confidence.js";
@@ -39,6 +40,9 @@ const asSuspended = (p: HumanGatePayload): Extract<DagPhase, { kind: "suspended"
   pendingReviews: p.pendingReviews,
   wave: p.wave,
 });
+
+/** The phases that execute a wave: the LC-3 rows they share are written once. */
+const WAVE_PHASES = ["running", "retrying", "parked"] as const;
 
 /** Merge new confidence values into the context's accumulated map. Pure. */
 const mergeConfidence = (
@@ -135,8 +139,10 @@ export const dagTransition = (
     }))
     .with([{ kind: "pending" }, P._], ([p]) => stay(p, ctx))
 
-    // ─── wave execution (`running` / `retrying`) ────────────────────────
-    .with([{ kind: P.union("running", "retrying") }, { type: "wave-done" }], ([, e]) => {
+    // ─── wave execution (`running` / `retrying` / `parked`) ─────────────
+    // LC-3: `parked` accepts exactly the running/retrying events, so a resumed
+    // parked wave re-runs as a retry does (the executor skips only the delay).
+    .with([{ kind: P.union(...WAVE_PHASES) }, { type: "wave-done" }], ([, e]) => {
       const updatedCtx = mergeConfidence(
         mergeFreshnessProgress(ctx, e),
         e.confidenceValues,
@@ -144,16 +150,22 @@ export const dagTransition = (
       const r = handleWaveDone(e.wave, e.outputs, updatedCtx, e.routingDecisions);
       return { state: r.state, context: r.context };
     })
-    .with([{ kind: P.union("running", "retrying") }, { type: "node-failed" }], ([p, e]) => {
+    .with([{ kind: P.union(...WAVE_PHASES) }, { type: "node-failed" }], ([p, e]) => {
       const updatedCtx = mergeFreshnessProgress(ctx, e);
       const r = handleNodeFailed(p.wave, e.nodeId, e.error, updatedCtx, e.partialOutputs, e.coFailedNodeIds);
       return { state: r.state, context: r.context };
     })
+    // AD-13: park at the node. Completed siblings are carried so a resume
+    // does not re-run them; the retry budget is untouched (a park is not a retry).
+    .with([{ kind: P.union(...WAVE_PHASES) }, { type: "node-parked" }], ([p, e]) => ({
+      state: { kind: "parked" as const, wave: p.wave, nodeId: e.nodeId, error: e.error },
+      context: withPartialOutputs(ctx, e.partialOutputs),
+    }))
     .with(
-      [{ kind: P.union("running", "retrying") }, { type: "executor-error" }],
+      [{ kind: P.union(...WAVE_PHASES) }, { type: "executor-error" }],
       ([, e]) => executorCrash(e, ctx),
     )
-    .with([{ kind: P.union("running", "retrying") }, P._], ([p]) => stay(p, ctx))
+    .with([{ kind: P.union(...WAVE_PHASES) }, P._], ([p]) => stay(p, ctx))
 
     // ─── awaiting-human ─────────────────────────────────────────────────
     .with([{ kind: "awaiting-human" }, { type: "human-responded" }], ([p, e]) => {
@@ -192,8 +204,10 @@ export const dagTransition = (
       return { state: r.state, context: r.context };
     })
     .with([{ kind: "suspended" }, { type: "human-suspend" }], ([p]) => {
-      // Resumed but still no decision — stay parked (idempotent re-park). The
-      // event nodeId is irrelevant here: a suspended run re-parks unconditionally.
+      // Resumed but still no decision — stay suspended at the same gate. The
+      // event nodeId is irrelevant here: a suspended run re-suspends
+      // unconditionally. The unchanged state is still a committed transition:
+      // the kernel keys its event by the run's transition ordinal.
       return stay(p, ctx);
     })
     .with([{ kind: "suspended" }, { type: "node-failed" }], ([p, e]) => {

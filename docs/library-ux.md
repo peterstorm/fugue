@@ -267,8 +267,11 @@ stateProgress(state) => 0..100
    `errorEventOf(classifyError(raw))` into a typed `ERROR` event.
 4. Apply `machine.transition(state, event, context)` to compute next state.
 5. **Write order is critical** (FR-005, ADR-3):
-   - `appendEvent(event)` — to the durable event log first.
-   - `updateData({state, context})` — persist the post-transition state.
+   - `appendEvent(event, dedupKey)` — to the durable event log first. The
+     key is derived from the prior checkpoint's transition ordinal, the
+     prior state key and the event type (ADR 0014).
+   - `updateData({state, context, transitions})` — persist the
+     post-transition state with the ordinal advanced by one.
    - `updateProgress(pct)` — for queue dashboards.
    - **Never checkpoint a `failed` terminal state** — a queue retry must
      restart from the prior good state, not resume into a failed sink.
@@ -277,9 +280,11 @@ stateProgress(state) => 0..100
 7. If `failed` → `throw`. The queue layer catches that and re-enqueues per
    its `attempts` policy.
 
-`retryCounters` is a fresh `Map` per invocation (FR-011), so a queue-level
-retry never inherits stale counts from a prior worker attempt. The machine
-itself enforces the retry cap; the runner just tracks for trace emission.
+The runner keeps no per-invocation counters (FR-011): the machine itself
+enforces the retry cap, and the only cross-slice bookkeeping is the
+transition ordinal the checkpoint carries. Because a resumed slice starts
+from the persisted ordinal, a queue retry, a HITL resume or a park resume
+never re-derives an earlier slice's dedup key.
 
 ### The DAG machine (`packages/framework/src/dag-runtime/`)
 
@@ -304,10 +309,15 @@ human-responded | abort | ERROR`. The transition function is pure — given
 
 ### What gets persisted: the checkpoint envelope
 
-After each accepted transition the runner persists `{ state, context }` via
-`job.updateData(...)`. That envelope is everything a fresh worker needs to
-pick up the run from where the last one left off — there is no other
-hidden state.
+After each accepted transition the runner persists
+`{ state, context, transitions }` via `job.updateData(...)`. That envelope is
+everything a fresh worker needs to pick up the run from where the last one
+left off — there is no other hidden state.
+
+**`transitions`** — the kernel's transition ordinal: how many transitions
+the run has committed. It seeds the next event's dedup key (ADR 0014). An
+envelope written before the ordinal existed has no field and reads as 0; a
+present value that is not a non-negative safe integer is refused.
 
 **`state`** — the current `DagPhase` (enumerated above). The *position*
 in the run. Two persistence rules apply on top of the enumeration:
@@ -341,6 +351,7 @@ looks like:
 ```json
 {
   "state": { "kind": "running", "wave": 2 },
+  "transitions": 3,
   "context": {
     "dag": { "id": "summarize", "...": "..." },
     "waves": [
@@ -569,7 +580,7 @@ the right state:
 
 1. **Envelope-based resume** (default): the new worker reads the
    `data` field from the BullMQ job hash → instantly has
-   `{state, context}`. O(1) Redis operations: `HGET data`. This is what
+   `{state, context, transitions}`. O(1) Redis operations: `HGET data`. This is what
    happens on every normal queue retry. The event log is not consulted.
 2. **Replay-based resume** (debugging / disaster recovery / SC-004
    verification / forensic queries): read the event stream via
@@ -779,7 +790,7 @@ backend.createWorker("summarize", async (jobLike) => {
 
 | `JobLike` method | BullMQ / Redis call |
 |---|---|
-| `data` (getter) | `deserializeValue(job.data)` — no Redis hit; the worker already fetched the job's hash into memory when it picked the job up. Returns the `{state, context}` envelope (see §4 "checkpoint envelope") |
+| `data` (getter) | `deserializeValue(job.data)` — no Redis hit; the worker already fetched the job's hash into memory when it picked the job up. Returns the `{state, context, transitions}` envelope (see §4 "checkpoint envelope"); a present but invalid `transitions` throws as corrupt job data |
 | `updateData(d)` | `job.updateData(serializeValue(d))` → `HSET bull:{queueName}:{jobId} data <json>` — overwrites the `data` field on the per-job hash with the new envelope |
 | `updateProgress(pct)` | `job.updateProgress(pct)` → `HSET bull:{queueName}:{jobId} progress <pct>` — surfaces in BullMQ Board and `QueueEvents` listeners |
 | `appendEvent(e)` | direct `redis.xadd` against the shared connection: `XADD events:{queueName}:{jobId} MAXLEN ~ N * type <t> payload <json>` (see §5.2) |
@@ -789,7 +800,7 @@ A real BullMQ job hash mid-run might look like:
 ```
 HGETALL bull:summarize:run-abc-123
   name         → "summarize"
-  data         → '{"state":{"kind":"running","wave":2},"context":{...}}'
+  data         → '{"state":{"kind":"running","wave":2},"context":{...},"transitions":3}'
   progress     → 50
   attemptsMade → 0
   opts         → '{"attempts":3,"jobId":"run-abc-123","priority":1}'
@@ -808,7 +819,7 @@ When `runStateMachine` throws (terminal-failed), `runDagAsWorkerJob`
 rethrows. BullMQ catches the rejected promise, increments `attemptsMade`,
 and either:
 - Re-enqueues onto the delayed set with backoff (`bull:summarize:delayed`),
-  invoking the worker again with the **last persisted** `{state, context}`
+  invoking the worker again with the **last persisted** `{state, context, transitions}`
   envelope (NOT the failed state — failed states are never checkpointed).
 - Or, when `attemptsMade >= max`, moves the job to `bull:summarize:failed`
   and fires the `failed` event.
@@ -1155,8 +1166,8 @@ backend.createWorker("summarize", async (job) =>
 - Failures retry per-node (machine-level: `retrying` with backoff+jitter)
   **and** per-job (queue-level: BullMQ `attempts`). `runDagAsWorkerJob`
   rethrows so both layers cooperate — machine failure exhausts node retries
-  → job throws → BullMQ moves to retry → fresh invocation starts with
-  `retryCounters` reset (FR-011). Eventually `onFailed` fires → DLQ
+  → job throws → BullMQ moves to retry → fresh invocation resumes from the
+  persisted envelope and its transition ordinal (FR-011). Eventually `onFailed` fires → DLQ
   notifier.
 - `awaiting-human` parks the machine; the worker thread is free as soon as
   the hook resolves. For long-poll HITL (hours/days), the typical pattern

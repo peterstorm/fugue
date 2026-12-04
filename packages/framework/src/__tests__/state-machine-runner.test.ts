@@ -479,7 +479,7 @@ describe("runStateMachine", () => {
     expect((job.events[1].event as Event).type).toBe("DONE");
   });
 
-  it("resets retry counters on each invocation — fresh run does not inherit state (FR-011)", async () => {
+  it("a fresh invocation inherits no state from a prior one (FR-011)", async () => {
     // Two separate invocations from same initial state; both must behave identically
     const initial = { state: { kind: "pending" } as State, context: { count: 0 } };
     const opts: KernelRunOpts<State, Event, Context> = { errorEventOf: defaultErrorEventOf };
@@ -629,7 +629,7 @@ describe("runStateMachine", () => {
       expect(crashCheckpoint.state.kind).toBe("running");
 
       // Phase 2: construct a NEW runner from the same checkpoint (simulates fresh process)
-      const job2 = createInMemoryJob(crashCheckpoint);
+      const job2 = createInMemoryJob({ resumed: crashCheckpoint });
       let freshCalls = 0;
       const freshExecutor: Executor<State, Event, Context> = async (state) => {
         freshCalls++;

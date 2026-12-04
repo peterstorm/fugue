@@ -19,7 +19,7 @@
 // redeploy that rewired edges or renamed nodes is no longer undefined
 // behaviour (pass-4 plan §4.6).
 
-import type { JobLike } from "../state-machine/types.js";
+import type { JobLike, KernelCheckpoint } from "../state-machine/types.js";
 import type {
   DagPhase,
   DagEvent,
@@ -489,16 +489,18 @@ export const wrapDagJobLike = (
   const expectedFingerprint = dagFingerprint(dag);
 
   // Cached result of `get data()` — invalidated on `updateData`.
-  let cachedData: { state: DagPhase; context: DagMachineContext } | null = null;
+  let cachedData: KernelCheckpoint<DagPhase, DagMachineContext> | null = null;
 
   const job: JobLike<DagPhase, unknown, DagMachineContext> = {
-    get data(): { state: DagPhase; context: DagMachineContext } {
+    get data(): KernelCheckpoint<DagPhase, DagMachineContext> {
       if (cachedData !== null) return cachedData;
       const raw = inner.data;
       // Re-inject the live DAG-derived fields. The persisted raw.context
       // is `DagMachineContextPersisted` — missing closures; live values win.
+      // The transition ordinal passes through untouched.
       const restored = {
         state: raw.state,
+        transitions: raw.transitions,
         context: {
           ...raw.context,
           dag,
@@ -512,12 +514,13 @@ export const wrapDagJobLike = (
       cachedData = restored;
       return restored;
     },
-    async updateData(d: { state: DagPhase; context: DagMachineContext }): Promise<void> {
+    async updateData(d: KernelCheckpoint<DagPhase, DagMachineContext>): Promise<void> {
       cachedData = null; // invalidate cache
       const persistable = persistDagContext(d.context, dag);
       await inner.updateData({
         state: d.state,
         context: persistable,
+        transitions: d.transitions,
       });
     },
     updateProgress: (pct: number) => inner.updateProgress(pct),

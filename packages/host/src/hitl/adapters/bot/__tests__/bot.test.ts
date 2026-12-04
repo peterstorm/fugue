@@ -5,21 +5,30 @@
 import { describe, it, expect, mock } from "bun:test";
 import { nonEmptyString, ok, err } from "@fuguejs/framework";
 import type { DagId, RunId, NodeId, Result } from "@fuguejs/framework";
-import type { ReviewNotification } from "../../../types.js";
 import { tryRunTimestampMs } from "../../../types.js";
-import type { RunRecord, RunTimestampMs } from "../../../types.js";
-import type { HitlRunService } from "../../../service.js";
-import { buildReviewCard, buildReviewActivity, REVIEW_VERB } from "../card.js";
-import { createBotFrameworkNotifier } from "../notifier.js";
+import type { ApprovalAttempt, ApprovalRequest, DecideAttempt, RunMetadata, RunTimestampMs, RunView } from "../../../types.js";
+import { runViewOf } from "../../../run-view.js";
+import type { ApprovalAnswer, HitlRunService } from "../../../service.js";
+import { approvalAttemptOf } from "../../../decision.js";
+import { parseApproverTeams } from "../../../identity.js";
+import type { ApproverTeamMap, ApproverTeams } from "../../../identity.js";
+import type { LogPort } from "../../../../ports.js";
+import { buildResolvedCard, buildReviewCard, REVIEW_VERB } from "../card.js";
+import type { ResolvedReview } from "../card.js";
+import { buildReauthorizationMessage, buildReviewMessage, createBotFrameworkNotifier } from "../notifier.js";
 import { createInMemoryConversationStore, createRedisConversationStore } from "../conversation-store.js";
 import type { BotConnectorPort, VerifyBotToken } from "../ports.js";
 import { handleBotActivity } from "../messages-handler.js";
+import type { BotResponse } from "../messages-handler.js";
 import { isTrustedBotServiceUrl } from "../trusted-host.js";
 import { markTeam } from "../../../../domain/auth.js";
+import { unbrokeredAccessOf } from "../../../../domain/run-authority.js";
+import { epochMsOf } from "../../../../domain/duration.js";
 import type { RedisPort } from "../../../../ports.js";
 import type { HostError } from "../../../../domain/host-error.js";
 import { tenantId } from "../../../../domain/tenant.js";
 import type { TenantId } from "../../../../domain/tenant.js";
+import { REAUTHORIZATION_UNTIL, reauthorizationNoticeOf, reviewNotificationOf } from "../../__tests__/fixtures/run-notifications.js";
 
 /** Build a `TenantId` for a test from a known-good literal via the canonical constructor. */
 const mkTenant = (s: string): TenantId => {
@@ -33,14 +42,7 @@ const OTHER_TENANT = mkTenant("tenant-b");
 /** A trusted Teams channel serviceUrl (matches the Bot Framework allowlist). */
 const TRUSTED_SERVICE_URL = "https://smba.trafficmanager.net/amer/";
 
-const notification: ReviewNotification = {
-  runId: "run-1" as RunId,
-  dagId: "lead-desk" as DagId,
-  ownerTeam: markTeam("sales"),
-  nodeId: "review" as NodeId,
-  prompt: nonEmptyString("Approve the reply?"),
-  output: { reply: "Hi" },
-};
+const notification = reviewNotificationOf();
 
 // ── card ─────────────────────────────────────────────────────────────────────
 
@@ -64,7 +66,7 @@ describe("bot card", () => {
   });
 
   it("wraps the card in a message activity attachment", () => {
-    const act = buildReviewActivity(notification) as { type: string; attachments: { contentType: string }[] };
+    const act = buildReviewMessage(notification) as { type: string; attachments: { contentType: string }[] };
     expect(act.type).toBe("message");
     expect(act.attachments[0]!.contentType).toBe("application/vnd.microsoft.card.adaptive");
   });
@@ -86,6 +88,28 @@ describe("bot card", () => {
     const preview = texts.split("Output under review:")[1] ?? "";
     expect(preview.trim().length).toBeGreaterThan(0);
   });
+
+  it("the resolved card states the outcome and the run and gate it resolved, with no buttons", () => {
+    const resolved: ResolvedReview = { runId: notification.runId, nodeId: notification.nodeId, outcome: "Approved by Alice." };
+    expect(buildResolvedCard(resolved)).toEqual({
+      $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
+      type: "AdaptiveCard",
+      version: "1.4",
+      body: [
+        { type: "TextBlock", size: "Large", weight: "Bolder", text: "Review recorded" },
+        { type: "TextBlock", wrap: true, text: "Approved by Alice." },
+        { type: "TextBlock", isSubtle: true, wrap: true, text: "run `run-1` · node `review`" },
+      ],
+    });
+  });
+
+  it("the resolved card takes parsed ids only: unparsed wire text, or a run id and node id swapped, does not compile", () => {
+    // @ts-expect-error — a bare string is not a parsed RunId or NodeId
+    const unparsed: ResolvedReview = { runId: "run-1", nodeId: "review", outcome: "x" };
+    // @ts-expect-error — a NodeId is not a RunId, nor a RunId a NodeId
+    const swapped: ResolvedReview = { runId: notification.nodeId, nodeId: notification.runId, outcome: "x" };
+    expect([unparsed, swapped]).toHaveLength(2);
+  });
 });
 
 // ── notifier ─────────────────────────────────────────────────────────────────
@@ -103,6 +127,45 @@ describe("bot notifier", () => {
     expect(res.ok).toBe(true);
     expect(sent).toHaveLength(1);
     expect(sent[0]!.ref.conversationId).toBe("19:sales");
+    expect(sent[0]!.activity).toEqual(buildReviewMessage(notification));
+  });
+
+  it("FR-028: the review card itself states the principal the gated step acts as, so no caller of buildReviewCard drops it", () => {
+    const card = buildReviewCard(notification) as { body: { text?: string }[] };
+    expect(card.body.map((b) => b.text)).toContain("Acts as agent agent-mail with its own permissions: mail.send.");
+  });
+
+  it("AS-043: the review message states the principal the gated step acts as, above the review card", () => {
+    const message = buildReviewMessage(notification) as { type: string; text: string; attachments: { contentType: string; content: unknown }[] };
+    expect(message.type).toBe("message");
+    expect(message.text).toBe("Acts as agent agent-mail with its own permissions: mail.send.");
+    expect(message.attachments).toEqual([{ contentType: "application/vnd.microsoft.card.adaptive", content: buildReviewCard(notification) }]);
+  });
+
+  it("AS-034: a re-authorization notice is sent to the owner team's channel as its own message: a summary line and a card with no buttons naming what to present, where and until when", async () => {
+    const notice = reauthorizationNoticeOf();
+    const sent: { ref: { conversationId: string }; activity: unknown }[] = [];
+    const connector: BotConnectorPort = { sendToConversation: async (ref, activity) => { sent.push({ ref: ref as { conversationId: string }, activity }); return ok(undefined); } };
+    const conversations = createInMemoryConversationStore();
+    await conversations.saveTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
+
+    const res = await createBotFrameworkNotifier({ connector, conversations }).notify(notice);
+
+    expect(res.ok).toBe(true);
+    expect(sent.map((s) => s.ref.conversationId)).toEqual(["19:sales"]);
+    expect(sent[0]!.activity).toEqual(buildReauthorizationMessage(notice));
+    const message = sent[0]!.activity as { type: string; text: string; attachments: { contentType: string; content: { body: { type: string; text?: string }[]; actions?: unknown } }[] };
+    expect(message.type).toBe("message");
+    expect(message.text).toBe("Run run-77 is awaiting re-authorization at node read-sites.");
+    expect(message.attachments.map((a) => a.contentType)).toEqual(["application/vnd.microsoft.card.adaptive"]);
+    const card = message.attachments[0]!.content;
+    // The presentation is the initiator's own call: no button on the notice.
+    expect(card.actions).toBeUndefined();
+    expect(JSON.stringify(card)).not.toContain("Action.");
+    const texts = card.body.map((b) => b.text ?? "").join("\n");
+    for (const field of ["Re-authorization required", "/runs/run-77/delegation", "X-Fugue-Delegated-Authorization", new Date(REAUTHORIZATION_UNTIL).toISOString(), String(REAUTHORIZATION_UNTIL)]) {
+      expect(texts).toContain(field);
+    }
   });
 
   it("fails closed instead of disclosing to the default channel when the owner has no team reference", async () => {
@@ -131,33 +194,103 @@ const timestamp = (value: number): RunTimestampMs => {
   return parsed.value;
 };
 
-const suspendedRecord = (overrides: Partial<RunRecord> = {}): RunRecord => ({
+const suspendedRecord = (overrides: Partial<RunMetadata> = {}): RunMetadata => ({
   runId: "run-1" as RunId,
   dagId: "lead-desk" as DagId,
   ownerTeam: markTeam("sales"),
   input: {},
-  identity: { kind: "admin" },
+  authority: { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) },
   status: { kind: "suspended", nodeId: "review" as NodeId, prompt: nonEmptyString("ok?") },
-  checkpoint: "{}",
   createdAtMs: timestamp(1),
   updatedAtMs: timestamp(1),
   ...overrides,
 });
 
-const fakeHitl = (overrides: Partial<HitlRunService> = {}): HitlRunService => ({
-  startRun: async () => ok({ runId: "run-1" as RunId }),
-  processRun: async () => ok(undefined),
-  recordDecision: mock(async () => ok(undefined)),
-  reconcileActiveRuns: async () => ok([]),
-  getRun: async () => ok(suspendedRecord()),
-  ...overrides,
-});
+/**
+ * The service's view of a run: through its one issuer, `runViewOf`. The runs
+ * here are suspended at a gate, so no re-authorization view is presented.
+ */
+const viewOf = (record: RunMetadata): RunView => {
+  const view = runViewOf(record, { audienceOf: () => ({ kind: "delegation-unconfigured" }), nowMs: epochMsOf(1) });
+  if (!view.ok) throw new Error(`fixture has no view: ${view.error.kind}`);
+  return view.value;
+};
+
+/**
+ * The service's answer to an attempt against `record`, as the decision store
+ * would give it to a first click: an unknown run is run-unknown; a refused
+ * attempt is unauthorized; a decide attempt is accepted at the gate the run is
+ * suspended at, else not-pending.
+ */
+const answerOf = (record: RunMetadata | null, attempt: ApprovalAttempt): ApprovalAnswer => {
+  if (record === null) return { outcome: "run-unknown" };
+  const view = viewOf(record);
+  if (attempt.kind === "unauthorized") return { outcome: "unauthorized", view };
+  const pending = attempt.kind === "decide" && record.status.kind === "suspended" && attempt.gate.kind === "card" && record.status.nodeId === attempt.gate.nodeId;
+  return pending ? { outcome: "accepted", view } : { outcome: "not-pending", view };
+};
+
+/** The attempts each fake service classified, in order. */
+const attemptsMade = new WeakMap<HitlRunService, ApprovalAttempt[]>();
+
+/**
+ * A HITL service holding `record`. Its recordApproval authorizes each request
+ * exactly as the service does (the real `approvalAttemptOf`, against the
+ * record's owning team) and answers as `answer` does.
+ */
+const fakeHitl = (
+  record: RunMetadata | null = suspendedRecord(),
+  answer: (attempt: ApprovalAttempt) => ApprovalAnswer = (attempt) => answerOf(record, attempt),
+): HitlRunService => {
+  const attempts: ApprovalAttempt[] = [];
+  const hitl: HitlRunService = {
+    startRun: async () => ok({ runId: "run-1" as RunId }),
+    processRun: async () => ok(undefined),
+    recordApproval: mock(async (_runId: RunId, request: ApprovalRequest) => {
+      const attempt = approvalAttemptOf(request, record?.ownerTeam);
+      attempts.push(attempt);
+      return ok(answer(attempt));
+    }),
+    // The bot never re-authorizes: only POST /runs/:runId/delegation reaches reauthorizeRun.
+    reauthorizeRun: async () => { throw new Error("the bot handler never re-authorizes a run"); },
+    reconcileActiveRuns: async () => ok([]),
+    getRun: async () => ok(record === null ? null : viewOf(record)),
+  };
+  attemptsMade.set(hitl, attempts);
+  return hitl;
+};
+
+/** Every attempt the handler's requests came to, in order. */
+const attemptsOf = (hitl: HitlRunService): readonly ApprovalAttempt[] => attemptsMade.get(hitl) ?? [];
+
+/** Every request the handler handed the service, in order. */
+const requestsOf = (hitl: HitlRunService): readonly ApprovalRequest[] =>
+  (hitl.recordApproval as ReturnType<typeof mock>).mock.calls.map((call) => call[1] as ApprovalRequest);
+
+/** A warning the handler logged. */
+type Warning = { readonly message: string; readonly data?: Readonly<Record<string, unknown>> };
+
+/** A logger that records every warning, and the warnings it recorded, in order. */
+const warningLogger = (): { readonly logger: LogPort; readonly warnings: readonly Warning[] } => {
+  const warnings: Warning[] = [];
+  return { logger: { info: () => {}, warn: (message, data) => { warnings.push({ message, data }); }, error: () => {} }, warnings };
+};
+
+/** The decide attempts: the only ones that may write a decision. */
+const decideAttemptsOf = (hitl: HitlRunService): DecideAttempt[] =>
+  attemptsOf(hitl).flatMap((a) => (a.kind === "decide" ? [a] : []));
 
 // ── Approver-authz fixtures (FR-041, US5, SC-006) ────────────────────────────
 // The lead-desk DAG (the default suspendedRecord) is owned by team "sales".
-// Alice (aadObjectId "aad-alice") is a member of "sales" → authorized. Mallory
-// ("aad-mallory") is a member of "marketing" only → a non-member, refused.
-const APPROVER_TEAMS = { "aad-alice": ["sales"], "aad-mallory": ["marketing"] };
+// Alice (aadObjectId ALICE_OID) is a member of "sales" → authorized. Mallory
+// (MALLORY_OID) is a member of "marketing" only → a non-member, refused. Every
+// aadObjectId is an Entra object id, a GUID: the handler parses it.
+const ALICE_OID = "aaaaaaaa-0000-4000-8000-00000000000a";
+const MALLORY_OID = "dddddddd-0000-4000-8000-00000000000d";
+const UNKNOWN_OID = "99999999-0000-4000-8000-000000000009";
+/** The approvers of a config map, parsed as the composition root parses them once at boot. */
+const approversOf = (raw: ApproverTeamMap): ApproverTeams => parseApproverTeams(raw).approvers;
+const APPROVER_TEAMS = approversOf({ [ALICE_OID]: ["sales"], [MALLORY_OID]: ["marketing"] });
 // The Teams team `aadGroupId` → fugue team map (HITL_TEAM_CHANNELS).
 const TEAM_CHANNELS: Record<string, string> = { "grp-sales": "sales" };
 /** Build the bot deps with the FR-041 approver-map authz wiring. */
@@ -178,10 +311,12 @@ const botDeps = (
 // id, the actor label prefers the name. Defaults to Alice (an authorized member).
 const invokeActivity = (
   data: Record<string, unknown>,
-  from: { name?: string; aadObjectId?: string } = { name: "Alice", aadObjectId: "aad-alice" },
+  from: { name?: string; aadObjectId?: string } = { name: "Alice", aadObjectId: ALICE_OID },
+  id: unknown = "activity-1",
 ) => ({
   type: "invoke",
   name: "adaptiveCard/action",
+  id,
   from,
   value: { action: { data } },
 });
@@ -312,202 +447,320 @@ describe("bot messages handler", () => {
     expect(def.ok && def.value?.conversationId).toBe("19:evil");
   });
 
+  const click = (hitl: HitlRunService, data: Record<string, unknown>, id: unknown = "activity-1") =>
+    handleBotActivity(botDeps(hitl), { authHeader: "Bearer x", activity: invokeActivity(data, undefined, id) });
+  const approveCard = { verb: REVIEW_VERB, runId: "run-1", nodeId: "review", decision: "approve" };
+  const ALICE_REF = { kind: "teams-user", aadObjectId: ALICE_OID } as const;
+
   it("records the reject-with-no-reason default ('(no reason provided)')", async () => {
     const hitl = fakeHitl();
-    await handleBotActivity(
-      botDeps(hitl),
-      { authHeader: "Bearer x", activity: invokeActivity({ verb: REVIEW_VERB, runId: "run-1", nodeId: "review", decision: "reject" }) },
-    );
-    const call = (hitl.recordDecision as ReturnType<typeof mock>).mock.calls[0]!;
-    expect(call[2]).toEqual({ kind: "reject", reason: "(no reason provided)", actor: "Alice" });
+    await click(hitl, { ...approveCard, decision: "reject" });
+    expect(decideAttemptsOf(hitl).map((a) => a.action)).toEqual([{ kind: "reject", reason: "(no reason provided)" }]);
   });
 
   it("returns a 'Malformed review action.' message when runId/nodeId are missing", async () => {
     const hitl = fakeHitl();
-    const res = await handleBotActivity(
-      botDeps(hitl),
-      { authHeader: "Bearer x", activity: invokeActivity({ verb: REVIEW_VERB, decision: "approve" }) },
-    );
+    const res = await click(hitl, { verb: REVIEW_VERB, decision: "approve" });
     expect(res.status).toBe(200);
     expect((res.body as { type: string; value: string }).value).toBe("Malformed review action.");
-    expect((hitl.recordDecision as ReturnType<typeof mock>).mock.calls).toHaveLength(0);
+    expect(attemptsOf(hitl)).toHaveLength(0);
   });
 
-  it("records an approve decision and refreshes the card", async () => {
+  it.each([
+    ["missing", "missing"],
+    ["empty", ""],
+    ["not a string", 7],
+  ])("AS-043: a click whose activity id is %s is no attempt: 'Malformed review action.', nothing recorded or audited, and a warning names the run and node", async (_label, id) => {
+    const { logger, warnings } = warningLogger();
     const hitl = fakeHitl();
-    const res = await handleBotActivity(
-      botDeps(hitl),
-      { authHeader: "Bearer x", activity: invokeActivity({ verb: REVIEW_VERB, runId: "run-1", nodeId: "review", decision: "approve" }) },
-    );
+    const { id: _dropped, ...withoutId } = invokeActivity(approveCard);
+    const activity = id === "missing" ? withoutId : invokeActivity(approveCard, undefined, id);
+    const res = await handleBotActivity(botDeps(hitl, undefined, { logger }), { authHeader: "Bearer x", activity });
+    expect(res.status).toBe(200);
+    expect((res.body as { type: string; value: string }).value).toBe("Malformed review action.");
+    expect(attemptsOf(hitl)).toHaveLength(0);
+    expect(warnings).toEqual([
+      { message: "hitl/bot: malformed review action refused", data: { reason: "missing-activity-id", runId: "run-1", nodeId: "review" } },
+    ]);
+  });
+
+  it.each([
+    ["runId/nodeId are missing", { verb: REVIEW_VERB, decision: "approve" }, "missing-run-or-node-id"],
+    ["the runId is malformed", { ...approveCard, runId: "../secret" }, "invalid-run-id"],
+    ["the nodeId is malformed", { ...approveCard, nodeId: "../secret" }, "invalid-node-id"],
+  ])("a malformed review action (%s) is logged with why it was refused", async (_label, data, reason) => {
+    const { logger, warnings } = warningLogger();
+    const res = await handleBotActivity(botDeps(fakeHitl(), undefined, { logger }), { authHeader: "Bearer x", activity: invokeActivity(data) });
+    expect((res.body as { value: string }).value).toBe("Malformed review action.");
+    expect(warnings.map((w) => [w.message, w.data?.reason])).toEqual([["hitl/bot: malformed review action refused", reason]]);
+  });
+
+  it("a click naming a decision the card never offers is no attempt: 'Unknown decision', nothing recorded, and a warning names the run, node and decision", async () => {
+    const { logger, warnings } = warningLogger();
+    const hitl = fakeHitl();
+    const res = await handleBotActivity(botDeps(hitl, undefined, { logger }), {
+      authHeader: "Bearer x",
+      activity: invokeActivity({ ...approveCard, decision: "bogus" }),
+    });
+    expect(res.status).toBe(200);
+    expect((res.body as { type: string; value: string }).value).toBe("Unknown decision 'bogus'.");
+    expect(attemptsOf(hitl)).toHaveLength(0);
+    expect(warnings).toEqual([
+      { message: "hitl/bot: review action with an unknown decision refused", data: { runId: "run-1", nodeId: "review", decision: "bogus" } },
+    ]);
+  });
+
+  it("a click with an unknown decision and no activity id is malformed first: the activity id is checked before the decision", async () => {
+    const { logger, warnings } = warningLogger();
+    const hitl = fakeHitl();
+    const { id: _dropped, ...withoutId } = invokeActivity({ ...approveCard, decision: "bogus" });
+    const res = await handleBotActivity(botDeps(hitl, undefined, { logger }), { authHeader: "Bearer x", activity: withoutId });
+    expect((res.body as { value: string }).value).toBe("Malformed review action.");
+    expect(attemptsOf(hitl)).toHaveLength(0);
+    expect(warnings.map((w) => w.data?.reason)).toEqual(["missing-activity-id"]);
+  });
+
+  it("AS-043: an approve click is one decide attempt at the card's gate, naming the clicker by object id and the activity id, and refreshes the card", async () => {
+    const hitl = fakeHitl();
+    const res = await click(hitl, approveCard, "activity-approve");
     expect(res.status).toBe(200);
     expect((res.body as { type: string }).type).toBe("application/vnd.microsoft.card.adaptive");
-    const call = (hitl.recordDecision as ReturnType<typeof mock>).mock.calls[0]!;
-    expect(call[1]).toBe("review" as NodeId);
-    expect(call[2]).toEqual({ kind: "approve", actor: "Alice" });
+    expect(JSON.stringify(res.body)).toContain("Approved by Alice.");
+    // Compared as plain values: only approvalAttemptOf issues a DecideAttempt.
+    const attempts: readonly unknown[] = attemptsOf(hitl);
+    expect(attempts).toEqual([
+      {
+        kind: "decide",
+        gate: { kind: "card", nodeId: "review" as NodeId },
+        action: { kind: "approve" },
+        channel: "teams",
+        approver: ALICE_REF,
+        teamsActivityId: "activity-approve",
+      },
+    ]);
+  });
+
+  it("AS-043: a redelivered click answered duplicate gets the same reply as the accepted one", async () => {
+    let outcome: "accepted" | "duplicate" = "accepted";
+    const view = viewOf(suspendedRecord());
+    const hitl = fakeHitl(suspendedRecord(), () => ({ outcome, view }));
+    const accepted = await click(hitl, approveCard, "activity-1");
+    outcome = "duplicate";
+    const redelivered = await click(hitl, approveCard, "activity-1");
+    expect(redelivered).toEqual(accepted);
   });
 
   it("maps reject with the card's reason input", async () => {
     const hitl = fakeHitl();
-    await handleBotActivity(
-      botDeps(hitl),
-      { authHeader: "Bearer x", activity: invokeActivity({ verb: REVIEW_VERB, runId: "run-1", nodeId: "review", decision: "reject", reason: "wrong tone" }) },
-    );
-    const call = (hitl.recordDecision as ReturnType<typeof mock>).mock.calls[0]!;
-    expect(call[2]).toEqual({ kind: "reject", reason: "wrong tone", actor: "Alice" });
+    const res = await click(hitl, { ...approveCard, decision: "reject", reason: "wrong tone" });
+    expect(decideAttemptsOf(hitl).map((a) => a.action)).toEqual([{ kind: "reject", reason: "wrong tone" }]);
+    expect(JSON.stringify(res.body)).toContain("Rejected by Alice.");
   });
 
-  it("does not record a decision when the run is already resolved", async () => {
-    const hitl = fakeHitl({ getRun: async () => ok(suspendedRecord({ status: { kind: "completed", output: 1 } })) });
-    const res = await handleBotActivity(
-      botDeps(hitl),
-      { authHeader: "Bearer x", activity: invokeActivity({ verb: REVIEW_VERB, runId: "run-1", nodeId: "review", decision: "approve" }) },
-    );
+  it("an authorized click on an already-resolved run is not-pending: a resolved card naming its status", async () => {
+    const hitl = fakeHitl(suspendedRecord({ status: { kind: "completed", output: 1 } }));
+    const res = await click(hitl, approveCard);
     expect(res.status).toBe(200);
-    expect((hitl.recordDecision as ReturnType<typeof mock>).mock.calls).toHaveLength(0);
+    expect(JSON.stringify(res.body)).toContain("This review is already completed.");
   });
 
-  it("does NOT record while the run is still transient (queued/running) — bot-side lost-wakeup window", async () => {
-    // The card's notify fires from INSIDE the slice while status is still `running`
-    // (the `suspended` status not yet folded back into the store — see
-    // service.ts recordDecision). An authorized click in that window must NOT
-    // render a resolved card (which would hide the still-open, re-approvable gate
-    // and stop re-notification) and must NOT record a decision: it gets a plain
+  it("an authorized click the service finds not pending at a still-suspended gate says it was already decided", async () => {
+    const view = viewOf(suspendedRecord());
+    const hitl = fakeHitl(suspendedRecord(), () => ({ outcome: "not-pending", view }));
+    const res = await click(hitl, approveCard);
+    expect(JSON.stringify(res.body)).toContain("This review was already decided.");
+  });
+
+  it("a not-pending click while the run is still transient (queued/running) keeps the card with a 'still being prepared' message", async () => {
+    // The card's notify fires from INSIDE the slice while status is still
+    // `running` (the `suspended` status not yet folded back into the store).
+    // A click the pending marker did not admit must NOT render a resolved card
+    // (which would hide the still-open, re-approvable gate): it gets a plain
     // "still being prepared" MESSAGE activity, not an adaptive card.
     for (const transient of [{ kind: "running" } as const, { kind: "queued" } as const]) {
-      const hitl = fakeHitl({ getRun: async () => ok(suspendedRecord({ status: transient })) });
-      const res = await handleBotActivity(
-        botDeps(hitl),
-        { authHeader: "Bearer x", activity: invokeActivity({ verb: REVIEW_VERB, runId: "run-1", nodeId: "review", decision: "approve" }) },
-      );
+      const hitl = fakeHitl(suspendedRecord({ status: transient }));
+      const res = await click(hitl, approveCard);
       expect(res.status).toBe(200);
       const body = res.body as { type: string; value: string };
       expect(body.type).toBe("application/vnd.microsoft.activity.message");
       expect(body.value).toBe("This review is still being prepared; please try again in a moment.");
-      expect((hitl.recordDecision as ReturnType<typeof mock>).mock.calls).toHaveLength(0);
     }
   });
 
-  it("does NOT record when a stale card's gate differs from the run's current gate", async () => {
+  it("a click during the running window the pending marker admits is accepted: the gate decides, not the status", async () => {
+    const view = viewOf(suspendedRecord({ status: { kind: "running" } }));
+    const hitl = fakeHitl(view.record, () => ({ outcome: "accepted", view }));
+    const res = await click(hitl, approveCard);
+    expect(JSON.stringify(res.body)).toContain("Approved by Alice.");
+  });
+
+  it("a stale card's click decides only the card's own gate, never the run's later one, and is refreshed as moved on", async () => {
     // The run has resumed and re-parked at a LATER gate ("review-2"); the click
-    // arrives from the old card-A ("review"). Recording now would silently
-    // approve gate B, which the reviewer never saw.
-    const hitl = fakeHitl({
-      getRun: async () => ok(suspendedRecord({ status: { kind: "suspended", nodeId: "review-2" as NodeId, prompt: nonEmptyString("ok?") } })),
-    });
-    const res = await handleBotActivity(
-      botDeps(hitl),
-      { authHeader: "Bearer x", activity: invokeActivity({ verb: REVIEW_VERB, runId: "run-1", nodeId: "review", decision: "approve" }) },
-    );
+    // arrives from the old card-A ("review"). The attempt names gate "review",
+    // so it can never approve gate B, which the reviewer never saw.
+    const hitl = fakeHitl(suspendedRecord({ status: { kind: "suspended", nodeId: "review-2" as NodeId, prompt: nonEmptyString("ok?") } }));
+    const res = await click(hitl, approveCard);
     expect(res.status).toBe(200);
-    // Stale card is refreshed, no decision recorded.
     expect((res.body as { type: string }).type).toBe("application/vnd.microsoft.card.adaptive");
-    expect((hitl.recordDecision as ReturnType<typeof mock>).mock.calls).toHaveLength(0);
+    expect(JSON.stringify(res.body)).toContain("moved on to a later step");
+    expect(decideAttemptsOf(hitl).map((a) => a.gate)).toEqual([{ kind: "card", nodeId: "review" as NodeId }]);
+  });
+
+  it("answers 'Failed to record the decision' when the service fails — a run it could not load included — and logs the run and error kind", async () => {
+    const errors: { readonly message: string; readonly data?: Readonly<Record<string, unknown>> }[] = [];
+    const logger: LogPort = { info: () => {}, warn: () => {}, error: (message, data) => { errors.push({ message, data }); } };
+    for (const operation of ["SET NX", "GET run"]) {
+      const hitl: HitlRunService = { ...fakeHitl(), recordApproval: async () => err({ kind: "redis-unavailable", operation }) };
+      const res = await handleBotActivity(botDeps(hitl, undefined, { logger }), { authHeader: "Bearer x", activity: invokeActivity(approveCard) });
+      expect((res.body as { value: string }).value).toBe("Failed to record the decision; please retry.");
+    }
+    expect(errors).toEqual([
+      { message: "hitl/bot: recordApproval failed", data: { runId: "run-1", error: "redis-unavailable" } },
+      { message: "hitl/bot: recordApproval failed", data: { runId: "run-1", error: "redis-unavailable" } },
+    ]);
+  });
+
+  it("AS-043: the handler reads no run itself: it hands the service the clicker as verified, the card's gate and the activity id", async () => {
+    const hitl: HitlRunService = { ...fakeHitl(), getRun: async () => { throw new Error("the handler must not read the run"); } };
+    const res = await click(hitl, approveCard, "activity-request");
+    expect(JSON.stringify(res.body)).toContain("Approved by Alice.");
+    const [request] = requestsOf(hitl);
+    expect(request?.channel === "teams" && request.clicker.kind === "teams-approver" ? String(request.clicker.aadObjectId) : undefined).toBe(ALICE_OID);
+    expect(request?.channel === "teams" ? [String(request.teamsActivityId), request.gate] : undefined).toEqual(["activity-request", { kind: "card", nodeId: "review" as NodeId }]);
   });
 
   it("rejects a malformed runId off the wire ('Malformed review action.') without recording", async () => {
     const hitl = fakeHitl();
-    const res = await handleBotActivity(
-      botDeps(hitl),
-      // "../secret" contains '/' and '.', neither permitted by ID_PATTERN.
-      { authHeader: "Bearer x", activity: invokeActivity({ verb: REVIEW_VERB, runId: "../secret", nodeId: "review", decision: "approve" }) },
-    );
+    // "../secret" contains '/' and '.', neither permitted by ID_PATTERN.
+    const res = await click(hitl, { ...approveCard, runId: "../secret" });
     expect(res.status).toBe(200);
     expect((res.body as { type: string; value: string }).value).toBe("Malformed review action.");
-    expect((hitl.recordDecision as ReturnType<typeof mock>).mock.calls).toHaveLength(0);
-    // getRun must never see an unparsed id.
+    expect(attemptsOf(hitl)).toHaveLength(0);
+  });
+
+  it.each([
+    ["a plain JSON array", [approveCard]],
+    ["an array carrying the review fields", Object.assign([], approveCard)],
+  ])("AS-043: card action data that is %s is not a JSON object: parsed as none, no attempt made", async (_label, data) => {
+    const hitl = fakeHitl();
+    const activity = { type: "invoke", name: "adaptiveCard/action", id: "activity-array", from: { name: "Alice", aadObjectId: ALICE_OID }, value: { action: { data } } };
+    const res = await handleBotActivity(botDeps(hitl), { authHeader: "Bearer x", activity });
+    expect(res).toEqual({ status: 200 });
+    expect(attemptsOf(hitl)).toHaveLength(0);
   });
 
   it("ignores a card action that isn't ours (foreign verb)", async () => {
     const hitl = fakeHitl();
-    const res = await handleBotActivity(
-      botDeps(hitl),
-      { authHeader: "Bearer x", activity: invokeActivity({ verb: "someone.else", runId: "x", nodeId: "y", decision: "approve" }) },
-    );
+    const res = await click(hitl, { verb: "someone.else", runId: "x", nodeId: "y", decision: "approve" });
     expect(res.status).toBe(200);
-    expect((hitl.recordDecision as ReturnType<typeof mock>).mock.calls).toHaveLength(0);
+    expect(attemptsOf(hitl)).toHaveLength(0);
   });
 });
 
 // ── Approver team-authz (FR-041, US5, SC-006) — PARITY with the HTTP path ─────
 // The Teams button path must authorize the clicking user against the run's
-// owning team exactly as `http/handlers/runs.ts#authorizeRunAccess` does: a member records, a
-// non-member / unknown user is refused WITHOUT recording.
+// owning team exactly as `http/handlers/runs.ts#createApproveRunHandler` does:
+// a member makes a decide attempt; a non-member / unknown user makes an
+// unauthorized attempt (audited by the service), and no decision is written.
 describe("bot messages handler — approver authorization (FR-041, SC-006)", () => {
   const approve = { verb: REVIEW_VERB, runId: "run-1", nodeId: "review", decision: "approve" };
+  const REFUSAL = "You are not authorized to act on this review.";
+
+  /** One approve click on run-1/review by `from`, through the handler under `deps`. */
+  const clickApprove = (hitl: HitlRunService, from: { name?: string; aadObjectId?: string }, deps: Partial<Parameters<typeof handleBotActivity>[0]> = {}) =>
+    handleBotActivity(botDeps(hitl, undefined, deps), { authHeader: "Bearer x", activity: invokeActivity(approve, from) });
+
+  /** The generic refusal: one unauthorized attempt, NO decision attempted (SC-006 — zero side effect). */
+  const expectRefusedUnrecorded = (res: BotResponse, hitl: HitlRunService): void => {
+    expect(res.status).toBe(200);
+    expect((res.body as { type: string; value: string }).value).toBe(REFUSAL);
+    expect(decideAttemptsOf(hitl)).toHaveLength(0);
+    expect(attemptsOf(hitl).map((a) => a.kind)).toEqual(["unauthorized"]);
+  };
+
+  /** A refreshed card, with `decided` decide attempts made. */
+  const expectCard = (res: BotResponse, hitl: HitlRunService, decided: number): void => {
+    expect(res.status).toBe(200);
+    expect((res.body as { type: string }).type).toBe("application/vnd.microsoft.card.adaptive");
+    expect(decideAttemptsOf(hitl)).toHaveLength(decided);
+  };
 
   it("a member of the run's team (resolved from aadObjectId) records the decision", async () => {
     const hitl = fakeHitl();
-    const res = await handleBotActivity(
-      botDeps(hitl),
-      // Alice (aad-alice) ∈ "sales", the lead-desk DAG's team.
-      { authHeader: "Bearer x", activity: invokeActivity(approve, { name: "Alice", aadObjectId: "aad-alice" }) },
-    );
-    expect(res.status).toBe(200);
-    expect((res.body as { type: string }).type).toBe("application/vnd.microsoft.card.adaptive");
-    expect((hitl.recordDecision as ReturnType<typeof mock>).mock.calls).toHaveLength(1);
+    // Alice (ALICE_OID) ∈ "sales", the lead-desk DAG's team.
+    expectCard(await clickApprove(hitl, { name: "Alice", aadObjectId: ALICE_OID }), hitl, 1);
   });
 
-  it("SC-006: a NON-MEMBER's click is REFUSED and recordDecision is NEVER called", async () => {
+  it("SC-006 / AS-043: a NON-MEMBER's click is an unauthorized attempt naming the clicker, and no decision is attempted", async () => {
     const hitl = fakeHitl();
-    const res = await handleBotActivity(
-      botDeps(hitl),
-      // Mallory (aad-mallory) ∈ "marketing" only — NOT the lead-desk team "sales".
-      { authHeader: "Bearer x", activity: invokeActivity(approve, { name: "Mallory", aadObjectId: "aad-mallory" }) },
-    );
-    expect(res.status).toBe(200);
-    expect((res.body as { type: string; value: string }).value).toBe("You are not authorized to act on this review.");
+    // Mallory (MALLORY_OID) ∈ "marketing" only — NOT the lead-desk team "sales".
     // The load-bearing parity assertion: NO decision recorded for a non-member.
-    expect((hitl.recordDecision as ReturnType<typeof mock>).mock.calls).toHaveLength(0);
+    expectRefusedUnrecorded(await clickApprove(hitl, { name: "Mallory", aadObjectId: MALLORY_OID }), hitl);
+    // Compared as plain values: only approvalAttemptOf issues an attempt.
+    const attempts: readonly unknown[] = attemptsOf(hitl);
+    expect(attempts).toEqual([
+      { kind: "unauthorized", channel: "teams", approver: { kind: "teams-user", aadObjectId: MALLORY_OID }, teamsActivityId: "activity-1" },
+    ]);
   });
 
   it("an UNKNOWN aadObjectId (not in HITL_APPROVER_TEAMS) fails closed — no record", async () => {
     const hitl = fakeHitl();
-    const res = await handleBotActivity(
-      botDeps(hitl),
-      { authHeader: "Bearer x", activity: invokeActivity(approve, { name: "Eve", aadObjectId: "aad-unknown" }) },
-    );
-    expect(res.status).toBe(200);
-    expect((res.body as { type: string; value: string }).value).toBe("You are not authorized to act on this review.");
-    expect((hitl.recordDecision as ReturnType<typeof mock>).mock.calls).toHaveLength(0);
+    expectRefusedUnrecorded(await clickApprove(hitl, { name: "Eve", aadObjectId: UNKNOWN_OID }), hitl);
+    // The handler hands the service the object id as unmapped; the service refuses it.
+    expect(requestsOf(hitl).map((r) => (r.channel === "teams" ? r.clicker.kind : r.channel))).toEqual(["unmapped"]);
   });
 
-  it("a click carrying NO aadObjectId fails closed (cannot resolve a member) — no record", async () => {
+  it.each<[string, { name?: string; aadObjectId?: unknown }, string]>([
+    ["a mapped approver of another team", { name: "Mallory", aadObjectId: MALLORY_OID }, "mapped-approver-not-admitted"],
+    ["an object id the approver-team map does not hold", { name: "Eve", aadObjectId: UNKNOWN_OID }, "object-id-unmapped"],
+    ["no object id", { name: "Anon" }, "object-id-absent"],
+    ["a malformed object id", { name: "Alice", aadObjectId: "aad-alice" }, "object-id-malformed"],
+    ["a non-string object id", { name: "Alice", aadObjectId: 42 }, "object-id-malformed"],
+  ])("a refused click by %s is logged as refused, naming the run and why the clicker was refused", async (_label, from, cause) => {
+    const { logger, warnings } = warningLogger();
     const hitl = fakeHitl();
-    const res = await handleBotActivity(
-      botDeps(hitl),
-      // Only a display name, no aadObjectId — unidentifiable, refused.
-      { authHeader: "Bearer x", activity: invokeActivity(approve, { name: "Anon" }) },
-    );
-    expect(res.status).toBe(200);
-    expect((res.body as { type: string; value: string }).value).toBe("You are not authorized to act on this review.");
-    expect((hitl.recordDecision as ReturnType<typeof mock>).mock.calls).toHaveLength(0);
+    await clickApprove(hitl, from as { name?: string; aadObjectId?: string }, { logger });
+    expect(warnings).toEqual([{ message: "hitl/bot: decision refused — approver not authorized for the run's team", data: { runId: "run-1", cause } }]);
+  });
+
+  it.each([
+    ["a non-GUID string", "aad-alice"],
+    ["an empty string", ""],
+    ["a GUID with trailing text", `${ALICE_OID}x`],
+    ["a number", 42],
+  ])("a click whose aadObjectId is %s is a malformed id: an unknown approver, refused with no record", async (_label, malformed) => {
+    // Even a key the map happens to hold must not match an unparsed id.
+    const hitl = fakeHitl();
+    const res = await clickApprove(hitl, { name: "Alice", aadObjectId: malformed as string }, {
+      approverTeams: approversOf({ [ALICE_OID]: ["sales"], [MALLORY_OID]: ["marketing"], "aad-alice": ["sales"] }),
+    });
+    expectRefusedUnrecorded(res, hitl);
+  });
+
+  it("an upper-case spelling of a mapped approver's GUID is the same approver (GUIDs compare without case)", async () => {
+    const hitl = fakeHitl();
+    expectCard(await clickApprove(hitl, { name: "Alice", aadObjectId: ALICE_OID.toUpperCase() }), hitl, 1);
+  });
+
+  it("AS-043: a click carrying NO aadObjectId fails closed as an unauthorized attempt by an unknown approver — no record", async () => {
+    const hitl = fakeHitl();
+    // Only a display name, no aadObjectId — unidentifiable, refused.
+    expectRefusedUnrecorded(await clickApprove(hitl, { name: "Anon" }), hitl);
+    expect(attemptsOf(hitl).map((a) => a.approver)).toEqual([{ kind: "unknown" }]);
   });
 
   it("DAG removal does not revoke the persisted owner's authorized approver", async () => {
-    const hitl = fakeHitl({
-      getRun: async () => ok(suspendedRecord({ dagId: "removed-dag" as DagId })),
-    });
-    const res = await handleBotActivity(
-      botDeps(hitl),
-      { authHeader: "Bearer x", activity: invokeActivity(approve, { name: "Alice", aadObjectId: "aad-alice" }) },
-    );
+    const hitl = fakeHitl(suspendedRecord({ dagId: "removed-dag" as DagId }));
+    const res = await clickApprove(hitl, { name: "Alice", aadObjectId: ALICE_OID });
     expect(res.status).toBe(200);
-    expect((hitl.recordDecision as ReturnType<typeof mock>).mock.calls).toHaveLength(1);
+    expect(decideAttemptsOf(hitl)).toHaveLength(1);
   });
 
   it("a member of a DIFFERENT team than the run's is refused (cross-team isolation)", async () => {
     // The run is owned by "marketing"; Alice ∈ "sales" only. Even though Alice is
     // a known approver, she is not a member of THIS run's team → refused.
-    const hitl = fakeHitl({
-      getRun: async () => ok(suspendedRecord({ ownerTeam: markTeam("marketing") })),
-    });
-    const res = await handleBotActivity(
-      botDeps(hitl),
-      { authHeader: "Bearer x", activity: invokeActivity(approve, { name: "Alice", aadObjectId: "aad-alice" }) },
-    );
-    expect(res.status).toBe(200);
-    expect((res.body as { type: string; value: string }).value).toBe("You are not authorized to act on this review.");
-    expect((hitl.recordDecision as ReturnType<typeof mock>).mock.calls).toHaveLength(0);
+    const hitl = fakeHitl(suspendedRecord({ ownerTeam: markTeam("marketing") }));
+    expectRefusedUnrecorded(await clickApprove(hitl, { name: "Alice", aadObjectId: ALICE_OID }), hitl);
   });
 
   // ── Authz-before-disclosure: no run existence/status oracle for the unauthorized ──
@@ -519,49 +772,46 @@ describe("bot messages handler — approver authorization (FR-041, SC-006)", () 
   // exists nor its lifecycle stage. Mallory (∈ "marketing") is not on the
   // lead-desk team "sales".
   it("oracle-close: an unauthorized clicker probing an ALREADY-COMPLETED run gets the generic refusal, not its status", async () => {
-    const hitl = fakeHitl({ getRun: async () => ok(suspendedRecord({ status: { kind: "completed", output: 1 } })) });
-    const res = await handleBotActivity(
-      botDeps(hitl),
-      { authHeader: "Bearer x", activity: invokeActivity(approve, { name: "Mallory", aadObjectId: "aad-mallory" }) },
-    );
-    expect(res.status).toBe(200);
-    expect((res.body as { type: string; value: string }).value).toBe("You are not authorized to act on this review.");
-    expect((hitl.recordDecision as ReturnType<typeof mock>).mock.calls).toHaveLength(0);
+    const hitl = fakeHitl(suspendedRecord({ status: { kind: "completed", output: 1 } }));
+    expectRefusedUnrecorded(await clickApprove(hitl, { name: "Mallory", aadObjectId: MALLORY_OID }), hitl);
   });
 
   it("oracle-close: an unauthorized clicker probing a MOVED-ON run gets the generic refusal, not 'moved on'", async () => {
-    const hitl = fakeHitl({ getRun: async () => ok(suspendedRecord({ status: { kind: "suspended", nodeId: "review-2" as NodeId, prompt: nonEmptyString("ok?") } })) });
-    const res = await handleBotActivity(
-      botDeps(hitl),
-      { authHeader: "Bearer x", activity: invokeActivity(approve, { name: "Mallory", aadObjectId: "aad-mallory" }) },
-    );
-    expect(res.status).toBe(200);
-    expect((res.body as { type: string; value: string }).value).toBe("You are not authorized to act on this review.");
-    expect((hitl.recordDecision as ReturnType<typeof mock>).mock.calls).toHaveLength(0);
+    const hitl = fakeHitl(suspendedRecord({ status: { kind: "suspended", nodeId: "review-2" as NodeId, prompt: nonEmptyString("ok?") } }));
+    expectRefusedUnrecorded(await clickApprove(hitl, { name: "Mallory", aadObjectId: MALLORY_OID }), hitl);
   });
 
-  it("oracle-close: a probe for a NON-EXISTENT run returns the generic refusal, not 'not found' (no existence oracle)", async () => {
-    const hitl = fakeHitl({ getRun: async () => ok(null) });
-    const res = await handleBotActivity(
-      botDeps(hitl),
-      { authHeader: "Bearer x", activity: invokeActivity(approve, { name: "Mallory", aadObjectId: "aad-mallory" }) },
-    );
+  it("oracle-close / AS-043: a probe for a NON-EXISTENT run returns the generic refusal, not 'not found': an unknown-run attempt, never a decide attempt", async () => {
+    // No record → no owning team to authorize against: the attempt is an
+    // unknown-run one (nothing was authorized, so it is no DecideAttempt), and
+    // the service writes nothing for it. The reply is the unauthorized one, so
+    // a missing run is no existence oracle.
+    const hitl = fakeHitl(null);
+    const res = await clickApprove(hitl, { name: "Mallory", aadObjectId: MALLORY_OID });
     expect(res.status).toBe(200);
-    expect((res.body as { type: string; value: string }).value).toBe("You are not authorized to act on this review.");
-    expect((hitl.recordDecision as ReturnType<typeof mock>).mock.calls).toHaveLength(0);
+    expect((res.body as { type: string; value: string }).value).toBe(REFUSAL);
+    expect(attemptsOf(hitl).map((a) => a.kind)).toEqual(["unknown-run"]);
+  });
+
+  it.each<[string, { readonly name?: string; readonly aadObjectId?: string }]>([
+    ["a mapped approver", { name: "Alice", aadObjectId: ALICE_OID }],
+    ["an unmapped object id", { name: "Eve", aadObjectId: UNKNOWN_OID }],
+    ["no object id", { name: "Anon" }],
+  ])("a click by %s on a run the store does not hold leaves one operator warning naming the run and the cause, never the object id", async (_label, from) => {
+    const { logger, warnings } = warningLogger();
+    const hitl = fakeHitl(null);
+    await clickApprove(hitl, from, { logger });
+    expect(warnings).toEqual([{ message: "hitl/bot: decision refused — the run is unknown", data: { runId: "run-1", cause: "run-unknown" } }]);
+    expect(JSON.stringify(warnings)).not.toContain(from.aadObjectId ?? "no-object-id-sent");
   });
 
   it("an AUTHORIZED member STILL sees run status after authz (reorder preserves legitimate disclosure)", async () => {
     // Authorized users keep getting the informative resolved card — the reorder
     // gates disclosure on authz, it does not suppress it for members.
-    const hitl = fakeHitl({ getRun: async () => ok(suspendedRecord({ status: { kind: "completed", output: 1 } })) });
-    const res = await handleBotActivity(
-      botDeps(hitl),
-      { authHeader: "Bearer x", activity: invokeActivity(approve, { name: "Alice", aadObjectId: "aad-alice" }) },
-    );
-    expect(res.status).toBe(200);
-    expect((res.body as { type: string }).type).toBe("application/vnd.microsoft.card.adaptive");
-    expect((hitl.recordDecision as ReturnType<typeof mock>).mock.calls).toHaveLength(0);
+    const hitl = fakeHitl(suspendedRecord({ status: { kind: "completed", output: 1 } }));
+    const res = await clickApprove(hitl, { name: "Alice", aadObjectId: ALICE_OID });
+    expectCard(res, hitl, 1);
+    expect(JSON.stringify(res.body)).toContain("already completed");
   });
 });
 

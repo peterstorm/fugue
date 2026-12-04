@@ -6,6 +6,7 @@ import type { FrameworkError } from "../types/errors.js";
 import { messageOf, retriabilityOf } from "../types/errors.js";
 import type { NodeId } from "../types/ids.js";
 import type { WaveDoneResult } from "./wave-resolution.js";
+import { withPartialOutputs } from "./partial-outputs.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
 
 // ---------------------------------------------------------------------------
@@ -86,14 +87,7 @@ export const handleNodeFailed = (
   }
 
   // Merge partial outputs from succeeded siblings so they are not re-run on retry.
-  const ctxWithPartials: DagMachineContextPersisted =
-    partialOutputs && partialOutputs.size > 0
-      ? (() => {
-          const merged = new Map(ctx.outputs);
-          for (const [k, v] of partialOutputs) merged.set(k, v);
-          return { ...ctx, outputs: merged };
-        })()
-      : ctx;
+  const ctxWithPartials = withPartialOutputs(ctx, partialOutputs);
 
   // Pre-increment retry counters for co-failed siblings so they consume the same
   // retry slot as the primary failure. Without this, siblings see retries.get(id) === 0

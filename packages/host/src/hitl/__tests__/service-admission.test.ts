@@ -22,12 +22,12 @@ import {
   maxQueuedRuns as parseMaxQueuedRuns,
   DEFAULT_QUEUED_RUN_RETRY_AFTER_SECONDS,
 } from "../service.js";
+import { durationOfSeconds } from "../../domain/duration.js";
+import { admittedOf } from "../../domain/__tests__/fixtures/admitted-run.js";
+import { unwrap } from "./fixtures/identity-generators.js";
+import { BINDING_RUN_AUTHORITY } from "./fixtures/run-authority-owner.js";
 
-const tid = (s: string): TenantId => {
-  const t = tenantId(s);
-  if (!t.ok) throw new Error(`bad tenant fixture ${s}`);
-  return t.value;
-};
+const tid = (s: string): TenantId => unwrap(tenantId(s));
 
 const TENANT = tid("acme-prod");
 
@@ -160,11 +160,14 @@ describe("createHitlRunService — admission I/O", () => {
       notifier,
       executor,
       clock: () => 1_000,
-      newRunId: () => mkRunId(`run-${++n}`),
+      // A decided plan is bound and persisted as it stands, as the lifecycle does.
+      runAuthority: BINDING_RUN_AUTHORITY,
+      runTtl: durationOfSeconds(3_600),
       tenant: TENANT,
       ...limits,
     });
-    const start = () => service.startRun("test-dag" as DagId, markTeam("team"), null, { kind: "admin" });
+    // The route's half: a fresh unbrokered admission of the admin's run per start.
+    const start = () => service.startRun(admittedOf({ id: "test-dag" as DagId, team: markTeam("team") }, mkRunId(`run-${++n}`)), null);
     return {
       start,
       counts: () => counts,

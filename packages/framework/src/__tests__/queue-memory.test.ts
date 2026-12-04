@@ -13,7 +13,9 @@ import {
   createInMemoryMarkerStore,
 } from "../queue/index.js";
 import type { JobLike } from "../state-machine/types.js";
+import { GENESIS_TRANSITIONS } from "../state-machine/transition-ordinal.js";
 import { __resetFrameworkLogger, setFrameworkLogger } from "../logger.js";
+import { T } from "./_transition-helpers.js";
 
 // Helper to wait for setTimeout callbacks to fire in real-timer tests.
 const tick = (ms = 5): Promise<void> =>
@@ -379,7 +381,21 @@ describe("createInMemoryBackend", () => {
 describe("adaptInMemoryJob", () => {
   it("returns a JobLike with correct initial data", () => {
     const job = adaptInMemoryJob({ state: "idle", context: { n: 0 } });
-    expect(job.data).toEqual({ state: "idle", context: { n: 0 } });
+    expect(job.data).toEqual({ state: "idle", context: { n: 0 }, transitions: GENESIS_TRANSITIONS });
+  });
+
+  it("seeds and keeps a whole checkpoint, transition ordinal included", async () => {
+    const job = adaptInMemoryJob({ resumed: { state: "parked", context: { n: 4 }, transitions: T(4) } });
+    expect(job.data).toEqual({ state: "parked", context: { n: 4 }, transitions: T(4) });
+    await job.updateData({ state: "running", context: { n: 5 }, transitions: T(5) });
+    expect(job.data).toEqual({ state: "running", context: { n: 5 }, transitions: T(5) });
+  });
+
+  it("refuses a fresh seed carrying an ordinal and a resumed seed without one (no silent genesis)", () => {
+    const fresh = { state: "parked", context: { n: 4 }, transitions: T(4) } as unknown as Parameters<typeof adaptInMemoryJob>[0];
+    expect(() => adaptInMemoryJob(fresh)).toThrow(/resumed/);
+    const resumed = { resumed: { state: "parked", context: { n: 4 } } } as unknown as Parameters<typeof adaptInMemoryJob>[0];
+    expect(() => adaptInMemoryJob(resumed)).toThrow(/transitions must be a non-negative safe integer/);
   });
 
   it("appendEvent stores events in order, wrapped in RecordedEvent envelopes", async () => {
@@ -402,8 +418,8 @@ describe("adaptInMemoryJob", () => {
 
   it("updateData mutates snapshot and data reflects new value", async () => {
     const job = adaptInMemoryJob({ state: "start", context: { x: 1 } });
-    await job.updateData({ state: "done", context: { x: 2 } });
-    expect(job.data).toEqual({ state: "done", context: { x: 2 } });
+    await job.updateData({ state: "done", context: { x: 2 }, transitions: T(1) });
+    expect(job.data).toEqual({ state: "done", context: { x: 2 }, transitions: T(1) });
   });
 
   it("updateProgress is observable", async () => {

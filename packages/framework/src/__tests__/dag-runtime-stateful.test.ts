@@ -10,13 +10,15 @@ import { describe, it, expect, mock } from "bun:test";
 import { z } from "zod";
 import { runDagStateful } from "../dag-runtime/run-dag-stateful.js";
 import { createInMemoryJob } from "../queue/in-memory-job.js";
+import type { KernelCheckpoint } from "../state-machine/types.js";
+import { GENESIS_TRANSITIONS, type TransitionOrdinal } from "../state-machine/transition-ordinal.js";
 import { compileDagToMachine } from "../dag-runtime/machine.js";
 import { defineDag } from "../executor/define-dag.js";
 import type { DagDef, EdgeDefRawInput } from "../types/dag.js";
 import type { NodeDef, NodeContext } from "../types/node.js";
 import { type NodeOverride, brandedOverride } from "./_node-override.js";
 import type { FrameworkError } from "../types/errors.js";
-import type { HumanAction } from "../dag-runtime/types.js";
+import type { DagMachineContext, DagPhase, HumanAction } from "../dag-runtime/types.js";
 import { ok, err } from "../types/result.js";
 import { N } from "./_id-helpers.js";
 import { RecordingObserver } from "../observer/observer.js";
@@ -44,6 +46,8 @@ const makeNode = (
 });
 
 const makeCtx = (): NodeContext => testNodeContext({ runId: "test-run-id" as RunId });
+
+type DagCheckpoint = KernelCheckpoint<DagPhase, DagMachineContext>;
 
 interface MakeDagOverrides {
   readonly id?: string;
@@ -959,15 +963,16 @@ describe("runDagStateful — durable job checkpointing", () => {
 
     // Snoop on every updateData write to the inner store.
     const snapshots: Array<{ state: unknown; context: Record<string, unknown> }> = [];
-    let snapshot: { state: unknown; context: unknown } = {
+    let snapshot: { state: unknown; context: unknown; transitions: TransitionOrdinal } = {
       state: { kind: "pending" } as const,
       context: {} as unknown,
+      transitions: GENESIS_TRANSITIONS,
     };
     const innerJob = {
       get data() {
-        return snapshot as { state: import("../dag-runtime/types.js").DagPhase; context: import("../dag-runtime/types.js").DagMachineContext };
+        return snapshot as DagCheckpoint;
       },
-      async updateData(d: { state: import("../dag-runtime/types.js").DagPhase; context: import("../dag-runtime/types.js").DagMachineContext }) {
+      async updateData(d: DagCheckpoint) {
         snapshots.push({ state: d.state, context: d.context as unknown as Record<string, unknown> });
         snapshot = d;
       },
@@ -978,7 +983,7 @@ describe("runDagStateful — durable job checkpointing", () => {
     // Seed the inner with the proper initial context BEFORE running.
     const compiled = compileDagToMachine(dag, null);
     if (!compiled.ok) throw new Error("compile failed in test setup");
-    snapshot = { state: compiled.value.initialState, context: compiled.value.initialContext };
+    snapshot = { state: compiled.value.initialState, context: compiled.value.initialContext, transitions: GENESIS_TRANSITIONS };
 
     const result = await runDagStateful(dag, null, makeCtx(), { jobLike: innerJob });
     expect(result.ok).toBe(true);
@@ -1309,3 +1314,5 @@ describe("runDagStateful — runWave partial output staleness (M2)", () => {
     expect(bRunCount).toBe(2);
   });
 });
+
+// The park seam (LC-3, AD-13) is pinned in dag-park-seam.test.ts.

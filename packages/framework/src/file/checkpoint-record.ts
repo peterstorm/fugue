@@ -12,15 +12,20 @@
 // structurally similar object.
 
 import { deepJsonEqual, serializeValue } from "../state-machine/serialize.js";
+import { parseTransitionOrdinal, TRANSITIONS_FIELD } from "../state-machine/transition-ordinal.js";
+import type { KernelCheckpoint } from "../state-machine/types.js";
 import { safeDiagnosticRender } from "../types/safe-error.js";
 import { fileOperationError, fileThrownValueMessage } from "./boundary-error.js";
 import { assertLosslessEvent, losslessRoundTrip } from "./event-record.js";
 import { JOURNAL_SCHEMA_VERSION } from "./layout.js";
 
-export interface FileCheckpointData<S, C> {
-  readonly state: S;
-  readonly context: C;
-}
+// What a checkpoint commit is minted from is the whole `KernelCheckpoint`:
+// state, context AND the run's transition ordinal. The ordinal is required on
+// write, by the type and by the exact-field gate below, so a caller can never
+// drop it and commit genesis over a later ordinal. Absent-means-genesis is a
+// READ rule for legacy bytes only (`parseCheckpointTransitions`).
+
+const CHECKPOINT_DATA_FIELDS: readonly string[] = ["state", "context", TRANSITIONS_FIELD];
 
 /**
  * Runtime brand carried by every issued commit — the type says `true` and
@@ -35,11 +40,11 @@ export interface FileCheckpointCommit<S, C> {
   readonly json: string;
   readonly [FILE_CHECKPOINT_COMMIT]: true;
   /** Compile-time-only invariant carried by the private module symbol. */
-  readonly [FILE_CHECKPOINT_DATA_TYPE]?: FileCheckpointData<S, C>;
+  readonly [FILE_CHECKPOINT_DATA_TYPE]?: KernelCheckpoint<S, C>;
 }
 
 const issuedCommits = new WeakSet<object>();
-const issuedCommitData = new WeakMap<object, FileCheckpointData<unknown, unknown>>();
+const issuedCommitData = new WeakMap<object, KernelCheckpoint<unknown, unknown>>();
 
 const checkpointDataKind = (data: unknown): string => {
   if (data === null) return "null";
@@ -49,7 +54,7 @@ const checkpointDataKind = (data: unknown): string => {
 
 const hasExactCheckpointDataKeys = (data: object): boolean => {
   const keys = Object.keys(data);
-  return keys.length === 2 && keys.includes("state") && keys.includes("context");
+  return keys.length === CHECKPOINT_DATA_FIELDS.length && CHECKPOINT_DATA_FIELDS.every((field) => keys.includes(field));
 };
 
 // Module-instance-scoped by design: a commit minted under a DUPLICATED module
@@ -72,10 +77,10 @@ export const isFileCheckpointCommit = (
  */
 export const checkpointDataOf = <S, C>(
   commit: FileCheckpointCommit<S, C>,
-): FileCheckpointData<S, C> => {
+): KernelCheckpoint<S, C> => {
   const data = issuedCommitData.get(commit);
   if (data === undefined) throw new TypeError("checkpoint commit was not minted by this module instance");
-  return data as FileCheckpointData<S, C>;
+  return data as KernelCheckpoint<S, C>;
 };
 
 /**
@@ -88,11 +93,12 @@ export const checkpointDataOf = <S, C>(
  * `-0` equals `0` — are documented on `state-machine/serialize.ts`).
  */
 const serializeFileCheckpointUnchecked = <S, C>(
-  data: FileCheckpointData<S, C>,
+  data: KernelCheckpoint<S, C>,
 ): FileCheckpointCommit<S, C> => {
   // Write-boundary shape gate, mirroring the strict reader's contract: `data`
-  // is the `{ state, context }` envelope the caller's `parseCheckpoint`
-  // decodes at resume. This gate EXCLUSIVELY catches shapes the rest of the
+  // is the `{ state, context, transitions }` envelope; at resume the proof
+  // splits `transitions` off and the caller's `parseCheckpoint` decodes
+  // `{ state, context }`. This gate EXCLUSIVELY catches shapes the rest of the
   // pipeline admits: a non-object `data` (undefined, null, array, primitive —
   // e.g. `data: [1, 2]`) keeps the envelope own-key check below, passes the
   // FR-009 losslessness pre-scan, and the deep-equal verdict can only catch
@@ -104,16 +110,27 @@ const serializeFileCheckpointUnchecked = <S, C>(
   // `undefined` event with a named FR-009 reason.
   if (typeof data !== "object" || data === null || Array.isArray(data)) {
     throw new Error(
-      `serializeFileCheckpoint: data must be a plain object (the { state, context } envelope), got ${checkpointDataKind(data)}: ${safeDiagnosticRender(data)} (FR-009)`,
+      `serializeFileCheckpoint: data must be a plain object (the { state, context, transitions } envelope), got ${checkpointDataKind(data)}: ${safeDiagnosticRender(data)} (FR-009)`,
     );
   }
   if (!hasExactCheckpointDataKeys(data)) {
     throw new Error(
-      `serializeFileCheckpoint: data must contain exactly the own enumerable fields { state, context }, got ${safeDiagnosticRender(Object.keys(data))} (FR-009)`,
+      `serializeFileCheckpoint: data must contain exactly the own enumerable fields { state, context, transitions }, got ${safeDiagnosticRender(Object.keys(data))} (FR-009)`,
     );
   }
+  // The ordinal is wire data from an untyped caller too: parse it, never
+  // trust the brand. The gate above proved it is an own field.
+  const transitions = parseTransitionOrdinal(data.transitions);
+  if (!transitions.ok) {
+    throw new Error(`serializeFileCheckpoint: ${transitions.error} (FR-009)`);
+  }
+  const kernelData: KernelCheckpoint<S, C> = {
+    state: data.state,
+    context: data.context,
+    transitions: transitions.value,
+  };
 
-  const payload = { schemaVersion: JOURNAL_SCHEMA_VERSION, data };
+  const payload = { schemaVersion: JOURNAL_SCHEMA_VERSION, data: kernelData };
   try {
     // The shared FR-009 walk names this codec (not the event codec) and the
     // payload root (not "event") so a rejected checkpoint data value is
@@ -156,15 +173,21 @@ const serializeFileCheckpointUnchecked = <S, C>(
       }
     },
     (parsedValue) => {
-      const detached = (parsedValue as { readonly data: FileCheckpointData<S, C> }).data;
-      return deepJsonEqual(serializeValue(detached), serializeValue(data));
+      const detached = (parsedValue as { readonly data: KernelCheckpoint<S, C> }).data;
+      return deepJsonEqual(serializeValue(detached), serializeValue(kernelData));
     },
   );
 
   // `parsed` is the RESTORED round-trip value (Map/Set/Date tags decoded):
   // the detached snapshot is what the caller's own parseCheckpoint would
   // receive, so the commit's data and the persisted bytes can never diverge.
-  const detached = (parsed as { readonly data: FileCheckpointData<S, C> }).data;
+  // The ordinal is the one parsed above (the verdict proved the bytes agree).
+  const restored = (parsed as { readonly data: KernelCheckpoint<S, C> }).data;
+  const detached: KernelCheckpoint<S, C> = {
+    state: restored.state,
+    context: restored.context,
+    transitions: transitions.value,
+  };
 
   const commit = Object.freeze({
     json,
@@ -175,7 +198,7 @@ const serializeFileCheckpointUnchecked = <S, C>(
     [FILE_CHECKPOINT_COMMIT]: true as const,
   }) as FileCheckpointCommit<S, C>;
   issuedCommits.add(commit);
-  issuedCommitData.set(commit, detached as FileCheckpointData<unknown, unknown>);
+  issuedCommitData.set(commit, detached as KernelCheckpoint<unknown, unknown>);
   return commit;
 };
 
@@ -184,7 +207,7 @@ const serializeFileCheckpointUnchecked = <S, C>(
  * This exported throwing codec never leaks raw exceptions.
  */
 export const serializeFileCheckpoint = <S, C>(
-  data: FileCheckpointData<S, C>,
+  data: KernelCheckpoint<S, C>,
 ): FileCheckpointCommit<S, C> => {
   try {
     return serializeFileCheckpointUnchecked(data);

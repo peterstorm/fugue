@@ -297,33 +297,28 @@ describe("Wave 1.3 — dedup-key derivation distinguishes (prevState, event-type
 
   it("a synthetic machine with repeating (prevState, event-type) cycles produces distinct dedup keys", async () => {
     // This is the structural invariant the fix protects: two transitions
-    // sharing prevStateKey and event-type MUST produce distinct dedup keys
-    // when both flag as retry-transitions. The original implementation keyed
-    // the retry counter by the POST-state key alone, so once the machine had
-    // moved past a self-loop the counter never re-incremented for the same
-    // prevState.
+    // sharing prevStateKey and event-type MUST produce distinct dedup keys.
+    // The pass-3 fix keyed a per-invocation retry counter by
+    // (prevStateKey, eventType); the 2026-12-03 amendment to ADR 0014 replaced
+    // that counter with the checkpoint's transition ordinal, which separates
+    // every committed transition of a run, retry-flagged or not, in this run
+    // call or a later one.
     //
     // The state carries NO monotonic tag on purpose. A tag would make
     // `JSON.stringify(state)` unique per step, so every dedup key would come
-    // out distinct under any keyer and the assertion below would pass on the
-    // broken implementation too. For the same reason the walk is not a plain
-    // x↔y alternation: under strict alternation the prev-state and post-state
-    // key sequences move in lockstep, which is exactly the case the two keyings
-    // agree on. The self-loop walk below is the shape that separates them:
+    // out distinct under any keyer and the assertion below would pass on a
+    // broken keyer too. The self-loop walk repeats prev-state keys:
     //
-    //   step  prev → post   retry?   slot (prev::step)  dedup key
-    //   1     x    → x      yes      x → 1              x|1|step
-    //   2     x    → y      yes      x → 2              x|2|step
-    //   3     y    → x      yes      y → 1              y|1|step
-    //   4     x    → x      yes      x → 3              x|3|step
-    //   5     x    → z      yes      x → 4              x|4|step
-    //   6     z    → done   no       z → 0 (unseen)     z|0|step
+    //   step  prev → post   ordinal   dedup key preimage
+    //   1     x    → x      0         0|12:{"kind":"x"}|step
+    //   2     x    → y      1         1|12:{"kind":"x"}|step
+    //   3     y    → x      2         2|12:{"kind":"y"}|step
+    //   4     x    → x      3         3|12:{"kind":"x"}|step
+    //   5     x    → z      4         4|12:{"kind":"x"}|step
+    //   6     z    → done   5         5|12:{"kind":"z"}|step
     //
-    // Six distinct keys under the shipped (prevStateKey::eventType) slot. Under
-    // the old post-`stateKey` slot, steps 1 and 2 both read attempt 1 (post-key
-    // `x` then post-key `y`, each first-seen) and both derive `x|1|step` — the
-    // uniqueness assertion below fails, which is what makes this test a real
-    // regression pin rather than a tautology.
+    // Steps 1, 2, 4 and 5 share prev-state `x` and event `step`; only the
+    // ordinal tells them apart.
 
     type S = { readonly kind: "x" } | { readonly kind: "y" } | { readonly kind: "z" } | { readonly kind: "done" };
     type E = { readonly type: "step" };
@@ -340,10 +335,8 @@ describe("Wave 1.3 — dedup-key derivation distinguishes (prevState, event-type
       isTerminal: (s: S) => s.kind === "done",
       isFailed: (_: S) => false,
       stateProgress: (_: S) => 0,
-      // Every non-terminal transition is a "retry" for the purpose of this
-      // counter; verifies the keyer's composite (prevStateKey::eventType)
-      // produces a strictly-increasing attempt number across cycles where
-      // prevStateKey recurs.
+      // Every non-terminal transition is a "retry": the trace classification
+      // must not feed the dedup key, which depends on the ordinal alone.
       isRetryTransition: (_p: S, n: S) => n.kind !== "done",
       stateKey: (s: S) => JSON.stringify(s),
     };
@@ -352,8 +345,8 @@ describe("Wave 1.3 — dedup-key derivation distinguishes (prevState, event-type
     const job = createInMemoryJob<S, C>(
       { state: { kind: "x" }, context: {} },
     );
-    // Wrap appendEvent to capture every dedupKey rather than relying on
-    // last-seen dedup (which would falsely report no collisions).
+    // Wrap appendEvent to capture every dedupKey rather than relying on the
+    // adapter's dedup (which would hide a collision by dropping the event).
     const recorder: typeof job = {
       ...job,
       appendEvent: async (event: unknown, dedupKey?: string) => {
@@ -367,23 +360,23 @@ describe("Wave 1.3 — dedup-key derivation distinguishes (prevState, event-type
       errorEventOf: () => ({ type: "step" as const }),
     });
 
-    // 5 retry-flagged step transitions plus one terminal transition z→done
-    // (non-retry), per the walk table above. All six dedup keys must be unique
-    // — the previous keying-by-post-stateKey-only collapses steps 1 and 2 onto
-    // one slot, dropping the second under a strict-dedup adapter (the BullMQ Lua
-    // script in particular checks the most recent stream entry).
+    // Six committed transitions per the walk table above. All six dedup keys
+    // must be unique: a collision would drop an event under a strict-dedup
+    // adapter (the in-memory job remembers every key; the BullMQ Lua script
+    // checks the most recent stream entry).
     expect(captured.length).toBe(6);
     expect(new Set(captured).size).toBe(captured.length);
     // Pin the derivation itself, not just its uniqueness: a future keyer change
     // that happened to stay collision-free on this walk would still be caught.
     expect(captured).toEqual([
-      '{"kind":"x"}|1|step',
-      '{"kind":"x"}|2|step',
-      '{"kind":"y"}|1|step',
-      '{"kind":"x"}|3|step',
-      '{"kind":"x"}|4|step',
-      '{"kind":"z"}|0|step',
+      '0|12:{"kind":"x"}|step',
+      '1|12:{"kind":"x"}|step',
+      '2|12:{"kind":"y"}|step',
+      '3|12:{"kind":"x"}|step',
+      '4|12:{"kind":"x"}|step',
+      '5|12:{"kind":"z"}|step',
     ]);
+    expect<number>(job.data.transitions).toBe(6);
   });
 });
 
@@ -955,7 +948,7 @@ describe("Wave 4.7 — Machine.stateKey hook", () => {
     // The hook ran at all...
     expect(stateKeyCalls.length).toBeGreaterThan(0);
     // ...and its output — not JSON.stringify's — is what the runner keyed on.
-    expect(captured).toEqual(["x|0|step"]);
+    expect(captured).toEqual(["0|1:x|step"]);
   });
 });
 

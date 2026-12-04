@@ -4,8 +4,9 @@
  * run.vtN26syQLu).
  *
  * The pure authority seam extracted from `createHost` so the selection
- * branches are unit-testable WITHOUT a full host boot (modeled on
- * `broker-selection.test.ts` for the sibling `selectCapabilityBroker`).
+ * branches are unit-testable WITHOUT a full host boot (the sibling boot
+ * composition, `composeRunAuthorityWiring`, is pinned in
+ * `broker-selection.test.ts`).
  * Pins:
  *   - the complete `BOT_APP_ID` + `BOT_APP_PASSWORD` pair selects the Bot
  *     Framework transport — and BEATS the webhook when both are configured;

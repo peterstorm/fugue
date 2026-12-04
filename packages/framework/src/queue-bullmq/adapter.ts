@@ -12,13 +12,12 @@ import type {
   QueueBackend,
   QueueHandle,
   WorkerHandle,
-  EnqueueOpts,
   QueueOpts,
   WorkerOpts,
   EventLogOpts,
 } from "../queue/types.js";
 import { adaptBullMQJob } from "./job.js";
-import { serializeValue } from "../state-machine/serialize.js";
+import { queueHandleOver } from "./queue-handle.js";
 import { fwLogger } from "../logger.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 
@@ -140,41 +139,10 @@ const openQueue = (state: BullBackendState, name: string, opts: QueueOpts | unde
   return queue;
 };
 
-const queueHandleFor = <S, C>(queue: AnyQueue, name: string): QueueHandle<S, C> => ({
-  async enqueue(id: string, data: { state: S; context: C }, opts?: EnqueueOpts): Promise<void> {
-    try {
-      // Map/Set in state or context must be tagged for JSON; the getter on
-      // adaptBullMQJob inverts this on read.
-      await queue.add(id, serializeValue(data), {
-        priority: opts?.priority,
-        delay: opts?.delayMs,
-        attempts: opts?.attempts,
-        jobId: opts?.jobId,
-        // Dedup: BullMQ rejects a duplicate jobId only while the original
-        // is still in waiting/delayed/active state. Once the original
-        // completes/fails and is removed (per BullMQ retention), a
-        // re-enqueue with the same jobId is accepted as a fresh job.
-      });
-    } catch (err) {
-      throw new Error(
-        `[BullMQ] enqueue failed for queue "${name}" job "${id}": ${err instanceof Error ? err.message : String(err)}`,
-        { cause: err },
-      );
-    }
-  },
-
-  async drain(): Promise<void> {
-    await queue.drain();
-  },
-
-  async close(): Promise<void> {
-    await queue.close();
-  },
-});
-
+/** A producer's handle over a new queue the backend tracks for `close()`; the handle itself is `queueHandleOver`. */
 const createQueueOn = <S, C>(state: BullBackendState, name: string, opts?: QueueOpts): QueueHandle<S, C> => {
   assertPositiveInteger("defaultAttempts", opts?.defaultAttempts);
-  return queueHandleFor<S, C>(openQueue(state, name, opts), name);
+  return queueHandleOver<S, C>(openQueue(state, name, opts), name);
 };
 
 // Single `worker.on("failed")` listener with internal dispatch.

@@ -3,22 +3,34 @@
  * thin-init (AD-2). The supervise POLICY (crash-loop budget) is the PURE
  * `decideSupervisorRestart` in thin-init.ts; this adapter only does OS I/O:
  *
- *   - spawnSupervisor — `Bun.spawn(["bun","run", <main-supervisor.ts>])`; its
- *     `proc.exited` is what the supervise loop awaits.
+ *   - spawnSupervisor — `Bun.spawn(["bun","run", <main-supervisor.ts>])`; the
+ *     supervise loop awaits its exit, reconciled across BOTH waiters (below).
  *   - reapZombies     — `waitpid(-1, …, WNOHANG)` loop (via `bun:ffi` → libc) that
  *     reaps the per-tenant WORKERS re-parented to PID 1 when a supervisor exits.
- *     Bun reaps its OWN children (the supervisor) via `proc.exited`; it does NOT
- *     reap re-parented orphans, so PID 1 must — otherwise the pod leaks zombies
- *     AND the supervisor's `process.kill(pid, 0)` liveness probe reads a dead
- *     worker as ALIVE (a zombie still answers signal 0), wedging the tenant.
+ *     Bun does NOT reap re-parented orphans, so PID 1 must — otherwise the pod
+ *     leaks zombies AND the supervisor's `process.kill(pid, 0)` liveness probe
+ *     reads a dead worker as ALIVE (a zombie still answers signal 0), wedging the
+ *     tenant.
  *   - onSigchld       — installs a SIGCHLD handler driving `reapZombies`, plus a
  *     low-frequency interval as a delivery-quirk safety net.
  *
+ * TWO WAITERS, ONE SUPERVISOR (the reaper/owner race):
+ *   `waitpid(-1)` cannot exclude a pid, so the reaper ALSO collects the supervisor
+ *   whenever it runs between the supervisor's exit and Bun's own per-pid wait. Bun's
+ *   wait then fails with ECHILD and REJECTS `proc.exited` — it does NOT resolve it
+ *   (reproduced ~1 in 60 runs of the PID-namespace harness under load; forced
+ *   deterministically by
+ *   `packages/host/src/__tests__/supervisor/lifecycle/init-owned-exit-harness.ts`).
+ *   The adapter therefore keeps an `OwnedChildExits` record: every pid spawned
+ *   through `Bun.spawn` is claimed, the reaper records the raw wait status of any
+ *   claimed pid it collects, and the owner's rejected wait (ECHILD, or any other
+ *   rejection when a status was recorded) is resolved from that record by the pure
+ *   `resolveSupervisorExit` (supervisor-exit.ts). The reaper keeps reaping
+ *   EVERY child, so the zombie-reaping guarantee is unchanged; the supervise loop
+ *   always gets the real exit code and `spawnSupervisor().exited` never rejects.
+ *
  * VALIDATED on real PID-namespace semantics (glibc box + oven/bun alpine/musl):
  *   - `waitpid(-1, WNOHANG)` reaps re-parented orphan workers → zero zombies.
- *   - It does NOT steal the supervisor's exit status: Bun resolves `proc.exited`
- *     independently of who `waitpid()`s (pidfd), so the supervise loop never hangs
- *     even when the reaper races Bun for the same child.
  *   - `dlopen("libc.so.6")` resolves on BOTH glibc and the alpine Bun image; the
  *     musl/darwin candidate list covers other images/arches/dev machines.
  *
@@ -35,8 +47,19 @@ import { cleanEnvRecord } from "./spawn-port.js";
 import { dlopen, FFIType, ptr } from "bun:ffi";
 import { readdirSync } from "node:fs";
 import { match } from "ts-pattern";
+import { logWithoutThrowing } from "../../hitl/diagnostic-logging.js";
 import type { LogPort } from "../../ports.js";
 import type { InitProcessPort } from "./thin-init.js";
+import {
+  ABNORMAL_SUPERVISOR_EXIT,
+  classifyOwnerWaitRejection,
+  decodeWaitStatus,
+  resolveSupervisorExit,
+  supervisorExitCode,
+  type ChildTermination,
+  type OwnerWaitOutcome,
+  type SupervisorExit,
+} from "./supervisor-exit.js";
 
 // ── Pure: libc resolution candidates (testable without dlopen) ──────────────────
 
@@ -128,13 +151,21 @@ export const drainReap = (reapOne: () => number, onFault?: () => void): void => 
   }
 };
 
+/** Observers of one reap cycle, wired by the adapter. */
+interface ReapHooks {
+  /** A `waitpid` FFI call threw; fires once per broken cycle (see `drainReap`). */
+  readonly onFault?: () => void;
+  /** `waitpid` collected `pid` with this raw wait status (feeds `OwnedChildExits`). */
+  readonly onReaped?: (pid: number, rawStatus: number) => void;
+}
+
 /**
  * Try to bind a reaper to libc's `waitpid` via ONE candidate shared object.
  * Failure retains a bounded one-line diagnostic so startup can explain why
  * every candidate was rejected. Injectable into `resolveReaper` so the pure
  * candidate-resolution loop and its fail-fast are unit-testable.
  */
-const loadWaitpidReaper = (candidate: string, onFault?: () => void): ReaperLoadResult => {
+const loadWaitpidReaper = (candidate: string, hooks: ReapHooks = {}): ReaperLoadResult => {
   try {
     const lib = dlopen(candidate, {
       waitpid: { args: [FFIType.i32, FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
@@ -147,13 +178,15 @@ const loadWaitpidReaper = (candidate: string, onFault?: () => void): ReaperLoadR
     // closure keeps `status` (and `lib`) referenced — never GC'd out from under a
     // live native pointer.
     const status = new Int32Array(1);
-    // -1 = wait for ANY child (incl. re-parented orphans). Drained (and made
+    // -1 = wait for ANY child (incl. re-parented orphans AND, when it wins the
+    // race, the Bun-owned supervisor — hence `onReaped`). Drained (and made
     // throw-safe) by `drainReap`.
-    return {
-      kind: "loaded",
-      reaper: () =>
-        drainReap(() => lib.symbols.waitpid(-1, ptr(status), WNOHANG) as number, onFault),
+    const reapOne = (): number => {
+      const pid = lib.symbols.waitpid(-1, ptr(status), WNOHANG) as number;
+      if (pid > 0) hooks.onReaped?.(pid, status[0] ?? 0);
+      return pid;
     };
+    return { kind: "loaded", reaper: () => drainReap(reapOne, hooks.onFault) };
   } catch (error) {
     return { kind: "failed", diagnostic: nativeLoadDiagnostic(error) };
   }
@@ -257,6 +290,134 @@ export const broadcastSignalToWorkers = (sig: "SIGTERM" | "SIGINT", seams: Worke
   });
 };
 
+// ── Owned-child exits: reconcile the reaper/owner race (see header) ─────────────
+
+/** @internal Unique symbol for type-level branding: only `OwnedChildExits.claim` mints an `OwnedPid`. */
+declare const __ownedPidBrand: unique symbol;
+
+/**
+ * A pid this adapter holds a granted claim on: the only key `release` accepts,
+ * so a release can never name a pid that was not claimed through this record.
+ */
+export type OwnedPid = number & { readonly [__ownedPidBrand]: true };
+
+/**
+ * What `claim` answered: the claim was granted (with its `OwnedPid` token), or
+ * refused because `pid` is still claimed by an earlier owner whose wait has not
+ * settled. A refusal leaves the earlier claim, and any status already recorded
+ * for it, untouched.
+ */
+export type OwnedChildClaim =
+  | { readonly kind: "claimed"; readonly pid: OwnedPid }
+  | { readonly kind: "already-claimed"; readonly pid: number };
+
+/**
+ * The exit statuses the PID-1 reaper collected on behalf of a pid this adapter
+ * OWNS a `Bun.spawn` handle for. Only claimed pids are recorded, and each entry
+ * leaves on `release`, so the record stays bounded by the live owned children
+ * (re-parented workers the reaper collects are never stored). The lifecycle is
+ * claim → (record) → release: `release` takes the token `claim` minted, and a
+ * pid cannot be claimed again until that token is released.
+ */
+export interface OwnedChildExits {
+  /** The adapter now owns a Bun handle for `pid` (call synchronously after spawn); refused while `pid` is still claimed. */
+  readonly claim: (pid: number) => OwnedChildClaim;
+  /** The reaper collected `pid`; kept only when `pid` is claimed. */
+  readonly record: (pid: number, rawStatus: number) => void;
+  /** The owner's wait settled: drop the claim, answering what the reaper recorded for it. */
+  readonly release: (owned: OwnedPid) => OwnedChildRelease;
+}
+
+/**
+ * What a settle found for its supervisor's pid: no claim held (no pid, a refused
+ * claim, or a token already released), claimed with no reap recorded (the
+ * owner's own wait collected it, or nobody has), or reaped by the PID-1 reaper
+ * with its decoded termination.
+ */
+export type OwnedChildRelease =
+  | { readonly kind: "not-claimed" }
+  | { readonly kind: "pending" }
+  | { readonly kind: "reaped"; readonly termination: ChildTermination };
+
+const NOT_CLAIMED: OwnedChildRelease = { kind: "not-claimed" };
+const PENDING: OwnedChildRelease = { kind: "pending" };
+
+export const createOwnedChildExits = (): OwnedChildExits => {
+  const owned = new Map<number, OwnedChildRelease>();
+  return {
+    claim: (pid) => {
+      if (owned.has(pid)) return { kind: "already-claimed", pid };
+      owned.set(pid, PENDING);
+      // The one place an OwnedPid is minted: the claim was just granted.
+      return { kind: "claimed", pid: pid as OwnedPid };
+    },
+    record: (pid, rawStatus) => {
+      if (owned.has(pid)) owned.set(pid, { kind: "reaped", termination: decodeWaitStatus(rawStatus) });
+    },
+    release: (pid) => {
+      const claimed = owned.get(pid) ?? NOT_CLAIMED;
+      owned.delete(pid);
+      return claimed;
+    },
+  };
+};
+
+/**
+ * Observability for a supervisor exit the OWNER did not collect; the owner's own
+ * exit is logged by the loop. Never throws: the settle it reports on must not
+ * reject (see `settleSupervisorExit`).
+ */
+const reportSupervisorExit = (exit: SupervisorExit, pid: number | undefined, released: OwnedChildRelease, logger?: LogPort): void =>
+  match(exit)
+    .with({ kind: "collected-by-owner" }, () => undefined)
+    .with({ kind: "collected-by-reaper" }, ({ termination, ownerWait }) => {
+      const recovered = { pid, exitCode: supervisorExitCode(exit), termination };
+      return match(ownerWait)
+        .with({ kind: "already-reaped" }, () =>
+          logWithoutThrowing(logger, "info", "[thin-init] supervisor exit collected by the PID-1 reaper; status recovered from its reap record", recovered),
+        )
+        .with({ kind: "wait-failed" }, ({ diagnostic }) =>
+          logWithoutThrowing(logger, "error", "[thin-init] supervisor wait failed (not ECHILD); the PID-1 reaper's recorded status stands", {
+            ...recovered,
+            waitError: diagnostic,
+          }),
+        )
+        .exhaustive();
+    })
+    .with({ kind: "unaccounted" }, ({ cause }) =>
+      logWithoutThrowing(logger, "error", "[thin-init] supervisor exit status unaccounted; counting it as an abnormal exit", { pid, cause, claim: released.kind }),
+    )
+    .exhaustive();
+
+/**
+ * Settle the supervisor's exit across BOTH waiters: await the owner's Bun handle,
+ * classify a rejection (ECHILD = already reaped), and resolve it against the
+ * reaper's record for the claimed pid via the pure `resolveSupervisorExit`.
+ * `claim` is what `OwnedChildExits.claim` answered for the supervisor's pid
+ * (undefined when it had none); only a granted claim is released. NEVER
+ * rejects — a rejected `exited` escaping the supervise loop would exit PID 1
+ * and SIGKILL every live worker. Exported so the reconciliation is
+ * unit-testable without a real race.
+ */
+export const settleSupervisorExit = async (
+  exited: Promise<number | null>,
+  claim: OwnedChildClaim | undefined,
+  ownedExits: OwnedChildExits,
+  logger?: LogPort,
+): Promise<number | null> => {
+  const outcome = await exited.then(
+    (exitCode): OwnerWaitOutcome => ({ kind: "resolved", exitCode }),
+    (error: unknown): OwnerWaitOutcome => {
+      const probe = probeErrorCode(error);
+      return classifyOwnerWaitRejection(probe.kind === "code" ? probe.code : undefined, safeErrorMessage(error));
+    },
+  );
+  const released = claim?.kind === "claimed" ? ownedExits.release(claim.pid) : NOT_CLAIMED;
+  const exit = resolveSupervisorExit(outcome, released.kind === "reaped" ? released.termination : undefined);
+  reportSupervisorExit(exit, claim?.pid, released, logger);
+  return supervisorExitCode(exit);
+};
+
 // ── Adapter ─────────────────────────────────────────────────────────────────────
 
 /** What the adapter needs from a spawned supervisor: its pid + a promise of its exit code. */
@@ -355,8 +516,9 @@ export const createBunInitProcessAdapter = (
   logger?: LogPort,
 ): BunInitProcessAdapter => {
   const reapFaults = createReapFaultEscalation(logger);
+  const ownedExits = createOwnedChildExits();
   const rawReap = resolveReaper(libcCandidates(process.platform, process.arch), (candidate) =>
-    loadWaitpidReaper(candidate, reapFaults.onFault),
+    loadWaitpidReaper(candidate, { onFault: reapFaults.onFault, onReaped: ownedExits.record }),
   );
   const reapZombies: ReapFn = () => reapFaults.runCycle(rawReap);
   const spawn: SpawnSupervisorFn = cfg.spawn ?? ((command, options) => Bun.spawn([...command], options));
@@ -374,17 +536,15 @@ export const createBunInitProcessAdapter = (
         // PID-namespace teardown SIGKILLs anything still running).
         return { exited: new Promise<number | null>(() => {}) };
       }
+      let proc: SpawnedSupervisorProcess;
       try {
         // No custom process group: workers inherit PID 1's group and re-parent to
         // PID 1 (this process) on supervisor exit — they are NOT killed (AD-2).
-        const proc = spawn(["bun", "run", cfg.supervisorEntry], {
+        proc = spawn(["bun", "run", cfg.supervisorEntry], {
           env: buildEnv(),
           stdout: "inherit",
           stderr: "inherit",
         });
-        currentPid = typeof proc.pid === "number" ? proc.pid : undefined;
-        logger?.info?.("[thin-init] supervisor spawned", { pid: currentPid });
-        return { exited: proc.exited };
       } catch (e) {
         // A SYNCHRONOUS fork failure (EAGAIN/ENOMEM under memory pressure, EMFILE on
         // fd exhaustion, ENOENT if the entry vanished) is a supervisor NON-START, not
@@ -400,12 +560,30 @@ export const createBunInitProcessAdapter = (
         // pid. Logged at `error` (not swallowed): a non-start that burns restart budget
         // must be diagnosable.
         currentPid = undefined;
-        logger?.error?.("[thin-init] supervisor spawn failed; treating as a crash for the restart budget", {
+        logWithoutThrowing(logger, "error", "[thin-init] supervisor spawn failed; treating as a crash for the restart budget", {
           supervisorEntry: cfg.supervisorEntry,
-          error: e instanceof Error ? e.message : String(e),
+          error: safeErrorMessage(e),
         });
-        return { exited: Promise.resolve(-1) };
+        return { exited: Promise.resolve(ABNORMAL_SUPERVISOR_EXIT) };
       }
+      // The supervisor STARTED: from here nothing may throw. A throw between the
+      // claim and handing back `settleSupervisorExit` would strand the claim (a
+      // later supervisor reusing the pid is then refused, its exit unaccounted)
+      // and misread a running supervisor as a non-start; so the diagnostics
+      // below are subordinate and never throw.
+      const pid = typeof proc.pid === "number" ? proc.pid : undefined;
+      currentPid = pid;
+      // Claim BEFORE yielding to the event loop: the SIGCHLD-driven reaper only
+      // runs from a later task, so it can never collect this pid unclaimed.
+      const claim = pid === undefined ? undefined : ownedExits.claim(pid);
+      if (claim?.kind === "already-claimed") {
+        // Unreachable while each supervisor's wait settles before the next spawn;
+        // if it ever happens, the earlier owner keeps its record and this exit
+        // settles unowned (an ECHILD then counts as an abnormal exit).
+        logWithoutThrowing(logger, "error", "[thin-init] supervisor pid still claimed by an earlier owner; its exit cannot be recovered from the reap record", { pid });
+      }
+      logWithoutThrowing(logger, "info", "[thin-init] supervisor spawned", { pid });
+      return { exited: settleSupervisorExit(proc.exited, claim, ownedExits, logger) };
     },
 
     reapZombies,

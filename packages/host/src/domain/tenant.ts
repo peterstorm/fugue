@@ -27,7 +27,7 @@
  *     for it". The supervisor renders it as 404/401 so the existence or state
  *     of OTHER tenants can never be probed by a caller (FR-040).
  *   - `Tenant` is branded with a `unique symbol` (the established `RunId` /
- *     `SubjectToken` pattern), so "this object is a REGISTERED tenant principal"
+ *     `SignatureVerifiedClaims` pattern), so "this object is a REGISTERED tenant principal"
  *     is unforgeable: a plain object cannot be passed where a routed `Tenant`
  *     principal is required. The SOLE producer is `markTenant`, and the trust
  *     seam where principals are MINTED is registry CONSTRUCTION — the shipped
@@ -141,7 +141,7 @@ export interface TenantRegistryView {
  * `TenantRegistryView`. `resolveTenant` does NOT call it; it only LOOKS UP
  * already-branded principals. Calling it on an arbitrary pair is a deliberate
  * forgery of the brand — visible in review, never accidental (mirrors
- * `markSignatureVerified` / `markSubjectToken`).
+ * `markSignatureVerified` / `markAuthenticatedUser`).
  *
  * INVARIANT (enforced, not just documented): re-asserts `TENANT_ID_REGEX` on the
  * id. A branded `TenantId` is supposed to have passed `tenantId`'s shape check,

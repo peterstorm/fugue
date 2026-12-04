@@ -22,6 +22,8 @@ jobs:
         run: bun run typecheck
       - name: Doc links
         run: bun run check:docs
+      - name: Identity docs
+        run: bun run check:identity-docs
 
   workspace-gate:
     runs-on: ubuntu-latest

@@ -66,6 +66,8 @@ A typed contract means the call site `queue.enqueue("j1", "hello")` does not com
 
 **Note on `JobLike<S, C>`:** the worker-side type was already correct (matches the envelope). This ADR aligns the producer-side type with the worker-side type. After this change, the layers compose: enqueue `{state, context}`, JobLike exposes `{state, context}`, `updateData({state, context})` overwrites the same shape end-to-end.
 
+**Transition ordinal (2026-12-03 amendment).** The worker-side envelope is now `KernelCheckpoint<S, C> = { state, context, transitions }`: every checkpoint carries the kernel's transition ordinal (ADR 0014). The producer side is unchanged. `enqueue` still takes `{ state, context }`, because an enqueue starts a fresh run, and both backends drop any extra field and hand the worker the envelope at the genesis ordinal (0). On the BullMQ side the ordinal then lives in the same `data` field as the rest of the envelope; an envelope without it reads as 0, and a present but invalid one is refused as corrupt job data.
+
 ## Consequences
 
 **Positive:**

@@ -10,10 +10,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInMemorySpendLedger } from "../adapters/spend-ledger-memory.js";
-import { fromJson, ok, err, isOk, dagId, runId as makeRunId, nodeId as makeNodeId, gitSha, noopTracer, createHttpCapability, systemClock, observedOf, usdToMicros, tokensOnly, NO_SPEND, mapIndex, freshnessExecutionEpoch } from "@fuguejs/framework";
+import { fromJson, ok, err, dagId, runId as makeRunId, nodeId as makeNodeId, gitSha, noopTracer, createHttpCapability, systemClock, observedOf, usdToMicros, tokensOnly, NO_SPEND, mapIndex, freshnessExecutionEpoch } from "@fuguejs/framework";
 import type {
   Result,
-  DagId,
   RunId,
   NodeId,
   LlmClient,
@@ -35,20 +34,24 @@ import {
   createNodeContextForDag,
   buildCacheKey,
   buildCheckpointKey,
+  type CreateNodeContextOptions,
 } from "../adapters/node-context-factory.js";
-import { subjectTokenForIdentity, invocationOriginForIdentity } from "../domain/run-context.js";
-import {
-  markSubjectToken,
-  type AgentClientMap,
-  type AuthIdentity,
-  type SubjectToken,
-} from "../domain/auth.js";
-import { tenantId } from "../domain/tenant.js";
-import type { TenantId } from "../domain/tenant.js";
+import { unbrokeredAccessOf } from "../domain/run-authority.js";
+import type { EntraObjectId, EntraPrincipal, EntraTenantId, RealmSubject, RunAuthority } from "../domain/run-authority-contract.js";
+// The wiring tests are authority-agnostic: the context hands whatever authority
+// it is given through untouched, so they run under the admin's run on an
+// unbrokered host.
+import { UNBROKERED_AUTHORITY } from "./fixtures/run-authority-fakes.js";
 import { createFileSpendLedger } from "../adapters/spend-ledger-file.js";
 import { applyRedisSpendAppend } from "./fixtures/redis-spend-fake.js";
 import { collectLogs } from "../adapters/__tests__/fixtures/log-capture.js";
 import { mkTenant } from "./fixtures/host-boot-fakes.js";
+
+/** The realm Entra principal a user's run names its initiator by (FR-020); attribution only. */
+const USER_ENTRA: EntraPrincipal = {
+  oid: "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f" as EntraObjectId,
+  tid: "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9" as EntraTenantId,
+};
 
 interface AugmentedLlmClient extends LlmClient {
   readonly sendAlias: LlmClient["sendStructured"];
@@ -61,12 +64,6 @@ declare module "@fuguejs/framework" {
   }
 }
 
-/** Build a `TenantId` for a test from a known-good literal via the canonical constructor. */
-// Existing pass-through / wiring tests are identity-agnostic — an admin identity
-// reproduces the prior `agent`-keyed origin (admin/team → agent placeholder), so
-// their byte-identical assertions are unaffected.
-const adminIdentity: AuthIdentity = { kind: "admin" };
-
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 const testDagId = dagId("test-dag");
@@ -77,10 +74,6 @@ const testNodeId = makeNodeId("node-a");
 // constant, so the prefix is consistent regardless of its literal value.
 const testTenant = mkTenant("eng");
 
-// FR-040: map the test DAG to its real agent client so the origin resolves for
-// the wiring/metering tests below (these exercise context construction, not the
-// FR-040 fail-closed path, which has its own dedicated tests).
-const FACTORY_AGENT_MAP = { [testDagId as string]: "fugue-agent-test" };
 const memoryLedgerMetadata = Object.freeze({
   role: "redis-fallback" as const,
   backend: "memory" as const,
@@ -204,8 +197,7 @@ type TestContextOptions = {
   readonly dag?: RegisteredDag;
   readonly run?: RunId;
   readonly signal?: AbortSignal;
-  readonly identity?: AuthIdentity;
-  readonly agentClientMap?: AgentClientMap;
+  readonly authority?: RunAuthority;
 };
 
 /** Defaults the run identity and wiring; focused cases vary only their seam. */
@@ -215,8 +207,7 @@ const createTestContext = (opts: TestContextOptions = {}) =>
     opts.dag ?? makeDag(),
     opts.run ?? testRunId,
     opts.signal ?? new AbortController().signal,
-    opts.identity ?? adminIdentity,
-    { agentClientMap: opts.agentClientMap ?? FACTORY_AGENT_MAP },
+    opts.authority ?? UNBROKERED_AUTHORITY,
   );
 
 /**
@@ -477,6 +468,32 @@ describe("createNamespacedCache", () => {
     expect(errorLogs.length).toBeGreaterThan(0);
     expect(errorLogs[0].msg).toContain("exceeded threshold");
   });
+
+  it("a successful set ends the failure run, so the next failure warns from 1", async () => {
+    const { logger, logs } = collectLogs();
+    const healthy = createMockRedis().redis;
+    let redisDown = true;
+    const flaky: RedisPort = {
+      ...healthy,
+      set: async (key, value, opts) =>
+        redisDown
+          ? err({ kind: "redis-unavailable", operation: "set" } as HostError)
+          : healthy.set(key, value, opts),
+    };
+    const cache = createNamespacedCache(flaky, testTenant, testDagId, undefined, logger);
+
+    for (let i = 0; i < 9; i++) await cache.set(`k${i}`, "v");
+    redisDown = false;
+    await cache.set("recovered", "v");
+    redisDown = true;
+    await cache.set("again", "v");
+
+    expect(logs.filter((l) => l.level === "error")).toEqual([]);
+    const last = logs.at(-1);
+    expect(last?.level).toBe("warn");
+    expect(last?.msg).toBe("Cache set failed — Redis error");
+    expect(last?.data?.["consecutiveFailures"]).toBe(1);
+  });
 });
 
 // ── createNamespacedCheckpointWriter ───────────────────────────────────────
@@ -620,6 +637,32 @@ describe("createNamespacedCheckpointWriter", () => {
       error: "socket reset during checkpoint",
       consecutiveFailures: 10,
     });
+  });
+
+  it("a successful checkpoint write ends the failure run, so the next failure warns from 1", async () => {
+    const healthy = createMockRedis().redis;
+    let redisDown = true;
+    const flaky: RedisPort = {
+      ...healthy,
+      set: async (key, value, opts) =>
+        redisDown ? err({ kind: "redis-unavailable", operation: "set" } as HostError) : healthy.set(key, value, opts),
+    };
+    const { logger, logs } = collectLogs();
+    const writer = createNamespacedCheckpointWriter(flaky, testTenant, testDagId, testRunId, undefined, logger);
+
+    for (let attempt = 0; attempt < 9; attempt += 1) {
+      await expect(writer.write(testRunId, testNodeId, { attempt })).rejects.toThrow(/^Checkpoint persistence failed$/);
+    }
+    redisDown = false;
+    await writer.write(testRunId, testNodeId, { recovered: true });
+    redisDown = true;
+    await expect(writer.write(testRunId, testNodeId, { again: true })).rejects.toThrow(/^Checkpoint persistence failed$/);
+
+    expect(logs.filter((l) => l.level === "error")).toEqual([]);
+    const last = logs.at(-1);
+    expect(last?.level).toBe("warn");
+    expect(last?.msg).toBe("Checkpoint write failed — Redis error");
+    expect(last?.data?.["consecutiveFailures"]).toBe(1);
   });
 
   it("logs full typed Redis diagnostics server-side but throws no key or driver detail", async () => {
@@ -841,8 +884,7 @@ describe("createNodeContextForDag — fail-closed tenant derivation (AD-4 / US2 
       evilTeamDag,
       testRunId,
       new AbortController().signal,
-      adminIdentity,
-      { agentClientMap: FACTORY_AGENT_MAP },
+      UNBROKERED_AUTHORITY,
     );
     await expect(promise).rejects.toThrow(/invalid owning team/i);
   });
@@ -874,8 +916,8 @@ describe("createNodeContextForDag — routed-tenant key namespacing (ADR-0067 / 
       dag,
       testRunId,
       new AbortController().signal,
-      adminIdentity,
-      { agentClientMap: FACTORY_AGENT_MAP, routedTenant: routed },
+      UNBROKERED_AUTHORITY,
+      { routedTenant: routed },
     );
 
     const writeResult = await ctx.cache.set("k", { v: 1 });
@@ -895,8 +937,7 @@ describe("createNodeContextForDag — routed-tenant key namespacing (ADR-0067 / 
       dag,
       testRunId,
       new AbortController().signal,
-      adminIdentity,
-      { agentClientMap: FACTORY_AGENT_MAP },
+      UNBROKERED_AUTHORITY,
     );
 
     await ctx.cache.set("k", { v: 1 });
@@ -920,8 +961,7 @@ describe("createNodeContextForDag — static client wiring (SC-005)", () => {
       makeDag(),
       testRunId,
       new AbortController().signal,
-      adminIdentity,
-      { agentClientMap: FACTORY_AGENT_MAP },
+      UNBROKERED_AUTHORITY,
     );
 
     // `extractClients([httpHandle]).http === httpHandle.client` — the factory
@@ -1095,8 +1135,7 @@ describe("createNodeContextForDag — one authority across main/judge/custom LLM
       makeDag({ llmBudgetTokens: 45 }),
       testRunId,
       new AbortController().signal,
-      adminIdentity,
-      { agentClientMap: FACTORY_AGENT_MAP },
+      UNBROKERED_AUTHORITY,
     );
     if (ctx.llm === null || ctx.judgeLlm === null || ctx.budget === null) {
       throw new Error("expected all built-in clients");
@@ -1274,8 +1313,7 @@ describe("createNodeContextForDag — one authority across main/judge/custom LLM
         dag,
         testRunId,
         new AbortController().signal,
-        adminIdentity,
-        { agentClientMap: FACTORY_AGENT_MAP },
+        UNBROKERED_AUTHORITY,
       );
       if (first.ctx.llm === null || first.ctx.judgeLlm === null) throw new Error("expected LLMs");
       expect((await first.ctx.llm.sendStructured(structuredReq())).ok).toBe(true);
@@ -1288,8 +1326,7 @@ describe("createNodeContextForDag — one authority across main/judge/custom LLM
         dag,
         testRunId,
         new AbortController().signal,
-        adminIdentity,
-        { agentClientMap: FACTORY_AGENT_MAP },
+        UNBROKERED_AUTHORITY,
       );
       if (resumed.ctx.llm === null || resumed.ctx.budget === null) throw new Error("expected context");
       expect(resumed.ctx.budget.spent().tokens).toBe(30);
@@ -1307,8 +1344,7 @@ describe("createNodeContextForDag — one authority across main/judge/custom LLM
       makeDag(),
       testRunId,
       new AbortController().signal,
-      adminIdentity,
-      { agentClientMap: FACTORY_AGENT_MAP },
+      UNBROKERED_AUTHORITY,
     );
     if (ctx.llm === null || ctx.budget === null) throw new Error("expected metered context");
     expect(ctx.budget.remaining()).toEqual({ kind: "unbudgeted" });
@@ -1317,235 +1353,50 @@ describe("createNodeContextForDag — one authority across main/judge/custom LLM
   });
 });
 
-// ── Identity → Invocation.origin threading (FR-307) ──────────────────────
+// ── The run's authority is handed through by identity (AS-039, CT-4) ─────────
 //
-// Before this fix the user identity dead-ended: every run built
-// `origin: { kind: "agent", agentClientId: dagId }`, so an OIDC user's `sub`
-// never reached the NodeContext and the run was mis-attributed as `agent`.
-// `invocationOriginForIdentity` is the seam the factory now uses to build the
-// origin; these tests prove the user `sub`/`azp` actually land and that the
-// admin/team placeholder is unchanged (byte-for-byte the prior behaviour).
+// The factory no longer derives an origin from the caller: who a node acts as
+// is the run-authority lifecycle's decision (its handle carries `originOf` the
+// bracket's authority). The context the factory builds hands that authority
+// through unchanged, reads no agent client map, and has no slot for a user
+// credential.
 
-describe("invocationOriginForIdentity — user sub threading + real-client resolution (FR-307, FR-040)", () => {
-  // FR-040: the DAG id resolves to its REAL Keycloak agent client via the map,
-  // not the dag-id placeholder. test-dag → fugue-agent-test.
-  const AGENT_MAP = { [testDagId as string]: "fugue-agent-test" };
+/** A realm user's run on an unbrokered host: the initiator is attribution only. */
+const USER_AUTHORITY: RunAuthority = {
+  kind: "unbrokered",
+  principal: { kind: "user", initiator: { realmSub: "user-xyz" as RealmSubject, entra: USER_ENTRA } },
+  access: unbrokeredAccessOf([]),
+};
 
-  it("a user identity produces origin { kind: 'user', sub, agentClientId: <REAL client> } — sub lands, agent client is the mapped client, NOT the dagId nor the frontend azp (I3, FR-040)", () => {
-    const userIdentity: AuthIdentity = { kind: "user", sub: "user-abc-123", azp: "fugue-frontend", canRunDag: () => true };
-
-    const origin = invocationOriginForIdentity(AGENT_MAP, userIdentity, testDagId);
-
-    // agentClientId is the AGENT the user acts through — the DAG's REAL agent-type
-    // Keycloak client resolved from AGENT_CLIENT_MAP — NOT the inbound token's
-    // frontend `azp`, and NOT the dagId placeholder. The broker gates the user
-    // hop with `assignedScopes(agentClientId)`, which must consult the AGENT's
-    // realm policy keyed on the real client id (I3, FR-040).
-    expect(origin).toEqual({
-      kind: "user",
-      sub: "user-abc-123",
-      agentClientId: "fugue-agent-test",
+describe("createNodeContextForDag — the run's authority, handed through by identity (AS-039)", () => {
+  for (const [name, authority] of [["the admin's agent-principal", UNBROKERED_AUTHORITY], ["a realm user's", USER_AUTHORITY]] as const) {
+    it(`AS-039: ${name} authority reaches the context as the very same value`, async () => {
+      const built = await createTestContext({ authority });
+      expect(built.authority).toBe(authority);
+      expect(built.ctx.runId).toBe(testRunId);
     });
-    expect((origin as { agentClientId: string }).agentClientId).not.toBe("fugue-frontend");
-    expect((origin as { agentClientId: string }).agentClientId).not.toBe(testDagId);
+  }
+
+  it("AS-039: an unmapped DAG builds its context: nothing at context build consults the agent client map", async () => {
+    const unmapped = { ...makeDag(), id: dagId("unmapped-dag") };
+    const built = await createTestContext({ dag: unmapped, authority: USER_AUTHORITY });
+    expect(built.authority).toBe(USER_AUTHORITY);
+    expect(built.ctx.dagId).toBe(dagId("unmapped-dag"));
   });
 
-  it("a team identity maps to the agent origin keyed on the REAL client id (FR-040)", () => {
-    const teamIdentity: AuthIdentity = { kind: "team", team: "eng", label: "ci" };
-
-    const origin = invocationOriginForIdentity(AGENT_MAP, teamIdentity, testDagId);
-
-    expect(origin).toEqual({ kind: "agent", agentClientId: "fugue-agent-test" });
+  it("the run context is exactly the base context, the authority and the LLM meter: no origin and no slot for a user credential", async () => {
+    const context = await createTestContext({ authority: USER_AUTHORITY });
+    expect(Object.keys(context).sort()).toEqual(["authority", "ctx", "meterMintedLlm"]);
   });
 
-  it("an admin identity maps to the agent origin keyed on the REAL client id (FR-040)", () => {
-    const origin = invocationOriginForIdentity(AGENT_MAP, adminIdentity, testDagId);
-
-    expect(origin).toEqual({ kind: "agent", agentClientId: "fugue-agent-test" });
-  });
-
-  it("FR-040 fail-closed: an UNMAPPED dag id resolves to `undefined` (no identity passthrough) for EVERY identity kind", () => {
-    // Empty map → no DAG has an agent client → origin resolution is first-class
-    // ABSENCE, never the dag-id-as-client placeholder.
-    const userIdentity: AuthIdentity = { kind: "user", sub: "u", azp: "fugue-frontend", canRunDag: () => true };
-    expect(invocationOriginForIdentity({}, userIdentity, testDagId)).toBeUndefined();
-    expect(invocationOriginForIdentity({}, { kind: "team", team: "eng", label: "ci" }, testDagId)).toBeUndefined();
-    expect(invocationOriginForIdentity({}, adminIdentity, testDagId)).toBeUndefined();
-    // A map that maps a DIFFERENT dag still fails closed for the unmapped one.
-    expect(invocationOriginForIdentity({ "other-dag": "fugue-agent-other" }, adminIdentity, testDagId)).toBeUndefined();
-  });
-
-  it("the factory accepts a user identity and produces a usable NodeContext (sub threaded, no throw)", async () => {
-    const userIdentity: AuthIdentity = { kind: "user", sub: "user-xyz", azp: "fugue-frontend", canRunDag: () => true };
-    const shared = baseSharedInfra();
-
-    const { ctx, origin } = await createNodeContextForDag(
-      shared,
-      makeDag(),
-      testRunId,
-      new AbortController().signal,
-      userIdentity,
-      // FR-040: map the DAG to its real agent client so the origin resolves.
-      { agentClientMap: { [testDagId as string]: "fugue-agent-test" } },
-    );
-
-    // The run path no longer dead-ends the user identity: a base NodeContext is
-    // produced and the origin the factory built from this identity carries the
-    // user's sub (threaded into per-node minting by the framework) AND the REAL
-    // resolved agent client (FR-040).
-    expect(ctx).toBeDefined();
-    expect(origin).toMatchObject({ kind: "user", sub: "user-xyz", agentClientId: "fugue-agent-test" });
-  });
-
-  it("FR-040 fail-closed: the factory REFUSES (throws) a DAG with no agent client mapping when minting is ACTIVE — never mints an absent identity", async () => {
-    const shared = baseSharedInfra();
-    // Empty map + minting ACTIVE (broker wired) → the DAG has no agent client →
-    // fail closed (the origin WOULD be consumed by per-node minting).
-    const promise = createNodeContextForDag(
-      shared,
-      makeDag(),
-      testRunId,
-      new AbortController().signal,
-      adminIdentity,
-      { agentClientMap: {}, mintingActive: true },
-    );
-    await expect(promise).rejects.toThrow(/no agent client mapping/);
-  });
-
-  it("zero-regression no-realm baseline (SC-001/SC-005): an UNMAPPED dag with minting INACTIVE does NOT throw and yields origin `undefined` — a no-realm deployment must not 500 every run", async () => {
-    const shared = baseSharedInfra();
-    // Empty map (the default) + minting INACTIVE (no broker) → origin is never
-    // consumed, so the run proceeds on the static path with origin === undefined.
-    const { ctx, origin } = await createNodeContextForDag(
-      shared,
-      makeDag(),
-      testRunId,
-      new AbortController().signal,
-      adminIdentity,
-      { agentClientMap: {}, mintingActive: false },
-    );
-    expect(ctx).toBeDefined();
-    expect(origin).toBeUndefined();
-  });
-
-  it("FR-040 + NFR-014 ordering: a user run carrying a subject token on an UNMAPPED dag (minting active) throws BEFORE binding the token — no JWT retained under a non-proceeding run", async () => {
-    const shared = baseSharedInfra();
-    const bound: RunId[] = [];
-    const userWithProof: AuthIdentity = {
-      kind: "user",
-      sub: "user-xyz",
-      azp: "fugue-frontend",
-      canRunDag: () => true,
-      subjectToken: markSubjectToken("verified.user.jwt"),
+  it("the factory's options are tenant and retention: no agent client map, no minting flag, no subject-token sink", () => {
+    // `Required<…>` makes the compiler list every option: a re-added field
+    // fails to typecheck here until the literal names it.
+    const options: Required<CreateNodeContextOptions> = {
+      routedTenant: testTenant,
+      resumableRunTtlSec: 1,
     };
-    const promise = createNodeContextForDag(
-      shared,
-      makeDag(),
-      testRunId,
-      new AbortController().signal,
-      userWithProof,
-      { agentClientMap: {}, mintingActive: true, bindSubjectToken: (rid) => { bound.push(rid); } },
-    );
-    await expect(promise).rejects.toThrow(/no agent client mapping/);
-    // The fail-closed throw fires BEFORE the bind, so nothing is retained.
-    expect(bound).toEqual([]);
-  });
-});
-
-// ── Subject token: host-side only, never on the framework origin (T7/FR-032) ─
-//
-// The user's verified `subject_token` (FR-030 proof) MUST be threaded HOST-SIDE
-// and MUST NEVER appear on the framework `InvocationOrigin` (which stays
-// string-only). These tests pin both halves: the pure seam extracts the token off
-// the identity, and the factory binds it to the run via the side-channel sink
-// WITHOUT it ever crossing into the origin.
-
-describe("subjectTokenForIdentity — pure host-side extraction (FR-030/FR-032)", () => {
-  const proof: SubjectToken = markSubjectToken("verified.user.jwt");
-
-  it("returns the verified token for a user identity that carries one", () => {
-    const userIdentity: AuthIdentity = {
-      kind: "user",
-      sub: "user-xyz",
-      azp: "fugue-frontend",
-      canRunDag: () => true,
-      subjectToken: proof,
-    };
-    expect(subjectTokenForIdentity(userIdentity)).toBe(proof);
-  });
-
-  it("returns undefined for a user identity with no token (durable reconstruction) — broker then fails closed", () => {
-    const reconstructed: AuthIdentity = { kind: "user", sub: "user-xyz", azp: "fugue-frontend", canRunDag: () => false };
-    expect(subjectTokenForIdentity(reconstructed)).toBeUndefined();
-  });
-
-  it("returns undefined for admin and team identities (they have no end-user subject token)", () => {
-    expect(subjectTokenForIdentity({ kind: "admin" })).toBeUndefined();
-    expect(subjectTokenForIdentity({ kind: "team", team: "eng", label: "ci" })).toBeUndefined();
-  });
-});
-
-describe("createNodeContextForDag — binds the subject token host-side, NEVER on the origin (FR-032)", () => {
-  it("binds runId → subject token via the sink for a user run; the token is ABSENT from the string-only origin", async () => {
-    const proof = markSubjectToken("verified.user.jwt-FR032");
-    const userIdentity: AuthIdentity = {
-      kind: "user",
-      sub: "user-xyz",
-      azp: "fugue-frontend",
-      canRunDag: () => true,
-      subjectToken: proof,
-    };
-    const bound: { runId: RunId; token: SubjectToken }[] = [];
-
-    const { origin } = await createNodeContextForDag(
-      baseSharedInfra(),
-      makeDag(),
-      testRunId,
-      new AbortController().signal,
-      userIdentity,
-      {
-        agentClientMap: FACTORY_AGENT_MAP,
-        mintingActive: true,
-        bindSubjectToken: (rid, token) => bound.push({ runId: rid, token }),
-      },
-    );
-
-    // The token went through the HOST-SIDE sink, keyed on the run id.
-    expect(bound).toEqual([{ runId: testRunId, token: proof }]);
-    // FR-032: the origin is string-only — the raw token appears NOWHERE on it.
-    expect(JSON.stringify(origin)).not.toContain("verified.user.jwt-FR032");
-    expect((origin as Record<string, unknown>).subjectToken).toBeUndefined();
-    expect((origin as Record<string, unknown>).token).toBeUndefined();
-    // The origin still carries only the string sub + the REAL resolved agent client.
-    expect(origin).toEqual({ kind: "user", sub: "user-xyz", agentClientId: "fugue-agent-test" });
-  });
-
-  it("binds NOTHING for an admin run (no subject token) — the sink is never called", async () => {
-    const bound: RunId[] = [];
-    await createNodeContextForDag(
-      baseSharedInfra(),
-      makeDag(),
-      testRunId,
-      new AbortController().signal,
-      adminIdentity,
-      { agentClientMap: FACTORY_AGENT_MAP, mintingActive: true, bindSubjectToken: (rid) => bound.push(rid) },
-    );
-    expect(bound).toEqual([]);
-  });
-
-  it("binds NOTHING for a user run with no resolvable token (durable reconstruction)", async () => {
-    const reconstructed: AuthIdentity = { kind: "user", sub: "user-xyz", azp: "fugue-frontend", canRunDag: () => false };
-    const bound: RunId[] = [];
-    await createNodeContextForDag(
-      baseSharedInfra(),
-      makeDag(),
-      testRunId,
-      new AbortController().signal,
-      reconstructed,
-      { agentClientMap: FACTORY_AGENT_MAP, mintingActive: true, bindSubjectToken: (rid) => bound.push(rid) },
-    );
-    // No token to bind → the broker's user exchange fails closed for this run.
-    expect(bound).toEqual([]);
+    expect(Object.keys(options).sort()).toEqual(["resumableRunTtlSec", "routedTenant"]);
   });
 });
 
@@ -1577,7 +1428,7 @@ describe("createNodeContextForDag — spend survives a park/resume (FR-B-006)", 
 
   const sliceFor = async (shared: SharedInfra, dag: RegisteredDag) => {
     const { ctx } = await createNodeContextForDag(
-      shared, dag, testRunId, new AbortController().signal, adminIdentity, { agentClientMap: FACTORY_AGENT_MAP },
+      shared, dag, testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
     );
     if (ctx.llm === null) throw new Error("expected wired llm");
     return ctx.llm;
@@ -1824,7 +1675,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
     const shared = sharedWithRedis(llm, ledgerIncapable, captured.logger);
 
     await createNodeContextForDag(
-      shared, makeDag(), testRunId, new AbortController().signal, adminIdentity, { agentClientMap: FACTORY_AGENT_MAP },
+      shared, makeDag(), testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
     );
 
     const line = captured.logs.find((l) => l.msg.includes("Spend ledger is NOT durable"));
@@ -1856,7 +1707,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       };
 
       const { ctx } = await createNodeContextForDag(
-        shared, makeDag(), testRunId, new AbortController().signal, adminIdentity, { agentClientMap: FACTORY_AGENT_MAP },
+        shared, makeDag(), testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
       );
       if (ctx.llm === null) throw new Error("expected wired llm");
       expect((await ctx.llm.sendStructured(structuredReq())).ok).toBe(true);
@@ -1887,7 +1738,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
     const shared = sharedWithRedis(llm, capable.redis, captured.logger);
 
     const { ctx } = await createNodeContextForDag(
-      shared, makeDag(), testRunId, new AbortController().signal, adminIdentity, { agentClientMap: FACTORY_AGENT_MAP },
+      shared, makeDag(), testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
     );
     if (ctx.llm === null) throw new Error("expected wired llm");
     await ctx.llm.sendStructured(structuredReq());
@@ -1920,8 +1771,8 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       makeDag({ checkpointTtlMs: 9_000 }),
       testRunId,
       new AbortController().signal,
-      adminIdentity,
-      { agentClientMap: FACTORY_AGENT_MAP, resumableRunTtlSec: 60 },
+      UNBROKERED_AUTHORITY,
+      { resumableRunTtlSec: 60 },
     );
     if (ctx.checkpointWriter === null || ctx.llm === null) throw new Error("expected wired writer and LLM");
     expect((await ctx.llm.sendStructured(structuredReq())).ok).toBe(true);
@@ -1957,8 +1808,8 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       makeDag({ checkpointTtlMs: 9_000 }),
       testRunId,
       new AbortController().signal,
-      adminIdentity,
-      { agentClientMap: FACTORY_AGENT_MAP, resumableRunTtlSec: 60 },
+      UNBROKERED_AUTHORITY,
+      { resumableRunTtlSec: 60 },
     );
     if (ctx.llm === null || ctx.checkpointWriter === null) {
       throw new Error("expected metered LLM and checkpoint writer");
@@ -1989,8 +1840,8 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       makeDag({ checkpointTtlMs: 90_000 }),
       testRunId,
       new AbortController().signal,
-      adminIdentity,
-      { agentClientMap: FACTORY_AGENT_MAP, resumableRunTtlSec: 30 },
+      UNBROKERED_AUTHORITY,
+      { resumableRunTtlSec: 30 },
     );
     if (ctx.llm === null || ctx.checkpointWriter === null) {
       throw new Error("expected metered LLM and checkpoint writer");
@@ -2017,9 +1868,8 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
       makeDag({ checkpointTtlMs: 45_000 }),
       testRunId,
       new AbortController().signal,
-      adminIdentity,
+      UNBROKERED_AUTHORITY,
       // resumableRunTtlSec omitted entirely — the `?? checkpointTtlSec` arm.
-      { agentClientMap: FACTORY_AGENT_MAP },
     );
     if (ctx.llm === null || ctx.checkpointWriter === null) {
       throw new Error("expected metered LLM and checkpoint writer");
@@ -2036,6 +1886,28 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
     }]);
   });
 
+  it("writes checkpoints with a plain set, not the spend-retaining commit, when the DAG declares no checkpoint TTL", async () => {
+    const { llm } = fakeLlm(10, 5);
+    const capable = capableRedis();
+    const shared = sharedWithRedis(llm, capable.redis, collectLogs().logger);
+    const { ctx } = await createNodeContextForDag(
+      shared,
+      makeDag(),
+      testRunId,
+      new AbortController().signal,
+      UNBROKERED_AUTHORITY,
+      { resumableRunTtlSec: 60 },
+    );
+    if (ctx.checkpointWriter === null) throw new Error("expected checkpoint writer");
+
+    await ctx.checkpointWriter.write(testRunId, testNodeId, { output: "no-ttl" });
+
+    const checkpointKey = buildCheckpointKey(testTenant, testDagId, testRunId, testNodeId);
+    expect(capable.commits).toEqual([]);
+    expect(capable.calls).toContainEqual({ op: "set", key: checkpointKey });
+    expect(await capable.redis.get(checkpointKey)).toEqual(ok(JSON.stringify({ output: "no-ttl" })));
+  });
+
   it("hydrates a resumed slice from the REDIS ledger, not from zero", async () => {
     // The park/resume guarantee, over the durable backend rather than the
     // in-process stand-in the other durability tests use.
@@ -2046,7 +1918,7 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
 
     const slice = async () => {
       const { ctx } = await createNodeContextForDag(
-        shared, dag, testRunId, new AbortController().signal, adminIdentity, { agentClientMap: FACTORY_AGENT_MAP },
+        shared, dag, testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
       );
       if (ctx.llm === null) throw new Error("expected wired llm");
       return ctx.llm;
@@ -2087,8 +1959,8 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
 
     const { ctx } = await createNodeContextForDag(
       shared, makeDag({ checkpointTtlMs: 9_000 }), testRunId,
-      new AbortController().signal, adminIdentity,
-      { agentClientMap: FACTORY_AGENT_MAP, resumableRunTtlSec: 60 },
+      new AbortController().signal, UNBROKERED_AUTHORITY,
+      { resumableRunTtlSec: 60 },
     );
     if (ctx.checkpointWriter === null) throw new Error("expected checkpoint writer");
 
@@ -2109,8 +1981,8 @@ describe("createNodeContextForDag — which spend ledger a run actually gets", (
 
     const { ctx } = await createNodeContextForDag(
       shared, makeDag({ checkpointTtlMs: 9_000 }), testRunId,
-      new AbortController().signal, adminIdentity,
-      { agentClientMap: FACTORY_AGENT_MAP, resumableRunTtlSec: 60 },
+      new AbortController().signal, UNBROKERED_AUTHORITY,
+      { resumableRunTtlSec: 60 },
     );
     if (ctx.checkpointWriter === null) throw new Error("expected checkpoint writer");
 
@@ -2135,7 +2007,7 @@ describe("createNodeContextForDag — prompt precedence", () => {
 
   const promptsOf = async (dag: RegisteredDag, shared: SharedInfra) => {
     const { ctx } = await createNodeContextForDag(
-      shared, dag, testRunId, new AbortController().signal, adminIdentity, { agentClientMap: FACTORY_AGENT_MAP },
+      shared, dag, testRunId, new AbortController().signal, UNBROKERED_AUTHORITY,
     );
     if (ctx.prompts === null) throw new Error("expected a prompt accessor");
     return ctx.prompts;

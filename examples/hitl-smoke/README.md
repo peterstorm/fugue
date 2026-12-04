@@ -13,12 +13,15 @@ bun run hitl:smoke
 bash examples/hitl-smoke/run.sh
 ```
 
-`run.sh` starts (or reuses) Redis, boots the host with this directory as the local
-DAG repo + HITL enabled, then drives the loop and tears everything down. Expected tail:
+`run.sh` starts (or reuses) Redis, starts a local review-card receiver, boots the host
+with this directory as the local DAG repo + HITL enabled, then drives the loop and
+tears everything down. It needs `openssl` (in the nix dev shell) to mint the
+receiver's throwaway certificate. Expected tail:
 
 ```
 ▶ POST /dags/approval-demo/run → 202   { "runId": "…" }
 ▶ Run SUSPENDED (awaiting human review)   { "review": { "prompt": "Approve this refund? …" } }
+▶ Review card DELIVERED to the receiver (cards: 1)
 ▶ POST /runs/…/approve (approve) → 200
 ▶ Run TERMINAL   { "status": "completed", "output": { "status": "refund-executed", … } }
 ✅ HITL loop OK
@@ -29,8 +32,9 @@ DAG repo + HITL enabled, then drives the loop and tears everything down. Expecte
 | Step | Mechanism |
 |------|-----------|
 | Trigger | `POST /dags/approval-demo/run` — the DAG declares a `humanReview` gate, so the run **forks to the durable engine** and returns `202 { runId }` |
-| Park | the run suspends after the `review` node; checkpoint + status persist in Redis |
-| Notify | the webhook notifier POSTs an Adaptive Card; **a failure is non-fatal** — the run stays parked |
+| Notify | the webhook notifier POSTs an Adaptive Card to `webhook-receiver.ts` (https on localhost, a throwaway self-signed certificate the host trusts through `NODE_EXTRA_CA_CERTS`); the receiver accepts only an Adaptive Card message |
+| Park | the run suspends after the `review` node once the card is delivered; checkpoint + status persist in Redis. An undelivered card is not a park: the hook retries, and the run fails when the node's retries run out (ADR-0060, durable-delivery amendment) |
+| Check | the driver asks the receiver how many cards arrived and fails a park that notified no one |
 | Decide | `POST /runs/:runId/approve` — authenticated, team-authorized (admin sees all) |
 | Resume | the BullMQ worker re-enqueues and runs `finalize`, reaching `completed` |
 
@@ -38,7 +42,7 @@ DAG repo + HITL enabled, then drives the loop and tears everything down. Expecte
 
 ```bash
 SMOKE_DECISION=reject bun run hitl:smoke                     # run ends 'failed' instead
-TEAMS_WEBHOOK_URL=https://webhook.site/<your-id> bun run hitl:smoke   # actually SEE the card land
+TEAMS_WEBHOOK_URL=https://webhook.site/<your-id> bun run hitl:smoke   # SEE the card land (no local receiver; delivery not checked)
 ```
 
 ## Files
@@ -47,10 +51,12 @@ TEAMS_WEBHOOK_URL=https://webhook.site/<your-id> bun run hitl:smoke   # actually
 dags/demo/approval/dag.ts     draft → review[humanReview gate] → finalize   (transform-only, no LLM)
 dags/demo/approval/fugue.yaml team: demo
 smoke.ts                      the loop driver (trigger → poll → approve → poll); I/O only
-smoke-logic.ts                pure decision logic (parseDecision, expectedTerminal, decisionBody, isPollDone)
+smoke-logic.ts                pure decision logic (parseDecision, expectedTerminal, decisionBody, isPollDone,
+                              isAdaptiveCardMessage, cardDelivery)
 smoke-logic.test.ts           unit tests for the decision logic — no host (pins the reject → failed path)
+webhook-receiver.ts           the local https review-card receiver run.sh starts
 smoke-dag.test.ts             lints the approval DAG via the CLI's runLint — catches wiring typos at build time
-run.sh                        turnkey orchestrator (Redis + host + smoke + teardown)
+run.sh                        turnkey orchestrator (Redis + receiver + host + smoke + teardown)
 ```
 
 ## Without the host (even cheaper)

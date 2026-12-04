@@ -6,9 +6,15 @@
  * could slip past. This property test generates random phase/event combinations
  * and asserts the function always returns a valid { state, context } pair
  * without throwing.
+ *
+ * LC-3 (the framework DAG run phase, park seam): the declared transition table
+ * is written out below as data. For any generated pair, an undeclared
+ * (phase, event) pair leaves the phase and the context untouched, and a
+ * declared pair moves only to one of its declared targets (or stays, when the
+ * row's node-id guard does not match).
  */
 
-import { describe, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import fc from "fast-check";
 import { dagTransition } from "../dag-runtime/transition.js";
 import type { DagPhase, DagEvent, DagMachineContext } from "../dag-runtime/types.js";
@@ -135,6 +141,13 @@ const arbDagPhase: fc.Arbitrary<DagPhase> = fc.oneof(
     pendingReviews: fc.array(arbNodeId, { maxLength: 3 }),
     wave: fc.nat(5),
   }),
+  // LC-3: the run parked at a node on a caller-classified failure (park seam).
+  fc.record({
+    kind: fc.constant("parked" as const),
+    wave: fc.nat(5),
+    nodeId: arbNodeId,
+    error: arbFrameworkError,
+  }),
   fc.record({
     kind: fc.constant("succeeded" as const),
     output: fc.oneof(fc.constant(null), fc.string()),
@@ -159,6 +172,14 @@ const arbDagEvent: fc.Arbitrary<DagEvent> = fc.oneof(
     type: fc.constant("node-failed" as const),
     nodeId: arbNodeId,
     error: arbFrameworkError,
+  }),
+  // LC-3: every failed node of the wave satisfied the caller's park predicate.
+  fc.record({
+    type: fc.constant("node-parked" as const),
+    nodeId: arbNodeId,
+    error: arbFrameworkError,
+    partialOutputs: fc.option(fc.constant(new Map<NodeId, unknown>([[N("a"), "a-out"]])), { nil: undefined }),
+    coFailedNodeIds: fc.option(fc.constant([N("b")]), { nil: undefined }),
   }),
   fc.oneof(
     fc.record({
@@ -248,6 +269,170 @@ describe("dagTransition — property: never throws", () => {
         );
       }),
       { numRuns: 1000 },
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// LC-3: the declared transition table, as data
+// ---------------------------------------------------------------------------
+
+type PhaseKind = DagPhase["kind"];
+type EventType = DagEvent["type"];
+
+const WAVE_PHASES: readonly PhaseKind[] = ["running", "retrying", "parked"];
+const GATE_PHASES: readonly PhaseKind[] = ["awaiting-human", "suspended", "retrying-hook"];
+const NON_TERMINAL: readonly PhaseKind[] = ["pending", ...WAVE_PHASES, ...GATE_PHASES];
+
+type Row = { readonly event: EventType; readonly from: readonly PhaseKind[]; readonly to: readonly PhaseKind[] };
+
+/** The LC-3 table, row for row. Nothing else may change the phase. */
+const LC3: readonly Row[] = [
+  { event: "start", from: ["pending"], to: ["running"] },
+  { event: "wave-done", from: WAVE_PHASES, to: ["running", "awaiting-human", "succeeded", "failed"] },
+  { event: "node-failed", from: WAVE_PHASES, to: ["retrying", "failed"] },
+  { event: "node-parked", from: WAVE_PHASES, to: ["parked"] },
+  { event: "executor-error", from: WAVE_PHASES, to: ["failed"] },
+  { event: "human-responded", from: GATE_PHASES, to: ["running", "awaiting-human", "succeeded", "failed"] },
+  { event: "human-suspend", from: GATE_PHASES, to: ["suspended"] },
+  { event: "node-failed", from: GATE_PHASES, to: ["retrying-hook", "failed"] },
+  { event: "executor-error", from: GATE_PHASES, to: ["retrying-hook", "failed"] },
+  { event: "abort", from: NON_TERMINAL, to: ["failed"] },
+];
+
+const declaredRow = (phase: PhaseKind, event: EventType): Row | undefined =>
+  LC3.find((row) => row.event === event && row.from.includes(phase));
+
+/** The events LC-3 declares from one phase, in table order. */
+const eventsFrom = (phase: PhaseKind): readonly EventType[] =>
+  LC3.filter((row) => row.from.includes(phase)).map((row) => row.event);
+
+const isWavePhase = (phase: DagPhase): phase is Extract<DagPhase, { kind: "running" | "retrying" | "parked" }> =>
+  WAVE_PHASES.includes(phase.kind);
+
+/** A parked phase, and a running and a retrying phase on the same wave. */
+const waveTriple = fc
+  .record({
+    wave: fc.nat(5),
+    nodeId: arbNodeId,
+    error: arbFrameworkError,
+    attempt: fc.integer({ min: 1, max: 5 }),
+    nextDelayMs: fc.integer({ min: 100, max: 5000 }),
+  })
+  .map(({ wave, nodeId, error, attempt, nextDelayMs }) => ({
+    parked: { kind: "parked", wave, nodeId, error } satisfies DagPhase,
+    peers: [
+      { kind: "running", wave },
+      { kind: "retrying", wave, nodeId, attempt, nextDelayMs },
+    ] satisfies readonly DagPhase[],
+  }));
+
+const arbNodeParked = arbDagEvent.filter(
+  (e): e is Extract<DagEvent, { type: "node-parked" }> => e.type === "node-parked",
+);
+
+const isGatePhase = (
+  phase: DagPhase,
+): phase is Extract<DagPhase, { kind: "awaiting-human" | "suspended" | "retrying-hook" }> =>
+  GATE_PHASES.includes(phase.kind);
+
+const arbHumanSuspend = arbDagEvent.filter(
+  (e): e is Extract<DagEvent, { type: "human-suspend" }> => e.type === "human-suspend",
+);
+
+describe("LC-3 — the DAG run phase machine accepts only its declared transitions", () => {
+  it("an undeclared (phase, event) pair never changes the phase or the context", () => {
+    fc.assert(
+      fc.property(arbDagPhase, arbDagEvent, (phase, event) => {
+        fc.pre(declaredRow(phase.kind, event.type) === undefined);
+        const result = dagTransition(phase, event, minimalCtx);
+        return result.state === phase && result.context === minimalCtx;
+      }),
+      { numRuns: 3000 },
+    );
+  });
+
+  it("a declared pair moves only to a declared target, or stays when its node guard does not match", () => {
+    fc.assert(
+      fc.property(arbDagPhase, arbDagEvent, (phase, event) => {
+        const row = declaredRow(phase.kind, event.type);
+        fc.pre(row !== undefined);
+        const next = dagTransition(phase, event, minimalCtx).state.kind;
+        return (row?.to.includes(next) ?? false) || next === phase.kind;
+      }),
+      { numRuns: 3000 },
+    );
+  });
+
+  it("parked accepts exactly the running/retrying events, so a resumed parked wave re-runs as a retry does", () => {
+    // The oracle: the hand-written LC-3 table declares the same rows for all three.
+    expect(eventsFrom("parked")).toEqual(eventsFrom("running"));
+    expect(eventsFrom("parked")).toEqual(eventsFrom("retrying"));
+    // The production transition agrees: on the same wave, for any event, a
+    // parked phase moves exactly when a running or retrying one does, to the
+    // same phase and context.
+    fc.assert(
+      fc.property(waveTriple, arbDagEvent, ({ parked, peers }, event) => {
+        const fromParked = dagTransition(parked, event, minimalCtx);
+        const parkedMoves = fromParked.state !== parked;
+        for (const peer of peers) {
+          const fromPeer = dagTransition(peer, event, minimalCtx);
+          expect(fromPeer.state !== peer).toBe(parkedMoves);
+          if (parkedMoves) {
+            expect(fromParked.state).toEqual(fromPeer.state);
+            expect(fromParked.context).toEqual(fromPeer.context);
+          }
+        }
+      }),
+      { numRuns: 1000 },
+    );
+  });
+
+  it("node-parked from a wave phase parks at the event's node, on the phase's wave, with the event's error, the retry budget untouched", () => {
+    fc.assert(
+      fc.property(arbDagPhase.filter(isWavePhase), arbNodeParked, (phase, event) => {
+        const { state, context } = dagTransition(phase, event, minimalCtx);
+        return (
+          state.kind === "parked" &&
+          state.wave === phase.wave &&
+          state.nodeId === event.nodeId &&
+          state.error === event.error &&
+          context.retries === minimalCtx.retries
+        );
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  it("human-suspend from a gate phase suspends at the same gate, its payload and the context untouched", () => {
+    fc.assert(
+      fc.property(arbDagPhase.filter(isGatePhase), arbHumanSuspend, (phase, event) => {
+        // awaiting-human / retrying-hook honour the node guard; a suspended gate
+        // re-suspends unconditionally.
+        fc.pre(phase.kind === "suspended" || event.nodeId === phase.nodeId);
+        const { state, context } = dagTransition(phase, event, minimalCtx);
+        return (
+          state.kind === "suspended" &&
+          state.nodeId === phase.nodeId &&
+          state.output === phase.output &&
+          state.prompt === phase.prompt &&
+          state.pendingReviews === phase.pendingReviews &&
+          state.wave === phase.wave &&
+          context === minimalCtx
+        );
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  it("node-parked is refused by the pending, every gate and every terminal phase", () => {
+    fc.assert(
+      fc.property(
+        arbDagPhase.filter((p) => !isWavePhase(p)),
+        arbNodeParked,
+        (phase, event) => dagTransition(phase, event, minimalCtx).state === phase,
+      ),
+      { numRuns: 500 },
     );
   });
 });

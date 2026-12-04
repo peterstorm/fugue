@@ -38,10 +38,7 @@ export type {
 } from "./file/journal.js";
 export { serializeFileCheckpoint } from "./file/checkpoint-record.js";
 export { isFileCheckpointCommit } from "./file/checkpoint-record.js";
-export type {
-  FileCheckpointCommit,
-  FileCheckpointData,
-} from "./file/checkpoint-record.js";
+export type { FileCheckpointCommit } from "./file/checkpoint-record.js";
 export { readFileEvents, readFileEventRecords } from "./file/event-log.js";
 export { createFileJob, readFileJobSnapshot } from "./file/job.js";
 export type {

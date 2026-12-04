@@ -3,20 +3,37 @@
  *
  * FR-020: Executes a DAG and returns the result as JSON with 200 (the
  *         synchronous, non-HITL path). DAGs declaring a `humanReview` gate fork
- *         to the durable HITL engine and return 202 + runId instead (see step 2.5).
+ *         to the durable HITL engine and return 202 + runId instead (step 3).
  * FR-026: Error responses are machine-readable JSON with error/message/details/dagId/runId
  * FR-027: Per-DAG concurrency limit exceeded returns 429 with Retry-After
  * FR-028: Per-DAG timeout returns 408 with run ID (enables future resumption)
+ *
+ * Run admission (Component Design › Run Admission): after the body and schema
+ * checks, `admitRunAuthority` decides the run's authority from the
+ * authenticated identity, the registered DAG and the delegated-token header.
+ * Every ADMISSION refusal precedes the HITL fork, concurrency, the circuit and
+ * any context, and answers `run-authority-refused{refusal}`. A HITL DAG forks
+ * with the AdmittedRun itself. A sync run makes exactly one
+ * `runAuthority.withEstablishedAuthority` call: the bracket establishes (or
+ * binds) the run's authority, fixes its deadline, and releases by the body's
+ * ending (INV-4 sibling); the body hands `createContext` the bracket's
+ * authority and `executeDag` the bracket's AuthorizedRun, the only minting
+ * handle (INV-6 sibling). The route's timer runs to that deadline (IN-3). A
+ * sync run's ESTABLISHMENT refusal therefore comes inside that bracket, after
+ * the concurrency token and the circuit permit: it answers
+ * `run-authority-refused{refusal}` too, and resolves the circuit probe by its
+ * status (a failure at 500 or above, else a success).
  */
 
 import type { Context } from "hono";
 import type {
+  AuthorityUnavailableError,
   Result,
   NodeContext,
   FrameworkError,
-  InvocationOrigin,
   ScopedLlmMeter,
   RunId,
+  DagId,
 } from "@fuguejs/framework";
 import {
   formatFrameworkError,
@@ -27,7 +44,6 @@ import {
 import type { DagDef } from "@fuguejs/framework";
 import type { HostEnv } from "../env.js";
 import type { NodeContextForDag } from "../../domain/run-context.js";
-import type { AuthIdentity } from "../../domain/auth.js";
 import { authorizeDagAccess } from "./dag-access.js";
 import { errorResponse, hostUnavailableResponse, successResponse } from "../response.js";
 import type { HostError } from "../../domain/host-error.js";
@@ -37,19 +53,34 @@ import {
   formatHostError,
   retryAfterSecondsFor,
 } from "../../domain/host-error.js";
+import type { RouteStep } from "../route-step.js";
+import { isServerStatusRefusal, runAuthorityRefusedResponse } from "../run-authority-refused-response.js";
 import { getRegistry } from "../../domain/host-state.js";
 import { lookupDag } from "../../domain/registry.js";
-import type { RegisteredDag } from "../../domain/registry.js";
+import type { RegisteredDag, Registry } from "../../domain/registry.js";
 import { acquire, release } from "../../domain/concurrency.js";
-import type { ConcurrencyState } from "../../domain/concurrency.js";
+import type { AcquireToken, ConcurrencyState } from "../../domain/concurrency.js";
 import { checkCircuit, markSuccess, markFailure } from "../../domain/circuit-guard.js";
+import type { CircuitPermit } from "../../domain/circuit-guard.js";
 import { DEFAULTS } from "../../domain/circuit-breaker.js";
 import type { CircuitPort, CircuitConfig } from "../../domain/circuit-guard.js";
 import { classifyFrameworkError } from "../../domain/framework-error-http.js";
+import { durationOfMs, epochMsOf, remainingUntil } from "../../domain/duration.js";
+import type {
+  AdmitRunAuthorityFn,
+  AdmittedRun,
+  AuthorizedRun,
+  EpochMs,
+  RunAuthority,
+  RunAuthorityRefusal,
+  SyncRunBracket,
+  SyncRunEnding,
+} from "../../domain/run-authority-contract.js";
 import type { HitlRunService } from "../../hitl/service.js";
-import { settleBeforeDeadline } from "../../domain/settle-before-deadline.js";
+import { settleBeforeDeadline, type DeadlineDiagnostics } from "../../domain/settle-before-deadline.js";
 import { logWithoutThrowing } from "../../hitl/diagnostic-logging.js";
 import type { LogPort } from "../../ports.js";
+import { DELEGATED_AUTHORIZATION_HEADER, parseDelegatedTokenHeader } from "../delegated-token-header.js";
 
 // ---------------------------------------------------------------------------
 // Types for the handler's dependencies (injectable for testing)
@@ -58,40 +89,37 @@ import type { LogPort } from "../../ports.js";
 export interface RunDagDeps {
   /**
    * Durable HITL run service (ADR-0060). When a target DAG declares a
-   * `humanReview` gate, the run is enqueued here and the request returns
-   * `202 {runId}` (poll `GET /runs/:runId`) instead of executing inline. When
-   * undefined, a HITL DAG is refused (501) — the host must be configured for
-   * human review. Non-HITL DAGs never touch this and keep the synchronous path.
+   * `humanReview` gate, the admitted run is enqueued here and the request
+   * returns `202 {runId}` (poll `GET /runs/:runId`) instead of executing
+   * inline. When undefined, a HITL DAG is refused (501) — the host must be
+   * configured for human review. Non-HITL DAGs never touch this.
    */
   readonly hitl?: HitlRunService;
+  /** Two-pass admission (the run-authority wiring's): every admission refusal precedes the HITL fork, concurrency and egress. */
+  readonly admitRunAuthority: AdmitRunAuthorityFn;
+  /** The sync bracket: the route's whole view of the run-authority lifecycle. */
+  readonly runAuthority: SyncRunBracket;
   readonly getConcurrency: () => ConcurrencyState;
   readonly setConcurrency: (s: ConcurrencyState) => void;
   readonly circuit: CircuitPort;
   readonly circuitConfig: CircuitConfig;
-  /**
-   * Build the base NodeContext for a run, plus the run `origin`. The resolved
-   * inbound `AuthIdentity` is threaded in (FR-307) so a user-initiated run
-   * carries the user's `sub` into the `origin`, which is handed to `executeDag`
-   * so the broker can authorize each node's per-dispatch mint against it.
-   */
+  /** Build the base NodeContext for a run under the bracket's authority, handed back by identity. */
   readonly createContext: (
     registered: RegisteredDag,
     runId: RunId,
     signal: AbortSignal,
-    identity: AuthIdentity,
+    authority: RunAuthority,
   ) => Promise<NodeContextForDag>;
   /**
-   * Execute the DAG. `origin` (from `createContext`) is threaded through to the
-   * framework's per-node minting broker so each node's declared scopes are
-   * authorized + minted at dispatch against the initiating identity. `undefined`
-   * only on the no-minting static path (no broker wired AND DAG unmapped), where
-   * the implementation skips minting entirely.
+   * Execute the DAG under the bracket's AuthorizedRun: the implementation
+   * mints each node's declared scopes at dispatch through that run's one
+   * handle (`mintingAuthorityOf`), and mints nothing for an unbrokered run.
    */
   readonly executeDag: <I, O>(
     dag: DagDef,
     input: I,
     ctx: NodeContext,
-    origin: InvocationOrigin | undefined,
+    run: AuthorizedRun,
     meterMintedLlm: ScopedLlmMeter,
   ) => Promise<Result<O, FrameworkError>>;
   readonly clock: () => number;
@@ -148,6 +176,13 @@ const hostErrorResponse = (
   });
 };
 
+/** How a sync body's framework result ends the run: Ok completed, a cancelled run aborted, every other error failed. */
+const endingOf = (result: Result<unknown, FrameworkError>): SyncRunEnding => ({
+  outcome: result.ok ? "completed" : result.error.kind === "aborted" ? "aborted" : "failed",
+});
+
+const ABORTED: SyncRunEnding = { outcome: "aborted" };
+
 /**
  * Creates the run-dag handler with injected dependencies.
  *
@@ -174,293 +209,394 @@ export const createRunDagHandler = (
     // 1. Reject if host cannot serve requests (booting, draining, stopped)
     const unavailable = hostUnavailableResponse(c, hostState);
     if (unavailable) return unavailable;
-
-    // "no registry yet" and "registry without this DAG" are the SAME answer to the
-    // caller — this DAG is not servable — and differ only in what can be listed
-    // as available. Deriving `available` from the registry (empty when there is
-    // none) keeps one 404 shape instead of two that could drift apart.
-    const registry = getRegistry(hostState);
-    const registered = registry ? lookupDag(registry, dagId) : undefined;
-    if (!registered) {
-      const available = registry ? Array.from(registry.dags.keys()) : [];
-      const notFound: HostError = { kind: "dag-not-found", dagId, available };
-      return hostErrorResponse(c, dagId, notFound, { available });
-    }
-
-    // Check if DAG is disabled
-    if (registered.status.kind === "disabled") {
-      const disabled: HostError = { kind: "dag-disabled", dagId, reason: registered.status.reason };
-      // 503 → `server-fault`: the reason is withheld from the body, so the
-      // logger is the ONLY channel it can reach an operator through.
-      return hostErrorResponse(c, dagId, disabled, undefined, deps.logger);
-    }
+    const servable = servableDag(c, getRegistry(hostState), dagId, deps.logger);
+    if (!servable.ok) return servable.response;
+    const registered = servable.value;
 
     // 1.5. Authorization — check team scope and carry the parsed identity.
     const access = authorizeDagAccess(c, dagId, registered);
     if (!access.ok) return access.response;
-    const { identity } = access;
 
     // 2. Parse and validate input
-    let input: unknown;
-    try {
-      input = await c.req.json();
-    } catch (e: unknown) {
-      const errorMsg = safeErrorMessage(e);
-      const parseErr: HostError = {
-        kind: "body-parse-failed",
-        dagId,
-        message: errorMsg,
-      };
-      return hostErrorResponse(c, dagId, parseErr, { message: errorMsg });
-    }
+    const input = await parseRunInput(c, dagId, registered);
+    if (!input.ok) return input.response;
 
-    const parseResult = registered.inputSchema.safeParse(input);
-    if (!parseResult.success) {
-      const issues = parseResult.error?.issues ?? [];
-      const validationErr: HostError = { kind: "input-validation-failed", dagId, issues };
-      return hostErrorResponse(c, dagId, validationErr, { issues });
-    }
+    // 2.5. Run admission: the run's authority, decided before the HITL fork,
+    // concurrency, the circuit and any egress beyond the delegated token's
+    // verification. The run id is minted here and bound by admission.
+    const requestRunId = deps.newRunId?.() ?? makeRunId(crypto.randomUUID());
+    const header = parseDelegatedTokenHeader(c.req.header(DELEGATED_AUTHORIZATION_HEADER));
+    const admission = await deps.admitRunAuthority(access.identity, registered, header, requestRunId);
+    if (!admission.ok) return runAuthorityRefusedResponse(c, admission.error, { dagId }, deps.logger);
 
-    // 2.5. HITL fork (ADR-0060): a DAG declaring a `humanReview` gate cannot run
-    // synchronously — it may park for a human for an unbounded time. Enqueue it
-    // on the durable run engine and return 202 + runId; the client polls
-    // `GET /runs/:runId`. Non-HITL DAGs fall through to the synchronous path
-    // below, byte-for-byte unchanged.
     const isHitlDag = registered.dag.nodes.some((n) => n.humanReview !== undefined);
-    if (isHitlDag) {
-      if (!deps.hitl) {
-        return errorResponse(c, 501, "hitl-not-configured",
-          `DAG '${dagId}' declares human review but this host is not configured for HITL`,
-          { dagId },
-        );
-      }
-      const started = await deps.hitl.startRun(dagId, registered.team, parseResult.data, identity);
-      if (!started.ok) {
-        return hostErrorResponse(c, dagId, started.error, undefined, deps.logger);
-      }
-      // 202 Accepted: the run is queued for durable execution; poll GET /runs/:id.
-      return c.json(
-        { ok: true as const, data: { runId: started.value.runId, status: "queued" }, runId: started.value.runId },
-        202,
-      );
-    }
-
-    // 3. Acquire per-DAG concurrency token BEFORE consuming the circuit probe.
-    //
-    // INVARIANT: the circuit's half-open probe is a single-use resource. It must
-    // only be spent on a request we are actually going to execute. If we consumed
-    // it before concurrency admission and then rejected with 429, the breaker would
-    // be stranded at half-open{testRequestAllowed:false} with no mark* call to move
-    // it forward — wedged until the next git sync force-reset. So admission first.
-    const now = deps.clock();
-
-    // Effective circuit config: per-DAG override (if declared) merged over the host
-    // default. Each field the DAG omits falls back to the host-level config.
-    // No branch on whether an override EXISTS: each field already falls back to
-    // the host default on its own, so "no override" and "an override that sets
-    // nothing" are the same merge — writing it once removes the chance of the
-    // two arms drifting to different defaults.
-    const cbOverride = registered.config.circuitBreaker;
-    const circuitConfig: CircuitConfig = {
-      threshold: cbOverride?.failureThreshold ?? deps.circuitConfig.threshold,
-      windowMs: deps.circuitConfig.windowMs,
-      cooldownMs: cbOverride?.resetTimeoutMs ?? deps.circuitConfig.cooldownMs,
-    };
-
-    const concurrency = deps.getConcurrency();
-    const acquireResult = acquire(concurrency, dagId, now);
-
-    if (!acquireResult.ok) {
-      // ONE test of the capacity scope: the error kind and the `scope` detail
-      // are two views of the same fact, and deriving them from separate
-      // comparisons let them disagree if either side were ever edited alone.
-      const atGlobalCapacity = acquireResult.error.kind === "global-at-capacity";
-      const concErr: HostError = atGlobalCapacity
-        ? { kind: "global-concurrency-exceeded" }
-        : { kind: "dag-concurrency-exceeded", dagId };
-      return hostErrorResponse(c, dagId, concErr, {
-        scope: atGlobalCapacity ? "global" : "dag",
-      });
-    }
-
-    deps.setConcurrency(acquireResult.value.state);
-    const token = acquireResult.value.token;
-
-    // 4. Check circuit breaker state. If it denies, release the slot we just took
-    // so a rejected request leaves no trace on the concurrency counters.
-    const circuitCheck = checkCircuit(deps.circuit, dagId, now, circuitConfig);
-
-    if (!circuitCheck.allowed) {
-      deps.setConcurrency(release(deps.getConcurrency(), token));
-      // Its OWN kind, not `dag-disabled`: an open circuit clears after the
-      // breaker's cooldown, and the advertised Retry-After is derived from the
-      // DAG's effective `cooldownMs` rather than a hardcoded constant.
-      return hostErrorResponse(
-        c,
-        dagId,
-        // `cooldownMs` is optional on CircuitConfig; `attemptReset` falls back to
-        // DEFAULTS.cooldownMs, so the advertised wait must fall back to the SAME
-        // constant or the header would again diverge from the real reset window.
-        circuitOpen(dagId, circuitConfig.cooldownMs ?? DEFAULTS.cooldownMs),
-        undefined,
-        // Also 503 → `server-fault`. `circuit-breaker.ts` is a pure domain
-        // module with no logging of its own, so without this an open breaker
-        // is invisible end-to-end: withheld from the body AND never logged.
-        deps.logger,
-      );
-    }
-
-    const { permit } = circuitCheck;
-
-    // 5. Execute DAG with a cooperative signal AND a hard settlement deadline.
-    // INVARIANT: the outer finally releases the token even when execution never
-    // observes cancellation; the deadline race itself never awaits late work.
-    try {
-      const timeoutMs = registered.config.timeout;
-      const HOST_TIMEOUT = Symbol("host-timeout");
-      const controller = new AbortController();
-
-      const requestRunId = deps.newRunId?.() ?? makeRunId(crypto.randomUUID());
-      const startTime = deps.clock();
-      const timeoutResponse = (): Response => {
-        markFailure(permit, deps.clock(), circuitConfig);
-        const timeoutErr: HostError = {
-          kind: "timeout",
-          dagId,
-          runId: requestRunId,
-          timeoutMs,
-        };
-        return errorResponse(c, 408, timeoutErr.kind, formatHostError(timeoutErr), {
-          dagId,
-          runId: requestRunId,
-          details: { timeoutMs },
-        });
-      };
-
-      try {
-        const pipeline = (async () => {
-          const built = await deps.createContext(
-            registered,
-            requestRunId,
-            controller.signal,
-            identity,
-          );
-          const result = await deps.executeDag(
-            registered.dag,
-            parseResult.data,
-            built.ctx,
-            built.origin,
-            built.meterMintedLlm,
-          );
-          return { built, result };
-        })();
-        const completion = await settleBeforeDeadline(
-          pipeline,
-          timeoutMs,
-          () => controller.abort(HOST_TIMEOUT),
-          {
-            onLateFulfillment: ({ result: lateResult }) => {
-              if (lateResult.ok) {
-                logWithoutThrowing(
-                  deps.logger,
-                  "warn",
-                  "host: DAG execution completed after request deadline",
-                  {
-                    dagId,
-                    runId: requestRunId,
-                    consequence: "effects completed after HTTP 408; client retry may duplicate work",
-                  },
-                );
-              } else {
-                logWithoutThrowing(
-                  deps.logger,
-                  "error",
-                  "host: DAG execution failed after request deadline",
-                  {
-                    dagId,
-                    runId: requestRunId,
-                    error: formatFrameworkError(lateResult.error),
-                  },
-                );
-              }
-            },
-            onLateRejection: (error) => logWithoutThrowing(
-              deps.logger,
-              "error",
-              "host: DAG pipeline rejected after request deadline",
-              { dagId, runId: requestRunId, error: safeErrorMessage(error) },
-            ),
-            onTimeoutCancellationFailure: (error) => logWithoutThrowing(
-              deps.logger,
-              "error",
-              "host: request timeout cancellation failed",
-              { dagId, runId: requestRunId, error: safeErrorMessage(error) },
-            ),
-          },
-        );
-        if (completion.kind === "timed-out") return timeoutResponse();
-
-        const { built, result } = completion.value;
-        const ctx = built.ctx;
-        const durationMs = deps.clock() - startTime;
-
-        // A cooperative runtime usually settles cancellation as Result.err,
-        // rather than throwing AbortError. The host-owned sentinel distinguishes
-        // this timeout from caller cancellation and preserves FR-028's HTTP 408.
-        if (!result.ok && result.error.kind === "aborted" && controller.signal.reason === HOST_TIMEOUT) {
-          return timeoutResponse();
-        }
-
-        // 6. Map Result to HTTP response (review I4). A settled authorization
-        // "no" (policy-refusal / downstream-denied → 403) and a per-run usage
-        // limit (llm-budget-exceeded → 429) are NOT host malfunctions: they map
-        // to client-facing statuses and do NOT trip the circuit breaker. Genuine
-        // execution failures (500) and transient infra-unreachable (503) do. The
-        // half-open probe is always resolved — markFailure on a real failure,
-        // markSuccess on a settled refusal — so it never wedges.
-        if (result.ok) {
-          markSuccess(permit, deps.clock());
-          return successResponse(c, result.value, { runId: ctx.runId, durationMs });
-        }
-
-        const cls = classifyFrameworkError(result.error);
-        if (cls.countsAsCircuitFailure) {
-          markFailure(permit, deps.clock(), circuitConfig);
-        } else {
-          markSuccess(permit, deps.clock());
-        }
-        const msg = formatFrameworkError(result.error);
-        return errorResponse(c, cls.status, result.error.kind, msg, {
-          dagId,
-          runId: ctx.runId,
-          ...(cls.retryAfterSeconds !== undefined
-            ? { headers: { "Retry-After": String(cls.retryAfterSeconds) } }
-            : {}),
-        });
-      } catch (e: unknown) {
-        // Thrown cooperative aborts share the same host-owned timeout response.
-        let isAbortError = false;
-        try {
-          isAbortError = e instanceof Error && e.name === "AbortError";
-        } catch {
-          // Hostile thrown values continue through the generic error boundary.
-        }
-        if (isAbortError && controller.signal.reason === HOST_TIMEOUT) {
-          return timeoutResponse();
-        }
-
-        markFailure(permit, deps.clock(), circuitConfig);
-
-        // Wrap with context for the error handler middleware
-        const wrapped = new Error(`Unhandled error executing DAG '${dagId}'`, { cause: e });
-        throw wrapped;
-      }
-    } finally {
-      // 7. Release concurrency token
-      // INVARIANT: This read-transform-write MUST remain synchronous (no await).
-      // Single-threaded event loop guarantees atomicity within a tick.
-      const currentConcurrency = deps.getConcurrency();
-      deps.setConcurrency(release(currentConcurrency, token));
-    }
+    if (isHitlDag) return startHitlRun(c, deps, dagId, admission.value, input.value);
+    return runSync({ c, deps, registered, input: input.value, admitted: admission.value });
   };
+};
+
+/**
+ * The registered DAG the request targets, when this host serves it.
+ * "no registry yet" and "registry without this DAG" are the SAME answer to the
+ * caller — this DAG is not servable — and differ only in what can be listed
+ * as available. Deriving `available` from the registry (empty when there is
+ * none) keeps one 404 shape instead of two that could drift apart.
+ */
+const servableDag = (
+  c: Context<HostEnv>,
+  registry: Registry | undefined,
+  dagId: DagId,
+  logger: LogPort | undefined,
+): RouteStep<RegisteredDag> => {
+  const registered = registry ? lookupDag(registry, dagId) : undefined;
+  if (!registered) {
+    const available = registry ? Array.from(registry.dags.keys()) : [];
+    const notFound: HostError = { kind: "dag-not-found", dagId, available };
+    return { ok: false, response: hostErrorResponse(c, dagId, notFound, { available }) };
+  }
+  if (registered.status.kind === "disabled") {
+    const disabled: HostError = { kind: "dag-disabled", dagId, reason: registered.status.reason };
+    // 503 → `server-fault`: the reason is withheld from the body, so the
+    // logger is the ONLY channel it can reach an operator through.
+    return { ok: false, response: hostErrorResponse(c, dagId, disabled, undefined, logger) };
+  }
+  return { ok: true, value: registered };
+};
+
+/** The request body, parsed as JSON and validated against the DAG's input schema. */
+const parseRunInput = async (c: Context<HostEnv>, dagId: DagId, registered: RegisteredDag): Promise<RouteStep<unknown>> => {
+  let input: unknown;
+  try {
+    input = await c.req.json();
+  } catch (e: unknown) {
+    const errorMsg = safeErrorMessage(e);
+    const parseErr: HostError = { kind: "body-parse-failed", dagId, message: errorMsg };
+    return { ok: false, response: hostErrorResponse(c, dagId, parseErr, { message: errorMsg }) };
+  }
+  const parseResult = registered.inputSchema.safeParse(input);
+  if (!parseResult.success) {
+    const issues = parseResult.error?.issues ?? [];
+    const validationErr: HostError = { kind: "input-validation-failed", dagId, issues };
+    return { ok: false, response: hostErrorResponse(c, dagId, validationErr, { issues }) };
+  }
+  return { ok: true, value: parseResult.data };
+};
+
+/**
+ * 3. HITL fork (ADR-0060): a DAG declaring a `humanReview` gate cannot run
+ * synchronously — it may park for a human for an unbounded time. Enqueue the
+ * admitted run on the durable run engine and return 202 + runId; the client
+ * polls `GET /runs/:runId`.
+ */
+const startHitlRun = async (
+  c: Context<HostEnv>,
+  deps: RunDagDeps,
+  dagId: DagId,
+  admitted: AdmittedRun,
+  input: unknown,
+): Promise<Response> => {
+  if (!deps.hitl) {
+    return errorResponse(c, 501, "hitl-not-configured",
+      `DAG '${dagId}' declares human review but this host is not configured for HITL`,
+      { dagId },
+    );
+  }
+  const started = await deps.hitl.startRun(admitted, input);
+  if (!started.ok) {
+    return started.error.kind === "run-authority-refused"
+      ? runAuthorityRefusedResponse(c, started.error.refusal, { dagId }, deps.logger)
+      : hostErrorResponse(c, dagId, started.error, undefined, deps.logger);
+  }
+  // 202 Accepted: the run is queued for durable execution; poll GET /runs/:id.
+  return c.json(
+    { ok: true as const, data: { runId: started.value.runId, status: "queued" }, runId: started.value.runId },
+    202,
+  );
+};
+
+/**
+ * Effective circuit config: per-DAG override (if declared) merged over the host
+ * default. Each field the DAG omits falls back to the host-level config.
+ */
+const effectiveCircuitConfig = (registered: RegisteredDag, host: CircuitConfig): CircuitConfig => {
+  const cbOverride = registered.config.circuitBreaker;
+  return {
+    threshold: cbOverride?.failureThreshold ?? host.threshold,
+    windowMs: host.windowMs,
+    cooldownMs: cbOverride?.resetTimeoutMs ?? host.cooldownMs,
+  };
+};
+
+/**
+ * What the route knows of a sync run before it is admitted to execution. The
+ * run's id and DAG id are read from `admitted` alone, the AdmittedRun that
+ * binds them, so no request can pair a run id with the wrong admission.
+ */
+type SyncRequest = {
+  readonly c: Context<HostEnv>;
+  readonly deps: RunDagDeps;
+  readonly registered: RegisteredDag;
+  readonly input: unknown;
+  readonly admitted: AdmittedRun;
+};
+
+/** The sync path: admission to execution, then the one sync bracket. */
+const runSync = async (request: SyncRequest): Promise<Response> => {
+  const { deps, registered } = request;
+  // 4. Acquire per-DAG concurrency token BEFORE consuming the circuit probe.
+  //
+  // INVARIANT: the circuit's half-open probe is a single-use resource. It must
+  // only be spent on a request we are actually going to execute. If we consumed
+  // it before concurrency admission and then rejected with 429, the breaker would
+  // be stranded at half-open{testRequestAllowed:false} with no mark* call to move
+  // it forward — wedged until the next git sync force-reset. So admission first.
+  const now = deps.clock();
+  const circuitConfig = effectiveCircuitConfig(registered, deps.circuitConfig);
+  const slot = admitExecution(request, now, circuitConfig);
+  if (!slot.ok) return slot.response;
+  const { token, permit } = slot.value;
+
+  // 6. Execute DAG inside the one sync bracket. INVARIANT: the outer finally
+  // releases the concurrency token on every path, a rejected body included.
+  try {
+    return await bracketedAnswer({ ...request, permit, circuitConfig });
+  } finally {
+    // INVARIANT: This read-transform-write MUST remain synchronous (no await).
+    // Single-threaded event loop guarantees atomicity within a tick.
+    const currentConcurrency = deps.getConcurrency();
+    deps.setConcurrency(release(currentConcurrency, token));
+  }
+};
+
+/** A run admitted to execution: its concurrency token and the circuit's permit. */
+type ExecutionSlot = { readonly token: AcquireToken; readonly permit: CircuitPermit };
+
+/** Steps 4 and 5: the concurrency token, then the circuit check; a denied circuit gives the token back. */
+const admitExecution = (
+  { c, deps, admitted }: SyncRequest,
+  now: number,
+  circuitConfig: CircuitConfig,
+): RouteStep<ExecutionSlot> => {
+  const { dagId } = admitted;
+  const acquireResult = acquire(deps.getConcurrency(), dagId, now);
+  if (!acquireResult.ok) {
+    // ONE test of the capacity scope: the error kind and the `scope` detail
+    // are two views of the same fact.
+    const atGlobalCapacity = acquireResult.error.kind === "global-at-capacity";
+    const concErr: HostError = atGlobalCapacity
+      ? { kind: "global-concurrency-exceeded" }
+      : { kind: "dag-concurrency-exceeded", dagId };
+    return { ok: false, response: hostErrorResponse(c, dagId, concErr, { scope: atGlobalCapacity ? "global" : "dag" }) };
+  }
+  deps.setConcurrency(acquireResult.value.state);
+  const token = acquireResult.value.token;
+
+  // 5. Check circuit breaker state. If it denies, release the slot we just took
+  // so a rejected request leaves no trace on the concurrency counters.
+  const circuitCheck = checkCircuit(deps.circuit, dagId, now, circuitConfig);
+  if (!circuitCheck.allowed) {
+    deps.setConcurrency(release(deps.getConcurrency(), token));
+    // Its OWN kind, not `dag-disabled`: an open circuit clears after the
+    // breaker's cooldown, and the advertised Retry-After is derived from the
+    // DAG's effective `cooldownMs` rather than a hardcoded constant.
+    // `cooldownMs` is optional on CircuitConfig; `attemptReset` falls back to
+    // DEFAULTS.cooldownMs, so the advertised wait must fall back to the SAME
+    // constant or the header would again diverge from the real reset window.
+    const open = circuitOpen(dagId, circuitConfig.cooldownMs ?? DEFAULTS.cooldownMs);
+    // Also 503 → `server-fault`. `circuit-breaker.ts` is a pure domain
+    // module with no logging of its own, so without this an open breaker
+    // is invisible end-to-end: withheld from the body AND never logged.
+    return { ok: false, response: hostErrorResponse(c, dagId, open, undefined, deps.logger) };
+  }
+  return { ok: true, value: { token, permit: circuitCheck.permit } };
+};
+
+/**
+ * How a sync run resolves the circuit's half-open probe. A host malfunction is
+ * a `failure`; a settled "no" (a refusal below 500, a policy refusal, a usage
+ * limit) is a `success`. The probe is always resolved, so it never wedges.
+ */
+type CircuitVerdict = "success" | "failure";
+
+/** A sync run's answer: the response, and the verdict the probe is resolved with. */
+type SyncAnswer = { readonly response: Response; readonly verdict: CircuitVerdict };
+
+/** An establishment refusal at a server status is a host malfunction; a settled refusal is not. */
+const refusalVerdict = (refusal: RunAuthorityRefusal): CircuitVerdict => (isServerStatusRefusal(refusal) ? "failure" : "success");
+
+/** Marks the circuit probe by a verdict: the route's only markSuccess / markFailure. */
+const resolveProbe = ({ deps, permit, circuitConfig }: SyncRun, verdict: CircuitVerdict): void => {
+  if (verdict === "failure") markFailure(permit, deps.clock(), circuitConfig);
+  else markSuccess(permit, deps.clock());
+};
+
+/**
+ * A bracket that throws (its establishment, its minting handle's construction,
+ * its custody release, or a rejected body it rethrows) has no answer to carry a
+ * verdict: the probe is resolved as a failure, once, and the throw propagates
+ * unchanged to the error handler. So a thrown bracket never wedges half-open.
+ */
+const failingProbeOnThrow = async <T>(run: SyncRun, bracket: () => Promise<T>): Promise<T> => {
+  try {
+    return await bracket();
+  } catch (thrown: unknown) {
+    resolveProbe(run, "failure");
+    throw thrown;
+  }
+};
+
+/**
+ * The run inside the one sync bracket, its probe resolved by the answer's
+ * verdict. An establishment refusal means the body never ran: the refusal
+ * answers, its verdict decided by its status. A thrown bracket resolves it as
+ * a failure before the throw propagates.
+ */
+const bracketedAnswer = async (run: SyncRun): Promise<Response> => {
+  const { c, deps, registered, admitted } = run;
+  const timeoutMs = registered.config.timeout;
+  const bracketed = await failingProbeOnThrow(run, () =>
+    deps.runAuthority.withEstablishedAuthority(admitted, durationOfMs(timeoutMs), (authorized, deadlineMs) =>
+      runUnderAuthority(run, authorized, deadlineMs),
+    ),
+  );
+  if (bracketed.ok) {
+    resolveProbe(run, bracketed.value.verdict);
+    return bracketed.value.response;
+  }
+  resolveProbe(run, refusalVerdict(bracketed.error));
+  return runAuthorityRefusedResponse(c, bracketed.error, { dagId: admitted.dagId }, deps.logger);
+};
+
+/** Everything one sync run's body reads beyond the bracket's run and deadline. */
+type SyncRun = SyncRequest & {
+  readonly permit: CircuitPermit;
+  readonly circuitConfig: CircuitConfig;
+};
+
+type BodyAnswer = { readonly ending: SyncRunEnding; readonly value: SyncAnswer };
+
+/** The abort reason the route's own timeout cancels a pipeline with: tells it apart from a caller cancel. */
+const HOST_TIMEOUT = Symbol("host-timeout");
+
+/** What a run's pipeline settles with: the context it built and the DAG's result. */
+type PipelineSettlement = { readonly built: NodeContextForDag; readonly result: Result<unknown, FrameworkError> };
+
+/** FR-028: the route's 408, a circuit failure. */
+const timeoutAnswer = (run: SyncRun): BodyAnswer => {
+  const { c, registered, admitted: { dagId, runId } } = run;
+  const timeoutMs = registered.config.timeout;
+  const timeoutErr: HostError = { kind: "timeout", dagId, runId, timeoutMs };
+  return {
+    ending: ABORTED,
+    value: {
+      response: errorResponse(c, 408, timeoutErr.kind, formatHostError(timeoutErr), { dagId, runId, details: { timeoutMs } }),
+      verdict: "failure",
+    },
+  };
+};
+
+/** The diagnostics a pipeline that settles after the route answered 408 leaves: logged, never answered. */
+const lateSettlementDiagnostics = (run: SyncRun): DeadlineDiagnostics<PipelineSettlement> => {
+  const { deps, admitted: { dagId, runId } } = run;
+  return {
+    onLateFulfillment: ({ result }) =>
+      result.ok
+        ? logWithoutThrowing(deps.logger, "warn", "host: DAG execution completed after request deadline", {
+            dagId,
+            runId,
+            consequence: "effects completed after HTTP 408; client retry may duplicate work",
+          })
+        : logWithoutThrowing(deps.logger, "error", "host: DAG execution failed after request deadline", {
+            dagId,
+            runId,
+            error: formatFrameworkError(result.error),
+          }),
+    onLateRejection: (error) =>
+      logWithoutThrowing(deps.logger, "error", "host: DAG pipeline rejected after request deadline", { dagId, runId, error: safeErrorMessage(error) }),
+    onTimeoutCancellationFailure: (error) =>
+      logWithoutThrowing(deps.logger, "error", "host: request timeout cancellation failed", { dagId, runId, error: safeErrorMessage(error) }),
+  };
+};
+
+/**
+ * An authority-unavailable failure's structured answer (FR-017, AS-034): the
+ * scope, the agent client and the typed cause, so a caller reads
+ * `reauthorization-required{reason}` without parsing the message. The cause
+ * names only grants, keys, capabilities and closed reasons (INV-3), so no
+ * credential material rides along. A `fan-child-failed` answers its primary
+ * child's details, recursively through nested fans, exactly as
+ * `classifyFrameworkError` takes its status from that primary, so a 401 always
+ * carries the cause that decided it. Every other framework error has none.
+ */
+const failureDetailsOf = (error: FrameworkError): Pick<AuthorityUnavailableError, "scope" | "agentClientId" | "cause"> | undefined => {
+  if (error.kind === "fan-child-failed") return failureDetailsOf(error.primary.error);
+  return error.kind === "authority-unavailable" ? { scope: error.scope, agentClientId: error.agentClientId, cause: error.cause } : undefined;
+};
+
+/**
+ * Map the DAG's Result to the HTTP answer (review I4). A settled authorization
+ * "no" (policy-refusal / downstream-denied → 403) and a per-run usage limit
+ * (llm-budget-exceeded → 429) are NOT host malfunctions: they map to
+ * client-facing statuses and are a circuit `success`. Genuine execution
+ * failures (500) and transient infra-unreachable (503) are a `failure`.
+ */
+const resultAnswer = (run: SyncRun, { built, result }: PipelineSettlement, durationMs: number): BodyAnswer => {
+  const { c, admitted } = run;
+  const runId = built.ctx.runId;
+  const ending = endingOf(result);
+  if (result.ok) {
+    return { ending, value: { response: successResponse(c, result.value, { runId, durationMs }), verdict: "success" } };
+  }
+  const cls = classifyFrameworkError(result.error);
+  return {
+    ending,
+    value: {
+      response: errorResponse(c, cls.status, result.error.kind, formatFrameworkError(result.error), {
+        details: failureDetailsOf(result.error),
+        dagId: admitted.dagId,
+        runId,
+        ...(cls.retryAfterSeconds !== undefined ? { headers: { "Retry-After": String(cls.retryAfterSeconds) } } : {}),
+      }),
+      verdict: cls.countsAsCircuitFailure ? "failure" : "success",
+    },
+  };
+};
+
+/**
+ * The sync bracket's body: build the context under the bracket's authority,
+ * execute under its AuthorizedRun, and race the pipeline against the run's
+ * deadline (IN-3: the timer runs to `deadlineMs`, read through the route's one
+ * clock conversion, never from request arrival). Answers the response with the
+ * ending the bracket releases by; a pipeline that throws before the route's own
+ * timeout (an AbortError included) rejects the body, and the bracket releases
+ * and rethrows, so `failingProbeOnThrow` resolves the probe as a failure.
+ */
+const runUnderAuthority = async (run: SyncRun, authorized: AuthorizedRun, deadlineMs: EpochMs): Promise<BodyAnswer> => {
+  const { deps, registered, input, admitted } = run;
+  const controller = new AbortController();
+  const startTime = deps.clock();
+  const remaining = remainingUntil(deadlineMs, epochMsOf(startTime));
+  if (remaining === 0) return timeoutAnswer(run);
+
+  try {
+    const pipeline = (async (): Promise<PipelineSettlement> => {
+      const built = await deps.createContext(registered, admitted.runId, controller.signal, authorized.authority);
+      const result = await deps.executeDag(registered.dag, input, built.ctx, authorized, built.meterMintedLlm);
+      return { built, result };
+    })();
+    const completion = await settleBeforeDeadline(pipeline, remaining, () => controller.abort(HOST_TIMEOUT), lateSettlementDiagnostics(run));
+    if (completion.kind === "timed-out") return timeoutAnswer(run);
+
+    // A cooperative runtime usually settles cancellation as Result.err,
+    // rather than throwing AbortError. The host-owned sentinel distinguishes
+    // this timeout from caller cancellation and preserves FR-028's HTTP 408.
+    const { result } = completion.value;
+    if (!result.ok && result.error.kind === "aborted" && controller.signal.reason === HOST_TIMEOUT) return timeoutAnswer(run);
+    return resultAnswer(run, completion.value, deps.clock() - startTime);
+  } catch (e: unknown) {
+    // A rejection reaching here preceded the route's timeout: once the timer
+    // fires, settleBeforeDeadline has answered timed-out and every later
+    // rejection is a late-settlement diagnostic. Wrap it for the error handler.
+    throw new Error(`Unhandled error executing DAG '${admitted.dagId}'`, { cause: e });
+  }
 };

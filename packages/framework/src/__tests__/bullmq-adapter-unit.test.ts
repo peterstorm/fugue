@@ -5,7 +5,20 @@
  */
 
 import { describe, test, expect, mock } from "bun:test";
+import type { Job } from "bullmq";
+import type Redis from "ioredis";
 import { adaptBullMQJob } from "../queue-bullmq/job.js";
+import { GENESIS_TRANSITIONS } from "../state-machine/transition-ordinal.js";
+import { T } from "./_transition-helpers.js";
+
+/** Adapt a mocked BullMQ job carrying arbitrary (possibly corrupt) wire data. */
+const adaptMock = (data: unknown, opts?: Parameters<typeof adaptBullMQJob>[3]) =>
+  adaptBullMQJob(
+    createMockJob(data) as unknown as Job<{ state: unknown; context: unknown }>,
+    createMockRedis() as unknown as Redis,
+    "q",
+    opts,
+  );
 
 // ---------------------------------------------------------------------------
 // Mock BullMQ Job
@@ -45,12 +58,13 @@ describe("adaptBullMQJob — unit tests (mocked BullMQ)", () => {
     const mockRedis = createMockRedis();
     const job = adaptBullMQJob(mockJob as any, mockRedis as any, "test-queue");
 
-    await job.updateData({ state: "running", context: { foo: "bar" } });
+    await job.updateData({ state: "running", context: { foo: "bar" }, transitions: T(7) });
 
     expect(mockJob.updateData).toHaveBeenCalledTimes(1);
     const callArg = (mockJob.updateData as any).mock.calls[0][0];
     expect(callArg.state).toBe("running");
     expect(callArg.context.foo).toBe("bar");
+    expect(callArg.transitions).toBe(7);
   });
 
   test("updateData wraps BullMQ errors with context", async () => {
@@ -59,7 +73,7 @@ describe("adaptBullMQJob — unit tests (mocked BullMQ)", () => {
     const mockRedis = createMockRedis();
     const job = adaptBullMQJob(mockJob as any, mockRedis as any, "test-queue");
 
-    await expect(job.updateData({ state: "x", context: {} })).rejects.toThrow(
+    await expect(job.updateData({ state: "x", context: {}, transitions: GENESIS_TRANSITIONS })).rejects.toThrow(
       /updateData failed.*Redis timeout/,
     );
   });
@@ -128,5 +142,27 @@ describe("adaptBullMQJob — unit tests (mocked BullMQ)", () => {
 
     expect(job.data.state).toEqual({ kind: "pending" });
     expect(job.data.context).toEqual({ outputs: {} });
+  });
+
+  test("data restores the persisted transition ordinal", () => {
+    expect<number>(adaptMock({ state: "s", context: {}, transitions: 12 }).data.transitions).toBe(12);
+  });
+
+  test("data reads a job without a transition ordinal (fresh enqueue or legacy checkpoint) as genesis", () => {
+    expect(adaptMock({ state: "s", context: {} }).data.transitions).toBe(GENESIS_TRANSITIONS);
+  });
+
+  test("data refuses a present but invalid transition ordinal, with or without a validator", () => {
+    const validateData = (raw: unknown) => ({ ok: true as const, value: raw as { state: unknown; context: unknown } });
+    const invalid: readonly unknown[] = [-1, 1.5, "3", Number.NaN, null, undefined, Number.MAX_SAFE_INTEGER + 1];
+    for (const transitions of invalid) {
+      const data = { state: "s", context: {}, transitions };
+      expect(() => adaptMock(data).data, `accepted ${String(transitions)}`).toThrow(
+        "transitions must be a non-negative safe integer",
+      );
+      expect(() => adaptMock(data, { validateData }).data, `accepted ${String(transitions)}`).toThrow(
+        "corrupt job data",
+      );
+    }
   });
 });

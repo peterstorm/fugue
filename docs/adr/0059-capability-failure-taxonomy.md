@@ -2,7 +2,14 @@
 
 ## Status
 
-Accepted
+Accepted. Amended by [ADR 0101 — extend the capability failure taxonomy with `authority-unavailable`](0101-extend-the-capability-failure-taxonomy-with-authority-unavailable.md) (2026-12-02).
+
+> **Successor pointer.** The decision below is the historical record. Its wording is unchanged, with two edits only: identifiers which no longer exist in the code (deleted files and functions) lost their code formatting, so they no longer read as live references, and the 2026-06-12 amendment's hop mapping writes every historical hop name as a quoted value literal, as the hop field held it. ADR 0101 amends it:
+>
+> - **A fifth kind.** `authority-unavailable{scope, agentClientId, cause}` is non-retriable. Its causes are `federation-grant-missing`, `authority-unconfigured`, `federation-rejected`, `reauthorization-required`, `capability-not-admitted` and `authority-changed`.
+> - **Entra token-endpoint refusals are no longer `downstream-denied`.** `classifyTokenEndpointError` in `packages/host/src/domain/token-endpoint-error.ts` reads every realm and Entra token-endpoint error. A federation code (AADSTS 700211, 700212, 700213, 70021) is `federation-rejected`, missing consent is `authority-unconfigured`, and a refused delegated grant is `reauthorization-required`. `downstream-denied` remains the resource's own refusal.
+> - **A dark identity leg is no longer the retriable `infra-unreachable`.** It is `authority-unavailable{authority-unconfigured}`, with zero egress. A 429 or 5xx, a timeout or a network failure is still `infra-unreachable`, and the host never retries internally.
+> - **The realm's own refusal of a grant** (`invalid_scope` on the assertion mint) is `authority-unavailable{federation-grant-missing}`. The gate's refusal of an unassigned scope before any egress is still `policy-refusal`.
 
 ## Context
 
@@ -136,19 +143,19 @@ mapper. The invariant is: **transport rejection or an unhandled status →
 429/503 throttling → `infra-unreachable` (named as a throttle).**
 
 - **`packages/host/src/domain/capability-gate.ts`** owns the ordering decision.
-  The pure `decideGate` runs first for every declared capability: an unassigned
+  The pure decideGate runs first for every declared capability: an unassigned
   scope is refused (surfaced as `policy-refusal`) with **zero egress and
   without reading any cache** (SC-006 / FR-303). Only a gated (assigned)
   scope proceeds to the app-only cache check, the SA mint (first egress), and
   the WIF exchange (second egress).
-  **`packages/host/src/adapters/keycloak-broker.ts`** is the shell around that
+  **packages/host/src/adapters/keycloak-broker.ts** is the shell around that
   decision: it audits a refusal and performs the egress for a gated scope;
   mint/exchange failures are surfaced verbatim on the `Result` channel and
   audited as `mint-failed:<kind>`. *(Wording amended when the gate was
-  extracted from the broker's `mintFor` into the pure `decideGate`; the
+  extracted from the broker's `mintFor` into the pure decideGate; the
   decision itself — gate first, fail closed, zero egress — is unchanged.)*
 
-- **`packages/host/src/adapters/entra-wif.ts`** maps the WIF token response:
+- **packages/host/src/adapters/entra-wif.ts** maps the WIF token response:
   `400`/`401`/`403` → `downstream-denied` (FIC mismatch / WIF rejection /
   resource denial collapsed, FR-502); `429`/`503` → `infra-unreachable` (named
   as a throttle); any other status (other 5xx, surprising) and any transport-level
@@ -236,8 +243,9 @@ preserved in the type, not the message).
 (`"client-credentials" | "token-exchange" | "entra-wif" | "graph"`) to role
 categories (`"mint" | "exchange" | "federation" | "downstream"`), with a new
 free-form `hop: string` field carrying the host-specific hop name for
-diagnostics. The mapping is: `client-credentials` → `mint`, `token-exchange` →
-`exchange`, `entra-wif` → `federation`, `graph` → `downstream`. This reconciles
+diagnostics. The mapping, from the historical hop-name values to role
+categories, is: `"client-credentials"` → `"mint"`, `"token-exchange"` →
+`"exchange"`, `"entra-wif"` → `"federation"`, `"graph"` → `"downstream"`. This reconciles
 this ADR with ADR-0054's provider-agnostic boundary (FR-204 — no vendor
 literal crosses into the framework): the framework union carries only role
 categories, and vendor hop names travel in the free-form `hop` field.

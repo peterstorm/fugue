@@ -6,8 +6,9 @@
  * 2. fugue-platform OIDC JWT — entered only for a token that is NOT `fug_`-shaped
  *    AND is JWT-shaped, with a verifier configured. Signature verified via the
  *    INJECTED JWKS verifier, then pure claim validation (iss=realm,
- *    aud=fugue-host, exp>now). On success the identity is
- *    `{ kind: "user", sub, azp, canRunDag }` (FR-306/307) — `canRunDag`
+ *    aud=fugue-host, exp>now, a GUID `entra_oid`/`entra_tid`). On success the
+ *    identity is `{ kind: "user", sub, azp, entra, canRunDag }` (FR-306/307,
+ *    built by `realmUserIdentityOf`) — `canRunDag`
  *    carries the wiring site's REQUIRED `authorizeUserRun` policy
  *    (`RealmJwtDeps`), the inbound run-gate decision for this user. FAIL
  *    CLOSED — never falls through to the team path on failure.
@@ -34,12 +35,14 @@
  */
 
 import type { Context, Next } from "hono";
-import type { AuthIdentity, AuthenticatedUser, SignatureVerifiedClaims, Team, VerifyRealmJwt, JwtVerifyError } from "../../domain/auth.js";
-import { hashToken, isTeamTokenShape, markSubjectToken } from "../../domain/auth.js";
+import type { AuthIdentity, SignatureVerifiedClaims, JwtVerifyError } from "../../domain/auth.js";
+import { hashToken, isTeamTokenShape } from "../../domain/auth.js";
 import type { TokenGrant } from "../../domain/auth.js";
-import { validateRealmJwtClaims, describeAuthError } from "../../domain/jwt-validation.js";
-import type { TokenStorePort } from "../../ports.js";
-import { ok, err } from "@fuguejs/framework";
+import { realmUserIdentityOf, describeAuthError, unauthorizedMessageOf } from "../../domain/jwt-validation.js";
+import type { AuthError, RealmJwtDeps } from "../../domain/jwt-validation.js";
+import type { LogPort, TokenStorePort } from "../../ports.js";
+import { match } from "ts-pattern";
+import { ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import { errorResponse } from "../response.js";
 
@@ -74,36 +77,10 @@ export const constantTimeEqual = (a: string, b: string): boolean => {
 // Middleware deps
 // ---------------------------------------------------------------------------
 
-/**
- * Everything the JWT inbound path needs, grouped as ONE optional unit so a
- * verifier-without-policy (or policy-without-verifier) is UNREPRESENTABLE —
- * the same pairing move as the framework's `MintingAuthority`. The previous
- * shape (three independent optionals) admitted a half-wired state that had to
- * be caught at request time with a 503; grouping deletes that branch.
- */
-export interface RealmJwtDeps {
-  /**
-   * Realm JWT signature verifier (INJECTED — JWKS-backed in production, fake in
-   * tests). The ONLY producer of `SignatureVerifiedClaims`.
-   */
-  readonly verify: VerifyRealmJwt;
-  /** The fugue-platform realm issuer the JWT must declare (FR-306). */
-  readonly expectedIss: string;
-  /** The audience this host must appear in — `fugue-host` (FR-306). */
-  readonly expectedAud: string;
-  /**
-   * AUTHORIZATION policy for user-initiated runs: may `user` run/see DAGs
-   * owned by `dagTeam`? REQUIRED, not optional — wiring a verifier without
-   * deciding this policy would silently activate a latent any-user-runs-any-DAG
-   * grant (consuming the team's concurrency permits, LLM budget, and circuit
-   * headroom; the broker's scope gate only protects downstream Graph/Dynamics
-   * hops, not DAG execution). Making it a required member of the SAME group as
-   * the verifier forces the decision at the wiring site, in types. The
-   * middleware captures it onto the `user` identity's `canRunDag`, which
-   * `canAccessDag` delegates to.
-   */
-  readonly authorizeUserRun: (user: AuthenticatedUser, dagTeam: Team) => boolean;
-}
+// The JWT path's dep group is a DOMAIN type, owned beside the pure
+// `realmUserIdentityOf` it feeds (`domain/jwt-validation.ts`); re-exported here
+// because every wiring site that builds the middleware's deps names it.
+export type { RealmJwtDeps } from "../../domain/jwt-validation.js";
 
 export interface AuthMiddlewareDeps {
   /** The admin token from ADMIN_TOKEN env var */
@@ -178,8 +155,8 @@ const authServiceUnavailable = (c: Context): Response =>
  * presented-but-invalid token owes the `invalid_token` error code so a client
  * knows to re-authenticate rather than merely add credentials.
  */
-const invalidBearerToken = (c: Context): Response =>
-  errorResponse(c, 401, "unauthorized", "Invalid bearer token", {
+const invalidBearerToken = (c: Context, message = "Invalid bearer token"): Response =>
+  errorResponse(c, 401, "unauthorized", message, {
     headers: { "WWW-Authenticate": "Bearer error=\"invalid_token\"" },
   });
 
@@ -203,47 +180,83 @@ const parseBearerToken = (c: Context): Result<string, Response> => {
   return ok(token);
 };
 
-/** Verify the token signature via the injected verifier; infra failure → 503, bad token → 401. */
-const verifyJwtSignature = async (
-  c: Context,
-  deps: AuthMiddlewareDeps,
+// ---------------------------------------------------------------------------
+// The realm-JWT path — THE one token → identity owner for both listeners
+// ---------------------------------------------------------------------------
+
+/**
+ * Why a realm JWT did not authenticate. `unavailable` is the verifier's
+ * infrastructure (it threw, or answered its JWKS/network outage): not the
+ * caller's fault, never a 401. `rejected` is the token itself: a bad signature
+ * or an unparsable token, or claims that fail validation (wrong iss/aud,
+ * expired, malformed, no Entra principal).
+ */
+export type RealmJwtAuthFailure =
+  | { readonly kind: "unavailable"; readonly source: "verifier-threw" | "verifier-unavailable"; readonly reason: string }
+  | { readonly kind: "rejected"; readonly error: RealmJwtRejection };
+
+export type RealmJwtRejection =
+  | { readonly stage: "signature"; readonly reason: string }
+  | { readonly stage: "claims"; readonly error: AuthError };
+
+/**
+ * Authenticate a JWT-shaped bearer on the realm path (FR-306): the injected
+ * verifier checks its signature, then `realmUserIdentityOf` validates its
+ * claims against the clock (`now`, UNIX seconds; the wall clock when absent)
+ * read after the signature verified. FAIL CLOSED: every failure is a typed
+ * Err, never a fall-through. The Hono middleware and the supervisor listener
+ * (authenticate-identity.ts) each map the Err to their own response.
+ */
+export const authenticateRealmJwt = async (
   realmJwt: RealmJwtDeps,
   token: string,
-): Promise<Result<SignatureVerifiedClaims, Response>> => {
+  now: (() => number) | undefined,
+): Promise<Result<AuthIdentity, RealmJwtAuthFailure>> => {
   let verified: Result<SignatureVerifiedClaims, JwtVerifyError>;
   try {
     verified = await realmJwt.verify(token);
   } catch (e) {
-    deps.logger?.error("[auth-middleware] JWT verifier threw unexpectedly", {
-      error: e instanceof Error ? e.message : String(e),
-    });
-    // Verifier infrastructure (JWKS fetch, key rotation) failure → 503.
-    return err(authServiceUnavailable(c));
+    return err({ kind: "unavailable", source: "verifier-threw", reason: safeErrorMessage(e) });
   }
-
-  if (verified.ok) return verified;
-
-  if (verified.error.kind === "unavailable") {
-    // JWKS/network failure — infra, not the client's fault → 503. The
-    // reason is logged server-side (it never reaches the client): without
-    // it, a JWKS outage is a 503 storm with zero diagnostics.
-    deps.logger?.error("[auth-middleware] JWT signature verification unavailable", {
-      reason: verified.error.reason,
-    });
-    return err(authServiceUnavailable(c));
+  if (!verified.ok) {
+    return err(
+      verified.error.kind === "unavailable"
+        ? { kind: "unavailable", source: "verifier-unavailable", reason: verified.error.reason }
+        : { kind: "rejected", error: { stage: "signature", reason: verified.error.reason } },
+    );
   }
-  // Bad signature / unparsable token → 401 (never leak the reason to the
-  // client; log it server-side, mirroring the claim-validation path).
-  deps.logger?.warn("[auth-middleware] JWT signature verification rejected token", {
-    reason: verified.error.reason,
-  });
-  return err(invalidBearerToken(c));
+  // `exp` is UNIX seconds (OIDC). Injected `now` is expected to already be
+  // in seconds (pure/testable); the default wall clock is ms → convert.
+  const nowSeconds = now ? now() : Math.floor(Date.now() / 1000);
+  // Attribution only: the verified bearer is not retained for any run (FR-004).
+  const identity = realmUserIdentityOf(verified.value, realmJwt, nowSeconds);
+  return identity.ok ? identity : err({ kind: "rejected", error: { stage: "claims", error: identity.error } });
 };
+
+/**
+ * Log a realm-JWT failure server-side under `origin` (the listener's log
+ * prefix). The reason never reaches the client, so without this log a JWKS
+ * outage is a 503 storm, and a rejection a 401, with zero diagnostics.
+ */
+export const logRealmJwtFailure = (logger: LogPort | undefined, origin: string, failure: RealmJwtAuthFailure): void =>
+  match(failure)
+    .with({ kind: "unavailable", source: "verifier-threw" }, ({ reason }) =>
+      logger?.error(`[${origin}] JWT verifier threw unexpectedly`, { error: reason }))
+    .with({ kind: "unavailable", source: "verifier-unavailable" }, ({ reason }) =>
+      logger?.error(`[${origin}] JWT signature verification unavailable`, { reason }))
+    .with({ kind: "rejected", error: { stage: "signature" } }, ({ error }) =>
+      logger?.warn(`[${origin}] JWT signature verification rejected token`, { reason: error.reason }))
+    .with({ kind: "rejected", error: { stage: "claims" } }, ({ error }) =>
+      logger?.warn(`[${origin}] JWT claim validation failed`, { reason: describeAuthError(error.error) }))
+    .exhaustive();
 
 /**
  * Path 2: fugue-platform OIDC JWT — first-class inbound mode (FR-306).
  * FAIL CLOSED: a JWT-shaped token that reaches here must be fully verified and
- * validated; it never falls through to the team path on failure.
+ * validated; it never falls through to the team path on failure. Verifier
+ * infrastructure failure → 503; a rejected signature → the invalid-token 401;
+ * failed claims → the invalid-token 401 with `unauthorizedMessageOf` (generic,
+ * except the missing principal's claim names).
  */
 const resolveJwtIdentity = async (
   c: Context,
@@ -251,45 +264,17 @@ const resolveJwtIdentity = async (
   realmJwt: RealmJwtDeps,
   token: string,
 ): Promise<Result<AuthIdentity, Response>> => {
-  const verified = await verifyJwtSignature(c, deps, realmJwt, token);
-  if (!verified.ok) return verified;
-
-  // `exp` is UNIX seconds (OIDC). Injected `now` is expected to already be
-  // in seconds (pure/testable); the default wall clock is ms → convert.
-  const nowSeconds = deps.now ? deps.now() : Math.floor(Date.now() / 1000);
-  const claimsResult = validateRealmJwtClaims(verified.value, {
-    expectedIss: realmJwt.expectedIss,
-    expectedAud: realmJwt.expectedAud,
-    now: nowSeconds,
-  });
-
-  if (!claimsResult.ok) {
-    // wrong-iss / wrong-aud / expired / malformed → 401. Reason logged
-    // server-side only; the client gets a generic message.
-    deps.logger?.warn("[auth-middleware] JWT claim validation failed", {
-      reason: describeAuthError(claimsResult.error),
-    });
-    return err(invalidBearerToken(c));
-  }
-
-  // Capture the wiring-site authorization policy onto the identity: the
-  // branded `AuthenticatedUser` is closed over, so the policy always judges
-  // the principal this very token authenticated.
-  const user = claimsResult.value;
-  // Brand THIS exact compact JWT as the `subject_token` proof (FR-030): the
-  // signature of `token` was cryptographically verified above by the injected
-  // verifier. This is the SOLE producer site for `SubjectToken`. The raw token
-  // is carried host-side on the identity ONLY — it never crosses
-  // `InvocationOrigin` (FR-032) and is never put on a handle (NFR-011); the
-  // broker resolves it for the user exchange via the run-context side-channel.
-  const subjectToken = markSubjectToken(token);
-  return ok({
-    kind: "user",
-    sub: user.sub,
-    azp: user.azp,
-    canRunDag: (dagTeam: Team) => realmJwt.authorizeUserRun(user, dagTeam),
-    subjectToken,
-  } satisfies AuthIdentity);
+  const authenticated = await authenticateRealmJwt(realmJwt, token, deps.now);
+  if (authenticated.ok) return authenticated;
+  const failure = authenticated.error;
+  logRealmJwtFailure(deps.logger, "auth-middleware", failure);
+  return err(
+    match(failure)
+      .with({ kind: "unavailable" }, () => authServiceUnavailable(c))
+      .with({ kind: "rejected", error: { stage: "signature" } }, () => invalidBearerToken(c))
+      .with({ kind: "rejected", error: { stage: "claims" } }, ({ error }) => invalidBearerToken(c, unauthorizedMessageOf(error.error)))
+      .exhaustive(),
+  );
 };
 
 /** Path 3: Team token — hash and look up in store. */

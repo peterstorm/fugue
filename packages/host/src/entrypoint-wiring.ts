@@ -9,6 +9,7 @@ import { match } from "ts-pattern";
 import type { HostConfig } from "./domain/config.js";
 import type { HostError } from "./domain/host-error.js";
 import type { LogPort } from "./ports.js";
+import type { ProcessSignalPort } from "./lifecycle/signals.js";
 
 export interface JsonLogSink {
   readonly info: (line: string) => void;
@@ -109,6 +110,17 @@ export const createJsonConsoleLogger = (
   warn: (message, data) => sink.warn(renderLogLine("warn", message, data, now)),
   error: (message, data) => sink.error(renderLogLine("error", message, data, now)),
 });
+
+/**
+ * The real process as a `ProcessSignalPort`: process-wide listeners and
+ * `process.exit`. Only a binary entrypoint hands it to `registerSignalHandlers`;
+ * library code and tests never touch the real process.
+ */
+export const realProcessSignalPort: ProcessSignalPort = {
+  on: (event, listener) => { process.on(event, listener); },
+  off: (event, listener) => { process.off(event, listener); },
+  exit: (code) => process.exit(code),
+};
 
 export type HostLlmPlan =
   | { readonly provider: "anthropic"; readonly apiKey: string }

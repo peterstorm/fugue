@@ -11,6 +11,7 @@ const phases = [
   "run lint",
   "run typecheck",
   "run check:docs",
+  "run check:identity-docs",
   "run test:scripts",
   "run test",
 ] as const;

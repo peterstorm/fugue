@@ -8,18 +8,131 @@
  */
 
 import { describe, it, expect } from "bun:test";
+import * as fc from "fast-check";
 import { match } from "ts-pattern";
+import type { CapabilityRegistry } from "@fuguejs/framework";
 import {
   parseScope,
   scopeName,
-  audienceForScope,
   handleKindForScope,
+  handleScopeOf,
+  servingScopeOf,
+  type CatalogHandles,
   type DownstreamScope,
   type HandleKind,
   type MailSendHandle,
   type SitesReadHandle,
   type DynamicsReadHandle,
 } from "../capability-scope.js";
+import { CAPABILITY_CATALOG, type CatalogScope } from "../capability-catalog.js";
+import type { CapabilityResource } from "../run-authority-contract.js";
+import { catalogScope, gatedCapability, parsedCatalog } from "./fixtures.js";
+
+const CATALOG_KEYS = Object.keys(CAPABILITY_CATALOG) as readonly CatalogScope[];
+
+describe("parseScope — derived from the code catalog's keys", () => {
+  it("recognises exactly the code catalog's keys", () => {
+    fc.assert(
+      fc.property(fc.oneof(fc.constantFrom(...CATALOG_KEYS), fc.string()), (name) => {
+        expect(parseScope(name) !== undefined).toBe(Object.hasOwn(CAPABILITY_CATALOG, name));
+      }),
+    );
+  });
+
+  it("every catalog key round-trips through scopeName", () => {
+    for (const name of CATALOG_KEYS) {
+      const scope = parseScope(name);
+      expect(scope !== undefined && scopeName(scope)).toBe(name);
+    }
+  });
+
+  it.each(["__proto__", "constructor", "toString", "hasOwnProperty", "msgraph:__proto__", "msgraph:constructor"])(
+    "reads the inherited-property name %p as absence, never as a catalog key",
+    (name) => {
+      expect(parseScope(name)).toBeUndefined();
+    },
+  );
+});
+
+/** Names the catalogs below draw from: the code keys, a new msgraph key and a catalog-introduced namespace. */
+const NAME_POOL = [...CATALOG_KEYS, "msgraph:calendar.read", "mycorp:widget"] as const;
+
+/** Whether the code catalog has a handle for `name` that calls `resource`, written out independently of the module. */
+const servedAt = (name: string, resource: CapabilityResource): boolean =>
+  Object.hasOwn(CAPABILITY_CATALOG, name) && CAPABILITY_CATALOG[name as CatalogScope].resource === resource;
+
+const DYN_HOST = "org.crm4.dynamics.com";
+
+describe("servingScopeOf — the narrowed handle a gated capability is served by", () => {
+  it("is the parsed scope exactly when the name is a code-catalog key whose handle calls the admitted resource", () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom(...NAME_POOL),
+        fc.constantFrom<CapabilityResource>("graph", "dynamics"),
+        fc.constantFrom(DYN_HOST, "graph.microsoft.com"),
+        (name, resource, host) => {
+          expect(servingScopeOf(gatedCapability(name, resource, host))).toEqual(servedAt(name, resource) ? parseScope(name) : undefined);
+        },
+      ),
+    );
+  });
+
+  it("serves every code-catalog capability gated as the code catalog states it", () => {
+    for (const name of CATALOG_KEYS) {
+      expect(servingScopeOf(gatedCapability(name, CAPABILITY_CATALOG[name].resource, DYN_HOST))).toEqual(parseScope(name));
+    }
+  });
+
+  it.each([
+    ["msgraph:mail.send", "dynamics"],
+    ["msgraph:sites.read", "dynamics"],
+    ["dynamics:read", "graph"],
+  ] as const)("does not serve %p admitted against the %p resource: the token's audience is not the one its handle calls", (name, resource) => {
+    expect(servingScopeOf(gatedCapability(name, resource, DYN_HOST))).toBeUndefined();
+  });
+
+  it("does not serve msgraph:mail.send admitted against dynamics even when the org host spells Graph's audience", () => {
+    const gated = gatedCapability("msgraph:mail.send", "dynamics", "graph.microsoft.com");
+    expect<string>(gated.audience).toBe("https://graph.microsoft.com");
+    expect(servingScopeOf(gated)).toBeUndefined();
+  });
+
+  it("does not serve a gated key outside the code catalog (msgraph:calendar.read): no handle exists for it", () => {
+    expect(servingScopeOf(gatedCapability("msgraph:calendar.read", "graph", DYN_HOST))).toBeUndefined();
+  });
+});
+
+describe("handleScopeOf — the narrowed handle a catalog scope can be served by", () => {
+  it("is the parsed scope exactly when the name is a code-catalog key whose handle calls the scope's resource", () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom(...NAME_POOL),
+        fc.constantFrom<CapabilityResource>("graph", "dynamics"),
+        (name, resource) => {
+          expect(handleScopeOf(catalogScope(name, "app", resource))).toEqual(servedAt(name, resource) ? parseScope(name) : undefined);
+        },
+      ),
+    );
+  });
+
+  it("serves every code-catalog scope as the code catalog states it", () => {
+    const catalog = parsedCatalog(CAPABILITY_CATALOG);
+    expect([...catalog.keys()]).toEqual([...CATALOG_KEYS]);
+    for (const [name, scope] of catalog) expect(handleScopeOf(scope)).toEqual(parseScope(name));
+  });
+
+  it.each([
+    ["msgraph:mail.send", "dynamics"],
+    ["msgraph:sites.read", "dynamics"],
+    ["dynamics:read", "graph"],
+  ] as const)("does not serve %p stated against the %p resource: its handle calls the other one", (name, resource) => {
+    expect(handleScopeOf(catalogScope(name, "app", resource))).toBeUndefined();
+  });
+
+  it("does not serve a catalog key outside the code catalog (msgraph:calendar.read): no handle exists for it", () => {
+    expect(handleScopeOf(catalogScope("msgraph:calendar.read", "app", "graph"))).toBeUndefined();
+  });
+});
 
 describe("parseScope — parse-don't-validate", () => {
   it("round-trips msgraph:mail.send into a typed scope", () => {
@@ -57,26 +170,14 @@ describe("parseScope — parse-don't-validate", () => {
   });
 });
 
-describe("scopeName / audienceForScope — scope → canonical name and audience", () => {
+describe("scopeName — scope → canonical name", () => {
   it("scopeName round-trips parseScope for every recognised scope", () => {
     for (const name of ["msgraph:mail.send", "msgraph:sites.read", "dynamics:read"]) {
       const parsed = parseScope(name);
       expect(parsed).toBeDefined();
       if (parsed === undefined) continue;
-      expect(scopeName(parsed)).toBe(name);
+      expect<string>(scopeName(parsed)).toBe(name);
     }
-  });
-
-  it("audienceForScope maps each provider to its downstream resource (FR-042: Dynamics → per-org host)", () => {
-    const mail = parseScope("msgraph:mail.send");
-    const dyn = parseScope("dynamics:read");
-    if (mail === undefined || dyn === undefined) throw new Error("parse failed");
-    // msgraph never depends on the org host.
-    expect(audienceForScope(mail, undefined)).toBe("https://graph.microsoft.com");
-    expect(audienceForScope(mail, "org.crm4.dynamics.com")).toBe("https://graph.microsoft.com");
-    // Dynamics targets the CONFIGURED per-org host; UNSET → undefined (fail-closed).
-    expect(audienceForScope(dyn, "org.crm4.dynamics.com")).toBe("https://org.crm4.dynamics.com");
-    expect(audienceForScope(dyn, undefined)).toBeUndefined();
   });
 });
 
@@ -112,28 +213,26 @@ describe("handleKindForScope — exhaustive scope→handle mapping", () => {
 type _Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
   ? true
   : false;
-type _Expect<T extends true> = T;
 
-// MailSendHandle exposes EXACTLY `sendMail` and nothing else.
-type _MailKeysExact = _Expect<_Equal<keyof MailSendHandle, "sendMail">>;
-// SitesReadHandle exposes EXACTLY `readSite`.
-type _SitesKeysExact = _Expect<_Equal<keyof SitesReadHandle, "readSite">>;
-// DynamicsReadHandle exposes EXACTLY `read`.
-type _DynamicsKeysExact = _Expect<_Equal<keyof DynamicsReadHandle, "read">>;
-
-// Reference the type aliases so the compiler keeps them (and so an unused
-// lint, if any, stays quiet). A `true` value only assigns if the assertions hold.
-const _mailOk: _MailKeysExact = true;
-const _sitesOk: _SitesKeysExact = true;
-const _dynamicsOk: _DynamicsKeysExact = true;
+// Each `true satisfies _Equal<A, B>` compiles only when A and B are the same
+// type: the typecheck is the assertion, so nothing here runs one.
+void [
+  // MailSendHandle exposes EXACTLY `sendMail` and nothing else.
+  true satisfies _Equal<keyof MailSendHandle, "sendMail">,
+  // SitesReadHandle exposes EXACTLY `readSite`.
+  true satisfies _Equal<keyof SitesReadHandle, "readSite">,
+  // DynamicsReadHandle exposes EXACTLY `read`.
+  true satisfies _Equal<keyof DynamicsReadHandle, "read">,
+  // The handle table is keyed by exactly the code catalog's keys: a catalog key
+  // without a handle, or a handle without a catalog key, fails to compile.
+  true satisfies _Equal<keyof CatalogHandles, CatalogScope>,
+  // The CapabilityRegistry augmentation (capability-registry.ts) registers every
+  // catalog key as exactly its handle-table entry: a key missing from the
+  // registry, or registered as another type, fails to compile.
+  true satisfies _Equal<Pick<CapabilityRegistry, CatalogScope>, CatalogHandles>,
+];
 
 describe("SC-007 — narrowed handle exposes no raw client / no token / no key", () => {
-  it("type-level: handle key sets are exactly the named operation", () => {
-    // The compile-time assertions above carry the guarantee; these runtime
-    // `true`s exist only to anchor the test and prove the file type-checked.
-    expect(_mailOk && _sitesOk && _dynamicsOk).toBe(true);
-  });
-
   it("type-level: accessing .client / .token / .apiKey on a handle is a compile error", () => {
     // A structurally-typed stub satisfying ONLY the operation surface.
     const mail: MailSendHandle = {

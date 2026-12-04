@@ -112,7 +112,7 @@ describe("graph-capability — presents the WIF token as the bearer (FR-405)", (
     expect(r.value.messageId).toBe("req-abc-123");
   });
 
-  it("sendMail falls back to the 'accepted' sentinel on an id-less 202 (A3 — Graph guarantees no message id)", async () => {
+  it("sendMail falls back to the 'accepted' sentinel on an id-less 202 (Graph guarantees no message id on a 202)", async () => {
     const { http } = recordingHttp({ status: 202, json: {} });
     const handle = buildMailSendHandle("tok", http);
     const r = await handle.sendMail({ from: "agent@contoso.com", to: "a@b.c", subject: "hi", body: "body" });
@@ -242,7 +242,7 @@ describe("graph-capability — error mapping (FR-502)", () => {
   });
 });
 
-// ── Malformed 2xx bodies map to infra-unreachable (A4 precedent / A12 / A8) ───
+// ── Malformed 2xx bodies map to infra-unreachable, never to an empty success ───
 
 describe("graph-capability — malformed 2xx bodies are infra-unreachable, never a silent success", () => {
   it("readSite 2xx with no displayName/name → infra-unreachable, not a blank site", async () => {
@@ -271,7 +271,7 @@ describe("graph-capability — malformed 2xx bodies are infra-unreachable, never
     }
   });
 
-  it("dynamics 2xx with a NON-OBJECT row in 'value' → infra-unreachable, not a silently smaller result (A8)", async () => {
+  it("dynamics 2xx with a NON-OBJECT row in 'value' → infra-unreachable, not a silently smaller result", async () => {
     const { http } = recordingHttp({
       status: 200,
       json: { value: [{ id: 1 }, "not-a-row", null, { id: 2 }] },

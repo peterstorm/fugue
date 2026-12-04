@@ -24,6 +24,7 @@ import type { TenantId } from "../../../domain/tenant.js";
 import { createRunLeaseAuthority } from "../../ports.js";
 import type { RunLease } from "../../ports.js";
 import { createRunQueue as createRunQueueAdapter, hitlQueueName, parseRunTrigger } from "../run-queue.js";
+import { createInMemoryHitlRedis } from "./fixtures/in-memory-hitl-redis.js";
 
 /** Build a `TenantId` for a test from a known-good literal via the canonical constructor. */
 const mkTenant = (s: string): TenantId => {
@@ -46,8 +47,9 @@ const createRunQueue = (
 const lockKey = (runId: string, tenant: TenantId = TENANT) => `fugue:${tenant}:hitl:lock:${runId}`;
 
 // ── recording fake RedisPort ──────────────────────────────────────────────────
+/** The shared in-memory Redis, recording every lock command the queue issues, landed or not. */
 const fakeRedis = (preset: Record<string, string> = {}) => {
-  const m = new Map<string, string>(Object.entries(preset));
+  const { redis: base, kv: m } = createInMemoryHitlRedis({ preset });
   const calls = {
     setNx: [] as { key: string; value: string; opts?: { expiresInSec?: number } }[],
     del: [] as string[],
@@ -55,17 +57,11 @@ const fakeRedis = (preset: Record<string, string> = {}) => {
     compareAndExpire: [] as { key: string; expected: string; ttlSec: number }[],
   };
   const redis: HitlRedisPort = {
-    async get(k) { return ok(m.get(k) ?? null); },
-    async del(k) { calls.del.push(k); const had = m.delete(k); return ok(had ? 1 : 0); },
-    async setNx(k, v, opts) { calls.setNx.push({ key: k, value: v, opts }); if (m.has(k)) return ok(false); m.set(k, v); return ok(true); },
-    async compareAndDelete(k, expected) { calls.compareAndDelete.push({ key: k, expected }); if (m.get(k) !== expected) return ok(false); m.delete(k); return ok(true); },
-    async compareAndExpire(k, expected, ttlSec) { calls.compareAndExpire.push({ key: k, expected, ttlSec }); return ok(m.get(k) === expected); },
-    async setIfValue(guard, expected, key, value) { if (m.get(guard) !== expected) return ok(false); m.set(key, value); return ok(true); },
-    async setIfValues(guards, key, value) { if (guards.some((guard) => m.get(guard.key) !== guard.expectedValue)) return ok(false); m.set(key, value); return ok(true); },
-    async setNxIfPresent(guard, key, value) { if (!m.has(guard)) return ok("not-present"); if (m.has(key)) return ok("exists"); m.set(key, value); return ok("created"); },
-    async sAdd() { return ok(1); },
-    async sRem() { return ok(1); },
-    async sMembers() { return ok([]); },
+    ...base,
+    del(k, ...additionalKeys) { calls.del.push(k, ...additionalKeys); return base.del(k, ...additionalKeys); },
+    setNx(k, v, opts) { calls.setNx.push({ key: k, value: v, opts }); return base.setNx(k, v, opts); },
+    compareAndDelete(k, expected) { calls.compareAndDelete.push({ key: k, expected }); return base.compareAndDelete(k, expected); },
+    compareAndExpire(k, expected, ttlSec) { calls.compareAndExpire.push({ key: k, expected, ttlSec }); return base.compareAndExpire(k, expected, ttlSec); },
   };
   return { redis, calls, m };
 };
@@ -418,6 +414,8 @@ describe("createRunQueue — single-flight lock", () => {
     const incomplete: RedisPort = { ...complete, compareAndExpire: undefined };
 
     expect(() => requireHitlRedisPort(incomplete)).toThrow("compareAndExpire");
+    // The re-authorization commit's all-or-nothing write is a HITL capability too.
+    expect(() => requireHitlRedisPort({ ...complete, setAllIfValues: undefined })).toThrow("setAllIfValues");
     const narrowed = requireHitlRedisPort(complete);
     // @ts-expect-error — tenant-scoped HITL code cannot enumerate Redis keys.
     void narrowed.scan;

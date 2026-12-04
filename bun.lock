@@ -49,6 +49,21 @@
         "zod": "^4.3.6",
       },
     },
+    "examples/live-e2e": {
+      "name": "@fuguejs/live-e2e",
+      "version": "0.1.0",
+      "dependencies": {
+        "@fuguejs/framework": "workspace:*",
+      },
+      "devDependencies": {
+        "@fuguejs/host": "workspace:*",
+        "@types/bun": "1.4.1",
+        "zod": "^4.3.6",
+      },
+      "peerDependencies": {
+        "zod": "^4.3.6",
+      },
+    },
     "packages/adapter-fs": {
       "name": "@fuguejs/fs",
       "version": "0.7.1",
@@ -352,6 +367,8 @@
     "@fuguejs/host": ["@fuguejs/host@workspace:packages/host"],
 
     "@fuguejs/http-auth": ["@fuguejs/http-auth@workspace:packages/http-auth"],
+
+    "@fuguejs/live-e2e": ["@fuguejs/live-e2e@workspace:examples/live-e2e"],
 
     "@fuguejs/ms-graph": ["@fuguejs/ms-graph@workspace:packages/adapter-ms-graph"],
 
