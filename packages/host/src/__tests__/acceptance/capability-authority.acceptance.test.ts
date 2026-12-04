@@ -163,6 +163,12 @@ const ENTRA_IDENTITY_OF: Readonly<Record<Agent, string>> = {
   [OPS_CLIENT]: OPS_ENTRA_ID,
   [IDLE_CLIENT]: IDLE_ENTRA_ID,
 };
+/** Under agent-id, each agent's own blueprint (ENTRA_AGENT_BLUEPRINTS): never shared (NFR-011). */
+const BLUEPRINT_OF: Readonly<Record<Agent, string>> = {
+  [AGENT_CLIENT]: BLUEPRINT,
+  [OPS_CLIENT]: "b2e3c4d5-6f70-4829-b0c1-d2e3f4a5b6c7",
+  [IDLE_CLIENT]: "b3e4c5d6-7081-4930-a1d2-e3f4a5b6c7d8",
+};
 
 const DYNAMICS_READ = "dynamics:read";
 type BrokeredCapability = typeof MAIL_SEND | typeof SITES_READ | typeof DYNAMICS_READ;
@@ -287,7 +293,7 @@ const deploymentFor = (leg: Leg): IdentityDeployment => ({
       ? {
           tenant: ENTRA_TENANT,
           model: leg.model,
-          ...(leg.model === "agent-id" ? { blueprint: BLUEPRINT } : {}),
+          ...(leg.model === "agent-id" ? { blueprints: BLUEPRINT_OF } : {}),
           agentIdentities: ENTRA_IDENTITY_OF,
         }
       : undefined,
@@ -399,7 +405,7 @@ const createWorld = async (leg: Leg, envOverrides: Readonly<Record<string, strin
         kind: "entra-user-token",
         claims: { oid: user.oid, sub: `entra-pairwise-${user.oid}` },
         delegatedScope: DELEGATED_SCOPE,
-        audience: delegatedAudienceOf(leg.model, ENTRA_IDENTITY_OF[agent]),
+        audience: delegatedAudienceOf(leg.model, ENTRA_IDENTITY_OF[agent], BLUEPRINT_OF[agent]),
       });
       userTokens.push(token);
       return token;
@@ -839,7 +845,7 @@ for (const model of MODELS) {
 
 describe("CT-2 identity models", () => {
   test(
-    "AS-011: under Entra Agent ID the credential is issued to the agent identity, obtained through the blueprint with fmi_path and T1, with no secret or certificate",
+    "AS-011: under Entra Agent ID the credential is issued to the agent identity, obtained through the agent's own blueprint with fmi_path and T1, with no secret or certificate",
     async () => {
       const w = await wiredWorld("agent-id");
       const credential = await inRun(w, { dag: "mailApp", identity: TEAM_IDENTITY }, async (run) =>

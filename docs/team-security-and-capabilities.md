@@ -215,7 +215,7 @@ Four separate axes, for every leg:
 | Run-start admission (two passes, before the HITL fork or a concurrency slot) | Yes (`packages/host/src/domain/run-authority.ts`, `packages/host/src/adapters/run-authority-admission.ts`; `packages/host/src/__tests__/acceptance/run-authority-admission.acceptance.test.ts`) | On for a brokered host (`REALM_JWT_ISSUER` set); `AGENT_CLIENT_MAP` maps each DAG to its agent client | No evidence recorded | No evidence recorded |
 | Realm federation assertion mint (`client_credentials`, `scope="entra-exchange <capability>"`) | Yes (`packages/host/src/adapters/realm-assertion-mint-http.ts`, `packages/host/src/domain/federated-assertion.ts`) | `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` and a token endpoint (`KEYCLOAK_TOKEN_URL`, or derived from `REALM_JWT_ISSUER`) | No evidence recorded | No evidence recorded |
 | Scope gate before any egress | Yes (`packages/host/src/domain/capability-gate.ts`, `packages/host/src/adapters/capability-authority.ts`; `packages/host/src/__tests__/acceptance/capability-authority.acceptance.test.ts`) | `AGENT_CLIENT_SCOPES`. Unset is an empty policy: everything is refused | No evidence recorded | No evidence recorded |
-| Entra agent identity, `agent-id` model (blueprint, then agent identity through T1) | Yes (`packages/host/src/adapters/entra-agent-id-authority.ts`, `packages/host/src/adapters/entra-token-endpoint.ts`) | `ENTRA_TENANT_ID`, `ENTRA_AGENT_IDENTITIES`, `ENTRA_IDENTITY_MODEL=agent-id`, `ENTRA_BLUEPRINT_CLIENT_ID`. A configured but inconsistent leg refuses the boot (`packages/host/src/__tests__/boot-identity-refusal.test.ts`) | No evidence recorded | No evidence recorded |
+| Entra agent identity, `agent-id` model (blueprint, then agent identity through T1) | Yes (`packages/host/src/adapters/entra-agent-id-authority.ts`, `packages/host/src/adapters/entra-token-endpoint.ts`) | `ENTRA_TENANT_ID`, `ENTRA_AGENT_IDENTITIES`, `ENTRA_IDENTITY_MODEL=agent-id`, `ENTRA_AGENT_BLUEPRINTS`. A configured but inconsistent leg (a shared blueprint included) refuses the boot (`packages/host/src/__tests__/boot-identity-refusal.test.ts`) | No evidence recorded | No evidence recorded |
 | Entra agent identity, `app-registration` model (one app per agent client) | Yes (`packages/host/src/adapters/entra-app-registration-authority.ts`) | `ENTRA_TENANT_ID`, `ENTRA_AGENT_IDENTITIES`, `ENTRA_IDENTITY_MODEL=app-registration` | No evidence recorded | No evidence recorded |
 | `app` mode on user-origin runs (initiator attribution, no user token held) | Yes (`packages/host/src/adapters/broker-audit.ts`; `packages/host/src/__tests__/acceptance/user-run-attribution.acceptance.test.ts`) | As the mint and Entra legs | No evidence recorded | No evidence recorded |
 | `delegated` mode: Entra user token verification and binding | Yes (`packages/host/src/domain/entra-user-token.ts`, `packages/host/src/adapters/entra-user-token-verifier.ts`; `packages/host/src/__tests__/delegated-audience.matrix.test.ts`) | The Entra leg plus `DELEGATED_CUSTODY_KEYS`, `DELEGATED_CLIENT_APPS`, `DELEGATED_SCOPE`, and a catalog entry declaring `delegated` (the built-in catalog has none) | No evidence recorded | No evidence recorded |
@@ -366,21 +366,30 @@ per agent. The deployment declares its model explicitly in
 
 | Model | Shape | One grant is |
 |---|---|---|
-| `agent-id` (Entra Agent ID) | One **blueprint** per host deployment (`ENTRA_BLUEPRINT_CLIENT_ID`), one **agent identity** per agent client (`ENTRA_AGENT_IDENTITIES`) | Two requests: the blueprint presents the agent's realm assertion with `fmi_path=<agent identity>` and receives T1, then the agent identity authenticates with T1 |
+| `agent-id` (Entra Agent ID) | Per agent client, its own **blueprint** (`ENTRA_AGENT_BLUEPRINTS`) with one federated credential, and one **agent identity** under it (`ENTRA_AGENT_IDENTITIES`) | Two requests: the agent's blueprint presents the agent's realm assertion with `fmi_path=<agent identity>` and receives T1, then the agent identity authenticates with T1 |
 | `app-registration` (fallback) | One ordinary Entra app per agent client (`ENTRA_AGENT_IDENTITIES`), each with one federated credential | One request: the agent's app authenticates with its realm assertion |
 
 Which model a tenant can use is decided by the operator's Agent ID tenant spike
 (can a blueprint accept a federated credential from the realm issuer?). Both
 models are built and tested, and switching is configuration only. Capability
-and DAG definitions are identical under both. Under `agent-id`, the blueprint
-holds one federated credential per agent client, and Entra allows at most 20
-per application. A deployment with more than 20 agent clients therefore needs
-the fallback model or a second deployment.
+and DAG definitions are identical under both.
+
+Under `agent-id` no two agent clients share a blueprint. Entra issues a
+blueprint's T1 for **any** agent identity under it to **any** assertion that
+matches any of its federated credentials, and a user token audienced to a
+blueprint is usable by any agent identity under it. A shared blueprint would
+therefore let one agent's realm credential, or a user's token for one agent,
+reach every other agent's identity. With one blueprint per agent client,
+agent A's assertion authenticates only blueprint A, blueprint A is refused
+T1 for agent B's identity (AADSTS7002134), and a user token for blueprint B is
+refused to agent A's identity (AADSTS82010). The host refuses a shared
+blueprint at boot.
 
 A configured Entra leg must be complete and consistent, or the boot is
-refused naming every offender: no model, an unknown model, a blueprint missing
-under `agent-id` or present under `app-registration`, or a mapped agent client
-with no Entra identity. The removed `ENTRA_CLIENT_ID` is refused by name in
+refused naming every offender: no model, an unknown model, under `agent-id` a
+mapped agent client without its own blueprint, a blueprint for an unmapped
+agent client or one blueprint shared by two agent clients, any blueprint under
+`app-registration`, or a mapped agent client with no Entra identity. The removed `ENTRA_CLIENT_ID` is refused by name in
 every leg state.
 
 ### 5.4 The agent chain, hop by hop
@@ -404,7 +413,7 @@ In short, for one `app` capability on a cache miss:
    `aud` ∋ `api://AzureADTokenExchange` and both scope grants. A missing grant
    is `authority-unavailable{federation-grant-missing}` naming it, before any
    Entra egress (ADR 0098).
-5. **Entra**: under `agent-id`, the blueprint exchange gives T1, then
+5. **Entra**: under `agent-id`, the agent's own blueprint exchange gives T1, then
    `client_credentials` as the agent identity. Under `app-registration`,
    `client_credentials` as the agent's app. Either way the scope is
    `<resource>/.default`, and the client authenticates with a jwt-bearer
@@ -425,8 +434,9 @@ initiator read from the durable run record.
 The host process is still the trust boundary (one team per host), and a host
 compromise still yields every federation path the host holds. Per-agent
 identities buy what one shared app could not: Entra sign-in logs, permissions
-and revocation **per agent**, and a blast radius bounded to the one
-deployment's blueprint or app set.
+and revocation **per agent**, and a blast radius bounded to the one agent:
+each agent has its own blueprint or app, so one agent's realm credential
+reaches only its own Entra identity.
 
 Least privilege is enforced at three points:
 
@@ -449,7 +459,7 @@ The runbook gives the procedure and the negative controls.
 
 Every Entra request authenticates with a jwt-bearer client assertion: the
 agent's realm assertion, or T1. No body carries a client secret or a
-certificate, and every agent identity (and the blueprint) must hold **zero
+certificate, and every agent identity (and every blueprint) must hold **zero
 client secrets and zero certificates**. The realm-side credential
 (`KEYCLOAK_AGENT_CLIENT_CREDENTIALS`) is a realm client secret for the
 `client_credentials` mint, sent only to the realm token endpoint and never to
@@ -515,7 +525,7 @@ imperative shell and identity substrate:
 
 | Embedder | Identity substrate | Uses our agent identities? |
 |---|---|---|
-| Our fugue host | `fugue-platform` realm plus the deployment's blueprint or per-agent apps | Yes: they are this deployment's |
+| Our fugue host | `fugue-platform` realm plus the per-agent blueprints or apps | Yes: they are this deployment's |
 | Internal org app, framework-only | Own broker implementation; *may* register as a `fugue-platform` client for SSO | **No**: its own Entra identities and federated credentials |
 | External or third-party app | Entirely its own (any IdP or none); pass-through broker by default | No |
 
@@ -541,8 +551,8 @@ A run needing a `delegated` capability must come from a human, carrying:
 
 The Entra user token is checked in a fixed order: malformed, version (`ver`
 2.0), issuer (`https://login.microsoftonline.com/<ENTRA_TENANT_ID>/v2.0`),
-tenant, audience (the blueprint under `agent-id`, the agent's own app under
-`app-registration`), client (`azp` ∈ `DELEGATED_CLIENT_APPS`), expired,
+tenant, audience (the agent's own blueprint under `agent-id`, the agent's own
+app under `app-registration`), client (`azp` ∈ `DELEGATED_CLIENT_APPS`), expired,
 not-yet-valid (60 s skew), not-delegated (no `scp`), scope (`scp` ∋
 `DELEGATED_SCOPE`). Its `oid` and `tid` must equal the realm JWT's `entra_oid`
 and `entra_tid`. A refusal names the failed check, never a claim value. A run
@@ -645,7 +655,7 @@ values refuse the boot naming their key. Secrets are never logged.
 | Inbound user JWT, and brokering | `REALM_JWT_ISSUER` (turns both on), `REALM_JWT_AUDIENCE` (default `fugue-host`), `REALM_JWKS_URL` |
 | Agent mapping and scope gate | `AGENT_CLIENT_MAP` (DAG id → realm agent client id; unmapped DAGs are refused), `AGENT_CLIENT_SCOPES` (agent client → capability names; unset is an empty policy) |
 | Realm mint | `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` (agent client → `{clientId, clientSecret}`; sensitive), `KEYCLOAK_TOKEN_URL` (https only; else derived from the issuer) |
-| Entra identity | `ENTRA_TENANT_ID` and `ENTRA_AGENT_IDENTITIES` (presence keys), `ENTRA_IDENTITY_MODEL` (`agent-id` or `app-registration`), `ENTRA_BLUEPRINT_CLIENT_ID` (`agent-id` only). `ENTRA_CLIENT_ID` is removed and refused by name |
+| Entra identity | `ENTRA_TENANT_ID` and `ENTRA_AGENT_IDENTITIES` (presence keys), `ENTRA_IDENTITY_MODEL` (`agent-id` or `app-registration`), `ENTRA_AGENT_BLUEPRINTS` (`agent-id` only: each agent client's own blueprint). `ENTRA_CLIENT_ID` is removed and refused by name |
 | Delegation (inside a wired Entra leg) | `DELEGATED_CUSTODY_KEYS` (`{active, keys: {kid: base64 32 bytes}}`; sensitive), `DELEGATED_CLIENT_APPS` (comma-separated GUIDs), `DELEGATED_SCOPE` (one scope token), `DELEGATED_CUSTODY_MAX_SEC` |
 | Dynamics | `DYNAMICS_ORG_HOST` (without it, `dynamics:*` capabilities are refused with zero egress) |
 | HITL | `HITL_RUN_TTL_SEC` (default 604800), `HITL_APPROVER_TEAMS`, `HITL_TEAM_CHANNELS`, `BOT_APP_ID`, `BOT_APP_PASSWORD` |
@@ -733,7 +743,9 @@ items (refresh credential returned with `offline_access`, consent inheritance
 through the blueprint, v2 user tokens, Conditional Access sign-in frequency),
 are in the [provisioning runbook](runbooks/entra-fugue-agents-provisioning.md),
 with results recorded in its
-[evidence template](runbooks/identity-live-verification-evidence.md).
+[evidence template](runbooks/identity-live-verification-evidence.md). The
+Agent ID spike and the delegated items were run live against a test tenant
+with the kit in `examples/live-e2e` (results in its README).
 
 ---
 
@@ -747,9 +759,9 @@ with results recorded in its
 | Federation audience | `api://AzureADTokenExchange` | Stamped by the realm's `entra-exchange` optional scope; the `audience` of every federated credential |
 | Federated credential subject | The agent client's service-account `sub` (realm-assigned, or derivable with the realm package's predictable-subject option) | The realm assertion's `sub` |
 | Agent clients | e.g. `fugue-agent-mail`, `fugue-agent-sites` | `AGENT_CLIENT_MAP` values; keys of `AGENT_CLIENT_SCOPES`, `KEYCLOAK_AGENT_CLIENT_CREDENTIALS`, `ENTRA_AGENT_IDENTITIES` |
-| Federated credential holder | The blueprint (`agent-id`) or each agent's own app (`app-registration`) | `ENTRA_BLUEPRINT_CLIENT_ID` / `ENTRA_AGENT_IDENTITIES` |
-| Delegated audience | The blueprint client id (`agent-id`) or the agent's app id (`app-registration`) | The `aud` of every Entra user token presented in `X-Fugue-Delegated-Authorization` |
-| Delegated scope | The scope the blueprint (or agent app) exposes, pre-authorized only for `DELEGATED_CLIENT_APPS`, user consent disabled | `DELEGATED_SCOPE` |
+| Federated credential holder | Each agent's own blueprint (`agent-id`) or each agent's own app (`app-registration`) | `ENTRA_AGENT_BLUEPRINTS` / `ENTRA_AGENT_IDENTITIES` |
+| Delegated audience | The agent's own blueprint client id (`agent-id`) or the agent's app id (`app-registration`) | The `aud` of every Entra user token presented in `X-Fugue-Delegated-Authorization` |
+| Delegated scope | The scope each agent's blueprint (or app) exposes, pre-authorized only for `DELEGATED_CLIENT_APPS`, user consent disabled | `DELEGATED_SCOPE` |
 | Entra principal claims | `entra_oid`, `entra_tid` on realm user access tokens | Required by the host; bound to the Entra user token's `oid` and `tid` |
 
 ### External references

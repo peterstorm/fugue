@@ -111,8 +111,9 @@ One row per agent client the deployment maps (`AGENT_CLIENT_MAP`).
 | | | | | | `[]`? | `[]`? | | | | |
 
 ```
-Model-level objects:     blueprint ____ (agent-id) / none (app-registration)
-Blueprint secrets/certs: ____ / ____ (agent-id only; expect [] / [])
+Model-level objects:     one blueprint per agent client, none shared ____ (agent-id) / none (app-registration)
+Blueprint secrets/certs: ____ / ____ (agent-id only, every blueprint; expect [] / [])
+ENTRA_AGENT_BLUEPRINTS matches the blueprints above:  Y/N (agent-id only)
 Application Access Policies for any agent identity:   ____ (expect none)
 Graph Mail.* application roles on any agent identity: ____ (expect none)
 ENTRA_AGENT_IDENTITIES matches this table:             Y/N

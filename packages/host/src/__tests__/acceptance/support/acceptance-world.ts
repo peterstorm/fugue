@@ -159,9 +159,13 @@ export const ENTRA_IDENTITY_MODELS: readonly EntraIdentityModel[] = ["agent-id",
 /** Entra token requests one cold acquisition makes: blueprint then agent identity (agent-id), or the app alone. */
 export const ENTRA_STEPS: Readonly<Record<EntraIdentityModel, number>> = { "agent-id": 2, "app-registration": 1 };
 
-/** The audience a user's delegated Entra token is issued for (INV-5): the blueprint under agent-id, the agent's own app under app-registration. */
-export const delegatedAudienceOf = (model: EntraIdentityModel, agentEntraId: string): string =>
-  model === "agent-id" ? BLUEPRINT : agentEntraId;
+/**
+ * The audience a user's delegated Entra token is issued for (INV-5): the
+ * agent's own blueprint under agent-id (BLUEPRINT, the acceptance agent's,
+ * unless given), the agent's own app under app-registration.
+ */
+export const delegatedAudienceOf = (model: EntraIdentityModel, agentEntraId: string, agentBlueprint: string = BLUEPRINT): string =>
+  model === "agent-id" ? agentBlueprint : agentEntraId;
 
 /** The identity a team CI token's run is admitted under: team-a's CI token. */
 export const TEAM_IDENTITY: RunAuthorityIdentity = { kind: "team", team: TEAM_A, label: "team-a-ci" };
@@ -216,7 +220,7 @@ export const identityDeploymentOf = (shape: DeploymentShape): IdentityDeployment
     agentClientMap: Object.fromEntries(shape.mappedDags.map((id) => [id, AGENT_CLIENT])),
     agentClientCredentials: { [AGENT_CLIENT]: { clientId: AGENT_CLIENT, clientSecret: "agent-client-secret-acceptance" } },
     agentClientScopes: { [AGENT_CLIENT]: AGENT_SCOPES },
-    entra: { tenant: ENTRA_TENANT, model: "agent-id", blueprint: BLUEPRINT, agentIdentities: { [AGENT_CLIENT]: AGENT_ENTRA_ID } },
+    entra: { tenant: ENTRA_TENANT, model: "agent-id", blueprints: { [AGENT_CLIENT]: BLUEPRINT }, agentIdentities: { [AGENT_CLIENT]: AGENT_ENTRA_ID } },
     delegation: {
       custodyKeys: "generated",
       clients: "clients" in delegation ? delegation.clients : [ALLOWED_CLIENT],

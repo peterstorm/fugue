@@ -112,9 +112,13 @@ describe("HostConfig — the Entra identity keys parse without pairing: leg pres
     expect(result.ok && result.value.ENTRA_IDENTITY_MODEL).toBe("per-tenant");
   });
 
-  it("ENTRA_BLUEPRINT_CLIENT_ID must be a GUID", () => {
-    expect(parsedWith({ ENTRA_BLUEPRINT_CLIENT_ID: BLUEPRINT }).ok).toBe(true);
-    refusedNaming({ ENTRA_BLUEPRINT_CLIENT_ID: "fugue-blueprint" }, "ENTRA_BLUEPRINT_CLIENT_ID");
+  it("ENTRA_AGENT_BLUEPRINTS parses as agent client → lowercase blueprint client id; each value must be a GUID", () => {
+    const result = parsedWith({ ENTRA_AGENT_BLUEPRINTS: JSON.stringify({ "fugue-agent-mail": BLUEPRINT.toUpperCase() }) });
+    expect(result.ok && result.value.ENTRA_AGENT_BLUEPRINTS).toEqual({ "fugue-agent-mail": BLUEPRINT } as never);
+    const unset = parsedWith({});
+    expect(unset.ok && unset.value.ENTRA_AGENT_BLUEPRINTS).toBeUndefined();
+    refusedNaming({ ENTRA_AGENT_BLUEPRINTS: JSON.stringify({ "fugue-agent-mail": "fugue-blueprint" }) }, "ENTRA_AGENT_BLUEPRINTS");
+    refusedNaming({ ENTRA_AGENT_BLUEPRINTS: BLUEPRINT }, "ENTRA_AGENT_BLUEPRINTS");
   });
 
   it("ENTRA_AGENT_IDENTITIES parses as agent client → lowercase Entra app id; unset stays undefined", () => {

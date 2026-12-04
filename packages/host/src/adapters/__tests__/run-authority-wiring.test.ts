@@ -51,7 +51,7 @@ import type {
 } from "../../domain/run-authority-contract.js";
 import { tenantId } from "../../domain/tenant-id.js";
 import type { LogPort } from "../../ports.js";
-import { composeRunAuthorityWiring, type RunAuthorityWiring } from "../run-authority-wiring.js";
+import { composeRunAuthorityWiring, identityResolverOf, type RunAuthorityWiring } from "../run-authority-wiring.js";
 import { collectLogs, type CapturedLog } from "./fixtures/log-capture.js";
 import { createMemoryRedis, type MemoryRedis } from "./fixtures/memory-redis.js";
 
@@ -61,7 +61,9 @@ const ISSUER = "https://realm.unit.test/realms/fugue";
 const REALM_TOKEN_URL = "https://realm.unit.test/realms/fugue/protocol/openid-connect/token";
 const TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
 const ENTRA_TOKEN_URL = `https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`;
+/** Each agent's own Agent ID blueprint (ENTRA_AGENT_BLUEPRINTS). */
 const BLUEPRINT = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
+const IDLE_BLUEPRINT = "b9e8c7d6-5a4b-4c3d-8e2f-1a0b9c8d7e6f";
 const AGENT = "fugue-agent-mail";
 const AGENT_APP = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const IDLE = "fugue-agent-idle";
@@ -148,7 +150,7 @@ const envOf = (model: Model, overrides: Env = {}): Env => ({
   AGENT_CLIENT_SCOPES: JSON.stringify({ [AGENT]: [MAIL_SEND, SITES_READ], [IDLE]: [] }),
   ENTRA_TENANT_ID: TENANT,
   ENTRA_IDENTITY_MODEL: model,
-  ...(model === "agent-id" ? { ENTRA_BLUEPRINT_CLIENT_ID: BLUEPRINT } : {}),
+  ...(model === "agent-id" ? { ENTRA_AGENT_BLUEPRINTS: JSON.stringify({ [AGENT]: BLUEPRINT, [IDLE]: IDLE_BLUEPRINT }) } : {}),
   ENTRA_AGENT_IDENTITIES: JSON.stringify({ [AGENT]: AGENT_APP, [IDLE]: IDLE_APP }),
   ...DELEGATION_KEYS,
   ...overrides,
@@ -343,7 +345,7 @@ const egress = (w: World) => ({ realm: w.recorded.realm.length, entra: w.recorde
 // ── Adapters per EntraDirectory variant ──────────────────────────────────────
 
 describe("composeRunAuthorityWiring: the mint path's adapters, selected from one mintLegsOf decision", () => {
-  test("AS-011: under agent-id the realm mint asks for both grants and the Agent ID authority exchanges through the blueprint, then the agent identity", async () => {
+  test("AS-011: under agent-id the realm mint asks for both grants and the Agent ID authority exchanges through the agent's own blueprint, then the agent identity", async () => {
     const w = worldOf(envOf("agent-id"));
     const minted = await mintInBracket(w, await admit(w, "app", TEAM), "send", [MAIL_SEND]);
     const handle = unwrap(minted, "mint");
@@ -360,6 +362,24 @@ describe("composeRunAuthorityWiring: the mint path's adapters, selected from one
     expect(identity?.form.client_assertion).toStartWith("t1:");
     for (const { form } of w.recorded.entra) expect(form.client_secret).toBeUndefined();
     expect(await sendMailBearer(w, handle)).toStartWith(`app-token:${AGENT_APP}:`);
+  });
+
+  test("NFR-011: under agent-id each agent's identity ref carries its own blueprint, so one agent's exchange never names another's", async () => {
+    const { entra } = wiringOf(worldOf(envOf("agent-id"))).legs;
+    if (entra.kind !== "wired") throw new Error("expected a wired Entra leg");
+    const identityOf = identityResolverOf(entra.directory);
+    expect<unknown>(identityOf(AGENT as AgentClientId)).toEqual({
+      ok: true,
+      value: { model: "agent-id", tenant: TENANT, blueprint: BLUEPRINT, identity: AGENT_APP },
+    });
+    expect<unknown>(identityOf(IDLE as AgentClientId)).toEqual({
+      ok: true,
+      value: { model: "agent-id", tenant: TENANT, blueprint: IDLE_BLUEPRINT, identity: IDLE_APP },
+    });
+    expect<unknown>(identityOf("fugue-agent-gone" as AgentClientId)).toEqual({
+      ok: false,
+      error: { kind: "unconfigured", why: "absent", keys: ["ENTRA_AGENT_IDENTITIES"] },
+    });
   });
 
   test("AS-012: under app-registration the agent's own app is asked once, with its realm assertion, from the same catalog and DAG", async () => {
@@ -583,11 +603,10 @@ describe("composeRunAuthorityWiring: IN-21, the boot BrokeringNow", () => {
 // ── INV-5 sibling: delegatedAudience, and the re-authorization verifier ──────
 
 describe("composeRunAuthorityWiring: delegatedAudience (INV-5) and verifyReauthorization", () => {
-  test("INV-5: the audience is the owner's answer for the wired directory: the blueprint, the agent's own app, agent-unmapped, or delegation-unconfigured", () => {
-    expect(wiringOf(worldOf(envOf("agent-id"))).delegatedAudience(AGENT as AgentClientId)).toEqual({
-      kind: "audience",
-      audience: BLUEPRINT as EntraClientId,
-    });
+  test("INV-5: the audience is the owner's answer for the wired directory: the agent's own blueprint, its own app, agent-unmapped, or delegation-unconfigured", () => {
+    const agentId = wiringOf(worldOf(envOf("agent-id")));
+    expect(agentId.delegatedAudience(AGENT as AgentClientId)).toEqual({ kind: "audience", audience: BLUEPRINT as EntraClientId });
+    expect(agentId.delegatedAudience(IDLE as AgentClientId)).toEqual({ kind: "audience", audience: IDLE_BLUEPRINT as EntraClientId });
     const appRegistration = wiringOf(worldOf(envOf("app-registration")));
     expect(appRegistration.delegatedAudience(AGENT as AgentClientId)).toEqual({ kind: "audience", audience: AGENT_APP as EntraClientId });
     expect(appRegistration.delegatedAudience(IDLE as AgentClientId)).toEqual({ kind: "audience", audience: IDLE_APP as EntraClientId });

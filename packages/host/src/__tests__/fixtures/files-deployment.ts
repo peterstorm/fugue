@@ -29,6 +29,7 @@ declare module "@fuguejs/framework" {
 
 export const FILES_ISSUER = "https://kc.example.test/realms/fugue-platform";
 export const FILES_TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
+/** The files agent's own Agent ID blueprint: its delegated audience under agent-id. */
 export const FILES_BLUEPRINT = "b1b1b1b1-0000-4000-8000-000000000001";
 export const FILES_AGENT = "fugue-agent-files";
 /** The agent's own Entra app id: its delegated audience under app-registration. */
@@ -47,7 +48,7 @@ const IDENTITIES = { [FILES_AGENT]: FILES_AGENT_APP };
 export const FILES_DIRECTORY = {
   "agent-id": deploymentEnv({
     agentClientMap: FILES_AGENT_MAP,
-    entra: { tenant: FILES_TENANT, model: "agent-id", blueprint: FILES_BLUEPRINT, agentIdentities: IDENTITIES },
+    entra: { tenant: FILES_TENANT, model: "agent-id", blueprints: { [FILES_AGENT]: FILES_BLUEPRINT }, agentIdentities: IDENTITIES },
   }),
   "app-registration": deploymentEnv({
     agentClientMap: FILES_AGENT_MAP,

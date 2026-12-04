@@ -1,10 +1,11 @@
 /**
  * The Entra Agent ID model's EntraAgentAuthority (AD-3, AS-011): one blueprint
- * per host deployment, one agent identity per agent client.
+ * and one agent identity under it per agent client (NFR-011: a blueprint issues
+ * T1 for any agent identity under it, so no two agents share one).
  *
  * Every grant is two requests to the tenant's token endpoint, in order:
  *
- *   1. the blueprint exchange: client_credentials as the deployment's
+ *   1. the blueprint exchange: client_credentials as the agent's own
  *      blueprint, presenting the agent's realm assertion for the agent identity
  *      (`fmi_path`) at the token-exchange scope, yielding T1;
  *   2. the grant itself as the agent identity, authenticating with T1:
@@ -18,19 +19,20 @@
  * exchanged for. No request presents a client secret or a certificate (FR-012);
  * the bodies and every fault are entra-token-endpoint.ts's.
  *
- * The deployment's tenant and blueprint come from the agent-id directory this
- * adapter is built over, so the adapter is total over its own model; the
- * identity ref names only the agent identity the credential is issued to.
+ * The tenant, the blueprint and the agent identity all come from the identity
+ * ref, which the wiring built from the agent's own entry in the agent-id
+ * directory: the blueprint this adapter authenticates as is the one the token
+ * cache keys and the audit record names. A ref of the other model was not
+ * built from an agent-id directory; it fails closed, with no egress.
  */
 
-import type { Result } from "@fuguejs/framework";
+import { err, type Result } from "@fuguejs/framework";
 import type {
   AppAcquisitionFault,
   EntraAgentAuthority,
   EntraIdentityRef,
   FederatedAssertion,
 } from "../domain/capability-authority-contract.js";
-import type { EntraDirectory } from "../domain/run-authority-contract.js";
 import {
   requestClientCredentials,
   requestOnBehalfOf,
@@ -40,11 +42,13 @@ import {
 } from "./entra-token-endpoint.js";
 
 export type AgentIdAuthorityDeps = {
-  readonly directory: Extract<EntraDirectory, { readonly model: "agent-id" }>;
   readonly endpoint: EntraTokenEndpoint;
 };
 
-export const createAgentIdAuthority = ({ directory, endpoint }: AgentIdAuthorityDeps): EntraAgentAuthority => {
+/** An identity ref with no blueprint: not an agent identity in this deployment's directory. */
+const NOT_AN_AGENT_IDENTITY: AppAcquisitionFault = { kind: "unconfigured", why: "absent", keys: ["ENTRA_AGENT_IDENTITIES"] };
+
+export const createAgentIdAuthority = ({ endpoint }: AgentIdAuthorityDeps): EntraAgentAuthority => {
   /**
    * Step 1, the blueprint exchanging the realm assertion for the agent
    * identity's T1, then step 2, `grant` as the agent identity authenticating
@@ -56,18 +60,14 @@ export const createAgentIdAuthority = ({ directory, endpoint }: AgentIdAuthority
     signal: AbortSignal,
     grant: (client: EntraClient) => Promise<Result<T, E>>,
   ): Promise<Result<T, E | AppAcquisitionFault>> => {
+    if (identity.model !== "agent-id") return err(NOT_AN_AGENT_IDENTITY);
+    const { tenant, blueprint } = identity;
     const t1 = await requestClientCredentials(
       endpoint,
-      {
-        kind: "blueprint-exchange",
-        tenant: directory.tenant,
-        blueprint: directory.blueprint,
-        agentIdentity: identity.identity,
-        assertion,
-      },
+      { kind: "blueprint-exchange", tenant, blueprint, agentIdentity: identity.identity, assertion },
       signal,
     );
-    return t1.ok ? grant({ tenant: directory.tenant, clientId: identity.identity, assertion: { kind: "t1", t1: t1.value } }) : t1;
+    return t1.ok ? grant({ tenant, clientId: identity.identity, assertion: { kind: "t1", t1: t1.value } }) : t1;
   };
 
   return {

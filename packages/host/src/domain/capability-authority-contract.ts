@@ -72,8 +72,10 @@ import type {
 /**
  * The agent's own Entra identity, for exactly one identity model (AD-3).
  * `identity` is the Entra application every downstream credential is issued to:
- * the agent identity (agent-id, reached through the deployment's blueprint) or
- * the agent's own app registration. Cache keys and audit records name it.
+ * the agent identity (agent-id, reached through the agent's own blueprint,
+ * which the ref carries so the request, the cache key and the audit record
+ * name the same one) or the agent's own app registration. Cache keys and audit
+ * records name it.
  * Built only by the wiring's EntraIdentityResolver, from the parsed
  * EntraDirectory, so no capability or DAG definition ever sees the model.
  */

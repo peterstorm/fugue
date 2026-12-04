@@ -160,7 +160,7 @@ export const getAsAdmin = (booted: Boot, path: string): Promise<Response> =>
 
 /** The realm issuer a brokered boot sets as REALM_JWT_ISSUER. */
 export const REALM_ISSUER = "https://kc.example.test/realms/fugue-platform";
-/** The agent-id model's blueprint client (ENTRA_BLUEPRINT_CLIENT_ID). */
+/** The mail agent's own Agent ID blueprint client: its ENTRA_AGENT_BLUEPRINTS entry under agent-id. */
 export const ENTRA_BLUEPRINT = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
 
 // ── The mail DAG ─────────────────────────────────────────────────────────────

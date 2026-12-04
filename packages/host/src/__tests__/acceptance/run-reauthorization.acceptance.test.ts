@@ -269,7 +269,16 @@ const withoutAgent = (deployment: IdentityDeployment): IdentityDeployment => ({
   ...deployment,
   agentClientMap: Object.fromEntries(Object.keys(deployment.agentClientMap).map((dag) => [dag, SUCCESSOR_AGENT])),
   agentClientCredentials: { [SUCCESSOR_AGENT]: { clientId: SUCCESSOR_AGENT, clientSecret: "successor-client-secret-acceptance" } },
-  ...(deployment.entra === undefined ? {} : { entra: { ...deployment.entra, agentIdentities: { [SUCCESSOR_AGENT]: SUCCESSOR_ENTRA_ID } } }),
+  ...(deployment.entra === undefined
+    ? {}
+    : {
+        entra: {
+          ...deployment.entra,
+          agentIdentities: { [SUCCESSOR_AGENT]: SUCCESSOR_ENTRA_ID },
+          // Under agent-id the successor takes over the departed agent's blueprint, so the parked run's audience is unchanged.
+          ...(deployment.entra.blueprints === undefined ? {} : { blueprints: { [SUCCESSOR_AGENT]: BLUEPRINT } }),
+        },
+      }),
 });
 
 type WorldOptions = {

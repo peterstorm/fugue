@@ -991,7 +991,8 @@ export type IdentityDeployment = {
   readonly entra?: {
     readonly tenant: string;
     readonly model?: "agent-id" | "app-registration";
-    readonly blueprint?: string;
+    /** Agent client id → its own Agent ID blueprint's client id (ENTRA_AGENT_BLUEPRINTS). */
+    readonly blueprints?: Readonly<Record<string, string>>;
     /** Agent client id → its Entra identity (application) id (ENTRA_AGENT_IDENTITIES). */
     readonly agentIdentities: Readonly<Record<string, string>>;
   };
@@ -1037,7 +1038,7 @@ export const identityDeploymentEnv = (deployment: IdentityDeployment): Record<st
     AGENT_CLIENT_SCOPES: deployment.agentClientScopes === undefined ? undefined : JSON.stringify(deployment.agentClientScopes),
     ENTRA_TENANT_ID: deployment.entra?.tenant,
     ENTRA_IDENTITY_MODEL: deployment.entra?.model,
-    ENTRA_BLUEPRINT_CLIENT_ID: deployment.entra?.blueprint,
+    ENTRA_AGENT_BLUEPRINTS: deployment.entra?.blueprints === undefined ? undefined : JSON.stringify(deployment.entra.blueprints),
     ENTRA_AGENT_IDENTITIES: deployment.entra === undefined ? undefined : JSON.stringify(deployment.entra.agentIdentities),
     DELEGATED_CUSTODY_KEYS: deployment.delegation?.custodyKeys === "generated" ? generatedCustodyKeyring() : undefined,
     DELEGATED_CLIENT_APPS: deployment.delegation?.clients?.join(","),

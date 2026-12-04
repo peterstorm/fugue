@@ -115,7 +115,7 @@ const envOf = ({ brokered, delegation = { DELEGATED_CLIENT_APPS: CLIENT_APP, DEL
         AGENT_CLIENT_MAP: JSON.stringify(Object.fromEntries(MAPPED.map((k) => [DAGS[k].id, AGENT]))),
         ENTRA_TENANT_ID: TENANT,
         ENTRA_IDENTITY_MODEL: "agent-id",
-        ENTRA_BLUEPRINT_CLIENT_ID: BLUEPRINT,
+        ENTRA_AGENT_BLUEPRINTS: JSON.stringify({ [AGENT]: BLUEPRINT }),
         ENTRA_AGENT_IDENTITIES: JSON.stringify({ [AGENT]: AGENT_APP }),
         DELEGATED_CUSTODY_KEYS: CUSTODY_KEYS,
         ...delegation,

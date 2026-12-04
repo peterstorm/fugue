@@ -9,6 +9,8 @@
  *   exactly its missing presence keys and every other set key as ignored;
  * - a refusal names every offender, not the first; ENTRA_CLIENT_ID is always
  *   refused;
+ * - under agent-id a wired directory gives every mapped agent its own
+ *   blueprint: no blueprint is ever held by two agents (NFR-011);
  * - delegationOf is delegating iff both legs are wired, else names the missing
  *   keys; a wired delegation leg carries the configured clients (non-empty) and
  *   scope, never a default, and a whole custody max 0 < s ≤ HITL_RUN_TTL_SEC;
@@ -28,7 +30,6 @@ import { hostConfigOf } from "./fixtures.js";
 
 const ISSUER = "https://kc.example.com/realms/fugue-platform";
 const TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
-const BLUEPRINT = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
 const CUSTODY_KEYS = JSON.stringify({ active: "k1", keys: { k1: Buffer.from(new Uint8Array(32).fill(3)).toString("base64") } });
 const CREDS = JSON.stringify({ "agent-0": { clientId: "kc", clientSecret: "s" } });
 
@@ -39,6 +40,12 @@ const ENTRA_POOL = [
   "0f8fad5b-d9cb-469f-a165-70867728950e",
   "7c9e6679-7425-40de-944b-e07fc1f90ae7",
 ] as const;
+const BLUEPRINT_POOL = [
+  "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6",
+  "b2e3c4d5-6f70-4829-b0c1-d2e3f4a5b6c7",
+  "b3e4c5d6-7081-4930-a1d2-e3f4a5b6c7d8",
+  "b4e5c6d7-8192-4a41-b2e3-f4a5b6c7d8e9",
+] as const;
 const CLIENT_POOL = ["c0ffee00-1234-4abc-8def-0123456789ab", "deadbeef-0000-4000-8000-00000000beef"] as const;
 
 type Scenario = {
@@ -46,7 +53,6 @@ type Scenario = {
   readonly tenant: boolean;
   readonly identities: boolean;
   readonly model: "agent-id" | "app-registration" | "bogus" | undefined;
-  readonly blueprint: boolean;
   readonly removedClientId: boolean;
   readonly custodyKeys: boolean;
   readonly clients: readonly string[] | undefined;
@@ -57,16 +63,23 @@ type Scenario = {
   readonly mapped: ReadonlySet<string>;
   /** Agent client → index into ENTRA_POOL; equal indices share an identity. */
   readonly identityOf: ReadonlyMap<string, number>;
+  /** ENTRA_AGENT_BLUEPRINTS, absent when unset: agent client → index into BLUEPRINT_POOL; equal indices share a blueprint. */
+  readonly blueprintOf: ReadonlyMap<string, number> | undefined;
 };
 
 const agentSet = fc.subarray([...AGENT_POOL]).map((agents) => new Set(agents) as ReadonlySet<string>);
+
+/** Some agent clients, each holding an index into a pool of POOL_SIZE ids; indices may repeat (a shared id). */
+const agentIndexMap = (poolSize: number): fc.Arbitrary<ReadonlyMap<string, number>> =>
+  fc
+    .tuple(agentSet, fc.array(fc.integer({ min: 0, max: poolSize - 1 }), { minLength: 4, maxLength: 4 }))
+    .map(([agents, indices]) => new Map([...agents].map((a, i) => [a, indices[i] ?? 0])));
 
 const scenarioArb: fc.Arbitrary<Scenario> = fc.record({
   keycloak: fc.boolean(),
   tenant: fc.boolean(),
   identities: fc.boolean(),
   model: fc.constantFrom("agent-id" as const, "app-registration" as const, "bogus" as const, undefined),
-  blueprint: fc.boolean(),
   removedClientId: fc.boolean(),
   custodyKeys: fc.boolean(),
   clients: fc.option(fc.subarray([...CLIENT_POOL], { minLength: 1 }), { nil: undefined }),
@@ -74,9 +87,8 @@ const scenarioArb: fc.Arbitrary<Scenario> = fc.record({
   maxSec: fc.option(fc.integer({ min: 1, max: 1_000_000 }), { nil: undefined }),
   runTtlSec: fc.integer({ min: 60, max: 1_000_000 }),
   mapped: agentSet,
-  identityOf: fc
-    .tuple(agentSet, fc.array(fc.integer({ min: 0, max: ENTRA_POOL.length - 1 }), { minLength: 4, maxLength: 4 }))
-    .map(([agents, indices]) => new Map([...agents].map((a, i) => [a, indices[i] ?? 0]))),
+  identityOf: agentIndexMap(ENTRA_POOL.length),
+  blueprintOf: fc.option(agentIndexMap(BLUEPRINT_POOL.length), { nil: undefined }),
 });
 
 /** The scenario's leg keys, laid over the fixtures' minimal valid env by configOf. */
@@ -88,7 +100,10 @@ const envOf = (s: Scenario): Record<string, string | undefined> => ({
     ? JSON.stringify(Object.fromEntries([...s.identityOf].map(([a, i]) => [a, ENTRA_POOL[i]])))
     : undefined,
   ENTRA_IDENTITY_MODEL: s.model,
-  ENTRA_BLUEPRINT_CLIENT_ID: s.blueprint ? BLUEPRINT : undefined,
+  ENTRA_AGENT_BLUEPRINTS:
+    s.blueprintOf === undefined
+      ? undefined
+      : JSON.stringify(Object.fromEntries([...s.blueprintOf].map(([a, i]) => [a, BLUEPRINT_POOL[i]]))),
   ENTRA_CLIENT_ID: s.removedClientId ? "fugue-agents" : undefined,
   DELEGATED_CUSTODY_KEYS: s.custodyKeys ? CUSTODY_KEYS : undefined,
   DELEGATED_CLIENT_APPS: s.clients?.join(","),
@@ -103,8 +118,9 @@ const configOf = (s: Scenario): HostConfig => hostConfigOf(envOf(s));
 const configured = (s: Scenario): boolean => s.tenant && s.identities;
 const delegationComplete = (s: Scenario): boolean => s.custodyKeys && s.clients !== undefined && s.scope !== undefined;
 const effectiveMaxSec = (s: Scenario): number => s.maxSec ?? Math.min(604_800, s.runTtlSec);
-const sharedIdentities = (s: Scenario): boolean =>
-  new Set(s.identityOf.values()).size < s.identityOf.size;
+const shares = (ids: ReadonlyMap<string, number>): boolean => new Set(ids.values()).size < ids.size;
+/** Under agent-id an unset ENTRA_AGENT_BLUEPRINTS holds no blueprint for anyone. */
+const blueprintsOf = (s: Scenario): ReadonlyMap<string, number> => s.blueprintOf ?? new Map();
 
 /** The fault kinds a scenario must be refused with, decided from the scenario alone. */
 const expectedFaultKinds = (s: Scenario): Set<IdentityConfigFault["kind"]> => {
@@ -113,11 +129,16 @@ const expectedFaultKinds = (s: Scenario): Set<IdentityConfigFault["kind"]> => {
   if (!configured(s)) return kinds;
   if (s.model === undefined) kinds.add("identity-model-missing");
   if (s.model === "bogus") kinds.add("identity-model-unknown");
-  if (s.model === "agent-id" && !s.blueprint) kinds.add("blueprint-missing");
-  if (s.model === "app-registration" && s.blueprint) kinds.add("blueprint-forbidden");
+  if (s.model === "app-registration" && s.blueprintOf !== undefined) kinds.add("blueprint-forbidden");
+  if (s.model === "agent-id") {
+    const blueprints = blueprintsOf(s);
+    if ([...s.mapped].some((a) => !blueprints.has(a))) kinds.add("blueprint-missing");
+    if ([...blueprints.keys()].some((a) => !s.mapped.has(a))) kinds.add("blueprint-orphan");
+    if (shares(blueprints)) kinds.add("blueprint-shared");
+  }
   if ([...s.mapped].some((a) => !s.identityOf.has(a))) kinds.add("agent-identity-missing");
   if ([...s.identityOf.keys()].some((a) => !s.mapped.has(a))) kinds.add("agent-identity-orphan");
-  if (sharedIdentities(s)) kinds.add("agent-identity-shared");
+  if (shares(s.identityOf)) kinds.add("agent-identity-shared");
   if (delegationComplete(s) && effectiveMaxSec(s) > s.runTtlSec) kinds.add("custody-max-exceeds-run-ttl");
   return kinds;
 };
@@ -155,6 +176,17 @@ describe("planAuthorityLegs — total over key presence", () => {
           }
           if (fault.kind === "agent-identity-shared") {
             const sharers = [...s.identityOf].filter(([, i]) => ENTRA_POOL[i] === fault.entraClientId).map(([a]) => a);
+            expect(sharers.length).toBeGreaterThan(1);
+            expect(new Set<string>(fault.agentClientIds)).toEqual(new Set(sharers));
+          }
+          if (fault.kind === "blueprint-missing") {
+            expect(new Set<string>(fault.agentClientIds)).toEqual(new Set([...s.mapped].filter((a) => !blueprintsOf(s).has(a))));
+          }
+          if (fault.kind === "blueprint-orphan") {
+            expect(new Set(fault.agentClientIds)).toEqual(new Set([...blueprintsOf(s).keys()].filter((a) => !s.mapped.has(a))));
+          }
+          if (fault.kind === "blueprint-shared") {
+            const sharers = [...blueprintsOf(s)].filter(([, i]) => BLUEPRINT_POOL[i] === fault.entraClientId).map(([a]) => a);
             expect(sharers.length).toBeGreaterThan(1);
             expect(new Set<string>(fault.agentClientIds)).toEqual(new Set(sharers));
           }
@@ -201,11 +233,22 @@ describe("planAuthorityLegs — total over key presence", () => {
         if (!planned.ok || !configured(s)) return;
         const entra = planned.value.entra;
         if (entra.kind !== "wired") throw new Error("a configured leg that is not refused must be wired");
-        expect<string | undefined>(entra.directory.model).toBe(s.model);
-        expect(new Set<string>(entra.directory.agents.keys())).toEqual(new Set(s.mapped));
-        for (const [agentClientId, identity] of entra.directory.agents) {
-          expect<string | undefined>(identity).toBe(ENTRA_POOL[s.identityOf.get(agentClientId) ?? -1]);
+        const directory = entra.directory;
+        expect<string | undefined>(directory.model).toBe(s.model);
+        expect(new Set<string>(directory.agents.keys())).toEqual(new Set(s.mapped));
+        if (directory.model === "app-registration") {
+          for (const [agentClientId, identity] of directory.agents) {
+            expect<string | undefined>(identity).toBe(ENTRA_POOL[s.identityOf.get(agentClientId) ?? -1]);
+          }
+          return;
         }
+        for (const [agentClientId, own] of directory.agents) {
+          expect<string | undefined>(own.identity).toBe(ENTRA_POOL[s.identityOf.get(agentClientId) ?? -1]);
+          expect<string | undefined>(own.blueprint).toBe(BLUEPRINT_POOL[blueprintsOf(s).get(agentClientId) ?? -1]);
+        }
+        // NFR-011: no wired directory lets two agents reach one blueprint.
+        const blueprints = [...directory.agents.values()].map((own) => own.blueprint);
+        expect(new Set(blueprints).size).toBe(blueprints.length);
       }),
       RUNS,
     );

@@ -3,18 +3,28 @@
 # the Entra Agent ID model (runbook §8), beside the app-registration objects
 # provision-tenant.sh made, so the host can boot under either model.
 #
-#   1. One agent identity blueprint, fugue-e2e-blueprint (Graph beta), and its
-#      blueprint principal. Sponsor and owner: the signed-in admin.
-#   2. On the blueprint, one federated credential per realm agent client:
+# Per realm agent client, nothing shared between agents:
+#   1. Its own agent identity blueprint, <client>-blueprint (Graph beta), and
+#      that blueprint's principal. Sponsor and owner: the signed-in admin.
+#   2. On that blueprint, exactly one federated credential, realm-<client>:
 #      issuer = the realm, subject = that client's service-account sub,
-#      audience = api://AzureADTokenExchange. (One blueprint holds at most 20.)
-#   3. Under the blueprint, one agent identity per agent client, named after
-#      the client (fugue-e2e-agent-*). The sites agent's identity gets the Graph application
-#      role Sites.Selected; the mail agent's gets no Graph role (§10.1).
+#      audience = api://AzureADTokenExchange.
+#   3. Under that blueprint, one agent identity named after the client
+#      (fugue-e2e-agent-*). The sites agent's identity gets the Graph
+#      application role Sites.Selected; the mail agent's gets no Graph role
+#      (§10.1).
 #
-# No object holds a secret or certificate. Idempotent: re-running reuses the
-# blueprint and identities and re-pins every federated credential, so a new
-# tunnel URL (a new issuer) only needs a re-run. Writes .agentId into
+# One blueprint per agent client because Entra issues a blueprint's T1 for ANY
+# agent identity under it to any assertion matching any of its federated
+# credentials: a shared blueprint would let one agent's realm credential reach
+# every other agent's identity (runbook §2). The host refuses a shared one.
+#
+# An earlier version of this kit made one shared blueprint, fugue-e2e-blueprint.
+# If it is still there, its agent identities and the blueprint are deleted.
+#
+# No object holds a secret or certificate. Idempotent: re-running reuses each
+# blueprint and identity and re-pins each federated credential, so a new tunnel
+# URL (a new issuer) only needs a re-run. Writes .agentId into
 # $E2E_STATE/tenant.json; run-host.sh boots under it with
 # E2E_IDENTITY_MODEL=agent-id.
 #
@@ -27,27 +37,29 @@ G=https://graph.microsoft.com/beta
 REALM_JSON="$E2E_STATE/realm.json"
 GRAPH_APP_ID=00000003-0000-0000-c000-000000000000
 EXCHANGE_AUDIENCE=api://AzureADTokenExchange
-BLUEPRINT_NAME=fugue-e2e-blueprint
+SHARED_BLUEPRINT_NAME=fugue-e2e-blueprint
 
 rest() { local m=$1 url=$2; shift 2; "$AZ" rest --method "$m" --url "$url" --headers Content-Type=application/json "$@"; }
 retry() { local i; for i in 1 2 3 4 5 6 7 8 9 10; do "$@" && return 0; sleep 3; done; return 1; }
 ME=$("$AZ" ad signed-in-user show --query id -o tsv)
 SPONSOR="https://graph.microsoft.com/v1.0/users/$ME"
 
-# 1. The blueprint and its principal.
-BLUEPRINT=$(rest get "$G/applications?\$filter=displayName eq '$BLUEPRINT_NAME'" \
-  | jq -c '[.value[] | select(.["@odata.type"] == "#microsoft.graph.agentIdentityBlueprint")][0] // empty')
-[ -n "$BLUEPRINT" ] || BLUEPRINT=$(rest post "$G/applications" --body "$(jq -nc --arg n "$BLUEPRINT_NAME" --arg s "$SPONSOR" \
-  '{"@odata.type":"Microsoft.Graph.AgentIdentityBlueprint", displayName:$n, signInAudience:"AzureADMyOrg", "sponsors@odata.bind":[$s], "owners@odata.bind":[$s]}')")
-BLUEPRINT_ID=$(jq -r .appId <<<"$BLUEPRINT")
-BLUEPRINT_SP=$(rest get "$G/servicePrincipals?\$filter=appId eq '$BLUEPRINT_ID'" | jq -r '.value[0].id // empty')
-[ -n "$BLUEPRINT_SP" ] || BLUEPRINT_SP=$(retry rest post "$G/servicePrincipals/graph.agentIdentityBlueprintPrincipal" \
-  --body "$(jq -nc --arg a "$BLUEPRINT_ID" '{appId:$a}')" | jq -r .id)
-echo "blueprint $BLUEPRINT_NAME ($BLUEPRINT_ID), principal $BLUEPRINT_SP"
+blueprint_named() { # display name -> the blueprint application (JSON), or empty
+  rest get "$G/applications?\$filter=displayName eq '$1'" \
+    | jq -c '[.value[] | select(.["@odata.type"] == "#microsoft.graph.agentIdentityBlueprint")][0] // empty'
+}
+agent_identities_under() { # blueprint app id -> agent identity service principal ids, one per line
+  # Graph filters on agentIdentityBlueprintId only through the agentIdentity cast segment.
+  rest get "$G/servicePrincipals/microsoft.graph.agentIdentity?\$filter=agentIdentityBlueprintId eq '$1'" | jq -r '.value[].id'
+}
 
-# 2. One federated credential per agent client, all on the blueprint.
-FICS="$G/applications(appId='$BLUEPRINT_ID')/federatedIdentityCredentials"
-for id in $(rest get "$FICS" | jq -r '.value[] | select(.name | startswith("realm-")) | .id'); do rest delete "$FICS/$id" >/dev/null; done
+# 0. The shared blueprint of an earlier kit version, with its agent identities.
+SHARED=$(blueprint_named "$SHARED_BLUEPRINT_NAME")
+if [ -n "$SHARED" ]; then
+  for sp in $(agent_identities_under "$(jq -r .appId <<<"$SHARED")"); do rest delete "$G/servicePrincipals/$sp" >/dev/null; done
+  rest delete "$G/applications/$(jq -r .id <<<"$SHARED")" >/dev/null
+  echo "deleted the shared blueprint $SHARED_BLUEPRINT_NAME and its agent identities"
+fi
 
 grant_graph_role() { # sp object id, role value
   local graph role has
@@ -58,24 +70,37 @@ grant_graph_role() { # sp object id, role value
     --body "$(jq -nc --arg p "$1" --arg r "$(jq -r .id <<<"$graph")" --arg role "$role" '{principalId:$p, resourceId:$r, appRoleId:$role}')" >/dev/null
 }
 
-# 3. One agent identity per agent client, under the blueprint.
 AGENTS='{}'
 for client in $(jq -r '.agents | keys[]' "$REALM_JSON"); do
+  # 1. The agent's own blueprint and its principal.
+  name="$client-blueprint"
+  blueprint=$(blueprint_named "$name")
+  [ -n "$blueprint" ] || blueprint=$(rest post "$G/applications" --body "$(jq -nc --arg n "$name" --arg s "$SPONSOR" \
+    '{"@odata.type":"Microsoft.Graph.AgentIdentityBlueprint", displayName:$n, signInAudience:"AzureADMyOrg", "sponsors@odata.bind":[$s], "owners@odata.bind":[$s]}')")
+  blueprint_id=$(jq -r .appId <<<"$blueprint")
+  blueprint_sp=$(rest get "$G/servicePrincipals?\$filter=appId eq '$blueprint_id'" | jq -r '.value[0].id // empty')
+  [ -n "$blueprint_sp" ] || blueprint_sp=$(retry rest post "$G/servicePrincipals/graph.agentIdentityBlueprintPrincipal" \
+    --body "$(jq -nc --arg a "$blueprint_id" '{appId:$a}')" | jq -r .id)
+
+  # 2. Exactly one federated credential on it: this agent client's.
+  fics="$G/applications(appId='$blueprint_id')/federatedIdentityCredentials"
+  for id in $(retry rest get "$fics" | jq -r '.value[].id'); do rest delete "$fics/$id" >/dev/null; done
   sub=$(jq -r --arg c "$client" '.agents[$c].sub' "$REALM_JSON")
-  retry rest post "$FICS" --body "$(jq -nc --arg n "realm-$client" --arg i "$REALM_ISSUER" --arg s "$sub" --arg a "$EXCHANGE_AUDIENCE" \
+  retry rest post "$fics" --body "$(jq -nc --arg n "realm-$client" --arg i "$REALM_ISSUER" --arg s "$sub" --arg a "$EXCHANGE_AUDIENCE" \
     '{name:$n, issuer:$i, subject:$s, audiences:[$a], description:"fugue live e2e: the realm assertion of this agent client"}')" >/dev/null
-  name="$client"
-  agent=$(rest get "$G/servicePrincipals?\$filter=displayName eq '$name'" \
-    | jq -r --arg b "$BLUEPRINT_ID" '[.value[] | select(.["@odata.type"] == "#microsoft.graph.agentIdentity" and .agentIdentityBlueprintId == $b)][0].id // empty')
-  [ -n "$agent" ] || agent=$(retry rest post "$G/servicePrincipals/Microsoft.Graph.AgentIdentity" --body "$(jq -nc --arg n "$name" --arg b "$BLUEPRINT_ID" --arg s "$SPONSOR" \
+
+  # 3. The agent identity under it.
+  agent=$(agent_identities_under "$blueprint_id" | sed -n 1p)
+  [ -n "$agent" ] || agent=$(retry rest post "$G/servicePrincipals/Microsoft.Graph.AgentIdentity" --body "$(jq -nc --arg n "$client" --arg b "$blueprint_id" --arg s "$SPONSOR" \
     '{displayName:$n, agentIdentityBlueprintId:$b, "sponsors@odata.bind":[$s]}')" | jq -r .id)
   if jq -e --arg c "$client" '.agents[$c].scopes | index("msgraph:sites.read")' "$REALM_JSON" >/dev/null; then grant_graph_role "$agent" Sites.Selected; fi
-  AGENTS=$(jq -c --arg c "$client" --arg a "$agent" '.[$c]={appId:$a, spObjectId:$a}' <<<"$AGENTS")
-  echo "agent $client -> agent identity $name ($agent), federated subject pinned on the blueprint"
+
+  AGENTS=$(jq -c --arg c "$client" --arg a "$agent" --arg b "$blueprint_id" --arg bsp "$blueprint_sp" \
+    '.[$c]={appId:$a, spObjectId:$a, blueprint:{appId:$b, spObjectId:$bsp}}' <<<"$AGENTS")
+  echo "agent $client -> blueprint $name ($blueprint_id, one federated credential) -> agent identity $client ($agent)"
 done
 
 umask 077
-jq --arg b "$BLUEPRINT_ID" --arg bsp "$BLUEPRINT_SP" --argjson agents "$AGENTS" \
-  '.agentId={blueprint:{appId:$b, spObjectId:$bsp}, agents:$agents}' "$E2E_STATE/tenant.json" > "$E2E_STATE/tenant.json.next" \
+jq --argjson agents "$AGENTS" '.agentId={agents:$agents}' "$E2E_STATE/tenant.json" > "$E2E_STATE/tenant.json.next" \
   && mv "$E2E_STATE/tenant.json.next" "$E2E_STATE/tenant.json"
 echo "Agent ID model recorded in $E2E_STATE/tenant.json (.agentId)"

@@ -1,7 +1,7 @@
 # ADR-0093: One capability-facing contract, two Entra identity adapters, explicit model in configuration
 
 ## Status
-Accepted (2026-12-02). Supersedes [ADR-0055](0055-one-entra-app-per-trust-boundary.md) (one Entra app per trust boundary, the single `fugue-agents` app).
+Accepted (2026-12-02). Supersedes [ADR-0055](0055-one-entra-app-per-trust-boundary.md) (one Entra app per trust boundary, the single `fugue-agents` app). Amended 2026-12-04: one blueprint per agent client, not per deployment (see the amendment below).
 
 ## Context
 
@@ -131,3 +131,59 @@ grant shape the tenant may not support.
   which is the per-agent ceremony ADR-0055 avoided.
 - Deployments on `fugue-agents` must migrate before they upgrade, because the
   removed key refuses boot rather than being ignored.
+
+## Amendment — one blueprint per agent client (2026-12-04)
+
+**Status:** Accepted. Replaces the decision's "one blueprint per host
+deployment" and its `ENTRA_BLUEPRINT_CLIENT_ID` key.
+
+**What the live spike showed.** The Agent ID tenant spike passed against a
+test tenant with the kit in `examples/live-e2e`. It also showed that the
+shared blueprint breaks per-agent separation inside a deployment:
+
+- Step 1 issues T1 for **any** `fmi_path` under the blueprint. Entra checks
+  only that the assertion matches one of the blueprint's federated
+  credentials. It does not tie a credential to an agent identity, and
+  Microsoft documents no way to do so: a federated credential authenticates
+  the blueprint, and the blueprint may act as any of its agent identities. So
+  agent A's realm credential could obtain T1, and then a resource credential,
+  for agent B's identity. The host never asks for that, but a stolen agent
+  secret is not bound by the host.
+- A delegated user token audienced to the shared blueprint is equally usable
+  by any agent identity under it.
+
+**Decision.** Under `agent-id` every agent client has its **own blueprint**,
+holding one federated credential (that agent's realm subject) and one agent
+identity. Agent A's assertion now authenticates only blueprint A, and
+blueprint A asking T1 for agent B's identity is refused (AADSTS7002134), and
+a user token for blueprint B is refused to agent A's identity on-behalf-of
+(AADSTS82010). Both were seen live in the 2026-12-04 rerun, with the app and
+delegated flows passing under per-agent blueprints.
+
+- `ENTRA_BLUEPRINT_CLIENT_ID` is removed. `ENTRA_AGENT_BLUEPRINTS` maps each
+  agent client to its blueprint's client id, parsed like
+  `ENTRA_AGENT_IDENTITIES`.
+- `EntraDirectory`'s `agent-id` variant (CT-1) holds, per agent client, an
+  `AgentIdIdentity { blueprint, identity }`. There is no deployment-wide
+  blueprint to fall back to.
+- `planAuthorityLegs` checks the blueprint map like the identity map, in the
+  same pass: `blueprint-missing` (a mapped agent client without one),
+  `blueprint-orphan` (one for an unmapped agent client) and `blueprint-shared`
+  (one blueprint held by two agent clients), each naming every offender.
+  `blueprint-forbidden` still refuses the key under `app-registration`.
+- The Agent ID adapter reads the tenant and blueprint from the agent's
+  `EntraIdentityRef`, which the wiring builds from that agent's own directory
+  entry, so the blueprint it authenticates as is the one the token cache keys
+  and the audit record names. A ref of the other model fails closed with no
+  egress.
+- `delegatedAudienceFor` answers the agent's own blueprint under `agent-id`.
+  Under either model no two agents share a delegated audience.
+
+**Consequences.** The 20-federated-credentials-per-blueprint limit no longer
+caps agents per deployment, since each blueprint holds one. Each new agent
+under Agent ID now needs a blueprint as well as an agent identity, and delegated
+mode needs its scope exposed, its client pre-authorized and its consent
+granted per blueprint. `ENTRA_BLUEPRINT_CLIENT_ID` never shipped in a release,
+so it gets no `removed-key` refusal: a leftover one is ignored, and the boot is
+refused `blueprint-missing`, naming every agent client, until
+`ENTRA_AGENT_BLUEPRINTS` is set.

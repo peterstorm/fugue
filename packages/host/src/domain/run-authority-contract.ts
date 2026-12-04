@@ -204,13 +204,23 @@ export type CustodyKeyring = Brand<
   "CustodyKeyring"
 >;
 
+/**
+ * Under agent-id, one agent client's Entra identity: its own blueprint (from
+ * ENTRA_AGENT_BLUEPRINTS) and the agent identity under it (from
+ * ENTRA_AGENT_IDENTITIES). One blueprint per agent client, never shared: Entra
+ * issues a blueprint's T1 for ANY agent identity under it to any assertion
+ * matching any of its federated credentials, so a shared blueprint would let
+ * one agent's realm credential reach every other agent's identity (NFR-011).
+ * planAuthorityLegs refuses a shared blueprint (`blueprint-shared`).
+ */
+export type AgentIdIdentity = { readonly blueprint: EntraClientId; readonly identity: EntraClientId };
+
 /** The deployment's Entra identity model, declared by ENTRA_IDENTITY_MODEL with no default (AD-3). */
 export type EntraDirectory =
   | {
       readonly model: "agent-id";
       readonly tenant: EntraTenantId;
-      readonly blueprint: EntraClientId;
-      readonly agents: ReadonlyMap<AgentClientId, EntraClientId>;
+      readonly agents: ReadonlyMap<AgentClientId, AgentIdIdentity>;
     }
   | {
       readonly model: "app-registration";
@@ -274,8 +284,10 @@ export type AuthorityLegs = { readonly keycloak: KeycloakLeg; readonly entra: En
 export type IdentityConfigFault =
   | { readonly kind: "identity-model-missing" }
   | { readonly kind: "identity-model-unknown"; readonly value: string }
-  | { readonly kind: "blueprint-missing" }
+  | { readonly kind: "blueprint-missing"; readonly agentClientIds: readonly AgentClientId[] }
   | { readonly kind: "blueprint-forbidden"; readonly model: "app-registration" }
+  | { readonly kind: "blueprint-orphan"; readonly agentClientIds: readonly string[] }
+  | { readonly kind: "blueprint-shared"; readonly entraClientId: string; readonly agentClientIds: readonly AgentClientId[] }
   | { readonly kind: "agent-identity-missing"; readonly agentClientIds: readonly AgentClientId[] }
   | { readonly kind: "agent-identity-orphan"; readonly agentClientIds: readonly string[] }
   | { readonly kind: "agent-identity-shared"; readonly entraClientId: string; readonly agentClientIds: readonly AgentClientId[] }

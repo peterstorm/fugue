@@ -10,9 +10,10 @@
  *     issuer);
  *   - the Entra leg ⟸ ENTRA_TENANT_ID and ENTRA_AGENT_IDENTITIES. A configured
  *     leg must then be complete and consistent (the declared identity model,
- *     its blueprint rule, one Entra identity per mapped agent client), or the
- *     boot is refused naming every offender (AS-013, AS-033). A partial or
- *     absent leg stays dark and fail-closed, named in one boot warning;
+ *     one Entra identity per mapped agent client and, under agent-id, one
+ *     blueprint of its own per mapped agent client), or the boot is refused
+ *     naming every offender (AS-013, AS-033). A partial or absent leg stays
+ *     dark and fail-closed, named in one boot warning;
  *   - the delegation leg, inside a wired Entra leg ⟸ DELEGATED_CUSTODY_KEYS,
  *     DELEGATED_CLIENT_APPS and DELEGATED_SCOPE.
  * The removed ENTRA_CLIENT_ID is refused by name in every leg state.
@@ -32,6 +33,7 @@ import type { HostConfig } from "./config.js";
 import type { AgentUnmapped } from "./delegated-custody-contract.js";
 import { custodySecondsOf } from "./delegated-custody.js";
 import type {
+  AgentIdIdentity,
   AuthorityLegs,
   BrokeringNow,
   CapabilityCatalog,
@@ -61,7 +63,7 @@ type LegConfig = Pick<
   | "ENTRA_TENANT_ID"
   | "ENTRA_AGENT_IDENTITIES"
   | "ENTRA_IDENTITY_MODEL"
-  | "ENTRA_BLUEPRINT_CLIENT_ID"
+  | "ENTRA_AGENT_BLUEPRINTS"
   | "ENTRA_CLIENT_ID"
   | "DELEGATED_CUSTODY_KEYS"
   | "DELEGATED_CLIENT_APPS"
@@ -74,7 +76,7 @@ const IDENTITY_KEYS = [
   "ENTRA_TENANT_ID",
   "ENTRA_AGENT_IDENTITIES",
   "ENTRA_IDENTITY_MODEL",
-  "ENTRA_BLUEPRINT_CLIENT_ID",
+  "ENTRA_AGENT_BLUEPRINTS",
   "DELEGATED_CUSTODY_KEYS",
   "DELEGATED_CLIENT_APPS",
   "DELEGATED_SCOPE",
@@ -92,7 +94,7 @@ const REMOVED_ENTRA_CLIENT_ID: IdentityConfigFault = {
   key: "ENTRA_CLIENT_ID",
   replacement:
     "set ENTRA_IDENTITY_MODEL and ENTRA_AGENT_IDENTITIES (each agent client's own Entra identity), " +
-    "with ENTRA_BLUEPRINT_CLIENT_ID under agent-id",
+    "with ENTRA_AGENT_BLUEPRINTS (each agent client's own blueprint) under agent-id",
 };
 
 /**
@@ -148,42 +150,74 @@ const planKeycloakLeg = (config: LegConfig, realmIssuer: string | undefined): Ke
 // ── The configured Entra leg ─────────────────────────────────────────────────
 
 type DeclaredModel =
-  | { readonly model: "agent-id"; readonly blueprint: EntraClientId }
+  | { readonly model: "agent-id"; readonly blueprints: Readonly<Record<string, EntraClientId>> }
   | { readonly model: "app-registration" };
 
-/** ENTRA_IDENTITY_MODEL with its blueprint rule: there is no default model (AS-033). */
+/**
+ * ENTRA_IDENTITY_MODEL with its blueprint rule: there is no default model
+ * (AS-033). ENTRA_AGENT_BLUEPRINTS is forbidden under app-registration; under
+ * agent-id an unset map is an empty one, so planAgentMap names every mapped
+ * agent client as missing its blueprint.
+ */
 const planModel = (
   raw: string | undefined,
-  blueprint: EntraClientId | undefined,
+  blueprints: Readonly<Record<string, EntraClientId>> | undefined,
 ): Planned<DeclaredModel> => {
   if (raw === undefined) return err([{ kind: "identity-model-missing" }]);
-  if (raw === "agent-id") return blueprint === undefined ? err([{ kind: "blueprint-missing" }]) : ok({ model: raw, blueprint });
+  if (raw === "agent-id") return ok({ model: raw, blueprints: blueprints ?? {} });
   if (raw === "app-registration") {
-    return blueprint === undefined ? ok({ model: raw }) : err([{ kind: "blueprint-forbidden", model: raw }]);
+    return blueprints === undefined ? ok({ model: raw }) : err([{ kind: "blueprint-forbidden", model: raw }]);
   }
   return err([{ kind: "identity-model-unknown", value: raw }]);
 };
 
-/**
- * The directory's agents: exactly one Entra identity per mapped agent client
- * (AS-013), none for an agent client no DAG maps, and no identity shared.
- * Every offender is named, sorted; the map keeps the identities' entry order.
- * Every agent client id, mapped or only declared, is minted by
- * parseAgentClientId (agentClientIdForDag reads through it).
- */
-const planAgents = (
-  agentClientMap: Readonly<Record<string, string>>,
-  identities: Readonly<Record<string, EntraClientId>>,
-): Planned<ReadonlyMap<AgentClientId, EntraClientId>> => {
-  // Every mapped agent client, once, keyed by its name (two DAGs may share one).
-  const mapped = new Map<string, AgentClientId>(
+/** Every agent client a DAG maps, once, keyed by its name (two DAGs may share one), each minted by parseAgentClientId. */
+const mappedAgentsOf = (agentClientMap: Readonly<Record<string, string>>): ReadonlyMap<string, AgentClientId> =>
+  new Map(
     Object.keys(agentClientMap).flatMap((dagId) => {
       const agent = agentClientIdForDag(agentClientMap, dagId);
       return agent === undefined ? [] : [[agent, agent] as const];
     }),
   );
-  const entries = Object.entries(identities);
-  const missing = [...mapped.values()].filter((agent) => !Object.hasOwn(identities, agent)).sort();
+
+/** How one agent-keyed Entra map names its three offences. */
+type AgentMapFaults = {
+  readonly missing: (agentClientIds: readonly AgentClientId[]) => IdentityConfigFault;
+  readonly orphan: (agentClientIds: readonly string[]) => IdentityConfigFault;
+  readonly shared: (entraClientId: EntraClientId, agentClientIds: readonly AgentClientId[]) => IdentityConfigFault;
+};
+
+const IDENTITY_FAULTS: AgentMapFaults = {
+  missing: (agentClientIds) => ({ kind: "agent-identity-missing", agentClientIds }),
+  orphan: (agentClientIds) => ({ kind: "agent-identity-orphan", agentClientIds }),
+  shared: (entraClientId, agentClientIds) => ({ kind: "agent-identity-shared", entraClientId, agentClientIds }),
+};
+
+/**
+ * A shared blueprint is the cross-agent hole this check closes: Entra issues
+ * a blueprint's T1 for any agent identity under it to any assertion that
+ * matches any of its federated credentials (NFR-011).
+ */
+const BLUEPRINT_FAULTS: AgentMapFaults = {
+  missing: (agentClientIds) => ({ kind: "blueprint-missing", agentClientIds }),
+  orphan: (agentClientIds) => ({ kind: "blueprint-orphan", agentClientIds }),
+  shared: (entraClientId, agentClientIds) => ({ kind: "blueprint-shared", entraClientId, agentClientIds }),
+};
+
+/**
+ * One agent-keyed Entra map (ENTRA_AGENT_IDENTITIES, or ENTRA_AGENT_BLUEPRINTS
+ * under agent-id): exactly one entry per mapped agent client (AS-013), none
+ * for an agent client no DAG maps, and no id held by two agent clients. Every
+ * offender is named, sorted; the map keeps the record's entry order and holds
+ * exactly the mapped agent clients.
+ */
+const planAgentMap = (
+  mapped: ReadonlyMap<string, AgentClientId>,
+  ids: Readonly<Record<string, EntraClientId>>,
+  faults: AgentMapFaults,
+): Planned<ReadonlyMap<AgentClientId, EntraClientId>> => {
+  const entries = Object.entries(ids);
+  const missing = [...mapped.values()].filter((agent) => !Object.hasOwn(ids, agent)).sort();
   const orphans = entries.map(([agent]) => agent).filter((agent) => !mapped.has(agent)).sort();
   // Every declared holder through the brand's parser. A key it refuses is no
   // mapped agent (each mapped id parsed), so it is already named an orphan.
@@ -196,13 +230,9 @@ const planAgents = (
   // Holder keys are distinct, so the comparator never meets an equal pair.
   const shared = [...holders].filter(([, agents]) => agents.length > 1).sort(([a], [b]) => (a < b ? -1 : 1));
   const [first, ...rest]: readonly IdentityConfigFault[] = [
-    ...(missing.length > 0 ? [{ kind: "agent-identity-missing" as const, agentClientIds: missing }] : []),
-    ...(orphans.length > 0 ? [{ kind: "agent-identity-orphan" as const, agentClientIds: orphans }] : []),
-    ...shared.map(([entraClientId, agents]) => ({
-      kind: "agent-identity-shared" as const,
-      entraClientId,
-      agentClientIds: [...agents].sort(),
-    })),
+    ...(missing.length > 0 ? [faults.missing(missing)] : []),
+    ...(orphans.length > 0 ? [faults.orphan(orphans)] : []),
+    ...shared.map(([entraClientId, agents]) => faults.shared(entraClientId, [...agents].sort())),
   ];
   if (first !== undefined) return err([first, ...rest]);
   return ok(
@@ -212,6 +242,23 @@ const planAgents = (
     })),
   );
 };
+
+/**
+ * The agent-id directory's agents: each mapped agent client's own blueprint
+ * and its agent identity. Both maps hold exactly the mapped agent clients
+ * (planAgentMap refused any missing or orphan entry), so every identity has
+ * its blueprint.
+ */
+const agentIdAgentsOf = (
+  identities: ReadonlyMap<AgentClientId, EntraClientId>,
+  blueprints: ReadonlyMap<AgentClientId, EntraClientId>,
+): ReadonlyMap<AgentClientId, AgentIdIdentity> =>
+  new Map(
+    [...identities].flatMap(([agent, identity]) => {
+      const blueprint = blueprints.get(agent);
+      return blueprint === undefined ? [] : [[agent, { blueprint, identity }] as const];
+    }),
+  );
 
 /**
  * The delegation leg: wired iff its three presence keys are set; any unset key
@@ -236,23 +283,43 @@ const planDelegationLeg = (config: LegConfig): Planned<DelegationLeg> => {
   return ok({ kind: "wired", keys, maxSec: maxSec.value, clients: nonEmptySetOf(apps), scope });
 };
 
+/**
+ * The directory under the declared model. Under agent-id the blueprints are a
+ * second agent-keyed map, checked like the identities and in the same pass,
+ * so identity and blueprint faults are reported together.
+ */
+const planDirectory = (
+  tenant: EntraTenantId,
+  mapped: ReadonlyMap<string, AgentClientId>,
+  model: Planned<DeclaredModel>,
+  identities: Planned<ReadonlyMap<AgentClientId, EntraClientId>>,
+): Planned<EntraDirectory> => {
+  if (model.ok && model.value.model === "agent-id") {
+    const parts = both(identities, planAgentMap(mapped, model.value.blueprints, BLUEPRINT_FAULTS));
+    return parts.ok ? ok({ model: "agent-id", tenant, agents: agentIdAgentsOf(...parts.value) }) : parts;
+  }
+  // Here the model is app-registration, or refused (both then reports its faults first).
+  const parts = both(model, identities);
+  return parts.ok ? ok({ model: "app-registration", tenant, agents: parts.value[1] }) : parts;
+};
+
 /** A configured Entra leg (tenant and identities both set): wired, or every fault it has. */
 const planConfiguredEntraLeg = (
   config: LegConfig,
   tenant: EntraTenantId,
   identities: Readonly<Record<string, EntraClientId>>,
 ): Planned<EntraLeg> => {
-  const parts = both(
-    both(planModel(config.ENTRA_IDENTITY_MODEL, config.ENTRA_BLUEPRINT_CLIENT_ID), planAgents(config.AGENT_CLIENT_MAP, identities)),
-    planDelegationLeg(config),
+  const mapped = mappedAgentsOf(config.AGENT_CLIENT_MAP);
+  const directory = planDirectory(
+    tenant,
+    mapped,
+    planModel(config.ENTRA_IDENTITY_MODEL, config.ENTRA_AGENT_BLUEPRINTS),
+    planAgentMap(mapped, identities, IDENTITY_FAULTS),
   );
+  const parts = both(directory, planDelegationLeg(config));
   if (!parts.ok) return parts;
-  const [[model, agents], delegation] = parts.value;
-  const directory: EntraDirectory =
-    model.model === "agent-id"
-      ? { model: "agent-id", tenant, blueprint: model.blueprint, agents }
-      : { model: "app-registration", tenant, agents };
-  return ok({ kind: "wired", directory, delegation });
+  const [wired, delegation] = parts.value;
+  return ok({ kind: "wired", directory: wired, delegation });
 };
 
 /** The Entra leg: configured iff ENTRA_TENANT_ID and ENTRA_AGENT_IDENTITIES are both set (NFR-020). */
@@ -300,15 +367,16 @@ export const delegationOf = (entra: EntraLeg): DelegationAnswer => {
 
 /**
  * INV-5: the ONE source of the audience a delegated Entra user token must
- * carry. Under agent-id every mapped agent shares the blueprint; under
- * app-registration it is the agent's own app id. An agent absent from the
- * directory (a parked run can outlive a configuration change) is
- * Err(agent-unmapped) under either model, never a default.
+ * carry: the agent's own blueprint under agent-id, the agent's own app id
+ * under app-registration. Either way the audience is the agent's alone, so a
+ * user token presented for one agent is never one another agent can spend.
+ * An agent absent from the directory (a parked run can outlive a
+ * configuration change) is Err(agent-unmapped) under either model, never a
+ * default.
  */
 export const delegatedAudienceFor = (directory: EntraDirectory, agent: AgentClientId): Result<EntraClientId, AgentUnmapped> => {
-  const own = directory.agents.get(agent);
-  if (own === undefined) return err({ kind: "agent-unmapped", agentClientId: agent });
-  return ok(directory.model === "agent-id" ? directory.blueprint : own);
+  const audience = directory.model === "agent-id" ? directory.agents.get(agent)?.blueprint : directory.agents.get(agent);
+  return audience === undefined ? err({ kind: "agent-unmapped", agentClientId: agent }) : ok(audience);
 };
 
 /** THE dark-leg rule: minting is wired iff both legs are; dark names every missing key of both, Keycloak's first. */

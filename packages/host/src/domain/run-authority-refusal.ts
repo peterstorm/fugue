@@ -56,20 +56,22 @@ export const parseIdentityConfigFault = (value: unknown): IdentityConfigFault | 
   if (!isRecord(value)) return undefined;
   const exact = (...keys: readonly string[]): boolean => hasExactOwnStringKeys(value, ["kind", ...keys]);
   const fault: IdentityConfigFault | undefined = match(value.kind)
-    .with(P.union("identity-model-missing", "blueprint-missing"), (kind) => (exact() ? { kind } : undefined))
+    .with("identity-model-missing", (kind) => (exact() ? { kind } : undefined))
     .with("identity-model-unknown", (kind) =>
       exact("value") && isString(value.value) ? { kind, value: value.value } : undefined)
     .with("blueprint-forbidden", (kind) =>
       exact("model") && value.model === "app-registration" ? { kind, model: "app-registration" as const } : undefined)
-    .with("agent-identity-missing", (kind) => {
+    // ENTRA_AGENT_IDENTITIES and ENTRA_AGENT_BLUEPRINTS are refused alike: a
+    // mapped agent without an entry, an entry no DAG maps, one id for two agents.
+    .with(P.union("agent-identity-missing", "blueprint-missing"), (kind) => {
       const agentClientIds = exact("agentClientIds") ? parseAgentClientIds(value.agentClientIds) : undefined;
       return agentClientIds === undefined ? undefined : { kind, agentClientIds };
     })
-    .with("agent-identity-orphan", (kind) => {
+    .with(P.union("agent-identity-orphan", "blueprint-orphan"), (kind) => {
       const agentClientIds = exact("agentClientIds") ? parseNonEmpty(value.agentClientIds, (id) => (isString(id) ? id : undefined)) : undefined;
       return agentClientIds === undefined ? undefined : { kind, agentClientIds };
     })
-    .with("agent-identity-shared", (kind) => {
+    .with(P.union("agent-identity-shared", "blueprint-shared"), (kind) => {
       const agentClientIds = exact("entraClientId", "agentClientIds") ? parseAgentClientIds(value.agentClientIds) : undefined;
       return agentClientIds === undefined || !isString(value.entraClientId)
         ? undefined
@@ -279,8 +281,14 @@ export const describeIdentityFault = (fault: IdentityConfigFault): string =>
       "ENTRA_IDENTITY_MODEL is not set: declare agent-id or app-registration (there is no default)")
     .with({ kind: "identity-model-unknown" }, (f) =>
       `ENTRA_IDENTITY_MODEL '${f.value}' is unknown: declare agent-id or app-registration`)
-    .with({ kind: "blueprint-missing" }, () => "the agent-id model requires ENTRA_BLUEPRINT_CLIENT_ID")
-    .with({ kind: "blueprint-forbidden" }, (f) => `the ${f.model} model takes no ENTRA_BLUEPRINT_CLIENT_ID: unset it`)
+    .with({ kind: "blueprint-missing" }, (f) =>
+      `the agent-id model needs each mapped agent client's own blueprint in ENTRA_AGENT_BLUEPRINTS: none for ${quotedList(f.agentClientIds)}`)
+    .with({ kind: "blueprint-forbidden" }, (f) => `the ${f.model} model takes no ENTRA_AGENT_BLUEPRINTS: unset it`)
+    .with({ kind: "blueprint-orphan" }, (f) =>
+      `ENTRA_AGENT_BLUEPRINTS names agent client(s) ${quotedList(f.agentClientIds)} that no DAG maps in AGENT_CLIENT_MAP`)
+    .with({ kind: "blueprint-shared" }, (f) =>
+      `blueprint '${f.entraClientId}' is shared by agent clients ${quotedList(f.agentClientIds)}: each needs its own, ` +
+      "or one agent's realm credential reaches the other's agent identity")
     .with({ kind: "agent-identity-missing" }, (f) =>
       `mapped agent client(s) ${quotedList(f.agentClientIds)} have no Entra identity in ENTRA_AGENT_IDENTITIES`)
     .with({ kind: "agent-identity-orphan" }, (f) =>

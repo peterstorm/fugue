@@ -12,15 +12,18 @@
  * - a failed blueprint exchange ends the grant with its fault and no second
  *   request: the user's token and the refresh credential never leave; an
  *   abort between the steps sends no second request either
- * - the credential is issued to the identity ref's agent identity, and no body
- *   ever carries a client secret or a certificate (FR-012)
+ * - the credential is issued to the identity ref's agent identity, and step 1
+ *   authenticates as the ref's own blueprint in the ref's tenant: one agent's
+ *   ref never reaches another agent's blueprint (NFR-011); a ref of the
+ *   app-registration model fails closed with zero egress
+ * - no body ever carries a client secret or a certificate (FR-012)
  */
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import type { EntraIdentityRef } from "../../domain/capability-authority-contract.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
-import type { EntraClientId, EntraDirectory, TokenEndpointTransport } from "../../domain/run-authority-contract.js";
+import type { EntraClientId, EntraTenantId, TokenEndpointTransport } from "../../domain/run-authority-contract.js";
 import { createAgentIdAuthority } from "../entra-agent-id-authority.js";
 import { entraIdentityOf, TENANT } from "./fixtures/capability-authority-kit.js";
 import { grantCarrying } from "./fixtures/delegation-deployment.js";
@@ -39,15 +42,9 @@ const JWT_BEARER_CLIENT_ASSERTION = "urn:ietf:params:oauth:client-assertion-type
 const TOKEN_EXCHANGE_SCOPE = "api://AzureADTokenExchange/.default";
 const GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default";
 
-const DIRECTORY: Extract<EntraDirectory, { readonly model: "agent-id" }> = {
-  model: "agent-id",
-  tenant: TENANT,
-  blueprint: BLUEPRINT,
-  agents: new Map(),
-};
-
-/** An agent identity under the directory's blueprint, branded by the kit (fixtures/capability-authority-kit.ts). */
-const identityRef = (identity: EntraClientId): EntraIdentityRef => entraIdentityOf(identity, { kind: "agent-id", blueprint: BLUEPRINT });
+/** An agent identity under its agent's own blueprint, branded by the kit (fixtures/capability-authority-kit.ts). */
+const identityRef = (identity: EntraClientId, blueprint: EntraClientId = BLUEPRINT): EntraIdentityRef =>
+  entraIdentityOf(identity, { kind: "agent-id", blueprint });
 
 const IDENTITY = identityRef(AGENT_IDENTITY);
 
@@ -91,14 +88,19 @@ const abortingAfterT1 = () => {
 
 const TIMED_OUT = { ok: false, error: { kind: "unreachable", hop: "entra", cause: { kind: "timeout" } } };
 
-const authorityOver = (http: TokenEndpointTransport) => createAgentIdAuthority({ directory: DIRECTORY, endpoint: { http, logger: collectLogs().logger } });
+const authorityOver = (http: TokenEndpointTransport) => createAgentIdAuthority({ endpoint: { http, logger: collectLogs().logger } });
 
 /** Step 1: the blueprint presents the realm assertion for the agent identity (fmi_path). */
-const expectBlueprintExchange = (call: Posted | undefined, agentIdentity: EntraClientId = AGENT_IDENTITY): void => {
-  expect(call?.url).toBe(TOKEN_URL);
+const expectBlueprintExchange = (
+  call: Posted | undefined,
+  agentIdentity: EntraClientId = AGENT_IDENTITY,
+  blueprint: EntraClientId = BLUEPRINT,
+  tokenUrl: string = TOKEN_URL,
+): void => {
+  expect(call?.url).toBe(tokenUrl);
   expect(call?.form).toEqual({
     grant_type: "client_credentials",
-    client_id: BLUEPRINT,
+    client_id: blueprint,
     client_assertion_type: JWT_BEARER_CLIENT_ASSERTION,
     client_assertion: REALM_JWT,
     scope: TOKEN_EXCHANGE_SCOPE,
@@ -180,6 +182,59 @@ describe("createAgentIdAuthority — acquireApp", () => {
       }),
       { numRuns: 50 },
     );
+  });
+
+  test("NFR-011: step 1 authenticates as the ref's own blueprint, at the ref's tenant: never a blueprint the ref does not name", async () => {
+    const guid = fc.uuid({ version: 4 });
+    await fc.assert(
+      fc.asyncProperty(guid, guid, guid, async (tenant, blueprint, agentIdentity) => {
+        const { http, calls } = scriptedTransport(T1_ANSWER, ACCESS_ANSWER);
+        const ref = entraIdentityOf(agentIdentity, { kind: "agent-id", blueprint }, tenant as EntraTenantId);
+
+        await authorityOver(http).acquireApp(ref, REALM_ASSERTION, GRAPH, liveSignal());
+
+        const tokenUrl = `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`;
+        expectBlueprintExchange(calls()[0], agentIdentity as EntraClientId, blueprint as EntraClientId, tokenUrl);
+        expect(calls()[1]?.url).toBe(tokenUrl);
+      }),
+      { numRuns: 50 },
+    );
+  });
+
+  test("two agents' refs exchange at two blueprints: one authority never mixes them", async () => {
+    const OTHER_BLUEPRINT = "1a2b3c4d-0000-4000-8000-000000000003" as EntraClientId;
+    const OTHER_IDENTITY = "1a2b3c4d-0000-4000-8000-000000000004" as EntraClientId;
+    const { http, calls } = scriptedTransport(T1_ANSWER, ACCESS_ANSWER, T1_ANSWER, ACCESS_ANSWER);
+    const authority = authorityOver(http);
+
+    await authority.acquireApp(IDENTITY, REALM_ASSERTION, GRAPH, liveSignal());
+    await authority.acquireApp(identityRef(OTHER_IDENTITY, OTHER_BLUEPRINT), REALM_ASSERTION, GRAPH, liveSignal());
+
+    expectBlueprintExchange(calls()[0], AGENT_IDENTITY, BLUEPRINT);
+    expectBlueprintExchange(calls()[2], OTHER_IDENTITY, OTHER_BLUEPRINT);
+  });
+});
+
+// ── A ref of the other model ─────────────────────────────────────────────────
+
+describe("createAgentIdAuthority — a ref with no blueprint fails closed", () => {
+  // The wiring never pairs this adapter with an app-registration ref; if one
+  // arrived, there is no blueprint to authenticate as, so nothing is sent.
+  const APP_REGISTRATION_REF = entraIdentityOf(AGENT_IDENTITY);
+  const UNCONFIGURED = { ok: false, error: { kind: "unconfigured", why: "absent", keys: ["ENTRA_AGENT_IDENTITIES"] } };
+
+  test("acquireApp, establishDelegation and redeemDelegation answer unconfigured with zero egress", async () => {
+    const { http, calls } = scriptedTransport(T1_ANSWER);
+    const authority = authorityOver(http);
+
+    expect<unknown>(await authority.acquireApp(APP_REGISTRATION_REF, REALM_ASSERTION, GRAPH, liveSignal())).toEqual(UNCONFIGURED);
+    expect<unknown>(
+      await authority.establishDelegation(APP_REGISTRATION_REF, REALM_ASSERTION, USER, GRAPH, liveSignal()),
+    ).toEqual(UNCONFIGURED);
+    expect<unknown>(
+      await authority.redeemDelegation(APP_REGISTRATION_REF, REALM_ASSERTION, redactSecret(REFRESH_TOKEN), GRAPH, liveSignal()),
+    ).toEqual(UNCONFIGURED);
+    expect(calls()).toHaveLength(0);
   });
 });
 

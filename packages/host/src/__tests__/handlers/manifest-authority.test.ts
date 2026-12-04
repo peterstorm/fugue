@@ -377,7 +377,7 @@ describe("createHost publishes the boot catalog's modes and the configured direc
     expect(booted.manifest).toMatchObject({ authority: { kind: "unbrokered", delegatedHeader: { kind: "refused" } } });
     const ignored = booted.warnings.filter((msg) => msg.startsWith("REALM_JWT_ISSUER is unset"));
     expect(ignored).toHaveLength(1);
-    expect(ignored[0]).toContain("ENTRA_BLUEPRINT_CLIENT_ID");
+    expect(ignored[0]).toContain("ENTRA_AGENT_BLUEPRINTS");
     expect(ignored[0]).toContain("DELEGATED_SCOPE");
   });
 

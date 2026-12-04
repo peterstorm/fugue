@@ -48,16 +48,16 @@ Each capability declares its authority mode in the host's capability catalog. Th
 - **`delegated` path.** Entra authorizes the user through the agent identity. The agent identity performs on-behalf-of with the user's Entra token, so the call is limited to that user's own Microsoft 365 permissions and Entra logs it against the user, acting through the agent identity. Agent-origin runs can never use it: a run without a human initiator that needs a `delegated` capability is refused at run start.
 - **Federation, both paths.** The host mints the agent's realm assertion with client_credentials and `scope="entra-exchange <capability>"`. The `entra-exchange` scope gives the assertion `aud = api://AzureADTokenExchange`. The host checks that audience and both grants before any Entra egress, then presents the assertion to Entra as the client assertion of the agent's identity. A token whose subject is a human is never presented as a federated assertion.
 
-| Identity model | Parent per host deployment | Identity per agent client | Federated credential(s) | How the host acquires a resource credential |
+| Identity model | Parent per agent client | Identity per agent client | Federated credential(s) | How the host acquires a resource credential |
 |---|---|---|---|---|
-| Entra Agent ID (`agent-id`) | one agent identity blueprint | one agent identity under the blueprint | on the blueprint: one per agent client (subject = that client's service-account subject) | (1) client_credentials as the blueprint with the realm assertion, `scope=api://AzureADTokenExchange/.default` and `fmi_path=<agent identity>`, which yields T1; (2) client_credentials as the agent identity with T1 as client assertion, `scope=<resource>/.default`. On-behalf-of and refresh also run as the agent identity with T1. |
-| Fallback (`app-registration`) | none (the set of per-agent apps is the blast-radius unit) | one ordinary app registration | on each agent's app: exactly one | client_credentials as the agent's app with the realm assertion as client assertion, `scope=<resource>/.default`. On-behalf-of and refresh also run as that app with the realm assertion. |
+| Entra Agent ID (`agent-id`) | its own agent identity blueprint, never shared | one agent identity under that blueprint | on each agent's blueprint: exactly one (subject = that client's service-account subject) | (1) client_credentials as the agent's own blueprint with the realm assertion, `scope=api://AzureADTokenExchange/.default` and `fmi_path=<agent identity>`, which yields T1; (2) client_credentials as the agent identity with T1 as client assertion, `scope=<resource>/.default`. On-behalf-of and refresh also run as the agent identity with T1. |
+| Fallback (`app-registration`) | none | one ordinary app registration | on each agent's app: exactly one | client_credentials as the agent's app with the realm assertion as client assertion, `scope=<resource>/.default`. On-behalf-of and refresh also run as that app with the realm assertion. |
 
 Under either model, no agent identity, blueprint or app holds a client secret or a certificate (FR-012). The only static secret in the chain is each agent's **Keycloak** client secret (`KEYCLOAK_AGENT_CLIENT_CREDENTIALS`). It is a realm credential that authenticates the agent to the realm's token endpoint and is never sent to Entra.
 
-Blast radius (NFR-011): one host deployment. Under Agent ID, every agent client's assertion matches a credential on the same blueprint, and the host chooses `fmi_path` from `ENTRA_AGENT_IDENTITIES`. A compromised deployment therefore exposes the identities under its own blueprint and no others. The fallback model additionally confines each assertion to its own agent's app.
+Blast radius (NFR-011): one agent client, under either model. A compromised host deployment exposes the identities it holds and no others; a leaked realm secret of one agent client reaches only that agent's own Entra identity.
 
-The difference is per agent, not only per deployment. Under Agent ID, Entra binds a T1 to the `fmi_path` it was issued for (a T1 for one agent identity is refused as a sibling, `AADSTS7002142`), but step 1 issues a T1 for **any** `fmi_path` to any assertion that matches **any** credential on the blueprint. So **one agent client's realm credential (its Keycloak secret) reaches every agent identity under the blueprint**, and per-agent separation rests on the host's `ENTRA_AGENT_IDENTITIES` map and on each realm secret staying secret. Observed live on 2026-12-04: with two agents' identities swapped in the map, Entra minted a resource credential for the other agent's identity, and only that identity's resource grants stopped the call. Under the fallback model, Entra refuses the same swap (`AADSTS700213`). Weigh this in the [§3](#3-identity-model-selection-record) selection: a deployment whose agents must not be able to reach each other's resources even if one realm secret leaks needs the fallback model.
+**Why one blueprint per agent client.** Under Agent ID, Entra binds a T1 to the `fmi_path` it was issued for (a T1 for one agent identity is refused as a sibling, `AADSTS7002142`), but step 1 issues a T1 for **any** `fmi_path` under the blueprint to any assertion that matches **any** of its federated credentials. A federated credential authenticates the blueprint, and Microsoft documents no way to tie one to a single agent identity. A blueprint shared by several agent clients would therefore let one agent's realm credential (its Keycloak secret) reach every agent identity under it, and a delegated user token audienced to it would be usable by every one of them. The 2026-12-04 rehearsal showed this with a shared blueprint: with two agents' identities swapped in the host's map, Entra minted a resource credential for the other agent's identity, and only that identity's resource grants stopped the call. With one blueprint per agent client, agent A's assertion authenticates only blueprint A (at blueprint B it is `AADSTS700213`); blueprint A asking T1 for agent B's identity is refused at step 1 (`AADSTS7002134`); and a user token for blueprint B is refused to agent A's identity on-behalf-of (`AADSTS82010`, the assertion audience is not the identity's parent). All three were observed in the 2026-12-04 rerun. The host refuses a shared blueprint at boot (`blueprint-shared`). Under the fallback model each agent's app trusts only its own subject, so Entra refuses a swapped assertion (`AADSTS700213`).
 
 Capability and DAG definitions are identical under both models. Switching models is a configuration change only (SC-008, [§18](#18-switching-identity-models)).
 
@@ -159,7 +159,7 @@ Reference secrets and tokens through variables only (`${GRAPH_ADMIN_TOKEN}`, `${
 | `<kc-host>` | host name of the live Keycloak |
 | `<tenant-id>` / `<tenant-domain>` | the Entra tenant GUID and its primary domain |
 | `<deployment>` | the host deployment's short name, used in every Entra display name |
-| `<blueprint-id>` | Agent ID: the blueprint's client (application) id, which becomes `ENTRA_BLUEPRINT_CLIENT_ID` |
+| `<blueprint-id>` | Agent ID: an agent client's own blueprint client (application) id, which becomes its value in `ENTRA_AGENT_BLUEPRINTS` |
 | `<agent-entra-id>` | an agent's Entra identity id used as `client_id` (agent identity or agent app), which becomes its value in `ENTRA_AGENT_IDENTITIES` |
 | `<agent-sp-object-id>` | the object id of that identity's service principal |
 | `<agent-sub>` | the agent client's service-account `sub` in its realm assertion |
@@ -336,7 +336,7 @@ Create, under Agent ID ([§8.1](#81-the-blueprint) to [§8.4](#84-agent-identiti
 
 ### 7.3 Delegated items D8 (decide the delegation leg)
 
-Run these only if the deployment will serve a `delegated` capability. Run them under the selected model: at the blueprint for Agent ID, at the agent's app for the fallback. Get the user token ([§11](#11-delegated-mode-setup)) through a dedicated spike client that is pre-authorized on the delegated scope, then remove that client after the spike. Each item states what the host does when it fails. The build fails closed on all of them, so a failure costs availability, never authority.
+Run these only if the deployment will serve a `delegated` capability. Run them under the selected model: at the agent's blueprint for Agent ID, at the agent's app for the fallback. Get the user token ([§11](#11-delegated-mode-setup)) through a dedicated spike client that is pre-authorized on the delegated scope, then remove that client after the spike. Each item states what the host does when it fails. The build fails closed on all of them, so a failure costs availability, never authority.
 
 | Item | Procedure | Pass | Fail, and what the host does |
 |---|---|---|---|
@@ -357,15 +357,15 @@ Follow Microsoft's Agent ID documentation current at the time, using the admin c
 
 ### 8.1 The blueprint
 
-One blueprint per host deployment, named `fugue-<deployment>-blueprint`, single tenant, with no redirect URI. In Graph beta this is an application of type agentIdentityBlueprint (`POST /beta/applications` with `"@odata.type": "Microsoft.Graph.AgentIdentityBlueprint"`, `displayName`, and the sponsors and owners Microsoft requires). Record its client id as `<blueprint-id>`, which becomes `ENTRA_BLUEPRINT_CLIENT_ID`.
+One blueprint **per agent client**, named `fugue-<deployment>-<agent-client-id>-blueprint`, single tenant, with no redirect URI. Never let two agent clients share one: a blueprint issues T1 for any agent identity under it ([§2](#2-who-acts-at-each-hop)), and the host refuses a shared blueprint at boot (`blueprint-shared`). In Graph beta this is an application of type agentIdentityBlueprint (`POST /beta/applications` with `"@odata.type": "Microsoft.Graph.AgentIdentityBlueprint"`, `displayName`, and the sponsors and owners Microsoft requires). Record each client id as that agent's `<blueprint-id>`, which becomes its value in `ENTRA_AGENT_BLUEPRINTS`.
 
 ### 8.2 The blueprint principal
 
-Create the blueprint's service principal in the tenant (Graph beta: `POST /beta/servicePrincipals/graph.agentIdentityBlueprintPrincipal` with `{"appId": "<blueprint-id>"}`, or the admin center equivalent).
+Create each blueprint's service principal in the tenant (Graph beta: `POST /beta/servicePrincipals/graph.agentIdentityBlueprintPrincipal` with `{"appId": "<blueprint-id>"}`, or the admin center equivalent).
 
 ### 8.3 Federated credentials on the blueprint
 
-Add one federated credential per agent client:
+Add exactly one federated credential to each agent's blueprint, for that agent client alone (so Entra's limit of 20 federated credentials per application never binds):
 
 ```sh
 curl -s -X POST -H "Authorization: Bearer ${GRAPH_ADMIN_TOKEN}" -H "Content-Type: application/json" \
@@ -374,16 +374,16 @@ curl -s -X POST -H "Authorization: Bearer ${GRAPH_ADMIN_TOKEN}" -H "Content-Type
 ```
 
 - `<agent-sub>`: with R6 on, `service-account-<clientId>`, which can be written before the client exists. With R6 off, mint once as the agent (`mint …`), decode it, and copy the `sub` verbatim (read-then-pin). In that case, re-creating the realm client changes its `sub`, and the credential must be updated before that agent can federate again.
-- Never add a client secret or certificate to the blueprint.
+- Never add a client secret or certificate to a blueprint, and never a second agent's credential.
 
 ### 8.4 Agent identities
 
-Create one agent identity per agent client under the blueprint, named `fugue-<deployment>-<agent-client-id>` (Graph beta: `POST /beta/servicePrincipals/Microsoft.Graph.AgentIdentity` with `displayName`, `agentIdentityBlueprintId: "<blueprint-id>"` and sponsors, as an administrator or as the blueprint per Microsoft's documentation). Record for each:
+Create one agent identity per agent client under **that agent's own** blueprint, named `fugue-<deployment>-<agent-client-id>` (Graph beta: `POST /beta/servicePrincipals/Microsoft.Graph.AgentIdentity` with `displayName`, `agentIdentityBlueprintId: "<blueprint-id>"` and sponsors, as an administrator or as the blueprint per Microsoft's documentation). Record for each:
 
 - the id that works as `client_id` and `fmi_path` (S2 proved it), which becomes its value in `ENTRA_AGENT_IDENTITIES` (`<agent-entra-id>`);
 - its service principal object id (`<agent-sp-object-id>`), used for app role assignments and Exchange.
 
-An agent identity holds no credentials of its own: it authenticates only through the blueprint's T1.
+An agent identity holds no credentials of its own: it authenticates only through its blueprint's T1.
 
 ### 8.5 Application permissions, per agent identity
 
@@ -418,7 +418,7 @@ Use this model when the spike selects it, or for a deployment that cannot use Ag
 4. Positive check: `app_token <agent-entra-id> "$(mint <realm-client> "$SECRET" msgraph:sites.read)" https://graph.microsoft.com` returns 200, and the decoded token's `azp`/appid is `<agent-entra-id>`.
 5. Negative check: mint as agent client A and present the assertion to agent B's app. Pass: `AADSTS70021`, because B's app trusts only B's subject.
 
-Acceptance: one app per agent client, one federated credential per app, no shared app (the host refuses a shared identity at boot, `agent-identity-shared`), no blueprint (`ENTRA_BLUEPRINT_CLIENT_ID` is forbidden under this model and the host refuses it, `blueprint-forbidden`).
+Acceptance: one app per agent client, one federated credential per app, no shared app (the host refuses a shared identity at boot, `agent-identity-shared`), no blueprint (`ENTRA_AGENT_BLUEPRINTS` is forbidden under this model and the host refuses it, `blueprint-forbidden`).
 
 ---
 
@@ -476,11 +476,11 @@ Only if provisioned. In the Power Platform admin center (Environment, Settings, 
 ### 10.4 Zero secrets, zero certificates
 
 ```sh
-for id in <blueprint-id-or-skip> <agent-entra-id-1> <agent-entra-id-2>; do
+for id in <blueprint-id-1-or-skip> <blueprint-id-2-or-skip> <agent-entra-id-1> <agent-entra-id-2>; do
   curl -s -H "Authorization: Bearer ${GRAPH_ADMIN_TOKEN}" \
     "https://graph.microsoft.com/beta/applications(appId='$id')?\$select=displayName,passwordCredentials,keyCredentials" | jq -c .
 done
-for sp in <blueprint-principal-object-id-or-skip> <agent-sp-object-id-1> <agent-sp-object-id-2>; do
+for sp in <blueprint-principal-object-id-1-or-skip> <blueprint-principal-object-id-2-or-skip> <agent-sp-object-id-1> <agent-sp-object-id-2>; do
   curl -s -H "Authorization: Bearer ${GRAPH_ADMIN_TOKEN}" \
     "https://graph.microsoft.com/beta/servicePrincipals/$sp?\$select=displayName,passwordCredentials,keyCredentials" | jq -c .
 done
@@ -506,13 +506,13 @@ Agent ID sign-ins appear among the service-principal sign-ins, with an `agent` o
 
 ## 11. Delegated mode setup
 
-Only for a deployment that serves a `delegated` capability, and only after D8 (a) to (c) passed. The **delegated audience** is the blueprint (Agent ID) or the agent's app (fallback). The host derives it in one place and publishes it in each DAG's manifest authority block (`GET /dags/:id/manifest`).
+Only for a deployment that serves a `delegated` capability, and only after D8 (a) to (c) passed. The **delegated audience** is the agent's own blueprint (Agent ID) or the agent's own app (fallback): run the steps below for each agent client that serves a delegated capability, on its own audience application. The host derives it in one place and publishes it in each DAG's manifest authority block (`GET /dags/:id/manifest`).
 
 1. **Expose the scope.** On the audience application, set the identifier URI `api://<audience-id>`, add one delegated scope (for example access_agent), and set **Who can consent** to **Admins only**.
 2. **v2 tokens.** Set `api.requestedAccessTokenVersion = 2`. The host accepts only `ver: "2.0"` tokens from `https://login.microsoftonline.com/<tenant-id>/v2.0`.
 3. **Pre-authorize only the allowlisted clients (D4).** Add each client application that may obtain user tokens for this scope (for example the LeadDesk frontend) under **Authorized client applications** (api.preAuthorizedApplications) for that scope, and no other client.
 4. **Disable user consent for it.** With the scope admin-consent-only and the tenant's user-consent setting off for this app, no non-allowlisted client can obtain a token for the scope without an administrator. Record the tenant consent setting.
-5. **Delegated permissions.** Under Agent ID, configure the blueprint's inheritable delegated permissions (the Graph delegated permissions the delegated capability needs, plus `offline_access`) and grant tenant-wide admin consent, so child agent identities can do on-behalf-of without interactive consent (D8 b). Under the fallback, grant admin consent of those delegated permissions on each agent's app.
+5. **Delegated permissions.** Under Agent ID, configure each delegating agent's blueprint's inheritable delegated permissions (the Graph delegated permissions the delegated capability needs, plus `offline_access`) and grant tenant-wide admin consent, so child agent identities can do on-behalf-of without interactive consent (D8 b). Under the fallback, grant admin consent of those delegated permissions on each agent's app.
 
    Under Agent ID a scope is inherited only when its resource is declared inheritable on the blueprint **and** the scope is granted to the blueprint principal. The requests the 2026-12-04 rehearsal used: one `POST /beta/applications/<blueprint-object-id>/microsoft.graph.agentIdentityBlueprint/inheritablePermissions` per resource, with `{"resourceAppId":"<resource app id>","inheritableScopes":{"@odata.type":"microsoft.graph.enumeratedScopes","scopes":["<scope>"]}}`; then an `oauth2PermissionGrant` with `clientId` = the blueprint principal's object id, `consentType: AllPrincipals`, and the scopes. A blueprint's object id equals its client id. Two Graph beta shapes differ from v1.0: `api.preAuthorizedApplications[].permissionIds` (v1.0: `delegatedPermissionIds`), and a service principal's scopes are `publishedPermissionScopes` (v1.0: `oauth2PermissionScopes`).
 6. **Host keys** ([§12](#12-host-configuration-and-boot-checks)): `DELEGATED_CLIENT_APPS` holds exactly the client ids pre-authorized in step 3, and `DELEGATED_SCOPE` is the scope name from step 1. Neither has a default.
@@ -534,13 +534,13 @@ Set these in the deployment's config and secrets source (keys from `packages/hos
 | `ENTRA_TENANT_ID` | `<tenant-id>` | Entra leg presence key |
 | `ENTRA_AGENT_IDENTITIES` | `{"<agentClientId>":"<agent-entra-id>", …}` | Entra leg presence key; one distinct identity per mapped agent client |
 | `ENTRA_IDENTITY_MODEL` | `agent-id` or `app-registration`, from the [§3](#3-identity-model-selection-record) record | **no default**; required once the leg is configured |
-| `ENTRA_BLUEPRINT_CLIENT_ID` | `<blueprint-id>` | required under `agent-id`, forbidden under `app-registration` |
+| `ENTRA_AGENT_BLUEPRINTS` | `{"<agentClientId>":"<blueprint-id>", …}` | `agent-id` only: one blueprint per mapped agent client, never shared; forbidden under `app-registration` |
 | `DELEGATED_CUSTODY_KEYS` | `{"active":"k1","keys":{"k1":"<base64 of 32 bytes>"}}` | **sensitive**, delegation leg presence key; generate with `openssl rand -base64 32` |
 | `DELEGATED_CLIENT_APPS` | comma-separated client GUIDs | delegation leg presence key (§11 step 3) |
 | `DELEGATED_SCOPE` | one scope token, e.g. access_agent | delegation leg presence key (§11 step 1) |
 | `DELEGATED_CUSTODY_MAX_SEC` | optional positive integer | unset: min(604800, `HITL_RUN_TTL_SEC`); above `HITL_RUN_TTL_SEC` is refused at boot |
 
-**Boot checks.** The Entra leg is configured only when both `ENTRA_TENANT_ID` and `ENTRA_AGENT_IDENTITIES` are set. A configured leg must be complete and consistent, or `createHost` refuses to start with `identity-config-invalid`, naming every offender: `identity-model-missing`, `identity-model-unknown`, `blueprint-missing`, `blueprint-forbidden`, `agent-identity-missing` (a mapped agent client without an Entra identity), `agent-identity-orphan`, `agent-identity-shared`, `custody-max-exceeds-run-ttl`, and `removed-key` for `ENTRA_CLIENT_ID`. With only one presence key set, or none, the leg stays dark: the boot log carries one warning naming the missing keys and the ignored ones (names only, never values), and every brokered capability fails `authority-unavailable{authority-unconfigured}` with zero realm and Entra egress. The delegation leg is configured only when all three `DELEGATED_*` presence keys are set; otherwise it is dark with a warning, and delegated runs are refused `delegation-unconfigured`.
+**Boot checks.** The Entra leg is configured only when both `ENTRA_TENANT_ID` and `ENTRA_AGENT_IDENTITIES` are set. A configured leg must be complete and consistent, or `createHost` refuses to start with `identity-config-invalid`, naming every offender: `identity-model-missing`, `identity-model-unknown`, `blueprint-missing` (a mapped agent client without its own blueprint), `blueprint-orphan`, `blueprint-shared` (one blueprint held by two agent clients), `blueprint-forbidden`, `agent-identity-missing` (a mapped agent client without an Entra identity), `agent-identity-orphan`, `agent-identity-shared`, `custody-max-exceeds-run-ttl`, and `removed-key` for `ENTRA_CLIENT_ID`. With only one presence key set, or none, the leg stays dark: the boot log carries one warning naming the missing keys and the ignored ones (names only, never values), and every brokered capability fails `authority-unavailable{authority-unconfigured}` with zero realm and Entra egress. The delegation leg is configured only when all three `DELEGATED_*` presence keys are set; otherwise it is dark with a warning, and delegated runs are refused `delegation-unconfigured`.
 
 Acceptance: the host boots with no `identity-config-invalid` and no dark-leg warning for a leg you meant to configure. `GET /dags/:id/manifest` shows each brokered capability's mode, and, for a delegating DAG, the header, tenant, scope and audience.
 
@@ -619,7 +619,7 @@ Entra verifies assertions against the realm's published JWKS, which it caches. P
 
 ### 16.3 An agent's Entra identity (client replacement)
 
-1. Create the replacement: an agent identity under the same blueprint, or a new app with its one federated credential.
+1. Create the replacement: an agent identity under the agent's own blueprint, or a new app with its one federated credential.
 2. Grant it the same permissions, RBAC assignment and site grants (§8.5, §10). Run §10.4 and the §10.1 and §10.2 controls on it.
 3. Switch that agent's value in `ENTRA_AGENT_IDENTITIES` and roll the workers.
 4. Remove the old identity's role assignments, Exchange service principal and site grants, then delete it.
@@ -628,7 +628,7 @@ Delegated runs of that agent hold refresh credentials issued to the old identity
 
 ### 16.4 Federated credential subjects
 
-With R6 off, re-creating a realm agent client changes its `sub`. Update the credential (on the blueprint, or on the agent's app) to the new `sub` before that agent can federate again; until then the agent fails `federation-rejected`. With R6 on, the subject is stable and nothing needs updating.
+With R6 off, re-creating a realm agent client changes its `sub`. Update the credential (on the agent's blueprint, or on the agent's app) to the new `sub` before that agent can federate again; until then the agent fails `federation-rejected`. With R6 on, the subject is stable and nothing needs updating.
 
 ### 16.5 Custody keyring
 
@@ -669,8 +669,8 @@ Record every rollback, including rehearsals, in the evidence template's §12.
 Switching models changes configuration only. Capability and DAG definitions stay the same (SC-008).
 
 1. Provision the target model completely (§8 or §9, §10, and §11 if delegated) and pass its controls.
-2. Change `ENTRA_IDENTITY_MODEL`, set or unset `ENTRA_BLUEPRINT_CLIENT_ID`, and point every value in `ENTRA_AGENT_IDENTITIES` at the target identities, all in one change. Roll the workers.
-3. If delegated: the delegated audience changes (blueprint to the agent's app, or the reverse), so callers must request tokens for the audience the manifest now publishes. Refresh credentials issued under the old identities are refused, and parked runs re-authorize (§14).
+2. Change `ENTRA_IDENTITY_MODEL`, set or unset `ENTRA_AGENT_BLUEPRINTS`, and point every value in `ENTRA_AGENT_IDENTITIES` at the target identities, all in one change. Roll the workers.
+3. If delegated: the delegated audience changes (the agent's blueprint to its app, or the reverse), so callers must request tokens for the audience the manifest now publishes. Refresh credentials issued under the old identities are refused, and parked runs re-authorize (§14).
 4. Update the [§3](#3-identity-model-selection-record) record and repeat §13 for the new model.
 5. Decommission the old model's identities as described in §16.3 step 4.
 

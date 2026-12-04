@@ -16,9 +16,9 @@ TENANT_JSON="$E2E_STATE/tenant.json"
 TID=$(jq -r .tenantId "$TENANT_JSON")
 CLIENT=$(jq -r '.delegation.clientApps[0]' "$TENANT_JSON")
 AGENT=$(jq -r '.delegation.agent' "$TENANT_JSON")
-# The delegated audience: the agent's app, or under Agent ID its blueprint.
+# The delegated audience: the agent's app, or under Agent ID the agent's own blueprint.
 case "${E2E_IDENTITY_MODEL:-app-registration}" in
-  agent-id) AUDIENCE=$(jq -r .agentId.blueprint.appId "$TENANT_JSON") ;;
+  agent-id) AUDIENCE=$(jq -r --arg a "$AGENT" '.agentId.agents[$a].blueprint.appId' "$TENANT_JSON") ;;
   *) AUDIENCE=$(jq -r --arg a "$AGENT" '.agents[$a].appId' "$TENANT_JSON") ;;
 esac
 SCOPE=$(jq -r '.delegation.scope' "$TENANT_JSON")

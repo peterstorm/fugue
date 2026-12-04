@@ -44,7 +44,7 @@ const ENTRA_LEG = {
   ENTRA_TENANT_ID: TENANT,
   ENTRA_AGENT_IDENTITIES: JSON.stringify({ [MAIL]: MAIL_ENTRA }),
   ENTRA_IDENTITY_MODEL: "agent-id",
-  ENTRA_BLUEPRINT_CLIENT_ID: BLUEPRINT,
+  ENTRA_AGENT_BLUEPRINTS: JSON.stringify({ [MAIL]: BLUEPRINT }),
 };
 
 /** Boot over `env` (and a data capability catalog, when handed one). */
@@ -56,7 +56,7 @@ const legWarnings = (booted: Boot) =>
 
 describe("createHost — a configured Entra leg must declare its identity model (AS-033, FR-019)", () => {
   test("AS-033: a configured leg without ENTRA_IDENTITY_MODEL refuses to boot with an actionable error: there is no default model", async () => {
-    const booted = await boot({ ...BROKERED, ...ENTRA_LEG, ENTRA_IDENTITY_MODEL: undefined, ENTRA_BLUEPRINT_CLIENT_ID: undefined });
+    const booted = await boot({ ...BROKERED, ...ENTRA_LEG, ENTRA_IDENTITY_MODEL: undefined, ENTRA_AGENT_BLUEPRINTS: undefined });
     const error = refusalOf(booted);
     expect(error).toEqual({ kind: "identity-config-invalid", faults: [{ kind: "identity-model-missing" }] });
     const line = formatHostError(error);
@@ -78,7 +78,7 @@ describe("createHost — a configured Entra leg must declare its identity model 
   });
 
   test("AS-033: an unbrokered host with a configured leg and no model is refused too", async () => {
-    const booted = await boot({ ...ENTRA_LEG, AGENT_CLIENT_MAP: BROKERED.AGENT_CLIENT_MAP, ENTRA_IDENTITY_MODEL: undefined, ENTRA_BLUEPRINT_CLIENT_ID: undefined });
+    const booted = await boot({ ...ENTRA_LEG, AGENT_CLIENT_MAP: BROKERED.AGENT_CLIENT_MAP, ENTRA_IDENTITY_MODEL: undefined, ENTRA_AGENT_BLUEPRINTS: undefined });
     expect(refusalOf(booted)).toEqual({ kind: "identity-config-invalid", faults: [{ kind: "identity-model-missing" }] });
     expectRefusedBeforeBuild(booted);
   });
@@ -94,7 +94,11 @@ describe("createHost — every mapped agent client needs an Entra identity (AS-0
     const error = refusalOf(booted);
     expect(error).toEqual({
       kind: "identity-config-invalid",
-      faults: [{ kind: "agent-identity-missing", agentClientIds: ["fugue-agent-crm", "fugue-agent-ops"] }],
+      faults: [
+        { kind: "agent-identity-missing", agentClientIds: ["fugue-agent-crm", "fugue-agent-ops"] },
+        // Under agent-id each also lacks its own blueprint.
+        { kind: "blueprint-missing", agentClientIds: ["fugue-agent-crm", "fugue-agent-ops"] },
+      ],
     });
     const line = formatHostError(error);
     expect(line).toContain("'fugue-agent-crm'");
@@ -108,13 +112,34 @@ describe("createHost — every mapped agent client needs an Entra identity (AS-0
       ...BROKERED,
       ...ENTRA_LEG,
       ENTRA_IDENTITY_MODEL: "app-registration",
-      ENTRA_BLUEPRINT_CLIENT_ID: undefined,
+      ENTRA_AGENT_BLUEPRINTS: undefined,
       AGENT_CLIENT_MAP: JSON.stringify({ "mail-dag": MAIL, "ops-dag": "fugue-agent-ops" }),
     });
     expect(refusalOf(booted)).toEqual({
       kind: "identity-config-invalid",
       faults: [{ kind: "agent-identity-missing", agentClientIds: ["fugue-agent-ops"] }],
     });
+    expectRefusedBeforeBuild(booted);
+  });
+
+  test("NFR-011: under agent-id two agent clients sharing one blueprint refuse the boot, naming the blueprint and both", async () => {
+    const OPS = "fugue-agent-ops";
+    const booted = await boot({
+      ...BROKERED,
+      ...ENTRA_LEG,
+      AGENT_CLIENT_MAP: JSON.stringify({ "mail-dag": MAIL, "ops-dag": OPS }),
+      ENTRA_AGENT_IDENTITIES: JSON.stringify({ [MAIL]: MAIL_ENTRA, [OPS]: "d4c3b2a1-6f5e-4b7a-8d9c-5c4b3a2f1e0d" }),
+      ENTRA_AGENT_BLUEPRINTS: JSON.stringify({ [MAIL]: BLUEPRINT, [OPS]: BLUEPRINT }),
+    });
+    const error = refusalOf(booted);
+    expect<unknown>(error).toEqual({
+      kind: "identity-config-invalid",
+      faults: [{ kind: "blueprint-shared", entraClientId: BLUEPRINT, agentClientIds: [MAIL, OPS] }],
+    });
+    const line = formatHostError(error);
+    expect(line).toContain(BLUEPRINT);
+    expect(line).toContain(`'${MAIL}'`);
+    expect(line).toContain(`'${OPS}'`);
     expectRefusedBeforeBuild(booted);
   });
 
@@ -200,7 +225,7 @@ describe("createHost — an unbrokered host names the identity keys it ignores (
     expect(legWarnings(booted)).toHaveLength(0);
     const ignored = booted.logs.filter((l) => l.level === "warn" && l.msg.includes("REALM_JWT_ISSUER is unset"));
     expect(ignored).toHaveLength(1);
-    for (const key of ["ENTRA_TENANT_ID", "ENTRA_AGENT_IDENTITIES", "ENTRA_IDENTITY_MODEL", "ENTRA_BLUEPRINT_CLIENT_ID"]) {
+    for (const key of ["ENTRA_TENANT_ID", "ENTRA_AGENT_IDENTITIES", "ENTRA_IDENTITY_MODEL", "ENTRA_AGENT_BLUEPRINTS"]) {
       expect(ignored[0]?.msg).toContain(key);
     }
     for (const value of [TENANT, BLUEPRINT, MAIL_ENTRA]) expect(ignored[0]?.msg).not.toContain(value);

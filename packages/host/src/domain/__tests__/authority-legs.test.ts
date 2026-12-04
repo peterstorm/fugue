@@ -33,7 +33,9 @@ import { agentClientIdOf as agent, entraClient, entraTenant, hostConfigOf as con
 
 const ISSUER = "https://kc.example.com/realms/fugue-platform";
 const TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
-const BLUEPRINT = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
+/** Each agent client's own Agent ID blueprint. */
+const MAIL_BLUEPRINT = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
+const OPS_BLUEPRINT = "b2e3c4d5-6f70-4829-b0c1-d2e3f4a5b6c7";
 const MAIL_ENTRA = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const OPS_ENTRA = "d4c3b2a1-6f5e-4b7a-8d9c-5c4b3a2f1e0d";
 const CLIENT_APP = "c0ffee00-1234-4abc-8def-0123456789ab";
@@ -46,6 +48,7 @@ const CUSTODY_KEYS = JSON.stringify({ active: "k1", keys: { k1: KEY_MATERIAL } }
 /** Two DAGs mapped to two agent clients. */
 const MAPPED = { AGENT_CLIENT_MAP: JSON.stringify({ "mail-dag": MAIL, "ops-dag": OPS }) };
 const IDENTITIES = JSON.stringify({ [MAIL]: MAIL_ENTRA, [OPS]: OPS_ENTRA });
+const BLUEPRINTS = JSON.stringify({ [MAIL]: MAIL_BLUEPRINT, [OPS]: OPS_BLUEPRINT });
 
 /** A configured, complete agent-id Entra leg with no delegation keys. */
 const AGENT_ID_ENV = {
@@ -53,7 +56,7 @@ const AGENT_ID_ENV = {
   ENTRA_TENANT_ID: TENANT,
   ENTRA_AGENT_IDENTITIES: IDENTITIES,
   ENTRA_IDENTITY_MODEL: "agent-id",
-  ENTRA_BLUEPRINT_CLIENT_ID: BLUEPRINT,
+  ENTRA_AGENT_BLUEPRINTS: BLUEPRINTS,
 };
 
 const APP_REGISTRATION_ENV = {
@@ -142,7 +145,7 @@ describe("planAuthorityLegs — the Entra leg is configured iff ENTRA_TENANT_ID 
     const legs = legsOf({
       ENTRA_TENANT_ID: TENANT,
       ENTRA_IDENTITY_MODEL: "no-such-model",
-      ENTRA_BLUEPRINT_CLIENT_ID: BLUEPRINT,
+      ENTRA_AGENT_BLUEPRINTS: BLUEPRINTS,
       ...DELEGATION_ENV,
       DELEGATED_CUSTODY_MAX_SEC: "999999999",
     });
@@ -152,7 +155,7 @@ describe("planAuthorityLegs — the Entra leg is configured iff ENTRA_TENANT_ID 
       ignored: [
         "ENTRA_TENANT_ID",
         "ENTRA_IDENTITY_MODEL",
-        "ENTRA_BLUEPRINT_CLIENT_ID",
+        "ENTRA_AGENT_BLUEPRINTS",
         "DELEGATED_CUSTODY_KEYS",
         "DELEGATED_CLIENT_APPS",
         "DELEGATED_SCOPE",
@@ -165,13 +168,15 @@ describe("planAuthorityLegs — the Entra leg is configured iff ENTRA_TENANT_ID 
 // ── Configured Entra legs ────────────────────────────────────────────────────
 
 describe("planAuthorityLegs — a configured, consistent Entra leg is wired with its directory", () => {
-  it("agent-id → the directory carries the tenant, the blueprint and every mapped agent's identity", () => {
+  it("agent-id → the directory carries the tenant and every mapped agent's own blueprint and agent identity", () => {
     const leg = wiredEntra(legsOf(AGENT_ID_ENV).entra);
     const expected: EntraDirectory = {
       model: "agent-id",
       tenant: entraTenant(TENANT),
-      blueprint: entraClient(BLUEPRINT),
-      agents: new Map([[agent(MAIL), entraClient(MAIL_ENTRA)], [agent(OPS), entraClient(OPS_ENTRA)]]),
+      agents: new Map([
+        [agent(MAIL), { blueprint: entraClient(MAIL_BLUEPRINT), identity: entraClient(MAIL_ENTRA) }],
+        [agent(OPS), { blueprint: entraClient(OPS_BLUEPRINT), identity: entraClient(OPS_ENTRA) }],
+      ]),
     };
     expect(leg.directory).toEqual(expected);
   });
@@ -186,11 +191,25 @@ describe("planAuthorityLegs — a configured, consistent Entra leg is wired with
     expect(leg.directory).toEqual(expected);
   });
 
-  it("GUIDs in either case read as one lowercase identity", () => {
+  it("GUIDs in either case read as one lowercase identity and one lowercase blueprint", () => {
     const leg = wiredEntra(
-      legsOf({ ...AGENT_ID_ENV, ENTRA_AGENT_IDENTITIES: JSON.stringify({ [MAIL]: MAIL_ENTRA.toUpperCase(), [OPS]: OPS_ENTRA }) }).entra,
+      legsOf({
+        ...AGENT_ID_ENV,
+        ENTRA_AGENT_IDENTITIES: JSON.stringify({ [MAIL]: MAIL_ENTRA.toUpperCase(), [OPS]: OPS_ENTRA }),
+        ENTRA_AGENT_BLUEPRINTS: JSON.stringify({ [MAIL]: MAIL_BLUEPRINT.toUpperCase(), [OPS]: OPS_BLUEPRINT }),
+      }).entra,
     );
-    expect(leg.directory.agents.get(agent(MAIL))).toBe(entraClient(MAIL_ENTRA));
+    expect(leg.directory.agents.get(agent(MAIL))).toEqual({ blueprint: entraClient(MAIL_BLUEPRINT), identity: entraClient(MAIL_ENTRA) });
+  });
+
+  it("an upper-cased blueprint is the same blueprint: two agents sharing it in different cases are still refused", () => {
+    const faults = faultsOf(
+      planAuthorityLegs(
+        configOf({ ...AGENT_ID_ENV, ENTRA_AGENT_BLUEPRINTS: JSON.stringify({ [MAIL]: MAIL_BLUEPRINT.toUpperCase(), [OPS]: MAIL_BLUEPRINT }) }),
+        ISSUER,
+      ),
+    );
+    expect(faults).toEqual([{ kind: "blueprint-shared", entraClientId: MAIL_BLUEPRINT, agentClientIds: [agent(MAIL), agent(OPS)] }]);
   });
 
   it("no delegation key set → the delegation leg is dark naming all three keys", () => {
@@ -272,7 +291,7 @@ describe("planAuthorityLegs — a configured Entra leg must be complete and cons
     faultsOf(planAuthorityLegs(configOf(env), ISSUER));
 
   it("AS-033: a configured leg without ENTRA_IDENTITY_MODEL is refused: there is no default model", () => {
-    expect(refusedWith({ ...AGENT_ID_ENV, ENTRA_IDENTITY_MODEL: undefined, ENTRA_BLUEPRINT_CLIENT_ID: undefined })).toEqual([
+    expect(refusedWith({ ...AGENT_ID_ENV, ENTRA_IDENTITY_MODEL: undefined, ENTRA_AGENT_BLUEPRINTS: undefined })).toEqual([
       { kind: "identity-model-missing" },
     ]);
   });
@@ -283,12 +302,47 @@ describe("planAuthorityLegs — a configured Entra leg must be complete and cons
     ]);
   });
 
-  it("agent-id without ENTRA_BLUEPRINT_CLIENT_ID is refused blueprint-missing", () => {
-    expect(refusedWith({ ...AGENT_ID_ENV, ENTRA_BLUEPRINT_CLIENT_ID: undefined })).toEqual([{ kind: "blueprint-missing" }]);
+  it("agent-id without ENTRA_AGENT_BLUEPRINTS is refused blueprint-missing, naming every mapped agent client", () => {
+    expect(refusedWith({ ...AGENT_ID_ENV, ENTRA_AGENT_BLUEPRINTS: undefined })).toEqual([
+      { kind: "blueprint-missing", agentClientIds: [agent(MAIL), agent(OPS)] },
+    ]);
   });
 
-  it("app-registration with ENTRA_BLUEPRINT_CLIENT_ID is refused blueprint-forbidden", () => {
-    expect(refusedWith({ ...APP_REGISTRATION_ENV, ENTRA_BLUEPRINT_CLIENT_ID: BLUEPRINT })).toEqual([
+  it("agent-id: a mapped agent client without its own blueprint is refused blueprint-missing, naming it", () => {
+    expect(refusedWith({ ...AGENT_ID_ENV, ENTRA_AGENT_BLUEPRINTS: JSON.stringify({ [MAIL]: MAIL_BLUEPRINT }) })).toEqual([
+      { kind: "blueprint-missing", agentClientIds: [agent(OPS)] },
+    ]);
+  });
+
+  it("agent-id: a blueprint for an agent client no DAG maps is refused blueprint-orphan", () => {
+    const env = {
+      ...AGENT_ID_ENV,
+      ENTRA_AGENT_BLUEPRINTS: JSON.stringify({ [MAIL]: MAIL_BLUEPRINT, [OPS]: OPS_BLUEPRINT, "fugue-agent-gone": CLIENT_APP }),
+    };
+    expect(refusedWith(env)).toEqual([{ kind: "blueprint-orphan", agentClientIds: ["fugue-agent-gone"] }]);
+  });
+
+  it("NFR-011: one blueprint shared by two agent clients is refused blueprint-shared, naming both", () => {
+    const env = { ...AGENT_ID_ENV, ENTRA_AGENT_BLUEPRINTS: JSON.stringify({ [OPS]: MAIL_BLUEPRINT, [MAIL]: MAIL_BLUEPRINT }) };
+    expect(refusedWith(env)).toEqual([
+      { kind: "blueprint-shared", entraClientId: MAIL_BLUEPRINT, agentClientIds: [agent(MAIL), agent(OPS)] },
+    ]);
+  });
+
+  it("agent-id: identity and blueprint faults are reported together, identities first", () => {
+    const env = {
+      ...AGENT_ID_ENV,
+      ENTRA_AGENT_IDENTITIES: JSON.stringify({ [MAIL]: MAIL_ENTRA }),
+      ENTRA_AGENT_BLUEPRINTS: JSON.stringify({ [MAIL]: MAIL_BLUEPRINT, [OPS]: MAIL_BLUEPRINT }),
+    };
+    expect(refusedWith(env)).toEqual([
+      { kind: "agent-identity-missing", agentClientIds: [agent(OPS)] },
+      { kind: "blueprint-shared", entraClientId: MAIL_BLUEPRINT, agentClientIds: [agent(MAIL), agent(OPS)] },
+    ]);
+  });
+
+  it("app-registration with ENTRA_AGENT_BLUEPRINTS is refused blueprint-forbidden", () => {
+    expect(refusedWith({ ...APP_REGISTRATION_ENV, ENTRA_AGENT_BLUEPRINTS: BLUEPRINTS })).toEqual([
       { kind: "blueprint-forbidden", model: "app-registration" },
     ]);
   });
@@ -300,6 +354,8 @@ describe("planAuthorityLegs — a configured Entra leg must be complete and cons
     };
     expect(refusedWith(env)).toEqual([
       { kind: "agent-identity-missing", agentClientIds: [agent("fugue-agent-a"), agent("fugue-agent-z")] },
+      // Under agent-id each also lacks its own blueprint.
+      { kind: "blueprint-missing", agentClientIds: [agent("fugue-agent-a"), agent("fugue-agent-z")] },
     ]);
   });
 
@@ -313,7 +369,10 @@ describe("planAuthorityLegs — a configured Entra leg must be complete and cons
 
   it("an Entra identity for an agent client no DAG maps is refused agent-identity-orphan", () => {
     const env = { ...AGENT_ID_ENV, AGENT_CLIENT_MAP: JSON.stringify({ "mail-dag": MAIL }) };
-    expect(refusedWith(env)).toEqual([{ kind: "agent-identity-orphan", agentClientIds: [OPS] }]);
+    expect(refusedWith(env)).toEqual([
+      { kind: "agent-identity-orphan", agentClientIds: [OPS] },
+      { kind: "blueprint-orphan", agentClientIds: [OPS] },
+    ]);
   });
 
   it("one Entra identity shared by two agent clients is refused agent-identity-shared, naming both", () => {
@@ -403,10 +462,10 @@ describe("delegationOf — the one parse of whether a host delegates", () => {
 describe("delegatedAudienceFor — the one source of the delegated audience (INV-5)", () => {
   const directoryOf = (env: Readonly<Record<string, string>>): EntraDirectory => wiredEntra(legsOf(env).entra).directory;
 
-  it("agent-id → the blueprint, for every mapped agent", () => {
+  it("agent-id → each agent's own blueprint, never another agent's", () => {
     const directory = directoryOf(AGENT_ID_ENV);
-    expect(delegatedAudienceFor(directory, agent(MAIL))).toEqual({ ok: true, value: entraClient(BLUEPRINT) });
-    expect(delegatedAudienceFor(directory, agent(OPS))).toEqual({ ok: true, value: entraClient(BLUEPRINT) });
+    expect(delegatedAudienceFor(directory, agent(MAIL))).toEqual({ ok: true, value: entraClient(MAIL_BLUEPRINT) });
+    expect(delegatedAudienceFor(directory, agent(OPS))).toEqual({ ok: true, value: entraClient(OPS_BLUEPRINT) });
   });
 
   it("app-registration → the agent's own app id", () => {
@@ -545,10 +604,10 @@ describe("unbrokeredIdentityWarning — an unbrokered host names the identity ke
     );
     expect(warning).toBe(
       "REALM_JWT_ISSUER is unset, so this host brokers no capability authority: ignoring ENTRA_TENANT_ID, " +
-        "ENTRA_AGENT_IDENTITIES, ENTRA_IDENTITY_MODEL, ENTRA_BLUEPRINT_CLIENT_ID, DELEGATED_CUSTODY_KEYS, " +
+        "ENTRA_AGENT_IDENTITIES, ENTRA_IDENTITY_MODEL, ENTRA_AGENT_BLUEPRINTS, DELEGATED_CUSTODY_KEYS, " +
         "DELEGATED_CLIENT_APPS, DELEGATED_SCOPE, DELEGATED_CUSTODY_MAX_SEC (set REALM_JWT_ISSUER to use them)",
     );
-    for (const value of [TENANT, BLUEPRINT, MAIL_ENTRA, KEY_MATERIAL, CLIENT_APP, "access_agent", "sekret-value"]) {
+    for (const value of [TENANT, MAIL_BLUEPRINT, MAIL_ENTRA, KEY_MATERIAL, CLIENT_APP, "access_agent", "sekret-value"]) {
       expect(warning).not.toContain(value);
     }
   });

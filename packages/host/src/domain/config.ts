@@ -148,7 +148,10 @@ const optionalEntraId = <B>(
 // ---------------------------------------------------------------------------
 
 /** The env maps keyed by agent client id. */
-type AgentClientKeyedField = "AGENT_CLIENT_SCOPES" | "ENTRA_AGENT_IDENTITIES";
+type AgentClientKeyedField = "AGENT_CLIENT_SCOPES" | EntraIdMapField;
+
+/** The env maps of agent client id → Entra application id. */
+type EntraIdMapField = "ENTRA_AGENT_IDENTITIES" | "ENTRA_AGENT_BLUEPRINTS";
 
 /**
  * Why an agent-client-keyed map did not parse: every key `parseAgentClientId`
@@ -186,18 +189,27 @@ const parseAgentClientKeyed = <V, T, E>(
 const refusedAgentClientKeys = (field: AgentClientKeyedField, keys: readonly string[]): readonly string[] =>
   keys.length === 0 ? [] : [`${field} must key each entry by an agent client id (not: ${keys.map((key) => JSON.stringify(key)).join(", ")})`];
 
-/** Agent client id → its Entra identity (application) id, every id a GUID. */
-const parseAgentIdentities = (
-  identities: Readonly<Record<string, string>>,
+/** Agent client id → an Entra application id (its identity, or its blueprint), every id a GUID, frozen. */
+const parseAgentEntraIds = (field: EntraIdMapField) => (
+  ids: Readonly<Record<string, string>>,
 ): Result<Readonly<Record<AgentClientId, EntraClientId>>, string> => {
-  const parsed = parseAgentClientKeyed(identities, parseEntraClientId);
+  const parsed = parseAgentClientKeyed(ids, parseEntraClientId);
   if (parsed.ok) return ok(Object.freeze(Object.fromEntries(parsed.value)));
   const { keys, values } = parsed.error;
   const notGuids = values.length === 0
     ? []
-    : [`ENTRA_AGENT_IDENTITIES must map each agent client to an Entra GUID (not one for: ${values.map(([key]) => key).join(", ")})`];
-  return err([...refusedAgentClientKeys("ENTRA_AGENT_IDENTITIES", keys), ...notGuids].join("; "));
+    : [`${field} must map each agent client to an Entra GUID (not one for: ${values.map(([key]) => key).join(", ")})`];
+  return err([...refusedAgentClientKeys(field, keys), ...notGuids].join("; "));
 };
+
+/** An agent-client-keyed map of Entra application ids whose presence matters: unset stays `undefined`. */
+const agentEntraIdsEnv = (field: EntraIdMapField, meaning: string) =>
+  presentJsonEnv(
+    z.record(z.string(), z.string()),
+    `${field} must be valid JSON`,
+    `${field} must be a JSON object of agentClientId → ${meaning}`,
+    parseAgentEntraIds(field),
+  );
 
 /** One client's assigned scope names, each through the catalog's one name parser: its distinct names in first-listed order, or every malformed one as given. */
 const parseAssignedNames = (scopes: readonly string[]): Result<readonly CapabilityName[], NonEmptyArray<string>> => {
@@ -452,25 +464,28 @@ const HostConfigFieldsSchema = z.object({
   ENTRA_TENANT_ID: optionalEntraId<EntraTenantId>(parseEntraTenantId),
   /**
    * The deployment's per-agent identity model: `agent-id` (Entra Agent ID, one
-   * blueprint) or `app-registration` (one app per agent client). Kept raw: an
-   * unset or unknown model on a configured leg is the leg plan's
-   * `identity-model-missing` / `identity-model-unknown` refusal (AS-033).
+   * blueprint and one agent identity per agent client) or `app-registration`
+   * (one app per agent client). Kept raw: an unset or unknown model on a
+   * configured leg is the leg plan's `identity-model-missing` /
+   * `identity-model-unknown` refusal (AS-033).
    */
   ENTRA_IDENTITY_MODEL: z.string().optional(),
-  /** The Agent ID blueprint's client id (a GUID); required under agent-id, forbidden under app-registration. */
-  ENTRA_BLUEPRINT_CLIENT_ID: optionalEntraId<EntraClientId>(parseEntraClientId),
   /**
    * Agent client id → its Entra identity (application) id, as a JSON object of
    * GUIDs; an Entra leg presence key. Unset stays `undefined` (presence
    * matters); set, it must be a JSON object of agent client ids (each through
    * `parseAgentClientId`) to GUIDs, every refused key or id named.
    */
-  ENTRA_AGENT_IDENTITIES: presentJsonEnv(
-    z.record(z.string(), z.string()),
-    "ENTRA_AGENT_IDENTITIES must be valid JSON",
-    "ENTRA_AGENT_IDENTITIES must be a JSON object of agentClientId → Entra application id",
-    parseAgentIdentities,
-  ),
+  ENTRA_AGENT_IDENTITIES: agentEntraIdsEnv("ENTRA_AGENT_IDENTITIES", "Entra application id"),
+  /**
+   * Agent ID only: agent client id → the client id of its OWN agent identity
+   * blueprint, as a JSON object of GUIDs, parsed like ENTRA_AGENT_IDENTITIES.
+   * Required under agent-id (every mapped agent client, each blueprint distinct:
+   * a blueprint issues T1 for any agent identity under it, so a shared one would
+   * let one agent's realm credential reach another's identity), forbidden under
+   * app-registration; the leg plan refuses both.
+   */
+  ENTRA_AGENT_BLUEPRINTS: agentEntraIdsEnv("ENTRA_AGENT_BLUEPRINTS", "the client id of that agent's blueprint"),
   /**
    * REMOVED (the single shared `fugue-agents` app, ADR-0055). Parsed only so
    * `planAuthorityLegs` refuses it by name with a migration hint in every leg

@@ -60,10 +60,10 @@ const KEYCLOAK = { KEYCLOAK_AGENT_CLIENT_CREDENTIALS: JSON.stringify({ [MAIL]: {
 /** The Entra leg's presence keys for the mail agent, shared by both models. */
 const ENTRA_PRESENCE = { ENTRA_TENANT_ID: TENANT, ENTRA_AGENT_IDENTITIES: JSON.stringify({ [MAIL]: MAIL_ENTRA }) } as const;
 
-/** The two EntraDirectory models, each a complete Entra leg for the mail agent: agent-id adds only its blueprint. */
+/** The two EntraDirectory models, each a complete Entra leg for the mail agent: agent-id adds only the agent's own blueprint. */
 const DIRECTORIES = [
   { model: "app-registration", env: { ...ENTRA_PRESENCE, ENTRA_IDENTITY_MODEL: "app-registration" } },
-  { model: "agent-id", env: { ...ENTRA_PRESENCE, ENTRA_IDENTITY_MODEL: "agent-id", ENTRA_BLUEPRINT_CLIENT_ID: BLUEPRINT } },
+  { model: "agent-id", env: { ...ENTRA_PRESENCE, ENTRA_IDENTITY_MODEL: "agent-id", ENTRA_AGENT_BLUEPRINTS: JSON.stringify({ [MAIL]: BLUEPRINT }) } },
 ] as const;
 
 type TokenAnswer = Awaited<ReturnType<TokenEndpointTransport["post"]>>;

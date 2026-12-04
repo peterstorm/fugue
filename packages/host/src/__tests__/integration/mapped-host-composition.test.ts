@@ -567,7 +567,7 @@ describe("host authority composition — the run-authority wiring run compositio
     ENTRA_TENANT_ID: "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10",
     ENTRA_AGENT_IDENTITIES: JSON.stringify({ [MAIL]: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d" }),
     ENTRA_IDENTITY_MODEL: "agent-id",
-    ENTRA_BLUEPRINT_CLIENT_ID: "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6",
+    ENTRA_AGENT_BLUEPRINTS: JSON.stringify({ [MAIL]: "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6" }),
   };
 
   /** The wiring createHost composes for `config`, over the code catalog and transports a composition never calls. */
@@ -647,7 +647,7 @@ describe("host authority composition — the run-authority wiring run compositio
   });
 
   it("an identity topology fault refuses the boot with identity-config-invalid", async () => {
-    expect(await refusalOfBoot({ env: { ...BROKERED, ...ENTRA_LEG, ENTRA_IDENTITY_MODEL: undefined, ENTRA_BLUEPRINT_CLIENT_ID: undefined } }))
+    expect(await refusalOfBoot({ env: { ...BROKERED, ...ENTRA_LEG, ENTRA_IDENTITY_MODEL: undefined, ENTRA_AGENT_BLUEPRINTS: undefined } }))
       .toEqual({ kind: "identity-config-invalid", faults: [{ kind: "identity-model-missing" }] });
   });
 });

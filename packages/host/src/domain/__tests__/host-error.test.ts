@@ -346,8 +346,14 @@ const EVERY_IDENTITY_FAULT: NonEmptyArray<IdentityConfigFault> = [
   { kind: "removed-key", key: "ENTRA_CLIENT_ID", replacement: "ENTRA_IDENTITY_MODEL and ENTRA_AGENT_IDENTITIES" },
   { kind: "identity-model-missing" },
   { kind: "identity-model-unknown", value: "per-tenant" },
-  { kind: "blueprint-missing" },
+  { kind: "blueprint-missing", agentClientIds: ["fugue-agent-bp-a", "fugue-agent-bp-b"].map(agentClientIdOf) },
   { kind: "blueprint-forbidden", model: "app-registration" },
+  { kind: "blueprint-orphan", agentClientIds: ["fugue-agent-bp-gone"] },
+  {
+    kind: "blueprint-shared",
+    entraClientId: "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6",
+    agentClientIds: ["fugue-agent-bp-x", "fugue-agent-bp-y"].map(agentClientIdOf),
+  },
   { kind: "agent-identity-missing", agentClientIds: ["fugue-agent-mail", "fugue-agent-ops"].map(agentClientIdOf) },
   { kind: "agent-identity-orphan", agentClientIds: ["fugue-agent-gone"] },
   {
@@ -371,10 +377,22 @@ describe("identity-config-invalid (AS-013, AS-033 boot refusal)", () => {
   test("AS-013: its line names every offending agent client", () => {
     const line = formatHostError(identityInvalid(EVERY_IDENTITY_FAULT));
     expect(line).toStartWith("identity configuration invalid: ");
-    for (const offender of ["fugue-agent-mail", "fugue-agent-ops", "fugue-agent-gone", "fugue-agent-x", "fugue-agent-y"]) {
+    for (const offender of [
+      "fugue-agent-mail",
+      "fugue-agent-ops",
+      "fugue-agent-gone",
+      "fugue-agent-x",
+      "fugue-agent-y",
+      "fugue-agent-bp-a",
+      "fugue-agent-bp-b",
+      "fugue-agent-bp-gone",
+      "fugue-agent-bp-x",
+      "fugue-agent-bp-y",
+    ]) {
       expect(line).toContain(`'${offender}'`);
     }
     expect(line).toContain("a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d");
+    expect(line).toContain("b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6");
   });
 
   test("AS-033: a missing model names the key and both models, and states there is no default", () => {
@@ -392,8 +410,11 @@ describe("identity-config-invalid (AS-013, AS-033 boot refusal)", () => {
     expect(lines.get("removed-key")).toContain("ENTRA_CLIENT_ID");
     expect(lines.get("removed-key")).toContain("ENTRA_IDENTITY_MODEL and ENTRA_AGENT_IDENTITIES");
     expect(lines.get("identity-model-unknown")).toContain("'per-tenant'");
-    expect(lines.get("blueprint-missing")).toContain("ENTRA_BLUEPRINT_CLIENT_ID");
-    expect(lines.get("blueprint-forbidden")).toContain("ENTRA_BLUEPRINT_CLIENT_ID");
+    expect(lines.get("blueprint-missing")).toContain("ENTRA_AGENT_BLUEPRINTS");
+    expect(lines.get("blueprint-forbidden")).toContain("ENTRA_AGENT_BLUEPRINTS");
+    expect(lines.get("blueprint-orphan")).toContain("ENTRA_AGENT_BLUEPRINTS");
+    expect(lines.get("blueprint-orphan")).toContain("AGENT_CLIENT_MAP");
+    expect(lines.get("blueprint-shared")).toContain("each needs its own");
     expect(lines.get("agent-identity-missing")).toContain("ENTRA_AGENT_IDENTITIES");
     expect(lines.get("agent-identity-orphan")).toContain("AGENT_CLIENT_MAP");
     expect(lines.get("custody-max-exceeds-run-ttl")).toContain("DELEGATED_CUSTODY_MAX_SEC");
@@ -419,9 +440,15 @@ describe("identity-config-invalid (AS-013, AS-033 boot refusal)", () => {
   test.each([
     ["no faults", { kind: "identity-config-invalid", faults: [] }],
     ["missing faults", { kind: "identity-config-invalid" }],
-    ["an extra field", { kind: "identity-config-invalid", faults: [{ kind: "blueprint-missing" }], extra: 1 }],
+    ["an extra field", { kind: "identity-config-invalid", faults: [{ kind: "identity-model-missing" }], extra: 1 }],
     ["an unknown fault kind", { kind: "identity-config-invalid", faults: [{ kind: "identity-model-default" }] }],
-    ["a fault with an extra field", { kind: "identity-config-invalid", faults: [{ kind: "blueprint-missing", value: "x" }] }],
+    ["a fault with an extra field", { kind: "identity-config-invalid", faults: [{ kind: "identity-model-missing", value: "x" }] }],
+    ["a missing blueprint naming no agent", { kind: "identity-config-invalid", faults: [{ kind: "blueprint-missing" }] }],
+    ["a blueprint orphan naming no agent", { kind: "identity-config-invalid", faults: [{ kind: "blueprint-orphan", agentClientIds: [] }] }],
+    ["a shared blueprint without its id", {
+      kind: "identity-config-invalid",
+      faults: [{ kind: "blueprint-shared", agentClientIds: ["fugue-agent-x", "fugue-agent-y"] }],
+    }],
     ["an unknown model with no value", { kind: "identity-config-invalid", faults: [{ kind: "identity-model-unknown" }] }],
     ["a forbidden blueprint under agent-id", {
       kind: "identity-config-invalid",

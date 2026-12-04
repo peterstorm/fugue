@@ -49,14 +49,16 @@ if [ -s "$TENANT_JSON" ]; then
   # E2E_IDENTITY_MODEL=agent-id boots the Agent ID objects provision-agent-id.sh
   # recorded (.agentId); the default is the app registrations of provision-tenant.sh.
   # E2E_AGENT_IDENTITIES overrides the agent → Entra identity map under either
-  # model, for the negative controls (an identity outside the blueprint).
+  # model, and E2E_AGENT_BLUEPRINTS the agent → blueprint map under agent-id,
+  # for the negative controls (an identity outside the agent's blueprint).
   case "${E2E_IDENTITY_MODEL:-app-registration}" in
     agent-id)
       [ "$(jq -r '.agentId != null' "$TENANT_JSON")" = true ] || { echo "E2E_IDENTITY_MODEL=agent-id needs provision-agent-id.sh first" >&2; exit 1; }
       export ENTRA_IDENTITY_MODEL=agent-id
-      ENTRA_BLUEPRINT_CLIENT_ID="$(jq -r .agentId.blueprint.appId "$TENANT_JSON")"
+      # Each agent client's own blueprint: the host refuses a shared one.
+      ENTRA_AGENT_BLUEPRINTS="${E2E_AGENT_BLUEPRINTS:-$(jq -c '.agentId.agents | map_values(.blueprint.appId)' "$TENANT_JSON")}"
       ENTRA_AGENT_IDENTITIES="${E2E_AGENT_IDENTITIES:-$(jq -c '.agentId.agents | map_values(.appId)' "$TENANT_JSON")}"
-      export ENTRA_BLUEPRINT_CLIENT_ID ENTRA_AGENT_IDENTITIES ;;
+      export ENTRA_AGENT_BLUEPRINTS ENTRA_AGENT_IDENTITIES ;;
     app-registration)
       export ENTRA_IDENTITY_MODEL=app-registration
       ENTRA_AGENT_IDENTITIES="${E2E_AGENT_IDENTITIES:-$(jq -c '.agents | map_values(.appId)' "$TENANT_JSON")}"

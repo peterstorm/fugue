@@ -1252,6 +1252,12 @@
           "Accepted"
         ],
         "reason": "status vocabulary the docs define for themselves: ADR lifecycle states"
+      },
+      {
+        "names": [
+          "ENTRA_BLUEPRINT_CLIENT_ID"
+        ],
+        "reason": "a configuration key removed before release (one blueprint per deployment, replaced by ENTRA_AGENT_BLUEPRINTS); ADR-0093's amendment names it as the record of what changed"
       }
     ]
   },

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # provision-delegation.sh: delegated-mode setup for one agent (runbook §11).
 # The delegated audience is the agent's own app under the app-registration
-# model, and the blueprint under Agent ID (the host's delegatedAudienceFor);
-# that audience application is the "target" below.
+# model, and the agent's own blueprint under Agent ID (the host's
+# delegatedAudienceFor); that audience application is the "target" below.
 #
 #   1. The target exposes one admin-consent-only scope (access_agent) and
 #      issues v2 tokens.
@@ -10,8 +10,8 @@
 #      ONLY client pre-authorized for that scope. It becomes DELEGATED_CLIENT_APPS.
 #   3. The delegated permissions on-behalf-of needs, Dataverse user_impersonation
 #      and Graph offline_access, are admin-consented: to the agent's app, or under
-#      Agent ID to the blueprint principal, with both resources declared
-#      inheritable on the blueprint. A child agent identity cannot take consent
+#      Agent ID to the agent's blueprint principal, with both resources declared
+#      inheritable on that blueprint. A child agent identity cannot take consent
 #      itself (AADSTS82014); it inherits what its blueprint was granted.
 #   4. A fresh custody keyring (one 32-byte key) for DELEGATED_CUSTODY_KEYS.
 #
@@ -49,9 +49,9 @@ case "$MODEL" in
     GRANTEE_SP=$(jq -r --arg a "$AGENT" '.agents[$a].spObjectId' "$TENANT_JSON") ;;
   agent-id)
     [ "$(jq -r '.agentId != null' "$TENANT_JSON")" = true ] || { echo "agent-id needs provision-agent-id.sh first" >&2; exit 1; }
-    TARGET_APP_ID=$(jq -r .agentId.blueprint.appId "$TENANT_JSON")
+    TARGET_APP_ID=$(jq -r --arg a "$AGENT" '.agentId.agents[$a].blueprint.appId' "$TENANT_JSON")
     TARGET_OBJ=$(rest get "$G/applications(appId='$TARGET_APP_ID')?\$select=id" | jq -r .id)
-    GRANTEE_SP=$(jq -r .agentId.blueprint.spObjectId "$TENANT_JSON") ;;
+    GRANTEE_SP=$(jq -r --arg a "$AGENT" '.agentId.agents[$a].blueprint.spObjectId' "$TENANT_JSON") ;;
   *) echo "E2E_IDENTITY_MODEL must be app-registration or agent-id" >&2; exit 1 ;;
 esac
 
@@ -102,7 +102,7 @@ if [ "$MODEL" = agent-id ]; then
   }
   inherit "$DATAVERSE_APP_ID" user_impersonation
   inherit "$GRAPH_APP_ID" offline_access
-  echo "blueprint principal admin-consented for Dataverse user_impersonation and offline_access, both inheritable by its agent identities"
+  echo "$AGENT's blueprint principal admin-consented for Dataverse user_impersonation and offline_access, both inheritable by its agent identity"
 else
   echo "agent $AGENT admin-consented for Dataverse user_impersonation and offline_access"
 fi

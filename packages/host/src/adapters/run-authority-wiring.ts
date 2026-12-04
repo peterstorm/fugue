@@ -98,11 +98,23 @@ export type RunAuthorityWiring = RunContinuityWiring & {
 
 // ── The mint path: one mintLegsOf decision ───────────────────────────────────
 
-/** The one builder: the brand records that the identity was read from the wired directory of its model. */
-const entraIdentityRefOf = (directory: EntraDirectory, identity: EntraIdentityRef["identity"]): EntraIdentityRef =>
+/**
+ * The one builder: the brand records that the ref was read from the agent's own
+ * entry in the wired directory of its model (under agent-id, its own blueprint
+ * and agent identity). An agent outside the directory has no ref.
+ */
+const entraIdentityRefOf = (directory: EntraDirectory, agent: AgentClientId): EntraIdentityRef | undefined =>
   match(directory)
-    .with({ model: "agent-id" }, ({ tenant, blueprint }) => ({ model: "agent-id" as const, tenant, blueprint, identity }) as EntraIdentityRef)
-    .with({ model: "app-registration" }, ({ tenant }) => ({ model: "app-registration" as const, tenant, identity }) as EntraIdentityRef)
+    .with({ model: "agent-id" }, ({ tenant, agents }) => {
+      const own = agents.get(agent);
+      return own === undefined
+        ? undefined
+        : ({ model: "agent-id" as const, tenant, blueprint: own.blueprint, identity: own.identity } as EntraIdentityRef);
+    })
+    .with({ model: "app-registration" }, ({ tenant, agents }) => {
+      const identity = agents.get(agent);
+      return identity === undefined ? undefined : ({ model: "app-registration" as const, tenant, identity } as EntraIdentityRef);
+    })
     .exhaustive();
 
 /**
@@ -113,13 +125,13 @@ const entraIdentityRefOf = (directory: EntraDirectory, identity: EntraIdentityRe
 export const identityResolverOf =
   (directory: EntraDirectory): EntraIdentityResolver =>
   (agent) => {
-    const identity = directory.agents.get(agent);
-    return identity === undefined ? err(absentOf(["ENTRA_AGENT_IDENTITIES"])) : ok(entraIdentityRefOf(directory, identity));
+    const ref = entraIdentityRefOf(directory, agent);
+    return ref === undefined ? err(absentOf(["ENTRA_AGENT_IDENTITIES"])) : ok(ref);
   };
 
 const entraAuthorityOf = (directory: EntraDirectory, endpoint: EntraTokenEndpoint): EntraAgentAuthority =>
   match(directory)
-    .with({ model: "agent-id" }, (agentId) => createAgentIdAuthority({ directory: agentId, endpoint }))
+    .with({ model: "agent-id" }, () => createAgentIdAuthority({ endpoint }))
     .with({ model: "app-registration" }, (appRegistration) => createAppRegistrationAuthority({ directory: appRegistration, endpoint }))
     .exhaustive();
 

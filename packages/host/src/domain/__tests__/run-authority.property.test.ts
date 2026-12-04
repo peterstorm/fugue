@@ -97,6 +97,7 @@ const ISSUER = "https://kc.example.com/realms/fugue-platform";
 const TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
 const OTHER_TENANT = "9e9e9e9e-1111-4222-8333-444444444444";
 const BLUEPRINT = "b1b1b1b1-0000-4000-8000-000000000001";
+const OTHER_BLUEPRINT = "b2b2b2b2-0000-4000-8000-000000000006";
 const AGENT_APP = "a1a1a1a1-0000-4000-8000-000000000002";
 const OTHER_AGENT_APP = "a2a2a2a2-0000-4000-8000-000000000003";
 const CLIENT_APP = "c0ffee00-1234-4abc-8def-0123456789ab";
@@ -136,10 +137,14 @@ const entraEnv = (model: Model, agents: Readonly<Record<string, string>>): Recor
   ENTRA_TENANT_ID: TENANT,
   ENTRA_AGENT_IDENTITIES: JSON.stringify(agents),
   ENTRA_IDENTITY_MODEL: model,
-  ...(model === "agent-id" ? { ENTRA_BLUEPRINT_CLIENT_ID: BLUEPRINT } : {}),
+  ...(model === "agent-id"
+    ? { ENTRA_AGENT_BLUEPRINTS: JSON.stringify(Object.fromEntries(Object.keys(agents).map((a) => [a, BLUEPRINT_OF[a]]))) }
+    : {}),
 });
 
 const DIRECTORY = { [AGENT]: AGENT_APP, [OTHER_AGENT]: OTHER_AGENT_APP };
+/** Under agent-id, each agent's own blueprint (ENTRA_AGENT_BLUEPRINTS). */
+const BLUEPRINT_OF: Readonly<Record<string, string>> = { [AGENT]: BLUEPRINT, [OTHER_AGENT]: OTHER_BLUEPRINT };
 
 const LEGS: ReadonlyMap<string, AuthorityLegs> = new Map(
   MODELS.flatMap((model) =>
@@ -164,7 +169,7 @@ const MISSING: Readonly<Record<Exclude<LegState, "delegating">, NonEmptyArray<De
   "delegation-dark": ["DELEGATED_CUSTODY_KEYS", "DELEGATED_CLIENT_APPS", "DELEGATED_SCOPE"],
 };
 
-/** INV-5 read from the deployment: the blueprint under agent-id, the agent's own app id under app-registration. */
+/** INV-5 read from the deployment: the agent's own blueprint under agent-id, its own app id under app-registration. */
 const audienceFor = (model: Model): EntraClientId => unwrap(parseEntraClientId(model === "agent-id" ? BLUEPRINT : AGENT_APP));
 
 // ── Catalogs and requirements ────────────────────────────────────────────────

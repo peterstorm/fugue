@@ -105,7 +105,7 @@ const deploymentFor = (model: Model): IdentityDeployment => ({
   entra: {
     tenant: ENTRA_TENANT,
     model,
-    ...(model === "agent-id" ? { blueprint: BLUEPRINT } : {}),
+    ...(model === "agent-id" ? { blueprints: { [AGENT_CLIENT]: BLUEPRINT } } : {}),
     agentIdentities: { [AGENT_CLIENT]: AGENT_ENTRA_ID },
   },
 });

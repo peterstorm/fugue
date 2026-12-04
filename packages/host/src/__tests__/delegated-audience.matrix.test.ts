@@ -2,9 +2,10 @@
  * INV-5 matrix: the delegated audience has exactly one source.
  *
  * Owner: `delegatedAudienceFor(directory, agentClientId)` in
- * `domain/authority-legs.ts`. Under the Agent ID model every mapped agent's
- * delegated Entra user token is audienced to the deployment's blueprint; under
- * the app-registration model to the agent's own app id; an agent absent from
+ * `domain/authority-legs.ts`. Under the Agent ID model each mapped agent's
+ * delegated Entra user token is audienced to that agent's own blueprint (never
+ * shared, NFR-011); under the app-registration model to the agent's own app
+ * id: either way no two agents share an audience. An agent absent from
  * the directory (a parked run can outlive a configuration change) is
  * `Err(agent-unmapped)` under either model, never a default.
  *
@@ -93,11 +94,15 @@ const DELEGATING_CATALOG: CapabilityCatalog = catalogOf({ [FILES_READ]: { author
 
 type Model = "agent-id" | "app-registration";
 
-/** A deployment's directory as generated: agent client → its own Entra app id, the blueprint, and agents outside the map. */
+/**
+ * A deployment's directory as generated: agent client → its own Entra app id,
+ * agent client → its own blueprint (written under agent-id only), and agents
+ * outside the map. Every id is distinct.
+ */
 type GeneratedDirectory = {
   readonly model: Model;
-  readonly blueprint: string;
   readonly identities: ReadonlyMap<string, string>;
+  readonly blueprints: ReadonlyMap<string, string>;
   readonly outsiders: readonly string[];
 };
 
@@ -106,18 +111,20 @@ const agentIdArb = fc.stringMatching(/^fugue-agent-[a-z0-9]{1,6}$/);
 const directoryArb: fc.Arbitrary<GeneratedDirectory> = fc
   .record({
     model: fc.constantFrom<Model>("agent-id", "app-registration"),
-    blueprint: fc.uuid(),
     agents: fc.uniqueArray(agentIdArb, { minLength: 1, maxLength: 5 }),
-    ids: fc.uniqueArray(fc.uuid(), { minLength: 5, maxLength: 5, selector: (id) => id.toLowerCase() }),
+    // Five identity ids, then five blueprint ids.
+    ids: fc.uniqueArray(fc.uuid(), { minLength: 10, maxLength: 10, selector: (id) => id.toLowerCase() }),
     outsiders: fc.uniqueArray(agentIdArb, { maxLength: 3 }),
   })
-  .filter(({ blueprint, ids }) => !ids.some((id) => id.toLowerCase() === blueprint.toLowerCase()))
-  .map(({ model, blueprint, agents, ids, outsiders }) => ({
+  .map(({ model, agents, ids, outsiders }) => ({
     model,
-    blueprint: blueprint.toLowerCase(),
     identities: new Map(agents.map((agent, i) => [agent, (ids[i] ?? "").toLowerCase()])),
+    blueprints: new Map(agents.map((agent, i) => [agent, (ids[i + 5] ?? "").toLowerCase()])),
     outsiders: outsiders.filter((o) => !agents.includes(o)),
   }));
+
+/** Every id the generated directory holds: its agent identities and its blueprints. */
+const directoryIdsOf = (d: GeneratedDirectory): readonly string[] => [...d.blueprints.values(), ...d.identities.values()];
 
 /** The generated deployment as host env: each mapped agent's DAG `dag-of-<agent>`, and the directory's Entra leg; `extra` on top. */
 const envOf = (d: GeneratedDirectory, extra: Readonly<Record<string, string>> = {}): Record<string, string> =>
@@ -127,7 +134,10 @@ const envOf = (d: GeneratedDirectory, extra: Readonly<Record<string, string>> = 
       entra: {
         tenant: TENANT,
         model: d.model,
-        ...(d.model === "agent-id" ? { blueprint: d.blueprint } : {}),
+        // Each mapped agent's own blueprint: an agent dropped from the identities drops its blueprint with it.
+        ...(d.model === "agent-id"
+          ? { blueprints: Object.fromEntries([...d.identities.keys()].map((a) => [a, d.blueprints.get(a) ?? ""])) }
+          : {}),
         agentIdentities: Object.fromEntries(d.identities),
       },
     },
@@ -146,7 +156,7 @@ const directoryOf = (legs: AuthorityLegs): EntraDirectory => {
 const expectedAudience = (d: GeneratedDirectory, agent: string): string | undefined => {
   const own = d.identities.get(agent);
   if (own === undefined) return undefined;
-  return d.model === "agent-id" ? d.blueprint : own;
+  return d.model === "agent-id" ? d.blueprints.get(agent) : own;
 };
 
 /** The owner's audience for a mapped agent; an agent the directory does not hold fails the row. */
@@ -159,7 +169,7 @@ const audienceOrThrow = (directory: EntraDirectory, id: string) => {
 const RUNS = { numRuns: 150 };
 
 describe("INV-5 owner: delegatedAudienceFor over generated directories of both models", () => {
-  test("every mapped agent's audience is the blueprint under agent-id and its own app id under app-registration", () => {
+  test("every mapped agent's audience is its own blueprint under agent-id and its own app id under app-registration", () => {
     fc.assert(
       fc.property(directoryArb, (d) => {
         const directory = directoryOf(legsOf(envOf(d)));
@@ -175,13 +185,24 @@ describe("INV-5 owner: delegatedAudienceFor over generated directories of both m
     );
   });
 
-  test("under app-registration no two mapped agents share an audience, and none is audienced to a blueprint", () => {
+  test("under either model no two mapped agents share an audience (NFR-011): a user token for one agent is never another's", () => {
     fc.assert(
-      fc.property(directoryArb.filter((d) => d.model === "app-registration"), (d) => {
+      fc.property(directoryArb, (d) => {
         const directory = directoryOf(legsOf(envOf(d)));
         const audiences = [...d.identities.keys()].map((a) => audienceOrThrow(directory, a));
         expect(new Set(audiences).size).toBe(d.identities.size);
-        expect(audiences).not.toContain(d.blueprint as never);
+      }),
+      RUNS,
+    );
+  });
+
+  test("under app-registration no agent is audienced to a blueprint; under agent-id none to an agent identity", () => {
+    fc.assert(
+      fc.property(directoryArb, (d) => {
+        const directory = directoryOf(legsOf(envOf(d)));
+        const audiences = [...d.identities.keys()].map((a) => audienceOrThrow(directory, a));
+        const other = d.model === "agent-id" ? [...d.identities.values()] : [...d.blueprints.values()];
+        for (const id of other) expect(audiences).not.toContain(id as never);
       }),
       RUNS,
     );
@@ -221,13 +242,13 @@ describe("INV-5 owner: delegatedAudienceFor over generated directories of both m
     );
   });
 
-  test("switching the model is configuration only: the same agents answer the blueprint, then their own app ids", () => {
+  test("switching the model is configuration only: the same agents answer their own blueprints, then their own app ids", () => {
     fc.assert(
       fc.property(directoryArb, (d) => {
         const agentId = directoryOf(legsOf(envOf({ ...d, model: "agent-id" })));
         const appRegistration = directoryOf(legsOf(envOf({ ...d, model: "app-registration" })));
         for (const [mapped, own] of d.identities) {
-          expect(delegatedAudienceFor(agentId, agent(mapped))).toEqual({ ok: true, value: d.blueprint as never });
+          expect(delegatedAudienceFor(agentId, agent(mapped))).toEqual({ ok: true, value: d.blueprints.get(mapped) as never });
           expect(delegatedAudienceFor(appRegistration, agent(mapped))).toEqual({ ok: true, value: own as never });
         }
       }),
@@ -302,7 +323,10 @@ describe("INV-5: the directory the owner reads is the one the boot legs carry", 
     fc.assert(
       fc.property(directoryArb, (d) => {
         expect(refusedKinds(envOf(d, { ENTRA_IDENTITY_MODEL: "per-tenant" }))).toEqual(["identity-model-unknown"]);
-        expect(refusedKinds(envOf(d, { AGENT_CLIENT_MAP: "{}" }))).toEqual(["agent-identity-orphan"]);
+        // Under agent-id the unmapped agents' blueprints are orphans too.
+        expect(refusedKinds(envOf(d, { AGENT_CLIENT_MAP: "{}" }))).toEqual(
+          d.model === "agent-id" ? ["agent-identity-orphan", "blueprint-orphan"] : ["agent-identity-orphan"],
+        );
         expect(refusedKinds(envOf(d, { ENTRA_CLIENT_ID: "fugue-agents" }))).toEqual(["removed-key"]);
         expect(refusedKinds(envOf(d, { ENTRA_CLIENT_ID: "fugue-agents", ENTRA_IDENTITY_MODEL: "per-tenant" }))).toEqual([
           "removed-key",
@@ -322,7 +346,7 @@ describe("INV-5: the directory the owner reads is the one the boot legs carry", 
         const env = envOf(d);
         expect(brokeringOf(undefined, legsOf(env), CODE_CATALOG)).toEqual({ kind: "unbrokered" });
         const keys = ["ENTRA_TENANT_ID", "ENTRA_AGENT_IDENTITIES", "ENTRA_IDENTITY_MODEL"];
-        const named = d.model === "agent-id" ? [...keys, "ENTRA_BLUEPRINT_CLIENT_ID"] : keys;
+        const named = d.model === "agent-id" ? [...keys, "ENTRA_AGENT_BLUEPRINTS"] : keys;
         expect(unbrokeredIdentityWarning(configOf(env))).toBe(
           "REALM_JWT_ISSUER is unset, so this host brokers no capability authority: " +
             `ignoring ${named.join(", ")} (set REALM_JWT_ISSUER to use them)`,
@@ -393,7 +417,7 @@ describe("INV-5 sibling: run-start admission verifies against the owner's audien
       fc.property(directoryArb, fc.uuid(), (d, stranger) => {
         const legs = delegatingLegsOf(d);
         const directory = directoryOf(legs);
-        const candidates = [d.blueprint, ...d.identities.values(), stranger.toLowerCase()];
+        const candidates = [...directoryIdsOf(d), stranger.toLowerCase()];
         for (const mappedAgent of d.identities.keys()) {
           const owner = audienceOrThrow(directory, mappedAgent);
           expect(owner).toBe(expectedAudience(d, mappedAgent) as never);
@@ -513,7 +537,7 @@ describe("INV-5 sibling: the manifest tells run-starting callers the owner's aud
       fc.property(directoryArb, (d) => {
         const env = envOf(d, DELEGATION_KEYS);
         const directory = directoryOf(legsOf(env));
-        const ids = [d.blueprint, ...d.identities.values()];
+        const ids = directoryIdsOf(d);
         for (const outsider of d.outsiders) {
           expect(delegatedAudienceFor(directory, agent(outsider)).ok).toBe(false);
           const header = publishedHeaderOf(env, outsider, { [`dag-of-${outsider}`]: outsider });
@@ -689,7 +713,7 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
               },
             });
             // The one id the view may name is the owner's answer; no other directory id appears.
-            for (const directoryId of [d.blueprint, ...d.identities.values()]) {
+            for (const directoryId of directoryIdsOf(d)) {
               if (!(answer.kind === "audience" && answer.audience === directoryId)) expect(text).not.toContain(directoryId);
             }
           }
