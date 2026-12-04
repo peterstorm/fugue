@@ -10,7 +10,9 @@
 #
 # Env: E2E_STATE (required; realm.json and tenant.json present),
 #      DATAVERSE_HOST (required, e.g. orgXXXX.crm4.dynamics.com),
-#      AZ (default az; logged in as an admin of the environment).
+#      AZ (default az; logged in as an admin of the environment),
+#      DATAVERSE_ENV_ID (optional: the environment id; with it, the delegated
+#      test user from tenant.json is licensed, synced and given the role).
 set -euo pipefail
 : "${E2E_STATE:?}" "${DATAVERSE_HOST:?}"
 AZ=${AZ:-az}
@@ -44,6 +46,32 @@ for client in $(jq -r '.agents | to_entries[] | select(.value.scopes | index("dy
   [ "$has" != 0 ] || dv POST "systemusers($user)/systemuserroles_association/\$ref" -d "$(jq -nc --arg u "$D/roles($ROLE)" '{"@odata.id":$u}')" >/dev/null
   echo "agent $client -> Dataverse application user $user with $ROLE_NAME"
 done
+
+# The delegated user (tenant.json .user, from provision-tenant.sh E2E_TEST_UPN):
+# a free Power Apps developer licence, a forced sync into the environment, and
+# the same read-accounts role, so a delegated read runs with that user's rights.
+if [ -n "${DATAVERSE_ENV_ID:-}" ] && [ "$(jq -r '.user.oid // empty' "$E2E_STATE/tenant.json")" != "" ]; then
+  G=https://graph.microsoft.com/v1.0
+  OID=$(jq -r .user.oid "$E2E_STATE/tenant.json")
+  SKU=$("$AZ" rest --method get --url "$G/subscribedSkus" | jq -r '.value[] | select(.skuPartNumber=="POWERAPPS_DEV") | .skuId')
+  LOC=$("$AZ" rest --method get --url "$G/users/$OID?\$select=usageLocation" | jq -r '.usageLocation // empty')
+  [ -n "$LOC" ] || "$AZ" rest --method patch --url "$G/users/$OID" --headers Content-Type=application/json \
+    --body "$(jq -nc --arg l "$("$AZ" rest --method get --url "$G/me?\$select=usageLocation" | jq -r '.usageLocation')" '{usageLocation:$l}')"
+  "$AZ" rest --method post --url "$G/users/$OID/assignLicense" --headers Content-Type=application/json \
+    --body "$(jq -nc --arg s "$SKU" '{addLicenses:[{skuId:$s, disabledPlans:[]}], removeLicenses:[]}')" >/dev/null
+  BAP=$("$AZ" account get-access-token --resource https://service.powerapps.com/ --query accessToken -o tsv)
+  curl -sf -X POST -H "Authorization: Bearer $BAP" -H "Content-Type: application/json" -d "$(jq -nc --arg o "$OID" '{objectId:$o}')" \
+    "https://api.bap.microsoft.com/providers/Microsoft.BusinessAppPlatform/scopes/admin/environments/$DATAVERSE_ENV_ID/addUser?api-version=2020-10-01" >/dev/null
+  user=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    user=$(dv GET "systemusers?\$select=systemuserid&\$filter=$(q "azureactivedirectoryobjectid eq $OID and isdisabled eq false")" | jq -r '.value[0].systemuserid // empty')
+    [ -n "$user" ] && break; sleep 6
+  done
+  [ -n "$user" ] || { echo "the delegated user never became an enabled Dataverse user" >&2; exit 1; }
+  has=$(dv GET "systemusers($user)/systemuserroles_association?\$select=roleid" | jq -r --arg r "$ROLE" '[.value[] | select(.roleid==$r)] | length')
+  [ "$has" != 0 ] || dv POST "systemusers($user)/systemuserroles_association/\$ref" -d "$(jq -nc --arg u "$D/roles($ROLE)" '{"@odata.id":$u}')" >/dev/null
+  echo "delegated user $OID -> Dataverse user $user with $ROLE_NAME"
+fi
 
 umask 077
 jq --arg h "$DATAVERSE_HOST" '.dynamicsOrgHost=$h' "$E2E_STATE/tenant.json" > "$E2E_STATE/tenant.json.next" && mv "$E2E_STATE/tenant.json.next" "$E2E_STATE/tenant.json"

@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# provision-delegation.sh: delegated-mode setup for one agent (runbook §11,
+# app-registration model, where the delegated audience is the agent's own app).
+#
+#   1. The agent's app exposes one admin-consent-only scope (access_agent) and
+#      issues v2 tokens.
+#   2. A public client app, fugue-e2e-user-client (device-code sign-in), is the
+#      ONLY client pre-authorized for that scope. It becomes DELEGATED_CLIENT_APPS.
+#   3. The agent's app is admin-consented for the delegated permissions
+#      on-behalf-of needs: Dataverse user_impersonation and Graph offline_access.
+#   4. A fresh custody keyring (one 32-byte key) for DELEGATED_CUSTODY_KEYS.
+#
+# Idempotent (the scope id, client app and grants are reused; the custody key is
+# kept once generated). Writes .delegation into $E2E_STATE/tenant.json.
+#
+# Env: E2E_STATE (required), AZ (default az), E2E_DELEGATED_AGENT (default
+#      fugue-e2e-agent-dynamics), E2E_DELEGATED_SCOPE (default access_agent).
+set -euo pipefail
+: "${E2E_STATE:?}"
+AZ=${AZ:-az}
+G=https://graph.microsoft.com/v1.0
+AGENT=${E2E_DELEGATED_AGENT:-fugue-e2e-agent-dynamics}
+SCOPE=${E2E_DELEGATED_SCOPE:-access_agent}
+CLIENT_NAME=fugue-e2e-user-client
+GRAPH_APP_ID=00000003-0000-0000-c000-000000000000
+DATAVERSE_APP_ID=00000007-0000-0000-c000-000000000000
+TENANT_JSON="$E2E_STATE/tenant.json"
+
+rest() { local m=$1 url=$2; shift 2; "$AZ" rest --method "$m" --url "$url" --headers Content-Type=application/json "$@"; }
+retry() { local i; for i in 1 2 3 4 5 6 7 8 9 10; do "$@" && return 0; sleep 3; done; return 1; }
+uuid() { cat /proc/sys/kernel/random/uuid; }
+sp_of() { rest get "$G/servicePrincipals?\$filter=appId eq '$1'" | jq -c '.value[0] // empty'; }
+
+AGENT_APP_ID=$(jq -r --arg a "$AGENT" '.agents[$a].appId' "$TENANT_JSON")
+AGENT_OBJ=$(jq -r --arg a "$AGENT" '.agents[$a].appObjectId' "$TENANT_JSON")
+AGENT_SP=$(jq -r --arg a "$AGENT" '.agents[$a].spObjectId' "$TENANT_JSON")
+
+# 1. The delegated audience: api://<app id>, one admin-only scope, v2 tokens.
+APP=$(rest get "$G/applications/$AGENT_OBJ")
+SCOPE_ID=$(jq -r --arg s "$SCOPE" '.api.oauth2PermissionScopes[] | select(.value==$s) | .id' <<<"$APP")
+[ -n "$SCOPE_ID" ] || SCOPE_ID=$(uuid)
+rest patch "$G/applications/$AGENT_OBJ" --body "$(jq -nc --arg uri "api://$AGENT_APP_ID" --arg id "$SCOPE_ID" --arg s "$SCOPE" '{
+  identifierUris:[$uri],
+  api:{requestedAccessTokenVersion:2, oauth2PermissionScopes:[{id:$id, value:$s, type:"Admin", isEnabled:true,
+    adminConsentDisplayName:"Let the fugue e2e agent act for the signed-in user",
+    adminConsentDescription:"Lets the fugue live e2e agent act on behalf of the signed-in user."}]}}')" >/dev/null
+echo "agent $AGENT exposes api://$AGENT_APP_ID/$SCOPE (v2 tokens, admin consent only)"
+
+# 2. The one allowlisted client: a public client for device-code sign-in.
+CLIENT=$(rest get "$G/applications?\$filter=displayName eq '$CLIENT_NAME'" | jq -c '.value[0] // empty')
+[ -n "$CLIENT" ] || CLIENT=$(rest post "$G/applications" --body "$(jq -nc --arg n "$CLIENT_NAME" '{displayName:$n, signInAudience:"AzureADMyOrg", isFallbackPublicClient:true,
+  publicClient:{redirectUris:["https://login.microsoftonline.com/common/oauth2/nativeclient"]}}')")
+CLIENT_APP_ID=$(jq -r .appId <<<"$CLIENT"); CLIENT_OBJ=$(jq -r .id <<<"$CLIENT")
+rest patch "$G/applications/$CLIENT_OBJ" --body "$(jq -nc --arg r "$AGENT_APP_ID" --arg id "$SCOPE_ID" \
+  '{isFallbackPublicClient:true, requiredResourceAccess:[{resourceAppId:$r, resourceAccess:[{id:$id, type:"Scope"}]}]}')" >/dev/null
+[ -n "$(sp_of "$CLIENT_APP_ID")" ] || retry rest post "$G/servicePrincipals" --body "$(jq -nc --arg a "$CLIENT_APP_ID" '{appId:$a}')" >/dev/null
+retry rest patch "$G/applications/$AGENT_OBJ" --body "$(jq -nc --arg c "$CLIENT_APP_ID" --arg id "$SCOPE_ID" '{api:{preAuthorizedApplications:[{appId:$c, delegatedPermissionIds:[$id]}]}}')" >/dev/null
+echo "client $CLIENT_NAME ($CLIENT_APP_ID) is the only pre-authorized client"
+
+# 3. On-behalf-of needs: Dataverse user_impersonation and offline_access, admin-consented.
+DV_SP=$(sp_of "$DATAVERSE_APP_ID"); GRAPH_SP=$(sp_of "$GRAPH_APP_ID")
+DV_SCOPE_ID=$(jq -r '.oauth2PermissionScopes[] | select(.value=="user_impersonation") | .id' <<<"$DV_SP")
+OFFLINE_ID=$(jq -r '.oauth2PermissionScopes[] | select(.value=="offline_access") | .id' <<<"$GRAPH_SP")
+rest patch "$G/applications/$AGENT_OBJ" --body "$(jq -nc --arg dv "$DATAVERSE_APP_ID" --arg dvs "$DV_SCOPE_ID" --arg g "$GRAPH_APP_ID" --arg off "$OFFLINE_ID" '{requiredResourceAccess:[
+  {resourceAppId:$dv, resourceAccess:[{id:$dvs, type:"Scope"}]}, {resourceAppId:$g, resourceAccess:[{id:$off, type:"Scope"}]}]}')" >/dev/null
+grant() { # resource sp object id, scope
+  local existing; existing=$(rest get "$G/oauth2PermissionGrants?\$filter=clientId eq '$AGENT_SP' and resourceId eq '$1'" | jq -r '.value[0].id // empty')
+  if [ -n "$existing" ]; then rest patch "$G/oauth2PermissionGrants/$existing" --body "$(jq -nc --arg s "$2" '{scope:$s}')" >/dev/null
+  else retry rest post "$G/oauth2PermissionGrants" --body "$(jq -nc --arg c "$AGENT_SP" --arg r "$1" --arg s "$2" '{clientId:$c, consentType:"AllPrincipals", resourceId:$r, scope:$s}')" >/dev/null; fi
+}
+grant "$(jq -r .id <<<"$DV_SP")" user_impersonation
+grant "$(jq -r .id <<<"$GRAPH_SP")" offline_access
+echo "agent $AGENT admin-consented for Dataverse user_impersonation and offline_access"
+
+# 4. The custody keyring, generated once.
+KEY=$(jq -r '.delegation.custodyKeys.keys.k1 // empty' "$TENANT_JSON")
+[ -n "$KEY" ] || KEY=$(head -c 32 /dev/urandom | base64 -w0)
+
+umask 077
+jq --arg agent "$AGENT" --arg c "$CLIENT_APP_ID" --arg s "$SCOPE" --arg k "$KEY" \
+  '.delegation={agent:$agent, clientApps:[$c], scope:$s, custodyKeys:{active:"k1", keys:{k1:$k}}, catalog:{"msgraph:mail.send":{authority:"app", resource:"graph"}, "msgraph:sites.read":{authority:"app", resource:"graph"}, "dynamics:read":{authority:"delegated", resource:"dynamics"}}}' \
+  "$TENANT_JSON" > "$TENANT_JSON.next" && mv "$TENANT_JSON.next" "$TENANT_JSON"
+echo "delegation recorded in $TENANT_JSON"
