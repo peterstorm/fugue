@@ -16,11 +16,13 @@ import { err, nodeId, ok, type Result } from "@fuguejs/framework";
 import {
   BUILT_IN_BROKERED_NAMESPACES,
   CAPABILITY_CATALOG,
+  DELEGABLE_PERMISSIONS,
   admittedCapabilityOf,
   authorityOf,
   brokeredNamespacesOf,
   classifyCapabilities,
   classifyCapability,
+  delegableOf,
   delegatedOverridesOf,
   grantOf,
   inBrokeredNamespace,
@@ -563,6 +565,66 @@ describe("overrideAuthority: CAPABILITY_AUTHORITY over the catalog (ADR-0108)", 
   it("delegatedOverridesOf never names a capability the catalog delegates without an override", () => {
     const embedded = parsedCatalog({ "dynamics:read": { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] } });
     expect<readonly string[]>(delegatedOverridesOf({}, embedded)).toEqual([]);
+  });
+});
+
+describe("delegable permissions (ADR-0109)", () => {
+  it("names the standard and every permitted delegated permission of each built-in capability", () => {
+    expect(DELEGABLE_PERMISSIONS).toEqual({
+      "msgraph:mail.send": { standard: ["Mail.Send"], permitted: ["Mail.Send", "Mail.Send.Shared"] },
+      "msgraph:sites.read": { standard: ["Sites.Read.All"], permitted: ["Sites.Read.All", "Sites.Selected"] },
+      "dynamics:read": { standard: ["user_impersonation"], permitted: ["user_impersonation"] },
+    });
+    expect(delegableOf("msgraph:files.read")).toBeUndefined();
+    expect(delegableOf("toString")).toBeUndefined();
+  });
+
+  it("a built-in capability delegated within its bound parses, as an entry and as an override", () => {
+    const entry = parsedCatalog({ "msgraph:mail.send": { authority: "delegated", resource: "graph", permissions: ["Mail.Send.Shared", "Mail.Send"] } });
+    expect<unknown>(grantOf(entry.get("msgraph:mail.send")!)).toEqual({ mode: "delegated", permissions: ["Mail.Send", "Mail.Send.Shared"] });
+    const overridden = unwrap(overrideAuthority(parsedCatalog(CAPABILITY_CATALOG), { "msgraph:sites.read": { authority: "delegated", permissions: ["Sites.Selected"] } }));
+    expect<unknown>(grantOf(overridden.get("msgraph:sites.read")!)).toEqual({ mode: "delegated", permissions: ["Sites.Selected"] });
+  });
+
+  it("a permission the handle cannot use is refused permissions-beyond-capability, as an entry and as an override, beside the other faults", () => {
+    expect(parseCapabilityCatalog({
+      "msgraph:sites.read": { authority: "delegated", resource: "graph", permissions: ["Sites.Read.All", "Sites.ReadWrite.All"] },
+      "msgraph:mail.send": { authority: "delegated", resource: "graph", permissions: ["Mail.ReadWrite"] },
+      "msgraph:calendar.read": { authority: "delegated", resource: "graph", permissions: ["Calendars.Read"] },
+    })).toEqual({
+      ok: false,
+      error: [
+        { kind: "permissions-beyond-capability", capability: "msgraph:sites.read" },
+        { kind: "permissions-beyond-capability", capability: "msgraph:mail.send" },
+      ],
+    });
+    expect(overrideAuthority(parsedCatalog(CAPABILITY_CATALOG), {
+      "dynamics:read": { authority: "delegated", permissions: ["user_impersonation", "Accounts.Read"] },
+      "msgraph:files.read": { authority: "delegated", permissions: ["Files.Read"] },
+    })).toEqual({
+      ok: false,
+      error: [
+        { kind: "permissions-beyond-capability", capability: "dynamics:read" },
+        { kind: "override-uncatalogued", capability: "msgraph:files.read" },
+      ],
+    });
+  });
+
+  it("the bound is spelled as Entra spells each permission: another case is outside it", () => {
+    expect(parseCapabilityCatalog({ "msgraph:mail.send": { authority: "delegated", resource: "graph", permissions: ["mail.send"] } })).toEqual({
+      ok: false,
+      error: [{ kind: "permissions-beyond-capability", capability: "msgraph:mail.send" }],
+    });
+  });
+
+  it("the boot refusal names the permissions the capability may be delegated with", () => {
+    const loaded = loadCapabilityCatalog(CAPABILITY_CATALOG, { "msgraph:sites.read": { authority: "delegated", permissions: ["Sites.ReadWrite.All"] } });
+    expect(loaded.ok).toBe(false);
+    if (!loaded.ok) {
+      expect(formatHostError(loaded.error)).toContain(
+        "'msgraph:sites.read' is delegated with a permission its handle cannot use (it may be delegated with: Sites.Read.All, Sites.Selected)",
+      );
+    }
   });
 });
 

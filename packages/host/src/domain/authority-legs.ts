@@ -309,19 +309,36 @@ const planDirectory = (
   return parts.ok ? ok({ model: "app-registration", tenant, agents: parts.value[1] }) : parts;
 };
 
+/** The keys the directory is planned from, beside the tenant and the identities. */
+export type DirectoryConfig = Pick<LegConfig, "AGENT_CLIENT_MAP" | "ENTRA_IDENTITY_MODEL" | "ENTRA_AGENT_BLUEPRINTS">;
+
+/**
+ * The Entra directory a configured Entra leg holds: every agent client a DAG
+ * maps, with its own identity, and its own blueprint under agent-id; or every
+ * identity fault (AS-013, AS-033). The one planner of the directory: the
+ * boot's Entra leg and agent onboarding (ADR-0109) both read it here. Pure.
+ */
+export const planEntraDirectory = (
+  config: DirectoryConfig,
+  tenant: EntraTenantId,
+  identities: Readonly<Record<string, EntraClientId>>,
+): Planned<EntraDirectory> => {
+  const mapped = mappedAgentsOf(config.AGENT_CLIENT_MAP);
+  return planDirectory(
+    tenant,
+    mapped,
+    planModel(config.ENTRA_IDENTITY_MODEL, config.ENTRA_AGENT_BLUEPRINTS),
+    planAgentMap(mapped, identities, IDENTITY_FAULTS),
+  );
+};
+
 /** A configured Entra leg (tenant and identities both set): wired, or every fault it has. */
 const planConfiguredEntraLeg = (
   config: LegConfig,
   tenant: EntraTenantId,
   identities: Readonly<Record<string, EntraClientId>>,
 ): Planned<EntraLeg> => {
-  const mapped = mappedAgentsOf(config.AGENT_CLIENT_MAP);
-  const directory = planDirectory(
-    tenant,
-    mapped,
-    planModel(config.ENTRA_IDENTITY_MODEL, config.ENTRA_AGENT_BLUEPRINTS),
-    planAgentMap(mapped, identities, IDENTITY_FAULTS),
-  );
+  const directory = planEntraDirectory(config, tenant, identities);
   const parts = both(directory, planDelegationLeg(config));
   if (!parts.ok) return parts;
   const [wired, delegation] = parts.value;

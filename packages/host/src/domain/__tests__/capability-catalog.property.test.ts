@@ -38,15 +38,24 @@
  *     and any resource field override-field-forbidden, whatever else is named;
  *     delegatedOverridesOf is exactly the names overridden to delegated, in
  *     the order named.
+ *   - Delegable permissions (ADR-0109): every code-catalog capability has a
+ *     bound whose standard set lies within its permitted one; delegated with
+ *     any non-empty selection of its permitted permissions, in any order and
+ *     with repeats, it parses to exactly that set, as an entry and as an
+ *     override; any list naming a permission outside them is refused
+ *     permissions-beyond-capability, as an entry and as an override.
  */
 
 import { describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
 import {
   BUILT_IN_BROKERED_NAMESPACES,
+  CAPABILITY_CATALOG,
+  DELEGABLE_PERMISSIONS,
   authorityOf,
   brokeredNamespacesOf,
   classifyCapability,
+  delegableOf,
   delegatedOverridesOf,
   grantOf,
   overrideAuthority,
@@ -69,7 +78,15 @@ const namespaceArb = fc.oneof(
   fc.stringMatching(/^[a-z][a-z0-9-]{0,8}$/),
 );
 const operationArb = fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9._-]{0,10}$/);
-const capabilityNameArb = fc.tuple(namespaceArb, operationArb).map(([ns, op]) => `${ns}:${op}`);
+/**
+ * A name in the catalog grammar outside the code catalog: a code-catalog
+ * capability's delegated permissions are bounded (ADR-0109), which the
+ * properties over it below state, so the generic ones never draw one.
+ */
+const capabilityNameArb = fc
+  .tuple(namespaceArb, operationArb)
+  .map(([ns, op]) => `${ns}:${op}`)
+  .filter((name) => delegableOf(name) === undefined);
 /** A delegated permission as Entra names one: the grammar, OpenID Connect scopes aside. */
 const permissionArb = fc
   .stringMatching(/^[A-Za-z0-9][A-Za-z0-9._-]{0,12}$/)
@@ -529,6 +546,62 @@ describe("CAPABILITY_AUTHORITY properties (ADR-0108)", () => {
         expect<readonly string[]>(delegatedOverridesOf(overrides, overridden)).toEqual(
           Object.entries(overrides).flatMap(([name, grant]) => (grant.authority === "delegated" ? [name] : [])),
         );
+      }),
+    );
+  });
+});
+
+// ── Delegable permissions (ADR-0109) ─────────────────────────────────────────
+
+const builtInNameArb = fc.constantFrom(...(Object.keys(DELEGABLE_PERMISSIONS) as (keyof typeof DELEGABLE_PERMISSIONS)[]));
+
+/** A built-in capability and a non-empty selection of its permitted permissions, in any order, with repeats. */
+const withinBoundArb = builtInNameArb.chain((name) =>
+  fc
+    .array(fc.constantFrom(...DELEGABLE_PERMISSIONS[name].permitted), { minLength: 1, maxLength: 4 })
+    .map((permissions) => ({ name, permissions })),
+);
+
+/** A built-in capability and a list holding at least one grammar-valid permission outside its permitted ones. */
+const beyondBoundArb = builtInNameArb.chain((name) => {
+  const permitted: readonly string[] = DELEGABLE_PERMISSIONS[name].permitted;
+  return fc
+    .tuple(
+      permissionArb.filter((permission) => !permitted.includes(permission)),
+      fc.array(fc.constantFrom(...permitted), { maxLength: 2 }),
+    )
+    .chain(([outside, inside]) => fc.shuffledSubarray([outside, ...inside], { minLength: inside.length + 1 }))
+    .map((permissions) => ({ name, permissions }));
+});
+
+describe("delegable permissions (ADR-0109)", () => {
+  it("every code-catalog capability has a bound, its standard permissions within its permitted ones", () => {
+    expect(Object.keys(DELEGABLE_PERMISSIONS).sort()).toEqual(Object.keys(CAPABILITY_CATALOG).sort());
+    for (const { standard, permitted } of Object.values(DELEGABLE_PERMISSIONS)) {
+      const allowed: readonly string[] = permitted;
+      expect(standard.every((permission) => allowed.includes(permission))).toBe(true);
+    }
+  });
+
+  it("delegated with any selection of its permitted permissions, a built-in capability parses to exactly that set, as an entry and as an override", () => {
+    fc.assert(
+      fc.property(withinBoundArb, ({ name, permissions }) => {
+        const expected = [...new Set(permissions)].sort();
+        const entry = parsedCatalog({ [name]: { authority: "delegated", resource: CAPABILITY_CATALOG[name].resource, permissions } });
+        const overridden = unwrap(overrideAuthority(parsedCatalog(CAPABILITY_CATALOG), { [name]: { authority: "delegated", permissions } }));
+        for (const catalog of [entry, overridden]) {
+          expect<unknown>(grantOf(catalog.get(name)!)).toEqual({ mode: "delegated", permissions: expected });
+        }
+      }),
+    );
+  });
+
+  it("any list naming a permission outside a built-in capability's permitted ones is refused permissions-beyond-capability, as an entry and as an override", () => {
+    fc.assert(
+      fc.property(beyondBoundArb, ({ name, permissions }) => {
+        const refusal = { ok: false, error: [{ kind: "permissions-beyond-capability", capability: name }] } as const;
+        expect(parseCapabilityCatalog({ [name]: { authority: "delegated", resource: CAPABILITY_CATALOG[name].resource, permissions } })).toEqual(refusal);
+        expect(overrideAuthority(parsedCatalog(CAPABILITY_CATALOG), { [name]: { authority: "delegated", permissions } })).toEqual(refusal);
       }),
     );
   });

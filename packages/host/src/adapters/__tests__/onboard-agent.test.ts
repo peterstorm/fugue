@@ -1,0 +1,340 @@
+/**
+ * Onboarding one agent and the fugue-onboard-agent command (ADR-0109) against
+ * the in-memory Entra.
+ *
+ *   - onboardAgent: check writes nothing; apply writes the plan and reads
+ *     again until Entra agrees. A lost answer, a throttle or a replication-lag
+ *     refusal is reconciled by reading and planning again, never by repeating
+ *     the write blind: a consent whose answer was lost but which landed is not
+ *     posted twice. Any other refusal stops at once, naming what was written.
+ *     Stale reads past the last round are `unsettled`.
+ *   - runOnboardCommand: each exit code, the admin token's source and checks,
+ *     and the token never written to any line.
+ */
+
+import { describe, expect, test } from "bun:test";
+import { err, ok, type Result } from "@fuguejs/framework";
+import type { ObservedDirectory, OnboardingChange } from "../../domain/agent-onboarding.js";
+import { CAPABILITY_CATALOG } from "../../domain/capability-catalog.js";
+import type { DirectoryFault, EntraOnboardingDirectory } from "../../domain/port/entra-onboarding-directory.js";
+import type { EntraTenantId } from "../../domain/run-authority-contract.js";
+import {
+  AGENTS,
+  freshTenant,
+  inMemoryEntra,
+  onboardingEnv,
+  TENANT,
+  targetOf,
+  targetsOf,
+  type InMemoryEntra,
+} from "../../domain/__tests__/onboarding-world.js";
+import { unwrap } from "../../domain/__tests__/fixtures.js";
+import { onboardAgent, runOnboardCommand, type OnboardCommandIo, type OnboardingDeps } from "../onboard-agent.js";
+
+const ENV = onboardingEnv({ delegated: { "msgraph:mail.send": ["Mail.Send"], "dynamics:read": ["user_impersonation"] } });
+const MAIL = targetOf(ENV, "fugue-agent-mail");
+
+const refusal = (status: number, operation = "write"): DirectoryFault => ({ kind: "refused", operation, status, code: undefined, message: undefined });
+
+/**
+ * `fault` answered instead of the n-th call of `op` (1-based), or of every
+ * write of `change` kind; after the write lands when `landed`.
+ */
+type Injected = {
+  readonly op: "observe" | "apply";
+  readonly nth?: number;
+  readonly change?: OnboardingChange["kind"];
+  readonly fault: DirectoryFault;
+  readonly landed?: boolean;
+};
+
+const injecting = (entra: InMemoryEntra, faults: readonly Injected[]): EntraOnboardingDirectory => {
+  const calls = { observe: 0, apply: 0 };
+  const injected = (op: Injected["op"], change?: OnboardingChange) =>
+    faults.find((f) => f.op === op && (f.nth === calls[op] || (f.change !== undefined && f.change === change?.kind)));
+  return {
+    observe: async (target) => {
+      calls.observe++;
+      const fault = injected("observe");
+      return fault === undefined ? entra.observe(target) : err(fault.fault);
+    },
+    apply: async (target, change) => {
+      calls.apply++;
+      const fault = injected("apply", change);
+      if (fault === undefined) return entra.apply(target, change);
+      if (fault.landed === true) await entra.apply(target, change);
+      return err(fault.fault);
+    },
+  };
+};
+
+/** A directory whose reads lag its writes: each write is seen only after `lag` further reads. */
+const lagging = (entra: InMemoryEntra, lag: number): EntraOnboardingDirectory => {
+  let stale: ObservedDirectory | undefined;
+  let staleReads = 0;
+  return {
+    observe: async (target) => {
+      if (stale !== undefined && staleReads < lag) {
+        staleReads++;
+        return ok(stale);
+      }
+      return entra.observe(target);
+    },
+    apply: async (target, change) => {
+      if (stale === undefined || staleReads >= lag) {
+        stale = unwrap(await entra.observe(target));
+        staleReads = 0;
+      }
+      return entra.apply(target, change);
+    },
+  };
+};
+
+const depsOf = (directory: EntraOnboardingDirectory, settleAttempts = 3) => {
+  const settled: number[] = [];
+  const deps: OnboardingDeps = { directory, newScopeId: () => "5c1e0000-0000-4000-8000-00000000beef", settle: async (n) => void settled.push(n), settleAttempts };
+  return { deps, settled };
+};
+
+const writesOf = (entra: InMemoryEntra, kind: OnboardingChange["kind"]) => entra.writes.filter((w) => w.kind === kind).length;
+
+describe("onboardAgent", () => {
+  test("check reports the plan and writes nothing", async () => {
+    const entra = freshTenant(MAIL);
+    const outcome = await onboardAgent(depsOf(entra).deps)(MAIL, "check");
+    expect(outcome.kind).toBe("drifted");
+    expect(outcome.kind === "drifted" && outcome.plan.map((c) => c.kind)).toEqual([
+      "configure-audience",
+      "pre-authorize",
+      "declare-required-access",
+      "grant-consent",
+      "declare-inheritable",
+    ]);
+    expect(entra.writes).toEqual([]);
+  });
+
+  test("apply writes the plan, reads again after a settle, and reports it applied; again, it is converged and writes nothing", async () => {
+    const entra = freshTenant(MAIL);
+    const { deps, settled } = depsOf(entra);
+    const applied = await onboardAgent(deps)(MAIL, "apply");
+    expect(applied.kind).toBe("applied");
+    expect(applied.kind === "applied" && applied.plan).toHaveLength(5);
+    expect(settled).toEqual([1]);
+    expect(await onboardAgent(deps)(MAIL, "apply")).toEqual({ kind: "converged" });
+    expect(entra.writes).toHaveLength(5);
+  });
+
+  test("a replication-lag refusal (400) is reconciled: settle, read, plan the rest, write it", async () => {
+    const entra = freshTenant(MAIL);
+    const directory = injecting(entra, [{ op: "apply", nth: 2, fault: refusal(400, "pre-authorize the clients") }]);
+    const { deps, settled } = depsOf(directory);
+    const outcome = await onboardAgent(deps)(MAIL, "apply");
+    expect(outcome.kind).toBe("applied");
+    expect(settled).toEqual([1, 2]);
+    expect(writesOf(entra, "configure-audience")).toBe(1);
+    expect(unwrap(await entra.observe(MAIL)).application?.preAuthorized).toHaveLength(1);
+  });
+
+  test("a consent whose answer was lost but which landed is not posted twice", async () => {
+    const entra = freshTenant(MAIL);
+    const directory = injecting(entra, [{ op: "apply", nth: 4, fault: { kind: "unreachable", operation: "grant consent on graph", why: "timeout" }, landed: true }]);
+    const outcome = await onboardAgent(depsOf(directory).deps)(MAIL, "apply");
+    expect(outcome.kind).toBe("applied");
+    expect(writesOf(entra, "grant-consent")).toBe(1);
+    expect(entra.consents.size).toBe(1);
+  });
+
+  test("any other refusal stops at once, naming what was written before it", async () => {
+    const entra = freshTenant(MAIL);
+    const fault = refusal(403, "grant consent on graph");
+    const directory = injecting(entra, [{ op: "apply", nth: 4, fault }]);
+    const { deps, settled } = depsOf(directory);
+    const outcome = await onboardAgent(deps)(MAIL, "apply");
+    expect(outcome).toMatchObject({ kind: "failed", fault });
+    expect(outcome.kind === "failed" && outcome.applied.map((c) => c.kind)).toEqual(["configure-audience", "pre-authorize", "declare-required-access"]);
+    expect(settled).toEqual([]);
+  });
+
+  test("a write that keeps failing transiently fails once the rounds run out", async () => {
+    const entra = freshTenant(MAIL);
+    const fault = refusal(503, "pre-authorize the clients");
+    const directory = injecting(entra, [{ op: "apply", change: "pre-authorize", fault }]);
+    const { deps, settled } = depsOf(directory, 3);
+    const outcome = await onboardAgent(deps)(MAIL, "apply");
+    expect(outcome).toMatchObject({ kind: "failed", fault });
+    expect(settled).toEqual([1, 2, 3]);
+    expect(writesOf(entra, "pre-authorize")).toBe(0);
+  });
+
+  /** A tenant where MAIL is onboarded but its Graph consent also holds Mail.ReadWrite: one PATCH to fix. */
+  const widened = async () => {
+    const entra = freshTenant(MAIL);
+    await onboardAgent(depsOf(entra).deps)(MAIL, "apply");
+    for (const grant of entra.consents.values()) grant.scopes.push("Mail.ReadWrite");
+    return entra;
+  };
+
+  test("reads that lag the writes settle within the rounds; past them the outcome is unsettled, naming what still differs", async () => {
+    const settles = await onboardAgent(depsOf(lagging(await widened(), 2), 4).deps)(MAIL, "apply");
+    expect(settles.kind).toBe("applied");
+    const stays = await onboardAgent(depsOf(lagging(await widened(), 10), 2).deps)(MAIL, "apply");
+    expect(stays).toMatchObject({ kind: "unsettled", remaining: [{ kind: "set-consent", removed: ["Mail.ReadWrite"] }] });
+  });
+
+  test("a create the stale read plans again (409) is reconciled like any lag", async () => {
+    const outcome = await onboardAgent(depsOf(lagging(freshTenant(MAIL), 1), 4).deps)(MAIL, "apply");
+    expect(outcome.kind).toBe("applied");
+  });
+
+  test("a throttled read is read again after a settle; a refused read fails", async () => {
+    const throttled = injecting(freshTenant(MAIL), [{ op: "observe", nth: 1, fault: refusal(429, "read the audience application") }]);
+    expect((await onboardAgent(depsOf(throttled).deps)(MAIL, "check")).kind).toBe("drifted");
+    const fault = refusal(403, "read the audience application");
+    const denied = injecting(freshTenant(MAIL), [{ op: "observe", nth: 1, fault }]);
+    expect(await onboardAgent(depsOf(denied).deps)(MAIL, "check")).toEqual({ kind: "failed", fault, applied: [] });
+  });
+
+  test("a directory that cannot be planned against is faulted, and nothing is written", async () => {
+    const entra = inMemoryEntra();
+    expect(await onboardAgent(depsOf(entra).deps)(MAIL, "apply")).toEqual({
+      kind: "faulted",
+      faults: [{ kind: "audience-application-missing", audience: MAIL.audience }],
+    });
+    expect(entra.writes).toEqual([]);
+  });
+});
+
+// ── The command ──────────────────────────────────────────────────────────────
+
+const jwt = (claims: Record<string, unknown>): string =>
+  `${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.signature`;
+
+const ADMIN_TOKEN = jwt({ tid: TENANT, aud: "https://graph.microsoft.com", secret: "never-shown" });
+
+type Run = { readonly code: number; readonly out: readonly string[]; readonly err: readonly string[]; readonly azAsked: readonly EntraTenantId[]; readonly tokens: readonly string[] };
+
+const run = async (
+  argv: readonly string[],
+  entra: InMemoryEntra,
+  overrides: { readonly env?: Record<string, string | undefined>; readonly az?: Result<string, string>; readonly catalog?: unknown } = {},
+): Promise<Run> => {
+  const out: string[] = [];
+  const errs: string[] = [];
+  const azAsked: EntraTenantId[] = [];
+  const tokens: string[] = [];
+  const io: OnboardCommandIo = {
+    env: overrides.env ?? { ...ENV, GRAPH_ACCESS_TOKEN: ADMIN_TOKEN },
+    argv,
+    out: (line) => void out.push(line),
+    err: (line) => void errs.push(line),
+    azureCliToken: async (tenant) => {
+      azAsked.push(tenant);
+      return overrides.az ?? err("az is not signed in");
+    },
+    directoryFor: (token) => {
+      tokens.push(token);
+      return entra;
+    },
+    newScopeId: () => "5c1e0000-0000-4000-8000-00000000beef",
+    settle: async () => {},
+    settleAttempts: 2,
+    ...(overrides.catalog === undefined ? {} : { catalog: overrides.catalog }),
+  };
+  const code = await runOnboardCommand(io);
+  return { code, out, err: errs, azAsked, tokens };
+};
+
+const tenantFor = (agents: readonly (keyof typeof AGENTS)[]) => freshTenant(unwrap(targetsOf(ENV, { kind: "agents", agents: [agents[0]!, ...agents.slice(1)] })));
+
+/** No line carries the token's payload (its signature is fake, and its header is not secret). */
+const neverShowsToken = (r: Run) => {
+  const payload = ADMIN_TOKEN.split(".")[1] ?? ADMIN_TOKEN;
+  expect([...r.out, ...r.err].filter((line) => line.includes(payload))).toEqual([]);
+};
+
+describe("runOnboardCommand", () => {
+  test("--help prints the usage and exits 0; an unknown argument exits 2 with the usage", async () => {
+    const help = await run(["--help"], inMemoryEntra());
+    expect(help.code).toBe(0);
+    expect(help.out.join("\n")).toContain("usage: fugue-onboard-agent");
+    const bad = await run(["--agnet", "x"], inMemoryEntra());
+    expect(bad.code).toBe(2);
+    expect(bad.err[0]).toBe("fugue-onboard-agent: unknown argument '--agnet'");
+  });
+
+  test("check exits 3 when Entra differs, apply makes it agree (0), and a second check finds it converged (0)", async () => {
+    const entra = tenantFor(["fugue-agent-mail"]);
+    const check = await run(["--agent", "fugue-agent-mail"], entra);
+    expect(check.code).toBe(3);
+    expect(check.out[0]).toContain("5 changes to apply (run with --apply)");
+    expect(entra.writes).toEqual([]);
+    const apply = await run(["--agent", "fugue-agent-mail", "--apply"], entra);
+    expect(apply.code).toBe(0);
+    expect(apply.out[0]).toContain("applied 5 changes; Entra now agrees");
+    const again = await run(["--agent=fugue-agent-mail"], entra);
+    expect(again.code).toBe(0);
+    expect(again.out).toHaveLength(1);
+    expect(again.out[0]).toContain("Entra agrees with the configuration");
+    for (const r of [check, apply, again]) neverShowsToken(r);
+  });
+
+  test("--all onboards every delegating agent; one that cannot be onboarded makes the exit 1, the others still run", async () => {
+    const entra = tenantFor(["fugue-agent-mail"]);
+    const all = await run(["--all", "--apply"], entra);
+    expect(all.code).toBe(1);
+    expect(all.out.find((l) => l.includes("fugue-agent-mail"))).toContain("applied");
+    expect(all.out.find((l) => l.includes("fugue-agent-dynamics"))).toContain("cannot be onboarded");
+  });
+
+  test("the configuration is refused (2) before Entra or any token is touched", async () => {
+    const entra = inMemoryEntra();
+    const malformed = await run(["--all"], entra, { env: { ...ENV, AGENT_CLIENT_SCOPES: "{not json" } });
+    expect(malformed.code).toBe(2);
+    expect(malformed.err[0]).toContain("AGENT_CLIENT_SCOPES");
+    const beyond = await run(["--all"], entra, { env: { ...ENV, CAPABILITY_AUTHORITY: '{"msgraph:sites.read":{"authority":"delegated","permissions":["Sites.ReadWrite.All"]}}' } });
+    expect(beyond.code).toBe(2);
+    expect(beyond.err[0]).toContain("msgraph:sites.read");
+    const unmapped = await run(["--agent", "nobody"], entra);
+    expect(unmapped.code).toBe(2);
+    expect(unmapped.err[0]).toContain("'nobody'");
+    for (const r of [malformed, beyond, unmapped]) expect(r.tokens).toEqual([]);
+  });
+
+  test("GRAPH_ACCESS_TOKEN is used as given; without it the Azure CLI is asked for the host's tenant", async () => {
+    const given = await run(["--agent", "fugue-agent-mail"], tenantFor(["fugue-agent-mail"]));
+    expect(given.azAsked).toEqual([]);
+    expect(given.tokens).toEqual([ADMIN_TOKEN]);
+    const fromAz = await run(["--agent", "fugue-agent-mail"], tenantFor(["fugue-agent-mail"]), { env: ENV, az: ok(ADMIN_TOKEN) });
+    expect(fromAz.azAsked).toEqual([TENANT as EntraTenantId]);
+    expect(fromAz.tokens).toEqual([ADMIN_TOKEN]);
+    const noAz = await run(["--agent", "fugue-agent-mail"], inMemoryEntra(), { env: ENV });
+    expect(noAz.code).toBe(2);
+    expect(noAz.err).toEqual(["fugue-onboard-agent: az is not signed in"]);
+  });
+
+  test("a token for another tenant, for another resource, or unreadable is refused (2) without being shown", async () => {
+    const otherTenant = jwt({ tid: "11111111-1111-4111-8111-111111111111", aud: "https://graph.microsoft.com" });
+    const notGraph = jwt({ tid: TENANT, aud: "https://management.azure.com" });
+    for (const [token, says] of [
+      [otherTenant, "issued by tenant 11111111-1111-4111-8111-111111111111"],
+      [notGraph, "not Microsoft Graph"],
+      ["not-a-jwt", "not a readable access token"],
+    ] as const) {
+      const r = await run(["--all"], inMemoryEntra(), { env: { ...ENV, GRAPH_ACCESS_TOKEN: token } });
+      expect(r.code).toBe(2);
+      expect(r.err[0]).toContain(says);
+      expect(r.tokens).toEqual([]);
+      expect(r.err.join("\n")).not.toContain(token.split(".")[1] ?? token);
+    }
+  });
+
+  test("an embedder's catalog is the one the targets are read through", async () => {
+    const catalog = { ...CAPABILITY_CATALOG, "msgraph:mail.send": { authority: "delegated", resource: "graph", permissions: ["Mail.Send.Shared"] } };
+    const r = await run(["--agent", "fugue-agent-mail"], tenantFor(["fugue-agent-mail"]), {
+      env: { ...onboardingEnv({}), GRAPH_ACCESS_TOKEN: ADMIN_TOKEN },
+      catalog,
+    });
+    expect(r.code).toBe(3);
+    expect(r.out.join("\n")).toContain("consent on graph: grant Mail.Send.Shared, offline_access");
+  });
+});

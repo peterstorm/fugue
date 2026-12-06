@@ -1419,10 +1419,45 @@ export const parseHostConfig = (env: Record<string, string | undefined>): Result
         })
       : ok(config);
   }
-  const message = result.error.issues
-    .map((i) => `${i.path.join(".")}: ${i.message}`)
-    .join("; ");
-  return err({ kind: "config-invalid", message });
+  return err({ kind: "config-invalid", message: issuesMessage(result.error) });
+};
+
+/** Every issue of a refused config parse, each at its key, in one line. No issue echoes a value. */
+const issuesMessage = (error: z.ZodError): string =>
+  error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+
+// ---------------------------------------------------------------------------
+// Agent onboarding config (ADR-0109)
+// ---------------------------------------------------------------------------
+
+/**
+ * The host keys agent onboarding reads, each through the host's own field
+ * parser, so onboarding and the host it onboards for read one grammar: the
+ * directory (ENTRA_*, AGENT_CLIENT_MAP), each agent's assigned capabilities
+ * (AGENT_CLIENT_SCOPES), the delegated audience's scope and its allowed
+ * clients (DELEGATED_SCOPE, DELEGATED_CLIENT_APPS) and the modes
+ * (CAPABILITY_AUTHORITY). No secret is among them: the custody keys and the
+ * agents' realm credentials are never read.
+ */
+const OnboardingConfigSchema = HostConfigFieldsSchema.pick({
+  AGENT_CLIENT_MAP: true,
+  AGENT_CLIENT_SCOPES: true,
+  ENTRA_TENANT_ID: true,
+  ENTRA_IDENTITY_MODEL: true,
+  ENTRA_AGENT_IDENTITIES: true,
+  ENTRA_AGENT_BLUEPRINTS: true,
+  DELEGATED_CLIENT_APPS: true,
+  DELEGATED_SCOPE: true,
+  CAPABILITY_AUTHORITY: true,
+});
+
+/** The host keys agent onboarding reads, parsed. */
+export type OnboardingConfig = z.infer<typeof OnboardingConfigSchema>;
+
+/** Parse the onboarding keys from the host's environment; refused config-invalid naming every malformed key, never its value. */
+export const parseOnboardingConfig = (env: Record<string, string | undefined>): Result<OnboardingConfig, HostError> => {
+  const result = OnboardingConfigSchema.safeParse(env);
+  return result.success ? ok(result.data) : err({ kind: "config-invalid", message: issuesMessage(result.error) });
 };
 
 /**

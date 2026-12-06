@@ -511,16 +511,46 @@ Agent ID sign-ins appear among the service-principal sign-ins, with an `agent` o
 
 ## 11. Delegated mode setup
 
-Only for a deployment that serves a `delegated` capability, and only after D8 (a) to (c) passed. The **delegated audience** is the agent's own blueprint (Agent ID) or the agent's own app (fallback): run the steps below for each agent client that serves a delegated capability, on its own audience application. The host derives it in one place and publishes it in each DAG's manifest authority block (`GET /dags/:id/manifest`).
+Only for a deployment that serves a `delegated` capability, and only after D8 (a) to (c) passed. The **delegated audience** is the agent's own blueprint (Agent ID) or the agent's own app (fallback). The host derives it in one place and publishes it in each DAG's manifest authority block (`GET /dags/:id/manifest`). Each agent client that serves a delegated capability is onboarded once, on its own audience, by one command (ADR-0109).
 
-1. **Expose the scope.** On the audience application, set the identifier URI `api://<audience-id>`, add one delegated scope (for example access_agent), and set **Who can consent** to **Admins only**.
-2. **v2 tokens.** Set `api.requestedAccessTokenVersion = 2`. The host accepts only `ver: "2.0"` tokens from `https://login.microsoftonline.com/<tenant-id>/v2.0`.
-3. **Pre-authorize only the allowlisted clients (D4).** Add each client application that may obtain user tokens for this scope (for example the LeadDesk frontend) under **Authorized client applications** (api.preAuthorizedApplications) for that scope, and no other client.
+1. **Choose what each capability is delegated with.** Mark each delegated capability in `CAPABILITY_AUTHORITY` ([§12](#12-host-configuration-and-boot-checks), ADR-0108) with its permissions. Each built-in capability may be delegated only within its bound (`DELEGABLE_PERMISSIONS` in `packages/host/src/domain/capability-catalog.ts`). Use the standard set unless the deployment needs the other permitted one:
+
+   | Capability | Standard | Permitted | Why |
+   |---|---|---|---|
+   | `msgraph:mail.send` | `Mail.Send` | `Mail.Send`, `Mail.Send.Shared` | sends from the user's own mailbox, or from a shared mailbox the user may send from |
+   | `msgraph:sites.read` | `Sites.Read.All` | `Sites.Read.All`, `Sites.Selected` | every site the user can read, or only those also granted to the agent |
+   | `dynamics:read` | `user_impersonation` | `user_impersonation` | Dataverse's only delegated permission |
+
+   Delegated, "All" never exceeds the user's own rights. Any other permission refuses boot with `capability-catalog-invalid` (`permissions-beyond-capability`).
+2. **Choose the scope and the clients (D4).** `DELEGATED_SCOPE` is the scope name the audiences expose (for example access_agent). `DELEGATED_CLIENT_APPS` holds exactly the client applications that may obtain user tokens for it (for example the LeadDesk frontend). Neither has a default.
+3. **Onboard the agent.** Run the command with the host's own environment, so it onboards for exactly the configuration the host boots with. It reads no secret: no custody key and no realm credential.
+
+   ```bash
+   fugue-onboard-agent --agent <agentClientId>           # check: reports what differs, exit 3; exit 0 when Entra agrees
+   fugue-onboard-agent --agent <agentClientId> --apply   # make Entra agree
+   fugue-onboard-agent --all                             # every agent client the configuration delegates for: a deployment check
+   ```
+
+   On the agent's audience it makes Entra hold exactly what the configuration delegates:
+   - the identifier URI `api://<audience-id>`, v2 tokens (`api.requestedAccessTokenVersion = 2`; the host accepts only `ver: "2.0"` tokens from `https://login.microsoftonline.com/<tenant-id>/v2.0`), and the scope, admin consent only and enabled;
+   - exactly the `DELEGATED_CLIENT_APPS` pre-authorized for that scope, and no other client;
+   - the delegated permissions of the agent's delegated capabilities, plus Graph `offline_access`, declared as the audience's required access and admin-consented tenant-wide to its service principal (the blueprint principal under Agent ID);
+   - under Agent ID, the same permissions declared inheritable on the blueprint, so its agent identity does on-behalf-of without interactive consent (D8 b). An agent identity cannot take consent itself (AADSTS82014).
+
+   On Graph and Dataverse, consent and inheritance are made exact: a permission the configuration does not name is removed. App roles (app mode's, [§8.5](#85-application-permissions-per-agent-identity)), other scopes and other resources are left as they are. The plan is reported before anything is written. With `--apply` it is written in order, and Entra is then read and planned again until the plan is empty, waiting while Entra replicates a scope or a principal just written. A refusal other than replication lag or a throttle (for example a 403) stops the command, naming what it had already written. Run it again: a change that landed is never planned again.
+
+   Exit codes: 0 Entra agrees (or was made to), 3 Entra disagrees (check), 1 onboarding failed or Entra still differs once its retries ran out, 2 the command or the configuration was refused before Entra was read. A refusal names the agent and the reason: an agent the configuration does not map, an agent whose capabilities are not marked delegated (it suggests a `CAPABILITY_AUTHORITY` with each capability's standard permissions), delegation keys missing, or an invalid identity configuration.
+
+   **Credentials.** It acts with an Entra administrator's Graph token: `GRAPH_ACCESS_TOKEN`, else the Azure CLI's (`az login --tenant <tenant-id>`). It refuses a token not issued for Microsoft Graph or by a tenant other than `ENTRA_TENANT_ID`, and never prints it. Tenant-wide consent to Microsoft Graph permissions needs Global Administrator or Privileged Role Administrator. The 2026-12-06 rehearsal used a Global Administrator's Azure CLI token.
 4. **Disable user consent for it.** With the scope admin-consent-only and the tenant's user-consent setting off for this app, no non-allowlisted client can obtain a token for the scope without an administrator. Record the tenant consent setting.
-5. **Delegated permissions.** Under Agent ID, configure each delegating agent's blueprint's inheritable delegated permissions (exactly the `permissions` each of its delegated capabilities' catalog entries names, which the manifest authority block publishes, plus `offline_access`) and grant tenant-wide admin consent, so child agent identities can do on-behalf-of without interactive consent (D8 b). Under the fallback, grant admin consent of those delegated permissions on each agent's app.
+5. **Offboarding.** To withdraw an agent's delegation, first mark its capabilities `app` (or remove them from `CAPABILITY_AUTHORITY`), then run `fugue-onboard-agent --agent <agentClientId> --offboard --apply`. It removes the pre-authorizations, revokes the consent, withdraws the inheritance and disables the scope. It refuses an agent the configuration still delegates for. `--all --offboard` selects every agent that no longer delegates anything.
 
-   Under Agent ID a scope is inherited only when its resource is declared inheritable on the blueprint **and** the scope is granted to the blueprint principal. The requests the 2026-12-04 rehearsal used: one `POST /beta/applications/<blueprint-object-id>/microsoft.graph.agentIdentityBlueprint/inheritablePermissions` per resource, with `{"resourceAppId":"<resource app id>","inheritableScopes":{"@odata.type":"microsoft.graph.enumeratedScopes","scopes":["<scope>"]}}`; then an `oauth2PermissionGrant` with `clientId` = the blueprint principal's object id, `consentType: AllPrincipals`, and the scopes. A blueprint's object id equals its client id. Two Graph beta shapes differ from v1.0: `api.preAuthorizedApplications[].permissionIds` (v1.0: `delegatedPermissionIds`), and a service principal's scopes are `publishedPermissionScopes` (v1.0: `oauth2PermissionScopes`).
-6. **Host keys** ([§12](#12-host-configuration-and-boot-checks)): `DELEGATED_CLIENT_APPS` holds exactly the client ids pre-authorized in step 3, and `DELEGATED_SCOPE` is the scope name from step 1. Neither has a default.
+**What the command writes.** These are the Graph requests, for reading its report or a tenant's audit log:
+- applications through beta (`/beta/applications/<object-id>`), service principals and `oauth2PermissionGrant`s through v1.0;
+- a grant per resource, with `clientId` = the audience principal's object id and `consentType: AllPrincipals`;
+- under Agent ID, one `/beta/applications/<blueprint-object-id>/microsoft.graph.agentIdentityBlueprint/inheritablePermissions` entry per resource, with `{"resourceAppId":"<resource app id>","inheritableScopes":{"@odata.type":"microsoft.graph.enumeratedScopes","scopes":[…]}}`.
+
+A scope is inherited only when its resource is declared inheritable on the blueprint **and** the scope is granted to the blueprint principal. A blueprint's object id equals its client id. Two Graph beta shapes differ from v1.0: `api.preAuthorizedApplications[].permissionIds` (v1.0: `delegatedPermissionIds`), and a service principal's scopes are `publishedPermissionScopes` (v1.0: `oauth2PermissionScopes`, which the command reads).
 
 The run-starting caller presents the user's Entra token in `X-Fugue-Delegated-Authorization: Bearer <token>`, beside the realm token in `Authorization`. The host verifies it before any slot or egress: RS256 signature against the tenant's keys, issuer, tenant, audience, `azp` in `DELEGATED_CLIENT_APPS`, expiry with 60 s skew, `oid`, `scp` containing `DELEGATED_SCOPE`, `ver = 2.0`. It then binds the token to the realm user by equal `oid` and `tid`. A refusal names the failed check, never a claim value. The header on a run that needs no delegation is refused with 400.
 
@@ -541,10 +571,10 @@ Set these in the deployment's config and secrets source (keys from `packages/hos
 | `ENTRA_IDENTITY_MODEL` | `agent-id` or `app-registration`, from the [§3](#3-identity-model-selection-record) record | **no default**; required once the leg is configured |
 | `ENTRA_AGENT_BLUEPRINTS` | `{"<agentClientId>":"<blueprint-id>", …}` | `agent-id` only: one blueprint per mapped agent client, never shared; forbidden under `app-registration` |
 | `DELEGATED_CUSTODY_KEYS` | `{"active":"k1","keys":{"k1":"<base64 of 32 bytes>"}}` | **sensitive**, delegation leg presence key; generate with `openssl rand -base64 32` |
-| `DELEGATED_CLIENT_APPS` | comma-separated client GUIDs | delegation leg presence key (§11 step 3) |
-| `DELEGATED_SCOPE` | one scope token, e.g. access_agent | delegation leg presence key (§11 step 1) |
+| `DELEGATED_CLIENT_APPS` | comma-separated client GUIDs | delegation leg presence key (§11 step 2) |
+| `DELEGATED_SCOPE` | one scope token, e.g. access_agent | delegation leg presence key (§11 step 2) |
 | `DELEGATED_CUSTODY_MAX_SEC` | optional positive integer | unset: min(604800, `HITL_RUN_TTL_SEC`); above `HITL_RUN_TTL_SEC` is refused at boot |
-| `CAPABILITY_AUTHORITY` | `{"msgraph:sites.read":{"authority":"delegated","permissions":["Sites.Read.All"]}}` | optional; each capability this deployment runs delegated, with the exact permissions consented in §11 step 2 (ADR-0106, ADR-0108). Unset, every built-in capability is `app`. Under `agent-id`, mail and SharePoint need it ([§7.2](#72-app-path-items-decide-the-model) S4, S5) |
+| `CAPABILITY_AUTHORITY` | `{"msgraph:sites.read":{"authority":"delegated","permissions":["Sites.Read.All"]}}` | optional; each capability this deployment runs delegated, with its exact permissions, within the capability's delegable bound ([§11](#11-delegated-mode-setup) step 1; ADR-0106, ADR-0108, ADR-0109). Unset, every built-in capability is `app`. Under `agent-id`, mail and SharePoint need it ([§7.2](#72-app-path-items-decide-the-model) S4, S5) |
 
 **Boot checks.** The Entra leg is configured only when both `ENTRA_TENANT_ID` and `ENTRA_AGENT_IDENTITIES` are set. A configured leg must be complete and consistent, or `createHost` refuses to start with `identity-config-invalid`, naming every offender: `identity-model-missing`, `identity-model-unknown`, `blueprint-missing` (a mapped agent client without its own blueprint), `blueprint-orphan`, `blueprint-shared` (one blueprint held by two agent clients), `blueprint-forbidden`, `agent-identity-missing` (a mapped agent client without an Entra identity), `agent-identity-orphan`, `agent-identity-shared`, `custody-max-exceeds-run-ttl`, `delegation-required-by-override` (`CAPABILITY_AUTHORITY` marks a capability delegated but the delegation leg is dark), and `removed-key` for `ENTRA_CLIENT_ID`. A `CAPABILITY_AUTHORITY` entry naming a capability the catalog lacks, setting any field other than `authority` and `permissions`, or breaking the mode and permissions grammar refuses boot with `capability-catalog-invalid`. With only one presence key set, or none, the leg stays dark: the boot log carries one warning naming the missing keys and the ignored ones (names only, never values), and every brokered capability fails `authority-unavailable{authority-unconfigured}` with zero realm and Entra egress. The delegation leg is configured only when all three `DELEGATED_*` presence keys are set; otherwise it is dark with a warning, and delegated runs are refused `delegation-unconfigured`.
 
@@ -648,7 +678,7 @@ Removing a kid early makes that kid's custody unopenable, which is the §15 emer
 
 ### 16.6 Delegated client allowlist and scope
 
-To add a client, pre-authorize it on the scope (§11 step 3) and add its id to `DELEGATED_CLIENT_APPS`. To remove one, do both in reverse: its tokens are then refused `delegated-token-invalid{client}`. Changing `DELEGATED_SCOPE` requires every caller to request the new scope; tokens without it are refused `delegated-token-invalid{scope}`.
+To add or remove a client, change `DELEGATED_CLIENT_APPS` and run `fugue-onboard-agent --all --apply` ([§11](#11-delegated-mode-setup) step 3). It pre-authorizes exactly the listed clients on each delegating agent's scope, and a removed client's tokens are then refused `delegated-token-invalid{client}`. Changing `DELEGATED_SCOPE` requires every caller to request the new scope; tokens without it are refused `delegated-token-invalid{scope}`. The command exposes and pre-authorizes the new scope but leaves the old one as it is (it manages only the configured scope), so disable the old scope on each audience by hand once no caller requests it.
 
 ---
 

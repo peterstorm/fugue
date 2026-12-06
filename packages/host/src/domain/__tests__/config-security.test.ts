@@ -746,3 +746,36 @@ describe("HostConfig — the superRefine composes the cross-field checks in orde
     });
   });
 });
+
+describe("parseOnboardingConfig — the keys agent onboarding reads (ADR-0109)", () => {
+  const ONBOARDING_ENV = {
+    AGENT_CLIENT_MAP: '{"dag-a":"agent-a"}',
+    AGENT_CLIENT_SCOPES: '{"agent-a":["msgraph:mail.send"]}',
+    ENTRA_TENANT_ID: "3F6C1A52-8D4E-4B7A-9C21-5E0D7F8A9B10",
+    ENTRA_IDENTITY_MODEL: "app-registration",
+    ENTRA_AGENT_IDENTITIES: '{"agent-a":"a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"}',
+    DELEGATED_CLIENT_APPS: "c0ffee00-1234-4abc-8def-0123456789ab",
+    DELEGATED_SCOPE: "access_agent",
+    CAPABILITY_AUTHORITY: '{"msgraph:mail.send":{"authority":"delegated","permissions":["Mail.Send"]}}',
+  };
+
+  it("parses each key with the host's own field parser, needing none of the host's required keys", () => {
+    const parsed = unwrap(hostConfig.parseOnboardingConfig(ONBOARDING_ENV));
+    const host = unwrap(parseHostConfig({ ...baseEnv(), ...ONBOARDING_ENV }));
+    for (const key of Object.keys(ONBOARDING_ENV) as (keyof typeof ONBOARDING_ENV)[]) expect(parsed[key]).toEqual(host[key]);
+  });
+
+  it("never reads a secret: a malformed custody key or realm credential does not stop onboarding", () => {
+    const parsed = hostConfig.parseOnboardingConfig({ ...ONBOARDING_ENV, DELEGATED_CUSTODY_KEYS: "{bad", KEYCLOAK_AGENT_CLIENT_CREDENTIALS: "{bad" });
+    expect(parsed.ok).toBe(true);
+    expect(Object.keys(unwrap(parsed))).not.toContain("DELEGATED_CUSTODY_KEYS");
+  });
+
+  it("a malformed key is refused config-invalid naming the key, never its value", () => {
+    const refused = hostConfig.parseOnboardingConfig({ ...ONBOARDING_ENV, DELEGATED_CLIENT_APPS: "not-a-guid-secretish" });
+    expect(refused.ok).toBe(false);
+    const message = refused.ok ? "" : refused.error.kind === "config-invalid" ? refused.error.message : "";
+    expect(message).toContain("DELEGATED_CLIENT_APPS");
+    expect(message.includes("not-a-guid-secretish")).toBe(false);
+  });
+});

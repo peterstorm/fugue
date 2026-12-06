@@ -9,7 +9,8 @@
   "main": "src/index.ts",
   "bin": {
     "host": "src/main.ts",
-    "fugue-thin-init": "src/main-thin-init.ts"
+    "fugue-thin-init": "src/main-thin-init.ts",
+    "fugue-onboard-agent": "src/main-onboard-agent.ts"
   },
   "exports": {
     ".": "./src/index.ts",

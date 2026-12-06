@@ -225,7 +225,7 @@ export const userDelegatedBound = ({ runId, agent, initiator, access, delegation
 const SITES_READ: RawCapabilityRequirement = { nodeId: nodeId("read-sites"), capability: "msgraph:sites.read" };
 
 const SITES_ACCESS: DelegatingAccess = delegatingAccessFor(
-  required(parseCapabilityCatalog({ [SITES_READ.capability]: { authority: "delegated", resource: "graph", permissions: ["User.Read"] } }), "catalog"),
+  required(parseCapabilityCatalog({ [SITES_READ.capability]: { authority: "delegated", resource: "graph", permissions: ["Sites.Read.All"] } }), "catalog"),
   [SITES_READ],
 );
 

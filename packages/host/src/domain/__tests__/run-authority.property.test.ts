@@ -27,7 +27,14 @@ import * as fc from "fast-check";
 import { dagId, nodeId, runId, type DagDef, type Result } from "@fuguejs/framework";
 import { markTeam } from "../auth.js";
 import { brokeringOf, planAuthorityLegs } from "../authority-legs.js";
-import { admittedCapabilityOf, brokeredNamespacesOf, classifyCapabilities, parseCapabilityCatalog, parseDelegatedPermissions } from "../capability-catalog.js";
+import {
+  admittedCapabilityOf,
+  brokeredNamespacesOf,
+  classifyCapabilities,
+  delegableOf,
+  parseCapabilityCatalog,
+  parseDelegatedPermissions,
+} from "../capability-catalog.js";
 import { openDelegationWindow, parseCustodySeconds, reauthorizationOpen } from "../delegated-custody.js";
 import { durationOfSeconds, epochMsOf } from "../duration.js";
 import { parseEntraClientId, parseEntraObjectId, parseEntraTenantId } from "../entra-guid.js";
@@ -196,20 +203,23 @@ const PERMISSION_POOL = ["User.Read", "Mail.Send", "Sites.Read.All", "user_imper
 
 const resourceArb = fc.constantFrom<CapabilityResource>("graph", "dynamics");
 
-const entryArb: fc.Arbitrary<RawEntry> = fc.oneof(
-  fc.record({ authority: fc.constant("app" as const), resource: resourceArb }),
-  fc.record({
-    authority: fc.constant("delegated" as const),
-    resource: resourceArb,
-    permissions: fc.array(fc.constantFrom(...PERMISSION_POOL), { minLength: 1, maxLength: 5 }),
-  }),
-);
+/** An entry for `name`: delegated, a built-in capability's permissions are drawn from its delegable ones (ADR-0109). */
+const entryArbFor = (name: string): fc.Arbitrary<RawEntry> =>
+  fc.oneof(
+    fc.record({ authority: fc.constant("app" as const), resource: resourceArb }),
+    fc.record({
+      authority: fc.constant("delegated" as const),
+      resource: resourceArb,
+      permissions: fc.array(fc.constantFrom(...(delegableOf(name)?.permitted ?? PERMISSION_POOL)), { minLength: 1, maxLength: 5 }),
+    }),
+  );
 
 /** The permissions a raw delegated entry is admitted with: its names, sorted, without repeats. */
 const admittedPermissionsOf = (entry: RawEntry | undefined): readonly string[] | undefined =>
   entry?.authority === "delegated" ? [...new Set(entry.permissions)].sort() : undefined;
 const rawCatalogArb: fc.Arbitrary<RawCatalog> = fc
-  .uniqueArray(fc.tuple(fc.constantFrom(...BROKERED_POOL), entryArb), { selector: ([name]) => name })
+  .uniqueArray(fc.constantFrom(...BROKERED_POOL))
+  .chain((names) => fc.tuple(...names.map((name) => entryArbFor(name).map((entry) => [name, entry] as const))))
   .map((entries) => Object.fromEntries(entries));
 
 const catalogOf = (raw: RawCatalog): CapabilityCatalog => unwrap(parseCapabilityCatalog(raw));

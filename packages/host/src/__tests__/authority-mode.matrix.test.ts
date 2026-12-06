@@ -50,10 +50,12 @@ import { createCapturingAuditSink } from "./acceptance/support/identity-fakes.js
 import {
   BUILT_IN_BROKERED_NAMESPACES,
   CAPABILITY_CATALOG,
+  DELEGABLE_PERMISSIONS,
   admittedCapabilityOf,
   authorityOf,
   brokeredNamespacesOf,
   classifyCapabilities,
+  delegableOf,
   classifyCapability,
   grantOf,
   inBrokeredNamespace,
@@ -84,16 +86,24 @@ import type {
 
 type RawEntry = { readonly authority: AuthorityMode; readonly resource: CapabilityResource; readonly permissions?: readonly string[] };
 
-/** An entry under `authority`: a delegated one names the one permission these mode properties need (ADR-0106). */
-const entryOf = (authority: AuthorityMode, resource: CapabilityResource): RawEntry =>
-  authority === "delegated" ? { authority, resource, permissions: ["User.Read"] } : { authority, resource };
+/**
+ * An entry under `authority`: a delegated one names `permissions` (ADR-0106),
+ * by default the one these mode properties need; a built-in capability passes
+ * permissions its handle can use (ADR-0109).
+ */
+const entryOf = (authority: AuthorityMode, resource: CapabilityResource, permissions: readonly string[] = ["User.Read"]): RawEntry =>
+  authority === "delegated" ? { authority, resource, permissions } : { authority, resource };
 type RawCatalog = Readonly<Record<string, RawEntry>>;
 
 const modeArb: fc.Arbitrary<AuthorityMode> = fc.constantFrom("app", "delegated");
 const resourceArb: fc.Arbitrary<CapabilityResource> = fc.constantFrom("graph", "dynamics");
 const namespaceArb = fc.oneof(fc.constantFrom(...BUILT_IN_BROKERED_NAMESPACES), fc.constantFrom("crm", "erp-2", "x"));
 const operationArb = fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9._-]{0,8}$/);
-const nameArb = fc.tuple(namespaceArb, operationArb).map(([ns, op]) => `${ns}:${op}`);
+// Outside the code catalog: a built-in capability's delegated permissions are bounded (ADR-0109), which these mode properties do not model.
+const nameArb = fc
+  .tuple(namespaceArb, operationArb)
+  .map(([ns, op]) => `${ns}:${op}`)
+  .filter((name) => delegableOf(name) === undefined);
 
 const catalogArb: fc.Arbitrary<RawCatalog> = fc
   .uniqueArray(fc.tuple(nameArb, fc.tuple(modeArb, resourceArb).map(([mode, resource]) => entryOf(mode, resource))), {
@@ -620,7 +630,7 @@ const mintCatalogArb: fc.Arbitrary<RawCatalog> = fc
   .tuple(catalogArb, fc.subarray([...HANDLE_KEYS]), fc.tuple(modeArb, modeArb, modeArb))
   .map(([raw, keys, modes]) => ({
     ...raw,
-    ...Object.fromEntries(keys.map((key) => [key, entryOf(modes[HANDLE_KEYS.indexOf(key)]!, HANDLE_RESOURCE[key])])),
+    ...Object.fromEntries(keys.map((key) => [key, entryOf(modes[HANDLE_KEYS.indexOf(key)]!, HANDLE_RESOURCE[key], DELEGABLE_PERMISSIONS[key].standard)])),
   }));
 
 const ENTRA_IDENTITY = { model: "app-registration", tenant: TENANT, identity: "a1a1a1a1-0000-4000-8000-000000000002" as EntraClientId } as EntraIdentityRef;

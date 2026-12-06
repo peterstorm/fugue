@@ -319,8 +319,21 @@ entry declares `authority` (`app` or `delegated`) and `resource` (`graph` or
   limited to the delegated permissions granted to the agent and to the user's
   own access (§6).
 
-The built-in catalog declares no `delegated` capability. A deployment that
-needs one adds it through a data catalog.
+The built-in catalog declares no `delegated` capability. A deployment marks
+one delegated with `CAPABILITY_AUTHORITY` (ADR 0108), naming its exact
+permissions within the capability's delegable bound (ADR 0109):
+
+| Capability | Standard delegated permissions | Permitted |
+|---|---|---|
+| `msgraph:mail.send` | `Mail.Send` | `Mail.Send`, `Mail.Send.Shared` |
+| `msgraph:sites.read` | `Sites.Read.All` | `Sites.Read.All`, `Sites.Selected` |
+| `dynamics:read` | `user_impersonation` | `user_impersonation` |
+
+Any other permission refuses boot (`permissions-beyond-capability`), so no
+configuration widens a handle's token beyond what the handle can use. Each
+delegating agent is then onboarded with one admin command,
+`fugue-onboard-agent --agent <id> --apply`, which makes Entra hold exactly
+what the configuration delegates (runbook §11).
 
 ### 5.2 Run-start admission
 

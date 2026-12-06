@@ -1,0 +1,138 @@
+/**
+ * The fugue-onboard-agent command's pure part (ADR-0109): the argument
+ * grammar, the admin token's checks, the report and the exit code.
+ *
+ *   - parseOnboardArgs, over any arguments built from its grammar: an agent
+ *     list selects exactly those agents in order, --all every agent, never
+ *     both; --apply and --offboard set the mode and intent wherever they
+ *     appear; --help wins. Any other argument is refused, naming it.
+ *   - checkAdminToken: a Graph token from the host's tenant, compared case
+ *     blind; another tenant, another audience or no readable claims refused,
+ *     and no refusal carries the token.
+ *   - exitCodeOf: failure (1) outranks disagreement (3), which outranks
+ *     agreement (0), whatever the order of the outcomes.
+ */
+
+import { describe, expect, test } from "bun:test";
+import * as fc from "fast-check";
+import type { OnboardingChange } from "../agent-onboarding.js";
+import {
+  checkAdminToken,
+  describeAdminTokenRefusal,
+  exitCodeOf,
+  parseOnboardArgs,
+  reportLines,
+  type OnboardingOutcome,
+} from "../onboard-agent-command.js";
+import type { EntraTenantId } from "../run-authority-contract.js";
+import { onboardingEnv, TENANT, targetOf } from "./onboarding-world.js";
+
+const agentIdArb = fc.stringMatching(/^[a-z][a-z0-9-]{0,20}$/);
+const flagArb = fc.constantFrom("--apply", "--offboard");
+
+describe("parseOnboardArgs", () => {
+  test("an agent list selects exactly those agents, in order; the flags set mode and intent wherever they appear", () => {
+    fc.assert(
+      fc.property(fc.array(agentIdArb, { minLength: 1, maxLength: 4 }), fc.array(flagArb, { maxLength: 3 }), fc.boolean(), (agents, flags, inline) => {
+        const agentArgs = agents.flatMap((a) => (inline ? [`--agent=${a}`] : ["--agent", a]));
+        const argv = [...flags.slice(0, 1), ...agentArgs, ...flags.slice(1)];
+        expect<unknown>(parseOnboardArgs(argv)).toEqual({
+          ok: true,
+          value: {
+            kind: "onboard",
+            selection: { kind: "agents", agents },
+            mode: flags.includes("--apply") ? "apply" : "check",
+            intent: flags.includes("--offboard") ? "offboard" : "delegate",
+          },
+        });
+      }),
+    );
+  });
+
+  test("--all selects every agent; with an agent list too it is refused", () => {
+    expect(parseOnboardArgs(["--all", "--apply"])).toEqual({ ok: true, value: { kind: "onboard", selection: { kind: "all" }, mode: "apply", intent: "delegate" } });
+    expect(parseOnboardArgs(["--all", "--agent", "a"])).toEqual({ ok: false, error: "name agents with --agent, or select every one with --all, not both" });
+  });
+
+  test("no selection, a missing or empty id, and any unknown argument are refused", () => {
+    expect(parseOnboardArgs([])).toEqual({ ok: false, error: "name an agent with --agent <client-id>, or select every one with --all" });
+    expect(parseOnboardArgs(["--agent"])).toEqual({ ok: false, error: "--agent needs a client id" });
+    expect(parseOnboardArgs(["--agent", "--apply"])).toEqual({ ok: false, error: "--agent needs a client id" });
+    expect(parseOnboardArgs(["--agent= "])).toEqual({ ok: false, error: "--agent needs a client id" });
+    fc.assert(
+      fc.property(fc.string().filter((s) => !["--all", "--apply", "--offboard", "--help", "-h", "--agent"].includes(s) && !s.startsWith("--agent=")), (arg) => {
+        expect(parseOnboardArgs(["--all", arg])).toEqual({ ok: false, error: `unknown argument '${arg}'` });
+      }),
+    );
+  });
+
+  test("--help (or -h) wins over everything else that parses", () => {
+    expect(parseOnboardArgs(["--agent", "a", "--apply", "--help"])).toEqual({ ok: true, value: { kind: "help" } });
+    expect(parseOnboardArgs(["-h"])).toEqual({ ok: true, value: { kind: "help" } });
+  });
+});
+
+const jwt = (claims: unknown): string => `e30.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.sig`;
+const tenant = TENANT as EntraTenantId;
+
+describe("checkAdminToken", () => {
+  test("a Graph token from the host's tenant passes, by URI (with or without the slash) or app id, tenant case blind", () => {
+    for (const aud of ["https://graph.microsoft.com", "https://graph.microsoft.com/", "00000003-0000-0000-c000-000000000000"]) {
+      expect(checkAdminToken(jwt({ tid: TENANT.toUpperCase(), aud }), tenant)).toEqual({ ok: true, value: undefined });
+    }
+  });
+
+  test("another tenant, another resource, or no readable claims is refused, and the refusal never carries the token", () => {
+    const cases = [
+      [jwt({ tid: "11111111-1111-4111-8111-111111111111", aud: "https://graph.microsoft.com" }), "token-wrong-tenant"],
+      [jwt({ tid: TENANT, aud: "https://management.azure.com" }), "token-not-for-graph"],
+      [jwt({ tid: TENANT }), "token-unreadable"],
+      [jwt([TENANT]), "token-unreadable"],
+      ["e30.!!!.sig", "token-unreadable"],
+      ["opaque", "token-unreadable"],
+    ] as const;
+    for (const [token, kind] of cases) {
+      const checked = checkAdminToken(token, tenant);
+      expect(checked.ok === false && checked.error.kind).toBe(kind);
+      const said = checked.ok ? "" : `${JSON.stringify(checked.error)} ${describeAdminTokenRefusal(checked.error)}`;
+      expect(said.includes(token)).toBe(false);
+    }
+  });
+});
+
+const target = targetOf(onboardingEnv({ delegated: { "msgraph:mail.send": ["Mail.Send"] } }), "fugue-agent-mail");
+const change: OnboardingChange = { kind: "withdraw-inheritable", application: "obj", resource: "dynamics" };
+const OUTCOMES: Readonly<Record<OnboardingOutcome["kind"], OnboardingOutcome>> = {
+  converged: { kind: "converged" },
+  drifted: { kind: "drifted", plan: [change] },
+  applied: { kind: "applied", plan: [change] },
+  unsettled: { kind: "unsettled", applied: [], remaining: [change] },
+  faulted: { kind: "faulted", faults: [{ kind: "resource-principal-missing", resource: "dynamics" }] },
+  failed: { kind: "failed", fault: { kind: "refused", operation: "read the audience application", status: 403, code: "Denied", message: "no" }, applied: [change] },
+};
+
+describe("the report and the exit code", () => {
+  test("every outcome reads as a heading naming the agent, its model and audience, then its details", () => {
+    const head = `agent fugue-agent-mail (agent-id, audience ${target.audience}, delegating)`;
+    expect(reportLines(target, OUTCOMES.converged)).toEqual([`${head}: Entra agrees with the configuration`]);
+    expect(reportLines(target, OUTCOMES.drifted)).toEqual([`${head}: 1 change to apply (run with --apply)`, "  - inheritable on dynamics: withdraw"]);
+    expect(reportLines(target, OUTCOMES.unsettled)[0]).toContain("still differs; run again once it has replicated");
+    expect(reportLines(target, OUTCOMES.faulted)).toEqual([`${head}: cannot be onboarded`, "  - the dynamics resource has no service principal in this tenant (is the service provisioned?)"]);
+    expect(reportLines(target, OUTCOMES.failed)).toEqual([
+      `${head}: could not read the audience application: Graph answered 403 Denied: no`,
+      "  applied before it stopped:",
+      "  - inheritable on dynamics: withdraw",
+    ]);
+  });
+
+  test("failure outranks disagreement, which outranks agreement, whatever the order", () => {
+    const rank = { converged: 0, applied: 0, drifted: 3, unsettled: 1, faulted: 1, failed: 1 } as const;
+    fc.assert(
+      fc.property(fc.array(fc.constantFrom(...(Object.keys(OUTCOMES) as OnboardingOutcome["kind"][]))), (kinds) => {
+        const codes = kinds.map((k) => rank[k]);
+        const expected = codes.includes(1) ? 1 : codes.includes(3) ? 3 : 0;
+        expect(exitCodeOf(kinds.map((k) => OUTCOMES[k]))).toBe(expected);
+      }),
+    );
+  });
+});

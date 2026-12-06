@@ -539,7 +539,7 @@ const USER_TID = "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9";
 
 /** A user's delegated run of MINT_AGENT reading MINT_SCOPE, as admission answers it before establishment. */
 const PENDING_PLAN: RunAuthorityPlan = (() => {
-  const catalog = required(parseCapabilityCatalog({ [MINT_SCOPE]: { authority: "delegated", resource: "graph", permissions: ["User.Read"] } }), "catalog");
+  const catalog = required(parseCapabilityCatalog({ [MINT_SCOPE]: { authority: "delegated", resource: "graph", permissions: ["Sites.Read.All"] } }), "catalog");
   return pendingPlanOf({
     leg: delegatingLegOf({
       agent: agentOf(MINT_AGENT),
