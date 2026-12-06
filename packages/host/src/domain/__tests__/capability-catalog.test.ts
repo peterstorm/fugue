@@ -21,9 +21,11 @@ import {
   brokeredNamespacesOf,
   classifyCapabilities,
   classifyCapability,
+  delegatedOverridesOf,
   grantOf,
   inBrokeredNamespace,
   loadCapabilityCatalog,
+  overrideAuthority,
   parseCapabilityCatalog,
   parseCapabilityName,
   resourceOf,
@@ -35,7 +37,7 @@ import {
   type ScopeAssignment,
 } from "../capability-catalog.js";
 import type { AgentClientId } from "../auth.js";
-import { agentClientIdOf, parsedCatalog } from "./fixtures.js";
+import { agentClientIdOf, parsedCatalog, unwrap } from "./fixtures.js";
 import { assignedScopesOf as assignedOf } from "./fixtures/capabilities.js";
 import { formatHostError, httpStatusFor, type HostError } from "../host-error.js";
 import type { CapabilityCatalog } from "../run-authority-contract.js";
@@ -419,6 +421,148 @@ describe("loadCapabilityCatalog", () => {
     expect(line).toContain("'msgraph:files.read'");
     expect(line).toContain("'msgraph:files.write'");
     expect(line).not.toContain("owner");
+  });
+});
+
+// ── CAPABILITY_AUTHORITY (ADR-0108) ──────────────────────────────────────────
+
+describe("overrideAuthority: CAPABILITY_AUTHORITY over the catalog (ADR-0108)", () => {
+  const code = parsedCatalog(CAPABILITY_CATALOG);
+  const faultsOf = (source: Readonly<Record<string, unknown>>, catalog: CapabilityCatalog = code): readonly CatalogFault[] => {
+    const overridden = overrideAuthority(catalog, source);
+    if (overridden.ok) throw new Error("expected the overrides to be refused");
+    return overridden.error;
+  };
+  const scopeIn = (catalog: CapabilityCatalog, name: string) => {
+    const scope = catalog.get(name);
+    if (scope === undefined) throw new Error(`no '${name}'`);
+    return scope;
+  };
+
+  it("marks an app capability delegated with exactly the permissions it names, keeping the catalog's resource", () => {
+    const overridden = unwrap(overrideAuthority(code, {
+      "msgraph:sites.read": { authority: "delegated", permissions: ["Sites.Read.All"] },
+    }));
+    const sites = scopeIn(overridden, "msgraph:sites.read");
+    expect<unknown>(grantOf(sites)).toEqual({ mode: "delegated", permissions: ["Sites.Read.All"] });
+    expect(resourceOf(sites)).toBe("graph");
+  });
+
+  it("leaves every capability it does not name as the catalog defines it, in the catalog's order", () => {
+    const overridden = unwrap(overrideAuthority(code, {
+      "dynamics:read": { authority: "delegated", permissions: ["user_impersonation"] },
+    }));
+    expect([...overridden.keys()]).toEqual([...code.keys()]);
+    expect(overridden.get("msgraph:mail.send")).toEqual(code.get("msgraph:mail.send"));
+    expect(overridden.get("msgraph:sites.read")).toEqual(code.get("msgraph:sites.read"));
+  });
+
+  it("replaces a delegated capability's grant whole: overridden to app it keeps no permissions", () => {
+    const embedded = parsedCatalog({ "dynamics:read": { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] } });
+    const overridden = unwrap(overrideAuthority(embedded, { "dynamics:read": { authority: "app" } }));
+    expect(grantOf(scopeIn(overridden, "dynamics:read"))).toEqual({ mode: "app" });
+    expect(resourceOf(scopeIn(overridden, "dynamics:read"))).toBe("dynamics");
+  });
+
+  it("never inherits the catalog's permissions: a delegated override without its own is permissions-missing", () => {
+    const embedded = parsedCatalog({ "dynamics:read": { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] } });
+    expect(faultsOf({ "dynamics:read": { authority: "delegated" } }, embedded)).toEqual([
+      { kind: "permissions-missing", capability: "dynamics:read" },
+    ]);
+  });
+
+  it("reads the mode and permissions with the catalog's grammar", () => {
+    expect(faultsOf({
+      "msgraph:mail.send": { authority: "app", permissions: ["Mail.Send"] },
+      "msgraph:sites.read": { authority: "delegated", permissions: [".default"] },
+      "dynamics:read": { authority: "owner" },
+    })).toEqual([
+      { kind: "permissions-not-delegated", capability: "msgraph:mail.send" },
+      { kind: "permissions-malformed", capability: "msgraph:sites.read" },
+      { kind: "authority-unknown", capability: "dynamics:read" },
+    ]);
+    expect(faultsOf({ "msgraph:mail.send": "delegated" })).toEqual([{ kind: "authority-missing", capability: "msgraph:mail.send" }]);
+  });
+
+  it("never adds a capability: a well-formed name the catalog lacks is override-uncatalogued", () => {
+    expect(faultsOf({ "msgraph:files.read": { authority: "app" } })).toEqual([
+      { kind: "override-uncatalogued", capability: "msgraph:files.read" },
+    ]);
+  });
+
+  it("names a key outside the grammar scope-malformed, never also uncatalogued", () => {
+    expect(faultsOf({ "MSGraph:mail.send": { authority: "app" } })).toEqual([
+      { kind: "scope-malformed", capability: "MSGraph:mail.send" },
+    ]);
+  });
+
+  it("never changes a resource: any field but authority and permissions is override-field-forbidden, beside the entry's other faults", () => {
+    expect(faultsOf({
+      "msgraph:mail.send": { authority: "app", resource: "dynamics" },
+      "msgraph:sites.read": { authority: "delegated", permisions: ["Sites.Read.All"] },
+      "msgraph:files.read": { resource: "graph" },
+    })).toEqual([
+      { kind: "override-field-forbidden", capability: "msgraph:mail.send" },
+      { kind: "override-field-forbidden", capability: "msgraph:sites.read" },
+      { kind: "permissions-missing", capability: "msgraph:sites.read" },
+      { kind: "override-uncatalogued", capability: "msgraph:files.read" },
+      { kind: "override-field-forbidden", capability: "msgraph:files.read" },
+      { kind: "authority-missing", capability: "msgraph:files.read" },
+    ]);
+  });
+
+  it("an empty override changes nothing", () => {
+    expect(overrideAuthority(code, {})).toEqual(ok(code));
+  });
+
+  it("the overridden catalog is as read-only as a parsed one", () => {
+    const overridden = unwrap(overrideAuthority(code, { "msgraph:mail.send": { authority: "delegated", permissions: ["Mail.Send"] } }));
+    const writable = overridden as unknown as Map<string, unknown>;
+    expect(() => writable.set("msgraph:mail.send", undefined)).toThrow(TypeError);
+    expect(() => writable.delete("msgraph:mail.send")).toThrow(TypeError);
+    expect(Object.isFrozen(overridden.get("msgraph:mail.send"))).toBe(true);
+  });
+
+  it("loadCapabilityCatalog applies the overrides, and refuses them as capability-catalog-invalid", () => {
+    const loaded = loadCapabilityCatalog(CAPABILITY_CATALOG, { "msgraph:mail.send": { authority: "delegated", permissions: ["Mail.Send"] } });
+    expect(loaded.ok && authorityOf(scopeIn(loaded.value, "msgraph:mail.send"))).toBe("delegated");
+    expect(loadCapabilityCatalog(CAPABILITY_CATALOG, { "msgraph:files.read": { authority: "app" } })).toEqual(
+      err({ kind: "capability-catalog-invalid", faults: [{ kind: "override-uncatalogued", capability: "msgraph:files.read" }] }),
+    );
+  });
+
+  it("loadCapabilityCatalog refuses an invalid source on its own faults, before reading any override", () => {
+    expect(loadCapabilityCatalog({ "msgraph:files.read": { resource: "graph" } }, { "msgraph:mail.send": { authority: "app" } })).toEqual(
+      err({ kind: "capability-catalog-invalid", faults: [{ kind: "authority-missing", capability: "msgraph:files.read" }] }),
+    );
+  });
+
+  it("renders both override faults naming the key and the capability, never a value", () => {
+    const loaded = loadCapabilityCatalog(CAPABILITY_CATALOG, {
+      "msgraph:files.read": { authority: "app" },
+      "dynamics:read": { authority: "app", resource: "secret-resource-value" },
+    });
+    if (loaded.ok) throw new Error("expected the overrides to be refused");
+    const line = formatHostError(loaded.error);
+    expect(line).toContain("CAPABILITY_AUTHORITY names 'msgraph:files.read'");
+    expect(line).toContain("CAPABILITY_AUTHORITY sets a field other than authority and permissions for 'dynamics:read'");
+    expect(line).not.toContain("secret-resource-value");
+  });
+
+  it("delegatedOverridesOf names the capabilities the overrides mark delegated, in the order they name them", () => {
+    const source = {
+      "msgraph:sites.read": { authority: "delegated", permissions: ["Sites.Read.All"] },
+      "msgraph:mail.send": { authority: "app" },
+      "dynamics:read": { authority: "delegated", permissions: ["user_impersonation"] },
+    };
+    const overridden = unwrap(overrideAuthority(code, source));
+    expect<readonly string[]>(delegatedOverridesOf(source, overridden)).toEqual(["msgraph:sites.read", "dynamics:read"]);
+    expect<readonly string[]>(delegatedOverridesOf(undefined, overridden)).toEqual([]);
+  });
+
+  it("delegatedOverridesOf never names a capability the catalog delegates without an override", () => {
+    const embedded = parsedCatalog({ "dynamics:read": { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] } });
+    expect<readonly string[]>(delegatedOverridesOf({}, embedded)).toEqual([]);
   });
 });
 

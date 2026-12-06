@@ -331,7 +331,17 @@ export type IdentityConfigFault =
   | { readonly kind: "agent-identity-orphan"; readonly agentClientIds: readonly string[] }
   | { readonly kind: "agent-identity-shared"; readonly entraClientId: string; readonly agentClientIds: readonly AgentClientId[] }
   | { readonly kind: "removed-key"; readonly key: "ENTRA_CLIENT_ID"; readonly replacement: string }
-  | { readonly kind: "custody-max-exceeds-run-ttl"; readonly maxSec: number; readonly runTtlSec: number };
+  | { readonly kind: "custody-max-exceeds-run-ttl"; readonly maxSec: number; readonly runTtlSec: number }
+  /**
+   * CAPABILITY_AUTHORITY marks capabilities delegated on a brokered host that
+   * does not delegate (ADR-0108): it names them and the keys that would wire
+   * delegation.
+   */
+  | {
+      readonly kind: "delegation-required-by-override";
+      readonly capabilities: NonEmptyArray<string>;
+      readonly missing: NonEmptyArray<DelegationUnavailableKey>;
+    };
 
 /**
  * THE dark-leg rule's answer (mintLegsOf over AuthorityLegs): wired iff both

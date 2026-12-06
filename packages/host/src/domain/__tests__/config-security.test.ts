@@ -199,6 +199,41 @@ describe("HostConfig — DELEGATED_CUSTODY_MAX_SEC (optional positive integer, F
   });
 });
 
+describe("HostConfig — CAPABILITY_AUTHORITY (ADR-0108): a JSON object, read at boot against the catalog", () => {
+  const OVERRIDE = { "msgraph:sites.read": { authority: "delegated", permissions: ["Sites.Read.All"] } };
+
+  it("unset loads as undefined: the catalog's own modes stand", () => {
+    const result = parsedWith({});
+    expect(result.ok && result.value.CAPABILITY_AUTHORITY).toBeUndefined();
+  });
+
+  it("a JSON object loads as that object, frozen, its entries unparsed (the catalog reads them at boot)", () => {
+    const result = parsedWith({ CAPABILITY_AUTHORITY: JSON.stringify({ ...OVERRIDE, "msgraph:none": { authority: "owner" } }) });
+    if (!result.ok) throw new Error(JSON.stringify(result.error));
+    expect(result.value.CAPABILITY_AUTHORITY).toEqual({ ...OVERRIDE, "msgraph:none": { authority: "owner" } });
+    expect(Object.isFrozen(result.value.CAPABILITY_AUTHORITY)).toBe(true);
+  });
+
+  it("the object loadConfig answers applies at boot", () => {
+    const result = parsedWith({ CAPABILITY_AUTHORITY: JSON.stringify(OVERRIDE) });
+    if (!result.ok) throw new Error(JSON.stringify(result.error));
+    const catalog = unwrap(loadCapabilityCatalog(CAPABILITY_CATALOG, result.value.CAPABILITY_AUTHORITY));
+    expect(catalog.get("msgraph:sites.read")?.definition.authority).toBe("delegated");
+  });
+
+  it.each([
+    ["not JSON", "{msgraph:sites.read", "must be valid JSON"],
+    ["blank", "", "must be valid JSON"],
+    ["an array", JSON.stringify([OVERRIDE]), "must be a JSON object"],
+    ["a string", JSON.stringify("delegated"), "must be a JSON object"],
+    ["null", "null", "must be a JSON object"],
+  ])("%s fails loadConfig naming the key, never echoing the value", (_case, raw, message) => {
+    const refusal = refusedNaming({ CAPABILITY_AUTHORITY: raw }, "CAPABILITY_AUTHORITY");
+    expect(refusal).toContain(message);
+    if (raw.length > 4) expect(refusal).not.toContain(raw);
+  });
+});
+
 describe("HostConfig — DELEGATED_CLIENT_APPS and DELEGATED_SCOPE (no defaults, D4)", () => {
   it("DELEGATED_CLIENT_APPS parses comma-separated GUIDs into lowercase client ids", () => {
     const result = parsedWith({ DELEGATED_CLIENT_APPS: `${CLIENT_APP},${MAIL_ENTRA.toUpperCase()}` });

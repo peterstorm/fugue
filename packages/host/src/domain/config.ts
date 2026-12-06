@@ -29,7 +29,7 @@ import type { HostError } from "./host-error.js";
 import type { TenantId } from "./tenant.js";
 import { LlmBudgetDeclarationSchema } from "./llm-budget.js";
 import { parseEntraClientId, parseEntraTenantId } from "./entra-guid.js";
-import { parseCapabilityName, type AssignedScopes, type CapabilityName } from "./capability-catalog.js";
+import { parseCapabilityName, type AssignedScopes, type AuthorityOverridesSource, type CapabilityName } from "./capability-catalog.js";
 import { parseCustodyKeyring } from "./custody-keyring.js";
 import {
   parseCustodyMaxSeconds,
@@ -510,6 +510,25 @@ const HostConfigFieldsSchema = z.object({
   DELEGATED_CLIENT_APPS: delegatedClientApps(),
   /** The one scope a delegated user token must carry (`scp`, D4); a delegation leg presence key. */
   DELEGATED_SCOPE: delegatedScope(),
+  /**
+   * How this deployment authorizes the catalog's capabilities (ADR-0108): a
+   * JSON object of capability name → `{ "authority": "app" }` or
+   * `{ "authority": "delegated", "permissions": [...] }`, applied over the
+   * capability catalog at boot. Unset, the catalog's own modes stand (no
+   * default, FR-005). Config reads the JSON object only; its entries are parsed
+   * at boot by the catalog module, against the catalog, so an override naming
+   * a capability the catalog lacks, setting a resource or any other field, or
+   * breaking the mode and permissions grammar refuses the boot
+   * (capability-catalog-invalid). Marking one delegated on a brokered host
+   * without a wired delegation leg refuses it too (identity-config-invalid).
+   * No diagnostic echoes the value.
+   */
+  CAPABILITY_AUTHORITY: presentJsonEnv(
+    z.record(z.string(), z.unknown()),
+    "CAPABILITY_AUTHORITY must be valid JSON",
+    "CAPABILITY_AUTHORITY must be a JSON object of capability name → { authority, permissions? }",
+    (shape): Result<AuthorityOverridesSource, string> => ok(Object.freeze({ ...shape })),
+  ),
   /**
    * How long one delegated custody may last, in whole seconds (FR-017),
    * parsed once here by the custody max's one parser (parseCustodyMaxSeconds:

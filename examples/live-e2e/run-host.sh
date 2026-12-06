@@ -7,15 +7,17 @@
 # leg stays dark, so brokered runs fail authority-unconfigured with no egress.
 # With .agentId (provision-agent-id.sh) the host can boot under the Agent ID
 # model instead. With .delegation in tenant.json the delegation leg is
-# configured too, and the host boots through scripts/live-e2e-host.ts with the
-# delegated catalog.
+# configured too, and CAPABILITY_AUTHORITY marks each delegating agent's
+# capability delegated with its permissions (ADR-0108).
 #
 # Env: E2E_STATE (required), REALM_ISSUER (required: the realm issuer URL as
 #      Keycloak stamps it), PORT (default 3077), REDIS_URL (default
 #      redis://127.0.0.1:6406), ADMIN_TOKEN (default: generated into
 #      $E2E_STATE/admin-token), E2E_IDENTITY_MODEL (app-registration, the
-#      default, or agent-id), E2E_DELEGATION (on, the default, or off). The host
-#      logs to $E2E_STATE/host.log.
+#      default, or agent-id), E2E_DELEGATION (on, the default, or off),
+#      E2E_CAPABILITY_AUTHORITY (replaces the CAPABILITY_AUTHORITY derived from
+#      tenant.json, in either delegation state, for the negative controls). The
+#      host logs to $E2E_STATE/host.log.
 set -euo pipefail
 : "${E2E_STATE:?}" "${REALM_ISSUER:?}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -43,6 +45,9 @@ AGENT_CLIENT_MAP="${E2E_AGENT_CLIENT_MAP:-$DEFAULT_AGENT_CLIENT_MAP}"
 AGENT_CLIENT_SCOPES="${E2E_AGENT_CLIENT_SCOPES:-$(jq -c '.agents | map_values(.scopes)' "$REALM_JSON")}"
 KEYCLOAK_AGENT_CLIENT_CREDENTIALS="$(jq -c '.agents | with_entries(.value = {clientId: .key, clientSecret: .value.secret})' "$REALM_JSON")"
 export AGENT_CLIENT_MAP AGENT_CLIENT_SCOPES KEYCLOAK_AGENT_CLIENT_CREDENTIALS
+# The kit sets CAPABILITY_AUTHORITY itself: one inherited from the caller's
+# shell would mark capabilities delegated under E2E_DELEGATION=off.
+unset CAPABILITY_AUTHORITY
 
 if [ -s "$TENANT_JSON" ]; then
   ENTRA_TENANT_ID="$(jq -r .tenantId "$TENANT_JSON")"
@@ -73,10 +78,10 @@ if [ -s "$TENANT_JSON" ]; then
     DELEGATED_CLIENT_APPS="$(jq -r '.delegation.clientApps | join(",")' "$TENANT_JSON")"
     DELEGATED_SCOPE="$(jq -r .delegation.scope "$TENANT_JSON")"
     DELEGATED_CUSTODY_KEYS="$(jq -c .delegation.custodyKeys "$TENANT_JSON")"
-    # The catalog marking capabilities delegated reaches the host only through
-    # the embedder dependency, so scripts/live-e2e-host.ts boots it.
-    E2E_CAPABILITY_CATALOG="$(jq -c '.delegation.catalog // empty' "$TENANT_JSON")"
-    export DELEGATED_CLIENT_APPS DELEGATED_SCOPE DELEGATED_CUSTODY_KEYS E2E_CAPABILITY_CATALOG
+    # Each delegating agent's capability, delegated with exactly its permissions;
+    # every other capability keeps the catalog's app mode.
+    CAPABILITY_AUTHORITY="$(jq -c '.delegation.agents // {} | [.[] | {key: .capability, value: {authority: "delegated", permissions}}] | from_entries' "$TENANT_JSON")"
+    export DELEGATED_CLIENT_APPS DELEGATED_SCOPE DELEGATED_CUSTODY_KEYS CAPABILITY_AUTHORITY
     # Delegated runs park for human review, so HITL must be on, and the host
     # fails a review whose notification is not delivered (ADR-0060, durable-
     # delivery amendment). Without the Teams bot (below) the webhook must
@@ -87,6 +92,10 @@ if [ -s "$TENANT_JSON" ]; then
     fi
   fi
 fi
+
+# A negative control's own CAPABILITY_AUTHORITY: for example a capability
+# marked delegated under E2E_DELEGATION=off, which the host refuses to boot.
+[ -n "${E2E_CAPABILITY_AUTHORITY:-}" ] && export CAPABILITY_AUTHORITY="$E2E_CAPABILITY_AUTHORITY"
 
 # The in-Teams transport (provision-teams-bot.sh): Approve/Reject buttons in
 # the e2e team's channel. Only the test user may approve the e2e team's runs
@@ -105,6 +114,4 @@ if [ -s "$TEAMS_JSON" ] && [ "${E2E_HITL_TRANSPORT:-bot}" != webhook ]; then
 fi
 
 cd "$ROOT"
-ENTRY=packages/host/src/main.ts
-[ -n "${E2E_CAPABILITY_CATALOG:-}" ] && ENTRY=scripts/live-e2e-host.ts
-exec bun "$ENTRY" >"$E2E_STATE/host.log" 2>&1
+exec bun packages/host/src/main.ts >"$E2E_STATE/host.log" 2>&1

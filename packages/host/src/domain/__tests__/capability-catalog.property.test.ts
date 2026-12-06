@@ -30,6 +30,14 @@
  *     with a name outside the grammar is refused malformed, an empty or absent
  *     one missing. A delegated entry without permissions is permissions-missing,
  *     an app entry with any is permissions-not-delegated.
+ *   - CAPABILITY_AUTHORITY (ADR-0108): overriding keeps every key and every
+ *     resource, gives each named capability exactly the override's grant and
+ *     leaves the rest as they were; applying the same overrides twice is
+ *     applying them once; the order they are named in changes nothing; a
+ *     well-formed name outside the catalog is refused override-uncatalogued,
+ *     and any resource field override-field-forbidden, whatever else is named;
+ *     delegatedOverridesOf is exactly the names overridden to delegated, in
+ *     the order named.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -39,7 +47,9 @@ import {
   authorityOf,
   brokeredNamespacesOf,
   classifyCapability,
+  delegatedOverridesOf,
   grantOf,
+  overrideAuthority,
   parseCapabilityCatalog,
   parseDelegatedPermissions,
   parseCapabilityName,
@@ -48,7 +58,7 @@ import {
   type CapabilityClass,
 } from "../capability-catalog.js";
 import type { CapabilityCatalog, CapabilityResource } from "../run-authority-contract.js";
-import { parsedCatalog } from "./fixtures.js";
+import { parsedCatalog, unwrap } from "./fixtures.js";
 import { assignedScopesOf } from "./fixtures/capabilities.js";
 
 // ── Arbitraries (valid domain values only, parsed through the production parser) ──
@@ -430,6 +440,95 @@ describe("delegated permissions (ADR-0106)", () => {
           ok: false,
           error: [{ kind: "permissions-not-delegated", capability: name }],
         });
+      }),
+    );
+  });
+});
+
+// ── CAPABILITY_AUTHORITY (ADR-0108) ──────────────────────────────────────────
+
+type RawGrant =
+  | { readonly authority: "app" }
+  | { readonly authority: "delegated"; readonly permissions: readonly string[] };
+
+const grantArb: fc.Arbitrary<RawGrant> = fc.oneof(
+  fc.record({ authority: fc.constant("app" as const) }),
+  fc.record({ authority: fc.constant("delegated" as const), permissions: canonicalPermissionsArb }),
+);
+
+/** A catalog and overrides for a subset of its capabilities, in a random order. */
+const overriddenArb = rawCatalogArb.chain((raw) =>
+  fc
+    .shuffledSubarray(Object.keys(raw))
+    .chain((names) => fc.tuple(...names.map((name) => grantArb.map((grant) => [name, grant] as const))))
+    .map((entries) => ({ raw, overrides: Object.fromEntries(entries) as Readonly<Record<string, RawGrant>> })),
+);
+
+const applied = (catalog: CapabilityCatalog, overrides: Readonly<Record<string, unknown>>): CapabilityCatalog =>
+  unwrap(overrideAuthority(catalog, overrides));
+
+describe("CAPABILITY_AUTHORITY properties (ADR-0108)", () => {
+  it("keeps every key and resource, gives each named capability the override's grant and leaves the rest unchanged", () => {
+    fc.assert(
+      fc.property(overriddenArb, ({ raw, overrides }) => {
+        const overridden = serialize(applied(parsedCatalog(raw), overrides));
+        expect(Object.keys(overridden)).toEqual(Object.keys(raw));
+        for (const [name, before] of Object.entries(raw)) {
+          const override = overrides[name];
+          expect(overridden[name]).toEqual(override === undefined ? before : { ...override, resource: before.resource });
+        }
+      }),
+    );
+  });
+
+  it("applying the same overrides twice is applying them once", () => {
+    fc.assert(
+      fc.property(overriddenArb, ({ raw, overrides }) => {
+        const once = applied(parsedCatalog(raw), overrides);
+        expect(applied(once, overrides)).toEqual(once);
+      }),
+    );
+  });
+
+  it("the order the overrides are named in changes nothing", () => {
+    fc.assert(
+      fc.property(overriddenArb, ({ raw, overrides }) => {
+        const catalog = parsedCatalog(raw);
+        const reversed = Object.fromEntries(Object.entries(overrides).reverse());
+        expect(serialize(applied(catalog, reversed))).toEqual(serialize(applied(catalog, overrides)));
+      }),
+    );
+  });
+
+  it("a well-formed name outside the catalog is refused override-uncatalogued, whatever else is overridden", () => {
+    fc.assert(
+      fc.property(overriddenArb, capabilityNameArb, grantArb, ({ raw, overrides }, name, grant) => {
+        fc.pre(!Object.hasOwn(raw, name));
+        const result = overrideAuthority(parsedCatalog(raw), { ...overrides, [name]: grant });
+        expect(result.ok).toBe(false);
+        expect(!result.ok && result.error).toContainEqual({ kind: "override-uncatalogued", capability: name });
+      }),
+    );
+  });
+
+  it("any override setting a resource is refused override-field-forbidden", () => {
+    fc.assert(
+      fc.property(overriddenArb, grantArb, resourceArb, ({ raw, overrides }, grant, resource) => {
+        const [name] = Object.keys(raw);
+        fc.pre(name !== undefined);
+        const result = overrideAuthority(parsedCatalog(raw), { ...overrides, [name as string]: { ...grant, resource } });
+        expect(!result.ok && result.error).toContainEqual({ kind: "override-field-forbidden", capability: name });
+      }),
+    );
+  });
+
+  it("delegatedOverridesOf is exactly the names overridden to delegated, in the order named", () => {
+    fc.assert(
+      fc.property(overriddenArb, ({ raw, overrides }) => {
+        const overridden = applied(parsedCatalog(raw), overrides);
+        expect<readonly string[]>(delegatedOverridesOf(overrides, overridden)).toEqual(
+          Object.entries(overrides).flatMap(([name, grant]) => (grant.authority === "delegated" ? [name] : [])),
+        );
       }),
     );
   });

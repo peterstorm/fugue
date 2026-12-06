@@ -39,7 +39,15 @@
 import { err, ok, type Result } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import type { AgentClientId } from "../domain/auth.js";
-import { brokeringOf, delegatedAudienceFor, delegationOf, mintLegsOf, planAuthorityLegs, type DelegationAnswer } from "../domain/authority-legs.js";
+import {
+  brokeringOf,
+  delegatedAudienceFor,
+  delegatedOverridesFault,
+  delegationOf,
+  mintLegsOf,
+  planAuthorityLegs,
+  type DelegationAnswer,
+} from "../domain/authority-legs.js";
 import type {
   AuditPort,
   EntraAgentAuthority,
@@ -49,6 +57,7 @@ import type {
 } from "../domain/capability-authority-contract.js";
 import {
   brokeredNamespacesOf,
+  delegatedOverridesOf,
   uncataloguedAssignmentsOf,
   type AssignedScopes,
   type CapabilityName,
@@ -228,6 +237,8 @@ export const composeRunAuthorityWiring = (input: ComposeRunAuthorityWiringInput)
   const planned = planAuthorityLegs(config, config.REALM_JWT_ISSUER);
   if (!planned.ok) return planned;
   const legs = planned.value;
+  const unwired = delegatedOverridesFault(config.REALM_JWT_ISSUER, legs.entra, delegatedOverridesOf(config.CAPABILITY_AUTHORITY, catalog));
+  if (unwired !== undefined) return err([unwired]);
   const assigned = config.AGENT_CLIENT_SCOPES ?? {};
   const uncatalogued = uncataloguedAssignmentsOf(assigned, catalog);
   if (uncatalogued.length > 0) {

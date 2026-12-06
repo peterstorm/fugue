@@ -14,7 +14,6 @@
   "include": [
     "scripts/check-doc-links.ts",
     "scripts/verify-prerequisites.ts",
-    "scripts/live-e2e-host.ts",
     "scripts/__tests__/**/*.ts"
   ]
 }

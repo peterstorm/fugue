@@ -549,6 +549,8 @@ const catalogEntryFaultKindOf = memberOf<Exclude<CatalogFault["kind"], "catalog-
   "permissions-missing": "permissions-missing",
   "permissions-malformed": "permissions-malformed",
   "permissions-not-delegated": "permissions-not-delegated",
+  "override-uncatalogued": "override-uncatalogued",
+  "override-field-forbidden": "override-field-forbidden",
 });
 
 /** A catalog fault names its capability and nothing else (never a value); not-a-record names none. */
@@ -770,6 +772,10 @@ const describeCatalogFault = (fault: CatalogFault): string =>
     .with({ kind: "permissions-malformed" }, (f) =>
       `'${f.capability}' names permissions that are not a list of Entra delegated permission names (no whitespace, no leading '.', no OpenID Connect scope)`)
     .with({ kind: "permissions-not-delegated" }, (f) => `'${f.capability}' is an app capability and names permissions (an app credential is always .default)`)
+    .with({ kind: "override-uncatalogued" }, (f) =>
+      `CAPABILITY_AUTHORITY names '${f.capability}', which the capability catalog does not define (an override changes how a capability is authorized, never adds one)`)
+    .with({ kind: "override-field-forbidden" }, (f) =>
+      `CAPABILITY_AUTHORITY sets a field other than authority and permissions for '${f.capability}' (its resource is the catalog's)`)
     .exhaustive();
 
 /**

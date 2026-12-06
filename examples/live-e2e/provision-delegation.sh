@@ -26,8 +26,8 @@
 #   fugue-e2e-agent-sites     msgraph:sites.read  Graph Sites.Read.All
 #
 # Run it once per agent to delegate. Every agent provisioned is recorded under
-# .delegation.agents, and the catalog marks each of their capabilities
-# delegated (the others stay app).
+# .delegation.agents; run-host.sh marks each of their capabilities delegated
+# with CAPABILITY_AUTHORITY (ADR-0108), and the others stay app.
 #
 # Idempotent (the scope id, client app and grants are reused; the custody key is
 # kept once generated). Writes .delegation into $E2E_STATE/tenant.json.
@@ -148,16 +148,14 @@ KEY=$(jq -r '.delegation.custodyKeys.keys.k1 // empty' "$TENANT_JSON")
 [ -n "$KEY" ] || KEY=$(head -c 32 /dev/urandom | base64 -w0)
 
 umask 077
-# The catalog: every capability app, except each recorded agent's, delegated
-# with its permissions. .delegation.agent (sign-in-user.sh's default audience)
-# stays the first agent provisioned.
+# .delegation.agent (sign-in-user.sh's default audience) stays the first agent
+# provisioned. A catalog recorded by an earlier version of this script is dropped:
+# run-host.sh derives CAPABILITY_AUTHORITY from .delegation.agents.
 jq --arg agent "$AGENT" --arg cap "$CAPABILITY" --arg p "$PERMISSIONS" --arg c "$CLIENT_APP_ID" --arg s "$SCOPE" --arg k "$KEY" '
   ((.delegation.agents // {}) + {($agent): {capability:$cap, permissions:($p | split(" "))}}) as $agents
   | .delegation = {
       agent: (.delegation.agent // $agent), agents: $agents, clientApps:[$c], scope:$s,
-      custodyKeys:{active:"k1", keys:{k1:$k}},
-      catalog: ({"msgraph:mail.send":{authority:"app", resource:"graph"}, "msgraph:sites.read":{authority:"app", resource:"graph"}, "dynamics:read":{authority:"app", resource:"dynamics"}}
-        | reduce ($agents | to_entries[].value) as $d (.; .[$d.capability] |= {authority:"delegated", resource:.resource, permissions:$d.permissions}))
+      custodyKeys:{active:"k1", keys:{k1:$k}}
     }' "$TENANT_JSON" > "$TENANT_JSON.next" && mv "$TENANT_JSON.next" "$TENANT_JSON"
 echo "$AGENT delegates $CAPABILITY with $PERMISSIONS"
 echo "delegation recorded in $TENANT_JSON"

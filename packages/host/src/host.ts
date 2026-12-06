@@ -56,7 +56,12 @@ import { verifyTenantHeader, TENANT_HEADER_NAME } from "./domain/tenant-header.j
 import { createRealmJwtVerifier } from "./adapters/realm-jwt-verifier.js";
 import type { RealmJwtDeps } from "./http/middleware/auth.js";
 import type { AuthenticatedUser, Team } from "./domain/auth.js";
-import { CAPABILITY_CATALOG, loadCapabilityCatalog, type CapabilityCatalogInvalid } from "./domain/capability-catalog.js";
+import {
+  CAPABILITY_CATALOG,
+  loadCapabilityCatalog,
+  type AuthorityOverridesSource,
+  type CapabilityCatalogInvalid,
+} from "./domain/capability-catalog.js";
 import type { CapabilityCatalog, IdentityTransports } from "./domain/run-authority-contract.js";
 import { unbrokeredIdentityWarning, unwiredLegsWarning } from "./domain/authority-legs.js";
 import { createRouter } from "./http/router.js";
@@ -170,8 +175,9 @@ export interface HostDeps {
    * not parse (an entry without an authority mode, a mode outside
    * `app | delegated`, or not a record at all, `null` included) refuses the
    * boot with `capability-catalog-invalid` naming every offending capability.
-   * There is no fallback to the code catalog. The parsed catalog is the one
-   * the capability gate classifies every requirement against.
+   * There is no fallback to the code catalog. CAPABILITY_AUTHORITY, when set,
+   * is applied over it (ADR-0108). The parsed catalog is the one the
+   * capability gate classifies every requirement against.
    */
   readonly capabilityCatalog?: unknown;
   /** Called during graceful shutdown to clean up infrastructure (e.g., close Redis). */
@@ -1325,13 +1331,15 @@ const createShutdown = (
 /**
  * The boot capability catalog, parsed once (AS-009, FR-005): the data catalog
  * the embedder hands, else the code catalog `CAPABILITY_CATALOG` through the
- * same parser. A refusal names every offending capability. `undefined` alone
+ * same parser, with the deployment's CAPABILITY_AUTHORITY applied when set
+ * (ADR-0108). A refusal names every offending capability. `undefined` alone
  * selects the code catalog: a `null` data catalog is refused, never replaced.
  */
 export const bootCapabilityCatalog = (
   deps: Pick<HostDeps, "capabilityCatalog">,
+  overrides?: AuthorityOverridesSource,
 ): Result<CapabilityCatalog, CapabilityCatalogInvalid> =>
-  loadCapabilityCatalog(deps.capabilityCatalog === undefined ? CAPABILITY_CATALOG : deps.capabilityCatalog);
+  loadCapabilityCatalog(deps.capabilityCatalog === undefined ? CAPABILITY_CATALOG : deps.capabilityCatalog, overrides);
 
 /**
  * The host's one run-authority wiring (AS-013, AS-033, FR-019), in boot order:
@@ -1344,7 +1352,7 @@ export const bootCapabilityCatalog = (
  * topology (`warnIdentityTopology`).
  */
 const bootRunAuthorityWiring = (deps: HostDeps, routedTenant: TenantId): Result<RunAuthorityWiring, HostError> => {
-  const catalog = bootCapabilityCatalog(deps);
+  const catalog = bootCapabilityCatalog(deps, deps.config.CAPABILITY_AUTHORITY);
   if (!catalog.ok) return catalog;
   const { config, sharedInfra } = deps;
   const wiring = composeRunAuthorityWiring({
