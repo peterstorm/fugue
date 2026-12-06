@@ -18,6 +18,7 @@ import { describeChange, type ObservedDirectory, type OnboardingChange } from ".
 import { CAPABILITY_CATALOG } from "../../domain/capability-catalog.js";
 import type { DirectoryFault, EntraOnboardingDirectory } from "../../domain/port/entra-onboarding-directory.js";
 import { parseEntraPermissionId } from "../../domain/entra-guid.js";
+import type { AzureCliFault } from "../../domain/onboard-agent-command.js";
 import type { EntraTenantId } from "../../domain/run-authority-contract.js";
 import {
   AGENTS,
@@ -138,13 +139,42 @@ describe("onboardAgent", () => {
     expect(unwrap(await entra.observe(MAIL)).application?.preAuthorized).toHaveLength(1);
   });
 
-  test("a consent whose answer was lost but which landed is not posted twice", async () => {
+  test("a consent whose answer was lost but which landed is not posted twice, and is reported applied", async () => {
     const entra = freshTenant(MAIL);
     const directory = injecting(entra, [{ op: "apply", nth: 4, fault: { kind: "unreachable", operation: "grant consent on graph", why: "timeout" }, landed: true }]);
     const outcome = await onboardAgent(depsOf(directory).deps)(MAIL, "apply");
-    expect(outcome.kind).toBe("applied");
+    expect(outcome.kind === "applied" && outcome.applied.map((c) => c.kind)).toEqual([
+      "configure-audience",
+      "pre-authorize",
+      "declare-required-access",
+      "declare-inheritable",
+      "grant-consent",
+    ]);
     expect(writesOf(entra, "grant-consent")).toBe(1);
     expect(entra.consents.size).toBe(1);
+  });
+
+  test("a lone change whose answer was lost but which landed is applied, never converged", async () => {
+    const entra = freshTenant(MAIL);
+    await onboardAgent(depsOf(entra).deps)(MAIL, "apply");
+    for (const grant of entra.consents.values()) grant.scopes.push("Mail.ReadWrite");
+    const directory = injecting(entra, [{ op: "apply", nth: 1, fault: { kind: "unreachable", operation: "set consent on graph", why: "reset" }, landed: true }]);
+    const outcome = await onboardAgent(depsOf(directory).deps)(MAIL, "apply");
+    expect(outcome).toMatchObject({ kind: "applied", applied: [{ kind: "set-consent", removed: ["Mail.ReadWrite"] }] });
+  });
+
+  test("a change whose answer was lost, stopped by a later refusal, is reported unanswered, apart from the confirmed ones", async () => {
+    const entra = freshTenant(MAIL);
+    const lost = { kind: "unreachable", operation: "grant consent on graph", why: "timeout" } as const;
+    const denied = refusal(403, "declare the inheritable permissions");
+    const directory = injecting(entra, [
+      { op: "apply", nth: 4, fault: lost, landed: true },
+      { op: "apply", change: "declare-inheritable", fault: denied },
+    ]);
+    const outcome = await onboardAgent(depsOf(directory).deps)(MAIL, "apply");
+    expect(outcome).toMatchObject({ kind: "failed", fault: denied });
+    expect(outcome.kind === "failed" && outcome.unanswered.map((c) => c.kind)).toEqual(["grant-consent"]);
+    expect(outcome.kind === "failed" && outcome.applied.map((c) => c.kind)).toEqual(["configure-audience", "pre-authorize", "declare-required-access"]);
   });
 
   test("any other refusal stops at once, naming what was written before it", async () => {
@@ -185,8 +215,29 @@ describe("onboardAgent", () => {
   });
 
   test("a create the stale read plans again (409) is reconciled like any lag", async () => {
-    const outcome = await onboardAgent(depsOf(lagging(freshTenant(MAIL), 1), 4).deps)(MAIL, "apply");
+    const entra = freshTenant(MAIL);
+    const outcome = await onboardAgent(depsOf(lagging(entra, 1), 4).deps)(MAIL, "apply");
     expect(outcome.kind).toBe("applied");
+    expect(writesOf(entra, "grant-consent")).toBe(2); // the second, planned off the stale read, was refused 409
+    expect(entra.consents.size).toBe(1);
+  });
+
+  test("404 and 412 from a write are reconciled as replication lag, like 400 and 409", async () => {
+    for (const status of [404, 412]) {
+      const entra = freshTenant(MAIL);
+      const directory = injecting(entra, [{ op: "apply", nth: 2, fault: refusal(status, "pre-authorize the clients") }]);
+      expect((await onboardAgent(depsOf(directory).deps)(MAIL, "apply")).kind).toBe("applied");
+    }
+  });
+
+  test("a throttled read after the writes is read again; one that keeps failing fails, naming the writes", async () => {
+    const recovers = injecting(freshTenant(MAIL), [{ op: "observe", nth: 2, fault: refusal(429, "read the audience application") }]);
+    expect((await onboardAgent(depsOf(recovers).deps)(MAIL, "apply")).kind).toBe("applied");
+    const fault = refusal(503, "read the audience application");
+    const down = injecting(freshTenant(MAIL), [2, 3, 4, 5].map((nth) => ({ op: "observe" as const, nth, fault })));
+    const outcome = await onboardAgent(depsOf(down, 3).deps)(MAIL, "apply");
+    expect(outcome).toMatchObject({ kind: "failed", fault });
+    expect(outcome.kind === "failed" && outcome.applied).toHaveLength(5);
   });
 
   test("a throttled read is read again after a settle; a refused read fails", async () => {
@@ -194,14 +245,14 @@ describe("onboardAgent", () => {
     expect((await onboardAgent(depsOf(throttled).deps)(MAIL, "check")).kind).toBe("drifted");
     const fault = refusal(403, "read the audience application");
     const denied = injecting(freshTenant(MAIL), [{ op: "observe", nth: 1, fault }]);
-    expect(await onboardAgent(depsOf(denied).deps)(MAIL, "check")).toEqual({ kind: "failed", fault, applied: [] });
+    expect(await onboardAgent(depsOf(denied).deps)(MAIL, "check")).toEqual({ kind: "failed", fault, applied: [], unanswered: [] });
   });
 
   test("a read that keeps failing transiently fails once the rounds run out, naming nothing applied", async () => {
     const fault = refusal(503, "read the audience application");
     const directory = injecting(freshTenant(MAIL), [1, 2, 3, 4].map((nth) => ({ op: "observe" as const, nth, fault })));
     const { deps, settled } = depsOf(directory, 3);
-    expect(await onboardAgent(deps)(MAIL, "check")).toEqual({ kind: "failed", fault, applied: [] });
+    expect(await onboardAgent(deps)(MAIL, "check")).toEqual({ kind: "failed", fault, applied: [], unanswered: [] });
     expect(settled).toEqual([1, 2, 3]);
   });
 
@@ -245,6 +296,7 @@ describe("onboardAgent", () => {
       kind: "faulted",
       faults: [{ kind: "audience-application-missing", audience: MAIL.audience }],
       applied: [],
+      unanswered: [],
     });
     expect(entra.writes).toEqual([]);
   });
@@ -255,14 +307,15 @@ describe("onboardAgent", () => {
 const jwt = (claims: Record<string, unknown>): string =>
   `${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.signature`;
 
-const ADMIN_TOKEN = jwt({ tid: TENANT, aud: "https://graph.microsoft.com", secret: "never-shown" });
+const NOW = new Date("2026-12-06T12:00:00Z");
+const ADMIN_TOKEN = jwt({ tid: TENANT, aud: "https://graph.microsoft.com", exp: NOW.getTime() / 1000 + 3600, secret: "never-shown" });
 
 type Run = { readonly code: number; readonly out: readonly string[]; readonly err: readonly string[]; readonly azAsked: readonly EntraTenantId[]; readonly tokens: readonly string[] };
 
 const run = async (
   argv: readonly string[],
   entra: InMemoryEntra,
-  overrides: { readonly env?: Record<string, string | undefined>; readonly az?: Result<string, string>; readonly catalog?: unknown } = {},
+  overrides: { readonly env?: Record<string, string | undefined>; readonly az?: Result<string, AzureCliFault>; readonly catalog?: unknown } = {},
 ): Promise<Run> => {
   const out: string[] = [];
   const errs: string[] = [];
@@ -275,12 +328,13 @@ const run = async (
     err: (line) => void errs.push(line),
     azureCliToken: async (tenant) => {
       azAsked.push(tenant);
-      return overrides.az ?? err("az is not signed in");
+      return overrides.az ?? err({ kind: "cli-failed", exitCode: 1, reason: "Please run 'az login' to setup account." });
     },
     directoryFor: (token) => {
       tokens.push(token);
       return entra;
     },
+    now: () => NOW,
     newScopeId: () => SCOPE_ID,
     settle: async () => {},
     settleAttempts: 2,
@@ -332,6 +386,25 @@ describe("runOnboardCommand", () => {
     expect(all.out.find((l) => l.includes("fugue-agent-dynamics"))).toContain("cannot be onboarded");
   });
 
+  test("--all checks an agent that no longer delegates for a delegation left behind; only --offboard --apply withdraws it", async () => {
+    const all = { "msgraph:mail.send": ["Mail.Send"], "msgraph:sites.read": ["Sites.Read.All"], "dynamics:read": ["user_impersonation"] } as const;
+    const before = onboardingEnv({ delegated: all });
+    const entra = freshTenant(unwrap(targetsOf(before)));
+    expect((await run(["--all", "--apply"], entra, { env: { ...before, GRAPH_ACCESS_TOKEN: ADMIN_TOKEN } })).code).toBe(0);
+    const after = { ...onboardingEnv({ delegated: { "msgraph:mail.send": ["Mail.Send"], "dynamics:read": ["user_impersonation"] } }), GRAPH_ACCESS_TOKEN: ADMIN_TOKEN };
+    const sitesLine = (r: Run) => r.out.find((l) => l.includes("agent fugue-agent-sites"));
+    const check = await run(["--all"], entra, { env: after });
+    expect(check.code).toBe(3);
+    expect(sitesLine(check)).toContain("offboarding): ");
+    expect(sitesLine(check)).toContain("(run with --offboard --apply)");
+    const apply = await run(["--all", "--apply"], entra, { env: after });
+    expect(apply.code).toBe(3);
+    expect(sitesLine(apply)).toContain("(run with --offboard --apply)");
+    expect(apply.out.find((l) => l.includes("agent fugue-agent-dynamics"))).toContain("applied");
+    expect((await run(["--all", "--offboard", "--apply"], entra, { env: after })).code).toBe(0);
+    expect((await run(["--all"], entra, { env: after })).code).toBe(0);
+  });
+
   test("one agent failing and another disagreeing exits 1: failure outranks disagreement", async () => {
     const entra = tenantFor(["fugue-agent-mail"]);
     entra.principals.delete(AGENTS["fugue-agent-dynamics"].blueprint);
@@ -363,15 +436,20 @@ describe("runOnboardCommand", () => {
     expect(fromAz.tokens).toEqual([ADMIN_TOKEN]);
     const noAz = await run(["--agent", "fugue-agent-mail"], inMemoryEntra(), { env: ENV });
     expect(noAz.code).toBe(2);
-    expect(noAz.err).toEqual(["fugue-onboard-agent: az is not signed in"]);
+    expect(noAz.err).toEqual([
+      `fugue-onboard-agent: the Azure CLI gave no Graph token (exit 1: Please run 'az login' to setup account.); sign in with 'az login --tenant ${TENANT}', or set GRAPH_ACCESS_TOKEN`,
+    ]);
   });
 
   test("a token for another tenant, for another resource, or unreadable is refused (2) without being shown", async () => {
-    const otherTenant = jwt({ tid: "11111111-1111-4111-8111-111111111111", aud: "https://graph.microsoft.com" });
-    const notGraph = jwt({ tid: TENANT, aud: "https://management.azure.com" });
+    const exp = NOW.getTime() / 1000 + 3600;
+    const otherTenant = jwt({ tid: "11111111-1111-4111-8111-111111111111", aud: "https://graph.microsoft.com", exp });
+    const notGraph = jwt({ tid: TENANT, aud: "https://management.azure.com", exp });
+    const expiring = jwt({ tid: TENANT, aud: "https://graph.microsoft.com", exp: NOW.getTime() / 1000 + 60 });
     for (const [token, says] of [
       [otherTenant, "issued by tenant 11111111-1111-4111-8111-111111111111"],
       [notGraph, "not Microsoft Graph"],
+      [expiring, "expires in 1 min"],
       ["not-a-jwt", "not a readable access token"],
     ] as const) {
       const r = await run(["--all"], inMemoryEntra(), { env: { ...ENV, GRAPH_ACCESS_TOKEN: token } });

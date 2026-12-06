@@ -22,10 +22,15 @@ import {
   permissionId,
   servicePrincipalId,
   targetOf,
+  TENANT,
 } from "../../domain/__tests__/onboarding-world.js";
+import { checkAdminToken } from "../../domain/onboard-agent-command.js";
+import type { EntraTenantId } from "../../domain/run-authority-contract.js";
 import { createGraphOnboardingDirectory, type AdminFetch } from "../graph-onboarding-directory.js";
 
-const TOKEN = "eyJ.admin-token-never-shown.sig";
+const NOW = new Date("2026-12-06T12:00:00Z");
+const RAW_TOKEN = `e30.${Buffer.from(JSON.stringify({ tid: TENANT, aud: "https://graph.microsoft.com", exp: NOW.getTime() / 1000 + 3600, note: "never-shown" })).toString("base64url")}.sig`;
+const TOKEN = unwrap(checkAdminToken(RAW_TOKEN, TENANT as EntraTenantId, NOW));
 const ORIGIN = "https://graph.test";
 const BETA = `${ORIGIN}/beta`;
 const V1 = `${ORIGIN}/v1.0`;
@@ -38,6 +43,7 @@ const fakeGraph = (routes: Readonly<Record<string, Answer | (() => never)>>) => 
   const sent: Sent[] = [];
   const fetch: AdminFetch = async (url, init) => {
     sent.push({ method: init.method, url, headers: init.headers, body: init.body === undefined ? undefined : JSON.parse(init.body) });
+    expect(init.redirect).toBe("error"); // a redirect must never carry the token off the Graph origin
     const route = routes[`${init.method} ${url}`];
     if (typeof route === "function") return route();
     const answer: Answer = route ?? { status: 404, body: { error: { code: "Request_ResourceNotFound", message: "not found" } } };
@@ -294,6 +300,7 @@ describe("apply: configure-audience reads the scopes, then writes only what the 
     ({
       kind: "configure-audience",
       application: applicationObjectId(APP_OBJ),
+      identifierUri: `api://${BLUEPRINT}`,
       scope: { id: permissionId(scope.id), value: "access_agent", adminOnly: true, enabled: scope.enabled },
       fixes,
     }) as const;

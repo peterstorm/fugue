@@ -17,8 +17,10 @@ import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import type { OnboardingChange } from "../agent-onboarding.js";
 import {
+  ADMIN_TOKEN_MARGIN_S,
   checkAdminToken,
   describeArgsRefusal,
+  describeAzureCliFault,
   describeAdminTokenRefusal,
   exitCodeOf,
   parseOnboardArgs,
@@ -76,25 +78,38 @@ describe("parseOnboardArgs", () => {
 
 const jwt = (claims: unknown): string => `e30.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.sig`;
 const tenant = TENANT as EntraTenantId;
+const NOW = new Date("2026-12-06T12:00:00Z");
+const IN_AN_HOUR = NOW.getTime() / 1000 + 3600;
 
 describe("checkAdminToken", () => {
-  test("a Graph token from the host's tenant passes, by URI (with or without the slash) or app id, tenant case blind", () => {
+  test("a Graph token from the host's tenant passes, by URI (with or without the slash) or app id, tenant case blind; it is the token, branded", () => {
     for (const aud of ["https://graph.microsoft.com", "https://graph.microsoft.com/", "00000003-0000-0000-c000-000000000000"]) {
-      expect(checkAdminToken(jwt({ tid: TENANT.toUpperCase(), aud }), tenant)).toEqual({ ok: true, value: undefined });
+      const token = jwt({ tid: TENANT.toUpperCase(), aud, exp: IN_AN_HOUR });
+      expect<unknown>(checkAdminToken(token, tenant, NOW)).toEqual({ ok: true, value: token });
     }
+  });
+
+  test("a token valid for less than the margin, or expired, is refused token-expiring", () => {
+    const at = (exp: number) => checkAdminToken(jwt({ tid: TENANT, aud: "https://graph.microsoft.com", exp }), tenant, NOW);
+    const t = NOW.getTime() / 1000;
+    expect(at(t + ADMIN_TOKEN_MARGIN_S).ok).toBe(true);
+    expect(at(t + ADMIN_TOKEN_MARGIN_S - 1)).toEqual({ ok: false, error: { kind: "token-expiring", secondsLeft: ADMIN_TOKEN_MARGIN_S - 1 } });
+    expect(describeAdminTokenRefusal({ kind: "token-expiring", secondsLeft: 300 })).toContain("expires in 5 min");
+    expect(describeAdminTokenRefusal({ kind: "token-expiring", secondsLeft: -5 })).toContain("has expired");
   });
 
   test("another tenant, another resource, or no readable claims is refused, and the refusal never carries the token", () => {
     const cases = [
-      [jwt({ tid: "11111111-1111-4111-8111-111111111111", aud: "https://graph.microsoft.com" }), "token-wrong-tenant"],
-      [jwt({ tid: TENANT, aud: "https://management.azure.com" }), "token-not-for-graph"],
+      [jwt({ tid: "11111111-1111-4111-8111-111111111111", aud: "https://graph.microsoft.com", exp: IN_AN_HOUR }), "token-wrong-tenant"],
+      [jwt({ tid: TENANT, aud: "https://management.azure.com", exp: IN_AN_HOUR }), "token-not-for-graph"],
+      [jwt({ tid: TENANT, aud: "https://graph.microsoft.com" }), "token-unreadable"],
       [jwt({ tid: TENANT }), "token-unreadable"],
       [jwt([TENANT]), "token-unreadable"],
       ["e30.!!!.sig", "token-unreadable"],
       ["opaque", "token-unreadable"],
     ] as const;
     for (const [token, kind] of cases) {
-      const checked = checkAdminToken(token, tenant);
+      const checked = checkAdminToken(token, tenant, NOW);
       expect(checked.ok === false && checked.error.kind).toBe(kind);
       const said = checked.ok ? "" : `${JSON.stringify(checked.error)} ${describeAdminTokenRefusal(checked.error)}`;
       expect(said.includes(token)).toBe(false);
@@ -108,9 +123,14 @@ const OUTCOMES: Readonly<Record<OnboardingOutcome["kind"], OnboardingOutcome>> =
   converged: { kind: "converged" },
   drifted: { kind: "drifted", plan: [change] },
   applied: { kind: "applied", applied: [change] },
-  unsettled: { kind: "unsettled", applied: [change], remaining: [change] },
-  faulted: { kind: "faulted", faults: [{ kind: "resource-principal-missing", resource: "dynamics" }], applied: [change] },
-  failed: { kind: "failed", fault: { kind: "refused", operation: "read the audience application", status: 403, code: "Denied", message: "no" }, applied: [change] },
+  unsettled: { kind: "unsettled", applied: [change], unanswered: [], remaining: [change] },
+  faulted: { kind: "faulted", faults: [{ kind: "resource-principal-missing", resource: "dynamics" }], applied: [change], unanswered: [] },
+  failed: {
+    kind: "failed",
+    fault: { kind: "refused", operation: "read the audience application", status: 403, code: "Denied", message: "no" },
+    applied: [change],
+    unanswered: [],
+  },
 };
 
 describe("the report and the exit code", () => {
@@ -126,12 +146,35 @@ describe("the report and the exit code", () => {
       "  applied before it stopped:",
       "  - inheritable on dynamics: withdraw",
     ]);
-    expect(reportLines(target, { kind: "faulted", faults: [{ kind: "resource-principal-missing", resource: "dynamics" }], applied: [] })).toHaveLength(2);
+    expect(reportLines(target, { kind: "faulted", faults: [{ kind: "resource-principal-missing", resource: "dynamics" }], applied: [], unanswered: [] })).toHaveLength(2);
     expect(reportLines(target, OUTCOMES.failed)).toEqual([
       `${head}: could not read the audience application: Graph answered 403 Denied: no`,
       "  applied before it stopped:",
       "  - inheritable on dynamics: withdraw",
     ]);
+  });
+
+  test("a change whose answer was lost is named apart from the confirmed ones", () => {
+    const fault = { kind: "unreachable", operation: "revoke consent on dynamics", why: "timeout" } as const;
+    expect(reportLines(target, { kind: "failed", fault, applied: [], unanswered: [change] }).slice(1)).toEqual([
+      "  sent, but Graph's answer was lost (it may have landed):",
+      "  - inheritable on dynamics: withdraw",
+    ]);
+  });
+
+  test("an offboarding target's plan is applied with --offboard --apply", () => {
+    const offboarding = targetOf(onboardingEnv({}), "fugue-agent-mail", "offboard");
+    expect(reportLines(offboarding, OUTCOMES.drifted)[0]).toContain("offboarding): 1 change to apply (run with --offboard --apply)");
+  });
+
+  test("an Azure CLI fault names the cause and the way to sign in, never stdout", () => {
+    for (const fault of [
+      { kind: "cli-failed", exitCode: 1, reason: "Please run 'az login'" },
+      { kind: "cli-timed-out", afterSeconds: 60 },
+      { kind: "cli-unrunnable", why: "ENOENT" },
+    ] as const) {
+      expect(describeAzureCliFault(fault, tenant)).toContain(`az login --tenant ${TENANT}`);
+    }
   });
 
   test("failure outranks disagreement, which outranks agreement, whatever the order", () => {

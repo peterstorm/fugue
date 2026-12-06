@@ -91,9 +91,13 @@ describe("onboardingTargetsOf: each agent's target, read from the host configura
     });
   });
 
-  test("--all takes every agent that delegates something and skips the others", () => {
+  test("--all takes every agent, each as the configuration reads it; --all --offboard only those that delegate nothing", () => {
     const env = onboardingEnv({ delegated: { "msgraph:mail.send": ["Mail.Send"] } });
-    expect<unknown>(unwrap(targetsOf(env)).map((t) => t.agent)).toEqual(["fugue-agent-mail"]);
+    expect<unknown>(unwrap(targetsOf(env)).map((t) => [t.agent, t.delegation.kind])).toEqual([
+      ["fugue-agent-mail", "delegate"],
+      ["fugue-agent-sites", "offboard"],
+      ["fugue-agent-dynamics", "offboard"],
+    ]);
     expect<unknown>(unwrap(targetsOf(env, { kind: "all" }, "offboard")).map((t) => t.agent)).toEqual(["fugue-agent-sites", "fugue-agent-dynamics"]);
   });
 
@@ -167,9 +171,20 @@ describe("onboardingTargetsOf: each agent's target, read from the host configura
     expect<unknown>(refused).toEqual({ ok: false, error: [{ kind: "still-delegates", agent: "fugue-agent-dynamics", capabilities: ["dynamics:read", "msgraph:sites.read"] }] });
   });
 
-  test("--all refuses only when the intent fits no agent", () => {
-    expect(targetsOf(onboardingEnv({}))).toEqual({ ok: false, error: [{ kind: "no-agent-selected", intent: "delegate" }] });
-    expect(targetsOf(delegatingEnv(), { kind: "all" }, "offboard")).toEqual({ ok: false, error: [{ kind: "no-agent-selected", intent: "offboard" }] });
+  test("--all --offboard with every agent still delegating is refused no-agent-selected; --all with none delegating checks them all", () => {
+    expect(targetsOf(delegatingEnv(), { kind: "all" }, "offboard")).toEqual({ ok: false, error: [{ kind: "no-agent-selected" }] });
+    expect(unwrap(targetsOf(onboardingEnv({}))).map((t) => t.delegation.kind)).toEqual(["offboard", "offboard", "offboard"]);
+  });
+
+  test("an agent assigned a capability the loaded catalog lacks is refused assignment-uncatalogued: its delegation could be stripped", () => {
+    const env = { ...delegatingEnv(), AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-mail": ["msgraph:mail.send", "crm:calendar.read"] }) };
+    const refused = targetsOf(env, { kind: "agents", agents: ["fugue-agent-mail"] });
+    expect<unknown>(refused).toEqual({
+      ok: false,
+      error: [{ kind: "assignment-uncatalogued", agent: "fugue-agent-mail", capabilities: ["crm:calendar.read"] }],
+    });
+    expect(!refused.ok && describeRefusal(refused.error[0])).toContain("runFugueOnboardAgent({ catalog })");
+    expect(targetsOf(env).ok).toBe(false);
   });
 });
 
@@ -178,22 +193,20 @@ describe("onboardingTargetsOf: each agent's target, read from the host configura
 describe("consentsOf: the exact delegated permissions per resource", () => {
   test("Graph carries offline_access beside every Graph capability's permissions, sorted, each once", () => {
     const env = onboardingEnv({ delegated: { "msgraph:sites.read": ["Sites.Selected", "Sites.Read.All"], "dynamics:read": ["user_impersonation"] } });
-    expect(consentsOf(targetOf(env, "fugue-agent-dynamics"))).toEqual(
-      new Map([
-        ["graph", ["Sites.Read.All", "Sites.Selected", "offline_access"]],
-        ["dynamics", ["user_impersonation"]],
-      ]),
-    );
+    expect(consentsOf(targetOf(env, "fugue-agent-dynamics"))).toEqual({
+      graph: ["Sites.Read.All", "Sites.Selected", "offline_access"],
+      dynamics: ["user_impersonation"],
+    });
   });
 
   test("a Dataverse-only agent still holds Graph offline_access, which on-behalf-of needs", () => {
     const env = onboardingEnv({ delegated: { "dynamics:read": ["user_impersonation"] } });
-    expect(consentsOf(targetOf(env, "fugue-agent-dynamics")).get("graph")).toEqual(["offline_access"]);
+    expect(consentsOf(targetOf(env, "fugue-agent-dynamics")).graph).toEqual(["offline_access"]);
   });
 
   test("an offboarding target holds nothing anywhere", () => {
     const target = targetOf(onboardingEnv({}), "fugue-agent-mail", "offboard");
-    expect(consentsOf(target)).toEqual(new Map([["graph", []], ["dynamics", []]]));
+    expect(consentsOf(target)).toEqual({ graph: [], dynamics: [] });
   });
 });
 

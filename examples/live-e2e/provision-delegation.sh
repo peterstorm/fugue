@@ -69,9 +69,14 @@ CLIENT=$(rest get "$G/applications?\$filter=displayName eq '$CLIENT_NAME'" | jq 
 CLIENT_APP_ID=$(jq -r .appId <<<"$CLIENT"); CLIENT_OBJ=$(jq -r .id <<<"$CLIENT")
 [ -n "$(sp_of "$CLIENT_APP_ID")" ] || retry rest post "$V1/servicePrincipals" --body "$(jq -nc --arg a "$CLIENT_APP_ID" '{appId:$a}')" >/dev/null
 CLIENT_SP=$(sp_of "$CLIENT_APP_ID" | jq -r .id); GRAPH_SP=$(sp_of "$GRAPH_APP_ID" | jq -r .id)
-OFFLINE=$(rest get "$V1/oauth2PermissionGrants?\$filter=clientId eq '$CLIENT_SP' and resourceId eq '$GRAPH_SP'" | jq -r '.value[0].id // empty')
-[ -n "$OFFLINE" ] || retry rest post "$V1/oauth2PermissionGrants" --body "$(jq -nc --arg c "$CLIENT_SP" --arg r "$GRAPH_SP" \
-  '{clientId:$c, consentType:"AllPrincipals", resourceId:$r, scope:"offline_access"}')" >/dev/null
+# The tenant-wide grant must hold offline_access, or sign-in keeps no refresh token: added to one that lacks it.
+GRANT=$(rest get "$V1/oauth2PermissionGrants?\$filter=clientId eq '$CLIENT_SP' and resourceId eq '$GRAPH_SP' and consentType eq 'AllPrincipals'" | jq -c '.value[0] // empty')
+if [ -z "$GRANT" ]; then
+  retry rest post "$V1/oauth2PermissionGrants" --body "$(jq -nc --arg c "$CLIENT_SP" --arg r "$GRAPH_SP" \
+    '{clientId:$c, consentType:"AllPrincipals", resourceId:$r, scope:"offline_access"}')" >/dev/null
+elif ! jq -e '.scope | split(" ") | index("offline_access")' <<<"$GRANT" >/dev/null; then
+  rest patch "$V1/oauth2PermissionGrants/$(jq -r .id <<<"$GRANT")" --body "$(jq -c '{scope: ((.scope | split(" ") | map(select(. != ""))) + ["offline_access"] | join(" "))}' <<<"$GRANT")" >/dev/null
+fi
 echo "client $CLIENT_NAME ($CLIENT_APP_ID), admin-consented for offline_access"
 
 # 2. The agent's delegation: the capability it is assigned that has a delegable

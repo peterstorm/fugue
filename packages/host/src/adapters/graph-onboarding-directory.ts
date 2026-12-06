@@ -15,9 +15,10 @@
  * empty, writing it back would drop what it holds), an error status
  * `refused` (with Graph's error code and message), and a transport fault, a
  * timeout or a body cut short `unreachable`. Paged reads follow
- * `@odata.nextLink` only within the Graph origin, so the token is never sent
- * elsewhere. The bearer token is sent in the Authorization header only; no
- * fault or line carries it.
+ * `@odata.nextLink` only within the Graph origin, and no redirect is followed
+ * (one is a transport fault), so the token is never sent elsewhere. The
+ * bearer token is sent in the Authorization header only; no fault or line
+ * carries it.
  *
  * Writing the audience's managed scope reads the application's scopes first
  * and writes them back with that one scope set and every other property of
@@ -28,7 +29,6 @@ import { err, ok, type Result } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import { z } from "zod";
 import {
-  audienceUriOf,
   ENTRA_RESOURCE_APPS,
   MANAGED_RESOURCES,
   parseConsentId,
@@ -47,6 +47,7 @@ import {
   parseEntraPermissionId,
   parseEntraServicePrincipalId,
 } from "../domain/entra-guid.js";
+import type { GraphAdminToken } from "../domain/onboard-agent-command.js";
 import type { DirectoryFault, EntraOnboardingDirectory } from "../domain/port/entra-onboarding-directory.js";
 import type { CapabilityResource, EntraApplicationObjectId, EntraServicePrincipalId } from "../domain/run-authority-contract.js";
 
@@ -58,12 +59,14 @@ export type AdminFetch = (
     readonly headers: Record<string, string>;
     readonly body?: string;
     readonly signal?: AbortSignal;
+    /** Always "error": a redirect must not carry the bearer token anywhere. */
+    readonly redirect: "error";
   },
 ) => Promise<{ readonly status: number; readonly text: () => Promise<string> }>;
 
 export type GraphOnboardingDeps = {
-  /** An Entra administrator's Graph access token. */
-  readonly token: string;
+  /** An Entra administrator's Graph access token, checked for the host's tenant. */
+  readonly token: GraphAdminToken;
   readonly fetch?: AdminFetch;
   /** Each call's deadline, the body included. */
   readonly timeoutMs?: number;
@@ -179,6 +182,7 @@ const graphOf = (deps: GraphOnboardingDeps): Graph => {
         headers,
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+        redirect: "error",
       });
       answer = { status: res.status, text: await res.text() };
     } catch (e) {
@@ -371,7 +375,7 @@ const configureAudience = async (
   const held = await readRequired(graph, operation, `${applicationUrl(graph, change.application)}?$select=identifierUris,api`, AudienceScopesWire);
   if (!held.ok) return held;
   const fixes = new Set(change.fixes);
-  const uri = audienceUriOf(target.audience);
+  const uri = change.identifierUri;
   const scopes = held.value.api.oauth2PermissionScopes;
   const scopeFixed = fixes.has("scope-created") || fixes.has("scope-admin-only") || fixes.has("scope-enabled") || fixes.has("scope-disabled");
   const written = scopes.some((scope) => scope.id === change.scope.id)

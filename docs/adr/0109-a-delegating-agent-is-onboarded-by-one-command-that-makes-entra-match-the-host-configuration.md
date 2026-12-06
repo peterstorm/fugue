@@ -51,17 +51,19 @@ Permissions option 3, onboarding option 3.
   - the directory, through `planEntraDirectory`;
   - the delegated audience, through `delegatedAudienceFor`;
   - the delegated capabilities and their permissions, through the catalog with `CAPABILITY_AUTHORITY` applied.
-- **How it plans.** `planOnboarding` (`packages/host/src/domain/agent-onboarding.ts`, pure) compares the target with what Entra holds. It returns the changes that make the two agree, in the order they must be applied, or every fault: a missing application or principal, or a permission the resource does not publish.
+- **How it plans.** `planOnboarding` (`packages/host/src/domain/agent-onboarding.ts`, pure) compares the target with what Entra holds. It returns the changes that make the two agree, in the order they must be applied, or the faults that stop it: a missing audience application first (no other fault is reported without it), then a missing principal and every permission a resource does not publish.
 - **Check and apply.** Without `--apply`, the command reports the plan and changes nothing. It exits 3 when Entra disagrees, so it can run as a deployment check. With `--apply`, it writes the plan in order, then reads Entra and plans again, never retrying a write blind. Each round waits first, then reads and replans, until the plan is empty, for a bounded number of rounds. Another round follows when:
   - a write's answer was lost;
   - Graph throttled or failed (429, 5xx);
   - Entra refused a reference to an object it is still replicating (400, 404, 409, 412).
 
-  Any other refusal, such as a 403, stops that agent at once, naming what was already written; under `--all` the other agents still run. A change that landed is not written again, because every round's plan is made against a fresh read. The cost of treating a 400 as lag is that a 400 that is not lag fails only once the rounds run out.
+  Any other refusal, such as a 403, stops that agent at once, naming what was already written; under `--all` the other agents still run. Every round's plan is made against a fresh read, so a change that landed is written again only while a read still lags it; it then sets what Entra already holds, or is refused as lag and reconciled. A write whose answer was lost is reported apart, as possibly landed, until a read shows Entra agreeing. The cost of treating a 400 as lag is that a 400 that is not lag fails only once the rounds run out.
 - **Repeatable.** A directory that agrees plans nothing, so running the command again changes nothing.
 - **Exact consent.** On Graph and Dataverse, consent and inheritance are made exact: a permission the configuration does not name is removed, and a consent one user gave for themselves is revoked. Other resources, and app roles (app mode's), are left as they are.
 - **Offboarding.** `--offboard` withdraws a delegation the configuration no longer names: pre-authorizations, consent and inheritance are removed, and the scope is disabled. It refuses an agent the configuration still delegates for.
-- **Credentials.** It acts with an Entra administrator's Graph token: `GRAPH_ACCESS_TOKEN`, or the Azure CLI's. It refuses a token issued for another tenant than `ENTRA_TENANT_ID`, and never prints it.
+- **Every agent.** `--all` plans every agent of the directory, each by what the configuration says of it. An agent that delegates nothing is planned as offboarding and only checked, so a delegation left behind is reported (exit 3) but withdrawn only by `--offboard --apply`: a mistyped `CAPABILITY_AUTHORITY` must not offboard every agent at once.
+- **The catalog.** The command reads the targets through the same catalog the host boots with. The binary loads the code catalog; an embedder with its own calls `runFugueOnboardAgent({ catalog })`. An agent assigned a capability the loaded catalog lacks is refused, because onboarding for a different catalog would strip what that capability delegates.
+- **Credentials.** It acts with an Entra administrator's Graph token: `GRAPH_ACCESS_TOKEN`, or the Azure CLI's. It refuses a token issued for another tenant than `ENTRA_TENANT_ID`, or one expiring within 10 minutes, and never prints it. The Graph adapter accepts only a token that check produced, follows no redirect, and follows a next page only on the Graph origin.
 
 ## Consequences
 

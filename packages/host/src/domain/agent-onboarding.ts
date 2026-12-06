@@ -30,7 +30,9 @@
  *
  * An offboarding target (an agent the configuration no longer delegates for)
  * names none of these: no client pre-authorized, the scope disabled, no
- * consent, no required delegated access and nothing inheritable.
+ * consent, no required delegated access and nothing inheritable. Selecting
+ * every agent (`all`) plans each one by what the configuration says of it, so
+ * a delegation left behind on an agent that no longer delegates is found too.
  *
  * The managed resources are Graph and Dataverse, the two the host brokers.
  * On those, consent and inheritance are made exact: a permission the
@@ -43,7 +45,7 @@ import { err, ok, type Result } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import { parseAgentClientId, type AgentClientId } from "./auth.js";
 import { delegatedAudienceFor, planEntraDirectory } from "./authority-legs.js";
-import { delegableOf, grantOf, resourceOf, type CapabilityName } from "./capability-catalog.js";
+import { delegableOf, grantOf, resourceOf, uncataloguedAssignmentsOf, type CapabilityName } from "./capability-catalog.js";
 import type { OnboardingConfig } from "./config.js";
 import type {
   Brand,
@@ -69,8 +71,11 @@ export const ENTRA_RESOURCE_APPS: { readonly [R in CapabilityResource]: EntraCli
   dynamics: "00000007-0000-0000-c000-000000000000" as EntraClientId,
 });
 
-/** The resources onboarding manages, in the order it plans them. */
-export const MANAGED_RESOURCES: readonly CapabilityResource[] = ["graph", "dynamics"];
+// Object.keys widens to string; the keys of this frozen literal are exactly CapabilityResource.
+const resourcesOf = (apps: typeof ENTRA_RESOURCE_APPS): readonly CapabilityResource[] => Object.keys(apps) as CapabilityResource[];
+
+/** The resources onboarding manages, in the order it plans them: every CapabilityResource, as ENTRA_RESOURCE_APPS names one per resource. */
+export const MANAGED_RESOURCES: readonly CapabilityResource[] = resourcesOf(ENTRA_RESOURCE_APPS);
 
 /** On-behalf-of asks for a refresh credential (D8 a); Graph publishes the permission that allows it. */
 const OFFLINE_ACCESS = "offline_access";
@@ -107,7 +112,7 @@ export type OnboardingTarget = {
     | { readonly kind: "offboard" };
 };
 
-/** Which agents to onboard: the ones named, or every agent of the directory the intent applies to. */
+/** Which agents to onboard: the ones named, or every agent of the directory. */
 export type OnboardingSelection =
   | { readonly kind: "agents"; readonly agents: NonEmptyArray<string> }
   | { readonly kind: "all" };
@@ -121,21 +126,33 @@ export type OnboardingRefusal =
   | { readonly kind: "identity-config-invalid"; readonly faults: NonEmptyArray<IdentityConfigFault> }
   | { readonly kind: "delegation-keys-missing"; readonly missing: NonEmptyArray<"DELEGATED_SCOPE" | "DELEGATED_CLIENT_APPS"> }
   | { readonly kind: "agent-unmapped"; readonly agent: string }
+  /** The agent is assigned capabilities the loaded catalog lacks: onboarding for another catalog than the host boots with would strip them. */
+  | { readonly kind: "assignment-uncatalogued"; readonly agent: AgentClientId; readonly capabilities: NonEmptyArray<CapabilityName> }
   | { readonly kind: "delegates-nothing"; readonly agent: AgentClientId; readonly suggestions: readonly DelegationSuggestion[] }
   | { readonly kind: "still-delegates"; readonly agent: AgentClientId; readonly capabilities: NonEmptyArray<CapabilityName> }
-  | { readonly kind: "no-agent-selected"; readonly intent: OnboardingIntent };
+  | { readonly kind: "no-agent-selected" };
 
 const nonEmpty = <T>(xs: readonly T[]): NonEmptyArray<T> | undefined => {
   const [first, ...rest] = xs;
   return first === undefined ? undefined : [first, ...rest];
 };
 
+/** `f` over every element: every value, or every error. */
+const traverse = <A, B, E>([first, ...rest]: NonEmptyArray<A>, f: (a: A) => Result<B, E>): Result<NonEmptyArray<B>, NonEmptyArray<E>> => {
+  const head = f(first);
+  const tail = rest.map(f);
+  const tailErrors = tail.flatMap((r) => (r.ok ? [] : [r.error]));
+  if (!head.ok) return err([head.error, ...tailErrors]);
+  const [error, ...errors] = tailErrors;
+  return error === undefined ? ok([head.value, ...tail.flatMap((r) => (r.ok ? [r.value] : []))]) : err([error, ...errors]);
+};
+
 /**
  * The capabilities `agent` is assigned (AGENT_CLIENT_SCOPES) that the catalog
- * marks delegated, in assignment order. An assigned name the catalog lacks
- * grants nothing (the boot warns it) and is skipped.
+ * marks delegated, in assignment order. Called once configuredAgentOf found
+ * every assigned name in the catalog.
  */
-export const delegatedCapabilitiesOf = (
+const delegatedCapabilitiesOf = (
   config: Pick<OnboardingConfig, "AGENT_CLIENT_SCOPES">,
   catalog: CapabilityCatalog,
   agent: AgentClientId,
@@ -158,13 +175,10 @@ const suggestionsOf = (config: Pick<OnboardingConfig, "AGENT_CLIENT_SCOPES">, ag
 const directoryOf = (config: OnboardingConfig): Result<EntraDirectory, OnboardingRefusal> => {
   const tenant = config.ENTRA_TENANT_ID;
   const identities = config.ENTRA_AGENT_IDENTITIES;
-  if (tenant === undefined || identities === undefined) {
-    const missing = nonEmpty([
-      ...(tenant === undefined ? (["ENTRA_TENANT_ID"] as const) : []),
-      ...(identities === undefined ? (["ENTRA_AGENT_IDENTITIES"] as const) : []),
-    ]);
-    return err({ kind: "entra-unconfigured", missing: missing ?? ["ENTRA_TENANT_ID"] });
+  if (tenant === undefined) {
+    return err({ kind: "entra-unconfigured", missing: identities === undefined ? ["ENTRA_TENANT_ID", "ENTRA_AGENT_IDENTITIES"] : ["ENTRA_TENANT_ID"] });
   }
+  if (identities === undefined) return err({ kind: "entra-unconfigured", missing: ["ENTRA_AGENT_IDENTITIES"] });
   const directory = planEntraDirectory(config, tenant, identities);
   return directory.ok ? directory : err({ kind: "identity-config-invalid", faults: directory.error });
 };
@@ -178,12 +192,11 @@ type DelegationKeys =
 const delegationKeysOf = (config: OnboardingConfig, intent: OnboardingIntent): Result<DelegationKeys, OnboardingRefusal> => {
   const scope = config.DELEGATED_SCOPE;
   const clients = config.DELEGATED_CLIENT_APPS;
-  if (scope !== undefined && intent === "offboard") return ok({ intent, scope });
-  if (scope !== undefined && clients !== undefined) return ok({ intent: "delegate", scope, clients });
-  const scopeMissing = scope === undefined ? (["DELEGATED_SCOPE"] as const) : [];
-  const clientsMissing = clients === undefined && intent === "delegate" ? (["DELEGATED_CLIENT_APPS"] as const) : [];
-  const [first, ...rest] = [...scopeMissing, ...clientsMissing];
-  return err({ kind: "delegation-keys-missing", missing: [first ?? "DELEGATED_SCOPE", ...rest] });
+  if (scope === undefined) {
+    return err({ kind: "delegation-keys-missing", missing: clients === undefined && intent === "delegate" ? ["DELEGATED_SCOPE", "DELEGATED_CLIENT_APPS"] : ["DELEGATED_SCOPE"] });
+  }
+  if (intent === "offboard") return ok({ intent, scope });
+  return clients === undefined ? err({ kind: "delegation-keys-missing", missing: ["DELEGATED_CLIENT_APPS"] }) : ok({ intent, scope, clients });
 };
 
 /** The agents the selection names, each a directory agent, or one refusal per agent the directory lacks. */
@@ -197,33 +210,59 @@ const selectedAgentsOf = (directory: EntraDirectory, selection: OnboardingSelect
   return refused === undefined ? ok([...new Set(parsed.flatMap((agent) => (agent.ok ? [agent.value] : [])))]) : err(refused);
 };
 
-/** One agent's target under the intent, or why the intent does not fit it. */
-const targetOf = (
+/** One agent as the configuration reads it: its target's fixed part, and the capabilities delegated for it, if any. */
+type ConfiguredAgent = {
+  readonly base: Omit<OnboardingTarget, "delegation">;
+  readonly delegated: NonEmptyArray<DelegatedCapability> | undefined;
+};
+
+/** One agent as the configuration reads it, or why it cannot be onboarded at all. */
+const configuredAgentOf = (
   config: OnboardingConfig,
   catalog: CapabilityCatalog,
   directory: EntraDirectory,
-  keys: DelegationKeys,
+  scope: DelegatedScope,
   agent: AgentClientId,
-): Result<OnboardingTarget, OnboardingRefusal> => {
+): Result<ConfiguredAgent, OnboardingRefusal> => {
   const audience = delegatedAudienceFor(directory, agent);
   if (!audience.ok) return err({ kind: "agent-unmapped", agent });
-  const base = { agent, tenant: directory.tenant, model: directory.model, audience: audience.value, scope: keys.scope };
-  const delegated = nonEmpty(delegatedCapabilitiesOf(config, catalog, agent));
-  if (keys.intent === "offboard") {
-    return delegated === undefined
-      ? ok({ ...base, delegation: { kind: "offboard" } })
-      : err({ kind: "still-delegates", agent, capabilities: [delegated[0].capability, ...delegated.slice(1).map((d) => d.capability)] });
+  const uncatalogued = nonEmpty(uncataloguedAssignmentsOf({ [agent]: config.AGENT_CLIENT_SCOPES[agent] ?? [] }, catalog).map((a) => a.scope));
+  if (uncatalogued !== undefined) return err({ kind: "assignment-uncatalogued", agent, capabilities: uncatalogued });
+  return ok({
+    base: { agent, tenant: directory.tenant, model: directory.model, audience: audience.value, scope },
+    delegated: nonEmpty(delegatedCapabilitiesOf(config, catalog, agent)),
+  });
+};
+
+/**
+ * One agent's target for the selection and the intent, `undefined` when
+ * `all` skips it, or why it does not fit. A named agent must fit the intent:
+ * delegate something to delegate, nothing to offboard. `all` delegating takes
+ * every agent, each by what the configuration says of it; `all` offboarding
+ * takes every agent that delegates nothing.
+ */
+const targetOf = (
+  { base, delegated }: ConfiguredAgent,
+  keys: DelegationKeys,
+  selection: OnboardingSelection["kind"],
+): Result<OnboardingTarget | undefined, OnboardingRefusal> => {
+  const offboarding: OnboardingTarget = { ...base, delegation: { kind: "offboard" } };
+  if (keys.intent === "delegate") {
+    if (delegated !== undefined) return ok({ ...base, delegation: { kind: "delegate", clients: keys.clients, capabilities: delegated } });
+    return selection === "all" ? ok(offboarding) : err({ kind: "delegates-nothing", agent: base.agent, suggestions: [] });
   }
-  return delegated === undefined
-    ? err({ kind: "delegates-nothing", agent, suggestions: suggestionsOf(config, agent) })
-    : ok({ ...base, delegation: { kind: "delegate", clients: keys.clients, capabilities: delegated } });
+  if (delegated === undefined) return ok(offboarding);
+  return selection === "all"
+    ? ok(undefined)
+    : err({ kind: "still-delegates", agent: base.agent, capabilities: [delegated[0].capability, ...delegated.slice(1).map((d) => d.capability)] });
 };
 
 /**
  * The target of every selected agent, or every refusal. Named agents must each
- * be in the directory and fit the intent: delegating something to delegate,
- * nothing to offboard. `all` takes every directory agent the intent fits and
- * skips the rest; it is refused only when that leaves none.
+ * be in the directory and fit the intent. `all` delegating plans every agent
+ * of the directory, an agent that delegates nothing as offboarding (so the
+ * command can report a delegation left behind); `all` offboarding plans the
+ * agents that delegate nothing. Refused when the selection leaves no agent.
  */
 export const onboardingTargetsOf = (
   config: OnboardingConfig,
@@ -237,11 +276,16 @@ export const onboardingTargetsOf = (
   if (!keys.ok) return err([keys.error]);
   const agents = selectedAgentsOf(directory.value, selection);
   if (!agents.ok) return agents;
-  const targets = agents.value.map((agent) => targetOf(config, catalog, directory.value, keys.value, agent));
-  const refused = selection.kind === "agents" ? nonEmpty(targets.flatMap((target) => (target.ok ? [] : [target.error]))) : undefined;
+  const targets = agents.value.map((agent) => {
+    const configured = configuredAgentOf(config, catalog, directory.value, keys.value.scope, agent);
+    if (!configured.ok) return configured;
+    const target = targetOf(configured.value, keys.value, selection.kind);
+    return target.ok || target.error.kind !== "delegates-nothing" ? target : err({ ...target.error, suggestions: suggestionsOf(config, agent) });
+  });
+  const refused = nonEmpty(targets.flatMap((target) => (target.ok ? [] : [target.error])));
   if (refused !== undefined) return err(refused);
-  const chosen = nonEmpty(targets.flatMap((target) => (target.ok ? [target.value] : [])));
-  return chosen === undefined ? err([{ kind: "no-agent-selected", intent }]) : ok(chosen);
+  const chosen = nonEmpty(targets.flatMap((target) => (target.ok && target.value !== undefined ? [target.value] : [])));
+  return chosen === undefined ? err([{ kind: "no-agent-selected" }]) : ok(chosen);
 };
 
 /**
@@ -249,12 +293,14 @@ export const onboardingTargetsOf = (
  * managed resource, sorted and without repeats: Graph's always carry
  * offline_access when it delegates anything; an offboarding target holds none.
  */
-export const consentsOf = (target: OnboardingTarget): ReadonlyMap<CapabilityResource, readonly string[]> => {
+export const consentsOf = (target: OnboardingTarget): Readonly<Record<CapabilityResource, readonly string[]>> => {
   const capabilities = target.delegation.kind === "delegate" ? target.delegation.capabilities : [];
   const on = (resource: CapabilityResource): readonly string[] =>
     capabilities.filter((c) => c.resource === resource).flatMap((c) => c.permissions);
-  const graph = capabilities.length === 0 ? [] : [OFFLINE_ACCESS, ...on("graph")];
-  return new Map(MANAGED_RESOURCES.map((resource) => [resource, sortedUnique(resource === "graph" ? graph : on(resource))] as const));
+  return {
+    graph: sortedUnique(capabilities.length === 0 ? [] : [OFFLINE_ACCESS, ...on("graph")]),
+    dynamics: sortedUnique(on("dynamics")),
+  };
 };
 
 // ── What Entra holds ─────────────────────────────────────────────────────────
@@ -333,11 +379,17 @@ export type ObservedDirectory = {
  */
 export type AudienceFix = "identifier-uri" | "token-version" | "scope-created" | "scope-admin-only" | "scope-enabled" | "scope-disabled";
 
-/** One change to Entra, carrying everything its write needs and what it changes, for the operator. */
+/**
+ * One change to Entra: what its write sets and what it changes, for the
+ * operator. The adapter adds only what is Graph's own: a new scope's consent
+ * texts, and every property and other scope it reads back to write whole.
+ */
 export type OnboardingChange =
   | {
       readonly kind: "configure-audience";
       readonly application: EntraApplicationObjectId;
+      /** The identifier URI the audience exposes its scope under; written when `fixes` names it. */
+      readonly identifierUri: string;
       /** The managed scope as it must be held, always admin consent only; every other scope is kept as Entra holds it. */
       readonly scope: ExposedScope;
       readonly fixes: NonEmptyArray<AudienceFix>;
@@ -413,26 +465,30 @@ export const audienceUriOf = (audience: EntraClientId): string => `api://${audie
 /** Whether the application holds `uri`, compared as Entra does: without regard to letter case. */
 const holdsUri = (app: ObservedApplication, uri: string): boolean => app.identifierUris.some((held) => held.toLowerCase() === uri.toLowerCase());
 
-/** The configure-audience change, if the application's identifier URI, token version or managed scope differs from the target. */
-const audienceChangeOf = (target: OnboardingTarget, app: ObservedApplication, scopeId: EntraPermissionId | undefined): OnboardingChange | undefined => {
-  const delegating = target.delegation.kind === "delegate";
-  const existing = app.scopes.find((scope) => scope.value === target.scope);
-  const fixes: AudienceFix[] = [];
-  if (delegating && !holdsUri(app, audienceUriOf(target.audience))) fixes.push("identifier-uri");
-  if (delegating && app.accessTokenVersion !== 2) fixes.push("token-version");
-  if (delegating && existing === undefined) fixes.push("scope-created");
-  if (delegating && existing !== undefined && !existing.adminOnly) fixes.push("scope-admin-only");
-  if (delegating && existing !== undefined && !existing.enabled) fixes.push("scope-enabled");
-  if (!delegating && existing?.enabled === true) fixes.push("scope-disabled");
+/** The configure-audience change `fixes` asks for, if any: the managed scope set to `scope`. */
+const audienceChange = (app: ObservedApplication, target: OnboardingTarget, scope: ExposedScope, fixes: readonly AudienceFix[]): OnboardingChange | undefined => {
   const [first, ...rest] = fixes;
-  if (first === undefined || scopeId === undefined) return undefined;
-  return {
-    kind: "configure-audience",
-    application: app.objectId,
-    scope: { id: scopeId, value: target.scope, adminOnly: true, enabled: delegating },
-    fixes: [first, ...rest],
-  };
+  return first === undefined
+    ? undefined
+    : { kind: "configure-audience", application: app.objectId, identifierUri: audienceUriOf(target.audience), scope, fixes: [first, ...rest] };
 };
+
+/** Delegating: the change, if the identifier URI, the token version or the scope `scopeId` names (held, or to create) differs from the target. */
+const delegatingAudienceChangeOf = (target: OnboardingTarget, app: ObservedApplication, scopeId: EntraPermissionId): OnboardingChange | undefined => {
+  const held = app.scopes.find((scope) => scope.id === scopeId);
+  const fixes: readonly AudienceFix[] = [
+    ...(holdsUri(app, audienceUriOf(target.audience)) ? [] : (["identifier-uri"] as const)),
+    ...(app.accessTokenVersion === 2 ? [] : (["token-version"] as const)),
+    ...(held === undefined ? (["scope-created"] as const) : []),
+    ...(held !== undefined && !held.adminOnly ? (["scope-admin-only"] as const) : []),
+    ...(held !== undefined && !held.enabled ? (["scope-enabled"] as const) : []),
+  ];
+  return audienceChange(app, target, { id: scopeId, value: target.scope, adminOnly: true, enabled: true }, fixes);
+};
+
+/** Offboarding: the change disabling the held scope, if it is enabled. A scope never exposed needs nothing. */
+const offboardingAudienceChangeOf = (target: OnboardingTarget, app: ObservedApplication, held: ExposedScope | undefined): OnboardingChange | undefined =>
+  held?.enabled === true ? audienceChange(app, target, { ...held, adminOnly: true, enabled: false }, ["scope-disabled"]) : undefined;
 
 /** The pre-authorizations that hold exactly the target's clients for `scopeId`, every other scope's left as they were. */
 const preAuthorizeChangeOf = (target: OnboardingTarget, app: ObservedApplication, scopeId: EntraPermissionId): OnboardingChange | undefined => {
@@ -456,41 +512,58 @@ const preAuthorizeChangeOf = (target: OnboardingTarget, app: ObservedApplication
 };
 
 /**
- * Each managed resource's desired delegated permission ids, or every resource
- * fault: a resource with permissions to consent and no service principal, or
- * one not publishing a permission. The one check of either.
+ * What one managed resource's tenant-wide consent must hold: nothing, or
+ * exactly these permissions, each published by the resource's principal.
  */
-const desiredIdsOf = (
-  consents: ReadonlyMap<CapabilityResource, readonly string[]>,
+type DesiredConsent =
+  | { readonly kind: "none" }
+  | {
+      readonly kind: "exactly";
+      readonly scopes: NonEmptyArray<string>;
+      readonly ids: NonEmptyArray<EntraPermissionId>;
+      readonly resourcePrincipal: EntraServicePrincipalId;
+    };
+
+/**
+ * Each managed resource's desired consent, or every resource fault: a
+ * resource with permissions to consent and no service principal, or one not
+ * publishing a permission. The one check of either.
+ */
+const desiredConsentsOf = (
+  consents: Readonly<Record<CapabilityResource, readonly string[]>>,
   observed: ObservedDirectory,
-): Result<ReadonlyMap<CapabilityResource, readonly EntraPermissionId[]>, NonEmptyArray<OnboardingFault>> => {
-  const faults: OnboardingFault[] = [];
-  const ids = new Map<CapabilityResource, readonly EntraPermissionId[]>();
-  for (const resource of MANAGED_RESOURCES) {
-    const wanted = consents.get(resource) ?? [];
+): Result<ReadonlyMap<CapabilityResource, DesiredConsent>, NonEmptyArray<OnboardingFault>> => {
+  const resolved = MANAGED_RESOURCES.map((resource): Result<readonly [CapabilityResource, DesiredConsent], NonEmptyArray<OnboardingFault>> => {
+    const scopes = nonEmpty(consents[resource]);
+    if (scopes === undefined) return ok([resource, { kind: "none" }]);
     const published = observed.resources.get(resource);
-    if (wanted.length > 0 && published === undefined) faults.push({ kind: "resource-principal-missing", resource });
-    const unpublished = nonEmpty(published === undefined ? [] : wanted.filter((permission) => !published.published.has(permission)));
-    if (unpublished !== undefined) faults.push({ kind: "permission-unpublished", resource, permissions: unpublished });
-    ids.set(resource, wanted.flatMap((permission) => {
-      const id = published?.published.get(permission);
-      return id === undefined ? [] : [id];
-    }));
-  }
-  const refused = nonEmpty(faults);
-  return refused === undefined ? ok(ids) : err(refused);
+    if (published === undefined) return err([{ kind: "resource-principal-missing", resource }]);
+    const ids = traverse(scopes, (permission) => {
+      const id = published.published.get(permission);
+      return id === undefined ? err(permission) : ok(id);
+    });
+    return ids.ok
+      ? ok([resource, { kind: "exactly", scopes, ids: ids.value, resourcePrincipal: published.principalId }])
+      : err([{ kind: "permission-unpublished", resource, permissions: ids.error }]);
+  });
+  const faults = nonEmpty(resolved.flatMap((r) => (r.ok ? [] : r.error)));
+  return faults === undefined ? ok(new Map(resolved.flatMap((r) => (r.ok ? [r.value] : [])))) : err(faults);
 };
 
+const idsOf = (desired: DesiredConsent | undefined): readonly EntraPermissionId[] => (desired?.kind === "exactly" ? desired.ids : []);
+
+const scopesOf = (desired: DesiredConsent | undefined): readonly string[] => (desired?.kind === "exactly" ? desired.scopes : []);
+
 /** The application's required access with each managed resource's Scope entries exactly `ids`, its Role entries and every other resource kept. */
-const requiredAccessChangeOf = (app: ObservedApplication, ids: ReadonlyMap<CapabilityResource, readonly EntraPermissionId[]>): OnboardingChange | undefined => {
+const requiredAccessChangeOf = (app: ObservedApplication, desired: ReadonlyMap<CapabilityResource, DesiredConsent>): OnboardingChange | undefined => {
   const entriesOf = (resourceAppId: EntraClientId) => app.requiredAccess.filter((entry) => entry.resourceAppId === resourceAppId).flatMap((entry) => entry.resourceAccess);
   const desiredOf = (resource: CapabilityResource): RequiredAccess["resourceAccess"] => [
     ...entriesOf(ENTRA_RESOURCE_APPS[resource]).filter((access) => access.type === "Role"),
-    ...(ids.get(resource) ?? []).map((id) => ({ id, type: "Scope" as const })),
+    ...idsOf(desired.get(resource)).map((id) => ({ id, type: "Scope" as const })),
   ];
   const changed = nonEmpty(MANAGED_RESOURCES.filter((resource) => {
     const scopesNow = entriesOf(ENTRA_RESOURCE_APPS[resource]).filter((access) => access.type === "Scope").map((access) => access.id);
-    return !sameSet(scopesNow, ids.get(resource) ?? []);
+    return !sameSet(scopesNow, idsOf(desired.get(resource)));
   }));
   if (changed === undefined) return undefined;
   const managed = MANAGED_RESOURCES.flatMap((resource): RequiredAccess[] => {
@@ -501,30 +574,22 @@ const requiredAccessChangeOf = (app: ObservedApplication, ids: ReadonlyMap<Capab
   return { kind: "declare-required-access", application: app.objectId, requiredAccess: [...others, ...managed], resources: changed };
 };
 
-/**
- * The consent change for one managed resource, if the audience principal's
- * consent differs from `wanted`. Called once planOnboarding found both
- * principals a grant needs, so a new consent always has them.
- */
+/** The consent change for one managed resource, if the tenant-wide consent `principal` holds differs from `desired`. */
 const consentChangeOf = (
   resource: CapabilityResource,
-  wanted: readonly string[],
-  observed: ObservedDirectory,
-  principal: EntraServicePrincipalId | undefined,
+  desired: DesiredConsent,
+  held: ObservedConsent | undefined,
+  principal: EntraServicePrincipalId,
 ): OnboardingChange | undefined => {
-  const held = observed.consents.get(resource);
-  const scopes = nonEmpty(wanted);
-  const resourcePrincipal = observed.resources.get(resource)?.principalId;
+  const wanted = scopesOf(desired);
   if (held === undefined) {
-    return scopes === undefined || principal === undefined || resourcePrincipal === undefined
-      ? undefined
-      : { kind: "grant-consent", resource, principal, resourcePrincipal, scopes };
+    return desired.kind === "exactly" ? { kind: "grant-consent", resource, principal, resourcePrincipal: desired.resourcePrincipal, scopes: desired.scopes } : undefined;
   }
   if (sameSet(held.scopes, wanted)) return undefined;
   const removed = minus(held.scopes, wanted);
-  return scopes === undefined
-    ? { kind: "revoke-consent", resource, consent: held.id, grantedTo: "all-users", removed }
-    : { kind: "set-consent", resource, consent: held.id, scopes, added: minus(wanted, held.scopes), removed };
+  return desired.kind === "exactly"
+    ? { kind: "set-consent", resource, consent: held.id, scopes: desired.scopes, added: minus(wanted, held.scopes), removed }
+    : { kind: "revoke-consent", resource, consent: held.id, grantedTo: "all-users", removed };
 };
 
 /** The inheritance change for one managed resource under agent-id, if the blueprint's inheritable permissions differ from `wanted`. */
@@ -543,29 +608,36 @@ const inheritChangeOf = (
 
 /**
  * Every tenant-wide consent change, every one-user consent revoked, then
- * under agent-id every inheritance change, over the managed resources.
+ * under agent-id every inheritance change, over the managed resources. With
+ * no audience principal there is no consent to change (none can be held),
+ * and planOnboarding has already refused a delegating target without one.
  */
 const grantChangesOf = (
   target: OnboardingTarget,
   app: ObservedApplication,
-  consents: ReadonlyMap<CapabilityResource, readonly string[]>,
+  desired: ReadonlyMap<CapabilityResource, DesiredConsent>,
   observed: ObservedDirectory,
 ): readonly OnboardingChange[] => {
-  const consentChanges = MANAGED_RESOURCES.map((resource) => consentChangeOf(resource, consents.get(resource) ?? [], observed, observed.principal));
+  const principal = observed.principal;
+  const consentChanges = principal === undefined
+    ? []
+    : MANAGED_RESOURCES.map((resource) => consentChangeOf(resource, desired.get(resource) ?? { kind: "none" }, observed.consents.get(resource), principal));
   const userConsentRevocations = observed.userConsents.map(
     (consent): OnboardingChange => ({ kind: "revoke-consent", resource: consent.resource, consent: consent.id, grantedTo: "one-user", removed: consent.scopes }),
   );
   const inheritChanges = target.model === "agent-id"
-    ? MANAGED_RESOURCES.map((resource) => inheritChangeOf(app, resource, consents.get(resource) ?? [], observed))
+    ? MANAGED_RESOURCES.map((resource) => inheritChangeOf(app, resource, scopesOf(desired.get(resource)), observed))
     : [];
   return [...consentChanges, ...userConsentRevocations, ...inheritChanges].filter((change) => change !== undefined);
 };
 
 /**
  * The changes that make Entra agree with `target`, in the order they apply,
- * or every fault. `newScopeId` names the scope when the application exposes
- * none with the target's value yet (the shell draws it at random, once per
- * agent, so a scope created and planned again under a stale read is the same).
+ * or the faults that stop it: the audience application is checked first (no
+ * other fault is reported without it), then its principal and every
+ * resource. `newScopeId` names the scope when the application exposes none
+ * with the target's value yet (the shell draws it at random, once per agent,
+ * so a scope created and planned again under a stale read is the same).
  *
  * Delegating, the scope is exposed before a client is pre-authorized for it;
  * offboarding, every client's pre-authorization is withdrawn before the scope
@@ -578,18 +650,16 @@ export const planOnboarding = (
 ): Result<OnboardingPlan, NonEmptyArray<OnboardingFault>> => {
   const app = observed.application;
   if (app === undefined) return err([{ kind: "audience-application-missing", audience: target.audience }]);
-  const consents = consentsOf(target);
   const principalFault: OnboardingFault | undefined =
     observed.principal === undefined && target.delegation.kind === "delegate" ? { kind: "audience-principal-missing", audience: target.audience } : undefined;
-  const ids = desiredIdsOf(consents, observed);
-  if (!ids.ok) return err(principalFault === undefined ? ids.error : [principalFault, ...ids.error]);
+  const desired = desiredConsentsOf(consentsOf(target), observed);
+  if (!desired.ok) return err(principalFault === undefined ? desired.error : [principalFault, ...desired.error]);
   if (principalFault !== undefined) return err([principalFault]);
-  const existing = app.scopes.find((scope) => scope.value === target.scope)?.id;
-  const scopeId = existing ?? (target.delegation.kind === "delegate" ? newScopeId : undefined);
-  const audience = audienceChangeOf(target, app, scopeId);
-  const preAuthorize = scopeId === undefined ? undefined : preAuthorizeChangeOf(target, app, scopeId);
-  const ordered = target.delegation.kind === "delegate" ? [audience, preAuthorize] : [preAuthorize, audience];
-  const changes = [...ordered, requiredAccessChangeOf(app, ids.value), ...grantChangesOf(target, app, consents, observed)];
+  const held = app.scopes.find((scope) => scope.value === target.scope);
+  const ordered = target.delegation.kind === "delegate"
+    ? [delegatingAudienceChangeOf(target, app, held?.id ?? newScopeId), preAuthorizeChangeOf(target, app, held?.id ?? newScopeId)]
+    : [held === undefined ? undefined : preAuthorizeChangeOf(target, app, held.id), offboardingAudienceChangeOf(target, app, held)];
+  const changes = [...ordered, requiredAccessChangeOf(app, desired.value), ...grantChangesOf(target, app, desired.value, observed)];
   return ok(changes.filter((change) => change !== undefined));
 };
 
@@ -641,12 +711,16 @@ export const describeRefusal = (refusal: OnboardingRefusal): string =>
     .with({ kind: "identity-config-invalid" }, (r) => `the host's identity configuration is invalid (${list(r.faults.map((f) => f.kind))}): its boot would refuse it too`)
     .with({ kind: "delegation-keys-missing" }, (r) => `onboarding needs ${list(r.missing)}, the keys the host delegates with`)
     .with({ kind: "agent-unmapped" }, (r) => `'${r.agent}' is not an agent client of this host's directory (AGENT_CLIENT_MAP, ENTRA_AGENT_IDENTITIES)`)
+    .with({ kind: "assignment-uncatalogued" }, (r) =>
+      `'${r.agent}' is assigned ${list(r.capabilities)}, which this command's capability catalog lacks: onboarding would strip whatever they delegate. ` +
+      "A host booting with its own catalog onboards through runFugueOnboardAgent({ catalog }) from @fuguejs/host; otherwise remove the stray names from AGENT_CLIENT_SCOPES")
     .with({ kind: "delegates-nothing" }, (r) =>
       `the configuration delegates no capability for '${r.agent}': mark its capabilities delegated with CAPABILITY_AUTHORITY first` +
       (r.suggestions.length === 0
         ? ""
         : `, for example ${JSON.stringify(Object.fromEntries(r.suggestions.map((s) => [s.capability, { authority: "delegated", permissions: s.permissions }])))}`))
-    .with({ kind: "still-delegates" }, (r) => `the configuration still delegates ${list(r.capabilities)} for '${r.agent}': mark them app before offboarding`)
-    .with({ kind: "no-agent-selected" }, (r) =>
-      r.intent === "delegate" ? "the configuration delegates no capability for any agent" : "every agent the configuration names still delegates")
+    .with({ kind: "still-delegates" }, (r) =>
+      `the configuration still delegates ${list(r.capabilities)} for '${r.agent}': remove them from its AGENT_CLIENT_SCOPES ` +
+      "(or mark them app in CAPABILITY_AUTHORITY, which applies to every agent assigned them) before offboarding")
+    .with({ kind: "no-agent-selected" }, () => "every agent the configuration names still delegates: none to offboard")
     .exhaustive();

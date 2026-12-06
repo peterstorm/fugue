@@ -23,7 +23,7 @@ import {
   type OnboardingTarget,
 } from "./agent-onboarding.js";
 import type { DirectoryFault } from "./port/entra-onboarding-directory.js";
-import type { EntraTenantId, NonEmptyArray } from "./run-authority-contract.js";
+import type { Brand, EntraTenantId, NonEmptyArray } from "./run-authority-contract.js";
 
 /** Report only, or write and verify. */
 export type OnboardingMode = "check" | "apply";
@@ -40,8 +40,10 @@ export const USAGE = [
   "agent client (ADR-0109). Run it with the host's environment.",
   "",
   "  --agent <id>  an agent client to onboard (repeatable)",
-  "  --all         every agent client the intent fits: each one the configuration",
-  "                delegates for, or with --offboard each one it no longer does",
+  "  --all         every agent client of the directory: each one the configuration",
+  "                delegates for is onboarded, and each one it does not is checked",
+  "                for a delegation left behind (withdrawn only with --offboard);",
+  "                with --offboard, each one the configuration no longer delegates for",
   "  --apply       write the changes; without it, only report them",
   "  --offboard    withdraw the delegation of agents the configuration no longer delegates for",
   "",
@@ -107,22 +109,33 @@ export const parseOnboardArgs = (argv: readonly string[]): Result<OnboardCommand
 
 // ── The admin token ──────────────────────────────────────────────────────────
 
+/** An Entra administrator's Graph token for the host's tenant, not about to expire: built only by checkAdminToken. Never written anywhere. */
+export type GraphAdminToken = Brand<string, "GraphAdminToken">;
+
+/** How long a token must still be valid for: the longest an --all run is expected to take. */
+export const ADMIN_TOKEN_MARGIN_S = 10 * 60;
+
 /** Graph's identifier as an access token's audience: its URI, with or without the trailing slash, or its application id. */
 const GRAPH_AUDIENCES = new Set(["https://graph.microsoft.com", "https://graph.microsoft.com/", "00000003-0000-0000-c000-000000000000"]);
 
 /** Why an admin token is not used. Never carries the token. */
 export type AdminTokenRefusal =
   | { readonly kind: "token-unreadable" }
+  | { readonly kind: "token-expiring"; readonly secondsLeft: number }
   | { readonly kind: "token-not-for-graph"; readonly audience: string }
   | { readonly kind: "token-wrong-tenant"; readonly tenant: string; readonly expected: EntraTenantId };
 
-/** The `tid` and `aud` claims of a JWT, without verifying it, or `undefined` when it has no readable payload. */
-const claimsOf = (token: string): { readonly tid: unknown; readonly aud: unknown } | undefined => {
+type AdminClaims = { readonly tid: string; readonly aud: string; readonly exp: number };
+
+/** The `tid`, `aud` and `exp` claims of a JWT, without verifying it, or `undefined` when it has no readable payload. */
+const claimsOf = (token: string): AdminClaims | undefined => {
   const payload = token.split(".")[1];
   if (payload === undefined) return undefined;
   try {
     const claims: unknown = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    return typeof claims === "object" && claims !== null && "tid" in claims && "aud" in claims ? { tid: claims.tid, aud: claims.aud } : undefined;
+    if (typeof claims !== "object" || claims === null || !("tid" in claims) || !("aud" in claims) || !("exp" in claims)) return undefined;
+    const { tid, aud, exp } = claims;
+    return typeof tid === "string" && typeof aud === "string" && typeof exp === "number" ? { tid, aud, exp } : undefined;
   } catch {
     return undefined; // not JSON: token-unreadable, below
   }
@@ -130,42 +143,77 @@ const claimsOf = (token: string): { readonly tid: unknown; readonly aud: unknown
 
 /**
  * Check, without verifying its signature (Graph does), that the token is a
- * Graph token issued by `tenant`: writing another tenant's directory with a
- * stray `az login` must not happen.
+ * Graph token issued by `tenant` and valid for at least ADMIN_TOKEN_MARGIN_S
+ * after `now`: writing another tenant's directory with a stray `az login`
+ * must not happen, nor a run that stops halfway when the token expires.
+ * The one builder of GraphAdminToken.
  */
-export const checkAdminToken = (token: string, tenant: EntraTenantId): Result<void, AdminTokenRefusal> => {
+export const checkAdminToken = (token: string, tenant: EntraTenantId, now: Date): Result<GraphAdminToken, AdminTokenRefusal> => {
   const claims = claimsOf(token);
-  if (claims === undefined || typeof claims.tid !== "string" || typeof claims.aud !== "string") return err({ kind: "token-unreadable" });
+  if (claims === undefined) return err({ kind: "token-unreadable" });
   if (!GRAPH_AUDIENCES.has(claims.aud)) return err({ kind: "token-not-for-graph", audience: claims.aud });
-  return claims.tid.toLowerCase() === tenant ? ok(undefined) : err({ kind: "token-wrong-tenant", tenant: claims.tid, expected: tenant });
+  if (claims.tid.toLowerCase() !== tenant) return err({ kind: "token-wrong-tenant", tenant: claims.tid, expected: tenant });
+  const secondsLeft = Math.floor(claims.exp - now.getTime() / 1000);
+  return secondsLeft < ADMIN_TOKEN_MARGIN_S ? err({ kind: "token-expiring", secondsLeft }) : ok(token as GraphAdminToken);
 };
 
 export const describeAdminTokenRefusal = (refusal: AdminTokenRefusal): string =>
   match(refusal)
     .with({ kind: "token-unreadable" }, () => "the Graph token is not a readable access token")
+    .with({ kind: "token-expiring" }, (r) =>
+      r.secondsLeft <= 0
+        ? "the Graph token has expired: get a fresh one"
+        : `the Graph token expires in ${Math.ceil(r.secondsLeft / 60)} min, less than the ${ADMIN_TOKEN_MARGIN_S / 60} min a run may take: get a fresh one`)
     .with({ kind: "token-not-for-graph" }, (r) => `the token is for '${r.audience}', not Microsoft Graph`)
     .with({ kind: "token-wrong-tenant" }, (r) => `the token was issued by tenant ${r.tenant}, but this host's ENTRA_TENANT_ID is ${r.expected}`)
     .exhaustive();
 
+/** Why the Azure CLI gave no token. Never carries its stdout, which is the token. */
+export type AzureCliFault =
+  | { readonly kind: "cli-failed"; readonly exitCode: number; readonly reason: string }
+  | { readonly kind: "cli-timed-out"; readonly afterSeconds: number }
+  | { readonly kind: "cli-unrunnable"; readonly why: string };
+
+export const describeAzureCliFault = (fault: AzureCliFault, tenant: EntraTenantId): string => {
+  const said = match(fault)
+    .with({ kind: "cli-failed" }, (f) => `the Azure CLI gave no Graph token (exit ${f.exitCode}${f.reason === "" ? "" : `: ${f.reason}`})`)
+    .with({ kind: "cli-timed-out" }, (f) => `the Azure CLI gave no Graph token (killed after ${f.afterSeconds} s)`)
+    .with({ kind: "cli-unrunnable" }, (f) => `the Azure CLI could not be run (${f.why})`)
+    .exhaustive();
+  return `${said}; sign in with 'az login --tenant ${tenant}', or set GRAPH_ACCESS_TOKEN`;
+};
+
 // ── Outcomes ─────────────────────────────────────────────────────────────────
 
 /**
- * How one agent's onboarding ended. `applied` is each change this run wrote,
- * once, in the order first written.
+ * How one agent's onboarding ended. `applied` is each change this run wrote
+ * and Graph confirmed, once, in the order first written; `unanswered` each
+ * change it sent whose answer was lost and that it did not confirm since: it
+ * may have landed.
  */
 export type OnboardingOutcome =
-  /** Entra agrees with the configuration, and this run wrote nothing. */
+  /** Entra agrees with the configuration, and this run sent nothing. */
   | { readonly kind: "converged" }
   /** Check mode: Entra differs by `plan`. */
   | { readonly kind: "drifted"; readonly plan: NonEmptyArray<OnboardingChange> }
-  /** Apply mode: this run wrote `applied`, and Entra now agrees. */
+  /** Apply mode: Entra now agrees, and this run sent `applied` (a change whose answer was lost counts: Entra now holds it). */
   | { readonly kind: "applied"; readonly applied: NonEmptyArray<OnboardingChange> }
-  /** Apply mode: every write landed, but Entra still showed `remaining` when the rounds ran out. */
-  | { readonly kind: "unsettled"; readonly applied: NonEmptyArray<OnboardingChange>; readonly remaining: NonEmptyArray<OnboardingChange> }
+  /** Apply mode: the last round's writes were all confirmed, but Entra still showed `remaining` when the rounds ran out. */
+  | {
+      readonly kind: "unsettled";
+      readonly applied: NonEmptyArray<OnboardingChange>;
+      readonly unanswered: readonly OnboardingChange[];
+      readonly remaining: NonEmptyArray<OnboardingChange>;
+    }
   /** Entra lacks what the target needs (an application, a principal, a permission). */
-  | { readonly kind: "faulted"; readonly faults: NonEmptyArray<OnboardingFault>; readonly applied: readonly OnboardingChange[] }
+  | {
+      readonly kind: "faulted";
+      readonly faults: NonEmptyArray<OnboardingFault>;
+      readonly applied: readonly OnboardingChange[];
+      readonly unanswered: readonly OnboardingChange[];
+    }
   /** Graph refused or did not answer. */
-  | { readonly kind: "failed"; readonly fault: DirectoryFault; readonly applied: readonly OnboardingChange[] };
+  | { readonly kind: "failed"; readonly fault: DirectoryFault; readonly applied: readonly OnboardingChange[]; readonly unanswered: readonly OnboardingChange[] };
 
 const graphAnswer = (status: number, code: string | undefined, message: string | undefined): string =>
   `Graph answered ${status}${code === undefined ? "" : ` ${code}`}${message === undefined ? "" : `: ${message}`}`;
@@ -179,25 +227,30 @@ export const describeDirectoryFault = (fault: DirectoryFault): string =>
 
 const bullets = (changes: readonly OnboardingChange[]): readonly string[] => changes.map((change) => `  - ${describeChange(change)}`);
 
-const appliedBeforeStop = (applied: readonly OnboardingChange[]): readonly string[] =>
-  applied.length === 0 ? [] : ["  applied before it stopped:", ...bullets(applied)];
+const sentBeforeStop = (applied: readonly OnboardingChange[], unanswered: readonly OnboardingChange[]): readonly string[] => [
+  ...(applied.length === 0 ? [] : ["  applied before it stopped:", ...bullets(applied)]),
+  ...(unanswered.length === 0 ? [] : ["  sent, but Graph's answer was lost (it may have landed):", ...bullets(unanswered)]),
+];
 
 const plural = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
 /** One agent's outcome as report lines: a heading, then what changed or stopped it. */
 export const reportLines = (target: OnboardingTarget, outcome: OnboardingOutcome): readonly string[] => {
-  const intent = target.delegation.kind === "delegate" ? "delegating" : "offboarding";
-  const head = `agent ${target.agent} (${target.model}, audience ${target.audience}, ${intent})`;
+  const delegating = target.delegation.kind === "delegate";
+  const head = `agent ${target.agent} (${target.model}, audience ${target.audience}, ${delegating ? "delegating" : "offboarding"})`;
+  // An offboarding target's changes are applied only under --offboard.
+  const toApply = delegating ? "run with --apply" : "run with --offboard --apply";
   return match(outcome)
     .with({ kind: "converged" }, () => [`${head}: Entra agrees with the configuration`])
-    .with({ kind: "drifted" }, (o) => [`${head}: ${plural(o.plan.length, "change")} to apply (run with --apply)`, ...bullets(o.plan)])
+    .with({ kind: "drifted" }, (o) => [`${head}: ${plural(o.plan.length, "change")} to apply (${toApply})`, ...bullets(o.plan)])
     .with({ kind: "applied" }, (o) => [`${head}: applied ${plural(o.applied.length, "change")}; Entra now agrees`, ...bullets(o.applied)])
     .with({ kind: "unsettled" }, (o) => [
       `${head}: applied ${plural(o.applied.length, "change")}, but Entra still differs; run again once it has replicated`,
       ...bullets(o.remaining),
+      ...sentBeforeStop([], o.unanswered),
     ])
-    .with({ kind: "faulted" }, (o) => [`${head}: cannot be onboarded`, ...o.faults.map((fault) => `  - ${describeFault(fault)}`), ...appliedBeforeStop(o.applied)])
-    .with({ kind: "failed" }, (o) => [`${head}: ${describeDirectoryFault(o.fault)}`, ...appliedBeforeStop(o.applied)])
+    .with({ kind: "faulted" }, (o) => [`${head}: cannot be onboarded`, ...o.faults.map((fault) => `  - ${describeFault(fault)}`), ...sentBeforeStop(o.applied, o.unanswered)])
+    .with({ kind: "failed" }, (o) => [`${head}: ${describeDirectoryFault(o.fault)}`, ...sentBeforeStop(o.applied, o.unanswered)])
     .exhaustive();
 };
 
