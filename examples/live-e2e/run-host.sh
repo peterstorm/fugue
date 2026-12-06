@@ -22,6 +22,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 REALM_JSON="$E2E_STATE/realm.json"
 TENANT_JSON="$E2E_STATE/tenant.json"
+TEAMS_JSON="$E2E_STATE/teams.json"
 
 umask 077
 [ -s "$E2E_STATE/admin-token" ] || head -c 24 /dev/urandom | base64 | tr -d '/+=' > "$E2E_STATE/admin-token"
@@ -78,11 +79,29 @@ if [ -s "$TENANT_JSON" ]; then
     export DELEGATED_CLIENT_APPS DELEGATED_SCOPE DELEGATED_CUSTODY_KEYS E2E_CAPABILITY_CATALOG
     # Delegated runs park for human review, so HITL must be on, and the host
     # fails a review whose notification is not delivered (ADR-0060, durable-
-    # delivery amendment): the webhook must answer 2xx. Run webhook-receiver.ts
-    # behind a quick tunnel.
-    : "${TEAMS_WEBHOOK_URL:?set TEAMS_WEBHOOK_URL to an https URL that answers 2xx (webhook-receiver.ts behind a tunnel)}"
-    export TEAMS_WEBHOOK_URL
+    # delivery amendment). Without the Teams bot (below) the webhook must
+    # answer 2xx: run webhook-receiver.ts behind a quick tunnel.
+    if [ ! -s "$TEAMS_JSON" ] || [ "${E2E_HITL_TRANSPORT:-bot}" = webhook ]; then
+      : "${TEAMS_WEBHOOK_URL:?set TEAMS_WEBHOOK_URL to an https URL that answers 2xx (webhook-receiver.ts behind a tunnel)}"
+      export TEAMS_WEBHOOK_URL
+    fi
   fi
+fi
+
+# The in-Teams transport (provision-teams-bot.sh): Approve/Reject buttons in
+# the e2e team's channel. Only the test user may approve the e2e team's runs
+# (HITL_APPROVER_TEAMS), and the team's channel receives its cards
+# (HITL_TEAM_CHANNELS). E2E_HITL_TRANSPORT=webhook keeps the webhook instead.
+if [ -s "$TEAMS_JSON" ] && [ "${E2E_HITL_TRANSPORT:-bot}" != webhook ]; then
+  unset TEAMS_WEBHOOK_URL
+  BOT_APP_ID="$(jq -r .botAppId "$TEAMS_JSON")"
+  BOT_APP_PASSWORD="$(jq -r .botAppPassword "$TEAMS_JSON")"
+  BOT_TOKEN_URL="$(jq -r .botTokenUrl "$TEAMS_JSON")"
+  E2E_TEAM_ID="${E2E_TEAM:-e2e}"
+  HITL_APPROVER_TEAMS="${E2E_HITL_APPROVER_TEAMS:-$(jq -c --arg t "$E2E_TEAM_ID" '{(.user.oid): [$t]}' "$TENANT_JSON")}"
+  HITL_TEAM_CHANNELS="$(jq -c --arg t "$E2E_TEAM_ID" 'if .teamId then {(.teamId): $t} else {} end' "$TEAMS_JSON")"
+  export BOT_APP_ID BOT_APP_PASSWORD BOT_TOKEN_URL HITL_APPROVER_TEAMS HITL_TEAM_CHANNELS
+  [ -n "${HOST_PUBLIC_URL:-}" ] && export HITL_APPROVAL_BASE_URL="$HOST_PUBLIC_URL"
 fi
 
 cd "$ROOT"

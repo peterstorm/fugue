@@ -1,6 +1,6 @@
 # Runbook — Azure Bot + Entra provisioning for HITL Teams approvals
 
-**Status:** authoring complete; **live provisioning + Teams smoke test DEFERRED to operator** (see [STATUS / HANDOFF](#status--handoff)).
+**Status:** steps 1–6 executed on a **test tenant** on 2026-12-06 with the live e2e kit (`examples/live-e2e/provision-teams-bot.sh`, `publish-teams-app.sh`); the production go-live checklist below is still the operator's (see [STATUS / HANDOFF](#status--handoff)).
 **Owner of the live steps:** operator (Peter Hansen).
 **Tracking:** GitHub issue [#24](https://github.com/peterstorm/fugue/issues/24) — must be completed before production HITL go-live.
 **Scope:** the *in-Teams interactive* HITL transport (Bot Framework Approve/Reject Adaptive Cards). This is the operator-executed provisioning for the Teams approval transport described in
@@ -76,15 +76,18 @@ varies; the load-bearing outputs are what the host needs.
 1. **Azure portal → Create a resource → Azure Bot.**
    - Bot handle: e.g. `fugue-hitl-bot`.
    - **Type of App / Microsoft App ID:** create a **new** Entra app registration
-     (single-tenant is the common case; if you choose single-tenant you MUST set
-     `BOT_TOKEN_URL` in step 4). Record the **Microsoft App ID** → this is
+     (new Azure Bots are single-tenant, so you MUST set `BOT_TOKEN_URL` in step 4;
+     the inbound Bot Framework token of a single-tenant bot passes the host's
+     check, verified live on 2026-12-06). Record the **Microsoft App ID** → this is
      `BOT_APP_ID`.
 2. **Create a client secret** for that app registration
    (App registrations → your bot app → Certificates & secrets → New client
    secret). Copy the **secret value** immediately → this is `BOT_APP_PASSWORD`.
    - SENSITIVE. Per `.env.example` and `config.ts`, never log or commit it.
 3. **Enable the Microsoft Teams channel** on the Azure Bot
-   (Azure Bot → Channels → Microsoft Teams → apply).
+   (Azure Bot → Channels → Microsoft Teams → apply). From the CLI, `az bot msteams
+   create` (azure-cli 2.91) fails server-side; PUT the `MsTeamsChannel` channel
+   resource through ARM instead (`provision-teams-bot.sh` shows the call).
 
 **Acceptance:** the bot has a Microsoft App ID, a valid (un-expired) client secret,
 and the Teams channel enabled.
@@ -137,11 +140,14 @@ Notes:
 The Azure Bot needs a Teams app package (manifest + icons) so the bot can be added
 to a channel.
 
-1. Create a Teams app manifest (`manifest.json`) whose `bots[].botId` = `BOT_APP_ID`,
-   with the `team`/groupChat scopes as needed and supportsCalling/supportsVideo
-   = false.
-2. Zip the manifest + a colour and outline icon; upload via Teams (Apps → Manage
-   your apps → Upload a custom app) or your tenant's app catalog.
+1. Use `packages/host/teams/manifest.json` with `${{BOT_APP_ID}}` replaced by
+   `BOT_APP_ID`. It is manifest v1.25 with `supportsChannelFeatures: "tier1"`:
+   Teams refuses a channel app without it (the catalog upload answers 400).
+2. Zip the manifest + a colour (192×192) and outline (32×32) icon; upload it to
+   the tenant's app catalog (Teams admin center → Teams apps → Manage apps →
+   Upload new app). Publishing through Graph (`POST /appCatalogs/teamsApps`)
+   takes a signed-in user with `AppCatalog.Submit` or `AppCatalog.ReadWrite.All`;
+   there is no app-only route.
 3. **Add the bot to the target channel.** This fires a `conversationUpdate`
    activity → the host persists the conversation reference
    (`messages-handler.ts` → `conversation-store.ts`), which is where proactive
@@ -198,13 +204,23 @@ observed final status.
 
 ## STATUS / HANDOFF
 
-**Live provisioning + Teams smoke test: DEFERRED — owner: operator (Peter Hansen).
-NOT yet executed (no live Azure/M365 tenant at authoring time, 2026-06-16).**
+**Test tenant: executed 2026-12-06. Production go-live: still the operator's (Peter Hansen).**
 
-This runbook (steps 1–6) is written and verified against the merged, code-complete
-HITL Teams implementation on `main`. No code change is required to execute it —
-it is Azure/M365 provisioning + host config only. Nothing below has been performed;
-do not treat any step as done until the operator ticks it.
+On a test tenant (Microsoft 365 Business Basic trial, an Azure Bot on the free F0
+tier, the host behind a tunnel), steps 1–6 ran with the live e2e kit
+(`examples/live-e2e/provision-teams-bot.sh`, `publish-teams-app.sh`):
+
+- install: the host captured the team's channel per team (`HITL_TEAM_CHANNELS`);
+- a parked `humanReview` run posted its card to that channel;
+- a click by a user outside `HITL_APPROVER_TEAMS` was refused ("not authorized to
+  act on this review") and recorded nothing; the run stayed parked;
+- Approve by the mapped approver resumed the run to `completed`;
+- Reject with a reason ended the run `failed` (`rejected`, with the reason).
+
+Two changes the run needed: the manifest moved to v1.25 with
+`supportsChannelFeatures: "tier1"` (Teams refused v1.16), and the Teams channel is
+enabled through ARM because `az bot msteams create` fails. The checklist below is
+for the production deployment and stays unticked until the operator runs it there.
 
 ### Operator checklist (tick when done)
 

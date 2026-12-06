@@ -12,7 +12,9 @@ This is a functional test of the code, not live verification of a deployment. Th
 | `provision-tenant.sh` | Under the app-registration model (runbook §9): one app per agent client, one federated credential each, pinned to that agent's service-account `sub`, and `Sites.Selected` for the sites agent. It is idempotent, so re-run it after the issuer URL changes. |
 | `provision-agent-id.sh` | Under the Entra Agent ID model (runbook §8), beside the app registrations: per agent client, its own blueprint (`<client>-blueprint`, Graph beta) and principal, exactly one federated credential on it (that client's), and one agent identity under it; `Sites.Selected` for the sites agent's identity. Deletes the shared `fugue-e2e-blueprint` an earlier version made. Idempotent; records `.agentId` in `tenant.json`. |
 | `provision-dataverse.sh` | For each agent granted `dynamics:read`: a Dataverse application user for each of its Entra identities (app registration, and agent identity when provisioned), holding one custom role that can only read accounts (runbook §10.3). Records the org host for `DYNAMICS_ORG_HOST`. |
-| `restart-host.sh` | Stops the host on its port, flushes its Redis (so no cached token survives) and starts `run-host.sh` again. |
+| `provision-teams-bot.sh` | The in-Teams review transport (runbook `azure-bot-hitl-provisioning.md`): the bot's own Entra app and secret, an Azure Bot on the free F0 tier with the Teams channel and its endpoint at the host's tunnel, the Teams app package, and a team "Fugue e2e reviews" with the test user in it. Needs a Teams licence (a Microsoft 365 Business Basic trial) and an Azure subscription the admin is Contributor on. Records `teams.json`. |
+| `publish-teams-app.sh` | Publishes the Teams app package to the tenant catalog and installs it in the team, which the Azure CLI login cannot do: a one-purpose public client holding only `AppCatalog.ReadWrite.All` and `TeamsAppInstallation.ReadWriteForTeam`, consented for the admin alone, one device-code sign-in, then its refresh token kept in `$E2E_STATE` (mode 600). Run it with the host up under the bot transport. |
+| `restart-host.sh` | Stops the host on its port, flushes its Redis (so no cached token survives) and starts `run-host.sh` again. `E2E_KEEP_REDIS=1` keeps Redis, and with it the Teams channel the bot captured. |
 | `run-host.sh` | Boots `packages/host` with this directory as the DAG repo, configured from the state files. Without `tenant.json` the Entra leg stays dark. `E2E_IDENTITY_MODEL=agent-id` boots the Agent ID objects, `E2E_DELEGATION=off` boots app mode with delegation provisioned, and `E2E_AGENT_IDENTITIES` / `E2E_AGENT_BLUEPRINTS` / `E2E_AGENT_CLIENT_MAP` / `E2E_AGENT_CLIENT_SCOPES` override the maps for negative controls. |
 | `provision-delegation.sh` | Delegated mode for the dynamics agent (runbook §11), under either model (`E2E_IDENTITY_MODEL`): the delegated audience (the agent's app, or the blueprint) exposes an admin-only `access_agent` scope with v2 tokens; `fugue-e2e-user-client` is the only pre-authorized client; Dataverse `user_impersonation` and `offline_access` are admin-consented to the agent's app, or under Agent ID declared inheritable on the blueprint and granted to its principal; a custody key is generated. It records a catalog marking `dynamics:read` delegated. |
 | `sign-in-user.sh` | Device-code sign-in of the test user on the allowlisted client, for the delegated audience of `E2E_IDENTITY_MODEL`; writes the user's Entra token for `X-Fugue-Delegated-Authorization`. |
@@ -49,6 +51,29 @@ A quick tunnel gets a new URL on every start. The issuer changes with it, so re-
 Without Microsoft 365 licences there are no mailboxes and no SharePoint. The token acquisition and its refusals are real, but the final Graph call answers with a refusal (`downstream-denied`).
 
 The success path runs through Dataverse instead. A free Power Apps Developer Plan environment (sign up as a work account of the tenant) has sample accounts. `e2e-dynamics` with `{"entity":"accounts"}` returns them, and `{"entity":"contacts"}` is refused, because the agent's role reads accounts only.
+
+## Teams review cards
+
+```sh
+HOST_PUBLIC_URL=$(…tunnel to :3077…)
+HOST_PUBLIC_URL=… ./provision-teams-bot.sh                  # bot app, Azure Bot (F0), Teams channel, package, team
+HOST_PUBLIC_URL=… REALM_ISSUER=… ./restart-host.sh           # run-host.sh picks the bot transport from teams.json
+HOST_PUBLIC_URL=… ./provision-teams-bot.sh                  # again, with the host up: the team and its member
+./publish-teams-app.sh                                       # publish and install: the host logs the captured channel
+E2E_KEEP_REDIS=1 E2E_DELEGATION=off … ./restart-host.sh      # later restarts keep the captured channel
+```
+
+`run-host.sh` with `teams.json` sets `BOT_APP_ID`, `BOT_APP_PASSWORD`, `BOT_TOKEN_URL` (new Azure Bots are single tenant), `HITL_APPROVER_TEAMS` (only the test user may approve team `e2e`) and `HITL_TEAM_CHANNELS` (the team's channel gets team `e2e`'s cards); `E2E_HITL_TRANSPORT=webhook` keeps the webhook instead. What the 2026-12-06 run showed, on a Business Basic trial:
+
+| Case | Result |
+|---|---|
+| Install | the host captured the team's channel as team `e2e`'s (`captured per-team conversation reference`) |
+| Card | `e2e-dynamics-review` parked and its card posted to the channel |
+| Admin clicks Approve (not in `HITL_APPROVER_TEAMS`) | "not authorized to act on this review"; the host refused it (`approver not authorized for the run's team`) and recorded nothing; the run stayed parked |
+| Test user clicks Approve | accepted (the single-tenant bot's Bot Framework token verified), the run resumed and completed with 10 accounts |
+| Test user clicks Reject with a reason | the run failed `rejected` ("node 'review' rejected: testing reject") and never minted a credential |
+
+Teams refused the repository's original manifest (v1.16): it now requires manifest v1.25 with `supportsChannelFeatures: "tier1"` for a channel app, and v1.25 drops `packageName` and spells the scope `groupChat`.
 
 ## Delegated flow
 

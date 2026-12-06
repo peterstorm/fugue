@@ -72,7 +72,9 @@ constructs a BullMQ queue backend over `REDIS_URL`.
    Framework JWT (issuer `https://api.botframework.com`, audience = `BOT_APP_ID`)
    against the BF JWKS — there is no shared secret on the inbound path.
 4. **Enable the Microsoft Teams channel** on the Azure Bot.
-5. **Package the Teams app**: zip `manifest.json` (in `packages/host/teams/`) with a
+5. **Package the Teams app**: zip `manifest.json` (in `packages/host/teams/`; manifest
+   v1.25 with `supportsChannelFeatures: "tier1"`, which Teams requires of a channel
+   app) with a
    `color.png` (192×192) and `outline.png` (32×32) icon. `${{BOT_APP_ID}}` is
    substituted with your App ID (the Teams Developer Portal / Toolkit does this,
    or replace by hand).
@@ -109,14 +111,12 @@ constructs a BullMQ queue backend over `REDIS_URL`.
 - A double-click / double-approval cannot double-run side-effecting nodes — a
   single-flight Redis lock serialises processing per run.
 
-> **⚠ v1 authorization constraint (in-Teams buttons).** Unlike the HTTP approval
-> path (`POST /runs/:runId/approve`), which authorizes the caller against the
-> run's **owning DAG team**, the Teams **button** path does *not* yet bind the
-> clicking user to the run's team: v1 keeps a single default conversation
-> reference and there is no AAD→fugue-identity→team mapping. **Anyone who can
-> click a card in the channel the bot was added to can approve/reject any run.**
-> Install the bot **only** in a channel whose members are authorised approvers
-> for *every* team whose runs gate through it. Per-team conversation routing and
-> click-time authorization are tracked as a follow-up (ADR-0060 Consequences).
-> For stricter isolation today, use the webhook transport + the authorized HTTP
-> approval endpoint instead.
+- **Button clicks are authorized per team**, at parity with the HTTP approval
+  path. The clicker's `from.aadObjectId` is resolved through `HITL_APPROVER_TEAMS`
+  (`aadObjectId → team ids`) and checked against the run's owning DAG team; an
+  unknown or non-member clicker is refused ("not authorized to act on this
+  review") and nothing is recorded. With no `HITL_APPROVER_TEAMS`, no one can
+  approve from Teams. `HITL_TEAM_CHANNELS` (`aadGroupId → team`) routes each
+  team's cards to its own channel, a confidentiality measure on top of that check.
+  Verified live on a test tenant on 2026-12-06 (`examples/live-e2e/README.md`,
+  "Teams review cards").

@@ -1258,6 +1258,13 @@
           "ENTRA_BLUEPRINT_CLIENT_ID"
         ],
         "reason": "a configuration key removed before release (one blueprint per deployment, replaced by ENTRA_AGENT_BLUEPRINTS); ADR-0093's amendment names it as the record of what changed"
+      },
+      {
+        "names": [
+          "AppCatalog.Submit",
+          "packageName"
+        ],
+        "reason": "Microsoft Teams names outside the source: a Graph delegated permission for publishing to the tenant app catalog, and a manifest field Teams manifest v1.25 no longer accepts (named where the docs record the manifest change)"
       }
     ]
   },
