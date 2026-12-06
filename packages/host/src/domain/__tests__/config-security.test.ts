@@ -240,6 +240,11 @@ describe("HostConfig — DELEGATED_CLIENT_APPS and DELEGATED_SCOPE (no defaults,
     expect(result.ok && result.value.DELEGATED_CLIENT_APPS).toEqual([CLIENT_APP, MAIL_ENTRA] as never);
   });
 
+  it("DELEGATED_CLIENT_APPS holds a client listed twice, in any letter case, once, in first-listed order", () => {
+    const result = parsedWith({ DELEGATED_CLIENT_APPS: `${MAIL_ENTRA},${CLIENT_APP},${MAIL_ENTRA.toUpperCase()}` });
+    expect(result.ok && result.value.DELEGATED_CLIENT_APPS).toEqual([MAIL_ENTRA, CLIENT_APP] as never);
+  });
+
   it.each(["", "not-a-guid", `${CLIENT_APP},,${MAIL_ENTRA}`, `${CLIENT_APP},`])(
     "DELEGATED_CLIENT_APPS %p fails loadConfig naming the key",
     (raw) => {

@@ -11,8 +11,9 @@
  *     clearly answer (no answer, a 5xx) is reported as sent; a change whose
  *     read before its write failed is not.
  *   - The model-based property: under any sequence of reconcilable faults on
- *     the writes, landed or not, no second scope or tenant-wide consent is
- *     created, and every write that landed is reported applied or unanswered.
+ *     the writes, landed or not, with reads that lag or not, no second scope
+ *     is created, no consent is posted over one a fresh read showed, and
+ *     every write that landed is reported applied or unanswered.
  *   - runOnboardCommand: each exit code, the admin token's source and checks
  *     (before every agent), and the token never written to any line.
  */
@@ -344,20 +345,24 @@ describe("onboardAgent under arbitrary reconcilable faults (model-based)", () =>
     fc.record({ nth: fc.integer({ min: 1, max: 12 }), status: fc.constantFrom(400, 404, 409, 412, 429), landed: fc.constant(false) }),
   );
 
-  test("no second scope or tenant-wide consent; every write that landed is reported applied or unanswered; an applied run leaves Entra agreeing", async () => {
+  test("no second scope, no consent posted over one a fresh read showed; every landed write reported applied or unanswered; an applied run leaves Entra agreeing", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.array(faultArb, { maxLength: 6 }), async (faults) => {
+      fc.asyncProperty(fc.array(faultArb, { maxLength: 6 }), fc.constantFrom(0, 1), async (faults, lag) => {
         const entra = freshTenant(MAIL);
+        const base = lag === 0 ? entra : lagging(entra, lag);
         const landed: OnboardingChange[] = [];
         let writes = 0;
+        let conflicts = 0;
+        let drawn = 0;
         const directory: EntraOnboardingDirectory = {
-          observe: entra.observe,
+          observe: base.observe,
           apply: async (target, change) => {
             writes++;
             const fault = faults.find((f) => f.nth === writes);
             if (fault === undefined || fault.landed) {
-              const written = await entra.apply(target, change);
+              const written = await base.apply(target, change);
               if (written.ok) landed.push(change);
+              else if (written.error.kind === "refused" && written.error.status === 409) conflicts++;
               if (fault === undefined) return written;
             }
             return err<DirectoryFault>(
@@ -365,11 +370,13 @@ describe("onboardAgent under arbitrary reconcilable faults (model-based)", () =>
             );
           },
         };
-        const outcome = await onboardAgent(depsOf(directory, 6).deps)(MAIL, "apply");
+        // A fresh id per draw: a second scope is reachable if the id were drawn per round.
+        const newScopeId = () => unwrap(parseEntraPermissionId(`5c1e0000-0000-4000-8000-${String(++drawn).padStart(12, "0")}`));
+        const outcome = await onboardAgent({ directory, newScopeId, settle: async () => {}, settleAttempts: 6 })(MAIL, "apply");
         expect(outcome.kind).not.toBe("converged");
         expect(entra.applications.get(MAIL.audience)?.scopes.length ?? 0).toBeLessThanOrEqual(1);
-        const tenantWide = [...entra.consents.values()].filter((g) => g.consentType !== "Principal").map((g) => g.resourceId);
-        expect(new Set(tenantWide).size).toBe(tenantWide.length);
+        // Against reads that never lag, no write is planned over what Entra already holds: no create meets a 409.
+        if (lag === 0) expect(conflicts).toBe(0);
         const reported = outcome.kind === "drifted" || outcome.kind === "converged" ? [] : [...outcome.applied, ...("unanswered" in outcome ? outcome.unanswered : [])];
         const keys = new Set(reported.map((c) => JSON.stringify(c)));
         expect(landed.filter((c) => !keys.has(JSON.stringify(c)))).toEqual([]);

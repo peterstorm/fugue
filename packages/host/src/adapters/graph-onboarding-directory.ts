@@ -367,7 +367,12 @@ const managedScopeWire = (target: OnboardingTarget, scope: ManagedScope, held: S
   isEnabled: true,
 });
 
-/** Read the application just before writing a collection of it back merged: `write` builds the body from what was read. */
+/**
+ * Read the application just before writing a collection of it back merged:
+ * `write` builds the body from what was read. A change Entra already holds by
+ * then (an empty body, or none) sends nothing; it still counts as applied,
+ * since Entra holds it.
+ */
 const readThenWrite = async (
   graph: Graph,
   operation: string,
@@ -377,7 +382,7 @@ const readThenWrite = async (
   const held = await readRequired(graph, operation, `${applicationUrl(graph, application)}?${APPLICATION_FIELDS}`, ApplicationWire);
   if (!held.ok) return held;
   const body = write(held.value);
-  return body === undefined ? ok(undefined) : graph.call(operation, "PATCH", applicationUrl(graph, application), body);
+  return body === undefined || Object.keys(body).length === 0 ? ok(undefined) : graph.call(operation, "PATCH", applicationUrl(graph, application), body);
 };
 
 /** The fixes a configure-audience change names: the URI added, v2 tokens, the managed scope set over the one with its id (or added). */

@@ -117,10 +117,11 @@ export type GraphAdminToken = Brand<string, "GraphAdminToken">;
 
 /**
  * How long a token must still be valid for when an agent's run starts: more
- * than one agent normally takes. The command checks the token again before
- * each agent (reading the Azure CLI's again), and stays under the 5 min before
- * expiry at which the Azure CLI hands out a renewed token, so its token always
- * passes.
+ * than one agent normally takes (a Graph outage can stretch one past it; the
+ * 401 then fails that agent, naming what it wrote). The command checks the
+ * token again before each agent (reading the Azure CLI's again), and stays
+ * under the 5 min before expiry at which the Azure CLI hands out a renewed
+ * token, so its token always passes.
  */
 export const ADMIN_TOKEN_MARGIN_S = 4 * 60;
 
@@ -154,7 +155,8 @@ const claimsOf = (token: string): AdminClaims | undefined => {
  * Check, without verifying its signature (Graph does), that the token is a
  * Graph token issued by `tenant` and valid for at least ADMIN_TOKEN_MARGIN_S
  * after `now`: writing another tenant's directory with a stray `az login`
- * must not happen, nor an agent's run that stops halfway when the token expires.
+ * must not happen, nor, normally, an agent's run that stops halfway when the
+ * token expires.
  * The one builder of GraphAdminToken.
  */
 export const checkAdminToken = (token: string, tenant: EntraTenantId, now: Date): Result<GraphAdminToken, AdminTokenRefusal> => {

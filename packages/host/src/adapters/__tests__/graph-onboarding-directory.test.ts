@@ -382,6 +382,12 @@ describe("apply: a change to a collection reads the application just before, the
     expect(sent[1]?.body).toEqual({ identifierUris: ["https://kept.example", `api://${BLUEPRINT}`] });
   });
 
+  test("a change Entra already holds by the write (the URI added since the plan) sends nothing", async () => {
+    const { directory, sent } = fakeGraph({ ...tenant, [read]: { status: 200, body: { ...held, identifierUris: [`API://${BLUEPRINT}`] } } });
+    unwrap(await directory.apply(agentIdTarget, configure(["identifier-uri"], S1)));
+    expect(sent.map((s) => s.method)).toEqual(["GET"]);
+  });
+
   test("disable-scope: the managed scope disabled, every other property and scope as read; a scope gone is not written", async () => {
     const disable: OnboardingChange = { kind: "disable-scope", application: applicationObjectId(APP_OBJ), scope: { id: permissionId(S1), value: "access_agent" } };
     const { directory, sent } = fakeGraph(tenant);

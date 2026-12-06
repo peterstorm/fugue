@@ -219,13 +219,19 @@ const parseAssignedNames = (scopes: readonly string[]): Result<readonly Capabili
   return first === undefined ? ok([...new Set(names.flatMap((name) => (name.ok ? [name.value] : [])))]) : err([first, ...rest]);
 };
 
-/** DELEGATED_CLIENT_APPS: comma-separated Entra GUIDs, at least one, no empty entry. */
+/**
+ * DELEGATED_CLIENT_APPS: comma-separated Entra GUIDs, at least one, no empty
+ * entry. Each client is held once, in first-listed order (GUIDs compared
+ * lowercased): a client listed twice, in any letter case, is one client, so
+ * onboarding never pre-authorizes it twice.
+ */
 const delegatedClientApps = () =>
   z.string().optional().transform((raw, ctx): NonEmptyArray<EntraClientId> | undefined => {
     if (raw === undefined) return undefined;
     const entries = raw.split(",").map((entry) => parseEntraClientId(entry.trim()));
-    const [first, ...rest] = entries.flatMap((entry) => (entry.ok ? [entry.value] : []));
-    if (first !== undefined && rest.length + 1 === entries.length) return [first, ...rest];
+    const parsed = entries.flatMap((entry) => (entry.ok ? [entry.value] : []));
+    const [first, ...rest] = [...new Set(parsed)];
+    if (first !== undefined && parsed.length === entries.length) return [first, ...rest];
     ctx.addIssue({ code: "custom", message: "must be comma-separated Entra GUIDs (at least one, no empty entry)" });
     return z.NEVER;
   });

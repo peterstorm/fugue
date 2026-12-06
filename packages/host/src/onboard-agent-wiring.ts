@@ -62,6 +62,7 @@ const azureCliTokenWith =
         timer = setTimeout(() => resolve("timed-out"), AZURE_CLI_TIMEOUT_MS);
       });
       const answered = Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      answered.catch(() => {}); // abandoned after the deadline: a later stream error must not surface unhandled
       const result = await Promise.race([answered, deadline]).finally(() => clearTimeout(timer));
       if (result === "timed-out") {
         proc.kill();
