@@ -4,8 +4,11 @@
  * and an in-memory Entra that holds applications, principals, consents and
  * inheritable permissions and applies each OnboardingChange as Graph does.
  *
- * The in-memory Entra is the EntraOnboardingDirectory fake. It refuses what
- * Entra refuses, so a plan in the wrong order fails against it:
+ * The in-memory Entra is the EntraOnboardingDirectory fake. It holds scopes as
+ * Graph does, every property kept, and writes a configure-audience change as
+ * the Graph adapter does (the managed scope set over the one with its id, every
+ * other property and scope kept). It refuses what Entra refuses, so a plan in
+ * the wrong order fails against it:
  *   - a pre-authorization naming a scope the application does not expose
  *     enabled (400);
  *   - disabling or removing a scope a client is still pre-authorized for (400);
@@ -16,9 +19,11 @@
 import { err, ok, type Result } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import {
+  audienceUriOf,
   ENTRA_RESOURCE_APPS,
   MANAGED_RESOURCES,
   onboardingTargetsOf,
+  type ConsentId,
   type InheritedScopes,
   type ObservedDirectory,
   type ObservedResource,
@@ -26,14 +31,18 @@ import {
   type OnboardingIntent,
   type OnboardingSelection,
   type OnboardingTarget,
-  type PreAuthorization,
-  type RequiredAccess,
-  type WireObject,
 } from "../agent-onboarding.js";
 import { CAPABILITY_CATALOG, loadCapabilityCatalog } from "../capability-catalog.js";
 import { parseOnboardingConfig, type OnboardingConfig } from "../config.js";
 import type { DirectoryFault, EntraOnboardingDirectory } from "../port/entra-onboarding-directory.js";
-import type { CapabilityResource, NonEmptyArray } from "../run-authority-contract.js";
+import type {
+  CapabilityResource,
+  EntraApplicationObjectId,
+  EntraClientId,
+  EntraPermissionId,
+  EntraServicePrincipalId,
+  NonEmptyArray,
+} from "../run-authority-contract.js";
 import { unwrap } from "./fixtures.js";
 
 // ── The configuration ────────────────────────────────────────────────────────
@@ -123,9 +132,16 @@ export const targetOf = (env: Record<string, string | undefined>, agent: string,
 
 // ── The resources ────────────────────────────────────────────────────────────
 
+// The fake's ids, branded as the Graph adapter's parse brands Graph's: a test id need not be a GUID.
+export const applicationObjectId = (id: string): EntraApplicationObjectId => id as EntraApplicationObjectId;
+export const servicePrincipalId = (id: string): EntraServicePrincipalId => id as EntraServicePrincipalId;
+export const permissionId = (id: string): EntraPermissionId => id as EntraPermissionId;
+export const consentId = (id: string): ConsentId => id as ConsentId;
+export const clientId = (id: string): EntraClientId => id as EntraClientId;
+
 /** The delegated permissions each resource publishes in the in-memory tenant, value → id. */
-export const PUBLISHED: { readonly [R in CapabilityResource]: ReadonlyMap<string, string> } = {
-  graph: new Map([
+export const PUBLISHED: { readonly [R in CapabilityResource]: ReadonlyMap<string, EntraPermissionId> } = {
+  graph: new Map(([
     ["offline_access", "7427e0e9-2fba-42fe-b0c0-848c9e6a8182"],
     ["Mail.Send", "e383f46e-2787-4529-855e-0e479a3ffac0"],
     ["Mail.Send.Shared", "a367ab51-6b49-43bf-a716-a1fb06d2a174"],
@@ -133,8 +149,8 @@ export const PUBLISHED: { readonly [R in CapabilityResource]: ReadonlyMap<string
     ["Sites.Read.All", "205e70e5-aba6-4c52-a976-6d2d46c48043"],
     ["Sites.Selected", "f3d5b8a6-7c4b-4b4f-8b77-2c5f7d1b0a1e"],
     ["User.Read", "e1fe6dd8-ba31-4d61-89e7-88639da4683d"],
-  ]),
-  dynamics: new Map([["user_impersonation", "78ce3f0f-a1ce-49c2-8cde-64b5c0896db4"]]),
+  ] as const).map(([value, id]) => [value, permissionId(id)] as const)),
+  dynamics: new Map([["user_impersonation", permissionId("78ce3f0f-a1ce-49c2-8cde-64b5c0896db4")]]),
 };
 
 const RESOURCE_PRINCIPALS: { readonly [R in CapabilityResource]: string } = {
@@ -144,18 +160,27 @@ const RESOURCE_PRINCIPALS: { readonly [R in CapabilityResource]: string } = {
 
 // ── The in-memory Entra ──────────────────────────────────────────────────────
 
-/** An application as the in-memory Entra holds it: its scopes in wire form, as Graph returns them. */
+/** A scope as Graph holds it: `id`, `value`, `type`, `isEnabled`, and any other property. */
+export type HeldScope = { readonly id: string; readonly value: string; readonly type: string; readonly isEnabled: boolean } & Readonly<Record<string, unknown>>;
+
+/** A client pre-authorized for some scope ids. */
+export type HeldPreAuthorization = { appId: string; permissionIds: string[] };
+
+/** One resource's required access. */
+export type HeldRequiredAccess = { resourceAppId: string; resourceAccess: { id: string; type: "Scope" | "Role" }[] };
+
+/** An application as the in-memory Entra holds it. */
 export type HeldApplication = {
   objectId: string;
   identifierUris: string[];
   accessTokenVersion: number | null;
-  scopes: WireObject[];
-  preAuthorized: PreAuthorization[];
-  requiredAccess: RequiredAccess[];
+  scopes: HeldScope[];
+  preAuthorized: HeldPreAuthorization[];
+  requiredAccess: HeldRequiredAccess[];
 };
 
-/** A tenant-wide consent: the client principal, the resource principal, its permissions. */
-export type HeldConsent = { clientId: string; resourceId: string; scopes: string[] };
+/** A delegated permission grant: the client principal, the resource principal, its permissions, tenant-wide unless for one user. */
+export type HeldConsent = { clientId: string; resourceId: string; scopes: string[]; consentType?: "AllPrincipals" | "Principal" };
 
 export type EntraSeed = {
   /** By client id (appId). */
@@ -174,6 +199,7 @@ export type InMemoryEntra = EntraOnboardingDirectory & {
   readonly applications: Map<string, HeldApplication>;
   readonly principals: Map<string, string>;
   readonly consents: Map<string, HeldConsent>;
+  /** By application object id, then resource application id. */
   readonly inheritable: Map<string, Map<string, InheritedScopes>>;
   /** Every change applied, in order, written or refused. */
   readonly writes: OnboardingChange[];
@@ -182,32 +208,47 @@ export type InMemoryEntra = EntraOnboardingDirectory & {
 const refused = (operation: string, status: number, message: string): Result<never, DirectoryFault> =>
   err({ kind: "refused", operation, status, code: status === 409 ? "Conflict" : "Request_BadRequest", message });
 
-const scopeIdOf = (wire: WireObject): string => String(wire["id"]);
-const isEnabledWire = (wire: WireObject): boolean => wire["isEnabled"] === true;
-
 /** The application by object id, or a 404. */
 const heldApp = (entra: InMemoryEntra, objectId: string): Result<HeldApplication, DirectoryFault> => {
   const app = [...entra.applications.values()].find((a) => a.objectId === objectId);
   return app === undefined ? refused("application", 404, "no such application") : ok(app);
 };
 
-const configureAudience = (entra: InMemoryEntra, c: Extract<OnboardingChange, { kind: "configure-audience" }>): Result<void, DirectoryFault> => {
+/** The managed scope written over the held one's own properties, as the Graph adapter writes it. */
+const writtenScope = (scope: Extract<OnboardingChange, { kind: "configure-audience" }>["scope"], held: HeldScope | undefined): HeldScope => ({
+  adminConsentDisplayName: "consent text",
+  ...held,
+  id: scope.id,
+  value: scope.value,
+  type: scope.adminOnly ? "Admin" : "User",
+  isEnabled: scope.enabled,
+});
+
+const configureAudience = (
+  entra: InMemoryEntra,
+  target: OnboardingTarget,
+  c: Extract<OnboardingChange, { kind: "configure-audience" }>,
+): Result<void, DirectoryFault> => {
   const app = heldApp(entra, c.application);
   if (!app.ok) return app;
-  const referenced = new Set(app.value.preAuthorized.flatMap((p) => p.permissionIds));
-  const stillReferenced = [...referenced].filter((id) => {
-    const after = c.scopes.find((s) => scopeIdOf(s) === id);
-    return after === undefined || !isEnabledWire(after);
-  });
-  if (stillReferenced.length > 0) return refused("configure-audience", 400, "a pre-authorized scope cannot be disabled or removed");
-  Object.assign(app.value, { identifierUris: [...c.identifierUris], accessTokenVersion: c.accessTokenVersion, scopes: c.scopes.map((s) => ({ ...s })) });
+  const scopes = app.value.scopes.some((s) => s.id === c.scope.id)
+    ? app.value.scopes.map((s) => (s.id === c.scope.id ? writtenScope(c.scope, s) : s))
+    : [...app.value.scopes, writtenScope(c.scope, undefined)];
+  const enabled = new Set(scopes.filter((s) => s.isEnabled).map((s) => s.id));
+  if (app.value.preAuthorized.some((p) => p.permissionIds.some((id) => !enabled.has(id)))) {
+    return refused("configure-audience", 400, "a pre-authorized scope cannot be disabled or removed");
+  }
+  const uri = audienceUriOf(target.audience);
+  if (c.fixes.includes("identifier-uri") && !app.value.identifierUris.some((u) => u.toLowerCase() === uri)) app.value.identifierUris.push(uri);
+  if (c.fixes.includes("token-version")) app.value.accessTokenVersion = 2;
+  app.value.scopes = scopes;
   return ok(undefined);
 };
 
 const preAuthorize = (entra: InMemoryEntra, c: Extract<OnboardingChange, { kind: "pre-authorize" }>): Result<void, DirectoryFault> => {
   const app = heldApp(entra, c.application);
   if (!app.ok) return app;
-  const enabled = new Set(app.value.scopes.filter(isEnabledWire).map(scopeIdOf));
+  const enabled = new Set(app.value.scopes.filter((s) => s.isEnabled).map((s) => s.id));
   if (c.preAuthorized.some((p) => p.permissionIds.some((id) => !enabled.has(id)))) {
     return refused("pre-authorize", 400, "a pre-authorization names a scope the application does not expose");
   }
@@ -216,7 +257,7 @@ const preAuthorize = (entra: InMemoryEntra, c: Extract<OnboardingChange, { kind:
 };
 
 const grantConsent = (entra: InMemoryEntra, c: Extract<OnboardingChange, { kind: "grant-consent" }>): Result<void, DirectoryFault> => {
-  if ([...entra.consents.values()].some((g) => g.clientId === c.principal && g.resourceId === c.resourcePrincipal)) {
+  if ([...entra.consents.values()].some((g) => g.clientId === c.principal && g.resourceId === c.resourcePrincipal && g.consentType !== "Principal")) {
     return refused("grant-consent", 409, "Permission entry already exists");
   }
   entra.consents.set(`grant-${entra.consents.size + 1}-${c.resource}`, { clientId: c.principal, resourceId: c.resourcePrincipal, scopes: [...c.scopes] });
@@ -251,9 +292,9 @@ const withdrawInheritable = (entra: InMemoryEntra, c: Extract<OnboardingChange, 
 };
 
 /** Apply one change to the in-memory Entra as Graph would. */
-const applyChange = (entra: InMemoryEntra, change: OnboardingChange): Result<void, DirectoryFault> =>
+const applyChange = (entra: InMemoryEntra, target: OnboardingTarget, change: OnboardingChange): Result<void, DirectoryFault> =>
   match(change)
-    .with({ kind: "configure-audience" }, (c) => configureAudience(entra, c))
+    .with({ kind: "configure-audience" }, (c) => configureAudience(entra, target, c))
     .with({ kind: "pre-authorize" }, (c) => preAuthorize(entra, c))
     .with({ kind: "declare-required-access" }, (c) => {
       const app = heldApp(entra, c.application);
@@ -269,42 +310,54 @@ const applyChange = (entra: InMemoryEntra, change: OnboardingChange): Result<voi
 
 const resourcesOf = (unprovisioned: readonly CapabilityResource[]): ReadonlyMap<CapabilityResource, ObservedResource> =>
   new Map(
-    MANAGED_RESOURCES.filter((r) => !unprovisioned.includes(r)).map((r) => [r, { principalId: RESOURCE_PRINCIPALS[r], published: PUBLISHED[r] }] as const),
+    MANAGED_RESOURCES.filter((r) => !unprovisioned.includes(r)).map(
+      (r) => [r, { principalId: servicePrincipalId(RESOURCE_PRINCIPALS[r]), published: PUBLISHED[r] }] as const,
+    ),
   );
 
 /** What the in-memory Entra holds for `target`, as the Graph adapter would read it. */
 const observe = (entra: InMemoryEntra, resources: ReadonlyMap<CapabilityResource, ObservedResource>, target: OnboardingTarget): ObservedDirectory => {
   const app = entra.applications.get(target.audience);
   const principal = entra.principals.get(target.audience);
+  const held = principal === undefined ? [] : [...entra.consents.entries()].filter(([, g]) => g.clientId === principal);
+  const resourceOf = (resourceId: string) => MANAGED_RESOURCES.find((r) => resources.get(r)?.principalId === resourceId);
   const consents = new Map(
     MANAGED_RESOURCES.flatMap((resource) => {
-      const resourceId = resources.get(resource)?.principalId;
-      const held = [...entra.consents.entries()].find(([, g]) => g.clientId === principal && g.resourceId === resourceId);
-      return principal === undefined || held === undefined ? [] : [[resource, { id: held[0], scopes: [...held[1].scopes] }] as const];
+      const grant = held.find(([, g]) => g.consentType !== "Principal" && resourceOf(g.resourceId) === resource);
+      return grant === undefined ? [] : [[resource, { id: consentId(grant[0]), scopes: [...grant[1].scopes] }] as const];
     }),
   );
+  const userConsents = held.flatMap(([id, g]) => {
+    const resource = resourceOf(g.resourceId);
+    return g.consentType === "Principal" && resource !== undefined ? [{ id: consentId(id), scopes: [...g.scopes], resource }] : [];
+  });
+  const rules = app === undefined ? new Map<string, InheritedScopes>() : (entra.inheritable.get(app.objectId) ?? new Map<string, InheritedScopes>());
   return {
     application:
       app === undefined
         ? undefined
         : {
-            objectId: app.objectId,
+            objectId: applicationObjectId(app.objectId),
             identifierUris: [...app.identifierUris],
             accessTokenVersion: app.accessTokenVersion,
-            scopes: app.scopes.map((wire) => ({
-              id: scopeIdOf(wire),
-              value: String(wire["value"]),
-              adminOnly: wire["type"] === "Admin",
-              enabled: isEnabledWire(wire),
-              wire: { ...wire },
+            scopes: app.scopes.map((s) => ({ id: permissionId(s.id), value: s.value, adminOnly: s.type === "Admin", enabled: s.isEnabled })),
+            preAuthorized: app.preAuthorized.map((p) => ({ appId: clientId(p.appId), permissionIds: p.permissionIds.map(permissionId) })),
+            requiredAccess: app.requiredAccess.map((r) => ({
+              resourceAppId: clientId(r.resourceAppId),
+              resourceAccess: r.resourceAccess.map((a) => ({ id: permissionId(a.id), type: a.type })),
             })),
-            preAuthorized: app.preAuthorized.map((p) => ({ appId: p.appId, permissionIds: [...p.permissionIds] })),
-            requiredAccess: app.requiredAccess.map((r) => ({ resourceAppId: r.resourceAppId, resourceAccess: [...r.resourceAccess] })),
           },
-    principal,
+    principal: principal === undefined ? undefined : servicePrincipalId(principal),
     resources,
     consents,
-    inheritable: target.model === "agent-id" && app !== undefined ? new Map(entra.inheritable.get(app.objectId) ?? []) : new Map(),
+    userConsents,
+    inheritable:
+      target.model === "agent-id"
+        ? new Map(MANAGED_RESOURCES.flatMap((resource) => {
+            const rule = rules.get(ENTRA_RESOURCE_APPS[resource]);
+            return rule === undefined ? [] : [[resource, rule] as const];
+          }))
+        : new Map(),
   };
 };
 
@@ -333,9 +386,9 @@ export const inMemoryEntra = (seed: EntraSeed = {}): InMemoryEntra => {
     inheritable: new Map(Object.entries(seed.inheritable ?? {}).map(([obj, rules]) => [obj, new Map(Object.entries(rules))])),
     writes: [],
     observe: async (target) => ok(observe(entra, resources, target)),
-    apply: async (_target, change) => {
+    apply: async (target, change) => {
       entra.writes.push(change);
-      return applyChange(entra, change);
+      return applyChange(entra, target, change);
     },
   };
   return entra;

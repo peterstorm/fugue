@@ -35,7 +35,8 @@
  * The managed resources are Graph and Dataverse, the two the host brokers.
  * On those, consent and inheritance are made exact: a permission the
  * configuration does not name is removed, because the audience's principal
- * could otherwise be issued it. Every other resource is left as it is.
+ * could otherwise be issued it, and a consent for one user (which the
+ * configuration never names) is revoked. Every other resource is left as it is.
  */
 
 import { err, ok, type Result } from "@fuguejs/framework";
@@ -45,12 +46,16 @@ import { delegatedAudienceFor, planEntraDirectory } from "./authority-legs.js";
 import { delegableOf, grantOf, resourceOf, type CapabilityName } from "./capability-catalog.js";
 import type { OnboardingConfig } from "./config.js";
 import type {
+  Brand,
   CapabilityCatalog,
   CapabilityResource,
   DelegatedPermissions,
   DelegatedScope,
+  EntraApplicationObjectId,
   EntraClientId,
   EntraDirectory,
+  EntraPermissionId,
+  EntraServicePrincipalId,
   EntraTenantId,
   IdentityConfigFault,
   NonEmptyArray,
@@ -70,7 +75,7 @@ export const MANAGED_RESOURCES: readonly CapabilityResource[] = ["graph", "dynam
 /** On-behalf-of asks for a refresh credential (D8 a); Graph publishes the permission that allows it. */
 const OFFLINE_ACCESS = "offline_access";
 
-const isManagedResourceApp = (app: string): boolean => MANAGED_RESOURCES.some((resource) => ENTRA_RESOURCE_APPS[resource] === app);
+const isManagedResourceApp = (app: EntraClientId): boolean => MANAGED_RESOURCES.some((resource) => ENTRA_RESOURCE_APPS[resource] === app);
 
 // ── The target ───────────────────────────────────────────────────────────────
 
@@ -164,19 +169,21 @@ const directoryOf = (config: OnboardingConfig): Result<EntraDirectory, Onboardin
   return directory.ok ? directory : err({ kind: "identity-config-invalid", faults: directory.error });
 };
 
-/** The delegation keys the intent needs: DELEGATED_SCOPE always, DELEGATED_CLIENT_APPS to delegate. */
-const delegationKeysOf = (
-  config: OnboardingConfig,
-  intent: OnboardingIntent,
-): Result<{ readonly scope: DelegatedScope; readonly clients: NonEmptyArray<EntraClientId> | undefined }, OnboardingRefusal> => {
+/** The delegation keys an intent needs: DELEGATED_SCOPE always, and DELEGATED_CLIENT_APPS to delegate. */
+type DelegationKeys =
+  | { readonly intent: "delegate"; readonly scope: DelegatedScope; readonly clients: NonEmptyArray<EntraClientId> }
+  | { readonly intent: "offboard"; readonly scope: DelegatedScope };
+
+/** The delegation keys the intent needs, or which of them are unset. */
+const delegationKeysOf = (config: OnboardingConfig, intent: OnboardingIntent): Result<DelegationKeys, OnboardingRefusal> => {
   const scope = config.DELEGATED_SCOPE;
   const clients = config.DELEGATED_CLIENT_APPS;
-  const missing = nonEmpty([
-    ...(scope === undefined ? (["DELEGATED_SCOPE"] as const) : []),
-    ...(clients === undefined && intent === "delegate" ? (["DELEGATED_CLIENT_APPS"] as const) : []),
-  ]);
-  if (missing !== undefined || scope === undefined) return err({ kind: "delegation-keys-missing", missing: missing ?? ["DELEGATED_SCOPE"] });
-  return ok({ scope, clients });
+  if (scope !== undefined && intent === "offboard") return ok({ intent, scope });
+  if (scope !== undefined && clients !== undefined) return ok({ intent: "delegate", scope, clients });
+  const scopeMissing = scope === undefined ? (["DELEGATED_SCOPE"] as const) : [];
+  const clientsMissing = clients === undefined && intent === "delegate" ? (["DELEGATED_CLIENT_APPS"] as const) : [];
+  const [first, ...rest] = [...scopeMissing, ...clientsMissing];
+  return err({ kind: "delegation-keys-missing", missing: [first ?? "DELEGATED_SCOPE", ...rest] });
 };
 
 /** The agents the selection names, each a directory agent, or one refusal per agent the directory lacks. */
@@ -190,28 +197,26 @@ const selectedAgentsOf = (directory: EntraDirectory, selection: OnboardingSelect
   return refused === undefined ? ok([...new Set(parsed.flatMap((agent) => (agent.ok ? [agent.value] : [])))]) : err(refused);
 };
 
-/** One agent's target under the intent; `undefined` when `all` selected it and the intent does not apply to it. */
+/** One agent's target under the intent, or why the intent does not fit it. */
 const targetOf = (
   config: OnboardingConfig,
   catalog: CapabilityCatalog,
   directory: EntraDirectory,
-  keys: { readonly scope: DelegatedScope; readonly clients: NonEmptyArray<EntraClientId> | undefined },
+  keys: DelegationKeys,
   agent: AgentClientId,
-  intent: OnboardingIntent,
 ): Result<OnboardingTarget, OnboardingRefusal> => {
   const audience = delegatedAudienceFor(directory, agent);
   if (!audience.ok) return err({ kind: "agent-unmapped", agent });
   const base = { agent, tenant: directory.tenant, model: directory.model, audience: audience.value, scope: keys.scope };
   const delegated = nonEmpty(delegatedCapabilitiesOf(config, catalog, agent));
-  if (intent === "offboard") {
+  if (keys.intent === "offboard") {
     return delegated === undefined
       ? ok({ ...base, delegation: { kind: "offboard" } })
       : err({ kind: "still-delegates", agent, capabilities: [delegated[0].capability, ...delegated.slice(1).map((d) => d.capability)] });
   }
-  if (delegated === undefined || keys.clients === undefined) {
-    return err({ kind: "delegates-nothing", agent, suggestions: suggestionsOf(config, agent) });
-  }
-  return ok({ ...base, delegation: { kind: "delegate", clients: keys.clients, capabilities: delegated } });
+  return delegated === undefined
+    ? err({ kind: "delegates-nothing", agent, suggestions: suggestionsOf(config, agent) })
+    : ok({ ...base, delegation: { kind: "delegate", clients: keys.clients, capabilities: delegated } });
 };
 
 /**
@@ -232,7 +237,7 @@ export const onboardingTargetsOf = (
   if (!keys.ok) return err([keys.error]);
   const agents = selectedAgentsOf(directory.value, selection);
   if (!agents.ok) return agents;
-  const targets = agents.value.map((agent) => targetOf(config, catalog, directory.value, keys.value, agent, intent));
+  const targets = agents.value.map((agent) => targetOf(config, catalog, directory.value, keys.value, agent));
   const refused = selection.kind === "agents" ? nonEmpty(targets.flatMap((target) => (target.ok ? [] : [target.error]))) : undefined;
   if (refused !== undefined) return err(refused);
   const chosen = nonEmpty(targets.flatMap((target) => (target.ok ? [target.value] : [])));
@@ -254,30 +259,26 @@ export const consentsOf = (target: OnboardingTarget): ReadonlyMap<CapabilityReso
 
 // ── What Entra holds ─────────────────────────────────────────────────────────
 
-/** An Entra JSON object as read, every field kept, so writing a collection back changes no member onboarding does not manage. */
-export type WireObject = Readonly<Record<string, unknown>>;
-
-/** A delegated scope the audience application exposes. */
+/** A delegated scope an application exposes: the properties onboarding manages. The adapter keeps every other property as Entra holds it. */
 export type ExposedScope = {
-  readonly id: string;
+  readonly id: EntraPermissionId;
   readonly value: string;
   readonly adminOnly: boolean;
   readonly enabled: boolean;
-  readonly wire: WireObject;
 };
 
-/** A client pre-authorized on the audience for some of its scopes (by id). */
-export type PreAuthorization = { readonly appId: string; readonly permissionIds: readonly string[] };
+/** A client pre-authorized on the audience for some of its scopes. */
+export type PreAuthorization = { readonly appId: EntraClientId; readonly permissionIds: readonly EntraPermissionId[] };
 
-/** One resource's entries in the application's required access: delegated (Scope) and application (Role) permission ids. */
+/** One resource's entries in the application's required access: delegated (Scope) and application (Role) permissions. */
 export type RequiredAccess = {
-  readonly resourceAppId: string;
-  readonly resourceAccess: readonly { readonly id: string; readonly type: "Scope" | "Role" }[];
+  readonly resourceAppId: EntraClientId;
+  readonly resourceAccess: readonly { readonly id: EntraPermissionId; readonly type: "Scope" | "Role" }[];
 };
 
 /** The agent's delegated audience application as Entra holds it. */
 export type ObservedApplication = {
-  readonly objectId: string;
+  readonly objectId: EntraApplicationObjectId;
   readonly identifierUris: readonly string[];
   readonly accessTokenVersion: number | null;
   readonly scopes: readonly ExposedScope[];
@@ -286,10 +287,19 @@ export type ObservedApplication = {
 };
 
 /** A managed resource's service principal: its object id and the delegated permissions it publishes (value → id). */
-export type ObservedResource = { readonly principalId: string; readonly published: ReadonlyMap<string, string> };
+export type ObservedResource = { readonly principalId: EntraServicePrincipalId; readonly published: ReadonlyMap<string, EntraPermissionId> };
 
-/** A tenant-wide (AllPrincipals) consent the audience principal holds on one resource. */
-export type ObservedConsent = { readonly id: string; readonly scopes: readonly string[] };
+/** A delegated permission grant's id, as Entra issued it: base64url, not a GUID. Built only by parseConsentId. */
+export type ConsentId = Brand<string, "ConsentId">;
+
+const CONSENT_ID = /^[A-Za-z0-9_-]+$/;
+
+/** The one builder of ConsentId: a non-empty base64url string, so it is safe in a URL path. */
+export const parseConsentId = (raw: unknown): Result<ConsentId, "consent-id-invalid"> =>
+  typeof raw === "string" && CONSENT_ID.test(raw) ? ok(raw as ConsentId) : err("consent-id-invalid");
+
+/** A consent the audience principal holds on one resource: its grant and its permissions. */
+export type ObservedConsent = { readonly id: ConsentId; readonly scopes: readonly string[] };
 
 /**
  * A blueprint's inheritable permissions on one resource: the ones it names,
@@ -303,66 +313,80 @@ export type InheritedScopes =
 /** What Entra holds for one target, parsed by the adapter. */
 export type ObservedDirectory = {
   readonly application: ObservedApplication | undefined;
-  /** The audience's service principal object id, which consent is granted to. */
-  readonly principal: string | undefined;
+  /** The audience's service principal, which consent is granted to. */
+  readonly principal: EntraServicePrincipalId | undefined;
   readonly resources: ReadonlyMap<CapabilityResource, ObservedResource>;
+  /** The tenant-wide (AllPrincipals) consent the audience principal holds on each managed resource. */
   readonly consents: ReadonlyMap<CapabilityResource, ObservedConsent>;
-  /** Keyed by resource application id; read under agent-id only, empty under app-registration. */
-  readonly inheritable: ReadonlyMap<string, InheritedScopes>;
+  /** Consents for one user (Principal) the audience principal holds on managed resources: never the configuration's, so each is revoked. */
+  readonly userConsents: readonly (ObservedConsent & { readonly resource: CapabilityResource })[];
+  /** The blueprint's inheritable permissions on each managed resource; read under agent-id only, empty under app-registration. */
+  readonly inheritable: ReadonlyMap<CapabilityResource, InheritedScopes>;
 };
 
 // ── The plan ─────────────────────────────────────────────────────────────────
 
-/** What a configure-audience change corrects on the application. */
+/**
+ * What a configure-audience change corrects on the application. The adapter
+ * writes exactly these: the identifier URI added, v2 tokens set, or the
+ * change's scope written over the one with its id (or added).
+ */
 export type AudienceFix = "identifier-uri" | "token-version" | "scope-created" | "scope-admin-only" | "scope-enabled" | "scope-disabled";
 
 /** One change to Entra, carrying everything its write needs and what it changes, for the operator. */
 export type OnboardingChange =
   | {
       readonly kind: "configure-audience";
-      readonly application: string;
-      readonly identifierUris: readonly string[];
-      readonly accessTokenVersion: number | null;
-      readonly scopes: readonly WireObject[];
+      readonly application: EntraApplicationObjectId;
+      /** The managed scope as it must be held, always admin consent only; every other scope is kept as Entra holds it. */
+      readonly scope: ExposedScope;
       readonly fixes: NonEmptyArray<AudienceFix>;
     }
   | {
       readonly kind: "pre-authorize";
-      readonly application: string;
+      readonly application: EntraApplicationObjectId;
       readonly preAuthorized: readonly PreAuthorization[];
-      readonly added: readonly string[];
-      readonly removed: readonly string[];
+      readonly added: readonly EntraClientId[];
+      readonly removed: readonly EntraClientId[];
     }
   | {
       readonly kind: "declare-required-access";
-      readonly application: string;
+      readonly application: EntraApplicationObjectId;
       readonly requiredAccess: readonly RequiredAccess[];
       readonly resources: NonEmptyArray<CapabilityResource>;
     }
   | {
       readonly kind: "grant-consent";
       readonly resource: CapabilityResource;
-      readonly principal: string;
-      readonly resourcePrincipal: string;
+      readonly principal: EntraServicePrincipalId;
+      readonly resourcePrincipal: EntraServicePrincipalId;
       readonly scopes: NonEmptyArray<string>;
     }
   | {
       readonly kind: "set-consent";
       readonly resource: CapabilityResource;
-      readonly consent: string;
+      readonly consent: ConsentId;
       readonly scopes: NonEmptyArray<string>;
       readonly added: readonly string[];
       readonly removed: readonly string[];
     }
-  | { readonly kind: "revoke-consent"; readonly resource: CapabilityResource; readonly consent: string; readonly removed: readonly string[] }
+  | {
+      readonly kind: "revoke-consent";
+      readonly resource: CapabilityResource;
+      readonly consent: ConsentId;
+      /** Whether the grant is tenant-wide, or one user's. */
+      readonly grantedTo: "all-users" | "one-user";
+      readonly removed: readonly string[];
+    }
   | {
       readonly kind: "declare-inheritable";
-      readonly application: string;
+      readonly application: EntraApplicationObjectId;
       readonly resource: CapabilityResource;
       readonly scopes: NonEmptyArray<string>;
+      /** Whether the blueprint already holds a rule for the resource (replaced) or holds none (created). */
       readonly exists: boolean;
     }
-  | { readonly kind: "withdraw-inheritable"; readonly application: string; readonly resource: CapabilityResource };
+  | { readonly kind: "withdraw-inheritable"; readonly application: EntraApplicationObjectId; readonly resource: CapabilityResource };
 
 /** Why a target cannot be planned against what Entra holds. */
 export type OnboardingFault =
@@ -374,36 +398,27 @@ export type OnboardingFault =
 /** The changes that make Entra agree with the target, in the order they apply; empty when it already does. */
 export type OnboardingPlan = readonly OnboardingChange[];
 
-const sortedUnique = (xs: readonly string[]): readonly string[] => [...new Set(xs)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+const sortedUnique = <T extends string>(xs: readonly T[]): readonly T[] => [...new Set(xs)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
 const sameSet = (a: readonly string[], b: readonly string[]): boolean => {
   const [x, y] = [sortedUnique(a), sortedUnique(b)];
   return x.length === y.length && x.every((v, i) => v === y[i]);
 };
 
-const minus = (a: readonly string[], b: readonly string[]): readonly string[] => sortedUnique(a.filter((v) => !b.includes(v)));
+const minus = <T extends string>(a: readonly T[], b: readonly T[]): readonly T[] => sortedUnique(a.filter((v) => !b.includes(v)));
 
 /** The identifier URI every delegated audience exposes its scope under. */
 export const audienceUriOf = (audience: EntraClientId): string => `api://${audience}`;
 
-/** The wire form of the scope a target exposes: what it was, with the properties onboarding manages set. */
-const exposedScopeWire = (target: OnboardingTarget, id: string, existing: ExposedScope | undefined): WireObject => ({
-  adminConsentDisplayName: `Let ${target.agent} act for the signed-in user`,
-  adminConsentDescription: `Lets the agent ${target.agent} act on behalf of the signed-in user, with that user's own rights.`,
-  ...existing?.wire,
-  id,
-  value: target.scope,
-  type: "Admin",
-  isEnabled: target.delegation.kind === "delegate",
-});
+/** Whether the application holds `uri`, compared as Entra does: without regard to letter case. */
+const holdsUri = (app: ObservedApplication, uri: string): boolean => app.identifierUris.some((held) => held.toLowerCase() === uri.toLowerCase());
 
-/** The configure-audience change, if the application's identifier URI, token version or scope differs from the target. */
-const audienceChangeOf = (target: OnboardingTarget, app: ObservedApplication, scopeId: string | undefined): OnboardingChange | undefined => {
+/** The configure-audience change, if the application's identifier URI, token version or managed scope differs from the target. */
+const audienceChangeOf = (target: OnboardingTarget, app: ObservedApplication, scopeId: EntraPermissionId | undefined): OnboardingChange | undefined => {
   const delegating = target.delegation.kind === "delegate";
   const existing = app.scopes.find((scope) => scope.value === target.scope);
-  const uri = audienceUriOf(target.audience);
   const fixes: AudienceFix[] = [];
-  if (delegating && !app.identifierUris.includes(uri)) fixes.push("identifier-uri");
+  if (delegating && !holdsUri(app, audienceUriOf(target.audience))) fixes.push("identifier-uri");
   if (delegating && app.accessTokenVersion !== 2) fixes.push("token-version");
   if (delegating && existing === undefined) fixes.push("scope-created");
   if (delegating && existing !== undefined && !existing.adminOnly) fixes.push("scope-admin-only");
@@ -411,22 +426,17 @@ const audienceChangeOf = (target: OnboardingTarget, app: ObservedApplication, sc
   if (!delegating && existing?.enabled === true) fixes.push("scope-disabled");
   const [first, ...rest] = fixes;
   if (first === undefined || scopeId === undefined) return undefined;
-  const scopes = existing === undefined
-    ? [...app.scopes.map((scope) => scope.wire), exposedScopeWire(target, scopeId, undefined)]
-    : app.scopes.map((scope) => (scope.id === existing.id ? exposedScopeWire(target, scopeId, existing) : scope.wire));
   return {
     kind: "configure-audience",
     application: app.objectId,
-    identifierUris: app.identifierUris.includes(uri) || !delegating ? app.identifierUris : [...app.identifierUris, uri],
-    accessTokenVersion: delegating ? 2 : app.accessTokenVersion,
-    scopes,
+    scope: { id: scopeId, value: target.scope, adminOnly: true, enabled: delegating },
     fixes: [first, ...rest],
   };
 };
 
 /** The pre-authorizations that hold exactly the target's clients for `scopeId`, every other scope's left as they were. */
-const preAuthorizeChangeOf = (target: OnboardingTarget, app: ObservedApplication, scopeId: string): OnboardingChange | undefined => {
-  const clients: readonly string[] = target.delegation.kind === "delegate" ? target.delegation.clients : [];
+const preAuthorizeChangeOf = (target: OnboardingTarget, app: ObservedApplication, scopeId: EntraPermissionId): OnboardingChange | undefined => {
+  const clients: readonly EntraClientId[] = target.delegation.kind === "delegate" ? target.delegation.clients : [];
   const holding = app.preAuthorized.filter((entry) => entry.permissionIds.includes(scopeId)).map((entry) => entry.appId);
   const added = minus(clients, holding);
   const removed = minus(holding, clients);
@@ -439,7 +449,9 @@ const preAuthorizeChangeOf = (target: OnboardingTarget, app: ObservedApplication
         : entry.permissionIds.filter((id) => id !== scopeId),
     }))
     .filter((entry) => entry.permissionIds.length > 0);
-  const fresh = added.filter((appId) => !app.preAuthorized.some((entry) => entry.appId === appId)).map((appId) => ({ appId, permissionIds: [scopeId] }));
+  const fresh = added
+    .filter((appId) => !app.preAuthorized.some((entry) => entry.appId === appId))
+    .map((appId) => ({ appId, permissionIds: [scopeId] }));
   return { kind: "pre-authorize", application: app.objectId, preAuthorized: [...kept, ...fresh], added, removed };
 };
 
@@ -451,9 +463,9 @@ const preAuthorizeChangeOf = (target: OnboardingTarget, app: ObservedApplication
 const desiredIdsOf = (
   consents: ReadonlyMap<CapabilityResource, readonly string[]>,
   observed: ObservedDirectory,
-): Result<ReadonlyMap<CapabilityResource, readonly string[]>, NonEmptyArray<OnboardingFault>> => {
+): Result<ReadonlyMap<CapabilityResource, readonly EntraPermissionId[]>, NonEmptyArray<OnboardingFault>> => {
   const faults: OnboardingFault[] = [];
-  const ids = new Map<CapabilityResource, readonly string[]>();
+  const ids = new Map<CapabilityResource, readonly EntraPermissionId[]>();
   for (const resource of MANAGED_RESOURCES) {
     const wanted = consents.get(resource) ?? [];
     const published = observed.resources.get(resource);
@@ -470,8 +482,8 @@ const desiredIdsOf = (
 };
 
 /** The application's required access with each managed resource's Scope entries exactly `ids`, its Role entries and every other resource kept. */
-const requiredAccessChangeOf = (app: ObservedApplication, ids: ReadonlyMap<CapabilityResource, readonly string[]>): OnboardingChange | undefined => {
-  const entriesOf = (resourceAppId: string) => app.requiredAccess.filter((entry) => entry.resourceAppId === resourceAppId).flatMap((entry) => entry.resourceAccess);
+const requiredAccessChangeOf = (app: ObservedApplication, ids: ReadonlyMap<CapabilityResource, readonly EntraPermissionId[]>): OnboardingChange | undefined => {
+  const entriesOf = (resourceAppId: EntraClientId) => app.requiredAccess.filter((entry) => entry.resourceAppId === resourceAppId).flatMap((entry) => entry.resourceAccess);
   const desiredOf = (resource: CapabilityResource): RequiredAccess["resourceAccess"] => [
     ...entriesOf(ENTRA_RESOURCE_APPS[resource]).filter((access) => access.type === "Role"),
     ...(ids.get(resource) ?? []).map((id) => ({ id, type: "Scope" as const })),
@@ -498,7 +510,7 @@ const consentChangeOf = (
   resource: CapabilityResource,
   wanted: readonly string[],
   observed: ObservedDirectory,
-  principal: string | undefined,
+  principal: EntraServicePrincipalId | undefined,
 ): OnboardingChange | undefined => {
   const held = observed.consents.get(resource);
   const scopes = nonEmpty(wanted);
@@ -511,7 +523,7 @@ const consentChangeOf = (
   if (sameSet(held.scopes, wanted)) return undefined;
   const removed = minus(held.scopes, wanted);
   return scopes === undefined
-    ? { kind: "revoke-consent", resource, consent: held.id, removed }
+    ? { kind: "revoke-consent", resource, consent: held.id, grantedTo: "all-users", removed }
     : { kind: "set-consent", resource, consent: held.id, scopes, added: minus(wanted, held.scopes), removed };
 };
 
@@ -522,14 +534,17 @@ const inheritChangeOf = (
   wanted: readonly string[],
   observed: ObservedDirectory,
 ): OnboardingChange | undefined => {
-  const held = observed.inheritable.get(ENTRA_RESOURCE_APPS[resource]);
+  const held = observed.inheritable.get(resource);
   const scopes = nonEmpty(wanted);
   if (scopes === undefined) return held === undefined ? undefined : { kind: "withdraw-inheritable", application: app.objectId, resource };
   if (held?.kind === "enumerated" && sameSet(held.scopes, wanted)) return undefined;
   return { kind: "declare-inheritable", application: app.objectId, resource, scopes, exists: held !== undefined };
 };
 
-/** Every consent change, then under agent-id every inheritance change, over the managed resources. */
+/**
+ * Every tenant-wide consent change, every one-user consent revoked, then
+ * under agent-id every inheritance change, over the managed resources.
+ */
 const grantChangesOf = (
   target: OnboardingTarget,
   app: ObservedApplication,
@@ -537,16 +552,20 @@ const grantChangesOf = (
   observed: ObservedDirectory,
 ): readonly OnboardingChange[] => {
   const consentChanges = MANAGED_RESOURCES.map((resource) => consentChangeOf(resource, consents.get(resource) ?? [], observed, observed.principal));
+  const userConsentRevocations = observed.userConsents.map(
+    (consent): OnboardingChange => ({ kind: "revoke-consent", resource: consent.resource, consent: consent.id, grantedTo: "one-user", removed: consent.scopes }),
+  );
   const inheritChanges = target.model === "agent-id"
     ? MANAGED_RESOURCES.map((resource) => inheritChangeOf(app, resource, consents.get(resource) ?? [], observed))
     : [];
-  return [...consentChanges, ...inheritChanges].filter((change) => change !== undefined);
+  return [...consentChanges, ...userConsentRevocations, ...inheritChanges].filter((change) => change !== undefined);
 };
 
 /**
  * The changes that make Entra agree with `target`, in the order they apply,
  * or every fault. `newScopeId` names the scope when the application exposes
- * none with the target's value yet (the shell draws it at random).
+ * none with the target's value yet (the shell draws it at random, once per
+ * agent, so a scope created and planned again under a stale read is the same).
  *
  * Delegating, the scope is exposed before a client is pre-authorized for it;
  * offboarding, every client's pre-authorization is withdrawn before the scope
@@ -555,7 +574,7 @@ const grantChangesOf = (
 export const planOnboarding = (
   target: OnboardingTarget,
   observed: ObservedDirectory,
-  newScopeId: string,
+  newScopeId: EntraPermissionId,
 ): Result<OnboardingPlan, NonEmptyArray<OnboardingFault>> => {
   const app = observed.application;
   if (app === undefined) return err([{ kind: "audience-application-missing", audience: target.audience }]);
@@ -590,7 +609,8 @@ export const describeChange = (change: OnboardingChange): string =>
     .with({ kind: "grant-consent" }, (c) => `consent on ${c.resource}: grant ${list(c.scopes)} (all users)`)
     .with({ kind: "set-consent" }, (c) =>
       `consent on ${c.resource}: ${[c.added.length > 0 ? `add ${list(c.added)}` : "", c.removed.length > 0 ? `remove ${list(c.removed)}` : ""].filter((p) => p !== "").join("; ")}`)
-    .with({ kind: "revoke-consent" }, (c) => `consent on ${c.resource}: revoke (${list(c.removed)})`)
+    .with({ kind: "revoke-consent", grantedTo: "all-users" }, (c) => `consent on ${c.resource}: revoke (${list(c.removed)})`)
+    .with({ kind: "revoke-consent", grantedTo: "one-user" }, (c) => `consent on ${c.resource} for one user: revoke (${list(c.removed)})`)
     .with({ kind: "declare-inheritable" }, (c) => `inheritable on ${c.resource}: exactly ${list(c.scopes)}`)
     .with({ kind: "withdraw-inheritable" }, (c) => `inheritable on ${c.resource}: withdraw`)
     .exhaustive();

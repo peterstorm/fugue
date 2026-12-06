@@ -57,9 +57,9 @@ Permissions option 3, onboarding option 3.
   - Graph throttled or failed (429, 5xx);
   - Entra refused a reference to an object it is still replicating (400, 404, 409, 412).
 
-  Any other refusal, such as a 403, stops the command at once, naming what was already written. A change that landed is never planned again, because every write comes from a plan made against a fresh read.
+  Any other refusal, such as a 403, stops that agent at once, naming what was already written; under `--all` the other agents still run. A change that landed is not written again, because every round's plan is made against a fresh read. The cost of treating a 400 as lag is that a 400 that is not lag fails only once the rounds run out.
 - **Repeatable.** A directory that agrees plans nothing, so running the command again changes nothing.
-- **Exact consent.** On Graph and Dataverse, consent and inheritance are made exact: a permission the configuration does not name is removed. Other resources, and app roles (app mode's), are left as they are.
+- **Exact consent.** On Graph and Dataverse, consent and inheritance are made exact: a permission the configuration does not name is removed, and a consent one user gave for themselves is revoked. Other resources, and app roles (app mode's), are left as they are.
 - **Offboarding.** `--offboard` withdraws a delegation the configuration no longer names: pre-authorizations, consent and inheritance are removed, and the scope is disabled. It refuses an agent the configuration still delegates for.
 - **Credentials.** It acts with an Entra administrator's Graph token: `GRAPH_ACCESS_TOKEN`, or the Azure CLI's. It refuses a token issued for another tenant than `ENTRA_TENANT_ID`, and never prints it.
 

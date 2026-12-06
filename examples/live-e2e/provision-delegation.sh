@@ -91,16 +91,19 @@ KEY=$(jq -r '.delegation.custodyKeys.keys.k1 // empty' "$TENANT_JSON")
 [ -n "$KEY" ] || KEY=$(head -c 32 /dev/urandom | base64 -w0)
 umask 077
 # .delegation.agent (sign-in-user.sh's default audience) stays the first agent provisioned.
-jq --arg agent "$AGENT" --argjson d "$DELEGATION" --arg c "$CLIENT_APP_ID" --arg s "$SCOPE" --arg k "$KEY" '
+# The key reaches jq through its environment, never its argument list (which any local user can read).
+KEY="$KEY" jq --arg agent "$AGENT" --argjson d "$DELEGATION" --arg c "$CLIENT_APP_ID" --arg s "$SCOPE" '
   .delegation = {
     agent: (.delegation.agent // $agent), agents: ((.delegation.agents // {}) + {($agent): $d[0]}), clientApps:[$c], scope:$s,
-    custodyKeys:{active:"k1", keys:{k1:$k}}
+    custodyKeys:{active:"k1", keys:{k1:$ENV.KEY}}
   }' "$TENANT_JSON" > "$TENANT_JSON.next" && mv "$TENANT_JSON.next" "$TENANT_JSON"
 echo "$AGENT delegates $(jq -r '.[0] | "\(.capability) with \(.permissions | join(" "))"' <<<"$DELEGATION")"
 
-# 3. Onboard the agent with the production command, under the host's own configuration.
+# 3. Onboard the agent with the production command, under the host's own configuration:
+#    the kit's, with no per-run override of the agent maps a caller's shell may hold.
 # shellcheck source=host-env.sh
 source "$HERE/host-env.sh"
+unset E2E_AGENT_CLIENT_MAP E2E_AGENT_CLIENT_SCOPES E2E_AGENT_IDENTITIES E2E_AGENT_BLUEPRINTS
 E2E_IDENTITY_MODEL=$MODEL E2E_DELEGATION=on host_env
 GRAPH_ACCESS_TOKEN="$("$AZ" account get-access-token --resource https://graph.microsoft.com --tenant "$ENTRA_TENANT_ID" --query accessToken -o tsv)" \
   bun "$ROOT/packages/host/src/main-onboard-agent.ts" --agent "$AGENT" --apply

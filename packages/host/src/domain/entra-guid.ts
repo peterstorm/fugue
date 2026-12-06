@@ -1,6 +1,8 @@
 /**
  * The Entra GUID grammar and the only parsers of the identity subsystem's
- * Entra id brands (EntraTenantId, EntraClientId, EntraObjectId) and of the
+ * Entra id brands (EntraTenantId, EntraClientId, EntraObjectId, and agent
+ * onboarding's EntraApplicationObjectId, EntraServicePrincipalId and
+ * EntraPermissionId) and of the
  * Entra principal they combine into (`{oid, tid}`): pure, a leaf. The realm
  * claims (jwt-validation.ts) and the run store's persisted initiator both read
  * a principal through parseEntraPrincipal here.
@@ -15,7 +17,16 @@
 
 import { err, ok } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
-import type { EntraClientId, EntraObjectId, EntraPrincipal, EntraTenantId, NonEmptyArray } from "./run-authority-contract.js";
+import type {
+  EntraApplicationObjectId,
+  EntraClientId,
+  EntraObjectId,
+  EntraPermissionId,
+  EntraPrincipal,
+  EntraServicePrincipalId,
+  EntraTenantId,
+  NonEmptyArray,
+} from "./run-authority-contract.js";
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -24,6 +35,9 @@ type EntraIdOf = {
   readonly "entra-tenant-id-invalid": EntraTenantId;
   readonly "entra-client-id-invalid": EntraClientId;
   readonly "entra-object-id-invalid": EntraObjectId;
+  readonly "entra-application-object-id-invalid": EntraApplicationObjectId;
+  readonly "entra-service-principal-id-invalid": EntraServicePrincipalId;
+  readonly "entra-permission-id-invalid": EntraPermissionId;
 };
 
 /** The parser of the brand `refusal` names, yielding the lowercase spelling. */
@@ -37,6 +51,12 @@ export const parseEntraTenantId = guidParser("entra-tenant-id-invalid");
 export const parseEntraClientId = guidParser("entra-client-id-invalid");
 
 export const parseEntraObjectId = guidParser("entra-object-id-invalid");
+
+export const parseEntraApplicationObjectId = guidParser("entra-application-object-id-invalid");
+
+export const parseEntraServicePrincipalId = guidParser("entra-service-principal-id-invalid");
+
+export const parseEntraPermissionId = guidParser("entra-permission-id-invalid");
 
 /** A field of the Entra principal (`oid`, `tid`). */
 export type EntraPrincipalField = keyof EntraPrincipal;

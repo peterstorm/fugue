@@ -38,8 +38,10 @@ import {
   inMemoryEntra,
   onboardingEnv,
   OTHER_CLIENT_APP,
+  permissionId,
   PUBLISHED,
   resourcePrincipalOf,
+  servicePrincipalId,
   SCOPE,
   TENANT,
   targetOf,
@@ -47,7 +49,7 @@ import {
   type InMemoryEntra,
 } from "./onboarding-world.js";
 
-const NEW_SCOPE_ID = "5c1e0000-0000-4000-8000-00000000beef";
+const NEW_SCOPE_ID = permissionId("5c1e0000-0000-4000-8000-00000000beef");
 
 const MAIL_SITES_DYNAMICS = {
   "msgraph:mail.send": ["Mail.Send"],
@@ -203,10 +205,15 @@ describe("planOnboarding: a fresh tenant", () => {
     const entra = freshTenant(target);
     const plan = unwrap(await planFor(entra, target));
     expect(kinds(plan)).toEqual(["configure-audience", "pre-authorize", "declare-required-access", "grant-consent", "declare-inheritable"]);
-    expect(plan[0]).toMatchObject({ fixes: ["identifier-uri", "token-version", "scope-created"], identifierUris: [audienceUriOf(target.audience)], accessTokenVersion: 2 });
-    expect(plan[3]).toMatchObject({ resource: "graph", principal: `sp-${target.audience}`, resourcePrincipal: resourcePrincipalOf("graph"), scopes: ["Mail.Send", "offline_access"] });
+    expect<unknown>(plan[0]).toMatchObject({
+      fixes: ["identifier-uri", "token-version", "scope-created"],
+      scope: { id: NEW_SCOPE_ID, value: SCOPE, adminOnly: true, enabled: true },
+    });
+    expect<unknown>(plan[3]).toMatchObject({ resource: "graph", principal: `sp-${target.audience}`, resourcePrincipal: resourcePrincipalOf("graph"), scopes: ["Mail.Send", "offline_access"] });
     expect(await applyAndReplan(entra, target, plan)).toEqual([]);
     const app = entra.applications.get(target.audience);
+    expect(app?.identifierUris).toEqual([audienceUriOf(target.audience)]);
+    expect(app?.accessTokenVersion).toBe(2);
     expect(app?.scopes).toEqual([expect.objectContaining({ id: NEW_SCOPE_ID, value: SCOPE, type: "Admin", isEnabled: true })]);
     expect(app?.preAuthorized).toEqual([{ appId: CLIENT_APP, permissionIds: [NEW_SCOPE_ID] }]);
     expect(entra.inheritable.get(app?.objectId ?? "")?.get(ENTRA_RESOURCE_APPS.graph)).toEqual({ kind: "enumerated", scopes: ["Mail.Send", "offline_access"] });
@@ -244,14 +251,30 @@ describe("planOnboarding: exactness", () => {
     const [id, grant] = [...entra.consents.entries()].find(([, g]) => g.resourceId === resourcePrincipalOf("graph"))!;
     grant.scopes = ["offline_access", "Mail.Send", "Mail.ReadWrite"];
     const plan = unwrap(await planFor(entra, target));
-    expect(plan).toEqual([{ kind: "set-consent", resource: "graph", consent: id, scopes: ["Mail.Send", "offline_access"], added: [], removed: ["Mail.ReadWrite"] }]);
+    expect<unknown>(plan).toEqual([{ kind: "set-consent", resource: "graph", consent: id, scopes: ["Mail.Send", "offline_access"], added: [], removed: ["Mail.ReadWrite"] }]);
     expect(await applyAndReplan(entra, target, plan)).toEqual([]);
   });
 
   test("a consent on a resource the agent does not delegate on is revoked", async () => {
     const { target, entra } = await delegated();
     entra.consents.set("stray", { clientId: `sp-${target.audience}`, resourceId: resourcePrincipalOf("dynamics"), scopes: ["user_impersonation"] });
-    expect(unwrap(await planFor(entra, target))).toContainEqual({ kind: "revoke-consent", resource: "dynamics", consent: "stray", removed: ["user_impersonation"] });
+    expect<unknown[]>([...unwrap(await planFor(entra, target))]).toContainEqual({
+      kind: "revoke-consent",
+      resource: "dynamics",
+      consent: "stray",
+      grantedTo: "all-users",
+      removed: ["user_impersonation"],
+    });
+  });
+
+  test("a consent for one user on a managed resource is revoked, even of a delegated permission; a tenant-wide one stays", async () => {
+    const { target, entra } = await delegated();
+    entra.consents.set("one-user", { clientId: `sp-${target.audience}`, resourceId: resourcePrincipalOf("graph"), scopes: ["Mail.Send"], consentType: "Principal" });
+    const plan = unwrap(await planFor(entra, target));
+    expect<unknown>(plan).toEqual([{ kind: "revoke-consent", resource: "graph", consent: "one-user", grantedTo: "one-user", removed: ["Mail.Send"] }]);
+    expect(describeChange(plan[0]!)).toBe("consent on graph for one user: revoke (Mail.Send)");
+    expect(await applyAndReplan(entra, target, plan)).toEqual([]);
+    expect([...entra.consents.values()].filter((g) => g.resourceId === resourcePrincipalOf("graph"))).toHaveLength(1);
   });
 
   test("an inheritable rule on an unused resource is withdrawn, and one of another kind is replaced", async () => {
@@ -260,7 +283,7 @@ describe("planOnboarding: exactness", () => {
     rules.set(ENTRA_RESOURCE_APPS.dynamics, { kind: "enumerated", scopes: ["user_impersonation"] });
     rules.set(ENTRA_RESOURCE_APPS.graph, { kind: "other", type: "#microsoft.graph.allAllowedScopes" });
     const plan = unwrap(await planFor(entra, target));
-    expect(plan).toEqual([
+    expect<unknown>(plan).toEqual([
       { kind: "declare-inheritable", application: app.objectId, resource: "graph", scopes: ["Mail.Send", "offline_access"], exists: true },
       { kind: "withdraw-inheritable", application: app.objectId, resource: "dynamics" },
     ]);
@@ -269,11 +292,11 @@ describe("planOnboarding: exactness", () => {
 
   test("a client pre-authorized for the scope but not allowlisted stops being; its other scopes stay", async () => {
     const { target, entra, app } = await delegated();
-    const scopeId = String(app.scopes[0]?.["id"]);
+    const scopeId = app.scopes[0]!.id;
     app.scopes.push({ id: "other-scope", value: "other", type: "User", isEnabled: true });
     app.preAuthorized.push({ appId: OTHER_CLIENT_APP, permissionIds: [scopeId, "other-scope"] });
     const plan = unwrap(await planFor(entra, target));
-    expect(plan).toEqual([
+    expect<unknown>(plan).toEqual([
       {
         kind: "pre-authorize",
         application: app.objectId,
@@ -288,15 +311,31 @@ describe("planOnboarding: exactness", () => {
     expect(await applyAndReplan(entra, target, plan)).toEqual([]);
   });
 
-  test("a scope that is user-consentable or disabled is made admin-only and enabled, keeping its id and its other fields", async () => {
+  test("a user-consentable scope is made admin-only, keeping its id and its other properties", async () => {
     const { target, entra, app } = await delegated();
     const scope = app.scopes[0]!;
-    Object.assign(scope, { type: "User", userConsentDisplayName: "kept" });
+    app.scopes[0] = { ...scope, type: "User", userConsentDisplayName: "kept" };
     const plan = unwrap(await planFor(entra, target));
     expect(plan).toHaveLength(1);
-    expect(plan[0]).toMatchObject({ kind: "configure-audience", fixes: ["scope-admin-only"] });
-    await applyAndReplan(entra, target, plan);
-    expect(app.scopes[0]).toMatchObject({ id: scope["id"], type: "Admin", isEnabled: true, userConsentDisplayName: "kept" });
+    expect<unknown>(plan[0]).toMatchObject({ kind: "configure-audience", fixes: ["scope-admin-only"], scope: { id: scope.id, adminOnly: true, enabled: true } });
+    expect(await applyAndReplan(entra, target, plan)).toEqual([]);
+    expect(app.scopes[0]).toMatchObject({ id: scope.id, type: "Admin", isEnabled: true, userConsentDisplayName: "kept" });
+  });
+
+  test("a disabled scope is enabled before its client is pre-authorized again", async () => {
+    const { target, entra, app } = await delegated();
+    app.preAuthorized = [];
+    app.scopes[0] = { ...app.scopes[0]!, isEnabled: false };
+    const plan = unwrap(await planFor(entra, target));
+    expect(kinds(plan)).toEqual(["configure-audience", "pre-authorize"]);
+    expect<unknown>(plan[0]).toMatchObject({ fixes: ["scope-enabled"] });
+    expect(await applyAndReplan(entra, target, plan)).toEqual([]);
+  });
+
+  test("an identifier URI held in another letter case is the audience's URI: nothing is added", async () => {
+    const { target, entra, app } = await delegated();
+    app.identifierUris = [audienceUriOf(target.audience).toUpperCase()];
+    expect(unwrap(await planFor(entra, target))).toEqual([]);
   });
 });
 
@@ -353,7 +392,7 @@ describe("planOnboarding: offboarding", () => {
     expect(await applyAndReplan(entra, offboarding, plan)).toEqual([]);
     const app = entra.applications.get(offboarding.audience)!;
     expect(app.preAuthorized).toEqual([]);
-    expect(app.scopes[0]?.["isEnabled"]).toBe(false);
+    expect(app.scopes[0]?.isEnabled).toBe(false);
     expect(app.requiredAccess).toEqual([]);
     expect(entra.consents.size).toBe(0);
   });
@@ -388,7 +427,10 @@ describe("planOnboarding: faults", () => {
     const seen = await observed(freshTenant(target), target);
     const graph = new Map(PUBLISHED.graph);
     graph.delete("Mail.Send.Shared");
-    const without: ObservedDirectory = { ...seen, resources: new Map([...seen.resources, ["graph", { principalId: resourcePrincipalOf("graph"), published: graph }]]) };
+    const without: ObservedDirectory = {
+      ...seen,
+      resources: new Map([...seen.resources, ["graph", { principalId: servicePrincipalId(resourcePrincipalOf("graph")), published: graph }]]),
+    };
     expect(planOnboarding(target, without, NEW_SCOPE_ID)).toEqual({
       ok: false,
       error: [{ kind: "permission-unpublished", resource: "graph", permissions: ["Mail.Send.Shared"] }],

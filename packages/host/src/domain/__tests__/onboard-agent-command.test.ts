@@ -18,6 +18,7 @@ import * as fc from "fast-check";
 import type { OnboardingChange } from "../agent-onboarding.js";
 import {
   checkAdminToken,
+  describeArgsRefusal,
   describeAdminTokenRefusal,
   exitCodeOf,
   parseOnboardArgs,
@@ -25,7 +26,7 @@ import {
   type OnboardingOutcome,
 } from "../onboard-agent-command.js";
 import type { EntraTenantId } from "../run-authority-contract.js";
-import { onboardingEnv, TENANT, targetOf } from "./onboarding-world.js";
+import { applicationObjectId, onboardingEnv, TENANT, targetOf } from "./onboarding-world.js";
 
 const agentIdArb = fc.stringMatching(/^[a-z][a-z0-9-]{0,20}$/);
 const flagArb = fc.constantFrom("--apply", "--offboard");
@@ -51,17 +52,18 @@ describe("parseOnboardArgs", () => {
 
   test("--all selects every agent; with an agent list too it is refused", () => {
     expect(parseOnboardArgs(["--all", "--apply"])).toEqual({ ok: true, value: { kind: "onboard", selection: { kind: "all" }, mode: "apply", intent: "delegate" } });
-    expect(parseOnboardArgs(["--all", "--agent", "a"])).toEqual({ ok: false, error: "name agents with --agent, or select every one with --all, not both" });
+    expect(parseOnboardArgs(["--all", "--agent", "a"])).toEqual({ ok: false, error: { kind: "selection-conflict" } });
   });
 
   test("no selection, a missing or empty id, and any unknown argument are refused", () => {
-    expect(parseOnboardArgs([])).toEqual({ ok: false, error: "name an agent with --agent <client-id>, or select every one with --all" });
-    expect(parseOnboardArgs(["--agent"])).toEqual({ ok: false, error: "--agent needs a client id" });
-    expect(parseOnboardArgs(["--agent", "--apply"])).toEqual({ ok: false, error: "--agent needs a client id" });
-    expect(parseOnboardArgs(["--agent= "])).toEqual({ ok: false, error: "--agent needs a client id" });
+    expect(parseOnboardArgs([])).toEqual({ ok: false, error: { kind: "selection-missing" } });
+    expect(parseOnboardArgs(["--agent"])).toEqual({ ok: false, error: { kind: "agent-id-missing" } });
+    expect(parseOnboardArgs(["--agent", "--apply"])).toEqual({ ok: false, error: { kind: "agent-id-missing" } });
+    expect(parseOnboardArgs(["--agent= "])).toEqual({ ok: false, error: { kind: "agent-id-missing" } });
     fc.assert(
       fc.property(fc.string().filter((s) => !["--all", "--apply", "--offboard", "--help", "-h", "--agent"].includes(s) && !s.startsWith("--agent=")), (arg) => {
-        expect(parseOnboardArgs(["--all", arg])).toEqual({ ok: false, error: `unknown argument '${arg}'` });
+        expect(parseOnboardArgs(["--all", arg])).toEqual({ ok: false, error: { kind: "unknown-argument", argument: arg } });
+        expect(describeArgsRefusal({ kind: "unknown-argument", argument: arg })).toBe(`unknown argument '${arg}'`);
       }),
     );
   });
@@ -101,13 +103,13 @@ describe("checkAdminToken", () => {
 });
 
 const target = targetOf(onboardingEnv({ delegated: { "msgraph:mail.send": ["Mail.Send"] } }), "fugue-agent-mail");
-const change: OnboardingChange = { kind: "withdraw-inheritable", application: "obj", resource: "dynamics" };
+const change: OnboardingChange = { kind: "withdraw-inheritable", application: applicationObjectId("obj"), resource: "dynamics" };
 const OUTCOMES: Readonly<Record<OnboardingOutcome["kind"], OnboardingOutcome>> = {
   converged: { kind: "converged" },
   drifted: { kind: "drifted", plan: [change] },
-  applied: { kind: "applied", plan: [change] },
-  unsettled: { kind: "unsettled", applied: [], remaining: [change] },
-  faulted: { kind: "faulted", faults: [{ kind: "resource-principal-missing", resource: "dynamics" }] },
+  applied: { kind: "applied", applied: [change] },
+  unsettled: { kind: "unsettled", applied: [change], remaining: [change] },
+  faulted: { kind: "faulted", faults: [{ kind: "resource-principal-missing", resource: "dynamics" }], applied: [change] },
   failed: { kind: "failed", fault: { kind: "refused", operation: "read the audience application", status: 403, code: "Denied", message: "no" }, applied: [change] },
 };
 
@@ -117,7 +119,14 @@ describe("the report and the exit code", () => {
     expect(reportLines(target, OUTCOMES.converged)).toEqual([`${head}: Entra agrees with the configuration`]);
     expect(reportLines(target, OUTCOMES.drifted)).toEqual([`${head}: 1 change to apply (run with --apply)`, "  - inheritable on dynamics: withdraw"]);
     expect(reportLines(target, OUTCOMES.unsettled)[0]).toContain("still differs; run again once it has replicated");
-    expect(reportLines(target, OUTCOMES.faulted)).toEqual([`${head}: cannot be onboarded`, "  - the dynamics resource has no service principal in this tenant (is the service provisioned?)"]);
+    expect(reportLines(target, OUTCOMES.applied)).toEqual([`${head}: applied 1 change; Entra now agrees`, "  - inheritable on dynamics: withdraw"]);
+    expect(reportLines(target, OUTCOMES.faulted)).toEqual([
+      `${head}: cannot be onboarded`,
+      "  - the dynamics resource has no service principal in this tenant (is the service provisioned?)",
+      "  applied before it stopped:",
+      "  - inheritable on dynamics: withdraw",
+    ]);
+    expect(reportLines(target, { kind: "faulted", faults: [{ kind: "resource-principal-missing", resource: "dynamics" }], applied: [] })).toHaveLength(2);
     expect(reportLines(target, OUTCOMES.failed)).toEqual([
       `${head}: could not read the audience application: Graph answered 403 Denied: no`,
       "  applied before it stopped:",

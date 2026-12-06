@@ -14,9 +14,10 @@
 
 import { describe, expect, test } from "bun:test";
 import { err, ok, type Result } from "@fuguejs/framework";
-import type { ObservedDirectory, OnboardingChange } from "../../domain/agent-onboarding.js";
+import { describeChange, type ObservedDirectory, type OnboardingChange } from "../../domain/agent-onboarding.js";
 import { CAPABILITY_CATALOG } from "../../domain/capability-catalog.js";
 import type { DirectoryFault, EntraOnboardingDirectory } from "../../domain/port/entra-onboarding-directory.js";
+import { parseEntraPermissionId } from "../../domain/entra-guid.js";
 import type { EntraTenantId } from "../../domain/run-authority-contract.js";
 import {
   AGENTS,
@@ -33,6 +34,8 @@ import { onboardAgent, runOnboardCommand, type OnboardCommandIo, type Onboarding
 
 const ENV = onboardingEnv({ delegated: { "msgraph:mail.send": ["Mail.Send"], "dynamics:read": ["user_impersonation"] } });
 const MAIL = targetOf(ENV, "fugue-agent-mail");
+
+const SCOPE_ID = unwrap(parseEntraPermissionId("5c1e0000-0000-4000-8000-00000000beef"));
 
 const refusal = (status: number, operation = "write"): DirectoryFault => ({ kind: "refused", operation, status, code: undefined, message: undefined });
 
@@ -92,7 +95,7 @@ const lagging = (entra: InMemoryEntra, lag: number): EntraOnboardingDirectory =>
 
 const depsOf = (directory: EntraOnboardingDirectory, settleAttempts = 3) => {
   const settled: number[] = [];
-  const deps: OnboardingDeps = { directory, newScopeId: () => "5c1e0000-0000-4000-8000-00000000beef", settle: async (n) => void settled.push(n), settleAttempts };
+  const deps: OnboardingDeps = { directory, newScopeId: () => SCOPE_ID, settle: async (n) => void settled.push(n), settleAttempts };
   return { deps, settled };
 };
 
@@ -118,7 +121,7 @@ describe("onboardAgent", () => {
     const { deps, settled } = depsOf(entra);
     const applied = await onboardAgent(deps)(MAIL, "apply");
     expect(applied.kind).toBe("applied");
-    expect(applied.kind === "applied" && applied.plan).toHaveLength(5);
+    expect(applied.kind === "applied" && applied.applied).toHaveLength(5);
     expect(settled).toEqual([1]);
     expect(await onboardAgent(deps)(MAIL, "apply")).toEqual({ kind: "converged" });
     expect(entra.writes).toHaveLength(5);
@@ -194,11 +197,54 @@ describe("onboardAgent", () => {
     expect(await onboardAgent(depsOf(denied).deps)(MAIL, "check")).toEqual({ kind: "failed", fault, applied: [] });
   });
 
+  test("a read that keeps failing transiently fails once the rounds run out, naming nothing applied", async () => {
+    const fault = refusal(503, "read the audience application");
+    const directory = injecting(freshTenant(MAIL), [1, 2, 3, 4].map((nth) => ({ op: "observe" as const, nth, fault })));
+    const { deps, settled } = depsOf(directory, 3);
+    expect(await onboardAgent(deps)(MAIL, "check")).toEqual({ kind: "failed", fault, applied: [] });
+    expect(settled).toEqual([1, 2, 3]);
+  });
+
+  test("a directory that cannot be planned against after a write is faulted, naming what was written", async () => {
+    const entra = freshTenant(MAIL);
+    const directory: EntraOnboardingDirectory = {
+      observe: entra.observe,
+      apply: async (target, change) => {
+        const written = await entra.apply(target, change);
+        entra.principals.delete(target.audience); // the principal vanishes once the first write lands
+        return written;
+      },
+    };
+    const outcome = await onboardAgent(depsOf(directory).deps)(MAIL, "apply");
+    expect(outcome).toMatchObject({ kind: "faulted", faults: [{ kind: "audience-principal-missing" }] });
+    expect(outcome.kind === "faulted" && outcome.applied.length).toBeGreaterThan(0);
+  });
+
+  test("the new scope's id is drawn once: a stale re-plan creates no second scope", async () => {
+    const entra = freshTenant(MAIL);
+    let drawn = 0;
+    const deps: OnboardingDeps = {
+      directory: lagging(entra, 1),
+      newScopeId: () => unwrap(parseEntraPermissionId(`5c1e0000-0000-4000-8000-${String(++drawn).padStart(12, "0")}`)),
+      settle: async () => {},
+      settleAttempts: 4,
+    };
+    expect((await onboardAgent(deps)(MAIL, "apply")).kind).toBe("applied");
+    expect(drawn).toBe(1);
+    expect(entra.applications.get(MAIL.audience)?.scopes).toHaveLength(1);
+  });
+
+  test("an applied change listed by more than one round is reported once", async () => {
+    const outcome = await onboardAgent(depsOf(lagging(freshTenant(MAIL), 1), 4).deps)(MAIL, "apply");
+    expect(outcome.kind === "applied" && outcome.applied.map(describeChange)).toEqual([...new Set(outcome.kind === "applied" ? outcome.applied.map(describeChange) : [])]);
+  });
+
   test("a directory that cannot be planned against is faulted, and nothing is written", async () => {
     const entra = inMemoryEntra();
     expect(await onboardAgent(depsOf(entra).deps)(MAIL, "apply")).toEqual({
       kind: "faulted",
       faults: [{ kind: "audience-application-missing", audience: MAIL.audience }],
+      applied: [],
     });
     expect(entra.writes).toEqual([]);
   });
@@ -235,7 +281,7 @@ const run = async (
       tokens.push(token);
       return entra;
     },
-    newScopeId: () => "5c1e0000-0000-4000-8000-00000000beef",
+    newScopeId: () => SCOPE_ID,
     settle: async () => {},
     settleAttempts: 2,
     ...(overrides.catalog === undefined ? {} : { catalog: overrides.catalog }),
@@ -284,6 +330,14 @@ describe("runOnboardCommand", () => {
     expect(all.code).toBe(1);
     expect(all.out.find((l) => l.includes("fugue-agent-mail"))).toContain("applied");
     expect(all.out.find((l) => l.includes("fugue-agent-dynamics"))).toContain("cannot be onboarded");
+  });
+
+  test("one agent failing and another disagreeing exits 1: failure outranks disagreement", async () => {
+    const entra = tenantFor(["fugue-agent-mail"]);
+    entra.principals.delete(AGENTS["fugue-agent-dynamics"].blueprint);
+    const r = await run(["--agent", "fugue-agent-mail", "--agent", "fugue-agent-dynamics"], entra);
+    expect(r.out.find((l) => l.includes("fugue-agent-mail"))).toContain("to apply");
+    expect(r.code).toBe(1);
   });
 
   test("the configuration is refused (2) before Entra or any token is touched", async () => {

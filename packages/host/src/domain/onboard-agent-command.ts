@@ -40,7 +40,8 @@ export const USAGE = [
   "agent client (ADR-0109). Run it with the host's environment.",
   "",
   "  --agent <id>  an agent client to onboard (repeatable)",
-  "  --all         every agent client the configuration names",
+  "  --all         every agent client the intent fits: each one the configuration",
+  "                delegates for, or with --offboard each one it no longer does",
   "  --apply       write the changes; without it, only report them",
   "  --offboard    withdraw the delegation of agents the configuration no longer delegates for",
   "",
@@ -50,10 +51,25 @@ export const USAGE = [
 
 const FLAGS = new Set(["--all", "--apply", "--offboard", "--help", "-h"]);
 
+/** Why the arguments ask for no command. */
+export type OnboardArgsRefusal =
+  | { readonly kind: "unknown-argument"; readonly argument: string }
+  | { readonly kind: "agent-id-missing" }
+  | { readonly kind: "selection-missing" }
+  | { readonly kind: "selection-conflict" };
+
+export const describeArgsRefusal = (refusal: OnboardArgsRefusal): string =>
+  match(refusal)
+    .with({ kind: "unknown-argument" }, (r) => `unknown argument '${r.argument}'`)
+    .with({ kind: "agent-id-missing" }, () => "--agent needs a client id")
+    .with({ kind: "selection-missing" }, () => "name an agent with --agent <client-id>, or select every one with --all")
+    .with({ kind: "selection-conflict" }, () => "name agents with --agent, or select every one with --all, not both")
+    .exhaustive();
+
 type Tokens = { readonly agents: readonly string[]; readonly flags: ReadonlySet<string> };
 
 /** Split the arguments into agent ids and flags, or name the first one not understood. */
-const tokensOf = (argv: readonly string[]): Result<Tokens, string> => {
+const tokensOf = (argv: readonly string[]): Result<Tokens, OnboardArgsRefusal> => {
   const agents: string[] = [];
   const flags = new Set<string>();
   for (let i = 0; i < argv.length; i++) {
@@ -61,25 +77,25 @@ const tokensOf = (argv: readonly string[]): Result<Tokens, string> => {
     if (arg.startsWith("--agent=")) agents.push(arg.slice("--agent=".length));
     else if (arg === "--agent") {
       const value = argv[i + 1];
-      if (value === undefined || value.startsWith("-")) return err("--agent needs a client id");
+      if (value === undefined || value.startsWith("-")) return err({ kind: "agent-id-missing" });
       agents.push(value);
       i++;
     } else if (FLAGS.has(arg)) flags.add(arg);
-    else return err(`unknown argument '${arg}'`);
+    else return err({ kind: "unknown-argument", argument: arg });
   }
   return ok({ agents, flags });
 };
 
 /** The command the arguments ask for, or why they ask for none. */
-export const parseOnboardArgs = (argv: readonly string[]): Result<OnboardCommand, string> => {
+export const parseOnboardArgs = (argv: readonly string[]): Result<OnboardCommand, OnboardArgsRefusal> => {
   const tokens = tokensOf(argv);
   if (!tokens.ok) return tokens;
   const { agents, flags } = tokens.value;
   if (flags.has("--help") || flags.has("-h")) return ok({ kind: "help" });
-  if (agents.some((agent) => agent.trim() === "")) return err("--agent needs a client id");
+  if (agents.some((agent) => agent.trim() === "")) return err({ kind: "agent-id-missing" });
   const [first, ...rest] = agents;
-  if (first !== undefined && flags.has("--all")) return err("name agents with --agent, or select every one with --all, not both");
-  if (first === undefined && !flags.has("--all")) return err("name an agent with --agent <client-id>, or select every one with --all");
+  if (first !== undefined && flags.has("--all")) return err({ kind: "selection-conflict" });
+  if (first === undefined && !flags.has("--all")) return err({ kind: "selection-missing" });
   const selection: OnboardingSelection = first === undefined ? { kind: "all" } : { kind: "agents", agents: [first, ...rest] };
   return ok({
     kind: "onboard",
@@ -133,13 +149,22 @@ export const describeAdminTokenRefusal = (refusal: AdminTokenRefusal): string =>
 
 // ── Outcomes ─────────────────────────────────────────────────────────────────
 
-/** How one agent's onboarding ended. */
+/**
+ * How one agent's onboarding ended. `applied` is each change this run wrote,
+ * once, in the order first written.
+ */
 export type OnboardingOutcome =
+  /** Entra agrees with the configuration, and this run wrote nothing. */
   | { readonly kind: "converged" }
+  /** Check mode: Entra differs by `plan`. */
   | { readonly kind: "drifted"; readonly plan: NonEmptyArray<OnboardingChange> }
-  | { readonly kind: "applied"; readonly plan: NonEmptyArray<OnboardingChange> }
-  | { readonly kind: "unsettled"; readonly applied: readonly OnboardingChange[]; readonly remaining: NonEmptyArray<OnboardingChange> }
-  | { readonly kind: "faulted"; readonly faults: NonEmptyArray<OnboardingFault> }
+  /** Apply mode: this run wrote `applied`, and Entra now agrees. */
+  | { readonly kind: "applied"; readonly applied: NonEmptyArray<OnboardingChange> }
+  /** Apply mode: every write landed, but Entra still showed `remaining` when the rounds ran out. */
+  | { readonly kind: "unsettled"; readonly applied: NonEmptyArray<OnboardingChange>; readonly remaining: NonEmptyArray<OnboardingChange> }
+  /** Entra lacks what the target needs (an application, a principal, a permission). */
+  | { readonly kind: "faulted"; readonly faults: NonEmptyArray<OnboardingFault>; readonly applied: readonly OnboardingChange[] }
+  /** Graph refused or did not answer. */
   | { readonly kind: "failed"; readonly fault: DirectoryFault; readonly applied: readonly OnboardingChange[] };
 
 const graphAnswer = (status: number, code: string | undefined, message: string | undefined): string =>
@@ -154,6 +179,9 @@ export const describeDirectoryFault = (fault: DirectoryFault): string =>
 
 const bullets = (changes: readonly OnboardingChange[]): readonly string[] => changes.map((change) => `  - ${describeChange(change)}`);
 
+const appliedBeforeStop = (applied: readonly OnboardingChange[]): readonly string[] =>
+  applied.length === 0 ? [] : ["  applied before it stopped:", ...bullets(applied)];
+
 const plural = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
 /** One agent's outcome as report lines: a heading, then what changed or stopped it. */
@@ -163,21 +191,26 @@ export const reportLines = (target: OnboardingTarget, outcome: OnboardingOutcome
   return match(outcome)
     .with({ kind: "converged" }, () => [`${head}: Entra agrees with the configuration`])
     .with({ kind: "drifted" }, (o) => [`${head}: ${plural(o.plan.length, "change")} to apply (run with --apply)`, ...bullets(o.plan)])
-    .with({ kind: "applied" }, (o) => [`${head}: applied ${plural(o.plan.length, "change")}; Entra now agrees`, ...bullets(o.plan)])
+    .with({ kind: "applied" }, (o) => [`${head}: applied ${plural(o.applied.length, "change")}; Entra now agrees`, ...bullets(o.applied)])
     .with({ kind: "unsettled" }, (o) => [
       `${head}: applied ${plural(o.applied.length, "change")}, but Entra still differs; run again once it has replicated`,
       ...bullets(o.remaining),
     ])
-    .with({ kind: "faulted" }, (o) => [`${head}: cannot be onboarded`, ...o.faults.map((fault) => `  - ${describeFault(fault)}`)])
-    .with({ kind: "failed" }, (o) => [
-      `${head}: ${describeDirectoryFault(o.fault)}`,
-      ...(o.applied.length === 0 ? [] : ["  applied before it stopped:", ...bullets(o.applied)]),
-    ])
+    .with({ kind: "faulted" }, (o) => [`${head}: cannot be onboarded`, ...o.faults.map((fault) => `  - ${describeFault(fault)}`), ...appliedBeforeStop(o.applied)])
+    .with({ kind: "failed" }, (o) => [`${head}: ${describeDirectoryFault(o.fault)}`, ...appliedBeforeStop(o.applied)])
     .exhaustive();
 };
 
-/** The exit code for every agent's outcome: failure outranks disagreement, which outranks agreement. */
-export const exitCodeOf = (outcomes: readonly OnboardingOutcome[]): 0 | 1 | 3 => {
-  if (outcomes.some((o) => o.kind === "faulted" || o.kind === "failed" || o.kind === "unsettled")) return 1;
-  return outcomes.some((o) => o.kind === "drifted") ? 3 : 0;
-};
+type ExitCode = 0 | 1 | 3;
+
+/** One outcome's exit code and its rank among the codes: failure outranks disagreement, which outranks agreement. */
+const exitOf = (outcome: OnboardingOutcome): { readonly code: ExitCode; readonly rank: number } =>
+  match(outcome)
+    .with({ kind: "converged" }, { kind: "applied" }, () => ({ code: 0 as const, rank: 0 }))
+    .with({ kind: "drifted" }, () => ({ code: 3 as const, rank: 1 }))
+    .with({ kind: "unsettled" }, { kind: "faulted" }, { kind: "failed" }, () => ({ code: 1 as const, rank: 2 }))
+    .exhaustive();
+
+/** The exit code for every agent's outcome: the highest-ranked one's. */
+export const exitCodeOf = (outcomes: readonly OnboardingOutcome[]): ExitCode =>
+  outcomes.map(exitOf).reduce<{ readonly code: ExitCode; readonly rank: number }>((worst, exit) => (exit.rank > worst.rank ? exit : worst), { code: 0, rank: 0 }).code;

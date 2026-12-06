@@ -1,22 +1,36 @@
 /**
  * The Graph onboarding directory (ADR-0109) against a recording fake fetch:
  * which requests observe makes and how it parses Graph's answers into an
- * ObservedDirectory, the request each OnboardingChange writes, and how every
- * failure becomes a DirectoryFault that never carries the bearer token.
+ * ObservedDirectory (ids into their brands, every page within the Graph
+ * origin, tenant-wide and one-user consents), the requests each
+ * OnboardingChange writes (the audience's scopes read, then written back with
+ * only the managed one set), and how every failure becomes a DirectoryFault
+ * that never carries the bearer token: an error status, a body this module
+ * cannot read, a selected collection Graph leaves out, an id not in Graph's
+ * form, a next page off the Graph origin, no answer, and a body cut short.
  */
 
 import { describe, expect, test } from "bun:test";
 import { ENTRA_RESOURCE_APPS, type OnboardingChange, type OnboardingTarget } from "../../domain/agent-onboarding.js";
 import { unwrap } from "../../domain/__tests__/fixtures.js";
+import {
+  AGENTS,
+  applicationObjectId,
+  clientId,
+  consentId,
+  onboardingEnv,
+  permissionId,
+  servicePrincipalId,
+  targetOf,
+} from "../../domain/__tests__/onboarding-world.js";
 import { createGraphOnboardingDirectory, type AdminFetch } from "../graph-onboarding-directory.js";
-import { AGENTS, onboardingEnv, targetOf } from "../../domain/__tests__/onboarding-world.js";
 
 const TOKEN = "eyJ.admin-token-never-shown.sig";
 const ORIGIN = "https://graph.test";
 const BETA = `${ORIGIN}/beta`;
 const V1 = `${ORIGIN}/v1.0`;
 
-type Answer = { readonly status: number; readonly body?: unknown };
+type Answer = { readonly status: number; readonly body?: unknown; readonly bodyFails?: string };
 type Sent = { readonly method: string; readonly url: string; readonly headers: Record<string, string>; readonly body: unknown };
 
 /** A fetch answering `routes` by "METHOD url" (404 otherwise), recording every request. */
@@ -27,7 +41,13 @@ const fakeGraph = (routes: Readonly<Record<string, Answer | (() => never)>>) => 
     const route = routes[`${init.method} ${url}`];
     if (typeof route === "function") return route();
     const answer: Answer = route ?? { status: 404, body: { error: { code: "Request_ResourceNotFound", message: "not found" } } };
-    return { status: answer.status, text: async () => (answer.body === undefined ? "" : JSON.stringify(answer.body)) };
+    return {
+      status: answer.status,
+      text: async () => {
+        if (answer.bodyFails !== undefined) throw new Error(answer.bodyFails);
+        return answer.body === undefined ? "" : JSON.stringify(answer.body);
+      },
+    };
   };
   return { sent, directory: createGraphOnboardingDirectory({ token: TOKEN, fetch, graphOrigin: ORIGIN }) };
 };
@@ -39,71 +59,102 @@ const appRegTarget: OnboardingTarget = targetOf(
 );
 const BLUEPRINT = AGENTS["fugue-agent-mail"].blueprint;
 
+// Graph's ids: GUIDs, except a grant's.
+const APP_OBJ = "a0000000-0000-4000-8000-000000000001";
+const AUD_SP = "a0000000-0000-4000-8000-000000000002";
+const GRAPH_SP = "a0000000-0000-4000-8000-000000000003";
+const DV_SP = "a0000000-0000-4000-8000-000000000004";
+const S1 = "b0000000-0000-4000-8000-000000000001";
+const S2 = "b0000000-0000-4000-8000-000000000002";
+const P_MAIL = "c0000000-0000-4000-8000-000000000001";
+const P_OFF = "c0000000-0000-4000-8000-000000000002";
+const P_IMP = "c0000000-0000-4000-8000-000000000003";
+const CLIENT_A = "d0000000-0000-4000-8000-00000000000a";
+const CLIENT_B = "d0000000-0000-4000-8000-00000000000b";
+
 const appUrl = (appId: string) => `${BETA}/applications(appId='${appId}')?$select=id,identifierUris,api,requiredResourceAccess`;
 const spUrl = (appId: string) => `${V1}/servicePrincipals(appId='${appId}')?$select=id`;
 const resourceUrl = (appId: string) => `${V1}/servicePrincipals(appId='${appId}')?$select=id,oauth2PermissionScopes`;
 const grantsUrl = (principal: string) => `${V1}/oauth2PermissionGrants?$filter=clientId eq '${principal}'`;
-const inheritableUrl = (objectId: string) => `${BETA}/applications/${objectId}/microsoft.graph.agentIdentityBlueprint/inheritablePermissions`;
+const objUrl = (objectId: string) => `${BETA}/applications/${objectId}`;
+const inheritableUrl = (objectId: string) => `${objUrl(objectId)}/microsoft.graph.agentIdentityBlueprint/inheritablePermissions`;
+
+const SCOPE_1 = { id: S1, value: "access_agent", type: "Admin", isEnabled: true, adminConsentDisplayName: "kept" };
+const SCOPE_2 = { id: S2, value: "other", type: "User", isEnabled: false, userConsentDisplayName: "kept too" };
 
 const APPLICATION = {
-  id: "app-obj",
+  id: APP_OBJ,
   identifierUris: [`api://${BLUEPRINT}`],
   api: {
     requestedAccessTokenVersion: 2,
-    oauth2PermissionScopes: [
-      { id: "s1", value: "access_agent", type: "Admin", isEnabled: true, adminConsentDisplayName: "kept" },
-      { id: "s2", value: "other", type: "User", isEnabled: false },
-    ],
+    oauth2PermissionScopes: [SCOPE_1, SCOPE_2],
     preAuthorizedApplications: [
-      { appId: "client-a", permissionIds: ["s1"] },
-      { appId: "client-b", delegatedPermissionIds: ["s2"] },
+      { appId: CLIENT_A.toUpperCase(), permissionIds: [S1] },
+      { appId: CLIENT_B, permissionIds: [], delegatedPermissionIds: [S2] },
     ],
   },
-  requiredResourceAccess: [{ resourceAppId: ENTRA_RESOURCE_APPS.graph, resourceAccess: [{ id: "p-mail", type: "Scope" as const }] }],
+  requiredResourceAccess: [{ resourceAppId: ENTRA_RESOURCE_APPS.graph, resourceAccess: [{ id: P_MAIL, type: "Scope" as const }] }],
 };
 
 const RESOURCES = {
   [`GET ${resourceUrl(ENTRA_RESOURCE_APPS.graph)}`]: {
     status: 200,
-    body: { id: "graph-sp", oauth2PermissionScopes: [{ id: "p-mail", value: "Mail.Send" }, { id: "p-off", value: "offline_access" }] },
+    body: { id: GRAPH_SP, oauth2PermissionScopes: [{ id: P_MAIL, value: "Mail.Send" }, { id: P_OFF, value: "offline_access" }] },
   },
   [`GET ${resourceUrl(ENTRA_RESOURCE_APPS.dynamics)}`]: {
     status: 200,
-    body: { id: "dv-sp", oauth2PermissionScopes: [{ id: "p-imp", value: "user_impersonation" }] },
+    body: { id: DV_SP, oauth2PermissionScopes: [{ id: P_IMP, value: "user_impersonation" }] },
   },
 };
 
+const UNMANAGED_APP = "00000003-0000-0ff1-ce00-000000000000";
+
 const fullTenant = (audience: string) => ({
   [`GET ${appUrl(audience)}`]: { status: 200, body: APPLICATION },
-  [`GET ${spUrl(audience)}`]: { status: 200, body: { id: "aud-sp" } },
+  [`GET ${spUrl(audience)}`]: { status: 200, body: { id: AUD_SP } },
   ...RESOURCES,
-  [`GET ${grantsUrl("aud-sp")}`]: {
+  [`GET ${grantsUrl(AUD_SP)}`]: {
     status: 200,
     body: {
       value: [
-        { id: "g-user", consentType: "Principal", resourceId: "graph-sp", scope: "Mail.ReadWrite" },
-        { id: "g-graph", consentType: "AllPrincipals", resourceId: "graph-sp", scope: " offline_access  Mail.Send " },
+        { id: "g-user", consentType: "Principal", principalId: "e0000000-0000-4000-8000-000000000001", resourceId: GRAPH_SP, scope: "Mail.ReadWrite" },
+        { id: "g-graph", consentType: "AllPrincipals", resourceId: GRAPH_SP, scope: " offline_access  Mail.Send " },
+        { id: "g-other", consentType: "AllPrincipals", resourceId: "e0000000-0000-4000-8000-0000000000ff", scope: "AllSites.Read" },
       ],
       "@odata.nextLink": `${V1}/grants-page-2`,
     },
   },
   [`GET ${V1}/grants-page-2`]: {
     status: 200,
-    body: { value: [{ id: "g-dv", consentType: "AllPrincipals", resourceId: "dv-sp", scope: "user_impersonation" }] },
+    body: { value: [{ id: "g-dv", consentType: "AllPrincipals", resourceId: DV_SP, scope: "user_impersonation" }] },
   },
-  [`GET ${inheritableUrl("app-obj")}`]: {
+  [`GET ${inheritableUrl(APP_OBJ)}`]: {
+    status: 200,
+    body: {
+      value: [{ resourceAppId: ENTRA_RESOURCE_APPS.graph, inheritableScopes: { "@odata.type": "#microsoft.graph.enumeratedScopes", scopes: ["Mail.Send", "offline_access"] } }],
+      "@odata.nextLink": `${BETA}/inheritable-page-2`,
+    },
+  },
+  [`GET ${BETA}/inheritable-page-2`]: {
     status: 200,
     body: {
       value: [
-        { resourceAppId: ENTRA_RESOURCE_APPS.graph, inheritableScopes: { "@odata.type": "#microsoft.graph.enumeratedScopes", scopes: ["Mail.Send", "offline_access"] } },
-        { resourceAppId: ENTRA_RESOURCE_APPS.dynamics, inheritableScopes: { "@odata.type": "#microsoft.graph.allAllowedScopes" } },
+        { resourceAppId: ENTRA_RESOURCE_APPS.dynamics.toUpperCase(), inheritableScopes: { "@odata.type": "#microsoft.graph.allAllowedScopes" } },
+        { resourceAppId: UNMANAGED_APP, inheritableScopes: { "@odata.type": "#microsoft.graph.enumeratedScopes", scopes: ["AllSites.Read"] } },
       ],
     },
   },
 });
 
+const failureOf = async (routes: Parameters<typeof fakeGraph>[0], target: OnboardingTarget = agentIdTarget) => {
+  const observed = await fakeGraph(routes).directory.observe(target);
+  if (observed.ok) throw new Error("expected a fault");
+  expect(JSON.stringify(observed)).not.toContain(TOKEN);
+  return observed.error;
+};
+
 describe("observe", () => {
-  test("reads the audience, its principal, the resources, every page of consents and, under agent-id, inheritance", async () => {
+  test("reads the audience, its principal, the resources, every page of consents and, under agent-id, every page of inheritance", async () => {
     const { directory, sent } = fakeGraph(fullTenant(BLUEPRINT));
     const observed = unwrap(await directory.observe(agentIdTarget));
     expect(sent.map((s) => `${s.method} ${s.url}`)).toEqual([
@@ -111,36 +162,39 @@ describe("observe", () => {
       `GET ${spUrl(BLUEPRINT)}`,
       `GET ${resourceUrl(ENTRA_RESOURCE_APPS.graph)}`,
       `GET ${resourceUrl(ENTRA_RESOURCE_APPS.dynamics)}`,
-      `GET ${grantsUrl("aud-sp")}`,
+      `GET ${grantsUrl(AUD_SP)}`,
       `GET ${V1}/grants-page-2`,
-      `GET ${inheritableUrl("app-obj")}`,
+      `GET ${inheritableUrl(APP_OBJ)}`,
+      `GET ${BETA}/inheritable-page-2`,
     ]);
-    expect(observed.application).toEqual({
-      objectId: "app-obj",
+    expect<unknown>(observed.application).toEqual({
+      objectId: APP_OBJ,
       identifierUris: [`api://${BLUEPRINT}`],
       accessTokenVersion: 2,
       scopes: [
-        { id: "s1", value: "access_agent", adminOnly: true, enabled: true, wire: APPLICATION.api.oauth2PermissionScopes[0]! },
-        { id: "s2", value: "other", adminOnly: false, enabled: false, wire: APPLICATION.api.oauth2PermissionScopes[1]! },
+        { id: S1, value: "access_agent", adminOnly: true, enabled: true },
+        { id: S2, value: "other", adminOnly: false, enabled: false },
       ],
+      // A client id in lowercase, as every Entra GUID is compared; a scope under either property name.
       preAuthorized: [
-        { appId: "client-a", permissionIds: ["s1"] },
-        { appId: "client-b", permissionIds: ["s2"] },
+        { appId: CLIENT_A, permissionIds: [S1] },
+        { appId: CLIENT_B, permissionIds: [S2] },
       ],
       requiredAccess: APPLICATION.requiredResourceAccess,
     });
-    expect(observed.principal).toBe("aud-sp");
-    expect(observed.resources.get("graph")).toEqual({ principalId: "graph-sp", published: new Map([["Mail.Send", "p-mail"], ["offline_access", "p-off"]]) });
-    expect(observed.consents).toEqual(
+    expect<unknown>(observed.principal).toBe(AUD_SP);
+    expect<unknown>(observed.resources.get("graph")).toEqual({ principalId: GRAPH_SP, published: new Map([["Mail.Send", P_MAIL], ["offline_access", P_OFF]]) });
+    expect<unknown>(observed.consents).toEqual(
       new Map([
         ["graph", { id: "g-graph", scopes: ["offline_access", "Mail.Send"] }],
         ["dynamics", { id: "g-dv", scopes: ["user_impersonation"] }],
       ]),
     );
+    expect<unknown>(observed.userConsents).toEqual([{ id: "g-user", scopes: ["Mail.ReadWrite"], resource: "graph" }]);
     expect(observed.inheritable).toEqual(
       new Map([
-        [ENTRA_RESOURCE_APPS.graph, { kind: "enumerated", scopes: ["Mail.Send", "offline_access"] }],
-        [ENTRA_RESOURCE_APPS.dynamics, { kind: "other", type: "#microsoft.graph.allAllowedScopes" }],
+        ["graph", { kind: "enumerated", scopes: ["Mail.Send", "offline_access"] }],
+        ["dynamics", { kind: "other", type: "#microsoft.graph.allAllowedScopes" }],
       ]),
     );
   });
@@ -160,115 +214,208 @@ describe("observe", () => {
     expect(observed.principal).toBeUndefined();
     expect([...observed.resources.keys()]).toEqual(["graph"]);
     expect(observed.consents.size).toBe(0);
+    expect(observed.userConsents).toEqual([]);
     expect(sent.some((s) => s.url.includes("oauth2PermissionGrants") || s.url.includes("inheritablePermissions"))).toBe(false);
   });
 
   test("an error status is refused with Graph's code and message, naming the operation, never the token", async () => {
-    const { directory } = fakeGraph({
-      [`GET ${appUrl(BLUEPRINT)}`]: { status: 403, body: { error: { code: "Authorization_RequestDenied", message: "Insufficient privileges" } } },
-    });
-    const observed = await directory.observe(agentIdTarget);
-    expect(observed).toEqual({
-      ok: false,
-      error: { kind: "refused", operation: "read the audience application", status: 403, code: "Authorization_RequestDenied", message: "Insufficient privileges" },
-    });
-    expect(JSON.stringify(observed)).not.toContain(TOKEN);
+    expect(
+      await failureOf({
+        [`GET ${appUrl(BLUEPRINT)}`]: { status: 403, body: { error: { code: "Authorization_RequestDenied", message: "Insufficient privileges" } } },
+      }),
+    ).toEqual({ kind: "refused", operation: "read the audience application", status: 403, code: "Authorization_RequestDenied", message: "Insufficient privileges" });
   });
 
   test("an error status without Graph's error body is refused with no code or message", async () => {
-    const { directory } = fakeGraph({ [`GET ${appUrl(BLUEPRINT)}`]: { status: 503 } });
-    expect(await directory.observe(agentIdTarget)).toEqual({
-      ok: false,
-      error: { kind: "refused", operation: "read the audience application", status: 503, code: undefined, message: undefined },
+    expect(await failureOf({ [`GET ${appUrl(BLUEPRINT)}`]: { status: 503 } })).toEqual({
+      kind: "refused",
+      operation: "read the audience application",
+      status: 503,
+      code: undefined,
+      message: undefined,
     });
   });
 
   test("a 2xx body that is not the expected shape is unreadable, naming the field", async () => {
-    const { directory } = fakeGraph({ [`GET ${appUrl(BLUEPRINT)}`]: { status: 200, body: { identifierUris: "not-a-list" } } });
+    const fault = await failureOf({ [`GET ${appUrl(BLUEPRINT)}`]: { status: 200, body: { ...APPLICATION, identifierUris: "not-a-list" } } });
+    expect(fault).toMatchObject({ kind: "unreadable", operation: "read the audience application" });
+    expect(fault.kind === "unreadable" && fault.why).toContain("identifierUris");
+  });
+
+  test("a collection the read selects and Graph leaves out is unreadable, never read as empty (writing it back would drop it)", async () => {
+    const { oauth2PermissionScopes: _dropped, ...api } = APPLICATION.api;
+    const fault = await failureOf({ [`GET ${appUrl(BLUEPRINT)}`]: { status: 200, body: { ...APPLICATION, api } } });
+    expect(fault.kind === "unreadable" && fault.why).toContain("api.oauth2PermissionScopes");
+  });
+
+  test("an id not in Graph's form is unreadable, so it never reaches a URL", async () => {
+    const fault = await failureOf({ ...fullTenant(BLUEPRINT), [`GET ${spUrl(BLUEPRINT)}`]: { status: 200, body: { id: "../../me" } } });
+    expect(fault).toMatchObject({ kind: "unreadable", operation: "read the audience service principal" });
+    const grantId = await failureOf({
+      ...fullTenant(BLUEPRINT),
+      [`GET ${grantsUrl(AUD_SP)}`]: { status: 200, body: { value: [{ id: "a/b", consentType: "AllPrincipals", resourceId: GRAPH_SP, scope: "Mail.Send" }] } },
+    });
+    expect(grantId).toMatchObject({ kind: "unreadable", operation: "read the delegated permission grants" });
+  });
+
+  test("a next page off the Graph origin is not followed: unreadable, and the token is never sent there", async () => {
+    const tenant = fullTenant(BLUEPRINT);
+    const grants = tenant[`GET ${grantsUrl(AUD_SP)}`]!;
+    const routes = { ...tenant, [`GET ${grantsUrl(AUD_SP)}`]: { ...grants, body: { ...(grants.body as object), "@odata.nextLink": "https://evil.example/steal" } } };
+    const { directory, sent } = fakeGraph(routes);
     const observed = await directory.observe(agentIdTarget);
-    expect(observed.ok).toBe(false);
-    expect(!observed.ok && observed.error).toMatchObject({ kind: "unreadable", operation: "read the audience application" });
-    expect(!observed.ok && observed.error.kind === "unreadable" && observed.error.why).toContain("id");
+    expect(observed).toEqual({ ok: false, error: { kind: "unreadable", operation: "read the delegated permission grants", why: "the next page is not on the Graph origin" } });
+    expect(sent.some((s) => !s.url.startsWith(ORIGIN))).toBe(false);
   });
 
   test("a transport fault is unreachable, naming the operation", async () => {
-    const { directory } = fakeGraph({
-      [`GET ${appUrl(BLUEPRINT)}`]: () => {
-        throw new Error("socket hang up");
-      },
-    });
-    expect(await directory.observe(agentIdTarget)).toEqual({
-      ok: false,
-      error: { kind: "unreachable", operation: "read the audience application", why: "socket hang up" },
+    expect(
+      await failureOf({
+        [`GET ${appUrl(BLUEPRINT)}`]: () => {
+          throw new Error("socket hang up");
+        },
+      }),
+    ).toEqual({ kind: "unreachable", operation: "read the audience application", why: "socket hang up" });
+  });
+
+  test("a body cut short (a timeout or a reset while it streams) is unreachable, not thrown", async () => {
+    expect(await failureOf({ [`GET ${appUrl(BLUEPRINT)}`]: { status: 200, bodyFails: "The operation timed out." } })).toEqual({
+      kind: "unreachable",
+      operation: "read the audience application",
+      why: "The operation timed out.",
     });
   });
 });
 
-describe("apply: each change is one Graph request", () => {
+describe("apply: configure-audience reads the scopes, then writes only what the change fixes", () => {
+  const audienceRead = `GET ${objUrl(APP_OBJ)}?$select=identifierUris,api`;
+  const held = { identifierUris: ["https://kept.example"], api: { oauth2PermissionScopes: [SCOPE_1, SCOPE_2] } };
+  const configure = (fixes: Extract<OnboardingChange, { kind: "configure-audience" }>["fixes"], scope: { id: string; enabled: boolean }) =>
+    ({
+      kind: "configure-audience",
+      application: applicationObjectId(APP_OBJ),
+      scope: { id: permissionId(scope.id), value: "access_agent", adminOnly: true, enabled: scope.enabled },
+      fixes,
+    }) as const;
+
+  test("a new scope is added beside the others, with the URI and v2 tokens; every other scope as read", async () => {
+    const { directory, sent } = fakeGraph({ [audienceRead]: { status: 200, body: held }, [`PATCH ${objUrl(APP_OBJ)}`]: { status: 204 } });
+    const NEW = "b0000000-0000-4000-8000-0000000000ee";
+    unwrap(await directory.apply(agentIdTarget, configure(["identifier-uri", "token-version", "scope-created"], { id: NEW, enabled: true })));
+    expect(sent.map((s) => `${s.method} ${s.url}`)).toEqual([audienceRead, `PATCH ${objUrl(APP_OBJ)}`]);
+    expect(sent[1]?.body).toEqual({
+      identifierUris: ["https://kept.example", `api://${BLUEPRINT}`],
+      api: {
+        requestedAccessTokenVersion: 2,
+        oauth2PermissionScopes: [
+          SCOPE_1,
+          SCOPE_2,
+          {
+            adminConsentDisplayName: "Let fugue-agent-mail act for the signed-in user",
+            adminConsentDescription: "Lets the agent fugue-agent-mail act on behalf of the signed-in user, with that user's own rights.",
+            id: NEW,
+            value: "access_agent",
+            type: "Admin",
+            isEnabled: true,
+          },
+        ],
+      },
+    });
+  });
+
+  test("an existing scope is set over its own properties (a consent text it lacks filled in, as Entra requires); nothing else is written", async () => {
+    const { directory, sent } = fakeGraph({ [audienceRead]: { status: 200, body: held }, [`PATCH ${objUrl(APP_OBJ)}`]: { status: 204 } });
+    unwrap(await directory.apply(agentIdTarget, configure(["scope-disabled"], { id: S1, enabled: false })));
+    expect(sent[1]?.body).toEqual({
+      api: {
+        oauth2PermissionScopes: [
+          { ...SCOPE_1, adminConsentDescription: "Lets the agent fugue-agent-mail act on behalf of the signed-in user, with that user's own rights.", isEnabled: false },
+          SCOPE_2,
+        ],
+      },
+    });
+  });
+
+  test("only the identifier URI: one property written, the scopes untouched", async () => {
+    const { directory, sent } = fakeGraph({ [audienceRead]: { status: 200, body: held }, [`PATCH ${objUrl(APP_OBJ)}`]: { status: 204 } });
+    unwrap(await directory.apply(agentIdTarget, configure(["identifier-uri"], { id: S1, enabled: true })));
+    expect(sent[1]?.body).toEqual({ identifierUris: ["https://kept.example", `api://${BLUEPRINT}`] });
+  });
+
+  test("a read that fails writes nothing", async () => {
+    const { directory, sent } = fakeGraph({ [audienceRead]: { status: 503 } });
+    const written = await directory.apply(agentIdTarget, configure(["token-version"], { id: S1, enabled: true }));
+    expect(written).toMatchObject({ ok: false, error: { kind: "refused", operation: "expose the delegated scope", status: 503 } });
+    expect(sent).toHaveLength(1);
+  });
+});
+
+describe("apply: every other change is one Graph request", () => {
+  const obj = applicationObjectId(APP_OBJ);
   const cases: readonly (readonly [OnboardingChange, string, string, unknown])[] = [
     [
-      { kind: "configure-audience", application: "obj", identifierUris: ["api://x"], accessTokenVersion: 2, scopes: [{ id: "s1" }], fixes: ["token-version"] },
+      { kind: "pre-authorize", application: obj, preAuthorized: [{ appId: clientId(CLIENT_A), permissionIds: [permissionId(S1)] }], added: [clientId(CLIENT_A)], removed: [] },
       "PATCH",
-      `${BETA}/applications/obj`,
-      { identifierUris: ["api://x"], api: { requestedAccessTokenVersion: 2, oauth2PermissionScopes: [{ id: "s1" }] } },
-    ],
-    [
-      { kind: "pre-authorize", application: "obj", preAuthorized: [{ appId: "c", permissionIds: ["s1"] }], added: ["c"], removed: [] },
-      "PATCH",
-      `${BETA}/applications/obj`,
-      { api: { preAuthorizedApplications: [{ appId: "c", permissionIds: ["s1"] }] } },
+      objUrl(APP_OBJ),
+      { api: { preAuthorizedApplications: [{ appId: CLIENT_A, permissionIds: [S1] }] } },
     ],
     [
       {
         kind: "declare-required-access",
-        application: "obj",
-        requiredAccess: [{ resourceAppId: "r", resourceAccess: [{ id: "p", type: "Scope" }] }],
+        application: obj,
+        requiredAccess: [{ resourceAppId: ENTRA_RESOURCE_APPS.graph, resourceAccess: [{ id: permissionId(P_MAIL), type: "Scope" }] }],
         resources: ["graph"],
       },
       "PATCH",
-      `${BETA}/applications/obj`,
-      { requiredResourceAccess: [{ resourceAppId: "r", resourceAccess: [{ id: "p", type: "Scope" }] }] },
+      objUrl(APP_OBJ),
+      { requiredResourceAccess: [{ resourceAppId: ENTRA_RESOURCE_APPS.graph, resourceAccess: [{ id: P_MAIL, type: "Scope" }] }] },
     ],
     [
-      { kind: "grant-consent", resource: "graph", principal: "sp", resourcePrincipal: "graph-sp", scopes: ["Mail.Send", "offline_access"] },
+      { kind: "grant-consent", resource: "graph", principal: servicePrincipalId(AUD_SP), resourcePrincipal: servicePrincipalId(GRAPH_SP), scopes: ["Mail.Send", "offline_access"] },
       "POST",
       `${V1}/oauth2PermissionGrants`,
-      { clientId: "sp", consentType: "AllPrincipals", resourceId: "graph-sp", scope: "Mail.Send offline_access" },
+      { clientId: AUD_SP, consentType: "AllPrincipals", resourceId: GRAPH_SP, scope: "Mail.Send offline_access" },
     ],
     [
-      { kind: "set-consent", resource: "graph", consent: "g1", scopes: ["Mail.Send"], added: [], removed: ["Mail.ReadWrite"] },
+      { kind: "set-consent", resource: "graph", consent: consentId("g1"), scopes: ["Mail.Send"], added: [], removed: ["Mail.ReadWrite"] },
       "PATCH",
       `${V1}/oauth2PermissionGrants/g1`,
       { scope: "Mail.Send" },
     ],
-    [{ kind: "revoke-consent", resource: "dynamics", consent: "g2", removed: ["user_impersonation"] }, "DELETE", `${V1}/oauth2PermissionGrants/g2`, undefined],
     [
-      { kind: "declare-inheritable", application: "obj", resource: "graph", scopes: ["Mail.Send"], exists: false },
+      { kind: "revoke-consent", resource: "dynamics", consent: consentId("g2"), grantedTo: "all-users", removed: ["user_impersonation"] },
+      "DELETE",
+      `${V1}/oauth2PermissionGrants/g2`,
+      undefined,
+    ],
+    [
+      { kind: "revoke-consent", resource: "graph", consent: consentId("g-user"), grantedTo: "one-user", removed: ["Mail.ReadWrite"] },
+      "DELETE",
+      `${V1}/oauth2PermissionGrants/g-user`,
+      undefined,
+    ],
+    [
+      { kind: "declare-inheritable", application: obj, resource: "graph", scopes: ["Mail.Send"], exists: false },
       "POST",
-      inheritableUrl("obj"),
+      inheritableUrl(APP_OBJ),
       { resourceAppId: ENTRA_RESOURCE_APPS.graph, inheritableScopes: { "@odata.type": "microsoft.graph.enumeratedScopes", scopes: ["Mail.Send"] } },
     ],
     [
-      { kind: "declare-inheritable", application: "obj", resource: "dynamics", scopes: ["user_impersonation"], exists: true },
+      { kind: "declare-inheritable", application: obj, resource: "dynamics", scopes: ["user_impersonation"], exists: true },
       "PATCH",
-      `${inheritableUrl("obj")}/${ENTRA_RESOURCE_APPS.dynamics}`,
+      `${inheritableUrl(APP_OBJ)}/${ENTRA_RESOURCE_APPS.dynamics}`,
       { inheritableScopes: { "@odata.type": "microsoft.graph.enumeratedScopes", scopes: ["user_impersonation"] } },
     ],
-    [
-      { kind: "withdraw-inheritable", application: "obj", resource: "graph" },
-      "DELETE",
-      `${inheritableUrl("obj")}/${ENTRA_RESOURCE_APPS.graph}`,
-      undefined,
-    ],
+    [{ kind: "withdraw-inheritable", application: obj, resource: "graph" }, "DELETE", `${inheritableUrl(APP_OBJ)}/${ENTRA_RESOURCE_APPS.graph}`, undefined],
   ];
 
   for (const [change, method, url, body] of cases) {
-    test(`${change.kind}${change.kind === "declare-inheritable" ? (change.exists ? " (existing)" : " (new)") : ""}: ${method}`, async () => {
+    const label = change.kind === "declare-inheritable" ? (change.exists ? " (existing)" : " (new)") : change.kind === "revoke-consent" ? ` (${change.grantedTo})` : "";
+    test(`${change.kind}${label}: ${method}`, async () => {
       const { directory, sent } = fakeGraph({ [`${method} ${url}`]: { status: method === "POST" ? 201 : 204 } });
       expect(await directory.apply(agentIdTarget, change)).toEqual({ ok: true, value: undefined });
       expect(sent).toHaveLength(1);
       expect(sent[0]).toMatchObject({ method, url, body });
-      expect(sent[0]?.headers["Authorization"]).toBe(`Bearer ${TOKEN}`);
       expect(sent[0]?.headers).toEqual({
         Authorization: `Bearer ${TOKEN}`,
         Accept: "application/json",
@@ -281,12 +428,27 @@ describe("apply: each change is one Graph request", () => {
     const { directory } = fakeGraph({
       [`POST ${V1}/oauth2PermissionGrants`]: { status: 409, body: { error: { code: "Request_MultipleObjectsWithSameKeyValue", message: "exists" } } },
     });
-    const change: OnboardingChange = { kind: "grant-consent", resource: "graph", principal: "sp", resourcePrincipal: "graph-sp", scopes: ["Mail.Send"] };
+    const change: OnboardingChange = {
+      kind: "grant-consent",
+      resource: "graph",
+      principal: servicePrincipalId(AUD_SP),
+      resourcePrincipal: servicePrincipalId(GRAPH_SP),
+      scopes: ["Mail.Send"],
+    };
     const written = await directory.apply(agentIdTarget, change);
     expect(written).toEqual({
       ok: false,
       error: { kind: "refused", operation: "grant consent on graph", status: 409, code: "Request_MultipleObjectsWithSameKeyValue", message: "exists" },
     });
     expect(JSON.stringify(written)).not.toContain(TOKEN);
+  });
+
+  test("a write whose answer is cut short is unreachable (it may have landed), not thrown", async () => {
+    const { directory } = fakeGraph({ [`DELETE ${V1}/oauth2PermissionGrants/g2`]: { status: 204, bodyFails: "connection reset" } });
+    const change: OnboardingChange = { kind: "revoke-consent", resource: "dynamics", consent: consentId("g2"), grantedTo: "all-users", removed: [] };
+    expect(await directory.apply(agentIdTarget, change)).toEqual({
+      ok: false,
+      error: { kind: "unreachable", operation: "revoke consent on dynamics", why: "connection reset" },
+    });
   });
 });

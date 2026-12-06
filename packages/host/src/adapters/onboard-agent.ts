@@ -8,14 +8,17 @@
  *   - apply: the plan is written in order. After it, and after any write
  *     that may have landed or may land shortly, the directory is read and
  *     planned again (reconcile, never retry blind): a lost answer, a
- *     throttle, or Entra still replicating an object just written (a scope,
- *     a principal) refusing a reference to it with 400, 404, 409 or 412. Up
- *     to `settleAttempts` such rounds, each after a settle, until the plan is
- *     empty (`applied`). A write refused any other way stops at once
- *     (`failed`, naming what was written); rounds run out with the plan
- *     still unwritten (`failed`) or written and not yet visible
- *     (`unsettled`). Every write is one of the plan's, which reads Entra
- *     first, so a change that landed is never planned again.
+ *     throttle or an outage (429, 5xx), or Entra still replicating a scope
+ *     just written and refusing a reference to it (400, 404, 409 or 412).
+ *     Up to `settleAttempts` such rounds, each after a settle, until the plan
+ *     is empty (`applied`). A write refused any other way stops this agent
+ *     at once (`failed`, naming what was written); rounds run out with the
+ *     plan still unwritten (`failed`) or written and not yet visible
+ *     (`unsettled`). Every write is one of a plan made against a fresh read,
+ *     so a change that landed is planned again only while a read lags it,
+ *     and then its write sets what Entra already holds, or is refused as
+ *     lag and reconciled. The scope id a creation names is drawn once per
+ *     agent, so a creation planned again is the same creation.
  */
 
 import { err, ok, type Result } from "@fuguejs/framework";
@@ -33,6 +36,7 @@ import { formatHostError } from "../domain/host-error.js";
 import {
   checkAdminToken,
   describeAdminTokenRefusal,
+  describeArgsRefusal,
   exitCodeOf,
   parseOnboardArgs,
   reportLines,
@@ -42,12 +46,12 @@ import {
   type OnboardingOutcome,
 } from "../domain/onboard-agent-command.js";
 import type { DirectoryFault, EntraOnboardingDirectory } from "../domain/port/entra-onboarding-directory.js";
-import type { EntraTenantId, NonEmptyArray } from "../domain/run-authority-contract.js";
+import type { EntraPermissionId, EntraTenantId, NonEmptyArray } from "../domain/run-authority-contract.js";
 
 export type OnboardingDeps = {
   readonly directory: EntraOnboardingDirectory;
-  /** A fresh scope id, used only when the audience exposes no scope with the target's value yet. */
-  readonly newScopeId: () => string;
+  /** A fresh scope id, drawn once per agent and used only when its audience exposes no scope with the target's value yet. */
+  readonly newScopeId: () => EntraPermissionId;
   /** Waits before read number `attempt` (1-based) while Entra replicates or recovers. */
   readonly settle: (attempt: number) => Promise<void>;
   /** How many settled reads (and the writes each plans) before giving up. */
@@ -61,6 +65,28 @@ const nonEmpty = <T>(xs: readonly T[]): NonEmptyArray<T> | undefined => {
 
 type PlanFault = { readonly kind: "faulted"; readonly faults: NonEmptyArray<OnboardingFault> } | { readonly kind: "failed"; readonly fault: DirectoryFault };
 
+/** Each change once, in the order first written: a change written again after a lagging read is one change. */
+const distinct = (changes: readonly OnboardingChange[]): readonly OnboardingChange[] => {
+  const seen = new Set<string>();
+  return changes.filter((change) => {
+    const key = JSON.stringify(change);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+};
+
+/** `distinct`, keeping the guarantee that something was written. */
+const distinctNonEmpty = ([first, ...rest]: NonEmptyArray<OnboardingChange>): NonEmptyArray<OnboardingChange> => {
+  const firstKey = JSON.stringify(first);
+  return [first, ...distinct(rest).filter((change) => JSON.stringify(change) !== firstKey)];
+};
+
+const concat = <T>(before: readonly T[], last: NonEmptyArray<T>): NonEmptyArray<T> => {
+  const [head, ...tail] = before;
+  return head === undefined ? last : [head, ...tail, ...last];
+};
+
 /** A Graph answer that may change by itself: no answer, a throttle, or an outage. */
 const isPassing = (fault: DirectoryFault): boolean =>
   fault.kind === "unreachable" || (fault.kind === "refused" && (fault.status === 429 || fault.status >= 500));
@@ -72,19 +98,18 @@ const REPLICATION_LAG = new Set([400, 404, 409, 412]);
 const isReconcilable = (fault: DirectoryFault): boolean => isPassing(fault) || (fault.kind === "refused" && REPLICATION_LAG.has(fault.status));
 
 /** Read the directory and plan against it, reading again after a passing fault. */
-const planNow = async (deps: OnboardingDeps, target: OnboardingTarget): Promise<Result<readonly OnboardingChange[], PlanFault>> => {
+const planNow = async (deps: OnboardingDeps, target: OnboardingTarget, scopeId: EntraPermissionId): Promise<Result<readonly OnboardingChange[], PlanFault>> => {
   let observed = await deps.directory.observe(target);
   for (let attempt = 1; !observed.ok && isPassing(observed.error) && attempt <= deps.settleAttempts; attempt++) {
     await deps.settle(attempt);
     observed = await deps.directory.observe(target);
   }
   if (!observed.ok) return err({ kind: "failed", fault: observed.error });
-  const plan = planOnboarding(target, observed.value, deps.newScopeId());
+  const plan = planOnboarding(target, observed.value, scopeId);
   return plan.ok ? ok(plan.value) : err({ kind: "faulted", faults: plan.error });
 };
 
-const outcomeOfPlanFault = (fault: PlanFault, applied: readonly OnboardingChange[]): OnboardingOutcome =>
-  fault.kind === "failed" ? { ...fault, applied } : fault;
+const outcomeOfPlanFault = (fault: PlanFault, applied: readonly OnboardingChange[]): OnboardingOutcome => ({ ...fault, applied: distinct(applied) });
 
 /** Write the changes in order, up to the first that is not written. */
 const writeAll = async (
@@ -102,20 +127,32 @@ const writeAll = async (
 };
 
 /** Write `plan`, then read and plan again after each settle until Entra agrees, or the rounds run out. */
-const applyUntilAgreed = async (deps: OnboardingDeps, target: OnboardingTarget, plan: NonEmptyArray<OnboardingChange>): Promise<OnboardingOutcome> => {
-  const applied: OnboardingChange[] = [];
+const applyUntilAgreed = async (
+  deps: OnboardingDeps,
+  target: OnboardingTarget,
+  scopeId: EntraPermissionId,
+  plan: NonEmptyArray<OnboardingChange>,
+): Promise<OnboardingOutcome> => {
+  let written: readonly OnboardingChange[] = [];
   let next: NonEmptyArray<OnboardingChange> = plan;
   for (let round = 1; ; round++) {
-    const { written, fault } = await writeAll(deps, target, next);
-    applied.push(...written);
-    if (fault !== undefined && !isReconcilable(fault)) return { kind: "failed", fault, applied };
+    const before = written;
+    const answer = await writeAll(deps, target, next);
+    written = [...before, ...answer.written];
+    if (answer.fault !== undefined && !isReconcilable(answer.fault)) return { kind: "failed", fault: answer.fault, applied: distinct(written) };
     await deps.settle(round);
-    const replanned = await planNow(deps, target);
-    if (!replanned.ok) return outcomeOfPlanFault(replanned.error, applied);
+    const replanned = await planNow(deps, target, scopeId);
+    if (!replanned.ok) return outcomeOfPlanFault(replanned.error, written);
     const remaining = nonEmpty(replanned.value);
-    if (remaining === undefined) return { kind: "applied", plan: nonEmpty(applied) ?? plan };
+    if (remaining === undefined) {
+      const applied = nonEmpty(distinct(written));
+      return applied === undefined ? { kind: "converged" } : { kind: "applied", applied };
+    }
     if (round >= deps.settleAttempts) {
-      return fault === undefined ? { kind: "unsettled", applied, remaining } : { kind: "failed", fault, applied };
+      // No fault: every change of `next` was written, so this run wrote something.
+      return answer.fault === undefined
+        ? { kind: "unsettled", applied: distinctNonEmpty(concat(before, next)), remaining }
+        : { kind: "failed", fault: answer.fault, applied: distinct(written) };
     }
     next = remaining;
   }
@@ -125,11 +162,12 @@ const applyUntilAgreed = async (deps: OnboardingDeps, target: OnboardingTarget, 
 export const onboardAgent =
   (deps: OnboardingDeps) =>
   async (target: OnboardingTarget, mode: OnboardingMode): Promise<OnboardingOutcome> => {
-    const planned = await planNow(deps, target);
+    const scopeId = deps.newScopeId();
+    const planned = await planNow(deps, target, scopeId);
     if (!planned.ok) return outcomeOfPlanFault(planned.error, []);
     const plan = nonEmpty(planned.value);
     if (plan === undefined) return { kind: "converged" };
-    return mode === "check" ? { kind: "drifted", plan } : applyUntilAgreed(deps, target, plan);
+    return mode === "check" ? { kind: "drifted", plan } : applyUntilAgreed(deps, target, scopeId, plan);
   };
 
 // ── The command ──────────────────────────────────────────────────────────────
@@ -143,7 +181,7 @@ export type OnboardCommandIo = {
   /** The Azure CLI's Graph token for `tenant`, or why there is none. Used when GRAPH_ACCESS_TOKEN is unset. */
   readonly azureCliToken: (tenant: EntraTenantId) => Promise<Result<string, string>>;
   readonly directoryFor: (token: string) => EntraOnboardingDirectory;
-  readonly newScopeId: () => string;
+  readonly newScopeId: () => EntraPermissionId;
   readonly settle: (attempt: number) => Promise<void>;
   readonly settleAttempts: number;
   /** The capability catalog the host boots with; the code catalog when unset (an embedder passes its own). */
@@ -182,7 +220,7 @@ const refuse = (io: OnboardCommandIo, lines: readonly string[]): Result<never, 2
 export const runOnboardCommand = async (io: OnboardCommandIo): Promise<0 | 1 | 2 | 3> => {
   const command = parseOnboardArgs(io.argv);
   if (!command.ok) {
-    io.err(`fugue-onboard-agent: ${command.error}`);
+    io.err(`fugue-onboard-agent: ${describeArgsRefusal(command.error)}`);
     io.err(USAGE);
     return 2;
   }
