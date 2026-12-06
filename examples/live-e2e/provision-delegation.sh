@@ -8,6 +8,8 @@
 #      issues v2 tokens.
 #   2. A public client app, fugue-e2e-user-client (device-code sign-in), is the
 #      ONLY client pre-authorized for that scope. It becomes DELEGATED_CLIENT_APPS.
+#      It is also admin-consented for Graph offline_access, so sign-in-user.sh
+#      keeps the test user's refresh token and needs no device code again.
 #   3. The delegated permissions on-behalf-of needs, Dataverse user_impersonation
 #      and Graph offline_access, are admin-consented: to the agent's app, or under
 #      Agent ID to the agent's blueprint principal, with both resources declared
@@ -84,13 +86,16 @@ DV_SCOPE_ID=$(jq -r '.oauth2PermissionScopes[] | select(.value=="user_impersonat
 OFFLINE_ID=$(jq -r '.oauth2PermissionScopes[] | select(.value=="offline_access") | .id' <<<"$GRAPH_SP")
 rest patch "$G/applications/$TARGET_OBJ" --body "$(jq -nc --arg dv "$DATAVERSE_APP_ID" --arg dvs "$DV_SCOPE_ID" --arg g "$GRAPH_APP_ID" --arg off "$OFFLINE_ID" '{requiredResourceAccess:[
   {resourceAppId:$dv, resourceAccess:[{id:$dvs, type:"Scope"}]}, {resourceAppId:$g, resourceAccess:[{id:$off, type:"Scope"}]}]}')" >/dev/null
-grant() { # resource sp object id, scope
-  local existing; existing=$(rest get "$V1/oauth2PermissionGrants?\$filter=clientId eq '$GRANTEE_SP' and resourceId eq '$1'" | jq -r '.value[0].id // empty')
-  if [ -n "$existing" ]; then rest patch "$V1/oauth2PermissionGrants/$existing" --body "$(jq -nc --arg s "$2" '{scope:$s}')" >/dev/null
-  else retry rest post "$V1/oauth2PermissionGrants" --body "$(jq -nc --arg c "$GRANTEE_SP" --arg r "$1" --arg s "$2" '{clientId:$c, consentType:"AllPrincipals", resourceId:$r, scope:$s}')" >/dev/null; fi
+grant() { # client sp object id, resource sp object id, scope: one tenant-wide admin consent
+  local existing; existing=$(rest get "$V1/oauth2PermissionGrants?\$filter=clientId eq '$1' and resourceId eq '$2'" | jq -r '.value[0].id // empty')
+  if [ -n "$existing" ]; then rest patch "$V1/oauth2PermissionGrants/$existing" --body "$(jq -nc --arg s "$3" '{scope:$s}')" >/dev/null
+  else retry rest post "$V1/oauth2PermissionGrants" --body "$(jq -nc --arg c "$1" --arg r "$2" --arg s "$3" '{clientId:$c, consentType:"AllPrincipals", resourceId:$r, scope:$s}')" >/dev/null; fi
 }
-grant "$(jq -r .id <<<"$DV_SP")" user_impersonation
-grant "$(jq -r .id <<<"$GRAPH_SP")" offline_access
+grant "$GRANTEE_SP" "$(jq -r .id <<<"$DV_SP")" user_impersonation
+grant "$GRANTEE_SP" "$(jq -r .id <<<"$GRAPH_SP")" offline_access
+# The user client keeps a refresh token (sign-in-user.sh): offline_access, admin-consented so the test user sees no prompt.
+grant "$(sp_of "$CLIENT_APP_ID" | jq -r .id)" "$(jq -r .id <<<"$GRAPH_SP")" offline_access
+echo "client $CLIENT_NAME admin-consented for offline_access"
 if [ "$MODEL" = agent-id ]; then
   INHERITABLE="$G/applications/$TARGET_OBJ/microsoft.graph.agentIdentityBlueprint/inheritablePermissions"
   inherit() { # resource app id, scope
