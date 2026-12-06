@@ -177,9 +177,7 @@ describe("onboardAgent", () => {
   });
 
   test("a lone change whose answer was lost but which landed is applied, never converged", async () => {
-    const entra = freshTenant(MAIL);
-    await onboardAgent(depsOf(entra).deps)(MAIL, "apply");
-    for (const grant of entra.consents.values()) grant.scopes.push("Mail.ReadWrite");
+    const entra = await widened();
     const directory = injecting(entra, [{ op: "apply", nth: 1, fault: { kind: "unreachable", request: "write", operation: "set consent on graph", why: "reset" }, landed: true }]);
     const outcome = await onboardAgent(depsOf(directory).deps)(MAIL, "apply");
     expect(outcome).toMatchObject({ kind: "applied", applied: [{ kind: "set-consent", removed: ["Mail.ReadWrite"] }] });

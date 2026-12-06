@@ -187,12 +187,11 @@ const delegationKeysOf = (config: OnboardingConfig, intent: OnboardingIntent): R
 /** The agents the selection names, each a directory agent, or one refusal per agent the directory lacks. */
 const selectedAgentsOf = (directory: EntraDirectory, selection: OnboardingSelection): Result<readonly AgentClientId[], NonEmptyArray<OnboardingRefusal>> => {
   if (selection.kind === "all") return ok([...directory.agents.keys()]);
-  const parsed = selection.agents.map((raw) => {
+  const agents = traverse(selection.agents, (raw): Result<AgentClientId, OnboardingRefusal> => {
     const agent = parseAgentClientId(raw);
-    return agent.ok && directory.agents.has(agent.value) ? ok(agent.value) : err<OnboardingRefusal>({ kind: "agent-unmapped", agent: raw });
+    return agent.ok && directory.agents.has(agent.value) ? ok(agent.value) : err({ kind: "agent-unmapped", agent: raw });
   });
-  const refused = nonEmpty(parsed.flatMap((agent) => (agent.ok ? [] : [agent.error])));
-  return refused === undefined ? ok([...new Set(parsed.flatMap((agent) => (agent.ok ? [agent.value] : [])))]) : err(refused);
+  return agents.ok ? ok([...new Set(agents.value)]) : agents;
 };
 
 /** One agent as the configuration reads it: its target's fixed part, and the capabilities delegated for it, if any. */
@@ -226,7 +225,8 @@ const configuredAgentOf = (
 /**
  * One agent's target for the selection and the intent, `undefined` when
  * `all` skips it, or why it does not fit. A named agent must fit the intent:
- * delegate something to delegate, nothing to offboard. `all` delegating takes
+ * delegate something to delegate, nothing to offboard (a named agent
+ * delegating nothing is refused with `suggestions`). `all` delegating takes
  * every agent, each by what the configuration says of it; `all` offboarding
  * takes every agent that delegates nothing.
  */
@@ -234,11 +234,12 @@ const targetOf = (
   { base, delegated }: ConfiguredAgent,
   keys: DelegationKeys,
   selection: OnboardingSelection["kind"],
+  suggestions: readonly DelegationSuggestion[],
 ): Result<OnboardingTarget | undefined, OnboardingRefusal> => {
   const offboarding: OnboardingTarget = { ...base, delegation: { kind: "offboard" } };
   if (keys.intent === "delegate") {
     if (delegated !== undefined) return ok({ ...base, delegation: { kind: "delegate", clients: keys.clients, capabilities: delegated } });
-    return selection === "all" ? ok(offboarding) : err({ kind: "delegates-nothing", agent: base.agent, suggestions: [] });
+    return selection === "all" ? ok(offboarding) : err({ kind: "delegates-nothing", agent: base.agent, suggestions });
   }
   if (delegated === undefined) return ok(offboarding);
   return selection === "all"
@@ -268,11 +269,9 @@ export const onboardingTargetsOf = (
   const configured = agents.value.map((agent) => configuredAgentOf(config, catalog, directory.value, keys.value.scope, agent));
   const delegatesSomething = configured.some((agent) => agent.ok && agent.value.delegated !== undefined);
   if (selection.kind === "all" && intent === "offboard" && configured.every((agent) => agent.ok) && !delegatesSomething) return err([{ kind: "nothing-delegated" }]);
-  const targets = configured.map((agent) => {
-    if (!agent.ok) return agent;
-    const target = targetOf(agent.value, keys.value, selection.kind);
-    return target.ok || target.error.kind !== "delegates-nothing" ? target : err({ ...target.error, suggestions: suggestionsOf(config, agent.value.base.agent) });
-  });
+  const targets = configured.map((agent) =>
+    agent.ok ? targetOf(agent.value, keys.value, selection.kind, suggestionsOf(config, agent.value.base.agent)) : agent,
+  );
   const refused = nonEmpty(targets.flatMap((target) => (target.ok ? [] : [target.error])));
   if (refused !== undefined) return err(refused);
   const chosen = nonEmpty(targets.flatMap((target) => (target.ok && target.value !== undefined ? [target.value] : [])));
@@ -468,14 +467,14 @@ const minus = <T extends string>(a: readonly T[], b: readonly T[]): readonly T[]
 /** The identifier URI every delegated audience exposes its scope under. */
 export const audienceUriOf = (audience: EntraClientId): string => `api://${audience}`;
 
-/** Whether the application holds `uri`, compared as Entra does: without regard to letter case. */
-const holdsUri = (app: ObservedApplication, uri: string): boolean => app.identifierUris.some((held) => held.toLowerCase() === uri.toLowerCase());
+/** Whether `uris` holds `uri`, compared as Entra does: without regard to letter case. */
+export const holdsIdentifierUri = (uris: readonly string[], uri: string): boolean => uris.some((held) => held.toLowerCase() === uri.toLowerCase());
 
 /** Delegating: the change, if the identifier URI, the token version or the scope `scopeId` names (held, or to create) differs from the target. */
 const delegatingAudienceChangeOf = (target: OnboardingTarget, app: ObservedApplication, scopeId: EntraPermissionId): OnboardingChange | undefined => {
   const held = app.scopes.find((scope) => scope.id === scopeId);
   const [first, ...rest]: readonly AudienceFix[] = [
-    ...(holdsUri(app, audienceUriOf(target.audience)) ? [] : (["identifier-uri"] as const)),
+    ...(holdsIdentifierUri(app.identifierUris, audienceUriOf(target.audience)) ? [] : (["identifier-uri"] as const)),
     ...(app.accessTokenVersion === 2 ? [] : (["token-version"] as const)),
     ...(held === undefined ? (["scope-created"] as const) : []),
     ...(held !== undefined && !held.adminOnly ? (["scope-admin-only"] as const) : []),
@@ -694,8 +693,9 @@ export const planOnboarding = (
   if (!desired.ok) return err(principalFault === undefined ? desired.error : [principalFault, ...desired.error]);
   if (principalFault !== undefined) return err([principalFault]);
   const held = app.scopes.find((scope) => scope.value === target.scope);
+  const scopeId = held?.id ?? newScopeId;
   const ordered = target.delegation.kind === "delegate"
-    ? [delegatingAudienceChangeOf(target, app, held?.id ?? newScopeId), preAuthorizeChangeOf(target, app, held?.id ?? newScopeId)]
+    ? [delegatingAudienceChangeOf(target, app, scopeId), preAuthorizeChangeOf(target, app, scopeId)]
     : [held === undefined ? undefined : preAuthorizeChangeOf(target, app, held.id), disableScopeChangeOf(app, held)];
   const changes = [...ordered, requiredAccessChangeOf(app, desired.value), ...grantChangesOf(target, app, desired.value, observed)];
   return ok(changes.filter((change) => change !== undefined));
@@ -705,19 +705,19 @@ export const planOnboarding = (
 
 const list = (xs: readonly string[]): string => xs.join(", ");
 
+/** What a change adds and what it removes, each named only when it names something. */
+const addedAndRemoved = (add: string, added: readonly string[], remove: string, removed: readonly string[]): string =>
+  [added.length > 0 ? `${add} ${list(added)}` : "", removed.length > 0 ? `${remove} ${list(removed)}` : ""].filter((part) => part !== "").join("; ");
+
 /** One change, as the operator reads it in a plan. */
 export const describeChange = (change: OnboardingChange): string =>
   match(change)
     .with({ kind: "configure-audience" }, (c) => `audience application: ${list(c.fixes.map(describeFix))}`)
     .with({ kind: "disable-scope" }, () => "audience application: disable the scope")
-    .with({ kind: "pre-authorize" }, (c) =>
-      [c.added.length > 0 ? `pre-authorize ${list(c.added)}` : "", c.removed.length > 0 ? `stop pre-authorizing ${list(c.removed)}` : ""]
-        .filter((part) => part !== "")
-        .join("; "))
+    .with({ kind: "pre-authorize" }, (c) => addedAndRemoved("pre-authorize", c.added, "stop pre-authorizing", c.removed))
     .with({ kind: "declare-required-access" }, (c) => `required access: declare exactly the delegated permissions on ${list(c.resources)}`)
     .with({ kind: "grant-consent" }, (c) => `consent on ${c.resource}: grant ${list(c.scopes)} (all users)`)
-    .with({ kind: "set-consent" }, (c) =>
-      `consent on ${c.resource}: ${[c.added.length > 0 ? `add ${list(c.added)}` : "", c.removed.length > 0 ? `remove ${list(c.removed)}` : ""].filter((p) => p !== "").join("; ")}`)
+    .with({ kind: "set-consent" }, (c) => `consent on ${c.resource}: ${addedAndRemoved("add", c.added, "remove", c.removed)}`)
     .with({ kind: "revoke-consent", grantedTo: "all-users" }, (c) => `consent on ${c.resource}: revoke (${list(c.removed)})`)
     .with({ kind: "revoke-consent", grantedTo: "one-user" }, (c) => `consent on ${c.resource} for one user: revoke (${list(c.removed)})`)
     .with({ kind: "declare-inheritable" }, (c) => `inheritable on ${c.resource}: exactly ${list(c.scopes)}`)

@@ -32,6 +32,7 @@ import { match } from "ts-pattern";
 import { z } from "zod";
 import {
   ENTRA_RESOURCE_APPS,
+  holdsIdentifierUri,
   MANAGED_RESOURCES,
   parseConsentId,
   preAuthorizedWith,
@@ -217,20 +218,18 @@ const unreadable = (operation: string, error: z.ZodError): DirectoryFault => ({
   why: error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "),
 });
 
-/** One read parsed by `schema`; a 404 is `undefined` (the object does not exist). */
-const readOptional = async <T>(graph: Graph, operation: string, url: string, schema: z.ZodType<T>): Promise<Result<T | undefined, DirectoryFault>> => {
-  const answer = await graph.call(operation, "GET", url);
-  if (!answer.ok) return answer.error.kind === "refused" && answer.error.status === 404 ? ok(undefined) : answer;
-  const parsed = schema.safeParse(answer.value);
-  return parsed.success ? ok(parsed.data) : err(unreadable(operation, parsed.error));
-};
-
-/** One read that must exist. */
+/** One read parsed by `schema`, of an object that must exist. */
 const readRequired = async <T>(graph: Graph, operation: string, url: string, schema: z.ZodType<T>): Promise<Result<T, DirectoryFault>> => {
   const answer = await graph.call(operation, "GET", url);
   if (!answer.ok) return answer;
   const parsed = schema.safeParse(answer.value);
   return parsed.success ? ok(parsed.data) : err(unreadable(operation, parsed.error));
+};
+
+/** One read parsed by `schema`; a 404 is `undefined` (the object does not exist). */
+const readOptional = async <T>(graph: Graph, operation: string, url: string, schema: z.ZodType<T>): Promise<Result<T | undefined, DirectoryFault>> => {
+  const read = await readRequired(graph, operation, url, schema);
+  return !read.ok && read.error.kind === "refused" && read.error.status === 404 ? ok(undefined) : read;
 };
 
 /** Every page of a collection read, following `@odata.nextLink` only within the Graph origin. */
@@ -275,6 +274,10 @@ const applicationUrl = (graph: Graph, application: EntraApplicationObjectId): st
 
 const inheritableUrl = (graph: Graph, application: EntraApplicationObjectId): string =>
   `${applicationUrl(graph, application)}/microsoft.graph.agentIdentityBlueprint/inheritablePermissions`;
+
+/** The blueprint's inheritable rule for one managed resource, addressed by the resource's application id. */
+const inheritableRuleUrl = (graph: Graph, application: EntraApplicationObjectId, resource: CapabilityResource): string =>
+  `${inheritableUrl(graph, application)}/${ENTRA_RESOURCE_APPS[resource]}`;
 
 /** Each managed resource's service principal and the permissions it publishes; a resource with none is absent. */
 const resourcesOf = async (graph: Graph): Promise<Result<ReadonlyMap<CapabilityResource, ObservedResource>, DirectoryFault>> => {
@@ -397,10 +400,9 @@ const configureAudienceBody = (target: OnboardingTarget, change: Extract<Onboard
     ...(fixes.has("token-version") ? { requestedAccessTokenVersion: 2 } : {}),
     ...(scopeFixed ? { oauth2PermissionScopes: written } : {}),
   };
-  const uri = change.identifierUri;
   const uris = held.identifierUris;
   return {
-    ...(fixes.has("identifier-uri") && !uris.some((u) => u.toLowerCase() === uri.toLowerCase()) ? { identifierUris: [...uris, uri] } : {}),
+    ...(fixes.has("identifier-uri") && !holdsIdentifierUri(uris, change.identifierUri) ? { identifierUris: [...uris, change.identifierUri] } : {}),
     ...(Object.keys(api).length > 0 ? { api } : {}),
   };
 };
@@ -422,12 +424,7 @@ const apply = (graph: Graph) => async (target: OnboardingTarget, change: Onboard
     .with({ kind: "disable-scope" }, (c) => readThenWrite(graph, "disable the delegated scope", c.application, (held) => disableScopeBody(c, held)))
     .with({ kind: "pre-authorize" }, (c) =>
       readThenWrite(graph, "pre-authorize the clients", c.application, (held) => ({
-        api: {
-          preAuthorizedApplications: preAuthorizedWith(applicationOf(held).preAuthorized, c.scopeId, c.clients).map((p) => ({
-            appId: p.appId,
-            permissionIds: p.permissionIds,
-          })),
-        },
+        api: { preAuthorizedApplications: preAuthorizedWith(applicationOf(held).preAuthorized, c.scopeId, c.clients) },
       })))
     .with({ kind: "declare-required-access" }, (c) =>
       readThenWrite(graph, "declare the required access", c.application, (held) => ({
@@ -444,7 +441,7 @@ const apply = (graph: Graph) => async (target: OnboardingTarget, change: Onboard
     .with({ kind: "revoke-consent" }, (c) => graph.call(`revoke consent on ${c.resource}`, "DELETE", grantUrl(c.consent)))
     .with({ kind: "declare-inheritable" }, (c) =>
       c.exists
-        ? graph.call(`declare inheritable on ${c.resource}`, "PATCH", `${inheritableUrl(graph, c.application)}/${ENTRA_RESOURCE_APPS[c.resource]}`, {
+        ? graph.call(`declare inheritable on ${c.resource}`, "PATCH", inheritableRuleUrl(graph, c.application, c.resource), {
             inheritableScopes: enumerated(c.scopes),
           })
         : graph.call(`declare inheritable on ${c.resource}`, "POST", inheritableUrl(graph, c.application), {
@@ -452,7 +449,7 @@ const apply = (graph: Graph) => async (target: OnboardingTarget, change: Onboard
             inheritableScopes: enumerated(c.scopes),
           }))
     .with({ kind: "withdraw-inheritable" }, (c) =>
-      graph.call(`withdraw inheritable on ${c.resource}`, "DELETE", `${inheritableUrl(graph, c.application)}/${ENTRA_RESOURCE_APPS[c.resource]}`))
+      graph.call(`withdraw inheritable on ${c.resource}`, "DELETE", inheritableRuleUrl(graph, c.application, c.resource)))
     .exhaustive();
   return written.ok ? ok(undefined) : written;
 };
