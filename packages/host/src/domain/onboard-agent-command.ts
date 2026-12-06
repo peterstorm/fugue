@@ -174,7 +174,8 @@ export const describeAdminTokenRefusal = (refusal: AdminTokenRefusal): string =>
     .with({ kind: "token-expiring" }, (r) =>
       r.secondsLeft <= 0
         ? "the Graph token has expired: get a fresh one"
-        : `the Graph token expires in ${Math.ceil(r.secondsLeft / 60)} min, less than the ${ADMIN_TOKEN_MARGIN_S / 60} min an agent's run may take: get a fresh one`)
+        : // Rounded down (or in seconds under two minutes), so the time left never reads as the margin it falls short of.
+          `the Graph token expires in ${r.secondsLeft < 120 ? `${r.secondsLeft} s` : `${Math.floor(r.secondsLeft / 60)} min`}, less than the ${ADMIN_TOKEN_MARGIN_S / 60} min an agent's run may take: get a fresh one`)
     .with({ kind: "token-not-for-graph" }, (r) => `the token is for '${r.audience}', not Microsoft Graph`)
     .with({ kind: "token-wrong-tenant" }, (r) => `the token was issued by tenant ${r.tenant}, but this host's ENTRA_TENANT_ID is ${r.expected}`)
     .exhaustive();

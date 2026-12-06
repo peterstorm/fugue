@@ -559,7 +559,7 @@ describe("runOnboardCommand", () => {
     for (const [token, says] of [
       [otherTenant, "issued by tenant 11111111-1111-4111-8111-111111111111"],
       [notGraph, "not Microsoft Graph"],
-      [expiring, "expires in 1 min"],
+      [expiring, "expires in 60 s"],
       ["not-a-jwt", "not a readable access token"],
     ] as const) {
       const r = await run(["--all"], inMemoryEntra(), { env: { ...ENV, GRAPH_ACCESS_TOKEN: token } });

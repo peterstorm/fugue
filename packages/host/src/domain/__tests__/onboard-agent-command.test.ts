@@ -95,6 +95,9 @@ describe("checkAdminToken", () => {
     expect(at(t + ADMIN_TOKEN_MARGIN_S).ok).toBe(true);
     expect(at(t + ADMIN_TOKEN_MARGIN_S - 1)).toEqual({ ok: false, error: { kind: "token-expiring", secondsLeft: ADMIN_TOKEN_MARGIN_S - 1 } });
     expect(describeAdminTokenRefusal({ kind: "token-expiring", secondsLeft: 300 })).toContain("expires in 5 min");
+    // Never the margin it falls short of: rounded down, or in seconds under two minutes.
+    expect(describeAdminTokenRefusal({ kind: "token-expiring", secondsLeft: ADMIN_TOKEN_MARGIN_S - 1 })).toContain("expires in 3 min, less than the 4 min");
+    expect(describeAdminTokenRefusal({ kind: "token-expiring", secondsLeft: 90 })).toContain("expires in 90 s");
     expect(describeAdminTokenRefusal({ kind: "token-expiring", secondsLeft: -5 })).toContain("has expired");
   });
 
