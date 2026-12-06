@@ -10,12 +10,24 @@
 #      ONLY client pre-authorized for that scope. It becomes DELEGATED_CLIENT_APPS.
 #      It is also admin-consented for Graph offline_access, so sign-in-user.sh
 #      keeps the test user's refresh token and needs no device code again.
-#   3. The delegated permissions on-behalf-of needs, Dataverse user_impersonation
-#      and Graph offline_access, are admin-consented: to the agent's app, or under
-#      Agent ID to the agent's blueprint principal, with both resources declared
-#      inheritable on that blueprint. A child agent identity cannot take consent
-#      itself (AADSTS82014); it inherits what its blueprint was granted.
+#   3. The delegated permissions on-behalf-of needs, the agent's capability's
+#      permissions (below) and Graph offline_access, are admin-consented: to the
+#      agent's app, or under Agent ID to the agent's blueprint principal, with
+#      each resource declared inheritable on that blueprint. A child agent
+#      identity cannot take consent itself (AADSTS82014); it inherits what its
+#      blueprint was granted.
 #   4. A fresh custody keyring (one 32-byte key) for DELEGATED_CUSTODY_KEYS.
+#
+# Each agent delegates one capability, with the exact permissions its catalog
+# entry names (ADR-0106):
+#
+#   fugue-e2e-agent-dynamics  dynamics:read       Dataverse user_impersonation
+#   fugue-e2e-agent-mail      msgraph:mail.send   Graph Mail.Send
+#   fugue-e2e-agent-sites     msgraph:sites.read  Graph Sites.Read.All
+#
+# Run it once per agent to delegate. Every agent provisioned is recorded under
+# .delegation.agents, and the catalog marks each of their capabilities
+# delegated (the others stay app).
 #
 # Idempotent (the scope id, client app and grants are reused; the custody key is
 # kept once generated). Writes .delegation into $E2E_STATE/tenant.json.
@@ -38,6 +50,13 @@ CLIENT_NAME=fugue-e2e-user-client
 GRAPH_APP_ID=00000003-0000-0000-c000-000000000000
 DATAVERSE_APP_ID=00000007-0000-0000-c000-000000000000
 TENANT_JSON="$E2E_STATE/tenant.json"
+# The agent's capability, its Entra resource and the delegated permissions it requests.
+case "$AGENT" in
+  fugue-e2e-agent-dynamics) CAPABILITY=dynamics:read; RESOURCE_APP_ID=$DATAVERSE_APP_ID; PERMISSIONS=user_impersonation ;;
+  fugue-e2e-agent-mail) CAPABILITY=msgraph:mail.send; RESOURCE_APP_ID=$GRAPH_APP_ID; PERMISSIONS=Mail.Send ;;
+  fugue-e2e-agent-sites) CAPABILITY=msgraph:sites.read; RESOURCE_APP_ID=$GRAPH_APP_ID; PERMISSIONS=Sites.Read.All ;;
+  *) echo "no delegated capability known for $AGENT" >&2; exit 1 ;;
+esac
 
 rest() { local m=$1 url=$2; shift 2; "$AZ" rest --method "$m" --url "$url" --headers Content-Type=application/json "$@"; }
 retry() { local i; for i in 1 2 3 4 5 6 7 8 9 10; do "$@" && return 0; sleep 3; done; return 1; }
@@ -80,36 +99,48 @@ rest patch "$G/applications/$CLIENT_OBJ" --body "$(jq -c --arg r "$TARGET_APP_ID
 retry rest patch "$G/applications/$TARGET_OBJ" --body "$(jq -nc --arg c "$CLIENT_APP_ID" --arg id "$SCOPE_ID" '{api:{preAuthorizedApplications:[{appId:$c, permissionIds:[$id]}]}}')" >/dev/null
 echo "client $CLIENT_NAME ($CLIENT_APP_ID) is the only pre-authorized client"
 
-# 3. On-behalf-of needs: Dataverse user_impersonation and offline_access, admin-consented.
-DV_SP=$(sp_of "$DATAVERSE_APP_ID"); GRAPH_SP=$(sp_of "$GRAPH_APP_ID")
-DV_SCOPE_ID=$(jq -r '.oauth2PermissionScopes[] | select(.value=="user_impersonation") | .id' <<<"$DV_SP")
-OFFLINE_ID=$(jq -r '.oauth2PermissionScopes[] | select(.value=="offline_access") | .id' <<<"$GRAPH_SP")
-rest patch "$G/applications/$TARGET_OBJ" --body "$(jq -nc --arg dv "$DATAVERSE_APP_ID" --arg dvs "$DV_SCOPE_ID" --arg g "$GRAPH_APP_ID" --arg off "$OFFLINE_ID" '{requiredResourceAccess:[
-  {resourceAppId:$dv, resourceAccess:[{id:$dvs, type:"Scope"}]}, {resourceAppId:$g, resourceAccess:[{id:$off, type:"Scope"}]}]}')" >/dev/null
+# 3. On-behalf-of needs the capability's permissions and offline_access, admin-consented.
+#    Per Entra resource, the delegated permissions the target asks for: Graph
+#    always carries offline_access.
+RESOURCE_SP=$(sp_of "$RESOURCE_APP_ID"); GRAPH_SP=$(sp_of "$GRAPH_APP_ID")
+if [ "$RESOURCE_APP_ID" = "$GRAPH_APP_ID" ]; then GRAPH_SCOPES="offline_access $PERMISSIONS"; else GRAPH_SCOPES=offline_access; fi
+scope_ids() { # service principal json, space-separated scope values: their ids, as resourceAccess entries
+  jq -c --arg s "$2" '[.oauth2PermissionScopes[] | select(.value as $v | $s | split(" ") | index($v)) | {id, type:"Scope"}]' <<<"$1"
+}
+ACCESS=$(jq -nc --arg g "$GRAPH_APP_ID" --argjson ga "$(scope_ids "$GRAPH_SP" "$GRAPH_SCOPES")" '[{resourceAppId:$g, resourceAccess:$ga}]')
+if [ "$RESOURCE_APP_ID" != "$GRAPH_APP_ID" ]; then
+  ACCESS=$(jq -c --arg r "$RESOURCE_APP_ID" --argjson ra "$(scope_ids "$RESOURCE_SP" "$PERMISSIONS")" '. + [{resourceAppId:$r, resourceAccess:$ra}]' <<<"$ACCESS")
+fi
+EXPECTED=$(wc -w <<<"$GRAPH_SCOPES")
+[ "$RESOURCE_APP_ID" = "$GRAPH_APP_ID" ] || EXPECTED=$((EXPECTED + $(wc -w <<<"$PERMISSIONS")))
+[ "$(jq '[.[].resourceAccess | length] | add' <<<"$ACCESS")" = "$EXPECTED" ] ||
+  { echo "the resource does not expose every permission of: $GRAPH_SCOPES $PERMISSIONS" >&2; exit 1; }
+rest patch "$G/applications/$TARGET_OBJ" --body "$(jq -nc --argjson a "$ACCESS" '{requiredResourceAccess:$a}')" >/dev/null
 grant() { # client sp object id, resource sp object id, scope: one tenant-wide admin consent
   local existing; existing=$(rest get "$V1/oauth2PermissionGrants?\$filter=clientId eq '$1' and resourceId eq '$2'" | jq -r '.value[0].id // empty')
   if [ -n "$existing" ]; then rest patch "$V1/oauth2PermissionGrants/$existing" --body "$(jq -nc --arg s "$3" '{scope:$s}')" >/dev/null
   else retry rest post "$V1/oauth2PermissionGrants" --body "$(jq -nc --arg c "$1" --arg r "$2" --arg s "$3" '{clientId:$c, consentType:"AllPrincipals", resourceId:$r, scope:$s}')" >/dev/null; fi
 }
-grant "$GRANTEE_SP" "$(jq -r .id <<<"$DV_SP")" user_impersonation
-grant "$GRANTEE_SP" "$(jq -r .id <<<"$GRAPH_SP")" offline_access
+grant "$GRANTEE_SP" "$(jq -r .id <<<"$GRAPH_SP")" "$GRAPH_SCOPES"
+[ "$RESOURCE_APP_ID" = "$GRAPH_APP_ID" ] || grant "$GRANTEE_SP" "$(jq -r .id <<<"$RESOURCE_SP")" "$PERMISSIONS"
 # The user client keeps a refresh token (sign-in-user.sh): offline_access, admin-consented so the test user sees no prompt.
 grant "$(sp_of "$CLIENT_APP_ID" | jq -r .id)" "$(jq -r .id <<<"$GRAPH_SP")" offline_access
 echo "client $CLIENT_NAME admin-consented for offline_access"
 if [ "$MODEL" = agent-id ]; then
   INHERITABLE="$G/applications/$TARGET_OBJ/microsoft.graph.agentIdentityBlueprint/inheritablePermissions"
-  inherit() { # resource app id, scope
+  inherit() { # resource app id, space-separated scopes
+    local scopes; scopes=$(jq -nc --arg s "$2" '$s | split(" ")')
     if [ -n "$(rest get "$INHERITABLE" | jq -r --arg r "$1" '.value[] | select(.resourceAppId==$r) | .resourceAppId')" ]; then
-      rest patch "$INHERITABLE/$1" --body "$(jq -nc --arg s "$2" '{inheritableScopes:{"@odata.type":"microsoft.graph.enumeratedScopes", scopes:[$s]}}')" >/dev/null
+      rest patch "$INHERITABLE/$1" --body "$(jq -nc --argjson s "$scopes" '{inheritableScopes:{"@odata.type":"microsoft.graph.enumeratedScopes", scopes:$s}}')" >/dev/null
     else
-      retry rest post "$INHERITABLE" --body "$(jq -nc --arg r "$1" --arg s "$2" '{resourceAppId:$r, inheritableScopes:{"@odata.type":"microsoft.graph.enumeratedScopes", scopes:[$s]}}')" >/dev/null
+      retry rest post "$INHERITABLE" --body "$(jq -nc --arg r "$1" --argjson s "$scopes" '{resourceAppId:$r, inheritableScopes:{"@odata.type":"microsoft.graph.enumeratedScopes", scopes:$s}}')" >/dev/null
     fi
   }
-  inherit "$DATAVERSE_APP_ID" user_impersonation
-  inherit "$GRAPH_APP_ID" offline_access
-  echo "$AGENT's blueprint principal admin-consented for Dataverse user_impersonation and offline_access, both inheritable by its agent identity"
+  inherit "$GRAPH_APP_ID" "$GRAPH_SCOPES"
+  [ "$RESOURCE_APP_ID" = "$GRAPH_APP_ID" ] || inherit "$RESOURCE_APP_ID" "$PERMISSIONS"
+  echo "$AGENT's blueprint principal admin-consented for $PERMISSIONS and offline_access, inheritable by its agent identity"
 else
-  echo "agent $AGENT admin-consented for Dataverse user_impersonation and offline_access"
+  echo "agent $AGENT admin-consented for $PERMISSIONS and offline_access"
 fi
 
 # 4. The custody keyring, generated once.
@@ -117,7 +148,16 @@ KEY=$(jq -r '.delegation.custodyKeys.keys.k1 // empty' "$TENANT_JSON")
 [ -n "$KEY" ] || KEY=$(head -c 32 /dev/urandom | base64 -w0)
 
 umask 077
-jq --arg agent "$AGENT" --arg c "$CLIENT_APP_ID" --arg s "$SCOPE" --arg k "$KEY" \
-  '.delegation={agent:$agent, clientApps:[$c], scope:$s, custodyKeys:{active:"k1", keys:{k1:$k}}, catalog:{"msgraph:mail.send":{authority:"app", resource:"graph"}, "msgraph:sites.read":{authority:"app", resource:"graph"}, "dynamics:read":{authority:"delegated", resource:"dynamics", permissions:["user_impersonation"]}}}' \
-  "$TENANT_JSON" > "$TENANT_JSON.next" && mv "$TENANT_JSON.next" "$TENANT_JSON"
+# The catalog: every capability app, except each recorded agent's, delegated
+# with its permissions. .delegation.agent (sign-in-user.sh's default audience)
+# stays the first agent provisioned.
+jq --arg agent "$AGENT" --arg cap "$CAPABILITY" --arg p "$PERMISSIONS" --arg c "$CLIENT_APP_ID" --arg s "$SCOPE" --arg k "$KEY" '
+  ((.delegation.agents // {}) + {($agent): {capability:$cap, permissions:($p | split(" "))}}) as $agents
+  | .delegation = {
+      agent: (.delegation.agent // $agent), agents: $agents, clientApps:[$c], scope:$s,
+      custodyKeys:{active:"k1", keys:{k1:$k}},
+      catalog: ({"msgraph:mail.send":{authority:"app", resource:"graph"}, "msgraph:sites.read":{authority:"app", resource:"graph"}, "dynamics:read":{authority:"app", resource:"dynamics"}}
+        | reduce ($agents | to_entries[].value) as $d (.; .[$d.capability] |= {authority:"delegated", resource:.resource, permissions:$d.permissions}))
+    }' "$TENANT_JSON" > "$TENANT_JSON.next" && mv "$TENANT_JSON.next" "$TENANT_JSON"
+echo "$AGENT delegates $CAPABILITY with $PERMISSIONS"
 echo "delegation recorded in $TENANT_JSON"
