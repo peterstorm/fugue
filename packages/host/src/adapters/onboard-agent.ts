@@ -20,8 +20,15 @@
  *     and then its write sets what Entra already holds, or is refused as
  *     lag and reconciled. The scope id a creation names is drawn once per
  *     agent, so a creation planned again is the same creation. A write
- *     whose answer was lost is reported as `unanswered` until a fresh read
- *     shows Entra agreeing, which proves it (or a later write) landed.
+ *     that may have landed without saying so (no answer, or a 5xx) is
+ *     reported as `unanswered` until a fresh read shows Entra agreeing,
+ *     which proves it (or a later write) landed; a change whose read before
+ *     its write failed sent nothing.
+ *
+ * The command checks the admin token before each agent and reads the Azure
+ * CLI's again, so a long --all run never starts an agent on a token about to
+ * expire; a token GRAPH_ACCESS_TOKEN gives that expires mid-run stops the run
+ * before the next agent, naming the agents not reached.
  */
 
 import { err, ok, type Result } from "@fuguejs/framework";
@@ -104,6 +111,10 @@ const sentOf = (confirmed: readonly OnboardingChange[], lost: readonly Onboardin
   return { applied: distinct(confirmed), unanswered: distinct(lost).filter((change) => !keys.has(keyOf(change))) };
 };
 
+/** A write Graph did not clearly answer, which may have landed: no answer, or a 5xx (a gateway timeout often lands). A failed read first sent nothing. */
+const mayHaveLanded = (fault: DirectoryFault): boolean =>
+  fault.kind !== "unreadable" && fault.request === "write" && (fault.kind === "unreachable" || fault.status >= 500);
+
 /** A Graph answer that may change by itself: no answer, a throttle, or an outage. */
 const isPassing = (fault: DirectoryFault): boolean =>
   fault.kind === "unreachable" || (fault.kind === "refused" && (fault.status === 429 || fault.status >= 500));
@@ -158,7 +169,7 @@ const applyUntilAgreed = async (
     const before = confirmed;
     const { written, stopped } = await writeAll(deps, target, next);
     confirmed = [...before, ...written];
-    if (stopped?.fault.kind === "unreachable") lost = [...lost, stopped.change];
+    if (stopped !== undefined && mayHaveLanded(stopped.fault)) lost = [...lost, stopped.change];
     if (stopped !== undefined && !isReconcilable(stopped.fault)) return { kind: "failed", fault: stopped.fault, ...sentOf(confirmed, lost) };
     await deps.settle(round);
     const replanned = await planNow(deps, target, scopeId);
@@ -220,7 +231,7 @@ const targetsFor = (io: OnboardCommandIo, command: Extract<OnboardCommand, { kin
   return targets.ok ? targets : refuse(io, targets.error.map(describeRefusal));
 };
 
-/** The admin token: GRAPH_ACCESS_TOKEN, else the Azure CLI's, checked against the tenant and its expiry. Never written anywhere. */
+/** The admin token: GRAPH_ACCESS_TOKEN, else the Azure CLI's (read afresh each call), checked against the tenant and its expiry. Never written anywhere. */
 const adminTokenFor = async (io: OnboardCommandIo, tenant: EntraTenantId): Promise<Result<GraphAdminToken, 2>> => {
   const given = io.env["GRAPH_ACCESS_TOKEN"]?.trim();
   const token = given !== undefined && given !== "" ? ok(given) : await io.azureCliToken(tenant);
@@ -252,11 +263,16 @@ export const runOnboardCommand = async (io: OnboardCommandIo): Promise<0 | 1 | 2
   }
   const targets = targetsFor(io, command.value);
   if (!targets.ok) return targets.error;
-  const token = await adminTokenFor(io, targets.value[0].tenant);
-  if (!token.ok) return token.error;
-  const onboard = onboardAgent({ directory: io.directoryFor(token.value), newScopeId: io.newScopeId, settle: io.settle, settleAttempts: io.settleAttempts });
   const outcomes: OnboardingOutcome[] = [];
-  for (const target of targets.value) {
+  for (const [i, target] of targets.value.entries()) {
+    // Checked before each agent, so none starts on a token about to expire.
+    const token = await adminTokenFor(io, target.tenant);
+    if (!token.ok) {
+      const unreached = targets.value.slice(i).map((t) => t.agent);
+      if (i > 0) io.err(`fugue-onboard-agent: not run: ${unreached.join(", ")}`);
+      return exitCodeOf(outcomes) === 1 ? 1 : token.error;
+    }
+    const onboard = onboardAgent({ directory: io.directoryFor(token.value), newScopeId: io.newScopeId, settle: io.settle, settleAttempts: io.settleAttempts });
     // A delegating run reaches an offboarding target only through --all: it checks it, and leaves withdrawing to --offboard.
     const mode: OnboardingMode = command.value.intent === "delegate" && target.delegation.kind === "offboard" ? "check" : command.value.mode;
     const outcome = await onboard(target, mode);

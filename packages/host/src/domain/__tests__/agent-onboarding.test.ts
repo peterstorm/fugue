@@ -124,9 +124,16 @@ describe("onboardingTargetsOf: each agent's target, read from the host configura
     const { DELEGATED_SCOPE: _s, ...noScope } = delegatingEnv();
     expect(targetsOf(noClients)).toEqual({ ok: false, error: [{ kind: "delegation-keys-missing", missing: ["DELEGATED_CLIENT_APPS"] }] });
     expect(targetsOf(noScope, { kind: "all" }, "offboard")).toEqual({ ok: false, error: [{ kind: "delegation-keys-missing", missing: ["DELEGATED_SCOPE"] }] });
-    const offboard = onboardingEnv({});
-    const { DELEGATED_CLIENT_APPS: _d, ...offboardNoClients } = offboard;
-    expect(unwrap(targetsOf(offboardNoClients, { kind: "all" }, "offboard"))).toHaveLength(3);
+    const { DELEGATED_CLIENT_APPS: _d, ...offboardNoClients } = onboardingEnv({ delegated: { "msgraph:mail.send": ["Mail.Send"] } });
+    expect(unwrap(targetsOf(offboardNoClients, { kind: "all" }, "offboard"))).toHaveLength(2);
+  });
+
+  test("--all --offboard against a configuration delegating nothing at all is refused nothing-delegated; naming each agent offboards them", () => {
+    const refused = targetsOf(onboardingEnv({}), { kind: "all" }, "offboard");
+    expect(refused).toEqual({ ok: false, error: [{ kind: "nothing-delegated" }] });
+    expect(!refused.ok && describeRefusal(refused.error[0])).toContain("is CAPABILITY_AUTHORITY set?");
+    const named = targetsOf(onboardingEnv({}), { kind: "agents", agents: ["fugue-agent-mail", "fugue-agent-sites", "fugue-agent-dynamics"] }, "offboard");
+    expect(unwrap(named).map((t) => t.delegation.kind)).toEqual(["offboard", "offboard", "offboard"]);
   });
 
   test("an agent outside the directory, or no agent client id at all, is refused agent-unmapped; every one is named", () => {
@@ -220,7 +227,7 @@ describe("planOnboarding: a fresh tenant", () => {
     expect(kinds(plan)).toEqual(["configure-audience", "pre-authorize", "declare-required-access", "grant-consent", "declare-inheritable"]);
     expect<unknown>(plan[0]).toMatchObject({
       fixes: ["identifier-uri", "token-version", "scope-created"],
-      scope: { id: NEW_SCOPE_ID, value: SCOPE, adminOnly: true, enabled: true },
+      scope: { id: NEW_SCOPE_ID, value: SCOPE },
     });
     expect<unknown>(plan[3]).toMatchObject({ resource: "graph", principal: `sp-${target.audience}`, resourcePrincipal: resourcePrincipalOf("graph"), scopes: ["Mail.Send", "offline_access"] });
     expect(await applyAndReplan(entra, target, plan)).toEqual([]);
@@ -309,19 +316,12 @@ describe("planOnboarding: exactness", () => {
     app.scopes.push({ id: "other-scope", value: "other", type: "User", isEnabled: true });
     app.preAuthorized.push({ appId: OTHER_CLIENT_APP, permissionIds: [scopeId, "other-scope"] });
     const plan = unwrap(await planFor(entra, target));
-    expect<unknown>(plan).toEqual([
-      {
-        kind: "pre-authorize",
-        application: app.objectId,
-        preAuthorized: [
-          { appId: CLIENT_APP, permissionIds: [scopeId] },
-          { appId: OTHER_CLIENT_APP, permissionIds: ["other-scope"] },
-        ],
-        added: [],
-        removed: [OTHER_CLIENT_APP],
-      },
-    ]);
+    expect<unknown>(plan).toEqual([{ kind: "pre-authorize", application: app.objectId, scopeId, clients: [CLIENT_APP], added: [], removed: [OTHER_CLIENT_APP] }]);
     expect(await applyAndReplan(entra, target, plan)).toEqual([]);
+    expect(app.preAuthorized).toEqual([
+      { appId: CLIENT_APP, permissionIds: [scopeId] },
+      { appId: OTHER_CLIENT_APP, permissionIds: ["other-scope"] },
+    ]);
   });
 
   test("a user-consentable scope is made admin-only, keeping its id and its other properties", async () => {
@@ -330,7 +330,13 @@ describe("planOnboarding: exactness", () => {
     app.scopes[0] = { ...scope, type: "User", userConsentDisplayName: "kept" };
     const plan = unwrap(await planFor(entra, target));
     expect(plan).toHaveLength(1);
-    expect<unknown>(plan[0]).toMatchObject({ kind: "configure-audience", fixes: ["scope-admin-only"], scope: { id: scope.id, adminOnly: true, enabled: true } });
+    expect<unknown>(plan[0]).toEqual({
+      kind: "configure-audience",
+      application: app.objectId,
+      identifierUri: audienceUriOf(target.audience),
+      scope: { id: scope.id, value: SCOPE },
+      fixes: ["scope-admin-only"],
+    });
     expect(await applyAndReplan(entra, target, plan)).toEqual([]);
     expect(app.scopes[0]).toMatchObject({ id: scope.id, type: "Admin", isEnabled: true, userConsentDisplayName: "kept" });
   });
@@ -394,14 +400,15 @@ describe("planOnboarding: offboarding", () => {
     const plan = unwrap(await planFor(entra, offboarding));
     expect(kinds(plan)).toEqual([
       "pre-authorize",
-      "configure-audience",
+      "disable-scope",
       "declare-required-access",
       "revoke-consent",
       "revoke-consent",
       "withdraw-inheritable",
       "withdraw-inheritable",
     ]);
-    expect(plan[1]).toMatchObject({ fixes: ["scope-disabled"] });
+    expect<unknown>(plan[1]).toEqual({ kind: "disable-scope", application: entra.applications.get(offboarding.audience)?.objectId, scope: { id: NEW_SCOPE_ID, value: SCOPE } });
+    expect(describeChange(plan[1]!)).toBe("audience application: disable the scope");
     expect(await applyAndReplan(entra, offboarding, plan)).toEqual([]);
     const app = entra.applications.get(offboarding.audience)!;
     expect(app.preAuthorized).toEqual([]);

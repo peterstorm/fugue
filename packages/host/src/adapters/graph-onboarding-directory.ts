@@ -20,9 +20,11 @@
  * bearer token is sent in the Authorization header only; no fault or line
  * carries it.
  *
- * Writing the audience's managed scope reads the application's scopes first
- * and writes them back with that one scope set and every other property of
- * every scope as Entra holds it: Graph replaces the collection whole.
+ * Graph replaces a collection whole, so a change to the scopes, the
+ * pre-authorizations or the required access reads the application first and
+ * writes the collection back merged: the managed part set (the scope over the
+ * one with its id, keeping its other properties; preAuthorizedWith;
+ * requiredAccessWith), everything else exactly as read just before the write.
  */
 
 import { err, ok, type Result } from "@fuguejs/framework";
@@ -32,7 +34,10 @@ import {
   ENTRA_RESOURCE_APPS,
   MANAGED_RESOURCES,
   parseConsentId,
+  preAuthorizedWith,
+  requiredAccessWith,
   type ExposedScope,
+  type ManagedScope,
   type InheritedScopes,
   type ObservedApplication,
   type ObservedConsent,
@@ -48,7 +53,7 @@ import {
   parseEntraServicePrincipalId,
 } from "../domain/entra-guid.js";
 import type { GraphAdminToken } from "../domain/onboard-agent-command.js";
-import type { DirectoryFault, EntraOnboardingDirectory } from "../domain/port/entra-onboarding-directory.js";
+import type { DirectoryFault, DirectoryRequest, EntraOnboardingDirectory } from "../domain/port/entra-onboarding-directory.js";
 import type { CapabilityResource, EntraApplicationObjectId, EntraServicePrincipalId } from "../domain/run-authority-contract.js";
 
 /** The minimal `fetch` surface this adapter uses, injected for network-free tests. */
@@ -112,7 +117,6 @@ const ApplicationWire = z.object({
   }),
   requiredResourceAccess: z.array(RequiredAccessWire),
 });
-const AudienceScopesWire = z.object({ identifierUris: z.array(z.string()), api: z.object({ oauth2PermissionScopes: z.array(ScopeWire) }) });
 const PrincipalWire = z.object({ id: branded(parseEntraServicePrincipalId) });
 const ResourcePrincipalWire = z.object({
   id: branded(parseEntraServicePrincipalId),
@@ -141,6 +145,7 @@ const InheritableWire = z.object({
 });
 
 type ScopeWire = z.infer<typeof ScopeWire>;
+type ApplicationWire = z.infer<typeof ApplicationWire>;
 
 // ── Calls ────────────────────────────────────────────────────────────────────
 
@@ -157,6 +162,8 @@ type Graph = {
 const GraphErrorWire = z.object({ error: z.object({ code: z.string().nullish(), message: z.string().nullish() }) });
 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+const requestOf = (method: Method): DirectoryRequest => (method === "GET" ? "read" : "write");
 
 /** A body as JSON, `undefined` when empty or not JSON. */
 const jsonOf = (text: string): unknown => {
@@ -187,7 +194,7 @@ const graphOf = (deps: GraphOnboardingDeps): Graph => {
       answer = { status: res.status, text: await res.text() };
     } catch (e) {
       // No answer, or one cut short: a write may or may not have landed, which the caller reconciles.
-      return err({ kind: "unreachable", operation, why: why(e) });
+      return err({ kind: "unreachable", operation, request: requestOf(method), why: why(e) });
     }
     const json = jsonOf(answer.text);
     if (answer.status >= 200 && answer.status < 300) return ok(json);
@@ -195,6 +202,7 @@ const graphOf = (deps: GraphOnboardingDeps): Graph => {
     return err({
       kind: "refused",
       operation,
+      request: requestOf(method),
       status: answer.status,
       code: error.success ? (error.data.error.code ?? undefined) : undefined,
       message: error.success ? (error.data.error.message ?? undefined) : undefined,
@@ -251,7 +259,7 @@ const readPages = async <T>(
 
 const exposedScopeOf = (scope: ScopeWire): ExposedScope => ({ id: scope.id, value: scope.value, adminOnly: scope.type === "Admin", enabled: scope.isEnabled === true });
 
-const applicationOf = (wire: z.infer<typeof ApplicationWire>): ObservedApplication => ({
+const applicationOf = (wire: ApplicationWire): ObservedApplication => ({
   objectId: wire.id,
   identifierUris: wire.identifierUris,
   accessTokenVersion: wire.api.requestedAccessTokenVersion ?? null,
@@ -322,13 +330,11 @@ const inheritableOf = async (graph: Graph, application: EntraApplicationObjectId
   return ok(inheritable);
 };
 
+/** The fields of an application onboarding reads, and writes back merged. */
+const APPLICATION_FIELDS = "$select=id,identifierUris,api,requiredResourceAccess";
+
 const observe = (graph: Graph) => async (target: OnboardingTarget): Promise<Result<ObservedDirectory, DirectoryFault>> => {
-  const app = await readOptional(
-    graph,
-    "read the audience application",
-    `${graph.beta}/applications(appId='${target.audience}')?$select=id,identifierUris,api,requiredResourceAccess`,
-    ApplicationWire,
-  );
+  const app = await readOptional(graph, "read the audience application", `${graph.beta}/applications(appId='${target.audience}')?${APPLICATION_FIELDS}`, ApplicationWire);
   if (!app.ok) return app;
   const principal = await readOptional(graph, "read the audience service principal", `${graph.v1}/servicePrincipals(appId='${target.audience}')?$select=id`, PrincipalWire);
   if (!principal.ok) return principal;
@@ -350,46 +356,56 @@ const observe = (graph: Graph) => async (target: OnboardingTarget): Promise<Resu
 
 // ── Writes ───────────────────────────────────────────────────────────────────
 
-/** The managed scope written over `held`'s own properties (or new, with consent text naming the agent). */
-const scopeWire = (target: OnboardingTarget, scope: ExposedScope, held: ScopeWire | undefined): Record<string, unknown> => ({
+/** The managed scope, admin consent only and enabled, written over `held`'s own properties (or new, with consent texts naming the agent). */
+const managedScopeWire = (target: OnboardingTarget, scope: ManagedScope, held: ScopeWire | undefined): Record<string, unknown> => ({
   adminConsentDisplayName: `Let ${target.agent} act for the signed-in user`,
   adminConsentDescription: `Lets the agent ${target.agent} act on behalf of the signed-in user, with that user's own rights.`,
   ...held,
   id: scope.id,
   value: scope.value,
-  type: scope.adminOnly ? "Admin" : "User",
-  isEnabled: scope.enabled,
+  type: "Admin",
+  isEnabled: true,
 });
 
-/**
- * Configure the audience: read its identifier URIs and scopes, then write
- * what the change fixes, the URI added and the managed scope set over the one
- * with its id (or added), every other scope as read.
- */
-const configureAudience = async (
+/** Read the application just before writing a collection of it back merged: `write` builds the body from what was read. */
+const readThenWrite = async (
   graph: Graph,
-  target: OnboardingTarget,
-  change: Extract<OnboardingChange, { kind: "configure-audience" }>,
+  operation: string,
+  application: EntraApplicationObjectId,
+  write: (held: ApplicationWire) => Record<string, unknown> | undefined,
 ): Promise<Result<unknown, DirectoryFault>> => {
-  const operation = "expose the delegated scope";
-  const held = await readRequired(graph, operation, `${applicationUrl(graph, change.application)}?$select=identifierUris,api`, AudienceScopesWire);
+  const held = await readRequired(graph, operation, `${applicationUrl(graph, application)}?${APPLICATION_FIELDS}`, ApplicationWire);
   if (!held.ok) return held;
+  const body = write(held.value);
+  return body === undefined ? ok(undefined) : graph.call(operation, "PATCH", applicationUrl(graph, application), body);
+};
+
+/** The fixes a configure-audience change names: the URI added, v2 tokens, the managed scope set over the one with its id (or added). */
+const configureAudienceBody = (target: OnboardingTarget, change: Extract<OnboardingChange, { kind: "configure-audience" }>, held: ApplicationWire) => {
   const fixes = new Set(change.fixes);
-  const uri = change.identifierUri;
-  const scopes = held.value.api.oauth2PermissionScopes;
-  const scopeFixed = fixes.has("scope-created") || fixes.has("scope-admin-only") || fixes.has("scope-enabled") || fixes.has("scope-disabled");
+  const scopes = held.api.oauth2PermissionScopes;
+  const scopeFixed = fixes.has("scope-created") || fixes.has("scope-admin-only") || fixes.has("scope-enabled");
   const written = scopes.some((scope) => scope.id === change.scope.id)
-    ? scopes.map((scope) => (scope.id === change.scope.id ? scopeWire(target, change.scope, scope) : scope))
-    : [...scopes, scopeWire(target, change.scope, undefined)];
+    ? scopes.map((scope) => (scope.id === change.scope.id ? managedScopeWire(target, change.scope, scope) : scope))
+    : [...scopes, managedScopeWire(target, change.scope, undefined)];
   const api = {
     ...(fixes.has("token-version") ? { requestedAccessTokenVersion: 2 } : {}),
     ...(scopeFixed ? { oauth2PermissionScopes: written } : {}),
   };
-  const uris = held.value.identifierUris;
-  return graph.call(operation, "PATCH", applicationUrl(graph, change.application), {
+  const uri = change.identifierUri;
+  const uris = held.identifierUris;
+  return {
     ...(fixes.has("identifier-uri") && !uris.some((u) => u.toLowerCase() === uri.toLowerCase()) ? { identifierUris: [...uris, uri] } : {}),
     ...(Object.keys(api).length > 0 ? { api } : {}),
-  });
+  };
+};
+
+/** The managed scope disabled, every other property and scope as read; nothing when the scope is gone. */
+const disableScopeBody = (change: Extract<OnboardingChange, { kind: "disable-scope" }>, held: ApplicationWire) => {
+  const scopes = held.api.oauth2PermissionScopes;
+  return scopes.some((scope) => scope.id === change.scope.id)
+    ? { api: { oauth2PermissionScopes: scopes.map((scope) => (scope.id === change.scope.id ? { ...scope, isEnabled: false } : scope)) } }
+    : undefined;
 };
 
 const enumerated = (scopes: readonly string[]) => ({ "@odata.type": "microsoft.graph.enumeratedScopes", scopes });
@@ -397,13 +413,21 @@ const enumerated = (scopes: readonly string[]) => ({ "@odata.type": "microsoft.g
 const apply = (graph: Graph) => async (target: OnboardingTarget, change: OnboardingChange): Promise<Result<void, DirectoryFault>> => {
   const grantUrl = (consent: string) => `${graph.v1}/oauth2PermissionGrants/${encodeURIComponent(consent)}`;
   const written = await match(change)
-    .with({ kind: "configure-audience" }, (c) => configureAudience(graph, target, c))
+    .with({ kind: "configure-audience" }, (c) => readThenWrite(graph, "expose the delegated scope", c.application, (held) => configureAudienceBody(target, c, held)))
+    .with({ kind: "disable-scope" }, (c) => readThenWrite(graph, "disable the delegated scope", c.application, (held) => disableScopeBody(c, held)))
     .with({ kind: "pre-authorize" }, (c) =>
-      graph.call("pre-authorize the clients", "PATCH", applicationUrl(graph, c.application), {
-        api: { preAuthorizedApplications: c.preAuthorized.map((p) => ({ appId: p.appId, permissionIds: p.permissionIds })) },
-      }))
+      readThenWrite(graph, "pre-authorize the clients", c.application, (held) => ({
+        api: {
+          preAuthorizedApplications: preAuthorizedWith(applicationOf(held).preAuthorized, c.scopeId, c.clients).map((p) => ({
+            appId: p.appId,
+            permissionIds: p.permissionIds,
+          })),
+        },
+      })))
     .with({ kind: "declare-required-access" }, (c) =>
-      graph.call("declare the required access", "PATCH", applicationUrl(graph, c.application), { requiredResourceAccess: c.requiredAccess }))
+      readThenWrite(graph, "declare the required access", c.application, (held) => ({
+        requiredResourceAccess: requiredAccessWith(held.requiredResourceAccess, c.delegated),
+      })))
     .with({ kind: "grant-consent" }, (c) =>
       graph.call(`grant consent on ${c.resource}`, "POST", `${graph.v1}/oauth2PermissionGrants`, {
         clientId: c.principal,

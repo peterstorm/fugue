@@ -7,16 +7,22 @@
  *     refusal is reconciled by reading and planning again, never by repeating
  *     the write blind: a consent whose answer was lost but which landed is not
  *     posted twice. Any other refusal stops at once, naming what was written.
- *     Stale reads past the last round are `unsettled`.
- *   - runOnboardCommand: each exit code, the admin token's source and checks,
- *     and the token never written to any line.
+ *     Stale reads past the last round are `unsettled`. A write Graph did not
+ *     clearly answer (no answer, a 5xx) is reported as sent; a change whose
+ *     read before its write failed is not.
+ *   - The model-based property: under any sequence of reconcilable faults on
+ *     the writes, landed or not, no second scope or tenant-wide consent is
+ *     created, and every write that landed is reported applied or unanswered.
+ *   - runOnboardCommand: each exit code, the admin token's source and checks
+ *     (before every agent), and the token never written to any line.
  */
 
 import { describe, expect, test } from "bun:test";
 import { err, ok, type Result } from "@fuguejs/framework";
-import { describeChange, type ObservedDirectory, type OnboardingChange } from "../../domain/agent-onboarding.js";
+import * as fc from "fast-check";
+import { describeChange, planOnboarding, type ObservedDirectory, type OnboardingChange } from "../../domain/agent-onboarding.js";
 import { CAPABILITY_CATALOG } from "../../domain/capability-catalog.js";
-import type { DirectoryFault, EntraOnboardingDirectory } from "../../domain/port/entra-onboarding-directory.js";
+import type { DirectoryFault, DirectoryRequest, EntraOnboardingDirectory } from "../../domain/port/entra-onboarding-directory.js";
 import { parseEntraPermissionId } from "../../domain/entra-guid.js";
 import type { AzureCliFault } from "../../domain/onboard-agent-command.js";
 import type { EntraTenantId } from "../../domain/run-authority-contract.js";
@@ -38,7 +44,14 @@ const MAIL = targetOf(ENV, "fugue-agent-mail");
 
 const SCOPE_ID = unwrap(parseEntraPermissionId("5c1e0000-0000-4000-8000-00000000beef"));
 
-const refusal = (status: number, operation = "write"): DirectoryFault => ({ kind: "refused", operation, status, code: undefined, message: undefined });
+const refusal = (status: number, operation = "write", request: DirectoryRequest = "write"): DirectoryFault => ({
+  kind: "refused",
+  operation,
+  request,
+  status,
+  code: undefined,
+  message: undefined,
+});
 
 /**
  * `fault` answered instead of the n-th call of `op` (1-based), or of every
@@ -102,6 +115,14 @@ const depsOf = (directory: EntraOnboardingDirectory, settleAttempts = 3) => {
 
 const writesOf = (entra: InMemoryEntra, kind: OnboardingChange["kind"]) => entra.writes.filter((w) => w.kind === kind).length;
 
+/** A tenant where MAIL is onboarded but its Graph consent also holds Mail.ReadWrite: one PATCH to fix. */
+const widened = async () => {
+  const entra = freshTenant(MAIL);
+  await onboardAgent(depsOf(entra).deps)(MAIL, "apply");
+  for (const grant of entra.consents.values()) grant.scopes.push("Mail.ReadWrite");
+  return entra;
+};
+
 describe("onboardAgent", () => {
   test("check reports the plan and writes nothing", async () => {
     const entra = freshTenant(MAIL);
@@ -141,7 +162,7 @@ describe("onboardAgent", () => {
 
   test("a consent whose answer was lost but which landed is not posted twice, and is reported applied", async () => {
     const entra = freshTenant(MAIL);
-    const directory = injecting(entra, [{ op: "apply", nth: 4, fault: { kind: "unreachable", operation: "grant consent on graph", why: "timeout" }, landed: true }]);
+    const directory = injecting(entra, [{ op: "apply", nth: 4, fault: { kind: "unreachable", request: "write", operation: "grant consent on graph", why: "timeout" }, landed: true }]);
     const outcome = await onboardAgent(depsOf(directory).deps)(MAIL, "apply");
     expect(outcome.kind === "applied" && outcome.applied.map((c) => c.kind)).toEqual([
       "configure-audience",
@@ -158,14 +179,14 @@ describe("onboardAgent", () => {
     const entra = freshTenant(MAIL);
     await onboardAgent(depsOf(entra).deps)(MAIL, "apply");
     for (const grant of entra.consents.values()) grant.scopes.push("Mail.ReadWrite");
-    const directory = injecting(entra, [{ op: "apply", nth: 1, fault: { kind: "unreachable", operation: "set consent on graph", why: "reset" }, landed: true }]);
+    const directory = injecting(entra, [{ op: "apply", nth: 1, fault: { kind: "unreachable", request: "write", operation: "set consent on graph", why: "reset" }, landed: true }]);
     const outcome = await onboardAgent(depsOf(directory).deps)(MAIL, "apply");
     expect(outcome).toMatchObject({ kind: "applied", applied: [{ kind: "set-consent", removed: ["Mail.ReadWrite"] }] });
   });
 
   test("a change whose answer was lost, stopped by a later refusal, is reported unanswered, apart from the confirmed ones", async () => {
     const entra = freshTenant(MAIL);
-    const lost = { kind: "unreachable", operation: "grant consent on graph", why: "timeout" } as const;
+    const lost = { kind: "unreachable", request: "write", operation: "grant consent on graph", why: "timeout" } as const;
     const denied = refusal(403, "declare the inheritable permissions");
     const directory = injecting(entra, [
       { op: "apply", nth: 4, fault: lost, landed: true },
@@ -175,6 +196,28 @@ describe("onboardAgent", () => {
     expect(outcome).toMatchObject({ kind: "failed", fault: denied });
     expect(outcome.kind === "failed" && outcome.unanswered.map((c) => c.kind)).toEqual(["grant-consent"]);
     expect(outcome.kind === "failed" && outcome.applied.map((c) => c.kind)).toEqual(["configure-audience", "pre-authorize", "declare-required-access"]);
+  });
+
+  test("a 5xx on a write that landed is reported applied, never converged; one stopped by a later refusal is unanswered", async () => {
+    const entra = await widened();
+    const outage = refusal(504, "set consent on graph");
+    const lone = await onboardAgent(depsOf(injecting(entra, [{ op: "apply", nth: 1, fault: outage, landed: true }])).deps)(MAIL, "apply");
+    expect(lone).toMatchObject({ kind: "applied", applied: [{ kind: "set-consent", removed: ["Mail.ReadWrite"] }] });
+    const fresh = freshTenant(MAIL);
+    const denied = refusal(403, "declare the inheritable permissions");
+    const stopped = await onboardAgent(
+      depsOf(injecting(fresh, [{ op: "apply", nth: 4, fault: refusal(502, "grant consent on graph"), landed: true }, { op: "apply", change: "declare-inheritable", fault: denied }])).deps,
+    )(MAIL, "apply");
+    expect(stopped.kind === "failed" && stopped.unanswered.map((c) => c.kind)).toEqual(["grant-consent"]);
+  });
+
+  test("a change whose read before the write failed sent nothing: it is never reported as sent", async () => {
+    const readFault = refusal(503, "pre-authorize the clients", "read");
+    const outcome = await onboardAgent(depsOf(injecting(freshTenant(MAIL), [{ op: "apply", change: "pre-authorize", fault: readFault }])).deps)(MAIL, "apply");
+    expect(outcome).toMatchObject({ kind: "failed", fault: readFault, unanswered: [] });
+    const writeFault = refusal(503, "pre-authorize the clients");
+    const written = await onboardAgent(depsOf(injecting(freshTenant(MAIL), [{ op: "apply", change: "pre-authorize", fault: writeFault }])).deps)(MAIL, "apply");
+    expect(written.kind === "failed" && written.unanswered.map((c) => c.kind)).toEqual(["pre-authorize"]);
   });
 
   test("any other refusal stops at once, naming what was written before it", async () => {
@@ -198,14 +241,6 @@ describe("onboardAgent", () => {
     expect(settled).toEqual([1, 2, 3]);
     expect(writesOf(entra, "pre-authorize")).toBe(0);
   });
-
-  /** A tenant where MAIL is onboarded but its Graph consent also holds Mail.ReadWrite: one PATCH to fix. */
-  const widened = async () => {
-    const entra = freshTenant(MAIL);
-    await onboardAgent(depsOf(entra).deps)(MAIL, "apply");
-    for (const grant of entra.consents.values()) grant.scopes.push("Mail.ReadWrite");
-    return entra;
-  };
 
   test("reads that lag the writes settle within the rounds; past them the outcome is unsettled, naming what still differs", async () => {
     const settles = await onboardAgent(depsOf(lagging(await widened(), 2), 4).deps)(MAIL, "apply");
@@ -231,9 +266,9 @@ describe("onboardAgent", () => {
   });
 
   test("a throttled read after the writes is read again; one that keeps failing fails, naming the writes", async () => {
-    const recovers = injecting(freshTenant(MAIL), [{ op: "observe", nth: 2, fault: refusal(429, "read the audience application") }]);
+    const recovers = injecting(freshTenant(MAIL), [{ op: "observe", nth: 2, fault: refusal(429, "read the audience application", "read") }]);
     expect((await onboardAgent(depsOf(recovers).deps)(MAIL, "apply")).kind).toBe("applied");
-    const fault = refusal(503, "read the audience application");
+    const fault = refusal(503, "read the audience application", "read");
     const down = injecting(freshTenant(MAIL), [2, 3, 4, 5].map((nth) => ({ op: "observe" as const, nth, fault })));
     const outcome = await onboardAgent(depsOf(down, 3).deps)(MAIL, "apply");
     expect(outcome).toMatchObject({ kind: "failed", fault });
@@ -241,15 +276,15 @@ describe("onboardAgent", () => {
   });
 
   test("a throttled read is read again after a settle; a refused read fails", async () => {
-    const throttled = injecting(freshTenant(MAIL), [{ op: "observe", nth: 1, fault: refusal(429, "read the audience application") }]);
+    const throttled = injecting(freshTenant(MAIL), [{ op: "observe", nth: 1, fault: refusal(429, "read the audience application", "read") }]);
     expect((await onboardAgent(depsOf(throttled).deps)(MAIL, "check")).kind).toBe("drifted");
-    const fault = refusal(403, "read the audience application");
+    const fault = refusal(403, "read the audience application", "read");
     const denied = injecting(freshTenant(MAIL), [{ op: "observe", nth: 1, fault }]);
     expect(await onboardAgent(depsOf(denied).deps)(MAIL, "check")).toEqual({ kind: "failed", fault, applied: [], unanswered: [] });
   });
 
   test("a read that keeps failing transiently fails once the rounds run out, naming nothing applied", async () => {
-    const fault = refusal(503, "read the audience application");
+    const fault = refusal(503, "read the audience application", "read");
     const directory = injecting(freshTenant(MAIL), [1, 2, 3, 4].map((nth) => ({ op: "observe" as const, nth, fault })));
     const { deps, settled } = depsOf(directory, 3);
     expect(await onboardAgent(deps)(MAIL, "check")).toEqual({ kind: "failed", fault, applied: [], unanswered: [] });
@@ -302,6 +337,49 @@ describe("onboardAgent", () => {
   });
 });
 
+describe("onboardAgent under arbitrary reconcilable faults (model-based)", () => {
+  /** A fault on the n-th write: one that may land (no answer, a 5xx), or a refusal that does not (a throttle or replication lag). */
+  const faultArb = fc.oneof(
+    fc.record({ nth: fc.integer({ min: 1, max: 12 }), status: fc.constantFrom(0, 500, 502, 503, 504), landed: fc.boolean() }),
+    fc.record({ nth: fc.integer({ min: 1, max: 12 }), status: fc.constantFrom(400, 404, 409, 412, 429), landed: fc.constant(false) }),
+  );
+
+  test("no second scope or tenant-wide consent; every write that landed is reported applied or unanswered; an applied run leaves Entra agreeing", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.array(faultArb, { maxLength: 6 }), async (faults) => {
+        const entra = freshTenant(MAIL);
+        const landed: OnboardingChange[] = [];
+        let writes = 0;
+        const directory: EntraOnboardingDirectory = {
+          observe: entra.observe,
+          apply: async (target, change) => {
+            writes++;
+            const fault = faults.find((f) => f.nth === writes);
+            if (fault === undefined || fault.landed) {
+              const written = await entra.apply(target, change);
+              if (written.ok) landed.push(change);
+              if (fault === undefined) return written;
+            }
+            return err<DirectoryFault>(
+              fault.status === 0 ? { kind: "unreachable", operation: "write", request: "write", why: "timeout" } : refusal(fault.status),
+            );
+          },
+        };
+        const outcome = await onboardAgent(depsOf(directory, 6).deps)(MAIL, "apply");
+        expect(outcome.kind).not.toBe("converged");
+        expect(entra.applications.get(MAIL.audience)?.scopes.length ?? 0).toBeLessThanOrEqual(1);
+        const tenantWide = [...entra.consents.values()].filter((g) => g.consentType !== "Principal").map((g) => g.resourceId);
+        expect(new Set(tenantWide).size).toBe(tenantWide.length);
+        const reported = outcome.kind === "drifted" || outcome.kind === "converged" ? [] : [...outcome.applied, ...("unanswered" in outcome ? outcome.unanswered : [])];
+        const keys = new Set(reported.map((c) => JSON.stringify(c)));
+        expect(landed.filter((c) => !keys.has(JSON.stringify(c)))).toEqual([]);
+        if (outcome.kind === "applied") expect(unwrap(planOnboarding(MAIL, unwrap(await entra.observe(MAIL)), SCOPE_ID))).toEqual([]);
+      }),
+      { numRuns: 200 },
+    );
+  });
+});
+
 // ── The command ──────────────────────────────────────────────────────────────
 
 const jwt = (claims: Record<string, unknown>): string =>
@@ -315,7 +393,13 @@ type Run = { readonly code: number; readonly out: readonly string[]; readonly er
 const run = async (
   argv: readonly string[],
   entra: InMemoryEntra,
-  overrides: { readonly env?: Record<string, string | undefined>; readonly az?: Result<string, AzureCliFault>; readonly catalog?: unknown } = {},
+  overrides: {
+    readonly env?: Record<string, string | undefined>;
+    readonly az?: Result<string, AzureCliFault>;
+    readonly catalog?: unknown;
+    /** The clock, read once per agent for the token's check; NOW when unset. */
+    readonly now?: () => Date;
+  } = {},
 ): Promise<Run> => {
   const out: string[] = [];
   const errs: string[] = [];
@@ -334,7 +418,7 @@ const run = async (
       tokens.push(token);
       return entra;
     },
-    now: () => NOW,
+    now: overrides.now ?? (() => NOW),
     newScopeId: () => SCOPE_ID,
     settle: async () => {},
     settleAttempts: 2,
@@ -438,6 +522,27 @@ describe("runOnboardCommand", () => {
     expect(noAz.code).toBe(2);
     expect(noAz.err).toEqual([
       `fugue-onboard-agent: the Azure CLI gave no Graph token (exit 1: Please run 'az login' to setup account.); sign in with 'az login --tenant ${TENANT}', or set GRAPH_ACCESS_TOKEN`,
+    ]);
+  });
+
+  test("the token is checked before each agent: the Azure CLI is asked again for every one", async () => {
+    const r = await run(["--all"], tenantFor(["fugue-agent-mail"]), { env: ENV, az: ok(ADMIN_TOKEN) });
+    expect(r.azAsked).toHaveLength(3);
+    expect(r.tokens).toHaveLength(3);
+  });
+
+  test("a given token that comes to expire mid-run stops the run before the next agent, naming the agents not reached (2)", async () => {
+    const tenMinutes = jwt({ tid: TENANT, aud: "https://graph.microsoft.com", exp: NOW.getTime() / 1000 + 600 });
+    let calls = 0;
+    const r = await run(["--all"], tenantFor(["fugue-agent-mail"]), {
+      env: { ...ENV, GRAPH_ACCESS_TOKEN: tenMinutes },
+      now: () => new Date(NOW.getTime() + 7 * 60_000 * calls++),
+    });
+    expect(r.code).toBe(2);
+    expect(r.out.filter((l) => l.startsWith("agent "))).toHaveLength(1);
+    expect(r.err).toEqual([
+      expect.stringContaining("expires in 3 min"),
+      "fugue-onboard-agent: not run: fugue-agent-sites, fugue-agent-dynamics",
     ]);
   });
 

@@ -7,8 +7,10 @@
  * The in-memory Entra is the EntraOnboardingDirectory fake. It holds scopes as
  * Graph does, every property kept, and writes a configure-audience change as
  * the Graph adapter does (the managed scope set over the one with its id, every
- * other property and scope kept). It refuses what Entra refuses, so a plan in
- * the wrong order fails against it:
+ * other property and scope kept), and a pre-authorize or required-access
+ * change merged into what it holds with the adapter's own pure merges
+ * (preAuthorizedWith, requiredAccessWith). It refuses what Entra refuses, so a
+ * plan in the wrong order fails against it:
  *   - a pre-authorization naming a scope the application does not expose
  *     enabled (400);
  *   - disabling or removing a scope a client is still pre-authorized for (400);
@@ -23,8 +25,11 @@ import {
   ENTRA_RESOURCE_APPS,
   MANAGED_RESOURCES,
   onboardingTargetsOf,
+  preAuthorizedWith,
+  requiredAccessWith,
   type ConsentId,
   type InheritedScopes,
+  type ManagedScope,
   type ObservedDirectory,
   type ObservedResource,
   type OnboardingChange,
@@ -206,7 +211,7 @@ export type InMemoryEntra = EntraOnboardingDirectory & {
 };
 
 const refused = (operation: string, status: number, message: string): Result<never, DirectoryFault> =>
-  err({ kind: "refused", operation, status, code: status === 409 ? "Conflict" : "Request_BadRequest", message });
+  err({ kind: "refused", operation, request: "write", status, code: status === 409 ? "Conflict" : "Request_BadRequest", message });
 
 /** The application by object id, or a 404. */
 const heldApp = (entra: InMemoryEntra, objectId: string): Result<HeldApplication, DirectoryFault> => {
@@ -214,15 +219,23 @@ const heldApp = (entra: InMemoryEntra, objectId: string): Result<HeldApplication
   return app === undefined ? refused("application", 404, "no such application") : ok(app);
 };
 
-/** The managed scope written over the held one's own properties, as the Graph adapter writes it. */
-const writtenScope = (scope: Extract<OnboardingChange, { kind: "configure-audience" }>["scope"], held: HeldScope | undefined): HeldScope => ({
+/** The managed scope, admin consent only and enabled, written over the held one's own properties, as the Graph adapter writes it. */
+const writtenScope = (scope: ManagedScope, held: HeldScope | undefined): HeldScope => ({
   adminConsentDisplayName: "consent text",
   ...held,
   id: scope.id,
   value: scope.value,
-  type: scope.adminOnly ? "Admin" : "User",
-  isEnabled: scope.enabled,
+  type: "Admin",
+  isEnabled: true,
 });
+
+/** Refused when a client stays pre-authorized for a scope `scopes` does not expose enabled. */
+const exposesPreAuthorized = (preAuthorized: readonly HeldPreAuthorization[], scopes: readonly HeldScope[], operation: string): Result<void, DirectoryFault> => {
+  const enabled = new Set(scopes.filter((s) => s.isEnabled).map((s) => s.id));
+  return preAuthorized.some((p) => p.permissionIds.some((id) => !enabled.has(id)))
+    ? refused(operation, 400, "a pre-authorized scope must be exposed and enabled")
+    : ok(undefined);
+};
 
 const configureAudience = (
   entra: InMemoryEntra,
@@ -234,10 +247,8 @@ const configureAudience = (
   const scopes = app.value.scopes.some((s) => s.id === c.scope.id)
     ? app.value.scopes.map((s) => (s.id === c.scope.id ? writtenScope(c.scope, s) : s))
     : [...app.value.scopes, writtenScope(c.scope, undefined)];
-  const enabled = new Set(scopes.filter((s) => s.isEnabled).map((s) => s.id));
-  if (app.value.preAuthorized.some((p) => p.permissionIds.some((id) => !enabled.has(id)))) {
-    return refused("configure-audience", 400, "a pre-authorized scope cannot be disabled or removed");
-  }
+  const exposed = exposesPreAuthorized(app.value.preAuthorized, scopes, "configure-audience");
+  if (!exposed.ok) return exposed;
   const uri = audienceUriOf(target.audience);
   if (c.fixes.includes("identifier-uri") && !app.value.identifierUris.some((u) => u.toLowerCase() === uri)) app.value.identifierUris.push(uri);
   if (c.fixes.includes("token-version")) app.value.accessTokenVersion = 2;
@@ -245,14 +256,35 @@ const configureAudience = (
   return ok(undefined);
 };
 
+const disableScope = (entra: InMemoryEntra, c: Extract<OnboardingChange, { kind: "disable-scope" }>): Result<void, DirectoryFault> => {
+  const app = heldApp(entra, c.application);
+  if (!app.ok) return app;
+  const scopes = app.value.scopes.map((s) => (s.id === c.scope.id ? { ...s, isEnabled: false } : s));
+  const exposed = exposesPreAuthorized(app.value.preAuthorized, scopes, "disable-scope");
+  if (!exposed.ok) return exposed;
+  app.value.scopes = scopes;
+  return ok(undefined);
+};
+
 const preAuthorize = (entra: InMemoryEntra, c: Extract<OnboardingChange, { kind: "pre-authorize" }>): Result<void, DirectoryFault> => {
   const app = heldApp(entra, c.application);
   if (!app.ok) return app;
-  const enabled = new Set(app.value.scopes.filter((s) => s.isEnabled).map((s) => s.id));
-  if (c.preAuthorized.some((p) => p.permissionIds.some((id) => !enabled.has(id)))) {
-    return refused("pre-authorize", 400, "a pre-authorization names a scope the application does not expose");
-  }
-  app.value.preAuthorized = c.preAuthorized.map((p) => ({ appId: p.appId, permissionIds: [...p.permissionIds] }));
+  const held = app.value.preAuthorized.map((p) => ({ appId: clientId(p.appId), permissionIds: p.permissionIds.map(permissionId) }));
+  const merged = preAuthorizedWith(held, c.scopeId, c.clients).map((p) => ({ appId: p.appId, permissionIds: [...p.permissionIds] }));
+  const exposed = exposesPreAuthorized(merged, app.value.scopes, "pre-authorize");
+  if (!exposed.ok) return exposed;
+  app.value.preAuthorized = merged;
+  return ok(undefined);
+};
+
+const declareRequiredAccess = (entra: InMemoryEntra, c: Extract<OnboardingChange, { kind: "declare-required-access" }>): Result<void, DirectoryFault> => {
+  const app = heldApp(entra, c.application);
+  if (!app.ok) return app;
+  const held = app.value.requiredAccess.map((r) => ({
+    resourceAppId: clientId(r.resourceAppId),
+    resourceAccess: r.resourceAccess.map((a) => ({ id: permissionId(a.id), type: a.type })),
+  }));
+  app.value.requiredAccess = requiredAccessWith(held, c.delegated).map((r) => ({ resourceAppId: r.resourceAppId, resourceAccess: [...r.resourceAccess] }));
   return ok(undefined);
 };
 
@@ -295,12 +327,9 @@ const withdrawInheritable = (entra: InMemoryEntra, c: Extract<OnboardingChange, 
 const applyChange = (entra: InMemoryEntra, target: OnboardingTarget, change: OnboardingChange): Result<void, DirectoryFault> =>
   match(change)
     .with({ kind: "configure-audience" }, (c) => configureAudience(entra, target, c))
+    .with({ kind: "disable-scope" }, (c) => disableScope(entra, c))
     .with({ kind: "pre-authorize" }, (c) => preAuthorize(entra, c))
-    .with({ kind: "declare-required-access" }, (c) => {
-      const app = heldApp(entra, c.application);
-      if (app.ok) app.value.requiredAccess = c.requiredAccess.map((r) => ({ resourceAppId: r.resourceAppId, resourceAccess: [...r.resourceAccess] }));
-      return app.ok ? ok(undefined) : app;
-    })
+    .with({ kind: "declare-required-access" }, (c) => declareRequiredAccess(entra, c))
     .with({ kind: "grant-consent" }, (c) => grantConsent(entra, c))
     .with({ kind: "set-consent" }, (c) => setConsent(entra, c.consent, c.scopes))
     .with({ kind: "revoke-consent" }, (c) => setConsent(entra, c.consent, undefined))

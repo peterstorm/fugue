@@ -3,11 +3,12 @@
  * which requests observe makes and how it parses Graph's answers into an
  * ObservedDirectory (ids into their brands, every page within the Graph
  * origin, tenant-wide and one-user consents), the requests each
- * OnboardingChange writes (the audience's scopes read, then written back with
- * only the managed one set), and how every failure becomes a DirectoryFault
- * that never carries the bearer token: an error status, a body this module
- * cannot read, a selected collection Graph leaves out, an id not in Graph's
- * form, a next page off the Graph origin, no answer, and a body cut short.
+ * OnboardingChange writes (a collection Graph replaces whole read just
+ * before, then written back with only the managed part set), and how every
+ * failure becomes a DirectoryFault naming the request that failed and never
+ * carrying the bearer token: an error status, a body this module cannot
+ * read, a selected collection Graph leaves out, an id not in Graph's form, a
+ * next page off the Graph origin, no answer, and a body cut short.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -229,13 +230,21 @@ describe("observe", () => {
       await failureOf({
         [`GET ${appUrl(BLUEPRINT)}`]: { status: 403, body: { error: { code: "Authorization_RequestDenied", message: "Insufficient privileges" } } },
       }),
-    ).toEqual({ kind: "refused", operation: "read the audience application", status: 403, code: "Authorization_RequestDenied", message: "Insufficient privileges" });
+    ).toEqual({
+      kind: "refused",
+      operation: "read the audience application",
+      request: "read",
+      status: 403,
+      code: "Authorization_RequestDenied",
+      message: "Insufficient privileges",
+    });
   });
 
   test("an error status without Graph's error body is refused with no code or message", async () => {
     expect(await failureOf({ [`GET ${appUrl(BLUEPRINT)}`]: { status: 503 } })).toEqual({
       kind: "refused",
       operation: "read the audience application",
+      request: "read",
       status: 503,
       code: undefined,
       message: undefined,
@@ -281,35 +290,52 @@ describe("observe", () => {
           throw new Error("socket hang up");
         },
       }),
-    ).toEqual({ kind: "unreachable", operation: "read the audience application", why: "socket hang up" });
+    ).toEqual({ kind: "unreachable", operation: "read the audience application", request: "read", why: "socket hang up" });
   });
 
   test("a body cut short (a timeout or a reset while it streams) is unreachable, not thrown", async () => {
     expect(await failureOf({ [`GET ${appUrl(BLUEPRINT)}`]: { status: 200, bodyFails: "The operation timed out." } })).toEqual({
       kind: "unreachable",
       operation: "read the audience application",
+      request: "read",
       why: "The operation timed out.",
     });
   });
 });
 
-describe("apply: configure-audience reads the scopes, then writes only what the change fixes", () => {
-  const audienceRead = `GET ${objUrl(APP_OBJ)}?$select=identifierUris,api`;
-  const held = { identifierUris: ["https://kept.example"], api: { oauth2PermissionScopes: [SCOPE_1, SCOPE_2] } };
-  const configure = (fixes: Extract<OnboardingChange, { kind: "configure-audience" }>["fixes"], scope: { id: string; enabled: boolean }) =>
-    ({
-      kind: "configure-audience",
-      application: applicationObjectId(APP_OBJ),
-      identifierUri: `api://${BLUEPRINT}`,
-      scope: { id: permissionId(scope.id), value: "access_agent", adminOnly: true, enabled: scope.enabled },
-      fixes,
-    }) as const;
+describe("apply: a change to a collection reads the application just before, then writes back only what it changes", () => {
+  const read = `GET ${objUrl(APP_OBJ)}?$select=id,identifierUris,api,requiredResourceAccess`;
+  const patch = `PATCH ${objUrl(APP_OBJ)}`;
+  const CLIENT_C = "d0000000-0000-4000-8000-00000000000c";
+  const R_ROLE = "c0000000-0000-4000-8000-0000000000aa";
+  /** What Entra holds at the write: since the plan, another admin pre-authorized CLIENT_C for the other scope. */
+  const held = {
+    ...APPLICATION,
+    identifierUris: ["https://kept.example"],
+    api: {
+      ...APPLICATION.api,
+      preAuthorizedApplications: [...APPLICATION.api.preAuthorizedApplications, { appId: CLIENT_C, permissionIds: [S2] }],
+    },
+    requiredResourceAccess: [
+      { resourceAppId: UNMANAGED_APP, resourceAccess: [{ id: P_MAIL, type: "Scope" }] },
+      { resourceAppId: ENTRA_RESOURCE_APPS.graph, resourceAccess: [{ id: P_MAIL, type: "Scope" }, { id: R_ROLE, type: "Role" }] },
+    ],
+  };
+  const tenant = { [read]: { status: 200, body: held }, [patch]: { status: 204 } };
+  const configure = (fixes: Extract<OnboardingChange, { kind: "configure-audience" }>["fixes"], id: string): OnboardingChange => ({
+    kind: "configure-audience",
+    application: applicationObjectId(APP_OBJ),
+    identifierUri: `api://${BLUEPRINT}`,
+    scope: { id: permissionId(id), value: "access_agent" },
+    fixes,
+  });
+  const CONSENT_TEXT = "Lets the agent fugue-agent-mail act on behalf of the signed-in user, with that user's own rights.";
 
-  test("a new scope is added beside the others, with the URI and v2 tokens; every other scope as read", async () => {
-    const { directory, sent } = fakeGraph({ [audienceRead]: { status: 200, body: held }, [`PATCH ${objUrl(APP_OBJ)}`]: { status: 204 } });
+  test("configure-audience: a new scope is added beside the others, admin consent only and enabled, with the URI and v2 tokens", async () => {
+    const { directory, sent } = fakeGraph(tenant);
     const NEW = "b0000000-0000-4000-8000-0000000000ee";
-    unwrap(await directory.apply(agentIdTarget, configure(["identifier-uri", "token-version", "scope-created"], { id: NEW, enabled: true })));
-    expect(sent.map((s) => `${s.method} ${s.url}`)).toEqual([audienceRead, `PATCH ${objUrl(APP_OBJ)}`]);
+    unwrap(await directory.apply(agentIdTarget, configure(["identifier-uri", "token-version", "scope-created"], NEW)));
+    expect(sent.map((s) => `${s.method} ${s.url}`)).toEqual([read, patch]);
     expect(sent[1]?.body).toEqual({
       identifierUris: ["https://kept.example", `api://${BLUEPRINT}`],
       api: {
@@ -319,7 +345,7 @@ describe("apply: configure-audience reads the scopes, then writes only what the 
           SCOPE_2,
           {
             adminConsentDisplayName: "Let fugue-agent-mail act for the signed-in user",
-            adminConsentDescription: "Lets the agent fugue-agent-mail act on behalf of the signed-in user, with that user's own rights.",
+            adminConsentDescription: CONSENT_TEXT,
             id: NEW,
             value: "access_agent",
             type: "Admin",
@@ -330,53 +356,99 @@ describe("apply: configure-audience reads the scopes, then writes only what the 
     });
   });
 
-  test("an existing scope is set over its own properties (a consent text it lacks filled in, as Entra requires); nothing else is written", async () => {
-    const { directory, sent } = fakeGraph({ [audienceRead]: { status: 200, body: held }, [`PATCH ${objUrl(APP_OBJ)}`]: { status: 204 } });
-    unwrap(await directory.apply(agentIdTarget, configure(["scope-disabled"], { id: S1, enabled: false })));
+  test("configure-audience: an existing scope is set admin only and enabled over its own properties (a consent text it lacks filled in, as Entra requires)", async () => {
+    const { directory, sent } = fakeGraph(tenant);
+    unwrap(await directory.apply(agentIdTarget, configure(["scope-admin-only", "scope-enabled"], S2)));
     expect(sent[1]?.body).toEqual({
       api: {
         oauth2PermissionScopes: [
-          { ...SCOPE_1, adminConsentDescription: "Lets the agent fugue-agent-mail act on behalf of the signed-in user, with that user's own rights.", isEnabled: false },
-          SCOPE_2,
+          SCOPE_1,
+          {
+            adminConsentDisplayName: "Let fugue-agent-mail act for the signed-in user",
+            adminConsentDescription: CONSENT_TEXT,
+            ...SCOPE_2,
+            value: "access_agent",
+            type: "Admin",
+            isEnabled: true,
+          },
         ],
       },
     });
   });
 
-  test("only the identifier URI: one property written, the scopes untouched", async () => {
-    const { directory, sent } = fakeGraph({ [audienceRead]: { status: 200, body: held }, [`PATCH ${objUrl(APP_OBJ)}`]: { status: 204 } });
-    unwrap(await directory.apply(agentIdTarget, configure(["identifier-uri"], { id: S1, enabled: true })));
+  test("configure-audience: only the identifier URI is one property written, the scopes untouched", async () => {
+    const { directory, sent } = fakeGraph(tenant);
+    unwrap(await directory.apply(agentIdTarget, configure(["identifier-uri"], S1)));
     expect(sent[1]?.body).toEqual({ identifierUris: ["https://kept.example", `api://${BLUEPRINT}`] });
   });
 
-  test("a read that fails writes nothing", async () => {
-    const { directory, sent } = fakeGraph({ [audienceRead]: { status: 503 } });
-    const written = await directory.apply(agentIdTarget, configure(["token-version"], { id: S1, enabled: true }));
-    expect(written).toMatchObject({ ok: false, error: { kind: "refused", operation: "expose the delegated scope", status: 503 } });
+  test("disable-scope: the managed scope disabled, every other property and scope as read; a scope gone is not written", async () => {
+    const disable: OnboardingChange = { kind: "disable-scope", application: applicationObjectId(APP_OBJ), scope: { id: permissionId(S1), value: "access_agent" } };
+    const { directory, sent } = fakeGraph(tenant);
+    unwrap(await directory.apply(agentIdTarget, disable));
+    expect(sent[1]?.body).toEqual({ api: { oauth2PermissionScopes: [{ ...SCOPE_1, isEnabled: false }, SCOPE_2] } });
+    const gone = fakeGraph({ ...tenant, [read]: { status: 200, body: { ...held, api: { ...held.api, oauth2PermissionScopes: [SCOPE_2] } } } });
+    unwrap(await gone.directory.apply(agentIdTarget, disable));
+    expect(gone.sent.map((s) => s.method)).toEqual(["GET"]);
+  });
+
+  test("pre-authorize: exactly the change's clients hold its scope; an entry for another scope, written since the plan, is kept", async () => {
+    const { directory, sent } = fakeGraph(tenant);
+    const change: OnboardingChange = {
+      kind: "pre-authorize",
+      application: applicationObjectId(APP_OBJ),
+      scopeId: permissionId(S1),
+      clients: [clientId(CLIENT_B)],
+      added: [clientId(CLIENT_B)],
+      removed: [clientId(CLIENT_A)],
+    };
+    unwrap(await directory.apply(agentIdTarget, change));
+    // CLIENT_A held only S1, so its entry goes; CLIENT_B gains S1 beside S2 (read from delegatedPermissionIds); CLIENT_C is kept.
+    expect(sent[1]?.body).toEqual({
+      api: {
+        preAuthorizedApplications: [
+          { appId: CLIENT_B, permissionIds: [S1, S2] },
+          { appId: CLIENT_C, permissionIds: [S2] },
+        ],
+      },
+    });
+  });
+
+  test("declare-required-access: each managed resource's Scope entries exactly as given, its Role entries and every other resource kept", async () => {
+    const { directory, sent } = fakeGraph(tenant);
+    const change: OnboardingChange = {
+      kind: "declare-required-access",
+      application: applicationObjectId(APP_OBJ),
+      delegated: { graph: [permissionId(P_OFF)], dynamics: [permissionId(P_IMP)] },
+      resources: ["graph", "dynamics"],
+    };
+    unwrap(await directory.apply(agentIdTarget, change));
+    expect(sent[1]?.body).toEqual({
+      requiredResourceAccess: [
+        { resourceAppId: UNMANAGED_APP, resourceAccess: [{ id: P_MAIL, type: "Scope" }] },
+        { resourceAppId: ENTRA_RESOURCE_APPS.graph, resourceAccess: [{ id: R_ROLE, type: "Role" }, { id: P_OFF, type: "Scope" }] },
+        { resourceAppId: ENTRA_RESOURCE_APPS.dynamics, resourceAccess: [{ id: P_IMP, type: "Scope" }] },
+      ],
+    });
+  });
+
+  test("a read that fails writes nothing, and its fault names the read: nothing was sent that may have landed", async () => {
+    const { directory, sent } = fakeGraph({ [read]: { status: 503 } });
+    const written = await directory.apply(agentIdTarget, configure(["token-version"], S1));
+    expect(written).toMatchObject({ ok: false, error: { kind: "refused", operation: "expose the delegated scope", request: "read", status: 503 } });
     expect(sent).toHaveLength(1);
+  });
+
+  test("a refused write names the write", async () => {
+    const { directory } = fakeGraph({ [read]: { status: 200, body: held }, [patch]: { status: 502 } });
+    const written = await directory.apply(agentIdTarget, configure(["token-version"], S1));
+    expect(written).toMatchObject({ ok: false, error: { kind: "refused", request: "write", status: 502 } });
   });
 });
 
-describe("apply: every other change is one Graph request", () => {
+describe("apply: every consent and inheritance change is one Graph request", () => {
   const obj = applicationObjectId(APP_OBJ);
   const cases: readonly (readonly [OnboardingChange, string, string, unknown])[] = [
-    [
-      { kind: "pre-authorize", application: obj, preAuthorized: [{ appId: clientId(CLIENT_A), permissionIds: [permissionId(S1)] }], added: [clientId(CLIENT_A)], removed: [] },
-      "PATCH",
-      objUrl(APP_OBJ),
-      { api: { preAuthorizedApplications: [{ appId: CLIENT_A, permissionIds: [S1] }] } },
-    ],
-    [
-      {
-        kind: "declare-required-access",
-        application: obj,
-        requiredAccess: [{ resourceAppId: ENTRA_RESOURCE_APPS.graph, resourceAccess: [{ id: permissionId(P_MAIL), type: "Scope" }] }],
-        resources: ["graph"],
-      },
-      "PATCH",
-      objUrl(APP_OBJ),
-      { requiredResourceAccess: [{ resourceAppId: ENTRA_RESOURCE_APPS.graph, resourceAccess: [{ id: P_MAIL, type: "Scope" }] }] },
-    ],
     [
       { kind: "grant-consent", resource: "graph", principal: servicePrincipalId(AUD_SP), resourcePrincipal: servicePrincipalId(GRAPH_SP), scopes: ["Mail.Send", "offline_access"] },
       "POST",
@@ -445,7 +517,7 @@ describe("apply: every other change is one Graph request", () => {
     const written = await directory.apply(agentIdTarget, change);
     expect(written).toEqual({
       ok: false,
-      error: { kind: "refused", operation: "grant consent on graph", status: 409, code: "Request_MultipleObjectsWithSameKeyValue", message: "exists" },
+      error: { kind: "refused", operation: "grant consent on graph", request: "write", status: 409, code: "Request_MultipleObjectsWithSameKeyValue", message: "exists" },
     });
     expect(JSON.stringify(written)).not.toContain(TOKEN);
   });
@@ -455,7 +527,7 @@ describe("apply: every other change is one Graph request", () => {
     const change: OnboardingChange = { kind: "revoke-consent", resource: "dynamics", consent: consentId("g2"), grantedTo: "all-users", removed: [] };
     expect(await directory.apply(agentIdTarget, change)).toEqual({
       ok: false,
-      error: { kind: "unreachable", operation: "revoke consent on dynamics", why: "connection reset" },
+      error: { kind: "unreachable", operation: "revoke consent on dynamics", request: "write", why: "connection reset" },
     });
   });
 });

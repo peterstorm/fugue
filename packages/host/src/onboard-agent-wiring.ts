@@ -43,25 +43,38 @@ const AZURE_CLI_ENV = /^(PATH|HOME|USER|LANG|LC_[A-Z]+|TMPDIR|XDG_[A-Z_]+|AZURE_
 export const azureCliEnv = (env: Readonly<Record<string, string | undefined>>): Record<string, string> =>
   Object.fromEntries(Object.entries(env).flatMap(([key, value]) => (value !== undefined && AZURE_CLI_ENV.test(key) ? [[key, value]] : [])));
 
-/** The Azure CLI's Graph token for `tenant`. Its stdout is the token, so it is never echoed; only stderr's first line is. */
-const azureCliToken = async (tenant: EntraTenantId): Promise<Result<string, AzureCliFault>> => {
-  try {
-    const proc = Bun.spawn(
-      ["az", "account", "get-access-token", "--resource", "https://graph.microsoft.com", "--tenant", tenant, "--query", "accessToken", "-o", "tsv"],
-      { stdout: "pipe", stderr: "pipe", env: azureCliEnv(process.env) },
-    );
-    const timer = setTimeout(() => proc.kill(), AZURE_CLI_TIMEOUT_MS);
-    const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]).finally(() =>
-      clearTimeout(timer),
-    );
-    const token = stdout.trim();
-    if (code === 0 && token !== "") return ok(token);
-    if (proc.signalCode !== null) return err({ kind: "cli-timed-out", afterSeconds: AZURE_CLI_TIMEOUT_MS / 1000 });
-    return err({ kind: "cli-failed", exitCode: code, reason: stderr.trim().split("\n")[0] ?? "" });
-  } catch (e) {
-    return err({ kind: "cli-unrunnable", why: e instanceof Error ? e.message : String(e) });
-  }
-};
+/**
+ * The Azure CLI's Graph token for `tenant`, run with the part of `env` it
+ * needs. Its stdout is the token, so it is never echoed; only stderr's first
+ * line is. The deadline bounds the wait itself: a process the kill does not
+ * reach (a grandchild holding the pipes) is abandoned, not awaited.
+ */
+const azureCliTokenWith =
+  (env: Readonly<Record<string, string | undefined>>) =>
+  async (tenant: EntraTenantId): Promise<Result<string, AzureCliFault>> => {
+    try {
+      const proc = Bun.spawn(
+        ["az", "account", "get-access-token", "--resource", "https://graph.microsoft.com", "--tenant", tenant, "--query", "accessToken", "-o", "tsv"],
+        { stdout: "pipe", stderr: "pipe", env: azureCliEnv(env) },
+      );
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<"timed-out">((resolve) => {
+        timer = setTimeout(() => resolve("timed-out"), AZURE_CLI_TIMEOUT_MS);
+      });
+      const answered = Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      const result = await Promise.race([answered, deadline]).finally(() => clearTimeout(timer));
+      if (result === "timed-out") {
+        proc.kill();
+        return err({ kind: "cli-timed-out", afterSeconds: AZURE_CLI_TIMEOUT_MS / 1000 });
+      }
+      const [stdout, stderr, code] = result;
+      const token = stdout.trim();
+      if (code === 0 && token !== "") return ok(token);
+      return err({ kind: "cli-failed", exitCode: code, reason: stderr.trim().split("\n")[0] ?? "" });
+    } catch (e) {
+      return err({ kind: "cli-unrunnable", why: e instanceof Error ? e.message : String(e) });
+    }
+  };
 
 /** A fresh scope id: a random GUID, parsed into its brand. */
 const newScopeId = (): EntraPermissionId => {
@@ -75,18 +88,20 @@ export type FugueOnboardAgentOptions = {
   /** The capability catalog the host boots with (`createHost({ capabilityCatalog })`); the code catalog when unset. */
   readonly catalog?: unknown;
   readonly argv?: readonly string[];
+  /** The host's environment, and the Azure CLI's (only the variables it needs); process.env when unset. */
   readonly env?: Record<string, string | undefined>;
 };
 
 /** Run `fugue-onboard-agent`, reporting on stdout and stderr. Answers the exit code; never exits the process. */
-export const runFugueOnboardAgent = (options: FugueOnboardAgentOptions = {}): Promise<0 | 1 | 2 | 3> =>
-  runOnboardCommand({
-    env: options.env ?? process.env,
+export const runFugueOnboardAgent = (options: FugueOnboardAgentOptions = {}): Promise<0 | 1 | 2 | 3> => {
+  const env = options.env ?? process.env;
+  return runOnboardCommand({
+    env,
     argv: options.argv ?? process.argv.slice(2),
     // The report is the command's output: stdout, a line at a time.
     out: (line) => void process.stdout.write(`${line}\n`),
     err: (line) => void process.stderr.write(`${line}\n`),
-    azureCliToken,
+    azureCliToken: azureCliTokenWith(env),
     directoryFor: (token) => createGraphOnboardingDirectory({ token }),
     now: () => new Date(),
     newScopeId,
@@ -94,3 +109,4 @@ export const runFugueOnboardAgent = (options: FugueOnboardAgentOptions = {}): Pr
     settleAttempts: SETTLE_ATTEMPTS,
     ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
   });
+};

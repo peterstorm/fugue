@@ -127,7 +127,7 @@ const OUTCOMES: Readonly<Record<OnboardingOutcome["kind"], OnboardingOutcome>> =
   faulted: { kind: "faulted", faults: [{ kind: "resource-principal-missing", resource: "dynamics" }], applied: [change], unanswered: [] },
   failed: {
     kind: "failed",
-    fault: { kind: "refused", operation: "read the audience application", status: 403, code: "Denied", message: "no" },
+    fault: { kind: "refused", operation: "read the audience application", request: "read", status: 403, code: "Denied", message: "no" },
     applied: [change],
     unanswered: [],
   },
@@ -155,9 +155,9 @@ describe("the report and the exit code", () => {
   });
 
   test("a change whose answer was lost is named apart from the confirmed ones", () => {
-    const fault = { kind: "unreachable", operation: "revoke consent on dynamics", why: "timeout" } as const;
+    const fault = { kind: "unreachable", request: "write", operation: "revoke consent on dynamics", why: "timeout" } as const;
     expect(reportLines(target, { kind: "failed", fault, applied: [], unanswered: [change] }).slice(1)).toEqual([
-      "  sent, but Graph's answer was lost (it may have landed):",
+      "  sent, but Graph did not say whether it landed:",
       "  - inheritable on dynamics: withdraw",
     ]);
   });

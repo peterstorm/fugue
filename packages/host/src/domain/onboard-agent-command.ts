@@ -1,14 +1,16 @@
 /**
  * The `fugue-onboard-agent` command (ADR-0109), its pure part: the argument
  * grammar, the admin token's checks, each agent's outcome as report lines and
- * the exit code. The shell (main-onboard-agent.ts) reads the environment,
- * acquires the token and talks to Entra.
+ * the exit code. The shell (adapters/onboard-agent.ts, wired by
+ * onboard-agent-wiring.ts) reads the environment, acquires the token and
+ * talks to Entra.
  *
  *   fugue-onboard-agent (--agent <client-id>)... | --all  [--apply] [--offboard]
  *
  * Exit codes: 0 when Entra agrees with the configuration (or was made to),
- * 3 when a check found it disagreeing, 1 when onboarding failed, 2 when the
- * command or the configuration was refused before Entra was read.
+ * 3 when a check found it disagreeing (an --all run only checks an agent it
+ * would offboard), 1 when onboarding failed, 2 when the command, the
+ * configuration or the admin token was refused.
  */
 
 import { err, ok, type Result } from "@fuguejs/framework";
@@ -48,7 +50,8 @@ export const USAGE = [
   "  --offboard    withdraw the delegation of agents the configuration no longer delegates for",
   "",
   "Acts with an Entra administrator's Graph token: GRAPH_ACCESS_TOKEN, else the",
-  "Azure CLI's (az login). Exit 0 agrees, 3 disagrees (check), 1 failed, 2 refused.",
+  "Azure CLI's (az login). Exit 0 agrees, 3 disagrees (a check, or an agent --all",
+  "only checks), 1 failed, 2 refused.",
 ].join("\n");
 
 const FLAGS = new Set(["--all", "--apply", "--offboard", "--help", "-h"]);
@@ -112,8 +115,14 @@ export const parseOnboardArgs = (argv: readonly string[]): Result<OnboardCommand
 /** An Entra administrator's Graph token for the host's tenant, not about to expire: built only by checkAdminToken. Never written anywhere. */
 export type GraphAdminToken = Brand<string, "GraphAdminToken">;
 
-/** How long a token must still be valid for: the longest an --all run is expected to take. */
-export const ADMIN_TOKEN_MARGIN_S = 10 * 60;
+/**
+ * How long a token must still be valid for when an agent's run starts: more
+ * than one agent normally takes. The command checks the token again before
+ * each agent (reading the Azure CLI's again), and stays under the 5 min before
+ * expiry at which the Azure CLI hands out a renewed token, so its token always
+ * passes.
+ */
+export const ADMIN_TOKEN_MARGIN_S = 4 * 60;
 
 /** Graph's identifier as an access token's audience: its URI, with or without the trailing slash, or its application id. */
 const GRAPH_AUDIENCES = new Set(["https://graph.microsoft.com", "https://graph.microsoft.com/", "00000003-0000-0000-c000-000000000000"]);
@@ -145,7 +154,7 @@ const claimsOf = (token: string): AdminClaims | undefined => {
  * Check, without verifying its signature (Graph does), that the token is a
  * Graph token issued by `tenant` and valid for at least ADMIN_TOKEN_MARGIN_S
  * after `now`: writing another tenant's directory with a stray `az login`
- * must not happen, nor a run that stops halfway when the token expires.
+ * must not happen, nor an agent's run that stops halfway when the token expires.
  * The one builder of GraphAdminToken.
  */
 export const checkAdminToken = (token: string, tenant: EntraTenantId, now: Date): Result<GraphAdminToken, AdminTokenRefusal> => {
@@ -163,7 +172,7 @@ export const describeAdminTokenRefusal = (refusal: AdminTokenRefusal): string =>
     .with({ kind: "token-expiring" }, (r) =>
       r.secondsLeft <= 0
         ? "the Graph token has expired: get a fresh one"
-        : `the Graph token expires in ${Math.ceil(r.secondsLeft / 60)} min, less than the ${ADMIN_TOKEN_MARGIN_S / 60} min a run may take: get a fresh one`)
+        : `the Graph token expires in ${Math.ceil(r.secondsLeft / 60)} min, less than the ${ADMIN_TOKEN_MARGIN_S / 60} min an agent's run may take: get a fresh one`)
     .with({ kind: "token-not-for-graph" }, (r) => `the token is for '${r.audience}', not Microsoft Graph`)
     .with({ kind: "token-wrong-tenant" }, (r) => `the token was issued by tenant ${r.tenant}, but this host's ENTRA_TENANT_ID is ${r.expected}`)
     .exhaustive();
@@ -188,15 +197,15 @@ export const describeAzureCliFault = (fault: AzureCliFault, tenant: EntraTenantI
 /**
  * How one agent's onboarding ended. `applied` is each change this run wrote
  * and Graph confirmed, once, in the order first written; `unanswered` each
- * change it sent whose answer was lost and that it did not confirm since: it
- * may have landed.
+ * change it sent that Graph did not clearly answer (no answer, or a 5xx) and
+ * that it did not confirm since: it may have landed.
  */
 export type OnboardingOutcome =
   /** Entra agrees with the configuration, and this run sent nothing. */
   | { readonly kind: "converged" }
   /** Check mode: Entra differs by `plan`. */
   | { readonly kind: "drifted"; readonly plan: NonEmptyArray<OnboardingChange> }
-  /** Apply mode: Entra now agrees, and this run sent `applied` (a change whose answer was lost counts: Entra now holds it). */
+  /** Apply mode: Entra now agrees, and this run sent `applied` (a change Graph did not clearly answer counts: Entra now holds it). */
   | { readonly kind: "applied"; readonly applied: NonEmptyArray<OnboardingChange> }
   /** Apply mode: the last round's writes were all confirmed, but Entra still showed `remaining` when the rounds ran out. */
   | {
@@ -229,7 +238,7 @@ const bullets = (changes: readonly OnboardingChange[]): readonly string[] => cha
 
 const sentBeforeStop = (applied: readonly OnboardingChange[], unanswered: readonly OnboardingChange[]): readonly string[] => [
   ...(applied.length === 0 ? [] : ["  applied before it stopped:", ...bullets(applied)]),
-  ...(unanswered.length === 0 ? [] : ["  sent, but Graph's answer was lost (it may have landed):", ...bullets(unanswered)]),
+  ...(unanswered.length === 0 ? [] : ["  sent, but Graph did not say whether it landed:", ...bullets(unanswered)]),
 ];
 
 const plural = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
