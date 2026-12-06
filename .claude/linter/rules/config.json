@@ -1017,9 +1017,7 @@
       },
       {
         "names": [
-          "Mail.Send",
           "Files.Read.All",
-          "Sites.FullControl.All",
           "AuditLog.Read.All",
           "signIns",
           "federatedCredentialId",
