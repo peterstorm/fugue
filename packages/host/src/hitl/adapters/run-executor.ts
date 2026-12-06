@@ -308,10 +308,21 @@ const driftedAgentOf = (deps: RunExecutorDeps, req: RunExecutionRequest): string
 
 /**
  * A change as the run's failure names it: the capability and the change only.
- * A resource-changed change's resources (IN-22) stay in the domain value; the
- * persisted authority-unavailable cause re-establishes exactly these two fields.
+ * A resource-changed change's resources (IN-22) and a permissions-changed
+ * change's permissions (ADR-0106) stay in the domain value and the log line
+ * (describedChangeOf); the persisted authority-unavailable cause
+ * re-establishes exactly these two fields.
  */
 const failureChangeOf = ({ capability, change }: AuthorityChange): AuthorityChangedCapability => ({ capability, change });
+
+/** A change as the operator's log line reads it: what moved, from what to what. Names and permissions only, never a credential. */
+const describedChangeOf = (changed: AuthorityChange): string =>
+  match(changed)
+    .with({ change: "resource-changed" }, ({ capability, from, to }) => `${capability} (resource-changed: ${from} -> ${to})`)
+    .with({ change: "permissions-changed" }, ({ capability, from, to }) =>
+      `${capability} (permissions-changed: ${from.join(" ")} -> ${to.join(" ")})`)
+    .with({ change: "mode-changed" }, { change: "removed" }, { change: "newly-brokered" }, ({ capability, change }) => `${capability} (${change})`)
+    .exhaustive();
 
 /** A drifted authority (AD-12), as the run's terminal failure: no node ran and no handle was built. */
 const authorityChangedOutcome = (deps: RunExecutorDeps, req: RunExecutionRequest, changed: AuthorityChanged): RunExecOutcome => {
@@ -320,7 +331,7 @@ const authorityChangedOutcome = (deps: RunExecutorDeps, req: RunExecutionRequest
   logWithoutThrowing(deps.logger, "error", "hitl: run authority changed since admission — failing the run before any node", {
     runId: req.runId,
     dagId: req.dagId,
-    changes: changed.changes.map(({ capability, change }) => `${capability} (${change})`),
+    changes: changed.changes.map(describedChangeOf),
   });
   return { kind: "failed", error };
 };

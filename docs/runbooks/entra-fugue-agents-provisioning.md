@@ -133,20 +133,25 @@ app_token() {
     -d scope="$3/.default"
 }
 
+# Delegated grants ask for exactly the capability's catalog permissions, as the host does (ADR 0106):
+# $4 = the space-separated scope, <resource>/<permission> each, e.g. "https://graph.microsoft.com/Sites.Read.All".
+# Never <resource>/.default, which would carry every delegated permission the client is consented for.
+
 # Delegated: on-behalf-of with offline_access, as the agent identity (T1) or the agent's app (realm assertion).
-# $1 = client id, $2 = client assertion, $3 = the user's Entra token
+# $1 = client id, $2 = client assertion, $3 = the user's Entra token, $4 = the scope
 obo() {
   curl -s -X POST "$ENTRA_TOKEN_URL" -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer -d client_id="$1" \
     -d client_assertion_type="$JWT_BEARER_ASSERTION" --data-urlencode client_assertion="$2" \
     --data-urlencode assertion="$3" -d requested_token_use=on_behalf_of \
-    --data-urlencode "scope=https://graph.microsoft.com/.default offline_access"
+    --data-urlencode "scope=$4 offline_access"
 }
 
-# Delegated: redeem a refresh credential through the same client. $1 = client id, $2 = client assertion, $3 = refresh credential
+# Delegated: redeem a refresh credential through the same client.
+# $1 = client id, $2 = client assertion, $3 = refresh credential, $4 = the scope
 refresh() {
   curl -s -X POST "$ENTRA_TOKEN_URL" -d grant_type=refresh_token -d client_id="$1" \
     -d client_assertion_type="$JWT_BEARER_ASSERTION" --data-urlencode client_assertion="$2" \
-    --data-urlencode refresh_token="$3" -d scope=https://graph.microsoft.com/.default
+    --data-urlencode refresh_token="$3" --data-urlencode "scope=$4"
 }
 ```
 
@@ -512,7 +517,7 @@ Only for a deployment that serves a `delegated` capability, and only after D8 (a
 2. **v2 tokens.** Set `api.requestedAccessTokenVersion = 2`. The host accepts only `ver: "2.0"` tokens from `https://login.microsoftonline.com/<tenant-id>/v2.0`.
 3. **Pre-authorize only the allowlisted clients (D4).** Add each client application that may obtain user tokens for this scope (for example the LeadDesk frontend) under **Authorized client applications** (api.preAuthorizedApplications) for that scope, and no other client.
 4. **Disable user consent for it.** With the scope admin-consent-only and the tenant's user-consent setting off for this app, no non-allowlisted client can obtain a token for the scope without an administrator. Record the tenant consent setting.
-5. **Delegated permissions.** Under Agent ID, configure each delegating agent's blueprint's inheritable delegated permissions (the Graph delegated permissions the delegated capability needs, plus `offline_access`) and grant tenant-wide admin consent, so child agent identities can do on-behalf-of without interactive consent (D8 b). Under the fallback, grant admin consent of those delegated permissions on each agent's app.
+5. **Delegated permissions.** Under Agent ID, configure each delegating agent's blueprint's inheritable delegated permissions (exactly the `permissions` each of its delegated capabilities' catalog entries names, which the manifest authority block publishes, plus `offline_access`) and grant tenant-wide admin consent, so child agent identities can do on-behalf-of without interactive consent (D8 b). Under the fallback, grant admin consent of those delegated permissions on each agent's app.
 
    Under Agent ID a scope is inherited only when its resource is declared inheritable on the blueprint **and** the scope is granted to the blueprint principal. The requests the 2026-12-04 rehearsal used: one `POST /beta/applications/<blueprint-object-id>/microsoft.graph.agentIdentityBlueprint/inheritablePermissions` per resource, with `{"resourceAppId":"<resource app id>","inheritableScopes":{"@odata.type":"microsoft.graph.enumeratedScopes","scopes":["<scope>"]}}`; then an `oauth2PermissionGrant` with `clientId` = the blueprint principal's object id, `consentType: AllPrincipals`, and the scopes. A blueprint's object id equals its client id. Two Graph beta shapes differ from v1.0: `api.preAuthorizedApplications[].permissionIds` (v1.0: `delegatedPermissionIds`), and a service principal's scopes are `publishedPermissionScopes` (v1.0: `oauth2PermissionScopes`).
 6. **Host keys** ([§12](#12-host-configuration-and-boot-checks)): `DELEGATED_CLIENT_APPS` holds exactly the client ids pre-authorized in step 3, and `DELEGATED_SCOPE` is the scope name from step 1. Neither has a default.

@@ -48,7 +48,7 @@ describe("bootCapabilityCatalog — the boot step createHost runs after startup"
   });
 
   test("AS-009: a data catalog is parsed as handed, never merged with the code catalog", () => {
-    const data = { "msgraph:calendar.read": { authority: "delegated", resource: "graph" } };
+    const data = { "msgraph:calendar.read": { authority: "delegated", resource: "graph", permissions: ["User.Read"] } };
     const booted = bootCapabilityCatalog({ capabilityCatalog: data });
     expect(booted).toEqual(loadCapabilityCatalog(data));
     expect(booted).not.toEqual(loadCapabilityCatalog(CAPABILITY_CATALOG));
@@ -149,7 +149,7 @@ describe("createHost — boot capability catalog (AS-009, FR-005, SC-013)", () =
     const booted = await boot({
       capabilityCatalog: {
         "msgraph:mail.send": { authority: "app", resource: "graph" },
-        "msgraph:calendar.read": { authority: "delegated", resource: "graph" },
+        "msgraph:calendar.read": { authority: "delegated", resource: "graph", permissions: ["User.Read"] },
       },
     });
     expect(booted.result.ok).toBe(true);

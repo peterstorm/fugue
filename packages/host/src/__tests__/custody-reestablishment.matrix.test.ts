@@ -88,7 +88,7 @@ const sinceEstablished = (elapsedMs: number): EpochMs => addDuration(ESTABLISHED
 const RUN_WINDOW_SEC = 3_600;
 const ENTRA_TENANT = "5f5f5f5f-0000-4000-8000-00000000005f";
 
-const catalog = required(parseCapabilityCatalog({ "msgraph:tasks.write": { authority: "delegated", resource: "graph" } }), "catalog");
+const catalog = required(parseCapabilityCatalog({ "msgraph:tasks.write": { authority: "delegated", resource: "graph", permissions: ["User.Read"] } }), "catalog");
 const TASKS = { nodeId: nodeId("tasks"), capability: "msgraph:tasks.write" };
 
 /** The one delegating party: a person delegating msgraph:tasks.write to the agent. */

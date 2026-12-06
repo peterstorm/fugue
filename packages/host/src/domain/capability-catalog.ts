@@ -19,6 +19,11 @@
  * A parsed catalog is immutable at runtime: its scopes and their definitions
  * are frozen, and its set, delete and clear throw.
  *
+ * A delegated entry names the exact delegated permissions its credential is
+ * requested with (ADR-0106); `parseDelegatedPermissions` is their one parser,
+ * which the run store's access parse calls too, and `grantOf` their reader.
+ * An app entry names none: its credential is always `.default`.
+ *
  * The key grammar has one owner, `parseCapabilityName` (minting the
  * `CapabilityName` brand): the catalog parse reads every key through it, and
  * so does the host config for each AGENT_CLIENT_SCOPES name. Whether a
@@ -46,6 +51,8 @@ import type {
   CapabilityRequirement,
   CapabilityResource,
   CapabilityScope,
+  DelegatedPermission,
+  DelegatedPermissions,
   NonEmptyArray,
   RawCapabilityRequirement,
   RequirementRef,
@@ -53,8 +60,14 @@ import type {
 
 // ── Definitions ──────────────────────────────────────────────────────────────
 
-/** A code-catalog entry: the mode and the resource are both required (FR-005: no default). */
-export type CapabilityDefinitionInput = CapabilityDefinition;
+/**
+ * A code-catalog entry, before the parse: the mode and the resource are both
+ * required (FR-005: no default), and a delegated entry names its permissions
+ * as Entra spells them (ADR-0106).
+ */
+export type CapabilityDefinitionInput =
+  | { readonly authority: "app"; readonly resource: CapabilityResource }
+  | { readonly authority: "delegated"; readonly resource: CapabilityResource; readonly permissions: NonEmptyArray<string> };
 
 /** The host's own catalog. Every existing capability declares `app` explicitly (AS-009). */
 export const CAPABILITY_CATALOG = {
@@ -108,6 +121,12 @@ export const parseCapabilityName = (raw: string): Result<CapabilityName, Capabil
  *   - `authority-unknown`: `authority` is present but not `app` or `delegated`.
  *   - `resource-missing`: the entry has no `resource`, or is not a plain object.
  *   - `resource-unknown`: `resource` is present but not `graph` or `dynamics`.
+ *   - `permissions-missing`: a delegated entry with no `permissions`, or an
+ *     empty list.
+ *   - `permissions-malformed`: `permissions` is not a list of strings, or names
+ *     one outside the permission grammar (parseDelegatedPermissions).
+ *   - `permissions-not-delegated`: an app entry naming `permissions`, which
+ *     would narrow nothing: an app credential is always `.default`.
  */
 export type CatalogFault =
   | { readonly kind: "catalog-not-a-record" }
@@ -117,7 +136,10 @@ export type CatalogFault =
         | "authority-missing"
         | "authority-unknown"
         | "resource-missing"
-        | "resource-unknown";
+        | "resource-unknown"
+        | "permissions-missing"
+        | "permissions-malformed"
+        | "permissions-not-delegated";
       readonly capability: string;
     };
 
@@ -146,6 +168,41 @@ const fieldOf = <T extends string>(
   const member = members.find((m) => m === value);
   if (member !== undefined) return ok(member);
   return err({ kind: value === undefined ? missing : unknown, capability });
+};
+
+// ── Delegated permissions ────────────────────────────────────────────────────
+
+/**
+ * A delegated permission as Entra names it: an alphanumeric, then
+ * alphanumerics, '.', '_' or '-'. No whitespace and no leading '.', so
+ * `.default` is outside it.
+ */
+const DELEGATED_PERMISSION = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** OpenID Connect scopes: not a resource's permission, and the host asks for `offline_access` itself. */
+const OIDC_SCOPES: ReadonlySet<string> = new Set(["openid", "profile", "email", "offline_access"]);
+
+/** Why a permission list was refused: absent or empty, or not every element a permission. */
+export type PermissionsFault = "permissions-missing" | "permissions-malformed";
+
+const isDelegatedPermission = (raw: unknown): raw is string =>
+  typeof raw === "string" && DELEGATED_PERMISSION.test(raw) && !OIDC_SCOPES.has(raw.toLowerCase());
+
+/**
+ * The one parser of a delegated capability's permissions, for the catalog and
+ * for the run store's persisted access: at least one permission, each in the
+ * grammar and none an OpenID Connect scope. The result is sorted by code unit
+ * and holds no repeat, so two lists naming the same permissions are equal
+ * element by element, and is frozen.
+ */
+export const parseDelegatedPermissions = (raw: unknown): Result<DelegatedPermissions, PermissionsFault> => {
+  if (raw === undefined || (Array.isArray(raw) && raw.length === 0)) return err("permissions-missing");
+  if (!Array.isArray(raw)) return err("permissions-malformed");
+  const elements: readonly unknown[] = raw;
+  const permissions = elements.filter(isDelegatedPermission);
+  if (permissions.length !== elements.length) return err("permissions-malformed");
+  const canonical = [...new Set(permissions)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return ok(Object.freeze(canonical as DelegatedPermission[]) as unknown as DelegatedPermissions);
 };
 
 /** The only minter of a CapabilityScope: called on a parsed key and its parsed definition. Scope and definition are frozen. */
@@ -180,16 +237,34 @@ class FrozenCatalog extends Map<string, CapabilityScope> {
   }
 }
 
+/**
+ * An entry's definition, from its parsed mode and resource and its raw
+ * `permissions`: a delegated entry's are parsed, an app entry may name none.
+ */
+const definitionOf = (
+  capability: string,
+  authority: AuthorityMode,
+  resource: CapabilityResource,
+  permissions: unknown,
+): Result<CapabilityDefinition, EntryFault> => {
+  if (authority === "app") {
+    return permissions === undefined ? ok({ authority, resource }) : err({ kind: "permissions-not-delegated", capability });
+  }
+  const parsed = parseDelegatedPermissions(permissions);
+  return parsed.ok ? ok({ authority, resource, permissions: parsed.value }) : err({ kind: parsed.error, capability });
+};
+
 const parseEntry = (key: string, entry: unknown): Result<CapabilityScope, readonly EntryFault[]> => {
   const fields = isRecord(entry) ? entry : {};
   const name = parseCapabilityName(key);
   const authority = fieldOf(key, fields["authority"], AUTHORITY_MODES, "authority-missing", "authority-unknown");
   const resource = fieldOf(key, fields["resource"], RESOURCES, "resource-missing", "resource-unknown");
-  if (name.ok && authority.ok && resource.ok) {
-    return ok(scopeOf(name.value, { authority: authority.value, resource: resource.value }));
-  }
+  const definition =
+    authority.ok && resource.ok ? definitionOf(key, authority.value, resource.value, fields["permissions"]) : undefined;
+  if (name.ok && definition?.ok === true) return ok(scopeOf(name.value, definition.value));
   const malformed: readonly EntryFault[] = name.ok ? [] : [{ kind: "scope-malformed", capability: key }];
-  return err([...malformed, ...[authority, resource].flatMap((field) => (field.ok ? [] : [field.error]))]);
+  const checked: readonly Result<unknown, EntryFault>[] = definition === undefined ? [authority, resource] : [definition];
+  return err([...malformed, ...checked.flatMap((field) => (field.ok ? [] : [field.error]))]);
 };
 
 /** Parse a catalog from any source, reporting every fault, not the first. */
@@ -212,6 +287,22 @@ export const loadCapabilityCatalog = (source: unknown): Result<CapabilityCatalog
 
 /** INV-2 owner: the one source of a capability's authority mode. Total: no scope exists without one. */
 export const authorityOf = (scope: CapabilityScope): AuthorityMode => scope.definition.authority;
+
+/**
+ * A scope's authority with what its mode carries: app, or delegated with the
+ * exact permissions its credential is requested with (ADR-0106). The reader
+ * admission and the drift check take a delegated entry's permissions from, so
+ * the mode and the permissions are read together, never paired by hand.
+ */
+export type AuthorityGrant =
+  | { readonly mode: "app" }
+  | { readonly mode: "delegated"; readonly permissions: DelegatedPermissions };
+
+const APP_GRANT: AuthorityGrant = Object.freeze({ mode: "app" });
+
+/** A scope's grant (AuthorityGrant). Total, and agrees with authorityOf: its `mode` is authorityOf(scope). */
+export const grantOf = (scope: CapabilityScope): AuthorityGrant =>
+  scope.definition.authority === "app" ? APP_GRANT : { mode: "delegated", permissions: scope.definition.permissions };
 
 /** The downstream resource a scope reaches. */
 export const resourceOf = (scope: CapabilityScope): CapabilityResource => scope.definition.resource;

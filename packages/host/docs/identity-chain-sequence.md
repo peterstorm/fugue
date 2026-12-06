@@ -241,7 +241,7 @@ sequenceDiagram
     L->>E: C4 blueprint exchange with TK-2 and fmi_path {agent identity}
     E-->>L: TK-3 (T1)
   end
-  L->>E: C5 jwt-bearer on_behalf_of as the agent identity or app, client_assertion TK-2 or TK-3, assertion TK-5, scope {resource}/.default offline_access
+  L->>E: C5 jwt-bearer on_behalf_of as the agent identity or app, client_assertion TK-2 or TK-3, assertion TK-5, scope {resource}/{permission} per catalog permission, plus offline_access (ADR 0106)
   E-->>L: TK-6 access token (dropped) and TK-7 refresh credential
   L->>L: open the delegation window (run deadline fixed once), seal TK-7 with AES-256-GCM under the binding AAD
   L->>S: C6 put the sealed TK-7 once, TTL equal to the custody expiry
@@ -282,7 +282,7 @@ sequenceDiagram
   opt ENTRA_IDENTITY_MODEL = agent-id
     X->>E: blueprint exchange with TK-2, giving TK-3 (T1)
   end
-  X->>E: C9 refresh_token grant as the agent identity or app, client_assertion TK-2 or TK-3, refresh_token TK-7, scope {resource}/.default
+  X->>E: C9 refresh_token grant as the agent identity or app, client_assertion TK-2 or TK-3, refresh_token TK-7, scope {resource}/{permission} per the capability's admitted permissions
   alt Entra issues
     E-->>X: TK-8 delegated access token (a refresh credential in the answer is never read)
     X-->>N: TK-8, cached in the run's delegated access cell

@@ -98,8 +98,8 @@ const errorOf = <T, E>(r: Result<T, E>): unknown => (r.ok ? undefined : r.error)
 const CATALOG: CapabilityCatalog = unwrap(
   parseCapabilityCatalog({
     [MAIL_SEND]: { authority: "app", resource: "graph" },
-    [SITES_READ]: { authority: "delegated", resource: "graph" },
-    [DYNAMICS_READ]: { authority: "delegated", resource: "dynamics" },
+    [SITES_READ]: { authority: "delegated", resource: "graph", permissions: ["User.Read"] },
+    [DYNAMICS_READ]: { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] },
   }),
   "test catalog",
 );
@@ -477,15 +477,16 @@ describe("composeRunAuthorityWiring: delegated custody", () => {
 
   test("FR-042: DYNAMICS_ORG_HOST reaches the establishment and the mint: a delegated dynamics:read run exchanges and redeems for the org host; unset, establishment refuses with zero egress", async () => {
     const scopes = JSON.stringify({ [AGENT]: [MAIL_SEND, SITES_READ, DYNAMICS_READ], [IDLE]: [] });
-    const orgAudience = `https://${DYNAMICS_HOST}/.default`;
+    // The org host's audience, for exactly the capability's permission (ADR-0106).
+    const orgScope = `https://${DYNAMICS_HOST}/user_impersonation`;
 
     const hosted = worldOf(envOf("agent-id", { AGENT_CLIENT_SCOPES: scopes, DYNAMICS_ORG_HOST: DYNAMICS_HOST }));
     const minted = await mintInBracket(hosted, await admit(hosted, "dynamics", USER, BLUEPRINT), "query", [DYNAMICS_READ]);
     expect(minted.ok).toBe(true);
     const onBehalfOf = hosted.recorded.entra.find((r) => r.form.requested_token_use === "on_behalf_of");
     const redeem = hosted.recorded.entra.find((r) => r.form.grant_type === "refresh_token");
-    expect(onBehalfOf?.form.scope?.split(" ")).toContain(orgAudience);
-    expect(redeem?.form.scope).toBe(orgAudience);
+    expect(onBehalfOf?.form.scope?.split(" ")).toEqual([orgScope, "offline_access"]);
+    expect(redeem?.form.scope).toBe(orgScope);
 
     const unhosted = worldOf(envOf("agent-id", { AGENT_CLIENT_SCOPES: scopes }));
     const admitted = await admit(unhosted, "dynamics", USER, BLUEPRINT);

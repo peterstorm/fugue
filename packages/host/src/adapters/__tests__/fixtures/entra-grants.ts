@@ -11,7 +11,7 @@ import { redactSecret } from "../../../domain/redacted-secret.js";
 import type { EntraClientId, EntraTenantId, VerifiedDelegationGrant } from "../../../domain/run-authority-contract.js";
 import { requestClientCredentials, requestOnBehalfOf, requestRefresh, type EntraClient, type EntraTokenEndpoint } from "../../entra-token-endpoint.js";
 import { grantCarrying } from "./delegation-deployment.js";
-import { GRAPH, REALM_ASSERTION } from "./token-request.js";
+import { DELEGATED_GRAPH, GRAPH, REALM_ASSERTION } from "./token-request.js";
 
 // The configuration parser that mints these brands is not the endpoint's; the
 // casts stand in for its already-validated output.
@@ -31,8 +31,8 @@ export const USER: VerifiedDelegationGrant = grantCarrying(USER_TOKEN);
 export const GRANTS = {
   client_credentials: (endpoint: EntraTokenEndpoint, signal: AbortSignal) =>
     requestClientCredentials(endpoint, { kind: "resource", client: APP_CLIENT, resource: GRAPH }, signal),
-  "on-behalf-of": (endpoint: EntraTokenEndpoint, signal: AbortSignal) => requestOnBehalfOf(endpoint, APP_CLIENT, USER, GRAPH, signal),
-  refresh: (endpoint: EntraTokenEndpoint, signal: AbortSignal) => requestRefresh(endpoint, APP_CLIENT, redactSecret(REFRESH_TOKEN), GRAPH, signal),
+  "on-behalf-of": (endpoint: EntraTokenEndpoint, signal: AbortSignal) => requestOnBehalfOf(endpoint, APP_CLIENT, USER, DELEGATED_GRAPH, signal),
+  refresh: (endpoint: EntraTokenEndpoint, signal: AbortSignal) => requestRefresh(endpoint, APP_CLIENT, redactSecret(REFRESH_TOKEN), DELEGATED_GRAPH, signal),
 } as const;
 
 export type GrantName = keyof typeof GRANTS;

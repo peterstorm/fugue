@@ -173,7 +173,7 @@ type CatalogEntry = CapabilityDefinitionInput;
 type RawCatalog = Readonly<Record<string, CatalogEntry>>;
 
 const APP_GRAPH: CatalogEntry = { authority: "app", resource: "graph" };
-const DELEGATED_GRAPH: CatalogEntry = { authority: "delegated", resource: "graph" };
+const DELEGATED_GRAPH: CatalogEntry = { authority: "delegated", resource: "graph", permissions: ["User.Read"] };
 const APP_DYNAMICS: CatalogEntry = { authority: "app", resource: "dynamics" };
 
 /** Both Graph capabilities under `app`. */

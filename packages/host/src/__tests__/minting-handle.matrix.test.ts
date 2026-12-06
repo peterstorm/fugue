@@ -101,7 +101,10 @@ import { readyHostState, requestRun, runRouteApp } from "./fixtures/run-route.js
 
 const parsedCatalog = (accountsMode: "app" | "delegated"): CapabilityCatalog => {
   const catalog = parseCapabilityCatalog({
-    "dynamics:accounts.read": { authority: accountsMode, resource: "dynamics" },
+    "dynamics:accounts.read":
+      accountsMode === "delegated"
+        ? { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] }
+        : { authority: "app", resource: "dynamics" },
     "msgraph:users.read": { authority: "app", resource: "graph" },
   });
   if (!catalog.ok) throw new Error("catalog");

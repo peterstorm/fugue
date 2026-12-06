@@ -7,8 +7,9 @@
  *   fmi_path=<agent identity>, client_assertion=<realm assertion>) yielding T1,
  *   then the grant itself as the agent identity with client_assertion=T1
  * - acquireApp's second step is client_credentials to `<resource>/.default`;
- *   establishDelegation's is on-behalf-of the user with offline_access;
- *   redeemDelegation's is the refresh
+ *   establishDelegation's is on-behalf-of the user for exactly the request's
+ *   permissions with offline_access; redeemDelegation's is the refresh for
+ *   the same permissions, neither ever `.default` (ADR-0106)
  * - a failed blueprint exchange ends the grant with its fault and no second
  *   request: the user's token and the refresh credential never leave; an
  *   abort between the steps sends no second request either
@@ -29,7 +30,7 @@ import { entraIdentityOf, TENANT } from "./fixtures/capability-authority-kit.js"
 import { grantCarrying } from "./fixtures/delegation-deployment.js";
 import { collectLogs } from "./fixtures/log-capture.js";
 import { liveSignal, scriptedTransport, type EndpointAnswer, type Posted } from "./fixtures/scripted-transport.js";
-import { GRAPH, REALM_ASSERTION, REALM_JWT } from "./fixtures/token-request.js";
+import { DELEGATED_GRAPH, DELEGATED_GRAPH_SCOPE, GRAPH, REALM_ASSERTION, REALM_JWT } from "./fixtures/token-request.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -229,10 +230,10 @@ describe("createAgentIdAuthority — a ref with no blueprint fails closed", () =
 
     expect<unknown>(await authority.acquireApp(APP_REGISTRATION_REF, REALM_ASSERTION, GRAPH, liveSignal())).toEqual(UNCONFIGURED);
     expect<unknown>(
-      await authority.establishDelegation(APP_REGISTRATION_REF, REALM_ASSERTION, USER, GRAPH, liveSignal()),
+      await authority.establishDelegation(APP_REGISTRATION_REF, REALM_ASSERTION, USER, DELEGATED_GRAPH, liveSignal()),
     ).toEqual(UNCONFIGURED);
     expect<unknown>(
-      await authority.redeemDelegation(APP_REGISTRATION_REF, REALM_ASSERTION, redactSecret(REFRESH_TOKEN), GRAPH, liveSignal()),
+      await authority.redeemDelegation(APP_REGISTRATION_REF, REALM_ASSERTION, redactSecret(REFRESH_TOKEN), DELEGATED_GRAPH, liveSignal()),
     ).toEqual(UNCONFIGURED);
     expect(calls()).toHaveLength(0);
   });
@@ -244,7 +245,7 @@ describe("createAgentIdAuthority — establishDelegation", () => {
   test("AS-011: T1 from the blueprint, then on-behalf-of the user as the agent identity with T1 and offline_access", async () => {
     const { http, calls } = scriptedTransport(T1_ANSWER, OBO_ANSWER);
 
-    const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, liveSignal());
+    const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, DELEGATED_GRAPH, liveSignal());
 
     expect(calls()).toHaveLength(2);
     expectBlueprintExchange(calls()[0]);
@@ -256,7 +257,7 @@ describe("createAgentIdAuthority — establishDelegation", () => {
       client_assertion: T1_TOKEN,
       assertion: USER_TOKEN,
       requested_token_use: "on_behalf_of",
-      scope: `${GRAPH_DEFAULT_SCOPE} offline_access`,
+      scope: `${DELEGATED_GRAPH_SCOPE} offline_access`,
     });
     if (!established.ok) throw new Error(`expected an establishment, got ${JSON.stringify(established.error)}`);
     expect(revealSecret(established.value.access.accessToken)).toBe(ACCESS_TOKEN);
@@ -267,7 +268,7 @@ describe("createAgentIdAuthority — establishDelegation", () => {
   test("a refused blueprint exchange ends establishment before the user's token leaves", async () => {
     const { http, calls } = scriptedTransport(FEDERATION_REFUSED);
 
-    const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, liveSignal());
+    const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, DELEGATED_GRAPH, liveSignal());
 
     expect(calls()).toHaveLength(1);
     expect(JSON.stringify(calls())).not.toContain(USER_TOKEN);
@@ -277,7 +278,7 @@ describe("createAgentIdAuthority — establishDelegation", () => {
   test("an abort after T1 sends no second request: the user's token never leaves, and establishment is unreachable{timeout}", async () => {
     const { http, calls, signal: aborting } = abortingAfterT1();
 
-    const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, aborting);
+    const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, DELEGATED_GRAPH, aborting);
 
     expect(calls()).toHaveLength(1);
     expectBlueprintExchange(calls()[0]);
@@ -288,7 +289,7 @@ describe("createAgentIdAuthority — establishDelegation", () => {
   test("Entra's refusal of the on-behalf-of grant is reauthorization-required{refused}", async () => {
     const { http } = scriptedTransport(T1_ANSWER, { status: 400, json: { error: "invalid_grant", error_codes: [50173] } });
 
-    const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, liveSignal());
+    const established = await authorityOver(http).establishDelegation(IDENTITY, REALM_ASSERTION, USER, DELEGATED_GRAPH, liveSignal());
 
     expect<unknown>(established).toEqual({ ok: false, error: { kind: "reauthorization-required", reason: "refused" } });
   });
@@ -304,7 +305,7 @@ describe("createAgentIdAuthority — redeemDelegation", () => {
       IDENTITY,
       REALM_ASSERTION,
       redactSecret(REFRESH_TOKEN),
-      GRAPH,
+      DELEGATED_GRAPH,
       liveSignal(),
     );
 
@@ -316,7 +317,7 @@ describe("createAgentIdAuthority — redeemDelegation", () => {
       client_assertion_type: JWT_BEARER_CLIENT_ASSERTION,
       client_assertion: T1_TOKEN,
       refresh_token: REFRESH_TOKEN,
-      scope: GRAPH_DEFAULT_SCOPE,
+      scope: DELEGATED_GRAPH_SCOPE,
     });
     if (!redeemed.ok) throw new Error(`expected a credential, got ${JSON.stringify(redeemed.error)}`);
     expect(revealSecret(redeemed.value.accessToken)).toBe(ACCESS_TOKEN);
@@ -332,7 +333,7 @@ describe("createAgentIdAuthority — redeemDelegation", () => {
       IDENTITY,
       REALM_ASSERTION,
       redactSecret(REFRESH_TOKEN),
-      GRAPH,
+      DELEGATED_GRAPH,
       liveSignal(),
     );
 
@@ -344,7 +345,7 @@ describe("createAgentIdAuthority — redeemDelegation", () => {
   test("an abort after T1 sends no second request: the refresh credential never leaves, and the redeem is unreachable{timeout}", async () => {
     const { http, calls, signal: aborting } = abortingAfterT1();
 
-    const redeemed = await authorityOver(http).redeemDelegation(IDENTITY, REALM_ASSERTION, redactSecret(REFRESH_TOKEN), GRAPH, aborting);
+    const redeemed = await authorityOver(http).redeemDelegation(IDENTITY, REALM_ASSERTION, redactSecret(REFRESH_TOKEN), DELEGATED_GRAPH, aborting);
 
     expect(calls()).toHaveLength(1);
     expectBlueprintExchange(calls()[0]);
@@ -359,7 +360,7 @@ describe("createAgentIdAuthority — redeemDelegation", () => {
       IDENTITY,
       REALM_ASSERTION,
       redactSecret(REFRESH_TOKEN),
-      GRAPH,
+      DELEGATED_GRAPH,
       liveSignal(),
     );
 

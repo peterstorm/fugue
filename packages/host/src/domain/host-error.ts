@@ -546,6 +546,9 @@ const catalogEntryFaultKindOf = memberOf<Exclude<CatalogFault["kind"], "catalog-
   "authority-unknown": "authority-unknown",
   "resource-missing": "resource-missing",
   "resource-unknown": "resource-unknown",
+  "permissions-missing": "permissions-missing",
+  "permissions-malformed": "permissions-malformed",
+  "permissions-not-delegated": "permissions-not-delegated",
 });
 
 /** A catalog fault names its capability and nothing else (never a value); not-a-record names none. */
@@ -763,6 +766,10 @@ const describeCatalogFault = (fault: CatalogFault): string =>
     .with({ kind: "authority-unknown" }, (f) => `'${f.capability}' declares an authority mode other than app or delegated`)
     .with({ kind: "resource-missing" }, (f) => `'${f.capability}' declares no resource (graph or dynamics)`)
     .with({ kind: "resource-unknown" }, (f) => `'${f.capability}' declares a resource other than graph or dynamics`)
+    .with({ kind: "permissions-missing" }, (f) => `'${f.capability}' is delegated and names no permissions (the delegated permissions its credential is requested with)`)
+    .with({ kind: "permissions-malformed" }, (f) =>
+      `'${f.capability}' names permissions that are not a list of Entra delegated permission names (no whitespace, no leading '.', no OpenID Connect scope)`)
+    .with({ kind: "permissions-not-delegated" }, (f) => `'${f.capability}' is an app capability and names permissions (an app credential is always .default)`)
     .exhaustive();
 
 /**

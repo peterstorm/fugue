@@ -290,6 +290,9 @@ describe("capability-catalog-invalid (AS-009 boot refusal)", () => {
       ["authority-unknown", formatHostError(catalogInvalid({ "msgraph:a": { authority: "user", resource: "graph" } }))],
       ["resource-missing", formatHostError(catalogInvalid({ "msgraph:a": { authority: "app" } }))],
       ["resource-unknown", formatHostError(catalogInvalid({ "msgraph:a": { authority: "app", resource: "files" } }))],
+      ["permissions-missing", formatHostError(catalogInvalid({ "msgraph:a": { authority: "delegated", resource: "graph" } }))],
+      ["permissions-malformed", formatHostError(catalogInvalid({ "msgraph:a": { authority: "delegated", resource: "graph", permissions: [".default"] } }))],
+      ["permissions-not-delegated", formatHostError(catalogInvalid({ "msgraph:a": { authority: "app", resource: "graph", permissions: ["Mail.Send"] } }))],
     ]);
     expect(new Set(lines.values()).size).toBe(lines.size);
     expect(lines.get("catalog-not-a-record")).toContain("not a record");
@@ -298,6 +301,11 @@ describe("capability-catalog-invalid (AS-009 boot refusal)", () => {
     expect(lines.get("authority-unknown")).toContain("app or delegated");
     expect(lines.get("resource-missing")).toContain("no resource");
     expect(lines.get("resource-unknown")).toContain("graph or dynamics");
+    expect(lines.get("permissions-missing")).toContain("names no permissions");
+    expect(lines.get("permissions-malformed")).toContain("'msgraph:a'");
+    expect(lines.get("permissions-not-delegated")).toContain("app capability");
+    // A malformed permission is never echoed back: the line names the capability, not the value.
+    expect(lines.get("permissions-malformed")).not.toContain(".default'");
   });
 
   test("is disclosed as a server fault: the generic message to the caller, the named faults to the log", () => {

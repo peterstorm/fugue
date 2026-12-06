@@ -11,7 +11,8 @@
  *   2. the grant itself as the agent identity, authenticating with T1:
  *      client_credentials to `<resource>/.default` (acquireApp), on-behalf-of
  *      the user with offline_access (establishDelegation) or the refresh
- *      (redeemDelegation).
+ *      (redeemDelegation), each delegated grant for exactly its request's
+ *      permissions (ADR-0106).
  *
  * A failed blueprint exchange ends the grant with its fault, so neither the
  * user's token nor the refresh credential leaves unless T1 was issued. T1 is
@@ -75,9 +76,9 @@ export const createAgentIdAuthority = ({ endpoint }: AgentIdAuthorityDeps): Entr
       asAgentIdentity(identity, assertion, signal, (client) =>
         requestClientCredentials(endpoint, { kind: "resource", client, resource }, signal),
       ),
-    establishDelegation: (identity, assertion, user, resource, signal) =>
-      asAgentIdentity(identity, assertion, signal, (client) => requestOnBehalfOf(endpoint, client, user, resource, signal)),
-    redeemDelegation: (identity, assertion, refresh, resource, signal) =>
-      asAgentIdentity(identity, assertion, signal, (client) => requestRefresh(endpoint, client, refresh, resource, signal)),
+    establishDelegation: (identity, assertion, user, request, signal) =>
+      asAgentIdentity(identity, assertion, signal, (client) => requestOnBehalfOf(endpoint, client, user, request, signal)),
+    redeemDelegation: (identity, assertion, refresh, request, signal) =>
+      asAgentIdentity(identity, assertion, signal, (client) => requestRefresh(endpoint, client, refresh, request, signal)),
   };
 };

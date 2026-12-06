@@ -56,9 +56,12 @@ export const FILES_DIRECTORY = {
   }),
 } as const;
 
-/** The data catalog: msgraph:files.read delegated, msgraph:mail.send app-only. */
+/** The permissions msgraph:files.read requests on the user's behalf (ADR-0106), as the manifest publishes them. */
+export const FILES_READ_PERMISSIONS = ["Files.Read"] as const;
+
+/** The data catalog: msgraph:files.read delegated (FILES_READ_PERMISSIONS), msgraph:mail.send app-only. */
 export const FILES_CATALOG = {
-  [FILES_READ]: { authority: "delegated", resource: "graph" },
+  [FILES_READ]: { authority: "delegated", resource: "graph", permissions: FILES_READ_PERMISSIONS },
   [MAIL_SEND]: { authority: "app", resource: "graph" },
 } as const;
 

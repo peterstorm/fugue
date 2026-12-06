@@ -41,7 +41,7 @@ describe("CT-1 run-start validation budget", () => {
         seams: await loadRunPathSeams(),
         signers,
         dags: { hitlDelegated: hitlDelegatedDag },
-        catalog: { [CALENDAR_READ]: { authority: "delegated", resource: "graph" } },
+        catalog: { [CALENDAR_READ]: { authority: "delegated", resource: "graph", permissions: ["User.Read"] } },
         deployment: identityDeploymentOf({ mappedDags: [hitlDelegatedDag.id] }),
         variant: { kind: "lean" },
       });

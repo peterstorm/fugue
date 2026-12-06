@@ -24,8 +24,9 @@
  *   over the acquired token; no raw client/token is reachable.
  * @satisfies FR-405 — the operation-method/URL narrowing half: the handle
  *   targets the specific Graph resource/operation and only the named operation is
- *   reachable. (The other half — requesting the resource's `.default` scope at
- *   the Entra token endpoint — lives in entra-token-endpoint.ts.)
+ *   reachable. (The other half — requesting the credential at the Entra token
+ *   endpoint, `.default` for an app credential and exactly the capability's
+ *   permissions for a delegated one, ADR-0106 — lives in entra-token-endpoint.ts.)
  * @satisfies SC-007 — 0 raw-client and 0 token/key fields reachable from a handle.
  */
 

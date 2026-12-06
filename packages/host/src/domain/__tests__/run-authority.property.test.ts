@@ -27,7 +27,7 @@ import * as fc from "fast-check";
 import { dagId, nodeId, runId, type DagDef, type Result } from "@fuguejs/framework";
 import { markTeam } from "../auth.js";
 import { brokeringOf, planAuthorityLegs } from "../authority-legs.js";
-import { admittedCapabilityOf, brokeredNamespacesOf, classifyCapabilities, parseCapabilityCatalog } from "../capability-catalog.js";
+import { admittedCapabilityOf, brokeredNamespacesOf, classifyCapabilities, parseCapabilityCatalog, parseDelegatedPermissions } from "../capability-catalog.js";
 import { openDelegationWindow, parseCustodySeconds, reauthorizationOpen } from "../delegated-custody.js";
 import { durationOfSeconds, epochMsOf } from "../duration.js";
 import { parseEntraClientId, parseEntraObjectId, parseEntraTenantId } from "../entra-guid.js";
@@ -186,13 +186,28 @@ const BROKERED_POOL = [
 const PASS_POOL = ["http", "llm", "mycorp:widget"] as const;
 const ALL_NAMES: readonly string[] = [...BROKERED_POOL, ...PASS_POOL];
 
-type RawEntry = { readonly authority: AuthorityMode; readonly resource: CapabilityResource };
+type RawEntry =
+  | { readonly authority: "app"; readonly resource: CapabilityResource }
+  | { readonly authority: "delegated"; readonly resource: CapabilityResource; readonly permissions: readonly string[] };
 type RawCatalog = Readonly<Record<string, RawEntry>>;
 
-const entryArb: fc.Arbitrary<RawEntry> = fc.record({
-  authority: fc.constantFrom<AuthorityMode>("app", "delegated"),
-  resource: fc.constantFrom<CapabilityResource>("graph", "dynamics"),
-});
+/** Delegated permissions as an operator might list them: any order, repeats allowed (ADR-0106). */
+const PERMISSION_POOL = ["User.Read", "Mail.Send", "Sites.Read.All", "user_impersonation"] as const;
+
+const resourceArb = fc.constantFrom<CapabilityResource>("graph", "dynamics");
+
+const entryArb: fc.Arbitrary<RawEntry> = fc.oneof(
+  fc.record({ authority: fc.constant("app" as const), resource: resourceArb }),
+  fc.record({
+    authority: fc.constant("delegated" as const),
+    resource: resourceArb,
+    permissions: fc.array(fc.constantFrom(...PERMISSION_POOL), { minLength: 1, maxLength: 5 }),
+  }),
+);
+
+/** The permissions a raw delegated entry is admitted with: its names, sorted, without repeats. */
+const admittedPermissionsOf = (entry: RawEntry | undefined): readonly string[] | undefined =>
+  entry?.authority === "delegated" ? [...new Set(entry.permissions)].sort() : undefined;
 const rawCatalogArb: fc.Arbitrary<RawCatalog> = fc
   .uniqueArray(fc.tuple(fc.constantFrom(...BROKERED_POOL), entryArb), { selector: ([name]) => name })
   .map((entries) => Object.fromEntries(entries));
@@ -532,7 +547,7 @@ describe("planRunAuthority (pass 1)", () => {
     for (const model of MODELS) {
       const actual = planRunAuthority({
         ...inputOf(
-          { raw: { "msgraph:files.read": { authority: "delegated", resource: "graph" } }, requirements: requirementsFrom(["msgraph:files.read"]), brokered: true, state: "delegating", model, identity: "user", agent: "ghost", header: "absent" },
+          { raw: { "msgraph:files.read": { authority: "delegated", resource: "graph", permissions: ["User.Read"] } }, requirements: requirementsFrom(["msgraph:files.read"]), brokered: true, state: "delegating", model, identity: "user", agent: "ghost", header: "absent" },
           redactSecret("t"),
         ),
       });
@@ -715,8 +730,11 @@ describe("accessOf and unbrokeredAccessOf", () => {
 
   test("the access constructor holds its invariant: one capability under two modes is a defect, never a silently overlapping access", () => {
     const name = "msgraph:mail.send";
-    const under = (authority: AuthorityMode) =>
-      unwrap(classifyCapabilities(catalogOf({ [name]: { authority, resource: "graph" } }), requirementsFrom([name])));
+    const entries: { readonly [M in AuthorityMode]: RawEntry } = {
+      app: { authority: "app", resource: "graph" },
+      delegated: { authority: "delegated", resource: "graph", permissions: ["Mail.Send"] },
+    };
+    const under = (authority: AuthorityMode) => unwrap(classifyCapabilities(catalogOf({ [name]: entries[authority] }), requirementsFrom([name])));
     expect(() => accessOf([...under("app"), ...under("delegated")])).toThrow("invariant");
   });
 
@@ -1004,8 +1022,18 @@ describe("parseRunAuthority", () => {
         const delegated = wire["delegated"] as [string, WireRecord][];
         const [[name, entry], ...rest] = delegated as [[string, WireRecord], ...[string, WireRecord][]];
         const capability = entry["capability"] as WireRecord;
+        const permissions = entry["permissions"] as readonly string[];
+        const withPermissions = (listed: unknown): unknown => ({ ...wire, delegated: [[name, { ...entry, permissions: listed }], ...rest] });
+        const { permissions: _dropped, ...withoutPermissions } = entry;
         const cases: readonly (readonly [unknown, AuthorityCorruptReason])[] = [
           [{ ...wire, delegated: [] }, "access-shape"],
+          // ADR-0106: a delegated entry persists its permissions exactly as admission wrote them, canonical.
+          [{ ...wire, delegated: [[name, withoutPermissions], ...rest] }, "access-shape"],
+          [withPermissions([]), "access-permissions"],
+          [withPermissions([...permissions, permissions[0]]), "access-permissions"],
+          [withPermissions([...permissions].reverse().concat(permissions.length === 1 ? ["Zz.NotSorted", "Aa.First"] : [])), "access-permissions"],
+          [withPermissions([".default"]), "access-permissions"],
+          [withPermissions(["offline_access"]), "access-permissions"],
           [{ ...wire, passThrough: [...(wire["passThrough"] as string[]), name] }, "access-name-repeated"],
           [{ ...wire, delegated: [...delegated, delegated[0]] }, "access-name-repeated"],
           [{ ...wire, delegated: [[`${name}-renamed`, entry], ...rest] }, "access-key-mismatch"],
@@ -1165,7 +1193,11 @@ describe("routeRequirement", () => {
         const app = authority.access.app.get(name);
         const delegated = authority.access.kind === "delegating" ? authority.access.delegated.get(name) : undefined;
         if (app !== undefined) expect(route).toEqual({ kind: "app", capability: app.capability });
-        else if (delegated !== undefined) expect(route).toEqual({ kind: "delegated", capability: delegated.capability });
+        else if (delegated !== undefined) {
+          expect(route).toEqual({ kind: "delegated", capability: delegated.capability, permissions: delegated.permissions });
+          // The route carries the catalog entry's permissions, canonical: the raw names sorted, without repeats.
+          expect<readonly string[]>([...delegated.permissions]).toEqual(admittedPermissionsOf(raw[name]) ?? []);
+        }
         else if (name.toLowerCase().startsWith("msgraph:") || name.startsWith("dynamics:") || (namespaceOf(name) !== undefined && namespacesOf(raw).has(namespaceOf(name)!))) {
           expect(route).toEqual({ kind: "refused-not-admitted", capability: name });
         } else expect(route).toEqual({ kind: "pass-through" });
@@ -1206,6 +1238,14 @@ const driftArb: fc.Arbitrary<Drift> = fc
   });
 
 /** AD-12 read off the two raw catalogs: what changed for each admitted name, sorted by capability. */
+/** The model of a grant's drift: mode-changed; else, delegated both then and now, permissions-changed when the canonical lists differ (ADR-0106). */
+const grantChangesOf = (name: string, was: RawEntry, current: RawEntry): AuthorityChange[] => {
+  if (current.authority !== was.authority) return [{ capability: name, change: "mode-changed" }];
+  if (was.authority !== "delegated" || current.authority !== "delegated") return [];
+  const [from, to] = [unwrap(parseDelegatedPermissions(was.permissions)), unwrap(parseDelegatedPermissions(current.permissions))];
+  return admittedPermissionsOf(was)?.join(" ") === admittedPermissionsOf(current)?.join(" ") ? [] : [{ capability: name, change: "permissions-changed", from, to }];
+};
+
 const expectedChanges = (d: Drift): AuthorityChange[] =>
   uniqueSorted(d.admitted.map(({ capability }) => capability)).flatMap((name): AuthorityChange[] => {
     const was = d.thenBrokered ? d.then[name] : undefined;
@@ -1214,7 +1254,7 @@ const expectedChanges = (d: Drift): AuthorityChange[] =>
     const current = d.now[name];
     if (is !== "brokered" || current === undefined) return [{ capability: name, change: "removed" }];
     return [
-      ...(current.authority === was.authority ? [] : [{ capability: name, change: "mode-changed" as const }]),
+      ...grantChangesOf(name, was, current),
       ...(current.resource === was.resource ? [] : [{ capability: name, change: "resource-changed" as const, from: was.resource, to: current.resource }]),
     ];
   });
@@ -1292,7 +1332,7 @@ const reauthArb: fc.Arbitrary<Reauth> = fc.record({
 });
 
 const DELEGATED_RAW: RawCatalog = {
-  "msgraph:files.read": { authority: "delegated", resource: "graph" },
+  "msgraph:files.read": { authority: "delegated", resource: "graph", permissions: ["User.Read"] },
   "msgraph:mail.send": { authority: "app", resource: "graph" },
 };
 const DELEGATED_REQUIREMENTS = requirementsFrom(["msgraph:files.read", "msgraph:mail.send", "http"]);

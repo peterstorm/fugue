@@ -50,6 +50,7 @@ import type {
   Brand,
   BrokeredNamespaces,
   BrokeredRunAuthority,
+  DelegatedPermissions,
   DelegationLegKey,
   DelegationNotEstablishedReason,
   EntraClientId,
@@ -107,7 +108,9 @@ export type EntraIdentityResolver = (
 /**
  * The downstream resource a credential is narrowed to: `https://graph.microsoft.com`
  * or the configured Dataverse host. Built only by gateAdmitted from the
- * admitted capability's resource; requested at Entra as `<resource>/.default`.
+ * admitted capability's resource. An app credential is requested at Entra as
+ * `<resource>/.default`; a delegated one as `<resource>/<permission>` for each
+ * of its DelegatedRequest's permissions (ADR-0106).
  */
 export type ResourceAudience = Brand<string, "ResourceAudience">;
 
@@ -121,6 +124,15 @@ export type GatedCapability = Brand<
   { readonly capability: AdmittedCapability; readonly audience: ResourceAudience },
   "GatedCapability"
 >;
+
+/**
+ * What a delegated grant (on-behalf-of or refresh) asks Entra for: the audience
+ * gateAdmitted derived, and the exact permissions the capability was admitted
+ * with (ADR-0106), each requested as `<audience>/<permission>`, never
+ * `.default`. The permission names carry no resource, so a request cannot ask
+ * for another resource's permission.
+ */
+export type DelegatedRequest = { readonly audience: ResourceAudience; readonly permissions: DelegatedPermissions };
 
 // ── Federation ───────────────────────────────────────────────────────────────
 
@@ -379,20 +391,24 @@ export type EntraAgentAuthority = {
     resource: ResourceAudience,
     signal: AbortSignal,
   ) => Promise<Result<AcquiredCredential, AppAcquisitionFault>>;
-  /** On-behalf-of with offline_access; a 2xx without a refresh credential is unconfigured{keys: [offline_access], why: rejected} (D8 a). */
+  /**
+   * On-behalf-of for the request's permissions with offline_access; a 2xx
+   * without a refresh credential is unconfigured{keys: [offline_access], why:
+   * rejected} (D8 a).
+   */
   readonly establishDelegation: (
     identity: EntraIdentityRef,
     assertion: FederatedAssertion,
     user: VerifiedDelegationGrant,
-    resource: ResourceAudience,
+    request: DelegatedRequest,
     signal: AbortSignal,
   ) => Promise<Result<DelegationEstablished, DelegatedGrantFault>>;
-  /** Write-once custody (D1): a refresh credential in the response is dropped unread. */
+  /** A refresh for the request's permissions. Write-once custody (D1): a refresh credential in the response is dropped unread. */
   readonly redeemDelegation: (
     identity: EntraIdentityRef,
     assertion: FederatedAssertion,
     refresh: RedactedSecret,
-    resource: ResourceAudience,
+    request: DelegatedRequest,
     signal: AbortSignal,
   ) => Promise<Result<AcquiredCredential, DelegatedGrantFault>>;
 };
@@ -400,11 +416,14 @@ export type EntraAgentAuthority = {
 /**
  * One delegated access-cell miss, as the run's custody cell redeems it: the
  * capability and its audience travel as the one GatedCapability gateAdmitted
- * built, so a redeem cannot pair one capability with another's resource.
+ * built, so a redeem cannot pair one capability with another's resource, and
+ * the permissions as the run's delegated route for that capability carried
+ * them, the ones it was admitted with (ADR-0106).
  */
 export type DelegatedRedeem = {
   readonly identity: EntraIdentityRef;
   readonly gated: GatedCapability;
+  readonly permissions: DelegatedPermissions;
 };
 
 /**

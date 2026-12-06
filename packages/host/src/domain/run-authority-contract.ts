@@ -122,17 +122,43 @@ export type RedactedSecret = {
 export type AuthorityMode = "app" | "delegated";
 /** The downstream resource a brokered capability reaches. */
 export type CapabilityResource = "graph" | "dynamics";
-/** One catalog entry: its authority mode and its resource, both required (AD-2: no default). */
-export type CapabilityDefinition = { readonly authority: AuthorityMode; readonly resource: CapabilityResource };
+
+/**
+ * One delegated permission a resource exposes, as Entra names it (`Mail.Send`,
+ * `Sites.Read.All`, `user_impersonation`): no whitespace, no leading '.', never
+ * `.default` and never an OpenID Connect scope. Built only by
+ * capability-catalog.ts's parseDelegatedPermissions.
+ */
+export type DelegatedPermission = Brand<string, "DelegatedPermission">;
+/**
+ * The exact delegated permissions a delegated capability's credential is
+ * requested with, at least one, in code-unit order and without repeats, so
+ * two lists naming the same permissions are equal element by element. Built
+ * only by parseDelegatedPermissions.
+ */
+export type DelegatedPermissions = Brand<NonEmptyArray<DelegatedPermission>, "DelegatedPermissions">;
+
+/**
+ * One catalog entry: its authority mode and its resource, both required (AD-2:
+ * no default). A delegated entry also names the exact delegated permissions its
+ * credential is requested with (ADR-0106): an on-behalf-of or refresh grant
+ * asks for those, never `<resource>/.default`, so the credential carries no
+ * other permission the agent was consented for at that resource. An app entry
+ * names none: an app credential is always `.default`, the application
+ * permissions the agent was granted.
+ */
+export type CapabilityDefinition =
+  | { readonly authority: "app"; readonly resource: CapabilityResource }
+  | { readonly authority: "delegated"; readonly resource: CapabilityResource; readonly permissions: DelegatedPermissions };
 
 /**
  * A capability the parsed catalog declares, carrying that entry's definition.
  * Minted only by the catalog module, once per entry of a parsed
  * `CapabilityCatalog`, so no scope exists without an authority mode and a
- * resource. authorityOf (INV-2 owner) and resourceOf are its only readers of
- * `definition`, and are total; every other module, checkAdmittedAuthority's
- * mode-changed and resource-changed comparisons included, reads the mode and
- * the resource through them.
+ * resource, nor a delegated one without its permissions. authorityOf (INV-2
+ * owner), grantOf and resourceOf are its only readers of `definition`, and are
+ * total; every other module, checkAdmittedAuthority's comparisons included,
+ * reads the mode, the permissions and the resource through them.
  */
 export type CapabilityScope = Brand<
   { readonly name: string; readonly definition: CapabilityDefinition },
@@ -161,7 +187,20 @@ export type RequirementRef = RawCapabilityRequirement;
 
 // ── Run access (built and read only in run-authority.ts) ─────────────────────
 
-export type AccessEntry<M extends AuthorityMode> = { readonly mode: M; readonly capability: AdmittedCapability };
+/**
+ * One admitted name's entry, under its mode. A delegated entry carries the
+ * permissions its capability was admitted with, persisted with the access, so
+ * a resumed run requests exactly what it was admitted for and a catalog that
+ * changed them since is drift (permissions-changed).
+ */
+export type AccessEntry<M extends AuthorityMode> = {
+  readonly app: { readonly mode: "app"; readonly capability: AdmittedCapability };
+  readonly delegated: {
+    readonly mode: "delegated";
+    readonly capability: AdmittedCapability;
+    readonly permissions: DelegatedPermissions;
+  };
+}[M];
 
 /**
  * Pass 1's per-run mode resolution, persisted with the authority. Name-keyed,
@@ -638,11 +677,16 @@ export type RequirementRoute =
   /** Outside every brokered namespace: another provider serves it. */
   | { readonly kind: "pass-through" }
   | { readonly kind: "app"; readonly capability: AdmittedCapability }
-  | { readonly kind: "delegated"; readonly capability: AdmittedCapability }
+  /** Admitted delegated: requested with the permissions its access entry was admitted with. */
+  | { readonly kind: "delegated"; readonly capability: AdmittedCapability; readonly permissions: DelegatedPermissions }
   /** In a brokered namespace, absent from the admitted access: fail closed (NFR-010). */
   | { readonly kind: "refused-not-admitted"; readonly capability: string };
 
-/** One way a resumed run's requirement no longer classifies as it was admitted (AD-12; resource-changed: IN-22). */
+/**
+ * One way a resumed run's requirement no longer classifies as it was admitted
+ * (AD-12; resource-changed: IN-22; permissions-changed: ADR-0106, for a
+ * capability delegated both then and now).
+ */
 export type AuthorityChange =
   | { readonly capability: string; readonly change: "mode-changed" | "removed" | "newly-brokered" }
   | {
@@ -650,6 +694,12 @@ export type AuthorityChange =
       readonly change: "resource-changed";
       readonly from: CapabilityResource;
       readonly to: CapabilityResource;
+    }
+  | {
+      readonly capability: string;
+      readonly change: "permissions-changed";
+      readonly from: DelegatedPermissions;
+      readonly to: DelegatedPermissions;
     };
 
 /** Sorted by capability. */
@@ -842,7 +892,9 @@ export type RouteRequirementFn = {
  * admitted. For each admitted capability the boot catalog's scope is compared
  * with the persisted entry: its mode through authorityOf (else mode-changed)
  * and its resource through resourceOf against the AdmittedCapability's
- * resource (else resource-changed{from: admitted, to: catalog}, IN-22).
+ * resource (else resource-changed{from: admitted, to: catalog}, IN-22); a
+ * capability delegated both then and now also has its permissions compared
+ * through grantOf (else permissions-changed{from: admitted, to: catalog}).
  */
 export type CheckAdmittedAuthorityFn = (
   access: AdmittedAccess,
@@ -865,7 +917,7 @@ export type ExecutesAsOfFn = (authority: RunAuthority) => ExecutesAs | { readonl
 export type AccessOfFn = (requirements: readonly CapabilityRequirement[]) => RunAccess;
 /** Pass 1 on an unbrokered host: passThrough = every requirement name. */
 export type UnbrokeredAccessOfFn = (requirements: readonly RawCapabilityRequirement[]) => UnbrokeredAccess;
-/** The run-store boundary: a duplicate name, an empty delegated map, a key unequal to its capability, an unknown mode or resource → Err. */
+/** The run-store boundary: a duplicate name, an empty delegated map, a key unequal to its capability, an unknown mode or resource, a delegated entry without valid permissions → Err. */
 export type ParseRunAccessFn = (raw: unknown) => Result<AdmittedAccess, "access-corrupt">;
 
 /**

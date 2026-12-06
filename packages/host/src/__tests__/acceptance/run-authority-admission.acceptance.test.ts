@@ -93,7 +93,7 @@ const FILES_SHARE = "msgraph:files.share";
 /** The parsed test catalog (OOS-004): msgraph:files.write is deliberately absent, so it is unknown. */
 const TEST_CATALOG = {
   [MAIL_SEND]: { authority: "app", resource: "graph" },
-  [CALENDAR_READ]: { authority: "delegated", resource: "graph" },
+  [CALENDAR_READ]: { authority: "delegated", resource: "graph", permissions: ["User.Read"] },
 } as const;
 
 // ── DAGs ─────────────────────────────────────────────────────────────────────

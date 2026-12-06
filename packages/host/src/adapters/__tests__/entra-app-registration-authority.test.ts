@@ -7,8 +7,9 @@
  *   agent's realm assertion as its jwt-bearer client_assertion: no blueprint
  *   exchange, no fmi_path, no T1
  * - acquireApp is client_credentials to `<resource>/.default`; establishDelegation
- *   is on-behalf-of with offline_access, the user's token (issued to the agent
- *   app) riding only as the `assertion`; redeemDelegation is the refresh
+ *   is on-behalf-of for exactly the request's permissions with offline_access,
+ *   the user's token (issued to the agent app) riding only as the `assertion`;
+ *   redeemDelegation is the refresh for the same permissions (ADR-0106)
  * - the identity ref's app is the client every credential is issued to, and no
  *   body ever carries a client secret or a certificate (FR-012)
  * - every failure is the shared endpoint's classified fault, unchanged: a
@@ -17,7 +18,7 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import type { EntraAgentAuthority, EntraIdentityRef, ResourceAudience } from "../../domain/capability-authority-contract.js";
+import type { DelegatedRequest, EntraAgentAuthority, EntraIdentityRef, ResourceAudience } from "../../domain/capability-authority-contract.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
 import type { EntraClientId, EntraDirectory, EntraTenantId, TokenEndpointTransport } from "../../domain/run-authority-contract.js";
 import { createAppRegistrationAuthority } from "../entra-app-registration-authority.js";
@@ -25,7 +26,7 @@ import { entraIdentityOf } from "./fixtures/capability-authority-kit.js";
 import { grantCarrying } from "./fixtures/delegation-deployment.js";
 import { collectLogs } from "./fixtures/log-capture.js";
 import { liveSignal, scriptedTransport } from "./fixtures/scripted-transport.js";
-import { REALM_ASSERTION, REALM_JWT } from "./fixtures/token-request.js";
+import { permissionsOf, REALM_ASSERTION, REALM_JWT } from "./fixtures/token-request.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -47,6 +48,8 @@ const directory: Extract<EntraDirectory, { readonly model: "app-registration" }>
 const appRef = (identity: EntraClientId): EntraIdentityRef => entraIdentityOf(identity, { kind: "app-registration" }, TENANT);
 
 const dataverse = "https://org.crm.dynamics.com" as ResourceAudience;
+/** The delegated grants ask Dataverse for exactly user_impersonation, never `.default` (ADR-0106). */
+const delegatedDataverse: DelegatedRequest = { audience: dataverse, permissions: permissionsOf("user_impersonation") };
 const userJwt = "user-token-issued-to-agent-app-sentinel-11ef";
 const user = grantCarrying(userJwt);
 const storedRefresh = "stored-refresh-sentinel-5a5a";
@@ -71,24 +74,24 @@ const GRANTS = {
   },
   establishDelegation: {
     invoke: (authority: EntraAgentAuthority, ref: EntraIdentityRef) =>
-      authority.establishDelegation(ref, REALM_ASSERTION, user, dataverse, liveSignal()),
+      authority.establishDelegation(ref, REALM_ASSERTION, user, delegatedDataverse, liveSignal()),
     form: (app: EntraClientId) => ({
       grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
       ...clientAuthenticationAs(app),
       assertion: userJwt,
       requested_token_use: "on_behalf_of",
-      scope: "https://org.crm.dynamics.com/.default offline_access",
+      scope: "https://org.crm.dynamics.com/user_impersonation offline_access",
     }),
     answer: { access_token: "obo-access-sentinel-d4", expires_in: 3000, refresh_token: "obo-refresh-sentinel-e5" },
   },
   redeemDelegation: {
     invoke: (authority: EntraAgentAuthority, ref: EntraIdentityRef) =>
-      authority.redeemDelegation(ref, REALM_ASSERTION, redactSecret(storedRefresh), dataverse, liveSignal()),
+      authority.redeemDelegation(ref, REALM_ASSERTION, redactSecret(storedRefresh), delegatedDataverse, liveSignal()),
     form: (app: EntraClientId) => ({
       grant_type: "refresh_token",
       ...clientAuthenticationAs(app),
       refresh_token: storedRefresh,
-      scope: "https://org.crm.dynamics.com/.default",
+      scope: "https://org.crm.dynamics.com/user_impersonation",
     }),
     answer: { access_token: "redeem-access-sentinel-f6", expires_in: 3000, refresh_token: "rotated-sentinel-a7" },
   },

@@ -40,6 +40,7 @@ import type {
   CapabilityResource,
   DelegatingEntraLeg,
   EpochMs,
+  NonEmptyArray,
   PendingPlan,
   RealmSubject,
   RunAuthorityPlan,
@@ -61,6 +62,17 @@ export const BARE_HOST_ENV = {
   ANTHROPIC_API_KEY: "sk-ant-test",
 };
 
+/** The one delegated permission the fixture catalogs a capability with when its spec names only a resource (ADR-0106). */
+export const PERMISSION_OF: { readonly [R in CapabilityResource]: string } = { graph: "User.Read", dynamics: "user_impersonation" };
+
+/** A delegated capability as a deployment spec names it: its resource (cataloged with PERMISSION_OF), or its resource and permissions. */
+export type DelegatedSpec = CapabilityResource | { readonly resource: CapabilityResource; readonly permissions: NonEmptyArray<string> };
+
+const catalogEntryOf = (spec: DelegatedSpec) =>
+  typeof spec === "string"
+    ? { authority: "delegated", resource: spec, permissions: [PERMISSION_OF[spec]] }
+    : { authority: "delegated", resource: spec.resource, permissions: spec.permissions };
+
 export type DelegationDeploymentSpec = {
   /** The Entra tenant every identity and user belongs to. */
   readonly tenant: string;
@@ -70,7 +82,7 @@ export type DelegationDeploymentSpec = {
   /** DELEGATED_CUSTODY_MAX_SEC: how long custody may be held. */
   readonly maxSec: number;
   /** Every capability the deployment catalogs, each delegated, by name. */
-  readonly delegated: Readonly<Record<string, CapabilityResource>>;
+  readonly delegated: Readonly<Record<string, DelegatedSpec>>;
 };
 
 export type DelegationDeployment = {
@@ -100,7 +112,7 @@ export const delegationDeploymentOf = (spec: DelegationDeploymentSpec): Delegati
   const delegation = delegationOf(legs.entra);
   if (delegation.kind !== "delegating") throw new Error(`fixture: the deployment does not delegate: ${delegation.missing.join(", ")}`);
   const catalog = unwrap(
-    parseCapabilityCatalog(Object.fromEntries(Object.entries(spec.delegated).map(([name, resource]) => [name, { authority: "delegated", resource }]))),
+    parseCapabilityCatalog(Object.fromEntries(Object.entries(spec.delegated).map(([name, entry]) => [name, catalogEntryOf(entry)]))),
     "catalog",
   );
   return { leg: delegation.leg, catalog, brokering: brokeringOf(ISSUER, legs, catalog), spec };

@@ -24,6 +24,12 @@
  *     refuses it, over any string.
  *   - uncataloguedAssignmentsOf is exactly the assigned (agent, scope) pairs the
  *     catalog lacks, in assignment order.
+ *   - Delegated permissions (ADR-0106): parseDelegatedPermissions holds exactly
+ *     the names it was given, strictly ascending; the order and repeats they were
+ *     named in change nothing; parsing its own output is the identity; any list
+ *     with a name outside the grammar is refused malformed, an empty or absent
+ *     one missing. A delegated entry without permissions is permissions-missing,
+ *     an app entry with any is permissions-not-delegated.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -33,19 +39,20 @@ import {
   authorityOf,
   brokeredNamespacesOf,
   classifyCapability,
+  grantOf,
   parseCapabilityCatalog,
+  parseDelegatedPermissions,
   parseCapabilityName,
   resourceOf,
   uncataloguedAssignmentsOf,
   type CapabilityClass,
 } from "../capability-catalog.js";
-import type { AuthorityMode, CapabilityCatalog, CapabilityResource } from "../run-authority-contract.js";
+import type { CapabilityCatalog, CapabilityResource } from "../run-authority-contract.js";
 import { parsedCatalog } from "./fixtures.js";
 import { assignedScopesOf } from "./fixtures/capabilities.js";
 
 // ── Arbitraries (valid domain values only, parsed through the production parser) ──
 
-const modeArb: fc.Arbitrary<AuthorityMode> = fc.constantFrom("app", "delegated");
 const resourceArb: fc.Arbitrary<CapabilityResource> = fc.constantFrom("graph", "dynamics");
 const namespaceArb = fc.oneof(
   fc.constantFrom(...BUILT_IN_BROKERED_NAMESPACES),
@@ -53,9 +60,26 @@ const namespaceArb = fc.oneof(
 );
 const operationArb = fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9._-]{0,10}$/);
 const capabilityNameArb = fc.tuple(namespaceArb, operationArb).map(([ns, op]) => `${ns}:${op}`);
-const definitionArb = fc.record({ authority: modeArb, resource: resourceArb });
+/** A delegated permission as Entra names one: the grammar, OpenID Connect scopes aside. */
+const permissionArb = fc
+  .stringMatching(/^[A-Za-z0-9][A-Za-z0-9._-]{0,12}$/)
+  .filter((p) => !["openid", "profile", "email", "offline_access"].includes(p.toLowerCase()));
 
-type RawCatalog = Readonly<Record<string, { readonly authority: AuthorityMode; readonly resource: CapabilityResource }>>;
+/** Permissions in their canonical form (sorted by code unit, no repeats): what serialize reads back. */
+const canonicalPermissionsArb = fc
+  .uniqueArray(permissionArb, { minLength: 1, maxLength: 4 })
+  .map((names) => [...names].sort());
+
+type RawDefinition =
+  | { readonly authority: "app"; readonly resource: CapabilityResource }
+  | { readonly authority: "delegated"; readonly resource: CapabilityResource; readonly permissions: readonly string[] };
+
+const definitionArb: fc.Arbitrary<RawDefinition> = fc.oneof(
+  fc.record({ authority: fc.constant("app" as const), resource: resourceArb }),
+  fc.record({ authority: fc.constant("delegated" as const), resource: resourceArb, permissions: canonicalPermissionsArb }),
+);
+
+type RawCatalog = Readonly<Record<string, RawDefinition>>;
 
 const rawCatalogArb: fc.Arbitrary<RawCatalog> = fc
   .uniqueArray(fc.tuple(capabilityNameArb, definitionArb), { selector: ([name]) => name, maxLength: 12 })
@@ -63,7 +87,13 @@ const rawCatalogArb: fc.Arbitrary<RawCatalog> = fc
 
 /** The data form of a parsed catalog, read only through the owner's readers. */
 const serialize = (catalog: CapabilityCatalog): RawCatalog =>
-  Object.fromEntries([...catalog].map(([name, scope]) => [name, { authority: authorityOf(scope), resource: resourceOf(scope) }]));
+  Object.fromEntries(
+    [...catalog].map(([name, scope]) => {
+      const grant = grantOf(scope);
+      const resource = resourceOf(scope);
+      return [name, grant.mode === "app" ? { authority: "app", resource } : { authority: "delegated", resource, permissions: [...grant.permissions] }];
+    }),
+  );
 
 // ── Properties ───────────────────────────────────────────────────────────────
 
@@ -110,6 +140,12 @@ describe("capability catalog properties", () => {
         for (const [, scope] of before) {
           expect(Reflect.set(scope.definition, "authority", definition.authority === "app" ? "delegated" : "app")).toBe(false);
           expect(Reflect.set(scope.definition, "resource", definition.resource === "graph" ? "dynamics" : "graph")).toBe(false);
+          expect(Reflect.set(scope.definition, "permissions", ["Everything.ReadWrite.All"])).toBe(false);
+          const granted = grantOf(scope);
+          if (granted.mode === "delegated") {
+            const { permissions } = granted;
+            expect(() => (permissions as unknown as string[]).push("Everything.ReadWrite.All")).toThrow(TypeError);
+          }
           expect(Reflect.set(scope, "definition", definition)).toBe(false);
           expect(Reflect.set(scope, "name", name)).toBe(false);
         }
@@ -313,6 +349,88 @@ describe("uncataloguedAssignmentsOf", () => {
           expect(uncataloguedAssignmentsOf(assigned, catalogOf([...POOL]))).toEqual([]);
         },
       ),
+    );
+  });
+});
+
+// ── Delegated permissions (ADR-0106) ─────────────────────────────────────────
+
+/** A list as an operator might write it: any order, repeats allowed. */
+const namedPermissionsArb = fc.array(permissionArb, { minLength: 1, maxLength: 6 });
+
+/** A name outside the grammar: whitespace, a leading `.`, `/`, empty, or an OpenID Connect scope in any case. */
+const malformedPermissionArb = fc.oneof(
+  fc.constantFrom("", " ", ".default", "Mail.Send ", " Mail.Send", "Mail Send", "https://graph.microsoft.com/Mail.Send", "a/b"),
+  fc.constantFrom("openid", "profile", "email", "offline_access").chain((oidc) =>
+    fc.constantFrom(oidc, oidc.toUpperCase(), oidc[0]!.toUpperCase() + oidc.slice(1)),
+  ),
+  permissionArb.map((p) => `.${p}`),
+);
+
+const permissionsOrThrow = (raw: unknown): readonly string[] => {
+  const parsed = parseDelegatedPermissions(raw);
+  if (!parsed.ok) throw new Error(`expected permissions, got ${parsed.error}`);
+  return parsed.value;
+};
+
+describe("delegated permissions (ADR-0106)", () => {
+  it("hold exactly the names given, strictly ascending by code unit", () => {
+    fc.assert(
+      fc.property(namedPermissionsArb, (named) => {
+        const parsed = permissionsOrThrow(named);
+        expect(new Set(parsed)).toEqual(new Set(named));
+        for (let i = 1; i < parsed.length; i++) expect(parsed[i - 1]! < parsed[i]!).toBe(true);
+      }),
+    );
+  });
+
+  it("the order and repeats the names were given in change nothing", () => {
+    const pairArb = namedPermissionsArb.chain((named) =>
+      fc.tuple(fc.constant(named), fc.shuffledSubarray([...named, ...named], { minLength: named.length * 2 })),
+    );
+    fc.assert(fc.property(pairArb, ([named, renamed]) => expect(permissionsOrThrow(renamed)).toEqual(permissionsOrThrow(named))));
+  });
+
+  it("parsing its own output is the identity, and the output is frozen", () => {
+    fc.assert(
+      fc.property(namedPermissionsArb, (named) => {
+        const once = permissionsOrThrow(named);
+        expect(permissionsOrThrow(once)).toEqual(once);
+        expect(Object.isFrozen(once)).toBe(true);
+      }),
+    );
+  });
+
+  it("any list with a name outside the grammar is refused malformed, wherever the name sits", () => {
+    fc.assert(
+      fc.property(namedPermissionsArb, malformedPermissionArb, fc.nat(), (named, bad, at) => {
+        const list = [...named];
+        list.splice(at % (list.length + 1), 0, bad);
+        expect(parseDelegatedPermissions(list)).toEqual({ ok: false, error: "permissions-malformed" });
+      }),
+    );
+  });
+
+  it("an absent or empty list is missing; anything but a list of strings is malformed", () => {
+    expect(parseDelegatedPermissions(undefined)).toEqual({ ok: false, error: "permissions-missing" });
+    expect(parseDelegatedPermissions([])).toEqual({ ok: false, error: "permissions-missing" });
+    for (const raw of ["Mail.Send", 1, null, { 0: "Mail.Send" }, [1], [null], ["Mail.Send", 2]]) {
+      expect(parseDelegatedPermissions(raw)).toEqual({ ok: false, error: "permissions-malformed" });
+    }
+  });
+
+  it("a delegated entry without permissions is refused permissions-missing; an app entry with any, permissions-not-delegated", () => {
+    fc.assert(
+      fc.property(capabilityNameArb, resourceArb, namedPermissionsArb, (name, resource, permissions) => {
+        expect(parseCapabilityCatalog({ [name]: { authority: "delegated", resource } })).toEqual({
+          ok: false,
+          error: [{ kind: "permissions-missing", capability: name }],
+        });
+        expect(parseCapabilityCatalog({ [name]: { authority: "app", resource, permissions } })).toEqual({
+          ok: false,
+          error: [{ kind: "permissions-not-delegated", capability: name }],
+        });
+      }),
     );
   });
 });

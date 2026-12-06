@@ -21,6 +21,7 @@ import {
   brokeredNamespacesOf,
   classifyCapabilities,
   classifyCapability,
+  grantOf,
   inBrokeredNamespace,
   loadCapabilityCatalog,
   parseCapabilityCatalog,
@@ -126,7 +127,7 @@ describe("CAPABILITY_CATALOG (AS-009 migration)", () => {
 describe("parseCapabilityCatalog", () => {
   it("mints one scope per key carrying that key and that entry's mode and resource", () => {
     const catalog = parsedCatalog({
-      "msgraph:calendar.read": { authority: "delegated", resource: "graph" },
+      "msgraph:calendar.read": { authority: "delegated", resource: "graph", permissions: ["User.Read"] },
       "crm:accounts.read": { authority: "app", resource: "dynamics" },
     });
     const calendar = catalog.get("msgraph:calendar.read");
@@ -144,7 +145,7 @@ describe("parseCapabilityCatalog", () => {
   });
 
   it("ignores fields beside authority and resource", () => {
-    const scope = parsedCatalog({ "msgraph:x": { authority: "delegated", resource: "graph", note: "n" } }).get("msgraph:x");
+    const scope = parsedCatalog({ "msgraph:x": { authority: "delegated", resource: "graph", permissions: ["User.Read"], note: "n" } }).get("msgraph:x");
     expect(scope && authorityOf(scope)).toBe("delegated");
   });
 
@@ -170,6 +171,29 @@ describe("parseCapabilityCatalog", () => {
     expect(faultsOf({ "msgraph:a": { authority: "app", resource: "sharepoint" } })).toEqual([
       { kind: "resource-unknown", capability: "msgraph:a" },
     ]);
+  });
+
+  it("ADR-0106: a delegated entry names its permissions; an app entry names none", () => {
+    expect(faultsOf({ "msgraph:a": { authority: "delegated", resource: "graph" } })).toEqual([{ kind: "permissions-missing", capability: "msgraph:a" }]);
+    expect(faultsOf({ "msgraph:a": { authority: "delegated", resource: "graph", permissions: [] } })).toEqual([
+      { kind: "permissions-missing", capability: "msgraph:a" },
+    ]);
+    for (const permissions of ["Mail.Send", [".default"], ["Mail Send"], ["openid"], ["OFFLINE_ACCESS"], ["Mail.Send", 7], [""]]) {
+      expect(faultsOf({ "msgraph:a": { authority: "delegated", resource: "graph", permissions } })).toEqual([
+        { kind: "permissions-malformed", capability: "msgraph:a" },
+      ]);
+    }
+    expect(faultsOf({ "msgraph:a": { authority: "app", resource: "graph", permissions: ["Mail.Send"] } })).toEqual([
+      { kind: "permissions-not-delegated", capability: "msgraph:a" },
+    ]);
+  });
+
+  it("ADR-0106: a delegated entry's permissions are held sorted and without repeats, and grantOf reads them with the mode", () => {
+    const scope = parsedCatalog({
+      "msgraph:a": { authority: "delegated", resource: "graph", permissions: ["Sites.Read.All", "Mail.Send", "Sites.Read.All"] },
+    }).get("msgraph:a")!;
+    expect<unknown>(grantOf(scope)).toEqual({ mode: "delegated", permissions: ["Mail.Send", "Sites.Read.All"] });
+    expect(grantOf(parsedCatalog({ "msgraph:b": { authority: "app", resource: "graph" } }).get("msgraph:b")!)).toEqual({ mode: "app" });
   });
 
   it("refuses a key that is not <namespace>:<operation>", () => {
@@ -231,7 +255,7 @@ describe("parseCapabilityCatalog", () => {
 
   it("accepts a null-prototype source", () => {
     const raw: Record<string, unknown> = Object.create(null);
-    raw["msgraph:a"] = { authority: "delegated", resource: "graph" };
+    raw["msgraph:a"] = { authority: "delegated", resource: "graph", permissions: ["User.Read"] };
     const scope = parsedCatalog(raw).get("msgraph:a");
     expect(scope && authorityOf(scope)).toBe("delegated");
   });
@@ -336,8 +360,8 @@ describe("uncataloguedAssignmentsOf", () => {
 // a definition changes anything) is the property in capability-catalog.property.test.ts;
 // these pin the edges it does not reach.
 describe("a parsed catalog is immutable", () => {
-  const source = (): Record<string, { authority: string; resource: string }> => ({
-    "msgraph:a": { authority: "delegated", resource: "graph" },
+  const source = (): Record<string, { authority: string; resource: string; permissions?: string[] }> => ({
+    "msgraph:a": { authority: "delegated", resource: "graph", permissions: ["User.Read"] },
     "crm:b": { authority: "app", resource: "dynamics" },
   });
 
@@ -467,7 +491,7 @@ describe("brokeredNamespacesOf / inBrokeredNamespace", () => {
 describe("classifyCapability", () => {
   const catalog = parsedCatalog({
     "msgraph:mail.send": { authority: "app", resource: "graph" },
-    "crm:read": { authority: "delegated", resource: "dynamics" },
+    "crm:read": { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] },
   });
 
   it("classifies a catalog key brokered, carrying its scope", () => {
@@ -507,7 +531,7 @@ describe("classifyCapability", () => {
 describe("classifyCapabilities", () => {
   const catalog = parsedCatalog({
     "msgraph:mail.send": { authority: "app", resource: "graph" },
-    "msgraph:calendar.read": { authority: "delegated", resource: "graph" },
+    "msgraph:calendar.read": { authority: "delegated", resource: "graph", permissions: ["User.Read"] },
   });
   const a = nodeId("a");
   const b = nodeId("b");
@@ -569,7 +593,7 @@ describe("classifyCapabilities", () => {
 
 describe("admittedCapabilityOf", () => {
   it("carries the scope's name and resource, never its mode", () => {
-    const catalog = parsedCatalog({ "crm:read": { authority: "delegated", resource: "dynamics" } });
+    const catalog = parsedCatalog({ "crm:read": { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] } });
     const admitted = admittedCapabilityOf(catalog.get("crm:read")!);
     expect(Object.entries(admitted)).toEqual([
       ["name", "crm:read"],

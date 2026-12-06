@@ -113,6 +113,6 @@ KEY=$(jq -r '.delegation.custodyKeys.keys.k1 // empty' "$TENANT_JSON")
 
 umask 077
 jq --arg agent "$AGENT" --arg c "$CLIENT_APP_ID" --arg s "$SCOPE" --arg k "$KEY" \
-  '.delegation={agent:$agent, clientApps:[$c], scope:$s, custodyKeys:{active:"k1", keys:{k1:$k}}, catalog:{"msgraph:mail.send":{authority:"app", resource:"graph"}, "msgraph:sites.read":{authority:"app", resource:"graph"}, "dynamics:read":{authority:"delegated", resource:"dynamics"}}}' \
+  '.delegation={agent:$agent, clientApps:[$c], scope:$s, custodyKeys:{active:"k1", keys:{k1:$k}}, catalog:{"msgraph:mail.send":{authority:"app", resource:"graph"}, "msgraph:sites.read":{authority:"app", resource:"graph"}, "dynamics:read":{authority:"delegated", resource:"dynamics", permissions:["user_impersonation"]}}}' \
   "$TENANT_JSON" > "$TENANT_JSON.next" && mv "$TENANT_JSON.next" "$TENANT_JSON"
 echo "delegation recorded in $TENANT_JSON"

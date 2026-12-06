@@ -127,6 +127,7 @@ import {
   ENTRA_TENANT,
   GRAPH_CATALOG,
   GRAPH_DEFAULT_SCOPE,
+  SITES_READ_DELEGATED_SCOPE,
   MAIL_SEND,
   NO_LLM_METER,
   SITES_READ,
@@ -176,7 +177,7 @@ type BrokeredCapability = typeof MAIL_SEND | typeof SITES_READ | typeof DYNAMICS
 /** The parsed test catalog (OOS-004), identical under both models (FR-011): the Graph pair and a Dataverse capability. */
 const TEST_CATALOG = {
   ...GRAPH_CATALOG,
-  [DYNAMICS_READ]: { authority: "delegated", resource: "dynamics" },
+  [DYNAMICS_READ]: { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] },
 } as const;
 
 /** The realm-side assignment (AGENT_CLIENT_SCOPES): the idle agent holds none. */
@@ -187,7 +188,8 @@ const AGENT_SCOPES: Readonly<Record<Agent, readonly BrokeredCapability[]>> = {
 };
 
 const DYNAMICS_HOST = "acme.crm4.dynamics.com";
-const DYNAMICS_DEFAULT_SCOPE = `https://${DYNAMICS_HOST}/.default`;
+/** The scope a delegated dynamics read is requested for: exactly its catalog permission (ADR-0106). */
+const DYNAMICS_DELEGATED_SCOPE = `https://${DYNAMICS_HOST}/user_impersonation`;
 const CLIENT_ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
 const FRONTEND_CLIENT = "leaddesk-frontend";
@@ -1039,15 +1041,15 @@ for (const model of MODELS) {
           const [site, crm] = await Promise.all([run.mint("read-site", [SITES_READ]), run.mint("read-crm", [DYNAMICS_READ])]);
           const siteCredential = await presentedCredential(w, expectHandle(site), SITES_READ);
           const crmCredential = await presentedCredential(w, expectHandle(crm), DYNAMICS_READ);
-          expect(siteCredential).toMatchObject({ kind: "obo-access-token", oid: USER.oid, scope: GRAPH_DEFAULT_SCOPE });
-          expect(crmCredential).toMatchObject({ kind: "obo-access-token", oid: USER.oid, scope: DYNAMICS_DEFAULT_SCOPE });
+          expect(siteCredential).toMatchObject({ kind: "obo-access-token", oid: USER.oid, scope: SITES_READ_DELEGATED_SCOPE });
+          expect(crmCredential).toMatchObject({ kind: "obo-access-token", oid: USER.oid, scope: DYNAMICS_DELEGATED_SCOPE });
           expect(crmCredential.url.startsWith(`https://${DYNAMICS_HOST}/`)).toBe(true);
           const stored = issuedOfKind(w, "refresh-token");
           expect(stored).toHaveLength(1);
           const redeems = refreshRequests(w);
           expect(redeems).toHaveLength(2);
           for (const r of redeems) expect(r.form.refresh_token).toBe(stored[0]?.value);
-          expect(redeems.map((r) => r.form.scope).sort()).toEqual([DYNAMICS_DEFAULT_SCOPE, GRAPH_DEFAULT_SCOPE].sort());
+          expect(redeems.map((r) => r.form.scope).sort()).toEqual([DYNAMICS_DELEGATED_SCOPE, SITES_READ_DELEGATED_SCOPE].sort());
           // Each redeem's new refresh credential was dropped unread: custody is the bytes establishment wrote.
           expect(issuedOfKind(w, "redeem-refresh-token")).toHaveLength(2);
           expect(custodyAtRest(w, run.runId)).toEqual(before);
@@ -1078,11 +1080,11 @@ for (const model of MODELS) {
           expect(stored).toHaveLength(1);
           const redeems = refreshRequests(w).slice(redeemsBefore);
           expect(redeems).toHaveLength(1);
-          expect(redeems[0]?.form).toMatchObject({ refresh_token: stored[0]?.value, client_id: AGENT_ENTRA_ID, scope: GRAPH_DEFAULT_SCOPE });
+          expect(redeems[0]?.form).toMatchObject({ refresh_token: stored[0]?.value, client_id: AGENT_ENTRA_ID, scope: SITES_READ_DELEGATED_SCOPE });
           expect(issuedOfKind(w, "redeem-refresh-token")).toHaveLength(1);
           // One credential, served to every concurrent acquisition.
           expect(new Set(presented.map((p) => p.value)).size).toBe(1);
-          expect(presented[0]).toMatchObject({ kind: "obo-access-token", grant: "refresh", client: AGENT_ENTRA_ID, oid: USER.oid, scope: GRAPH_DEFAULT_SCOPE });
+          expect(presented[0]).toMatchObject({ kind: "obo-access-token", grant: "refresh", client: AGENT_ENTRA_ID, oid: USER.oid, scope: SITES_READ_DELEGATED_SCOPE });
           expect(onBehalfOfExchanges(w)).toHaveLength(1);
           expect(custodyAtRest(w, run.runId)).toEqual(before);
         });

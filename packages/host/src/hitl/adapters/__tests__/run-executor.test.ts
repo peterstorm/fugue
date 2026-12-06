@@ -62,7 +62,9 @@ import type {
 } from "../../../domain/run-authority-contract.js";
 import type { AgentClientId } from "../../../domain/auth.js";
 import { classifyCapabilities, parseCapabilityCatalog } from "../../../domain/capability-catalog.js";
-import { epochMsOf } from "../../../domain/duration.js";
+import { durationOfSeconds, epochMsOf } from "../../../domain/duration.js";
+import { openDelegationWindow, parseCustodySeconds } from "../../../domain/delegated-custody.js";
+import { delegatedAccessOf } from "../../__tests__/fixtures/delegated-access.js";
 import { boundAuthorityOf } from "../../../domain/bound-authority.js";
 import { accessOf, originOf, unbrokeredAccessOf } from "../../../domain/run-authority.js";
 import { createRunAuthorityLifecycle } from "../../../adapters/run-authority-lifecycle.js";
@@ -202,6 +204,25 @@ const agentAuthority = (requires: readonly string[], catalog: CapabilityCatalog 
   const access = accessOf(classified.value);
   if (access.kind !== "app") throw new Error("an app access expected");
   return { kind: "agent", agentClientId: EXEC_AGENT, access };
+};
+
+/**
+ * The executor agent's delegated authority for users.read, admitted with
+ * User.Read (delegatedAccessOf), its delegation window open from the epoch.
+ */
+const DELEGATED_USERS_READ: RunAuthority = {
+  kind: "user-delegated",
+  agentClientId: EXEC_AGENT,
+  initiator: {
+    realmSub: "user-123" as RealmSubject,
+    entra: { oid: "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f" as EntraObjectId, tid: "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9" as EntraTenantId },
+  },
+  access: delegatedAccessOf(USERS_READ, nodeId("only")),
+  delegation: (() => {
+    const cap = parseCustodySeconds(3_600, 3_600);
+    if (!cap.ok) throw new Error("test custody cap");
+    return openDelegationWindow(epochMsOf(0), durationOfSeconds(3_600), cap.value);
+  })(),
 };
 
 /**
@@ -718,14 +739,17 @@ describe("createRunExecutor — a slice mints as its recorded authority, never f
     readonly agentClientMap: Record<string, string>;
     readonly agent: string;
     readonly changes: readonly AuthorityChangedCapability[];
+    /** The operator's log line for each change: what moved, from what to what (never a credential). */
+    readonly logged: readonly string[];
   }[] = [
     {
       name: "an app capability the boot catalog now classifies delegated (mode-changed)",
       recorded: agentAuthority([USERS_READ]),
-      now: brokeredOver(catalogOf({ [USERS_READ]: { authority: "delegated", resource: "graph" } })),
+      now: brokeredOver(catalogOf({ [USERS_READ]: { authority: "delegated", resource: "graph", permissions: ["User.Read"] } })),
       agentClientMap: {},
       agent: EXEC_AGENT,
       changes: [{ capability: USERS_READ, change: "mode-changed" }],
+      logged: [`${USERS_READ} (mode-changed)`],
     },
     {
       name: "an admitted capability the boot catalog no longer lists (removed)",
@@ -734,6 +758,7 @@ describe("createRunExecutor — a slice mints as its recorded authority, never f
       agentClientMap: {},
       agent: EXEC_AGENT,
       changes: [{ capability: USERS_READ, change: "removed" }],
+      logged: [`${USERS_READ} (removed)`],
     },
     {
       // IN-22: the domain's change carries the admitted and current resource;
@@ -745,6 +770,19 @@ describe("createRunExecutor — a slice mints as its recorded authority, never f
       agentClientMap: {},
       agent: EXEC_AGENT,
       changes: [{ capability: USERS_READ, change: "resource-changed" }],
+      logged: [`${USERS_READ} (resource-changed: graph -> dynamics)`],
+    },
+    {
+      // ADR-0106: a delegated capability's permissions changed since admission.
+      // The failure names only the capability and the change; the log line
+      // names the admitted and current permissions, which carry no credential.
+      name: "a delegated capability whose permissions the boot catalog changed (permissions-changed), its failure naming no permission",
+      recorded: DELEGATED_USERS_READ,
+      now: brokeredOver(catalogOf({ [USERS_READ]: { authority: "delegated", resource: "graph", permissions: ["User.Read.All", "User.Read"] } })),
+      agentClientMap: {},
+      agent: EXEC_AGENT,
+      changes: [{ capability: USERS_READ, change: "permissions-changed" }],
+      logged: [`${USERS_READ} (permissions-changed: User.Read -> User.Read User.Read.All)`],
     },
     {
       name: "an unbrokered record resumed on a host that now brokers its capability (newly-brokered), named by the DAG's mapped agent",
@@ -753,6 +791,7 @@ describe("createRunExecutor — a slice mints as its recorded authority, never f
       agentClientMap: { "exec-dag": "fugue-agent-mapped" },
       agent: "fugue-agent-mapped",
       changes: [{ capability: USERS_READ, change: "newly-brokered" }],
+      logged: [`${USERS_READ} (newly-brokered)`],
     },
     {
       name: "the same newly-brokered drift for an unmapped DAG, naming the explicit unmapped marker, never a blank agent",
@@ -761,6 +800,7 @@ describe("createRunExecutor — a slice mints as its recorded authority, never f
       agentClientMap: {},
       agent: UNMAPPED_AGENT_CLIENT,
       changes: [{ capability: USERS_READ, change: "newly-brokered" }],
+      logged: [`${USERS_READ} (newly-brokered)`],
     },
   ];
   for (const drift of drifts) {
@@ -789,7 +829,7 @@ describe("createRunExecutor — a slice mints as its recorded authority, never f
       expect(job.persistedCheckpoint()).toBe(before);
       expect(errors).toEqual([{
         msg: "hitl: run authority changed since admission — failing the run before any node",
-        data: { runId: "run-1", dagId: "exec-dag", changes: drift.changes.map(({ capability, change }) => `${capability} (${change})`) },
+        data: { runId: "run-1", dagId: "exec-dag", changes: drift.logged },
       }]);
     });
   }

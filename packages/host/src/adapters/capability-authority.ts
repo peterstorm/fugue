@@ -29,7 +29,9 @@
  *   5. The path's access cell: `app` is the federated grant (federated-grant.ts),
  *      the agent's realm assertion for exactly the capability, then acquireApp
  *      under the agent's own identity;
- *      `delegated` asks the run's custody cell (it holds every custody decision).
+ *      `delegated` asks the run's custody cell (it holds every custody decision)
+ *      for the permissions the route carries, the ones the run was admitted
+ *      with (ADR-0106).
  *      One acquisition per key in flight, no internal retry (NFR-021), a failure
  *      never cached.
  *   6. A fault becomes the node's error through frameworkErrorOf, applied only
@@ -91,6 +93,7 @@ import type {
   AuthorityMode,
   BoundAuthority,
   BrokeredRunAuthority,
+  DelegatedPermissions,
   EntraObjectId,
   RequirementRoute,
   UserDelegatedAuthority,
@@ -254,19 +257,26 @@ const appPath = (deps: CapabilityAuthorityDeps, cell: AccessCell): AcquisitionPa
     ),
 });
 
-/** The delegated path: the run's custody cell redeems for the initiator; never an app fallback (FR-010). */
+/**
+ * The delegated path of one admitted capability: the run's custody cell
+ * redeems for the initiator, for exactly the permissions the capability was
+ * admitted with; never an app fallback (FR-010). The run's routes share the
+ * cell and the custody cell; only the permissions are the route's own. The
+ * cache key needs no permissions: a run admits each capability with one list.
+ */
 const delegatedPath = (
   deps: CapabilityAuthorityDeps,
   cell: AccessCell,
   custody: RunCustodyCell,
   oid: EntraObjectId,
+  permissions: DelegatedPermissions,
 ): AcquisitionPath<"delegated"> => ({
   mode: "delegated",
   acquire: (fields) =>
     cell.obtain(
       cacheKeyOf({ mode: "delegated", identity: fields.entraIdentity, oid, capability: fields.capability }),
       guarded(deps, "delegated", fields, async () => {
-        const credential = await custody.redeem({ identity: fields.entraIdentity, gated: fields.capability }, NEVER_ABORTED);
+        const credential = await custody.redeem({ identity: fields.entraIdentity, gated: fields.capability, permissions }, NEVER_ABORTED);
         return credential.ok ? ok(freshOf(credential.value, "delegated")) : credential;
       }),
     ),
@@ -320,10 +330,13 @@ const appRouting = (boot: Boot, access: AppAccess): Routing => (name) =>
 /** The run's one custody cell and its delegated access cell are created here, once per forRun. */
 const delegatingRouting = (boot: Boot, bound: BoundAuthority<UserDelegatedAuthority>): Routing => {
   const { initiator, access } = bound.authority;
-  const delegated = delegatedPath(boot.deps, accessCell(boot.deps, "delegated"), boot.deps.custodyCellOf(bound), initiator.entra.oid);
+  const cell = accessCell(boot.deps, "delegated");
+  const custody = boot.deps.custodyCellOf(bound);
   return (name) =>
     routedOf<AdmittedRoute>(routeRequirement(access, boot.deps.brokered, name), (route) =>
-      route.kind === "app" ? admittedOf(route, boot.app) : admittedOf(route, delegated),
+      route.kind === "app"
+        ? admittedOf(route, boot.app)
+        : admittedOf(route, delegatedPath(boot.deps, cell, custody, initiator.entra.oid, route.permissions)),
     );
 };
 

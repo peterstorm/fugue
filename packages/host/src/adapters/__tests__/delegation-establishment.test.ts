@@ -41,6 +41,7 @@ import type { AgentClientId } from "../../domain/auth.js";
 import type {
   AppAcquisitionFault,
   DelegatedGrantFault,
+  DelegatedRequest,
   EntraAgentAuthority,
   EntraIdentityRef,
   EstablishmentFault,
@@ -85,7 +86,7 @@ import { custodyBindingFieldsOf, custodyBindingFrom } from "./fixtures/custody-b
 import { admittedRunOf, delegationDeploymentOf, pendingPlanOf, verifiedGrantOf } from "./fixtures/delegation-deployment.js";
 import { createMemoryRedis } from "./fixtures/memory-redis.js";
 import { collectLogs } from "./fixtures/log-capture.js";
-import { realmAssertionFor } from "./fixtures/token-request.js";
+import { permissionsOf, realmAssertionFor } from "./fixtures/token-request.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -108,7 +109,11 @@ const deploymentOf = (maxSec: number) =>
     agent: AGENT,
     agentApp: AGENT_ENTRA,
     maxSec,
-    delegated: { "msgraph:sites.read": "graph", "msgraph:mail.send": "graph", "dynamics:accounts.read": "dynamics" },
+    delegated: {
+      "msgraph:sites.read": { resource: "graph", permissions: ["Sites.Read.All"] },
+      "msgraph:mail.send": { resource: "graph", permissions: ["Mail.Send"] },
+      "dynamics:accounts.read": "dynamics",
+    },
   });
 
 const DEPLOYMENT = deploymentOf(RUN_TTL_SEC);
@@ -153,7 +158,7 @@ const custodyStoreOver = (now: () => number) => {
   };
 };
 
-type ExchangeCall = { readonly identity: EntraIdentityRef; readonly capability: string; readonly user: string; readonly resource: ResourceAudience };
+type ExchangeCall = { readonly identity: EntraIdentityRef; readonly capability: string; readonly user: string; readonly request: DelegatedRequest };
 
 type WorldOptions = {
   readonly maxSec?: number;
@@ -197,8 +202,8 @@ const makeWorld = (opts: WorldOptions = {}) => {
       appAcquisitions.push(args);
       return ok(credentialOf("app-token"));
     },
-    establishDelegation: async (identity, assertion, user, resource) => {
-      exchanges.push({ identity, capability: assertion.capability.name, user: revealSecret(user.token), resource });
+    establishDelegation: async (identity, assertion, user, request) => {
+      exchanges.push({ identity, capability: assertion.capability.name, user: revealSecret(user.token), request });
       nowMs += opts.exchangeMs ?? 0;
       if (opts.exchangeFault !== undefined) return err(opts.exchangeFault);
       refreshIssued += 1;
@@ -408,26 +413,35 @@ describe("establishDelegation: every failure is a typed EstablishmentFault, noth
 // ── establishDelegation: the exchange ────────────────────────────────────────
 
 describe("establishDelegation: one on-behalf-of exchange for the initiator, by the agent's identity", () => {
-  test("mint then on-behalf-of for the first delegated capability, at its audience, with the initiator's grant", async () => {
+  test("mint then on-behalf-of for the first delegated capability's permissions, at its audience, with the initiator's grant", async () => {
     const world = makeWorld();
     const admitted = admittedOf({ delegated: [SITES_READ, MAIL_SEND], token: "user-token-xyz" });
     await establishedIn(world, admitted);
     expect(world.mints).toEqual([{ agent: AGENT, capability: SITES_READ.name }]);
-    expect(world.exchanges).toEqual([{ identity: IDENTITY, capability: SITES_READ.name, user: "user-token-xyz", resource: GRAPH_AUDIENCE as ResourceAudience }]);
+    expect(world.exchanges).toEqual([
+      {
+        identity: IDENTITY,
+        capability: SITES_READ.name,
+        user: "user-token-xyz",
+        request: { audience: GRAPH_AUDIENCE as ResourceAudience, permissions: permissionsOf("Sites.Read.All") },
+      },
+    ]);
     expect(world.appAcquisitions).toHaveLength(0);
   });
 
-  test("the exchange is for the first delegated capability the gate passes", async () => {
+  test("the exchange is for the first delegated capability the gate passes, with that capability's permissions", async () => {
     const world = makeWorld({ assigned: [MAIL_SEND.name] });
     await establishedIn(world, admittedOf({ delegated: [SITES_READ, MAIL_SEND] }));
     expect(world.mints).toEqual([{ agent: AGENT, capability: MAIL_SEND.name }]);
     expect(world.exchanges.map((e) => e.capability)).toEqual([MAIL_SEND.name]);
+    expect(world.exchanges.map((e) => e.request.permissions)).toEqual([permissionsOf("Mail.Send")]);
   });
 
   test("a Dynamics capability with the org host configured exchanges at the Dataverse audience", async () => {
     const world = makeWorld({ dynamicsOrgHost: DYNAMICS_HOST });
     await establishedIn(world, admittedOf({ delegated: [DYNAMICS_READ] }));
-    expect(world.exchanges.map((e) => e.resource)).toEqual([`https://${DYNAMICS_HOST}` as ResourceAudience]);
+    expect(world.exchanges.map((e) => e.request.audience)).toEqual([`https://${DYNAMICS_HOST}` as ResourceAudience]);
+    expect(world.exchanges.map((e) => e.request.permissions)).toEqual([permissionsOf("user_impersonation")]);
   });
 });
 

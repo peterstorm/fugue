@@ -68,11 +68,13 @@ export const parsedCatalog = (raw: unknown): CapabilityCatalog => unwrap(parseCa
 
 /**
  * The scope a one-entry catalog stating `name` under `authority` against
- * `resource` mints: the parser's refusal, a name outside the catalog grammar
+ * `resource` mints, a delegated one with the one permission User.Read
+ * (ADR-0106): the parser's refusal, a name outside the catalog grammar
  * included, fails the fixture with the parser's own fault.
  */
 export const catalogScope = (name: string, authority: AuthorityMode = "app", resource: CapabilityResource = "graph"): CapabilityScope => {
-  const scope = parsedCatalog({ [name]: { authority, resource } }).get(name);
+  const entry = authority === "delegated" ? { authority, resource, permissions: ["User.Read"] } : { authority, resource };
+  const scope = parsedCatalog({ [name]: entry }).get(name);
   if (scope === undefined) throw new Error(`fixture: the one-entry catalog of '${name}' has no '${name}'`);
   return scope;
 };

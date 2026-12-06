@@ -76,7 +76,7 @@ export type MissingCapability = {
 // read by both the type and its persisted parser.
 const FEDERATION_REJECTION_REASONS = ["issuer", "subject", "audience", "unknown"] as const;
 const REAUTHORIZATION_REASONS = ["refused", "custody-expired", "custody-absent"] as const;
-const AUTHORITY_CHANGE_KINDS = ["mode-changed", "removed", "newly-brokered", "resource-changed"] as const;
+const AUTHORITY_CHANGE_KINDS = ["mode-changed", "removed", "newly-brokered", "resource-changed", "permissions-changed"] as const;
 
 /** One admitted capability whose authority the host no longer matches (AD-12). */
 export type AuthorityChangedCapability = {

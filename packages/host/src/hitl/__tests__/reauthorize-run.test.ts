@@ -85,7 +85,7 @@ const HEADER = "X-Fugue-Delegated-Authorization";
 /** Sentinels: none may appear on any record, notice, audit record or log line. */
 const SENTINEL = { first: "sentinel-first-user-token", second: "sentinel-second-user-token", refresh: "sentinel-refresh" } as const;
 
-const catalog = unwrap(parseCapabilityCatalog({ [PARKED.capability]: { authority: "delegated", resource: "graph" } }));
+const catalog = unwrap(parseCapabilityCatalog({ [PARKED.capability]: { authority: "delegated", resource: "graph", permissions: ["User.Read"] } }));
 
 const delegatingAccess = (() => {
   const access = accessOf(unwrap(classifyCapabilities(catalog, [{ nodeId: PARKED.nodeId, capability: PARKED.capability }])));
