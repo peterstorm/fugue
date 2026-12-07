@@ -45,7 +45,7 @@ KC_ADMIN_PASSWORD=… E2E_TEAM=e2e ./provision-realm.sh
 REALM_ISSUER="$TUNNEL_URL/realms/fugue-e2e" ./provision-tenant.sh
 DATAVERSE_HOST=orgXXXX.crm4.dynamics.com ./provision-dataverse.sh     # optional: a free Power Apps Developer Plan environment
 # 3. Host (Redis on 6406)
-redis-server --port 6406 --save '' --appendonly no --daemonize yes
+redis-server --bind 127.0.0.1 --protected-mode yes --port 6406 --save '' --appendonly no --daemonize yes
 REALM_ISSUER="$TUNNEL_URL/realms/fugue-e2e" ./run-host.sh &
 ```
 

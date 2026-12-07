@@ -53,8 +53,8 @@ See **[Writing LLM DAGs](packages/framework/docs/llm-dag-authoring.md)** for the
 ### Run the host locally with the example DAG
 
 ```bash
-# Start Redis (required for the host)
-redis-server --daemonize yes
+# Start Redis (required for the host), reachable from this machine only
+redis-server --bind 127.0.0.1 --protected-mode yes --daemonize yes
 
 DAGS_LOCAL_PATH=$(pwd)/apps/customer-summary \
 DAGS_REPO_URL=https://unused.git \

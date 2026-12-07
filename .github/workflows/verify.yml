@@ -24,6 +24,8 @@ jobs:
         run: bun run check:docs
       - name: Identity docs
         run: bun run check:identity-docs
+      - name: Service exposure
+        run: bun run check:service-exposure
 
   workspace-gate:
     runs-on: ubuntu-latest

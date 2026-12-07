@@ -70,7 +70,7 @@ import { runBootstrap } from "./supervisor/bootstrap/run-bootstrap.js";
 import { createRealmJwtVerifier } from "./adapters/realm-jwt-verifier.js";
 import type { RealmJwtDeps } from "./http/middleware/auth.js";
 import type { AuthenticatedUser, Team } from "./domain/auth.js";
-import { createJsonConsoleLogger } from "./entrypoint-wiring.js";
+import { createJsonConsoleLogger, warnIfRedisUnauthenticated } from "./entrypoint-wiring.js";
 
 // ── Boot-step types ──────────────────────────────────────────────────────────
 
@@ -746,6 +746,7 @@ const warnIfHmacKeyUnset = (config: SupervisorConfig, logger: LogPort): void => 
 const main = async () => {
   const logger = createJsonConsoleLogger();
   const config = parseHostConfigOrExit(logger);
+  warnIfRedisUnauthenticated(logger, config.REDIS_URL);
   const redisBundle = await connectRedisOrExit(config, logger);
   const { redis, disconnect } = redisBundle;
   const failClosed = createFailClosed(logger, disconnect);

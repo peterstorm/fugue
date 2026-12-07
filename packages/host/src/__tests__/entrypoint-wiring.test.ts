@@ -11,6 +11,7 @@ import {
   planHostLlm,
   redisOperationFailure,
   redisUrlRedactions,
+  warnIfRedisUnauthenticated,
 } from "../entrypoint-wiring.js";
 import { createFetchNode, DAG_INPUT, dagId, defineDagFromArray, gitSha, nodeId, ok, tokensOnly } from "@fuguejs/framework";
 import type { CapabilityBroker, DagId, LlmClient, ScopedCapabilityHandle } from "@fuguejs/framework";
@@ -195,6 +196,25 @@ describe("Redis entrypoint cleanup", () => {
       kind: "redis-unavailable",
       operation: "GET fugue:key (NOAUTH password [redacted] from [redacted])",
     });
+  });
+});
+
+describe("the boot's Redis credential warning (#69)", () => {
+  it("warns once, naming the host and not the URL, for a network Redis reached without a password", () => {
+    const logger = testLogger();
+    warnIfRedisUnauthenticated(logger, "redis://zqusrzq@redis.internal:6379/0");
+    const warnings = logger.logs.filter((entry) => entry.level === "warn");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.msg).toContain("redis.internal");
+    expect(warnings[0]?.msg).not.toContain("zqusrzq");
+  });
+
+  it("stays silent for a password-bearing or loopback REDIS_URL", () => {
+    const logger = testLogger();
+    warnIfRedisUnauthenticated(logger, "redis://default:secret@redis.internal:6379");
+    warnIfRedisUnauthenticated(logger, "redis://127.0.0.1:6379");
+    warnIfRedisUnauthenticated(logger, "/run/redis/redis.sock");
+    expect(logger.logs).toEqual([]);
   });
 });
 

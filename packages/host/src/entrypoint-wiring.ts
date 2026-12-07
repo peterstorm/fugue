@@ -8,6 +8,7 @@ import type { LlmClient, LlmPricingModel } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import type { HostConfig } from "./domain/config.js";
 import type { HostError } from "./domain/host-error.js";
+import { redisCredentialPosture, redisCredentialWarning } from "./domain/redis-credential-posture.js";
 import type { LogPort } from "./ports.js";
 import type { ProcessSignalPort } from "./lifecycle/signals.js";
 
@@ -58,6 +59,18 @@ export const redisUrlRedactions = (redisUrl: string): readonly string[] => {
     // Host config currently accepts non-URL Redis connection strings; redact the raw value.
   }
   return [...redactions];
+};
+
+/**
+ * The one boot warning for a `REDIS_URL` that reaches a network Redis without a
+ * password (#69; posture in `domain/redis-credential-posture.ts`). Called by the
+ * two processes that own the URL: the single-tenant host and the supervisor. A
+ * worker's URL is the supervisor's, with a scoped ACL credential bound over it
+ * when isolation is on, so the supervisor's line already covers it.
+ */
+export const warnIfRedisUnauthenticated = (logger: LogPort, redisUrl: string): void => {
+  const warning = redisCredentialWarning(redisCredentialPosture(redisUrl));
+  if (warning !== undefined) logger.warn(warning);
 };
 
 /** Build an observable Redis failure without allowing configured secrets into diagnostics. */
