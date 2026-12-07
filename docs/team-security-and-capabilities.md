@@ -742,8 +742,9 @@ feat/keycloak-entra-wiring) had:
 - **Agent-origin runs**: the agent's realm `client_credentials` token
   presented to Entra as the client assertion. That token lacked the
   `api://AzureADTokenExchange` audience, so the exchange could not succeed.
-- **User-origin runs**: a Keycloak standard token exchange of the user's realm
-  JWT, keeping `sub` = the human, then that token presented to Entra. Entra
+- **User-origin runs**: a Keycloak standard token exchange (since deleted) of
+  the user's realm JWT, keeping `sub` = the human, then that token presented to
+  Entra. Entra
   federated credentials are pinned to agent subjects, so a human-subject
   assertion could not match (issue #42). The final Entra token was app-only
   anyway: Graph authorized the shared app, not the human. A process-local

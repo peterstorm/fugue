@@ -205,5 +205,5 @@ export const ORIGIN_FIELDS_ARE_STRINGS: Exact<
   Extract<InvocationOrigin, { readonly kind: "user" }>["sub" | "agentClientId"] | Extract<InvocationOrigin, { readonly kind: "agent" }>["agentClientId"],
   string
 > = true;
-/** A scoped handle is keyed by capability names alone: no subject-token or other non-capability key. */
+/** A scoped handle is keyed by capability names alone: no bearer or other non-capability key. */
 export const HANDLE_KEYS: Exact<keyof ScopedCapabilityHandle, Capability> = true;

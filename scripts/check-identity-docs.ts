@@ -1,6 +1,10 @@
 #!/usr/bin/env bun
 // Identity doc-lint (plan AD-10, FR-042, SC-009): doc truth is checked, not
-// promised. Every doc on the issue #42 list must
+// promised. Each doc in IDENTITY_DOCS has a class (DocClass) that says which
+// rules it owes. Every doc, of every class, owes rules 2 and 3 (the claim
+// rules). A status doc, the issue #42 list, owes rules 1 to 4; the sequence
+// doc owes all five; a claims doc, a doc that describes identity in passing,
+// owes only the claim rules. The rules are:
 //
 //   1. carry a status matrix that keeps Implemented, Configured, Deployed and
 //      Live-verified apart, give every such matrix at least one data row (a
@@ -12,10 +16,11 @@
 //   2. write PENDING-LIVE-VERIFICATION only beside a link to the runbook
 //      evidence template;
 //   3. avoid every claim in BANNED (an `app` run acting "as the user", the
-//      deleted RFC 8693 user exchange, a password reset revoking the delegated
-//      credential, a rotated refresh credential in custody, a wired path
-//      called unwired), unless the sentence that makes the claim carries the
-//      entry's exemption;
+//      deleted RFC 8693 user exchange and the realm-side token exchange it
+//      ran, a deleted module's file name, a password reset revoking the
+//      delegated credential, a rotated refresh credential in custody, a wired
+//      path called unwired), unless the sentence that makes the claim carries
+//      the entry's exemption;
 //   4. state, where it describes the `app` or `delegated` path, whose
 //      identity reaches the resource (AS-031);
 //   5. and, for the sequence doc, give every hop of the agent, `app` and
@@ -34,15 +39,52 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { match } from "ts-pattern";
 
-/** The issue #42 doc set, repository-relative. */
-export const IDENTITY_DOCS: readonly string[] = [
-  "packages/host/docs/auth.md",
-  "packages/host/docs/data-handling.md",
-  "packages/host/docs/identity-chain-sequence.md",
-  "docs/team-security-and-capabilities.md",
-  "docs/runbooks/entra-fugue-agents-provisioning.md",
-  "docs/spikes/2026-06-10-spike-4-identity-chaining-e2e.md",
+/**
+ * A doc's class: which rules it owes.
+ *
+ * - `status-doc`: an issue #42 doc that readers rely on for security review.
+ *   It owes the claim rules, a status matrix with evidenced statuses, and the
+ *   AS-031 path statements.
+ * - `sequence-doc`: the identity-chain sequence doc, a status doc that also
+ *   owes the AS-032 per-hop token tables.
+ * - `claims-doc`: a doc that describes identity in passing (a README, the
+ *   deployment guide, CONTEXT.md, a superseded spike). It carries no status,
+ *   so it owes the claim rules only: no banned claim, and no
+ *   PENDING-LIVE-VERIFICATION without the evidence template beside it.
+ */
+export type DocClass = "status-doc" | "sequence-doc" | "claims-doc";
+
+/** A doc the lint reads: its repository-relative path and its class. */
+export type IdentityDoc = Readonly<{ kind: DocClass; path: string }>;
+
+/** The doc set. Each path is listed once, in the one class it owes. */
+export const IDENTITY_DOCS: readonly IdentityDoc[] = [
+  // The issue #42 list.
+  { kind: "status-doc", path: "packages/host/docs/auth.md" },
+  { kind: "status-doc", path: "packages/host/docs/data-handling.md" },
+  { kind: "sequence-doc", path: "packages/host/docs/identity-chain-sequence.md" },
+  { kind: "status-doc", path: "docs/team-security-and-capabilities.md" },
+  { kind: "status-doc", path: "docs/runbooks/entra-fugue-agents-provisioning.md" },
+  { kind: "status-doc", path: "docs/spikes/2026-06-10-spike-4-identity-chaining-e2e.md" },
+  // Docs that describe identity in passing, where the #42 review found drift
+  // the status docs' lint could not see.
+  { kind: "claims-doc", path: "README.md" },
+  { kind: "claims-doc", path: "packages/host/README.md" },
+  { kind: "claims-doc", path: "packages/host/docs/deployment.md" },
+  { kind: "claims-doc", path: "CONTEXT.md" },
+  { kind: "claims-doc", path: "docs/spikes/2026-06-10-spike-1-fic-signin-attribution.md" },
+  { kind: "claims-doc", path: "docs/spikes/2026-06-10-spike-2-subclaim-fic-matching.md" },
+  { kind: "claims-doc", path: "docs/spikes/2026-06-10-spike-3-resource-scoping-coverage.md" },
 ];
+
+/**
+ * What a banned pattern reads. `all-text` reads the block as written, inline
+ * code spans included: a deleted module or the RFC 8693 parameter is the same
+ * claim in a code span. `prose` first blanks every inline code span, so a true
+ * code reference (`createUnwiredMintPath`, `unwired-mint-path.ts`) is never the
+ * claim; such a pattern must also refuse to match inside a bare identifier.
+ */
+type Reads = "all-text" | "prose";
 
 /**
  * A claim no identity doc may make. `unlessSentenceMatches` exempts it: it is
@@ -54,7 +96,7 @@ export const IDENTITY_DOCS: readonly string[] = [
  * patterns are stateless (no g or y flag), so a pattern answers the same
  * however often it is asked.
  */
-type BannedPhrase = Readonly<{ pattern: RegExp; unlessSentenceMatches?: RegExp; reason: string }>;
+type BannedPhrase = Readonly<{ pattern: RegExp; reads: Reads; unlessSentenceMatches?: RegExp; reason: string }>;
 
 const D3_REASON =
   "D3: a password change or reset does not revoke the delegated refresh credential; only disabling the user, revoking sign-in sessions, Conditional Access, or ending the run cuts it off";
@@ -62,45 +104,69 @@ const D3_REASON =
 export const BANNED: readonly BannedPhrase[] = [
   {
     pattern: /\bas the (?:user|human|initiator)\b/i,
+    reads: "all-text",
     unlessSentenceMatches: /\bdelegated\b|\bon-behalf-of\b/i,
     reason:
       "an `app` run acts as the agent identity and records the human for attribution only; only a `delegated` path reaches a resource for the user (AS-031)",
   },
   {
     pattern: /\bexchangeV2\b/,
+    reads: "all-text",
     reason: "exchangeV2, the RFC 8693 user token exchange, was deleted end to end (ADR 0094, INV-1)",
   },
   {
     pattern: /\bsubject_token(?:_type)?\b/,
+    reads: "all-text",
     reason: "no hop presents a subject_token: the RFC 8693 user token exchange was deleted (ADR 0094, INV-1)",
   },
   {
     pattern: /urn:ietf:params:oauth:grant-type:token-exchange/,
+    reads: "all-text",
     reason: "the system performs no RFC 8693 token exchange (ADR 0094, INV-1)",
+  },
+  {
+    pattern: /\b(?:Keycloak|realm|standard) token exchange\b/i,
+    reads: "all-text",
+    unlessSentenceMatches: /\b(?:no|never|deleted|removed|history|historical|replaced|superseded)\b/i,
+    reason:
+      "the realm-side token exchange of the user's token was deleted (ADR 0094): every realm assertion is the agent's own, so name the exchange only in a sentence that says it is gone or history",
+  },
+  {
+    pattern: /(?<![\w-])(?:keycloak-broker|entra-wif|subject-token-registry|keycloak-token-endpoint-http)\.ts\b/,
+    reads: "all-text",
+    reason:
+      "this module was deleted with the user token exchange and the shared-app broker (ADR 0094); name the module that replaced it, or tell the history without the file name",
   },
   {
     pattern:
       /\bpassword[ -](?:change|reset)(?: or (?:a )?(?:change|reset))? (?:revokes|invalidates|cuts off|ends|kills|stops|is a cut-?off)\b/i,
+    reads: "all-text",
     reason: D3_REASON,
   },
   {
     pattern: /\b(?:changing|resetting) (?:the |a |their )?(?:user's )?password (?:revokes|invalidates|cuts off|ends|kills|stops)\b/i,
+    reads: "all-text",
     reason: D3_REASON,
   },
   {
     pattern: /\b(?:revoked|invalidated|cut off|ended) (?:by|on|after) (?:a |the |any |every )?(?:user's )?password[ -](?:change|reset)\b/i,
+    reads: "all-text",
     reason: D3_REASON,
   },
   {
     pattern: /\brefresh (?:credential|token)s?\b[^.]*?\brotat\w*|\brotat\w*[^.]*?\brefresh (?:credential|token)s?\b/i,
+    reads: "all-text",
     unlessSentenceMatches: /\b(?:never|not|no)\b[^.]*\brotat/i,
     reason:
       "custody holds the refresh credential written once at establishment; a redeem never writes it back and nothing rotates it (ADR 0095)",
   },
   {
-    pattern: /\bunwired\b/i,
+    // The word, never part of an identifier or file name: not after a word
+    // character or hyphen, not before one, and not before a file extension.
+    pattern: /(?<![\w-])unwired(?![\w-]|\.\w)/i,
+    reads: "prose",
     reason:
-      "SC-009: a path that is live on configuration is wired; say what configures it in the status matrix's Configured column",
+      "SC-009: a path that is live on configuration is wired; say what configures it (a status doc says so in its matrix's Configured column), and write a code name such as `createUnwiredMintPath` in a code span",
   },
 ];
 
@@ -140,7 +206,6 @@ const FILLED_RECORD_HINT =
 const SAYS_NO = /^not?\b/i;
 const SAYS_YES = /^yes\b/i;
 
-const SEQUENCE_DOC = "packages/host/docs/identity-chain-sequence.md";
 const CHAIN_HEADINGS: readonly Readonly<{ chain: Chain; heading: RegExp }>[] = [
   { chain: "agent", heading: /^##\s+Agent chain\b/i },
   { chain: "app", heading: /^##\s+`app` user-origin chain\b/ },
@@ -210,6 +275,9 @@ const blocksOf = (text: string): readonly Block[] =>
 
 /** Emphasis markers do not change what a sentence claims. */
 const plain = (text: string): string => text.replace(/\*\*/g, "");
+
+/** `text` with every inline code span blanked to spaces, so each index still points where it did. */
+const blankCodeSpans = (text: string): string => text.replace(/`[^`]*`/g, (span) => " ".repeat(span.length));
 
 /** Every match of a stateless `pattern` in `text`, left to right. */
 const matchesOf = (pattern: RegExp, text: string): readonly RegExpExecArray[] => [
@@ -304,12 +372,19 @@ const parseStatusCell = (cell: string): StatusCell => {
 // ---------------------------------------------------------------------------
 // Rules
 
+/** What a banned pattern searches in `text`, which keeps every index of `text`. */
+const readBy = (reads: Reads, text: string): string =>
+  match(reads)
+    .with("all-text", () => text)
+    .with("prose", () => blankCodeSpans(text))
+    .exhaustive();
+
 /** One problem per banned entry per block: its first claim whose sentence the entry does not exempt. */
 const bannedPhrases = (path: string, blocks: readonly Block[]): readonly Problem[] =>
   blocks.flatMap((block) => {
     const text = plain(block.text);
-    return BANNED.flatMap(({ pattern, unlessSentenceMatches, reason }): readonly Problem[] => {
-      const claim = matchesOf(pattern, text).find(
+    return BANNED.flatMap(({ pattern, reads, unlessSentenceMatches, reason }): readonly Problem[] => {
+      const claim = matchesOf(pattern, readBy(reads, text)).find(
         (found) => unlessSentenceMatches?.test(sentenceHolding(text, found)) !== true,
       );
       return claim === undefined ? [] : [{ kind: "banned-phrase", path, line: block.line, phrase: claim[0], reason }];
@@ -366,9 +441,8 @@ const sectionUnder = (blocks: readonly Block[], heading: RegExp): readonly Block
 };
 
 /** Each chain needs a hop table; a hop table needs a hop row, since a header alone documents no hop. */
-const hopTableProblems = (path: string, blocks: readonly Block[]): readonly Problem[] => {
-  if (path !== SEQUENCE_DOC) return [];
-  return CHAIN_HEADINGS.flatMap(({ chain, heading }): readonly Problem[] => {
+const hopTableProblems = (path: string, blocks: readonly Block[]): readonly Problem[] =>
+  CHAIN_HEADINGS.flatMap(({ chain, heading }): readonly Problem[] => {
     const hopTables = tablesOf(sectionUnder(blocks, heading)).filter((table) => hasColumns(table, TOKEN_FIELDS));
     if (hopTables.length === 0) return [{ kind: "missing-hop-token-table", path, chain }];
     return hopTables.flatMap((table): readonly Problem[] =>
@@ -381,26 +455,47 @@ const hopTableProblems = (path: string, blocks: readonly Block[]): readonly Prob
           ),
     );
   });
-};
 
-/** Pure: every way one identity doc (repository-relative `path`) breaks FR-042. */
-export const lintIdentityDoc = (path: string, text: string): readonly Problem[] => {
+/** The claim rules, which every doc owes whatever its class. */
+const claimProblems = (path: string, blocks: readonly Block[]): readonly Problem[] => [
+  ...bannedPhrases(path, blocks),
+  ...pendingWithoutEvidence(path, blocks),
+];
+
+/** What a status doc owes beyond the claim rules. */
+const statusProblems = (path: string, blocks: readonly Block[]): readonly Problem[] => [
+  ...statusMatrixProblems(path, tablesOf(blocks)),
+  ...missingPathStatements(path, blocks),
+];
+
+/** Pure: every way one identity doc breaks the rules its class owes. */
+export const lintIdentityDoc = ({ kind, path }: IdentityDoc, text: string): readonly Problem[] => {
   const blocks = blocksOf(text);
-  return [
-    ...bannedPhrases(path, blocks),
-    ...pendingWithoutEvidence(path, blocks),
-    ...statusMatrixProblems(path, tablesOf(blocks)),
-    ...missingPathStatements(path, blocks),
-    ...hopTableProblems(path, blocks),
-  ];
+  return match(kind)
+    .returnType<readonly Problem[]>()
+    .with("claims-doc", () => claimProblems(path, blocks))
+    .with("status-doc", () => [...claimProblems(path, blocks), ...statusProblems(path, blocks)])
+    .with("sequence-doc", () => [
+      ...claimProblems(path, blocks),
+      ...statusProblems(path, blocks),
+      ...hopTableProblems(path, blocks),
+    ])
+    .exhaustive();
 };
 
-/** Lints the whole issue #42 set; `readDoc` answers undefined for a doc that does not exist. */
+/** Lints the whole doc set; `readDoc` answers undefined for a doc that does not exist. */
 export const lintIdentityDocSet = (readDoc: (path: string) => string | undefined): readonly Problem[] =>
-  IDENTITY_DOCS.flatMap((path): readonly Problem[] => {
-    const text = readDoc(path);
-    return text === undefined ? [{ kind: "missing-doc", path }] : lintIdentityDoc(path, text);
+  IDENTITY_DOCS.flatMap((doc): readonly Problem[] => {
+    const text = readDoc(doc.path);
+    return text === undefined ? [{ kind: "missing-doc", path: doc.path }] : lintIdentityDoc(doc, text);
   });
+
+/** Whether a doc of this class owes a status matrix. */
+const owesStatusMatrix = (kind: DocClass): boolean =>
+  match(kind)
+    .with("status-doc", "sequence-doc", () => true)
+    .with("claims-doc", () => false)
+    .exhaustive();
 
 export const describeProblem = (problem: Problem): string =>
   match(problem)
@@ -467,7 +562,9 @@ export const runCli = (readDoc: (path: string) => string | undefined): CliOutcom
   return problems.length === 0
     ? {
         exitCode: 0,
-        stdout: `✓ checked ${IDENTITY_DOCS.length} identity doc(s): status matrices present, statuses evidenced, no banned claims.`,
+        stdout:
+          `✓ checked ${IDENTITY_DOCS.length} identity doc(s): no banned claims, no ${PENDING} without evidence; ` +
+          `status matrices present and statuses evidenced in the ${IDENTITY_DOCS.filter(({ kind }) => owesStatusMatrix(kind)).length} status doc(s).`,
       }
     : {
         exitCode: 1,

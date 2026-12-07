@@ -1,7 +1,8 @@
 # ADR-0103: Doc truth is checked, not promised
 
 ## Status
-Accepted (2026-12-02)
+Accepted (2026-12-02). Amended 2026-12-07: a wider doc class, checked for
+claims only (the Amendment at the end).
 
 ## Context
 
@@ -134,3 +135,34 @@ doc on each `scripts/verify.sh` run, next to the doc-link check.**
   moves.
 - Only the listed docs are checked. A new identity doc outside
   `IDENTITY_DOCS` is unchecked until someone adds it.
+
+## Amendment — a wider doc class, checked for claims only (2026-12-07)
+
+**Status:** Accepted. Widens the doc set and the banned-claim table above; the
+rules for the issue #42 docs are unchanged.
+
+The issue #42 review found drift in docs the lint did not read: the root
+`README.md`, `packages/host/README.md` and `packages/host/docs/deployment.md`
+still described the deleted Keycloak token exchange, and spikes 1 to 3 carried a
+bare `PENDING-LIVE-VERIFICATION`. Those docs describe identity in passing and
+carry no status, so a status matrix would be ceremony.
+
+- **Doc classes.** `IDENTITY_DOCS` lists each doc once with its class
+  (`DocClass`): `status-doc` (the issue #42 list; every rule above),
+  `sequence-doc` (the identity-chain sequence doc; a status doc plus the hop
+  tables) and `claims-doc` (banned claims and the pending marker only).
+  `lintIdentityDoc` takes the doc, path and class, and runs the rules its
+  class owes; it is still pure. The claims docs are `README.md`,
+  `packages/host/README.md`, `packages/host/docs/deployment.md`, `CONTEXT.md`
+  and spikes 1 to 3. Spike 4 stays a status doc, which owes the claim rules too.
+- **New banned claims.** "Keycloak/realm/standard token exchange", unless its
+  sentence is negative or historical (no, never, deleted, removed, history,
+  historical, replaced, superseded); and the file names of the deleted
+  modules (the Keycloak broker, the Entra WIF hop, the subject-token registry
+  and the Keycloak token endpoint's HTTP adapter), with no exemption: a doc
+  names what replaced them.
+- **Code is not a claim.** Each banned entry declares what it reads: the whole
+  text, or prose only. "unwired" reads prose only: inline code spans are
+  blanked first, and the pattern does not match inside an identifier or file
+  name, so `createUnwiredMintPath` and `unwired-mint-path.ts` are true code
+  references, not the claim. Every other entry still reads code spans.
