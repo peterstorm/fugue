@@ -194,25 +194,25 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
       // Kick off acme run #1 — it acquires acme's only slot and blocks in proxy.
-      const run1 = sup.value.handle(mkReq(teamToken("acme")));
+      const run1 = sup.value.handle(mkReq(acmeToken));
       // Yield so run1 reaches the blocking transport and holds the slot.
       await new Promise((r) => setTimeout(r, 10));
 
       // acme run #2 while #1 holds the slot → over its ceiling → 429.
-      const run2 = await sup.value.handle(mkReq(teamToken("acme")));
+      const run2 = await sup.value.handle(mkReq(acmeToken));
       expect(run2.status).toBe(429);
       expect(run2.headers.get("Retry-After")).toBe("5"); // default per-tenant backoff
       const body = await run2.text();
       expect(body).not.toContain("beta"); // no cross-tenant leakage (FR-040)
 
       // beta is UNAFFECTED by acme's saturation (anti-starvation, no bleed).
-      const betaRun = await sup.value.handle(mkReq(teamToken("beta")));
+      const betaRun = await sup.value.handle(mkReq(betaToken));
       expect(betaRun.status).toBe(200);
 
       // Release acme run #1 → its slot frees → a NEW acme run is admitted again.
       gate.open();
       expect((await run1).status).toBe(200);
-      const run3 = await sup.value.handle(mkReq(teamToken("acme")));
+      const run3 = await sup.value.handle(mkReq(acmeToken));
       expect(run3.status).toBe(200);
     } finally {
       gate.open();
@@ -245,7 +245,7 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
       // Each completes (releasing the slot) before the next admits → all 200,
       // proving release-on-completion actually returns the slot.
       for (let i = 0; i < 5; i += 1) {
-        const res = await sup.value.handle(mkReq(teamToken("acme")));
+        const res = await sup.value.handle(mkReq(acmeToken));
         expect(res.status).toBe(200);
       }
     } finally {

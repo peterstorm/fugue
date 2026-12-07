@@ -436,6 +436,10 @@ const readoptWorkersOrFailClosed = async (
   }
 };
 
+/** A tenant's team-token store under the host's digest posture (ADR-0113): the one construction every supervisor store goes through. */
+const configuredTokenStore = (config: SupervisorConfig, redis: RedisBundleValue["redis"], tenant: TenantId, logger: LogPort) =>
+  createRedisTokenStore(tokenStoreRedisOf(redis), tenant, tokenDigestPostureOf(config), logger);
+
 /**
  * The supervisor's team-token store is intentionally keyed under the reserved
  * platform tenant: token→team resolution is a platform-boundary concern, while
@@ -452,11 +456,10 @@ const createPlatformTokenStore = async (
   if (!platformTenant.ok) {
     return failClosed("[supervisor] unreachable: 'platform' failed tenant-id validation");
   }
-  const posture = tokenDigestPostureOf(config);
-  const store = createRedisTokenStore(tokenStoreRedisOf(redis), platformTenant.value, posture, logger);
+  const store = configuredTokenStore(config, redis, platformTenant.value, logger);
   // Every tenant's team tokens are digested here too, so an unkeyed posture
   // is a warning: Redis is shared by every tenant (ADR-0113).
-  await reportTokenStoreAtBoot(store, posture, logger, "warn");
+  await reportTokenStoreAtBoot(store, logger, "warn");
   return store;
 };
 
@@ -495,7 +498,7 @@ const runBootstrapOrFailClosed = async (
       // Supervisor routing resolves the token here (platform-keyed)…
       platformTokenStore: tokenStore,
       // …and the worker re-auths against its own per-tenant store, so seed both.
-      tenantTokenStore: (t: TenantId) => createRedisTokenStore(tokenStoreRedisOf(redis), t, tokenDigestPostureOf(config), logger),
+      tenantTokenStore: (t: TenantId) => configuredTokenStore(config, redis, t, logger),
       now: () => Date.now(),
       readFile: readBootstrapFile,
       logger,

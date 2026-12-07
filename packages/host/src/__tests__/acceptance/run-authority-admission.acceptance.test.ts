@@ -40,6 +40,8 @@ import { match } from "ts-pattern";
 import { nodeId as makeNodeId } from "@fuguejs/framework";
 import { parseEntraClientId } from "../../domain/entra-guid.js";
 import { canonicalTeam, formatToken, parseAgentClientId } from "../../domain/auth.js";
+import { createRedisTokenStore, tokenStoreRedisOf } from "../../adapters/token-store.js";
+import { UNKEYED_POSTURE } from "../../domain/token-digest.js";
 import { TENANT_HEADER_NAME, signTenantHeader } from "../../domain/tenant-header.js";
 import type { AdmittedRun, RunAuthority, RunAuthorityRefusal } from "../../domain/run-authority-contract.js";
 import { assertNoCredentialMaterial, capturedSurfaces } from "./support/credential-sentinel.js";
@@ -228,6 +230,34 @@ describe("CT-1 admitted submissions", () => {
     const res = await world.submit({ dag: "app", authorization: bearer(world.teamTokens.teamA) });
     expect(res.status).toBe(200);
     expect(onlyContext(world)).toMatchObject({ kind: "agent", agentClientId: AGENT_CLIENT });
+  });
+
+  test("ADR-0113: a team token is stored only under the keyed digest, and authenticates through it", async () => {
+    const world = await buildWorld();
+    const tokenKeys = world.storage.entries(`fugue:${TENANT_ID}:tokens:`).map((e) => e.key);
+    expect(tokenKeys).toHaveLength(2);
+    for (const key of tokenKeys) expect(key).toStartWith(`fugue:${TENANT_ID}:tokens:hmac-sha256:acceptance-1:`);
+    const res = await world.submit({ dag: "app", authorization: bearer(world.teamTokens.teamA) });
+    expect(res.status).toBe(200);
+  });
+
+  test("ADR-0113: a team token stored before the keyring authenticates, and its use moves it to the keyed digest", async () => {
+    const world = await buildWorld();
+    const tokensPrefix = `fugue:${TENANT_ID}:tokens:`;
+    // team-a's token as a host without a keyring stored it: SHA-256 only.
+    const redis = tokenStoreRedisOf(world.storage.redis);
+    unwrap(await createRedisTokenStore(redis, TENANT_ID, UNKEYED_POSTURE).revoke(TEAM_A), "revoke");
+    const legacy = formatToken(crypto.getRandomValues(new Uint8Array(32)));
+    unwrap(await createRedisTokenStore(redis, TENANT_ID, UNKEYED_POSTURE).store(TEAM_A, legacy, { team: TEAM_A, label: "legacy", createdAt: 0 }), "legacy store");
+    const legacyKeys = () => world.storage.entries(tokensPrefix).filter((e) => !e.key.startsWith(`${tokensPrefix}hmac-sha256:`));
+    expect(legacyKeys()).toHaveLength(1);
+
+    const res = await world.submit({ dag: "app", authorization: bearer(legacy) });
+
+    expect(res.status).toBe(200);
+    expect(onlyContext(world)).toMatchObject({ kind: "agent", agentClientId: AGENT_CLIENT });
+    expect(legacyKeys()).toEqual([]);
+    expect(world.storage.entries(tokensPrefix)).toHaveLength(2);
   });
 
   test("FR-018: an admin run of a DAG with no brokered capability is admitted as the DAG's agent", async () => {

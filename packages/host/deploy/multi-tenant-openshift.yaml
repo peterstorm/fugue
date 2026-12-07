@@ -142,13 +142,15 @@ spec:
                   name: fugue-mt-platform
                   key: SUPERVISOR_HMAC_KEY
             # Team-token store keyring (ADR-0113): keys every token store's digests
-            # (HMAC, per tenant). Every worker inherits it. Without it the stores keep
-            # unkeyed SHA-256 digests and every boot warns. {active, keys:{kid:base64}}.
+            # (HMAC, per tenant). Every worker inherits it. Optional, as the ADR
+            # decides: a secret without the key boots, the stores keep unkeyed
+            # SHA-256 digests and every boot warns. {active, keys:{kid:base64}}.
             - name: FUGUE_TOKEN_STORE_KEYS
               valueFrom:
                 secretKeyRef:
                   name: fugue-mt-platform
                   key: TOKEN_STORE_KEYS
+                  optional: true
             # Per-tenant Redis ACL isolation (ADR-0067). When "true", the supervisor's
             # REDIS_URL credential MUST have ACL-admin rights so it can mint a scoped
             # `~fugue:<tenant>:*` user per worker. Leave "false" for key-prefix-only

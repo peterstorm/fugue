@@ -254,11 +254,11 @@ const delegatedScope = () =>
  * fixed here once — an enum, not a loose truthy coercion, so a typo fails the
  * parse loudly instead of silently reading as `false`.
  */
-const booleanEnvFlag = (unset = false) =>
+const booleanEnvFlag = (whenUnset = false) =>
   z
     .union([z.boolean(), z.enum(["true", "false", "1", "0"])])
     .transform((v) => v === true || v === "true" || v === "1")
-    .default(unset);
+    .default(whenUnset);
 
 /**
  * The host config's fields, each parsed on its own. The cross-field rules over

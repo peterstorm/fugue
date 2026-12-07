@@ -77,7 +77,7 @@ import type { ConcurrencyState } from "../../../domain/concurrency.js";
 import { parseHostConfig } from "../../../domain/config.js";
 import type { HostConfig } from "../../../domain/config.js";
 import { createRedisTokenStore, tokenStoreRedisOf } from "../../../adapters/token-store.js";
-import { UNKEYED_POSTURE } from "../../../domain/token-digest.js";
+import { ACCEPTANCE_TOKEN_POSTURE } from "./acceptance-world.js";
 import { durationOfSeconds, epochMsOf } from "../../../domain/duration.js";
 import { custodySecondsOf } from "../../../domain/delegated-custody.js";
 import type { HitlRedisPort, LogPort, RedisPort, SharedInfra } from "../../../ports.js";
@@ -831,7 +831,7 @@ const hitlWorker = (options: HitlWorldOptions, edges: WorldEdges, run: ComposedR
     seams: { createAuthMiddleware, errorResponse },
     hostState: run.hostState,
     logger,
-    auth: { adminToken, tokenStore: createRedisTokenStore(tokenStoreRedisOf(edges.redis), TENANT_ID, UNKEYED_POSTURE, logger), logger, ...realmJwt },
+    auth: { adminToken, tokenStore: createRedisTokenStore(tokenStoreRedisOf(edges.redis), TENANT_ID, ACCEPTANCE_TOKEN_POSTURE, logger), logger, ...realmJwt },
     routes: (app) => {
       app.post("/dags/:id/run", createRunDagHandler(routeDepsOf(options, edges, run)));
       app.get("/runs/:runId", createGetRunHandler(runsDeps));

@@ -7,7 +7,7 @@
 
 import { ok } from "@fuguejs/framework";
 import { isTeamTokenShape, markTeam, TOKEN_MIN_LENGTH, TOKEN_PREFIX, type TeamTokenShaped, type TokenGrant } from "../../domain/auth.js";
-import type { DigestCensus } from "../../domain/token-digest.js";
+import { parseTokenStoreKeyring, type TokenStoreKeyring } from "../../domain/token-store-keyring.js";
 import type { TokenStorePort } from "../../ports.js";
 
 /** A team token of the real shape, readable by its label: `fug_<label>` padded with `0` to the minimum length. */
@@ -17,11 +17,11 @@ export const teamToken = (label: string): TeamTokenShaped => {
   return token;
 };
 
-/** The census of a store with no team records. */
-export const EMPTY_DIGEST_CENSUS: DigestCensus = Object.freeze({ active: 0, awaiting: 0, unreadable: 0, byLabel: Object.freeze({}) });
-
-/** A hand-written fake's census: no records, as the fakes that only resolve have none. */
-export const emptyDigestCensus: TokenStorePort["digestCensus"] = async () => ok(EMPTY_DIGEST_CENSUS);
+/** `raw` narrowed to a team token: a test's own minted token, which must already have the shape. */
+export const asTeamToken = (raw: string): TeamTokenShaped => {
+  if (!isTeamTokenShape(raw)) throw new Error("test token does not have the team-token shape");
+  return raw;
+};
 
 /**
  * A test FUGUE_TOKEN_STORE_KEYS: one kid, test-1, with a fixed 32-byte key.
@@ -32,6 +32,16 @@ export const TEST_TOKEN_STORE_KEYS = JSON.stringify({
   active: "test-1",
   keys: { "test-1": Buffer.alloc(32, 7).toString("base64") },
 });
+
+/** A token-store keyring of the given kids and key bytes, through the production parser. */
+export const testKeyring = (active: string, keys: Readonly<Record<string, Uint8Array>>): TokenStoreKeyring => {
+  const parsed = parseTokenStoreKeyring({
+    active,
+    keys: Object.fromEntries(Object.entries(keys).map(([kid, bytes]) => [kid, Buffer.from(bytes).toString("base64")])),
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  return parsed.value;
+};
 
 /**
  * A token store that resolves exactly the given tokens, each to its team and
@@ -47,7 +57,6 @@ export const resolvingTokenStore = (teamByToken: Readonly<Record<string, { reado
   store: async () => ok(undefined),
   listTeams: async () => ok([]),
   revoke: async () => ok(undefined),
-  digestCensus: emptyDigestCensus,
 });
 
 /** A store in which each tenant's team token, `teamToken(tenant.id)`, resolves to the tenant's team. */

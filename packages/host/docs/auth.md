@@ -469,7 +469,7 @@ fug_a3x8k9m2pL4vR8nT1wF6jH3cY5aD0gEabc123xyzQ_dK-abcdef
 | Admin token | `ADMIN_TOKEN` env var (host process memory) | Never persisted to Redis |
 | Raw team token (`fug_...`) | Returned once at creation | Never stored server-side |
 | Token digest | `fugue:<tenant>:tokens:<digest>` in Redis | Used for lookup on each request; see "Token-store digests" |
-| Team→hash reverse index | `fugue:<tenant>:teams:<team>` in Redis | Used for revocation and listing |
+| Team→digest reverse index | `fugue:<tenant>:teams:<team>` in Redis | Names the digest the team token is under, and every retired digest an older copy may sit under, so revocation deletes every copy; also used for listing |
 | Realm user JWT, Entra user token | Request scope only | Never stored; the Entra token is redacted in memory |
 | Run initiator, approvers | HITL run record, decision and checkpoint keys; audit log | See [`data-handling.md`](./data-handling.md) |
 | Delegated refresh credential | `fugue:<tenant>:authority:custody:<runId>` in Redis | AES-256-GCM ciphertext only; see [`data-handling.md`](./data-handling.md) |

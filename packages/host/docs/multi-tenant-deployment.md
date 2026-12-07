@@ -145,8 +145,8 @@ Enabling it on a pod that already has tokens, and rotating it, are in
 [`deployment.md`](./deployment.md#token-store-keyring): existing tokens keep
 working and move to the keyed digest on their next use. The reference manifest
 (`packages/host/deploy/multi-tenant-openshift.yaml`) reads it from
-`fugue-mt-platform` key `TOKEN_STORE_KEYS`: add that key to an existing secret
-before applying the manifest, or the pod does not start.
+`fugue-mt-platform` key `TOKEN_STORE_KEYS`, optionally: a secret created before
+this key existed still boots, unkeyed and warning, until the key is added.
 
 ---
 

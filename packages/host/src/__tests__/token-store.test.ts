@@ -18,7 +18,7 @@ import type { TokenGrant } from "../domain/auth.js";
 import { UNKEYED_POSTURE } from "../domain/token-digest.js";
 import { teamToken } from "./fixtures/team-token.js";
 import type { RedisPort, LogPort } from "../ports.js";
-import { createRedisTokenStore } from "../adapters/token-store.js";
+import { createRedisTokenStore, tokenStoreRedisOf } from "../adapters/token-store.js";
 import { tenantId } from "../domain/tenant.js";
 import type { TenantId } from "../domain/tenant.js";
 
@@ -144,7 +144,7 @@ const createFakeRedis = (opts?: {
 describe("token store — tenant key namespacing (SECURITY: AD-4 / US2 / SC-001)", () => {
   it("writes token + team keys under the bound tenant prefix", async () => {
     const { redis, store } = createFakeRedis();
-    const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+    const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
     const result = await tokenStore.store("team-a", token1, grant1);
     expect(result.ok).toBe(true);
@@ -163,8 +163,8 @@ describe("token store — tenant key namespacing (SECURITY: AD-4 / US2 / SC-001)
     // One shared Redis backing store — exactly the single-server, one-ACL-user-
     // per-tenant deployment the AD-4 scheme relies on.
     const { redis, store } = createFakeRedis();
-    const storeA = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
-    const storeB = createRedisTokenStore(redis, OTHER_TENANT, UNKEYED_POSTURE, noopLogger);
+    const storeA = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
+    const storeB = createRedisTokenStore(tokenStoreRedisOf(redis), OTHER_TENANT, UNKEYED_POSTURE, noopLogger);
 
     // Identical logical inputs (same team name, same token hash, same grant).
     const sharedGrant: TokenGrant = { ...grant1, team: "shared-team" };
@@ -187,8 +187,8 @@ describe("token store — tenant key namespacing (SECURITY: AD-4 / US2 / SC-001)
 
   it("listTeams for one tenant never returns another tenant's teams", async () => {
     const { redis } = createFakeRedis();
-    const storeA = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
-    const storeB = createRedisTokenStore(redis, OTHER_TENANT, UNKEYED_POSTURE, noopLogger);
+    const storeA = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
+    const storeB = createRedisTokenStore(tokenStoreRedisOf(redis), OTHER_TENANT, UNKEYED_POSTURE, noopLogger);
 
     await storeA.store("team-a", token1, grant1);
     await storeB.store("team-b", token2, grant2);
@@ -204,8 +204,8 @@ describe("token store — tenant key namespacing (SECURITY: AD-4 / US2 / SC-001)
 
   it("resolve for one tenant never sees another tenant's token", async () => {
     const { redis } = createFakeRedis();
-    const storeA = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
-    const storeB = createRedisTokenStore(redis, OTHER_TENANT, UNKEYED_POSTURE, noopLogger);
+    const storeA = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
+    const storeB = createRedisTokenStore(tokenStoreRedisOf(redis), OTHER_TENANT, UNKEYED_POSTURE, noopLogger);
 
     // Only tenant A stores the token; tenant B uses the same hash for lookup.
     await storeA.store("team-a", token1, grant1);
@@ -221,8 +221,8 @@ describe("token store — tenant key namespacing (SECURITY: AD-4 / US2 / SC-001)
 
   it("revoke in one tenant does not remove the other tenant's identically-named team", async () => {
     const { redis, store } = createFakeRedis();
-    const storeA = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
-    const storeB = createRedisTokenStore(redis, OTHER_TENANT, UNKEYED_POSTURE, noopLogger);
+    const storeA = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
+    const storeB = createRedisTokenStore(tokenStoreRedisOf(redis), OTHER_TENANT, UNKEYED_POSTURE, noopLogger);
 
     const sharedGrant: TokenGrant = { ...grant1, team: "shared-team" };
     await storeA.store("shared-team", token1, sharedGrant);
@@ -248,7 +248,7 @@ describe("createRedisTokenStore", () => {
   describe("store — atomic via SETNX", () => {
     it("stores team token successfully", async () => {
       const { redis } = createFakeRedis();
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       const result = await tokenStore.store("team-a", token1, grant1);
       expect(result.ok).toBe(true);
@@ -256,7 +256,7 @@ describe("createRedisTokenStore", () => {
 
     it("rejects duplicate team creation atomically", async () => {
       const { redis } = createFakeRedis();
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       const first = await tokenStore.store("team-a", token1, grant1);
       expect(first.ok).toBe(true);
@@ -270,7 +270,7 @@ describe("createRedisTokenStore", () => {
 
     it("two concurrent stores for same team — exactly one wins", async () => {
       const { redis } = createFakeRedis();
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       // Simulate concurrency by launching both without awaiting
       const [r1, r2] = await Promise.all([
@@ -291,7 +291,7 @@ describe("createRedisTokenStore", () => {
     it("rolls back team claim when token SET fails", async () => {
       // Fail any SET that targets the token hash key
       const { redis, store } = createFakeRedis({ failSetOnKey: ":tokens:" });
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       const result = await tokenStore.store("team-a", token1, grant1);
       expect(result.ok).toBe(false);
@@ -316,7 +316,7 @@ describe("createRedisTokenStore", () => {
         failSetOnKey: ":tokens:",
         failDelOnKey: ":teams:",
       });
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, logger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, logger);
 
       const result = await tokenStore.store("team-a", token1, grant1);
       expect(result.ok).toBe(false);
@@ -327,7 +327,7 @@ describe("createRedisTokenStore", () => {
 
     it("returns error when SETNX itself fails (infra)", async () => {
       const { redis } = createFakeRedis({ failSetNxOnKey: ":teams:" });
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       const result = await tokenStore.store("team-a", token1, grant1);
       expect(result.ok).toBe(false);
@@ -340,7 +340,7 @@ describe("createRedisTokenStore", () => {
   describe("listTeams — index-set-based (SMEMBERS, NOT SCAN)", () => {
     it("returns empty list when no teams exist", async () => {
       const { redis } = createFakeRedis();
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       const result = await tokenStore.listTeams();
       expect(result.ok).toBe(true);
@@ -351,7 +351,7 @@ describe("createRedisTokenStore", () => {
 
     it("returns all teams after multiple stores", async () => {
       const { redis } = createFakeRedis();
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       await tokenStore.store("team-a", token1, grant1);
       await tokenStore.store("team-b", token2, grant2);
@@ -367,7 +367,7 @@ describe("createRedisTokenStore", () => {
 
     it("fails closed when any indexed team read fails instead of returning ok(partial)", async () => {
       const { redis } = createFakeRedis({ failGetOnKey: "team-a" });
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       await tokenStore.store("team-a", token1, grant1);
       await tokenStore.store("team-b", token2, grant2);
@@ -404,7 +404,7 @@ describe("createRedisTokenStore", () => {
           return baseRedis.keys(...args);
         },
       };
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       await tokenStore.listTeams();
       expect(sMembersCalled).toBe(true);
@@ -422,7 +422,7 @@ describe("createRedisTokenStore", () => {
           return baseRedis.sMembers(key);
         },
       };
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       await tokenStore.listTeams();
       // The single key read is the per-tenant index SET — under ~fugue:<tenant>:*.
@@ -433,7 +433,7 @@ describe("createRedisTokenStore", () => {
 
     it("store adds the team to the index SET (SADD), keyed by tenant", async () => {
       const { redis, sets } = createFakeRedis();
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       await tokenStore.store("team-a", token1, grant1);
 
@@ -444,7 +444,7 @@ describe("createRedisTokenStore", () => {
 
     it("revoke removes the team from the index SET (SREM)", async () => {
       const { redis, sets } = createFakeRedis();
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       await tokenStore.store("team-a", token1, grant1);
       await tokenStore.store("team-b", token2, grant2);
@@ -460,7 +460,7 @@ describe("createRedisTokenStore", () => {
 
     it("fails closed when an index member's team key is missing", async () => {
       const { redis, store, sets } = createFakeRedis();
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       await tokenStore.store("team-a", token1, grant1);
       await tokenStore.store("team-b", token2, grant2);
@@ -483,7 +483,7 @@ describe("createRedisTokenStore", () => {
       ["mismatched indexed team", JSON.stringify({ hash: digest1, grant: grant2 })],
     ])("fails closed on %s instead of returning an ok(partial) listing", async (_label, corruptValue) => {
       const { redis, store } = createFakeRedis();
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
       await tokenStore.store("team-a", token1, grant1);
       await tokenStore.store("team-b", token2, grant2);
       store.set(`fugue:${TENANT}:teams:team-a`, corruptValue);
@@ -501,7 +501,7 @@ describe("createRedisTokenStore", () => {
 
     it("fails closed when SMEMBERS errors (Redis unavailable)", async () => {
       const { redis } = createFakeRedis({ failSMembersOnKey: "teams-index" });
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       const result = await tokenStore.listTeams();
       expect(result.ok).toBe(false);
@@ -510,7 +510,7 @@ describe("createRedisTokenStore", () => {
 
     it("fails closed (and rolls back) when the index SADD fails on store", async () => {
       const { redis, store } = createFakeRedis({ failSAddOnKey: "teams-index" });
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       const result = await tokenStore.store("team-a", token1, grant1);
       expect(result.ok).toBe(false);
@@ -525,7 +525,7 @@ describe("createRedisTokenStore", () => {
   describe("resolve", () => {
     it("returns grant for stored token", async () => {
       const { redis } = createFakeRedis();
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       await tokenStore.store("team-a", token1, grant1);
       const result = await tokenStore.resolve(token1);
@@ -537,7 +537,7 @@ describe("createRedisTokenStore", () => {
 
     it("returns null for unknown hash", async () => {
       const { redis } = createFakeRedis();
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       const result = await tokenStore.resolve(token1);
       expect(result.ok).toBe(true);
@@ -554,7 +554,7 @@ describe("createRedisTokenStore", () => {
     ])("fails closed on a parseable persisted grant with %s", async (_label, persisted) => {
       const { redis, store } = createFakeRedis();
       store.set(`fugue:${TENANT}:tokens:${digest1}`, persisted);
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       const result = await tokenStore.resolve(token1);
 
@@ -570,7 +570,7 @@ describe("createRedisTokenStore", () => {
         warn: () => { throw new Error("warn sink failed"); },
         error: () => { throw new Error("error sink failed"); },
       };
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, throwingLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, throwingLogger);
 
       const result = await tokenStore.resolve(token1);
 
@@ -582,7 +582,7 @@ describe("createRedisTokenStore", () => {
   describe("revoke", () => {
     it("removes both token and team keys", async () => {
       const { redis, store } = createFakeRedis();
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       await tokenStore.store("team-a", token1, grant1);
       expect(store.size).toBeGreaterThan(0);
@@ -597,7 +597,7 @@ describe("createRedisTokenStore", () => {
 
     it("is idempotent for non-existent team", async () => {
       const { redis } = createFakeRedis();
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       const result = await tokenStore.revoke("nonexistent");
       expect(result.ok).toBe(true);
@@ -605,7 +605,7 @@ describe("createRedisTokenStore", () => {
 
     it("resolving a revoked token returns null", async () => {
       const { redis } = createFakeRedis();
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
 
       await tokenStore.store("team-a", token1, grant1);
       await tokenStore.revoke("team-a");
@@ -623,7 +623,7 @@ describe("createRedisTokenStore", () => {
       ["mismatched grant team", JSON.stringify({ hash: digest1, grant: grant2 })],
     ])("fails closed before deleting anything when the reverse index has %s", async (_label, corruptRecord) => {
       const { redis, store, sets } = createFakeRedis();
-      const tokenStore = createRedisTokenStore(redis, TENANT, UNKEYED_POSTURE, noopLogger);
+      const tokenStore = createRedisTokenStore(tokenStoreRedisOf(redis), TENANT, UNKEYED_POSTURE, noopLogger);
       await tokenStore.store("team-a", token1, grant1);
       const teamRecordKey = `fugue:${TENANT}:teams:team-a`;
       const tokenRecordKey = `fugue:${TENANT}:tokens:${digest1}`;

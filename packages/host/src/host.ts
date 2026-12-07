@@ -799,7 +799,7 @@ export const buildRouterDeps = (
   const { config, sharedInfra, logger } = deps;
   const { wiring, routedTenant } = run;
   const realmJwt = buildRealmJwtDeps(config);
-  const tokenStore = createRedisTokenStore(tokenStoreRedisOf(sharedInfra.redis), routedTenant, tokenDigestPostureOf(config), sharedInfra.logger);
+  const tokenStore = routedTokenStore(deps, routedTenant);
   return {
     ...hitl,
     getHostState: runtime.hostState.get,
@@ -1095,15 +1095,20 @@ const logHeaderVerificationPosture = (deps: HostDeps, routedTenant: TenantId): v
 };
 
 /**
+ * The routed tenant's team-token store under the host's digest posture
+ * (ADR-0113): the one construction both the router and the boot report use.
+ */
+const routedTokenStore = (deps: Pick<HostDeps, "config" | "sharedInfra">, routedTenant: TenantId) =>
+  createRedisTokenStore(tokenStoreRedisOf(deps.sharedInfra.redis), routedTenant, tokenDigestPostureOf(deps.config), deps.sharedInfra.logger);
+
+/**
  * Make the team-token store's digest posture observable at boot, with the
  * census of this tenant's records (ADR-0113). An unkeyed store is a warning
  * on a worker, whose Redis the supervisor shares with every tenant, and
  * information on a single-tenant host.
  */
 const logTokenStorePosture = async (deps: HostDeps, routedTenant: TenantId): Promise<void> => {
-  const posture = tokenDigestPostureOf(deps.config);
-  const store = createRedisTokenStore(tokenStoreRedisOf(deps.sharedInfra.redis), routedTenant, posture, deps.sharedInfra.logger);
-  await reportTokenStoreAtBoot(store, posture, deps.logger, deps.bind?.unix === undefined ? "info" : "warn");
+  await reportTokenStoreAtBoot(routedTokenStore(deps, routedTenant), deps.logger, deps.bind?.unix === undefined ? "info" : "warn");
 };
 
 /**

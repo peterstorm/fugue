@@ -342,9 +342,7 @@ const resolveIdentity = async (
   }
   const realmJwt = jwtPathFor(deps, token);
   if (realmJwt) return resolveJwtIdentity(c, deps, realmJwt, token);
-  // A bearer without the `fug_` shape can match no stored token (admin
-  // creation and bootstrap both mint or require the shape): refused without a
-  // lookup.
+  // Not team-token shaped: refused without a lookup (ADR-0113).
   if (!isTeamTokenShape(token)) return err(invalidBearerToken(c));
   return resolveTeamIdentity(c, deps, token);
 };

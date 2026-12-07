@@ -63,6 +63,7 @@ describe("parseTokenStoreKeyring", () => {
           const parsed = parseTokenStoreKeyring({ active, keys: Object.fromEntries(entries.map(([k, b]) => [k, base64(b)])) });
           if (!parsed.ok) throw new Error(parsed.error);
           expect(parsed.value.active).toBe(active as typeof parsed.value.active);
+          expect(parsed.value.activeKey).toEqual(entries.find(([k]) => k === active)![1]);
           expect(parsed.value.keys.size).toBe(entries.length);
           for (const [k, bytes] of entries) expect(parsed.value.keys.get(k as never)).toEqual(bytes);
         },
@@ -114,6 +115,8 @@ describe("parseTokenStoreKeyring", () => {
     const ring = parsed.value;
     expect(Object.isFrozen(ring)).toBe(true);
     ring.keys.get(ring.active)!.fill(0);
+    ring.activeKey.fill(0);
     expect(ring.keys.get(ring.active)).toEqual(bytes);
+    expect(ring.activeKey).toEqual(bytes);
   });
 });

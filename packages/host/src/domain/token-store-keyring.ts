@@ -42,9 +42,14 @@ export const parseTokenStoreKid = (raw: string): Result<TokenStoreKid, string> =
 
 declare const __keyringBrand: unique symbol;
 
-/** FUGUE_TOKEN_STORE_KEYS parsed; built only by parseTokenStoreKeyring, which freezes it. */
+/**
+ * FUGUE_TOKEN_STORE_KEYS parsed; built only by parseTokenStoreKeyring, which
+ * freezes it. `activeKey` is the active kid's key, carried beside it so no
+ * reader looks the active kid up in `keys`.
+ */
 export type TokenStoreKeyring = {
   readonly active: TokenStoreKid;
+  readonly activeKey: Uint8Array;
   readonly keys: ReadonlyMap<TokenStoreKid, Uint8Array>;
 } & { readonly [__keyringBrand]: "TokenStoreKeyring" };
 
@@ -72,11 +77,16 @@ export const parseTokenStoreKeyring = (shape: TokenStoreKeyringShape): Result<To
     return err(`FUGUE_TOKEN_STORE_KEYS keys must each be base64 of exactly 32 bytes (not: ${badKeys.join(", ")})`);
   }
   if (keys.size === 0) return err("FUGUE_TOKEN_STORE_KEYS must hold at least one key");
-  const active = [...keys.keys()].find((kid) => kid === shape.active);
+  const active = [...keys].find(([kid]) => kid === shape.active);
   if (active === undefined) return err(`FUGUE_TOKEN_STORE_KEYS active kid '${shape.active}' is not one of its keys`);
-  const keyring: { readonly active: TokenStoreKid; readonly keys: ReadonlyMap<TokenStoreKid, Uint8Array> } = Object.freeze({
-    active,
-    keys: copyingMapOf(keys, copyKey),
+  const [activeKid, activeKey] = active;
+  const view = copyingMapOf(keys, copyKey);
+  const keyring: Omit<TokenStoreKeyring, typeof __keyringBrand> = Object.freeze({
+    active: activeKid,
+    get activeKey(): Uint8Array {
+      return copyKey(activeKey);
+    },
+    keys: view,
   });
   return ok(keyring as TokenStoreKeyring);
 };

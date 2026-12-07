@@ -17,7 +17,7 @@ import { createAuthMiddleware, isJwtShape } from "../../http/middleware/auth.js"
 import type { AuthMiddlewareDeps, VerifyRealmJwt } from "../../http/middleware/auth.js";
 import { createInMemoryTokenStore } from "../../adapters/token-store.js";
 import { formatToken, isTeamTokenShape, type TeamTokenShaped } from "../../domain/auth.js";
-import type { AuthIdentity, RealmJwtClaims } from "../../domain/auth.js";
+import type { RealmJwtClaims } from "../../domain/auth.js";
 import { markSignatureVerified } from "../../domain/auth.js";
 import type { AuthEnv } from "../../http/middleware/auth.js";
 import type { TokenStorePort } from "../../ports.js";

@@ -16,6 +16,7 @@ import {
   digestMigrationOf,
   digestStandingOf,
   parseDigestKeySuffix,
+  retiredDigestsBesides,
   retiredDigestsOf,
   sameDigest,
   tokenDigestPostureReportOf,
@@ -24,7 +25,7 @@ import {
   type TokenDigest,
   type TokenDigestPosture,
 } from "../../domain/token-digest.js";
-import { parseTokenStoreKeyring, type TokenStoreKeyring } from "../../domain/token-store-keyring.js";
+import { testKeyring } from "../fixtures/team-token.js";
 
 const RUNS = { numRuns: 200 };
 
@@ -39,15 +40,7 @@ const tenant = fc
 const kid = fc.stringMatching(/^[A-Za-z0-9_-]{1,32}$/);
 const keyBytes = fc.uint8Array({ minLength: 32, maxLength: 32 });
 const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
-
-const keyringOf = (active: string, keys: Readonly<Record<string, Uint8Array>>): TokenStoreKeyring => {
-  const parsed = parseTokenStoreKeyring({
-    active,
-    keys: Object.fromEntries(Object.entries(keys).map(([k, bytes]) => [k, base64(bytes)])),
-  });
-  if (!parsed.ok) throw new Error(parsed.error);
-  return parsed.value;
-};
+const keyringOf = testKeyring;
 
 /** A keyring of 1 to 4 kids, one of them active. */
 const keyring = fc
@@ -284,11 +277,63 @@ describe("digestMigrationOf", () => {
         for (const hit of older) {
           const owner = { digest: hit };
           expect(digestMigrationOf(hit, active, owner)).toEqual({ kind: "move", teamRecord: owner });
-          expect(digestMigrationOf(hit, active, { digest: active })).toEqual({ kind: "finish" });
+          const moved = { digest: active };
+          expect(digestMigrationOf(hit, active, moved)).toEqual({ kind: "finish", teamRecord: moved });
           expect(digestMigrationOf(hit, active, undefined)).toEqual({ kind: "unowned" });
           for (const elsewhere of older.filter((d) => !sameDigest(d, hit))) {
             expect(digestMigrationOf(hit, active, { digest: elsewhere })).toEqual({ kind: "unowned" });
           }
+        }
+      }),
+      RUNS,
+    );
+  });
+});
+
+describe("retiredDigestsBesides", () => {
+  /** Digests of several tokens under one posture: the active one and a mix of others, duplicates included. */
+  const lists = fc.tuple(keyring, tenant, fc.array(token, { minLength: 1, maxLength: 3 })).chain(([ring, t, toks]) => {
+    const all = toks.flatMap((tok) => tokenDigestsOf({ kind: "keyed", keyring: ring, legacyRead: true }, t, tok));
+    const [active] = all;
+    return fc
+      .array(fc.subarray(all), { maxLength: 3 })
+      .map((picked) => ({ active: active!, lists: picked }));
+  });
+
+  it("names every given digest but the active one, each once", () => {
+    fc.assert(
+      fc.property(lists, ({ active, lists: given }) => {
+        const retired = suffixes(retiredDigestsBesides(active, ...given));
+        expect(new Set(retired).size).toBe(retired.length);
+        expect(retired).not.toContain(digestKeySuffix(active));
+        const expected = new Set(given.flat().map(digestKeySuffix));
+        expected.delete(digestKeySuffix(active));
+        expect(new Set(retired)).toEqual(expected);
+      }),
+      RUNS,
+    );
+  });
+
+  it("is idempotent, and the order of its lists does not matter", () => {
+    fc.assert(
+      fc.property(lists, ({ active, lists: given }) => {
+        const once = retiredDigestsBesides(active, ...given);
+        expect(suffixes(retiredDigestsBesides(active, once))).toEqual(suffixes(once));
+        expect(new Set(suffixes(retiredDigestsBesides(active, ...[...given].reverse())))).toEqual(new Set(suffixes(once)));
+      }),
+      RUNS,
+    );
+  });
+
+  it("keeps a digest the current posture no longer derives: a move never forgets an older copy", () => {
+    fc.assert(
+      fc.property(keyring, keyring, tenant, token, (before, after, t, tok) => {
+        const recorded = retiredDigestsOf({ kind: "keyed", keyring: before, legacyRead: true }, t, tok);
+        const posture: TokenDigestPosture = { kind: "keyed", keyring: after, legacyRead: true };
+        const [active] = tokenDigestsOf(posture, t, tok);
+        const merged = suffixes(retiredDigestsBesides(active, recorded, retiredDigestsOf(posture, t, tok)));
+        for (const digest of recorded) {
+          if (!sameDigest(digest, active)) expect(merged).toContain(digestKeySuffix(digest));
         }
       }),
       RUNS,

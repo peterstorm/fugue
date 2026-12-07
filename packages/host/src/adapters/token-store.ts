@@ -66,13 +66,14 @@ import {
   digestLabel,
   digestMigrationOf,
   parseDigestKeySuffix,
+  retiredDigestsBesides,
   retiredDigestsOf,
   sameDigest,
   tokenDigestPostureReportOf,
   tokenDigestsOf,
 } from "../domain/token-digest.js";
 import type { DigestCensus, TokenDigest, TokenDigestPosture, TokenStoreReport } from "../domain/token-digest.js";
-import type { TokenStorePort, RedisPort, RedisPersistent, LogPort } from "../ports.js";
+import type { TokenStorePort, TokenDigestCensusPort, RedisPort, RedisPersistent, LogPort } from "../ports.js";
 
 /**
  * The Redis the token store needs: its plain commands, and the guarded
@@ -221,7 +222,11 @@ const parseStoredTeamRecord = (json: string): Result<StoredTeamRecord, string> =
   const retired = parseRetiredDigests(record.retired);
   if (!retired.ok) return retired;
   const grant = parseTokenGrant(record.grant);
-  return grant.ok ? ok({ digest: digest.value, retired: retired.value, grant: grant.value }) : grant;
+  // A record never names its live digest as retired, nor one digest twice: a
+  // `finish` deletes the retired list, and must never delete the live record.
+  return grant.ok
+    ? ok({ digest: digest.value, retired: retiredDigestsBesides(digest.value, retired.value), grant: grant.value })
+    : grant;
 };
 
 /** A read's value when it holds one: an absent key and an empty string are both "no record". */
@@ -233,8 +238,8 @@ type TeamRecordRead =
   | { readonly kind: "present"; readonly json: string; readonly record: StoredTeamRecord }
   | { readonly kind: "corrupt"; readonly reason: string };
 
-/** A team record a migration is decided over: the digest it names, and its exact bytes, which the move guards on. */
-type OwningTeamRecord = { readonly digest: TokenDigest; readonly json: string; readonly record: StoredTeamRecord };
+/** A team record a migration is decided over, with its exact bytes, which the move guards on. */
+type OwningTeamRecord = StoredTeamRecord & { readonly json: string };
 
 /** A token record found by `resolve`: the digest it is under and its exact bytes. */
 type FoundTokenRecord = { readonly digest: TokenDigest; readonly json: string };
@@ -249,8 +254,8 @@ type RevokePass = "revoked" | "changed";
  * No Redis required. Exposes internal state for test assertions.
  *
  * It keys grants by the token itself: a digest is the Redis adapter's
- * concern, and no caller can observe the difference. Every record is on the
- * active digest, so its census counts them all as active.
+ * concern, and no caller can observe the difference. It has no digest census:
+ * it digests nothing.
  */
 export const createInMemoryTokenStore = (
   seed: ReadonlyArray<{ team: string; token: TeamTokenShaped; grant: TokenGrant }> = [],
@@ -289,8 +294,6 @@ export const createInMemoryTokenStore = (
       }
       return ok(undefined);
     },
-
-    digestCensus: async () => ok({ active: byTeam.size, awaiting: 0, unreadable: 0, byLabel: { "in-memory": byTeam.size } }),
   };
 };
 
@@ -310,7 +313,7 @@ export const createRedisTokenStore = (
   tenant: TenantId,
   posture: TokenDigestPosture,
   logger?: LogPort,
-): TokenStorePort => {
+): TokenStorePort & TokenDigestCensusPort => {
   const readTeamRecord = async (team: string): Promise<Result<TeamRecordRead, HostError>> => {
     const read = await redis.get(teamKey(tenant, team));
     if (!read.ok) return err(read.error);
@@ -390,26 +393,34 @@ export const createRedisTokenStore = (
       return;
     }
     const owner: OwningTeamRecord | undefined =
-      read.value.kind === "present" ? { digest: read.value.record.digest, json: read.value.json, record: read.value.record } : undefined;
+      read.value.kind === "present" ? { ...read.value.record, json: read.value.json } : undefined;
     await match(digestMigrationOf(found.digest, active, owner))
       .with({ kind: "none" }, async () => {})
       .with({ kind: "unowned" }, async () => {
         reportTokenStore(logger, "warn", "[token-store] Found a token record its team record does not name; left in place", context);
       })
-      .with({ kind: "finish" }, () => dropRetired(grant.team, retired))
+      .with({ kind: "finish" }, ({ teamRecord }) =>
+        dropRetired(grant.team, retiredDigestsBesides(active, teamRecord.retired, retired)),
+      )
       .with({ kind: "move" }, ({ teamRecord }) => commitMove(found, active, retired, teamRecord, context))
       .exhaustive();
   };
 
-  /** The `move`: both records under the active digest in one guarded transaction, then the older copies deleted. */
+  /**
+   * The `move`: both records under the active digest in one guarded
+   * transaction, then the older copies deleted. The record's retired list is
+   * the union of the one it held and the posture's: a copy under a kid since
+   * dropped from the keyring stays named, so revoke still deletes it.
+   */
   const commitMove = async (
     found: FoundTokenRecord,
     active: TokenDigest,
-    retired: readonly TokenDigest[],
+    postureRetired: readonly TokenDigest[],
     teamRecord: OwningTeamRecord,
     context: Record<string, unknown>,
   ): Promise<void> => {
-    const { grant } = teamRecord.record;
+    const { grant } = teamRecord;
+    const retired = retiredDigestsBesides(active, teamRecord.retired, postureRetired);
     const teamK = teamKey(tenant, grant.team);
     const committed = await redis.setAllIfValues(
       [
@@ -417,7 +428,7 @@ export const createRedisTokenStore = (
         { key: tokenKey(tenant, found.digest), expectedValue: found.json },
       ],
       [
-        { key: teamK, value: serializeTeamRecord({ digest: active, retired, grant: teamRecord.record.grant }), opts: PERSISTENT },
+        { key: teamK, value: serializeTeamRecord({ digest: active, retired, grant }), opts: PERSISTENT },
         { key: tokenKey(tenant, active), value: found.json, opts: PERSISTENT },
       ],
     );
@@ -482,6 +493,8 @@ export const createRedisTokenStore = (
   };
 
   return {
+    posture,
+
     resolve: async (token) => {
       const digests = tokenDigestsOf(posture, tenant, token);
       const reads = await Promise.all(
@@ -594,12 +607,11 @@ export const createRedisTokenStore = (
  * boot counts again.
  */
 export const reportTokenStoreAtBoot = async (
-  store: Pick<TokenStorePort, "digestCensus">,
-  posture: TokenDigestPosture,
+  store: TokenDigestCensusPort,
   logger: LogPort,
   unkeyedLevel: TokenStoreReport["level"],
 ): Promise<void> => {
-  const postureReport = tokenDigestPostureReportOf(posture, unkeyedLevel);
+  const postureReport = tokenDigestPostureReportOf(store.posture, unkeyedLevel);
   logger[postureReport.level](postureReport.message);
   const census = await store.digestCensus();
   if (!census.ok) {

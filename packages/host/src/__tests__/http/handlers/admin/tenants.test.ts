@@ -27,7 +27,7 @@ import { createFakeAuditSink } from "../../../../supervisor/audit/audit-sink-log
 import type { FakeAuditSink } from "../../../../supervisor/audit/audit-sink-log-redis.js";
 import type { WorkerLifecyclePort } from "../../../../supervisor/lifecycle/spawn-port.js";
 import type { TokenStorePort, LogPort } from "../../../../ports.js";
-import { emptyDigestCensus, teamToken } from "../../../fixtures/team-token.js";
+import { resolvingTokenStore, teamToken } from "../../../fixtures/team-token.js";
 
 const ADMIN_TOKEN = "admin-secret-token";
 const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
@@ -75,19 +75,12 @@ const recordingTokenStore = (opts: { failRevoke?: boolean } = {}): RecordingToke
 /** A team-shaped token that resolves to a (non-admin) team identity. */
 const TEAM_TOKEN = teamToken("team_member_token");
 
-const authDeps = async (): Promise<AuthDeps> => {
-  // Wire the auth token store so a `fug_`-shaped token resolves to a TEAM
-  // identity — exercising the authenticated-but-NOT-admin (403) path, distinct
-  // from an unknown token (401).
-  const authStore: TokenStorePort = {
-    resolve: async (token) => ok(token === TEAM_TOKEN ? { team: "intruder-team", label: "intruder" } : null),
-    store: async () => ok(undefined),
-    listTeams: async () => ok([]),
-    revoke: async () => ok(undefined),
-    digestCensus: emptyDigestCensus,
-  };
-  return { adminToken: ADMIN_TOKEN, tokenStore: authStore };
-};
+// The auth token store resolves TEAM_TOKEN to a TEAM identity — exercising the
+// authenticated-but-NOT-admin (403) path, distinct from an unknown token (401).
+const authDeps = (): AuthDeps => ({
+  adminToken: ADMIN_TOKEN,
+  tokenStore: resolvingTokenStore({ [TEAM_TOKEN]: { team: "intruder-team", label: "intruder" } }),
+});
 
 interface Harness {
   readonly deps: AdminTenantsDeps;
@@ -108,7 +101,7 @@ const harness = async (
   const tokenStore = recordingTokenStore({ failRevoke: opts.failRevoke });
   const state = { now: 1_000 };
   const deps: AdminTenantsDeps = {
-    auth: await authDeps(),
+    auth: authDeps(),
     registry,
     lifecycle,
     tokenStore,

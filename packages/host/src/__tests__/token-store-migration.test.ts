@@ -19,26 +19,19 @@ import { markTeam } from "../domain/auth.js";
 import { redisUnavailable } from "../domain/host-error.js";
 import { tenantId, type TenantId } from "../domain/tenant-id.js";
 import { digestKeySuffix, tokenDigestsOf, UNKEYED_POSTURE, type TokenDigestPosture } from "../domain/token-digest.js";
-import { parseTokenStoreKeyring, type TokenStoreKeyring } from "../domain/token-store-keyring.js";
 import type { RedisPort } from "../ports.js";
 import { purgeTenantKeyspace } from "../supervisor/lifecycle/purge-keyspace.js";
 import { createCapturingLogger, createInMemoryRedis, type CapturingLogger } from "./acceptance/support/identity-fakes.js";
-import { teamToken } from "./fixtures/team-token.js";
+import { teamToken, testKeyring } from "./fixtures/team-token.js";
 
 // ── Fixtures ────────────────────────────────────────────────────────────────
 
-const keyringOf = (active: string, kids: readonly string[]): TokenStoreKeyring => {
-  const parsed = parseTokenStoreKeyring({
-    active,
-    keys: Object.fromEntries(kids.map((kid, i) => [kid, Buffer.alloc(32, i + 1).toString("base64")])),
-  });
-  if (!parsed.ok) throw new Error(parsed.error);
-  return parsed.value;
-};
+/** A kid's key is fixed by its name, so one kid digests alike in every keyring that holds it. */
+const keyOfKid = (kid: string): Uint8Array => new Uint8Array(32).fill(kid.charCodeAt(kid.length - 1));
 
 const keyed = (active: string, kids: readonly string[], legacyRead = true): TokenDigestPosture => ({
   kind: "keyed",
-  keyring: keyringOf(active, kids),
+  keyring: testKeyring(active, Object.fromEntries(kids.map((kid) => [kid, keyOfKid(kid)]))),
   legacyRead,
 });
 
@@ -73,10 +66,25 @@ const teamRecordOf = (keys: ReadonlyMap<string, string>, tenant: TenantId, team:
 };
 
 /**
- * `redis` with one command intercepted: the first call matching `when` runs
- * `run` to completion before it proceeds. A Proxy keeps every other command,
- * and the adapter's own `this`, exactly as they are.
+ * `redis` with one command replaced: `replacement` receives the command's
+ * arguments and the real command, bound to the adapter. A Proxy keeps every
+ * other command, and the adapter's own `this`, exactly as they are.
  */
+const overriding = <M extends keyof TokenStoreRedis>(
+  redis: TokenStoreRedis,
+  method: M,
+  replacement: (args: Parameters<TokenStoreRedis[M]>, real: (...args: Parameters<TokenStoreRedis[M]>) => unknown) => unknown,
+): TokenStoreRedis =>
+  new Proxy(redis, {
+    get(target, prop, receiver) {
+      const value: unknown = Reflect.get(target, prop, receiver);
+      if (prop !== method || typeof value !== "function") return value;
+      const real = (...args: Parameters<TokenStoreRedis[M]>) => (value as (...a: unknown[]) => unknown).apply(target, args);
+      return async (...args: Parameters<TokenStoreRedis[M]>) => replacement(args, real);
+    },
+  });
+
+/** `redis` where the first call of `method` matching `when` runs `run` to completion before it proceeds. */
 const interleaved = <M extends keyof TokenStoreRedis>(
   redis: TokenStoreRedis,
   method: M,
@@ -84,29 +92,18 @@ const interleaved = <M extends keyof TokenStoreRedis>(
   run: () => Promise<unknown>,
 ): TokenStoreRedis => {
   let fired = false;
-  return new Proxy(redis, {
-    get(target, prop, receiver) {
-      const value: unknown = Reflect.get(target, prop, receiver);
-      if (prop !== method || typeof value !== "function") return value;
-      return async (...args: Parameters<TokenStoreRedis[M]>) => {
-        if (!fired && when(args)) {
-          fired = true;
-          await run();
-        }
-        return (value as (...a: unknown[]) => unknown).apply(target, args);
-      };
-    },
+  return overriding(redis, method, async (args, real) => {
+    if (!fired && when(args)) {
+      fired = true;
+      await run();
+    }
+    return real(...args);
   });
 };
 
 /** `redis` with one command answering a Redis failure, every time. */
 const failing = (redis: TokenStoreRedis, method: keyof TokenStoreRedis): TokenStoreRedis =>
-  new Proxy(redis, {
-    get(target, prop, receiver) {
-      if (prop === method) return async () => err(redisUnavailable(`test: ${String(method)} down`));
-      return Reflect.get(target, prop, receiver);
-    },
-  });
+  overriding(redis, method, () => err(redisUnavailable(`test: ${String(method)} down`)));
 
 const resolved = async (redis: TokenStoreRedis, tenant: TenantId, posture: TokenDigestPosture, token: TeamTokenShaped, logger?: CapturingLogger) => {
   const r = await createRedisTokenStore(redis, tenant, posture, logger).resolve(token);
@@ -233,6 +230,46 @@ const runMigrationContract = (newWorld: () => Promise<World>): void => {
     expect(await resolved(redis, tenant, K1, TOKEN_A)).toBeNull();
   });
 
+  it("a later move keeps naming a copy under a kid since dropped, so revoke still deletes it", async () => {
+    const { redis, tenant, keys } = await newWorld();
+    const K0 = keyed("k0", ["k0"]);
+    const K1_AFTER_K0 = keyed("k1", ["k0", "k1"]);
+    const K2_WITHOUT_K0 = keyed("k2", ["k1", "k2"]);
+    await stored(redis, tenant, K0, "team-a", TOKEN_A);
+    // The move to k1 commits but its cleanup fails: the k0 copy stands.
+    await resolved(failing(redis, "del"), tenant, K1_AFTER_K0, TOKEN_A);
+    expect(tokenKeysOf(await keys(), tenant)).toContain(tokenKeyOf(tenant, K0, TOKEN_A));
+
+    // k0 leaves the keyring, and the next use moves the record to k2.
+    expect(await resolved(redis, tenant, K2_WITHOUT_K0, TOKEN_A)).toEqual(grantOf("team-a"));
+    const record = teamRecordOf(await keys(), tenant, "team-a") as { hash: string; retired: string[] };
+    expect(record.hash).toStartWith("hmac-sha256:k2:");
+    expect(record.retired).toContain(digestKeySuffix(tokenDigestsOf(K0, tenant, TOKEN_A)[0]));
+
+    expect((await createRedisTokenStore(redis, tenant, K2_WITHOUT_K0).revoke("team-a")).ok).toBe(true);
+    expect(tokenKeysOf(await keys(), tenant)).toEqual([]);
+    // Restoring k0's key does not bring the revoked token back.
+    expect(await resolved(redis, tenant, keyed("k2", ["k0", "k2"]), TOKEN_A)).toBeNull();
+  });
+
+  it("finishing a move deletes every copy the team record names, including one under a kid the finishing host dropped", async () => {
+    const { redis, tenant, keys } = await newWorld();
+    const K0 = keyed("k0", ["k0"]);
+    const K1_AFTER_K0 = keyed("k1", ["k0", "k1"]);
+    const K1_ONLY = keyed("k1", ["k1"]);
+    // A k0 record, and the SHA-256 copy a host before the keyring left behind.
+    await stored(redis, tenant, K0, "team-a", TOKEN_A);
+    await redis.set(tokenKeyOf(tenant, UNKEYED_POSTURE, TOKEN_A), JSON.stringify(grantOf("team-a")));
+    // A host that still holds k0 moves the record to k1, but its cleanup fails.
+    const firstUse = () => resolved(failing(redis, "del"), tenant, K1_AFTER_K0, TOKEN_A);
+    // A host without k0 reads the SHA-256 copy before that move, and the team
+    // record after it: it finishes the move, over the record's retired list.
+    const secondUse = interleaved(redis, "get", ([key]) => key === teamKeyOf(tenant, "team-a"), firstUse);
+
+    expect(await resolved(secondUse, tenant, K1_ONLY, TOKEN_A)).toEqual(grantOf("team-a"));
+    expect(tokenKeysOf(await keys(), tenant)).toEqual([tokenKeyOf(tenant, K1_ONLY, TOKEN_A)]);
+  });
+
   it("a move that a revoke overtakes writes nothing", async () => {
     const { redis, tenant, keys } = await newWorld();
     await stored(redis, tenant, UNKEYED_POSTURE, "team-a", TOKEN_A);
@@ -353,15 +390,9 @@ describe("the keyed token store's edges", () => {
     const { redis, tenant } = world();
     await stored(redis, tenant, K2_AFTER_K1, "team-a", TOKEN_A);
     const gets: string[] = [];
-    const counting = new Proxy(redis, {
-      get(target, prop, receiver) {
-        const value: unknown = Reflect.get(target, prop, receiver);
-        if (prop !== "get" || typeof value !== "function") return value;
-        return async (key: string) => {
-          gets.push(key);
-          return (value as (k: string) => unknown).call(target, key);
-        };
-      },
+    const counting = overriding(redis, "get", (args, real) => {
+      gets.push(args[0]);
+      return real(...args);
     });
     await resolved(counting, tenant, K2_AFTER_K1, TOKEN_A);
     const known = gets.splice(0);
@@ -393,11 +424,8 @@ describe("the keyed token store's edges", () => {
   it("a migration that throws never fails the lookup", async () => {
     const { redis, tenant } = world();
     await stored(redis, tenant, UNKEYED_POSTURE, "team-a", TOKEN_A);
-    const throwing = new Proxy(redis, {
-      get(target, prop, receiver) {
-        if (prop === "setAllIfValues") return async () => { throw new Error("connection reset"); };
-        return Reflect.get(target, prop, receiver);
-      },
+    const throwing = overriding(redis, "setAllIfValues", () => {
+      throw new Error("connection reset");
     });
     expect(await resolved(throwing, tenant, K1, TOKEN_A)).toEqual(grantOf("team-a"));
   });
@@ -405,12 +433,7 @@ describe("the keyed token store's edges", () => {
   it("revoke gives up, with an error, when the team record keeps changing under it", async () => {
     const { redis, tenant } = world();
     await stored(redis, tenant, K1, "team-a", TOKEN_A);
-    const neverSettles = new Proxy(redis, {
-      get(target, prop, receiver) {
-        if (prop === "compareAndDelete") return async () => ({ ok: true, value: false });
-        return Reflect.get(target, prop, receiver);
-      },
-    });
+    const neverSettles = overriding(redis, "compareAndDelete", () => ({ ok: true, value: false }));
     const r = await createRedisTokenStore(neverSettles, tenant, K1).revoke("team-a");
     expect(r.ok).toBe(false);
     if (!r.ok) expect(JSON.stringify(r.error)).toContain("kept changing");
@@ -421,7 +444,7 @@ describe("the keyed token store's edges", () => {
     await stored(redis, tenant, UNKEYED_POSTURE, "team-a", TOKEN_A);
     const posture = keyed("k1", ["k1"], false);
     const logger = createCapturingLogger();
-    await reportTokenStoreAtBoot(createRedisTokenStore(redis, tenant, posture), posture, logger, "warn");
+    await reportTokenStoreAtBoot(createRedisTokenStore(redis, tenant, posture), logger, "warn");
     expect(logger.lines.map((l) => l.level)).toEqual(["info", "warn"]);
     expect(logger.lines[0]!.msg).toContain("HMAC-SHA256 under kid 'k1'");
     expect(logger.lines[1]!.msg).toContain("1 of 1 team-token records are under a digest this host does not read");
@@ -430,15 +453,32 @@ describe("the keyed token store's edges", () => {
   it("a census that cannot be read is a boot warning, never a failure", async () => {
     const { redis, tenant } = world();
     const logger = createCapturingLogger();
-    await reportTokenStoreAtBoot(createRedisTokenStore(failing(redis, "sMembers"), tenant, K1), K1, logger, "warn");
+    await reportTokenStoreAtBoot(createRedisTokenStore(failing(redis, "sMembers"), tenant, K1), logger, "warn");
     expect(logger.lines.at(-1)).toMatchObject({ level: "warn", msg: expect.stringContaining("Could not count") });
   });
 
   it("an unkeyed posture is logged at the level the caller names", async () => {
     const { redis, tenant } = world();
     const logger = createCapturingLogger();
-    await reportTokenStoreAtBoot(createRedisTokenStore(redis, tenant, UNKEYED_POSTURE), UNKEYED_POSTURE, logger, "warn");
+    await reportTokenStoreAtBoot(createRedisTokenStore(redis, tenant, UNKEYED_POSTURE), logger, "warn");
     expect(logger.lines[0]).toMatchObject({ level: "warn", msg: expect.stringContaining("unkeyed SHA-256") });
+  });
+
+  it.each([
+    ["corrupt", "{not json"],
+    ["absent", undefined],
+  ])("a %s team record leaves a legacy record in place: the token authenticates, and the store is unchanged", async (_label, teamJson) => {
+    const { redis, tenant, memory } = world();
+    await stored(redis, tenant, UNKEYED_POSTURE, "team-a", TOKEN_A);
+    if (teamJson === undefined) await redis.del(teamKeyOf(tenant, "team-a"));
+    else await redis.set(teamKeyOf(tenant, "team-a"), teamJson);
+    const before = memory.entries(`fugue:${tenant}:`);
+    const logger = createCapturingLogger();
+
+    expect(await resolved(redis, tenant, K1, TOKEN_A, logger)).toEqual(grantOf("team-a"));
+
+    expect(memory.entries(`fugue:${tenant}:`)).toEqual(before);
+    expect(logger.lines.some((l) => l.level === "warn")).toBe(true);
   });
 
   it("refuses, at wiring, a Redis port without the guarded transaction", () => {

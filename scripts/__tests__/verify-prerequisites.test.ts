@@ -400,18 +400,19 @@ describe("verification prerequisite subprocess", () => {
 });
 
 /**
- * The ACL real-server suite's row count, every row skipped: the output of an
- * unconfigured run. A configured run that fails must never print it, or a
- * broken gate would read as an all-skipped green.
+ * The runner's summary when every row of the ACL real-server suite skipped and
+ * none ran: the output of an unconfigured run, whatever the suite's size. A
+ * configured run that fails must never print it, or a broken gate would read
+ * as an all-skipped green.
  */
-const ALL_ACL_ROWS_SKIPPED = "11 skip";
+const ALL_ACL_ROWS_SKIPPED = /\b0 pass\s+[1-9]\d* skip\s+0 fail\b/;
 
 describe("configured host Redis ACL gate subprocess", () => {
   it("deliberately skips only when REDIS_URL is absent", async () => {
     const result = await runHostAclGate(null);
     expect(result.exitCode).toBe(0);
     expect(result.timedOut).toBe(false);
-    expect(result.output).toContain(ALL_ACL_ROWS_SKIPPED);
+    expect(result.output).toMatch(ALL_ACL_ROWS_SKIPPED);
   });
 
   it("fails rather than reporting all-skipped green for a configured closed endpoint", async () => {
@@ -419,7 +420,7 @@ describe("configured host Redis ACL gate subprocess", () => {
     const result = await runHostAclGate(`redis://127.0.0.1:${port}`);
     expect(result.exitCode).not.toBe(0);
     expect(result.timedOut).toBe(false);
-    expect(result.output).not.toContain(ALL_ACL_ROWS_SKIPPED);
+    expect(result.output).not.toMatch(ALL_ACL_ROWS_SKIPPED);
   });
 
   it("fails rather than reporting all-skipped green for configured broken authentication", async () => {
@@ -428,7 +429,7 @@ describe("configured host Redis ACL gate subprocess", () => {
     const result = await runHostAclGate(wrongUrl);
     expect(result.exitCode).not.toBe(0);
     expect(result.timedOut).toBe(false);
-    expect(result.output).not.toContain(ALL_ACL_ROWS_SKIPPED);
+    expect(result.output).not.toMatch(ALL_ACL_ROWS_SKIPPED);
     expect(result.output).not.toContain(redis.password);
     expect(result.output).not.toContain("wrong-host-password");
   });
@@ -438,7 +439,7 @@ describe("configured host Redis ACL gate subprocess", () => {
     const result = await runHostAclGate(redis.url);
     expect(result.exitCode).not.toBe(0);
     expect(result.timedOut).toBe(false);
-    expect(result.output).not.toContain(ALL_ACL_ROWS_SKIPPED);
+    expect(result.output).not.toMatch(ALL_ACL_ROWS_SKIPPED);
     expect(result.output).not.toContain(redis.password);
   });
 });

@@ -49,7 +49,7 @@ import type { RealmJwtDeps } from "../../http/middleware/auth.js";
 import { createRedisTenantRegistry, createInMemoryRedisFake } from "../../supervisor/registry/redis-registry-adapter.js";
 import { tenantConfig } from "../../supervisor/registry/tenant-registry.js";
 import { markSecretsRef } from "../../domain/tenant.js";
-import { emptyDigestCensus, resolvingTokenStore, teamToken } from "../fixtures/team-token.js";
+import { resolvingTokenStore, teamToken } from "../fixtures/team-token.js";
 
 const KEY = "internal-hmac-not-a-secret";
 
@@ -317,7 +317,6 @@ describe("authenticateIdentity — JWT user path (FR-306) + auth-infra failures"
       store: async () => ok(undefined),
       listTeams: async () => ok([]),
       revoke: async () => ok(undefined),
-      digestCensus: emptyDigestCensus,
     };
     const auth: AuthDeps = { adminToken: "admin-secret", tokenStore: unavailableStore, logger: silentLog };
     const r = await authenticateIdentity(auth, `Bearer ${teamToken("sometoken")}`);
@@ -528,9 +527,9 @@ describe("createSupervisor — unauthenticated health probes (Docker HEALTHCHECK
 // every answer it gives, a worker's proxied one included, must stay out of
 // shared caches.
 describe("createSupervisor — every answer carries Cache-Control: no-store (#59)", () => {
-  /** One request through a freshly booted supervisor whose team token fug_acme resolves to tenant acme. */
+  const token = teamToken("acme");
+  /** One request through a freshly booted supervisor whose team token `token` resolves to tenant acme. */
   const answer = async (over: Partial<SupervisorDeps>, request: Request): Promise<Response> => {
-    const token = teamToken("acme");
     const sup = await createSupervisor(buildDeps({
       auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
       registryView: registryViewOf([makeTenant("acme")]),
@@ -543,7 +542,7 @@ describe("createSupervisor — every answer carries Cache-Control: no-store (#59
       await sup.value.shutdown();
     }
   };
-  const run = (headers: Record<string, string> = { Authorization: `Bearer ${teamToken("acme")}` }) =>
+  const run = (headers: Record<string, string> = { Authorization: `Bearer ${token}` }) =>
     new Request("http://host/runs/dag1", { method: "POST", headers, body: "{}" });
   const live = lifecycleLive("/run/fugue/acme.sock");
 
@@ -603,7 +602,7 @@ describe("createSupervisor — every answer carries Cache-Control: no-store (#59
 
 describe("createSupervisor — routing + proxy with fakes", () => {
   it("authenticated KNOWN tenant routes + proxies, attaching a verifiable signed header", async () => {
-    // team token 'fug_acme' → team 'acme-team' → tenant 'acme'
+    // team token `teamToken("acme")` → team 'acme-team' → tenant 'acme'
     const token = teamToken("acme");
     const tenant = makeTenant("acme");
     let proxiedHeader: string | null = null;
@@ -623,7 +622,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     expect(sup.ok).toBe(true);
     if (!sup.ok) return;
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "{}" }));
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ runId: "r1" });
       expect(proxiedHeader).not.toBeNull();
@@ -647,7 +646,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("ghost")}` }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "{}" }));
       expect(res.status).toBe(404);
       const body = await res.text();
       // non-leaking: must not reveal any other tenant's id/existence
@@ -671,7 +670,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "{}" }));
       expect(res.status).toBe(404); // tenant-unknown, non-leaking
     } finally {
       await sup.value.shutdown();
@@ -690,7 +689,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "{}" }));
       expect(res.status).toBe(503);
       expect(res.headers.get("Retry-After")).toBe("5");
     } finally {
@@ -713,7 +712,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "{}" }));
       expect(res.status).toBe(503);
       expect(transportCalled).toBe(false); // never proxied to the wrong socket
     } finally {
@@ -748,7 +747,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "{}" }));
       expect(res.status).toBe(429);
       expect(res.headers.get("Retry-After")).toBe("12"); // the per-tenant backoff
       expect(transportCalled).toBe(false); // refused before proxying
@@ -771,7 +770,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "{}" }));
       expect(res.status).toBe(200);
       // The slot acquired on admit is freed exactly once after the proxy returns.
       expect(tracked.releases()).toBe(1);
@@ -797,7 +796,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
       // The handler may resolve to a 5xx or reject; either way, release runs.
-      await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" })).catch(() => {});
+      await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "{}" })).catch(() => {});
       expect(tracked.releases()).toBe(1);
     } finally {
       await sup.value.shutdown();
@@ -817,7 +816,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "{}" }));
       expect(res.status).toBe(503);
       // The slot acquired on admit MUST be released even though routing refused.
       expect(tracked.releases()).toBe(1);
@@ -839,7 +838,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "{}" }));
       expect(res.status).toBe(429);
       // The over-quota refusal acquired NO slot, so its release is a genuine
       // no-op; the supervisor calling it on the refuse path frees nothing.
@@ -872,7 +871,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "{}" }));
       expect(res.status).toBe(404); // tenant-unknown, non-leaking
       // The pivotal assertion: a refused admit NEVER cold-spawns the worker.
       expect(recording.ensureCalls()).toEqual([]);
@@ -894,7 +893,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "{}" }));
       expect(res.status).toBe(429);
       expect(recording.ensureCalls()).toEqual([]); // refused before any spawn
     } finally {
@@ -915,7 +914,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "{}" }));
       expect(res.status).not.toBe(200); // a refusal, not a proxied success
       expect(recording.ensureCalls()).toEqual([]); // never spawned on refuse
     } finally {
@@ -937,7 +936,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "{}" }));
       expect(res.status).toBe(200);
       // Admitted → ensureWorker invoked exactly once, for THIS tenant only.
       expect(recording.ensureCalls()).toEqual([tenant.id]);
@@ -995,7 +994,7 @@ describe("FR-022 — probe→registry degraded gate (real registry + in-memory R
     });
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
-    const mkReq = () => new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" });
+    const mkReq = () => new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "{}" });
     try {
       // Healthy: a NEW run is admitted + proxied (200).
       expect((await sup.value.handle(mkReq())).status).toBe(200);

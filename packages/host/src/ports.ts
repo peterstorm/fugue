@@ -24,7 +24,7 @@ import type { HostError } from "./domain/host-error.js";
 import type { DagRegistration } from "./domain/dag-registration.js";
 import type { ContentFilter } from "@fuguejs/framework";
 import type { TeamTokenShaped, TokenGrant } from "./domain/auth.js";
-import type { DigestCensus } from "./domain/token-digest.js";
+import type { DigestCensus, TokenDigestPosture } from "./domain/token-digest.js";
 
 // ── Logger ──────────────────────────────────────────────────────────────────
 
@@ -475,6 +475,16 @@ export type TokenStorePort = {
   readonly listTeams: () => Promise<Result<readonly TokenGrant[], HostError>>;
   /** Revoke a team's token. Idempotent — revoking non-existent team is ok. */
   readonly revoke: (team: string) => Promise<Result<void, HostError>>;
-  /** How the team records stand against the host's keyring: what the boot logs (ADR-0113). */
+}
+
+/**
+ * A digesting token store's boot diagnostic (ADR-0113): the posture it digests
+ * under, and how its team records stand against it. Apart from TokenStorePort
+ * because only the boot report reads it, and only a store that digests has
+ * one; the posture is the store's own, so the report describes the store it
+ * counted.
+ */
+export type TokenDigestCensusPort = {
+  readonly posture: TokenDigestPosture;
   readonly digestCensus: () => Promise<Result<DigestCensus, HostError>>;
 }

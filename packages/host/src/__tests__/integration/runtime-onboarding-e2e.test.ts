@@ -46,7 +46,8 @@ import type { HostError } from "../../domain/host-error.js";
 import { workerUnavailable } from "../../domain/host-error.js";
 import type { HostConfig } from "../../domain/config.js";
 import { workerSocketPath } from "../../domain/config.js";
-import type { TokenStorePort, LogPort, RedisConnectivityPort } from "../../ports.js";
+import type { LogPort, RedisConnectivityPort } from "../../ports.js";
+import { createInMemoryTokenStore } from "../../adapters/token-store.js";
 import type { TokenGrant } from "../../domain/auth.js";
 import {
   createRedisTenantRegistry,
@@ -54,7 +55,7 @@ import {
 } from "../../supervisor/registry/redis-registry-adapter.js";
 import type { AdminTenantsDeps } from "../../http/handlers/admin/tenants.js";
 import type { AuditPort, AuditRecord } from "../../supervisor/audit/audit-port.js";
-import { emptyDigestCensus, teamToken } from "../fixtures/team-token.js";
+import { teamToken } from "../fixtures/team-token.js";
 
 const KEY = "internal-hmac-not-a-secret";
 const ADMIN = "admin-token-long-enough-for-test";
@@ -74,27 +75,6 @@ const baseConfig = {
   FUGUE_SUPERVISOR_HMAC_KEY: KEY,
   REDIS_PROBE_INTERVAL_MS: 1_000_000,
 } as unknown as HostConfig;
-
-// ── In-memory team-token store (mint → resolve → revoke) ─────────────────────
-// Mirrors the real token-store contract; backs `tokenStore.store` (the MINT) and
-// `resolve` (the auth path). A team-token grant is keyed by its token.
-const makeTokenStore = (): TokenStorePort & { grants: Map<string, TokenGrant> } => {
-  const byToken = new Map<string, TokenGrant>(); // token → grant
-  return {
-    grants: byToken,
-    resolve: async (token) => ok(byToken.get(token) ?? null),
-    store: async (_team, token, grant) => {
-      byToken.set(token, grant);
-      return ok(undefined);
-    },
-    listTeams: async () => ok([...byToken.values()]),
-    revoke: async (team) => {
-      for (const [t, g] of byToken) if (g.team === team) byToken.delete(t);
-      return ok(undefined);
-    },
-    digestCensus: emptyDigestCensus,
-  };
-};
 
 // A registry VIEW backed by the live Redis registry's snapshot — it resolves a
 // team to a branded Tenant ONLY for tenants the registry currently holds active.
@@ -122,7 +102,7 @@ describe("Integration — runtime onboarding e2e (SC-004, FR-036, US1)", () => {
     // ── Already-provisioned shared infra (reused — NOT created per tenant) ────
     const fake = createInMemoryRedisFake();
     const registry = createRedisTenantRegistry(fake.redis, fake.pubsub, {}, silentLog);
-    const tokenStore = makeTokenStore();
+    const tokenStore = createInMemoryTokenStore();
 
     // Audit sink (the admin API emits a record per op — SC-008 coverage).
     const audits: AuditRecord[] = [];
@@ -224,7 +204,7 @@ describe("Integration — runtime onboarding e2e (SC-004, FR-036, US1)", () => {
       const grant: TokenGrant = { team: NEW_TEAM, label: NEW_ID, createdAt: 1_000 };
       const mint = await tokenStore.store(NEW_TEAM, NEW_TOKEN, grant);
       expect(mint.ok).toBe(true);
-      expect(tokenStore.grants.size).toBe(1);
+      expect(tokenStore._grants.size).toBe(1);
 
       // ── PRE-CONDITION (token minted, tenant NOT registered): the credential now
       //    authenticates, but the tenant is NOT pre-provisioned in the running

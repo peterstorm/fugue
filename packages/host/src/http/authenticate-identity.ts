@@ -72,9 +72,9 @@ export const authenticateIdentity = async (
     return authenticateRealmUser(deps, deps.realmJwt, token);
   }
 
-  // Path 3: team token — the store digests and looks it up. A bearer without
-  // the `fug_` shape can match no stored token (admin creation and bootstrap
-  // both mint or require the shape), so it is refused without a lookup.
+  // Path 3: team token — the store digests and looks it up. Not team-token
+  // shaped: refused without a lookup (ADR-0113: no stored token lacks the
+  // shape, because admin creation and bootstrap both mint or require it).
   if (!isTeamTokenShape(token)) {
     return err({ kind: "unauthorized", reason: "invalid token" });
   }

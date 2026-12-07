@@ -85,11 +85,10 @@ const hmacDigest = (kid: TokenStoreKid, key: Uint8Array, tenant: TenantId, token
 export const tokenDigestsOf = (posture: TokenDigestPosture, tenant: TenantId, token: TeamTokenShaped): TokenDigests => {
   if (posture.kind === "unkeyed") return [sha256Digest(token)];
   const { keyring, legacyRead } = posture;
-  // Every kid passed here is the keyring's own (its active kid or one of its
-  // keys), and the brand holds every kid's key, so the lookup cannot miss.
-  const keyed = (kid: TokenStoreKid): TokenDigest => hmacDigest(kid, keyring.keys.get(kid)!, tenant, token);
-  const others = [...keyring.keys.keys()].filter((kid) => kid !== keyring.active).map(keyed);
-  return [keyed(keyring.active), ...others, ...(legacyRead ? [sha256Digest(token)] : [])];
+  const others = [...keyring.keys]
+    .filter(([kid]) => kid !== keyring.active)
+    .map(([kid, key]) => hmacDigest(kid, key, tenant, token));
+  return [hmacDigest(keyring.active, keyring.activeKey, tenant, token), ...others, ...(legacyRead ? [sha256Digest(token)] : [])];
 };
 
 /**
@@ -101,6 +100,25 @@ export const tokenDigestsOf = (posture: TokenDigestPosture, tenant: TenantId, to
  */
 export const retiredDigestsOf = (posture: TokenDigestPosture, tenant: TenantId, token: TeamTokenShaped): readonly TokenDigest[] =>
   posture.kind === "unkeyed" ? [] : tokenDigestsOf({ ...posture, legacyRead: true }, tenant, token).slice(1);
+
+/**
+ * The retired digests a team record names once its token is under `active`:
+ * every digest in `lists`, once each, without `active`. A move writes the
+ * union of the record's own list and the posture's (`retiredDigestsOf`), so a
+ * copy under a kid since dropped from the keyring stays named and revoke still
+ * deletes it; parsing a record normalises its list the same way, so a record
+ * never names its live digest as retired.
+ */
+export const retiredDigestsBesides = (
+  active: TokenDigest,
+  ...lists: readonly (readonly TokenDigest[])[]
+): readonly TokenDigest[] => {
+  const bySuffix = new Map<string, TokenDigest>();
+  for (const digest of lists.flat()) {
+    if (!sameDigest(digest, active)) bySuffix.set(digestKeySuffix(digest), digest);
+  }
+  return [...bySuffix.values()];
+};
 
 /** A digest's Redis key suffix: `<hex>` or `hmac-sha256:<kid>:<hex>`. */
 export const digestKeySuffix = (digest: TokenDigest): string =>
@@ -130,18 +148,23 @@ export const digestLabel = (digest: TokenDigest): string =>
  * What a lookup that found a token under `hit` does to move it to `active`,
  * given the team's record (undefined when the team has no readable record):
  *
- *   - `none`: the hit is the active digest; nothing to move.
+ *   - `none`: the hit is the active digest; nothing to move. (`resolve` checks
+ *     this first, to spare the active path a team-record read; the decision
+ *     stays total.)
  *   - `move`: the team record names the hit; move both records to `active`.
- *     Carries the record, which the move guards on.
- *   - `finish`: the team record already names `active` (an earlier move whose
- *     delete of the old token record did not land); delete the old record.
+ *     Carries the record, which the move guards on and whose retired list it
+ *     keeps.
+ *   - `finish`: the team record already names `active` (a concurrent move
+ *     committed, or an earlier move whose delete of the old token record did
+ *     not land); delete the retired copies. Carries the record, whose retired
+ *     list names copies the posture may no longer derive.
  *   - `unowned`: the team record names neither, or is gone; leave the record
  *     alone rather than write under a team that does not claim it.
  */
 export type DigestMigration<R> =
   | { readonly kind: "none" }
   | { readonly kind: "move"; readonly teamRecord: R }
-  | { readonly kind: "finish" }
+  | { readonly kind: "finish"; readonly teamRecord: R }
   | { readonly kind: "unowned" };
 
 export const digestMigrationOf = <R extends { readonly digest: TokenDigest }>(
@@ -152,7 +175,7 @@ export const digestMigrationOf = <R extends { readonly digest: TokenDigest }>(
   if (sameDigest(hit, active)) return { kind: "none" };
   if (teamRecord === undefined) return { kind: "unowned" };
   if (sameDigest(teamRecord.digest, hit)) return { kind: "move", teamRecord };
-  if (sameDigest(teamRecord.digest, active)) return { kind: "finish" };
+  if (sameDigest(teamRecord.digest, active)) return { kind: "finish", teamRecord };
   return { kind: "unowned" };
 };
 
