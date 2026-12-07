@@ -5,6 +5,9 @@
 // click (equal teamsActivityId for Teams; equal approver and action for HTTP);
 // not-pending otherwise. authorizeApproval agrees with canAccessDag, and
 // approvalAttemptOf refuses exactly what it refuses at a known run.
+// unknownRunAttemptOf, the attempt at a run the store does not hold, never
+// issues a decide attempt: a request naming an approver is unknown-run, a
+// Teams click naming none unauthorized.
 // approverDisplayOf never renders an object id it was not given. The
 // persisted-decision parser refuses every shape that is not one whole
 // HitlDecision: an http decision with a teams-user approver, a teams decision
@@ -28,6 +31,7 @@ import {
   classifyDecisionAttempt,
   decisionOf,
   requestApproverOf,
+  unknownRunAttemptOf,
 } from "../decision.js";
 import { approverDisplayOf, describeActingPrincipal } from "../approval-display.js";
 import { httpApproverOf } from "../identity.js";
@@ -53,6 +57,7 @@ import {
   activityIdArb,
   admittedAttemptOf,
   atArb,
+  attemptAtRunOf,
   nodeIdArb,
   oidArb,
   principalArb,
@@ -261,7 +266,7 @@ describe("authorizeApproval — agrees with canAccessDag", () => {
   });
 });
 
-// ── approvalAttemptOf ────────────────────────────────────────────────────────
+// ── approvalAttemptOf and unknownRunAttemptOf ────────────────────────────────
 
 const httpIdentityArb: fc.Arbitrary<AuthIdentity> = identityArb.filter((i): i is AuthIdentity => i.kind !== "teams-approver");
 const teamsMemberArb: fc.Arbitrary<TeamsApprover> = identityArb.filter((i): i is TeamsApprover => i.kind === "teams-approver");
@@ -270,10 +275,10 @@ const ownerArb: fc.Arbitrary<Team | undefined> = fc.option(teamArb, { nil: undef
 /** An attempt as plain fields: the brand is compile-time only, so it compares with a literal. */
 const fieldsOf = (attempt: ApprovalAttempt): DecideAttemptFields | UnknownRunAttempt | UnauthorizedAttempt => attempt;
 
-describe("approvalAttemptOf — the service's one authorization of a channel's request", () => {
+describe("approvalAttemptOf and unknownRunAttemptOf — the service's one authorization of a channel's request", () => {
   test("AS-043: over HTTP, unauthorized exactly when the run is known and canAccessDag refuses, unknown-run at an unknown run; always naming httpApproverOf", () => {
     fc.assert(fc.property(httpIdentityArb, ownerArb, gateArb, actionArb, (identity, owner, gate, action) => {
-      const attempt = approvalAttemptOf({ channel: "http", identity, gate, action }, owner);
+      const attempt = attemptAtRunOf({ channel: "http", identity, gate, action }, owner);
       const approver = httpApproverOf(identity);
       expect(fieldsOf(attempt)).toEqual(
         owner === undefined
@@ -287,7 +292,7 @@ describe("approvalAttemptOf — the service's one authorization of a channel's r
 
   test("AS-043: a mapped Teams clicker decides exactly when canAccessDag admits it to a known run's owner, named by object id and activity id only", () => {
     fc.assert(fc.property(teamsMemberArb, ownerArb, activityIdArb, gateArb, actionArb, (clicker, owner, teamsActivityId, gate, action) => {
-      const attempt = approvalAttemptOf({ channel: "teams", clicker, teamsActivityId, gate, action }, owner);
+      const attempt = attemptAtRunOf({ channel: "teams", clicker, teamsActivityId, gate, action }, owner);
       const approver: TeamsApproverRef = { kind: "teams-user", aadObjectId: clicker.aadObjectId };
       expect(fieldsOf(attempt)).toEqual(
         owner === undefined
@@ -299,25 +304,27 @@ describe("approvalAttemptOf — the service's one authorization of a channel's r
     }));
   });
 
-  test("an unknown run is never issued a DecideAttempt: nothing was authorized, so nothing may reach resolvePending", () => {
+  test("at an unknown run no request is a decide attempt: one naming an approver is unknown-run, a click naming none unauthorized", () => {
     fc.assert(fc.property(httpIdentityArb, teamsMemberArb, oidArb, activityIdArb, gateArb, actionArb, (identity, clicker, aadObjectId, teamsActivityId, gate, action) => {
-      const requests: readonly ApprovalRequest[] = [
-        { channel: "http", identity, gate, action },
-        { channel: "teams", clicker, teamsActivityId, gate, action },
-        { channel: "teams", clicker: { kind: "unmapped", aadObjectId }, teamsActivityId, gate, action },
-        { channel: "teams", clicker: { kind: "unknown" }, teamsActivityId, gate, action },
+      const cases: readonly (readonly [ApprovalRequest, "unknown-run" | "unauthorized"])[] = [
+        [{ channel: "http", identity, gate, action }, "unknown-run"],
+        [{ channel: "teams", clicker, teamsActivityId, gate, action }, "unknown-run"],
+        [{ channel: "teams", clicker: { kind: "unmapped", aadObjectId }, teamsActivityId, gate, action }, "unknown-run"],
+        [{ channel: "teams", clicker: { kind: "unknown" }, teamsActivityId, gate, action }, "unauthorized"],
       ];
-      for (const request of requests) expect(approvalAttemptOf(request, undefined).kind).not.toBe("decide");
+      for (const [request, kind] of cases) expect(unknownRunAttemptOf(request).kind).toBe(kind);
     }));
   });
 
   test("AS-043: an object id the approver-team map does not hold is refused at every known run, and a click with none at every run", () => {
     fc.assert(fc.property(oidArb, ownerArb, activityIdArb, gateArb, actionArb, (aadObjectId, owner, teamsActivityId, gate, action) => {
-      const unmapped = approvalAttemptOf({ channel: "teams", clicker: { kind: "unmapped", aadObjectId }, teamsActivityId, gate, action }, owner);
+      const unmapped = attemptAtRunOf({ channel: "teams", clicker: { kind: "unmapped", aadObjectId }, teamsActivityId, gate, action }, owner);
       expect(unmapped.kind).toBe(owner === undefined ? "unknown-run" : "unauthorized");
       expect(unmapped.approver).toEqual({ kind: "teams-user", aadObjectId });
-      const anonymous = approvalAttemptOf({ channel: "teams", clicker: { kind: "unknown" }, teamsActivityId, gate, action }, owner);
-      expect(anonymous).toEqual({ kind: "unauthorized", channel: "teams", approver: { kind: "unknown" }, teamsActivityId });
+      const anonymousRequest: ApprovalRequest = { channel: "teams", clicker: { kind: "unknown" }, teamsActivityId, gate, action };
+      const refused: UnauthorizedAttempt = { kind: "unauthorized", channel: "teams", approver: { kind: "unknown" }, teamsActivityId };
+      expect(attemptAtRunOf(anonymousRequest, owner)).toEqual(refused);
+      expect(unknownRunAttemptOf(anonymousRequest)).toEqual(refused);
     }));
   });
 
@@ -329,7 +336,7 @@ describe("approvalAttemptOf — the service's one authorization of a channel's r
         { channel: "teams", clicker: { kind: "unmapped", aadObjectId: clicker.aadObjectId }, teamsActivityId, gate: { kind: "current" }, action: { kind: "approve" } },
         { channel: "teams", clicker: { kind: "unknown" }, teamsActivityId, gate: { kind: "current" }, action: { kind: "approve" } },
       ];
-      for (const request of requests) expect(requestApproverOf(request)).toEqual(approvalAttemptOf(request, owner).approver);
+      for (const request of requests) expect(requestApproverOf(request)).toEqual(attemptAtRunOf(request, owner).approver);
     }));
   });
 

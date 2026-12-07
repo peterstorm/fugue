@@ -268,6 +268,9 @@ const compareAndRun = (
     return settled(ok(applied === 1));
   });
 
+/** What a SET NX under a present guard came to. */
+type SetNxIfPresentOutcome = "not-present" | "created" | "exists";
+
 /** One round of SET `key` NX under a WATCH on `guardKey`, only while the guard key exists. */
 const setNxIfPresentOn = (
   client: IoRedis,
@@ -275,17 +278,17 @@ const setNxIfPresentOn = (
   key: string,
   value: string,
   expiresInSec: number,
-) => async (): Promise<WatchRound<"not-present" | "created" | "exists">> => {
+) => async (): Promise<WatchRound<SetNxIfPresentOutcome>> => {
   await client.watch(guardKey);
   if (await client.get(guardKey) === null) {
     await client.unwatch();
-    return settled(ok("not-present" as const));
+    return settled<SetNxIfPresentOutcome>(ok("not-present"));
   }
   const executed = await client.multi().set(key, value, "EX", expiresInSec, "NX").exec();
   if (executed === null) return EXEC_ABORTED;
   const [commandError, created] = executed[0] ?? [];
   if (commandError !== null) throw commandError;
-  return settled(ok(created === "OK" ? ("created" as const) : ("exists" as const)));
+  return settled<SetNxIfPresentOutcome>(ok(created === "OK" ? "created" : "exists"));
 };
 
 /** Plain string-key commands: one Redis call each, no transaction. */

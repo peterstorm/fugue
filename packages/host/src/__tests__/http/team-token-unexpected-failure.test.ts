@@ -13,6 +13,7 @@ import { err } from "@fuguejs/framework";
 import { authenticateIdentity } from "../../http/authenticate-identity.js";
 import { createAuthMiddleware, type AuthEnv } from "../../http/middleware/auth.js";
 import type { LogPort, TokenStorePort } from "../../ports.js";
+import { withStderrCaptured } from "../fixtures/stderr-capture.js";
 
 const ADMIN_TOKEN = "admin-secret-token-long-enough";
 const TEAM_TOKEN = "fug_well-formed-team-token-not-the-admin-secret";
@@ -82,15 +83,22 @@ describe("a token store that throws something unprintable", () => {
 });
 
 describe("a token store that throws, with a logger that throws too", () => {
-  it("auth middleware still answers 503", async () => {
-    expect(await middlewareStatus(storeThrowing(new Error("redis socket exploded")), throwingLogger)).toBe(503);
+  it("auth middleware still answers 503, and the diagnostic reaches stderr", async () => {
+    const { result, writes } = await withStderrCaptured(() =>
+      middlewareStatus(storeThrowing(new Error("redis socket exploded")), throwingLogger));
+
+    expect(result).toBe(503);
+    expect(writes).toEqual([expect.stringContaining("error [auth-middleware] Token resolution failed unexpectedly;")]);
   });
 
-  it("authenticateIdentity still answers redis-unavailable", async () => {
-    const result = await authenticateIdentity(
-      { adminToken: ADMIN_TOKEN, tokenStore: storeThrowing(new Error("redis socket exploded")), logger: throwingLogger },
-      `Bearer ${TEAM_TOKEN}`,
-    );
+  it("authenticateIdentity still answers redis-unavailable, and the diagnostic reaches stderr", async () => {
+    const { result, writes } = await withStderrCaptured(() =>
+      authenticateIdentity(
+        { adminToken: ADMIN_TOKEN, tokenStore: storeThrowing(new Error("redis socket exploded")), logger: throwingLogger },
+        `Bearer ${TEAM_TOKEN}`,
+      ));
+
     expect(result).toEqual({ ok: false, error: { kind: "redis-unavailable", operation: "token-resolve" } });
+    expect(writes).toEqual([expect.stringContaining("error [supervisor] Token resolution failed unexpectedly;")]);
   });
 });

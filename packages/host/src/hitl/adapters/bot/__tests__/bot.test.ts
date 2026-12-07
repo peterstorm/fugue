@@ -9,7 +9,7 @@ import { tryRunTimestampMs } from "../../../types.js";
 import type { ApprovalAttempt, ApprovalRequest, DecideAttempt, RunMetadata, RunTimestampMs, RunView } from "../../../types.js";
 import { runViewOf } from "../../../run-view.js";
 import type { ApprovalAnswer, HitlRunService } from "../../../service.js";
-import { approvalAttemptOf } from "../../../decision.js";
+import { attemptAtRunOf } from "../../../__tests__/fixtures/identity-generators.js";
 import { parseApproverTeams } from "../../../identity.js";
 import type { ApproverTeamMap, ApproverTeams } from "../../../identity.js";
 import type { LogPort } from "../../../../ports.js";
@@ -236,8 +236,9 @@ const attemptsMade = new WeakMap<HitlRunService, ApprovalAttempt[]>();
 
 /**
  * A HITL service holding `record`. Its recordApproval authorizes each request
- * exactly as the service does (the real `approvalAttemptOf`, against the
- * record's owning team) and answers as `answer` does.
+ * exactly as the service does (the real `approvalAttemptOf` against the
+ * record's owning team, `unknownRunAttemptOf` when it holds none, through
+ * `attemptAtRunOf`) and answers as `answer` does.
  */
 const fakeHitl = (
   record: RunMetadata | null = suspendedRecord(),
@@ -248,7 +249,7 @@ const fakeHitl = (
     startRun: async () => ok({ runId: "run-1" as RunId }),
     processRun: async () => ok(undefined),
     recordApproval: mock(async (_runId: RunId, request: ApprovalRequest) => {
-      const attempt = approvalAttemptOf(request, record?.ownerTeam);
+      const attempt = attemptAtRunOf(request, record?.ownerTeam);
       attempts.push(attempt);
       return ok(answer(attempt));
     }),
@@ -697,7 +698,7 @@ describe("bot messages handler — approver authorization (FR-041, SC-006)", () 
     // Mallory (MALLORY_OID) ∈ "marketing" only — NOT the lead-desk team "sales".
     // The load-bearing parity assertion: NO decision recorded for a non-member.
     expectRefusedUnrecorded(await clickApprove(hitl, { name: "Mallory", aadObjectId: MALLORY_OID }), hitl);
-    // Compared as plain values: only approvalAttemptOf issues an attempt.
+    // Compared as plain values: only approvalAttemptOf and unknownRunAttemptOf issue an attempt.
     const attempts: readonly unknown[] = attemptsOf(hitl);
     expect(attempts).toEqual([
       { kind: "unauthorized", channel: "teams", approver: { kind: "teams-user", aadObjectId: MALLORY_OID }, teamsActivityId: "activity-1" },

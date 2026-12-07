@@ -17,7 +17,7 @@ import {
 import type { CustodySeconds, IdentityConfigFault } from "../../run-authority-contract.js";
 
 /** Why raw seconds cannot be a custody cap: the max is invalid or above the run TTL, or the run TTL itself is invalid. */
-export type CustodySecondsFault =
+type CustodySecondsFault =
   | Extract<IdentityConfigFault, { readonly kind: "custody-max-exceeds-run-ttl" }>
   | CustodyMaxInvalid
   | RecordTtlSecondsFault;

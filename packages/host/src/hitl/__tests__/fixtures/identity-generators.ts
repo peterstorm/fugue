@@ -8,7 +8,10 @@
  * or decision time is. The decide attempt an admitted caller makes is built
  * the same way, through the one function that issues it (decideAttemptOf over
  * approvalAttemptOf), at the run of the team that admits that caller
- * (admittingTeamOf), so the suites agree on what an admitted caller is.
+ * (admittingTeamOf), so the suites agree on what an admitted caller is. A
+ * test whose run may be unknown classifies a request through attemptAtRunOf,
+ * which branches between approvalAttemptOf and unknownRunAttemptOf exactly as
+ * the service does.
  */
 
 import * as fc from "fast-check";
@@ -20,9 +23,9 @@ import { epochMsOf } from "../../../domain/duration.js";
 import { parseEntraObjectId, parseEntraPrincipal } from "../../../domain/entra-guid.js";
 import { parseRealmSubject } from "../../../domain/jwt-validation.js";
 import type { EntraObjectId, EpochMs } from "../../../domain/run-authority-contract.js";
-import { approvalAttemptOf } from "../../decision.js";
+import { approvalAttemptOf, unknownRunAttemptOf } from "../../decision.js";
 import { parseTeamsActivityId } from "../../types.js";
-import type { ApprovalRequest, DecideAttempt, TeamsActivityId } from "../../types.js";
+import type { ApprovalAttempt, ApprovalRequest, DecideAttempt, TeamsActivityId } from "../../types.js";
 
 /** The Ok value of a fixture or generator that must be valid; anything else is a broken fixture. */
 export const unwrap = <T, E>(r: Result<T, E>): T => {
@@ -75,3 +78,13 @@ export const decideAttemptOf = (request: ApprovalRequest, owner: Team): DecideAt
 
 /** The decide attempt `request` is at the run of the team that admits its caller. */
 export const admittedAttemptOf = (request: ApprovalRequest): DecideAttempt => decideAttemptOf(request, admittingTeamOf(request));
+
+/**
+ * The attempt `request` is, branched as the service branches on the run it
+ * loads: approvalAttemptOf at a run `owner` owns, unknownRunAttemptOf when the
+ * store holds no run (`owner` undefined). The one place a test with a
+ * possibly-absent owner reaches the decisions, so no `Team` parameter is ever
+ * handed `undefined`.
+ */
+export const attemptAtRunOf = (request: ApprovalRequest, owner: Team | undefined): ApprovalAttempt =>
+  owner === undefined ? unknownRunAttemptOf(request) : approvalAttemptOf(request, owner);

@@ -126,6 +126,7 @@ import {
   classifyDecisionAttempt,
   decisionOf,
   requestApproverOf,
+  unknownRunAttemptOf,
 } from "./decision.js";
 import { approverDisplayOf } from "./approval-display.js";
 import type { AttemptResolution } from "./decision.js";
@@ -1019,7 +1020,7 @@ const resolveRequest = async (
   const view = fetched.value;
   const decided =
     view === null
-      ? ok(unknownRunResolutionOf(approvalAttemptOf(request, undefined)))
+      ? ok(unknownRunResolutionOf(unknownRunAttemptOf(request)))
       : await decideAtRun(ctx, runId, approvalAttemptOf(request, view.record.ownerTeam), view, atMs);
   return decided.ok ? ok({ resolution: decided.value, atMs }) : decided;
 };

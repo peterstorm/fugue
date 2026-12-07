@@ -112,9 +112,7 @@ const defaultCustodyMaxOf = (runTtlSec: RecordTtlSeconds): CustodyMaxSeconds =>
  * defaultCustodyMaxOf when unset, when it is at most the run TTL, so custody
  * never outlives the run record it continues. Its only fault is a max above
  * the run TTL; an invalid max or run TTL cannot reach it. The leg planner
- * calls it with config's parsed values. Tests start from raw seconds through
- * the `parseCustodySeconds` fixture (domain/__tests__/fixtures), which
- * composes the same parsers.
+ * calls it with config's parsed values.
  */
 export const custodySecondsOf = (
   max: CustodyMaxSeconds | undefined,
