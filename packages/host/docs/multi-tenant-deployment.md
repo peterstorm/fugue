@@ -123,15 +123,30 @@ podman push quay.example.com/fugue/fugue-dags-leads:0.2.0
 
 - Redis reachable from the pod (shared is fine — keys are namespaced; for stronger
   isolation enable per-tenant ACLs, below).
-- An admin token (`openssl rand -base64 32`) and a supervisor HMAC key
-  (`openssl rand -hex 32`).
+- An admin token (`openssl rand -base64 32`), a supervisor HMAC key
+  (`openssl rand -hex 32`) and a team-token store keyring (ADR-0113).
 
 ```bash
+KID="$(date +%Y-%m)"
 oc create secret generic fugue-mt-platform \
   --from-literal=ADMIN_TOKEN="$(openssl rand -base64 32)" \
   --from-literal=REDIS_URL="redis://:password@platform-redis-master:6379" \
-  --from-literal=SUPERVISOR_HMAC_KEY="$(openssl rand -hex 32)"
+  --from-literal=SUPERVISOR_HMAC_KEY="$(openssl rand -hex 32)" \
+  --from-literal=TOKEN_STORE_KEYS="{\"active\":\"$KID\",\"keys\":{\"$KID\":\"$(openssl rand -base64 32)\"}}"
 ```
+
+The keyring keys the digests of every team-token store: the supervisor's
+platform store and each tenant's. Each store derives its own key from the
+keyring and its tenant id, so one token's records in two stores cannot be
+matched, and a Redis reader without the keyring cannot match a token they hold.
+Every worker inherits it from the supervisor's env. Without it the stores keep
+unkeyed SHA-256 digests and every supervisor and worker boot logs a warning.
+Enabling it on a pod that already has tokens, and rotating it, are in
+[`deployment.md`](./deployment.md#token-store-keyring): existing tokens keep
+working and move to the keyed digest on their next use. The reference manifest
+(`packages/host/deploy/multi-tenant-openshift.yaml`) reads it from
+`fugue-mt-platform` key `TOKEN_STORE_KEYS`: add that key to an existing secret
+before applying the manifest, or the pod does not start.
 
 ---
 
@@ -326,6 +341,9 @@ Rules the parsers enforce at boot (parse-don't-validate):
   a token for an unknown team aborts boot rather than 403 the team at runtime.
 - Re-seeding the **same** token for a team is a no-op; a **rotated** token (same
   team, new value) **upserts** (the stale token stops working).
+- Seeded tokens are stored under the active keyring digest only
+  (`FUGUE_TOKEN_STORE_KEYS`); a token seeded before the keyring was set is read
+  under its SHA-256 digest and moves on its next use.
 - The token value is treated as a secret: it never appears in a log line or error.
 
 > Tip for tests/dev: `TENANTS_BOOTSTRAP` / `TEAM_TOKENS_BOOTSTRAP` accept the same
@@ -372,6 +390,8 @@ override applies). Defaults shown where the schema has one.
 | `DAGS_REPO_URL` | — (required field) | Unused in the multi-tenant pod (workers run local mode); set `"local"`. |
 | `WORKER_UDS_DIR` | `/run/fugue` | Dir for per-tenant sockets; must match the volume mount. |
 | `FUGUE_SUPERVISOR_HMAC_KEY` | (unset) | Signs the `X-Fugue-Tenant` header on the supervisor↔worker hop. Recommended. |
+| `FUGUE_TOKEN_STORE_KEYS` | (unset) | Team-token store keyring `{active, keys: {kid: base64 32 bytes}}` (sensitive, from `fugue-mt-platform`). Keys the platform store's and every tenant store's digests (ADR-0113). Unset warns at every boot. Required for production. |
+| `FUGUE_TOKEN_STORE_LEGACY_READ` | `true` | Read unkeyed SHA-256 records and move each to the active digest on use. `false` once the boot census shows none; needs the keyring. |
 | `WORKER_HEAP_CAP_MB` | (unset) | Per-worker V8 heap cap (AD-9) — bounds one tenant's blast radius. |
 | `SUPERVISOR_MAX_LIVE_WORKERS` | (unset) | Max simultaneously-live workers (FR-033). |
 | `WORKER_IDLE_EVICT_MS` | `900000` | Idle TTL before a non-pinned worker is evicted. |

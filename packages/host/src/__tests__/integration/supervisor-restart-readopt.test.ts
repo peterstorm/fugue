@@ -36,8 +36,7 @@ import type { AdmissionDecision } from "../../supervisor/routing.js";
 import type { HostError } from "../../domain/host-error.js";
 import type { HostConfig } from "../../domain/config.js";
 import { workerSocketPath } from "../../domain/config.js";
-import type { TokenStorePort, LogPort, RedisConnectivityPort } from "../../ports.js";
-import { hashToken } from "../../domain/auth.js";
+import type { LogPort, RedisConnectivityPort } from "../../ports.js";
 import {
   createWorkerLifecycle,
   type TenantSpawnConfigView,
@@ -54,6 +53,7 @@ import type {
   WorkerSpawnSpec,
   WorkerHandle,
 } from "../../supervisor/lifecycle/spawn-port.js";
+import { teamToken, tenantTokenStore } from "../fixtures/team-token.js";
 
 const KEY = "internal-hmac-not-a-secret";
 const UDS_DIR = "/run/fugue";
@@ -118,24 +118,11 @@ const admissionAlways = (decision: AdmissionDecision): AdmissionPort => ({
   admit: () => ({ decision, release: () => {} }),
 });
 
-const tokenStoreFor = async (tenants: readonly Tenant[]): Promise<TokenStorePort> => {
-  const byHash: Record<string, { team: string; label: string }> = {};
-  for (const t of tenants) {
-    const hash = (await hashToken(`fug_${t.id}`)) as unknown as string;
-    byHash[hash] = { team: t.team, label: t.id };
-  }
-  return {
-    resolve: async (hash) => ok(byHash[hash as unknown as string] ?? null),
-    store: async () => ok(undefined),
-    listTeams: async () => ok([]),
-    revoke: async () => ok(undefined),
-  };
-};
 
 const runFor = (tenant: Tenant) =>
   new Request("http://host/runs/dag1", {
     method: "POST",
-    headers: { Authorization: `Bearer fug_${tenant.id}` },
+    headers: { Authorization: `Bearer ${teamToken(tenant.id)}` },
     body: "{}",
   });
 
@@ -152,7 +139,7 @@ describe("Integration — supervisor restart re-adoption (SC-006, NFR-021, US7)"
     const registryView: TenantRegistryView = {
       tenantForTeam: (team) => tenants.find((t) => t.team === team),
     };
-    const tokenStore = await tokenStoreFor(tenants);
+    const tokenStore = tenantTokenStore(tenants);
 
     // ── FIRST supervisor: spawns + registers N live workers ─────────────────
     const first = makeSpawn(2000);

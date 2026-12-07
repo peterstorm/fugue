@@ -46,12 +46,13 @@ import type { ConcurrencyState } from "../../../domain/concurrency.js";
 import { initCircuit } from "../../../domain/circuit-breaker.js";
 import type { CircuitState } from "../../../domain/circuit-breaker.js";
 import { parseHostConfig } from "../../../domain/config.js";
-import { createRedisTokenStore } from "../../../adapters/token-store.js";
+import { createRedisTokenStore, tokenStoreRedisOf } from "../../../adapters/token-store.js";
+import { UNKEYED_POSTURE } from "../../../domain/token-digest.js";
 import { markTenant } from "../../../domain/tenant.js";
 import type { Tenant, TenantId } from "../../../domain/tenant.js";
 import { tenantId as parseTenantId } from "../../../domain/tenant-id.js";
 import { TENANT_HEADER_NAME, verifyTenantHeader } from "../../../domain/tenant-header.js";
-import { canonicalTeam, formatToken, hashToken } from "../../../domain/auth.js";
+import { canonicalTeam, formatToken } from "../../../domain/auth.js";
 import type { AuthenticatedUser, Team } from "../../../domain/auth.js";
 import { epochMsOf } from "../../../domain/duration.js";
 import type { TokenStorePort } from "../../../ports.js";
@@ -592,7 +593,7 @@ export const mintTeamTokens = async <T extends string>(
   const minted: (readonly [string, string])[] = [];
   for (const [name, team] of teams) {
     const token = formatToken(crypto.getRandomValues(new Uint8Array(32)));
-    unwrap(await store.store(team, await hashToken(token), { team, label: `${team}-ci`, createdAt: Date.now() }), "team token");
+    unwrap(await store.store(team, token, { team, label: `${team}-ci`, createdAt: Date.now() }), "team token");
     minted.push([name, token]);
   }
   return Object.fromEntries(minted) as Record<T, string>;
@@ -803,7 +804,7 @@ export const createAcceptanceWorld = async <D extends string, T extends string =
   const ledger = createCredentialLedger();
   const composed = await composeWiring(options, ledger);
   const logger = composed.workerLogger;
-  const tokenStore = createRedisTokenStore(composed.storage.redis, TENANT_ID, logger);
+  const tokenStore = createRedisTokenStore(tokenStoreRedisOf(composed.storage.redis), TENANT_ID, UNKEYED_POSTURE, logger);
   const teamTokens = await mintTeamTokens(tokenStore, options.variant);
   const registry = freeze(Object.values<RegisteredDag>(options.dags), sha, Date.now());
   const hostState: HostState = { phase: "ready", registry, lastSyncAt: Date.now(), lastSyncSha: sha };

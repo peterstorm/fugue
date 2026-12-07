@@ -29,6 +29,7 @@ import type { HostConfig } from "../../domain/config.js";
 import type { DagRegistration } from "../../domain/dag-registration.js";
 import type { BulkLoadResult, LoadResult, ModuleLoaderPort } from "../../ports.js";
 import { fakeGit, fakeInfra, fakeLoader, fakeRedis, makeConfig, mkTenant, testLogger } from "./host-boot-fakes.js";
+import { TEST_TOKEN_STORE_KEYS } from "./team-token.js";
 
 export type BootLog = { readonly level: string; readonly msg: string; readonly data?: unknown };
 
@@ -85,7 +86,9 @@ export const bootHarness = (socketPrefix: string): BootHarness => {
     const redis = fakeRedis();
     const logger = testLogger();
     const probe = probeCapability();
-    const config = makeConfig(env);
+    // A production worker carries a token-store keyring; a test that boots an
+    // unkeyed host sets FUGUE_TOKEN_STORE_KEYS: undefined.
+    const config = makeConfig({ FUGUE_TOKEN_STORE_KEYS: TEST_TOKEN_STORE_KEYS, ...env });
     const result = await createHost({
       config,
       git: fakeGit(),

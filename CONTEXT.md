@@ -109,6 +109,18 @@ gates, freshness-aware state management, and production observability.
 | **Spawn Env** | The per-tenant env overrides a worker spawn carries: the tenant's `extraEnv` with the Redis ACL credential, `FUGUE_MAX_QUEUED_RUNS` and `DAGS_LOCAL_PATH` laid over it (`composeSpawnEnv` in `packages/host/src/supervisor/lifecycle/worker-lifecycle-decisions.ts`). |
 | **Tenant Config Fault** | The typed invariant a tenant config body violates (empty team, empty or non-tenant-owned fsRoot/dagsRoot, empty Keycloak client, empty agent client id, invalid admission limits), produced by `parseTenantConfig` (`packages/host/src/supervisor/registry/tenant-registry.ts`) and rendered by `describeTenantConfigFault`: as `tenant-config-invalid` (a client error) at the config-body boundary (`parseTenantConfigBody`), and as `config-invalid` at the `tenantConfig` boundary. |
 
+### Team Tokens (ADR-0113)
+
+| Term | Definition |
+|------|------------|
+| **Team Token** | A `fug_` bearer, 32 random bytes, minted by `POST /admin/teams` or seeded by bootstrap; it names a team. `TeamTokenShaped` is a string with the prefix and the minimum length; the auth paths refuse any other bearer that is not the admin token or a realm JWT, with 401 and no store lookup. Never stored: the store keeps its Token Digest. |
+| **Token Digest** | `TokenDigest` (`packages/host/src/domain/token-digest.ts`): the key a team token's grant is stored under. `sha256` (the unkeyed hex, every record before a keyring) or `hmac-sha256` under one keyring kid, with the kid's key derived per tenant (HKDF-SHA256, info `fugue-token-store|<tenant>`). Its Redis key suffix is `<hex>` or `hmac-sha256:<kid>:<hex>`; the spellings are disjoint, and `parseDigestKeySuffix` reads one back. |
+| **Token Store Keyring** | `TokenStoreKeyring`, parsed from `FUGUE_TOKEN_STORE_KEYS` by `parseTokenStoreKeyring` (`packages/host/src/domain/token-store-keyring.ts`): `{active, keys: {kid: base64 of 32 bytes}}`, frozen, its keys a copying view. The active kid digests every new record; every other kid is still read. A diagnostic names kids, never key material. |
+| **Token Digest Posture** | `TokenDigestPosture`: `unkeyed` (SHA-256 only) or `keyed` (the keyring, and whether legacy SHA-256 records are read, `FUGUE_TOKEN_STORE_LEGACY_READ`, default true). `tokenDigestsOf` lists every digest a store reads a token under, the active one first. |
+| **Digest Migration** | What a lookup that found a token under an older digest does (`digestMigrationOf`): `none` (it was the active digest), `move` (the team record names the hit, which the move carries and guards on: both records move to the active digest in one guarded transaction, then the older copies are deleted), `finish` (a concurrent move already committed: delete the older copies), `unowned` (the team record names neither: left in place, reported). Never fails a request. |
+| **Retired Digests** | Every digest but the active one that a copy of a moved token's record may sit under (`retiredDigestsOf`): each other kid's, and SHA-256 whether or not legacy read holds. A moved team record lists them as `retired`, so revoke deletes every copy. |
+| **Digest Census** | `DigestCensus`: the team records counted by the standing of the digest each names, `active`, `awaiting` (read, moved on next use) or `unreadable` (a kid no longer in the keyring, SHA-256 with legacy read off, or HMAC on a host without a keyring), and by label. Logged at every boot; an unreadable record is a warning, because its token no longer authenticates. |
+
 ### Observability
 
 | Term | Definition |
@@ -293,7 +305,8 @@ The host is the **imperative shell** that wires the framework into a production 
 | `packages/host/src/adapters/git-sync.ts` | Bun.spawn → git clone/pull/rev-parse with timeout |
 | `packages/host/src/adapters/module-loader.ts` | Dynamic import + validation + prompt loading |
 | `packages/host/src/adapters/node-context-factory.ts` | Constructs per-request NodeContext with DAG-namespaced keys |
-| `packages/host/src/adapters/token-store.ts` | Redis-backed team token persistence |
+| `packages/host/src/adapters/token-store.ts` | Redis-backed team token persistence: takes the token, owns its digest scheme, dual read with migrate on use, revoke under a concurrent move, the boot census (ADR-0113) |
+| `packages/host/src/domain/token-digest.ts` / `token-store-keyring.ts` | The pure Token Digest scheme, posture, migration decision and census; the parsed `FUGUE_TOKEN_STORE_KEYS` keyring |
 | `packages/host/src/http/router.ts` | Hono app with route-level auth guards |
 | `packages/host/src/http/route-step.ts` | `RouteStep<T>`, the HTTP layer's one short-circuit shape: a step's value, or the `Response` that already answers the request; a handler returns the first step's response that is not ok |
 | `packages/host/src/http/run-authority-refused-response.ts` | The one rendering of `run-authority-refused{refusal}` on every HTTP surface (run start, `POST /runs/:runId/delegation`, the error handler): its status from CT-1's refusal table, its `{refusal}` details, and one server-side line, never a claim or token, for a refusal at 500 or above (IN-28) |

@@ -23,7 +23,8 @@ import type { CapabilityHandle } from "@fuguejs/framework";
 import type { HostError } from "./domain/host-error.js";
 import type { DagRegistration } from "./domain/dag-registration.js";
 import type { ContentFilter } from "@fuguejs/framework";
-import type { TokenGrant, TokenHash } from "./domain/auth.js";
+import type { TeamTokenShaped, TokenGrant } from "./domain/auth.js";
+import type { DigestCensus } from "./domain/token-digest.js";
 
 // ── Logger ──────────────────────────────────────────────────────────────────
 
@@ -143,11 +144,23 @@ export type RedisValueGuard = {
   readonly expectedValue: string;
 };
 
-/** One SET a guarded transaction stages: the key, its value and its expiry. */
+/**
+ * A SET with no expiry: the value lives until something deletes it. A guarded
+ * write takes it in place of an expiry for records that never expire (the
+ * team-token store's, ADR-0113). The `never` fields keep every expiry reader's
+ * `opts.expiresInSec` well-typed and undefined.
+ */
+export type RedisPersistent = {
+  readonly persist: true;
+  readonly expiresInSec?: never;
+  readonly expiresInMs?: never;
+};
+
+/** One SET a guarded transaction stages: the key, its value and its expiry (or none). */
 export type RedisGuardedWrite = {
   readonly key: string;
   readonly value: string;
-  readonly opts: RedisExpiry;
+  readonly opts: RedisExpiry | RedisPersistent;
 };
 
 /**
@@ -447,16 +460,21 @@ export type SpendLedgerPort = {
 
 /**
  * Port for team token persistence.
- * Stores token hashes mapped to team grants.
+ * Keeps a digest of each team token mapped to its team's grant; the raw token
+ * is never stored. The store owns its digest scheme (ADR-0113): callers hand it
+ * the token, and it digests, reads every digest it still reads, and moves an
+ * older record to the active digest when its token is used.
  * Used by auth middleware (resolve) and admin handlers (store/list/revoke).
  */
 export type TokenStorePort = {
-  /** Look up a token grant by its hash. Returns Ok(null) if not found, Err on infrastructure failure. */
-  readonly resolve: (hash: TokenHash) => Promise<Result<TokenGrant | null, HostError>>;
+  /** Look up a token's grant. Returns Ok(null) if not found, Err on infrastructure failure. */
+  readonly resolve: (token: TeamTokenShaped) => Promise<Result<TokenGrant | null, HostError>>;
   /** Store a new team token. Returns err if team already has a token. */
-  readonly store: (team: string, hash: TokenHash, grant: TokenGrant) => Promise<Result<void, HostError>>;
+  readonly store: (team: string, token: TeamTokenShaped, grant: TokenGrant) => Promise<Result<void, HostError>>;
   /** List all provisioned teams with their grants (excludes hashes). */
   readonly listTeams: () => Promise<Result<readonly TokenGrant[], HostError>>;
   /** Revoke a team's token. Idempotent — revoking non-existent team is ok. */
   readonly revoke: (team: string) => Promise<Result<void, HostError>>;
+  /** How the team records stand against the host's keyring: what the boot logs (ADR-0113). */
+  readonly digestCensus: () => Promise<Result<DigestCensus, HostError>>;
 }

@@ -36,8 +36,7 @@ import type { HostError } from "../../domain/host-error.js";
 import { workerUnavailable } from "../../domain/host-error.js";
 import type { HostConfig } from "../../domain/config.js";
 import { workerSocketPath } from "../../domain/config.js";
-import type { TokenStorePort, LogPort, RedisConnectivityPort } from "../../ports.js";
-import { hashToken } from "../../domain/auth.js";
+import type { LogPort, RedisConnectivityPort } from "../../ports.js";
 import {
   initTenantConcurrency,
   withTenantLimit,
@@ -45,6 +44,7 @@ import {
   releaseTenant,
   type TenantConcurrencyState,
 } from "../../supervisor/admission.js";
+import { teamToken, tenantTokenStore } from "../fixtures/team-token.js";
 
 const KEY = "internal-hmac-not-a-secret";
 const UDS_DIR = "/run/fugue";
@@ -65,24 +65,11 @@ const baseConfig = {
   REDIS_PROBE_INTERVAL_MS: 1_000_000,
 } as unknown as HostConfig;
 
-const tokenStoreFor = async (tenants: readonly Tenant[]): Promise<TokenStorePort> => {
-  const byHash: Record<string, { team: string; label: string }> = {};
-  for (const t of tenants) {
-    const hash = (await hashToken(`fug_${t.id}`)) as unknown as string;
-    byHash[hash] = { team: t.team, label: t.id };
-  }
-  return {
-    resolve: async (hash) => ok(byHash[hash as unknown as string] ?? null),
-    store: async () => ok(undefined),
-    listTeams: async () => ok([]),
-    revoke: async () => ok(undefined),
-  };
-};
 
 const runFor = (id: string) =>
   new Request("http://host/runs/dag1", {
     method: "POST",
-    headers: { Authorization: `Bearer fug_${id}` },
+    headers: { Authorization: `Bearer ${teamToken(id)}` },
     body: "{}",
   });
 
@@ -171,7 +158,7 @@ describe("Integration — per-tenant error taxonomy under concurrency (SC-012)",
     const deps: SupervisorDeps = {
       config: baseConfig,
       redis: aliveRedis,
-      auth: { adminToken: "admin", tokenStore: await tokenStoreFor(allTokens), logger: silentLog } satisfies AuthDeps,
+      auth: { adminToken: "admin", tokenStore: tenantTokenStore(allTokens), logger: silentLog } satisfies AuthDeps,
       registryView,
       admission,
       lifecycle,

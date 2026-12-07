@@ -17,6 +17,7 @@
 import { err, ok } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import { copyingMapOf } from "./frozen-collections.js";
+import { decodeCanonicalBase64Key } from "./base64-key.js";
 import type { CustodyKeyring } from "./run-authority-contract.js";
 
 /** An AES-256 key: exactly 32 bytes. */
@@ -24,12 +25,6 @@ const CUSTODY_KEY_BYTES = 32;
 
 /** The keyring as DELEGATED_CUSTODY_KEYS spells it: the active kid and every kid's base64 key. */
 export type CustodyKeyringShape = { readonly active: string; readonly keys: Readonly<Record<string, string>> };
-
-/** Canonical base64 of exactly 32 bytes, decoded; anything else (wrong length, not base64, non-canonical) is undefined. */
-const decodeCustodyKey = (encoded: string): Uint8Array | undefined => {
-  const bytes = Buffer.from(encoded, "base64");
-  return bytes.length === CUSTODY_KEY_BYTES && bytes.toString("base64") === encoded ? new Uint8Array(bytes) : undefined;
-};
 
 /** A key's own copy: what the keyring stores and what every read answers. */
 const copyKey = (key: Uint8Array): Uint8Array => new Uint8Array(key);
@@ -39,7 +34,7 @@ export const parseCustodyKeyring = (shape: CustodyKeyringShape): Result<CustodyK
   const keys = new Map<string, Uint8Array>();
   const bad: string[] = [];
   for (const [kid, encoded] of Object.entries(shape.keys)) {
-    const key = decodeCustodyKey(encoded);
+    const key = decodeCanonicalBase64Key(encoded, CUSTODY_KEY_BYTES);
     if (key === undefined) bad.push(kid);
     else keys.set(kid, key);
   }

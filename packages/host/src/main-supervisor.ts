@@ -23,7 +23,7 @@
 import path from "node:path";
 import { rm } from "node:fs/promises";
 import { readFileSync } from "node:fs";
-import { parseHostConfig } from "./domain/config.js";
+import { parseHostConfig, tokenDigestPostureOf } from "./domain/config.js";
 import { formatHostError, fsPurgeFailed } from "./domain/host-error.js";
 import type { HostError } from "./domain/host-error.js";
 import type { Result } from "@fuguejs/framework";
@@ -64,7 +64,7 @@ import {
   createCompoundAuditSink,
 } from "./supervisor/audit/audit-sink-log-redis.js";
 import type { AuditPort } from "./supervisor/audit/audit-port.js";
-import { createRedisTokenStore } from "./adapters/token-store.js";
+import { createRedisTokenStore, reportTokenStoreAtBoot, tokenStoreRedisOf } from "./adapters/token-store.js";
 import { createRedisBundle } from "./adapters/redis-bundle.js";
 import { runBootstrap } from "./supervisor/bootstrap/run-bootstrap.js";
 import { createRealmJwtVerifier } from "./adapters/realm-jwt-verifier.js";
@@ -443,6 +443,7 @@ const readoptWorkersOrFailClosed = async (
  * re-authentication separately uses each tenant's scoped token store.
  */
 const createPlatformTokenStore = async (
+  config: SupervisorConfig,
   redis: RedisBundleValue["redis"],
   logger: LogPort,
   failClosed: FailClosed,
@@ -451,7 +452,12 @@ const createPlatformTokenStore = async (
   if (!platformTenant.ok) {
     return failClosed("[supervisor] unreachable: 'platform' failed tenant-id validation");
   }
-  return createRedisTokenStore(redis, platformTenant.value, logger);
+  const posture = tokenDigestPostureOf(config);
+  const store = createRedisTokenStore(tokenStoreRedisOf(redis), platformTenant.value, posture, logger);
+  // Every tenant's team tokens are digested here too, so an unkeyed posture
+  // is a warning: Redis is shared by every tenant (ADR-0113).
+  await reportTokenStoreAtBoot(store, posture, logger, "warn");
+  return store;
 };
 
 /** Mounted-file read authority lives in the shell (fail-closed): any read failure is a Left. */
@@ -489,7 +495,7 @@ const runBootstrapOrFailClosed = async (
       // Supervisor routing resolves the token here (platform-keyed)…
       platformTokenStore: tokenStore,
       // …and the worker re-auths against its own per-tenant store, so seed both.
-      tenantTokenStore: (t: TenantId) => createRedisTokenStore(redis, t, logger),
+      tenantTokenStore: (t: TenantId) => createRedisTokenStore(tokenStoreRedisOf(redis), t, tokenDigestPostureOf(config), logger),
       now: () => Date.now(),
       readFile: readBootstrapFile,
       logger,
@@ -759,7 +765,7 @@ const main = async () => {
   const lifecycleTimers = startLifecycleSweeps(config, lifecycle, logger);
   await readoptWorkersOrFailClosed(lifecycle, logger, failClosed);
 
-  const tokenStore = await createPlatformTokenStore(redis, logger, failClosed);
+  const tokenStore = await createPlatformTokenStore(config, redis, logger, failClosed);
   // Tenant bootstrap needs the registry (hydrated above); token bootstrap needs
   // `tokenStore` (just built) and the post-seed registry snapshot.
   await runBootstrapOrFailClosed(config, redis, registry, tokenStore, logger, failClosed);

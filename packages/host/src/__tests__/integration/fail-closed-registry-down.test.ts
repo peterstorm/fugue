@@ -37,13 +37,13 @@ import type { HostError } from "../../domain/host-error.js";
 import type { EnsuredWorker, WorkerLifecyclePort } from "../../supervisor/lifecycle/spawn-port.js";
 import type { HostConfig } from "../../domain/config.js";
 import { workerSocketPath } from "../../domain/config.js";
-import type { TokenStorePort, LogPort, RedisConnectivityPort } from "../../ports.js";
-import { hashToken } from "../../domain/auth.js";
+import type { LogPort, RedisConnectivityPort } from "../../ports.js";
 import {
   createRedisTenantRegistry,
   createInMemoryRedisFake,
 } from "../../supervisor/registry/redis-registry-adapter.js";
 import { tenantConfig } from "../../supervisor/registry/tenant-registry.js";
+import { teamToken, tenantTokenStore } from "../fixtures/team-token.js";
 
 const KEY = "internal-hmac-not-a-secret";
 const UDS_DIR = "/run/fugue";
@@ -77,24 +77,11 @@ const lifecycleAlwaysLive: WorkerLifecyclePort = {
   livenessSweep: async () => [],
 };
 
-const tokenStoreFor = async (tenants: readonly Tenant[]): Promise<TokenStorePort> => {
-  const byHash: Record<string, { team: string; label: string }> = {};
-  for (const t of tenants) {
-    const hash = (await hashToken(`fug_${t.id}`)) as unknown as string;
-    byHash[hash] = { team: t.team, label: t.id };
-  }
-  return {
-    resolve: async (hash) => ok(byHash[hash as unknown as string] ?? null),
-    store: async () => ok(undefined),
-    listTeams: async () => ok([]),
-    revoke: async () => ok(undefined),
-  };
-};
 
 const runFor = (tenant: Tenant) =>
   new Request("http://host/runs/dag1", {
     method: "POST",
-    headers: { Authorization: `Bearer fug_${tenant.id}` },
+    headers: { Authorization: `Bearer ${teamToken(tenant.id)}` },
     body: "{}",
   });
 
@@ -147,7 +134,7 @@ describe("Integration — registry-down fail-closed (SC-007, NFR-022)", () => {
     const deps: SupervisorDeps = {
       config: baseConfig,
       redis: aliveRedis,
-      auth: { adminToken: "admin", tokenStore: await tokenStoreFor(tenants), logger: silentLog } satisfies AuthDeps,
+      auth: { adminToken: "admin", tokenStore: tenantTokenStore(tenants), logger: silentLog } satisfies AuthDeps,
       registryView,
       admission,
       lifecycle: lifecycleAlwaysLive,

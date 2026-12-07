@@ -11,7 +11,7 @@ import type { AdminHandlerDeps } from "../../../http/handlers/admin/teams.js";
 import { createInMemoryTokenStore } from "../../../adapters/token-store.js";
 import { createAuthMiddleware } from "../../../http/middleware/auth.js";
 import type { AuthEnv } from "../../../http/middleware/auth.js";
-import { hashToken } from "../../../domain/auth.js";
+import { isTeamTokenShape } from "../../../domain/auth.js";
 
 // ── Test Helpers ───────────────────────────────────────────────────────────
 
@@ -213,8 +213,8 @@ describe("DELETE /admin/teams/:team", () => {
     const { token } = await createRes.json();
 
     // Verify token works
-    const hash = await hashToken(token);
-    const grantResult = await tokenStore.resolve(hash);
+    if (!isTeamTokenShape(token)) throw new Error("minted token lacks the team-token shape");
+    const grantResult = await tokenStore.resolve(token);
     expect(grantResult.ok).toBe(true);
     expect(grantResult.ok && grantResult.value).not.toBeNull();
     const revokeRes = await app.request("/admin/teams/team-revoke", {
@@ -227,7 +227,7 @@ describe("DELETE /admin/teams/:team", () => {
     expect(body.revoked).toBe(true);
 
     // Verify token no longer resolves
-    const afterRevoke = await tokenStore.resolve(hash);
+    const afterRevoke = await tokenStore.resolve(token);
     expect(afterRevoke.ok && afterRevoke.value).toBeNull();
   });
 
@@ -247,8 +247,8 @@ describe("DELETE /admin/teams/:team", () => {
     expect(createRes.status).toBe(201);
     const { token, team } = await createRes.json();
     expect(team).toBe("team-mixed");
-    const hash = await hashToken(token);
-    expect((await tokenStore.resolve(hash)).ok).toBe(true);
+    if (!isTeamTokenShape(token)) throw new Error("minted token lacks the team-token shape");
+    expect((await tokenStore.resolve(token)).ok).toBe(true);
 
     // Revoke via a path segment with yet ANOTHER casing.
     const revokeRes = await app.request("/admin/teams/tEaM-MiXeD", {
@@ -260,7 +260,7 @@ describe("DELETE /admin/teams/:team", () => {
     expect(revokeBody.team).toBe("team-mixed");
 
     // The token created under the canonical key no longer resolves.
-    const afterRevoke = await tokenStore.resolve(hash);
+    const afterRevoke = await tokenStore.resolve(token);
     expect(afterRevoke.ok && afterRevoke.value).toBeNull();
   });
 
@@ -293,9 +293,9 @@ describe("team token used for DAG access after provisioning", () => {
     });
     const { token } = await res.json();
 
-    // Hash the raw token and resolve — simulates what auth middleware does
-    const hash = await hashToken(token);
-    const grantResult = await tokenStore.resolve(hash);
+    // Resolve the raw token — what auth middleware does after its shape check
+    if (!isTeamTokenShape(token)) throw new Error("minted token lacks the team-token shape");
+    const grantResult = await tokenStore.resolve(token);
 
     expect(grantResult.ok).toBe(true);
     const grant = grantResult.ok ? grantResult.value : null;

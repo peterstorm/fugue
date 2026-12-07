@@ -101,7 +101,8 @@ import {
 import type { CapturingAuditSink, IdentityDeployment, InMemoryRedis, JwtClaims, JwtSigner } from "./support/identity-fakes.js";
 import { assertNoCredentialMaterial, capturedSurfaces } from "./support/credential-sentinel.js";
 import { custodyKindsOf, custodyRecordsIn } from "./support/custody-records.js";
-import { createRedisTokenStore } from "../../adapters/token-store.js";
+import { createRedisTokenStore, tokenStoreRedisOf } from "../../adapters/token-store.js";
+import { UNKEYED_POSTURE } from "../../domain/token-digest.js";
 import { parseOrFail, unwrap } from "./support/parse.js";
 import { refusalStatusOf, runAuthorityRefusedSchema } from "./support/hitl-wire-schemas.js";
 import { parseEntraClientId } from "../../domain/entra-guid.js";
@@ -750,7 +751,7 @@ describe("CT-3 re-authorization refusals", () => {
     {
       caller: "a team CI token",
       bearer: async (world) => {
-        const minted = await mintTeamTokens(createRedisTokenStore(world.storage.redis, TENANT_ID, createCapturingLogger()), {
+        const minted = await mintTeamTokens(createRedisTokenStore(tokenStoreRedisOf(world.storage.redis), TENANT_ID, UNKEYED_POSTURE, createCapturingLogger()), {
           kind: "behaviour",
           teams: { owner: TEAM_A },
         });

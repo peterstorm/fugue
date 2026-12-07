@@ -607,6 +607,25 @@ describe("createRedisConnectivity — data port", () => {
     expect(expired.calls.some((call) => call.m === "multi")).toBe(false);
   });
 
+  it("setAllIfValues stages a persistent write as a plain SET, beside an expiring one (the token store's records never expire)", async () => {
+    const matching = new FakeRedis();
+    matching.seed("team", "old record");
+    const written = await (await wire(matching)).bundle.redis.setAllIfValues?.(
+      [{ key: "team", expectedValue: "old record" }],
+      [
+        { key: "team", value: "moved record", opts: { persist: true } },
+        { key: "token", value: "grant", opts: { expiresInSec: 60 } },
+      ],
+    );
+
+    expect(written && isOk(written) && written.value).toBe(true);
+    expect(matching.calls.filter((call) => call.m === "multi.set").map((call) => call.args)).toEqual([
+      ["team", "moved record"],
+      ["token", "grant", "EX", 60],
+    ]);
+    expect(await matching.get("team")).toBe("moved record");
+  });
+
   it("setAllIfValues stages every write, each with its own expiry, in one MULTI under the guards, or none", async () => {
     const matching = new FakeRedis();
     matching.seed("record", "awaiting");

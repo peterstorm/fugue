@@ -7,7 +7,7 @@ import type { HostState } from "../../domain/host-state.js";
 import { freeze } from "../../domain/registry.js";
 import type { AdmissionRefusal } from "../../domain/run-authority-contract.js";
 import { createInMemoryTokenStore } from "../../adapters/token-store.js";
-import { canonicalTeam, hashToken } from "../../domain/auth.js";
+import { canonicalTeam } from "../../domain/auth.js";
 import type { TokenStorePort } from "../../ports.js";
 import { UNBROKERED_AUTHORITY } from "../fixtures/run-authority-fakes.js";
 import { routeOf } from "../fixtures/run-route-seams.js";
@@ -87,9 +87,9 @@ describe("createRouter — /admin/* defense-in-depth guard", () => {
   it("returns 403 at the router guard for a VALID team token hitting /admin/*", async () => {
     // A valid, resolvable team token — it authenticates fine, but the router-level
     // guard must still block it from /admin/* (independent of the handler's own check).
-    const teamToken = "fug_team_alpha_rawtoken";
+    const alphaToken = teamToken("team_alpha_rawtoken");
     const store = createInMemoryTokenStore();
-    await store.store("team-alpha", await hashToken(teamToken), {
+    await store.store("team-alpha", alphaToken, {
       team: canonicalTeam("team-alpha"),
       label: "Alpha",
       createdAt: 0,
@@ -97,7 +97,7 @@ describe("createRouter — /admin/* defense-in-depth guard", () => {
     const app = createRouter(makeRouterDeps(store));
 
     const res = await app.request("/admin/teams", {
-      headers: { Authorization: `Bearer ${teamToken}` },
+      headers: { Authorization: `Bearer ${alphaToken}` },
     });
     expect(res.status).toBe(403);
     expect((await res.json()).error).toBe("forbidden");
@@ -153,6 +153,7 @@ describe("createRouter — every answer carries Cache-Control: no-store (#59)", 
 import { z } from "zod";
 import { dagId } from "@fuguejs/framework";
 import type { Registry, RegisteredDag } from "../../domain/registry.js";
+import { teamToken } from "../fixtures/team-token.js";
 
 const makeRoutedDag = (id: string, route: string): RegisteredDag => ({
   id: dagId(id),

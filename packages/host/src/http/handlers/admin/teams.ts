@@ -9,7 +9,7 @@
  */
 
 import type { Context } from "hono";
-import { formatToken, hashToken, markTeam, canonicalizeTeamName } from "../../../domain/auth.js";
+import { formatToken, markTeam, canonicalizeTeamName } from "../../../domain/auth.js";
 import type { TokenGrant, AuthIdentity } from "../../../domain/auth.js";
 import type { TokenStorePort } from "../../../ports.js";
 import { errorResponse } from "../../response.js";
@@ -85,7 +85,7 @@ const parseCreateTeamRequest = async (c: Context): Promise<Result<CreateTeamRequ
  * Request body: { team: string, label?: string }
  * Response: { token: string, team: string, label: string }
  *
- * The raw token is returned ONCE in the response. Only the hash is stored.
+ * The raw token is returned ONCE in the response. The store keeps only its digest (ADR-0113).
  */
 export const createCreateTeamHandler = (deps: AdminHandlerDeps) => {
   return async (c: Context): Promise<Response> => {
@@ -99,7 +99,6 @@ export const createCreateTeamHandler = (deps: AdminHandlerDeps) => {
     // Generate token
     const randomBytes = deps.generateRandomBytes();
     const rawToken = formatToken(randomBytes);
-    const hash = await hashToken(rawToken);
 
     // Build grant
     const grant: TokenGrant = {
@@ -108,8 +107,8 @@ export const createCreateTeamHandler = (deps: AdminHandlerDeps) => {
       createdAt: deps.clock(),
     };
 
-    // Store in token store
-    const storeResult = await deps.tokenStore.store(teamName, hash, grant);
+    // Store in token store (it keeps a digest of the token, never the token)
+    const storeResult = await deps.tokenStore.store(teamName, rawToken, grant);
     if (!storeResult.ok) {
       if (storeResult.error.kind === "team-already-exists") {
         return errorResponse(c, 409, "team-already-exists",

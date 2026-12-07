@@ -29,7 +29,8 @@ Deploy a Fugue Host instance for a team on OpenShift with their own LLM credenti
 15. [Scaling](#scaling)
 16. [Upgrading](#upgrading)
 17. [HTTP Response Hardening](#http-response-hardening)
-18. [Security Checklist](#security-checklist)
+18. [Token-Store Keyring](#token-store-keyring)
+19. [Security Checklist](#security-checklist)
 
 ---
 
@@ -128,7 +129,7 @@ The tenant is always the first namespace segment:
 ```
 Standalone host (`main.ts`)                 Routed multi-tenant worker (`acme`)
         │                                              │
-        ├─ fugue:default:tokens:<hash>                 ├─ fugue:acme:tokens:<hash>
+        ├─ fugue:default:tokens:<digest>               ├─ fugue:acme:tokens:<digest>
         ├─ fugue:default:teams:<team>                  ├─ fugue:acme:teams:<team>
         ├─ fugue:default:teams-index                   ├─ fugue:acme:teams-index
         ├─ fugue:default:<dagId>:cache:<key>           ├─ fugue:acme:<dagId>:cache:<key>
@@ -201,6 +202,24 @@ oc create secret generic fugue-host-secrets \
   --from-literal=AZURE_OPENAI_DEPLOYMENT="team-chat-production" \
   --from-literal=AZURE_OPENAI_MODEL="gpt-4o-mini"
 ```
+
+### Generate the token-store keyring
+
+The team-token store keys each token's digest under `FUGUE_TOKEN_STORE_KEYS`
+(ADR 0113). A production host should have one; without it the store keeps
+unkeyed SHA-256 digests and every boot says so.
+
+```bash
+KID="$(date +%Y-%m)"
+TOKEN_STORE_KEYS="{\"active\":\"$KID\",\"keys\":{\"$KID\":\"$(openssl rand -base64 32)\"}}"
+oc set data secret/fugue-host-secrets FUGUE_TOKEN_STORE_KEYS="$TOKEN_STORE_KEYS"
+```
+
+A kid is 1 to 32 of `A-Z a-z 0-9 _ -`; each key is base64 of exactly 32 bytes.
+A malformed keyring refuses the boot, naming the kid but never a key. Keep a
+copy of the keyring wherever the platform keeps secrets: a lost key strands
+every record under it. See [Token-Store Keyring](#token-store-keyring) for
+enabling it on a host that already has tokens, and for rotation.
 
 ### (Optional) Git credentials for private DAG repos
 
@@ -869,10 +888,11 @@ operator who wants to hide the count can refuse `/readiness` and `/health` at
 the edge (a gateway path rule, or a dedicated Route for those paths restricted
 to internal sources) without breaking the probes.
 
-**A wrong bearer costs a token-store lookup, and a Redis outage answers 503.**
-Every bearer that is not the admin token, and is not a JWT taken by the realm
-JWT path, is hashed and looked up in the Redis token store before it is
-refused. So:
+**A wrong team token costs a token-store lookup, and a Redis outage answers 503.**
+Every `fug_`-shaped bearer that is not the admin token is digested and looked
+up in the Redis token store before it is refused. A bearer that is neither the
+admin token, a JWT taken by the realm JWT path, nor `fug_`-shaped is refused
+401 without a lookup (ADR 0113). So, for a `fug_`-shaped bearer:
 
 - an unknown token's 401 (`Invalid bearer token`) takes measurably longer than
   the 401 for a missing header, which needs no lookup;
@@ -892,17 +912,78 @@ edge, which bounds how often a peer can sample either signal.
 
 ---
 
+## Token-Store Keyring
+
+`FUGUE_TOKEN_STORE_KEYS` keys the team-token store's digests: an HMAC-SHA256 of
+each token under a key derived per tenant from the active kid's key (ADR 0113).
+`FUGUE_TOKEN_STORE_LEGACY_READ` (default `true`) keeps unkeyed SHA-256 records
+readable. Under the supervisor, both are set on the `fugue-host` container and
+every worker inherits them.
+
+Every boot logs the posture and a census of the store's team records:
+
+| Log line (prefix `[token-store]`) | Level | Meaning |
+|---|---|---|
+| `team-token digests are unkeyed SHA-256 (FUGUE_TOKEN_STORE_KEYS unset)` | warn under the supervisor and its workers, info on a single-tenant host | No keyring: enable one (below) |
+| `team-token digests are HMAC-SHA256 under kid '<kid>', per tenant; ...` | info | The keyring is in force |
+| `all N team-token records are under the active digest` | info | Nothing awaits migration |
+| `N of M team-token records await migration to the active digest` | info | Those tokens are read and move on their next use |
+| `N of M team-token records are under a digest this host does not read` | warn | Those tokens no longer authenticate: restore the key, or re-issue them |
+| `Could not count the team-token records at boot` | warn | The census read failed; the store still serves, and the next boot counts again |
+
+### Enabling the keyring on a host that has tokens
+
+1. Generate the keyring ([Create Secrets](#generate-the-token-store-keyring))
+   and restart. Leave `FUGUE_TOKEN_STORE_LEGACY_READ` unset (true).
+2. Every existing token keeps working: a lookup reads the HMAC digest and the
+   SHA-256 digest, and a hit under SHA-256 moves the record to the HMAC digest
+   in one guarded Redis transaction (`Migrated a team-token record to the active
+   digest`). New tokens (`POST /admin/teams`, bootstrap seeding) are written
+   under the HMAC digest only.
+3. Watch the boot census. When it reports no record awaiting migration, set
+   `FUGUE_TOKEN_STORE_LEGACY_READ=false` and restart: an unknown token then
+   costs one Redis read fewer. A token nobody presents never migrates; to
+   finish without waiting, re-issue it (revoke and create, or rotate it in the
+   bootstrap secret).
+
+`FUGUE_TOKEN_STORE_LEGACY_READ=false` without a keyring refuses the boot: an
+unkeyed store reads only SHA-256 records.
+
+### Rotating the key
+
+1. Add a new kid and make it `active`; keep the old kid in `keys`:
+   `{"active":"2027-06","keys":{"2026-12":"<old>","2027-06":"<new>"}}`.
+   Restart.
+2. Records under the old kid stay readable and move to the new kid as their
+   tokens are used. New records are written under the new kid.
+3. When the boot census reports no record awaiting migration, remove the old
+   kid and restart. Removing it earlier strands the records still under it:
+   the census reports them as unreadable, and their tokens stop authenticating
+   until the kid is restored or the tokens are re-issued.
+
+If a key leaked, rotate at once. Anyone holding the leaked key and a Redis dump
+can match a token they already hold, as with unkeyed digests, so remove the
+leaked kid as soon as the census allows, or remove it immediately and re-issue
+the tokens it strands.
+
+---
+
 ## Security Checklist
 
 - [ ] `ADMIN_TOKEN` is 32+ chars of random data, stored in OpenShift secret
 - [ ] Team token distributed via secure channel (Vault, 1Password, K8s secrets)
 - [ ] Redis has a password and is not exposed outside the cluster. Anyone who
-      can read it reads the token store: each team token's SHA-256 hash and its
-      grant (team, label, creation time). The hashes cannot be reversed (256-bit
-      tokens), but they are not keyed by any host secret (ADR 0112). The host
+      can read it reads the token store's grants (team, label, creation time)
+      and its digests. The host
       and the supervisor warn at boot when `REDIS_URL` presents no password to
       a non-loopback host (`redis-credential-posture.ts`); a boot log with that
       warning fails this item
+- [ ] `FUGUE_TOKEN_STORE_KEYS` is set from a secret, and a copy is kept where
+      the platform keeps secrets. Without it the token store's digests are
+      unkeyed SHA-256: anyone who can read Redis can match a team token they
+      hold against the store (ADR 0113). A boot log line `team-token digests are
+      unkeyed SHA-256` fails this item, and so does a census warning that
+      records are under a digest the host does not read
 - [ ] Route uses TLS (edge termination). Every caller sends a bearer token, so
       no path reaches the host over plain HTTP from outside the pod network: no
       NodePort or open port-forward, and a dev listener stays on a lab segment.

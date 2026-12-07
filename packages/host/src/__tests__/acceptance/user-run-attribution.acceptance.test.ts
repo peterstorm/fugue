@@ -80,7 +80,8 @@ import type { HostEnv } from "../../http/env.js";
 import { createNodeContextForDag } from "../../adapters/node-context-factory.js";
 import type { createDagExecutor, createRunContextFactory } from "../../adapters/run-composition.js";
 import type { NodeContextForDag } from "../../domain/run-context.js";
-import { createRedisTokenStore } from "../../adapters/token-store.js";
+import { createRedisTokenStore, tokenStoreRedisOf } from "../../adapters/token-store.js";
+import { UNKEYED_POSTURE } from "../../domain/token-digest.js";
 import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { parseHostConfig } from "../../domain/config.js";
 import type { HostConfig } from "../../domain/config.js";
@@ -470,7 +471,7 @@ const buildWorld = async (model: Model): Promise<World> => {
   const observed: Observed = { contexts: [], executions: [], invocations: [], handles: [] };
   const deps = routeDeps(wiring, observedHops(seams, config, sharedInfra, observed), workerLogger);
 
-  const tokenStore = createRedisTokenStore(storage.redis, TENANT_ID, workerLogger);
+  const tokenStore = createRedisTokenStore(tokenStoreRedisOf(storage.redis), TENANT_ID, UNKEYED_POSTURE, workerLogger);
   const teamTokens = await mintTeamTokens(tokenStore, { kind: "behaviour", teams: { teamA: TEAM_A } });
 
   const dag = attributionDag();

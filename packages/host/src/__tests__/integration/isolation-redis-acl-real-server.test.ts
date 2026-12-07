@@ -23,6 +23,12 @@ import { describe, it, expect, beforeAll, afterAll } from "bun:test";
 import { ok, err } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import { createRedisConnectivity } from "../../adapters/redis-connectivity.js";
+import { createRedisTokenStore, tokenStoreRedisOf } from "../../adapters/token-store.js";
+import { markTeam } from "../../domain/auth.js";
+import { UNKEYED_POSTURE, type TokenDigestPosture } from "../../domain/token-digest.js";
+import { parseTokenStoreKeyring } from "../../domain/token-store-keyring.js";
+import type { RedisPort } from "../../ports.js";
+import { teamToken } from "../fixtures/team-token.js";
 import { redisUnavailable } from "../../domain/host-error.js";
 import type { HostError } from "../../domain/host-error.js";
 import { tenantId } from "../../domain/tenant.js";
@@ -79,6 +85,7 @@ describe.skipIf(!redisConfigured)(
     let RedisClass: RedisCtor;
     let admin: import("ioredis").Redis;
     let scoped: import("ioredis").Redis | undefined;
+    let scopedPort: RedisPort | undefined;
 
     beforeAll(async () => {
       // Absence is the only skip condition. Once configured, import, auth,
@@ -138,6 +145,7 @@ describe.skipIf(!redisConfigured)(
       expect(connected.ok).toBe(true);
       if (!connected.ok) return;
       expect((await connected.value.port.ping()).ok).toBe(true);
+      scopedPort = connected.value.redis;
     });
 
     afterAll(async () => {
@@ -187,6 +195,27 @@ describe.skipIf(!redisConfigured)(
       await expect(scoped!.keys("fugue:*")).rejects.toThrow(/NOPERM/i);
       await expect(scoped!.randomkey()).rejects.toThrow(/NOPERM/i);
       await expect(scoped!.dbsize()).rejects.toThrow(/NOPERM/i);
+    });
+
+    it("ALLOWS the team-token store's whole life under the scoped user: store, migrate on use (a guarded transaction, not a script), revoke", async () => {
+      // ADR-0113: a migration commits through WATCH/MULTI/EXEC because the ACL
+      // denies @scripting. Run the production store through the scoped connection.
+      const keyring = parseTokenStoreKeyring({ active: "k1", keys: { k1: Buffer.alloc(32, 1).toString("base64") } });
+      if (!keyring.ok) throw new Error(keyring.error);
+      const keyed: TokenDigestPosture = { kind: "keyed", keyring: keyring.value, legacyRead: true };
+      const storeOf = (posture: TokenDigestPosture) => createRedisTokenStore(tokenStoreRedisOf(scopedPort!), ME, posture);
+      const token = teamToken("acl-iso");
+      const grant = { team: markTeam("acl-team"), label: "acl", createdAt: 1 };
+
+      expect((await storeOf(UNKEYED_POSTURE).store("acl-team", token, grant)).ok).toBe(true);
+      try {
+        expect(await storeOf(keyed).resolve(token)).toEqual({ ok: true, value: grant });
+        expect(await storeOf(keyed).digestCensus()).toEqual({ ok: true, value: { active: 1, awaiting: 0, unreadable: 0, byLabel: { "hmac-sha256:k1": 1 } } });
+      } finally {
+        expect((await storeOf(keyed).revoke("acl-team")).ok).toBe(true);
+      }
+      expect(await storeOf(keyed).resolve(token)).toEqual({ ok: true, value: null });
+      expect(await admin.keys(`fugue:${ME}:t*`)).toEqual([]);
     });
 
     it("REFUSES admin/dangerous commands — CONFIG and FLUSHALL are NOPERM", async () => {

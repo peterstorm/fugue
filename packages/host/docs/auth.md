@@ -60,7 +60,8 @@ What the host stores about a run's initiator and approvers, how long it keeps it
 │  │     FAIL CLOSED: any failure → 401/503, never falls through          │   │
 │  │     (REALM_JWT_ISSUER unset → JWT-shaped tokens 401)                 │   │
 │  │                                                                       │   │
-│  │  3. SHA-256(token) → Redis lookup                                    │   │
+│  │  3. fug_-shaped? → the store digests it → Redis lookup               │   │
+│  │     (not fug_-shaped → 401, no lookup)                               │   │
 │  │     → identity = { team, label }  → team-scoped access              │   │
 │  │                                                                       │   │
 │  │  4. Not found → 401 Unauthorized                                     │   │
@@ -191,7 +192,7 @@ Every cause above keeps its message and its `details` (scope, agent client, caus
 | Token | Issuer | Principal | Audience | Holder | Verifier | Kept |
 |---|---|---|---|---|---|---|
 | Admin token | Operator | Platform admin | This host | Operator | Host, constant-time compare | `ADMIN_TOKEN` env only |
-| Team token (`fug_`) | This host | The team | This host | The team's applications | Host, SHA-256 lookup | Hash only, in Redis |
+| Team token (`fug_`) | This host | The team | This host | The team's applications | Host, digest lookup | Digest only, in Redis (HMAC under the host keyring) |
 | Realm user JWT | `fugue-platform` realm (`REALM_JWT_ISSUER`) | The user (`sub`), via a frontend client (`azp`); carries `entra_oid`, `entra_tid`, `teams` | `REALM_JWT_AUDIENCE` | Caller | Host: realm JWKS signature, `iss`, `aud`, `exp`, Entra principal claims | Per request; never stored |
 | Entra user token (delegated header) | Entra v2.0, configured tenant | The user (`oid`, `tid`), via a client in `DELEGATED_CLIENT_APPS` | The agent's delegated audience | Caller | Host: tenant JWKS (RS256) and claim checks; then Entra at on-behalf-of | Redacted in memory until establishment returns; delegating runs only |
 | Federation assertion | `fugue-platform` realm | The agent's Keycloak client | `api://AzureADTokenExchange`, scope `entra-exchange <capability>` | Host, one grant | Host inspection, then Entra (federated credential) | Never kept beyond the grant |
@@ -319,7 +320,7 @@ curl -X POST http://fugue-host:3000/admin/teams \
 }
 ```
 
-> ⚠️ **The token is shown ONCE.** Only the SHA-256 hash is stored in Redis. Save it immediately.
+> ⚠️ **The token is shown ONCE.** Only its digest is stored in Redis (an HMAC under `FUGUE_TOKEN_STORE_KEYS`, or SHA-256 on a host without one). Save it immediately.
 
 ### 4. Configure the team's applications
 
@@ -467,7 +468,7 @@ fug_a3x8k9m2pL4vR8nT1wF6jH3cY5aD0gEabc123xyzQ_dK-abcdef
 |-------|----------|-------|
 | Admin token | `ADMIN_TOKEN` env var (host process memory) | Never persisted to Redis |
 | Raw team token (`fug_...`) | Returned once at creation | Never stored server-side |
-| Token SHA-256 hash | `fugue:<tenant>:tokens:<hash>` in Redis | Used for lookup on each request |
+| Token digest | `fugue:<tenant>:tokens:<digest>` in Redis | Used for lookup on each request; see "Token-store digests" |
 | Team→hash reverse index | `fugue:<tenant>:teams:<team>` in Redis | Used for revocation and listing |
 | Realm user JWT, Entra user token | Request scope only | Never stored; the Entra token is redacted in memory |
 | Run initiator, approvers | HITL run record, decision and checkpoint keys; audit log | See [`data-handling.md`](./data-handling.md) |
@@ -477,7 +478,7 @@ fug_a3x8k9m2pL4vR8nT1wF6jH3cY5aD0gEabc123xyzQ_dK-abcdef
 ### Timing attack prevention
 
 - **Admin token:** Constant-time comparison (`constantTimeEqual`) — iterates full max-length regardless of content
-- **Team token:** the presented token is hashed (SHA-256) and the hash is looked up as a Redis key, so the token itself is never compared byte by byte and a lookup cannot reveal how much of a token matched. The lookup's own latency is observable: see "What an unauthenticated peer can observe".
+- **Team token:** the presented `fug_` token is digested and each digest the host reads is looked up as a Redis key, so the token itself is never compared byte by byte and a lookup cannot reveal how much of a token matched. The lookup's own latency is observable: see "What an unauthenticated peer can observe".
 
 ### What happens when Redis goes down
 
@@ -488,11 +489,18 @@ fug_a3x8k9m2pL4vR8nT1wF6jH3cY5aD0gEabc123xyzQ_dK-abcdef
 
 ### What an unauthenticated peer can observe
 
-Every bearer that is not the admin token, and is not a JWT taken by the realm JWT path, is hashed and looked up in Redis before it is refused. An unknown token's 401 therefore takes measurably longer than a missing header's 401, and while Redis is down the same token gets 503 `auth-service-unavailable` instead. The 503 is correct fail-closed behavior: a host that cannot check a token must not call it invalid. The cost is that a peer without credentials can tell when the token store is down; the timing difference is the only other signal, and no answer names Redis. Where that matters, keep the host off networks it does not serve and rate-limit unauthenticated and failed requests at the edge ([`deployment.md`](./deployment.md#http-response-hardening)).
+Every `fug_`-shaped bearer that is not the admin token is digested and looked up in Redis before it is refused. A bearer that is neither the admin token, a realm JWT taken by the realm JWT path, nor `fug_`-shaped is refused 401 without a lookup (ADR 0113), so it never reaches Redis. An unknown team token's 401 therefore takes measurably longer than a missing header's 401, and while Redis is down the same token gets 503 `auth-service-unavailable` instead. The 503 is correct fail-closed behavior: a host that cannot check a token must not call it invalid. The cost is that a peer without credentials can tell when the token store is down; the timing difference is the only other signal, and no answer names Redis. Where that matters, keep the host off networks it does not serve and rate-limit unauthenticated and failed requests at the edge ([`deployment.md`](./deployment.md#http-response-hardening)).
 
-### Token-store hashing
+### Token-store digests
 
-The store keys each grant by the unsalted SHA-256 hex digest of the token (`hashToken`). A team token carries 256 bits of randomness, so a digest read from Redis cannot be reversed by an offline search. The digests and their grants (team, label, creation time) are still readable by anyone who can read Redis, so Redis must require authentication and stay inside the cluster. An HMAC keyed by host configuration would make the store unreadable without that key; it is a considered follow-up for multi-tenant production, not implemented (ADR 0112).
+The store never holds a team token. It keys each grant by a digest of the token (ADR 0113):
+
+- **Keyed** (`FUGUE_TOKEN_STORE_KEYS` set): HMAC-SHA256 of the token under a key derived per tenant from the keyring's active key (HKDF-SHA256, info `fugue-token-store|<tenant>`). The record sits under `fugue:<tenant>:tokens:hmac-sha256:<kid>:<hex>`. A Redis reader without the keyring cannot tell which token a digest belongs to, and one token gets different digests in different tenants' stores and in the supervisor's platform store.
+- **Unkeyed** (no keyring): the SHA-256 hex of the token, under `fugue:<tenant>:tokens:<hex>`, as before ADR 0113. A token carries 256 bits of randomness, so a digest cannot be reversed by an offline search, but anyone who can read Redis can match a token they already hold against the store. Every boot says so: a warning under the supervisor and its workers, information on a single-tenant host.
+
+The store owns the scheme: `TokenStorePort.resolve(token)` and `store(team, token, grant)` take the token, and no caller holds key material. With a keyring, a lookup reads every digest the host reads in parallel: the active kid's, every other kid's, and SHA-256 while `FUGUE_TOKEN_STORE_LEGACY_READ` is true (the default). A hit under anything but the active digest moves the record to the active digest in one guarded Redis transaction, so existing tokens keep working and migrate on their next use. A move never fails a request. Revoking a team deletes its record under every digest a copy may sit under.
+
+At boot the host and the supervisor log the posture and a census of the team records: how many are on the active digest, how many await migration, and how many are under a digest the host no longer reads (a warning: those tokens stopped authenticating). Enabling the keyring, turning legacy read off and rotating a key are in [`deployment.md`](./deployment.md#token-store-keyring). Whatever the posture, Redis must require authentication and stay inside the cluster: the grants (team, label, creation time) are readable by anyone who can read Redis.
 
 ---
 

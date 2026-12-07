@@ -3,7 +3,7 @@
  *
  * The auth model has THREE inbound identities (see `AuthIdentity`):
  * - ADMIN_TOKEN (env var) = root of trust, full access, used to provision teams.
- * - Team tokens = generated per-team, stored hashed in Redis, scoped to team's DAGs.
+ * - Team tokens = generated per-team, stored as a digest in Redis (domain/token-digest.ts), scoped to team's DAGs.
  * - User (OIDC) = a human authenticated via a fugue-platform realm JWT, verified
  *   by the injected JWKS verifier then claim-validated here (`SignatureVerifiedClaims`
  *   → `AuthenticatedUser`). The user's `sub` is threaded into the run `origin` as
@@ -26,8 +26,8 @@ import type { EntraObjectId, EntraPrincipal, RealmSubject } from "./run-authorit
  * An inbound string matching the team-token SHAPE (`fug_` prefix + minimum
  * length). Shape is ALL this brand asserts — an attacker-supplied
  * `fug_aaaa…` inhabits it. Produced by the `isTeamTokenShape` guard; safe to
- * use only for routing + hash-lookup (resolution is hash-based, so a forged
- * shape resolves to nothing).
+ * use only for routing + the token store's digest lookup (resolution is
+ * digest-based, so a forged shape resolves to nothing).
  */
 export type TeamTokenShaped = string & { readonly __shapeBrand: "TeamTokenShaped" };
 
@@ -39,9 +39,6 @@ export type TeamTokenShaped = string & { readonly __shapeBrand: "TeamTokenShaped
  * from being passed where a generated, full-entropy token is required.
  */
 export type TeamToken = TeamTokenShaped & { readonly __brand: "TeamToken" };
-
-/** SHA-256 hash of a token — this is what's stored in Redis */
-export type TokenHash = string & { readonly __brand: "TokenHash" };
 
 declare const __teamBrand: unique symbol;
 
@@ -413,23 +410,6 @@ export const formatToken = (randomBytes: Uint8Array): TeamToken => {
 export const isTeamTokenShape = (s: string): s is TeamTokenShaped =>
   s.startsWith(TOKEN_PREFIX) && s.length >= TOKEN_MIN_LENGTH;
 
-// ── Hashing (pure — crypto.subtle is deterministic for same input) ─────────
-
-/**
- * Hash a token using SHA-256 for storage.
- * Tokens are high-entropy (32 random bytes), so no salt is needed.
- *
- * NOTE: This is an async function because Web Crypto API is async.
- * It's still deterministic (same input → same output).
- */
-export const hashToken = async (token: string): Promise<TokenHash> => {
-  const encoder = new TextEncoder();
-  const data = encoder.encode(token);
-  const hashBuffer = await crypto.subtle.digest("SHA-256", data);
-  const hashArray = new Uint8Array(hashBuffer);
-  return hexEncode(hashArray) as TokenHash;
-};
-
 // ── Realm JWT verifier port (signature verification — injected, never hardcoded) ──
 
 /**
@@ -454,11 +434,3 @@ export type JwtVerifyError =
  * "signature first" ordering is enforced by the type system, not convention.
  */
 export type VerifyRealmJwt = (token: string) => Promise<Result<SignatureVerifiedClaims, JwtVerifyError>>;
-
-// ── Helpers ────────────────────────────────────────────────────────────────
-
-/** Encode bytes as lowercase hex string */
-const hexEncode = (bytes: Uint8Array): string =>
-  Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");

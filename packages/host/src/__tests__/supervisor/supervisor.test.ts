@@ -43,12 +43,13 @@ import type { HostError } from "../../domain/host-error.js";
 import type { HostConfig } from "../../domain/config.js";
 import type { TokenStorePort, LogPort, RedisConnectivityPort } from "../../ports.js";
 import { formatHostError, retryAfterSeconds, tenantOverQuota, workerUnavailable } from "../../domain/host-error.js";
-import { markSignatureVerified, markTeam, hashToken } from "../../domain/auth.js";
+import { markSignatureVerified, markTeam } from "../../domain/auth.js";
 import type { RealmJwtClaims, SignatureVerifiedClaims } from "../../domain/auth.js";
 import type { RealmJwtDeps } from "../../http/middleware/auth.js";
 import { createRedisTenantRegistry, createInMemoryRedisFake } from "../../supervisor/registry/redis-registry-adapter.js";
 import { tenantConfig } from "../../supervisor/registry/tenant-registry.js";
 import { markSecretsRef } from "../../domain/tenant.js";
+import { emptyDigestCensus, resolvingTokenStore, teamToken } from "../fixtures/team-token.js";
 
 const KEY = "internal-hmac-not-a-secret";
 
@@ -62,16 +63,6 @@ const makeTenant = (id: string, team = `${id}-team`): Tenant => {
 
 // ── Fakes ─────────────────────────────────────────────────────────────────────
 
-const fakeTokenStore = (teamByHash: Record<string, { team: string; label: string }>): TokenStorePort => ({
-  resolve: async (hash) => {
-    const g = teamByHash[hash as unknown as string];
-    return ok(g ? { team: g.team, label: g.label } : null);
-  },
-  // The rest of the port is unused by the supervisor's auth path; stub minimally.
-  store: async () => ok(undefined),
-  listTeams: async () => ok([]),
-  revoke: async () => ok(undefined),
-});
 
 const registryViewOf = (tenants: readonly Tenant[]): TenantRegistryView => ({
   tenantForTeam: (team) => tenants.find((t) => t.team === team),
@@ -155,7 +146,7 @@ const baseConfig = {
 const buildDeps = (over: Partial<SupervisorDeps>): SupervisorDeps => ({
   config: baseConfig,
   redis: aliveRedis,
-  auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({}), logger: silentLog } satisfies AuthDeps,
+  auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({}), logger: silentLog } satisfies AuthDeps,
   registryView: registryViewOf([]),
   admission: admissionAlways({ kind: "admitted" }),
   lifecycle: lifecycleDown,
@@ -169,7 +160,7 @@ const buildDeps = (over: Partial<SupervisorDeps>): SupervisorDeps => ({
 describe("authenticateIdentity", () => {
   const auth: AuthDeps = {
     adminToken: "admin-secret",
-    tokenStore: fakeTokenStore({}),
+    tokenStore: resolvingTokenStore({}),
     logger: silentLog,
   };
 
@@ -186,9 +177,20 @@ describe("authenticateIdentity", () => {
   });
 
   it("unknown team token → unauthorized (401), never falls through to a tenant", async () => {
-    const r = await authenticateIdentity(auth, "Bearer fug_unknowntoken");
+    const r = await authenticateIdentity(auth, `Bearer ${teamToken("unknowntoken")}`);
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error.kind).toBe("unauthorized");
+  });
+
+  it("a bearer without the team-token shape → unauthorized (401) without a token-store lookup (ADR-0113)", async () => {
+    const looked: string[] = [];
+    const counting = { ...resolvingTokenStore({}), resolve: async (token: string) => { looked.push(token); return ok(null); } };
+    for (const bearer of ["not-a-team-token-but-long-enough-to-look-like-one-0000", "fug_short", "FUG_" + "0".repeat(60)]) {
+      const r = await authenticateIdentity({ ...auth, tokenStore: counting }, `Bearer ${bearer}`);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error.kind).toBe("unauthorized");
+    }
+    expect(looked).toEqual([]);
   });
 });
 
@@ -224,7 +226,7 @@ describe("authenticateIdentity — JWT user path (FR-306) + auth-infra failures"
 
   const authWith = (realmJwt: RealmJwtDeps): AuthDeps => ({
     adminToken: "admin-secret",
-    tokenStore: fakeTokenStore({}),
+    tokenStore: resolvingTokenStore({}),
     realmJwt,
     logger: silentLog,
     now: () => 1_000, // seconds — well before exp
@@ -315,9 +317,10 @@ describe("authenticateIdentity — JWT user path (FR-306) + auth-infra failures"
       store: async () => ok(undefined),
       listTeams: async () => ok([]),
       revoke: async () => ok(undefined),
+      digestCensus: emptyDigestCensus,
     };
     const auth: AuthDeps = { adminToken: "admin-secret", tokenStore: unavailableStore, logger: silentLog };
-    const r = await authenticateIdentity(auth, "Bearer fug_sometoken");
+    const r = await authenticateIdentity(auth, `Bearer ${teamToken("sometoken")}`);
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error.kind).toBe("redis-unavailable");
   });
@@ -527,9 +530,9 @@ describe("createSupervisor — unauthenticated health probes (Docker HEALTHCHECK
 describe("createSupervisor — every answer carries Cache-Control: no-store (#59)", () => {
   /** One request through a freshly booted supervisor whose team token fug_acme resolves to tenant acme. */
   const answer = async (over: Partial<SupervisorDeps>, request: Request): Promise<Response> => {
-    const hash = (await hashToken("fug_acme")) as unknown as string;
+    const token = teamToken("acme");
     const sup = await createSupervisor(buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({ [hash]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
       registryView: registryViewOf([makeTenant("acme")]),
       ...over,
     }));
@@ -540,7 +543,7 @@ describe("createSupervisor — every answer carries Cache-Control: no-store (#59
       await sup.value.shutdown();
     }
   };
-  const run = (headers: Record<string, string> = { Authorization: "Bearer fug_acme" }) =>
+  const run = (headers: Record<string, string> = { Authorization: `Bearer ${teamToken("acme")}` }) =>
     new Request("http://host/runs/dag1", { method: "POST", headers, body: "{}" });
   const live = lifecycleLive("/run/fugue/acme.sock");
 
@@ -601,7 +604,7 @@ describe("createSupervisor — every answer carries Cache-Control: no-store (#59
 describe("createSupervisor — routing + proxy with fakes", () => {
   it("authenticated KNOWN tenant routes + proxies, attaching a verifiable signed header", async () => {
     // team token 'fug_acme' → team 'acme-team' → tenant 'acme'
-    const hash = (await hashToken("fug_acme")) as unknown as string;
+    const token = teamToken("acme");
     const tenant = makeTenant("acme");
     let proxiedHeader: string | null = null;
     const transport: UdsTransport = async (sock, req) => {
@@ -610,7 +613,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
       return ok(new Response(JSON.stringify({ runId: "r1" }), { status: 200, headers: { "Content-Type": "application/json" } }));
     };
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({ [hash]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
       registryView: registryViewOf([tenant]),
       admission: admissionAlways({ kind: "admitted" }),
       lifecycle: lifecycleLive("/run/fugue/acme.sock"),
@@ -620,7 +623,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     expect(sup.ok).toBe(true);
     if (!sup.ok) return;
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: "Bearer fug_acme" }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ runId: "r1" });
       expect(proxiedHeader).not.toBeNull();
@@ -633,18 +636,18 @@ describe("createSupervisor — routing + proxy with fakes", () => {
   });
 
   it("unknown identity (unresolvable tenant) → 404 with NO cross-tenant leakage", async () => {
-    const hash = (await hashToken("fug_ghost")) as unknown as string;
+    const token = teamToken("ghost");
     const acme = makeTenant("acme");
     // token resolves to team 'ghost-team' which owns NO registered tenant
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({ [hash]: { team: "ghost-team", label: "ghost" } }), logger: silentLog },
+      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "ghost-team", label: "ghost" } }), logger: silentLog },
       registryView: registryViewOf([acme]),
       lifecycle: lifecycleLive("/run/fugue/acme.sock"),
     });
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: "Bearer fug_ghost" }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("ghost")}` }, body: "{}" }));
       expect(res.status).toBe(404);
       const body = await res.text();
       // non-leaking: must not reveal any other tenant's id/existence
@@ -656,10 +659,10 @@ describe("createSupervisor — routing + proxy with fakes", () => {
   });
 
   it("admission unknown (degraded registry, FR-022) → 404 for NEW runs", async () => {
-    const hash = (await hashToken("fug_acme")) as unknown as string;
+    const token = teamToken("acme");
     const tenant = makeTenant("acme");
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({ [hash]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
       registryView: registryViewOf([tenant]),
       // resolveForNewRun fails closed while degraded → admission 'unknown'
       admission: admissionAlways({ kind: "unknown" }),
@@ -668,7 +671,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: "Bearer fug_acme" }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
       expect(res.status).toBe(404); // tenant-unknown, non-leaking
     } finally {
       await sup.value.shutdown();
@@ -676,10 +679,10 @@ describe("createSupervisor — routing + proxy with fakes", () => {
   });
 
   it("worker down → 503 for THAT tenant only (contained, named only as own tenant)", async () => {
-    const hash = (await hashToken("fug_acme")) as unknown as string;
+    const token = teamToken("acme");
     const tenant = makeTenant("acme");
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({ [hash]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
       registryView: registryViewOf([tenant]),
       admission: admissionAlways({ kind: "admitted" }),
       lifecycle: lifecycleDown,
@@ -687,7 +690,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: "Bearer fug_acme" }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
       expect(res.status).toBe(503);
       expect(res.headers.get("Retry-After")).toBe("5");
     } finally {
@@ -696,11 +699,11 @@ describe("createSupervisor — routing + proxy with fakes", () => {
   });
 
   it("defensively refuses (503) if lifecycle returns a NON-owning socket (FR-004)", async () => {
-    const hash = (await hashToken("fug_acme")) as unknown as string;
+    const token = teamToken("acme");
     const tenant = makeTenant("acme");
     let transportCalled = false;
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({ [hash]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
       registryView: registryViewOf([tenant]),
       admission: admissionAlways({ kind: "admitted" }),
       // lifecycle hands back a DIFFERENT tenant's socket — must be rejected
@@ -710,7 +713,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: "Bearer fug_acme" }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
       expect(res.status).toBe(503);
       expect(transportCalled).toBe(false); // never proxied to the wrong socket
     } finally {
@@ -730,11 +733,11 @@ describe("createSupervisor — routing + proxy with fakes", () => {
   });
 
   it("over-quota admission → 429 + Retry-After (per-tenant backoff), end-to-end (SC-012)", async () => {
-    const hash = (await hashToken("fug_acme")) as unknown as string;
+    const token = teamToken("acme");
     const tenant = makeTenant("acme");
     let transportCalled = false;
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({ [hash]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
       registryView: registryViewOf([tenant]),
       // Drive admission with a fake returning over-quota (the per-tenant ceiling
       // is T9/Wave-4; here we prove the routing/error path is reachable + tested).
@@ -745,7 +748,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: "Bearer fug_acme" }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
       expect(res.status).toBe(429);
       expect(res.headers.get("Retry-After")).toBe("12"); // the per-tenant backoff
       expect(transportCalled).toBe(false); // refused before proxying
@@ -755,11 +758,11 @@ describe("createSupervisor — routing + proxy with fakes", () => {
   });
 
   it("admitted request RELEASES the per-tenant slot after proxying (acquire-on-admit / release-on-completion)", async () => {
-    const hash = (await hashToken("fug_acme")) as unknown as string;
+    const token = teamToken("acme");
     const tenant = makeTenant("acme");
     const tracked = admissionAlwaysTracked({ kind: "admitted" });
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({ [hash]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
       registryView: registryViewOf([tenant]),
       admission: tracked.port,
       lifecycle: lifecycleLive("/run/fugue/acme.sock"),
@@ -768,7 +771,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: "Bearer fug_acme" }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
       expect(res.status).toBe(200);
       // The slot acquired on admit is freed exactly once after the proxy returns.
       expect(tracked.releases()).toBe(1);
@@ -778,11 +781,11 @@ describe("createSupervisor — routing + proxy with fakes", () => {
   });
 
   it("admitted request RELEASES the slot even when the proxy THROWS (finally guarantees release)", async () => {
-    const hash = (await hashToken("fug_acme")) as unknown as string;
+    const token = teamToken("acme");
     const tenant = makeTenant("acme");
     const tracked = admissionAlwaysTracked({ kind: "admitted" });
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({ [hash]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
       registryView: registryViewOf([tenant]),
       admission: tracked.port,
       lifecycle: lifecycleLive("/run/fugue/acme.sock"),
@@ -794,7 +797,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
       // The handler may resolve to a 5xx or reject; either way, release runs.
-      await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: "Bearer fug_acme" }, body: "{}" })).catch(() => {});
+      await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" })).catch(() => {});
       expect(tracked.releases()).toBe(1);
     } finally {
       await sup.value.shutdown();
@@ -802,11 +805,11 @@ describe("createSupervisor — routing + proxy with fakes", () => {
   });
 
   it("admitted-but-worker-down refuse path RELEASES the acquired slot (no leak on 503)", async () => {
-    const hash = (await hashToken("fug_acme")) as unknown as string;
+    const token = teamToken("acme");
     const tenant = makeTenant("acme");
     const tracked = admissionAlwaysTracked({ kind: "admitted" });
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({ [hash]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
       registryView: registryViewOf([tenant]),
       admission: tracked.port, // admit SUCCEEDS (slot acquired)
       lifecycle: lifecycleDown, // but the worker is unavailable → routing refuses
@@ -814,7 +817,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: "Bearer fug_acme" }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
       expect(res.status).toBe(503);
       // The slot acquired on admit MUST be released even though routing refused.
       expect(tracked.releases()).toBe(1);
@@ -824,11 +827,11 @@ describe("createSupervisor — routing + proxy with fakes", () => {
   });
 
   it("REFUSED admit (over-quota) does NOT call release (nothing acquired)", async () => {
-    const hash = (await hashToken("fug_acme")) as unknown as string;
+    const token = teamToken("acme");
     const tenant = makeTenant("acme");
     const tracked = admissionAlwaysTracked({ kind: "over-quota", retryAfterSeconds: 7 });
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({ [hash]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
       registryView: registryViewOf([tenant]),
       admission: tracked.port,
       lifecycle: lifecycleLive("/run/fugue/acme.sock"),
@@ -836,7 +839,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: "Bearer fug_acme" }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
       expect(res.status).toBe(429);
       // The over-quota refusal acquired NO slot, so its release is a genuine
       // no-op; the supervisor calling it on the refuse path frees nothing.
@@ -856,11 +859,11 @@ describe("createSupervisor — routing + proxy with fakes", () => {
   // produce the refusal WITHOUT spawning.
 
   it("admission unknown (degraded registry) → 404 WITHOUT cold-spawning a worker (no spawn storm)", async () => {
-    const hash = (await hashToken("fug_acme")) as unknown as string;
+    const token = teamToken("acme");
     const tenant = makeTenant("acme");
     const recording = lifecycleRecording("/run/fugue/acme.sock");
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({ [hash]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
       registryView: registryViewOf([tenant]),
       // resolveForNewRun fails closed while degraded → admission 'unknown'
       admission: admissionAlways({ kind: "unknown" }),
@@ -869,7 +872,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: "Bearer fug_acme" }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
       expect(res.status).toBe(404); // tenant-unknown, non-leaking
       // The pivotal assertion: a refused admit NEVER cold-spawns the worker.
       expect(recording.ensureCalls()).toEqual([]);
@@ -879,11 +882,11 @@ describe("createSupervisor — routing + proxy with fakes", () => {
   });
 
   it("over-quota admission → 429 WITHOUT cold-spawning a worker", async () => {
-    const hash = (await hashToken("fug_acme")) as unknown as string;
+    const token = teamToken("acme");
     const tenant = makeTenant("acme");
     const recording = lifecycleRecording("/run/fugue/acme.sock");
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({ [hash]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
       registryView: registryViewOf([tenant]),
       admission: admissionAlways({ kind: "over-quota", retryAfterSeconds: 12 }),
       lifecycle: recording.port,
@@ -891,7 +894,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: "Bearer fug_acme" }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
       expect(res.status).toBe(429);
       expect(recording.ensureCalls()).toEqual([]); // refused before any spawn
     } finally {
@@ -900,11 +903,11 @@ describe("createSupervisor — routing + proxy with fakes", () => {
   });
 
   it("admission unavailable → refused WITHOUT cold-spawning a worker", async () => {
-    const hash = (await hashToken("fug_acme")) as unknown as string;
+    const token = teamToken("acme");
     const tenant = makeTenant("acme");
     const recording = lifecycleRecording("/run/fugue/acme.sock");
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({ [hash]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
       registryView: registryViewOf([tenant]),
       admission: admissionAlways({ kind: "unavailable" }),
       lifecycle: recording.port,
@@ -912,7 +915,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: "Bearer fug_acme" }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
       expect(res.status).not.toBe(200); // a refusal, not a proxied success
       expect(recording.ensureCalls()).toEqual([]); // never spawned on refuse
     } finally {
@@ -921,11 +924,11 @@ describe("createSupervisor — routing + proxy with fakes", () => {
   });
 
   it("ADMITTED request DOES cold-spawn the worker exactly once and routes (sanity for the refuse-path guard)", async () => {
-    const hash = (await hashToken("fug_acme")) as unknown as string;
+    const token = teamToken("acme");
     const tenant = makeTenant("acme");
     const recording = lifecycleRecording("/run/fugue/acme.sock");
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({ [hash]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
       registryView: registryViewOf([tenant]),
       admission: admissionAlways({ kind: "admitted" }),
       lifecycle: recording.port,
@@ -934,7 +937,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
-      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: "Bearer fug_acme" }, body: "{}" }));
+      const res = await sup.value.handle(new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" }));
       expect(res.status).toBe(200);
       // Admitted → ensureWorker invoked exactly once, for THIS tenant only.
       expect(recording.ensureCalls()).toEqual([tenant.id]);
@@ -948,7 +951,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
 
 describe("FR-022 — probe→registry degraded gate (real registry + in-memory Redis)", () => {
   it("probe DOWN → NEW run refused (503/404) while in-flight lookup still resolves; recovery re-admits", async () => {
-    const hash = (await hashToken("fug_acme")) as unknown as string;
+    const token = teamToken("acme");
 
     // A REAL Redis-backed tenant registry over the in-memory fake, with 'acme'
     // registered + active. This is the registry whose `resolveForNewRun` gate the
@@ -982,7 +985,7 @@ describe("FR-022 — probe→registry degraded gate (real registry + in-memory R
     };
 
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({ [hash]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
       registryView,
       admission,
       lifecycle: lifecycleLive("/run/fugue/acme.sock"),
@@ -992,7 +995,7 @@ describe("FR-022 — probe→registry degraded gate (real registry + in-memory R
     });
     const sup = await createSupervisor(deps);
     if (!sup.ok) throw new Error("supervisor boot failed");
-    const mkReq = () => new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: "Bearer fug_acme" }, body: "{}" });
+    const mkReq = () => new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${teamToken("acme")}` }, body: "{}" });
     try {
       // Healthy: a NEW run is admitted + proxied (200).
       expect((await sup.value.handle(mkReq())).status).toBe(200);

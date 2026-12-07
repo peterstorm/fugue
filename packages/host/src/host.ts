@@ -25,7 +25,7 @@
 import { match } from "ts-pattern";
 import { ok, err, runId as makeRunId, safeErrorMessage } from "@fuguejs/framework";
 import type { Result, DagId, CapabilityHandle, GitSha } from "@fuguejs/framework";
-import type { HostConfig } from "./domain/config.js";
+import { tokenDigestPostureOf, type HostConfig } from "./domain/config.js";
 import type { HostState } from "./domain/host-state.js";
 import { booting, bootComplete, beginDrain, drainComplete, redisDied, redisRecovered } from "./domain/host-state.js";
 import type { Registry } from "./domain/registry.js";
@@ -47,7 +47,7 @@ import {
 import { composeRunAuthorityWiring, type RunAuthorityWiring } from "./adapters/run-authority-wiring.js";
 import { fetchIdentityTransports } from "./adapters/fetch-identity-transports.js";
 import { epochMsOf } from "./domain/duration.js";
-import { createRedisTokenStore } from "./adapters/token-store.js";
+import { createRedisTokenStore, reportTokenStoreAtBoot, tokenStoreRedisOf } from "./adapters/token-store.js";
 import { tenantId } from "./domain/tenant.js";
 import type { TenantId } from "./domain/tenant.js";
 import { formatHostError } from "./domain/host-error.js";
@@ -799,7 +799,7 @@ export const buildRouterDeps = (
   const { config, sharedInfra, logger } = deps;
   const { wiring, routedTenant } = run;
   const realmJwt = buildRealmJwtDeps(config);
-  const tokenStore = createRedisTokenStore(sharedInfra.redis, routedTenant, sharedInfra.logger);
+  const tokenStore = createRedisTokenStore(tokenStoreRedisOf(sharedInfra.redis), routedTenant, tokenDigestPostureOf(config), sharedInfra.logger);
   return {
     ...hitl,
     getHostState: runtime.hostState.get,
@@ -1095,6 +1095,18 @@ const logHeaderVerificationPosture = (deps: HostDeps, routedTenant: TenantId): v
 };
 
 /**
+ * Make the team-token store's digest posture observable at boot, with the
+ * census of this tenant's records (ADR-0113). An unkeyed store is a warning
+ * on a worker, whose Redis the supervisor shares with every tenant, and
+ * information on a single-tenant host.
+ */
+const logTokenStorePosture = async (deps: HostDeps, routedTenant: TenantId): Promise<void> => {
+  const posture = tokenDigestPostureOf(deps.config);
+  const store = createRedisTokenStore(tokenStoreRedisOf(deps.sharedInfra.redis), routedTenant, posture, deps.sharedInfra.logger);
+  await reportTokenStoreAtBoot(store, posture, deps.logger, deps.bind?.unix === undefined ? "info" : "warn");
+};
+
+/**
  * Bind the listener and lock it down. A failure tears down the resources
  * already acquired (HITL engine, capabilities) before returning the error.
  */
@@ -1126,6 +1138,7 @@ const bindHttpServer = async (
   const port = listening?.port ?? (unixPath !== undefined ? 0 : config.PORT);
   logger.info(`HTTP server listening on ${bindDesc}`);
   logHeaderVerificationPosture(deps, routedTenant);
+  await logTokenStorePosture(deps, routedTenant);
   return ok({ port, stop: () => listening?.stop() });
 };
 

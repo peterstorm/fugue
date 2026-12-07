@@ -47,14 +47,14 @@ import { workerUnavailable } from "../../domain/host-error.js";
 import type { HostConfig } from "../../domain/config.js";
 import { workerSocketPath } from "../../domain/config.js";
 import type { TokenStorePort, LogPort, RedisConnectivityPort } from "../../ports.js";
-import type { TokenGrant, TokenHash } from "../../domain/auth.js";
-import { hashToken } from "../../domain/auth.js";
+import type { TokenGrant } from "../../domain/auth.js";
 import {
   createRedisTenantRegistry,
   createInMemoryRedisFake,
 } from "../../supervisor/registry/redis-registry-adapter.js";
 import type { AdminTenantsDeps } from "../../http/handlers/admin/tenants.js";
 import type { AuditPort, AuditRecord } from "../../supervisor/audit/audit-port.js";
+import { emptyDigestCensus, teamToken } from "../fixtures/team-token.js";
 
 const KEY = "internal-hmac-not-a-secret";
 const ADMIN = "admin-token-long-enough-for-test";
@@ -77,21 +77,22 @@ const baseConfig = {
 
 // ── In-memory team-token store (mint → resolve → revoke) ─────────────────────
 // Mirrors the real token-store contract; backs `tokenStore.store` (the MINT) and
-// `resolve` (the auth path). A team-token grant is keyed by its hash.
+// `resolve` (the auth path). A team-token grant is keyed by its token.
 const makeTokenStore = (): TokenStorePort & { grants: Map<string, TokenGrant> } => {
-  const byHash = new Map<string, TokenGrant>(); // hash → grant
+  const byToken = new Map<string, TokenGrant>(); // token → grant
   return {
-    grants: byHash,
-    resolve: async (hash) => ok(byHash.get(hash as unknown as string) ?? null),
-    store: async (_team, hash, grant) => {
-      byHash.set(hash as unknown as string, grant);
+    grants: byToken,
+    resolve: async (token) => ok(byToken.get(token) ?? null),
+    store: async (_team, token, grant) => {
+      byToken.set(token, grant);
       return ok(undefined);
     },
-    listTeams: async () => ok([...byHash.values()]),
+    listTeams: async () => ok([...byToken.values()]),
     revoke: async (team) => {
-      for (const [h, g] of byHash) if (g.team === team) byHash.delete(h);
+      for (const [t, g] of byToken) if (g.team === team) byToken.delete(t);
       return ok(undefined);
     },
+    digestCensus: emptyDigestCensus,
   };
 };
 
@@ -112,7 +113,7 @@ describe("Integration — runtime onboarding e2e (SC-004, FR-036, US1)", () => {
   test("mint→register→push→first-invoke succeeds with ZERO redeploys / PRs (single running supervisor)", async () => {
     const NEW_ID = "newco";
     const NEW_TEAM = "newco-team";
-    const NEW_TOKEN = "fug_newco_runtime";
+    const NEW_TOKEN = teamToken("newco_runtime");
 
     // Count supervisor creations: a "redeploy" would be a SECOND createSupervisor.
     // We assert it stays 1 across the whole onboarding flow.
@@ -220,9 +221,8 @@ describe("Integration — runtime onboarding e2e (SC-004, FR-036, US1)", () => {
       expect(beforeMint.status).toBe(401);
 
       // ── STEP 1: MINT the team token (admin provisions it into the store). ────
-      const hash = await hashToken(NEW_TOKEN);
       const grant: TokenGrant = { team: NEW_TEAM, label: NEW_ID, createdAt: 1_000 };
-      const mint = await tokenStore.store(NEW_TEAM, hash as TokenHash, grant);
+      const mint = await tokenStore.store(NEW_TEAM, NEW_TOKEN, grant);
       expect(mint.ok).toBe(true);
       expect(tokenStore.grants.size).toBe(1);
 
