@@ -23,7 +23,7 @@ import { parseAgentClientId, type AgentClientId, type AuthIdentity, type Team } 
 import { delegationOf } from "../../domain/authority-legs.js";
 import { classifyCapabilities, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { createCustodyCipher } from "../../adapters/custody-cipher.js";
-import type { CustodyBinding, HeldFor, Reestablished, SealedFor } from "../../domain/delegated-custody-contract.js";
+import type { CustodyBinding, DelegatedAudienceAnswer, HeldFor, Reestablished, SealedFor } from "../../domain/delegated-custody-contract.js";
 import { custodyBindingOf, parseDelegationWindow } from "../../domain/delegated-custody.js";
 import { parseCustodyKeyring } from "../../domain/custody-keyring.js";
 import { MS_PER_SECOND } from "../../domain/duration.js";
@@ -119,6 +119,14 @@ export const delegatingLegOf = ({ agent, agentEntra, entraTenant, maxSec }: Dele
   if (delegation.kind !== "delegating") throw new Error(`fixture leg does not delegate: missing ${delegation.missing.join(", ")}`);
   return delegation.leg;
 };
+
+/** The audience answer naming `audience` on `leg`: the audience with the leg's tenant and delegated scope, as the wiring's delegatedAudience answers it. */
+export const audienceAnswerOf = (leg: Pick<DelegatingEntraLeg, "directory" | "delegation">, audience: EntraClientId): DelegatedAudienceAnswer => ({
+  kind: "audience",
+  audience,
+  tenant: leg.directory.tenant,
+  scope: leg.delegation.scope,
+});
 
 /** A fresh one-key keyring, as DELEGATED_CUSTODY_KEYS parses. */
 export const custodyKeyringOf = (): CustodyKeyring =>

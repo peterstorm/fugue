@@ -76,7 +76,7 @@ import {
   type DelegationParty,
 } from "./fixtures/custody-lifecycle-world.js";
 import { fakeCustodyBackend, inMemoryRedisCustodyBackend, type CustodyBackend } from "./fixtures/custody-store-contract.js";
-import { agentOf, appAccessFor, delegatingLegOf, entraClientOf, entraTenantOf, initiatorOf, required, userIdentityOf } from "./fixtures/delegation-fixtures.js";
+import { agentOf, appAccessFor, audienceAnswerOf, delegatingLegOf, entraClientOf, entraTenantOf, initiatorOf, required, userIdentityOf } from "./fixtures/delegation-fixtures.js";
 import { parkRun, runsAppOver, unreachedPort } from "./fixtures/parked-run.js";
 import { admittedOf } from "./fixtures/run-authority-fakes.js";
 
@@ -108,10 +108,7 @@ const PARTY: DelegationParty = {
 const { tenant, agent, agentEntra, initiator: person } = PARTY;
 
 /** The owner's answer for the party's agent: its audience, with its delegating leg's tenant and scope. */
-const AGENT_AUDIENCE: DelegatedAudienceAnswer = (() => {
-  const { directory, delegation } = delegatingLegOf({ agent, agentEntra, entraTenant: PARTY.entraTenant, maxSec: 900 });
-  return { kind: "audience", audience: agentEntra, tenant: directory.tenant, scope: delegation.scope };
-})();
+const AGENT_AUDIENCE: DelegatedAudienceAnswer = audienceAnswerOf(delegatingLegOf({ agent, agentEntra, entraTenant: PARTY.entraTenant, maxSec: 900 }), agentEntra);
 
 /** A presentation of `token`, as the verifier answers it. */
 const presented = (token: string): VerifiedDelegationGrant => delegatedGrantOf(PARTY, token);

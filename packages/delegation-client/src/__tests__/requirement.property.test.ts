@@ -10,6 +10,9 @@
  *   - a parked run's open block reads as its presentation and endpoint; an
  *     endpoint that is not the host's own /runs/<id>/delegation path is never
  *     read as open (no token is sent anywhere else)
+ *   - an open block over a gap, which the host sends with no tenant or scope,
+ *     reads as refused naming the gap
+ *   - a deadline that is not epoch milliseconds (a fraction, a negative) is unreadable
  *   - total: any JSON value parses to a value or a fault, never a throw
  */
 
@@ -134,7 +137,18 @@ describe("reauthorizationOf", () => {
     expect<unknown>(reauthorizationOf(awaitingBody({ window: "closed" }))).toEqual({ ok: true, value: { kind: "window-closed", until: 1_800_000_000_000 } });
     fc.assert(
       fc.property(openBlockArb, fc.constantFrom("agent-unmapped" as const, "delegation-unconfigured" as const), (block, kind) => {
-        expect<unknown>(reauthorizationOf(awaitingBody({ ...block, audience: { kind, agentClientId: "a" } }))).toEqual({ ok: true, value: { kind: "refused", refusal: { kind } } });
+        // As the host sends a gap: the audience's place holds the gap, and there is no tenant or scope.
+        const { tenant: _tenant, scope: _scope, ...gap } = block;
+        expect<unknown>(reauthorizationOf(awaitingBody({ ...gap, audience: { kind, agentClientId: "a" } }))).toEqual({ ok: true, value: { kind: "refused", refusal: { kind } } });
+      }),
+    );
+  });
+
+  test("a deadline that is not epoch milliseconds is unreadable", () => {
+    fc.assert(
+      fc.property(openBlockArb, fc.oneof(fc.double({ min: 0.001, max: 1e12, noInteger: true }), fc.integer({ max: -1 })), (block, until) => {
+        const read = reauthorizationOf({ ok: true, data: { status: "awaiting-reauthorization", reauthorization: { ...awaitingBody(block).data.reauthorization, until } } });
+        expect(read.ok === false && read.error.kind).toBe("unreadable");
       }),
     );
   });

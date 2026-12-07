@@ -26,12 +26,6 @@
   "peerDependenciesMeta": {
     "@azure/msal-browser": {
       "optional": true
-    },
-    "zod": {
-      "optional": false
-    },
-    "ts-pattern": {
-      "optional": false
     }
   },
   "devDependencies": {

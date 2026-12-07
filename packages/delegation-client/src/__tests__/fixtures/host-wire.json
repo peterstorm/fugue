@@ -1,0 +1,405 @@
+{
+  "manifest": {
+    "required": {
+      "id": "files-dag",
+      "route": "/dags/files-dag/run",
+      "description": "reads files",
+      "version": "1.0.0",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "bytes": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "bytes"
+        ],
+        "additionalProperties": false
+      },
+      "outputNodeId": "read",
+      "nodes": [
+        {
+          "id": "read",
+          "sideEffects": "reads",
+          "requires": [
+            "msgraph:files.read",
+            "http"
+          ],
+          "humanReview": false,
+          "kind": "fetch"
+        }
+      ],
+      "edges": [
+        {
+          "from": "$input",
+          "to": "read",
+          "kind": "unconditional"
+        }
+      ],
+      "waves": [
+        [
+          "read"
+        ]
+      ],
+      "prompts": [],
+      "capabilities": [
+        "http",
+        "msgraph:files.read"
+      ],
+      "team": "eng",
+      "healthy": true,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "loadedAt": 1000,
+      "authority": {
+        "kind": "brokered",
+        "capabilities": [
+          {
+            "nodeId": "read",
+            "capability": "msgraph:files.read",
+            "mode": "delegated",
+            "permissions": [
+              "Files.Read"
+            ]
+          }
+        ],
+        "delegatedHeader": {
+          "kind": "required",
+          "header": "X-Fugue-Delegated-Authorization",
+          "tenant": "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10",
+          "audience": {
+            "kind": "audience",
+            "audience": "b1b1b1b1-0000-4000-8000-000000000001"
+          },
+          "scope": "access_agent"
+        }
+      }
+    },
+    "agentUnmapped": {
+      "id": "files-dag",
+      "route": "/dags/files-dag/run",
+      "description": "reads files",
+      "version": "1.0.0",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "bytes": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "bytes"
+        ],
+        "additionalProperties": false
+      },
+      "outputNodeId": "read",
+      "nodes": [
+        {
+          "id": "read",
+          "sideEffects": "reads",
+          "requires": [
+            "msgraph:files.read",
+            "http"
+          ],
+          "humanReview": false,
+          "kind": "fetch"
+        }
+      ],
+      "edges": [
+        {
+          "from": "$input",
+          "to": "read",
+          "kind": "unconditional"
+        }
+      ],
+      "waves": [
+        [
+          "read"
+        ]
+      ],
+      "prompts": [],
+      "capabilities": [
+        "http",
+        "msgraph:files.read"
+      ],
+      "team": "eng",
+      "healthy": true,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "loadedAt": 1000,
+      "authority": {
+        "kind": "brokered",
+        "capabilities": [
+          {
+            "nodeId": "read",
+            "capability": "msgraph:files.read",
+            "mode": "delegated",
+            "permissions": [
+              "Files.Read"
+            ]
+          }
+        ],
+        "delegatedHeader": {
+          "kind": "required",
+          "header": "X-Fugue-Delegated-Authorization",
+          "tenant": "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10",
+          "audience": {
+            "kind": "agent-unmapped"
+          },
+          "scope": "access_agent"
+        }
+      }
+    },
+    "delegationUnconfigured": {
+      "id": "files-dag",
+      "route": "/dags/files-dag/run",
+      "description": "reads files",
+      "version": "1.0.0",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "bytes": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "bytes"
+        ],
+        "additionalProperties": false
+      },
+      "outputNodeId": "read",
+      "nodes": [
+        {
+          "id": "read",
+          "sideEffects": "reads",
+          "requires": [
+            "msgraph:files.read",
+            "http"
+          ],
+          "humanReview": false,
+          "kind": "fetch"
+        }
+      ],
+      "edges": [
+        {
+          "from": "$input",
+          "to": "read",
+          "kind": "unconditional"
+        }
+      ],
+      "waves": [
+        [
+          "read"
+        ]
+      ],
+      "prompts": [],
+      "capabilities": [
+        "http",
+        "msgraph:files.read"
+      ],
+      "team": "eng",
+      "healthy": true,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "loadedAt": 1000,
+      "authority": {
+        "kind": "brokered",
+        "capabilities": [
+          {
+            "nodeId": "read",
+            "capability": "msgraph:files.read",
+            "mode": "delegated",
+            "permissions": [
+              "Files.Read"
+            ]
+          }
+        ],
+        "delegatedHeader": {
+          "kind": "delegation-unconfigured"
+        }
+      }
+    },
+    "unbrokered": {
+      "id": "files-dag",
+      "route": "/dags/files-dag/run",
+      "description": "reads files",
+      "version": "1.0.0",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "bytes": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "bytes"
+        ],
+        "additionalProperties": false
+      },
+      "outputNodeId": "read",
+      "nodes": [
+        {
+          "id": "read",
+          "sideEffects": "reads",
+          "requires": [
+            "msgraph:files.read",
+            "http"
+          ],
+          "humanReview": false,
+          "kind": "fetch"
+        }
+      ],
+      "edges": [
+        {
+          "from": "$input",
+          "to": "read",
+          "kind": "unconditional"
+        }
+      ],
+      "waves": [
+        [
+          "read"
+        ]
+      ],
+      "prompts": [],
+      "capabilities": [
+        "http",
+        "msgraph:files.read"
+      ],
+      "team": "eng",
+      "healthy": true,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "loadedAt": 1000,
+      "authority": {
+        "kind": "unbrokered",
+        "delegatedHeader": {
+          "kind": "refused"
+        }
+      }
+    }
+  },
+  "runStatus": {
+    "open": {
+      "ok": true,
+      "data": {
+        "runId": "parked-fugue-agent-files",
+        "dagId": "files-dag",
+        "status": "awaiting-reauthorization",
+        "reauthorization": {
+          "nodeId": "read",
+          "capability": "msgraph:files.read",
+          "reason": "refused",
+          "until": 1900000600000,
+          "window": "open",
+          "audience": "b1b1b1b1-0000-4000-8000-000000000001",
+          "tenant": "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10",
+          "scope": "access_agent",
+          "header": "X-Fugue-Delegated-Authorization",
+          "endpoint": "/runs/parked-fugue-agent-files/delegation"
+        }
+      }
+    },
+    "openAgentUnmapped": {
+      "ok": true,
+      "data": {
+        "runId": "parked-fugue-agent-removed",
+        "dagId": "files-dag",
+        "status": "awaiting-reauthorization",
+        "reauthorization": {
+          "nodeId": "read",
+          "capability": "msgraph:files.read",
+          "reason": "refused",
+          "until": 1900000600000,
+          "window": "open",
+          "audience": {
+            "kind": "agent-unmapped",
+            "agentClientId": "fugue-agent-removed"
+          },
+          "header": "X-Fugue-Delegated-Authorization",
+          "endpoint": "/runs/parked-fugue-agent-removed/delegation"
+        }
+      }
+    },
+    "openDelegationUnconfigured": {
+      "ok": true,
+      "data": {
+        "runId": "parked-fugue-agent-files",
+        "dagId": "files-dag",
+        "status": "awaiting-reauthorization",
+        "reauthorization": {
+          "nodeId": "read",
+          "capability": "msgraph:files.read",
+          "reason": "refused",
+          "until": 1900000600000,
+          "window": "open",
+          "audience": {
+            "kind": "delegation-unconfigured"
+          },
+          "header": "X-Fugue-Delegated-Authorization",
+          "endpoint": "/runs/parked-fugue-agent-files/delegation"
+        }
+      }
+    },
+    "closed": {
+      "ok": true,
+      "data": {
+        "runId": "parked-fugue-agent-files",
+        "dagId": "files-dag",
+        "status": "awaiting-reauthorization",
+        "reauthorization": {
+          "nodeId": "read",
+          "capability": "msgraph:files.read",
+          "reason": "refused",
+          "until": 1900000600000,
+          "window": "closed"
+        }
+      }
+    }
+  }
+}

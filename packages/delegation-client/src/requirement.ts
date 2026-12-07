@@ -46,6 +46,9 @@ export type ManifestRefusal =
   | { readonly kind: "agent-unmapped" }
   | { readonly kind: "delegation-unconfigured" };
 
+/** A deadline as the host states it: epoch milliseconds. */
+export type EpochMs = number & { readonly __brand: "EpochMs" };
+
 /** A body that is not the shape the host publishes; `why` names the fields, never their values. */
 export type Unreadable = { readonly kind: "unreadable"; readonly why: string };
 
@@ -119,7 +122,7 @@ export type Reauthorization =
   /** The run is in any other state (`queued`, `running`, `completed`, …): nothing to re-authorize. */
   | { readonly kind: "not-awaiting"; readonly status: string }
   /** Parked, but under one second of the run deadline is left: the run fails at its deadline. */
-  | { readonly kind: "window-closed"; readonly until: number }
+  | { readonly kind: "window-closed"; readonly until: EpochMs }
   /** Parked, but the host cannot take a token for its agent (left the directory, or delegation is dark). */
   | { readonly kind: "refused"; readonly refusal: Extract<ManifestRefusal, { readonly kind: "agent-unmapped" | "delegation-unconfigured" }> }
   /** Parked and open: present a fresh token at `endpoint` before `until`. */
@@ -127,7 +130,7 @@ export type Reauthorization =
       readonly kind: "open";
       readonly presentation: DelegatedPresentation;
       readonly endpoint: ReauthorizationEndpoint;
-      readonly until: number;
+      readonly until: EpochMs;
       readonly nodeId: string;
       readonly capability: string;
       readonly reason: string;
@@ -138,19 +141,24 @@ const EndpointWire = z
   .regex(/^\/runs\/[^/?#]+\/delegation$/, "not the host's own /runs/<id>/delegation path")
   .transform((path) => path as ReauthorizationEndpoint);
 
-const ParkedFields = { nodeId: z.string(), capability: z.string(), reason: z.string(), until: z.number() };
+const EpochMsWire = z
+  .number()
+  .int()
+  .nonnegative()
+  .transform((ms) => ms as EpochMs);
 
-const ReauthorizationWire = z.discriminatedUnion("window", [
+const ParkedFields = { nodeId: z.string(), capability: z.string(), reason: z.string(), until: EpochMsWire };
+const OpenFields = { ...ParkedFields, window: z.literal("open"), header: z.literal(DELEGATED_AUTHORIZATION_HEADER), endpoint: EndpointWire };
+
+/**
+ * The block as the host serves it: closed; open naming the agent's audience,
+ * with the tenant and scope a token is requested for; or open over a gap the
+ * host can name instead of an audience, which carries no tenant or scope.
+ */
+const ReauthorizationWire = z.union([
   z.object({ ...ParkedFields, window: z.literal("closed") }),
-  z.object({
-    ...ParkedFields,
-    window: z.literal("open"),
-    header: z.literal(DELEGATED_AUTHORIZATION_HEADER),
-    endpoint: EndpointWire,
-    tenant: TenantIdWire,
-    scope: DelegatedScopeNameWire,
-    audience: z.union([ClientIdWire, z.looseObject({ kind: z.enum(["agent-unmapped", "delegation-unconfigured"]) })]),
-  }),
+  z.object({ ...OpenFields, audience: ClientIdWire, tenant: TenantIdWire, scope: DelegatedScopeNameWire }),
+  z.object({ ...OpenFields, audience: z.looseObject({ kind: z.enum(["agent-unmapped", "delegation-unconfigured"]) }) }),
 ]);
 
 const RunStatusWire = z.object({ ok: z.literal(true), data: z.looseObject({ status: z.string() }) });
@@ -165,7 +173,7 @@ export const reauthorizationOf = (runStatus: unknown): Result<Reauthorization, U
   if (!awaiting.success) return err(unreadable(awaiting.error));
   const block = awaiting.data.data.reauthorization;
   if (block.window === "closed") return ok({ kind: "window-closed", until: block.until });
-  if (typeof block.audience !== "string") return ok({ kind: "refused", refusal: { kind: block.audience.kind } });
+  if (!("tenant" in block)) return ok({ kind: "refused", refusal: { kind: block.audience.kind } });
   return ok({
     kind: "open",
     presentation: { tenant: block.tenant, audience: block.audience, scope: entraScopeOf(block.audience, block.scope) },

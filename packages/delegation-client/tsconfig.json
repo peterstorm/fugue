@@ -3,6 +3,7 @@
   "compilerOptions": {
     "rootDir": "src",
     "outDir": "dist",
+    "resolveJsonModule": true,
     "types": [
       "@types/bun"
     ],
@@ -12,6 +13,7 @@
     ]
   },
   "include": [
-    "src"
+    "src",
+    "src/**/*.json"
   ]
 }

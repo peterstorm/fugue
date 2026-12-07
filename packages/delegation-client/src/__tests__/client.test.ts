@@ -14,6 +14,11 @@
  *     the host's own origin; a run not open is never presented a token
  *   - every request omits credentials and refuses redirects, and no fault
  *     carries a token
+ *   - a realm token source that fails answers realm-token-unavailable, and
+ *     nothing is sent
+ *   - re-authorization: a token fault posts nothing; a 202 without the
+ *     reauthorized run, a 200 run start that is not the host's answer, and a run status the
+ *     host refuses are each named
  */
 
 import { describe, expect, test } from "bun:test";
@@ -149,6 +154,33 @@ describe("startRun", () => {
     expect(sent.map((s) => new URL(s.url).pathname)).toEqual(["/dags/a%2Fb/manifest", "/dags/a%2Fb/run"]);
     for (const s of sent) expect(s.init).toMatchObject({ credentials: "omit", redirect: "error" });
   });
+
+  test("a realm token source that fails answers realm-token-unavailable, carrying none of its error, and sends nothing", async () => {
+    const sent: string[] = [];
+    const client = createFugueDelegationClient({
+      host: HOST,
+      realmToken: async () => Promise.reject(new Error(`refresh failed for ${REALM_TOKEN}`)),
+      userTokens: tokens().userTokens,
+      fetch: async (url) => {
+        sent.push(url);
+        return new Response("{}");
+      },
+    });
+    for (const answer of [await client.startRun("d", {}), await client.reauthorize("r")]) {
+      expect<unknown>(answer).toEqual({ ok: false, error: { kind: "realm-token-unavailable" } });
+    }
+    expect(sent).toEqual([]);
+  });
+
+  test("a 200 that is not the host's answer, and a 202 without a queued run id, are unreadable", async () => {
+    for (const [status, body, why] of [
+      [200, "<html>gateway page</html>", "200 without the run's output"],
+      [202, { ok: true, data: { status: "queued" } }, "202 without a queued run id"],
+    ] as const) {
+      const { client } = clientOver({ "GET /dags/d/manifest": { status: 200, body: manifestWith({ kind: "refused" }) }, "POST /dags/d/run": { status, body } });
+      expect<unknown>(await client.startRun("d", {})).toEqual({ ok: false, error: { kind: "answer-unreadable", operation: "start the run", why } });
+    }
+  });
 });
 
 describe("reauthorize", () => {
@@ -176,6 +208,29 @@ describe("reauthorize", () => {
       expect(run.asked).toEqual([]);
       expect(run.sent.filter((s) => s.init.method === "POST")).toEqual([]);
     }
+  });
+
+  test("a token fault posts nothing", async () => {
+    const { client, sent } = clientOver({ "GET /runs/run-7": { status: 200, body: awaitingBody(OPEN) } }, tokens(err({ kind: "interaction-required" })));
+    expect<unknown>(await client.reauthorize("run-7")).toEqual({ ok: false, error: { kind: "user-token", fault: { kind: "interaction-required" } } });
+    expect(sent.filter((s) => s.init.method === "POST")).toEqual([]);
+  });
+
+  test("a run status the host refuses is reported as it answered, and no token is asked", async () => {
+    const { client, asked } = clientOver({ "GET /runs/r": { status: 404, body: { ok: false, error: "not-found", message: "no such run" } } });
+    expect<unknown>(await client.reauthorize("r")).toEqual({ ok: false, error: { kind: "host-refused", status: 404, error: "not-found", message: "no such run" } });
+    expect(asked).toEqual([]);
+  });
+
+  test("a 202 without the reauthorized run is unreadable", async () => {
+    const { client } = clientOver({
+      "GET /runs/run-7": { status: 200, body: awaitingBody(OPEN) },
+      "POST /runs/run-7/delegation": { status: 202, body: { ok: true, data: { status: "queued" } } },
+    });
+    expect<unknown>(await client.reauthorize("run-7")).toEqual({
+      ok: false,
+      error: { kind: "answer-unreadable", operation: "re-authorize the run", why: "202 without the reauthorized run" },
+    });
   });
 
   test("the host refusing the presentation is reported as it answered", async () => {

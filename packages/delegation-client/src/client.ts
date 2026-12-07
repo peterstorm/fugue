@@ -30,7 +30,7 @@ import type { EntraUserTokens, TokenFreshness, UserTokenFault } from "./user-tok
 export type FugueDelegationClientDeps = {
   /** The host's base URL; in a browser, the app's own origin (see above). */
   readonly host: URL;
-  /** A current realm access token for the signed-in user (with keycloak-js, refresh the token if it is near expiry, then read it). */
+  /** A current realm access token for the signed-in user (with keycloak-js, refresh the token if it is near expiry, then read it). A rejection answers `realm-token-unavailable`. */
   readonly realmToken: () => Promise<string>;
   readonly userTokens: EntraUserTokens;
   readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;
@@ -44,6 +44,8 @@ export type RunStarted =
 /** Why a run did not start, or a parked run was not re-authorized. */
 export type DelegationClientFault =
   | RealmTokenFault
+  /** The realm token source failed (a session that can no longer be refreshed): sign the user in again. Carries no message, which could quote the token. */
+  | { readonly kind: "realm-token-unavailable" }
   /** The manifest says the host refuses every run of this DAG: no token was asked for. */
   | { readonly kind: "refused-before-run"; readonly refusal: ManifestRefusal }
   | { readonly kind: "user-token"; readonly fault: UserTokenFault }
@@ -98,7 +100,8 @@ const unreadableAt = (operation: string, fault: Unreadable): DelegationClientFau
 
 /** The host a client talks to, as its one call and its one way of presenting a user token. */
 type Session = {
-  readonly realmToken: () => Promise<string>;
+  /** The current realm token, or `realm-token-unavailable` when its source fails: the one place that source's rejection becomes a fault. */
+  readonly realmToken: () => Promise<Result<string, DelegationClientFault>>;
   readonly call: (operation: string, method: "GET" | "POST", path: string, headers: Record<string, string>, body?: unknown) => Promise<Result<Answer, DelegationClientFault>>;
   /** The headers that present `presentation` for the realm token's user, or why they cannot be built. */
   readonly presented: (realmToken: string, presentation: DelegatedPresentation, freshness: TokenFreshness) => Promise<Result<Record<string, string>, DelegationClientFault>>;
@@ -126,14 +129,25 @@ const sessionOf = (deps: FugueDelegationClientDeps): Session => {
     const token: Result<EntraUserToken, UserTokenFault> = await deps.userTokens({ presentation, identity: identity.value, freshness });
     return token.ok ? ok({ [DELEGATED_AUTHORIZATION_HEADER]: `Bearer ${token.value}` }) : err({ kind: "user-token", fault: token.error });
   };
-  return { realmToken: deps.realmToken, call, presented };
+  const realmToken: Session["realmToken"] = async () => {
+    try {
+      return ok(await deps.realmToken());
+    } catch {
+      return err({ kind: "realm-token-unavailable" }); // its error is the token library's and may quote the token: dropped
+    }
+  };
+  return { realmToken, call, presented };
 };
 
 const bearer = (realmToken: string) => ({ Authorization: `Bearer ${realmToken}` });
 
+const START_RUN = "start the run";
+const READ_RUN = "read the run";
+const REAUTHORIZE_RUN = "re-authorize the run";
+
 /** The run start's answer: 200 the finished run, 202 a queued one, anything else the host's refusal. Pure. */
 const startedOf = (answer: Answer): Result<RunStarted, DelegationClientFault> => {
-  const operation = "start the run";
+  const operation = START_RUN;
   if (answer.status === 202) {
     const queued = QueuedWire.safeParse(answer.body);
     return queued.success ? ok({ kind: "queued", runId: queued.data.data.runId }) : err({ kind: "answer-unreadable", operation, why: "202 without a queued run id" });
@@ -161,35 +175,40 @@ const delegationFor = async (session: Session, realmToken: string, dag: string):
 const startRunOver =
   (session: Session): FugueDelegationClient["startRun"] =>
   async (dagId, input) => {
-    const realmToken = await session.realmToken();
+    const realm = await session.realmToken();
+    if (!realm.ok) return realm;
+    const realmToken = realm.value;
     const dag = encodeURIComponent(dagId);
     const delegation = await delegationFor(session, realmToken, dag);
     if (!delegation.ok) return delegation;
     const presented = delegation.value.kind === "delegated" ? await session.presented(realmToken, delegation.value.presentation, "cached") : ok({});
     if (!presented.ok) return presented;
-    const answer = await session.call("start the run", "POST", `/dags/${dag}/run`, { ...bearer(realmToken), ...presented.value }, input);
+    const answer = await session.call(START_RUN, "POST", `/dags/${dag}/run`, { ...bearer(realmToken), ...presented.value }, input);
     return answer.ok ? startedOf(answer.value) : answer;
   };
 
 const reauthorizeOver =
   (session: Session): FugueDelegationClient["reauthorize"] =>
   async (runId) => {
-    const realmToken = await session.realmToken();
-    const run = await session.call("read the run", "GET", `/runs/${encodeURIComponent(runId)}`, bearer(realmToken));
+    const realm = await session.realmToken();
+    if (!realm.ok) return realm;
+    const realmToken = realm.value;
+    const run = await session.call(READ_RUN, "GET", `/runs/${encodeURIComponent(runId)}`, bearer(realmToken));
     if (!run.ok) return run;
-    if (run.value.status !== 200) return err(refusalOf("read the run", run.value));
+    if (run.value.status !== 200) return err(refusalOf(READ_RUN, run.value));
     const parked = reauthorizationOf(run.value.body);
-    if (!parked.ok) return err(unreadableAt("read the run", parked.error));
+    if (!parked.ok) return err(unreadableAt(READ_RUN, parked.error));
     if (parked.value.kind !== "open") return err({ kind: "not-reauthorizable", reauthorization: parked.value });
     // Fresh: the host refused what the earlier token led to; one held from before would be refused again.
     const presented = await session.presented(realmToken, parked.value.presentation, "fresh");
     if (!presented.ok) return presented;
-    const operation = "re-authorize the run";
-    const answer = await session.call(operation, "POST", parked.value.endpoint, { ...bearer(realmToken), ...presented.value });
+    const answer = await session.call(REAUTHORIZE_RUN, "POST", parked.value.endpoint, { ...bearer(realmToken), ...presented.value });
     if (!answer.ok) return answer;
-    if (answer.value.status !== 202) return err(refusalOf(operation, answer.value));
+    if (answer.value.status !== 202) return err(refusalOf(REAUTHORIZE_RUN, answer.value));
     const accepted = ReauthorizedWire.safeParse(answer.value.body);
-    return accepted.success ? ok({ runId: accepted.data.data.runId }) : err({ kind: "answer-unreadable", operation, why: "202 without the reauthorized run" });
+    return accepted.success
+      ? ok({ runId: accepted.data.data.runId })
+      : err({ kind: "answer-unreadable", operation: REAUTHORIZE_RUN, why: "202 without the reauthorized run" });
   };
 
 export const createFugueDelegationClient = (deps: FugueDelegationClientDeps): FugueDelegationClient => {

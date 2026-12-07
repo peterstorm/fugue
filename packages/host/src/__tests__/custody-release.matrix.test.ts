@@ -88,7 +88,7 @@ import {
   type DelegationParty,
 } from "./fixtures/custody-lifecycle-world.js";
 import { fakeCustodyBackend } from "./fixtures/custody-store-contract.js";
-import { agentOf, appAccessFor, delegatingLegOf, entraClientOf, entraTenantOf, initiatorOf, required } from "./fixtures/delegation-fixtures.js";
+import { agentOf, appAccessFor, audienceAnswerOf, delegatingLegOf, entraClientOf, entraTenantOf, initiatorOf, required } from "./fixtures/delegation-fixtures.js";
 import { hitlServiceOf, parkRun, type AwaitingReauthorization } from "./fixtures/parked-run.js";
 import { admittedOf, SILENT_LOGGER, UNMETERED } from "./fixtures/run-authority-fakes.js";
 import { readyHostState, requestRun, runRouteApp } from "./fixtures/run-route.js";
@@ -130,10 +130,7 @@ const PARTY: DelegationParty = {
 const { tenant: TENANT, agent: AGENT, agentEntra: AGENT_ENTRA, initiator: INITIATOR } = PARTY;
 
 /** The owner's answer for the party's agent: its audience, with its delegating leg's tenant and scope. */
-const AGENT_AUDIENCE: DelegatedAudienceAnswer = (() => {
-  const { directory, delegation } = delegatingLegOf({ agent: AGENT, agentEntra: AGENT_ENTRA, entraTenant: PARTY.entraTenant, maxSec: 300 });
-  return { kind: "audience", audience: AGENT_ENTRA, tenant: directory.tenant, scope: delegation.scope };
-})();
+const AGENT_AUDIENCE: DelegatedAudienceAnswer = audienceAnswerOf(delegatingLegOf({ agent: AGENT, agentEntra: AGENT_ENTRA, entraTenant: PARTY.entraTenant, maxSec: 300 }), AGENT_ENTRA);
 
 /** The grant a re-authorization presents: a verified presentation of the initiator's token. */
 const GRANT = delegatedGrantOf(PARTY, "user-token-1");

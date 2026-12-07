@@ -3,7 +3,8 @@
  * its brand: tenant, object and client ids as lowercased GUIDs (Entra compares
  * them case blind, the host lowercases them), the delegated scope as one OAuth
  * scope token, and the Entra scope a user token is requested for, built only
- * by `entraScopeOf`. Pure.
+ * by `entraScopeOf` from a parsed presentation (it is not exported from the
+ * package). Pure.
  */
 
 import { z } from "zod";
@@ -28,8 +29,8 @@ const SCOPE_TOKEN = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
 const guid = <B extends string>() =>
   z
     .string()
-    .transform((raw) => raw.toLowerCase())
-    .refine((id) => GUID.test(id), "not a GUID")
+    .toLowerCase()
+    .regex(GUID, "not a GUID")
     .transform((id) => id as Brand<string, B>);
 
 export const TenantIdWire = guid<"EntraTenantId">();
@@ -47,5 +48,5 @@ export const DelegatedScopeNameWire = z
  */
 export const entraScopeOf = (audience: EntraClientId, scope: DelegatedScopeName): EntraScope => `api://${audience}/${scope}` as EntraScope;
 
-/** A token an Entra library handed back, branded as the user token it is. */
+/** A token an Entra library handed back, branded as the user token it is: what an EntraUserTokens adapter returns. */
 export const entraUserToken = (raw: string): EntraUserToken => raw as EntraUserToken;

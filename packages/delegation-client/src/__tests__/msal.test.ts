@@ -9,7 +9,9 @@
  *     token instead of handing back the access token it holds
  *   - a token of another account than the realm user's is never returned
  *   - an error code that is not "Entra needs the user" is reported as it is,
- *     with no fallback
+ *     with no fallback, at whichever step it happens (silent, ssoSilent,
+ *     popup, redirect)
+ *   - the app's login hint rides every interactive step too
  *   - model-based: for any outcome of each step and any fallback, the adapter
  *     returns only the realm user's token, never runs an interaction under
  *     `none`, runs at most one, and takes a later step only when the one
@@ -122,11 +124,45 @@ describe("msalUserTokens", () => {
     expect<unknown>(await msalUserTokens(msal, { fallback: "popup" })(REQUEST)).toEqual({ ok: false, error: { kind: "acquisition-failed", code: "network_error" } });
     expect(calls.map((c) => c.step)).toEqual(["silent"]);
   });
+
+  test("a failure at ssoSilent, the popup or the redirect is reported with its code, and nothing runs after it", async () => {
+    const cases = [
+      { fallback: "popup", outcomes: { sso: { kind: "failed", code: "network_error" } }, steps: ["sso"] },
+      { fallback: "popup", outcomes: { popup: { kind: "failed", code: "popup_window_error" } }, steps: ["sso", "popup"] },
+      { fallback: "redirect", outcomes: { redirect: { kind: "failed", code: "redirect_in_iframe" } }, steps: ["sso", "redirect"] },
+    ] as const satisfies readonly { fallback: InteractiveFallback; outcomes: Partial<Record<Step, Outcome>>; steps: readonly Step[] }[];
+    for (const { fallback, outcomes, steps } of cases) {
+      const { msal, calls } = fakeMsal([], outcomes);
+      const failed = Object.values(outcomes)[0];
+      expect<unknown>(await msalUserTokens(msal, { fallback })(REQUEST)).toEqual({ ok: false, error: { kind: "acquisition-failed", code: failed?.code } });
+      expect(calls.map((c) => c.step)).toEqual([...steps]);
+    }
+  });
+
+  test("the login hint rides the popup and the redirect as it rides ssoSilent", async () => {
+    for (const fallback of ["popup", "redirect"] as const) {
+      const { msal, calls } = fakeMsal([], { popup: { kind: "token", who: MINE } });
+      await msalUserTokens(msal, { fallback, loginHint: () => "employee@contoso.example" })(REQUEST);
+      expect(calls.map((c) => [c.step, c.request["loginHint"]])).toEqual([
+        ["sso", "employee@contoso.example"],
+        [fallback, "employee@contoso.example"],
+      ]);
+    }
+  });
 });
 
 describe("attemptFault", () => {
   test("the interaction-required family and a silent iframe that never answered need the user; every other code is reported", () => {
-    for (const code of ["interaction_required", "login_required", "consent_required", "no_tokens_found", "monitor_window_timeout", "timed_out", "silent_sso_error"]) {
+    for (const code of [
+      "interaction_required",
+      "login_required",
+      "consent_required",
+      "no_tokens_found",
+      "native_account_unavailable",
+      "monitor_window_timeout",
+      "timed_out",
+      "silent_sso_error",
+    ]) {
       expect(attemptFault(new BrowserAuthError(code, "failed"))).toEqual({ kind: "needs-user" });
     }
     expect(attemptFault(new InteractionRequiredAuthError("whatever", "needs the user"))).toEqual({ kind: "needs-user" });
