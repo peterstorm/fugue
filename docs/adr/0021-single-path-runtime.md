@@ -38,8 +38,8 @@ Concretely:
   2. **Durability advisory (ADR 0019)** — warn when the DAG declares retries or conditional edges but the caller did not provide a durable `JobLike`.
   3. **Translate `resume: { runId, checkpoint }`** into `DagRunOpts.resumeCheckpoint`, then delegate.
 - The legacy `RunOptions.resume` field is preserved on the public surface; it is reinterpreted as a per-node checkpoint replay threaded through `runNodeShared` (see "Resume semantics" below).
-- `resumeRun(runId, dag, ctx, checkpoint)` continues to work as a thin wrapper around `runDag(dag, undefined, ctx, { resume: { runId, checkpoint } })`.
-  - *Amended 2026-12-07 (#57):* the `undefined` input was a defect. Every node that ran again and read `$input` failed. `resumeRun(runId, dag, input, ctx, checkpoint)` now takes the run's original input, since a checkpoint holds node outputs only.
+- `resumeRun(runId, dag, input, ctx, checkpoint)` is a thin wrapper around `runDag(dag, input, ctx, { resume: { runId, checkpoint } })`. A checkpoint holds node outputs only, so the caller passes the run's original input.
+  - *Amended 2026-12-07 (#57):* this bullet first read `resumeRun(runId, dag, ctx, checkpoint)` over `runDag(dag, undefined, …)`. That `undefined` input was a defect: every node that ran again and read `$input` failed its input validation.
 - `executor/ ↔ dag-runtime/` cycle-prevention is enforced in `packages/framework/src/scripts/check-imports.ts`: neither folder may import from the other.
 
 ## Resume semantics
