@@ -9,8 +9,8 @@
  * both ends of the gate:
  *
  * - its ROOT is the gated node, so the first slice must hand it the posted
- *   body (issue #57: it was handed undefined and the run failed at its root
- *   with "input validation failed … expected object, received undefined");
+ *   body (a lost input fails the root with "input validation failed …
+ *   expected object, received undefined", the symptom issue #57 reported);
  * - the node after the gate fans in `$input` and the gate's output, and runs
  *   only on the RESUMED slice (the gate suspends before it), so the resumed
  *   slice must hand it the same posted body.
