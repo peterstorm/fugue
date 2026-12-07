@@ -784,18 +784,12 @@ const settleSlice = async (
   }
   const settled = await settleRunOutcome(ctx.runStore, lease, outcome);
   if (!settled.ok) return settled;
-  if (outcome.kind === "failed") logServerFault(ctx, record, outcome.error);
+  // A failed run's status poll answers what `discloseFrameworkError` allows
+  // (#59): a server fault's detail is logged here, once, under the run id the
+  // poll names.
+  if (outcome.kind === "failed") discloseAndLogFrameworkError(ctx.logger, "hitl: run failed", record, outcome.error);
   if (rejectedAt !== undefined) await clearRejectedDecision(ctx, lease.runId, rejectedAt);
   return ok(processOutcomeOf(outcome));
-};
-
-/**
- * A run settled failed (#59): when its status poll will answer the generic
- * server-fault line, its formatted detail is logged here, once, with the run
- * id the poll names.
- */
-const logServerFault = (ctx: Pick<ExecuteCtx, "logger">, record: RunMetadata, error: FrameworkError): void => {
-  discloseAndLogFrameworkError(ctx.logger, "hitl: run failed", record, error);
 };
 
 /** The gate a failed slice was rejected at, or undefined for any other outcome. */
