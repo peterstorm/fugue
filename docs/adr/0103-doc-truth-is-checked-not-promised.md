@@ -147,31 +147,29 @@ still described the deleted Keycloak token exchange, and spikes 1 to 3 carried a
 bare `PENDING-LIVE-VERIFICATION`. Those docs describe identity in passing and
 carry no status, so a status matrix would be ceremony.
 
-- **Doc classes.** Each doc has a class (`DocClass`), and the class is the
-  one statement of the rules the doc owes: `claims-doc` (banned claims and
-  the pending marker only), `status-doc` (the issue #42 list; every rule
-  above but the hop tables) and `sequence-doc` (what a status doc owes, plus
-  the hop tables). `lintIdentityDoc` and the status-matrix test behind
-  `STATUS_DOCS` (the CLI summary's count) both match on `DocClass`
-  exhaustively, so a new class is a compile error until both say what it
-  owes.
+- **Doc classes.** Each doc has a class (`DocClass`): `claims-doc`,
+  `status-doc` (the issue #42 list) or `sequence-doc`. What each class owes is
+  stated once, in code: `rulesOwedBy` maps a class to its ordered rule list,
+  matching on `DocClass` exhaustively, so a new class is a compile error until
+  it says what it owes. `lintIdentityDoc` runs that list, and `STATUS_DOCS`
+  (the CLI summary's count) is read off it.
 - **The class is derived from the path.** A class is never stored beside a
-  path. `docClassOf(path)` derives it: `SEQUENCE_DOC` is the sequence doc
-  before anything else is read, and every other doc takes its class from
-  `LISTED_DOCS`, a record keyed by path, so a path is listed once (a
-  repeated key does not compile). Listing the sequence doc under another
-  class therefore changes nothing: it keeps its hop tables, and the doc set
-  (`IDENTITY_DOCS`, derived from the sequence doc and the record) names it
-  once. `lintIdentityDoc(path, text)` takes an `IdentityPath`, the sequence
-  doc or a listed path, so a path outside the set does not compile. It is
-  still pure.
+  path: the doc set (`IDENTITY_DOCS`) is a list of paths, and
+  `docClassOf(path)` derives each one's class. `SEQUENCE_DOC` is the sequence
+  doc; every other doc takes its class from `LISTED_DOCS`, a record keyed by
+  path, so a path is listed once (a repeated key does not compile). The
+  record's type (`Listing`) also refuses, at compile time, a listing that
+  names the sequence doc or gives another doc the sequence class.
+  `lintIdentityDoc(path, text)` takes an `IdentityPath`, the sequence doc or
+  a listed path, so a path outside the set does not compile. It is still
+  pure.
 - **The markdown scanner is its own module.** How markdown renders (blocks,
   GFM tables, sections and code spans) is `scripts/markdown-blocks.ts`, with
   conformance tests of its own in `scripts/__tests__/markdown-blocks.test.ts`.
   The lint reads every doc through it and holds only the rules.
 - **Claims docs.** They are `README.md`, `packages/host/README.md`,
   `packages/host/docs/deployment.md`, `CONTEXT.md` and spikes 1 to 3. Spike 4
-  stays a status doc, which owes the claim rules too.
+  stays a status doc.
 - **New banned claims.** "Keycloak/realm/standard token exchange", unless its
   sentence is negative or historical (no, never, deleted, removed, history,
   historical, replaced, superseded); and the file names of the deleted
@@ -179,8 +177,9 @@ carry no status, so a status matrix would be ceremony.
   and the Keycloak token endpoint's HTTP adapter), with no exemption: a doc
   names what replaced them.
 - **Code is not a claim.** Each banned entry declares what it reads: the whole
-  text, or prose only. "unwired" reads prose only: inline code spans are
-  blanked first, and the pattern does not match inside an identifier or file
+  text, or prose only. "unwired" reads prose only: inline code spans (GFM
+  backtick runs, a double-backtick span included) are blanked first, and the
+  pattern does not match inside an identifier or file
   name, so `createUnwiredMintPath` and `unwired-mint-path.ts` are true code
   references, not the claim. A prose entry is built only by `proseBan`, which
   writes that identifier guard into the pattern, and the tests hold every

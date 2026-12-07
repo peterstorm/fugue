@@ -14,14 +14,13 @@ import {
   SEQUENCE_DOC,
   STATUS_DOCS,
   describeProblem,
-  docClassIn,
   docClassOf,
-  identityPathsIn,
   lintIdentityDoc,
   lintIdentityDocSet,
   readRepoDoc,
   runCli,
   type IdentityPath,
+  type Listing,
   type Problem,
 } from "../check-identity-docs.ts";
 
@@ -665,6 +664,10 @@ describe("the claims-doc class: banned claims and the PENDING rule only", () => 
     expect(lintIdentityDoc(README_DOC, "## Agent chain\n\nProse only.")).toEqual([]);
   });
 
+  it("does not read a double-backtick code span as an 'unwired' claim", () => {
+    expect(lintIdentityDoc(README_DOC, `${prose}\n\nThe dark path is \`\`createUnwiredMintPath\`\`, and its flag is \`\`unwired\`\`.`)).toEqual([]);
+  });
+
   it("refuses PENDING-LIVE-VERIFICATION without a link to the evidence template", () => {
     const doc = `${prose}\n\nSpike status: PENDING-LIVE-VERIFICATION.`;
     expect(lintIdentityDoc(README_DOC, doc)).toEqual([
@@ -832,14 +835,12 @@ describe("AS-032: per-hop token table", () => {
   });
 });
 
-const STATUS_BEARING_PATHS = STATUS_DOCS.map((doc) => doc.path);
-
 // A clean doc set: every listed doc passes every rule.
 const cleanDocSet = (path: string): string => (path === SEQUENCE_DOC ? sequenceDoc(CHAIN_SECTIONS) : compliantDoc());
 
 describe("lintIdentityDocSet", () => {
   it("lints exactly the identity doc set, each doc in its class, in this order", () => {
-    expect(IDENTITY_DOCS.map(({ path, kind }) => `${kind} ${path}`)).toEqual([
+    expect(IDENTITY_DOCS.map((path) => `${docClassOf(path)} ${path}`)).toEqual([
       // The one sequence doc, then the rest of the issue #42 list: status
       // docs, held to all of FR-042.
       "sequence-doc packages/host/docs/identity-chain-sequence.md",
@@ -859,17 +860,23 @@ describe("lintIdentityDocSet", () => {
     ]);
   });
 
-  // The class is derived from the path: SEQUENCE_DOC is the sequence doc
-  // before any listing is read, so listing it under another class cannot take
-  // its hop tables away, nor list it twice.
-  for (const listedAs of ["status-doc", "claims-doc"] as const) {
-    it(`derives the sequence class for SEQUENCE_DOC even when it is listed as a ${listedAs}`, () => {
-      const listed = { [SEQUENCE_DOC]: listedAs, "a.md": listedAs };
-      expect(docClassIn(listed, SEQUENCE_DOC)).toBe("sequence-doc");
-      expect(docClassIn(listed, "a.md")).toBe(listedAs);
-      expect(identityPathsIn(listed)).toEqual([SEQUENCE_DOC, "a.md"]);
-    });
-  }
+  // Compile-time pins: the typecheck of this file is the assertion. The
+  // sequence doc's class comes from its path alone, so no listing may name it,
+  // under any class, and no listed doc may take the sequence class.
+  it("refuses a listing that names the sequence doc or gives another doc the sequence class", () => {
+    // @ts-expect-error the sequence doc is never listed as a status doc
+    const asStatusDoc: Listing = { [SEQUENCE_DOC]: "status-doc" };
+    // @ts-expect-error nor as a claims doc
+    const asClaimsDoc: Listing = { [SEQUENCE_DOC]: "claims-doc" };
+    // @ts-expect-error no listed doc takes the sequence class
+    const otherAsSequence: Listing = { "a.md": "sequence-doc" };
+    const valid: Listing = { "a.md": "status-doc", "b.md": "claims-doc" };
+    expect([asStatusDoc, asClaimsDoc, otherAsSequence, valid]).toHaveLength(4);
+  });
+
+  it("names each doc once", () => {
+    expect(new Set(IDENTITY_DOCS).size).toBe(IDENTITY_DOCS.length);
+  });
 
   it("holds the sequence doc to its hop tables: its class comes from its path", () => {
     expect(docClassOf(SEQUENCE_DOC)).toBe("sequence-doc");
@@ -881,31 +888,30 @@ describe("lintIdentityDocSet", () => {
   });
 
   it("holds exactly one doc to the hop tables: the sequence doc", () => {
-    expect(IDENTITY_DOCS.filter(({ kind }) => kind === "sequence-doc").map((doc) => doc.path)).toEqual([SEQUENCE_DOC]);
+    expect(IDENTITY_DOCS.filter((path) => docClassOf(path) === "sequence-doc")).toEqual([SEQUENCE_DOC]);
   });
 
   // A compile-time pin: the typecheck of this file is the assertion.
   it("lints only a doc of the set: a path the set does not name is not an IdentityPath", () => {
     // @ts-expect-error an unlisted path has no class
     const unlisted: IdentityPath = "docs/unlisted.md";
-    expect(IDENTITY_DOCS.map((doc) => doc.path)).not.toContain(unlisted);
+    expect(IDENTITY_DOCS).not.toContain(unlisted);
   });
 
   it("reports a listed doc that cannot be read, and lints the rest", () => {
-    const docs = new Map<string, string>(
-      IDENTITY_DOCS.filter((doc) => doc.path !== AUTH_DOC).map(({ path }) => [path, cleanDocSet(path)]),
-    );
+    const docs = new Map<string, string>(IDENTITY_DOCS.filter((path) => path !== AUTH_DOC).map((path) => [path, cleanDocSet(path)]));
     expect(lintIdentityDocSet((path) => docs.get(path))).toEqual([{ kind: "missing-doc", path: AUTH_DOC }]);
   });
 
   it("asks a status matrix of exactly the status docs", () => {
     const problems = lintIdentityDocSet(() => "no matrix here");
-    expect(problems.filter((p) => p.kind === "missing-status-matrix").map((p) => p.path)).toEqual(STATUS_BEARING_PATHS);
+    expect(problems.filter((p) => p.kind === "missing-status-matrix").map((p) => p.path)).toEqual([...STATUS_DOCS]);
+    expect(STATUS_DOCS.map(docClassOf)).not.toContain("claims-doc");
   });
 
   it("holds every doc, whatever its class, to the banned claims", () => {
     const problems = lintIdentityDocSet(() => compliantDoc("It calls exchangeV2."));
-    expect(problems.filter((p) => p.kind === "banned-phrase").map((p) => p.path)).toEqual(IDENTITY_DOCS.map((doc) => doc.path));
+    expect(problems.filter((p) => p.kind === "banned-phrase").map((p) => p.path)).toEqual([...IDENTITY_DOCS]);
   });
 });
 
@@ -915,7 +921,7 @@ describe("runCli", () => {
       exitCode: 0,
       stdout:
         `✓ checked ${IDENTITY_DOCS.length} identity doc(s): no banned claims, no PENDING-LIVE-VERIFICATION without evidence; ` +
-        `status matrices present and statuses evidenced in the ${STATUS_BEARING_PATHS.length} status doc(s).`,
+        `status matrices present and statuses evidenced in the ${STATUS_DOCS.length} status doc(s).`,
     });
   });
 
@@ -1025,7 +1031,7 @@ describe("describeProblem", () => {
 // What stays here are facts about the real docs that no lint rule checks.
 describe("the real identity doc set: what the lint does not check", () => {
   it("AS-031: every status doc describes the `app` and `delegated` paths, so the path-statement rule binds each of them", () => {
-    for (const path of STATUS_BEARING_PATHS) {
+    for (const path of STATUS_DOCS) {
       const text = readRepoDoc(path) ?? "";
       expect(text, `${path} never describes the \`app\` path`).toContain("`app`");
       expect(text, `${path} never describes the \`delegated\` path`).toContain("`delegated`");

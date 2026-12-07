@@ -9,8 +9,8 @@
 // Tables: a table is what GFM renders as one, a header row, then a delimiter
 // row with as many cells (each one or more hyphens, with optional alignment
 // colons), then every following line, piped or not, up to a blank line, a
-// change of block quote, or a line that starts another block. Outer pipes are
-// optional. A line that starts with a pipe but opens no table is a loose pipe
+// change of block quote, a code fence, or a line that starts another block.
+// Outer pipes are optional. A line that starts with a pipe but opens no table is a loose pipe
 // row: GFM renders it as a paragraph, but it is still read cell by cell.
 
 import { match } from "ts-pattern";
@@ -19,17 +19,19 @@ type LineBlock<K extends string> = Readonly<{ kind: K; line: number; text: strin
 
 type ProseBlock = LineBlock<"prose">;
 
-/** A table's delimiter row or one of its body rows, tagged with the line its header is on. */
-type TableLine = Readonly<{ kind: "table-delimiter" | "table-row"; line: number; text: string; table: number }>;
-
-/** One rendered block. `text` is the block's content without block-quote markers. */
+/**
+ * One rendered block. `text` is the block's content without block-quote
+ * markers. A table's delimiter and body rows follow its header, so each
+ * belongs to the latest table header before it.
+ */
 export type Block =
   | LineBlock<"heading">
   | LineBlock<"code">
   | LineBlock<"pipe-row">
   | LineBlock<"table-header">
-  | ProseBlock
-  | TableLine;
+  | LineBlock<"table-delimiter">
+  | LineBlock<"table-row">
+  | ProseBlock;
 
 /** A table body row: its line and its cells. */
 export type Row = Readonly<{ line: number; cells: readonly string[] }>;
@@ -62,8 +64,12 @@ export const cellsOf = (row: string): readonly string[] =>
     .split(UNESCAPED_PIPE)
     .map((cell) => cell.trim());
 
+// A GFM inline code span: a run of backticks, then anything, then the next run
+// of exactly as many backticks. An unmatched run is plain text.
+const CODE_SPAN = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g;
+
 /** `text` with every inline code span blanked to spaces, so each index still points where it did. */
-export const blankCodeSpans = (text: string): string => text.replace(/`[^`]*`/g, (span) => " ".repeat(span.length));
+export const blankCodeSpans = (text: string): string => text.replace(CODE_SPAN, (span) => " ".repeat(span.length));
 
 /** The statements a block holds: each cell of a table line or loose pipe row, else its whole text. */
 export const segmentsOf = (block: Block): readonly string[] =>
@@ -125,7 +131,7 @@ const scanLine = (scan: Scan, raw: string, index: number, lines: readonly string
   const { table } = scan;
   if (table !== undefined && table.quoted === quoted && !startsBlock(content)) {
     const kind = line === table.header + 1 ? "table-delimiter" : "table-row";
-    return withBlock(scan, { kind, line, text: content, table: table.header });
+    return withBlock(scan, { kind, line, text: content });
   }
   return scanOutsideTable({ ...scan, table: undefined }, line, quoted, content, lines[index + 1]);
 };
@@ -134,7 +140,10 @@ const scanLine = (scan: Scan, raw: string, index: number, lines: readonly string
 export const blocksOf = (text: string): readonly Block[] =>
   closeOpen(text.split(/\r?\n/).reduce(scanLine, { inFence: false, blocks: [], open: undefined, table: undefined })).blocks;
 
-/** The tables among `blocks`: each header row starts one, and each body row joins the table its header line names. */
+/** A table with one more body row. */
+const withRow = (table: Table, row: Block): Table => ({ ...table, rows: [...table.rows, { line: row.line, cells: cellsOf(row.text) }] });
+
+/** The tables among `blocks`: each header row starts one, and each body row joins the latest. */
 export const tablesOf = (blocks: readonly Block[]): readonly Table[] =>
   blocks.reduce<readonly Table[]>(
     (tables, block) =>
@@ -143,11 +152,10 @@ export const tablesOf = (blocks: readonly Block[]): readonly Table[] =>
           ...tables,
           { line: header.line, header: cellsOf(header.text), rows: [] },
         ])
-        .with({ kind: "table-row" }, (row): readonly Table[] =>
-          tables.map((table) =>
-            table.line === row.table ? { ...table, rows: [...table.rows, { line: row.line, cells: cellsOf(row.text) }] } : table,
-          ),
-        )
+        .with({ kind: "table-row" }, (row): readonly Table[] => {
+          const latest = tables.at(-1);
+          return latest === undefined ? tables : [...tables.slice(0, -1), withRow(latest, row)];
+        })
         .otherwise(() => tables),
     [],
   );

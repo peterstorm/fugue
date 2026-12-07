@@ -48,6 +48,18 @@ describe("blocks: markdown as it renders", () => {
       "prose@6",
     ]);
   });
+
+  it("reads a table fenced with tildes as code lines only", () => {
+    const text = ["~~~md", HEADER, "|---|---|", ROW, "~~~"].join("\n");
+    expect(blockKinds(text)).toEqual(["code@1", "code@2", "code@3", "code@4", "code@5"]);
+    expect(tableShapes(text)).toEqual([]);
+  });
+
+  it("reads CRLF line endings as LF ones", () => {
+    const lines = ["Intro.", "", HEADER, "|---|---|", ROW];
+    expect(blocksOf(lines.join("\r\n"))).toEqual(blocksOf(lines.join("\n")));
+    expect(tableShapes(lines.join("\r\n"))).toEqual([{ line: 3, header: ["Leg", "Status"], rows: [5] }]);
+  });
 });
 
 describe("tables: what GFM renders as one", () => {
@@ -96,6 +108,12 @@ describe("tables: what GFM renders as one", () => {
     expect(tableShapes([HEADER, ROW].join("\n"))).toEqual([]);
   });
 
+  it("opens a table at a header straight under a prose line, which stays a paragraph of its own", () => {
+    const text = ["Intro.", HEADER, "|---|---|", ROW].join("\n");
+    expect(blockKinds(text)).toEqual(["prose@1", "table-header@2", "table-delimiter@3", "table-row@4"]);
+    expect(tableShapes(text)).toEqual([{ line: 2, header: ["Leg", "Status"], rows: [4] }]);
+  });
+
   it("opens a table at a header straight under a loose pipe line, which stays a row of its own", () => {
     const text = ["| Note: see below |", HEADER, "|---|---|", ROW].join("\n");
     expect(blockKinds(text)).toEqual(["pipe-row@1", "table-header@2", "table-delimiter@3", "table-row@4"]);
@@ -117,6 +135,7 @@ describe("tables: what GFM renders as one", () => {
     ["a list item", "- Agent B | Done"],
     ["a heading", "## Agent B | Done"],
     ["a thematic break", "***"],
+    ["a code fence", "```\nAgent B | Done\n```"],
   ] as const) {
     it(`ends a table at ${name}`, () => {
       expect(tableShapes([HEADER, "|---|---|", ROW, after].join("\n"))).toEqual([{ line: 1, header: ["Leg", "Status"], rows: [3] }]);
@@ -165,6 +184,27 @@ describe("code spans", () => {
 
   it("leaves text with no code span unchanged", () => {
     expect(blankCodeSpans("No code here.")).toBe("No code here.");
+  });
+
+  // GFM: a span opens at a run of backticks and closes at the next run of the
+  // same length, so a double-backtick span may hold a single backtick.
+  it("blanks a double-backtick span whole, a single backtick inside it included", () => {
+    const span = "``b ` unwired``";
+    expect(blankCodeSpans(`a ${span} d`)).toBe(`a ${" ".repeat(span.length)} d`);
+    expect(blankCodeSpans("``unwired``")).toBe(" ".repeat("``unwired``".length));
+  });
+
+  it("leaves an unmatched backtick run as text, keeping every index", () => {
+    for (const text of ["a ` b", "a `` b ` c", "`x`` y", "tick at the end `"]) {
+      expect(() => blankCodeSpans(text)).not.toThrow();
+      expect(blankCodeSpans(text).length).toBe(text.length);
+    }
+    expect(blankCodeSpans("a ` b")).toBe("a ` b");
+    expect(blankCodeSpans("`x`` y")).toBe("`x`` y");
+  });
+
+  it("closes a span only at a run of its own length", () => {
+    expect(blankCodeSpans("`a``b` c")).toBe(`${" ".repeat("`a``b`".length)} c`);
   });
 });
 

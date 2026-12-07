@@ -1,11 +1,7 @@
 #!/usr/bin/env bun
 // Identity doc-lint (plan AD-10, FR-042, SC-009): doc truth is checked, not
 // promised. Each identity doc has a class (DocClass), derived from its path by
-// docClassOf, and the class names the rules the doc owes: a claims doc, which
-// describes identity in passing, owes rules 2 and 3 (the claim rules); a
-// status doc, the issue #42 list, owes rules 1 to 4; the sequence doc owes all
-// five. The rules a doc can owe (each class owes the subset its DocClass
-// names):
+// docClassOf, and rulesOwedBy names the rules each class owes. The rules:
 //
 //   1. carry a status matrix that keeps Implemented, Configured, Deployed and
 //      Live-verified apart, give every such matrix at least one data row (a
@@ -24,8 +20,8 @@
 //      the entry's exemption;
 //   4. state, where it describes the `app` or `delegated` path, whose
 //      identity reaches the resource (AS-031);
-//   5. and, for the sequence doc, give every hop of the agent, `app` and
-//      `delegated` chains a token row naming issuer, subject, authorized
+//   5. give every hop of the agent, `app` and `delegated` chains a token row
+//      naming issuer, subject, authorized
 //      party, audience, holder and verifier, and give every hop table at
 //      least one hop row (a header alone documents no hop) (AS-032).
 //
@@ -42,39 +38,31 @@ import { match } from "ts-pattern";
 import { blankCodeSpans, blocksOf, sectionUnder, segmentsOf, tablesOf, type Block, type Row, type Table } from "./markdown-blocks.ts";
 
 /**
- * A doc's class, which names the rules it owes:
+ * A doc's class:
  *
  * - `claims-doc`: a doc that describes identity in passing (a README, the
- *   deployment guide, CONTEXT.md, a superseded spike). It carries no status,
- *   so it owes the claim rules only (2 and 3): no banned claim, and no
- *   PENDING-LIVE-VERIFICATION without the evidence template beside it.
- * - `status-doc`: an issue #42 doc that readers rely on for security review.
- *   It owes the claim rules, a status matrix with evidenced statuses, and the
- *   AS-031 path statements (rules 1 to 4).
- * - `sequence-doc`: the identity-chain sequence doc, SEQUENCE_DOC. It owes
- *   what a status doc owes and the AS-032 per-hop token tables (rule 5).
+ *   deployment guide, CONTEXT.md, a superseded spike);
+ * - `status-doc`: an issue #42 doc that readers rely on for security review;
+ * - `sequence-doc`: the identity-chain sequence doc, SEQUENCE_DOC.
  *
- * A class is never stored beside a path: docClassOf derives it.
+ * What each class owes is rulesOwedBy's to say. A class is never stored beside
+ * a path: docClassOf derives it.
  */
 export type DocClass = "claims-doc" | "status-doc" | "sequence-doc";
 
 /** The class a listed doc can have; the sequence class belongs to SEQUENCE_DOC alone. */
 type ListedClass = Exclude<DocClass, "sequence-doc">;
 
-/** Whether a class owes the status rules (1 and 4). */
-const owesStatusMatrix = (docClass: DocClass): boolean =>
-  match(docClass)
-    .with("claims-doc", () => false)
-    .with("status-doc", "sequence-doc", () => true)
-    .exhaustive();
-
 /** The one sequence doc. */
 export const SEQUENCE_DOC = "packages/host/docs/identity-chain-sequence.md";
 
 /**
- * The doc set beside SEQUENCE_DOC, keyed by path, so a path is listed once (a
- * repeated key does not compile).
+ * A listing of the docs beside SEQUENCE_DOC: each path once (a repeated key
+ * does not compile), each with a class other than the sequence class, and
+ * never SEQUENCE_DOC itself (listing it does not compile).
  */
+export type Listing = Readonly<Record<string, ListedClass>> & Readonly<Partial<Record<typeof SEQUENCE_DOC, never>>>;
+
 const LISTED_DOCS = {
   // The rest of the issue #42 list (its sequence doc is SEQUENCE_DOC).
   "packages/host/docs/auth.md": "status-doc",
@@ -91,37 +79,20 @@ const LISTED_DOCS = {
   "docs/spikes/2026-06-10-spike-1-fic-signin-attribution.md": "claims-doc",
   "docs/spikes/2026-06-10-spike-2-subclaim-fic-matching.md": "claims-doc",
   "docs/spikes/2026-06-10-spike-3-resource-scoping-coverage.md": "claims-doc",
-} as const satisfies Readonly<Record<string, ListedClass>>;
+} as const satisfies Listing;
 
-type Listing = Readonly<Record<string, ListedClass>>;
+type ListedPath = keyof typeof LISTED_DOCS;
 
 /** A path the lint knows: SEQUENCE_DOC or a listed doc. */
-export type IdentityPath = typeof SEQUENCE_DOC | keyof typeof LISTED_DOCS;
+export type IdentityPath = typeof SEQUENCE_DOC | ListedPath;
 
-/**
- * Pure: a doc's class under `listed`. SEQUENCE_DOC is the sequence doc before
- * the listing is consulted, so listing it under another class changes nothing.
- */
-export const docClassIn = <L extends Listing>(listed: L, path: typeof SEQUENCE_DOC | Extract<keyof L, string>): DocClass =>
-  path === SEQUENCE_DOC ? "sequence-doc" : listed[path];
+const isListedPath = (path: string): path is ListedPath => Object.hasOwn(LISTED_DOCS, path);
 
-/** A doc's class in the identity doc set. */
-export const docClassOf = (path: IdentityPath): DocClass => docClassIn(LISTED_DOCS, path);
+/** Pure: a doc's class, derived from its path alone. */
+export const docClassOf = (path: IdentityPath): DocClass => (path === SEQUENCE_DOC ? "sequence-doc" : LISTED_DOCS[path]);
 
-/** Pure: the paths `listed` names beside it, the sequence doc first and once. */
-export const identityPathsIn = <L extends Listing>(listed: L): readonly (typeof SEQUENCE_DOC | Extract<keyof L, string>)[] => [
-  SEQUENCE_DOC,
-  ...Object.keys(listed).filter((path): path is Extract<keyof L, string> => path !== SEQUENCE_DOC),
-];
-
-/** A doc of the set: its path and the class derived from it. */
-export type IdentityDoc = Readonly<{ path: IdentityPath; kind: DocClass }>;
-
-/** The identity doc set, in lint order. */
-export const IDENTITY_DOCS: readonly IdentityDoc[] = identityPathsIn(LISTED_DOCS).map((path) => ({ path, kind: docClassOf(path) }));
-
-/** The docs whose class owes a status matrix (rules 1 and 4). */
-export const STATUS_DOCS: readonly IdentityDoc[] = IDENTITY_DOCS.filter(({ kind }) => owesStatusMatrix(kind));
+/** The identity doc set, in lint order: the sequence doc, then the listed docs. */
+export const IDENTITY_DOCS: readonly IdentityPath[] = [SEQUENCE_DOC, ...Object.keys(LISTED_DOCS).filter(isListedPath)];
 
 /**
  * A pattern that matches a word only as prose: never inside an identifier or
@@ -149,6 +120,7 @@ type ProsePattern = RegExp & { readonly __brand: "ProsePattern" };
  */
 type BannedPhrase =
   | Readonly<{ reads: "all-text"; pattern: RegExp; unlessSentenceMatches?: RegExp; reason: string }>
+  // `word` is what the prose pattern is built from; the tests hold each prose word to a corpus of code.
   | Readonly<{ reads: "prose"; word: string; pattern: ProsePattern; unlessSentenceMatches?: RegExp; reason: string }>;
 
 const REGEX_SPECIALS = /[.*+?^${}()|[\]\\]/g;
@@ -385,8 +357,8 @@ const statusRowProblems = (path: string, matrix: Table, row: Row): readonly Prob
   });
 
 /** A doc needs a status matrix; a matrix needs a data row, since a header alone evidences nothing. */
-const statusMatrixProblems = (path: string, tables: readonly Table[]): readonly Problem[] => {
-  const matrices = tables.filter((table) => hasColumns(table, STATUS_AXES));
+const statusMatrixProblems = (path: string, blocks: readonly Block[]): readonly Problem[] => {
+  const matrices = tablesOf(blocks).filter((table) => hasColumns(table, STATUS_AXES));
   if (matrices.length === 0) return [{ kind: "missing-status-matrix", path }];
   return matrices.flatMap((matrix): readonly Problem[] =>
     matrix.rows.length === 0
@@ -420,36 +392,42 @@ const hopTableProblems = (path: string, blocks: readonly Block[]): readonly Prob
     );
   });
 
-/** The claim rules, which every doc owes whatever its class. */
-const claimProblems = (path: string, blocks: readonly Block[]): readonly Problem[] => [
-  ...bannedPhrases(path, blocks),
-  ...pendingWithoutEvidence(path, blocks),
-];
+// ---------------------------------------------------------------------------
+// What each class owes
 
-/** What a status doc owes beyond the claim rules. */
-const statusProblems = (path: string, blocks: readonly Block[]): readonly Problem[] => [
-  ...statusMatrixProblems(path, tablesOf(blocks)),
-  ...missingPathStatements(path, blocks),
-];
+/** A rule a doc can owe: every way one doc's blocks break it. */
+type Rule = (path: string, blocks: readonly Block[]) => readonly Problem[];
+
+/** The claim rules (2 and 3), which every doc owes whatever its class. */
+const CLAIM_RULES: readonly Rule[] = [bannedPhrases, pendingWithoutEvidence];
+
+/**
+ * The one statement of what each class owes, in lint order: a claims doc owes
+ * the claim rules; a status doc, its status matrix (1) and path statements (4)
+ * as well; the sequence doc, what a status doc owes and its hop tables (5).
+ */
+const rulesOwedBy = (docClass: DocClass): readonly Rule[] =>
+  match(docClass)
+    .returnType<readonly Rule[]>()
+    .with("claims-doc", () => CLAIM_RULES)
+    .with("status-doc", () => [...CLAIM_RULES, statusMatrixProblems, missingPathStatements])
+    .with("sequence-doc", () => [...rulesOwedBy("status-doc"), hopTableProblems])
+    .exhaustive();
+
+/** The docs whose class owes a status matrix, read off rulesOwedBy. */
+export const STATUS_DOCS: readonly IdentityPath[] = IDENTITY_DOCS.filter((path) =>
+  rulesOwedBy(docClassOf(path)).includes(statusMatrixProblems),
+);
 
 /** Pure: every way one identity doc breaks the rules its class, derived from its path, owes. */
 export const lintIdentityDoc = (path: IdentityPath, text: string): readonly Problem[] => {
   const blocks = blocksOf(text);
-  return match(docClassOf(path))
-    .returnType<readonly Problem[]>()
-    .with("claims-doc", () => claimProblems(path, blocks))
-    .with("status-doc", () => [...claimProblems(path, blocks), ...statusProblems(path, blocks)])
-    .with("sequence-doc", () => [
-      ...claimProblems(path, blocks),
-      ...statusProblems(path, blocks),
-      ...hopTableProblems(path, blocks),
-    ])
-    .exhaustive();
+  return rulesOwedBy(docClassOf(path)).flatMap((rule) => rule(path, blocks));
 };
 
 /** Lints the whole doc set; `readDoc` answers undefined for a doc that does not exist. */
 export const lintIdentityDocSet = (readDoc: (path: string) => string | undefined): readonly Problem[] =>
-  IDENTITY_DOCS.flatMap(({ path }): readonly Problem[] => {
+  IDENTITY_DOCS.flatMap((path): readonly Problem[] => {
     const text = readDoc(path);
     return text === undefined ? [{ kind: "missing-doc", path }] : lintIdentityDoc(path, text);
   });

@@ -32,7 +32,7 @@ Status is split into four separate columns (FR-042): what the code does, what a 
 | Host: per-agent identity, fallback model (`ENTRA_IDENTITY_MODEL=app-registration`) | Yes, with tests | No deployment declares it yet | No | No: PENDING-LIVE-VERIFICATION, see [evidence template §2 to §8](identity-live-verification-evidence.md) |
 | Host: `app` authority, agent-origin and user-origin runs | Yes, with tests | No | No | No: PENDING-LIVE-VERIFICATION, see [evidence template §9](identity-live-verification-evidence.md) |
 | Host: `delegated` authority, custody, re-authorization | Yes, with tests. The code catalog declares every built-in capability `app`; a deployment marks one `delegated` with `CAPABILITY_AUTHORITY` (ADR-0108) | No | No | No: PENDING-LIVE-VERIFICATION, see [evidence template §4 and §10](identity-live-verification-evidence.md) |
-| Realm: R1 to R6 (`entra_oid`/`entra_tid`, no token exchange on agents, exact scope checks, no stored broker tokens, idempotent re-apply, predictable subject), and alongside them the realm package's full-scope pin (check R-7) and its `teams` mapper (ADR 0062, check R-8) | Not in this repository: cross-repo work in the realm config-as-code package, outside this task graph. Update this column from the realm repo's acceptance results ([§6.2](#62-apply)), never from this repository | No | No | No: PENDING-LIVE-VERIFICATION, see [evidence template §5](identity-live-verification-evidence.md) |
+| Realm: R1 to R6 (`entra_oid`/`entra_tid`, no token exchange on agents, exact scope checks, no stored broker tokens, idempotent re-apply, predictable subject) and the rest of the [§6.1](#61-interface-contract-with-the-host) contract, checked by R-1 to R-8 | Not in this repository: cross-repo work in the realm config-as-code package, outside this task graph. Update this column from the realm repo's acceptance results ([§6.2](#62-apply)), never from this repository | No | No | No: PENDING-LIVE-VERIFICATION, see [evidence template §5](identity-live-verification-evidence.md) |
 | Entra: blueprint, agent identities or per-agent app registrations | Not code (this runbook) | n/a | Not provisioned | No: PENDING-LIVE-VERIFICATION, see [evidence template §6](identity-live-verification-evidence.md) |
 | Exchange RBAC for Applications, `Sites.Selected` grants, Dataverse application users | Not code (this runbook) | n/a | Not provisioned | No: PENDING-LIVE-VERIFICATION, see [evidence template §8](identity-live-verification-evidence.md) |
 
@@ -44,7 +44,7 @@ Fill in an owner for each part, by role, and keep the slots current. A part with
 
 | Part | What it covers | Owner (role) | Contact or rota |
 |---|---|---|---|
-| Realm package | The `fugue-platform` realm's R1 to R6 in the realm repository's config-as-code package (keycloakConfigAsCode), with the package's full-scope pin and its `teams` mapper (ADR 0062) applied alongside them, its apply ([§6.2](#62-apply)) and the checks R-1 to R-8 ([§6.3](#63-operator-checks)), of which R-7 and R-8 check the full-scope pin and the `teams` mapper | ________ | ________ |
+| Realm package | The `fugue-platform` realm's side of the [§6.1](#61-interface-contract-with-the-host) contract in the realm repository's config-as-code package (keycloakConfigAsCode), its apply ([§6.2](#62-apply)) and the checks R-1 to R-8 ([§6.3](#63-operator-checks)) | ________ | ________ |
 | Entra provisioning | Blueprints, agent identities or per-agent apps, federated credentials, resource grants and delegated onboarding ([§8](#8-provision-under-the-entra-agent-id-model) to [§11](#11-delegated-mode-setup)) | ________ | ________ |
 | Host identity configuration | The identity keys and secrets of [§12](#12-host-configuration-and-boot-checks), the custody keyring included, and their rotation ([§16](#16-rotation)) | ________ | ________ |
 | Evidence | The filled evidence record, and this runbook's [§1](#1-status) and [§3](#3-identity-model-selection-record) | ________ | ________ |
@@ -210,7 +210,7 @@ Entra matches a federated credential's `issuer`, `subject` and `audience` exactl
 
 The order is fixed. The host rejects realm user JWTs without the `entra_oid` and `entra_tid` claims with 401 `unauthorized`, naming the missing claims, so the realm must emit them before the redesigned host serves users.
 
-1. **Realm first** ([§6](#6-realm-fugue-platform-interface-contract-and-operator-checks)). Apply R1 to R6 to `fugue-platform`, together with the realm package's full-scope pin and its `teams` mapper (ADR 0062). Run checks R-1 to R-8: R-7 and R-8 check the full-scope pin and the `teams` mapper. Purge stored broker tokens, and sign every user out so the next login imports `entra_oid` and `entra_tid`.
+1. **Realm first** ([§6](#6-realm-fugue-platform-interface-contract-and-operator-checks)). Apply the realm's side of the [§6.1](#61-interface-contract-with-the-host) contract to `fugue-platform`, and run checks R-1 to R-8 ([§6.3](#63-operator-checks)). Purge stored broker tokens, and sign every user out so the next login imports `entra_oid` and `entra_tid`.
 2. **Agent ID tenant spike** ([§7](#7-the-agent-id-tenant-spike)). Fill in the selection record in [§3](#3-identity-model-selection-record).
 3. **Entra provisioning** under the selected model ([§8](#8-provision-under-the-entra-agent-id-model) or [§9](#9-provision-under-the-fallback-model)), then resource authorization ([§10](#10-resource-authorization-both-models)). If any capability is delegated, also do delegated setup ([§11](#11-delegated-mode-setup)).
 4. **Host** with the new configuration ([§12](#12-host-configuration-and-boot-checks)). Remove `ENTRA_CLIENT_ID` in the same change.
@@ -244,7 +244,7 @@ The realm changes (R1 to R6, and alongside them the full-scope pin and the `team
 ### 6.2 Apply
 
 ```sh
-cd <keycloakConfigAsCode checkout>                          # the realm repo, at the commit carrying R1 to R6, the full-scope pin and the teams mapper
+cd <keycloakConfigAsCode checkout>                          # the realm repo, at the commit carrying the §6.1 contract
 mvn -pl java-configuration test                              # jqwik checks + golden export (realm repo acceptance)
 ./scripts/run-configuration.sh <onr|opr> fugue-platform      # applies ONLY fugue-platform; toolbox and 2ndbrands untouched
 ```

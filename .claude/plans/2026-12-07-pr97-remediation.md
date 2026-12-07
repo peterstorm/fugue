@@ -50,5 +50,21 @@ Validation: `check:identity-docs` 0; `bun test scripts/` 454 pass, 1 skip, 0 fai
 - The round's architecture finding replaced round 2's guard machinery. A doc's class is derived from its path (`docClassOf`: `SEQUENCE_DOC` first, then a path-keyed record), so the brand, casts, key guard and `sequence-doc-misclassed` problem are deleted and misclassification is unrepresentable where a doc is linted. `DocClass` is the one vocabulary (no `RuleSet`). The GFM scanner is `scripts/markdown-blocks.ts` with its own conformance tests (`Scan.open` one field, the delimiter row its own block kind, delimiter cells computed once).
 - Tests: a loose pipe row's PENDING cell is gated per cell; quoted matrices are checked; a quoted line after an unquoted matrix is not its row.
 - Docs: the runbook's R-7/R-8 sentence; the test-tenant rule stated once per status matrix instead of in 21 cells.
+- Identifiers replaced: rounds 1 and 2's `identityDocSet`, the branded `IdentityDoc`, `SEQUENCE_IDENTITY_DOC`, `RULES_OWED` and `RuleSet` gave way to `LISTED_DOCS`, `docClassOf`, `DocClass` and the path-and-class `IdentityDoc` (itself replaced in round 4).
 
 Validation: `check:identity-docs` 0; `bun test scripts/` 500 pass, 1 skip, 0 fail; typecheck, lint and `check:docs` 0; the bearer test 16 pass.
+
+## Round 4
+
+- Review run: `.claude/reviews/review-and-fix-runs/rf42-r4`. Engine counts: 0 surviving critical, 0 refuted critical, 13 advisory, all accepted.
+- Policy publication: `.claude/reviews/review-and-fix-runs/rf42-r4-policy`. Defect family: `not-required`.
+- `IDENTITY_DOCS` and `STATUS_DOCS` are lists of paths (`IdentityPath[]`); the `IdentityDoc` pair type is gone, and a class is only ever `docClassOf(path)`.
+- `docClassOf` and the doc list are concrete over `LISTED_DOCS` (`docClassIn` and `identityPathsIn` are gone). The `Listing` type refuses, at compile time, a listing that names `SEQUENCE_DOC` or gives another doc the sequence class, pinned by `@ts-expect-error` tests.
+- What a class owes is one function, `rulesOwedBy` (`DocClass` to its ordered rule list); `lintIdentityDoc` runs it and `STATUS_DOCS` is read off it. The mapping is no longer restated in the script header, the `DocClass` comment or the ADR-0103 amendment.
+- The prose ban's `word` field is read by the prose-ban corpus test and is what `proseBan` builds the pattern from; kept, and commented.
+- Scanner: the `table` tag on table lines is gone (a row joins the latest table); the header says a code fence ends a table.
+- Bug fixed, red first: `blankCodeSpans` now reads GFM backtick-run spans, so a double-backtick span (``` ``unwired`` ```) is blanked whole and no longer flagged by the `unwired` ban.
+- Scanner tests: a prose line above a header, double-backtick and unmatched backtick spans, CRLF, a `~~~` fenced table, a code fence ending a table.
+- Docs: the evidence template's R-8 row gives each mapper field its own expectation; the provisioning runbook defines R-7/R-8 only in §6.1 and §6.3 and points at them elsewhere.
+
+Validation: `check:identity-docs` 0; `bun test scripts/` 508 pass, 1 skip, 0 fail; typecheck, lint and `check:docs` 0; the bearer test 16 pass.
