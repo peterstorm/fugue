@@ -1,0 +1,69 @@
+# @fuguejs/delegation-client
+
+Starts delegated Fugue runs from a browser and re-authorizes parked ones. It reads what the host requires and presents the signed-in user's Entra token for the run's agent in `X-Fugue-Delegated-Authorization` (ADR-0110).
+
+A delegating run needs two tokens: the realm token in `Authorization`, and an Entra user token whose audience is the run's agent. Each agent has its own audience, so a user who runs three agents needs three tokens. This package asks for exactly the one each run needs:
+
+- **Starting a run.** It reads the DAG manifest's `delegatedHeader`: `none` (send no header), the presentation (tenant, audience, scope), or the host's refusal (no token is asked for).
+- **Re-authorizing.** It reads `GET /runs/:runId`. While the awaiting block's window is open, it presents a token at that block's endpoint. It sends a token only to the host's own `/runs/<id>/delegation` path.
+
+The core is pure and property-tested: manifest and run-status parsing, reading `entra_oid`/`entra_tid` from the realm token, and matching that identity to an MSAL account. The shell sequences it over `fetch` and returns a `Result`. Its faults never carry a token or a claim value.
+
+## Use with MSAL.js
+
+```ts
+import { PublicClientApplication } from "@azure/msal-browser";
+import { createFugueDelegationClient } from "@fuguejs/delegation-client";
+import { msalUserTokens } from "@fuguejs/delegation-client/msal";
+
+const msal = new PublicClientApplication({
+  auth: { clientId: SPA_CLIENT_ID, authority: `https://login.microsoftonline.com/${TENANT_ID}`, redirectUri: `${location.origin}/redirect.html` },
+});
+await msal.initialize();
+await msal.handleRedirectPromise(); // on every page load: a redirect fallback's token lands in the cache here
+
+const client = createFugueDelegationClient({
+  host: new URL(location.origin), // the host, or a same-origin proxy to it (the host sends no CORS headers)
+  realmToken: async () => {
+    await keycloak.updateToken(30);
+    return keycloak.token!;
+  },
+  userTokens: msalUserTokens(msal, { fallback: "redirect" }),
+});
+
+const started = await client.startRun("mail-triage", { mailbox: "inbox" });
+// started.ok: { kind: "completed", output } or { kind: "queued", runId }
+// !started.ok: started.error names why (the manifest refused, the user token, the host's answer)
+
+const resumed = await client.reauthorize(runId); // a run parked awaiting re-authorization
+```
+
+`redirect.html` should only hand the answer back to the app, so a silent iframe never boots the app:
+
+```ts
+import { broadcastResponseToMainFrame } from "@azure/msal-browser/redirect-bridge";
+void broadcastResponseToMainFrame();
+```
+
+`msalUserTokens` takes each step only when the one before it needs the user:
+
+1. **`acquireTokenSilent`**, for the cached account whose object id and tenant are the realm token's. It uses MSAL's cache or its refresh token. Re-authorization always redeems the refresh token, so Entra decides whether the session still stands. A token held from before a revocation would only be refused again.
+2. **`ssoSilent`**, a hidden iframe with `prompt=none`. It rides the Entra session a Keycloak realm that brokers Entra left at sign-in. Blocked third-party cookies stop it.
+3. **The fallback**:
+   - `redirect`: a top-level round trip, which Entra answers without a page while the session stands. The call answers `{ kind: "redirecting" }`, so keep the pending action (in `sessionStorage`, for instance) and run it again after `handleRedirectPromise`.
+   - `popup`: call it from a click.
+   - `none`: answers `interaction-required`, and the app decides.
+
+A token issued to any other account is never returned (`account-mismatch`), because the host refuses it.
+
+## Without MSAL
+
+`userTokens` is a single function, `({ presentation, identity, freshness }) => Promise<Result<EntraUserToken, UserTokenFault>>`, so any token source fits. `presentation.scope` is the scope to request (`api://<audience>/<scope>`), and `identity` is the realm user's Entra object id and tenant. `freshness` is `"fresh"` when a token held from before must not be used.
+
+## Requirements
+
+- The frontend's Entra application is a single-page application client listed in the host's `DELEGATED_CLIENT_APPS`. `fugue-onboard-agent` pre-authorizes it on each delegating agent's scope, so users see no consent page.
+- The realm token carries `entra_oid` and `entra_tid`. Under a realm that brokers Entra, map them from the identity provider's `oid` and `tid`.
+- Without brokering, the first delegated run of a browser session costs one interactive Microsoft sign-in.
+
+The reference app, `examples/delegated-frontend` in the monorepo, puts it together with keycloak-js and has a live Playwright check.

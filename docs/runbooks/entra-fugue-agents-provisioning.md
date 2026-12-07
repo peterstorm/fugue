@@ -562,6 +562,14 @@ Only for a deployment that serves a `delegated` capability, and only after D8 (a
 
 A scope is inherited only when its resource is declared inheritable on the blueprint **and** the scope is granted to the blueprint principal. A blueprint's object id equals its client id. Two Graph beta shapes differ from v1.0: `api.preAuthorizedApplications[].permissionIds` (v1.0: `delegatedPermissionIds`; the command reads both and writes `permissionIds`), and a service principal's scopes are `publishedPermissionScopes` (v1.0: `oauth2PermissionScopes`, which the command reads). Graph replaces a collection whole, so a change to the scopes, the pre-authorizations or the required access reads the application just before writing and writes the collection back with only the managed part set: the managed scope over the one with its id, the configured clients for the managed scope, the managed resources' delegated entries. Everything else, including an entry another administrator added since the plan, is written back as read.
 
+6. **The browser frontend (ADR-0110).** Register the frontend as a single-page application client: redirect URI `<origin>/redirect.html`, no secret, listed in `DELEGATED_CLIENT_APPS`, so step 3 pre-authorizes it on every audience and users see no consent page. Its tokens then come silently from MSAL through `@fuguejs/delegation-client`. For that silence the `fugue-platform` realm brokers Entra:
+   - an `oidc` identity provider on the tenant's v2 endpoints, backed by an Entra web app whose redirect URI is `<issuer>/broker/<alias>/endpoint`, holding Graph `openid profile email`, admin-consented;
+   - `storeToken` off, as [§6](#6-realm-fugue-platform-interface-contract-and-operator-checks) requires;
+   - importer mappers writing the Entra `oid` claim to the user attribute `entra_oid` and `tid` to `entra_tid`, with sync mode `FORCE`;
+   - the frontend sending the identity provider's alias as its sign-in hint (keycloak-js `login({ idpHint })`), so employees sign in once, at Entra.
+
+   A realm that does not broker Entra still works. Each user's first delegated run of a browser session then costs one interactive Microsoft sign-in, and the realm must carry `entra_oid` and `entra_tid` from another source. The live e2e kit's `provision-frontend.sh` sets all of this up on a test tenant.
+
 The run-starting caller presents the user's Entra token in `X-Fugue-Delegated-Authorization: Bearer <token>`, beside the realm token in `Authorization`. The host verifies it before any slot or egress: RS256 signature against the tenant's keys, issuer, tenant, audience, `azp` in `DELEGATED_CLIENT_APPS`, expiry with 60 s skew, `oid`, `scp` containing `DELEGATED_SCOPE`, `ver = 2.0`. It then binds the token to the realm user by equal `oid` and `tid`. A refusal names the failed check, never a claim value. The header on a run that needs no delegation is refused with 400.
 
 ---
@@ -626,6 +634,8 @@ Steps:
      -H "Authorization: Bearer ${INITIATOR_REALM_TOKEN}" \
      -H "X-Fugue-Delegated-Authorization: Bearer ${INITIATOR_ENTRA_TOKEN}"
    ```
+
+   A browser frontend does this with `@fuguejs/delegation-client`'s `reauthorize(runId)`. It reads the block, asks Entra for a new token (never one MSAL holds from before the refusal), and posts it to the block's endpoint. When the user's sessions were revoked, that means a Microsoft sign-in.
 
 4. **Outcome.**
    - **202** `{ok: true, data: {runId, status: "reauthorized"}}`: the host ran a fresh on-behalf-of exchange and replaced custody with a fresh window, min(now + `DELEGATED_CUSTODY_MAX_SEC`, run deadline). The run deadline is never extended. The run resumes from its checkpoint at the parked node.

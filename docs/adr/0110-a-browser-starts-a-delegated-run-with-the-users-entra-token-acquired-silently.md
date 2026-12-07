@@ -51,6 +51,7 @@ Logic option 2, token option 2, host option 2.
   3. the app's fallback: `redirect`, `popup` or `none`.
 
   A token issued to any other account is refused (`account-mismatch`), because the host would refuse it. MSAL error codes classify as "needs the user" or a failure reported by code; nothing else falls through to an interaction.
+- **Freshness.** Each request to the port says how recent its token must be (`TokenFreshness`). `startRun` asks for `cached`: any unexpired token for the presentation will do. `reauthorize` asks for `fresh`. The host refused what the earlier token led to, and a token issued before a revocation or a policy change would only be refused again. The MSAL adapter maps `fresh` to `forceRefresh`, so Entra decides whether the session still stands, and a revoked one falls through to the fallback.
 
 **Silent acquisition.** Under a Keycloak realm that brokers Entra (`azuread` identity provider, `storeToken` off, importer mappers writing `oid` to `entra_oid` and `tid` to `entra_tid`), the employee signs in once, through Keycloak, at Entra. MSAL's `ssoSilent` then gets the first agent's token from the Entra session. That also puts the account and its refresh token in MSAL's cache, so every later agent's token comes from `acquireTokenSilent` with no Entra page at all. The frontend's Entra application is a single-page application client listed in `DELEGATED_CLIENT_APPS`, which onboarding pre-authorizes on each audience's `access_agent` scope, so no consent page appears either.
 
@@ -62,6 +63,24 @@ Logic option 2, token option 2, host option 2.
 
 **CORS.** The host sends no CORS headers. A browser client is served from the host's origin, or the app's own server or gateway proxies `/dags` and `/runs` to the host.
 
+## Verification
+
+Run live on 2026-12-07 against the e2e tenant: a Keycloak realm brokering Entra; agent identities under per-agent blueprints; delegated `msgraph:sites.read` and `msgraph:mail.send`; Chrome driven by Playwright. The tools were the kit's `provision-frontend.sh` and `run-frontend.sh`, and `examples/delegated-frontend/verify-frontend.ts`.
+
+- **Third-party cookies allowed.** The employee signed in once (account, password, "stay signed in"). Runs of two agents followed, each with its own audience. The first agent's token came from `ssoSilent`, the second's from MSAL's cache. No Entra page was shown and no top-level request reached Entra after sign-in. Both runs completed with delegated authority.
+- **Third-party cookies blocked** (Chrome's phase-out setting). `ssoSilent` answered `login_required`. The redirect fallback cost one top-level round trip, which Entra answered with a redirect and no page. The second agent's token came from the cache. Both runs completed.
+- **Re-authorization** (`REAUTHORIZE=1`):
+  1. The employee started a run that parks at a review gate.
+  2. Their Entra sessions were revoked (`revokeSignInSessions`).
+  3. The run was approved over HTTP, and redeeming custody was refused.
+  4. The run parked awaiting re-authorization. Its block named the audience, tenant, scope, header and endpoint.
+  5. The employee clicked Re-authorize. MSAL's forced refresh was refused (`interaction_required`), and so was `ssoSilent`. The redirect showed Entra's sign-in again, which is right after a revocation.
+  6. The run completed.
+
+  Before the freshness rule, the cached access token was presented and the host refused it again.
+
+Provisioning a second time changed nothing: no new broker secret and no password reset. The e2e tenant enforces security defaults, so the employee registered an authenticator app once, the first time it signed in.
+
 ## Consequences
 
 **Positive:**
@@ -69,8 +88,10 @@ Logic option 2, token option 2, host option 2.
 - The parsing a frontend would otherwise copy is in one package, tested against the shape the host publishes.
 - A re-authorizing client needs only the run id.
 - Device-code sign-in remains only for scripts (the live e2e kit), never for employees.
+- A reference app (`examples/delegated-frontend`) and its live check show the whole path working. The check is repeatable without anyone at the keyboard, MFA included.
 
 **Negative:**
 - The frontend depends on MSAL.js and must initialize it and call `handleRedirectPromise` on every page load.
 - Under blocked third-party cookies, the first delegated run of a browser session costs a visible redirect.
 - The brokered realm needs an Entra application for Keycloak's broker, and the frontend needs its own Entra single-page application client in `DELEGATED_CLIENT_APPS`.
+- Re-authorizing after Entra revoked the user's sessions costs an interactive sign-in. That is the point of the revocation, but a frontend that chose the `none` fallback must offer the user a sign-in itself.

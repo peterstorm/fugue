@@ -26,8 +26,10 @@
 #
 # Records $E2E_STATE/frontend.json (mode 600): the broker app's id and secret,
 # the employee's UPN, object id and password, the SPA client id and the app
-# origin. Secrets reach jq and curl through the environment, stdin or a /dev/fd
-# path, never a command line.
+# origin. verify-frontend.ts adds the employee's authenticator secret there
+# (employee.totpSecret) when it registers one; a password reset keeps it, a
+# new employee drops it. Secrets reach jq and curl through the environment,
+# stdin or a /dev/fd path, never a command line.
 #
 # Env: E2E_STATE, KC_ADMIN_PASSWORD, REALM_ISSUER (the realm issuer URL as
 #      Keycloak stamps it: the broker endpoint is below it) (required);
@@ -111,10 +113,13 @@ if [ -z "$EMPLOYEE" ] || [ -z "$(jq -r '.employee.password // empty' "$FRONTEND_
     EMPLOYEE=$(rest post "$V1/users" --body @<(jq -nc --arg u "$UPN" --arg n "$EMPLOYEE_NICK" --arg c "$COUNTRY" --argjson p "$PROFILE" '{
       accountEnabled:true, displayName:"Fugue E2E Employee", givenName:"Fugue", surname:"Employee", mailNickname:$n,
       userPrincipalName:$u, usageLocation:$c, passwordPolicies:"DisablePasswordExpiration", passwordProfile:$p}'))
+    # A new user has no authenticator registered: drop any secret kept for an earlier one.
+    PASSWORD="$PASSWORD" record --arg u "$UPN" --arg o "$(jq -r .id <<<"$EMPLOYEE")" '.employee = {upn:$u, oid:$o, password:$ENV.PASSWORD}'
   else
     rest patch "$V1/users/$(jq -r .id <<<"$EMPLOYEE")" --body @<(jq -nc --argjson p "$PROFILE" '{passwordProfile:$p, passwordPolicies:"DisablePasswordExpiration"}') >/dev/null
+    # A password reset leaves the user's registered authenticator in place: keep its secret.
+    PASSWORD="$PASSWORD" record --arg u "$UPN" --arg o "$(jq -r .id <<<"$EMPLOYEE")" '.employee = ((.employee // {}) + {upn:$u, oid:$o, password:$ENV.PASSWORD})'
   fi
-  PASSWORD="$PASSWORD" record --arg u "$UPN" --arg o "$(jq -r .id <<<"$EMPLOYEE")" '.employee = {upn:$u, oid:$o, password:$ENV.PASSWORD}'
 fi
 EMPLOYEE_OID=$(jq -r .id <<<"$EMPLOYEE")
 SKU=$(rest get "$V1/subscribedSkus" | jq -r --arg s "$BUSINESS_BASIC" '.value[] | select(.skuPartNumber == $s) | .skuId')
@@ -132,7 +137,7 @@ kc() { local m=$1 p=$2; shift 2; curl -sf -X "$m" -H @<(printf 'Authorization: B
 
 ENTRA="https://login.microsoftonline.com/$TENANT_ID"
 IDP_JSON=$(BROKER_SECRET="$(jq -r .broker.secret "$FRONTEND_JSON")" jq -nc --arg alias "$IDP" --arg e "$ENTRA" --arg c "$BROKER_APP_ID" '{
-  alias:$alias, displayName:"Microsoft Entra ID", providerId:"oidc", enabled:true, trustEmail:true, storeToken:false,
+  alias:$alias, displayName:"Microsoft Entra ID", providerId:"oidc", enabled:true, trustEmail:true, storeToken:false, addReadTokenRoleOnCreate:false,
   firstBrokerLoginFlowAlias:"first broker login",
   config:{issuer:($e + "/v2.0"), authorizationUrl:($e + "/oauth2/v2.0/authorize"), tokenUrl:($e + "/oauth2/v2.0/token"),
     jwksUrl:($e + "/discovery/v2.0/keys"), useJwksUrl:"true", validateSignature:"true",

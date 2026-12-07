@@ -27,6 +27,11 @@ Downstream, **only an agent's own identity federates into Entra**. Each agent cl
 - ADR 0103 a doc-lint over the identity docs (`scripts/check-identity-docs.ts`): it checks their structure, wording and evidence links (status matrix, banned claims, live-verification evidence), not that they agree with the code
 - ADR 0104 identity ports in `packages/host/src/domain/port/`
 - ADR 0105 resume-time authority drift
+- ADR 0106 a delegated credential carries exactly its catalog entry's permissions
+- ADR 0107 unattended runs act under app authority; delegation is never standing
+- ADR 0108 `CAPABILITY_AUTHORITY` sets a capability's mode by configuration
+- ADR 0109 one-command onboarding of a delegating agent (`fugue-onboard-agent`)
+- ADR 0110 browser clients acquire the delegated user token silently ([Browser clients](#browser-clients))
 
 The ADRs live in the monorepo's `docs/adr/` directory, which is not shipped with this package.
 
@@ -211,6 +216,19 @@ The run's **initiator** re-authorizes with `POST /runs/:runId/delegation`, prese
 | 409 `run-not-awaiting-reauthorization` | Unknown run, not awaiting, or another presentation won first |
 
 Re-authorization never extends the run's deadline, which is fixed when custody is first established. The new custody gets a fresh window capped at `DELEGATED_CUSTODY_MAX_SEC` and never beyond that deadline. A parked run whose deadline passes is settled `failed` and its custody deleted. Every call is audited (`delegation-reauthorization`). A synchronous run never parks; it fails with 401.
+
+---
+
+## Browser Clients
+
+A browser frontend gets the delegated header's Entra user token with `@fuguejs/delegation-client`, a separate package of the monorepo (ADR 0110). It reads what the host publishes and presents one token per agent. Starting a run uses the DAG manifest's `delegatedHeader`; re-authorizing uses the run's awaiting block. With MSAL.js the frontend gets that token without a prompt whenever Entra already knows the user. The package's core is pure and parses every host answer with a schema. It never sends a token to an endpoint other than the host's own `/runs/<id>/delegation`, and it never returns a token issued to an Entra account other than the one the realm token names in `entra_oid` and `entra_tid`.
+
+- **A realm that brokers Entra** (an Entra identity provider in Keycloak, importing `oid` to `entra_oid` and `tid` to `entra_tid`, `storeToken` off). The employee signs in to the frontend once, at Entra, through Keycloak. That leaves an Entra session in the browser, so MSAL gets each agent's token silently. The first token comes through a hidden iframe (`ssoSilent`), and every later one from MSAL's cache. No Entra page is shown after sign-in.
+- **Blocked third-party cookies** (Safari, Firefox's strict mode, Chrome with the setting on). The hidden iframe gets no session cookie. The fallback the frontend chose then costs one top-level redirect to Entra, where the cookie is first-party, and Entra answers it without a page. MSAL's cache serves the rest of the browser session.
+- **A realm that does not broker Entra.** The browser has no Entra session, so the first delegated run costs one interactive Microsoft sign-in, by redirect or popup. MSAL's refresh token serves every agent after it. The realm must still carry each user's `entra_oid` and `entra_tid`.
+- **Re-authorization** always asks Entra for a new token, never one MSAL holds from before. When Entra revoked the user's sessions, that means an interactive sign-in.
+
+The frontend's Entra application is a single-page application client listed in `DELEGATED_CLIENT_APPS`. `fugue-onboard-agent` pre-authorizes it on every delegating agent's scope, so no consent page appears. The host sends no CORS headers, so serve the frontend from the host's origin, or proxy `/dags` and `/runs` to the host from the frontend's own origin.
 
 ---
 
