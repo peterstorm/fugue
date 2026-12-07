@@ -99,3 +99,8 @@ export { encodeNodeCheckpoint } from "./adapters/node-checkpoint-encoding.js";
 // used wherever an Oracle connect string is logged.
 export { buildCdratorCapability } from "./adapters/cdrator-capability.js";
 export { buildOracleCapability, connectStringHost } from "./adapters/oracle-capability.js";
+
+// `fugue-onboard-agent` (ADR-0109) as a function: an embedder that boots its
+// host with its own capability catalog onboards its agents for that catalog.
+export { runFugueOnboardAgent } from "./onboard-agent-wiring.js";
+export type { FugueOnboardAgentOptions } from "./onboard-agent-wiring.js";

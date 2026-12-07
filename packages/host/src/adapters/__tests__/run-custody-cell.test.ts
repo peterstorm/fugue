@@ -52,7 +52,7 @@ import type {
   RunCustodyCell,
   TransientStatus,
 } from "../../domain/capability-authority-contract.js";
-import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
+import { delegableOf, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { gateAdmitted } from "../../domain/capability-gate.js";
 import {
   beginRedeem,
@@ -132,9 +132,10 @@ const IDENTITY = {
   identity: "11111111-1111-4111-8111-111111111111" as EntraClientId,
 } as EntraIdentityRef;
 
-/** A delegated capability gated the way the mint path gates one. */
+/** A delegated capability gated the way the mint path gates one: a built-in one with its standard permissions (ADR-0109). */
 const gatedOf = (name: string): GatedCapability => {
-  const catalog = unwrap(parseCapabilityCatalog({ [name]: { authority: "delegated", resource: "graph", permissions: ["Mail.Read"] } }));
+  const permissions = delegableOf(name)?.standard ?? ["Mail.Read"];
+  const catalog = unwrap(parseCapabilityCatalog({ [name]: { authority: "delegated", resource: "graph", permissions } }));
   const decision = gateAdmitted(admittedCapabilityIn(catalog, name), new Set([name]), "org.crm4.dynamics.com");
   if (decision.kind !== "gated") throw new Error(`fixture: '${name}' did not gate`);
   return decision.gated;

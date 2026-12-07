@@ -61,6 +61,14 @@ describe("bootCapabilityCatalog — the boot step createHost runs after startup"
     });
   });
 
+  test("ADR-0108: CAPABILITY_AUTHORITY applies over the catalog the boot selects; unset, the catalog stands", () => {
+    const overrides = { "msgraph:sites.read": { authority: "delegated", permissions: ["Sites.Read.All"] } };
+    expect(bootCapabilityCatalog({}, overrides)).toEqual(loadCapabilityCatalog(CAPABILITY_CATALOG, overrides));
+    expect(bootCapabilityCatalog({}, undefined)).toEqual(loadCapabilityCatalog(CAPABILITY_CATALOG));
+    const data = { "msgraph:sites.read": { authority: "app", resource: "graph" } };
+    expect(bootCapabilityCatalog({ capabilityCatalog: data }, overrides)).toEqual(loadCapabilityCatalog(data, overrides));
+  });
+
   test("AS-009: an entry without an authority mode is refused, naming the capability", () => {
     expect(bootCapabilityCatalog({ capabilityCatalog: { "msgraph:files.read": { resource: "graph" } } })).toEqual({
       ok: false,
