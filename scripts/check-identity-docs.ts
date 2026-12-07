@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
 // Identity doc-lint (plan AD-10, FR-042, SC-009): doc truth is checked, not
-// promised. Each doc in IDENTITY_DOCS has a class (DocClass) that says which
-// rules it owes. Every doc, of every class, owes rules 2 and 3 (the claim
-// rules). A status doc, the issue #42 list, owes rules 1 to 4; the sequence
-// doc owes all five; a claims doc, a doc that describes identity in passing,
-// owes only the claim rules. The rules are:
+// promised. Each doc in IDENTITY_DOCS has a class (DocClass), and RULES_OWED
+// names the rule set each class owes: a claims doc, which describes identity
+// in passing, owes rules 2 and 3 (the claim rules); a status doc, the issue
+// #42 list, owes rules 1 to 4; the sequence doc owes all five. The rules a doc
+// can owe (each class owes the subset RULES_OWED names):
 //
 //   1. carry a status matrix that keeps Implemented, Configured, Deployed and
 //      Live-verified apart, give every such matrix at least one data row (a
@@ -55,17 +55,25 @@ import { match } from "ts-pattern";
 export type DocClass = "status-doc" | "sequence-doc" | "claims-doc";
 
 /**
- * What a class owes beyond the claim rules (rules 2 and 3), which every class
- * owes: `statusMatrix` is rules 1 and 4, `hopTables` is rule 5.
+ * The rule sets a class can owe, each a closed whole: `claims` is rules 2 and
+ * 3, `status` adds rules 1 and 4, and `status-and-hops` adds rule 5. Hop
+ * tables without a status matrix is not a rule set, so no class can owe it.
  */
-export type RulesOwed = Readonly<{ statusMatrix: boolean; hopTables: boolean }>;
+export type RuleSet = "claims" | "status" | "status-and-hops";
 
 /** The one statement of which rules each class owes; a class without a row does not compile. */
-export const RULES_OWED: Readonly<Record<DocClass, RulesOwed>> = {
-  "status-doc": { statusMatrix: true, hopTables: false },
-  "sequence-doc": { statusMatrix: true, hopTables: true },
-  "claims-doc": { statusMatrix: false, hopTables: false },
+export const RULES_OWED: Readonly<Record<DocClass, RuleSet>> = {
+  "status-doc": "status",
+  "sequence-doc": "status-and-hops",
+  "claims-doc": "claims",
 };
+
+/** Whether a rule set includes the status rules (1 and 4). */
+const owesStatusMatrix = (rules: RuleSet): boolean =>
+  match(rules)
+    .with("claims", () => false)
+    .with("status", "status-and-hops", () => true)
+    .exhaustive();
 
 /** The one sequence doc. No other path can carry the `sequence-doc` class. */
 export const SEQUENCE_DOC = "packages/host/docs/identity-chain-sequence.md";
@@ -73,21 +81,41 @@ export const SEQUENCE_DOC = "packages/host/docs/identity-chain-sequence.md";
 /** Every class but the sequence doc's, which belongs to SEQUENCE_DOC alone. */
 export type ListedClass = Exclude<DocClass, "sequence-doc">;
 
-/** A doc the lint reads: its repository-relative path and its class. */
-export type IdentityDoc =
+declare const minted: unique symbol;
+
+/**
+ * A doc the lint reads: its repository-relative path and its class.
+ *
+ * What is guaranteed, and where:
+ * - Only this module mints an IdentityDoc (the brand), through
+ *   `SEQUENCE_IDENTITY_DOC` and `identityDocSet`. A hand-built object literal
+ *   does not compile, so `lintIdentityDoc` never receives one.
+ * - Only SEQUENCE_DOC carries the `sequence-doc` class (this type).
+ * - `identityDocSet` refuses, at compile time, a repeated path and a literal
+ *   SEQUENCE_DOC key among the listed docs. A key widened to `string` still
+ *   compiles, so `lintIdentityDoc` refuses a listed doc at SEQUENCE_DOC with
+ *   `sequence-doc-misclassed`: the sequence doc is never linted without its
+ *   hop tables.
+ */
+export type IdentityDoc = (
   | Readonly<{ kind: ListedClass; path: string }>
-  | Readonly<{ kind: "sequence-doc"; path: typeof SEQUENCE_DOC }>;
+  | Readonly<{ kind: "sequence-doc"; path: typeof SEQUENCE_DOC }>
+) &
+  Readonly<{ [minted]: true }>;
+
+/** The sequence doc, the one doc of its class. */
+export const SEQUENCE_IDENTITY_DOC = { kind: "sequence-doc", path: SEQUENCE_DOC } as IdentityDoc;
 
 /**
  * The doc set: the sequence doc, then every listed doc. The listed docs are a
  * record keyed by path, so a path is listed once (a repeated key does not
- * compile), and the sequence doc's path cannot be among them.
+ * compile), and a literal SEQUENCE_DOC key cannot be among them.
  */
 export const identityDocSet = <const Listed extends Readonly<Record<string, ListedClass>>>(
   listed: Listed & Readonly<{ [SEQUENCE_DOC]?: never }>,
 ): readonly IdentityDoc[] => [
-  { kind: "sequence-doc", path: SEQUENCE_DOC },
-  ...Object.entries<ListedClass>(listed).map(([path, kind]): IdentityDoc => ({ kind, path })),
+  SEQUENCE_IDENTITY_DOC,
+  ...Object.entries<ListedClass>(listed).map(([path, kind]) => ({ kind, path }) as IdentityDoc),
 ];
 
 export const IDENTITY_DOCS: readonly IdentityDoc[] = identityDocSet({
@@ -107,6 +135,9 @@ export const IDENTITY_DOCS: readonly IdentityDoc[] = identityDocSet({
   "docs/spikes/2026-06-10-spike-2-subclaim-fic-matching.md": "claims-doc",
   "docs/spikes/2026-06-10-spike-3-resource-scoping-coverage.md": "claims-doc",
 });
+
+/** The docs that owe a status matrix (rules 1 and 4), as RULES_OWED says. */
+export const STATUS_DOCS: readonly IdentityDoc[] = IDENTITY_DOCS.filter(({ kind }) => owesStatusMatrix(RULES_OWED[kind]));
 
 /**
  * A pattern that matches a word only as prose: never inside an identifier or
@@ -138,6 +169,18 @@ type BannedPhrase =
 
 const REGEX_SPECIALS = /[.*+?^${}()|[\]\\]/g;
 
+/** A ban that reads the whole text, inline code spans included. */
+const allTextBan = ({
+  pattern,
+  unlessSentenceMatches,
+  reason,
+}: Readonly<{ pattern: RegExp; unlessSentenceMatches?: RegExp; reason: string }>): BannedPhrase => ({
+  reads: "all-text",
+  pattern,
+  ...(unlessSentenceMatches === undefined ? {} : { unlessSentenceMatches }),
+  reason,
+});
+
 /** A prose-only ban on one word, its identifier guard built in. */
 const proseBan = (word: string, reason: string): BannedPhrase => ({
   reads: "prose",
@@ -150,64 +193,54 @@ const D3_REASON =
   "D3: a password change or reset does not revoke the delegated refresh credential; only disabling the user, revoking sign-in sessions, Conditional Access, or ending the run cuts it off";
 
 export const BANNED: readonly BannedPhrase[] = [
-  {
+  allTextBan({
     pattern: /\bas the (?:user|human|initiator)\b/i,
-    reads: "all-text",
     unlessSentenceMatches: /\bdelegated\b|\bon-behalf-of\b/i,
     reason:
       "an `app` run acts as the agent identity and records the human for attribution only; only a `delegated` path reaches a resource for the user (AS-031)",
-  },
-  {
+  }),
+  allTextBan({
     pattern: /\bexchangeV2\b/,
-    reads: "all-text",
     reason: "exchangeV2, the RFC 8693 user token exchange, was deleted end to end (ADR 0094, INV-1)",
-  },
-  {
+  }),
+  allTextBan({
     pattern: /\bsubject_token(?:_type)?\b/,
-    reads: "all-text",
     reason: "no hop presents a subject_token: the RFC 8693 user token exchange was deleted (ADR 0094, INV-1)",
-  },
-  {
+  }),
+  allTextBan({
     pattern: /urn:ietf:params:oauth:grant-type:token-exchange/,
-    reads: "all-text",
     reason: "the system performs no RFC 8693 token exchange (ADR 0094, INV-1)",
-  },
-  {
+  }),
+  allTextBan({
     pattern: /\b(?:Keycloak|realm|standard) token exchange\b/i,
-    reads: "all-text",
     unlessSentenceMatches: /\b(?:no|never|deleted|removed|history|historical|replaced|superseded)\b/i,
     reason:
       "the realm-side token exchange of the user's token was deleted (ADR 0094): every realm assertion is the agent's own, so name the exchange only in a sentence that says it is gone or history",
-  },
-  {
+  }),
+  allTextBan({
     pattern: /(?<![\w-])(?:keycloak-broker|entra-wif|subject-token-registry|keycloak-token-endpoint-http)\.ts\b/,
-    reads: "all-text",
     reason:
       "this module was deleted with the user token exchange and the shared-app broker (ADR 0094); name the module that replaced it, or tell the history without the file name",
-  },
-  {
+  }),
+  allTextBan({
     pattern:
       /\bpassword[ -](?:change|reset)(?: or (?:a )?(?:change|reset))? (?:revokes|invalidates|cuts off|ends|kills|stops|is a cut-?off)\b/i,
-    reads: "all-text",
     reason: D3_REASON,
-  },
-  {
+  }),
+  allTextBan({
     pattern: /\b(?:changing|resetting) (?:the |a |their )?(?:user's )?password (?:revokes|invalidates|cuts off|ends|kills|stops)\b/i,
-    reads: "all-text",
     reason: D3_REASON,
-  },
-  {
+  }),
+  allTextBan({
     pattern: /\b(?:revoked|invalidated|cut off|ended) (?:by|on|after) (?:a |the |any |every )?(?:user's )?password[ -](?:change|reset)\b/i,
-    reads: "all-text",
     reason: D3_REASON,
-  },
-  {
+  }),
+  allTextBan({
     pattern: /\brefresh (?:credential|token)s?\b[^.]*?\brotat\w*|\brotat\w*[^.]*?\brefresh (?:credential|token)s?\b/i,
-    reads: "all-text",
     unlessSentenceMatches: /\b(?:never|not|no)\b[^.]*\brotat/i,
     reason:
       "custody holds the refresh credential written once at establishment; a redeem never writes it back and nothing rotates it (ADR 0095)",
-  },
+  }),
   proseBan(
     "unwired",
     "SC-009: a path that is live on configuration is wired; say what configures it (a status doc says so in its matrix's Configured column), and write a code name such as `createUnwiredMintPath` in a code span",
@@ -230,7 +263,8 @@ export type Problem =
   | Readonly<{ kind: "missing-hop-token-table"; path: string; chain: Chain }>
   | Readonly<{ kind: "empty-hop-token-table"; path: string; line: number; chain: Chain }>
   | Readonly<{ kind: "hop-missing-field"; path: string; line: number; field: TokenField }>
-  | Readonly<{ kind: "missing-doc"; path: string }>;
+  | Readonly<{ kind: "missing-doc"; path: string }>
+  | Readonly<{ kind: "sequence-doc-misclassed"; path: string; listedAs: ListedClass }>;
 
 const STATUS_AXES = ["Implemented", "Configured", "Deployed", "Live-verified"] as const;
 const EVIDENCED_COLUMNS: readonly StatusColumn[] = ["Deployed", "Live-verified"];
@@ -512,15 +546,27 @@ const statusProblems = (path: string, blocks: readonly Block[]): readonly Proble
   ...missingPathStatements(path, blocks),
 ];
 
-/** Pure: every way one identity doc breaks the rules its class owes (RULES_OWED). */
-export const lintIdentityDoc = ({ kind, path }: IdentityDoc, text: string): readonly Problem[] => {
+/**
+ * Pure: every way one identity doc breaks the rules its class owes
+ * (RULES_OWED). A listed doc at SEQUENCE_DOC is refused instead: linted under
+ * its listed class it would escape the hop tables (see IdentityDoc).
+ */
+export const lintIdentityDoc = (doc: IdentityDoc, text: string): readonly Problem[] => {
+  if (doc.kind !== "sequence-doc" && doc.path === SEQUENCE_DOC) {
+    return [{ kind: "sequence-doc-misclassed", path: doc.path, listedAs: doc.kind }];
+  }
+  const { kind, path } = doc;
   const blocks = blocksOf(text);
-  const owed = RULES_OWED[kind];
-  return [
-    ...claimProblems(path, blocks),
-    ...(owed.statusMatrix ? statusProblems(path, blocks) : []),
-    ...(owed.hopTables ? hopTableProblems(path, blocks) : []),
-  ];
+  return match(RULES_OWED[kind])
+    .returnType<readonly Problem[]>()
+    .with("claims", () => claimProblems(path, blocks))
+    .with("status", () => [...claimProblems(path, blocks), ...statusProblems(path, blocks)])
+    .with("status-and-hops", () => [
+      ...claimProblems(path, blocks),
+      ...statusProblems(path, blocks),
+      ...hopTableProblems(path, blocks),
+    ])
+    .exhaustive();
 };
 
 /** Lints the whole doc set; `readDoc` answers undefined for a doc that does not exist. */
@@ -578,6 +624,11 @@ export const describeProblem = (problem: Problem): string =>
     )
     .with({ kind: "hop-missing-field" }, (p) => `${p.path}:${p.line}: this hop leaves ${p.field} empty (AS-032)`)
     .with({ kind: "missing-doc" }, (p) => `${p.path}: identity doc is missing`)
+    .with(
+      { kind: "sequence-doc-misclassed" },
+      (p) =>
+        `${p.path}: is the sequence doc but is listed as a ${p.listedAs}; it is linted only as SEQUENCE_DOC, with its hop tables (AS-032)`,
+    )
     .exhaustive();
 
 /**
@@ -597,7 +648,7 @@ export const runCli = (readDoc: (path: string) => string | undefined): CliOutcom
         exitCode: 0,
         stdout:
           `✓ checked ${IDENTITY_DOCS.length} identity doc(s): no banned claims, no ${PENDING} without evidence; ` +
-          `status matrices present and statuses evidenced in the ${IDENTITY_DOCS.filter(({ kind }) => RULES_OWED[kind].statusMatrix).length} status doc(s).`,
+          `status matrices present and statuses evidenced in the ${STATUS_DOCS.length} status doc(s).`,
       }
     : {
         exitCode: 1,

@@ -151,14 +151,24 @@ carry no status, so a status matrix would be ceremony.
   issue #42 list; every rule above), `sequence-doc` (the identity-chain
   sequence doc; a status doc plus the hop tables) and `claims-doc` (banned
   claims and the pending marker only). `RULES_OWED`, a record keyed by
-  `DocClass`, is the one statement of which rules each class owes: the
-  linter, the CLI summary and the tests all read it, and a new class that
-  has no row does not compile. `lintIdentityDoc` takes the doc (path and
-  class) and its text, and runs the rules `RULES_OWED` names; it is still
-  pure. `IDENTITY_DOCS` is built by `identityDocSet` from `SEQUENCE_DOC`, the
-  one sequence doc, and a record of every other doc keyed by path, so a path
-  is listed once and no other doc can take the sequence class: both are
-  compile errors. The claims docs are `README.md`, `packages/host/README.md`,
+  `DocClass`, is the one statement of which rules each class owes, as one of
+  three closed rule sets (`RuleSet`: `claims`, `status`, `status-and-hops`),
+  so no class can owe hop tables without a status matrix. A new class that
+  has no row does not compile. The linter matches on that rule set, and
+  `STATUS_DOCS`, the docs whose rule set includes the status matrix, is
+  derived from it for the CLI summary and the tests. `lintIdentityDoc` takes
+  the doc (path and class) and its text; it is still pure.
+- **What is guaranteed, and where.** `IdentityDoc` is branded: only
+  `SEQUENCE_IDENTITY_DOC` and `identityDocSet` mint one, so a hand-built doc
+  does not compile and `lintIdentityDoc` never receives one. Its type gives
+  the `sequence-doc` class to `SEQUENCE_DOC` alone. `identityDocSet` builds
+  `IDENTITY_DOCS` from the sequence doc and a record of every other doc
+  keyed by path, so a repeated path and a literal `SEQUENCE_DOC` key are
+  compile errors. A key widened to `string` still compiles, so
+  `lintIdentityDoc` refuses a listed doc at `SEQUENCE_DOC` with a
+  `sequence-doc-misclassed` problem: the sequence doc is never linted without
+  its hop tables.
+- **Claims docs.** They are `README.md`, `packages/host/README.md`,
   `packages/host/docs/deployment.md`, `CONTEXT.md` and spikes 1 to 3. Spike 4
   stays a status doc, which owes the claim rules too.
 - **New banned claims.** "Keycloak/realm/standard token exchange", unless its
@@ -174,4 +184,5 @@ carry no status, so a status matrix would be ceremony.
   references, not the claim. A prose entry is built only by `proseBan`, which
   writes that identifier guard into the pattern, and the tests hold every
   prose entry to one corpus of code spans, identifiers and file names. Every
-  other entry still reads code spans.
+  other entry is built by `allTextBan` and still reads code spans, so no
+  entry spells what it reads by hand.

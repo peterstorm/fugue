@@ -11,6 +11,8 @@ import {
   IDENTITY_DOCS,
   RULES_OWED,
   SEQUENCE_DOC,
+  SEQUENCE_IDENTITY_DOC,
+  STATUS_DOCS,
   describeProblem,
   identityDocSet,
   lintIdentityDoc,
@@ -18,14 +20,23 @@ import {
   readRepoDoc,
   runCli,
   type IdentityDoc,
+  type ListedClass,
   type Problem,
 } from "../check-identity-docs.ts";
 
 const AUTH_DOC = "packages/host/docs/auth.md";
 const README_DOC = "README.md";
-const AUTH: IdentityDoc = { kind: "status-doc", path: AUTH_DOC };
-const SEQUENCE: IdentityDoc = { kind: "sequence-doc", path: SEQUENCE_DOC };
-const README: IdentityDoc = { kind: "claims-doc", path: README_DOC };
+
+/** A listed doc as the lint receives it: minted by identityDocSet, the only way to get one. */
+const listedDoc = (path: string, kind: ListedClass): IdentityDoc => {
+  const doc = identityDocSet({ [path]: kind }).find((minted) => minted.path === path && minted.kind === kind);
+  if (doc === undefined) throw new Error(`identityDocSet did not mint ${kind} ${path}`);
+  return doc;
+};
+
+const AUTH = listedDoc(AUTH_DOC, "status-doc");
+const SEQUENCE = SEQUENCE_IDENTITY_DOC;
+const README = listedDoc(README_DOC, "claims-doc");
 const EVIDENCE_LINK = "[evidence template](../runbooks/identity-live-verification-evidence.md)";
 
 const MATRIX = [
@@ -745,7 +756,7 @@ describe("AS-032: per-hop token table", () => {
   });
 });
 
-const STATUS_BEARING_PATHS = IDENTITY_DOCS.filter(({ kind }) => RULES_OWED[kind].statusMatrix).map((doc) => doc.path);
+const STATUS_BEARING_PATHS = STATUS_DOCS.map((doc) => doc.path);
 
 describe("lintIdentityDocSet", () => {
   it("lints exactly the identity doc set, each doc in its class, in this order", () => {
@@ -772,29 +783,42 @@ describe("lintIdentityDocSet", () => {
   // Compile-time pins: the typecheck of this file is the assertion. The doc
   // set is a record keyed by path, so a path cannot be listed twice; the
   // sequence doc is SEQUENCE_DOC alone, so no listed doc can claim its class or
-  // its path.
+  // a literal SEQUENCE_DOC key; and an IdentityDoc is minted only by this
+  // constructor, so no hand-built doc reaches lintIdentityDoc.
   it("builds the doc set from the one sequence doc and a record of the rest", () => {
     const docs = identityDocSet({
       "a.md": "claims-doc",
       // @ts-expect-error a path is listed once
       "a.md": "status-doc",
     });
-    expect(docs).toEqual([
-      { kind: "sequence-doc", path: SEQUENCE_DOC },
-      { kind: "status-doc", path: "a.md" },
-    ]);
+    expect(docs.map(({ kind, path }) => `${kind} ${path}`)).toEqual([`sequence-doc ${SEQUENCE_DOC}`, "status-doc a.md"]);
 
     // @ts-expect-error the sequence doc's path cannot be listed again
     identityDocSet({ [SEQUENCE_DOC]: "status-doc" });
     // @ts-expect-error no listed doc can be tagged sequence-doc
     identityDocSet({ "b.md": "sequence-doc" });
-    // @ts-expect-error a doc tagged sequence-doc is the sequence doc
-    const misplaced: IdentityDoc = { kind: "sequence-doc", path: AUTH_DOC };
-    expect(misplaced.kind).toBe("sequence-doc");
+    // @ts-expect-error a hand-built doc is not minted, whatever its class
+    const handBuilt: IdentityDoc = { kind: "status-doc", path: AUTH_DOC };
+    // @ts-expect-error not even the sequence doc can be hand-built
+    lintIdentityDoc({ kind: "sequence-doc", path: SEQUENCE_DOC }, "");
+    expect(handBuilt.kind).toBe("status-doc");
   });
 
+  // A key widened to `string` gets past the record's compile-time guard; the
+  // lint refuses what it mints rather than linting the sequence doc without
+  // its hop tables.
+  for (const listedAs of ["status-doc", "claims-doc"] as const) {
+    it(`refuses the sequence doc minted as a ${listedAs} through a widened key`, () => {
+      const widened: string = SEQUENCE_DOC;
+      const misclassed = identityDocSet({ [widened]: listedAs }).filter((doc) => doc.kind === listedAs);
+      expect(misclassed.flatMap((doc) => lintIdentityDoc(doc, compliantDoc()))).toEqual([
+        { kind: "sequence-doc-misclassed", path: SEQUENCE_DOC, listedAs },
+      ]);
+    });
+  }
+
   it("holds exactly one doc to the hop tables: the sequence doc", () => {
-    expect(IDENTITY_DOCS.filter(({ kind }) => RULES_OWED[kind].hopTables).map((doc) => doc.path)).toEqual([SEQUENCE_DOC]);
+    expect(IDENTITY_DOCS.filter(({ kind }) => RULES_OWED[kind] === "status-and-hops").map((doc) => doc.path)).toEqual([SEQUENCE_DOC]);
   });
 
   it("reports a listed doc that cannot be read, and lints the rest", () => {
@@ -809,7 +833,7 @@ describe("lintIdentityDocSet", () => {
     expect(problems.filter((p) => p.kind === "missing-status-matrix").map((p) => p.path)).toEqual(STATUS_BEARING_PATHS);
   });
 
-  it("holds every doc, of either class, to the banned claims", () => {
+  it("holds every doc, whatever its class, to the banned claims", () => {
     const problems = lintIdentityDocSet(() => compliantDoc("It calls exchangeV2."));
     expect(problems.filter((p) => p.kind === "banned-phrase").map((p) => p.path)).toEqual(IDENTITY_DOCS.map((doc) => doc.path));
   });
@@ -918,6 +942,10 @@ describe("describeProblem", () => {
     },
     { problem: { kind: "hop-missing-field", path: SEQUENCE_DOC, line: 12, field: "Holder" }, mentions: [`${SEQUENCE_DOC}:12`, "AS-032", "Holder"] },
     { problem: { kind: "missing-doc", path: AUTH_DOC }, mentions: [AUTH_DOC, "missing"] },
+    {
+      problem: { kind: "sequence-doc-misclassed", path: SEQUENCE_DOC, listedAs: "claims-doc" },
+      mentions: [SEQUENCE_DOC, "claims-doc", "SEQUENCE_DOC", "hop tables", "AS-032"],
+    },
   ];
 
   for (const { problem, mentions } of cases) {

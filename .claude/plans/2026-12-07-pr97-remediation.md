@@ -20,3 +20,20 @@ Branch: `docs/identity-chain-triage-42` (worktree `~/dev/agentic/fugue-identity-
 | code-simplifier-1 | accepted | Same fix as architecture-tech-lead-1. |
 
 Validation: `check:identity-docs` 0 (13 docs); `bun test scripts/` 451 pass, 1 skip, 0 fail; typecheck 0; lint 0; the bearer test 2 pass.
+
+## Round 2
+
+- Review run: `.claude/reviews/review-and-fix-runs/rf42-r2`. Engine counts: 0 surviving critical, 0 refuted critical, 10 advisory, all accepted.
+- Policy publication: `.claude/reviews/review-and-fix-runs/rf42-r2-policy`. Defect family: `not-required`.
+
+| Finding | Fix |
+|---|---|
+| silent-failure-hunter-1, pr-test-analyzer-2, architecture-tech-lead-2 | `stringsIn` walks every own key (`Reflect.ownKeys`), Map keys and values and Set members, once per object; any other object throws, so an unwalkable container never passes silently. |
+| pr-test-analyzer-1 | A positive control: `bearerCopiesIn` finds exactly one copy in 12 leak shapes and none in a clean value. Making `stringsIn` return `[]` fails 13 tests. |
+| type-design-analyzer-1 | `IdentityDoc` is branded (only `SEQUENCE_IDENTITY_DOC` and `identityDocSet` make one), and `lintIdentityDoc` refuses a listed doc at `SEQUENCE_DOC` (`sequence-doc-misclassed`), covering a widened key the type cannot. |
+| architecture-tech-lead-1 | `RULES_OWED: Record<DocClass, RuleSet>`, `RuleSet = claims \| status \| status-and-hops`. |
+| code-simplifier-1 | `allTextBan` beside `proseBan`. |
+| code-simplifier-2 | `STATUS_DOCS`, derived from `RULES_OWED`, used by the CLI and the test. |
+| comment-analyzer-1, -2 | Test title and script header wording. |
+
+Validation: `check:identity-docs` 0; `bun test scripts/` 454 pass, 1 skip, 0 fail; typecheck, lint and `check:docs` 0; the bearer test 16 pass.
