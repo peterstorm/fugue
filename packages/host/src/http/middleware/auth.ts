@@ -14,10 +14,12 @@
  *    CLOSED — never falls through to the team path on failure.
  * 3. Team token (`fug_`-shaped) — hash → Redis lookup → scoped access.
  *
- * Paths 2 and 3 each have ONE owner here that the supervisor's listener
- * (`authenticate-identity.ts`) reuses: `authenticateRealmJwt` +
- * `logRealmJwtFailure` for the realm JWT, `resolveTeamGrant` for the team
- * token. Each listener only shapes the owner's typed answer into its response.
+ * This module is the Hono shell only. Every step it shares with the
+ * supervisor's listener (`authenticate-identity.ts`) has ONE framework-neutral
+ * owner in `../auth-resolution.ts`: `constantTimeEqual` for path 1,
+ * `isJwtShape` + `authenticateRealmJwt` + `logRealmJwtFailure` for path 2,
+ * `resolveTeamGrant` for path 3. Each listener only shapes the owner's typed
+ * answer into its response; here, a Hono `Response`.
  *
  * DISCRIMINATING JWT vs OPAQUE (fail-safe ordering):
  *   - The admin path is tried FIRST and is byte-unchanged. The admin token is an
@@ -40,17 +42,22 @@
  */
 
 import type { Context, Next } from "hono";
-import type { AuthIdentity, SignatureVerifiedClaims, JwtVerifyError } from "../../domain/auth.js";
+import type { AuthIdentity } from "../../domain/auth.js";
 import { isTeamTokenShape, type TeamTokenShaped } from "../../domain/auth.js";
-import type { TokenGrant } from "../../domain/auth.js";
-import { realmUserIdentityOf, describeAuthError, unauthorizedMessageOf } from "../../domain/jwt-validation.js";
-import type { AuthError, RealmJwtDeps } from "../../domain/jwt-validation.js";
-import type { LogPort, TokenStorePort } from "../../ports.js";
+import { unauthorizedMessageOf } from "../../domain/jwt-validation.js";
+import type { RealmJwtDeps } from "../../domain/jwt-validation.js";
+import type { TokenStorePort } from "../../ports.js";
 import { match } from "ts-pattern";
-import { ok, err, safeErrorMessage, safeErrorStack } from "@fuguejs/framework";
+import { ok, err } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import { errorResponse } from "../response.js";
-import { logWithoutThrowing } from "../../hitl/diagnostic-logging.js";
+import {
+  authenticateRealmJwt,
+  constantTimeEqual,
+  isJwtShape,
+  logRealmJwtFailure,
+  resolveTeamGrant,
+} from "../auth-resolution.js";
 
 // ---------------------------------------------------------------------------
 // Realm JWT verifier port (signature verification — INJECTED, never hardcoded)
@@ -61,23 +68,6 @@ import { logWithoutThrowing } from "../../hitl/diagnostic-logging.js";
 // `domain/auth.ts` and are re-exported here because every dep bundle that wires
 // the realm-JWT path names the verifier and its error together.
 export type { JwtVerifyError, VerifyRealmJwt } from "../../domain/auth.js";
-
-// ---------------------------------------------------------------------------
-// Constant-time string comparison (timing-attack resistant)
-// ---------------------------------------------------------------------------
-
-/**
- * Constant-time string comparison. Iterates full max-length regardless
- * of content, preventing both prefix and length timing side-channels.
- */
-export const constantTimeEqual = (a: string, b: string): boolean => {
-  const maxLen = Math.max(a.length, b.length);
-  let mismatch = a.length ^ b.length; // length difference contributes to result
-  for (let i = 0; i < maxLen; i++) {
-    mismatch |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
-  }
-  return mismatch === 0;
-};
 
 // ---------------------------------------------------------------------------
 // Middleware deps
@@ -107,24 +97,6 @@ export interface AuthMiddlewareDeps {
    */
   readonly now?: () => number;
 }
-
-// ---------------------------------------------------------------------------
-// JWT compact-serialization shape detector (structural pre-filter only)
-// ---------------------------------------------------------------------------
-
-/** One base64url segment: non-empty, only the base64url alphabet (no padding). */
-const BASE64URL_SEGMENT = /^[A-Za-z0-9_-]+$/;
-
-/**
- * True iff `token` looks like a JWT compact serialization: exactly three
- * non-empty base64url segments separated by dots (`header.payload.signature`).
- * This is a STRUCTURAL gate only — it decides which resolution path to try, not
- * whether the token is trusted. The injected signature verifier is authoritative.
- */
-export const isJwtShape = (token: string): boolean => {
-  const parts = token.split(".");
-  return parts.length === 3 && parts.every((p) => p.length > 0 && BASE64URL_SEGMENT.test(p));
-};
 
 // ---------------------------------------------------------------------------
 // Middleware factory
@@ -187,76 +159,9 @@ const parseBearerToken = (c: Context): Result<string, Response> => {
 };
 
 // ---------------------------------------------------------------------------
-// The realm-JWT path — THE one token → identity owner for both listeners
+// The realm-JWT path — the owner (`authenticateRealmJwt`) lives in
+// auth-resolution.ts; this shell maps its typed failure to a Response
 // ---------------------------------------------------------------------------
-
-/**
- * Why a realm JWT did not authenticate. `unavailable` is the verifier's
- * infrastructure (it threw, or answered its JWKS/network outage): not the
- * caller's fault, never a 401. `rejected` is the token itself: a bad signature
- * or an unparsable token, or claims that fail validation (wrong iss/aud,
- * expired, malformed, no Entra principal).
- */
-export type RealmJwtAuthFailure =
-  | { readonly kind: "unavailable"; readonly source: "verifier-threw" | "verifier-unavailable"; readonly reason: string }
-  | { readonly kind: "rejected"; readonly error: RealmJwtRejection };
-
-export type RealmJwtRejection =
-  | { readonly stage: "signature"; readonly reason: string }
-  | { readonly stage: "claims"; readonly error: AuthError };
-
-/**
- * Authenticate a JWT-shaped bearer on the realm path (FR-306): the injected
- * verifier checks its signature, then `realmUserIdentityOf` validates its
- * claims against the clock (`now`, UNIX seconds; the wall clock when absent)
- * read after the signature verified. FAIL CLOSED: every failure is a typed
- * Err, never a fall-through. The Hono middleware and the supervisor listener
- * (authenticate-identity.ts) each map the Err to their own response.
- */
-export const authenticateRealmJwt = async (
-  realmJwt: RealmJwtDeps,
-  token: string,
-  now: (() => number) | undefined,
-): Promise<Result<AuthIdentity, RealmJwtAuthFailure>> => {
-  let verified: Result<SignatureVerifiedClaims, JwtVerifyError>;
-  try {
-    verified = await realmJwt.verify(token);
-  } catch (e) {
-    return err({ kind: "unavailable", source: "verifier-threw", reason: safeErrorMessage(e) });
-  }
-  if (!verified.ok) {
-    return err(
-      verified.error.kind === "unavailable"
-        ? { kind: "unavailable", source: "verifier-unavailable", reason: verified.error.reason }
-        : { kind: "rejected", error: { stage: "signature", reason: verified.error.reason } },
-    );
-  }
-  // `exp` is UNIX seconds (OIDC). Injected `now` is expected to already be
-  // in seconds (pure/testable); the default wall clock is ms → convert.
-  const nowSeconds = now ? now() : Math.floor(Date.now() / 1000);
-  // Attribution only: the verified bearer is not retained for any run (FR-004).
-  const identity = realmUserIdentityOf(verified.value, realmJwt, nowSeconds);
-  return identity.ok ? identity : err({ kind: "rejected", error: { stage: "claims", error: identity.error } });
-};
-
-/**
- * Log a realm-JWT failure server-side under `origin` (the listener's log
- * prefix). The reason never reaches the client, so without this log a JWKS
- * outage is a 503 storm, and a rejection a 401, with zero diagnostics. Total
- * on a logger that throws (the diagnostic goes to stderr instead): the caller
- * logs before it answers, so a throw here would replace the 503/401 with a 500.
- */
-export const logRealmJwtFailure = (logger: LogPort | undefined, origin: string, failure: RealmJwtAuthFailure): void =>
-  match(failure)
-    .with({ kind: "unavailable", source: "verifier-threw" }, ({ reason }) =>
-      logWithoutThrowing(logger, "error", `[${origin}] JWT verifier threw unexpectedly`, { error: reason }))
-    .with({ kind: "unavailable", source: "verifier-unavailable" }, ({ reason }) =>
-      logWithoutThrowing(logger, "error", `[${origin}] JWT signature verification unavailable`, { reason }))
-    .with({ kind: "rejected", error: { stage: "signature" } }, ({ error }) =>
-      logWithoutThrowing(logger, "warn", `[${origin}] JWT signature verification rejected token`, { reason: error.reason }))
-    .with({ kind: "rejected", error: { stage: "claims" } }, ({ error }) =>
-      logWithoutThrowing(logger, "warn", `[${origin}] JWT claim validation failed`, { reason: describeAuthError(error.error) }))
-    .exhaustive();
 
 /**
  * Path 2: fugue-platform OIDC JWT — first-class inbound mode (FR-306).
@@ -286,44 +191,9 @@ const resolveJwtIdentity = async (
 };
 
 // ---------------------------------------------------------------------------
-// The team-token path — THE one token → grant owner for both listeners
+// The team-token path — the owner (`resolveTeamGrant`) lives in
+// auth-resolution.ts; this shell maps its answer to a Response
 // ---------------------------------------------------------------------------
-
-/**
- * Resolve a `fug_`-shaped team token's grant through the token store: the
- * grant, `null` for a token the store holds no grant for, or
- * `store-unavailable` when the store answered its outage as a typed Err or
- * threw. Either failure is logged server-side under `origin` (the listener's
- * log prefix) before it is answered: the reason never reaches the client, so
- * without the log a token-store outage is a 503 storm with zero diagnostics.
- * Total on whatever the store throws and on a logger that throws (the
- * diagnostic goes to stderr instead), so an outage is never relabelled as an
- * unexpected failure and never escapes as a 500. The Hono middleware and the
- * supervisor listener (authenticate-identity.ts) each map the answer to their
- * own response.
- */
-export const resolveTeamGrant = async (
-  tokenStore: TokenStorePort,
-  token: TeamTokenShaped,
-  logger: LogPort | undefined,
-  origin: string,
-): Promise<Result<TokenGrant | null, "store-unavailable">> => {
-  try {
-    const resolved = await tokenStore.resolve(token);
-    if (resolved.ok) return resolved;
-    logWithoutThrowing(logger, "error", `[${origin}] Token store unavailable`, {
-      errorKind: resolved.error.kind,
-      error: JSON.stringify(resolved.error),
-    });
-    return err("store-unavailable");
-  } catch (e) {
-    logWithoutThrowing(logger, "error", `[${origin}] Token resolution failed unexpectedly`, {
-      error: safeErrorMessage(e),
-      stack: safeErrorStack(e),
-    });
-    return err("store-unavailable");
-  }
-};
 
 /**
  * Path 3: Team token, resolved by `resolveTeamGrant` (which logs any store

@@ -168,8 +168,13 @@ const decideArb: fc.Arbitrary<DecideAttempt> = fc.oneof(
     }, OWNER_TEAM)),
 );
 
+/** A click naming no approver: refused wherever it lands, and the only refusal at an unknown run (`unknownRunAttemptOf`). */
+const unnamedClickArb: fc.Arbitrary<UnauthorizedAttempt> =
+  fc.constant<UnauthorizedAttempt>({ kind: "unauthorized", channel: "teams", approver: { kind: "unknown" }, teamsActivityId: ACTIVITY });
+
+/** Refusals at a known run: an unnamed click, or an approver its owning team does not admit. */
 const refusedArb: fc.Arbitrary<UnauthorizedAttempt> = fc.oneof(
-  fc.constant<UnauthorizedAttempt>({ kind: "unauthorized", channel: "teams", approver: { kind: "unknown" }, teamsActivityId: ACTIVITY }),
+  unnamedClickArb,
   oidArb.map((aadObjectId): UnauthorizedAttempt => ({ kind: "unauthorized", channel: "teams", approver: { kind: "teams-user", aadObjectId }, teamsActivityId: ACTIVITY })),
   teamArb.map((team): UnauthorizedAttempt => ({ kind: "unauthorized", channel: "http", approver: { kind: "team", team } })),
 );
@@ -183,7 +188,8 @@ const unknownRunArb: fc.Arbitrary<UnknownRunAttempt> = fc.oneof(
 /**
  * Every resolution an attempt can come to, at `view`: a decided attempt only
  * at the known run, and an unauthorized or not-pending one also at an unknown
- * run (an unknown-run attempt, never a decided one).
+ * run (an unknown-run attempt, never a decided one; an unnamed click, never
+ * another refusal).
  */
 const resolutionArb = (view: RunView): fc.Arbitrary<AttemptResolution> =>
   fc.oneof(
@@ -192,7 +198,8 @@ const resolutionArb = (view: RunView): fc.Arbitrary<AttemptResolution> =>
     fc.tuple(decideArb, fc.constantFrom(GATE, undefined)).map(([attempt, nodeId]): AttemptResolution =>
       nodeId === undefined ? { outcome: "not-pending", attempt, view } : { outcome: "not-pending", attempt, view, nodeId }),
     unknownRunArb.map((attempt): AttemptResolution => ({ outcome: "not-pending", attempt, view: undefined })),
-    fc.tuple(refusedArb, fc.constantFrom(view, undefined)).map(([attempt, v]): AttemptResolution => ({ outcome: "unauthorized", attempt, view: v })),
+    refusedArb.map((attempt): AttemptResolution => ({ outcome: "unauthorized", attempt, view })),
+    unnamedClickArb.map((attempt): AttemptResolution => ({ outcome: "unauthorized", attempt, view: undefined })),
   );
 
 const withUserView = userViewArb.chain(({ view, initiator }) => resolutionArb(view).map((resolution) => ({ resolution, view, initiator })));
@@ -224,7 +231,7 @@ describe("approvalAuditOf — the hitl-decision record names the approver and th
     fc.assert(fc.property(resolutionArb(agentView), (resolution) => {
       expect("initiator" in approvalAuditOf(RUN_ID, AT, resolution)).toBe(false);
     }));
-    fc.assert(fc.property(refusedArb, unknownRunArb, (refused, unknownRun) => {
+    fc.assert(fc.property(unnamedClickArb, unknownRunArb, (refused, unknownRun) => {
       for (const resolution of [
         { outcome: "unauthorized", attempt: refused, view: undefined },
         { outcome: "not-pending", attempt: unknownRun, view: undefined },

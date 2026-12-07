@@ -12,7 +12,7 @@
 
 import type { DelegatedHeader } from "../domain/run-authority-contract.js";
 import { redactSecret } from "../domain/redacted-secret.js";
-import { isJwtShape } from "./middleware/auth.js";
+import { isJwtShape } from "./auth-resolution.js";
 
 /** The header's name, declared once in the domain (run-authority-refusal.ts), beside the parser of its value. */
 export { DELEGATED_AUTHORIZATION_HEADER } from "../domain/run-authority-refusal.js";

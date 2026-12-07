@@ -13,7 +13,8 @@
 import { describe, it, expect } from "bun:test";
 import { Hono } from "hono";
 import { ok, err } from "@fuguejs/framework";
-import { createAuthMiddleware, isJwtShape } from "../../http/middleware/auth.js";
+import { createAuthMiddleware } from "../../http/middleware/auth.js";
+import { isJwtShape } from "../../http/auth-resolution.js";
 import type { AuthMiddlewareDeps, VerifyRealmJwt } from "../../http/middleware/auth.js";
 import { createInMemoryTokenStore } from "../../adapters/token-store.js";
 import { formatToken, isTeamTokenShape, type TeamTokenShaped } from "../../domain/auth.js";

@@ -97,13 +97,10 @@ for (const operation of OPERATIONS) describe(`${operation}: an aborted EXEC is r
 
     const result = await ops[operation]();
 
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error.kind).toBe("redis-unavailable");
-      if (result.error.kind === "redis-unavailable") {
-        expect(result.error.operation).toContain(WATCH_ROUNDS_EXHAUSTED);
-      }
-    }
+    expect(result).toMatchObject({
+      ok: false,
+      error: { kind: "redis-unavailable", operation: expect.stringContaining(WATCH_ROUNDS_EXHAUSTED) },
+    });
     expect(scripted.rounds()).toBe(WATCHED_EXEC_ROUNDS);
   });
 

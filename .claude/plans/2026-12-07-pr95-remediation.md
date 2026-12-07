@@ -74,3 +74,19 @@ Scope: the PR diff against `origin/main` (`all` reviewers, no `--files` slice).
 | code-simplifier-2 | accepted | `teamsApproverOrRefused` holds the refused-click rule once. |
 
 Validation: `bun run typecheck` 0; `bun run lint` 0; host suite with live Redis 5896 pass, 2 skip, 0 fail.
+
+## Round 4
+
+- Review run: `.claude/reviews/review-and-fix-runs/rf78-r4` (type-design-analyzer re-issued once for incomplete read coverage). Engine counts: 0 surviving critical, 0 refuted critical, 6 advisory.
+- Policy publication: `.claude/reviews/review-and-fix-runs/rf78-r4-policy`. Defect family: `not-required`.
+
+| Finding | Decision | Fix or reason |
+|---|---|---|
+| architecture-tech-lead-1 | accepted | The listener-neutral auth owners (`authenticateRealmJwt`, `logRealmJwtFailure`, `resolveTeamGrant`, `constantTimeEqual`, `isJwtShape`) live in `http/auth-resolution.ts`; `middleware/auth.ts` is Hono shaping only. Moving `logWithoutThrowing` out of `hitl/` (25 production importers) is issue #96. |
+| type-design-analyzer-1 | accepted | `AuthListener` closes the diagnostic prefix to the two listeners. |
+| type-design-analyzer-2 | accepted | `unauthorized` is split by run-knownness like `not-pending`; the generator pairs only legal refusals with each. |
+| code-simplifier-1 | accepted | One `toMatchObject` for WATCH exhaustion; a wrong kind fails loudly. |
+| code-simplifier-2 | accepted | One typed case table per listener for the throwing-logger auth diagnostics. |
+| code-simplifier-3 | dismissed | Taste: the acceptance file's `MODELS`/`Model` aliases. |
+
+Validation: `bun run typecheck` 0; `bun run lint` 0; host suite with live Redis 5896 pass, 2 skip, 0 fail.

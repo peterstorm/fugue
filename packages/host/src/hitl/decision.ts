@@ -226,19 +226,21 @@ const initiatorOf = (authority: RunAuthority): Initiator | undefined =>
 
 /**
  * What one attempt came to (IN-20), with what its audit record and answer
- * need: an accepted or duplicate attempt resolved a known run's gate; an
- * unauthorized one wrote nothing. A not-pending attempt is one of two exact
- * cases: a decide attempt at a known run with nothing pending to write (its
- * gate named when one was), or an attempt at an unknown run, which has no view
- * and no gate. `view` is the run as the service viewed it, `undefined` for an
- * unknown run.
+ * need: an accepted or duplicate attempt resolved a known run's gate. A
+ * not-pending attempt is one of two exact cases: a decide attempt at a known
+ * run with nothing pending to write (its gate named when one was), or an
+ * attempt at an unknown run, which has no view and no gate. An unauthorized
+ * attempt wrote nothing, and is likewise one of two: refused against a known
+ * run's owning team, or (a click naming no approver) at an unknown run. `view`
+ * is the run as the service viewed it, `undefined` exactly for an unknown run.
  */
 export type AttemptResolution =
   | { readonly outcome: "accepted"; readonly attempt: DecideAttempt; readonly view: RunView; readonly nodeId: NodeId }
   | { readonly outcome: "duplicate"; readonly attempt: DecideAttempt; readonly view: RunView; readonly nodeId: NodeId }
   | { readonly outcome: "not-pending"; readonly attempt: DecideAttempt; readonly view: RunView; readonly nodeId?: NodeId }
   | { readonly outcome: "not-pending"; readonly attempt: UnknownRunAttempt; readonly view: undefined }
-  | { readonly outcome: "unauthorized"; readonly attempt: UnauthorizedAttempt; readonly view: RunView | undefined };
+  | { readonly outcome: "unauthorized"; readonly attempt: UnauthorizedAttempt; readonly view: RunView }
+  | { readonly outcome: "unauthorized"; readonly attempt: UnauthorizedAttempt; readonly view: undefined };
 
 /** The outcome part of a decided attempt's audit record: the gate it was decided at, and the acting principal on an accepted one only (AS-043). */
 type AuditedDecision =
