@@ -30,8 +30,10 @@ export const noStoreMiddleware = async (c: Context, next: Next): Promise<void> =
 };
 
 /**
- * The same response, marked `no-store`. A copy, never an in-place edit: a
- * proxied `fetch` response may carry immutable headers.
+ * The same response, marked `no-store`. A copy, never an in-place edit: the
+ * Fetch standard guards a fetched (proxied) response's headers as immutable,
+ * which undici enforces and Bun does not yet, and the caller's response object
+ * stays as it was.
  */
 export const withNoStore = (response: Response): Response => {
   const marked = new Response(response.body, response);

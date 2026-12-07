@@ -17,7 +17,7 @@
 
 import { describe, expect, it } from "bun:test";
 import fc from "fast-check";
-import { frameworkError, nodeId, type FrameworkError } from "@fuguejs/framework";
+import { formatFrameworkError, frameworkError, nodeId, type FrameworkError } from "@fuguejs/framework";
 import { classifyFrameworkError, discloseFrameworkError } from "../../domain/framework-error-http.js";
 import { GENERIC_SERVER_FAULT_MESSAGE } from "../../domain/host-error.js";
 
@@ -93,7 +93,7 @@ const runFailure: fc.Arbitrary<FrameworkError> = fc.letrec<{ error: FrameworkErr
 /** Everything the caller reads of a disclosure: its line and its details. */
 const callerFacing = (error: FrameworkError): string => {
   const disclosure = discloseFrameworkError(error);
-  return JSON.stringify({ message: disclosure.message, details: disclosure.kind === "client-safe" ? disclosure.details : undefined });
+  return JSON.stringify({ message: disclosure.message, details: disclosure.details });
 };
 
 describe("discloseFrameworkError (#59)", () => {
@@ -159,5 +159,37 @@ describe("discloseFrameworkError (#59)", () => {
       status: 403,
       message: "the run gave up after 3 attempts (policy-refusal)",
     });
+  });
+
+  it("a usage limit answers 429 with its own line, naming the node that hit the ceiling so the caller can act on it (ADR-0112)", () => {
+    const limits: readonly FrameworkError[] = [
+      {
+        kind: "llm-budget-exceeded",
+        runId: "run-1" as never,
+        nodeId: nodeId("summarize"),
+        cause: { kind: "reached", ceiling: { kind: "calls", limit: 10 }, basis: "settled", observed: 10 },
+      },
+      {
+        kind: "fan-budget-refused",
+        nodeId: nodeId("per-company"),
+        refusal: {
+          axis: "calls",
+          ceiling: { kind: "calls", limit: 10 },
+          perChildEstimate: 2,
+          estimatorApplied: "largest-seen",
+          effectiveConcurrency: 2,
+          completed: 3,
+          remaining: 4,
+          lowerBound: false,
+          hint: "redeploy the DAG with a larger budget",
+          scopePath: [],
+        },
+      },
+    ];
+    for (const limit of limits) {
+      const disclosure = discloseFrameworkError(limit);
+      expect(disclosure).toEqual({ kind: "client-safe", status: 429, message: formatFrameworkError(limit) });
+      expect(disclosure.message).toContain(limit.kind === "fan-budget-refused" ? "per-company" : "summarize");
+    }
   });
 });

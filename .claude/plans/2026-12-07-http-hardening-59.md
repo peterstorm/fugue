@@ -52,3 +52,29 @@ Dismissed:
 - simplifier + architecture: classify-then-disclose and the two server-fault log
   sites. Both are pure reads of one table, their agreement is a property test,
   and the two shells log different ids and messages.
+
+## Review round 2 (run r59-round2: 6 reviewers, 0 critical, 8 advisory)
+
+Fixed:
+- type-design: a `server-fault` disclosure's status is `ServerStatus`, and a
+  client-safe one's is `CallerStatus | ServerStatus`.
+- type-design: `FrameworkErrorDetails.field` keeps its `NonEmptyString` brand.
+- architecture: `curatedAnswerOf` is `.exhaustive()`, with an explicit arm per
+  curated kind; the redacted kinds' arm answers the generic line. The budget
+  429 line is pinned by a test (ADR-0112).
+- simplifier + architecture (raised in both rounds): the redact-and-log
+  pairing is `discloseAndLogFrameworkError` in `hitl/diagnostic-logging.ts`,
+  and both surfaces call it.
+- pr-test: `withNoStore` is pinned on a response whose headers refuse `set`
+  (mutant killed), and its comment is corrected: Bun does not enforce the
+  Fetch guard, undici does.
+- pr-test: `fetchIdentityTransports(logger).graph` is pinned to log through
+  the given logger (mutant killed).
+
+Dismissed:
+- type-design: a discriminant on `FrameworkErrorDetails`. It is the public
+  wire shape, and `error` (the kind) already discriminates the body.
+- simplifier: the blank-field example rows beside their property. They stay
+  as named documentation of the contract; no coverage is weakened.
+- simplifier: a shared canary fixture. Each of the four files uses it twice,
+  so one module would add an import and save nothing.

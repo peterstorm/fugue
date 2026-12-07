@@ -86,7 +86,7 @@
 import { match, P } from "ts-pattern";
 import { z } from "zod";
 import { formatFrameworkError } from "@fuguejs/framework";
-import type { AuthorityUnavailableCause, AuthorityUnavailableError, FrameworkError } from "@fuguejs/framework";
+import type { AuthorityUnavailableCause, AuthorityUnavailableError, FrameworkError, NonEmptyString } from "@fuguejs/framework";
 import type { HostError } from "./host-error.js";
 import { GENERIC_SERVER_FAULT_MESSAGE, httpStatusFor, retryAfterSecondsFor } from "./host-error.js";
 
@@ -121,10 +121,10 @@ interface FrameworkErrorHttp {
 type Disclosure = "redacted" | "curated";
 
 /** A status the caller's own request or standing decides: a refusal, a limit, a conflict. */
-type CallerStatus = 401 | 403 | 409 | 422 | 429;
+export type CallerStatus = 401 | 403 | 409 | 422 | 429;
 
 /** A status a host, DAG or provider condition decides. */
-type ServerStatus = 500 | 502 | 503;
+export type ServerStatus = 500 | 502 | 503;
 
 /**
  * A framework error's class: the HTTP answer, the breaker decision and what
@@ -376,7 +376,7 @@ export const classifyFrameworkError = (error: FrameworkError): FrameworkErrorCla
  */
 export type FrameworkErrorDetails =
   | Pick<AuthorityUnavailableError, "scope" | "agentClientId" | "cause">
-  | { readonly field: string };
+  | { readonly field: NonEmptyString };
 
 /**
  * What a run that ended in a framework error may tell its caller (#59). A
@@ -387,13 +387,14 @@ export type FrameworkErrorDetails =
 export type FrameworkErrorDisclosure =
   | {
       readonly kind: "client-safe";
-      readonly status: number;
+      readonly status: CallerStatus | ServerStatus;
       readonly message: string;
       readonly details?: FrameworkErrorDetails;
     }
   | {
       readonly kind: "server-fault";
-      readonly status: number;
+      /** Only a server status is ever redacted: a 4xx always tells the caller its own fault. */
+      readonly status: ServerStatus;
       readonly message: string;
       /** For the operator log alone. */
       readonly detail: string;
@@ -425,7 +426,19 @@ const curatedAnswerOf = (error: FrameworkError): CuratedAnswer =>
       details: { scope: e.scope, agentClientId: e.agentClientId, cause: e.cause },
     }))
     .with({ kind: "request-rejected" }, (e) => ({ message: e.message, details: { field: e.field } }))
-    .otherwise((e) => ({ message: formatFrameworkError(e) }));
+    // Settled refusals: their line names the scope, agent or resource, and a
+    // `downstream-denied` reason is caller-facing by contract (ADR-0059's
+    // amendment); nothing internal.
+    .with({ kind: P.union("policy-refusal", "downstream-denied") }, (e) => ({ message: formatFrameworkError(e) }))
+    // Usage limits: the line names the node that hit the ceiling and the
+    // caller's own run id, which the caller needs to act on the limit
+    // (accepted in ADR-0112).
+    .with({ kind: P.union("llm-budget-exceeded", "fan-budget-refused") }, (e) => ({ message: formatFrameworkError(e) }))
+    // Redacted kinds never reach this table (`discloseFrameworkError` answers
+    // them with the generic line); the arm keeps the match exhaustive and the
+    // answer safe should a class ever turn one curated without an arm of its own.
+    .with({ kind: P.union("infra-unreachable", ...EXECUTION_FAILURE_KINDS) }, () => ({ message: GENERIC_SERVER_FAULT_MESSAGE }))
+    .exhaustive();
 
 /**
  * THE disclosure decision for a run that ended in a framework error (#59),
@@ -439,8 +452,8 @@ const curatedAnswerOf = (error: FrameworkError): CuratedAnswer =>
  * A `curated` class answers its caller-facing line and details.
  */
 export const discloseFrameworkError = (error: FrameworkError): FrameworkErrorDisclosure => {
-  const { status, disclosure } = classifyFrameworkError(error);
-  return disclosure === "curated"
-    ? { kind: "client-safe", status, ...curatedAnswerOf(error) }
-    : { kind: "server-fault", status, message: GENERIC_SERVER_FAULT_MESSAGE, detail: formatFrameworkError(error) };
+  const cls = classifyFrameworkError(error);
+  return cls.disclosure === "curated"
+    ? { kind: "client-safe", status: cls.status, ...curatedAnswerOf(error) }
+    : { kind: "server-fault", status: cls.status, message: GENERIC_SERVER_FAULT_MESSAGE, detail: formatFrameworkError(error) };
 };

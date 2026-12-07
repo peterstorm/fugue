@@ -89,7 +89,6 @@ import type {
 import { boundAuthorityOf } from "../domain/bound-authority.js";
 import { delegatedBoundOf } from "../domain/run-authority.js";
 import { epochMsOf } from "../domain/duration.js";
-import { discloseFrameworkError } from "../domain/framework-error-http.js";
 import type { LogPort } from "../ports.js";
 import type {
   RunStorePort,
@@ -128,7 +127,7 @@ import {
 } from "./decision.js";
 import { approverDisplayOf } from "./approval-display.js";
 import type { AttemptResolution } from "./decision.js";
-import { logWithoutThrowing } from "./diagnostic-logging.js";
+import { discloseAndLogFrameworkError, logWithoutThrowing } from "./diagnostic-logging.js";
 
 /**
  * What the service needs of the run-authority owner (AD-13, INV-4 sibling),
@@ -791,21 +790,12 @@ const settleSlice = async (
 };
 
 /**
- * A run settled failed as a server fault (#59): its status poll answers the
- * generic message, so its formatted detail is logged here, once, with the run
- * id the poll names. A settled answer (a refusal, a rejected request) is the
- * caller's to read and is not logged.
+ * A run settled failed (#59): when its status poll will answer the generic
+ * server-fault line, its formatted detail is logged here, once, with the run
+ * id the poll names.
  */
 const logServerFault = (ctx: Pick<ExecuteCtx, "logger">, record: RunMetadata, error: FrameworkError): void => {
-  const disclosure = discloseFrameworkError(error);
-  if (disclosure.kind === "server-fault") {
-    logWithoutThrowing(ctx.logger, "error", "hitl: run failed", {
-      runId: record.runId,
-      dagId: record.dagId,
-      kind: error.kind,
-      detail: disclosure.detail,
-    });
-  }
+  discloseAndLogFrameworkError(ctx.logger, "hitl: run failed", record, error);
 };
 
 /** The gate a failed slice was rejected at, or undefined for any other outcome. */

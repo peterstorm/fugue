@@ -63,7 +63,7 @@ import { checkCircuit, markSuccess, markFailure } from "../../domain/circuit-gua
 import type { CircuitPermit } from "../../domain/circuit-guard.js";
 import { DEFAULTS } from "../../domain/circuit-breaker.js";
 import type { CircuitPort, CircuitConfig } from "../../domain/circuit-guard.js";
-import { classifyFrameworkError, discloseFrameworkError } from "../../domain/framework-error-http.js";
+import { classifyFrameworkError } from "../../domain/framework-error-http.js";
 import { durationOfMs, epochMsOf, remainingUntil } from "../../domain/duration.js";
 import type {
   AdmitRunAuthorityFn,
@@ -77,7 +77,7 @@ import type {
 } from "../../domain/run-authority-contract.js";
 import type { HitlRunService } from "../../hitl/service.js";
 import { settleBeforeDeadline, type DeadlineDiagnostics } from "../../domain/settle-before-deadline.js";
-import { logWithoutThrowing } from "../../hitl/diagnostic-logging.js";
+import { discloseAndLogFrameworkError, logWithoutThrowing } from "../../hitl/diagnostic-logging.js";
 import type { LogPort } from "../../ports.js";
 import { DELEGATED_AUTHORIZATION_HEADER, parseDelegatedTokenHeader } from "../delegated-token-header.js";
 
@@ -539,10 +539,7 @@ const resultAnswer = (run: SyncRun, { built, result }: PipelineSettlement, durat
   }
   const { kind } = result.error;
   const cls = classifyFrameworkError(result.error);
-  const disclosure = discloseFrameworkError(result.error);
-  if (disclosure.kind === "server-fault") {
-    logWithoutThrowing(deps.logger, "error", "host: DAG run failed", { dagId, runId, kind, detail: disclosure.detail });
-  }
+  const disclosure = discloseAndLogFrameworkError(deps.logger, "host: DAG run failed", { dagId, runId }, result.error);
   return {
     ending,
     value: {

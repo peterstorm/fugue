@@ -2,8 +2,13 @@
  * Shell binding of the host diagnostic rule: `domain/diagnostic-logging.ts`
  * owns the behaviour and performs no I/O; this supplies stderr as the
  * independent fallback channel, which is I/O and so belongs out here.
+ *
+ * It also pairs a run's framework-error disclosure with its operator line
+ * (#59), so every surface that answers a failed run redacts and logs alike.
  */
 
+import type { FrameworkError } from "@fuguejs/framework";
+import { discloseFrameworkError, type FrameworkErrorDisclosure } from "../domain/framework-error-http.js";
 import {
   logWithoutThrowingTo,
   type DiagnosticFallback,
@@ -20,3 +25,24 @@ export const logWithoutThrowing = (
   data: Record<string, unknown>,
   writeFallback: DiagnosticFallback = (diagnostic) => process.stderr.write(diagnostic),
 ): void => logWithoutThrowingTo(logger, level, message, data, writeFallback);
+
+/**
+ * Disclose a run's framework error (`discloseFrameworkError`, #59) and, when
+ * the caller reads only the generic server-fault line, log the formatted
+ * detail with the run's ids, so an operator finds it from the run id the
+ * caller reports. A settled answer is the caller's to read and is not logged.
+ * The one place the redact-and-log pairing lives: the sync run response and a
+ * failed run's settlement both answer through it, each under its own message.
+ */
+export const discloseAndLogFrameworkError = (
+  logger: DiagnosticLogger | undefined,
+  message: string,
+  run: { readonly dagId: string; readonly runId: string },
+  error: FrameworkError,
+): FrameworkErrorDisclosure => {
+  const disclosure = discloseFrameworkError(error);
+  if (disclosure.kind === "server-fault") {
+    logWithoutThrowing(logger, "error", message, { dagId: run.dagId, runId: run.runId, kind: error.kind, detail: disclosure.detail });
+  }
+  return disclosure;
+};

@@ -125,3 +125,37 @@ describe("fetchIdentityTransports(logger).entraJwks (production JWKS transport)"
     await expect(transports().entraJwks(JWKS_URL, { signal: controller.signal })).rejects.toThrow("caller cancelled");
   });
 });
+
+describe("fetchIdentityTransports(logger).graph (production Graph transport, #59)", () => {
+  // The wiring under test: the caller's 403 reason carries only the status and
+  // a bounded code (`readGraphError`), so the upstream message reaches the
+  // operator through THIS logger or not at all.
+  it("an error answer's upstream code and message reach the logger the transports were built with", async () => {
+    const upstream = { error: { code: "ErrorAccessDenied", message: "Access is denied. Check credentials and try again." } };
+    stubFetch(async () => new Response(JSON.stringify(upstream), { status: 403 }));
+    const logger = createCapturingLogger();
+
+    const answer = await fetchIdentityTransports(logger).graph.request({
+      method: "POST",
+      url: "https://graph.microsoft.com/v1.0/users/u-1/sendMail",
+      bearer: "tok",
+      body: {},
+    });
+
+    expect(answer.status).toBe(403);
+    expect(logger.lines).toHaveLength(1);
+    expect(logger.lines[0]?.level).toBe("warn");
+    expect(logger.lines[0]?.data).toMatchObject({ method: "POST", path: "/v1.0/users/u-1/sendMail" });
+    expect(JSON.stringify(logger.lines[0]?.data)).toContain("ErrorAccessDenied");
+    expect(JSON.stringify(logger.lines[0]?.data)).toContain("Access is denied. Check credentials and try again.");
+  });
+
+  it("a 2xx answer logs nothing", async () => {
+    stubFetch(async () => new Response(JSON.stringify({ id: "m-1" }), { status: 200 }));
+    const logger = createCapturingLogger();
+
+    await fetchIdentityTransports(logger).graph.request({ method: "GET", url: "https://graph.microsoft.com/v1.0/me", bearer: "tok" });
+
+    expect(logger.lines).toEqual([]);
+  });
+});
