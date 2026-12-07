@@ -12,12 +12,12 @@ import {
   BANNED,
   IDENTITY_DOCS,
   SEQUENCE_DOC,
-  STATUS_DOCS,
+  STATUS_MATRIX_DOCS,
+  claimsIn,
   describeProblem,
   docClassOf,
   lintIdentityDoc,
   lintIdentityDocSet,
-  patternOf,
   readRepoDoc,
   runCli,
   type IdentityPath,
@@ -396,17 +396,20 @@ describe("SC-009: banned phrases", () => {
   it("covers every entry of the BANNED table with an example, and every entry carries a reason", () => {
     for (const entry of BANNED) {
       expect(entry.reason.trim().length).toBeGreaterThan(0);
-      expect(BANNED_EXAMPLES.some(({ text }) => patternOf(entry).test(text))).toBe(true);
+      expect(BANNED_EXAMPLES.some(({ text }) => claimsIn(entry, text).length > 0)).toBe(true);
     }
   });
 
+  // A prose entry's pattern is built afresh where it is read, so only the
+  // stored patterns can carry a flag.
   it("uses stateless patterns: no BANNED pattern or exemption carries the g or y flag", () => {
     const exemptions = BANNED.flatMap(({ unlessNear }) =>
       [unlessNear?.before, unlessNear?.after].flatMap((regex) => (regex === undefined ? [] : [regex])),
     );
+    const patterns = BANNED.flatMap((entry) => (entry.reads === "all-text" ? [entry.pattern] : []));
     // The guard is not vacuous: some entries do carry an exemption.
     expect(exemptions.length).toBeGreaterThan(0);
-    for (const regex of [...BANNED.map(patternOf), ...exemptions]) {
+    for (const regex of [...patterns, ...exemptions]) {
       expect(regex.flags).not.toMatch(/[gy]/);
     }
   });
@@ -466,6 +469,13 @@ describe("SC-009: banned phrases", () => {
   it("does not let another cell of a table row exempt a claim: each cell is its own statement", () => {
     const doc = compliantDoc("| Path | Note |\n|---|---|\n| `delegated` | Graph sees the call as the user |");
     expect(lintIdentityDoc(AUTH_DOC, doc)).toMatchObject([{ kind: "banned-phrase", phrase: "as the user" }]);
+  });
+
+  // What a statement is belongs to the scanner: a table cell, or a whole
+  // prose block. A pipe in prose is text, so it cuts no sentence short.
+  it("does not let a pipe in prose shorten an exemption's window", () => {
+    const prose = "Graph sees a `delegated` | call as the user.";
+    expect(lintIdentityDoc(AUTH_DOC, compliantDoc(prose))).toEqual([]);
   });
 
   it("keeps a sentence whole across an abbreviation-free mid-sentence period such as a file name", () => {
@@ -960,7 +970,7 @@ describe("lintIdentityDocSet", () => {
   });
 
   it("counts exactly the sequence doc and the status docs as owing a status matrix, in lint order", () => {
-    expect(STATUS_DOCS).toEqual([
+    expect(STATUS_MATRIX_DOCS).toEqual([
       "packages/host/docs/identity-chain-sequence.md",
       "packages/host/docs/auth.md",
       "packages/host/docs/data-handling.md",
@@ -970,9 +980,9 @@ describe("lintIdentityDocSet", () => {
     ]);
   });
 
-  it("asks a status matrix of exactly the docs STATUS_DOCS counts", () => {
+  it("asks a status matrix of exactly the docs STATUS_MATRIX_DOCS counts", () => {
     const problems = lintIdentityDocSet(() => "no matrix here");
-    expect(problems.filter((p) => p.kind === "missing-status-matrix").map((p) => p.path)).toEqual([...STATUS_DOCS]);
+    expect(problems.filter((p) => p.kind === "missing-status-matrix").map((p) => p.path)).toEqual([...STATUS_MATRIX_DOCS]);
   });
 
   it("holds every doc, whatever its class, to the banned claims", () => {
@@ -987,7 +997,7 @@ describe("runCli", () => {
       exitCode: 0,
       stdout:
         `✓ checked ${IDENTITY_DOCS.length} identity doc(s): no banned claims, no PENDING-LIVE-VERIFICATION without evidence; ` +
-        `status matrices present and statuses evidenced in the ${STATUS_DOCS.length} status doc(s).`,
+        `status matrices present and statuses evidenced in the ${STATUS_MATRIX_DOCS.length} status doc(s).`,
     });
   });
 
@@ -1097,7 +1107,7 @@ describe("describeProblem", () => {
 // What stays here are facts about the real docs that no lint rule checks.
 describe("the real identity doc set: what the lint does not check", () => {
   it("AS-031: every status doc describes the `app` and `delegated` paths, so the path-statement rule binds each of them", () => {
-    for (const path of STATUS_DOCS) {
+    for (const path of STATUS_MATRIX_DOCS) {
       const text = readRepoDoc(path) ?? "";
       expect(text, `${path} never describes the \`app\` path`).toContain("`app`");
       expect(text, `${path} never describes the \`delegated\` path`).toContain("`delegated`");

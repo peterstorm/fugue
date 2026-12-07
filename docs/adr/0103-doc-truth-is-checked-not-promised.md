@@ -158,9 +158,10 @@ carry no status, so a status matrix would be ceremony.
   `status-matrix`, `path-statements`, `hop-tables`), matching on `DocClass`
   exhaustively, so a new class is a compile error until it says what it owes.
   `RULES` gives each name its check, one per name, so a name without a check
-  does not compile. `lintIdentityDoc` runs the named checks, and `STATUS_DOCS`
-  (the CLI summary's count) is the docs whose obligations name
-  `status-matrix`: it reads a name, never compares functions.
+  does not compile. `lintIdentityDoc` runs the named checks, and
+  `STATUS_MATRIX_DOCS` (the CLI summary's count: the status docs and the
+  sequence doc) is the docs whose obligations name `status-matrix`: it reads a
+  name, never compares functions.
 - **The class is derived from the path.** A class is never stored beside a
   path: the doc set (`IDENTITY_DOCS`) is a list of paths, and
   `docClassOf(path)` derives each one's class. `SEQUENCE_DOC` is the sequence
@@ -178,10 +179,12 @@ carry no status, so a status matrix would be ceremony.
   tables, and `sectionTables(heading)`, the tables of a section read off those
   same tables. The lint parses each doc once and hands that value to every
   rule, so no rule groups tables itself. Beside it the module exports only the
-  `Block`, `Row` and `Table` types and three helpers its header names with
-  their readers: `blankCodeSpans` and `segmentsOf` (the lint), and `cellsOf`
-  (the conformance tests). The lint holds only the rules. Every `Problem`
-  names its doc as an `IdentityPath`, a missing doc included.
+  `Block`, `Row` and `Table` types and two helpers the lint reads through:
+  `blankCodeSpans` and `segmentsOf`. What a statement is (a table cell, or a
+  whole prose block) is the scanner's alone: the banned-claim rule reads each
+  of a block's segments, and a pipe in prose is text. The lint holds only the
+  rules. Every `Problem` names its doc as an `IdentityPath`, a missing doc
+  included.
 - **Claims docs.** They are `README.md`, `packages/host/README.md`,
   `packages/host/docs/deployment.md`, `CONTEXT.md` and spikes 1 to 3. Spike 4
   stays a status doc.
@@ -193,29 +196,21 @@ carry no status, so a status matrix would be ceremony.
 - **An exemption bears on its claim.** A sentence-wide exemption let a far-off
   word excuse a claim ("There is no extra setup: user runs go through a
   Keycloak token exchange"), and an active verb read as history ("The realm
-  token exchange replaced the old flow"). An entry's exemption (`unlessNear`)
-  now names a window of at most four words, still inside the claim's sentence,
-  and the exempt words for each side of the claim; a link's target is not read
-  as words. The token exchange is exempt for "no", "never", "deleted",
-  "removed", "replaced", "superseded", "history" or "historical" within four
-  words before it, or "no", "never", "history", "historical" or a passive
-  "was/is/since … deleted/removed/replaced/superseded" within four words after
-  it. Four is the real docs' need: their farthest exempt word is the third
-  after the exchange ("Standard Token Exchange V2 (since deleted"). "As the
-  user/human/initiator" is exempt for "delegated" or "on-behalf-of" within
-  four words either side. The rotation claim is now the rotation word itself,
-  in a sentence that names the refresh credential, exempt for "never", "not"
-  or "no" within the two words before it. A "History:" label at the start of
-  a long sentence no longer exempts it: the doc writes "history" beside the
-  claim.
+  token exchange replaced the old flow"). So an entry's exemption
+  (`unlessNear`) now exempts a claim only when an exempt word sits within a
+  small window of words on a side the entry names, before or after the claim,
+  still inside the claim's sentence; a link's target is not read as words.
+  Each entry's words, sides and window size are in `BANNED`, beside the
+  reason for each, and the tests pin them against the real docs' shapes.
 - **Code is not a claim.** Each banned entry declares what it reads: the whole
   text, or prose only. "unwired" reads prose only: inline code spans (GFM
   backtick runs, a double-backtick span included) are blanked first, and the
   pattern does not match inside an identifier or file
   name, so `createUnwiredMintPath` and `unwired-mint-path.ts` are true code
   references, not the claim. A prose entry, built by `proseBan`, stores only
-  its word: `patternOf` builds the guarded pattern from the word where it is
-  read, so word and pattern cannot diverge, and the tests hold every prose
+  its word: `claimsIn`, the one place that matches on what an entry reads,
+  builds the guarded pattern from the word where it is read, so word and
+  pattern cannot diverge, and the tests hold every prose
   entry to one corpus of code spans, identifiers and file names. Every other
   entry is built by `allTextBan` and still reads code spans, so no entry
   spells what it reads by hand.

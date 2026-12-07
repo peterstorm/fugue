@@ -203,8 +203,10 @@ Four separate axes, for every leg:
   keys are absent or partial stays **dark and fail-closed**, named in one boot
   warning. It is never silently live.
 - **Deployed** and **Live-verified**: claims about a running environment and
-  an operator's evidence. This repository records neither for any row. A
-  Live-verified cell that reads "test-tenant functional run only" means the
+  an operator's evidence. This repository records neither for any row: every
+  Deployed cell reads "No evidence recorded", and every Live-verified cell
+  reads either that or "No: test-tenant functional run only". A
+  Live-verified cell that reads "No: test-tenant functional run only" means the
   row's path was exercised on a test tenant only, with the kit in
   `examples/live-e2e` unless the cell names another (the browser check in
   `examples/delegated-frontend`), and the kit's README holds the results. That

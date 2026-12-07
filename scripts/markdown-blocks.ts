@@ -16,13 +16,20 @@
 // Sections: the blocks under a heading, up to the next heading of its level or
 // above.
 //
+// Indentation is trimmed from every line, so a line indented four spaces or
+// more is read as the paragraph, list item or table it looks like, where GFM
+// would render an indented code block. That is a deliberate over-approximation:
+// it errs toward checking more text, never less, and a list item's
+// continuation lines are indented too, so modelling indented code would need
+// list nesting to tell the two apart.
+//
 // Exports: parseMarkdown reads a doc once into its blocks, its tables and the
 // tables of a section, and the identity lint hands that one value to every
-// rule. Beside it, the Block, Row and Table types it yields, and three
-// helpers: blankCodeSpans (the lint reads prose through it; the conformance
-// tests pin it), segmentsOf (the lint reads a block's statements through it)
-// and cellsOf (the conformance tests pin it; the lint sees cells only in a
-// parsed table).
+// rule. Beside it, the Block, Row and Table types it yields, and two helpers
+// the lint reads through and the conformance tests pin: blankCodeSpans (prose
+// with its code spans blanked) and segmentsOf (a block's statements: one per
+// table cell, else the whole block). A line's cells are seen only through
+// those two values, a parsed table's header and rows or a block's segments.
 
 import { match } from "ts-pattern";
 
@@ -68,7 +75,7 @@ const UNESCAPED_PIPE = /(?<!\\)\|/;
 const DELIMITER_CELL = /^:?-+:?$/;
 
 /** A table line's cells, trimmed; outer pipes are optional and an escaped pipe does not split. */
-export const cellsOf = (row: string): readonly string[] =>
+const cellsOf = (row: string): readonly string[] =>
   row
     .replace(/^\|/, "")
     .replace(/(?<!\\)\|$/, "")
@@ -158,7 +165,7 @@ const blocksOf = (text: string): readonly Block[] =>
 const withRow = (table: Table, row: Block): Table => ({ ...table, rows: [...table.rows, { line: row.line, cells: cellsOf(row.text) }] });
 
 /** The tables among `blocks`: each header row starts one, and each body row joins the latest. */
-const tablesOf =(blocks: readonly Block[]): readonly Table[] =>
+const tablesOf = (blocks: readonly Block[]): readonly Table[] =>
   blocks.reduce<readonly Table[]>(
     (tables, block) =>
       match(block)

@@ -146,7 +146,8 @@ const plannedAuthority = (identity: AuthIdentity, agentClientId: AgentClientId):
 
 /**
  * The run-authority lifecycle whose capability authority hands each brokered
- * run one handle (minting-handle.matrix.test.ts's owner): a broker recording
+ * run one handle, built with the same `lifecycleFake` fixture as
+ * minting-handle.matrix.test.ts: a broker recording
  * every mint, under originOf the bound authority. A decided plan is never
  * established, so establish and reestablish are never reached.
  */

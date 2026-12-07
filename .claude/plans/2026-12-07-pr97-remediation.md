@@ -74,7 +74,7 @@ Validation: `check:identity-docs` 0; `bun test scripts/` 508 pass, 1 skip, 0 fai
 - Review run: `.claude/reviews/review-and-fix-runs/rf42-r5`. Engine counts: 0 surviving critical, 0 refuted critical, 11 advisory, all accepted.
 - Policy publication: `.claude/reviews/review-and-fix-runs/rf42-r5-policy`. Defect family: `not-required`.
 - Exemptions bear on the claim (red first: 9 new tests failed on the sentence-wide exemption). `unlessSentenceMatches` became `unlessNear: { within, before?, after? }`, a window of at most four words inside the claim's sentence, a link's target not read. Token exchange: 4 words, a passive participle only after the exchange (so "The realm token exchange replaced the old flow" is a claim); "as the user": 4 words either side; rotation: the claim is the rotation word itself, negated within the 2 words before it. Every real doc passes unchanged; the test example "History: user runs went through a Keycloak token exchange." is now flagged, and the real docs' three shapes are pinned as exempt.
-- `rulesOwedBy` returns rule names; `RULES: Record<RuleName, Rule>` gives each its check; `STATUS_DOCS` reads the `status-matrix` name, and a test pins it to the six expected paths.
+- `rulesOwedBy` returns rule names; `RULES: Record<RuleName, Rule>` gives each its check; `STATUS_DOCS` (renamed `STATUS_MATRIX_DOCS` in round 6) reads the `status-matrix` name, and a test pins it to the six expected paths.
 - Every `Problem` variant's `path` is an `IdentityPath`, `missing-doc` included; `lintIdentityDocSet` and `runCli` read docs by `IdentityPath`.
 - A prose ban stores only its word; `patternOf` builds the guarded pattern where it is read. The `ProsePattern` brand and its cast are gone.
 - Scanner: `parseMarkdown(text)` gives `{ blocks, tables, sectionTables(heading) }`, parsed once per doc and handed to every rule; `blocksOf`, `tablesOf` and `sectionUnder` are internal. The header names each export and its reader. One `standalone` helper replaces the repeated `withBlock(closeOpen(scan), block)`.
@@ -83,3 +83,19 @@ Validation: `check:identity-docs` 0; `bun test scripts/` 508 pass, 1 skip, 0 fai
 - ADR-0103 amendment: status wording, the obligations shape, `parseMarkdown`, the windowed exemption.
 
 Validation: `check:identity-docs` 0; `bun test scripts/` 538 pass, 1 skip, 0 fail; typecheck, lint and `check:docs` 0; the bearer and walker tests 18 pass.
+
+## Round 6
+
+- Review run: `.claude/reviews/review-and-fix-runs/rf42-r6`. Engine counts: 0 surviving critical, 0 refuted critical, 9 advisory, all accepted. code-reviewer and silent-failure-hunter returned no findings; the review converged.
+- Policy publication: `.claude/reviews/review-and-fix-runs/rf42-r6-policy`. Defect family: `not-required`.
+- Scanner: indentation is trimmed on purpose. The header says why (it errs toward checking more, and list continuations are indented too), and a conformance test pins a four-space-indented table and sentence read as if unindented.
+- The secret walk reads a Map or Set only by its exact prototype: the intrinsics, plus the domain's frozen copies (`frozenMapOf`, `frozenSetOf`), which a run's access holds and which add no state beyond their entries. Any other subclass is refused, red first: a Map subclass and a Set subclass with a `#field` holding the secret now throw. Allowing only the intrinsics refused the real FR-004 scenario's `FrozenMap`, hence the two audited prototypes. The controls also find the secret inside a frozen Map and Set.
+- auth.md and team-security-and-capabilities.md say what the cells actually read: every Deployed cell "No evidence recorded", every Live-verified cell that or "No: test-tenant functional run only". data-handling.md, the runbook and spike 4 quote no cell wording, so they needed no change.
+- The FR-004 recording lifecycle's comment names the shared `lifecycleFake` fixture instead of a dangling owner.
+- What a statement is lives only in the scanner: the banned-claim rule reads each of `segmentsOf(block)`, and the sentence end no longer cuts at a pipe. Red first: a prose pipe no longer shortens an exemption's window.
+- The ADR-0103 amendment keeps only the exemption decision (an exempt word within a small window, on a named side, in the claim's sentence) and points at `BANNED` for the words and numbers.
+- `cellsOf` is internal; its edge cases are pinned through a parsed table's header and rows and a loose pipe row's segments. `STATUS_DOCS` is `STATUS_MATRIX_DOCS`, since it includes the sequence doc.
+- One match on `reads`: `claimsIn(ban, text)` replaces `patternOf` and `readBy`, and the coverage test reads it.
+- `tablesOf` formatting.
+
+Validation: `check:identity-docs` 0; `bun test scripts/` 541 pass, 1 skip, 0 fail; typecheck, lint and `check:docs` 0; the bearer and walker tests 22 pass; full `bun run verify` 0.

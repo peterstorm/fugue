@@ -6,8 +6,9 @@
  *
  * Reachable means: every own property of a plain object or array, enumerable
  * or not and symbol-keyed included (its string keys count as strings too),
- * every key and value of a Map, and every member of a Set. Each object is
- * visited once, so a cycle ends.
+ * every key and value of a Map, and every member of a Set (a Map or Set
+ * itself or the domain's frozen copy of one, never another subclass). Each
+ * object is visited once, so a cycle ends.
  *
  * Functions are opaque: a closure's captured variables cannot be read, so a
  * function is never walked. Any other object (a class instance, a Date, a
@@ -16,10 +17,22 @@
  * would let an unwalkable container pass silently.
  */
 
-/** The containers the walk can see all of: a plain object, an array, a Map, a Set. */
+import { frozenMapOf, frozenSetOf } from "../../domain/frozen-collections.js";
+
+/**
+ * The Map and Set prototypes the walk reads as a Map or Set: the intrinsics,
+ * and the domain's frozen collections (domain/frozen-collections.ts), which a
+ * run's access holds. Those subclasses add no state of their own, only
+ * mutators that refuse, so their entries are all there is. Any other subclass
+ * is a class instance whose `#fields` no entry exposes, and is refused.
+ */
+const MAP_PROTOTYPES: ReadonlySet<unknown> = new Set([Map.prototype, Object.getPrototypeOf(frozenMapOf(new Map()))]);
+const SET_PROTOTYPES: ReadonlySet<unknown> = new Set([Set.prototype, Object.getPrototypeOf(frozenSetOf(new Set()))]);
+
+/** The containers the walk can see all of: a plain object, an array, a Map or Set of a prototype above. */
 const isWalkable = (value: object): boolean => {
   const proto: unknown = Object.getPrototypeOf(value);
-  return proto === null || proto === Object.prototype || Array.isArray(value) || value instanceof Map || value instanceof Set;
+  return proto === null || proto === Object.prototype || Array.isArray(value) || MAP_PROTOTYPES.has(proto) || SET_PROTOTYPES.has(proto);
 };
 
 /** Every string reachable from `value`. */

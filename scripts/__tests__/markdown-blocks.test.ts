@@ -4,7 +4,7 @@
 // check-identity-docs.test.ts.
 
 import { describe, expect, it } from "bun:test";
-import { blankCodeSpans, cellsOf, parseMarkdown, segmentsOf, type Table } from "../markdown-blocks.ts";
+import { blankCodeSpans, parseMarkdown, segmentsOf, type Table } from "../markdown-blocks.ts";
 
 const blocksOf = (text: string) => parseMarkdown(text).blocks;
 
@@ -56,6 +56,21 @@ describe("blocks: markdown as it renders", () => {
     const text = ["~~~md", HEADER, "|---|---|", ROW, "~~~"].join("\n");
     expect(blockKinds(text)).toEqual(["code@1", "code@2", "code@3", "code@4", "code@5"]);
     expect(tableShapes(text)).toEqual([]);
+  });
+
+  // A deliberate over-approximation (see the module header): GFM renders a
+  // line indented four spaces as indented code, but the scanner trims the
+  // indentation and reads the table or sentence it looks like, so the lint
+  // checks more text, never less.
+  it("reads a four-space-indented table and sentence as if unindented", () => {
+    const indented = ["    Indented sentence.", "", `    ${HEADER}`, "    |---|---|", `    ${ROW}`].join("\n");
+    expect(blocksOf(indented)).toEqual([
+      { kind: "prose", line: 1, text: "Indented sentence." },
+      { kind: "table-header", line: 3, text: HEADER },
+      { kind: "table-delimiter", line: 4, text: "|---|---|" },
+      { kind: "table-row", line: 5, text: ROW },
+    ]);
+    expect(tableShapes(indented)).toEqual([{ line: 3, header: ["Leg", "Status"], rows: [5] }]);
   });
 
   it("reads CRLF line endings as LF ones", () => {
@@ -159,10 +174,21 @@ describe("tables: what GFM renders as one", () => {
   });
 });
 
+// A line's cells are seen only where the lint sees them: a parsed table's
+// header and rows, and a loose pipe row's segments.
+const headerCells = (header: string, delimiter: string) => parseMarkdown(`${header}\n${delimiter}`).tables[0]?.header;
+const rowCells = (row: string) => parseMarkdown(`${HEADER}\n|---|---|\n${row}`).tables[0]?.rows[0]?.cells;
+const looseSegments = (row: string) => {
+  const [block] = parseMarkdown(row).blocks;
+  return block === undefined ? [] : segmentsOf(block);
+};
+
 describe("cells and segments", () => {
   it("splits a row on unescaped pipes, trimmed, with optional outer pipes", () => {
-    expect(cellsOf("| a | b \\| c |  d  |")).toEqual(["a", "b \\| c", "d"]);
-    expect(cellsOf("a | b")).toEqual(["a", "b"]);
+    expect(headerCells("| a | b \\| c |  d  |", "|-|-|-|")).toEqual(["a", "b \\| c", "d"]);
+    expect(headerCells("a | b", "-|-")).toEqual(["a", "b"]);
+    expect(rowCells("| a | b \\| c |  d  |")).toEqual(["a", "b \\| c", "d"]);
+    expect(looseSegments("| a | b \\| c |  d  |")).toEqual(["a", "b \\| c", "d"]);
   });
 
   // GFM: an escaped pipe is cell text wherever it sits, the end of the row
@@ -175,10 +201,15 @@ describe("cells and segments", () => {
     ["\\|", ["\\|"]],
     ["| a |", ["a"]],
   ] as const) {
-    it(`reads ${JSON.stringify(row)} as the cells ${JSON.stringify(cells)}`, () => {
-      expect(cellsOf(row)).toEqual(cells);
+    it(`reads the body row ${JSON.stringify(row)} as the cells ${JSON.stringify(cells)}`, () => {
+      expect(rowCells(row)).toEqual(cells);
     });
   }
+
+  it("keeps a trailing escaped pipe inside the last cell of a header and of a loose pipe row", () => {
+    expect(headerCells("| a | b \\|", "|-|-|")).toEqual(["a", "b \\|"]);
+    expect(looseSegments("| a | b \\|")).toEqual(["a", "b \\|"]);
+  });
 
   it("reads a table line or a loose pipe row cell by cell, and any other block whole", () => {
     const [header, delimiter, row, loose, prose] = blocksOf([HEADER, "|---|---|", ROW, "", "| x | y |", "", "Text | here."].join("\n"));

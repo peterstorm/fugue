@@ -108,10 +108,11 @@ type Window = 1 | 2 | 3 | 4;
  * backticks are not read), and a link's target is not read, only its text.
  *
  * The sentence bounds both windows, so a neighbouring sentence never exempts a
- * claim. It is cut from the rendered block (a hard-wrapped paragraph, list item
- * or block quote joined into one string), so it may span source lines. It ends
- * at a `.`, `!` or `?` followed by whitespace or the end of the block, or at a
- * table cell divider.
+ * claim. It is cut from one statement as the scanner gives it (segmentsOf: a
+ * table cell, or a whole hard-wrapped paragraph, list item or block quote
+ * joined into one string), so it may span source lines, and a pipe in prose is
+ * text. It ends at a `.`, `!` or `?` followed by whitespace or the end of the
+ * statement.
  */
 type Exemption = Readonly<{ within: Window } & ({ before: RegExp; after?: RegExp } | { before?: RegExp; after: RegExp })>;
 
@@ -151,11 +152,20 @@ const proseBan = (word: string, reason: string): BannedPhrase => ({ reads: "pros
 const prosePattern = (word: string): RegExp =>
   new RegExp(`(?<![\\w-])${word.replace(REGEX_SPECIALS, "\\$&")}(?![\\w-]|\\.\\w)`, "i");
 
-/** The pattern a ban searches with: an all-text ban's own, or a prose ban's word guarded as prose. */
-export const patternOf = (ban: BannedPhrase): RegExp =>
+/** Every match of a stateless `pattern` in `text`, left to right. */
+const matchesOf = (pattern: RegExp, text: string): readonly RegExpExecArray[] => [
+  ...text.matchAll(new RegExp(pattern.source, `${pattern.flags}g`)),
+];
+
+/**
+ * Every claim `ban` finds in `text`, each at its index in `text`: an all-text
+ * ban searches `text` as written with its own pattern; a prose ban searches
+ * `text` with its code spans blanked (every index kept) for its word as prose.
+ */
+export const claimsIn = (ban: BannedPhrase, text: string): readonly RegExpExecArray[] =>
   match(ban)
-    .with({ reads: "all-text" }, ({ pattern }) => pattern)
-    .with({ reads: "prose" }, ({ word }) => prosePattern(word))
+    .with({ reads: "all-text" }, ({ pattern }) => matchesOf(pattern, text))
+    .with({ reads: "prose" }, ({ word }) => matchesOf(prosePattern(word), blankCodeSpans(text)))
     .exhaustive();
 
 /** Words that say the deleted exchange is gone or history. */
@@ -296,15 +306,10 @@ const PATH_STATEMENTS: readonly Readonly<{ authorityPath: AuthorityPath; describ
 /** Emphasis markers do not change what a sentence claims. */
 const plain = (text: string): string => text.replace(/\*\*/g, "");
 
-/** Every match of a stateless `pattern` in `text`, left to right. */
-const matchesOf = (pattern: RegExp, text: string): readonly RegExpExecArray[] => [
-  ...text.matchAll(new RegExp(pattern.source, `${pattern.flags}g`)),
-];
-
-// A sentence ends at `.`, `!` or `?` followed by whitespace or the end of the
-// block, or at an unescaped table cell divider.
-const SENTENCE_END = /[.!?](?=\s|$)|(?<!\\)\|/;
-const THROUGH_LAST_SENTENCE_END = /^[\s\S]*(?:[.!?](?=\s)|(?<!\\)\|)/;
+// A sentence ends at `.`, `!` or `?` followed by whitespace or the end of its
+// statement (a table cell is a statement of its own; segmentsOf cuts it).
+const SENTENCE_END = /[.!?](?=\s|$)/;
+const THROUGH_LAST_SENTENCE_END = /^[\s\S]*[.!?](?=\s)/;
 
 /** The span of `text` that the sentence holding `found` covers, its terminator left out. */
 const sentenceAround = (text: string, found: RegExpExecArray): Readonly<{ start: number; end: number }> => {
@@ -370,19 +375,18 @@ const parseStatusCell = (cell: string): StatusCell => {
 // ---------------------------------------------------------------------------
 // Rules
 
-/** What a banned pattern searches in `text`, which keeps every index of `text`. */
-const readBy = (reads: BannedPhrase["reads"], text: string): string =>
-  match(reads)
-    .with("all-text", () => text)
-    .with("prose", () => blankCodeSpans(text))
-    .exhaustive();
+/** The first claim of `ban` in any of `statements` that no exempt word bears on. */
+const firstUnexemptClaim = (ban: BannedPhrase, statements: readonly string[]): RegExpExecArray | undefined =>
+  statements
+    .flatMap((statement) => claimsIn(ban, statement).filter((found) => !isExempt(ban.unlessNear, statement, found)))
+    .at(0);
 
-/** One problem per banned entry per block: its first claim that no exempt word bears on. */
+/** One problem per banned entry per block: its first claim, in any of the block's statements, that no exempt word bears on. */
 const bannedPhrases = (path: IdentityPath, { blocks }: ParsedMarkdown): readonly Problem[] =>
   blocks.flatMap((block) => {
-    const text = plain(block.text);
+    const statements = segmentsOf(block).map(plain);
     return BANNED.flatMap((ban): readonly Problem[] => {
-      const claim = matchesOf(patternOf(ban), readBy(ban.reads, text)).find((found) => !isExempt(ban.unlessNear, text, found));
+      const claim = firstUnexemptClaim(ban, statements);
       return claim === undefined ? [] : [{ kind: "banned-phrase", path, line: block.line, phrase: claim[0], reason: ban.reason }];
     });
   });
@@ -475,8 +479,8 @@ const rulesOwedBy = (docClass: DocClass): readonly RuleName[] =>
     .with("sequence-doc", () => [...rulesOwedBy("status-doc"), "hop-tables"])
     .exhaustive();
 
-/** The docs whose class owes a status matrix, read off rulesOwedBy. */
-export const STATUS_DOCS: readonly IdentityPath[] = IDENTITY_DOCS.filter((path) =>
+/** The docs whose class owes a status matrix (the status docs and the sequence doc), read off rulesOwedBy. */
+export const STATUS_MATRIX_DOCS: readonly IdentityPath[] = IDENTITY_DOCS.filter((path) =>
   rulesOwedBy(docClassOf(path)).includes("status-matrix"),
 );
 
@@ -560,7 +564,7 @@ export const runCli = (readDoc: (path: IdentityPath) => string | undefined): Cli
         exitCode: 0,
         stdout:
           `✓ checked ${IDENTITY_DOCS.length} identity doc(s): no banned claims, no ${PENDING} without evidence; ` +
-          `status matrices present and statuses evidenced in the ${STATUS_DOCS.length} status doc(s).`,
+          `status matrices present and statuses evidenced in the ${STATUS_MATRIX_DOCS.length} status doc(s).`,
       }
     : {
         exitCode: 1,

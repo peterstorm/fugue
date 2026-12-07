@@ -6,6 +6,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
+import { frozenMapOf, frozenSetOf } from "../domain/frozen-collections.js";
 import { stringsContaining } from "./fixtures/secret-walk.js";
 
 /** A JWT-shaped secret and its payload segment, the two needles a bearer leak test passes. */
@@ -26,6 +27,8 @@ describe("stringsContaining finds every copy of a secret", () => {
     ["a Map value", { a: new Map([["k", TOKEN]]) }],
     ["a Map key", { a: new Map([[TOKEN, 1]]) }],
     ["a Set member", { a: new Set(["x", TOKEN]) }],
+    ["a frozen domain Map's value", { a: frozenMapOf(new Map([["k", TOKEN]])) }],
+    ["a frozen domain Set's member", { a: frozenSetOf(new Set(["x", TOKEN])) }],
     ["a non-enumerable property", { a: nonEnumerable }],
     ["a symbol-keyed property", { [Symbol("slot")]: TOKEN }],
     ["a property key", { [TOKEN]: true }],
@@ -60,6 +63,28 @@ describe("stringsContaining finds every copy of a secret", () => {
       }
     }
     expect(() => stringsContaining({ a: new Holder() }, SECRETS)).toThrow("cannot see inside a Holder");
+  });
+
+  // A subclass of Map or Set is a class instance: its own `#fields` sit
+  // outside every entry the walk reads, so it is refused, not walked as a Map.
+  it("refuses a Map subclass, whose private field the walk cannot see", () => {
+    class TokenMap extends Map<string, string> {
+      readonly #token = TOKEN;
+      peek(): string {
+        return this.#token;
+      }
+    }
+    expect(() => stringsContaining({ a: new TokenMap() }, SECRETS)).toThrow("cannot see inside a TokenMap");
+  });
+
+  it("refuses a Set subclass, whose private field the walk cannot see", () => {
+    class TokenSet extends Set<string> {
+      readonly #token = TOKEN;
+      peek(): string {
+        return this.#token;
+      }
+    }
+    expect(() => stringsContaining({ a: new TokenSet() }, SECRETS)).toThrow("cannot see inside a TokenSet");
   });
 
   it("refuses an empty secret, which every string holds", () => {
