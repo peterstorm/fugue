@@ -10,7 +10,9 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import {
-  custodySecondsOf, parseCustodyMaxSeconds, parseRecordTtlSeconds,
+  custodySecondsOf,
+  parseCustodyMaxSeconds,
+  parseRecordTtlSeconds,
 } from "../delegated-custody.js";
 import { parseCustodySeconds } from "./fixtures/custody-seconds.js";
 import { unwrap } from "./fixtures.js";

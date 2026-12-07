@@ -54,7 +54,13 @@ import type {
 } from "../../domain/capability-authority-contract.js";
 import { delegableOf, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { gateAdmitted } from "../../domain/capability-gate.js";
-import { beginRedeem, custodyBindingOf, decideRedeemStep, openDelegationWindow, transitionCustody } from "../../domain/delegated-custody.js";
+import {
+  beginRedeem,
+  custodyBindingOf,
+  decideRedeemStep,
+  openDelegationWindow,
+  transitionCustody,
+} from "../../domain/delegated-custody.js";
 import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-seconds.js";
 import type {
   CustodyBinding,

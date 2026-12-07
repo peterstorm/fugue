@@ -14,8 +14,7 @@ import {
   type CustodyMaxInvalid,
   type RecordTtlSecondsFault,
 } from "../../delegated-custody.js";
-import type { IdentityConfigFault } from "../../run-authority-contract.js";
-import type { CustodySeconds } from "../../run-authority-contract.js";
+import type { CustodySeconds, IdentityConfigFault } from "../../run-authority-contract.js";
 
 /** Why raw seconds cannot be a custody cap: the max is invalid or above the run TTL, or the run TTL itself is invalid. */
 export type CustodySecondsFault =

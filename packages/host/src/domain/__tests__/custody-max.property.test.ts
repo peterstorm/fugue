@@ -18,7 +18,11 @@ import * as fc from "fast-check";
 import { planAuthorityLegs } from "../authority-legs.js";
 import { parseHostConfig } from "../config.js";
 import {
-  custodySecondsOf, parseCustodyMaxSeconds, parseRecordTtlSeconds, type CustodyMaxSeconds, type RecordTtlSeconds,
+  custodySecondsOf,
+  parseCustodyMaxSeconds,
+  parseRecordTtlSeconds,
+  type CustodyMaxSeconds,
+  type RecordTtlSeconds,
 } from "../delegated-custody.js";
 import { parseCustodySeconds } from "./fixtures/custody-seconds.js";
 import { hostConfigOf, unwrap, VALID_HOST_ENV } from "./fixtures.js";

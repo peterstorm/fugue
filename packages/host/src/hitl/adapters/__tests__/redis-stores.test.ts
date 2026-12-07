@@ -26,7 +26,15 @@ import type {
 import type { AgentClientId } from "../../../domain/auth.js";
 import type { Reestablished } from "../../../domain/delegated-custody-contract.js";
 import { encodeCustody } from "../../../domain/port/delegated-custody-store.js";
-import { custodyBindingOf, custodyTtlSecOf, openDelegationWindow, parseDelegationWindow, parseReestablished, renewedAuthority, transitionCustody } from "../../../domain/delegated-custody.js";
+import {
+  custodyBindingOf,
+  custodyTtlSecOf,
+  openDelegationWindow,
+  parseDelegationWindow,
+  parseReestablished,
+  renewedAuthority,
+  transitionCustody,
+} from "../../../domain/delegated-custody.js";
 import { parseCustodySeconds } from "../../../domain/__tests__/fixtures/custody-seconds.js";
 import { durationOfSeconds } from "../../../domain/duration.js";
 import { redactSecret } from "../../../domain/redacted-secret.js";

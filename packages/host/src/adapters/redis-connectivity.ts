@@ -99,10 +99,38 @@ type RedisCall = <T>(
   run: () => Promise<T>,
 ) => Promise<Result<T, HostError>>;
 
-/** Run one WATCH-using body behind the connection's serialized transaction gate. */
+/**
+ * How many WATCH rounds an optimistic transaction gets. A null EXEC proves a
+ * watched key changed and nothing committed, so the round is safe to repeat,
+ * but a key another writer keeps changing must not hold the connection's
+ * transaction queue forever: after this many aborted rounds the operation
+ * fails with the port's typed Redis failure.
+ */
+export const WATCHED_EXEC_ROUNDS = 16;
+
+/** What an operation whose every round aborted fails with, inside the port's `redis-unavailable` operation text. */
+export const WATCH_ROUNDS_EXHAUSTED = `a watched key changed before EXEC on each of ${WATCHED_EXEC_ROUNDS} rounds`;
+
+/**
+ * One round of a transaction run behind the gate: settled with the
+ * operation's result, or aborted by a watched key's change (a null EXEC,
+ * which has already cleared the WATCH, so nothing is left to UNWATCH).
+ */
+type WatchRound<T> = { readonly kind: "settled"; readonly result: Result<T, HostError> } | { readonly kind: "exec-aborted" };
+
+const settled = <T,>(result: Result<T, HostError>): WatchRound<T> => ({ kind: "settled", result });
+const EXEC_ABORTED: WatchRound<never> = Object.freeze({ kind: "exec-aborted" });
+
+/**
+ * Run one transaction behind the connection's serialized transaction gate,
+ * round by round: the gate repeats an aborted round, at most
+ * WATCHED_EXEC_ROUNDS times in all, then answers the port's Err. A body that
+ * never retries (a compare that fails on a changed key, a MULTI with no
+ * WATCH) settles on its first round.
+ */
 type WatchGuarded = <T>(
   operation: string,
-  body: () => Promise<Result<T, HostError>>,
+  round: () => Promise<WatchRound<T>>,
 ) => Promise<Result<T, HostError>>;
 
 /** One ioredis command connection with its call wrapper and transaction gate:
@@ -142,18 +170,24 @@ const createTransactionQueue = () => {
 };
 
 /**
- * The connection's WATCH gate. WATCH state is per-connection, so a failed
- * UNWATCH cleanup poisons the connection: every later guarded call fails fast
- * with the recorded diagnostic instead of running on stale WATCH state.
+ * The connection's WATCH gate. It owns the round bound, so no transaction on
+ * the connection can retry an aborted EXEC without it. WATCH state is
+ * per-connection, so a failed UNWATCH cleanup poisons the connection: every
+ * later guarded call fails fast with the recorded diagnostic instead of
+ * running on stale WATCH state.
  */
 const createWatchGate = (client: IoRedis, redisFailure: RedisFailure): WatchGuarded => {
   const serializeTransaction = createTransactionQueue();
   let poisonedWatchFailure: HostError | null = null;
-  return (operation, body) =>
+  return (operation, round) =>
     serializeTransaction(async () => {
       if (poisonedWatchFailure !== null) return err(poisonedWatchFailure);
       try {
-        return await body();
+        for (let attempt = 0; attempt < WATCHED_EXEC_ROUNDS; attempt++) {
+          const outcome = await round();
+          if (outcome.kind === "settled") return outcome.result;
+        }
+        return err(redisFailure(operation, new Error(WATCH_ROUNDS_EXHAUSTED)));
       } catch (error) {
         try {
           await client.unwatch();
@@ -169,34 +203,6 @@ const createWatchGate = (client: IoRedis, redisFailure: RedisFailure): WatchGuar
     });
 };
 
-/**
- * How many WATCH rounds an optimistic transaction gets. A null EXEC proves a
- * watched key changed and nothing committed, so the round is safe to repeat,
- * but a key another writer keeps changing must not hold the connection's
- * transaction queue forever: after this many aborted rounds the operation
- * fails with the port's typed Redis failure.
- */
-export const WATCHED_EXEC_ROUNDS = 16;
-
-/** One WATCH round: settled with the operation's result, or aborted by a watched key's change. */
-type WatchRound<T> = { readonly kind: "settled"; readonly result: Result<T, HostError> } | { readonly kind: "exec-aborted" };
-
-const settled = <T,>(result: Result<T, HostError>): WatchRound<T> => ({ kind: "settled", result });
-const EXEC_ABORTED: WatchRound<never> = Object.freeze({ kind: "exec-aborted" });
-
-/**
- * Repeat `round` while its EXEC aborts, up to WATCHED_EXEC_ROUNDS. Exhaustion
- * is thrown into `watchGuarded`, which answers it as the port's Err, the same
- * route an EXEC command error takes. A null EXEC has already cleared the WATCH.
- */
-const retryAbortedExec = async <T,>(round: () => Promise<WatchRound<T>>): Promise<Result<T, HostError>> => {
-  for (let attempt = 0; attempt < WATCHED_EXEC_ROUNDS; attempt++) {
-    const outcome = await round();
-    if (outcome.kind === "settled") return outcome.result;
-  }
-  throw new Error(`a watched key changed before EXEC on each of ${WATCHED_EXEC_ROUNDS} rounds`);
-};
-
 const stageGuardedSet = (
   multi: IoredisMulti,
   key: string,
@@ -210,10 +216,10 @@ const stageGuardedSet = (
 };
 
 /**
- * WATCH the guard keys, abort unless every one still holds its expected
- * value, then stage every SET in one MULTI. A null EXEC means a guard
- * changed under us, so the whole check-and-set retries (`retryAbortedExec`
- * bounds the rounds). Shared by
+ * One round: WATCH the guard keys, settle `false` unless every one still
+ * holds its expected value, then stage every SET in one MULTI. A null EXEC
+ * means a guard changed under us, so the round aborts and the gate repeats
+ * the whole check-and-set (bounded). Shared by
  * `setIfValue` (one guard, one write) and `setAllIfValues` (its general
  * form); each keeps its own operation label. Both lists are non-empty: a
  * WATCH of no key is a Redis error, and an EXEC of no write would answer a
@@ -224,23 +230,22 @@ const setIfGuardsHold = (
   client: IoRedis,
   guards: readonly [RedisValueGuard, ...RedisValueGuard[]],
   writes: readonly [RedisGuardedWrite, ...RedisGuardedWrite[]],
-) => (): Promise<Result<boolean, HostError>> =>
-  retryAbortedExec(async () => {
-    await client.watch(...guards.map((guard) => guard.key));
-    const actual = await Promise.all(guards.map((guard) => client.get(guard.key)));
-    if (actual.some((observed, index) => observed !== guards[index]!.expectedValue)) {
-      await client.unwatch();
-      return settled(ok(false));
-    }
-    const staged = writes.reduce((multi, { key, value, opts }) => stageGuardedSet(multi, key, value, opts), client.multi());
-    const executed = await staged.exec();
-    if (executed === null) return EXEC_ABORTED;
-    // EXEC answers one reply per staged SET; the first command error, in staging order, is thrown before any reply is read.
-    for (const [commandError] of executed) {
-      if (commandError !== null) throw commandError;
-    }
-    return settled(ok(executed.every(([, written]) => written === "OK")));
-  });
+) => async (): Promise<WatchRound<boolean>> => {
+  await client.watch(...guards.map((guard) => guard.key));
+  const actual = await Promise.all(guards.map((guard) => client.get(guard.key)));
+  if (actual.some((observed, index) => observed !== guards[index]!.expectedValue)) {
+    await client.unwatch();
+    return settled(ok(false));
+  }
+  const staged = writes.reduce((multi, { key, value, opts }) => stageGuardedSet(multi, key, value, opts), client.multi());
+  const executed = await staged.exec();
+  if (executed === null) return EXEC_ABORTED;
+  // EXEC answers one reply per staged SET; the first command error, in staging order, is thrown before any reply is read.
+  for (const [commandError] of executed) {
+    if (commandError !== null) throw commandError;
+  }
+  return settled(ok(executed.every(([, written]) => written === "OK")));
+};
 
 const compareAndRun = (
   { client, watchGuarded }: IoredisConnection,
@@ -253,35 +258,35 @@ const compareAndRun = (
     await client.watch(key);
     if (await client.get(key) !== expectedValue) {
       await client.unwatch();
-      return ok(false);
+      return settled(ok(false));
     }
     const executed = await stage(client.multi()).exec();
-    if (executed === null) return ok(false);
+    // A changed key fails the compare: a null EXEC settles false, never a retry.
+    if (executed === null) return settled(ok(false));
     const [commandError, applied] = executed[0] ?? [];
     if (commandError !== null) throw commandError;
-    return ok(applied === 1);
+    return settled(ok(applied === 1));
   });
 
-/** SET `key` NX under a WATCH on `guardKey`, only while the guard key exists. */
+/** One round of SET `key` NX under a WATCH on `guardKey`, only while the guard key exists. */
 const setNxIfPresentOn = (
   client: IoRedis,
   guardKey: string,
   key: string,
   value: string,
   expiresInSec: number,
-) => (): Promise<Result<"not-present" | "created" | "exists", HostError>> =>
-  retryAbortedExec(async () => {
-    await client.watch(guardKey);
-    if (await client.get(guardKey) === null) {
-      await client.unwatch();
-      return settled(ok("not-present" as const));
-    }
-    const executed = await client.multi().set(key, value, "EX", expiresInSec, "NX").exec();
-    if (executed === null) return EXEC_ABORTED;
-    const [commandError, created] = executed[0] ?? [];
-    if (commandError !== null) throw commandError;
-    return settled(ok(created === "OK" ? ("created" as const) : ("exists" as const)));
-  });
+) => async (): Promise<WatchRound<"not-present" | "created" | "exists">> => {
+  await client.watch(guardKey);
+  if (await client.get(guardKey) === null) {
+    await client.unwatch();
+    return settled(ok("not-present" as const));
+  }
+  const executed = await client.multi().set(key, value, "EX", expiresInSec, "NX").exec();
+  if (executed === null) return EXEC_ABORTED;
+  const [commandError, created] = executed[0] ?? [];
+  if (commandError !== null) throw commandError;
+  return settled(ok(created === "OK" ? ("created" as const) : ("exists" as const)));
+};
 
 /** Plain string-key commands: one Redis call each, no transaction. */
 const keyValueCommandsOf = (
@@ -444,21 +449,23 @@ const stageSpendAppend = (
   return { transaction, queuedCommands };
 };
 
-/** WATCH, read, stage and EXEC one spend append, retrying (bounded) when the hash moved. */
+/**
+ * One round of a spend append: plan (pure, before any WATCH), then WATCH,
+ * read, stage and EXEC. A null EXEC means the hash moved, so the round aborts
+ * and the gate repeats it (bounded).
+ */
 const appendSpendOn = (
   client: IoRedis,
   append: RedisSpendAppend,
-) => (): Promise<Result<void, HostError>> => {
+) => async (): Promise<WatchRound<void>> => {
   const { numericEntries, markerFields } = planSpendAppend(append);
-  return retryAbortedExec(async () => {
-    await client.watch(append.key);
-    const totals = await readSpendTotals(client, append.key, numericEntries);
-    const { transaction, queuedCommands } = stageSpendAppend(client, append, markerFields, totals);
-    const executed = await transaction.exec();
-    if (executed === null) return EXEC_ABORTED;
-    requireTransactionResults("Redis spend append", executed, queuedCommands);
-    return settled(ok(undefined));
-  });
+  await client.watch(append.key);
+  const totals = await readSpendTotals(client, append.key, numericEntries);
+  const { transaction, queuedCommands } = stageSpendAppend(client, append, markerFields, totals);
+  const executed = await transaction.exec();
+  if (executed === null) return EXEC_ABORTED;
+  requireTransactionResults("Redis spend append", executed, queuedCommands);
+  return settled(ok(undefined));
 };
 
 /** The Spend Ledger's transactional commands. */
@@ -474,7 +481,7 @@ const spendCommandsOf = (
   // "poisoned ⇒ fail fast with the recorded diagnostic" rule uniform instead
   // of surfacing a generic aborted-EXEC error from this one method.
   commitCheckpointAndRetainSpend: (commit) =>
-    watchGuarded("Redis checkpoint/spend retention", () =>
+    watchGuarded("Redis checkpoint/spend retention", async () => settled(await
       redisCall(
         () =>
           `MULTI CHECKPOINT-SPEND-RETENTION ${commit.checkpointKey} ${commit.spendKey}`,
@@ -496,7 +503,7 @@ const spendCommandsOf = (
           return (executed[0]?.[1] ?? null) as string | null;
         },
       ),
-    ),
+    )),
 });
 
 /**

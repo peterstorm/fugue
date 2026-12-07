@@ -229,9 +229,9 @@ describe("approvalAuditOf — the hitl-decision record names the approver and th
         { outcome: "unauthorized", attempt: refused, view: undefined },
         { outcome: "not-pending", attempt: unknownRun, view: undefined },
       ] satisfies AttemptResolution[]) {
-        const unknownRun = approvalAuditOf(RUN_ID, AT, resolution);
-        expect("initiator" in unknownRun).toBe(false);
-        expect("executesAs" in unknownRun).toBe(false);
+        const audit = approvalAuditOf(RUN_ID, AT, resolution);
+        expect("initiator" in audit).toBe(false);
+        expect("executesAs" in audit).toBe(false);
       }
     }));
   });
