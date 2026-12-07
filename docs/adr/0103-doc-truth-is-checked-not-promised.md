@@ -147,14 +147,20 @@ still described the deleted Keycloak token exchange, and spikes 1 to 3 carried a
 bare `PENDING-LIVE-VERIFICATION`. Those docs describe identity in passing and
 carry no status, so a status matrix would be ceremony.
 
-- **Doc classes.** `IDENTITY_DOCS` lists each doc once with its class
-  (`DocClass`): `status-doc` (the issue #42 list; every rule above),
-  `sequence-doc` (the identity-chain sequence doc; a status doc plus the hop
-  tables) and `claims-doc` (banned claims and the pending marker only).
-  `lintIdentityDoc` takes the doc, path and class, and runs the rules its
-  class owes; it is still pure. The claims docs are `README.md`,
-  `packages/host/README.md`, `packages/host/docs/deployment.md`, `CONTEXT.md`
-  and spikes 1 to 3. Spike 4 stays a status doc, which owes the claim rules too.
+- **Doc classes.** Each doc has a class (`DocClass`): `status-doc` (the
+  issue #42 list; every rule above), `sequence-doc` (the identity-chain
+  sequence doc; a status doc plus the hop tables) and `claims-doc` (banned
+  claims and the pending marker only). `RULES_OWED`, a record keyed by
+  `DocClass`, is the one statement of which rules each class owes: the
+  linter, the CLI summary and the tests all read it, and a new class that
+  has no row does not compile. `lintIdentityDoc` takes the doc (path and
+  class) and its text, and runs the rules `RULES_OWED` names; it is still
+  pure. `IDENTITY_DOCS` is built by `identityDocSet` from `SEQUENCE_DOC`, the
+  one sequence doc, and a record of every other doc keyed by path, so a path
+  is listed once and no other doc can take the sequence class: both are
+  compile errors. The claims docs are `README.md`, `packages/host/README.md`,
+  `packages/host/docs/deployment.md`, `CONTEXT.md` and spikes 1 to 3. Spike 4
+  stays a status doc, which owes the claim rules too.
 - **New banned claims.** "Keycloak/realm/standard token exchange", unless its
   sentence is negative or historical (no, never, deleted, removed, history,
   historical, replaced, superseded); and the file names of the deleted
@@ -165,4 +171,7 @@ carry no status, so a status matrix would be ceremony.
   text, or prose only. "unwired" reads prose only: inline code spans are
   blanked first, and the pattern does not match inside an identifier or file
   name, so `createUnwiredMintPath` and `unwired-mint-path.ts` are true code
-  references, not the claim. Every other entry still reads code spans.
+  references, not the claim. A prose entry is built only by `proseBan`, which
+  writes that identifier guard into the pattern, and the tests hold every
+  prose entry to one corpus of code spans, identifiers and file names. Every
+  other entry still reads code spans.

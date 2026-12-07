@@ -32,7 +32,7 @@ Status is split into four separate columns (FR-042): what the code does, what a 
 | Host: per-agent identity, fallback model (`ENTRA_IDENTITY_MODEL=app-registration`) | Yes, with tests | No deployment declares it yet | No | No: PENDING-LIVE-VERIFICATION, see [evidence template §2 to §8](identity-live-verification-evidence.md) |
 | Host: `app` authority, agent-origin and user-origin runs | Yes, with tests | No | No | No: PENDING-LIVE-VERIFICATION, see [evidence template §9](identity-live-verification-evidence.md) |
 | Host: `delegated` authority, custody, re-authorization | Yes, with tests. The code catalog declares every built-in capability `app`; a deployment marks one `delegated` with `CAPABILITY_AUTHORITY` (ADR-0108) | No | No | No: PENDING-LIVE-VERIFICATION, see [evidence template §4 and §10](identity-live-verification-evidence.md) |
-| Realm: R1 to R6 (`entra_oid`/`entra_tid`, no token exchange on agents, exact scope checks, no stored broker tokens, idempotent re-apply, predictable subject) | Not in this repository: cross-repo work in the realm config-as-code package, outside this task graph. Update this column from the realm repo's acceptance results ([§6.2](#62-apply)), never from this repository | No | No | No: PENDING-LIVE-VERIFICATION, see [evidence template §5](identity-live-verification-evidence.md) |
+| Realm: R1 to R6 (`entra_oid`/`entra_tid`, no token exchange on agents, exact scope checks, no stored broker tokens, idempotent re-apply, predictable subject), and alongside them the realm package's full-scope pin and its `teams` mapper (ADR 0062), which checks R-7 and R-8 cover | Not in this repository: cross-repo work in the realm config-as-code package, outside this task graph. Update this column from the realm repo's acceptance results ([§6.2](#62-apply)), never from this repository | No | No | No: PENDING-LIVE-VERIFICATION, see [evidence template §5](identity-live-verification-evidence.md) |
 | Entra: blueprint, agent identities or per-agent app registrations | Not code (this runbook) | n/a | Not provisioned | No: PENDING-LIVE-VERIFICATION, see [evidence template §6](identity-live-verification-evidence.md) |
 | Exchange RBAC for Applications, `Sites.Selected` grants, Dataverse application users | Not code (this runbook) | n/a | Not provisioned | No: PENDING-LIVE-VERIFICATION, see [evidence template §8](identity-live-verification-evidence.md) |
 
@@ -44,7 +44,7 @@ Fill in an owner for each part, by role, and keep the slots current. A part with
 
 | Part | What it covers | Owner (role) | Contact or rota |
 |---|---|---|---|
-| Realm package | The `fugue-platform` realm's R1 to R6 in the realm repository's config-as-code package (keycloakConfigAsCode), its apply ([§6.2](#62-apply)) and the checks R-1 to R-8 ([§6.3](#63-operator-checks)) | ________ | ________ |
+| Realm package | The `fugue-platform` realm's R1 to R6 in the realm repository's config-as-code package (keycloakConfigAsCode), with the package's full-scope pin and its `teams` mapper (ADR 0062) applied alongside them, its apply ([§6.2](#62-apply)) and the checks R-1 to R-8 ([§6.3](#63-operator-checks)), of which R-7 and R-8 check the full-scope pin and the `teams` mapper | ________ | ________ |
 | Entra provisioning | Blueprints, agent identities or per-agent apps, federated credentials, resource grants and delegated onboarding ([§8](#8-provision-under-the-entra-agent-id-model) to [§11](#11-delegated-mode-setup)) | ________ | ________ |
 | Host identity configuration | The identity keys and secrets of [§12](#12-host-configuration-and-boot-checks), the custody keyring included, and their rotation ([§16](#16-rotation)) | ________ | ________ |
 | Evidence | The filled evidence record, and this runbook's [§1](#1-status) and [§3](#3-identity-model-selection-record) | ________ | ________ |
@@ -210,7 +210,7 @@ Entra matches a federated credential's `issuer`, `subject` and `audience` exactl
 
 The order is fixed. The host rejects realm user JWTs without the `entra_oid` and `entra_tid` claims with 401 `unauthorized`, naming the missing claims, so the realm must emit them before the redesigned host serves users.
 
-1. **Realm first** ([§6](#6-realm-fugue-platform-interface-contract-and-operator-checks)). Apply R1 to R6 to `fugue-platform`, run checks R-1 to R-8, purge stored broker tokens, and sign every user out so the next login imports `entra_oid` and `entra_tid`.
+1. **Realm first** ([§6](#6-realm-fugue-platform-interface-contract-and-operator-checks)). Apply R1 to R6 to `fugue-platform`, together with the realm package's full-scope pin and its `teams` mapper (ADR 0062). Run checks R-1 to R-8: R-7 and R-8 check the full-scope pin and the `teams` mapper. Purge stored broker tokens, and sign every user out so the next login imports `entra_oid` and `entra_tid`.
 2. **Agent ID tenant spike** ([§7](#7-the-agent-id-tenant-spike)). Fill in the selection record in [§3](#3-identity-model-selection-record).
 3. **Entra provisioning** under the selected model ([§8](#8-provision-under-the-entra-agent-id-model) or [§9](#9-provision-under-the-fallback-model)), then resource authorization ([§10](#10-resource-authorization-both-models)). If any capability is delegated, also do delegated setup ([§11](#11-delegated-mode-setup)).
 4. **Host** with the new configuration ([§12](#12-host-configuration-and-boot-checks)). Remove `ENTRA_CLIENT_ID` in the same change.
@@ -222,7 +222,7 @@ Rolling back reverses this order ([§17](#17-rollback)): the host goes back befo
 
 ## 6. Realm (`fugue-platform`): interface contract and operator checks
 
-The realm changes (R1 to R6) are delivered by the Keycloak config-as-code package in the realm repository (keycloakConfigAsCode). They are specified in `.claude/specs/2026-11-24-agent-identity-redesign/cross-repo-realm.md` and are outside the Fugue task graph. Fugue codes against the contract below and tests it with fakes. This section records the contract, how to apply it, and the operator checks that prove each realm requirement.
+The realm changes (R1 to R6, and alongside them the full-scope pin and the `teams` mapper of ADR 0062) are delivered by the Keycloak config-as-code package in the realm repository (keycloakConfigAsCode). They are specified in `.claude/specs/2026-11-24-agent-identity-redesign/cross-repo-realm.md` and are outside the Fugue task graph. Fugue codes against the contract below and tests it with fakes. This section records the contract, how to apply it, and the operator checks that prove each realm requirement.
 
 ### 6.1 Interface contract with the host
 
@@ -234,8 +234,8 @@ The realm changes (R1 to R6) are delivered by the Keycloak config-as-code packag
 | Agent clients | `standard.token.exchange.enabled=false`, client_credentials only | FR-031, AS-016 |
 | `entra-exchange` placement | assigned only to agent clients; never a realm default or default-optional scope, never on a frontend client | FR-032, AS-017 |
 | Broker tokens | `azuread` IdP `storeToken=false`, read-token role disabled; other realms untouched | FR-035 |
-| Full scope | `fullScopeAllowed=false` on every agent and frontend client, so a token carries only the roles its client's scopes map | the realm package's full-scope pin; check R-7 |
-| `teams` claim, frontend clients | one multivalued realm-role mapper, claim `teams`, access token only (`id.token.claim=false`), on the frontend clients' client scope; the realm-role namespace holds team roles only | ADR 0062; check R-8 |
+| Full scope | `fullScopeAllowed=false` on every agent and frontend client, so a token carries only the roles its client's scopes map | the realm package's full-scope pin, applied alongside R1 to R6; check R-7 |
+| `teams` claim, frontend clients | one multivalued realm-role mapper, claim `teams`, access token only (`id.token.claim=false`), on the frontend clients' client scope; the realm-role namespace holds team roles only | the realm package's `teams` mapper (ADR 0062), applied alongside R1 to R6; check R-8 |
 | Re-apply | idempotent; a malformed pre-existing client, scope or mapper is reconciled or rejected by name, never skipped | FR-034, AS-018 |
 | Predictable subject (opt-in, P3) | `predictableServiceAccountSubject=true` makes each agent's `sub` equal `service-account-<clientId>` | FR-033, AS-019 |
 
@@ -244,7 +244,7 @@ The realm changes (R1 to R6) are delivered by the Keycloak config-as-code packag
 ### 6.2 Apply
 
 ```sh
-cd <keycloakConfigAsCode checkout>                          # the realm repo, at the commit carrying R1 to R6
+cd <keycloakConfigAsCode checkout>                          # the realm repo, at the commit carrying R1 to R6, the full-scope pin and the teams mapper
 mvn -pl java-configuration test                              # jqwik checks + golden export (realm repo acceptance)
 ./scripts/run-configuration.sh <onr|opr> fugue-platform      # applies ONLY fugue-platform; toolbox and 2ndbrands untouched
 ```
@@ -323,7 +323,7 @@ jwtpay "$(mint fugue-agent-mail "${AGENT_MAIL_SECRET}" msgraph:mail.send)" | jq 
 
 Pass: every agent client and every Fugue frontend client shows `fullScopeAllowed: false`. Negative control: the agent assertion carries no realm or client role claim (realm_access and resource_access both `null`), and a team member's frontend token still carries their team (R-8): with full scope off, the realm-role mapper emits only the roles mapped into the frontend client's scope, so the team roles must be mapped there.
 
-**R-8, `teams` claim shape (ADR 0062, ADR 0063).** The host reads `teams` from the realm user access token as a JSON array of team names. It refuses a token whose `teams` is not an array of strings (401), and reads an absent claim as no team at all.
+**R-8, `teams` claim shape (the realm package's `teams` mapper; ADR 0062, ADR 0063).** The host reads `teams` from the realm user access token as a JSON array of team names. It refuses a token whose `teams` is not an array of strings (401), and reads an absent claim as no team at all.
 
 ```sh
 R="https://<kc-host>/admin/realms/fugue-platform"; H="Authorization: Bearer ${KC_ADMIN_TOKEN}"

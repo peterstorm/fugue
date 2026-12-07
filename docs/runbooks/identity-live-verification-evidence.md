@@ -21,7 +21,7 @@ Operator:                              __________
 Tenant id / primary domain:            __________ / __________
 Host deployment (<deployment>):        __________
 Host commit (git rev-parse HEAD):      __________
-Realm package commit (R1 to R6):       __________   Keycloak version: __________ (expected 26.8.2)
+Realm package commit (R1 to R6, full-scope pin, `teams` mapper):  __________   Keycloak version: __________ (expected 26.8.2)
 Realm issuer (verbatim):               https://__________/realms/fugue-platform
 Agent ID docs revision followed:       __________ (URL + "last updated" date)
 Evidence window (UTC):                 __________ to __________
@@ -95,8 +95,8 @@ Expected host behaviour on failure: (a) `delegation-not-established{unconfigured
 | R-4 idempotent re-apply | AS-018, FR-034 | second apply admin writes: ____ (expect 0); realm-diff compare: identical Y/N | seeded malformed object rejected by name: ____ | |
 | R-5 predictable subject (opt-in) | AS-019, FR-033 | on/off ____; sub ____; after re-create sub ____, unchanged credential still matches Y/N | n/a | |
 | R-6 broker tokens not stored | FR-035 | storeToken ____, addReadTokenRoleOnCreate ____ | n/a | |
-| R-7 no full scope on agent and frontend clients | realm package full-scope pin | per client: `fullScopeAllowed` ____ (expect false) | agent assertion carries no realm_access / resource_access: Y/N; team member's token still carries the team: Y/N | |
-| R-8 `teams` claim shape | ADR 0062, ADR 0063 | mapper scope ____, type ____, multivalued ____, access token ____, ID token ____ (expect false); access token `teams` is an array naming the team: Y/N | ID token carries no `teams`: Y/N; agent token carries no `teams`: Y/N | |
+| R-7 no full scope on agent and frontend clients | the realm package's full-scope pin, applied alongside R1 to R6 | per client: `fullScopeAllowed` ____ (expect false) | agent assertion carries no realm_access / resource_access: Y/N; team member's token still carries the team: Y/N | |
+| R-8 `teams` claim shape | the realm package's `teams` mapper (ADR 0062, ADR 0063), applied alongside R1 to R6 | mapper scope ____, type ____, multivalued ____, access token ____, ID token ____ (expect false); access token `teams` is an array naming the team: Y/N | ID token carries no `teams`: Y/N; agent token carries no `teams`: Y/N | |
 | Broker-token purge | FR-035 | stored tokens before ____, after ____ (expect 0); method SQL / API; logout-all at (UTC) ____ | toolbox realm untouched: Y/N | |
 
 Realm repo acceptance (`mvn -pl java-configuration test`, and the external integration test against Keycloak 26.8.2): ____ tests, ____ failures. Observed answer for an unassigned scope: invalid_scope / omitted.
@@ -273,7 +273,7 @@ Date (UTC):                __________
 Tenant / deployment:       __________ / __________
 Selected model:            agent-id / app-registration         (runbook §3 updated: Y/N)
 Spike S1 to S7:            ____    D8 a ____ b ____ c ____ d (interval) ____
-Realm R-1 to R-8:          ____    broker tokens after purge: ____
+Realm R-1 to R-8:          ____    (R-7, R-8: the full-scope pin and the `teams` mapper)    broker tokens after purge: ____
 Zero secrets / certificates on every identity:   CONFIRMED / FAILED
 Exchange scoping by RBAC for Applications only:  CONFIRMED / FAILED
 Resource controls (positive AND negative):       ____

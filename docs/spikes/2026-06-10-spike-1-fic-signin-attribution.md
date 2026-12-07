@@ -1,6 +1,6 @@
 # Spike 1 — FIC sign-in attribution — SUPERSEDED
 
-> **Status: SUPERSEDED (2026-12-02).**
+> **Status: SUPERSEDED by the agent identity redesign (2026-12-02); pointers to later functional tests added 2026-12-07.**
 >
 > Written against the single `fugue-agents` app
 > ([ADR 0055](../adr/0055-one-entra-app-per-trust-boundary.md), superseded by

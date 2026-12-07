@@ -9,7 +9,10 @@ import { resolve } from "node:path";
 import {
   BANNED,
   IDENTITY_DOCS,
+  RULES_OWED,
+  SEQUENCE_DOC,
   describeProblem,
+  identityDocSet,
   lintIdentityDoc,
   lintIdentityDocSet,
   readRepoDoc,
@@ -19,7 +22,6 @@ import {
 } from "../check-identity-docs.ts";
 
 const AUTH_DOC = "packages/host/docs/auth.md";
-const SEQUENCE_DOC = "packages/host/docs/identity-chain-sequence.md";
 const README_DOC = "README.md";
 const AUTH: IdentityDoc = { kind: "status-doc", path: AUTH_DOC };
 const SEQUENCE: IdentityDoc = { kind: "sequence-doc", path: SEQUENCE_DOC };
@@ -535,6 +537,45 @@ describe("SC-009: 'unwired' is prose, never code", () => {
   });
 });
 
+describe("SC-009: every prose-only ban skips code and identifiers", () => {
+  // Each prose entry is built by proseBan, which carries the identifier guard.
+  // This corpus holds every prose entry to it: the word inside a code span, an
+  // identifier or a file name is never the claim; the word as prose is.
+  const PROSE_BANS = BANNED.flatMap((entry) => (entry.reads === "prose" ? [entry] : []));
+  const capitalized = (word: string): string => `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
+  const codeCorpus = (word: string): readonly string[] => [
+    `\`${word}\``,
+    `\`the ${word} path\``,
+    `create${capitalized(word)}MintPath`,
+    `${word}Path`,
+    `pre${word}`,
+    `${word}_flag`,
+    `non-${word}`,
+    `${word}-mint-path.ts`,
+    `adapters/${word}.ts`,
+    `${word}.json`,
+  ];
+
+  it("has a prose entry to hold to it", () => {
+    expect(PROSE_BANS.length).toBeGreaterThan(0);
+  });
+
+  for (const { word, reason } of PROSE_BANS) {
+    for (const code of codeCorpus(word)) {
+      it(`does not let "${word}" match inside ${code}`, () => {
+        const problems = lintIdentityDoc(AUTH, compliantDoc(`The adapter is ${code} here.`));
+        expect(problems.filter((p) => p.kind === "banned-phrase" && p.reason === reason)).toEqual([]);
+      });
+    }
+
+    for (const prose of [`The leg is ${word}.`, `${capitalized(word)}, until configured.`, `It stays ${word}: see the matrix.`]) {
+      it(`flags "${word}" as prose: "${prose}"`, () => {
+        expect(lintIdentityDoc(AUTH, compliantDoc(prose))).toMatchObject([{ kind: "banned-phrase", reason }]);
+      });
+    }
+  }
+});
+
 describe("the claims-doc class: banned claims and the PENDING rule only", () => {
   // A doc that describes identity in passing (a README, the deployment guide,
   // CONTEXT.md, a superseded spike) owes no status matrix and no AS-031 path
@@ -704,15 +745,16 @@ describe("AS-032: per-hop token table", () => {
   });
 });
 
-const STATUS_BEARING_PATHS = IDENTITY_DOCS.filter((doc) => doc.kind !== "claims-doc").map((doc) => doc.path);
+const STATUS_BEARING_PATHS = IDENTITY_DOCS.filter(({ kind }) => RULES_OWED[kind].statusMatrix).map((doc) => doc.path);
 
 describe("lintIdentityDocSet", () => {
   it("lints exactly the identity doc set, each doc in its class, in this order", () => {
     expect(IDENTITY_DOCS.map(({ path, kind }) => `${kind} ${path}`)).toEqual([
-      // The issue #42 list: status docs, held to all of FR-042.
+      // The one sequence doc, then the rest of the issue #42 list: status
+      // docs, held to all of FR-042.
+      "sequence-doc packages/host/docs/identity-chain-sequence.md",
       "status-doc packages/host/docs/auth.md",
       "status-doc packages/host/docs/data-handling.md",
-      "sequence-doc packages/host/docs/identity-chain-sequence.md",
       "status-doc docs/team-security-and-capabilities.md",
       "status-doc docs/runbooks/entra-fugue-agents-provisioning.md",
       "status-doc docs/spikes/2026-06-10-spike-4-identity-chaining-e2e.md",
@@ -727,9 +769,32 @@ describe("lintIdentityDocSet", () => {
     ]);
   });
 
-  it("lists each doc once, so no doc is held to two classes", () => {
-    const paths = IDENTITY_DOCS.map((doc) => doc.path);
-    expect(new Set(paths).size).toBe(paths.length);
+  // Compile-time pins: the typecheck of this file is the assertion. The doc
+  // set is a record keyed by path, so a path cannot be listed twice; the
+  // sequence doc is SEQUENCE_DOC alone, so no listed doc can claim its class or
+  // its path.
+  it("builds the doc set from the one sequence doc and a record of the rest", () => {
+    const docs = identityDocSet({
+      "a.md": "claims-doc",
+      // @ts-expect-error a path is listed once
+      "a.md": "status-doc",
+    });
+    expect(docs).toEqual([
+      { kind: "sequence-doc", path: SEQUENCE_DOC },
+      { kind: "status-doc", path: "a.md" },
+    ]);
+
+    // @ts-expect-error the sequence doc's path cannot be listed again
+    identityDocSet({ [SEQUENCE_DOC]: "status-doc" });
+    // @ts-expect-error no listed doc can be tagged sequence-doc
+    identityDocSet({ "b.md": "sequence-doc" });
+    // @ts-expect-error a doc tagged sequence-doc is the sequence doc
+    const misplaced: IdentityDoc = { kind: "sequence-doc", path: AUTH_DOC };
+    expect(misplaced.kind).toBe("sequence-doc");
+  });
+
+  it("holds exactly one doc to the hop tables: the sequence doc", () => {
+    expect(IDENTITY_DOCS.filter(({ kind }) => RULES_OWED[kind].hopTables).map((doc) => doc.path)).toEqual([SEQUENCE_DOC]);
   });
 
   it("reports a listed doc that cannot be read, and lints the rest", () => {
