@@ -9,9 +9,10 @@
  *      first costs no Entra round trip a user could see. A `fresh` request
  *      (re-authorization) always redeems the refresh token, never the held
  *      access token.
- *   2. No such account yet: ssoSilent, a hidden-iframe authorize request with
- *      `prompt=none` that rides the Entra session the Keycloak-brokered
- *      sign-in left. A browser that blocks third-party cookies blocks it.
+ *   2. No such account, or its silent attempt needed the user: ssoSilent,
+ *      a hidden-iframe authorize request with `prompt=none` that rides the
+ *      Entra session the Keycloak-brokered sign-in left. A browser that
+ *      blocks third-party cookies blocks it.
  *   3. The fallback the app chose: `redirect` (a full-page round trip to
  *      Entra; with a session it returns at once, without one the user signs
  *      in), `popup` (the same in a window; call it from a click), or `none`

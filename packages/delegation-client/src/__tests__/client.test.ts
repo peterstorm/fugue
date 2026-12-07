@@ -14,14 +14,18 @@
  *     the host's own origin; a run not open is never presented a token
  *   - every request omits credentials and refuses redirects, and no fault
  *     carries a token
+ *   - the manifest and run-status reads carry the realm token
  *   - a realm token source that fails answers realm-token-unavailable, and
  *     nothing is sent
- *   - an empty or dot-segment DAG or run id answers id-invalid before any
- *     token is asked or request sent (`/dags/../manifest` would resolve elsewhere)
+ *   - an empty, dot-segment or lone-surrogate DAG or run id answers id-invalid
+ *     before any token is asked or request sent (`/dags/../manifest` would
+ *     resolve elsewhere)
  *   - entraUserToken refuses a blank token
- *   - re-authorization: a token fault posts nothing; a 202 without the
- *     reauthorized run, a 200 run start that is not the host's answer, and a run status the
- *     host refuses are each named
+ *   - starting a run: a 200 that is not the host's answer, and a 202 without a
+ *     queued run id, are unreadable
+ *   - re-authorizing: a token fault posts nothing; a run status the host
+ *     refuses is reported as it answered; a 202 without the reauthorized run is
+ *     unreadable
  */
 
 import { describe, expect, test } from "bun:test";
@@ -87,6 +91,7 @@ describe("startRun", () => {
     expect(headersOf(sent[1])).toMatchObject({ Authorization: `Bearer ${REALM_TOKEN}`, [HEADER]: `Bearer ${USER_TOKEN}`, "Content-Type": "application/json" });
     expect(sent[1]?.init.body).toBe(JSON.stringify({ siteId: "s" }));
     expect(headersOf(sent[0])[HEADER]).toBeUndefined();
+    expect(headersOf(sent[0])["Authorization"]).toBe(`Bearer ${REALM_TOKEN}`);
   });
 
   test("a HITL run answers queued with its run id", async () => {
@@ -176,7 +181,7 @@ describe("startRun", () => {
   });
 
   test("an empty or dot-segment id answers id-invalid, and nothing is asked or sent", async () => {
-    for (const id of ["", ".", ".."]) {
+    for (const id of ["", ".", "..", "\uD800"]) {
       const { client, sent, asked } = clientOver({});
       expect<unknown>(await client.startRun(id, {})).toEqual({ ok: false, error: { kind: "id-invalid", which: "dag" } });
       expect<unknown>(await client.reauthorize(id)).toEqual({ ok: false, error: { kind: "id-invalid", which: "run" } });
@@ -208,6 +213,7 @@ describe("reauthorize", () => {
     // Fresh: a token held from before the refusal would only be refused again.
     expect<unknown>(asked.map((a) => [a.presentation.scope, a.freshness])).toEqual([[`api://${AUDIENCE}/access_agent`, "fresh"]]);
     expect(sent[1]?.url).toBe("https://app.example/runs/run-7/delegation");
+    expect(headersOf(sent[0])["Authorization"]).toBe(`Bearer ${REALM_TOKEN}`);
     expect(headersOf(sent[1])).toMatchObject({ Authorization: `Bearer ${REALM_TOKEN}`, [HEADER]: `Bearer ${USER_TOKEN}` });
   });
 

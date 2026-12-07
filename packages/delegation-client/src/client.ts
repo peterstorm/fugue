@@ -13,6 +13,7 @@
 
 import { z } from "zod";
 import type { EntraUserToken } from "./entra.js";
+import { segmentOf, type PathSegment } from "./path-segment.js";
 import { realmIdentityOf, type RealmTokenFault } from "./realm-identity.js";
 import {
   DELEGATED_AUTHORIZATION_HEADER,
@@ -46,7 +47,7 @@ export type DelegationClientFault =
   | RealmTokenFault
   /** The realm token source failed (a session that can no longer be refreshed): sign the user in again. Carries no message, which could quote the token. */
   | { readonly kind: "realm-token-unavailable" }
-  /** The DAG or run id is empty or a dot segment, which no path segment can carry: nothing was sent. */
+  /** The DAG or run id is empty, a dot segment, or a lone surrogate: no path segment can carry it, and nothing was sent. */
   | { readonly kind: "id-invalid"; readonly which: "dag" | "run" }
   /** The manifest says the host refuses every run of this DAG: no token was asked for. */
   | { readonly kind: "refused-before-run"; readonly refusal: ManifestRefusal }
@@ -101,9 +102,6 @@ const refusalOf = (operation: string, answer: Answer): DelegationClientFault => 
 const unreadableAt = (operation: string, fault: Unreadable): DelegationClientFault => ({ kind: "answer-unreadable", operation, why: fault.why });
 
 const bearer = (realmToken: string) => ({ Authorization: `Bearer ${realmToken}` });
-
-/** `id` as one path segment, or undefined when none can carry it: empty, or `.`/`..`, which a URL resolves away (encoding keeps every other id in its segment). Pure. */
-const segmentOf = (id: string): string | undefined => (id === "" || id === "." || id === ".." ? undefined : encodeURIComponent(id));
 
 /** The host a client talks to: its one call, an authenticated read of what it publishes, and its one way of presenting a user token. */
 type Session = {
@@ -174,7 +172,7 @@ const startedOf = (answer: Answer): Result<RunStarted, DelegationClientFault> =>
 };
 
 /** A DAG's delegation, read from its manifest. */
-const delegationFor = (session: Session, realmToken: string, dag: string): Promise<Result<RunDelegation, DelegationClientFault>> =>
+const delegationFor = (session: Session, realmToken: string, dag: PathSegment): Promise<Result<RunDelegation, DelegationClientFault>> =>
   session.read(READ_MANIFEST, `/dags/${dag}/manifest`, realmToken, (body) => {
     const delegation = runDelegationOf(body);
     if (delegation.ok) return delegation;
@@ -182,7 +180,7 @@ const delegationFor = (session: Session, realmToken: string, dag: string): Promi
   });
 
 /** Where a run stands on re-authorization, from its status. */
-const reauthorizationFor = (session: Session, realmToken: string, run: string): Promise<Result<Reauthorization, DelegationClientFault>> =>
+const reauthorizationFor = (session: Session, realmToken: string, run: PathSegment): Promise<Result<Reauthorization, DelegationClientFault>> =>
   session.read(READ_RUN, `/runs/${run}`, realmToken, (body) => {
     const parked = reauthorizationOf(body);
     return parked.ok ? parked : err(unreadableAt(READ_RUN, parked.error));

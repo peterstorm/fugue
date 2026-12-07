@@ -153,7 +153,9 @@ case "$IDP_STATUS" in
   *) echo "reading the realm's identity provider $IDP answered HTTP $IDP_STATUS (an expired admin token, or Keycloak down)" >&2; exit 1 ;;
 esac
 # The mappers, replaced whole: Entra's oid and tid on every login, the team once.
-for m in $(kc GET "/identity-provider/instances/$IDP/mappers" | jq -r '.[].id'); do kc DELETE "/identity-provider/instances/$IDP/mappers/$m" >/dev/null; done
+# Read into a variable first: a failed read in a for-list would not stop the script, and the old mappers would stay.
+MAPPERS=$(kc GET "/identity-provider/instances/$IDP/mappers" | jq -r '.[].id')
+for m in $MAPPERS; do kc DELETE "/identity-provider/instances/$IDP/mappers/$m" >/dev/null; done
 claim() { jq -nc --arg i "$IDP" --arg c "$1" --arg a "$2" '{name:$a, identityProviderAlias:$i, identityProviderMapper:"oidc-user-attribute-idp-mapper", config:{claim:$c, "user.attribute":$a, syncMode:"FORCE"}}'; }
 kc POST "/identity-provider/instances/$IDP/mappers" -d "$(claim oid entra_oid)" >/dev/null
 kc POST "/identity-provider/instances/$IDP/mappers" -d "$(claim tid entra_tid)" >/dev/null

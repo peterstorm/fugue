@@ -4,14 +4,14 @@ A browser app that starts delegated Fugue runs and re-authorizes parked ones, bu
 
 | File | What it is |
 |---|---|
-| `src/app.ts` | The page, in this order:<br>1. keycloak-js sign-in, with the Entra identity provider hint.<br>2. MSAL `initialize` and `handleRedirectPromise`.<br>3. The delegation client with `msalUserTokens`.<br>An action the redirect fallback interrupted resumes with no click. `#token-path` shows each MSAL step and how it ended (`cache:ok`, `sso-iframe:login_required`, …). |
+| `src/app.ts`, `src/load.ts` | The page, in this order (`loadPage`, tested):<br>1. keycloak-js sign-in, with the Entra identity provider hint.<br>2. The pending action taken from storage, once.<br>3. MSAL `initialize` and `handleRedirectPromise`, and the delegation client with `msalUserTokens`.<br>4. An action the redirect fallback interrupted resumes with no click. `#token-path` shows each MSAL step and how it ended (`cache:ok`, `sso-iframe:login_required`, …). |
 | `src/actions.ts`, `src/pending.ts` | Running an action and the page states it passes through (`PageView`: only `done` carries an answer, only `failed` a fault). The action is saved in `sessionStorage` while the client runs and cleared when it answers (except `redirecting`) or throws. So it survives only the redirect fallback, or a page that unloads mid-call, and the next load reads it once: the fallback's return finishes it with no click, and a failed load never replays it. |
-| `src/token-path.ts`, `src/traced.ts` | The token path: each MSAL step and how it ended, recorded by wrapping MSAL (`traced`), which hands every answer and throw back unchanged. |
+| `src/token-path.ts`, `src/traced.ts` | The token path: each MSAL step and how it ended, recorded by wrapping MSAL (`traced`), which hands every answer and throw back unchanged, even when recording fails. |
 | `src/message.ts` | A thrown value's message, written once. |
 | `src/redirect.ts`, `redirect.html` | MSAL's redirect URI: the redirect bridge, which hands the answer back to the app and boots nothing. |
 | `src/config.ts` | The app's configuration, parsed from the environment and served as `/config.json`. Nothing in it is secret: the browser is a public client. |
 | `src/proxy.ts`, `server.ts` | `Bun.serve` (`server.ts`): the pages (bundled on start), and a same-origin proxy for `/dags/*` and `/runs/*` (`forwardToHost`), since the host sends no CORS headers. The proxy forwards only the auth, content-type and accept headers, passes a host redirect back without following it, answers 400 `request-unreadable` when the browser's body cannot be read, and 502 `host-unreachable` when the host does not answer. |
-| `verify-frontend.ts`, `src/verdict.ts`, `src/observer.ts`, `totp.ts` | The live check, below. `verdict.ts` is its pass criteria and `publishedOf` (a parked run's block as presence, never its values), pure and property-tested; `observer.ts` collects what the browser did, tagged by phase. |
+| `verify-frontend.ts`, `src/verdict.ts`, `src/observer.ts`, `totp.ts` | The live check, below. `verdict.ts` is its pass criteria, pure and property-tested; a parked run must read as open by the client's own `reauthorizationOf` (`parkedOf` keeps what it read, never a value). `observer.ts` collects what the browser did, tagged by phase. |
 
 ## Run it
 
@@ -45,7 +45,7 @@ With `REAUTHORIZE=1`:
 1. The employee starts `e2e-sites-review`, which parks at its review gate.
 2. The employee's Entra sessions are revoked.
 3. The kit's realm user approves over HTTP.
-4. The run parks awaiting re-authorization, and the check confirms the block names everything a client needs.
+4. The run parks awaiting re-authorization, and the check confirms the client's own parser reads its block as open.
 5. The employee clicks Re-authorize and signs in again, which is right after a revocation.
 6. The run completes.
 

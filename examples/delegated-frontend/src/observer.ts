@@ -1,8 +1,8 @@
 /**
  * The live check's observations as it collects them (verify-frontend.ts): the
  * phase the check is in, and what the page's event handlers saw, each tagged
- * with that phase. The one piece of state the check keeps; `snapshot` hands
- * verdictOf an immutable copy.
+ * with that phase. The check's observation state; `snapshot` hands verdictOf
+ * an immutable copy.
  */
 
 import type { Observations, Phase } from "./verdict.js";

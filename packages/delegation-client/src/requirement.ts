@@ -20,6 +20,7 @@ import {
   type EntraScope,
   type EntraTenantId,
 } from "./entra.js";
+import { parseSegment } from "./path-segment.js";
 import { err, ok, type Result } from "./result.js";
 
 /** The header a delegated user token travels in, beside the realm token in `Authorization`. */
@@ -122,7 +123,7 @@ export const runDelegationOf = (manifest: unknown): Result<RunDelegation, Manife
 
 // ── A parked run's re-authorization block ────────────────────────────────────
 
-/** Where a re-authorization is posted: the host's own `/runs/<id>/delegation` path, never another origin. */
+/** Where a re-authorization is posted: the host's own `/runs/<id>/delegation` path, `<id>` one path segment (path-segment.ts), never another origin or path. */
 export type ReauthorizationEndpoint = `/runs/${string}/delegation`;
 
 /** Where a run stands on re-authorization, from its status (`GET /runs/:id`). */
@@ -144,13 +145,11 @@ export type Reauthorization =
       readonly reason: string;
     };
 
-/** `.` or `..`, plain or percent-encoded: a segment a URL resolves away, taking the path elsewhere. */
-const isDotSegment = (segment: string): boolean => segment.replace(/%2e/gi, ".") === "." || segment.replace(/%2e/gi, ".") === "..";
+const ENDPOINT = /^\/runs\/([^/]+)\/delegation$/;
 
 const EndpointWire = z
   .string()
-  .regex(/^\/runs\/[^/?#]+\/delegation$/, "not the host's own /runs/<id>/delegation path")
-  .refine((path) => !isDotSegment(path.split("/")[2] ?? ""), "a run id that is a dot segment, which resolves elsewhere")
+  .refine((path) => parseSegment(ENDPOINT.exec(path)?.[1] ?? "") !== undefined, "not the host's own /runs/<id>/delegation path with one plain id segment")
   .transform((path) => path as ReauthorizationEndpoint);
 
 const EpochMsWire = z

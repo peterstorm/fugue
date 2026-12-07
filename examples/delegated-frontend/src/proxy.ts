@@ -5,8 +5,8 @@
  * Only /dags/... and /runs/... are forwarded (the manifest, run start, run
  * status, approval and re-authorization). Only the headers the host reads
  * travel; the browser's cookies for this origin never reach the host. A host
- * redirect is passed back as it came, never followed, and only the answer's
- * content type travels back. `upstreamOf` and `forwardedHeaders` are the pure
+ * redirect is never followed: its status and body come back, but not its
+ * Location or any other header except the content type. `upstreamOf` and `forwardedHeaders` are the pure
  * decisions; `forwardToHost` is the forward, over an injected fetch.
  */
 

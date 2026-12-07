@@ -3,14 +3,15 @@
  * start or re-authorize delegated runs with @fuguejs/delegation-client,
  * MSAL supplying the user's Entra token per agent.
  *
- * Order on every load:
+ * Order on every load (src/load.ts, tested there):
  *   1. keycloak-js first: it reads and clears its own callback fragment. Not
  *      signed in, it sends the page to Keycloak with the Entra identity
  *      provider hint, so the employee signs in once, at Entra.
- *   2. MSAL second: initialize, then handleRedirectPromise, so a token the
- *      redirect fallback brought back is cached before any run asks.
- *   3. A run the redirect fallback interrupted is finished with no click
- *      (src/actions.ts: taken from storage once, so it is never replayed).
+ *   2. The pending action is taken from storage, once, before anything else
+ *      can fail, so it is never replayed.
+ *   3. MSAL: initialize, then handleRedirectPromise, so a token the redirect
+ *      fallback brought back is cached before any run asks.
+ *   4. A run the redirect fallback interrupted is finished with no click.
  *
  * MSAL's redirect URI is /redirect.html, a page that only hands the answer
  * back (the redirect bridge), so a silent iframe never boots this app.
@@ -27,6 +28,7 @@ import { msalUserTokens } from "@fuguejs/delegation-client/msal";
 import Keycloak from "keycloak-js";
 import { performAction, takePending, type PageView } from "./actions.js";
 import { parseFrontendConfig, type FrontendConfig } from "./config.js";
+import { loadPage } from "./load.js";
 import { messageOf } from "./message.js";
 import type { PendingAction } from "./pending.js";
 import { TOKEN_PATH_KEY } from "./token-path.js";
@@ -80,15 +82,9 @@ const tokenPathStore = {
   },
 };
 
-const main = async (): Promise<void> => {
-  show({ state: "loading" });
-  const config = parseFrontendConfig(await (await fetch("/config.json")).json());
-  if (!config.ok) return show({ state: "failed", error: config.error });
-  const keycloak = await signIn(config.value);
-  if (keycloak === undefined) return;
-  // Taken before anything else can fail: a load that fails from here on does not replay the action on the next.
-  const pending = takePending(sessionStorage);
-  const msal = await msalFor(config.value);
+/** The signed-in page: MSAL, the client, and the controls; how it performs an action. */
+const startPage = async (config: FrontendConfig, keycloak: Keycloak): Promise<(action: PendingAction) => Promise<void>> => {
+  const msal = await msalFor(config);
 
   const realmToken = async (): Promise<string> => {
     await keycloak.updateToken(30);
@@ -98,14 +94,14 @@ const main = async (): Promise<void> => {
   const client: FugueDelegationClient = createFugueDelegationClient({
     host: new URL(window.location.origin),
     realmToken,
-    userTokens: msalUserTokens(traced(msal, tokenPathStore), { fallback: config.value.fallback }),
+    userTokens: msalUserTokens(traced(msal, tokenPathStore), { fallback: config.fallback }),
   });
 
   const identity = realmIdentityOf(await realmToken());
   element("who").textContent = identity.ok ? `Entra ${identity.value.oid} in ${identity.value.tid}` : `realm token names no Entra identity (${identity.error.why})`;
   element("token-path").textContent = sessionStorage.getItem(TOKEN_PATH_KEY) ?? "";
-  element<HTMLInputElement>("dag").value = config.value.dagId;
-  element<HTMLTextAreaElement>("input").value = config.value.input;
+  element<HTMLInputElement>("dag").value = config.dagId;
+  element<HTMLTextAreaElement>("input").value = config.input;
   const perform = (action: PendingAction): Promise<void> => performAction({ client, storage: sessionStorage, show }, action);
   const run = (action: PendingAction): void => {
     perform(action).catch(pageError);
@@ -120,9 +116,19 @@ const main = async (): Promise<void> => {
     sessionStorage.clear();
     keycloak.logout({ redirectUri: window.location.origin }).catch(pageError);
   });
+  return perform;
+};
 
-  if (pending !== undefined) return perform(pending);
-  show({ state: "ready" });
+const main = async (): Promise<void> => {
+  show({ state: "loading" });
+  const config = parseFrontendConfig(await (await fetch("/config.json")).json());
+  if (!config.ok) return show({ state: "failed", error: config.error });
+  return loadPage({
+    signIn: () => signIn(config.value),
+    takePending: () => takePending(sessionStorage),
+    start: (keycloak) => startPage(config.value, keycloak),
+    ready: () => show({ state: "ready" }),
+  });
 };
 
 main().catch(pageError);

@@ -104,3 +104,28 @@ Support paths (outside the r2b scope): `examples/delegated-frontend/src/{message
 - `bun run test` (all workspaces)
 - delegation-client: `bun test` (50); delegated-frontend: `bun test` (33); host: `bun test custody-release custody-reestablishment reauthorize-run delegation-client-wire delegated-audience` (138)
 - Live re-check after the app refactor: `verify-frontend.ts` with cookies allowed, blocked, and `REAUTHORIZE=1`
+
+# Review round 3
+
+- Review run (immutable): `rf-pr87-r3`, over the 23 files round 2 changed. It ran as one run, and its silent-failure-hunter was issued twice by the engine.
+- Policy publication: `rf-pr87-policy3` (`standalone-disposition-published`). All 17 advisories were accepted.
+- Surviving criticals: none. The remediation starts with `defectFamily: {"kind":"not-required"}`.
+
+| Finding | Fix |
+|---|---|
+| code-reviewer-1, type-design-analyzer-1, architecture-tech-lead-2, code-simplifier-1 | A new `src/path-segment.ts` owns the segment rule. `parseSegment` accepts only RFC 3986 path characters and percent escapes, and never a dot segment, plain or percent-encoded. `segmentOf` encodes an id and parses it, so a lone surrogate is refused too. The client builds its paths with `segmentOf`. `EndpointWire` requires the id to be one parsed segment, which refuses the backslash escape (`/runs/..\admin/delegation`). Property tests: any id round-trips as one segment a URL keeps as written; anything accepted is kept as written; an endpoint read as open resolves to itself on the host's origin. |
+| silent-failure-hunter-1 | `traced` records best-effort. A store that throws is reported with `console.warn`, and it never changes MSAL's answer or throw. Tested with a throwing store. |
+| silent-failure-hunter-2 | `provision-frontend.sh` reads the mapper list into a variable, so a failed GET stops the script. Checked by hand. |
+| pr-test-analyzer-1 | The manifest GET and the run-status GET are asserted to carry the realm bearer. |
+| pr-test-analyzer-2 | `src/load.ts` `loadPage` runs the load sequence over injected steps. Tested: not signed in, nothing else runs; the pending action is taken before the start, which may fail; it is performed once, otherwise the page is ready. |
+| type-design-analyzer-2 | `settle` returns the state it was given as a literal type. `RunSeen.state` is `done \| failed`. `ReauthorizationSeen` is a union where only `done` carries `finalStatus`. |
+| architecture-tech-lead-1 | The live check reads the parked run with the package's own `reauthorizationOf`, through `parkedOf`. `publishedOf` and `Presence` are deleted, so there is one parser of the block. |
+| comment-analyzer-1…5 | Proxy header (the redirect's status and body come back, not its Location); MSAL step 2 (also after a cached attempt needed the user); the client test header split by operation; the observer header; the README's `delegatedHeader` kinds. |
+| code-simplifier-2 | `driveReauthorization`. |
+| code-simplifier-3 | `byPhase` builds both per-phase summaries from one phase list. |
+
+ADR-0110 states the one-segment endpoint rule.
+
+Support paths (outside the r3 scope): `packages/delegation-client/src/path-segment.ts`, `packages/delegation-client/src/__tests__/path-segment.property.test.ts`, `examples/delegated-frontend/src/load.ts`, `examples/delegated-frontend/src/__tests__/load.test.ts`, the ADR-0110 file, and this plan.
+
+Validation: typecheck, lint (no violations), check:docs, check:identity-docs, and `bun run test` (delegation-client 57, delegated-frontend 43) all pass. Live re-check after the app change: cookies allowed, cookies blocked, and `REAUTHORIZE=1`.

@@ -10,7 +10,8 @@
  *   - takePending reads the action once: a second read finds nothing
  *   - the token path appends each step in order, an error as its code
  *   - traced MSAL records each step under its name and how it ended, and
- *     hands back every answer and every throw unchanged
+ *     hands back every answer and every throw unchanged, even when the store
+ *     it records into fails
  */
 
 import { describe, expect, test } from "bun:test";
@@ -171,6 +172,17 @@ describe("traced", () => {
       const answer = await call(traced(fakeMsal("resolves"), store), name);
       if (name !== "acquireTokenRedirect") expect(answer).toBe(RESULT);
       expect(kept).toEqual({ path: `sso-iframe:login_required ${STEP_OF[name]}:ok`, writes: 1 });
+    }
+  });
+
+  test("a store that fails never changes the answer or the throw", async () => {
+    const broken = { read: () => null, write: () => {
+      throw new Error("storage full");
+    } };
+    const thrown = Object.assign(new Error("needs user"), { errorCode: "interaction_required" });
+    for (const name of NAMES) {
+      if (name !== "acquireTokenRedirect") expect(await call(traced(fakeMsal("resolves"), broken), name)).toBe(RESULT);
+      await expect(call(traced(fakeMsal("rejects", thrown), broken), name)).rejects.toBe(thrown);
     }
   });
 

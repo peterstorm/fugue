@@ -11,12 +11,12 @@
  *   - top-level round trips to Entra: none for either agent with third-party
  *     cookies allowed; with them blocked, at most one for the first agent (the
  *     redirect fallback, answered with no page) and none for the second
- *   - re-authorizing (when the check asked for it): the parked run named its
- *     audience, tenant, scope, header and endpoint, the browser re-authorized
- *     it, and it completed
+ *   - re-authorizing (when the check asked for it): the parked run read as
+ *     open by the client's own parser (it names audience, tenant, scope, header
+ *     and endpoint), the browser re-authorized it, and it completed
  */
 
-import { z } from "zod";
+import type { Reauthorization, Result, Unreadable } from "@fuguejs/delegation-client";
 
 /** What the check is doing, in order: signing in, running each agent's DAG, then the re-authorization steps. */
 export const PHASES = ["sign-in", "e2e-sites", "e2e-mail", "start-review", "revoke-and-approve", "reauthorize"] as const;
@@ -34,58 +34,27 @@ export const ENTRA_HOST = "login.microsoftonline.com";
 export type ThirdPartyCookies = "allowed" | "blocked";
 
 /** How one of the page's actions ended: the page state it settled in, the token path, and the answer it showed. */
-export type RunSeen = { readonly state: string; readonly tokenPath: string; readonly result: unknown };
+export type RunSeen = { readonly state: "done" | "failed"; readonly tokenPath: string; readonly result: unknown };
 
 /**
- * One field of a parked run's re-authorization block, as presence: no GUID,
- * scope or path is ever printed. A gap the host names in the audience's place
- * is shown as its kind.
+ * How the client's own parser (`reauthorizationOf`) read the parked run:
+ * open, which means it names everything a presentation needs, with the reason
+ * the run parked; or what it read instead. No GUID, scope or path is kept.
  */
-export type Presence = "named" | "absent" | "unreadable" | { readonly gap: string };
+export type Parked = { readonly kind: "open"; readonly reason: string } | { readonly kind: "not-open"; readonly read: string };
 
-/** What a parked run's re-authorization block published. */
-export type Published = {
-  readonly window: "open" | "closed" | "unreadable";
-  readonly audience: Presence;
-  readonly tenant: Presence;
-  readonly scope: Presence;
-  readonly header: Presence;
-  readonly endpoint: Presence;
+export const parkedOf = (read: Result<Reauthorization, Unreadable>): Parked => {
+  if (!read.ok) return { kind: "not-open", read: `unreadable: ${read.error.why}` };
+  const parked = read.value;
+  if (parked.kind === "open") return { kind: "open", reason: parked.reason };
+  return { kind: "not-open", read: parked.kind === "refused" ? `refused: ${parked.refusal.kind}` : parked.kind };
 };
 
-const Gap = z.object({ kind: z.string() });
-
-const presenceOf = (block: Readonly<Record<string, unknown>>, field: string): Presence => {
-  if (!(field in block)) return "absent";
-  const value = block[field];
-  if (typeof value === "string") return "named";
-  const gap = Gap.safeParse(value);
-  return gap.success ? { gap: gap.data.kind } : "unreadable";
-};
-
-/** A run status's re-authorization block (anything, as the host served it) as what it published. */
-export const publishedOf = (block: unknown): Published => {
-  const read = z.record(z.string(), z.unknown()).safeParse(block);
-  const fields = read.success ? read.data : {};
-  const window = fields["window"];
-  return {
-    window: window === "open" || window === "closed" ? window : "unreadable",
-    audience: presenceOf(fields, "audience"),
-    tenant: presenceOf(fields, "tenant"),
-    scope: presenceOf(fields, "scope"),
-    header: presenceOf(fields, "header"),
-    endpoint: presenceOf(fields, "endpoint"),
-  };
-};
-
-/** How re-authorizing a parked run went: the page's action, what the parked run published, and how the run ended. */
-export type ReauthorizationSeen = RunSeen & {
-  /** Why the run parked, as the host said (`refused`, …). */
-  readonly reason: string | undefined;
-  readonly published: Published;
-  /** The run's status once the page re-authorized it; undefined when the page did not. */
-  readonly finalStatus: string | undefined;
-};
+/** How re-authorizing a parked run went: how it read while parked, and the page's action, which only when done carries the run's final status. */
+export type ReauthorizationSeen = { readonly parked: Parked; readonly tokenPath: string; readonly result: unknown } & (
+  | { readonly state: "failed" }
+  | { readonly state: "done"; readonly finalStatus: string }
+);
 
 /** What the browser did off the app's origin, by phase (hosts and step names only), and how the runs ended. */
 export type Observations = {
@@ -125,12 +94,8 @@ export const entraRoundTrips = (observed: Observations, phase: Phase): number =>
 /** The round trips each agent's run may take: the redirect fallback's one, only with third-party cookies blocked and only for the first agent (MSAL caches the rest). */
 export const allowedRoundTrips = (cookies: ThirdPartyCookies, phase: AgentPhase): number => (cookies === "blocked" && phase === "e2e-sites" ? 1 : 0);
 
-/** The parked run published everything a client needs, was re-authorized, and completed. */
-const reauthorized = (seen: ReauthorizationSeen): boolean =>
-  seen.state === "done" &&
-  seen.finalStatus === "completed" &&
-  seen.published.window === "open" &&
-  [seen.published.audience, seen.published.tenant, seen.published.scope, seen.published.header, seen.published.endpoint].every((field) => field === "named");
+/** The parked run read as open, was re-authorized, and completed. */
+const reauthorized = (seen: ReauthorizationSeen): boolean => seen.parked.kind === "open" && seen.state === "done" && seen.finalStatus === "completed";
 
 const ranCriteria = (outcome: Observations["outcome"]): readonly Criterion[] => {
   if (outcome.kind === "errored") return [{ kind: "check-errored" }];

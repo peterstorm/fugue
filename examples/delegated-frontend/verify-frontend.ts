@@ -44,11 +44,12 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { reauthorizationOf } from "@fuguejs/delegation-client";
 import { chromium, type Page } from "playwright-core";
 import { z } from "zod";
 import { messageOf } from "./src/message.js";
 import { createObserver } from "./src/observer.js";
-import { ENTRA_HOST, entraPages, entraRoundTrips, publishedOf, SIGN_IN_PHASES, verdictOf, type AgentPhase, type Observations, type ReauthorizationSeen, type RunSeen } from "./src/verdict.js";
+import { AGENT_PHASES, ENTRA_HOST, entraPages, entraRoundTrips, parkedOf, SIGN_IN_PHASES, verdictOf, type AgentPhase, type Observations, type Phase, type ReauthorizationSeen, type RunSeen } from "./src/verdict.js";
 import { base32Bytes, totp, totpStep } from "./totp.js";
 
 const FrontendState = z.object({
@@ -162,13 +163,14 @@ const answerPage = async (page: Page): Promise<string | undefined> => {
   return undefined;
 };
 
-/** Waits for the app to settle in one of `states`, answering sign-in pages on the way; a prompt after sign-in fails the run. */
-const settle = async (page: Page, states: readonly string[], timeoutMs: number): Promise<string> => {
+/** Waits for the app to settle in one of `states` (the state reached), answering sign-in pages on the way; a prompt after sign-in fails the run. */
+const settle = async <S extends string>(page: Page, states: readonly S[], timeoutMs: number): Promise<S> => {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (page.url().startsWith(origin)) {
       const state = await page.locator("body").getAttribute("data-state", { timeout: 1000 }).catch(() => null);
-      if (state !== null && states.includes(state)) return state;
+      const reached = states.find((s) => s === state);
+      if (reached !== undefined) return reached;
     } else {
       const step = await answerPage(page);
       if (step !== undefined) {
@@ -213,14 +215,16 @@ const approverToken = async (): Promise<string> => {
   return parsed.data.access_token;
 };
 
-const RunStatusWire = z.object({ ok: z.literal(true), data: z.looseObject({ status: z.string(), reauthorization: z.unknown() }) });
-type RunStatus = z.infer<typeof RunStatusWire>["data"];
+const RunStatusWire = z.object({ ok: z.literal(true), data: z.looseObject({ status: z.string() }) });
+/** A run's status, and its body as the host served it (for the client's own parser). */
+type RunStatus = { readonly status: string; readonly body: unknown };
 
 const runStatus = async (runId: string): Promise<RunStatus> => {
   const answer = await fetch(`${hostUrl}/runs/${encodeURIComponent(runId)}`, { headers: { Authorization: `Bearer ${await approverToken()}` } });
-  const parsed = RunStatusWire.safeParse(await answer.json());
+  const body: unknown = await answer.json();
+  const parsed = RunStatusWire.safeParse(body);
   if (!parsed.success) throw new Error(`GET /runs/:runId answered HTTP ${answer.status} without a run status`);
-  return parsed.data.data;
+  return { status: parsed.data.data.status, body };
 };
 
 /** Polls the run until its status is one of `statuses`; the status reached. */
@@ -241,7 +245,8 @@ const revokeEmployeeSessions = (): void => {
   if (revoked.status !== 0) throw new Error(`revoking the employee's sessions failed: ${redact(revoked.stderr).slice(0, 200)}`);
 };
 
-const reauthorizationOf = async (page: Page): Promise<ReauthorizationSeen> => {
+/** Parks a run awaiting re-authorization (start, revoke, approve), then re-authorizes it from the page as the employee. */
+const driveReauthorization = async (page: Page): Promise<ReauthorizationSeen> => {
   observer.enter("start-review");
   await page.fill("#dag", "e2e-sites-review");
   await page.fill("#input", JSON.stringify({ siteId: m365.sites.inScope }));
@@ -262,16 +267,16 @@ const reauthorizationOf = async (page: Page): Promise<ReauthorizationSeen> => {
   if (!approved.ok) throw new Error(`the approval was refused (HTTP ${approved.status})`);
   const parked = await awaitStatus(runId, ["awaiting-reauthorization", "completed", "failed"], 180_000);
   if (parked.status !== "awaiting-reauthorization") throw new Error(`the run ${parked.status} without parking: redeeming custody was not refused`);
-  const published = publishedOf(parked.reauthorization);
-  const reason = z.object({ reason: z.string() }).safeParse(parked.reauthorization);
+  // Read by the client's own parser: open means the block names everything a presentation needs.
+  const read = parkedOf(reauthorizationOf(parked.body));
 
   observer.enter("reauthorize");
   await page.fill("#run", runId);
   await page.click("#reauthorize");
   const state = await settle(page, ["done", "failed"], 240_000);
-  const result = await resultOf(page);
-  const finished = state === "done" ? await awaitStatus(runId, ["completed", "failed"], 180_000) : undefined;
-  return { state, reason: reason.success ? reason.data.reason : undefined, published, result, finalStatus: finished?.status, tokenPath: await tokenPathOf(page) };
+  const seen = { parked: read, result: await resultOf(page), tokenPath: await tokenPathOf(page) };
+  if (state === "failed") return { ...seen, state };
+  return { ...seen, state, finalStatus: (await awaitStatus(runId, ["completed", "failed"], 180_000)).status };
 };
 
 const profile = mkdtempSync(join(tmpdir(), "fugue-frontend-"));
@@ -305,7 +310,7 @@ try {
   await settle(page, ["ready"], 180_000);
   const sites = await runOf(page, "e2e-sites", { siteId: m365.sites.inScope });
   const mail = await runOf(page, "e2e-mail", { from: frontend.employee.upn, to: frontend.employee.upn });
-  outcome = { kind: "ran", sites, mail, reauthorization: reauthorizing ? { kind: "asked", seen: await reauthorizationOf(page) } : { kind: "not-asked" } };
+  outcome = { kind: "ran", sites, mail, reauthorization: reauthorizing ? { kind: "asked", seen: await driveReauthorization(page) } : { kind: "not-asked" } };
 } catch (e) {
   outcome = { kind: "errored", error: redact(messageOf(e)) };
 } finally {
@@ -315,6 +320,9 @@ try {
 const observed = observer.snapshot(outcome);
 const verdict = verdictOf(observed, cookies);
 const passed = verdict.kind === "passed";
+/** A count for sign-in and each agent, keyed as printed (`signIn`, then the agents' DAG ids). */
+const byPhase = (count: (phase: Phase) => number): Readonly<Record<string, number>> =>
+  Object.fromEntries((["sign-in", ...AGENT_PHASES] as const).map((phase) => [phase === "sign-in" ? "signIn" : phase, count(phase)]));
 /** The runs as printed: the re-authorization's result beside the agents' only when it was asked for. */
 const runs =
   outcome.kind === "errored"
@@ -329,8 +337,8 @@ console.log(
       ...(verdict.kind === "failed" ? { failed: verdict.criteria } : {}),
       signInSteps: observed.prompts.filter((p) => p.phase === "sign-in").map((p) => p.prompt),
       promptsAfterSignIn: observed.prompts.filter((p) => p.phase !== "sign-in"),
-      entraPagesShown: { signIn: entraPages(observed, "sign-in"), "e2e-sites": entraPages(observed, "e2e-sites"), "e2e-mail": entraPages(observed, "e2e-mail") },
-      entraRoundTrips: { signIn: entraRoundTrips(observed, "sign-in"), "e2e-sites": entraRoundTrips(observed, "e2e-sites"), "e2e-mail": entraRoundTrips(observed, "e2e-mail") },
+      entraPagesShown: byPhase((phase) => entraPages(observed, phase)),
+      entraRoundTrips: byPhase((phase) => entraRoundTrips(observed, phase)),
       runs: JSON.parse(redact(JSON.stringify(runs))) as unknown,
       pageErrors: pageErrors.slice(0, 10),
     },

@@ -36,7 +36,7 @@ Logic option 2, token option 2, host option 2.
 
 - **Pure core.**
   - `runDelegationOf` reads a manifest into `none` (the header must not be sent), the Delegated Presentation (tenant, audience, scope as `api://<audience>/<scope>`), or the host's refusal.
-  - `reauthorizationOf` reads a run status into not-awaiting, window-closed, refused, or open with its presentation and endpoint. An endpoint that is not the host's own `/runs/<id>/delegation` path is unreadable, so no token is ever sent elsewhere.
+  - `reauthorizationOf` reads a run status into not-awaiting, window-closed, refused, or open with its presentation and endpoint. An endpoint that is not the host's own `/runs/<id>/delegation` path, with `<id>` one plain path segment (no dot segment, plain or percent-encoded, and no backslash, which a URL would resolve elsewhere), is unreadable, so no token is ever sent elsewhere. The client puts a DAG or run id into a path under the same rule (`path-segment.ts`).
   - `realmIdentityOf` reads `entra_oid` and `entra_tid` from the realm token.
   - `accountFor` picks the MSAL account with that object id in that tenant. GUIDs are compared case-blind.
   - Every wire body is parsed with zod, never cast; a body that is not the published shape is `unreadable`, naming fields and never values.

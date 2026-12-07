@@ -10,25 +10,25 @@
  *     trips beyond the allowance
  *   - the allowance: none with third-party cookies allowed; with them blocked,
  *     one for the first agent and none for the second
- *   - re-authorization, when asked for: the run must be published in full,
- *     re-authorized and completed; when not asked for, it is not judged
- *   - publishedOf: the host's open block reads as every field named; a gap
- *     names its kind in the audience's place, with tenant and scope absent;
- *     anything else reads as unreadable or absent, never a throw
+ *   - re-authorization, when asked for: the run must read as open, be
+ *     re-authorized and complete; when not asked for, it is not judged
+ *   - parkedOf: the client's reading of the parked run, open with its reason,
+ *     or what it read instead, never a value
  *   - sign-in prompts and Entra pages while signing in never fail the check
  *   - the observer tags each observation with the phase it was in, and its
  *     snapshot does not change as it observes more
  */
 
 import { describe, expect, test } from "bun:test";
+import { DELEGATED_AUTHORIZATION_HEADER, reauthorizationOf } from "@fuguejs/delegation-client";
 import * as fc from "fast-check";
 import { createObserver } from "../observer.js";
 import {
   AGENT_PHASES,
   allowedRoundTrips,
   ENTRA_HOST,
+  parkedOf,
   PHASES,
-  publishedOf,
   SIGN_IN_PHASES,
   verdictOf,
   type Observations,
@@ -46,9 +46,8 @@ const REAUTHORIZED: ReauthorizationSeen = {
   state: "done",
   tokenPath: "cache:interaction_required sso-iframe:login_required cache:ok",
   result: { runId: "r" },
-  reason: "refused",
+  parked: { kind: "open", reason: "refused" },
   finalStatus: "completed",
-  published: { window: "open", audience: "named", tenant: "named", scope: "named", header: "named", endpoint: "named" },
 };
 
 const cookiesArb = fc.constantFrom<ThirdPartyCookies>("allowed", "blocked");
@@ -133,14 +132,12 @@ describe("verdictOf", () => {
     );
   });
 
-  test("re-authorization asked for: a run not published in full, not completed or not done fails", () => {
+  test("re-authorization asked for: a run that did not read as open, did not complete, or was not done fails", () => {
     const broken: readonly ReauthorizationSeen[] = [
-      { ...REAUTHORIZED, state: "failed" },
+      { parked: REAUTHORIZED.parked, tokenPath: "", result: {}, state: "failed" },
       { ...REAUTHORIZED, finalStatus: "failed" },
-      { ...REAUTHORIZED, finalStatus: undefined },
-      { ...REAUTHORIZED, published: { ...REAUTHORIZED.published, window: "closed" } },
-      { ...REAUTHORIZED, published: { ...REAUTHORIZED.published, tenant: "absent" } },
-      { ...REAUTHORIZED, published: { ...REAUTHORIZED.published, audience: { gap: "agent-unmapped" } } },
+      { ...REAUTHORIZED, parked: { kind: "not-open", read: "window-closed" } },
+      { ...REAUTHORIZED, parked: { kind: "not-open", read: "refused: agent-unmapped" } },
     ];
     for (const seen of broken) {
       const observed: Observations = { visits: [], prompts: [], roundTrips: [], outcome: { kind: "ran", sites: DONE, mail: DONE, reauthorization: { kind: "asked", seen } } };
@@ -149,31 +146,22 @@ describe("verdictOf", () => {
   });
 });
 
-describe("publishedOf", () => {
-  const OPEN = { window: "open", nodeId: "n", capability: "c", reason: "refused", until: 1, header: "X-Fugue-Delegated-Authorization", endpoint: "/runs/r/delegation" };
+describe("parkedOf", () => {
+  const GUID = "3e98947b-7c20-4447-a594-3078a0b728c1";
+  const OPEN = { window: "open", header: DELEGATED_AUTHORIZATION_HEADER, tenant: GUID, audience: GUID, scope: "access_agent", endpoint: "/runs/r/delegation", until: 1, nodeId: "n", capability: "c", reason: "refused" };
+  /** A run status body as the host serves it. */
+  const status = (data: object): unknown => ({ ok: true, data });
+  const parked = (block: object): unknown => status({ status: "awaiting-reauthorization", reauthorization: block });
 
-  test("the host's open block names every field; a gap names its kind, with no tenant or scope", () => {
-    expect(publishedOf({ ...OPEN, audience: "a", tenant: "t", scope: "s" })).toEqual(REAUTHORIZED.published);
-    expect(publishedOf({ ...OPEN, audience: { kind: "agent-unmapped" } })).toEqual({
-      window: "open",
-      audience: { gap: "agent-unmapped" },
-      tenant: "absent",
-      scope: "absent",
-      header: "named",
-      endpoint: "named",
-    });
-  });
-
-  test("total: anything reads as presence, never a throw, and never echoes a value", () => {
-    fc.assert(
-      fc.property(fc.jsonValue(), (block) => {
-        const published = publishedOf(block);
-        for (const field of [published.audience, published.tenant, published.scope, published.header, published.endpoint]) {
-          if (typeof field === "string") expect(["named", "absent", "unreadable"]).toContain(field);
-        }
-        expect(["open", "closed", "unreadable"]).toContain(published.window);
-      }),
-    );
+  test("the client's reading: open with its reason, or what it read instead, never a value", () => {
+    expect(parkedOf(reauthorizationOf(parked(OPEN)))).toEqual({ kind: "open", reason: "refused" });
+    expect(parkedOf(reauthorizationOf(parked({ window: "closed", until: 1, nodeId: "n", capability: "c", reason: "refused" })))).toEqual({ kind: "not-open", read: "window-closed" });
+    expect(parkedOf(reauthorizationOf(status({ status: "running" })))).toEqual({ kind: "not-open", read: "not-awaiting" });
+    const { tenant: _tenant, scope: _scope, ...gap } = OPEN;
+    expect(parkedOf(reauthorizationOf(parked({ ...gap, audience: { kind: "agent-unmapped" } })))).toEqual({ kind: "not-open", read: "refused: agent-unmapped" });
+    const unreadable = parkedOf(reauthorizationOf(parked({ ...OPEN, endpoint: "/runs/..\\admin/delegation" })));
+    expect(unreadable.kind === "not-open" && unreadable.read.startsWith("unreadable: ")).toBe(true);
+    expect(JSON.stringify(unreadable)).not.toContain(GUID);
   });
 });
 

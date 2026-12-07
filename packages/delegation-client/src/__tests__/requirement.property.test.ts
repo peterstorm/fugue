@@ -9,8 +9,10 @@
  *     names each refused capability once
  *   - a parked run's open block reads as its presentation and endpoint; an
  *     endpoint that is not the host's own /runs/<id>/delegation path, or whose
- *     id is a dot segment (plain or percent-encoded) that would resolve it
- *     elsewhere, is never read as open (no token is sent anywhere else)
+ *     id is not one plain path segment (a dot segment, plain or percent-encoded,
+ *     or a backslash, either of which a URL resolves elsewhere), is never read
+ *     as open; one read as open is kept by a URL exactly as written (no token is
+ *     sent anywhere else)
  *   - an open block over a gap, which the host sends with no tenant or scope,
  *     reads as refused naming the gap
  *   - a deadline that is not epoch milliseconds (a fraction, a negative) is unreadable
@@ -130,8 +132,8 @@ describe("reauthorizationOf", () => {
         expect(read.ok === false && read.error.kind).toBe("unreadable");
       }),
     );
-    // Dot segments match the path's shape but resolve elsewhere (/runs/../delegation is /delegation).
-    for (const id of [".", "..", "%2e", "%2E%2e", ".%2e", "%2e."]) {
+    // These match the path's shape but resolve elsewhere: /runs/../delegation is /delegation, and URL reads \ as /.
+    for (const id of [".", "..", "%2e", "%2E%2e", ".%2e", "%2e.", "..\\admin", "..\\..\\admin\\x", "a\\b", "a b"]) {
       fc.assert(
         fc.property(openBlockArb, (block) => {
           const read = reauthorizationOf(awaitingBody({ ...block, endpoint: `/runs/${id}/delegation` }));
@@ -140,6 +142,19 @@ describe("reauthorizationOf", () => {
         { numRuns: 5 },
       );
     }
+  });
+
+  test("an endpoint read as open is one a URL keeps exactly as written, on the host's own origin", () => {
+    fc.assert(
+      fc.property(openBlockArb, fc.oneof(fc.string(), fc.string({ unit: "binary" }), fc.stringMatching(/^[.%2eE\\/a]{1,6}$/)), (block, id) => {
+        const endpoint = `/runs/${id}/delegation`;
+        const read = reauthorizationOf(awaitingBody({ ...block, endpoint }));
+        if (!read.ok || read.value.kind !== "open") return;
+        const resolved = new URL(read.value.endpoint, "https://host.example");
+        expect(resolved.origin).toBe("https://host.example");
+        expect(resolved.pathname).toBe(endpoint);
+      }),
+    );
   });
 
   test("a closed window, and an agent the host cannot take a token for, read as themselves", () => {

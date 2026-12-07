@@ -2,7 +2,8 @@
  * The MSAL adapter over a fake MSAL client:
  *
  *   - the realm user's cached account answers silently, and nothing else runs
- *   - with no such account, ssoSilent rides the Entra session
+ *   - with no such account, or when its silent attempt needs the user,
+ *     ssoSilent rides the Entra session
  *   - when Entra needs the user, the app's fallback decides: none answers
  *     interaction-required, popup and redirect run that one interaction
  *   - a fresh request (re-authorization) forces MSAL to redeem its refresh
