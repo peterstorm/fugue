@@ -282,13 +282,13 @@ const setNxIfPresentOn = (
   await client.watch(guardKey);
   if (await client.get(guardKey) === null) {
     await client.unwatch();
-    return settled<SetNxIfPresentOutcome>(ok("not-present"));
+    return settled(ok("not-present"));
   }
   const executed = await client.multi().set(key, value, "EX", expiresInSec, "NX").exec();
   if (executed === null) return EXEC_ABORTED;
   const [commandError, created] = executed[0] ?? [];
   if (commandError !== null) throw commandError;
-  return settled<SetNxIfPresentOutcome>(ok(created === "OK" ? "created" : "exists"));
+  return settled(ok(created === "OK" ? "created" : "exists"));
 };
 
 /** Plain string-key commands: one Redis call each, no transaction. */

@@ -237,18 +237,20 @@ export const authenticateRealmJwt = async (
 /**
  * Log a realm-JWT failure server-side under `origin` (the listener's log
  * prefix). The reason never reaches the client, so without this log a JWKS
- * outage is a 503 storm, and a rejection a 401, with zero diagnostics.
+ * outage is a 503 storm, and a rejection a 401, with zero diagnostics. Total
+ * on a logger that throws (the diagnostic goes to stderr instead): the caller
+ * logs before it answers, so a throw here would replace the 503/401 with a 500.
  */
 export const logRealmJwtFailure = (logger: LogPort | undefined, origin: string, failure: RealmJwtAuthFailure): void =>
   match(failure)
     .with({ kind: "unavailable", source: "verifier-threw" }, ({ reason }) =>
-      logger?.error(`[${origin}] JWT verifier threw unexpectedly`, { error: reason }))
+      logWithoutThrowing(logger, "error", `[${origin}] JWT verifier threw unexpectedly`, { error: reason }))
     .with({ kind: "unavailable", source: "verifier-unavailable" }, ({ reason }) =>
-      logger?.error(`[${origin}] JWT signature verification unavailable`, { reason }))
+      logWithoutThrowing(logger, "error", `[${origin}] JWT signature verification unavailable`, { reason }))
     .with({ kind: "rejected", error: { stage: "signature" } }, ({ error }) =>
-      logger?.warn(`[${origin}] JWT signature verification rejected token`, { reason: error.reason }))
+      logWithoutThrowing(logger, "warn", `[${origin}] JWT signature verification rejected token`, { reason: error.reason }))
     .with({ kind: "rejected", error: { stage: "claims" } }, ({ error }) =>
-      logger?.warn(`[${origin}] JWT claim validation failed`, { reason: describeAuthError(error.error) }))
+      logWithoutThrowing(logger, "warn", `[${origin}] JWT claim validation failed`, { reason: describeAuthError(error.error) }))
     .exhaustive();
 
 /**
@@ -291,7 +293,8 @@ const resolveTeamIdentity = async (
       // Redis/infrastructure failure — surface as 503 not 401. Log the typed
       // error server-side first (mirrors the JWT `unavailable` branch above):
       // without it, a token-store outage is a 503 storm with zero diagnostics.
-      deps.logger?.error("[auth-middleware] Token store unavailable", {
+      // Total on a throwing logger, so the catch below never relabels the outage.
+      logWithoutThrowing(deps.logger, "error", "[auth-middleware] Token store unavailable", {
         errorKind: resolveResult.error.kind,
         error: JSON.stringify(resolveResult.error),
       });

@@ -115,7 +115,8 @@ const resolveTeamToken = async (
   try {
     const resolveResult = await deps.tokenStore.resolve(token);
     if (!resolveResult.ok) {
-      deps.logger?.error("[supervisor] Token store unavailable", { errorKind: resolveResult.error.kind });
+      // Total on a throwing logger, so the catch below never relabels the outage.
+      logWithoutThrowing(deps.logger, "error", "[supervisor] Token store unavailable", { errorKind: resolveResult.error.kind });
       return err({ kind: "redis-unavailable", operation: "token-resolve" });
     }
     const grant = resolveResult.value;
