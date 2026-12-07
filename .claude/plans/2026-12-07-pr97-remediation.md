@@ -68,3 +68,18 @@ Validation: `check:identity-docs` 0; `bun test scripts/` 500 pass, 1 skip, 0 fai
 - Docs: the evidence template's R-8 row gives each mapper field its own expectation; the provisioning runbook defines R-7/R-8 only in §6.1 and §6.3 and points at them elsewhere.
 
 Validation: `check:identity-docs` 0; `bun test scripts/` 508 pass, 1 skip, 0 fail; typecheck, lint and `check:docs` 0; the bearer test 16 pass.
+
+## Round 5
+
+- Review run: `.claude/reviews/review-and-fix-runs/rf42-r5`. Engine counts: 0 surviving critical, 0 refuted critical, 11 advisory, all accepted.
+- Policy publication: `.claude/reviews/review-and-fix-runs/rf42-r5-policy`. Defect family: `not-required`.
+- Exemptions bear on the claim (red first: 9 new tests failed on the sentence-wide exemption). `unlessSentenceMatches` became `unlessNear: { within, before?, after? }`, a window of at most four words inside the claim's sentence, a link's target not read. Token exchange: 4 words, a passive participle only after the exchange (so "The realm token exchange replaced the old flow" is a claim); "as the user": 4 words either side; rotation: the claim is the rotation word itself, negated within the 2 words before it. Every real doc passes unchanged; the test example "History: user runs went through a Keycloak token exchange." is now flagged, and the real docs' three shapes are pinned as exempt.
+- `rulesOwedBy` returns rule names; `RULES: Record<RuleName, Rule>` gives each its check; `STATUS_DOCS` reads the `status-matrix` name, and a test pins it to the six expected paths.
+- Every `Problem` variant's `path` is an `IdentityPath`, `missing-doc` included; `lintIdentityDocSet` and `runCli` read docs by `IdentityPath`.
+- A prose ban stores only its word; `patternOf` builds the guarded pattern where it is read. The `ProsePattern` brand and its cast are gone.
+- Scanner: `parseMarkdown(text)` gives `{ blocks, tables, sectionTables(heading) }`, parsed once per doc and handed to every rule; `blocksOf`, `tablesOf` and `sectionUnder` are internal. The header names each export and its reader. One `standalone` helper replaces the repeated `withBlock(closeOpen(scan), block)`.
+- `cellsOf` edge cases pinned (a trailing escaped pipe, `||`, `| |`, a pipe-less row, a lone `\|`): green on first run, no fix needed.
+- The bearer walker moved to `packages/host/src/__tests__/fixtures/secret-walk.ts` as `stringsContaining(value, secrets)`, its positive controls to `packages/host/src/__tests__/secret-walk.test.ts`; the FR-004 file keeps its scenarios. Making the walk return `[]` fails 14 of the 16 control tests.
+- ADR-0103 amendment: status wording, the obligations shape, `parseMarkdown`, the windowed exemption.
+
+Validation: `check:identity-docs` 0; `bun test scripts/` 538 pass, 1 skip, 0 fail; typecheck, lint and `check:docs` 0; the bearer and walker tests 18 pass.

@@ -4,14 +4,17 @@
 // check-identity-docs.test.ts.
 
 import { describe, expect, it } from "bun:test";
-import { blankCodeSpans, blocksOf, cellsOf, sectionUnder, segmentsOf, tablesOf } from "../markdown-blocks.ts";
+import { blankCodeSpans, cellsOf, parseMarkdown, segmentsOf, type Table } from "../markdown-blocks.ts";
+
+const blocksOf = (text: string) => parseMarkdown(text).blocks;
 
 /** Each block as `kind@line`, in order. */
 const blockKinds = (text: string): readonly string[] => blocksOf(text).map((block) => `${block.kind}@${block.line}`);
 
 /** Each table as its header line, header cells and body row lines. */
-const tableShapes = (text: string) =>
-  tablesOf(blocksOf(text)).map(({ line, header, rows }) => ({ line, header, rows: rows.map((row) => row.line) }));
+const shapesOf = (tables: readonly Table[]) => tables.map(({ line, header, rows }) => ({ line, header, rows: rows.map((row) => row.line) }));
+
+const tableShapes = (text: string) => shapesOf(parseMarkdown(text).tables);
 
 const HEADER = "| Leg | Status |";
 const ROW = "| Agent | No |";
@@ -162,6 +165,21 @@ describe("cells and segments", () => {
     expect(cellsOf("a | b")).toEqual(["a", "b"]);
   });
 
+  // GFM: an escaped pipe is cell text wherever it sits, the end of the row
+  // included; outer pipes around nothing leave one empty cell.
+  for (const [row, cells] of [
+    ["| a | b \\|", ["a", "b \\|"]],
+    ["||", [""]],
+    ["| |", [""]],
+    ["a pipe-less row", ["a pipe-less row"]],
+    ["\\|", ["\\|"]],
+    ["| a |", ["a"]],
+  ] as const) {
+    it(`reads ${JSON.stringify(row)} as the cells ${JSON.stringify(cells)}`, () => {
+      expect(cellsOf(row)).toEqual(cells);
+    });
+  }
+
   it("reads a table line or a loose pipe row cell by cell, and any other block whole", () => {
     const [header, delimiter, row, loose, prose] = blocksOf([HEADER, "|---|---|", ROW, "", "| x | y |", "", "Text | here."].join("\n"));
     expect([header, row, loose].map((block) => (block === undefined ? [] : segmentsOf(block)))).toEqual([
@@ -209,17 +227,51 @@ describe("code spans", () => {
 });
 
 describe("sections", () => {
-  const doc = ["# Doc", "## Agent chain", "Intro.", "### Detail", "Deeper.", "## Next", "Other."].join("\n");
+  // Tables at lines 4, 9, 13 and 17: before the section, in it, under a deeper heading in it, and after it.
+  const doc = [
+    "# Doc",
+    "Intro.",
+    "",
+    "| Before | X |",
+    "|-|-|",
+    "## Agent chain",
+    "Chain intro.",
+    "",
+    "| Hop | X |",
+    "|-|-|",
+    "| A1 | x |",
+    "### Detail",
+    "| Deeper | X |",
+    "|-|-|",
+    "## Next",
+    "",
+    "| Other | X |",
+    "|-|-|",
+  ].join("\n");
+  const sectionTableLines = (heading: RegExp): readonly number[] => parseMarkdown(doc).sectionTables(heading).map(({ line }) => line);
 
-  it("holds the blocks under a heading, through deeper headings, up to the next heading of its level", () => {
-    expect(sectionUnder(blocksOf(doc), /^## Agent chain/).map((block) => block.text)).toEqual(["Intro.", "### Detail", "Deeper."]);
+  it("holds the tables under a heading, through deeper headings, up to the next heading of its level", () => {
+    expect(sectionTableLines(/^## Agent chain/)).toEqual([9, 13]);
   });
 
   it("runs to the end of the doc when no heading of its level follows", () => {
-    expect(sectionUnder(blocksOf(doc), /^## Next/).map((block) => block.text)).toEqual(["Other."]);
+    expect(sectionTableLines(/^## Next/)).toEqual([17]);
+  });
+
+  it("holds every table of the doc under its top heading", () => {
+    expect(sectionTableLines(/^# Doc/)).toEqual([4, 9, 13, 17]);
   });
 
   it("is empty when no heading matches", () => {
-    expect(sectionUnder(blocksOf(doc), /^## Missing/)).toEqual([]);
+    expect(sectionTableLines(/^## Missing/)).toEqual([]);
+  });
+
+  it("reads a section's tables off the doc's tables, the same values", () => {
+    const parsed = parseMarkdown(doc);
+    expect(parsed.sectionTables(/^## Agent chain/).every((table) => parsed.tables.includes(table))).toBe(true);
+  });
+
+  it("does not open a section at a heading inside a code fence", () => {
+    expect(parseMarkdown(["```md", "## Agent chain", "```", "| Hop | X |", "|-|-|"].join("\n")).sectionTables(/^## Agent chain/)).toEqual([]);
   });
 });

@@ -17,6 +17,7 @@ import {
   docClassOf,
   lintIdentityDoc,
   lintIdentityDocSet,
+  patternOf,
   readRepoDoc,
   runCli,
   type IdentityPath,
@@ -369,8 +370,9 @@ const BANNED_EXAMPLES: readonly { readonly text: string; readonly phrase: string
   { text: "Resetting the user's password revokes the run's authority.", phrase: "Resetting the user's password revokes" },
   { text: "A password change is a cut-off for delegated runs.", phrase: "password change is a cut-off" },
   { text: "The credential is revoked by a password reset.", phrase: "revoked by a password reset" },
-  { text: "Custody stores the rotated refresh credential after each redeem.", phrase: "rotated refresh credential" },
-  { text: "The refresh credential is rotated on every redeem.", phrase: "refresh credential is rotated" },
+  // The rotation claim is the rotation word, in a sentence that names the refresh credential.
+  { text: "Custody stores the rotated refresh credential after each redeem.", phrase: "rotated" },
+  { text: "The refresh credential is rotated on every redeem.", phrase: "rotated" },
   { text: "The `app` path is unwired until a later release.", phrase: "unwired" },
   { text: "User runs go through a Keycloak token exchange at the realm.", phrase: "Keycloak token exchange" },
   { text: "The broker performs a realm token exchange for each run.", phrase: "realm token exchange" },
@@ -394,23 +396,40 @@ describe("SC-009: banned phrases", () => {
   it("covers every entry of the BANNED table with an example, and every entry carries a reason", () => {
     for (const entry of BANNED) {
       expect(entry.reason.trim().length).toBeGreaterThan(0);
-      expect(BANNED_EXAMPLES.some(({ text }) => entry.pattern.test(text))).toBe(true);
+      expect(BANNED_EXAMPLES.some(({ text }) => patternOf(entry).test(text))).toBe(true);
     }
   });
 
   it("uses stateless patterns: no BANNED pattern or exemption carries the g or y flag", () => {
-    const exemptions = BANNED.flatMap((entry) => (entry.unlessSentenceMatches === undefined ? [] : [entry.unlessSentenceMatches]));
+    const exemptions = BANNED.flatMap(({ unlessNear }) =>
+      [unlessNear?.before, unlessNear?.after].flatMap((regex) => (regex === undefined ? [] : [regex])),
+    );
     // The guard is not vacuous: some entries do carry an exemption.
     expect(exemptions.length).toBeGreaterThan(0);
-    for (const regex of [...BANNED.map((entry) => entry.pattern), ...exemptions]) {
+    for (const regex of [...BANNED.map(patternOf), ...exemptions]) {
       expect(regex.flags).not.toMatch(/[gy]/);
     }
   });
 
-  it("tests an exemption against the sentence that holds the claim, which may be hard-wrapped across source lines", () => {
-    const doc = compliantDoc("On the `delegated` path\nGraph sees the call as the user.");
+  it("reads an exemption's window across a hard wrap: the claim's sentence may span source lines", () => {
+    const doc = compliantDoc("Graph sees the\n`delegated` call as the user.");
     expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([]);
   });
+
+  // The window is counted in words, up to the entry's limit, on the side it names.
+  for (const { text, exempt } of [
+    { text: "Graph sees a `delegated` call as the user.", exempt: true },
+    { text: "Delegated, Graph sees the call as the user.", exempt: false },
+    { text: "Graph sees the call as the user on the delegated path.", exempt: true },
+    { text: "Graph sees the call as the user and then, later, on the delegated path.", exempt: false },
+    { text: "The refresh credential is never rotated.", exempt: true },
+    { text: "The refresh credential is never once rotated.", exempt: true },
+    { text: "The refresh credential is never written back or rotated.", exempt: false },
+  ]) {
+    it(`${exempt ? "exempts" : "does not exempt"} a claim whose exempt word sits ${exempt ? "within" : "beyond"} its window: "${text}"`, () => {
+      expect(kinds(lintIdentityDoc(AUTH_DOC, compliantDoc(text)))).toEqual(exempt ? [] : ["banned-phrase"]);
+    });
+  }
 
   // An exemption in a neighbouring sentence of the same paragraph says nothing
   // about the sentence that makes the claim.
@@ -420,7 +439,7 @@ describe("SC-009: banned phrases", () => {
     { paragraph: "On-behalf-of is used elsewhere! The `app` run acts as the human?", phrase: "as the human" },
     {
       paragraph: "The refresh credential is rotated on every redeem. Keycloak secrets are never rotated.",
-      phrase: "refresh credential is rotated",
+      phrase: "rotated",
     },
   ]) {
     it(`does not let another sentence of the paragraph exempt "${phrase}": "${paragraph}"`, () => {
@@ -432,7 +451,7 @@ describe("SC-009: banned phrases", () => {
   }
 
   it("judges every claim of a paragraph in its own sentence: an exempt first claim does not hide a later one", () => {
-    const paragraph = "On the delegated path Graph sees the call as the user. The `app` run also acts as the user.";
+    const paragraph = "Graph sees the delegated call as the user. The `app` run also acts as the user.";
     const doc = compliantDoc(paragraph);
     expect(lintIdentityDoc(AUTH_DOC, doc)).toMatchObject([
       { kind: "banned-phrase", line: lineOf(doc, paragraph), phrase: "as the user" },
@@ -450,7 +469,8 @@ describe("SC-009: banned phrases", () => {
   });
 
   it("keeps a sentence whole across an abbreviation-free mid-sentence period such as a file name", () => {
-    const doc = compliantDoc("Per auth.md the delegated call reaches Graph as the user.");
+    // Were "auth." a sentence end, "delegated" would sit in the next sentence.
+    const doc = compliantDoc("Graph sees the call as the user (auth.md: delegated).");
     expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([]);
   });
 
@@ -483,13 +503,13 @@ describe("SC-009: banned phrases", () => {
     }
   }
 
-  it("allows 'as the user' on a line that describes the delegated path", () => {
-    const doc = compliantDoc("On a `delegated` capability the resource sees the call as the user, through the agent identity.");
+  it("allows 'as the user' where a delegated mention bears on it", () => {
+    const doc = compliantDoc("The resource sees a `delegated` call as the user, through the agent identity.");
     expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([]);
   });
 
-  it("allows 'as the user' on an on-behalf-of line", () => {
-    const doc = compliantDoc("After on-behalf-of, Graph evaluates the call as the user.");
+  it("allows 'as the user' where an on-behalf-of mention bears on it", () => {
+    const doc = compliantDoc("Graph evaluates the on-behalf-of call as the user.");
     expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([]);
   });
 
@@ -519,6 +539,20 @@ describe("SC-009: banned phrases", () => {
     });
   }
 
+  // An exemption bears on its claim only from close by: a negation far from the
+  // rotation, or a delegated mention in another clause, exempts nothing.
+  for (const far of [
+    "The refresh credential is not stored in plain text and is rotated on every redeem.",
+    "No operator action is needed: custody rotates the refresh credential on each redeem.",
+    "The delegated path is configured separately: the `app` run acts as the user.",
+    "On-behalf-of is not used here, so the `app` run acts as the human.",
+  ]) {
+    it(`does not let an exempt word far from the claim exempt it: "${far}"`, () => {
+      const doc = compliantDoc(far);
+      expect(lintIdentityDoc(AUTH_DOC, doc)).toMatchObject([{ kind: "banned-phrase", line: lineOf(doc, far) }]);
+    });
+  }
+
   it("reports each banned claim in a doc, in line order", () => {
     const doc = compliantDoc("It calls exchangeV2.", "Then a password reset revokes it.");
     expect(lintIdentityDoc(AUTH_DOC, doc).map((p) => (p.kind === "banned-phrase" ? p.line : -1))).toEqual([
@@ -530,19 +564,41 @@ describe("SC-009: banned phrases", () => {
 
 describe("SC-009: the deleted Keycloak token exchange", () => {
   // The redesign deleted the realm-side user exchange (ADR 0094). A doc may
-  // still name it, but only in a sentence that says it is gone or is history.
+  // still name it, but only where a word beside it says it is gone or is
+  // history. The last three are the real docs' shapes.
   for (const exempt of [
     "The host performs no Keycloak token exchange.",
     "A realm token exchange is never performed.",
     "The Keycloak token exchange was deleted by ADR 0094.",
     "The standard token exchange was removed from the host.",
-    "History: user runs went through a Keycloak token exchange.",
     "The historical design ran a realm token exchange.",
     "Per-agent identities replaced the Keycloak token exchange.",
     "The Standard Token Exchange V2 path is superseded.",
+    "User runs went through a Keycloak token exchange (history only).",
+    "User-origin runs used a Keycloak standard token exchange (since deleted) of the user's realm JWT.",
+    "See the [Keycloak token exchange](https://www.keycloak.org/securing-apps/token-exchange) (history only: the current design makes no token exchange).",
+    "| H1 | Standard Token Exchange V2 (since deleted, ADR 0094) of the user's realm access token |",
   ]) {
     it(`allows the exchange in a negative or historical sentence: "${exempt}"`, () => {
       expect(lintIdentityDoc(AUTH_DOC, compliantDoc(exempt))).toEqual([]);
+    });
+  }
+
+  // The exempt word must bear on the exchange itself, not sit elsewhere in its
+  // sentence: a far-off "no", "deleted" or "History:" label, or an active
+  // "replaced" that makes the exchange the thing that replaced something,
+  // says nothing about it. A link's target is not read as words beside it.
+  for (const current of [
+    "There is no extra setup: user runs go through a Keycloak token exchange.",
+    "The realm token exchange replaced the old flow.",
+    "Since the legacy broker was deleted, user runs go through a Keycloak token exchange.",
+    "The standard token exchange superseded the shared-app broker.",
+    "History: user runs went through a Keycloak token exchange.",
+    "User runs go through a [Keycloak token exchange](https://example.com/no/never/deleted/history).",
+  ]) {
+    it(`flags the exchange where no exempt word bears on it: "${current}"`, () => {
+      const doc = compliantDoc(current);
+      expect(lintIdentityDoc(AUTH_DOC, doc)).toMatchObject([{ kind: "banned-phrase", line: lineOf(doc, current) }]);
     });
   }
 
@@ -903,10 +959,20 @@ describe("lintIdentityDocSet", () => {
     expect(lintIdentityDocSet((path) => docs.get(path))).toEqual([{ kind: "missing-doc", path: AUTH_DOC }]);
   });
 
-  it("asks a status matrix of exactly the status docs", () => {
+  it("counts exactly the sequence doc and the status docs as owing a status matrix, in lint order", () => {
+    expect(STATUS_DOCS).toEqual([
+      "packages/host/docs/identity-chain-sequence.md",
+      "packages/host/docs/auth.md",
+      "packages/host/docs/data-handling.md",
+      "docs/team-security-and-capabilities.md",
+      "docs/runbooks/entra-fugue-agents-provisioning.md",
+      "docs/spikes/2026-06-10-spike-4-identity-chaining-e2e.md",
+    ]);
+  });
+
+  it("asks a status matrix of exactly the docs STATUS_DOCS counts", () => {
     const problems = lintIdentityDocSet(() => "no matrix here");
     expect(problems.filter((p) => p.kind === "missing-status-matrix").map((p) => p.path)).toEqual([...STATUS_DOCS]);
-    expect(STATUS_DOCS.map(docClassOf)).not.toContain("claims-doc");
   });
 
   it("holds every doc, whatever its class, to the banned claims", () => {

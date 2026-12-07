@@ -12,6 +12,17 @@
 // change of block quote, a code fence, or a line that starts another block.
 // Outer pipes are optional. A line that starts with a pipe but opens no table is a loose pipe
 // row: GFM renders it as a paragraph, but it is still read cell by cell.
+//
+// Sections: the blocks under a heading, up to the next heading of its level or
+// above.
+//
+// Exports: parseMarkdown reads a doc once into its blocks, its tables and the
+// tables of a section, and the identity lint hands that one value to every
+// rule. Beside it, the Block, Row and Table types it yields, and three
+// helpers: blankCodeSpans (the lint reads prose through it; the conformance
+// tests pin it), segmentsOf (the lint reads a block's statements through it)
+// and cellsOf (the conformance tests pin it; the lint sees cells only in a
+// parsed table).
 
 import { match } from "ts-pattern";
 
@@ -105,13 +116,16 @@ const withBlock = (scan: Scan, block: Block): Scan => ({ ...scan, blocks: [...sc
 const closeOpen = (scan: Scan): Scan =>
   scan.open === undefined ? scan : { ...scan, blocks: [...scan.blocks, scan.open.block], open: undefined };
 
+/** `block` as a block of its own: the open prose block, if any, closes before it. */
+const standalone = (scan: Scan, block: Block): Scan => withBlock(closeOpen(scan), block);
+
 /** A non-blank line outside any table: a heading, a table's header row, a loose pipe row, or prose. */
 const scanOutsideTable = (scan: Scan, line: number, quoted: boolean, content: string, next: string | undefined): Scan => {
-  if (HEADING.test(content)) return withBlock(closeOpen(scan), { kind: "heading", line, text: content });
+  if (HEADING.test(content)) return standalone(scan, { kind: "heading", line, text: content });
   if (opensTable(content, quoted, next)) {
-    return { ...withBlock(closeOpen(scan), { kind: "table-header", line, text: content }), table: { header: line, quoted } };
+    return { ...standalone(scan, { kind: "table-header", line, text: content }), table: { header: line, quoted } };
   }
-  if (content.startsWith("|")) return withBlock(closeOpen(scan), { kind: "pipe-row", line, text: content });
+  if (content.startsWith("|")) return standalone(scan, { kind: "pipe-row", line, text: content });
   const { open } = scan;
   if (open === undefined || LIST_ITEM.test(content) || quoted !== open.quoted) {
     return { ...closeOpen(scan), open: { block: { kind: "prose", line, text: content }, quoted } };
@@ -122,7 +136,7 @@ const scanOutsideTable = (scan: Scan, line: number, quoted: boolean, content: st
 const scanLine = (scan: Scan, raw: string, index: number, lines: readonly string[]): Scan => {
   const line = index + 1;
   if (FENCE.test(raw)) {
-    return { ...withBlock(closeOpen(scan), { kind: "code", line, text: raw }), inFence: !scan.inFence, table: undefined };
+    return { ...standalone(scan, { kind: "code", line, text: raw }), inFence: !scan.inFence, table: undefined };
   }
   if (scan.inFence) return withBlock(scan, { kind: "code", line, text: raw });
 
@@ -137,14 +151,14 @@ const scanLine = (scan: Scan, raw: string, index: number, lines: readonly string
 };
 
 /** The blocks of `text`, in source order. */
-export const blocksOf = (text: string): readonly Block[] =>
+const blocksOf = (text: string): readonly Block[] =>
   closeOpen(text.split(/\r?\n/).reduce(scanLine, { inFence: false, blocks: [], open: undefined, table: undefined })).blocks;
 
 /** A table with one more body row. */
 const withRow = (table: Table, row: Block): Table => ({ ...table, rows: [...table.rows, { line: row.line, cells: cellsOf(row.text) }] });
 
 /** The tables among `blocks`: each header row starts one, and each body row joins the latest. */
-export const tablesOf = (blocks: readonly Block[]): readonly Table[] =>
+const tablesOf =(blocks: readonly Block[]): readonly Table[] =>
   blocks.reduce<readonly Table[]>(
     (tables, block) =>
       match(block)
@@ -162,15 +176,41 @@ export const tablesOf = (blocks: readonly Block[]): readonly Table[] =>
 
 const levelOf = (heading: string): number => HEADING.exec(heading)?.[1]?.length ?? 0;
 
-/**
- * The blocks under the first heading `heading` matches, up to the next heading
- * of the same level or above; none when no heading matches.
- */
-export const sectionUnder = (blocks: readonly Block[], heading: RegExp): readonly Block[] => {
-  const start = blocks.findIndex((block) => block.kind === "heading" && heading.test(block.text));
-  const opening = blocks[start];
-  if (opening === undefined) return [];
-  const body = blocks.slice(start + 1);
-  const end = body.findIndex((block) => block.kind === "heading" && levelOf(block.text) <= levelOf(opening.text));
-  return end < 0 ? body : body.slice(0, end);
+/** The lines strictly between which a section's blocks sit: its heading's, and the next heading's of its level or above. */
+type SectionSpan = Readonly<{ after: number; before: number }>;
+
+/** The span of the section under the first heading `heading` matches; undefined when no heading matches. */
+const sectionSpan = (blocks: readonly Block[], heading: RegExp): SectionSpan | undefined => {
+  const opening = blocks.find((block) => block.kind === "heading" && heading.test(block.text));
+  if (opening === undefined) return undefined;
+  const closing = blocks.find(
+    (block) => block.line > opening.line && block.kind === "heading" && levelOf(block.text) <= levelOf(opening.text),
+  );
+  return { after: opening.line, before: closing?.line ?? Number.POSITIVE_INFINITY };
+};
+
+/** A doc read once: its blocks in source order, its tables, and the tables of a section. */
+export type ParsedMarkdown = Readonly<{
+  blocks: readonly Block[];
+  tables: readonly Table[];
+  /**
+   * The tables under the first heading `heading` matches, through deeper
+   * headings, up to the next heading of its level or above; none when no
+   * heading matches. Read off `tables`, so no table is grouped twice.
+   */
+  sectionTables: (heading: RegExp) => readonly Table[];
+}>;
+
+/** Pure: `text` read once, the way GitHub renders it. */
+export const parseMarkdown = (text: string): ParsedMarkdown => {
+  const blocks = blocksOf(text);
+  const tables = tablesOf(blocks);
+  return {
+    blocks,
+    tables,
+    sectionTables: (heading) => {
+      const span = sectionSpan(blocks, heading);
+      return span === undefined ? [] : tables.filter(({ line }) => line > span.after && line < span.before);
+    },
+  };
 };

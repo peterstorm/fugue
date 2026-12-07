@@ -18,10 +18,11 @@
  * names, so no extra slot exists for a token. That is pinned at compile time
  * (the all-tests typecheck). That no string field holds the bearer is asserted
  * on values below: no string reachable in what a row built contains the bearer
- * or its payload segment. `stringsIn` defines reachable: every property, Map
- * entry and Set member; functions are opaque, and any other object fails the
- * row instead of passing unseen. A positive control shows the detector finds
- * a copy wherever one can sit.
+ * or its payload segment. `stringsContaining` (fixtures/secret-walk.ts)
+ * defines reachable: every property, Map entry and Set member; functions are
+ * opaque, and any other object fails the row instead of passing unseen. Its
+ * positive controls (secret-walk.test.ts) show it finds a copy wherever one
+ * can sit.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -41,6 +42,7 @@ import { fakeRedis, makeConfig } from "./fixtures/host-boot-fakes.js";
 import { mappedHostInfra, mappedTestTenant, registeredMapDag } from "./fixtures/mapped-host.js";
 import { DARK_ENTRA_LEG } from "./fixtures/delegation-fixtures.js";
 import { admittedOf, handlesThrough, lifecycleFake } from "./fixtures/run-authority-fakes.js";
+import { stringsContaining } from "./fixtures/secret-walk.js";
 
 /** The bearer's payload segment: a copy of it alone (a decoded or re-encoded token) still carries the user's claims. */
 const PAYLOAD_SEGMENT = "eyJzdWIiOiJ1c2VyLWZyMDA0In0";
@@ -85,95 +87,12 @@ const authenticatedUser = async (): Promise<AuthIdentity> => {
   return identity.value;
 };
 
-/** The containers `stringsIn` can see all of: a plain object, an array, a Map, a Set. */
-const isWalkable = (value: object): boolean => {
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === null || proto === Object.prototype || Array.isArray(value) || value instanceof Map || value instanceof Set;
-};
-
-/**
- * Every string reachable from `value`. It walks every own property of a plain
- * object or array, enumerable or not and symbol-keyed included (its string
- * keys count as strings too), every key and value of a Map, and every member
- * of a Set, and it visits each object once, so a cycle ends.
- *
- * Functions are opaque: a closure's captured variables cannot be read, so a
- * function is never walked. Any other object (a class instance, a Date, a
- * Promise) is refused with a thrown error rather than walked: its state may
- * sit in private `#fields` or internal slots no walk can see, and skipping it
- * would let an unwalkable container pass silently.
- */
-const stringsIn = (value: unknown, seen: Set<object> = new Set()): readonly string[] => {
-  if (typeof value === "string") return [value];
-  if (value === null || typeof value !== "object" || seen.has(value)) return [];
-  if (!isWalkable(value)) {
-    throw new Error(`stringsIn cannot see inside a ${value.constructor?.name ?? "non-plain object"}; walk what it exposes instead`);
-  }
-  seen.add(value);
-  const ownProperties = Reflect.ownKeys(value).flatMap((key): readonly unknown[] => [
-    ...(typeof key === "string" ? [key] : []),
-    Reflect.get(value, key),
-  ]);
-  const contents: readonly unknown[] =
-    value instanceof Map ? [...value.keys(), ...value.values()] : value instanceof Set ? [...value] : [];
-  return [...ownProperties, ...contents].flatMap((child) => stringsIn(child, seen));
-};
-
 /**
  * Every string reachable in `value` that holds the bearer or its payload
- * segment anywhere inside it: a `"Bearer <jwt>"` header value or a JSON copy
- * counts, not only the bare token.
+ * segment: a decoded or re-encoded copy of the payload alone still carries the
+ * user's claims.
  */
-const bearerCopiesIn = (value: unknown): readonly string[] =>
-  stringsIn(value).filter((s) => s.includes(BEARER) || s.includes(PAYLOAD_SEGMENT));
-
-// The positive control: every `toEqual([])` below is only as strong as the
-// detector, so the detector is shown to find a bearer wherever one can sit.
-describe("FR-004: bearerCopiesIn finds every copy of the bearer", () => {
-  const nonEnumerable: object = Object.defineProperty({}, "hidden", { value: `Bearer ${BEARER}`, enumerable: false });
-  const cyclic: { self?: unknown; token: string } = { token: BEARER };
-  cyclic.self = cyclic;
-  const leaks: readonly (readonly [string, unknown])[] = [
-    ["the bare token", { a: BEARER }],
-    ["a Bearer header value", { a: `Bearer ${BEARER}` }],
-    ["a JSON copy", { a: JSON.stringify({ t: BEARER }) }],
-    ["the payload segment alone", { a: PAYLOAD_SEGMENT }],
-    ["a nested array", { a: [["x", [BEARER]]] }],
-    ["a Map value", { a: new Map([["k", BEARER]]) }],
-    ["a Map key", { a: new Map([[BEARER, 1]]) }],
-    ["a Set member", { a: new Set(["x", BEARER]) }],
-    ["a non-enumerable property", { a: nonEnumerable }],
-    ["a symbol-keyed property", { [Symbol("slot")]: BEARER }],
-    ["a property key", { [BEARER]: true }],
-    ["an object that holds itself", cyclic],
-  ];
-
-  for (const [where, value] of leaks) {
-    it(`finds exactly one copy in ${where}`, () => {
-      expect(bearerCopiesIn(value)).toHaveLength(1);
-    });
-  }
-
-  it("finds none in a clean value of every walked shape", () => {
-    const clean = {
-      sub: "user-fr004",
-      nested: [["eyJhbGciOiJSUzI1NiJ9"], { n: 1, f: () => BEARER }],
-      map: new Map<unknown, unknown>([["k", "v"], [Symbol("s"), new Set(["x"])]]),
-      none: null,
-    };
-    expect(bearerCopiesIn(clean)).toEqual([]);
-  });
-
-  it("refuses an object it cannot see inside, rather than passing it", () => {
-    class Holder {
-      readonly #token = BEARER;
-      peek(): string {
-        return this.#token;
-      }
-    }
-    expect(() => bearerCopiesIn({ a: new Holder() })).toThrow("cannot see inside a Holder");
-  });
-});
+const bearerCopiesIn = (value: unknown): readonly string[] => stringsContaining(value, [BEARER, PAYLOAD_SEGMENT]);
 
 const chainDag = defineDag({
   id: DAG_ID,

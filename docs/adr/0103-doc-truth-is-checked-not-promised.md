@@ -129,7 +129,7 @@ doc on each `scripts/verify.sh` run, next to the doc-link check.**
   a doc can still cite a wrong file path or test name in an Implemented cell.
   The doc-link check and review cover that, not this script.
 - Pattern matching is approximate. Authors sometimes have to rephrase correct
-  prose or rely on a sentence-scoped exemption, and a determined paraphrase
+  prose or write an exempt word beside the claim, and a determined paraphrase
   can still slip through.
 - The INV-1 rule carries a path exemption that must move if the script
   moves.
@@ -138,8 +138,12 @@ doc on each `scripts/verify.sh` run, next to the doc-link check.**
 
 ## Amendment — a wider doc class, checked for claims only (2026-12-07)
 
-**Status:** Accepted. Widens the doc set and the banned-claim table above; the
-rules for the issue #42 docs are unchanged.
+**Status:** Accepted. Widens the doc set and the banned-claim table. The new
+banned claims apply to every doc, the issue #42 docs included; the
+status-matrix, path-statement and hop-table rules stay with the status and
+sequence classes, unchanged. It also narrows every banned-claim exemption from
+the claim's sentence to a few words beside the claim (below), which supersedes
+the sentence-scoped exemption the Decision describes.
 
 The issue #42 review found drift in docs the lint did not read: the root
 `README.md`, `packages/host/README.md` and `packages/host/docs/deployment.md`
@@ -149,10 +153,14 @@ carry no status, so a status matrix would be ceremony.
 
 - **Doc classes.** Each doc has a class (`DocClass`): `claims-doc`,
   `status-doc` (the issue #42 list) or `sequence-doc`. What each class owes is
-  stated once, in code: `rulesOwedBy` maps a class to its ordered rule list,
-  matching on `DocClass` exhaustively, so a new class is a compile error until
-  it says what it owes. `lintIdentityDoc` runs that list, and `STATUS_DOCS`
-  (the CLI summary's count) is read off it.
+  stated once, in code: `rulesOwedBy` maps a class to its obligations, an
+  ordered list of rule names (`banned-claims`, `pending-evidence`,
+  `status-matrix`, `path-statements`, `hop-tables`), matching on `DocClass`
+  exhaustively, so a new class is a compile error until it says what it owes.
+  `RULES` gives each name its check, one per name, so a name without a check
+  does not compile. `lintIdentityDoc` runs the named checks, and `STATUS_DOCS`
+  (the CLI summary's count) is the docs whose obligations name
+  `status-matrix`: it reads a name, never compares functions.
 - **The class is derived from the path.** A class is never stored beside a
   path: the doc set (`IDENTITY_DOCS`) is a list of paths, and
   `docClassOf(path)` derives each one's class. `SEQUENCE_DOC` is the sequence
@@ -166,23 +174,48 @@ carry no status, so a status matrix would be ceremony.
 - **The markdown scanner is its own module.** How markdown renders (blocks,
   GFM tables, sections and code spans) is `scripts/markdown-blocks.ts`, with
   conformance tests of its own in `scripts/__tests__/markdown-blocks.test.ts`.
-  The lint reads every doc through it and holds only the rules.
+  Its interface is one parse: `parseMarkdown(text)` gives a doc's blocks, its
+  tables, and `sectionTables(heading)`, the tables of a section read off those
+  same tables. The lint parses each doc once and hands that value to every
+  rule, so no rule groups tables itself. Beside it the module exports only the
+  `Block`, `Row` and `Table` types and three helpers its header names with
+  their readers: `blankCodeSpans` and `segmentsOf` (the lint), and `cellsOf`
+  (the conformance tests). The lint holds only the rules. Every `Problem`
+  names its doc as an `IdentityPath`, a missing doc included.
 - **Claims docs.** They are `README.md`, `packages/host/README.md`,
   `packages/host/docs/deployment.md`, `CONTEXT.md` and spikes 1 to 3. Spike 4
   stays a status doc.
-- **New banned claims.** "Keycloak/realm/standard token exchange", unless its
-  sentence is negative or historical (no, never, deleted, removed, history,
-  historical, replaced, superseded); and the file names of the deleted
+- **New banned claims.** "Keycloak/realm/standard token exchange", unless a
+  word beside it says it is gone or history (next bullet); and the file names of the deleted
   modules (the Keycloak broker, the Entra WIF hop, the subject-token registry
   and the Keycloak token endpoint's HTTP adapter), with no exemption: a doc
   names what replaced them.
+- **An exemption bears on its claim.** A sentence-wide exemption let a far-off
+  word excuse a claim ("There is no extra setup: user runs go through a
+  Keycloak token exchange"), and an active verb read as history ("The realm
+  token exchange replaced the old flow"). An entry's exemption (`unlessNear`)
+  now names a window of at most four words, still inside the claim's sentence,
+  and the exempt words for each side of the claim; a link's target is not read
+  as words. The token exchange is exempt for "no", "never", "deleted",
+  "removed", "replaced", "superseded", "history" or "historical" within four
+  words before it, or "no", "never", "history", "historical" or a passive
+  "was/is/since … deleted/removed/replaced/superseded" within four words after
+  it. Four is the real docs' need: their farthest exempt word is the third
+  after the exchange ("Standard Token Exchange V2 (since deleted"). "As the
+  user/human/initiator" is exempt for "delegated" or "on-behalf-of" within
+  four words either side. The rotation claim is now the rotation word itself,
+  in a sentence that names the refresh credential, exempt for "never", "not"
+  or "no" within the two words before it. A "History:" label at the start of
+  a long sentence no longer exempts it: the doc writes "history" beside the
+  claim.
 - **Code is not a claim.** Each banned entry declares what it reads: the whole
   text, or prose only. "unwired" reads prose only: inline code spans (GFM
   backtick runs, a double-backtick span included) are blanked first, and the
   pattern does not match inside an identifier or file
   name, so `createUnwiredMintPath` and `unwired-mint-path.ts` are true code
-  references, not the claim. A prose entry is built only by `proseBan`, which
-  writes that identifier guard into the pattern, and the tests hold every
-  prose entry to one corpus of code spans, identifiers and file names. Every
-  other entry is built by `allTextBan` and still reads code spans, so no
-  entry spells what it reads by hand.
+  references, not the claim. A prose entry, built by `proseBan`, stores only
+  its word: `patternOf` builds the guarded pattern from the word where it is
+  read, so word and pattern cannot diverge, and the tests hold every prose
+  entry to one corpus of code spans, identifiers and file names. Every other
+  entry is built by `allTextBan` and still reads code spans, so no entry
+  spells what it reads by hand.
