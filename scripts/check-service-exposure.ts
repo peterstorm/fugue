@@ -271,7 +271,7 @@ const composeFindings = (file: string, text: string): readonly Finding[] => {
     const services = servicesLineOf(lines);
     return services === undefined
       ? []
-      : [{ file, line: services, subject: "compose file", exposure: { kind: "unreadable", reason: "its YAML does not parse" } }];
+      : findingsOf(file, services, "compose file", { kind: "unreadable", reason: "its YAML does not parse" });
   }
   const documents = Array.isArray(parsed) && /^---/m.test(text) ? parsed : [parsed];
   return documents.flatMap((doc) => composeDocumentFindings(file, lines, doc));
@@ -283,7 +283,7 @@ const composeDocumentFindings = (file: string, lines: readonly string[], doc: un
   if (root === undefined || root["services"] === undefined) return [];
   const services = asRecord(root["services"]);
   if (services === undefined) {
-    return [{ file, line: servicesLineOf(lines) ?? 1, subject: "compose file", exposure: { kind: "unreadable", reason: "services is not a map" } }];
+    return findingsOf(file, servicesLineOf(lines) ?? 1, "compose file", { kind: "unreadable", reason: "services is not a map" });
   }
   return Object.entries(services).flatMap(([name, service]): readonly Finding[] => {
     const ports = asRecord(service)?.["ports"];
