@@ -1,42 +1,33 @@
 // Tests for the identity doc-lint (plan AD-10, FR-042, SC-009). The lint is a
-// pure function of (doc, text), where a doc is its path and its class, so
-// every rule is driven here with plain markdown strings. The real doc set is
-// linted by its one gate, `bun run check:identity-docs`; the last block
-// checks only what that gate does not.
+// pure function of (path, text), the doc's class derived from its path, so
+// every rule is driven here with plain markdown strings. How markdown is read
+// into blocks and tables is markdown-blocks.test.ts's; this file tests the
+// rules. The real doc set is linted by its one gate,
+// `bun run check:identity-docs`; the last block checks only what that gate
+// does not.
 
 import { describe, expect, it } from "bun:test";
 import { resolve } from "node:path";
 import {
   BANNED,
   IDENTITY_DOCS,
-  RULES_OWED,
   SEQUENCE_DOC,
-  SEQUENCE_IDENTITY_DOC,
   STATUS_DOCS,
   describeProblem,
-  identityDocSet,
+  docClassIn,
+  docClassOf,
+  identityPathsIn,
   lintIdentityDoc,
   lintIdentityDocSet,
   readRepoDoc,
   runCli,
-  type IdentityDoc,
-  type ListedClass,
+  type IdentityPath,
   type Problem,
 } from "../check-identity-docs.ts";
 
+// Listed docs of each class: the lint derives the class from the path.
 const AUTH_DOC = "packages/host/docs/auth.md";
 const README_DOC = "README.md";
-
-/** A listed doc as the lint receives it: minted by identityDocSet, the only way to get one. */
-const listedDoc = (path: string, kind: ListedClass): IdentityDoc => {
-  const doc = identityDocSet({ [path]: kind }).find((minted) => minted.path === path && minted.kind === kind);
-  if (doc === undefined) throw new Error(`identityDocSet did not mint ${kind} ${path}`);
-  return doc;
-};
-
-const AUTH = listedDoc(AUTH_DOC, "status-doc");
-const SEQUENCE = SEQUENCE_IDENTITY_DOC;
-const README = listedDoc(README_DOC, "claims-doc");
 const EVIDENCE_LINK = "[evidence template](../runbooks/identity-live-verification-evidence.md)";
 
 const MATRIX = [
@@ -82,19 +73,19 @@ const kinds = (problems: readonly Problem[]): readonly string[] => problems.map(
 
 describe("lintIdentityDoc — a compliant doc", () => {
   it("reports nothing for a doc with a status matrix, evidenced statuses and both path statements", () => {
-    expect(lintIdentityDoc(AUTH, compliantDoc())).toEqual([]);
+    expect(lintIdentityDoc(AUTH_DOC, compliantDoc())).toEqual([]);
   });
 
   it("is a pure function of its input: the same doc lints the same twice", () => {
     const doc = compliantDoc("A password reset revokes the delegated credential.");
-    expect(lintIdentityDoc(AUTH, doc)).toEqual(lintIdentityDoc(AUTH, doc));
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual(lintIdentityDoc(AUTH_DOC, doc));
   });
 });
 
 describe("FR-042: status matrix", () => {
   it("requires a table with Implemented, Configured, Deployed and Live-verified columns", () => {
     const doc = [APP_STATEMENT, DELEGATED_STATEMENT].join("\n\n");
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([{ kind: "missing-status-matrix", path: AUTH_DOC }]);
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([{ kind: "missing-status-matrix", path: AUTH_DOC }]);
   });
 
   for (const dropped of ["Implemented", "Configured", "Deployed", "Live-verified"] as const) {
@@ -108,7 +99,7 @@ describe("FR-042: status matrix", () => {
         `| Agent | ${header.slice(1).map(() => "No").join(" | ")} |`,
       ].join("\n");
       const doc = [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n");
-      expect(kinds(lintIdentityDoc(AUTH, doc))).toEqual(["missing-status-matrix"]);
+      expect(kinds(lintIdentityDoc(AUTH_DOC, doc))).toEqual(["missing-status-matrix"]);
     });
   }
 
@@ -118,14 +109,14 @@ describe("FR-042: status matrix", () => {
       "|---|---|---|---|---|---|",
       "| No evidence recorded | Agent | No evidence recorded | No | - | Yes |",
     ].join("\n");
-    expect(lintIdentityDoc(AUTH, [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n"))).toEqual([]);
+    expect(lintIdentityDoc(AUTH_DOC, [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n"))).toEqual([]);
   });
 
   it("does not accept matrix-shaped pipe rows without a separator row as a table", () => {
     const header = "| Capability | Implemented | Configured | Deployed | Live-verified |";
     for (const rows of [[header], [header, "| Agent | Yes | No | No | No |"]]) {
       const doc = [APP_STATEMENT, DELEGATED_STATEMENT, rows.join("\n")].join("\n\n");
-      expect(kinds(lintIdentityDoc(AUTH, doc))).toEqual(["missing-status-matrix"]);
+      expect(kinds(lintIdentityDoc(AUTH_DOC, doc))).toEqual(["missing-status-matrix"]);
     }
   });
 
@@ -134,7 +125,7 @@ describe("FR-042: status matrix", () => {
   it("refuses a status matrix with the four headers but no data row", () => {
     const header = "| Capability | Implemented | Configured | Deployed | Live-verified |";
     const doc = [APP_STATEMENT, DELEGATED_STATEMENT, `${header}\n|---|---|---|---|---|`].join("\n\n");
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
       { kind: "empty-status-matrix", path: AUTH_DOC, line: lineOf(doc, header) },
     ]);
   });
@@ -142,7 +133,7 @@ describe("FR-042: status matrix", () => {
   it("refuses each header-only status matrix even beside a matrix that has rows", () => {
     const header = "| Leg | **Live-verified** | Deployed | Configured | Implemented |";
     const doc = compliantDoc("Prose between the tables.", `${header}\n|---|---|---|---|---|`);
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
       { kind: "empty-status-matrix", path: AUTH_DOC, line: lineOf(doc, header) },
     ]);
   });
@@ -150,7 +141,7 @@ describe("FR-042: status matrix", () => {
   it("does not count a paragraph after a header-only matrix as its data row", () => {
     const header = "| Capability | Implemented | Configured | Deployed | Live-verified |";
     const doc = [APP_STATEMENT, DELEGATED_STATEMENT, `${header}\n|---|---|---|---|---|`, "Agent: Yes, No, No, No."].join("\n\n");
-    expect(kinds(lintIdentityDoc(AUTH, doc))).toEqual(["empty-status-matrix"]);
+    expect(kinds(lintIdentityDoc(AUTH_DOC, doc))).toEqual(["empty-status-matrix"]);
   });
 
   // GFM reads a non-blank line straight after a table as one more row, its
@@ -159,7 +150,7 @@ describe("FR-042: status matrix", () => {
     const header = "| Capability | Implemented | Configured | Deployed | Live-verified |";
     const doc = [APP_STATEMENT, DELEGATED_STATEMENT, `${header}\n|---|---|---|---|---|\nAgent: Yes, No, No, No.`].join("\n\n");
     const line = lineOf(doc, "Agent: Yes");
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
       { kind: "invalid-status-cell", path: AUTH_DOC, line, column: "Deployed", text: "" },
       { kind: "invalid-status-cell", path: AUTH_DOC, line, column: "Live-verified", text: "" },
     ]);
@@ -168,14 +159,14 @@ describe("FR-042: status matrix", () => {
   it("ignores a status-matrix-shaped table inside a fenced code block", () => {
     const fenced = ["```markdown", MATRIX.replace(/PENDING-LIVE-VERIFICATION, see .*\|$/, "No |"), "```"].join("\n");
     const doc = [APP_STATEMENT, DELEGATED_STATEMENT, fenced].join("\n\n");
-    expect(kinds(lintIdentityDoc(AUTH, doc))).toEqual(["missing-status-matrix"]);
+    expect(kinds(lintIdentityDoc(AUTH_DOC, doc))).toEqual(["missing-status-matrix"]);
   });
 });
 
 describe("FR-042: evidence gating", () => {
   it("refuses PENDING-LIVE-VERIFICATION without a link to the evidence template", () => {
     const doc = compliantDoc("Status: PENDING-LIVE-VERIFICATION until the operator runs the spike.");
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
       { kind: "pending-without-evidence", path: AUTH_DOC, line: lineOf(doc, "Status: PENDING") },
     ]);
   });
@@ -184,29 +175,29 @@ describe("FR-042: evidence gating", () => {
     const doc = compliantDoc(
       "Status: PENDING-LIVE-VERIFICATION, see [§4](../runbooks/identity-live-verification-evidence.md#4-delegated).",
     );
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([]);
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([]);
   });
 
   it("does not accept a link to some other doc as evidence", () => {
     const doc = compliantDoc("Status: PENDING-LIVE-VERIFICATION, see [the runbook](../runbooks/entra-fugue-agents-provisioning.md).");
-    expect(kinds(lintIdentityDoc(AUTH, doc))).toEqual(["pending-without-evidence"]);
+    expect(kinds(lintIdentityDoc(AUTH_DOC, doc))).toEqual(["pending-without-evidence"]);
   });
 
   it("does not accept a bare (unlinked) mention of the evidence template file", () => {
     const doc = compliantDoc("Status: PENDING-LIVE-VERIFICATION, see identity-live-verification-evidence.md.");
-    expect(kinds(lintIdentityDoc(AUTH, doc))).toEqual(["pending-without-evidence"]);
+    expect(kinds(lintIdentityDoc(AUTH_DOC, doc))).toEqual(["pending-without-evidence"]);
   });
 
   it("gates each table cell on its own: the link must sit in the cell that is pending", () => {
     const doc = statusDoc(`| Agent | Yes ${EVIDENCE_LINK} | No | No | No: PENDING-LIVE-VERIFICATION |`);
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
       { kind: "pending-without-evidence", path: AUTH_DOC, line: lineOf(doc, "| Agent |") },
     ]);
   });
 
   it("gates PENDING-LIVE-VERIFICATION wrapped onto a later line of the same paragraph", () => {
     const doc = compliantDoc("The delegated path stays\nPENDING-LIVE-VERIFICATION until the spike runs.");
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
       { kind: "pending-without-evidence", path: AUTH_DOC, line: lineOf(doc, "The delegated path stays") },
     ]);
   });
@@ -214,7 +205,7 @@ describe("FR-042: evidence gating", () => {
   for (const column of ["Deployed", "Live-verified"] as const) {
     it(`refuses a "Yes" in the ${column} column without an evidence link`, () => {
       const doc = statusDoc(rowClaiming(column, column === "Deployed" ? "**Yes**" : "Yes, 2026-11-30"));
-      expect(lintIdentityDoc(AUTH, doc)).toEqual([
+      expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
         { kind: "status-claim-without-evidence", path: AUTH_DOC, line: lineOf(doc, "| Agent |"), column },
       ]);
     });
@@ -222,7 +213,7 @@ describe("FR-042: evidence gating", () => {
 
   it("accepts a Deployed or Live-verified Yes that links its evidence record", () => {
     const evidence = "[evidence](../runbooks/identity-live-verification-evidence-2026-11-30.md)";
-    expect(lintIdentityDoc(AUTH, statusDoc(statusRow(`Yes, ${evidence}`, `Yes, ${evidence}`)))).toEqual([]);
+    expect(lintIdentityDoc(AUTH_DOC, statusDoc(statusRow(`Yes, ${evidence}`, `Yes, ${evidence}`)))).toEqual([]);
   });
 
   // A Deployed or Live-verified cell parses into No or Yes(evidence link); any
@@ -231,7 +222,7 @@ describe("FR-042: evidence gating", () => {
     for (const cell of ["Done", "✓", "✅", "Live", "Verified 2026-11-30", "Partially", "N/A", "Nope", "**Done**", ""]) {
       it(`refuses the ${column} cell "${cell}", which is neither No nor Yes`, () => {
         const doc = statusDoc(rowClaiming(column, cell));
-        expect(lintIdentityDoc(AUTH, doc)).toEqual([
+        expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
           { kind: "invalid-status-cell", path: AUTH_DOC, line: lineOf(doc, "| Agent |"), column, text: cell },
         ]);
       });
@@ -254,7 +245,7 @@ describe("FR-042: evidence gating", () => {
     for (const column of ["Deployed", "Live-verified"] as const) {
       it(`refuses a ${column} "Yes" whose only link is not a filled, dated evidence record: ${target}`, () => {
         const doc = statusDoc(rowClaiming(column, `Yes, see [evidence](${target})`));
-        expect(lintIdentityDoc(AUTH, doc)).toEqual([
+        expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
           { kind: "status-claim-without-evidence", path: AUTH_DOC, line: lineOf(doc, "| Agent |"), column },
         ]);
       });
@@ -268,13 +259,13 @@ describe("FR-042: evidence gating", () => {
   ]) {
     it(`accepts a Yes that links the filled, dated evidence record ${target}`, () => {
       const record = `Yes, [record](${target})`;
-      expect(lintIdentityDoc(AUTH, statusDoc(statusRow(record, record)))).toEqual([]);
+      expect(lintIdentityDoc(AUTH_DOC, statusDoc(statusRow(record, record)))).toEqual([]);
     });
   }
 
   it("refuses a status row too short to have a Live-verified cell", () => {
     const doc = statusDoc("| Agent | Yes | Yes | No |");
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
       { kind: "invalid-status-cell", path: AUTH_DOC, line: lineOf(doc, "| Agent |"), column: "Live-verified", text: "" },
     ]);
   });
@@ -282,7 +273,7 @@ describe("FR-042: evidence gating", () => {
   it("refuses a Done cell even when it links an evidence record: only Yes claims a status", () => {
     const evidence = "[evidence](../runbooks/identity-live-verification-evidence-2026-11-30.md)";
     const doc = statusDoc(statusRow("No", `Done, ${evidence}`));
-    expect(kinds(lintIdentityDoc(AUTH, doc))).toEqual(["invalid-status-cell"]);
+    expect(kinds(lintIdentityDoc(AUTH_DOC, doc))).toEqual(["invalid-status-cell"]);
   });
 
   // The wordings the real doc set uses for "not deployed / not verified".
@@ -297,93 +288,70 @@ describe("FR-042: evidence gating", () => {
     "**No**",
   ]) {
     it(`accepts the No cell "${cell}" in both gated columns`, () => {
-      expect(lintIdentityDoc(AUTH, statusDoc(statusRow(cell, cell)))).toEqual([]);
+      expect(lintIdentityDoc(AUTH_DOC, statusDoc(statusRow(cell, cell)))).toEqual([]);
     });
   }
 
   it("does not gate Implemented or Configured, which this repository can show without live evidence", () => {
-    expect(lintIdentityDoc(AUTH, statusDoc(statusRow("No", "No evidence recorded")))).toEqual([]);
+    expect(lintIdentityDoc(AUTH_DOC, statusDoc(statusRow("No", "No evidence recorded")))).toEqual([]);
   });
 });
 
-// Every table GFM renders is a table the lint reads: a delimiter cell is one
-// or more hyphens with optional alignment colons, outer pipes are optional,
-// the header and delimiter rows have the same number of cells, and a table runs
-// until a blank line or the start of another block.
+// Which lines GFM renders as a table is markdown-blocks.test.ts's to pin; here,
+// the rule reads every status matrix the scanner finds, wherever it sits.
 const MATRIX_HEADER = "| Leg | Implemented | Configured | Deployed | Live-verified |";
-const GFM_MATRIX_DELIMITERS = [
-  "|-|-|-|-|-|",
-  "|:-|-:|:-:|-|:-|",
-  "| - | :- | -: | :-: | - |",
-  "-|-|-|-|-",
-  ":-|-|-|-|-:",
-] as const;
 
 describe("FR-042: every status matrix GFM renders is checked", () => {
-  for (const delimiter of GFM_MATRIX_DELIMITERS) {
-    it(`gates a second status matrix whose delimiter row is ${delimiter}`, () => {
-      const doc = compliantDoc([MATRIX_HEADER, delimiter, statusRow("Done", "✅")].join("\n"));
-      const line = lineOf(doc, "| Agent |");
-      expect(lintIdentityDoc(AUTH, doc)).toEqual([
-        { kind: "invalid-status-cell", path: AUTH_DOC, line, column: "Deployed", text: "Done" },
-        { kind: "invalid-status-cell", path: AUTH_DOC, line, column: "Live-verified", text: "✅" },
-      ]);
-    });
-
-    it(`recognises a doc's only status matrix whose delimiter row is ${delimiter}, and checks it like any other`, () => {
-      const onlyMatrix = (row: string): string =>
-        [APP_STATEMENT, DELEGATED_STATEMENT, [MATRIX_HEADER, delimiter, row].join("\n")].join("\n\n");
-      expect(lintIdentityDoc(AUTH, onlyMatrix(statusRow("No", "No")))).toEqual([]);
-      const doc = onlyMatrix(statusRow("No", "Done"));
-      expect(lintIdentityDoc(AUTH, doc)).toEqual([
-        { kind: "invalid-status-cell", path: AUTH_DOC, line: lineOf(doc, "| Agent |"), column: "Live-verified", text: "Done" },
-      ]);
-    });
-  }
-
-  it("gates a second status matrix written without outer pipes", () => {
-    const row = "Agent | Yes | Yes | Done | No";
-    const doc = compliantDoc(["Leg | Implemented | Configured | Deployed | Live-verified", "--- | --- | --- | --- | ---", row].join("\n"));
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([
-      { kind: "invalid-status-cell", path: AUTH_DOC, line: lineOf(doc, row), column: "Deployed", text: "Done" },
+  it("gates a second status matrix, not only the first", () => {
+    const doc = compliantDoc([MATRIX_HEADER, ":-|-|-|-|-:", statusRow("Done", "✅")].join("\n"));
+    const line = lineOf(doc, "| Agent |");
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
+      { kind: "invalid-status-cell", path: AUTH_DOC, line, column: "Deployed", text: "Done" },
+      { kind: "invalid-status-cell", path: AUTH_DOC, line, column: "Live-verified", text: "✅" },
     ]);
   });
 
   it("gates a row written without outer pipes under a piped matrix", () => {
     const row = "Agent B | Yes | Yes | Done | No";
     const doc = statusDoc(statusRow("No", "No"), row);
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
       { kind: "invalid-status-cell", path: AUTH_DOC, line: lineOf(doc, row), column: "Deployed", text: "Done" },
     ]);
   });
 
-  it("finds a matrix whose header row directly follows a loose pipe line, which GFM renders as a paragraph above it", () => {
-    const table = ["| Note: see below |", MATRIX_HEADER, "|---|---|---|---|---|", statusRow("Done", "No")].join("\n");
-    const doc = [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n");
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([
-      { kind: "invalid-status-cell", path: AUTH_DOC, line: lineOf(doc, "| Agent |"), column: "Deployed", text: "Done" },
+  it("gates a status matrix written inside a block quote", () => {
+    const quoted = [MATRIX_HEADER, "|---|---|---|---|---|", statusRow("Done", "No")].map((line) => `> ${line}`).join("\n");
+    const doc = [APP_STATEMENT, DELEGATED_STATEMENT, quoted].join("\n\n");
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
+      { kind: "invalid-status-cell", path: AUTH_DOC, line: lineOf(doc, "> | Agent |"), column: "Deployed", text: "Done" },
     ]);
   });
 
-  it("does not read a header and a delimiter row with different cell counts as a table, as GFM does not", () => {
+  it("does not read a quoted line straight after an unquoted matrix as one of its rows", () => {
+    const doc = `${statusDoc(statusRow("No", "No"))}\n> | Agent B | Yes | Yes | Done | Done |`;
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([]);
+  });
+
+  it("does not read a table GFM would not render, so a doc whose only matrix is malformed has none", () => {
     const table = [MATRIX_HEADER, "|---|---|---|---|", statusRow("No", "No")].join("\n");
-    expect(kinds(lintIdentityDoc(AUTH, [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n")))).toEqual([
+    expect(kinds(lintIdentityDoc(AUTH_DOC, [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n")))).toEqual([
       "missing-status-matrix",
     ]);
   });
+});
 
-  it("does not read a delimiter row that opens a list item as a delimiter, as GFM does not", () => {
-    const table = ["Leg | Implemented | Configured | Deployed | Live-verified", "- | - | - | - | -"].join("\n");
-    expect(kinds(lintIdentityDoc(AUTH, [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n")))).toEqual([
-      "missing-status-matrix",
-    ]);
+describe("FR-042: a loose pipe row is read cell by cell", () => {
+  // A line that starts with a pipe but opens no table renders as a paragraph;
+  // each of its cells is still its own statement.
+  it("refuses PENDING-LIVE-VERIFICATION in a loose pipe row's cell, though a sibling cell links the evidence template", () => {
+    const row = `| Delegated leg | PENDING-LIVE-VERIFICATION | see ${EVIDENCE_LINK} |`;
+    const doc = compliantDoc(row);
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([{ kind: "pending-without-evidence", path: AUTH_DOC, line: lineOf(doc, row) }]);
   });
 
-  for (const after of ["> Done, per the operator.", "- Done, per the operator.", "## Next", "***"]) {
-    it(`ends a matrix at a line that starts another block, which GFM does not read as a row: "${after}"`, () => {
-      expect(lintIdentityDoc(AUTH, `${statusDoc(statusRow("No", "No"))}\n${after}`)).toEqual([]);
-    });
-  }
+  it("accepts PENDING-LIVE-VERIFICATION in a loose pipe row's cell that links the evidence template itself", () => {
+    expect(lintIdentityDoc(AUTH_DOC, compliantDoc(`| Delegated leg | PENDING-LIVE-VERIFICATION, see ${EVIDENCE_LINK} |`))).toEqual([]);
+  });
 });
 
 // One example per banned claim. Every BANNED entry must be caught by at least
@@ -418,7 +386,7 @@ describe("SC-009: banned phrases", () => {
   for (const { text, phrase } of BANNED_EXAMPLES) {
     it(`flags "${phrase}"`, () => {
       const doc = compliantDoc(text);
-      const problems = lintIdentityDoc(AUTH, doc);
+      const problems = lintIdentityDoc(AUTH_DOC, doc);
       expect(problems).toHaveLength(1);
       expect(problems[0]).toMatchObject({ kind: "banned-phrase", path: AUTH_DOC, line: lineOf(doc, text), phrase });
     });
@@ -442,7 +410,7 @@ describe("SC-009: banned phrases", () => {
 
   it("tests an exemption against the sentence that holds the claim, which may be hard-wrapped across source lines", () => {
     const doc = compliantDoc("On the `delegated` path\nGraph sees the call as the user.");
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([]);
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([]);
   });
 
   // An exemption in a neighbouring sentence of the same paragraph says nothing
@@ -458,7 +426,7 @@ describe("SC-009: banned phrases", () => {
   ]) {
     it(`does not let another sentence of the paragraph exempt "${phrase}": "${paragraph}"`, () => {
       const doc = compliantDoc(paragraph);
-      const problems = lintIdentityDoc(AUTH, doc);
+      const problems = lintIdentityDoc(AUTH_DOC, doc);
       expect(problems).toHaveLength(1);
       expect(problems[0]).toMatchObject({ kind: "banned-phrase", line: lineOf(doc, paragraph), phrase });
     });
@@ -467,24 +435,24 @@ describe("SC-009: banned phrases", () => {
   it("judges every claim of a paragraph in its own sentence: an exempt first claim does not hide a later one", () => {
     const paragraph = "On the delegated path Graph sees the call as the user. The `app` run also acts as the user.";
     const doc = compliantDoc(paragraph);
-    expect(lintIdentityDoc(AUTH, doc)).toMatchObject([
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toMatchObject([
       { kind: "banned-phrase", line: lineOf(doc, paragraph), phrase: "as the user" },
     ]);
   });
 
   it("reports a paragraph once per banned entry, however many of its sentences repeat the claim", () => {
     const doc = compliantDoc("The `app` run acts as the user. It acts as the user again.");
-    expect(kinds(lintIdentityDoc(AUTH, doc))).toEqual(["banned-phrase"]);
+    expect(kinds(lintIdentityDoc(AUTH_DOC, doc))).toEqual(["banned-phrase"]);
   });
 
   it("does not let another cell of a table row exempt a claim: each cell is its own statement", () => {
     const doc = compliantDoc("| Path | Note |\n|---|---|\n| `delegated` | Graph sees the call as the user |");
-    expect(lintIdentityDoc(AUTH, doc)).toMatchObject([{ kind: "banned-phrase", phrase: "as the user" }]);
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toMatchObject([{ kind: "banned-phrase", phrase: "as the user" }]);
   });
 
   it("keeps a sentence whole across an abbreviation-free mid-sentence period such as a file name", () => {
     const doc = compliantDoc("Per auth.md the delegated call reaches Graph as the user.");
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([]);
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([]);
   });
 
   // Placement invariance: a banned claim is found wherever it sits in the doc,
@@ -509,7 +477,7 @@ describe("SC-009: banned phrases", () => {
       it(`finds "${phrase}" in ${name}`, () => {
         const block = wrap(text, phrase);
         const doc = compliantDoc(block);
-        const problems = lintIdentityDoc(AUTH, doc);
+        const problems = lintIdentityDoc(AUTH_DOC, doc);
         expect(kinds(problems)).toEqual(["banned-phrase"]);
         expect(problems[0]).toMatchObject({ line: lineOf(doc, anchor ?? text) });
       });
@@ -518,17 +486,17 @@ describe("SC-009: banned phrases", () => {
 
   it("allows 'as the user' on a line that describes the delegated path", () => {
     const doc = compliantDoc("On a `delegated` capability the resource sees the call as the user, through the agent identity.");
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([]);
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([]);
   });
 
   it("allows 'as the user' on an on-behalf-of line", () => {
     const doc = compliantDoc("After on-behalf-of, Graph evaluates the call as the user.");
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([]);
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([]);
   });
 
   it("does not let a delegated mention in another paragraph excuse an `app` 'as the user' claim", () => {
     const doc = compliantDoc("The `app` path runs as the user.");
-    expect(kinds(lintIdentityDoc(AUTH, doc))).toEqual(["banned-phrase"]);
+    expect(kinds(lintIdentityDoc(AUTH_DOC, doc))).toEqual(["banned-phrase"]);
   });
 
   for (const negated of [
@@ -538,7 +506,7 @@ describe("SC-009: banned phrases", () => {
     "Custody is revoked by Entra at refresh and not by a password reset.",
   ]) {
     it(`accepts the correct D3 statement: "${negated}"`, () => {
-      expect(lintIdentityDoc(AUTH, compliantDoc(negated))).toEqual([]);
+      expect(lintIdentityDoc(AUTH_DOC, compliantDoc(negated))).toEqual([]);
     });
   }
 
@@ -548,13 +516,13 @@ describe("SC-009: banned phrases", () => {
     "Rotate the Keycloak agent client secrets in the realm.",
   ]) {
     it(`accepts a statement that rotates no refresh credential: "${allowed}"`, () => {
-      expect(lintIdentityDoc(AUTH, compliantDoc(allowed))).toEqual([]);
+      expect(lintIdentityDoc(AUTH_DOC, compliantDoc(allowed))).toEqual([]);
     });
   }
 
   it("reports each banned claim in a doc, in line order", () => {
     const doc = compliantDoc("It calls exchangeV2.", "Then a password reset revokes it.");
-    expect(lintIdentityDoc(AUTH, doc).map((p) => (p.kind === "banned-phrase" ? p.line : -1))).toEqual([
+    expect(lintIdentityDoc(AUTH_DOC, doc).map((p) => (p.kind === "banned-phrase" ? p.line : -1))).toEqual([
       lineOf(doc, "It calls exchangeV2."),
       lineOf(doc, "Then a password reset"),
     ]);
@@ -575,20 +543,20 @@ describe("SC-009: the deleted Keycloak token exchange", () => {
     "The Standard Token Exchange V2 path is superseded.",
   ]) {
     it(`allows the exchange in a negative or historical sentence: "${exempt}"`, () => {
-      expect(lintIdentityDoc(AUTH, compliantDoc(exempt))).toEqual([]);
+      expect(lintIdentityDoc(AUTH_DOC, compliantDoc(exempt))).toEqual([]);
     });
   }
 
   it("does not let a negative neighbouring sentence exempt the exchange", () => {
     const paragraph = "The legacy broker was deleted. User runs go through a Keycloak token exchange.";
     const doc = compliantDoc(paragraph);
-    expect(lintIdentityDoc(AUTH, doc)).toMatchObject([
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toMatchObject([
       { kind: "banned-phrase", line: lineOf(doc, paragraph), phrase: "Keycloak token exchange" },
     ]);
   });
 
   it("bans only the realm-side exchange: an Entra on-behalf-of exchange is not this claim", () => {
-    expect(lintIdentityDoc(AUTH, compliantDoc("The `delegated` path performs an on-behalf-of exchange at Entra."))).toEqual([]);
+    expect(lintIdentityDoc(AUTH_DOC, compliantDoc("The `delegated` path performs an on-behalf-of exchange at Entra."))).toEqual([]);
   });
 });
 
@@ -598,16 +566,16 @@ describe("SC-009: deleted module names", () => {
   for (const module of ["keycloak-broker.ts", "entra-wif.ts", "subject-token-registry.ts", "keycloak-token-endpoint-http.ts"]) {
     it(`flags ${module} as a path in a code span`, () => {
       const doc = compliantDoc(`The adapter is \`packages/host/src/adapters/${module}\`.`);
-      expect(lintIdentityDoc(AUTH, doc)).toMatchObject([{ kind: "banned-phrase", phrase: module }]);
+      expect(lintIdentityDoc(AUTH_DOC, doc)).toMatchObject([{ kind: "banned-phrase", phrase: module }]);
     });
   }
 
   it("flags a deleted module name even in a sentence that says it was deleted: name what replaced it", () => {
-    expect(kinds(lintIdentityDoc(AUTH, compliantDoc("`keycloak-broker.ts` was deleted.")))).toEqual(["banned-phrase"]);
+    expect(kinds(lintIdentityDoc(AUTH_DOC, compliantDoc("`keycloak-broker.ts` was deleted.")))).toEqual(["banned-phrase"]);
   });
 
   it("does not flag a live module whose name only starts like a deleted one", () => {
-    expect(lintIdentityDoc(AUTH, compliantDoc("See `keycloak-broker.test.ts` and `entra-wif-config.ts`."))).toEqual([]);
+    expect(lintIdentityDoc(AUTH_DOC, compliantDoc("See `keycloak-broker.test.ts` and `entra-wif-config.ts`."))).toEqual([]);
   });
 });
 
@@ -623,18 +591,18 @@ describe("SC-009: 'unwired' is prose, never code", () => {
     "See adapters/unwired.ts for the stub.",
   ]) {
     it(`does not flag a code span or identifier: "${code}"`, () => {
-      expect(lintIdentityDoc(AUTH, compliantDoc(code))).toEqual([]);
+      expect(lintIdentityDoc(AUTH_DOC, compliantDoc(code))).toEqual([]);
     });
   }
 
   for (const prose of ["`createUnwiredMintPath` keeps the leg unwired.", "The leg stays unwired.", "Unwired, until configured."]) {
     it(`still flags 'unwired' prose beside or without code: "${prose}"`, () => {
-      expect(kinds(lintIdentityDoc(AUTH, compliantDoc(prose)))).toEqual(["banned-phrase"]);
+      expect(kinds(lintIdentityDoc(AUTH_DOC, compliantDoc(prose)))).toEqual(["banned-phrase"]);
     });
   }
 
   it("still reads code spans for every other entry: `exchangeV2` in a code span is a claim", () => {
-    expect(lintIdentityDoc(AUTH, compliantDoc("The broker calls `exchangeV2`."))).toMatchObject([
+    expect(lintIdentityDoc(AUTH_DOC, compliantDoc("The broker calls `exchangeV2`."))).toMatchObject([
       { kind: "banned-phrase", phrase: "exchangeV2" },
     ]);
   });
@@ -666,14 +634,14 @@ describe("SC-009: every prose-only ban skips code and identifiers", () => {
   for (const { word, reason } of PROSE_BANS) {
     for (const code of codeCorpus(word)) {
       it(`does not let "${word}" match inside ${code}`, () => {
-        const problems = lintIdentityDoc(AUTH, compliantDoc(`The adapter is ${code} here.`));
+        const problems = lintIdentityDoc(AUTH_DOC, compliantDoc(`The adapter is ${code} here.`));
         expect(problems.filter((p) => p.kind === "banned-phrase" && p.reason === reason)).toEqual([]);
       });
     }
 
     for (const prose of [`The leg is ${word}.`, `${capitalized(word)}, until configured.`, `It stays ${word}: see the matrix.`]) {
       it(`flags "${word}" as prose: "${prose}"`, () => {
-        expect(lintIdentityDoc(AUTH, compliantDoc(prose))).toMatchObject([{ kind: "banned-phrase", reason }]);
+        expect(lintIdentityDoc(AUTH_DOC, compliantDoc(prose))).toMatchObject([{ kind: "banned-phrase", reason }]);
       });
     }
   }
@@ -686,32 +654,32 @@ describe("the claims-doc class: banned claims and the PENDING rule only", () => 
   const prose = "# Fugue\n\nThe `app` and `delegated` paths are described in the auth guide.";
 
   it("owes no status matrix and no path statements", () => {
-    expect(lintIdentityDoc(README, prose)).toEqual([]);
+    expect(lintIdentityDoc(README_DOC, prose)).toEqual([]);
   });
 
   it("is held to less than a status doc: the same text owes a status doc its matrix and path statements", () => {
-    expect(kinds(lintIdentityDoc(AUTH, prose))).toEqual(["missing-status-matrix", "missing-path-statement", "missing-path-statement"]);
+    expect(kinds(lintIdentityDoc(AUTH_DOC, prose))).toEqual(["missing-status-matrix", "missing-path-statement", "missing-path-statement"]);
   });
 
   it("owes no hop tables", () => {
-    expect(lintIdentityDoc(README, "## Agent chain\n\nProse only.")).toEqual([]);
+    expect(lintIdentityDoc(README_DOC, "## Agent chain\n\nProse only.")).toEqual([]);
   });
 
   it("refuses PENDING-LIVE-VERIFICATION without a link to the evidence template", () => {
     const doc = `${prose}\n\nSpike status: PENDING-LIVE-VERIFICATION.`;
-    expect(lintIdentityDoc(README, doc)).toEqual([
+    expect(lintIdentityDoc(README_DOC, doc)).toEqual([
       { kind: "pending-without-evidence", path: README_DOC, line: lineOf(doc, "Spike status:") },
     ]);
   });
 
   it("accepts PENDING-LIVE-VERIFICATION beside a link to the evidence template", () => {
-    expect(lintIdentityDoc(README, `${prose}\n\nSpike status: PENDING-LIVE-VERIFICATION, see ${EVIDENCE_LINK}.`)).toEqual([]);
+    expect(lintIdentityDoc(README_DOC, `${prose}\n\nSpike status: PENDING-LIVE-VERIFICATION, see ${EVIDENCE_LINK}.`)).toEqual([]);
   });
 
   for (const { text, phrase } of BANNED_EXAMPLES) {
     it(`applies the "${phrase}" ban`, () => {
       const doc = `${prose}\n\n${text}`;
-      expect(lintIdentityDoc(README, doc)).toEqual([
+      expect(lintIdentityDoc(README_DOC, doc)).toEqual([
         expect.objectContaining({ kind: "banned-phrase", path: README_DOC, line: lineOf(doc, text), phrase }),
       ]);
     });
@@ -721,7 +689,7 @@ describe("the claims-doc class: banned claims and the PENDING rule only", () => 
 describe("AS-031: authority-path statements", () => {
   it("AS-031: a doc describing the `app` path must say the agent identity is downstream and the human is attribution only", () => {
     const doc = ["# Identity", DELEGATED_STATEMENT, "The `app` path mints as the agent identity.", MATRIX].join("\n\n");
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
       { kind: "missing-path-statement", path: AUTH_DOC, authorityPath: "app" },
     ]);
   });
@@ -734,35 +702,35 @@ describe("AS-031: authority-path statements", () => {
       "Elsewhere: the human is recorded for attribution only.",
       MATRIX,
     ].join("\n\n");
-    expect(kinds(lintIdentityDoc(AUTH, doc))).toEqual(["missing-path-statement"]);
+    expect(kinds(lintIdentityDoc(AUTH_DOC, doc))).toEqual(["missing-path-statement"]);
   });
 
   it("AS-031: accepts the `app` statement wrapped, emphasised, or as 'the downstream resource authorizes the agent identity'", () => {
     const wrapped =
       "- **`app`**: the downstream resource authorizes **the agent identity**. On a\n  user-origin run, **the human is recorded for attribution only.**";
     const doc = ["# Identity", DELEGATED_STATEMENT, wrapped, MATRIX].join("\n\n");
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([]);
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([]);
   });
 
   it("AS-031: a doc describing the `delegated` path must say Entra authorizes the user through the agent identity", () => {
     const doc = ["# Identity", APP_STATEMENT, "A `delegated` capability uses on-behalf-of.", MATRIX].join("\n\n");
-    expect(lintIdentityDoc(AUTH, doc)).toEqual([
+    expect(lintIdentityDoc(AUTH_DOC, doc)).toEqual([
       { kind: "missing-path-statement", path: AUTH_DOC, authorityPath: "delegated" },
     ]);
   });
 
   it("AS-031: accepts the delegated statement for the initiator, wrapped across lines", () => {
     const wrapped = "A `delegated` run: Entra authorizes the initiator through\nthe agent identity.";
-    expect(lintIdentityDoc(AUTH, ["# Identity", APP_STATEMENT, wrapped, MATRIX].join("\n\n"))).toEqual([]);
+    expect(lintIdentityDoc(AUTH_DOC, ["# Identity", APP_STATEMENT, wrapped, MATRIX].join("\n\n"))).toEqual([]);
   });
 
   it("AS-031: a doc that never describes a path owes no statement for it", () => {
-    expect(lintIdentityDoc(AUTH, ["# Identity", "Only agent-origin runs here.", MATRIX].join("\n\n"))).toEqual([]);
+    expect(lintIdentityDoc(AUTH_DOC, ["# Identity", "Only agent-origin runs here.", MATRIX].join("\n\n"))).toEqual([]);
   });
 
   it("AS-031: a statement inside a code block does not count", () => {
     const doc = ["# Identity", DELEGATED_STATEMENT, "The `app` path.", "```text", APP_STATEMENT, "```", MATRIX].join("\n\n");
-    expect(kinds(lintIdentityDoc(AUTH, doc))).toEqual(["missing-path-statement"]);
+    expect(kinds(lintIdentityDoc(AUTH_DOC, doc))).toEqual(["missing-path-statement"]);
   });
 });
 
@@ -782,7 +750,7 @@ const sequenceDoc = (sections: Readonly<Record<keyof typeof CHAIN_SECTIONS, stri
 
 describe("AS-032: per-hop token table", () => {
   it("AS-032: accepts a sequence doc whose agent, `app` and `delegated` chains each carry a hop table", () => {
-    expect(lintIdentityDoc(SEQUENCE, sequenceDoc(CHAIN_SECTIONS))).toEqual([]);
+    expect(lintIdentityDoc(SEQUENCE_DOC, sequenceDoc(CHAIN_SECTIONS))).toEqual([]);
   });
 
   for (const chain of ["agent", "app", "delegated"] as const) {
@@ -790,19 +758,19 @@ describe("AS-032: per-hop token table", () => {
 
     it(`AS-032: refuses a sequence doc whose ${chain} chain has no hop table`, () => {
       const doc = sequenceDoc({ ...CHAIN_SECTIONS, [chain]: `${heading}\n\nProse only.` });
-      expect(lintIdentityDoc(SEQUENCE, doc)).toEqual([{ kind: "missing-hop-token-table", path: SEQUENCE_DOC, chain }]);
+      expect(lintIdentityDoc(SEQUENCE_DOC, doc)).toEqual([{ kind: "missing-hop-token-table", path: SEQUENCE_DOC, chain }]);
     });
 
     it(`AS-032: refuses a sequence doc with no ${chain} chain section`, () => {
       const doc = sequenceDoc({ ...CHAIN_SECTIONS, [chain]: "## Something else" });
-      expect(lintIdentityDoc(SEQUENCE, doc)).toEqual([{ kind: "missing-hop-token-table", path: SEQUENCE_DOC, chain }]);
+      expect(lintIdentityDoc(SEQUENCE_DOC, doc)).toEqual([{ kind: "missing-hop-token-table", path: SEQUENCE_DOC, chain }]);
     });
 
     // A hop table with the six token columns and no hop row documents no hop:
     // it is refused at the line its header starts on, like an empty status matrix.
     it(`AS-032: refuses a header-only hop table in the ${chain} chain`, () => {
       const doc = sequenceDoc({ ...CHAIN_SECTIONS, [chain]: `${heading}\n\n${HOP_HEADER}\n${HOP_SEPARATOR}` });
-      expect(lintIdentityDoc(SEQUENCE, doc)).toEqual([
+      expect(lintIdentityDoc(SEQUENCE_DOC, doc)).toEqual([
         { kind: "empty-hop-token-table", path: SEQUENCE_DOC, line: lineOf(doc, heading) + 2, chain },
       ]);
     });
@@ -810,7 +778,7 @@ describe("AS-032: per-hop token table", () => {
     it(`AS-032: refuses a header-only hop table in the ${chain} chain even beside a hop table that has rows`, () => {
       const doc = sequenceDoc({ ...CHAIN_SECTIONS, [chain]: `${CHAIN_SECTIONS[chain]}\n\nMore hops.\n\n${HOP_HEADER}\n${HOP_SEPARATOR}` });
       const headerOnly = lineOf(doc, `More hops.\n\n${HOP_HEADER}`) + 2;
-      expect(lintIdentityDoc(SEQUENCE, doc)).toEqual([
+      expect(lintIdentityDoc(SEQUENCE_DOC, doc)).toEqual([
         { kind: "empty-hop-token-table", path: SEQUENCE_DOC, line: headerOnly, chain },
       ]);
     });
@@ -821,7 +789,7 @@ describe("AS-032: per-hop token table", () => {
       const header = HOP_HEADER.replace(` ${field} |`, "");
       const table = [header, "|---|---|---|---|---|---|---|---|", "| A1 | TB-1 | x | x | x | x | x | x |"].join("\n");
       const doc = sequenceDoc({ ...CHAIN_SECTIONS, agent: `## Agent chain\n\n${table}` });
-      expect(lintIdentityDoc(SEQUENCE, doc)).toEqual([
+      expect(lintIdentityDoc(SEQUENCE_DOC, doc)).toEqual([
         { kind: "missing-hop-token-table", path: SEQUENCE_DOC, chain: "agent" },
       ]);
     });
@@ -832,42 +800,35 @@ describe("AS-032: per-hop token table", () => {
       const row = `| ${cells.map((c, i) => (i === index ? " " : c)).join(" | ")} |`;
       const table = [HOP_HEADER, HOP_SEPARATOR, row].join("\n");
       const doc = sequenceDoc({ ...CHAIN_SECTIONS, app: `## \`app\` user-origin chain\n\n${table}` });
-      expect(lintIdentityDoc(SEQUENCE, doc)).toEqual([
+      expect(lintIdentityDoc(SEQUENCE_DOC, doc)).toEqual([
         { kind: "hop-missing-field", path: SEQUENCE_DOC, line: lineOf(doc, row), field },
       ]);
     });
   }
 
-  for (const delimiter of ["|-|-|-|-|-|-|-|-|-|", "|:-|-:|:-:|-|-|-|-|-|-|", "-|-|-|-|-|-|-|-|-"]) {
-    it(`AS-032: checks a second hop table whose delimiter row is ${delimiter}`, () => {
-      const row = "| A2 | TB-3 | TK-4 | Entra | Agent identity | | Resource | Host cell | Graph |";
-      const doc = sequenceDoc({ ...CHAIN_SECTIONS, agent: `${CHAIN_SECTIONS.agent}\n\n${[HOP_HEADER, delimiter, row].join("\n")}` });
-      expect(lintIdentityDoc(SEQUENCE, doc)).toEqual([
-        { kind: "hop-missing-field", path: SEQUENCE_DOC, line: lineOf(doc, row), field: "Authorized party" },
-      ]);
-    });
-
-    it(`AS-032: recognises a chain's only hop table whose delimiter row is ${delimiter}`, () => {
-      const table = [HOP_HEADER, delimiter, "| A1 | TB-3 | TK-4 | Entra | Agent identity | Agent app | Resource | Host cell | Graph |"].join("\n");
-      expect(lintIdentityDoc(SEQUENCE, sequenceDoc({ ...CHAIN_SECTIONS, agent: `## Agent chain\n\n${table}` }))).toEqual([]);
-    });
-  }
+  it("AS-032: checks a chain's second hop table, not only its first", () => {
+    const row = "| A2 | TB-3 | TK-4 | Entra | Agent identity | | Resource | Host cell | Graph |";
+    const doc = sequenceDoc({ ...CHAIN_SECTIONS, agent: `${CHAIN_SECTIONS.agent}\n\n${[HOP_HEADER, "-|-|-|-|-|-|-|-|-", row].join("\n")}` });
+    expect(lintIdentityDoc(SEQUENCE_DOC, doc)).toEqual([
+      { kind: "hop-missing-field", path: SEQUENCE_DOC, line: lineOf(doc, row), field: "Authorized party" },
+    ]);
+  });
 
   it("AS-032: checks a hop row written without outer pipes under a piped hop table", () => {
     const row = "A2 | TB-3 | TK-4 | Entra | Agent identity | Agent app | Resource | | Graph";
     const doc = sequenceDoc({ ...CHAIN_SECTIONS, agent: `${CHAIN_SECTIONS.agent}\n${row}` });
-    expect(lintIdentityDoc(SEQUENCE, doc)).toEqual([
+    expect(lintIdentityDoc(SEQUENCE_DOC, doc)).toEqual([
       { kind: "hop-missing-field", path: SEQUENCE_DOC, line: lineOf(doc, row), field: "Holder" },
     ]);
   });
 
   it("AS-032: owes no hop tables for a doc other than the sequence doc", () => {
-    expect(lintIdentityDoc(AUTH, compliantDoc())).toEqual([]);
+    expect(lintIdentityDoc(AUTH_DOC, compliantDoc())).toEqual([]);
   });
 
   it("AS-032: a hop table in a later section does not stand in for a chain that has none", () => {
     const doc = sequenceDoc({ ...CHAIN_SECTIONS, agent: "## Agent chain\n\nProse only.\n\n## Appendix\n\n" + hopTable("A1") });
-    expect(lintIdentityDoc(SEQUENCE, doc)).toEqual([{ kind: "missing-hop-token-table", path: SEQUENCE_DOC, chain: "agent" }]);
+    expect(lintIdentityDoc(SEQUENCE_DOC, doc)).toEqual([{ kind: "missing-hop-token-table", path: SEQUENCE_DOC, chain: "agent" }]);
   });
 });
 
@@ -898,45 +859,36 @@ describe("lintIdentityDocSet", () => {
     ]);
   });
 
-  // Compile-time pins: the typecheck of this file is the assertion. The doc
-  // set is a record keyed by path, so a path cannot be listed twice; the
-  // sequence doc is SEQUENCE_DOC alone, so no listed doc can claim its class or
-  // a literal SEQUENCE_DOC key; and an IdentityDoc is minted only by this
-  // constructor, so no hand-built doc reaches lintIdentityDoc.
-  it("builds the doc set from the one sequence doc and a record of the rest", () => {
-    const docs = identityDocSet({
-      "a.md": "claims-doc",
-      // @ts-expect-error a path is listed once
-      "a.md": "status-doc",
-    });
-    expect(docs.map(({ kind, path }) => `${kind} ${path}`)).toEqual([`sequence-doc ${SEQUENCE_DOC}`, "status-doc a.md"]);
-
-    // @ts-expect-error the sequence doc's path cannot be listed again
-    identityDocSet({ [SEQUENCE_DOC]: "status-doc" });
-    // @ts-expect-error no listed doc can be tagged sequence-doc
-    identityDocSet({ "b.md": "sequence-doc" });
-    // @ts-expect-error a hand-built doc is not minted, whatever its class
-    const handBuilt: IdentityDoc = { kind: "status-doc", path: AUTH_DOC };
-    // @ts-expect-error not even the sequence doc can be hand-built
-    lintIdentityDoc({ kind: "sequence-doc", path: SEQUENCE_DOC }, "");
-    expect(handBuilt.kind).toBe("status-doc");
-  });
-
-  // A key widened to `string` gets past the record's compile-time guard; the
-  // lint refuses what it mints rather than linting the sequence doc without
-  // its hop tables.
+  // The class is derived from the path: SEQUENCE_DOC is the sequence doc
+  // before any listing is read, so listing it under another class cannot take
+  // its hop tables away, nor list it twice.
   for (const listedAs of ["status-doc", "claims-doc"] as const) {
-    it(`refuses the sequence doc minted as a ${listedAs} through a widened key`, () => {
-      const widened: string = SEQUENCE_DOC;
-      const misclassed = identityDocSet({ [widened]: listedAs }).filter((doc) => doc.kind === listedAs);
-      expect(misclassed.flatMap((doc) => lintIdentityDoc(doc, compliantDoc()))).toEqual([
-        { kind: "sequence-doc-misclassed", path: SEQUENCE_DOC, listedAs },
-      ]);
+    it(`derives the sequence class for SEQUENCE_DOC even when it is listed as a ${listedAs}`, () => {
+      const listed = { [SEQUENCE_DOC]: listedAs, "a.md": listedAs };
+      expect(docClassIn(listed, SEQUENCE_DOC)).toBe("sequence-doc");
+      expect(docClassIn(listed, "a.md")).toBe(listedAs);
+      expect(identityPathsIn(listed)).toEqual([SEQUENCE_DOC, "a.md"]);
     });
   }
 
+  it("holds the sequence doc to its hop tables: its class comes from its path", () => {
+    expect(docClassOf(SEQUENCE_DOC)).toBe("sequence-doc");
+    expect(kinds(lintIdentityDoc(SEQUENCE_DOC, compliantDoc()))).toEqual([
+      "missing-hop-token-table",
+      "missing-hop-token-table",
+      "missing-hop-token-table",
+    ]);
+  });
+
   it("holds exactly one doc to the hop tables: the sequence doc", () => {
-    expect(IDENTITY_DOCS.filter(({ kind }) => RULES_OWED[kind] === "status-and-hops").map((doc) => doc.path)).toEqual([SEQUENCE_DOC]);
+    expect(IDENTITY_DOCS.filter(({ kind }) => kind === "sequence-doc").map((doc) => doc.path)).toEqual([SEQUENCE_DOC]);
+  });
+
+  // A compile-time pin: the typecheck of this file is the assertion.
+  it("lints only a doc of the set: a path the set does not name is not an IdentityPath", () => {
+    // @ts-expect-error an unlisted path has no class
+    const unlisted: IdentityPath = "docs/unlisted.md";
+    expect(IDENTITY_DOCS.map((doc) => doc.path)).not.toContain(unlisted);
   });
 
   it("reports a listed doc that cannot be read, and lints the rest", () => {
@@ -1057,10 +1009,6 @@ describe("describeProblem", () => {
     },
     { problem: { kind: "hop-missing-field", path: SEQUENCE_DOC, line: 12, field: "Holder" }, mentions: [`${SEQUENCE_DOC}:12`, "AS-032", "Holder"] },
     { problem: { kind: "missing-doc", path: AUTH_DOC }, mentions: [AUTH_DOC, "missing"] },
-    {
-      problem: { kind: "sequence-doc-misclassed", path: SEQUENCE_DOC, listedAs: "claims-doc" },
-      mentions: [SEQUENCE_DOC, "claims-doc", "SEQUENCE_DOC", "hop tables", "AS-032"],
-    },
   ];
 
   for (const { problem, mentions } of cases) {

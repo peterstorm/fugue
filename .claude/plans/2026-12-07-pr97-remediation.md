@@ -42,3 +42,13 @@ Validation: `check:identity-docs` 0; `bun test scripts/` 454 pass, 1 skip, 0 fai
 
 - Moves: `allTextBan` spreads its argument (delete incidental code); one `heading` per chain loop pass and one `mintingOrigin` (same-change duplication); `cleanDocSet` before its first use (altitude).
 - Wrongness found and fixed (red-then-green, 22 new failing tests first): the lint's table detection did not follow GFM. A one-hyphen delimiter, a pipe-less row, a loose pipe line above a header, or mismatched header/delimiter cell counts let a rendered status matrix or hop table skip its checks. The block scanner now decides table structure once, per GFM, and `tablesOf` groups by header.
+
+## Round 3
+
+- Review run: `.claude/reviews/review-and-fix-runs/rf42-r3`. Engine counts: 0 surviving critical, 0 refuted critical, 14 advisory, all accepted.
+- Policy publication: `.claude/reviews/review-and-fix-runs/rf42-r3-policy`. Defect family: `not-required`.
+- The round's architecture finding replaced round 2's guard machinery. A doc's class is derived from its path (`docClassOf`: `SEQUENCE_DOC` first, then a path-keyed record), so the brand, casts, key guard and `sequence-doc-misclassed` problem are deleted and misclassification is unrepresentable where a doc is linted. `DocClass` is the one vocabulary (no `RuleSet`). The GFM scanner is `scripts/markdown-blocks.ts` with its own conformance tests (`Scan.open` one field, the delimiter row its own block kind, delimiter cells computed once).
+- Tests: a loose pipe row's PENDING cell is gated per cell; quoted matrices are checked; a quoted line after an unquoted matrix is not its row.
+- Docs: the runbook's R-7/R-8 sentence; the test-tenant rule stated once per status matrix instead of in 21 cells.
+
+Validation: `check:identity-docs` 0; `bun test scripts/` 500 pass, 1 skip, 0 fail; typecheck, lint and `check:docs` 0; the bearer test 16 pass.

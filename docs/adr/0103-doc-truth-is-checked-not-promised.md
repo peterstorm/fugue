@@ -147,27 +147,28 @@ still described the deleted Keycloak token exchange, and spikes 1 to 3 carried a
 bare `PENDING-LIVE-VERIFICATION`. Those docs describe identity in passing and
 carry no status, so a status matrix would be ceremony.
 
-- **Doc classes.** Each doc has a class (`DocClass`): `status-doc` (the
-  issue #42 list; every rule above), `sequence-doc` (the identity-chain
-  sequence doc; a status doc plus the hop tables) and `claims-doc` (banned
-  claims and the pending marker only). `RULES_OWED`, a record keyed by
-  `DocClass`, is the one statement of which rules each class owes, as one of
-  three closed rule sets (`RuleSet`: `claims`, `status`, `status-and-hops`),
-  so no class can owe hop tables without a status matrix. A new class that
-  has no row does not compile. The linter matches on that rule set, and
-  `STATUS_DOCS`, the docs whose rule set includes the status matrix, is
-  derived from it for the CLI summary and the tests. `lintIdentityDoc` takes
-  the doc (path and class) and its text; it is still pure.
-- **What is guaranteed, and where.** `IdentityDoc` is branded: only
-  `SEQUENCE_IDENTITY_DOC` and `identityDocSet` mint one, so a hand-built doc
-  does not compile and `lintIdentityDoc` never receives one. Its type gives
-  the `sequence-doc` class to `SEQUENCE_DOC` alone. `identityDocSet` builds
-  `IDENTITY_DOCS` from the sequence doc and a record of every other doc
-  keyed by path, so a repeated path and a literal `SEQUENCE_DOC` key are
-  compile errors. A key widened to `string` still compiles, so
-  `lintIdentityDoc` refuses a listed doc at `SEQUENCE_DOC` with a
-  `sequence-doc-misclassed` problem: the sequence doc is never linted without
-  its hop tables.
+- **Doc classes.** Each doc has a class (`DocClass`), and the class is the
+  one statement of the rules the doc owes: `claims-doc` (banned claims and
+  the pending marker only), `status-doc` (the issue #42 list; every rule
+  above but the hop tables) and `sequence-doc` (what a status doc owes, plus
+  the hop tables). `lintIdentityDoc` and the status-matrix test behind
+  `STATUS_DOCS` (the CLI summary's count) both match on `DocClass`
+  exhaustively, so a new class is a compile error until both say what it
+  owes.
+- **The class is derived from the path.** A class is never stored beside a
+  path. `docClassOf(path)` derives it: `SEQUENCE_DOC` is the sequence doc
+  before anything else is read, and every other doc takes its class from
+  `LISTED_DOCS`, a record keyed by path, so a path is listed once (a
+  repeated key does not compile). Listing the sequence doc under another
+  class therefore changes nothing: it keeps its hop tables, and the doc set
+  (`IDENTITY_DOCS`, derived from the sequence doc and the record) names it
+  once. `lintIdentityDoc(path, text)` takes an `IdentityPath`, the sequence
+  doc or a listed path, so a path outside the set does not compile. It is
+  still pure.
+- **The markdown scanner is its own module.** How markdown renders (blocks,
+  GFM tables, sections and code spans) is `scripts/markdown-blocks.ts`, with
+  conformance tests of its own in `scripts/__tests__/markdown-blocks.test.ts`.
+  The lint reads every doc through it and holds only the rules.
 - **Claims docs.** They are `README.md`, `packages/host/README.md`,
   `packages/host/docs/deployment.md`, `CONTEXT.md` and spikes 1 to 3. Spike 4
   stays a status doc, which owes the claim rules too.
