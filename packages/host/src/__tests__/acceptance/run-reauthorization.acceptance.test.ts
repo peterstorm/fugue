@@ -58,7 +58,11 @@
  *   "X-Fugue-Delegated-Authorization"` and `endpoint:
  *   "/runs/<runId>/delegation"`, and beside a named audience the delegation
  *   leg's `tenant` and `scope` (a gap names neither); with `window: "closed"`
- *   none of them.
+ *   none of them. A run parked `refused` under Entra's claims challenge
+ *   (ADR-0111) also names `claims` while the window is open, never closed.
+ * - A run start or a re-authorization Entra answers with a step-up is refused
+ *   403 `delegation-not-established{refused, claims}`; the notice never names
+ *   the challenge.
  * - The notice, as each transport received it, names the run id, node,
  *   capability, reason, audience, header, endpoint and deadline (its epoch ms
  *   or ISO-8601 form), and is the only delivered item naming the endpoint.
@@ -91,6 +95,7 @@ import {
   ENTRA_EXPIRES_IN_SEC,
   issuedOfKind,
   observeRedis,
+  ON_BEHALF_OF_GRANT,
   oneShotFault,
 } from "./support/identity-fakes.js";
 import type { CapturingAuditSink, IdentityDeployment, InMemoryRedis, JwtClaims, JwtSigner } from "./support/identity-fakes.js";
@@ -100,6 +105,7 @@ import { createRedisTokenStore } from "../../adapters/token-store.js";
 import { parseOrFail, unwrap } from "./support/parse.js";
 import { refusalStatusOf, runAuthorityRefusedSchema } from "./support/hitl-wire-schemas.js";
 import { parseEntraClientId } from "../../domain/entra-guid.js";
+import { CA_CLAIMS, CA_CLAIMS_TEXT, CA_POLICY_ID } from "../../domain/__tests__/fixtures/claims-challenge.js";
 import {
   ADMIN_TOKEN,
   AGENT_CLIENT,
@@ -187,7 +193,14 @@ const reasonSchema = z.enum(PARK_REASONS);
 type ParkReason = ParkCause;
 
 const viewCore = { nodeId: z.string(), capability: z.string(), reason: reasonSchema, until: z.number().int() } as const;
-const openCore = { ...viewCore, window: z.literal("open"), header: z.literal(DELEGATED_HEADER), endpoint: z.string() } as const;
+// An open window on a refusal that named a claims challenge (ADR-0111) names it; a closed one never does.
+const openCore = {
+  ...viewCore,
+  window: z.literal("open"),
+  header: z.literal(DELEGATED_HEADER),
+  endpoint: z.string(),
+  claims: z.string().optional(),
+} as const;
 const gapSchema = z.object({ kind: z.enum(["agent-unmapped", "delegation-unconfigured"]) }).passthrough();
 // An open window names the audience with the delegation leg's tenant and scope, or a gap with neither.
 const reauthorizationViewSchema = z.union([
@@ -542,6 +555,104 @@ describe("CT-3 park", () => {
       expect(world.storage.entries(HITL_KEYSPACE).filter((e) => e.key.includes(":hitl:run:"))).toHaveLength(0);
       expect(noticesFor(world, String(res.json.runId ?? "")).bot).toHaveLength(0);
       assertNoCredentialMaterial(capturedSurfaces({ httpResponses: [res.text] }), world.ledger.needles());
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
+// ── Conditional Access step-up (ADR-0111) ────────────────────────────────────
+
+/** Entra's answer when a Conditional Access policy demands a step-up: interaction_required, AADSTS50076, the policy's claims. */
+const STEP_UP_ANSWER = {
+  status: 400,
+  json: {
+    error: "interaction_required",
+    error_description: "AADSTS50076: Due to a configuration change made by your administrator, you must use multi-factor authentication.",
+    error_codes: [50076],
+    claims: CA_CLAIMS_TEXT,
+  },
+} as const;
+
+/** The refusal a client receives for Entra's step-up answer: refused, naming the challenge as the parser writes it. */
+const STEP_UP_REFUSAL = { kind: "delegation-not-established", reason: "refused", claims: CA_CLAIMS } as const;
+
+describe("ADR-0111: Entra's claims challenge reaches the client", () => {
+  test(
+    "run start: an on-behalf-of exchange Entra answers with a step-up refuses the start 403 delegation-not-established{refused, claims}, for a HITL and a sync DAG alike",
+    async () => {
+      const world = await buildWorld();
+      world.scriptEntra((r) => (r.form.grant_type === ON_BEHALF_OF_GRANT ? STEP_UP_ANSWER : undefined));
+      for (const dagId of ["ct3-reauth", "ct3-reauth-sync"]) {
+        const res = await world.startRun(dagId, `Bearer ${await world.entraToken("entra-user-token")}`);
+        expect(res.status).toBe(403);
+        const served = parseOrFail(runAuthorityRefusedSchema, res.json, "the refusal").details.refusal;
+        expect<unknown>(served).toEqual(STEP_UP_REFUSAL);
+        expect(refusalStatusOf(served)).toBe(403);
+        assertNoCredentialMaterial(capturedSurfaces({ httpResponses: [res.text] }), world.ledger.needles());
+      }
+      expect(world.storage.entries(HITL_KEYSPACE).filter((e) => e.key.includes(":hitl:run:"))).toHaveLength(0);
+      expect(world.storage.entries(CUSTODY_KEYSPACE)).toHaveLength(0);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "mid-run: a refresh Entra answers with a step-up parks the run refused, its open block naming the challenge; the notice names none",
+    async () => {
+      const world = await buildWorld();
+      const runId = await world.start();
+      await awaitStatus(world, runId, "suspended");
+      const disarm = world.scriptEntra((r) => (r.form.grant_type === "refresh_token" ? STEP_UP_ANSWER : undefined));
+      expect((await world.approve(runId)).status).toBe(200);
+      await awaitStatus(world, runId, "awaiting-reauthorization");
+      disarm();
+
+      const view = await viewOf(world, runId);
+      expect(view).toEqual({
+        nodeId: PARKED_NODE,
+        capability: SITES_READ,
+        reason: "refused",
+        until: recordedDelegation(world, runId).runDeadlineMs,
+        window: "open",
+        audience: BLUEPRINT,
+        tenant: ENTRA_TENANT,
+        scope: DELEGATED_SCOPE,
+        claims: CA_CLAIMS,
+        header: DELEGATED_HEADER,
+        endpoint: endpointOf(runId),
+      });
+      // The parked status is persisted with the challenge; custody is revoked, as for any refusal.
+      expect(storedRunRecord(world, runId)).toMatchObject({ status: { kind: "awaiting-reauthorization", reason: "refused", claims: CA_CLAIMS } });
+      expect(custodyRecordsIn(custodyAtRest(world, runId))).toEqual([{ kind: "revoked", reason: "refused" }]);
+      expect(siteReads(world)).toHaveLength(0);
+
+      await eventually("the notice reaches both transports", () => {
+        const n = noticesFor(world, runId);
+        return n.bot.length > 0 && n.webhook.length > 0;
+      });
+      const notices = noticesFor(world, runId);
+      for (const delivered of [...notices.bot.map((n) => n.activity), ...notices.webhook.map((n) => n.body)]) {
+        const text = JSON.stringify(delivered);
+        expect(text).toContain("refused");
+        expect(text).not.toContain(CA_POLICY_ID);
+        expect(text).not.toContain("claims");
+      }
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "re-authorization: a presentation whose on-behalf-of exchange Entra answers with a step-up is refused 403 naming the challenge; the run stays awaiting",
+    async () => {
+      const world = await buildWorld();
+      const runId = await parkRun(world, "refused");
+      const custodyBefore = custodyAtRest(world, runId);
+      const auditsBefore = reauthorizationAudits(world, runId).length;
+      world.scriptEntra((r) => (r.form.grant_type === ON_BEHALF_OF_GRANT ? STEP_UP_ANSWER : undefined));
+
+      const res = await world.reauthorize(runId, await freshPresentation(world));
+
+      await expectRefusedUnchanged(world, runId, res, 403, STEP_UP_REFUSAL, custodyBefore, auditsBefore);
     },
     TEST_TIMEOUT_MS,
   );

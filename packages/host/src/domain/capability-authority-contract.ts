@@ -38,10 +38,12 @@
  * closed configuration keys, admitted capabilities, a refused requirement's
  * name as the node declared it, closed reasons and classifier-minted transient
  * statuses only, so no credential material or response text can ride along
- * (FR-022, INV-3).
+ * (FR-022, INV-3). INV-3's one bounded exception (ADR-0111): a delegated
+ * grant's refusal may carry Entra's claims challenge, parsed and written out
+ * again by `parseClaimsChallenge`, never its text.
  */
 
-import type { FrameworkError, Result, Tracer } from "@fuguejs/framework";
+import type { ClaimsChallenge, FrameworkError, Result, Tracer } from "@fuguejs/framework";
 import type { LogPort } from "../ports.js";
 import type { AgentClientId } from "./auth.js";
 import type {
@@ -169,6 +171,18 @@ export type Hop = "realm" | "entra" | "custody-store";
 export type ReauthorizationReason = "refused" | "custody-expired" | "custody-absent";
 
 /**
+ * A re-authorization reason with what it may carry, distributive over `R`:
+ * Entra's refusal of a delegated grant may carry the claims challenge the
+ * initiator's next token must satisfy (ADR-0111: a Conditional Access step-up,
+ * or a continuous-access-evaluation revocation); a custody expiry or absence
+ * never does, by type. The acquisition fault, the parked status and the
+ * framework cause all carry this one shape.
+ */
+export type ReauthorizationNeed<R extends ReauthorizationReason = ReauthorizationReason> = R extends "refused"
+  ? { readonly reason: R; readonly claims?: ClaimsChallenge }
+  : { readonly reason: R };
+
+/**
  * A transient HTTP status: 429 or 500–599. Minted only by
  * classifyTokenEndpointError, so an `unreachable` fault cannot carry a status
  * that is a settled answer (a 400 or a 401), and the transient/settled
@@ -220,7 +234,9 @@ export type AadstsCode = Brand<number, "AadstsCode">;
  *   - federation-rejected: Entra refused the federated assertion (AADSTS 70021,
  *     700211, 700212, 700213), a settled answer distinct from `unreachable`.
  *   - reauthorization-required: Entra refused a delegated grant, or custody is
- *     expired or absent; never answered by falling back to `app` (FR-010).
+ *     expired or absent; never answered by falling back to `app` (FR-010). A
+ *     refusal may carry Entra's claims challenge (ReauthorizationNeed,
+ *     ADR-0111); a custody reason never does.
  *   - unreachable: 429, 5xx, a timeout or a network failure, after exactly one
  *     transport call; never retried internally (NFR-021).
  */
@@ -229,7 +245,7 @@ export type AcquisitionFaultOf<H extends Hop, R extends ReauthorizationReason> =
   | { readonly kind: "unconfigured"; readonly why: "absent"; readonly keys: NonEmptyArray<IdentityLegKey> }
   | { readonly kind: "unconfigured"; readonly why: "rejected"; readonly keys: NonEmptyArray<ConfigKey> }
   | { readonly kind: "federation-rejected"; readonly reason: FederationRejectionReason; readonly aadsts?: AadstsCode }
-  | ([R] extends [never] ? never : { readonly kind: "reauthorization-required"; readonly reason: R })
+  | ([R] extends [never] ? never : { readonly kind: "reauthorization-required" } & ReauthorizationNeed<R>)
   | { readonly kind: "unreachable"; readonly hop: H; readonly cause: UnreachableCause };
 
 /** The realm mint and acquireApp: no re-authorization fault is representable. */
@@ -301,12 +317,14 @@ export type OAuthErrorCode =
 
 /**
  * What a token endpoint answered other than a 2xx, or that it did not answer:
- * the status, the OAuth error code and Entra's AADSTS codes, never the
- * description or any other response text. A transport rejection is `timeout`
- * (the request deadline elapsed) or `network`, so the HTTP adapters hand every
- * failure to the classifier and classify nothing themselves. `status` and
- * `errorCodes` are raw digits: only the classifier mints a TransientStatus or
- * an AadstsCode from them.
+ * the status, the OAuth error code, Entra's AADSTS codes and, when Entra named
+ * one, its claims challenge as `parseClaimsChallenge` wrote it out again
+ * (ADR-0111), never the description or any other response text. A transport
+ * rejection is `timeout` (the request deadline elapsed) or `network`, so the
+ * HTTP adapters hand every failure to the classifier and classify nothing
+ * themselves. `status` and `errorCodes` are raw digits: only the classifier
+ * mints a TransientStatus or an AadstsCode from them, and only the classifier
+ * decides which fault, if any, carries `claims`.
  */
 export type TokenEndpointFailure =
   | {
@@ -314,6 +332,7 @@ export type TokenEndpointFailure =
       readonly status: number;
       readonly error?: OAuthErrorCode;
       readonly errorCodes: readonly number[];
+      readonly claims?: ClaimsChallenge;
     }
   | { readonly kind: "timeout" }
   | { readonly kind: "network" };
@@ -554,7 +573,9 @@ export type InspectFederatedAssertionFn = (
  * consent_required on on-behalf-of or refresh → reauthorization-required{refused};
  * 429 and 5xx → unreachable{cause: status, the TransientStatus it mints};
  * timeout, network → unreachable; every other 4xx has its hop and grant's
- * explicit default row and is never `unreachable`. Copies codes only.
+ * explicit default row and is never `unreachable`. Copies codes only, and the
+ * failure's parsed claims challenge onto reauthorization-required{refused}
+ * alone (ADR-0111): no other row, and no client_credentials row, carries it.
  */
 export type ClassifyTokenEndpointErrorFn = {
   (response: TokenEndpointErrorResponse<"client_credentials">): AppAcquisitionFault;
@@ -569,13 +590,19 @@ export type ClassifyTokenEndpointErrorFn = {
  * fault's kind: grant-missing → federation-grant-missing{grants};
  * unconfigured → authority-unconfigured{missing: keys}; federation-rejected →
  * federation-rejected{reason}; reauthorization-required →
- * reauthorization-required{reason}; unreachable → infra-unreachable, its
+ * reauthorization-required{reason}, a refusal's claims challenge kept;
+ * unreachable → infra-unreachable, its
  * message rendered from the hop, the status digits and fixed words only.
  * not-admitted → capability-not-admitted.
  */
 export type FrameworkErrorOfFn = (fault: MintPathFault, agent: AgentClientId) => MintPathFrameworkError;
 
-/** Total over EstablishmentFault by EstablishmentRefusalReasonOf's rows, applied only in run-authority-lifecycle.ts. */
+/**
+ * Total over EstablishmentFault by EstablishmentRefusalReasonOf's rows, applied
+ * only in run-authority-lifecycle.ts. A re-authorization fault's claims
+ * challenge rides onto its `refused` refusal (ADR-0111); no other reason
+ * carries one.
+ */
 export type RunAuthorityRefusalOfFn = <F extends EstablishmentFault>(
   fault: F,
 ) => EstablishmentRefusal & { readonly reason: EstablishmentRefusalReasonOf[F["kind"]] };

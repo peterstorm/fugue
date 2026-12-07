@@ -38,6 +38,8 @@ import {
 } from "../../../domain/delegated-custody.js";
 import { durationOfSeconds } from "../../../domain/duration.js";
 import { redactSecret } from "../../../domain/redacted-secret.js";
+import { CA_CLAIMS, CA_CLAIMS_TEXT } from "../../../domain/__tests__/fixtures/claims-challenge.js";
+import { CLAIMS_CHALLENGE_MAX_LENGTH } from "@fuguejs/framework";
 import { createCustodyCipher } from "../../../adapters/custody-cipher.js";
 import { serializeRunAuthority, unbrokeredAccessOf } from "../../../domain/run-authority.js";
 import type { RunStatusUpdate, WorkerStatusUpdate } from "../../run-status.js";
@@ -296,6 +298,48 @@ describe("LC-2 re-authorization states — both run stores", () => {
       const result = await createRedisRunStore(redis, TENANT, { ttlSec: 3600 }).getMetadata("run-1" as RunId);
       expect(result.ok && result.value?.status, JSON.stringify(status)).toEqual(status);
     }
+  });
+
+  it("ADR-0111: both stores park a refused run with Entra's claims challenge and read it back as written", async () => {
+    const challenged = { ...AWAITING, reason: "refused", claims: CA_CLAIMS } as const satisfies WorkerStatusUpdate;
+    for (const { name, open } of stores) {
+      const { store, lease } = await open();
+      await store.setStatus(lease, { kind: "running" });
+      expect(await store.setStatus(lease, challenged), name).toEqual(ok(undefined));
+      const parked = await store.getMetadata("run-1" as RunId);
+      expect(parked.ok && parked.value?.status, name).toEqual(challenged);
+    }
+  });
+
+  it("ADR-0111: RedisRunStore re-parses a stored challenge: Entra's spelling reads back as the parser writes it", async () => {
+    const { redis, seed } = seedableRedis();
+    seed("fugue:tenant-a:hitl:run:run-1", seededRun({ status: { ...AWAITING, reason: "refused", claims: CA_CLAIMS_TEXT } }));
+    const result = await createRedisRunStore(redis, TENANT, { ttlSec: 3600 }).getMetadata("run-1" as RunId);
+    expect(result.ok && result.value?.status).toEqual({ ...AWAITING, reason: "refused", claims: CA_CLAIMS });
+  });
+
+  it("ADR-0111: RedisRunStore refuses a stored claims value that is no challenge, and claims on a custody reason, as corrupt", async () => {
+    const corrupt: readonly unknown[] = [
+      { ...AWAITING, reason: "refused", claims: "not json" },
+      { ...AWAITING, reason: "refused", claims: '{"access_token":{}}' },
+      { ...AWAITING, reason: "refused", claims: `${CA_CLAIMS_TEXT}${" ".repeat(CLAIMS_CHALLENGE_MAX_LENGTH)}` },
+      { ...AWAITING, reason: "refused", claims: 42 },
+      { ...AWAITING, reason: "refused", claims: null },
+      { ...AWAITING, reason: "custody-expired", claims: CA_CLAIMS },
+      { ...AWAITING, reason: "custody-absent", claims: CA_CLAIMS },
+    ];
+    for (const status of corrupt) {
+      const { redis, seed } = seedableRedis();
+      seed("fugue:tenant-a:hitl:run:run-1", seededRun({ status }));
+      const result = await createRedisRunStore(redis, TENANT, { ttlSec: 3600 }).getMetadata("run-1" as RunId);
+      expect(result.ok, JSON.stringify(status)).toBe(false);
+    }
+  });
+
+  it("ADR-0111: a custody reason's parked status cannot name a claims challenge: the type refuses it", () => {
+    // @ts-expect-error — only a refused park carries Entra's claims challenge.
+    const custody: WorkerStatusUpdate = { ...AWAITING, reason: "custody-expired", claims: CA_CLAIMS };
+    expect(custody.kind).toBe("awaiting-reauthorization");
   });
 });
 

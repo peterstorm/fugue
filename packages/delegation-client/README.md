@@ -6,6 +6,7 @@ A delegating run needs two tokens: the realm token in `Authorization`, and an En
 
 - **Starting a run.** It reads the DAG manifest's `delegatedHeader`. `refused` means the host takes no delegated header, so none is sent. `required` names the presentation (tenant, audience, scope). `delegation-unconfigured`, or `required` with an unmapped agent, fails as `refused-before-run`, with no token asked for.
 - **Re-authorizing.** It reads `GET /runs/:runId`. While the awaiting block's window is open and names the agent's audience, it presents a token at that block's endpoint. It sends a token only to the host's own `/runs/<id>/delegation` path. The `<id>` must be one plain path segment (`src/path-segment.ts`): a dot segment (`..`, `%2e%2e`) or a backslash, either of which a URL would resolve elsewhere, makes the block unreadable. When the window is open but the host names a gap in the audience's place (`agent-unmapped`, `delegation-unconfigured`), no token is asked for.
+- **Step-up (ADR-0111).** When Conditional Access refused what an earlier token led to (an MFA or authentication-context policy), the host names the claims the next token must carry: in the open awaiting block's `claims`, or in a 403 `delegation-not-established{refused}` refusal's `details.refusal.claims`. The client reads them with the host's bounds (`claimsChallengeOf`, `stepUpOf`) and asks for the token with them (`presentation.claims`). A run start or re-authorization refused with claims gets one more fresh token carrying them and one more post; a second refusal, or one naming the claims the token already carried, is reported as the host answered it.
 
 The core is pure and property-tested: manifest and run-status parsing, reading `entra_oid`/`entra_tid` from the realm token, and matching that identity to an MSAL account. The shell sequences it over `fetch` and returns a `Result`. Its faults never carry a token or a claim value. A `realmToken` that rejects (a session that can no longer refresh) answers `realm-token-unavailable`: sign the user in again. An empty, dot-segment or lone-surrogate DAG or run id answers `id-invalid` before anything is asked or sent.
 
@@ -47,7 +48,7 @@ import { broadcastResponseToMainFrame } from "@azure/msal-browser/redirect-bridg
 void broadcastResponseToMainFrame();
 ```
 
-`msalUserTokens` takes each step only when the one before it needs the user:
+`msalUserTokens` takes each step only when the one before it needs the user. A presentation with `claims` sends them with every step; MSAL then skips its cache, and Entra asks only for the missing step, silently when the session already satisfies it.
 
 1. **`acquireTokenSilent`**, for the cached account whose object id and tenant are the realm token's. It uses MSAL's cache or its refresh token. Re-authorization always redeems the refresh token, so Entra decides whether the session still stands. A token held from before a revocation would only be refused again.
 2. **`ssoSilent`**, a hidden iframe with `prompt=none`. It rides the Entra session a Keycloak realm that brokers Entra left at sign-in. Blocked third-party cookies stop it.
@@ -60,7 +61,7 @@ A token issued to any other account is never returned (`account-mismatch`), beca
 
 ## Without MSAL
 
-`userTokens` is a single function, `({ presentation, identity, freshness }) => Promise<Result<EntraUserToken, UserTokenFault>>`, so any token source fits; read the token your library returns with `entraUserToken`, which answers a `Result` and refuses a blank one (`acquisition-failed`, `blank-token`). `presentation.scope` is the scope to request (`api://<audience>/<scope>`), and `identity` is the realm user's Entra object id and tenant. `freshness` is `"fresh"` when a token held from before must not be used.
+`userTokens` is a single function, `({ presentation, identity, freshness }) => Promise<Result<EntraUserToken, UserTokenFault>>`, so any token source fits; read the token your library returns with `entraUserToken`, which answers a `Result` and refuses a blank one (`acquisition-failed`, `blank-token`). `presentation.scope` is the scope to request (`api://<audience>/<scope>`), and `identity` is the realm user's Entra object id and tenant. `freshness` is `"fresh"` when a token held from before must not be used. `presentation.claims`, when present, is the claims request (JSON text) to send to Entra's authorize or token endpoint as `claims`.
 
 ## Requirements
 

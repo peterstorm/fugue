@@ -49,6 +49,7 @@ import type {
 import type { RedisPort, SharedInfra } from "../../../ports.js";
 import type { RegisteredDag } from "../../../domain/registry.js";
 import { tryRunTimestampMs } from "../../types.js";
+import { CA_CLAIMS } from "../../../domain/__tests__/fixtures/claims-challenge.js";
 import type { HitlDecision, QueuedRunRecord, RunTimestampMs } from "../../types.js";
 import type {
   BoundAuthority,
@@ -648,6 +649,34 @@ describe("createRunExecutor — the park seam: a node needing re-authorization p
     });
   });
 
+  it("ADR-0111: a refused cause naming a claims challenge parks with that challenge; one naming none parks with no claims key", () => {
+    const refused: ReauthorizationRequiredError = { ...REAUTHORIZATION, cause: { kind: "reauthorization-required", reason: "refused", claims: CA_CLAIMS } };
+    expect(toSettledOutcome({ kind: "parked", nodeId: nodeId("only"), error: refused })).toEqual({
+      kind: "awaiting-reauthorization",
+      nodeId: nodeId("only"),
+      capability: "dynamics:accounts.read",
+      reason: "refused",
+      claims: CA_CLAIMS,
+    });
+    const plain = toSettledOutcome({
+      kind: "parked",
+      nodeId: nodeId("only"),
+      error: { ...REAUTHORIZATION, cause: { kind: "reauthorization-required", reason: "refused" } },
+    });
+    expect(Object.keys(plain).sort()).toEqual(["capability", "kind", "nodeId", "reason"]);
+  });
+
+  it("ADR-0111: a custody reason never parks with a claims key", () => {
+    for (const reason of ["custody-absent", "custody-expired"] as const) {
+      const parked = toSettledOutcome({
+        kind: "parked",
+        nodeId: nodeId("only"),
+        error: { ...REAUTHORIZATION, cause: { kind: "reauthorization-required", reason } },
+      });
+      expect(Object.keys(parked)).not.toContain("claims");
+    }
+  });
+
   it("toSettledOutcome keeps completed and suspended as they were", () => {
     expect(toSettledOutcome({ kind: "completed", output: "x" })).toEqual({ kind: "completed", output: "x" });
     const prompt = nonEmptyString("Approve?");
@@ -667,6 +696,21 @@ describe("createRunExecutor — the park seam: a node needing re-authorization p
     const res = await exec.run(runReq(dag, jobLike, null));
 
     expect(res).toEqual(ok({ kind: "awaiting-reauthorization", nodeId: nodeId("only"), capability: "dynamics:accounts.read", reason: "custody-absent" }));
+    expect(JSON.parse(jobLike.persistedCheckpoint()).state.kind).toBe("parked");
+  });
+
+  it("ADR-0111: a node refused under a Conditional Access challenge parks the slice naming that challenge", async () => {
+    const refused: ReauthorizationRequiredError = { ...REAUTHORIZATION, cause: { kind: "reauthorization-required", reason: "refused", claims: CA_CLAIMS } };
+    const dag = singleNodeDag((async () => err(refused)) as never);
+    const reg = registered(dag);
+    const exec = makeExecutor({ sharedInfra: sharedInfra(), getRegisteredDag: () => reg, agentClientMap: { "exec-dag": "fugue-agent-exec" } });
+    const jobLike = await seedJobLike(dag, null);
+
+    const res = await exec.run(runReq(dag, jobLike, null));
+
+    expect(res).toEqual(
+      ok({ kind: "awaiting-reauthorization", nodeId: nodeId("only"), capability: "dynamics:accounts.read", reason: "refused", claims: CA_CLAIMS }),
+    );
     expect(JSON.parse(jobLike.persistedCheckpoint()).state.kind).toBe("parked");
   });
 

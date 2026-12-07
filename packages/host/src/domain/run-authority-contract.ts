@@ -36,10 +36,12 @@
  *
  * No credential material is representable in any value below except as a
  * `RedactedSecret` (FR-022, INV-3): refusals carry check names, configuration
- * key names and requirement references, never a claim value or a token.
+ * key names and requirement references, never a claim value or a token. The
+ * one bounded exception is a refused delegation's claims challenge (ADR-0111):
+ * a claims request parsed and written out again, never Entra's text.
  */
 
-import type { DagId, InvocationOrigin, MintingAuthority, NodeId, Result, RunId, Tracer } from "@fuguejs/framework";
+import type { ClaimsChallenge, DagId, InvocationOrigin, MintingAuthority, NodeId, Result, RunId, Tracer } from "@fuguejs/framework";
 import type { LogPort, RedisPort } from "../ports.js";
 import type { AgentClientId, Team } from "./auth.js";
 import type { HostConfig, KeycloakClientCredentialConfig } from "./config.js";
@@ -573,7 +575,14 @@ export type RunAuthorityRefusal =
   /** Delegation without a wired delegation leg: delegationOf's missing keys, never a default (D4). */
   | { readonly kind: "delegation-unconfigured"; readonly missing: NonEmptyArray<DelegationUnavailableKey> }
   | { readonly kind: "agent-client-unmapped"; readonly dagId: DagId }
-  | { readonly kind: "delegation-not-established"; readonly reason: DelegationNotEstablishedReason };
+  /**
+   * Entra refused the delegated grant (`refused`), possibly naming the claims
+   * the initiator's next token must carry (ADR-0111): the one value from an
+   * identity provider a refusal carries, parsed and bounded by
+   * `parseClaimsChallenge`. No other reason carries one, by type.
+   */
+  | { readonly kind: "delegation-not-established"; readonly reason: "refused"; readonly claims?: ClaimsChallenge }
+  | { readonly kind: "delegation-not-established"; readonly reason: Exclude<DelegationNotEstablishedReason, "refused"> };
 
 /** The statuses a refusal answers with. */
 export type RunAuthorityRefusalStatus = 400 | 401 | 403 | 410 | 500 | 502 | 503;
@@ -631,7 +640,8 @@ export type RunAuthorityRefusalHttpStatus = ExactTable<
  * The `details` of a refused submission's error response
  * (`{ ok: false, error: "run-authority-refused", message, details, dagId }`):
  * the typed refusal itself, whatever its status, since it names only checks,
- * keys, nodes and capabilities.
+ * keys, nodes and capabilities, and a refused delegation's parsed claims
+ * challenge, which reaches the client as `details.refusal.claims` (ADR-0111).
  */
 export type RunAuthorityRefusalDetails = { readonly refusal: RunAuthorityRefusal };
 

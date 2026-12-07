@@ -17,8 +17,11 @@
  *     unbrokered host (refused).
  *   - GET /runs/:runId (createGetRunHandler over the real HITL service, the
  *     audience from composeRunAuthorityWiring's delegatedAudience): a parked
- *     run whose window is open with a named audience, open with each gap, and
- *     closed.
+ *     run whose window is open with a named audience, open with the claims
+ *     challenge Entra asked for (ADR-0111), open with each gap, and closed.
+ *   - A run start or re-authorization refused for a step-up: Entra's
+ *     on-behalf-of answer with a claims challenge, through the classifier and
+ *     the refusal projection, answered by runAuthorityRefusedResponse.
  *   - Parity: the open block names exactly the tenant, audience and scope the
  *     manifest's required header names for the same agent.
  */
@@ -28,6 +31,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { dagId, nodeId, noopTracer, runId } from "@fuguejs/framework";
+import { CA_CLAIMS } from "../domain/__tests__/fixtures/claims-challenge.js";
+import { runAuthorityRefusalOf } from "../domain/acquisition-fault.js";
+import { classifyTokenEndpointError } from "../domain/token-endpoint-error.js";
+import { runAuthorityRefusedResponse } from "../http/run-authority-refused-response.js";
 import { composeRunAuthorityWiring, type RunAuthorityWiring } from "../adapters/run-authority-wiring.js";
 import { CAPABILITY_CATALOG } from "../domain/capability-catalog.js";
 import { markTeam, type AuthIdentity } from "../domain/auth.js";
@@ -36,6 +43,7 @@ import { durationOfSeconds, epochMsOf } from "../domain/duration.js";
 import type { HostState } from "../domain/host-state.js";
 import { freeze } from "../domain/registry.js";
 import type { IdentityTransports, RunAuthority } from "../domain/run-authority-contract.js";
+
 import type { ManifestPublication } from "../domain/manifest-authority.js";
 import { tenantId } from "../domain/tenant-id.js";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../hitl/adapters/run-store.js";
@@ -53,7 +61,7 @@ import {
   registeredFilesDag,
 } from "./fixtures/files-deployment.js";
 import { catalogOf, configOf, DELEGATION_ENV } from "./fixtures/identity-deployment-env.js";
-import { hitlServiceOf, parkRun, runsAppOver } from "./fixtures/parked-run.js";
+import { hitlServiceOf, parkRun, runsAppOver, type AwaitingReauthorization } from "./fixtures/parked-run.js";
 
 const GOLDEN = join(import.meta.dir, "../../../delegation-client/src/__tests__/fixtures/host-wire.json");
 const REMOVED_AGENT = "fugue-agent-removed";
@@ -120,8 +128,11 @@ const delegatedAuthorityOf = (agent: string): RunAuthority => ({
   delegation: openDelegationWindow(epochMsOf(T), durationOfSeconds(WINDOW_SEC), required(parseCustodySeconds(WINDOW_SEC, 3600), "custody max")),
 });
 
+/** The claims challenge Entra's step-up answers name, as the framework parses it. */
+const CHALLENGE = CA_CLAIMS;
+
 /** GET /runs/:runId of a run of `agent` parked awaiting re-authorization, polled at `at`, its audience from `wiring`. */
-const parkedRunBody = async (agent: string, wiring: RunAuthorityWiring, at: number): Promise<unknown> => {
+const parkedRunBody = async (agent: string, wiring: RunAuthorityWiring, at: number, parked: AwaitingReauthorization = PARKED): Promise<unknown> => {
   const leases = createInMemoryRunLeaseAuthority();
   const runStore = createInMemoryRunStore(leases, () => T);
   const id = runId(`parked-${agent}`);
@@ -129,11 +140,28 @@ const parkedRunBody = async (agent: string, wiring: RunAuthorityWiring, at: numb
     runStore,
     create: { runId: id, dagId: dagId(FILES_DAG), ownerTeam: markTeam("eng"), authority: delegatedAuthorityOf(agent), atMs: T },
     lease: () => leases.acquire(id, "parking-worker"),
-    parked: PARKED,
+    parked,
   });
   const service = hitlServiceOf({ runStore, clock: () => at, runAuthority: { delegatedAudience: wiring.delegatedAudience }, runTtl: durationOfSeconds(WINDOW_SEC), tenant: ROUTED });
   const res = await runsAppOver(service, { kind: "admin" }).request(`/runs/${id}`);
   if (res.status !== 200) throw new Error(`the run status answered ${res.status}`);
+  return res.json();
+};
+
+// ── A refusal that asks for a step-up ────────────────────────────────────────
+
+/** Entra refusing on-behalf-of for a Conditional Access policy, classified and projected as the host does, then answered. */
+const stepUpRefusalBody = async (): Promise<unknown> => {
+  const fault = classifyTokenEndpointError({
+    hop: "entra",
+    grant: "on-behalf-of",
+    failure: { kind: "status", status: 400, error: "interaction_required", errorCodes: [50076], claims: CHALLENGE },
+  });
+  if (fault.kind !== "reauthorization-required") throw new Error(`the step-up classified as ${fault.kind}`);
+  const app = new Hono();
+  app.post("/dags/:id/run", (c) => runAuthorityRefusedResponse(c, runAuthorityRefusalOf(fault), { dagId: FILES_DAG }, undefined));
+  const res = await app.request(`/dags/${FILES_DAG}/run`, { method: "POST" });
+  if (res.status !== 403) throw new Error(`the step-up refusal answered ${res.status}`);
   return res.json();
 };
 
@@ -151,9 +179,14 @@ const servedWire = async () => {
     },
     runStatus: {
       open: await parkedRunBody(FILES_AGENT, wiring, T),
+      openSteppedUp: await parkedRunBody(FILES_AGENT, wiring, T, { ...PARKED, claims: CHALLENGE }),
       openAgentUnmapped: await parkedRunBody(REMOVED_AGENT, wiring, T),
       openDelegationUnconfigured: await parkedRunBody(FILES_AGENT, wiringOf(DARK_ENV), T),
       closed: await parkedRunBody(FILES_AGENT, wiring, DEADLINE),
+      closedSteppedUp: await parkedRunBody(FILES_AGENT, wiring, DEADLINE, { ...PARKED, claims: CHALLENGE }),
+    },
+    refusal: {
+      stepUp: await stepUpRefusalBody(),
     },
   };
 };

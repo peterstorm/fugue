@@ -523,7 +523,9 @@ const lateSettlementDiagnostics = (run: SyncRun): DeadlineDiagnostics<PipelineSe
  * scope, the agent client and the typed cause, so a caller reads
  * `reauthorization-required{reason}` without parsing the message. The cause
  * names only grants, keys, capabilities and closed reasons (INV-3), so no
- * credential material rides along. A `fan-child-failed` answers its primary
+ * credential material rides along; a refused delegated grant's cause also
+ * carries Entra's claims challenge, parsed and bounded (ADR-0111), so a
+ * client reads it as `details.cause.claims`. A `fan-child-failed` answers its primary
  * child's details, recursively through nested fans, exactly as
  * `classifyFrameworkError` takes its status from that primary, so a 401 always
  * carries the cause that decided it. Every other framework error has none.

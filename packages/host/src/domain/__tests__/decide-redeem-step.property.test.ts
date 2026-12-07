@@ -10,6 +10,9 @@
  * - every path finishes within four performed steps
  * - a store read fault only ever finishes unreachable{custody-store}
  * - a refused redeem never grants, and its only write is the revoke
+ * - a refused redeem finishes with Entra's own refusal whatever the revoke
+ *   answers: its claims challenge is never dropped (ADR-0111), and no other
+ *   finish carries one
  * - held → open → redeem → redeemed is the only granting path
  * - no step ever writes a credential: the only write a step can name is the revoke
  * - an outcome of another progress does not compile (@ts-expect-error)
@@ -26,6 +29,7 @@ import type {
 } from "../capability-authority-contract.js";
 import type {
   CustodyBinding,
+  DelegatedGrantRefusal,
   HeldRead,
   RedeemAwaiting,
   RedeemContext,
@@ -38,6 +42,7 @@ import type {
 import { beginRedeem, decideRedeemStep } from "../delegated-custody.js";
 import { epochMsOf } from "../duration.js";
 import type { HostError } from "../host-error.js";
+import { CA_CLAIMS, claimsChallengeArb } from "./fixtures/claims-challenge.js";
 import { bindingOf, heldReadOf } from "./fixtures/custody.js";
 
 // ── Fixtures: the values the store's get and the cell would hand the decision (fixtures/custody.ts builds each) ──
@@ -52,7 +57,12 @@ const HELD = heldReadOf(BINDING);
 const status = (s: number): UnreachableCause => ({ kind: "status", status: s as TransientStatus });
 const CAUSES: readonly UnreachableCause[] = [status(429), status(503), { kind: "timeout" }, { kind: "network" }];
 
-const REFUSED: DelegatedGrantFault = { kind: "reauthorization-required", reason: "refused" };
+const REFUSED: DelegatedGrantRefusal = { kind: "reauthorization-required", reason: "refused" };
+/** Entra's refusal naming a claims challenge (ADR-0111): a Conditional Access step-up. */
+const REFUSED_WITH_CLAIMS: DelegatedGrantRefusal = { kind: "reauthorization-required", reason: "refused", claims: CA_CLAIMS };
+/** Both refusals the redeem can report. */
+const REFUSALS: readonly DelegatedGrantRefusal[] = [REFUSED, REFUSED_WITH_CLAIMS];
+const isRefusal = (fault: DelegatedGrantFault): fault is DelegatedGrantRefusal => fault.kind === "reauthorization-required";
 /** Every DelegatedGrantFault shape other than Entra's refusal. */
 const OTHER_GRANT_FAULTS: readonly DelegatedGrantFault[] = [
   { kind: "grant-missing", grants: [{ kind: "entra-exchange" }] },
@@ -81,7 +91,7 @@ const outcomesOf = (progress: RedeemProgress, binding: CustodyBinding): readonly
     case "redeem":
       return [
         { kind: "redeemed" },
-        { kind: "redeem-failed", fault: REFUSED },
+        ...REFUSALS.map((fault) => ({ kind: "redeem-failed", fault }) as const),
         ...OTHER_GRANT_FAULTS.map((fault) => ({ kind: "redeem-failed", fault }) as const),
       ];
     case "revoke":
@@ -245,12 +255,14 @@ describe("decideRedeemStep: the redeem rows", () => {
     });
   });
 
-  test("refused → revoke the read it redeemed, guarded on that read's version", () => {
-    expect(decideRedeemStep({ ...redeem, outcome: { kind: "redeem-failed", fault: REFUSED } })).toEqual({
-      kind: "perform",
-      context: { nowMs: NOW },
-      progress: { kind: "revoke", read: HELD },
-    });
+  test("refused → revoke the read it redeemed, guarded on that read's version, carrying Entra's refusal", () => {
+    for (const fault of REFUSALS) {
+      expect(decideRedeemStep({ ...redeem, outcome: { kind: "redeem-failed", fault } })).toEqual({
+        kind: "perform",
+        context: { nowMs: NOW },
+        progress: { kind: "revoke", read: HELD, refusal: fault },
+      });
+    }
   });
 
   test("any other fault → that fault, unchanged, with no app fallback and no write", () => {
@@ -265,7 +277,8 @@ describe("decideRedeemStep: the redeem rows", () => {
 });
 
 describe("decideRedeemStep: the revoke rows", () => {
-  const revoke = { context: { nowMs: NOW }, progress: { kind: "revoke", read: HELD } } as const;
+  const revoke = { context: { nowMs: NOW }, progress: { kind: "revoke", read: HELD, refusal: REFUSED } } as const;
+  const revokeWithClaims = { ...revoke, progress: { ...revoke.progress, refusal: REFUSED_WITH_CLAIMS } } as const;
 
   test("revoked, not-current and skipped-aborted → refused, nothing logged", () => {
     for (const outcome of [{ kind: "revoked" }, { kind: "not-current" }, { kind: "skipped-aborted" }] as const) {
@@ -287,10 +300,26 @@ describe("decideRedeemStep: the revoke rows", () => {
     }
   });
 
+  test("Entra's claims challenge survives every revoke answer: the finish is the refusal as Entra gave it (ADR-0111)", () => {
+    const outcomes: readonly RedeemOutcomeOf["revoke"][] = [
+      { kind: "revoked" },
+      { kind: "not-current" },
+      { kind: "skipped-aborted" },
+      ...REVOKE_WRITE_ERRORS.map((error) => ({ kind: "store-failed", error }) as const),
+    ];
+    for (const outcome of outcomes) {
+      expect(finishOf(decideRedeemStep({ ...revokeWithClaims, outcome })).result).toEqual({ kind: "fault", fault: REFUSED_WITH_CLAIMS });
+    }
+  });
+
   test("the log names the run the HeldRead was read under", () => {
     const other = heldReadOf(bindingOf(T0 + 1000, "run-other"));
     const step = finishOf(
-      decideRedeemStep({ context: { nowMs: NOW }, progress: { kind: "revoke", read: other }, outcome: { kind: "store-failed", error: "redis-unavailable" } }),
+      decideRedeemStep({
+        context: { nowMs: NOW },
+        progress: { kind: "revoke", read: other, refusal: REFUSED },
+        outcome: { kind: "store-failed", error: "redis-unavailable" },
+      }),
     );
     expect(step.log).toEqual([{ kind: "custody-revocation-write-failed", runId: runIdOf("run-other"), error: "redis-unavailable" }]);
   });
@@ -312,7 +341,8 @@ describe("every redeem path", () => {
     expect(longest.length).toBeGreaterThan(0);
     for (const path of longest) {
       expect(path.performed.map((a) => a.progress.kind)).toEqual(["read", "open", "redeem", "revoke"]);
-      expect(path.performed[2]?.outcome).toEqual({ kind: "redeem-failed", fault: REFUSED });
+      const redeemed = path.performed[2]?.outcome;
+      expect(redeemed?.kind === "redeem-failed" && isRefusal(redeemed.fault)).toBe(true);
     }
   });
 
@@ -349,12 +379,16 @@ describe("every redeem path", () => {
   test("a refused redeem never grants, and the revoke is its only write, performed once", () => {
     fc.assert(
       fc.property(liveContextArb, (context) => {
-        const refused = pathsFrom(context).filter((p) =>
-          p.performed.some((a) => a.progress.kind === "redeem" && a.outcome.kind === "redeem-failed" && a.outcome.fault === REFUSED),
+        const refused = pathsFrom(context).flatMap((path) =>
+          path.performed.flatMap((a) =>
+            a.progress.kind === "redeem" && a.outcome.kind === "redeem-failed" && isRefusal(a.outcome.fault)
+              ? [{ path, refusal: a.outcome.fault }]
+              : [],
+          ),
         );
         expect(refused.length).toBeGreaterThan(0);
-        for (const path of refused) {
-          expect(path.finish.result).toEqual(reauthorizationRequired("refused"));
+        for (const { path, refusal } of refused) {
+          expect(path.finish.result).toEqual({ kind: "fault", fault: refusal });
           expect(path.performed.filter((a) => a.progress.kind === "revoke")).toHaveLength(1);
           expect(path.performed.at(-1)?.progress.kind).toBe("revoke");
         }
@@ -370,7 +404,7 @@ describe("every redeem path", () => {
             if (a.progress.kind === "revoke") {
               const previous = path.performed[i - 1];
               expect(previous?.progress.kind).toBe("redeem");
-              expect(previous?.outcome).toEqual({ kind: "redeem-failed", fault: REFUSED });
+              expect(previous?.outcome).toEqual({ kind: "redeem-failed", fault: a.progress.refusal });
             }
           });
         }
@@ -394,6 +428,32 @@ describe("every redeem path", () => {
     );
   });
 
+  test("a claims challenge finishes a redeem only when Entra's refusal named it: every other finish carries none", () => {
+    fc.assert(
+      fc.property(liveContextArb, claimsChallengeArb, (context, claims) => {
+        const refusal: DelegatedGrantRefusal = { kind: "reauthorization-required", reason: "refused", claims };
+        const outcomesWith = (progress: RedeemProgress): readonly RedeemAwaiting["outcome"][] =>
+          progress.kind === "redeem"
+            ? [{ kind: "redeemed" }, { kind: "redeem-failed", fault: refusal }, ...OTHER_GRANT_FAULTS.map((fault) => ({ kind: "redeem-failed", fault }) as const)]
+            : outcomesOf(progress, context.binding);
+        const walk = (step: RedeemStep, named: boolean): void => {
+          if (step.kind === "finish") {
+            const fault = step.result.kind === "fault" ? step.result.fault : undefined;
+            const carried = fault?.kind === "reauthorization-required" && fault.reason === "refused" ? fault.claims : undefined;
+            expect(carried).toEqual(named ? claims : undefined);
+            return;
+          }
+          for (const outcome of outcomesWith(step.progress)) {
+            const naming = outcome.kind === "redeem-failed" && outcome.fault === refusal;
+            walk(decideRedeemStep(awaitingOf(step, outcome)), named || naming);
+          }
+        };
+        walk(beginRedeem(context), false);
+      }),
+      { numRuns: 50 },
+    );
+  });
+
   test("no finish carries credential material: results and logs hold kinds, run ids and kids only", () => {
     for (const path of pathsFrom(CONTEXT)) {
       const rendered = JSON.stringify(path.finish);
@@ -411,7 +471,11 @@ describe("RedeemAwaiting pairs a progress with its own outcomes only", () => {
     // @ts-expect-error — `opened` is the open progress's outcome, never the read's.
     const _readWithOpenOutcome: RedeemAwaiting = { context: CONTEXT, progress: { kind: "read" }, outcome: { kind: "opened" } };
     // @ts-expect-error — `redeemed` is the redeem progress's outcome, never the revoke's.
-    const _revokeWithRedeemOutcome: RedeemAwaiting = { context: { nowMs: NOW }, progress: { kind: "revoke", read: HELD }, outcome: { kind: "redeemed" } };
+    const _revokeWithRedeemOutcome: RedeemAwaiting = {
+      context: { nowMs: NOW },
+      progress: { kind: "revoke", read: HELD, refusal: REFUSED },
+      outcome: { kind: "redeemed" },
+    };
     // @ts-expect-error — `revoked` is the revoke progress's outcome, never the open's.
     const _openWithRevokeOutcome: RedeemAwaiting = { context: { nowMs: NOW }, progress: { kind: "open", held: HELD }, outcome: { kind: "revoked" } };
     const outcome: RedeemOutcomeOf["open"] = { kind: "unopenable" };

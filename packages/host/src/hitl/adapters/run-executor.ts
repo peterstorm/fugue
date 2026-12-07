@@ -49,6 +49,7 @@ import { createNodeContextForDag } from "../../adapters/node-context-factory.js"
 import type { AgentClientMap } from "../../domain/auth.js";
 import { agentClientIdForDag } from "../../domain/auth.js";
 import type { RunAuthorityLifecycle } from "../../domain/delegated-custody-contract.js";
+import type { ReauthorizationNeed } from "../../domain/capability-authority-contract.js";
 import { requirementsOf } from "../../domain/run-authority.js";
 import type { AuthorityChange, AuthorityChanged } from "../../domain/run-authority-contract.js";
 import { mintingAuthorityOf } from "../../adapters/run-authority-lifecycle.js";
@@ -414,8 +415,8 @@ const sliceTimedOut = (
  * park seam, LC-3) is a node that failed for its delegated credential needing
  * the initiator's re-authorization (`isReauthorizationRequired`, the slice's
  * `parkOn`): it settles `awaiting-reauthorization` at that node, naming the
- * capability (the failure's scope) and why (AD-13). Exported so a unit test
- * pins every arm.
+ * capability (the failure's scope) and why (AD-13), with a refusal's claims
+ * challenge (ADR-0111). Exported so a unit test pins every arm.
  */
 export const toSettledOutcome = (outcome: WorkerJobOutcome<unknown, ReauthorizationRequiredError>): RunExecOutcome =>
   match(outcome)
@@ -432,8 +433,21 @@ export const toSettledOutcome = (outcome: WorkerJobOutcome<unknown, Reauthorizat
       kind: "awaiting-reauthorization",
       nodeId,
       capability: error.scope,
-      reason: error.cause.reason,
+      ...reauthorizationNeedOf(error.cause),
     }))
+    .exhaustive();
+
+/**
+ * Why the run parked, as its status keeps it: the cause's reason and, parked
+ * on Entra's refusal, the claims challenge it named (ADR-0111), the run's view
+ * presents while the window is open. Built field by field, so an absent
+ * challenge is no own `claims` key.
+ */
+const reauthorizationNeedOf = (cause: ReauthorizationRequiredError["cause"]): ReauthorizationNeed =>
+  match(cause)
+    .returnType<ReauthorizationNeed>()
+    .with({ reason: "refused" }, ({ reason, claims }) => (claims === undefined ? { reason } : { reason, claims }))
+    .with({ reason: "custody-expired" }, { reason: "custody-absent" }, ({ reason }) => ({ reason }))
     .exhaustive();
 
 /**

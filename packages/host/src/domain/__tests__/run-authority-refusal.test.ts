@@ -7,7 +7,15 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { parseIdentityConfigFault, parseRunAuthorityRefusal } from "../run-authority-refusal.js";
+import * as fc from "fast-check";
+import { runAuthorityRefusalOf } from "../acquisition-fault.js";
+import {
+  describeRunAuthorityRefusal,
+  parseIdentityConfigFault,
+  parseRunAuthorityRefusal,
+  runAuthorityRefusalStatus,
+} from "../run-authority-refusal.js";
+import { ACRS_CLAIMS, CA_CLAIMS, CA_CLAIMS_TEXT, claimsChallengeArb, nonChallengeArb } from "./fixtures/claims-challenge.js";
 
 const AUDIENCE = "0a0a0a0a-0000-4000-8000-00000000000a";
 const REQUIREMENT = { nodeId: "send", capability: "msgraph:mail.send" };
@@ -68,6 +76,57 @@ describe("parseRunAuthorityRefusal", () => {
     for (const value of [undefined, null, "delegated-token-unexpected", 7, [tokenRequired]]) {
       expect(parseRunAuthorityRefusal(value)).toBeUndefined();
     }
+  });
+});
+
+describe("parseRunAuthorityRefusal — Entra's claims challenge on a refused delegation (ADR-0111)", () => {
+  const refused = { kind: "delegation-not-established", reason: "refused" } as const;
+
+  it("round-trips the refusal runAuthorityRefusalOf builds for a challenged fault, frozen", () => {
+    fc.assert(
+      fc.property(claimsChallengeArb, (claims) => {
+        const refusal = runAuthorityRefusalOf({ kind: "reauthorization-required", reason: "refused", claims });
+        const parsed = parseRunAuthorityRefusal(JSON.parse(JSON.stringify(refusal)));
+        expect<unknown>(parsed).toEqual({ ...refused, claims });
+        expect(Object.isFrozen(parsed)).toBe(true);
+      }),
+    );
+  });
+
+  it("re-parses the claims text: Entra's own spelling comes back as the parser writes it", () => {
+    expect<unknown>(parseRunAuthorityRefusal({ ...refused, claims: CA_CLAIMS_TEXT })).toEqual({ ...refused, claims: CA_CLAIMS });
+  });
+
+  it("refuses a snapshot whose claims no longer parse: no claims request, a non-string, or past the bound", () => {
+    expect(parseRunAuthorityRefusal({ ...refused, claims: ACRS_CLAIMS })).toBeDefined();
+    fc.assert(
+      fc.property(nonChallengeArb, (claims) => {
+        expect(parseRunAuthorityRefusal({ ...refused, claims })).toBeUndefined();
+      }),
+    );
+    for (const claims of [undefined, null, 42, { access_token: {} }, [CA_CLAIMS]]) {
+      expect(parseRunAuthorityRefusal({ ...refused, claims })).toBeUndefined();
+    }
+  });
+
+  it("refuses claims on every other delegation-not-established reason", () => {
+    for (const reason of ["grant-missing", "unconfigured", "federation-rejected", "unreachable", "window-closed", "defect"]) {
+      expect(parseRunAuthorityRefusal({ kind: "delegation-not-established", reason })).toBeDefined();
+      expect(parseRunAuthorityRefusal({ kind: "delegation-not-established", reason, claims: CA_CLAIMS })).toBeUndefined();
+    }
+  });
+
+  it("refuses a challenged refusal with any further key", () => {
+    expect(parseRunAuthorityRefusal({ ...refused, claims: CA_CLAIMS, aadsts: 50076 })).toBeUndefined();
+  });
+
+  it("answers 403 and describes the refusal as it describes one with no challenge", () => {
+    const challenged = runAuthorityRefusalOf({ kind: "reauthorization-required", reason: "refused", claims: CA_CLAIMS });
+    const plain = runAuthorityRefusalOf({ kind: "reauthorization-required", reason: "refused" });
+    expect(runAuthorityRefusalStatus(challenged)).toEqual(runAuthorityRefusalStatus(plain));
+    expect<unknown>(runAuthorityRefusalStatus(challenged)).toBe(403);
+    expect(describeRunAuthorityRefusal(challenged)).toBe(describeRunAuthorityRefusal(plain));
+    expect(describeRunAuthorityRefusal(challenged)).not.toContain(CA_CLAIMS);
   });
 });
 

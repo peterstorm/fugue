@@ -14,6 +14,8 @@
  *     with no fallback, at whichever step it happens (silent, ssoSilent,
  *     popup, redirect)
  *   - the app's login hint rides every interactive step too
+ *   - a presentation's claims challenge (ADR-0111) rides every step, and a
+ *     presentation without one sends no claims
  *   - model-based: for any outcome of each step and any fallback, the adapter
  *     returns only the realm user's token, never runs an interaction under
  *     `none`, runs at most one, and takes a later step only when the one
@@ -25,6 +27,7 @@ import * as fc from "fast-check";
 import { BrowserAuthError, InteractionRequiredAuthError, type AccountInfo, type AuthenticationResult } from "@azure/msal-browser";
 import { attemptFault, msalUserTokens, type InteractiveFallback, type MsalClient } from "../msal.js";
 import { entraScopeOf, type DelegatedScopeName, type EntraClientId, type EntraTenantId } from "../entra.js";
+import { claimsChallengeOf, type ClaimsChallenge } from "../claims-challenge.js";
 import { realmIdentityOf } from "../realm-identity.js";
 import type { UserTokenRequest } from "../user-tokens.js";
 import { jwtOf } from "./wire.js";
@@ -78,6 +81,22 @@ const fakeMsal = (accounts: readonly AccountInfo[], outcomes: Partial<Record<Ste
 };
 
 describe("msalUserTokens", () => {
+  test("a presentation's claims challenge rides every step it takes, and none rides without one", async () => {
+    const claims = claimsChallengeOf('{"access_token":{"acrs":{"essential":true,"value":"c1"}}}') as ClaimsChallenge;
+    for (const fallback of ["popup", "redirect"] as const) {
+      const { msal, calls } = fakeMsal([MINE], {});
+      await msalUserTokens(msal, { fallback })({ ...REQUEST, presentation: { ...REQUEST.presentation, claims }, freshness: "fresh" });
+      expect(calls.map((c) => [c.step, c.request["claims"]])).toEqual([
+        ["silent", claims],
+        ["sso", claims],
+        [fallback, claims],
+      ]);
+    }
+    const plain = fakeMsal([MINE], {});
+    await msalUserTokens(plain.msal, { fallback: "popup" })(REQUEST);
+    expect(plain.calls.every((c) => !("claims" in c.request))).toBe(true);
+  });
+
   test("the realm user's cached account answers silently for the presentation's scope and tenant; nothing else runs", async () => {
     const { msal, calls } = fakeMsal([THEIRS, MINE], { silent: { kind: "token", who: MINE } });
     expect<unknown>(await msalUserTokens(msal, { fallback: "redirect" })(REQUEST)).toEqual({ ok: true, value: `silent-token-for-${OID}` });

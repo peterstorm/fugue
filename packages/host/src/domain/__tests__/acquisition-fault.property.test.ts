@@ -14,12 +14,17 @@
  * - runAuthorityRefusalOf, row by row, and each fault's HTTP status through
  *   the production mapping (httpStatusFor, CT-1's table); window-closed is its
  *   own non-unreachable reason (IN-19)
+ * - Entra's claims challenge (ADR-0111) rides a refused fault into its
+ *   framework cause and its run-authority refusal, unchanged; no other fault
+ *   and no other reason ever carries one, and no refusal has an own `claims`
+ *   key it was not given
  */
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { formatFrameworkError } from "@fuguejs/framework";
 import { admitted } from "./fixtures/capabilities.js";
+import { CA_CLAIMS, claimsChallengeArb } from "./fixtures/claims-challenge.js";
 import { frameworkErrorOf, runAuthorityRefusalOf } from "../acquisition-fault.js";
 import type { AgentClientId } from "../auth.js";
 import { httpStatusFor } from "../host-error.js";
@@ -131,8 +136,16 @@ const faultOver = <H extends Hop, R extends ReauthorizationReason>(
             .constantFrom<ReauthorizationReason>(...reasons)
             .map((reason): AcquisitionFault => ({ kind: "reauthorization-required", reason })),
         ];
-  return fc.oneof(...settled, ...reauthorization);
+  // Entra's refusal may name a claims challenge (ADR-0111); only a refused fault can.
+  const challenged = reasons.some((reason) => reason === "refused")
+    ? [claimsChallengeArb.map((claims): AcquisitionFault => ({ kind: "reauthorization-required", reason: "refused", claims }))]
+    : [];
+  return fc.oneof(...settled, ...reauthorization, ...challenged);
 };
+
+/** The challenge a fault names: only a refused reauthorization-required names one. */
+const claimsNamedBy = (fault: AcquisitionFault | EstablishmentFault) =>
+  fault.kind === "reauthorization-required" && fault.reason === "refused" ? fault.claims : undefined;
 
 const appFault = faultOver(["realm", "entra"], []) as fc.Arbitrary<AppAcquisitionFault>;
 const delegatedFault = faultOver(["realm", "entra"], ["refused"]) as fc.Arbitrary<DelegatedGrantFault>;
@@ -222,6 +235,21 @@ describe("frameworkErrorOf — the projection table, row by row", () => {
     }
   });
 
+  test("reauthorization-required{refused} naming a claims challenge → the cause carries it unchanged (ADR-0111)", () => {
+    expect<unknown>(frameworkErrorOf(failed({ kind: "reauthorization-required", reason: "refused", claims: CA_CLAIMS }), AGENT)).toEqual({
+      kind: "authority-unavailable",
+      scope: "msgraph:mail.send",
+      agentClientId: AGENT,
+      cause: { kind: "reauthorization-required", reason: "refused", claims: CA_CLAIMS },
+    });
+  });
+
+  test("a refused fault naming no challenge projects a cause with no own claims key", () => {
+    const error = frameworkErrorOf(failed({ kind: "reauthorization-required", reason: "refused" }), AGENT);
+    if (error.kind !== "authority-unavailable") throw new Error("refused must project to authority-unavailable");
+    expect(Object.keys(error.cause)).toEqual(["kind", "reason"]);
+  });
+
   test.each([
     ["realm", { kind: "status", status: 503 as TransientStatus }, "mint", "503"],
     ["entra", { kind: "status", status: 429 as TransientStatus }, "federation", "429"],
@@ -294,6 +322,22 @@ describe("frameworkErrorOf — properties", () => {
     );
   });
 
+  test("the cause names a claims challenge exactly when the fault did, the same challenge (ADR-0111)", () => {
+    fc.assert(
+      fc.property(mintPathFault, (fault) => {
+        const error = frameworkErrorOf(fault, AGENT);
+        const named = fault.kind === "acquisition-failed" ? claimsNamedBy(fault.fault) : undefined;
+        const carried =
+          error.kind === "authority-unavailable" && error.cause.kind === "reauthorization-required" && error.cause.reason === "refused"
+            ? error.cause.claims
+            : undefined;
+        expect(carried).toEqual(named);
+        if (named === undefined && error.kind === "authority-unavailable") expect(Object.keys(error.cause)).not.toContain("claims");
+      }),
+      { numRuns: 500 },
+    );
+  });
+
   test("every projection renders through formatFrameworkError with no unrendered field", () => {
     fc.assert(
       fc.property(mintPathFault, (fault) => {
@@ -328,6 +372,12 @@ describe("runAuthorityRefusalOf — the refusal table, row by row", () => {
     expect(statusOf(fault)).toBe(EXPECTED_STATUS[fault.kind]);
   });
 
+  test("reauthorization-required naming a claims challenge → delegation-not-established{refused, claims}, a 403 like any refusal", () => {
+    const fault: EstablishmentFault = { kind: "reauthorization-required", reason: "refused", claims: CA_CLAIMS };
+    expect(runAuthorityRefusalOf(fault)).toEqual({ kind: "delegation-not-established", reason: "refused", claims: CA_CLAIMS });
+    expect(statusOf(fault)).toBe(403);
+  });
+
   test("the type keeps the reason per fault kind: a window-closed fault's refusal reason is window-closed", () => {
     const refusal = runAuthorityRefusalOf({ kind: "window-closed" });
     const reason: "window-closed" = refusal.reason;
@@ -353,11 +403,23 @@ describe("runAuthorityRefusalOf — properties", () => {
     );
   });
 
-  test("a refusal is one closed reason: no fault field (keys, grants, codes, hops) rides along", () => {
+  test("a refusal is one closed reason: no fault field (keys, grants, codes, hops) rides along, only Entra's claims challenge", () => {
     fc.assert(
       fc.property(establishmentFault, (fault) => {
-        expect(Object.keys(runAuthorityRefusalOf(fault)).sort()).toEqual(["kind", "reason"]);
+        const named = claimsNamedBy(fault);
+        expect(Object.keys(runAuthorityRefusalOf(fault)).sort()).toEqual(named === undefined ? ["kind", "reason"] : ["claims", "kind", "reason"]);
       }),
+    );
+  });
+
+  test("the refusal names the challenge exactly when the fault did, on the refused reason only (ADR-0111)", () => {
+    fc.assert(
+      fc.property(establishmentFault, (fault) => {
+        const refusal = runAuthorityRefusalOf(fault);
+        const carried = refusal.reason === "refused" ? refusal.claims : undefined;
+        expect(carried).toEqual(claimsNamedBy(fault));
+      }),
+      { numRuns: 500 },
     );
   });
 });

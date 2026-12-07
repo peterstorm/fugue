@@ -22,8 +22,9 @@
  * Reading the answer classifies nothing (AD-8): every non-2xx status, request
  * deadline (an abort of the caller's signal included) and network failure is
  * handed to classifyTokenEndpointError as a TokenEndpointFailure carrying only
- * the status, the closed OAuth error code and the numeric AADSTS codes, never
- * response text (FR-022). The body is wire data, read as `unknown` on every
+ * the status, the closed OAuth error code, the numeric AADSTS codes and a
+ * `claims` challenge `parseClaimsChallenge` accepted and wrote out again
+ * (ADR-0111), never response text (FR-022). The body is wire data, read as `unknown` on every
  * status, so one that is no JSON object is classified, never a rejection. A
  * 2xx whose access_token or expires_in cannot be read is no answer, handed
  * over as a network failure. That and a non-deadline transport failure are
@@ -45,7 +46,7 @@
  * answer is never read (write-once custody, D1).
  */
 
-import { err, ok, type Result } from "@fuguejs/framework";
+import { err, ok, parseClaimsChallenge, type ClaimsChallenge, type Result } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import { z } from "zod";
 import type {
@@ -211,18 +212,38 @@ const unansweredFailureOf = (logger: LogPort, grant: TokenEndpointGrant, unanswe
   return NETWORK;
 };
 
-/** An error body as the classifier reads it: the `error` and the `error_codes` entries; a body that is no object has neither. */
+/**
+ * An error body as the classifier reads it: the `error`, the `error_codes`
+ * entries and the `claims` value, each still unknown; a body that is no object
+ * has none of them.
+ */
 const errorBodySchema = z
-  .object({ error: z.unknown(), error_codes: z.array(z.unknown()).catch([]) })
-  .catch({ error: undefined, error_codes: [] });
+  .object({ error: z.unknown(), error_codes: z.array(z.unknown()).catch([]), claims: z.unknown() })
+  .catch({ error: undefined, error_codes: [], claims: undefined });
 
-/** A settled non-2xx answer: its status, closed OAuth error code and raw numeric AADSTS entries (only the classifier mints an AadstsCode), no text. */
+/**
+ * Entra's claims challenge (ADR-0111): only a string `parseClaimsChallenge`
+ * accepts, as it writes it out again; anything else (absent, no string, no
+ * claims request, past the bound) is no challenge, so its text never leaves
+ * this module.
+ */
+const claimsChallengeOf = (claims: unknown): { readonly claims?: ClaimsChallenge } => {
+  const challenge = typeof claims === "string" ? parseClaimsChallenge(claims) : undefined;
+  return challenge === undefined ? {} : { claims: challenge };
+};
+
+/**
+ * A settled non-2xx answer: its status, closed OAuth error code, raw numeric
+ * AADSTS entries (only the classifier mints an AadstsCode) and parsed claims
+ * challenge, no text.
+ */
 const statusFailureOf = (status: number, body: unknown): TokenEndpointFailure => {
   const parsed = errorBodySchema.parse(body);
   const errorCodes = parsed.error_codes.filter((entry): entry is number => typeof entry === "number");
+  const claims = claimsChallengeOf(parsed.claims);
   return isOAuthErrorCode(parsed.error)
-    ? { kind: "status", status, error: parsed.error, errorCodes }
-    : { kind: "status", status, errorCodes };
+    ? { kind: "status", status, error: parsed.error, errorCodes, ...claims }
+    : { kind: "status", status, errorCodes, ...claims };
 };
 
 /** `expires_in` is a positive safe integer: no credential is held for a lifetime Entra did not grant. */

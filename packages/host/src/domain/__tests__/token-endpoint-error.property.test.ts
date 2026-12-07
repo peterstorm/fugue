@@ -18,11 +18,16 @@
  * - a client_credentials response never classifies to reauthorization-required
  * - no input reaches the fault but closed vocabulary, the requested grants and
  *   the copied status and AADSTS digits
+ * - Entra's claims challenge (ADR-0111) reaches the fault on exactly the
+ *   on-behalf-of and refresh reauthorization-required{refused} rows, as Entra
+ *   gave it; every other row drops it, and a response naming none never
+ *   carries one
  */
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { admitted } from "./fixtures/capabilities.js";
+import { CA_CLAIMS, claimsChallengeArb } from "./fixtures/claims-challenge.js";
 import type {
   AppAcquisitionFault,
   DelegatedGrantFault,
@@ -427,6 +432,97 @@ describe("classifyTokenEndpointError — Entra rows", () => {
         failure: { kind: "status", status: 400, error: "invalid_request", errorCodes: [-700211, 700211.5, Number.NaN, 700212] },
       }),
     ).toEqual({ kind: "federation-rejected", reason: "audience", aadsts: 700212 });
+  });
+});
+
+// ── Claims challenge (ADR-0111) ──────────────────────────────────────────────
+
+/** A settled status failure naming a claims challenge, on any row of the table. */
+const challengedFailure = (error: fc.Arbitrary<OAuthErrorCode | undefined> = oauthError) =>
+  fc
+    .record({ failure: statusFailure(settledStatus, error), claims: claimsChallengeArb })
+    .map(({ failure, claims }) => ({ failure: { ...failure, claims }, claims }));
+
+/** The challenge a fault carries: only a refused reauthorization-required can carry one. */
+const claimsOfFault = (fault: AppAcquisitionFault | DelegatedGrantFault) =>
+  fault.kind === "reauthorization-required" && fault.reason === "refused" ? fault.claims : undefined;
+
+describe("classifyTokenEndpointError — claims challenge (ADR-0111)", () => {
+  test("on on-behalf-of and refresh, the challenge reaches the fault exactly when the row is reauthorization-required{refused}, as Entra gave it", () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom<"on-behalf-of" | "refresh">("on-behalf-of", "refresh"),
+        challengedFailure(),
+        (grant, { failure, claims }) => {
+          const fault = classifyTokenEndpointError({ hop: "entra", grant, failure });
+          const { claims: _named, ...unchallenged } = failure;
+          const withoutClaims = classifyTokenEndpointError({ hop: "entra", grant, failure: unchallenged });
+          if (fault.kind === "reauthorization-required") {
+            expect<unknown>(fault).toEqual({ kind: "reauthorization-required", reason: "refused", claims });
+          } else {
+            expect(Object.keys(fault)).not.toContain("claims");
+            expect<unknown>(fault).toEqual(withoutClaims);
+          }
+        },
+      ),
+      { numRuns: 500 },
+    );
+  });
+
+  test("the challenge never rides a federation, consent or client-fault row on a delegated grant", () => {
+    const federation = fc
+      .record({ code: fc.constantFrom(...FEDERATION_CODES), challenged: challengedFailure() })
+      .map(({ code, challenged }) => ({ ...challenged.failure, errorCodes: [code] }));
+    const consent = fc
+      .record({ code: fc.constantFrom(...CONSENT_CODES), challenged: challengedFailure(fc.constantFrom(...REAUTHORIZATION_ERRORS)) })
+      .map(({ code, challenged }) => ({ ...challenged.failure, errorCodes: [code] }));
+    const clientFault = challengedFailure(fc.constantFrom(...CLIENT_FAULT_ERRORS)).map(({ failure }) => ({ ...failure, errorCodes: [] }));
+    fc.assert(
+      fc.property(
+        fc.constantFrom<"on-behalf-of" | "refresh">("on-behalf-of", "refresh"),
+        fc.oneof(federation, consent, clientFault),
+        (grant, failure) => {
+          const fault = classifyTokenEndpointError({ hop: "entra", grant, failure });
+          expect(fault.kind).not.toBe("reauthorization-required");
+          expect(Object.keys(fault)).not.toContain("claims");
+        },
+      ),
+    );
+  });
+
+  test("a client_credentials response drops the challenge at either hop", () => {
+    fc.assert(
+      fc.property(
+        fc.oneof(
+          challengedFailure().chain(({ failure }) => realmResponse(fc.constant(failure))),
+          challengedFailure().chain(({ failure }) => entraAppResponse(fc.constant(failure))),
+        ),
+        (response) => {
+          expect(Object.keys(classifyTokenEndpointError(response))).not.toContain("claims");
+        },
+      ),
+    );
+  });
+
+  test("a response naming no challenge never classifies to a fault carrying one, nor an own claims key", () => {
+    fc.assert(
+      fc.property(anyResponse(anyFailure), (response) => {
+        const fault = classify(response);
+        expect(claimsOfFault(fault)).toBeUndefined();
+        expect(Object.keys(fault)).not.toContain("claims");
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  test("Entra's step-up answer to an on-behalf-of exchange: interaction_required, AADSTS50076, the policy's claims", () => {
+    expect<unknown>(
+      classifyTokenEndpointError({
+        hop: "entra",
+        grant: "on-behalf-of",
+        failure: { kind: "status", status: 400, error: "interaction_required", errorCodes: [50076], claims: CA_CLAIMS },
+      }),
+    ).toEqual({ kind: "reauthorization-required", reason: "refused", claims: CA_CLAIMS });
   });
 });
 

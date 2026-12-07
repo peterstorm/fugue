@@ -29,8 +29,18 @@ import { serializeLossless } from "./lossless-json.js";
 import { isJsonObject } from "../json-object.js";
 import { DecidedAtMsSchema, NodeIdSchema, approvalChannelShapes, brandedId } from "./persisted-approval.js";
 import { z } from "zod";
-import { asNonEmptyString, ok, err, PersistedFrameworkErrorSchema, safeErrorMessage, tryRunId, tryDagId, fromJson } from "@fuguejs/framework";
-import type { HumanAction, NonEmptyString, Result, RunId } from "@fuguejs/framework";
+import {
+  asNonEmptyString,
+  ok,
+  err,
+  parseClaimsChallenge,
+  PersistedFrameworkErrorSchema,
+  safeErrorMessage,
+  tryRunId,
+  tryDagId,
+  fromJson,
+} from "@fuguejs/framework";
+import type { ClaimsChallenge, HumanAction, NonEmptyString, Result, RunId } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
 import { internalInvariantViolated } from "../../domain/host-error.js";
 import { markTeam } from "../../domain/auth.js";
@@ -129,12 +139,34 @@ const NonEmptyStringSchema: z.ZodType<NonEmptyString> = z.string().transform((va
   return z.NEVER;
 });
 
-/** Every re-authorization reason, keyed by itself: the mapped type makes the list exhaustive. */
-const REAUTHORIZATION_REASONS: { readonly [R in ReauthorizationReason]: R } = {
-  refused: "refused",
+/** Every custody re-authorization reason, keyed by itself: the mapped type makes the list exhaustive. */
+const CUSTODY_REAUTHORIZATION_REASONS: { readonly [R in Exclude<ReauthorizationReason, "refused">]: R } = {
   "custody-expired": "custody-expired",
   "custody-absent": "custody-absent",
 };
+
+/**
+ * A stored claims challenge, parsed again on every read (ADR-0111): only the
+ * bounded shape `parseClaimsChallenge` writes survives, and a stored value it
+ * refuses makes the record corrupt, never a challenge presented.
+ */
+const StoredClaimsChallengeSchema: z.ZodType<ClaimsChallenge> = z.string().transform((text, context) => {
+  const challenge = parseClaimsChallenge(text);
+  if (challenge !== undefined) return challenge;
+  context.addIssue({ code: "custom", message: "claims is not a claims challenge" });
+  return z.NEVER;
+});
+
+const parkedAt = { kind: z.literal("awaiting-reauthorization"), nodeId: NodeIdSchema, capability: z.string() } as const;
+
+/**
+ * A parked status, by reason: a refusal may carry its claims challenge; a
+ * custody reason never does, so one stored with a `claims` key is corrupt.
+ */
+const AwaitingReauthorizationSchema = z.discriminatedUnion("reason", [
+  z.object({ ...parkedAt, reason: z.literal("refused"), claims: StoredClaimsChallengeSchema.optional() }),
+  z.object({ ...parkedAt, reason: z.enum(CUSTODY_REAUTHORIZATION_REASONS), claims: z.never().optional() }),
+]);
 
 /** LC-2's statuses as persisted (`run-status.ts`); an unknown kind or reason is corrupt. */
 const RunStatusSchema = z.discriminatedUnion("kind", [
@@ -145,12 +177,7 @@ const RunStatusSchema = z.discriminatedUnion("kind", [
     nodeId: NodeIdSchema,
     prompt: NonEmptyStringSchema,
   }),
-  z.object({
-    kind: z.literal("awaiting-reauthorization"),
-    nodeId: NodeIdSchema,
-    capability: z.string(),
-    reason: z.enum(REAUTHORIZATION_REASONS),
-  }),
+  AwaitingReauthorizationSchema,
   z.object({ kind: z.literal("reauthorized"), nodeId: NodeIdSchema }),
   z.object({ kind: z.literal("completed"), output: z.unknown() }),
   z.object({ kind: z.literal("failed"), error: PersistedFrameworkErrorSchema }),

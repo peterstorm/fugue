@@ -4,12 +4,16 @@
  * a parked run's re-authorization block (`GET /runs/:id`) after. Both answer
  * the same Delegated Presentation: an Entra user token from the tenant,
  * requested for the agent's audience and scope, sent in the one delegated
- * header. Pure: every body is parsed, never cast, and a body this module
+ * header. When Conditional Access refused what an earlier token led to, the
+ * host also names the claims the next token must carry (ADR-0111): in the
+ * parked run's block, or in the refusal of a run start or re-authorization
+ * (`stepUpOf`). Pure: every body is parsed, never cast, and a body this module
  * cannot read is `unreadable`, naming the field.
  */
 
 import { match, P } from "ts-pattern";
 import { z } from "zod";
+import { ClaimsChallengeWire, type ClaimsChallenge } from "./claims-challenge.js";
 import {
   ClientIdWire,
   DelegatedScopeNameWire,
@@ -26,19 +30,28 @@ import { err, ok, type Result } from "./result.js";
 /** The header a delegated user token travels in, beside the realm token in `Authorization`. */
 export const DELEGATED_AUTHORIZATION_HEADER = "X-Fugue-Delegated-Authorization";
 
-/** What a delegating run presents: a user token from `tenant`, for the agent's `audience`, requested for `scope`. */
+/**
+ * What a delegating run presents: a user token from `tenant`, for the agent's
+ * `audience`, requested for `scope`, and carrying `claims` when Entra asked
+ * for them (a step-up).
+ */
 export type DelegatedPresentation = {
   readonly tenant: EntraTenantId;
   readonly audience: EntraClientId;
   readonly scope: EntraScope;
+  readonly claims?: ClaimsChallenge;
 };
 
 /** The presentation for `audience` in `tenant`: the one place its Entra scope is built (`api://<audience>/<scope>`). */
-const presentationOf = (tenant: EntraTenantId, audience: EntraClientId, scope: DelegatedScopeName): DelegatedPresentation => ({
+const presentationOf = (tenant: EntraTenantId, audience: EntraClientId, scope: DelegatedScopeName, claims?: ClaimsChallenge): DelegatedPresentation => ({
   tenant,
   audience,
   scope: entraScopeOf(audience, scope),
+  ...(claims === undefined ? {} : { claims }),
 });
+
+/** `presentation` stepped up: the same token, now required to carry `claims`. */
+export const steppedUp = (presentation: DelegatedPresentation, claims: ClaimsChallenge): DelegatedPresentation => ({ ...presentation, claims });
 
 /** A run's delegation: none (the header must not be sent), or the presentation it requires. */
 export type RunDelegation = { readonly kind: "none" } | { readonly kind: "delegated"; readonly presentation: DelegatedPresentation };
@@ -134,7 +147,7 @@ export type Reauthorization =
   | { readonly kind: "window-closed"; readonly until: EpochMs }
   /** Parked, but the host cannot take a token for its agent (left the directory, or delegation is dark). */
   | { readonly kind: "refused"; readonly refusal: Extract<ManifestRefusal, { readonly kind: "agent-unmapped" | "delegation-unconfigured" }> }
-  /** Parked and open: present a fresh token at `endpoint` before `until`. */
+  /** Parked and open: present a fresh token at `endpoint` before `until`; its presentation names the claims Entra asked for, if any. */
   | {
       readonly kind: "open";
       readonly presentation: DelegatedPresentation;
@@ -163,12 +176,13 @@ const OpenFields = { ...ParkedFields, window: z.literal("open"), header: z.liter
 
 /**
  * The block as the host serves it: closed; open naming the agent's audience,
- * with the tenant and scope a token is requested for; or open over a gap the
- * host can name instead of an audience, which carries no tenant or scope.
+ * with the tenant and scope a token is requested for and the claims Entra
+ * asked for, if any; or open over a gap the host can name instead of an
+ * audience, which carries no tenant, scope or claims.
  */
 const ReauthorizationWire = z.union([
   z.object({ ...ParkedFields, window: z.literal("closed") }),
-  z.object({ ...OpenFields, audience: ClientIdWire, tenant: TenantIdWire, scope: DelegatedScopeNameWire }),
+  z.object({ ...OpenFields, audience: ClientIdWire, tenant: TenantIdWire, scope: DelegatedScopeNameWire, claims: ClaimsChallengeWire.optional() }),
   z.object({ ...OpenFields, audience: z.looseObject({ kind: z.enum(["agent-unmapped", "delegation-unconfigured"]) }) }),
 ]);
 
@@ -187,11 +201,33 @@ export const reauthorizationOf = (runStatus: unknown): Result<Reauthorization, U
   if (!("tenant" in block)) return ok({ kind: "refused", refusal: { kind: block.audience.kind } });
   return ok({
     kind: "open",
-    presentation: presentationOf(block.tenant, block.audience, block.scope),
+    presentation: presentationOf(block.tenant, block.audience, block.scope, block.claims),
     endpoint: block.endpoint,
     until: block.until,
     nodeId: block.nodeId,
     capability: block.capability,
     reason: block.reason,
   });
+};
+
+// ── A refusal that asks for a step-up ────────────────────────────────────────
+
+/** The host's refusal of a presented token whose grant Conditional Access refused, naming the claims Entra asked for. */
+const StepUpWire = z.looseObject({
+  ok: z.literal(false),
+  error: z.literal("run-authority-refused"),
+  details: z.looseObject({
+    refusal: z.looseObject({ kind: z.literal("delegation-not-established"), reason: z.literal("refused"), claims: ClaimsChallengeWire }),
+  }),
+});
+
+/**
+ * The claims a run start's or a re-authorization's refusal asks the next
+ * token to carry: `undefined` for every other answer, including a refusal
+ * that names no claims (the user cannot answer it with a step-up).
+ */
+export const stepUpOf = (status: number, body: unknown): ClaimsChallenge | undefined => {
+  if (status !== 403) return undefined;
+  const parsed = StepUpWire.safeParse(body);
+  return parsed.success ? parsed.data.details.refusal.claims : undefined;
 };

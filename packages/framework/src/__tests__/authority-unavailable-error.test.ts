@@ -24,7 +24,9 @@ import {
   formatFrameworkError,
   isFrameworkError,
   isFrameworkErrorKind,
+  parseClaimsChallenge,
   PersistedFrameworkErrorSchema,
+  type ClaimsChallenge,
   type AuthorityChangedCapability,
   type AuthorityUnavailableCause,
   type AuthorityUnavailableError,
@@ -53,14 +55,25 @@ const changeArb: fc.Arbitrary<AuthorityChangedCapability> = fc.record({
 });
 const changesArb = nonEmptyArb(changeArb);
 
+/** Claims challenges as Entra writes them, through the one parser. */
+const claimsArb: fc.Arbitrary<ClaimsChallenge> = fc
+  .constantFrom(
+    '{"access_token":{"capolids":{"essential":true,"values":["c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11"]}}}',
+    '{"access_token":{"acrs":{"essential":true,"value":"c1"}}}',
+    '{"access_token":{"nbf":{"essential":true,"value":"1702682181"}}}',
+  )
+  .map((text) => parseClaimsChallenge(text) as ClaimsChallenge);
+
 const causeArb: fc.Arbitrary<AuthorityUnavailableCause> = fc.oneof(
   namesArb.map((grants) => ({ kind: "federation-grant-missing" as const, grants })),
   namesArb.map((missing) => ({ kind: "authority-unconfigured" as const, missing })),
   fc
     .constantFrom("issuer", "subject", "audience", "unknown")
     .map((reason) => ({ kind: "federation-rejected" as const, reason })),
+  fc.constant({ kind: "reauthorization-required" as const, reason: "refused" as const }),
+  claimsArb.map((claims) => ({ kind: "reauthorization-required" as const, reason: "refused" as const, claims })),
   fc
-    .constantFrom("refused", "custody-expired", "custody-absent")
+    .constantFrom("custody-expired", "custody-absent")
     .map((reason) => ({ kind: "reauthorization-required" as const, reason })),
   fc.constant({ kind: "capability-not-admitted" as const }),
   changesArb.map((changes) => ({ kind: "authority-changed" as const, changes })),
@@ -264,5 +277,40 @@ describe("authorityChangedError — the one construction of an authority-changed
         expect(isFrameworkError(e)).toBe(true);
       }),
     );
+  });
+});
+
+describe("authority-unavailable: a refusal's claims challenge (ADR-0111)", () => {
+  const challenge = parseClaimsChallenge('{"access_token":{"acrs":{"essential":true,"value":"c1"}}}') as ClaimsChallenge;
+  const refused = (claims: unknown): unknown => ({
+    kind: "authority-unavailable",
+    scope: "graph:mail.send",
+    agentClientId: "agent-a",
+    cause: { kind: "reauthorization-required", reason: "refused", claims },
+  });
+
+  it("round-trips on a refusal, parsed again on the way back", () => {
+    expect(asFrameworkError(viaWire(refused(challenge)))).toEqual(refused(challenge) as FrameworkError);
+    expect(isFrameworkError(refused(challenge))).toBe(true);
+  });
+
+  it("refuses a record whose claims are not a challenge, so no raw text is recovered", () => {
+    for (const claims of ["not json", '{"access_token":{"nbf":{"description":"text"}}}', 42, null]) {
+      expect(asFrameworkError(refused(claims))).toBeUndefined();
+    }
+  });
+
+  it("never survives on custody expiry or absence: the cause strips it", () => {
+    for (const reason of ["custody-expired", "custody-absent"]) {
+      const smuggled = { kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "reauthorization-required", reason, claims: challenge } };
+      expect(isFrameworkError(smuggled)).toBe(false);
+      expect(asFrameworkError(smuggled)).toEqual({ kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "reauthorization-required", reason } } as FrameworkError);
+    }
+  });
+
+  it("is not rendered: the formatted text names the reason only", () => {
+    const text = formatFrameworkError(refused(challenge) as FrameworkError);
+    expect(text).toContain("re-authorize the delegation (refused)");
+    expect(text).not.toContain("acrs");
   });
 });

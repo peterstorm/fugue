@@ -17,10 +17,10 @@
  *   or refresh
  *   entra, on-behalf-of  invalid_client,             federation-rejected{unknown}, the first AADSTS
  *   or refresh           unauthorized_client         code riding along: client_credentials' Entra row
- *   entra, on-behalf-of  invalid_grant,              reauthorization-required{refused} (D8 d)
+ *   entra, on-behalf-of  invalid_grant,              reauthorization-required{refused, claims?} (D8 d)
  *   or refresh           interaction_required,
  *                        consent_required
- *                        default                     reauthorization-required{refused}
+ *                        default                     reauthorization-required{refused, claims?}
  *   entra, client_creds  default                     federation-rejected{unknown}
  *
  * Code rows are matched before error-string rows, and the first federation
@@ -31,7 +31,11 @@
  * text: `TokenEndpointFailure` carries none, and the classifier mints the
  * `TransientStatus` and `AadstsCode` it copies (FR-022). An `errorCodes` entry
  * that is no positive safe integer is no AADSTS code: no row reads it and no
- * fault carries it.
+ * fault carries it. The failure's claims challenge, already parsed by the
+ * adapter (ADR-0111), is copied onto the two reauthorization-required{refused}
+ * rows only (`claims?` above), the one answer a client can meet by asking the
+ * user for a token carrying it; a federation, consent or client-fault row and
+ * every client_credentials row drop it.
  */
 
 import { match } from "ts-pattern";
@@ -139,8 +143,10 @@ const classifyDelegated = (response: DelegatedResponse): DelegatedGrantFault => 
   }
   if (settled.error !== undefined && CLIENT_FAULT_ERRORS.has(settled.error)) return unknownFederationRejection(codes);
   // The error-string rows (invalid_grant, interaction_required, consent_required) and IN-2's default
-  // answer alike: every other settled answer is Entra refusing the delegated grant.
-  return { kind: "reauthorization-required", reason: "refused" };
+  // answer alike: every other settled answer is Entra refusing the delegated grant, with the claims
+  // challenge Entra named, if any (ADR-0111): the only row a challenge rides on.
+  const { claims } = settled;
+  return { kind: "reauthorization-required", reason: "refused", ...(claims === undefined ? {} : { claims }) };
 };
 
 function classify(response: AppResponse): AppAcquisitionFault;

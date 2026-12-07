@@ -26,11 +26,16 @@
  *   - re-authorizing: a token fault posts nothing; a run status the host
  *     refuses is reported as it answered; a 202 without the reauthorized run is
  *     unreadable
+ *   - step-up (ADR-0111): a refusal naming claims gets one more fresh token
+ *     carrying them and one more post; the block's claims are asked for at
+ *     once; a challenge the token already carried, a second refusal, a refusal
+ *     naming none, and a token fault on the step-up end it
  */
 
 import { describe, expect, test } from "bun:test";
 import { createFugueDelegationClient } from "../client.js";
 import { entraUserToken } from "../entra.js";
+import { claimsChallengeOf, type ClaimsChallenge } from "../claims-challenge.js";
 import { err } from "../result.js";
 import type { EntraUserTokens, UserTokenRequest } from "../user-tokens.js";
 import { awaitingBody, HEADER, jwtOf, manifestWith } from "./wire.js";
@@ -47,12 +52,15 @@ const REQUIRED = { kind: "required", header: HEADER, tenant: TENANT, audience: {
 type Sent = { readonly url: string; readonly init: RequestInit };
 type Reply = { readonly status: number; readonly body: unknown };
 
-/** A host answering by `METHOD path`, recording each request. */
-const fakeHost = (replies: Readonly<Record<string, Reply>>) => {
+/** A host answering by `METHOD path`, a list of replies in turn, recording each request. */
+const fakeHost = (replies: Readonly<Record<string, Reply | readonly Reply[]>>) => {
   const sent: Sent[] = [];
   const fetch = async (url: string, init: RequestInit): Promise<Response> => {
+    const route = `${init.method} ${new URL(url).pathname}`;
+    const turn = sent.filter((s) => `${s.init.method} ${new URL(s.url).pathname}` === route).length;
     sent.push({ url, init });
-    const reply = replies[`${init.method} ${new URL(url).pathname}`];
+    const listed = replies[route];
+    const reply = Array.isArray(listed) ? (listed as readonly Reply[])[turn] : (listed as Reply | undefined);
     if (reply === undefined) throw new Error(`no reply for ${init.method} ${url}`);
     return new Response(JSON.stringify(reply.body), { status: reply.status });
   };
@@ -68,7 +76,7 @@ const tokens = (answer: Awaited<ReturnType<EntraUserTokens>> = entraUserToken(US
   return { userTokens, asked };
 };
 
-const clientOver = (replies: Readonly<Record<string, Reply>>, source = tokens(), realmToken = REALM_TOKEN) => {
+const clientOver = (replies: Readonly<Record<string, Reply | readonly Reply[]>>, source = tokens(), realmToken = REALM_TOKEN) => {
   const host = fakeHost(replies);
   const client = createFugueDelegationClient({ host: HOST, realmToken: async () => realmToken, userTokens: source.userTokens, fetch: host.fetch });
   return { client, sent: host.sent, asked: source.asked };
@@ -261,6 +269,84 @@ describe("reauthorize", () => {
       ok: false,
       error: { kind: "host-refused", status: 403, error: "run-authority-refused", message: "not the run's initiator" },
     });
+  });
+});
+
+describe("step-up (ADR-0111)", () => {
+  const MFA = claimsChallengeOf('{"access_token":{"capolids":{"essential":true,"values":["c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11"]}}}') as ClaimsChallenge;
+  const CONTEXT = claimsChallengeOf('{"access_token":{"acrs":{"essential":true,"value":"c1"}}}') as ClaimsChallenge;
+  const PRESENTATION = { tenant: TENANT, audience: AUDIENCE, scope: `api://${AUDIENCE}/access_agent` };
+  const refusedWith = (claims?: string, status = 403): Reply => ({
+    status,
+    body: {
+      ok: false,
+      error: "run-authority-refused",
+      message: "delegated authority could not be established: 'refused'",
+      details: { refusal: { kind: "delegation-not-established", reason: "refused", ...(claims === undefined ? {} : { claims }) } },
+    },
+  });
+  const COMPLETED: Reply = { status: 200, body: { ok: true, data: "done", runId: "run-1" } };
+  const REAUTHORIZED: Reply = { status: 202, body: { ok: true, data: { runId: "run-7", status: "reauthorized" } } };
+  const OPEN = { window: "open", header: HEADER, tenant: TENANT, audience: AUDIENCE, scope: "access_agent", endpoint: "/runs/run-7/delegation" };
+  const posts = (sent: readonly Sent[]) => sent.filter((s) => s.init.method === "POST");
+
+  test("a run start refused with claims asks once for a fresh token carrying them, and starts again", async () => {
+    const { client, sent, asked } = clientOver({
+      "GET /dags/d/manifest": { status: 200, body: manifestWith(REQUIRED) },
+      "POST /dags/d/run": [refusedWith(MFA), COMPLETED],
+    });
+    expect<unknown>(await client.startRun("d", { a: 1 })).toEqual({ ok: true, value: { kind: "completed", output: "done", runId: "run-1" } });
+    expect<unknown>(asked.map((a) => [a.presentation, a.freshness])).toEqual([
+      [PRESENTATION, "cached"],
+      [{ ...PRESENTATION, claims: MFA }, "fresh"],
+    ]);
+    expect(posts(sent).map((s) => s.init.body)).toEqual([JSON.stringify({ a: 1 }), JSON.stringify({ a: 1 })]);
+  });
+
+  test("a second refusal is the answer: one step-up, never a loop", async () => {
+    const { client, sent } = clientOver({
+      "GET /dags/d/manifest": { status: 200, body: manifestWith(REQUIRED) },
+      "POST /dags/d/run": [refusedWith(MFA), refusedWith(CONTEXT), COMPLETED],
+    });
+    const answer = await client.startRun("d", {});
+    expect(answer.ok === false && answer.error.kind === "host-refused" && answer.error.status).toBe(403);
+    expect(posts(sent)).toHaveLength(2);
+  });
+
+  test("a refusal naming no claims, another status, or claims that are not a challenge is reported as it answered", async () => {
+    for (const reply of [refusedWith(), refusedWith(MFA, 401), refusedWith('{"access_token":{"nbf":{"description":"text"}}}')]) {
+      const { client, sent, asked } = clientOver({ "GET /dags/d/manifest": { status: 200, body: manifestWith(REQUIRED) }, "POST /dags/d/run": [reply, COMPLETED] });
+      const answer = await client.startRun("d", {});
+      expect(answer.ok === false && answer.error.kind).toBe("host-refused");
+      expect(posts(sent)).toHaveLength(1);
+      expect(asked).toHaveLength(1);
+    }
+  });
+
+  test("a token fault on the step-up posts nothing more", async () => {
+    const answers = [entraUserToken(USER_TOKEN), err({ kind: "redirecting" as const })];
+    const userTokens: EntraUserTokens = async () => answers.shift() ?? err({ kind: "interaction-required" });
+    const host = fakeHost({ "GET /dags/d/manifest": { status: 200, body: manifestWith(REQUIRED) }, "POST /dags/d/run": [refusedWith(MFA), COMPLETED] });
+    const client = createFugueDelegationClient({ host: HOST, realmToken: async () => REALM_TOKEN, userTokens, fetch: host.fetch });
+    expect<unknown>(await client.startRun("d", {})).toEqual({ ok: false, error: { kind: "user-token", fault: { kind: "redirecting" } } });
+    expect(posts(host.sent)).toHaveLength(1);
+  });
+
+  test("re-authorization asks at once for the claims the parked run's block names", async () => {
+    const { client, asked } = clientOver({ "GET /runs/run-7": { status: 200, body: awaitingBody({ ...OPEN, claims: MFA }) }, "POST /runs/run-7/delegation": REAUTHORIZED });
+    expect<unknown>(await client.reauthorize("run-7")).toEqual({ ok: true, value: { runId: "run-7" } });
+    expect<unknown>(asked.map((a) => [a.presentation, a.freshness])).toEqual([[{ ...PRESENTATION, claims: MFA }, "fresh"]]);
+  });
+
+  test("re-authorization refused with the claims it carried ends there; with new claims it steps up once", async () => {
+    const same = clientOver({ "GET /runs/run-7": { status: 200, body: awaitingBody({ ...OPEN, claims: MFA }) }, "POST /runs/run-7/delegation": [refusedWith(MFA), REAUTHORIZED] });
+    const refused = await same.client.reauthorize("run-7");
+    expect(refused.ok === false && refused.error.kind).toBe("host-refused");
+    expect(posts(same.sent)).toHaveLength(1);
+
+    const other = clientOver({ "GET /runs/run-7": { status: 200, body: awaitingBody({ ...OPEN, claims: MFA }) }, "POST /runs/run-7/delegation": [refusedWith(CONTEXT), REAUTHORIZED] });
+    expect<unknown>(await other.client.reauthorize("run-7")).toEqual({ ok: true, value: { runId: "run-7" } });
+    expect<unknown>(other.asked.map((a) => a.presentation.claims)).toEqual([MFA, CONTEXT]);
   });
 });
 

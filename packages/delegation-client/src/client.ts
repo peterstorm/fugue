@@ -3,8 +3,11 @@
  * presenting the realm token and, when the host requires it, the user's
  * Entra token for the run's agent (ADR-0110). The shell: it reads what the
  * host publishes, asks the EntraUserTokens port for the one token that
- * presentation needs, and posts. Every decision is the pure core's
- * (requirement.ts, realm-identity.ts).
+ * presentation needs, and posts. When the host answers that Conditional
+ * Access refused the grant and names the claims Entra asked for (ADR-0111),
+ * it asks once more for a fresh token carrying them and posts again: one
+ * step-up, never a loop. Every decision is the pure core's (requirement.ts,
+ * realm-identity.ts).
  *
  * The host sends no CORS headers: in a browser, serve the app and the host
  * from one origin (a gateway or the app's own server proxying `/dags` and
@@ -19,6 +22,8 @@ import {
   DELEGATED_AUTHORIZATION_HEADER,
   reauthorizationOf,
   runDelegationOf,
+  steppedUp,
+  stepUpOf,
   type DelegatedPresentation,
   type ManifestRefusal,
   type Reauthorization,
@@ -62,7 +67,7 @@ export type DelegationClientFault =
 export type FugueDelegationClient = {
   /** Start a run of `dagId` with `input`, presenting the user's Entra token when the DAG delegates. */
   readonly startRun: (dagId: string, input: unknown) => Promise<Result<RunStarted, DelegationClientFault>>;
-  /** Re-authorize a run parked awaiting re-authorization, with a fresh Entra token for its agent. */
+  /** Re-authorize a run parked awaiting re-authorization, with a fresh Entra token for its agent, carrying the claims its block names. */
   readonly reauthorize: (runId: string) => Promise<Result<{ readonly runId: string }, DelegationClientFault>>;
 };
 
@@ -186,6 +191,31 @@ const reauthorizationFor = (session: Session, realmToken: string, run: PathSegme
     return parked.ok ? parked : err(unreadableAt(READ_RUN, parked.error));
   });
 
+/**
+ * Presents `presentation` and posts to `path`. A 403 refusal naming claims
+ * the token did not carry gets one more fresh token with them, and one more
+ * post; whatever the host answers then is the answer.
+ */
+const postPresented = async (
+  session: Session,
+  operation: string,
+  path: string,
+  realmToken: string,
+  presentation: DelegatedPresentation,
+  freshness: TokenFreshness,
+  body?: unknown,
+): Promise<Result<Answer, DelegationClientFault>> => {
+  const post = async (presenting: DelegatedPresentation, fresh: TokenFreshness): Promise<Result<Answer, DelegationClientFault>> => {
+    const presented = await session.presented(realmToken, presenting, fresh);
+    return presented.ok ? session.call(operation, "POST", path, { ...bearer(realmToken), ...presented.value }, body) : presented;
+  };
+  const answer = await post(presentation, freshness);
+  if (!answer.ok) return answer;
+  const claims = stepUpOf(answer.value.status, answer.value.body);
+  // A challenge the token already answered is the policy refusing the user: no second prompt.
+  return claims === undefined || claims === presentation.claims ? answer : post(steppedUp(presentation, claims), "fresh");
+};
+
 const startRunOver =
   (session: Session): FugueDelegationClient["startRun"] =>
   async (dagId, input) => {
@@ -196,9 +226,11 @@ const startRunOver =
     const realmToken = realm.value;
     const delegation = await delegationFor(session, realmToken, dag);
     if (!delegation.ok) return delegation;
-    const presented = delegation.value.kind === "delegated" ? await session.presented(realmToken, delegation.value.presentation, "cached") : ok({});
-    if (!presented.ok) return presented;
-    const answer = await session.call(START_RUN, "POST", `/dags/${dag}/run`, { ...bearer(realmToken), ...presented.value }, input);
+    const path = `/dags/${dag}/run`;
+    const answer =
+      delegation.value.kind === "delegated"
+        ? await postPresented(session, START_RUN, path, realmToken, delegation.value.presentation, "cached", input)
+        : await session.call(START_RUN, "POST", path, bearer(realmToken), input);
     return answer.ok ? startedOf(answer.value) : answer;
   };
 
@@ -214,9 +246,7 @@ const reauthorizeOver =
     if (!parked.ok) return parked;
     if (parked.value.kind !== "open") return err({ kind: "not-reauthorizable", reauthorization: parked.value });
     // Fresh: the host refused what the earlier token led to; one held from before would be refused again.
-    const presented = await session.presented(realmToken, parked.value.presentation, "fresh");
-    if (!presented.ok) return presented;
-    const answer = await session.call(REAUTHORIZE_RUN, "POST", parked.value.endpoint, { ...bearer(realmToken), ...presented.value });
+    const answer = await postPresented(session, REAUTHORIZE_RUN, parked.value.endpoint, realmToken, parked.value.presentation, "fresh");
     if (!answer.ok) return answer;
     if (answer.value.status !== 202) return err(refusalOf(REAUTHORIZE_RUN, answer.value));
     const accepted = ReauthorizedWire.safeParse(answer.value.body);

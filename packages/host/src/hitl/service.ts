@@ -30,8 +30,9 @@
  *                    present and until when
  *
  * A park (AD-13): a slice that parked for its delegated credential settles
- * `awaiting-reauthorization` and sends its owner team one notice while the
- * window (until the run deadline) is open; a park, or a wake, past the window
+ * `awaiting-reauthorization`, keeping a refusal's claims challenge for the
+ * run's view (ADR-0111), and sends its owner team one notice, which names no
+ * challenge, while the window (until the run deadline) is open; a park, or a wake, past the window
  * settles the run failed{authority-unavailable{reauthorization-required}},
  * audited `expired` once, and ends it, so the lifecycle releases its custody.
  *
@@ -71,6 +72,7 @@ import type {
   DelegationReauthorizationOutcome,
   EstablishForRecordFailure,
   HitlRunEnding,
+  NoticedReauthorizationStatus,
   ReauthorizationView,
   RunAuthorityLifecycle,
   VerifyReauthorizationFn,
@@ -378,13 +380,23 @@ const awaitingWithoutDelegation = (runId: RunId): HostError =>
 /**
  * The failure a parked delegated run settles with once its window has closed:
  * the capability's delegated credential stays unavailable, for the reason it
- * parked, naming the run's agent client.
+ * parked, naming the run's agent client. A refusal's claims challenge is not
+ * carried onto it (ADR-0111): it is presented only while the window is open,
+ * and no client can answer a closed one.
  */
 const reauthorizationExpiredFailure = (authority: UserDelegatedAuthority, status: AwaitingReauthorizationStatus): FrameworkError => ({
   kind: "authority-unavailable",
   agentClientId: authority.agentClientId,
   scope: status.capability,
   cause: { kind: "reauthorization-required", reason: status.reason },
+});
+
+/** A parked status as the owner team's notice names it: node, capability and reason, never the claims challenge (ADR-0111). */
+const noticedStatusOf = ({ kind, nodeId, capability, reason }: AwaitingReauthorizationStatus): NoticedReauthorizationStatus => ({
+  kind,
+  nodeId,
+  capability,
+  reason,
 });
 
 /**
@@ -716,7 +728,7 @@ const notifyReauthorization = async (
     runId: record.runId,
     dagId: record.dagId,
     ownerTeam: record.ownerTeam,
-    status,
+    status: noticedStatusOf(status),
     view,
   };
   const failure = await failureOfCall(() => ctx.notifier.notify(notice));

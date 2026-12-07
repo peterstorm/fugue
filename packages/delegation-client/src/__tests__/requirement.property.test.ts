@@ -207,3 +207,21 @@ describe("reauthorizationOf", () => {
     }));
   });
 });
+
+describe("reauthorizationOf: a claims challenge (ADR-0111)", () => {
+  test("an open block's claims ride its presentation; claims that are not a challenge make the block unreadable", () => {
+    fc.assert(
+      fc.property(openBlockArb, (block) => {
+        const claims = '{"access_token":{"acrs":{"essential":true,"value":"c1"}}}';
+        const read = reauthorizationOf(awaitingBody({ ...block, claims }));
+        expect<unknown>(read.ok && read.value.kind === "open" && read.value.presentation.claims).toBe(claims);
+        for (const bad of ['{"access_token":{"nbf":{"description":"text"}}}', "not json", 42]) {
+          const refused = reauthorizationOf(awaitingBody({ ...block, claims: bad }));
+          expect(refused.ok === false && refused.error.kind).toBe("unreadable");
+        }
+        const plain = reauthorizationOf(awaitingBody(block));
+        expect(plain.ok && plain.value.kind === "open" && "claims" in plain.value.presentation).toBe(false);
+      }),
+    );
+  });
+});
