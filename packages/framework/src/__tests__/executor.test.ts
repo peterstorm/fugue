@@ -7,7 +7,8 @@ import type { NodeDef } from "../types/node.js";
 import type { DagDef } from "../types/dag.js";
 import type { HumanAction } from "../dag-runtime/types.js";
 import type { MintingAuthority } from "../types/capability-broker.js";
-import { runDag } from "../executor/run-dag.js";
+import fc from "fast-check";
+import { resumeRun, runDag } from "../executor/run-dag.js";
 import { topoSort } from "../shared/topo.js";
 import { createTransformNode } from "../nodes/transform.js";
 import { RecordingObserver } from "../observer/observer.js";
@@ -54,6 +55,37 @@ const makeFlakyNode = (opts: {
     ...(opts.backoffMs ? { retry: { backoffMs: opts.backoffMs } } : {}),
   };
 };
+
+/** A→B→C over `{value: number}` (+1, ×2, +10), logging each node that runs. */
+const linearDag = (id: string, log: string[]): DagDef =>
+  defineDagFromArray({
+    id,
+    nodes: [
+      createTransformNode({
+        id: N("A"),
+        inputSchema: z.object({ value: z.number() }),
+        outputSchema: z.object({ value: z.number() }),
+        transform: (i: { value: number }) => { log.push("A"); return ok({ value: i.value + 1 }); },
+      }),
+      createTransformNode({
+        id: N("B"),
+        inputSchema: z.object({ value: z.number() }),
+        outputSchema: z.object({ value: z.number() }),
+        transform: (i: { value: number }) => { log.push("B"); return ok({ value: i.value * 2 }); },
+      }),
+      createTransformNode({
+        id: N("C"),
+        inputSchema: z.object({ value: z.number() }),
+        outputSchema: z.object({ value: z.number() }),
+        transform: (i: { value: number }) => { log.push("C"); return ok({ value: i.value + 10 }); },
+      }),
+    ],
+    edges: [
+      { from: DAG_INPUT, to: "A" },
+      { from: "A", to: "B" },
+      { from: "B", to: "C" },
+    ],
+  });
 
 describe("topoSort", () => {
   it("sorts linear DAG into sequential waves", () => {
@@ -124,36 +156,7 @@ describe("topoSort", () => {
 describe("runDag", () => {
   it("linear DAG (A→B→C) runs in order", async () => {
     const log: string[] = [];
-    const dag = defineDagFromArray({
-      id: "linear",
-      nodes: ([
-        createTransformNode({
-          id: N("A"),
-          inputSchema: z.object({ value: z.number() }),
-          outputSchema: z.object({ value: z.number() }),
-          transform: (i: { value: number }) => { log.push("A"); return ok({ value: i.value + 1 }); },
-        }),
-        createTransformNode({
-          id: N("B"),
-          inputSchema: z.object({ value: z.number() }),
-          outputSchema: z.object({ value: z.number() }),
-          transform: (i: { value: number }) => { log.push("B"); return ok({ value: i.value * 2 }); },
-        }),
-        createTransformNode({
-          id: N("C"),
-          inputSchema: z.object({ value: z.number() }),
-          outputSchema: z.object({ value: z.number() }),
-          transform: (i: { value: number }) => { log.push("C"); return ok({ value: i.value + 10 }); },
-        }),
-      ]),
-      edges: [
-        { from: DAG_INPUT, to: "A" },
-        { from: "A", to: "B" },
-        { from: "B", to: "C" },
-      ],
-    });
-
-    const result = await runDag(dag, { value: 1 }, mkCtx());
+    const result = await runDag(linearDag("linear", log), { value: 1 }, mkCtx());
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.value).toEqual({ value: 14 }); // (1+1)*2+10
@@ -228,35 +231,7 @@ describe("runDag", () => {
 
   it("resume skips checkpointed nodes and re-runs failed node", async () => {
     const log: string[] = [];
-
-    const dag = defineDagFromArray({
-      id: "resume-test",
-      nodes: ([
-        createTransformNode({
-          id: N("A"),
-          inputSchema: z.object({ value: z.number() }),
-          outputSchema: z.object({ value: z.number() }),
-          transform: (i: { value: number }) => { log.push("A"); return ok({ value: i.value + 1 }); },
-        }),
-        createTransformNode({
-          id: N("B"),
-          inputSchema: z.object({ value: z.number() }),
-          outputSchema: z.object({ value: z.number() }),
-          transform: (i: { value: number }) => { log.push("B"); return ok({ value: i.value * 2 }); },
-        }),
-        createTransformNode({
-          id: N("C"),
-          inputSchema: z.object({ value: z.number() }),
-          outputSchema: z.object({ value: z.number() }),
-          transform: (i: { value: number }) => { log.push("C"); return ok({ value: i.value + 10 }); },
-        }),
-      ]),
-      edges: [
-        { from: DAG_INPUT, to: "A" },
-        { from: "A", to: "B" },
-        { from: "B", to: "C" },
-      ],
-    });
+    const dag = linearDag("resume-test", log);
 
     // Simulate: A and B completed, C failed. Resume with checkpoint for A and B.
     const checkpoint = new Map<string, unknown>([
@@ -538,6 +513,66 @@ describe("runDag", () => {
         expect(result.error.message).toContain("Redis timeout");
       }
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// resumeRun (issue #57): the checkpoint holds node outputs only, so the DAG
+// input is the caller's to pass. Before the fix the wrapper passed `undefined`,
+// and every node that ran again and read `$input` failed its input validation.
+// ---------------------------------------------------------------------------
+
+describe("resumeRun", () => {
+  it("re-runs a root that failed with the run's input", async () => {
+    const log: string[] = [];
+    const result = await resumeRun("r57-root" as RunId, linearDag("resume-input", log), { value: 1 }, mkCtx(), new Map());
+
+    expect(result).toEqual(ok({ value: 14 })); // (1+1)*2+10
+    expect(log).toEqual(["A", "B", "C"]);
+  });
+
+  it("gives the input to a node that runs again beside a checkpointed one", async () => {
+    const seen: unknown[] = [];
+    const dag = defineDagFromArray({
+      id: "resume-input-sibling",
+      nodes: [
+        createTransformNode({ id: N("A"), inputSchema: z.object({ value: z.number() }), outputSchema: z.number(), transform: () => ok(-1) }),
+        createTransformNode({
+          id: N("B"),
+          inputSchema: z.object({ value: z.number() }),
+          outputSchema: z.number(),
+          transform: (i: { value: number }) => { seen.push(i); return ok(i.value); },
+        }),
+      ],
+      edges: [
+        { from: DAG_INPUT, to: "A" },
+        { from: DAG_INPUT, to: "B" },
+      ],
+      outputNodeId: "B",
+    });
+
+    const result = await resumeRun("r57-sibling" as RunId, dag, { value: 7 }, mkCtx(), new Map([["A", -1]]));
+
+    expect(result).toEqual(ok(7));
+    expect(seen).toEqual([{ value: 7 }]);
+  });
+
+  it("resuming from any checkpointed prefix of a run gives that run's output, re-running only what follows", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.integer({ min: -1_000, max: 1_000 }), fc.integer({ min: 0, max: 3 }), async (value, prefix) => {
+        const written: Array<{ nodeId: string; output: unknown }> = [];
+        const checkpointWriter = { write: async (_runId: string, nodeId: string, output: unknown) => { written.push({ nodeId, output }); } };
+        const fresh = await runDag(linearDag("resume-input", []), { value }, mkCtx({ checkpointWriter }));
+
+        const log: string[] = [];
+        const checkpoint = new Map(written.slice(0, prefix).map(({ nodeId, output }) => [nodeId, output] as const));
+        const resumed = await resumeRun("r57-prop" as RunId, linearDag("resume-input", log), { value }, mkCtx(), checkpoint);
+
+        expect(resumed).toEqual(fresh);
+        expect(log).toEqual(["A", "B", "C"].slice(prefix));
+      }),
+      { numRuns: 50 },
+    );
   });
 });
 

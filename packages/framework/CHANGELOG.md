@@ -21,6 +21,10 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ### Changed
 
+- **Breaking (source):** `resumeRun` takes the run's DAG input:
+  `resumeRun(runId, dag, input, ctx, checkpoint)`, in `runDag`'s order. A
+  checkpoint holds node outputs only, so the input is the caller's to keep and
+  pass (#57). A four-argument call no longer compiles.
 - **Breaking (source):** `BaseNodeContext` / explicit `NodeContext` literals now
   require `budget: null` when no budget capability is wired. Prefer
   `makeNodeContext`, whose `NodeContextInit.budget` remains optional.
@@ -58,6 +62,9 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 ### Fixed
 
+- `resumeRun` resumed every run with an `undefined` DAG input, so any node that
+  ran again and read `$input` (the root of a run that failed at its root, or a
+  sibling of a checkpointed node) failed its input validation (#57).
 - Malformed provider cache parts can no longer exceed inclusive `tokensIn` and
   bypass token budgets; violations settle as durable unknown usage.
 - Metered LLM requests now parse required runtime fields and hostile tool arrays
