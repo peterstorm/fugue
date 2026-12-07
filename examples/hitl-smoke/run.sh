@@ -88,7 +88,7 @@ if (echo >"/dev/tcp/localhost/${REDIS_PORT}") 2>/dev/null; then
   echo "• Redis already reachable on ${REDIS_PORT}"
 else
   echo "• Starting throwaway Redis on ${REDIS_PORT} (podman)…"
-  podman run --rm -d --name fugue-hitl-redis -p "${REDIS_PORT}:6379" redis:7-alpine >/dev/null
+  podman run --rm -d --name fugue-hitl-redis -p "127.0.0.1:${REDIS_PORT}:6379" redis:7-alpine >/dev/null
   STARTED_REDIS="fugue-hitl-redis"
   sleep 1
 fi

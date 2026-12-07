@@ -899,7 +899,10 @@ edge, which bounds how often a peer can sample either signal.
 - [ ] Redis has a password and is not exposed outside the cluster. Anyone who
       can read it reads the token store: each team token's SHA-256 hash and its
       grant (team, label, creation time). The hashes cannot be reversed (256-bit
-      tokens), but they are not keyed by any host secret (ADR 0112)
+      tokens), but they are not keyed by any host secret (ADR 0112). The host
+      and the supervisor warn at boot when `REDIS_URL` presents no password to
+      a non-loopback host (`redis-credential-posture.ts`); a boot log with that
+      warning fails this item
 - [ ] Route uses TLS (edge termination). Every caller sends a bearer token, so
       no path reaches the host over plain HTTP from outside the pod network: no
       NodePort or open port-forward, and a dev listener stays on a lab segment.

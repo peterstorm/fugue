@@ -17,7 +17,7 @@ import { formatHostError } from "./domain/host-error.js";
 import { createHost } from "./host.js";
 import { createRedisConnectivity, disconnectRedisQuietly } from "./adapters/redis-connectivity.js";
 import { closeHitlQueueBackend, createHitlQueueBackend } from "./hitl/queue-backend.js";
-import { createJsonConsoleLogger, realProcessSignalPort } from "./entrypoint-wiring.js";
+import { createJsonConsoleLogger, realProcessSignalPort, warnIfRedisUnauthenticated } from "./entrypoint-wiring.js";
 import { bootOwningProcess } from "./lifecycle/signals.js";
 import type { LogPort } from "./ports.js";
 import type { RedisConnectivityBundle } from "./adapters/redis-connectivity.js";
@@ -94,6 +94,7 @@ const main = async () => {
 
   // Step 1: Parse config from environment
   const config = parseConfigOrExit(logger);
+  warnIfRedisUnauthenticated(logger, config.REDIS_URL);
 
   // Step 2: Create Redis connectivity
   const redis = await connectRedisOrExit(config, logger);

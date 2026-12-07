@@ -93,11 +93,14 @@ Use focused commands while iterating, then finish with `bun run verify`:
 ```bash
 bun run typecheck:scripts
 bun run check:docs
+bun run check:service-exposure
 bun run test:scripts
 
 (cd packages/framework && bun run typecheck && bun run test)
 (cd packages/host && bun run typecheck && bun run test)
 ```
+
+Every service the repository starts for you listens on loopback only: the compose file, the example and smoke scripts, and each `redis-server` in the docs. These services have no authentication, so a port published on all interfaces gives them to the whole network. `bun run check:service-exposure` (part of `bun run verify`) refuses a `docker run`/`podman run` publish, a compose `ports` entry or a documented `redis-server` that does not bind `127.0.0.1`; write `-p 127.0.0.1:HOST:CONTAINER` and `redis-server --bind 127.0.0.1`.
 
 Package-only tests are intentionally narrower. Redis-gated suites can skip when `REDIS_URL` is absent, and package commands do not prove all workspaces, root scripts, shipped documentation, or the production-image Oracle control.
 

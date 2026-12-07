@@ -114,7 +114,8 @@ The auth layer still adds value in this model:
 ### 1. Start Redis
 
 ```bash
-redis-server --daemonize yes
+# Loopback only: this Redis has no password (production needs one; see docs/deployment.md)
+redis-server --bind 127.0.0.1 --protected-mode yes --daemonize yes
 ```
 
 ### 2. Create a DAGs directory

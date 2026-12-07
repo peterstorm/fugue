@@ -13,6 +13,7 @@
   },
   "include": [
     "scripts/check-doc-links.ts",
+    "scripts/check-service-exposure.ts",
     "scripts/verify-prerequisites.ts",
     "scripts/__tests__/**/*.ts"
   ]

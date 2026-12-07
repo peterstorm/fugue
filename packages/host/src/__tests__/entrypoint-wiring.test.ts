@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseHostConfig } from "../domain/config.js";
@@ -11,6 +11,7 @@ import {
   planHostLlm,
   redisOperationFailure,
   redisUrlRedactions,
+  warnIfRedisUnauthenticated,
 } from "../entrypoint-wiring.js";
 import { createFetchNode, DAG_INPUT, dagId, defineDagFromArray, gitSha, nodeId, ok, tokensOnly } from "@fuguejs/framework";
 import type { CapabilityBroker, DagId, LlmClient, ScopedCapabilityHandle } from "@fuguejs/framework";
@@ -195,6 +196,39 @@ describe("Redis entrypoint cleanup", () => {
       kind: "redis-unavailable",
       operation: "GET fugue:key (NOAUTH password [redacted] from [redacted])",
     });
+  });
+});
+
+describe("the boot's Redis credential warning (#69)", () => {
+  it("warns once, naming the host and not the URL, for a network Redis reached without a password", () => {
+    const logger = testLogger();
+    warnIfRedisUnauthenticated(logger, "redis://zqusrzq@redis.internal:6379/0");
+    const warnings = logger.logs.filter((entry) => entry.level === "warn");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.msg).toContain("redis.internal");
+    expect(warnings[0]?.msg).not.toContain("zqusrzq");
+  });
+
+  // Both binaries own a REDIS_URL, and each runs side effects on import, so
+  // the wiring is pinned in their source: the warning is emitted right after
+  // the config parse and before the Redis connect that can exit the process.
+  it("is wired into both binaries between the config parse and the Redis connect", () => {
+    for (const [entry, parse] of [["main.ts", "parseConfigOrExit(logger)"], ["main-supervisor.ts", "parseHostConfigOrExit(logger)"]] as const) {
+      const source = readFileSync(join(import.meta.dir, "..", entry), "utf8");
+      const main = source.slice(source.indexOf("const main = async"));
+      const parsedAt = main.indexOf(`const config = ${parse};`);
+      const warnedAt = main.indexOf("warnIfRedisUnauthenticated(logger, config.REDIS_URL);");
+      const connectedAt = main.indexOf("await connectRedisOrExit(config, logger)");
+      expect([entry, parsedAt > -1 && parsedAt < warnedAt && warnedAt < connectedAt]).toEqual([entry, true]);
+    }
+  });
+
+  it("stays silent for a password-bearing or loopback REDIS_URL", () => {
+    const logger = testLogger();
+    warnIfRedisUnauthenticated(logger, "redis://default:secret@redis.internal:6379");
+    warnIfRedisUnauthenticated(logger, "redis://127.0.0.1:6379");
+    warnIfRedisUnauthenticated(logger, "/run/redis/redis.sock");
+    expect(logger.logs).toEqual([]);
   });
 });
 
