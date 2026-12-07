@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Fugue delegated runs</title>
+    <style>
+      body { font: 15px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; color: #1b1b1f; }
+      fieldset { border: 1px solid #c9c9d1; border-radius: 6px; margin: 1rem 0; }
+      label { display: block; margin: .5rem 0 .2rem; font-weight: 600; }
+      input, textarea { width: 100%; box-sizing: border-box; font: 14px ui-monospace, monospace; padding: .4rem; }
+      button { margin-top: .6rem; padding: .4rem .9rem; }
+      pre { background: #f3f3f6; padding: .8rem; border-radius: 6px; overflow: auto; }
+      #state { font-weight: 700; }
+    </style>
+  </head>
+  <body data-state="loading">
+    <h1>Fugue delegated runs</h1>
+    <p>Signed in as <span id="who">…</span>. State: <span id="state">loading</span>.</p>
+    <fieldset>
+      <legend>Start a run</legend>
+      <label for="dag">DAG</label><input id="dag" />
+      <label for="input">Input (JSON)</label><textarea id="input" rows="3"></textarea>
+      <button id="start" type="button">Start run</button>
+    </fieldset>
+    <fieldset>
+      <legend>Re-authorize a parked run</legend>
+      <label for="run">Run id</label><input id="run" />
+      <button id="reauthorize" type="button">Re-authorize</button>
+    </fieldset>
+    <p>Token path: <span id="token-path"></span></p>
+    <pre id="result"></pre>
+    <button id="sign-out" type="button">Sign out</button>
+    <script type="module" src="./src/app.ts"></script>
+  </body>
+</html>

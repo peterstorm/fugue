@@ -25,7 +25,7 @@ import {
   type Unreadable,
 } from "./requirement.js";
 import { err, ok, type Result } from "./result.js";
-import type { EntraUserTokens, UserTokenFault } from "./user-tokens.js";
+import type { EntraUserTokens, TokenFreshness, UserTokenFault } from "./user-tokens.js";
 
 export type FugueDelegationClientDeps = {
   /** The host's base URL; in a browser, the app's own origin (see above). */
@@ -101,7 +101,7 @@ type Session = {
   readonly realmToken: () => Promise<string>;
   readonly call: (operation: string, method: "GET" | "POST", path: string, headers: Record<string, string>, body?: unknown) => Promise<Result<Answer, DelegationClientFault>>;
   /** The headers that present `presentation` for the realm token's user, or why they cannot be built. */
-  readonly presented: (realmToken: string, presentation: DelegatedPresentation) => Promise<Result<Record<string, string>, DelegationClientFault>>;
+  readonly presented: (realmToken: string, presentation: DelegatedPresentation, freshness: TokenFreshness) => Promise<Result<Record<string, string>, DelegationClientFault>>;
 };
 
 const sessionOf = (deps: FugueDelegationClientDeps): Session => {
@@ -120,10 +120,10 @@ const sessionOf = (deps: FugueDelegationClientDeps): Session => {
       return err({ kind: "host-unreachable", operation, why: why(e) });
     }
   };
-  const presented: Session["presented"] = async (realmToken, presentation) => {
+  const presented: Session["presented"] = async (realmToken, presentation, freshness) => {
     const identity = realmIdentityOf(realmToken);
     if (!identity.ok) return identity;
-    const token: Result<EntraUserToken, UserTokenFault> = await deps.userTokens({ presentation, identity: identity.value });
+    const token: Result<EntraUserToken, UserTokenFault> = await deps.userTokens({ presentation, identity: identity.value, freshness });
     return token.ok ? ok({ [DELEGATED_AUTHORIZATION_HEADER]: `Bearer ${token.value}` }) : err({ kind: "user-token", fault: token.error });
   };
   return { realmToken: deps.realmToken, call, presented };
@@ -165,7 +165,7 @@ const startRunOver =
     const dag = encodeURIComponent(dagId);
     const delegation = await delegationFor(session, realmToken, dag);
     if (!delegation.ok) return delegation;
-    const presented = delegation.value.kind === "delegated" ? await session.presented(realmToken, delegation.value.presentation) : ok({});
+    const presented = delegation.value.kind === "delegated" ? await session.presented(realmToken, delegation.value.presentation, "cached") : ok({});
     if (!presented.ok) return presented;
     const answer = await session.call("start the run", "POST", `/dags/${dag}/run`, { ...bearer(realmToken), ...presented.value }, input);
     return answer.ok ? startedOf(answer.value) : answer;
@@ -181,7 +181,8 @@ const reauthorizeOver =
     const parked = reauthorizationOf(run.value.body);
     if (!parked.ok) return err(unreadableAt("read the run", parked.error));
     if (parked.value.kind !== "open") return err({ kind: "not-reauthorizable", reauthorization: parked.value });
-    const presented = await session.presented(realmToken, parked.value.presentation);
+    // Fresh: the host refused what the earlier token led to; one held from before would be refused again.
+    const presented = await session.presented(realmToken, parked.value.presentation, "fresh");
     if (!presented.ok) return presented;
     const operation = "re-authorize the run";
     const answer = await session.call(operation, "POST", parked.value.endpoint, { ...bearer(realmToken), ...presented.value });

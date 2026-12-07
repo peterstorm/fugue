@@ -6,7 +6,9 @@
  * the user:
  *   1. The realm user's cached account (`accountFor`): acquireTokenSilent,
  *      from MSAL's cache or with its refresh token, so every agent after the
- *      first costs no Entra round trip a user could see.
+ *      first costs no Entra round trip a user could see. A `fresh` request
+ *      (re-authorization) always redeems the refresh token, never the held
+ *      access token.
  *   2. No such account yet: ssoSilent, a hidden-iframe authorize request with
  *      `prompt=none` that rides the Entra session the Keycloak-brokered
  *      sign-in left. A browser that blocks third-party cookies blocks it.
@@ -95,14 +97,15 @@ const faultOf = (ended: AttemptFault): UserTokenFault =>
 
 export const msalUserTokens =
   (msal: MsalClient, options: MsalUserTokensOptions): EntraUserTokens =>
-  async ({ presentation, identity }) => {
+  async ({ presentation, identity, freshness }) => {
     const request = { scopes: [presentation.scope], authority: `https://login.microsoftonline.com/${presentation.tenant}` };
     const hint = options.loginHint?.(identity);
     const hinted = hint === undefined ? request : { ...request, loginHint: hint };
 
     const account = accountFor(msal.getAllAccounts(), identity);
     if (account !== undefined) {
-      const cached = await attempt(() => msal.acquireTokenSilent({ ...request, account }));
+      // A fresh token skips the access token MSAL holds: its refresh token asks Entra, which refuses one revoked since.
+      const cached = await attempt(() => msal.acquireTokenSilent({ ...request, account, forceRefresh: freshness === "fresh" }));
       if (cached.kind === "result") return tokenOf(cached.result, identity);
       if (cached.kind === "failed") return err(faultOf(cached));
     }

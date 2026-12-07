@@ -10,7 +10,16 @@ import type { RealmIdentity } from "./realm-identity.js";
 import type { DelegatedPresentation } from "./requirement.js";
 import type { Result } from "./result.js";
 
-export type UserTokenRequest = { readonly presentation: DelegatedPresentation; readonly identity: RealmIdentity };
+/**
+ * How recent the token must be. `cached`: any unexpired token for the
+ * presentation will do (starting a run). `fresh`: a token Entra issues now,
+ * never one held from before (re-authorizing: the host refused what the
+ * earlier token led to, and a token issued before a revocation or a policy
+ * change would only be refused again).
+ */
+export type TokenFreshness = "cached" | "fresh";
+
+export type UserTokenRequest = { readonly presentation: DelegatedPresentation; readonly identity: RealmIdentity; readonly freshness: TokenFreshness };
 
 /** Why no user token was handed back. None carries a token, a claim value or a library's error message. */
 export type UserTokenFault =

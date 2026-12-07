@@ -5,6 +5,8 @@
  *   - with no such account, ssoSilent rides the Entra session
  *   - when Entra needs the user, the app's fallback decides: none answers
  *     interaction-required, popup and redirect run that one interaction
+ *   - a fresh request (re-authorization) forces MSAL to redeem its refresh
+ *     token instead of handing back the access token it holds
  *   - a token of another account than the realm user's is never returned
  *   - an error code that is not "Entra needs the user" is reported as it is,
  *     with no fallback
@@ -36,6 +38,7 @@ const identity = (() => {
 const REQUEST: UserTokenRequest = {
   presentation: { tenant: TENANT as EntraTenantId, audience: AUDIENCE, scope: entraScopeOf(AUDIENCE, "access_agent" as DelegatedScopeName) },
   identity,
+  freshness: "cached",
 };
 
 const account = (oid: string): AccountInfo => ({ homeAccountId: `${oid}.${TENANT}`, environment: "login.microsoftonline.com", tenantId: TENANT, username: "u", localAccountId: oid });
@@ -75,8 +78,14 @@ describe("msalUserTokens", () => {
     const { msal, calls } = fakeMsal([THEIRS, MINE], { silent: { kind: "token", who: MINE } });
     expect<unknown>(await msalUserTokens(msal, { fallback: "redirect" })(REQUEST)).toEqual({ ok: true, value: `silent-token-for-${OID}` });
     expect(calls).toEqual([
-      { step: "silent", request: { scopes: [`api://${AUDIENCE}/access_agent`], authority: `https://login.microsoftonline.com/${TENANT}`, account: MINE } },
+      { step: "silent", request: { scopes: [`api://${AUDIENCE}/access_agent`], authority: `https://login.microsoftonline.com/${TENANT}`, account: MINE, forceRefresh: false } },
     ]);
+  });
+
+  test("a fresh request never takes the access token MSAL holds: it forces the refresh token's redemption", async () => {
+    const { msal, calls } = fakeMsal([MINE], { silent: { kind: "token", who: MINE } });
+    await msalUserTokens(msal, { fallback: "none" })({ ...REQUEST, freshness: "fresh" });
+    expect(calls.map((c) => [c.step, c.request["forceRefresh"]])).toEqual([["silent", true]]);
   });
 
   test("with no account of the realm user's, ssoSilent rides the Entra session, with the login hint the app gives", async () => {

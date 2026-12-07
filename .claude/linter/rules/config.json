@@ -712,6 +712,29 @@
       ]
     },
     {
+      "module": "examples/delegated-frontend/",
+      "description": "The reference browser app for delegated runs (ADR-0110): the delegation client's public entries, MSAL, keycloak-js and zod; a Bun server that serves it and proxies the host's run API. Never the host or framework internals.",
+      "allow": [
+        "./",
+        "examples/delegated-frontend/",
+        "@fuguejs/delegation-client",
+        "@fuguejs/delegation-client/msal",
+        "@azure/msal-browser",
+        "@azure/msal-browser/redirect-bridge",
+        "keycloak-js",
+        "zod",
+        "playwright-core",
+        "node:",
+        "bun:test",
+        "fast-check"
+      ],
+      "deny": [
+        "packages/",
+        "@fuguejs/host",
+        "@fuguejs/framework"
+      ]
+    },
+    {
       "module": "scripts/",
       "description": "Repo tooling and connectivity smokes: may drive any workspace package (including its source, to smoke one adapter in isolation); nothing imports scripts/.",
       "allow": [
@@ -1068,8 +1091,6 @@
           "fugue-agents-act",
           "fugue-hitl-bot",
           "toolbox",
-          "azuread",
-          "fugue-frontend",
           "fugueplatform",
           "business-sales"
         ],
@@ -1171,7 +1192,6 @@
           "EventEmitter",
           "Atomics",
           "SharedArrayBuffer",
-          "child_process",
           "workerData",
           "Hash.update",
           "AsyncIterable",

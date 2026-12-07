@@ -12,5 +12,5 @@ export { accountFor, realmIdentityOf } from "./realm-identity.js";
 export type { EntraAccount, RealmIdentity, RealmTokenFault } from "./realm-identity.js";
 export { DELEGATED_AUTHORIZATION_HEADER, reauthorizationOf, runDelegationOf } from "./requirement.js";
 export type { DelegatedPresentation, ManifestRefusal, Reauthorization, ReauthorizationEndpoint, RunDelegation, Unreadable } from "./requirement.js";
-export type { EntraUserTokens, UserTokenFault, UserTokenRequest } from "./user-tokens.js";
+export type { EntraUserTokens, TokenFreshness, UserTokenFault, UserTokenRequest } from "./user-tokens.js";
 export type { Result } from "./result.js";

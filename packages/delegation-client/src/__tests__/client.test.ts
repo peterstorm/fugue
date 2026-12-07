@@ -9,6 +9,7 @@
  *   - a manifest refusal, a realm token naming no Entra identity, or a token
  *     fault: nothing is posted
  *   - the host's error answer is reported with its kind, message and details
+ *   - starting a run accepts a held token; re-authorizing asks for a fresh one
  *   - re-authorization: the run's open block is presented at its endpoint on
  *     the host's own origin; a run not open is never presented a token
  *   - every request omits credentials and refuses redirects, and no fault
@@ -72,7 +73,7 @@ describe("startRun", () => {
     const started = await client.startRun("e2e-sites", { siteId: "s" });
     expect<unknown>(started).toEqual({ ok: true, value: { kind: "completed", output: { title: "Communication site" }, runId: "run-1" } });
     expect<unknown>(asked).toEqual([
-      { presentation: { tenant: TENANT, audience: AUDIENCE, scope: `api://${AUDIENCE}/access_agent` }, identity: { oid: OID, tid: TENANT } },
+      { presentation: { tenant: TENANT, audience: AUDIENCE, scope: `api://${AUDIENCE}/access_agent` }, identity: { oid: OID, tid: TENANT }, freshness: "cached" },
     ]);
     expect(sent.map((s) => `${s.init.method} ${s.url}`)).toEqual(["GET https://app.example/dags/e2e-sites/manifest", "POST https://app.example/dags/e2e-sites/run"]);
     expect(headersOf(sent[1])).toMatchObject({ Authorization: `Bearer ${REALM_TOKEN}`, [HEADER]: `Bearer ${USER_TOKEN}`, "Content-Type": "application/json" });
@@ -159,7 +160,8 @@ describe("reauthorize", () => {
       "POST /runs/run-7/delegation": { status: 202, body: { ok: true, data: { runId: "run-7", status: "reauthorized" }, runId: "run-7" } },
     });
     expect<unknown>(await client.reauthorize("run-7")).toEqual({ ok: true, value: { runId: "run-7" } });
-    expect<unknown>(asked.map((a) => a.presentation.scope)).toEqual([`api://${AUDIENCE}/access_agent`]);
+    // Fresh: a token held from before the refusal would only be refused again.
+    expect<unknown>(asked.map((a) => [a.presentation.scope, a.freshness])).toEqual([[`api://${AUDIENCE}/access_agent`, "fresh"]]);
     expect(sent[1]?.url).toBe("https://app.example/runs/run-7/delegation");
     expect(headersOf(sent[1])).toMatchObject({ Authorization: `Bearer ${REALM_TOKEN}`, [HEADER]: `Bearer ${USER_TOKEN}` });
   });
