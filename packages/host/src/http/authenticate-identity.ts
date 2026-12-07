@@ -14,7 +14,7 @@ import { ok, err } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
 import type { AuthIdentity } from "../domain/auth.js";
-import { hashToken, isTeamTokenShape } from "../domain/auth.js";
+import { isTeamTokenShape, type TeamTokenShaped } from "../domain/auth.js";
 import { authenticateRealmJwt, constantTimeEqual, isJwtShape, logRealmJwtFailure } from "./middleware/auth.js";
 import type { RealmJwtAuthFailure } from "./middleware/auth.js";
 import { unauthorizedMessageOf } from "../domain/jwt-validation.js";
@@ -72,7 +72,12 @@ export const authenticateIdentity = async (
     return authenticateRealmUser(deps, deps.realmJwt, token);
   }
 
-  // Path 3: team token — hash and look up.
+  // Path 3: team token — the store digests and looks it up. Not team-token
+  // shaped: refused without a lookup (ADR-0113: no stored token lacks the
+  // shape, because admin creation and bootstrap both mint or require it).
+  if (!isTeamTokenShape(token)) {
+    return err({ kind: "unauthorized", reason: "invalid token" });
+  }
   return resolveTeamToken(deps, token);
 };
 
@@ -101,14 +106,13 @@ const authenticateRealmUser = async (
   );
 };
 
-/** Path 3: hash the team token and resolve its grant from the token store. */
+/** Path 3: resolve the team token's grant from the token store. */
 const resolveTeamToken = async (
   deps: AuthDeps,
-  token: string,
+  token: TeamTokenShaped,
 ): Promise<Result<AuthIdentity, HostError>> => {
   try {
-    const hash = await hashToken(token);
-    const resolveResult = await deps.tokenStore.resolve(hash);
+    const resolveResult = await deps.tokenStore.resolve(token);
     if (!resolveResult.ok) {
       deps.logger?.error("[supervisor] Token store unavailable", { errorKind: resolveResult.error.kind });
       return err({ kind: "redis-unavailable", operation: "token-resolve" });

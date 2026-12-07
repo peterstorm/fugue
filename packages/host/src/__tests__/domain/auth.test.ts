@@ -4,7 +4,6 @@
  * Covers:
  * - canAccessDag authorization rules
  * - Token generation (formatToken)
- * - Token hashing (hashToken — deterministic)
  * - Token shape validation (isTeamTokenShape)
  */
 
@@ -16,7 +15,6 @@ import {
   canonicalizeTeamName,
   canonicalTeam,
   formatToken,
-  hashToken,
   isTeamTokenShape,
   markAuthenticatedUser,
   markTeam,
@@ -315,25 +313,6 @@ describe("formatToken", () => {
 
   it("throws on empty input", () => {
     expect(() => formatToken(new Uint8Array(0))).toThrow(/expected 32 random bytes, got 0/);
-  });
-});
-
-describe("hashToken", () => {
-  it("returns a hex string", async () => {
-    const hash = await hashToken("test-token");
-    expect(hash).toMatch(/^[0-9a-f]{64}$/); // SHA-256 = 64 hex chars
-  });
-
-  it("is deterministic", async () => {
-    const hash1 = await hashToken("same-input");
-    const hash2 = await hashToken("same-input");
-    expect(hash1).toBe(hash2);
-  });
-
-  it("produces different hashes for different inputs", async () => {
-    const hash1 = await hashToken("token-a");
-    const hash2 = await hashToken("token-b");
-    expect(hash1).not.toBe(hash2);
   });
 });
 

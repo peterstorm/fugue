@@ -31,7 +31,6 @@
 import { ok, err } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
-import { hashToken } from "../../domain/auth.js";
 import type { Team, TokenGrant } from "../../domain/auth.js";
 import type { TenantId } from "../../domain/tenant.js";
 import type { TokenStorePort, LogPort } from "../../ports.js";
@@ -110,23 +109,24 @@ const resolveSource = (
 
 /**
  * Idempotently reconcile ONE team→token seed against the store:
- *   - hash already present for the SAME team → no-op (the common re-boot case);
- *   - hash already present for a DIFFERENT team → the same token was reused across
- *     teams: fail closed (a forged-collision-resistant token can only collide by
- *     misconfiguration);
- *   - hash absent, team free → store;
- *   - hash absent, team taken (a ROTATED token) → revoke the stale token, then
+ *   - token already resolves to the SAME team → no-op (the common re-boot case;
+ *     a record still under an older digest moves to the active one on this
+ *     lookup, ADR-0113);
+ *   - token already resolves to a DIFFERENT team → the same token was reused
+ *     across teams: fail closed (a forged-collision-resistant token can only
+ *     collide by misconfiguration);
+ *   - token unknown, team free → store;
+ *   - token unknown, team taken (a ROTATED token) → revoke the stale token, then
  *     store the new one (UPSERT).
  * The token value is never logged or placed in an error message.
  */
 const reconcileInto = async (
   store: TokenStorePort,
   seed: TeamTokenSeed,
-  hash: Awaited<ReturnType<typeof hashToken>>,
   now: () => number,
   logger?: LogPort,
 ): Promise<Result<void, HostError>> => {
-  const existing = await store.resolve(hash);
+  const existing = await store.resolve(seed.token);
   if (!existing.ok) return err(existing.error);
   if (existing.value !== null) {
     if (existing.value.team === seed.team) return ok(undefined); // identical → no-op
@@ -140,7 +140,7 @@ const reconcileInto = async (
     label: `${seed.team} token (bootstrap)`,
     createdAt: now(),
   };
-  const stored = await store.store(seed.team, hash, grant);
+  const stored = await store.store(seed.team, seed.token, grant);
   if (stored.ok) return ok(undefined);
   if (stored.error.kind === "team-already-exists") {
     // Rotation: the team exists with a DIFFERENT (stale) token. Revoke it then
@@ -149,7 +149,7 @@ const reconcileInto = async (
     logger?.info("[bootstrap] rotating team token (team already had a different token)", { team: seed.team });
     const revoked = await store.revoke(seed.team);
     if (!revoked.ok) return err(revoked.error);
-    return store.store(seed.team, hash, grant);
+    return store.store(seed.team, seed.token, grant);
   }
   return err(stored.error);
 };
@@ -166,10 +166,9 @@ const reconcileTeamToken = async (
   seed: TeamTokenSeed,
   owningTenant: TenantId,
 ): Promise<Result<void, HostError>> => {
-  const hash = await hashToken(seed.token);
-  const platform = await reconcileInto(deps.platformTokenStore, seed, hash, deps.now, deps.logger);
+  const platform = await reconcileInto(deps.platformTokenStore, seed, deps.now, deps.logger);
   if (!platform.ok) return err(platform.error);
-  return reconcileInto(deps.tenantTokenStore(owningTenant), seed, hash, deps.now, deps.logger);
+  return reconcileInto(deps.tenantTokenStore(owningTenant), seed, deps.now, deps.logger);
 };
 
 // ── Orchestrator ──────────────────────────────────────────────────────────────

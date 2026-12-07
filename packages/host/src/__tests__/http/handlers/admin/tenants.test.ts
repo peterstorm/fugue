@@ -19,7 +19,6 @@ import { redisUnavailable } from "../../../../domain/host-error.js";
 import { handleAdminTenants } from "../../../../http/handlers/admin/tenants.js";
 import type { AdminTenantsDeps } from "../../../../http/handlers/admin/tenants.js";
 import type { AuthDeps } from "../../../../supervisor/supervisor.js";
-import { hashToken } from "../../../../domain/auth.js";
 import { tenantId } from "../../../../domain/tenant.js";
 import type { TenantId } from "../../../../domain/tenant.js";
 import { createRedisTenantRegistry, createInMemoryRedisFake } from "../../../../supervisor/registry/redis-registry-adapter.js";
@@ -28,6 +27,7 @@ import { createFakeAuditSink } from "../../../../supervisor/audit/audit-sink-log
 import type { FakeAuditSink } from "../../../../supervisor/audit/audit-sink-log-redis.js";
 import type { WorkerLifecyclePort } from "../../../../supervisor/lifecycle/spawn-port.js";
 import type { TokenStorePort, LogPort } from "../../../../ports.js";
+import { resolvingTokenStore, teamToken } from "../../../fixtures/team-token.js";
 
 const ADMIN_TOKEN = "admin-secret-token";
 const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
@@ -73,21 +73,14 @@ const recordingTokenStore = (opts: { failRevoke?: boolean } = {}): RecordingToke
 };
 
 /** A team-shaped token that resolves to a (non-admin) team identity. */
-const TEAM_TOKEN = "fug_team_member_token";
+const TEAM_TOKEN = teamToken("team_member_token");
 
-const authDeps = async (): Promise<AuthDeps> => {
-  // Wire the auth token store so a `fug_`-shaped token resolves to a TEAM
-  // identity — exercising the authenticated-but-NOT-admin (403) path, distinct
-  // from an unknown token (401).
-  const teamHash = await hashToken(TEAM_TOKEN);
-  const authStore: TokenStorePort = {
-    resolve: async (h) => ok(String(h) === String(teamHash) ? { team: "intruder-team", label: "intruder" } : null),
-    store: async () => ok(undefined),
-    listTeams: async () => ok([]),
-    revoke: async () => ok(undefined),
-  };
-  return { adminToken: ADMIN_TOKEN, tokenStore: authStore };
-};
+// The auth token store resolves TEAM_TOKEN to a TEAM identity — exercising the
+// authenticated-but-NOT-admin (403) path, distinct from an unknown token (401).
+const authDeps = (): AuthDeps => ({
+  adminToken: ADMIN_TOKEN,
+  tokenStore: resolvingTokenStore({ [TEAM_TOKEN]: { team: "intruder-team", label: "intruder" } }),
+});
 
 interface Harness {
   readonly deps: AdminTenantsDeps;
@@ -108,7 +101,7 @@ const harness = async (
   const tokenStore = recordingTokenStore({ failRevoke: opts.failRevoke });
   const state = { now: 1_000 };
   const deps: AdminTenantsDeps = {
-    auth: await authDeps(),
+    auth: authDeps(),
     registry,
     lifecycle,
     tokenStore,
@@ -630,6 +623,3 @@ describe("deregister tombstone-team invariant (FR-029, SC-008)", () => {
     expect(dereg[0]!.detail).toBe("revoke-incomplete: evict=true token=false");
   });
 });
-
-// keep hashToken import referenced (used to confirm team-shaped tokens are non-admin)
-void hashToken;

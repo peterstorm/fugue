@@ -24,7 +24,8 @@ import { runBootstrap } from "../../../supervisor/bootstrap/run-bootstrap.js";
 import type { BootstrapDeps, BootstrapInputs } from "../../../supervisor/bootstrap/run-bootstrap.js";
 import { createRedisTenantRegistry, createInMemoryRedisFake } from "../../../supervisor/registry/redis-registry-adapter.js";
 import { createInMemoryTokenStore } from "../../../adapters/token-store.js";
-import { hashToken, TOKEN_PREFIX } from "../../../domain/auth.js";
+import { TOKEN_PREFIX } from "../../../domain/auth.js";
+import { asTeamToken } from "../../fixtures/team-token.js";
 import type { TenantId } from "../../../domain/tenant.js";
 import type { TokenStorePort, LogPort } from "../../../ports.js";
 
@@ -68,8 +69,7 @@ const harness = (files: Record<string, string> = {}): Harness => {
 };
 
 const tokenResolves = async (store: TokenStorePort, token: string): Promise<string | null> => {
-  const hash = await hashToken(token);
-  const r = await store.resolve(hash);
+  const r = await store.resolve(asTeamToken(token));
   return r.ok && r.value ? r.value.team : null;
 };
 

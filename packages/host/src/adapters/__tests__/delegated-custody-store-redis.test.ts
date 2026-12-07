@@ -46,7 +46,7 @@ import { custodyKeyOf, encodeCustody } from "../../domain/port/delegated-custody
 import { redactSecret } from "../../domain/redacted-secret.js";
 import type { EpochMs } from "../../domain/run-authority-contract.js";
 import type { TenantId } from "../../domain/tenant-id.js";
-import type { HitlRedisPort, RedisExpiry, RedisPort, RedisValueGuard } from "../../ports.js";
+import type { HitlRedisPort, RedisGuardedWrite, RedisPort, RedisValueGuard } from "../../ports.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -359,7 +359,7 @@ const RECORD_TTL_SEC = HITL_RUN_TTL_SEC;
 const runRecordKeyOf = (tenant: TenantId, run: string): string => `fugue:${tenant}:hitl:run:${run}`;
 
 /** One setAllIfValues the commit asked: its guards, and each write's key and TTL. */
-type Transaction = { readonly guards: readonly RedisValueGuard[]; readonly writes: readonly { readonly key: string; readonly opts: RedisExpiry }[] };
+type Transaction = { readonly guards: readonly RedisValueGuard[]; readonly writes: readonly Pick<RedisGuardedWrite, "key" | "opts">[] };
 
 /**
  * Test-only forgeries, kept deliberately: the commit is the layer below the

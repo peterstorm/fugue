@@ -16,7 +16,6 @@ import type {
   HitlRedisPort,
   LogPort,
   RedisConnectivityPort,
-  RedisExpiry,
   RedisGuardedWrite,
   RedisPort,
   RedisSpendAppend,
@@ -170,15 +169,17 @@ const createWatchGate = (client: IoRedis, redisFailure: RedisFailure): WatchGuar
     });
 };
 
-const stageExpiringSet = (
+const stageGuardedSet = (
   multi: IoredisMulti,
   key: string,
   value: string,
-  opts: RedisExpiry,
-): IoredisMulti =>
-  opts.expiresInMs !== undefined
+  opts: RedisGuardedWrite["opts"],
+): IoredisMulti => {
+  if ("persist" in opts) return multi.set(key, value);
+  return opts.expiresInMs !== undefined
     ? multi.set(key, value, "PX", opts.expiresInMs)
     : multi.set(key, value, "EX", opts.expiresInSec);
+};
 
 /**
  * WATCH the guard keys, abort unless every one still holds its expected
@@ -202,7 +203,7 @@ const setIfGuardsHold = (
       await client.unwatch();
       return ok(false);
     }
-    const staged = writes.reduce((multi, { key, value, opts }) => stageExpiringSet(multi, key, value, opts), client.multi());
+    const staged = writes.reduce((multi, { key, value, opts }) => stageGuardedSet(multi, key, value, opts), client.multi());
     const executed = await staged.exec();
     if (executed === null) continue;
     // EXEC answers one reply per staged SET; the first command error, in staging order, is thrown before any reply is read.

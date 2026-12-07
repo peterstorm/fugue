@@ -46,12 +46,13 @@ import type { ConcurrencyState } from "../../../domain/concurrency.js";
 import { initCircuit } from "../../../domain/circuit-breaker.js";
 import type { CircuitState } from "../../../domain/circuit-breaker.js";
 import { parseHostConfig } from "../../../domain/config.js";
-import { createRedisTokenStore } from "../../../adapters/token-store.js";
+import { createRedisTokenStore, tokenStoreRedisOf } from "../../../adapters/token-store.js";
+import { KEYED_TOKEN_POSTURE } from "../../fixtures/team-token.js";
 import { markTenant } from "../../../domain/tenant.js";
 import type { Tenant, TenantId } from "../../../domain/tenant.js";
 import { tenantId as parseTenantId } from "../../../domain/tenant-id.js";
 import { TENANT_HEADER_NAME, verifyTenantHeader } from "../../../domain/tenant-header.js";
-import { canonicalTeam, formatToken, hashToken } from "../../../domain/auth.js";
+import { canonicalTeam, formatToken } from "../../../domain/auth.js";
 import type { AuthenticatedUser, Team } from "../../../domain/auth.js";
 import { epochMsOf } from "../../../domain/duration.js";
 import type { TokenStorePort } from "../../../ports.js";
@@ -391,6 +392,8 @@ export type AcceptanceWorld<D extends string, T extends string> = {
   readonly responses: readonly Submitted[];
   readonly errors: readonly unknown[];
   readonly teamTokens: Readonly<Record<T, string>>;
+  /** The worker's Redis: the token store's records, among the rest. */
+  readonly storage: InMemoryRedis;
   /** The inbound request a submission is, built outside any timed region. */
   readonly requestOf: (s: Submission<D>) => Request;
   /** Send an inbound request through proxyToWorker; throws when the proxy fails, after capturing its error. */
@@ -592,7 +595,7 @@ export const mintTeamTokens = async <T extends string>(
   const minted: (readonly [string, string])[] = [];
   for (const [name, team] of teams) {
     const token = formatToken(crypto.getRandomValues(new Uint8Array(32)));
-    unwrap(await store.store(team, await hashToken(token), { team, label: `${team}-ci`, createdAt: Date.now() }), "team token");
+    unwrap(await store.store(team, token, { team, label: `${team}-ci`, createdAt: Date.now() }), "team token");
     minted.push([name, token]);
   }
   return Object.fromEntries(minted) as Record<T, string>;
@@ -803,7 +806,7 @@ export const createAcceptanceWorld = async <D extends string, T extends string =
   const ledger = createCredentialLedger();
   const composed = await composeWiring(options, ledger);
   const logger = composed.workerLogger;
-  const tokenStore = createRedisTokenStore(composed.storage.redis, TENANT_ID, logger);
+  const tokenStore = createRedisTokenStore(tokenStoreRedisOf(composed.storage.redis), TENANT_ID, KEYED_TOKEN_POSTURE, logger);
   const teamTokens = await mintTeamTokens(tokenStore, options.variant);
   const registry = freeze(Object.values<RegisteredDag>(options.dags), sha, Date.now());
   const hostState: HostState = { phase: "ready", registry, lastSyncAt: Date.now(), lastSyncSha: sha };
@@ -830,6 +833,7 @@ export const createAcceptanceWorld = async <D extends string, T extends string =
     spans: composed.spans,
     uds,
     teamTokens,
+    storage: composed.storage,
     ...createSubmitter(options.seams.proxyToWorker, options.dags, uds, proxyLogger),
     realmUserToken: (claims) => signRealmUserToken({ signer: options.signers.realm, ledger, kind: "realm-user-token", claims }),
     entraUserToken: (claims, signer = options.signers.entra) =>

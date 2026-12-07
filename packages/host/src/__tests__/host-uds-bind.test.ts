@@ -18,6 +18,9 @@
  *      request is served (legacy single-tenant/TCP posture preserved, FR-035).
  *   5. A bind failure (binding the SAME socket path twice) is a fail-closed boot
  *      ABORT (`internal-invariant-violated`), never a half-booted host.
+ *   6. The team-token store's digest posture is logged at boot (ADR-0113): an
+ *      unkeyed store is a warning on a worker (a UDS bind, whose Redis the
+ *      supervisor shares) and information on a single-tenant TCP host.
  *
  * No real Redis/git/filesystem-of-DAGs: ports are faked. The socket lives under
  * the OS temp dir and is cleaned up after each test.
@@ -30,8 +33,10 @@ import { statSync, existsSync, rmSync } from "node:fs";
 import type { HostInstance } from "../host.js";
 import { createHost, stopBoundServerAfterBindFailure } from "../host.js";
 import { signTenantHeader, TENANT_HEADER_NAME } from "../domain/tenant-header.js";
+import { TEST_TOKEN_STORE_KEYS } from "./fixtures/team-token.js";
 import {
   makeConfig,
+  makeConfigOnEphemeralPort,
   fakeGit,
   fakeLoader,
   fakeRedis,
@@ -173,6 +178,8 @@ describe("createHost — UDS bind + chmod 0600 (FR-007)", () => {
     host = result.value;
 
     expect(logger.logs.some((l) => l.msg.includes("tenant-header verification INACTIVE"))).toBe(true);
+    // No FUGUE_TOKEN_STORE_KEYS on a worker: the unkeyed posture is a warning.
+    expect(logger.logs.some((l) => l.level === "warn" && l.msg.includes("unkeyed SHA-256"))).toBe(true);
 
     // No header, no key → still served (socket isolation alone).
     const res = await fetchOverUds(sock, "/health");
@@ -302,5 +309,48 @@ describe("createHost — UDS bind + chmod 0600 (FR-007)", () => {
     expect(statSync(sock).mode & 0o777).toBe(0o600);
     const res = await fetchOverUds(sock, "/health");
     expect(res.status).toBe(200);
+  });
+});
+
+describe("createHost — the token store's digest posture at boot (ADR-0113)", () => {
+  let host: HostInstance | null = null;
+  let sock: string | null = null;
+
+  afterEach(async () => {
+    if (host) { await host.shutdown(); host = null; }
+    if (sock && existsSync(sock)) rmSync(sock, { force: true });
+    sock = null;
+  });
+
+  const boot = async (config: ReturnType<typeof makeConfig>, bind?: { readonly unix: string }) => {
+    const { port, redis } = fakeRedis();
+    const logger = testLogger();
+    const result = await createHost({
+      config,
+      git: fakeGit(),
+      loader: fakeLoader(),
+      redis: port,
+      sharedInfra: fakeInfra(redis),
+      logger,
+      tenant: mkTenant("acme"),
+      ...(bind === undefined ? {} : { bind }),
+    });
+    if (!result.ok) throw new Error(`boot failed: ${result.error.kind}`);
+    host = result.value;
+    return logger.logs.filter((l) => l.msg.startsWith("[token-store]"));
+  };
+
+  test("an unkeyed store on a single-tenant TCP host is information, never a warning", async () => {
+    const lines = await boot(makeConfigOnEphemeralPort());
+    expect(lines.find((l) => l.msg.includes("unkeyed SHA-256"))?.level).toBe("info");
+    expect(lines.some((l) => l.level === "warn")).toBe(false);
+  });
+
+  test("a keyed worker logs its active kid and the census, with no warning", async () => {
+    sock = join(tmpdir(), `fugue-bind-${crypto.randomUUID()}.sock`);
+    const lines = await boot(makeConfig({ FUGUE_TOKEN_STORE_KEYS: TEST_TOKEN_STORE_KEYS }), { unix: sock });
+    expect(lines.some((l) => l.level === "info" && l.msg.includes("HMAC-SHA256 under kid 'test-1'"))).toBe(true);
+    expect(lines.some((l) => l.msg.includes("all 0 team-token records are under the active digest"))).toBe(true);
+    expect(lines.some((l) => l.level === "warn")).toBe(false);
   });
 });

@@ -28,7 +28,7 @@ import { markTenant, tenantId } from "../../domain/tenant.js";
 import type { Tenant, TenantId, TenantRegistryView } from "../../domain/tenant.js";
 import type { HostError } from "../../domain/host-error.js";
 import type { HostConfig } from "../../domain/config.js";
-import type { TokenStorePort, LogPort, RedisConnectivityPort } from "../../ports.js";
+import type { LogPort, RedisConnectivityPort } from "../../ports.js";
 import {
   initTenantConcurrency,
   withTenantLimit,
@@ -39,6 +39,7 @@ import type { TenantConcurrencyState } from "../../supervisor/admission.js";
 import { createRedisTenantRegistry, createInMemoryRedisFake } from "../../supervisor/registry/redis-registry-adapter.js";
 import { tenantConfig } from "../../supervisor/registry/tenant-registry.js";
 import { markSecretsRef } from "../../domain/tenant.js";
+import { teamToken, tenantTokenStore } from "../fixtures/team-token.js";
 
 const KEY = "internal-hmac-not-a-secret";
 const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
@@ -51,15 +52,6 @@ const baseConfig = {
   REDIS_PROBE_INTERVAL_MS: 1_000_000,
 } as unknown as HostConfig;
 
-const fakeTokenStore = (teamByHash: Record<string, { team: string; label: string }>): TokenStorePort => ({
-  resolve: async (hash) => {
-    const g = teamByHash[hash as unknown as string];
-    return ok(g ? { team: g.team, label: g.label } : null);
-  },
-  store: async () => ok(undefined),
-  listTeams: async () => ok([]),
-  revoke: async () => ok(undefined),
-});
 
 const lifecycleLiveByTenant = (sockOf: (t: TenantId) => string): WorkerLifecyclePort => ({
   ensureWorker: async (t) => ok<EnsuredWorker, HostError>({ udsPath: sockOf(t) }),
@@ -147,9 +139,8 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
     await register(acmeId, "acme-team", 1);
     await register(betaId, "beta-team", 5);
 
-    const { hashToken } = await import("../../domain/auth.js");
-    const acmeHash = (await hashToken("fug_acme")) as unknown as string;
-    const betaHash = (await hashToken("fug_beta")) as unknown as string;
+    const acmeToken = teamToken("acme");
+    const betaToken = teamToken("beta");
 
     const registryView: TenantRegistryView = {
       tenantForTeam: (team) =>
@@ -160,14 +151,19 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
 
     const sockOf = (t: TenantId): string => `/run/fugue/${t}.sock`;
 
-    return { registry, registryView, acmeHash, betaHash, sockOf };
+    const tokenStore = tenantTokenStore([
+      { id: "acme", team: "acme-team" },
+      { id: "beta", team: "beta-team" },
+    ]);
+
+    return { registry, registryView, acmeToken, betaToken, tokenStore, sockOf };
   };
 
   const mkReq = (token: string) =>
     new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "{}" });
 
   it("acme at ceiling=1 → 2nd concurrent run gets 429 + Retry-After; beta unaffected (SC-011/SC-012)", async () => {
-    const { registry, registryView, acmeHash, betaHash, sockOf } = await setup();
+    const { registry, registryView, acmeToken, betaToken, tokenStore, sockOf } = await setup();
 
     // The first acme run BLOCKS in the proxy (gate held), so its slot stays held
     // while the second acme request races in and must be refused 429.
@@ -186,10 +182,7 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
       redis: aliveRedis,
       auth: {
         adminToken: "admin-secret",
-        tokenStore: fakeTokenStore({
-          [acmeHash]: { team: "acme-team", label: "acme" },
-          [betaHash]: { team: "beta-team", label: "beta" },
-        }),
+        tokenStore,
         logger: silentLog,
       } satisfies AuthDeps,
       registryView,
@@ -203,25 +196,25 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
     if (!sup.ok) throw new Error("supervisor boot failed");
     try {
       // Kick off acme run #1 — it acquires acme's only slot and blocks in proxy.
-      const run1 = sup.value.handle(mkReq("fug_acme"));
+      const run1 = sup.value.handle(mkReq(acmeToken));
       // Yield so run1 reaches the blocking transport and holds the slot.
       await new Promise((r) => setTimeout(r, 10));
 
       // acme run #2 while #1 holds the slot → over its ceiling → 429.
-      const run2 = await sup.value.handle(mkReq("fug_acme"));
+      const run2 = await sup.value.handle(mkReq(acmeToken));
       expect(run2.status).toBe(429);
       expect(run2.headers.get("Retry-After")).toBe("5"); // default per-tenant backoff
       const body = await run2.text();
       expect(body).not.toContain("beta"); // no cross-tenant leakage (FR-040)
 
       // beta is UNAFFECTED by acme's saturation (anti-starvation, no bleed).
-      const betaRun = await sup.value.handle(mkReq("fug_beta"));
+      const betaRun = await sup.value.handle(mkReq(betaToken));
       expect(betaRun.status).toBe(200);
 
       // Release acme run #1 → its slot frees → a NEW acme run is admitted again.
       gate.open();
       expect((await run1).status).toBe(200);
-      const run3 = await sup.value.handle(mkReq("fug_acme"));
+      const run3 = await sup.value.handle(mkReq(acmeToken));
       expect(run3.status).toBe(200);
     } finally {
       gate.open();
@@ -230,7 +223,7 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
   });
 
   it("sequential acme runs (each completes before the next) never hit the ceiling", async () => {
-    const { registry, registryView, acmeHash, sockOf } = await setup();
+    const { registry, registryView, acmeToken, tokenStore, sockOf } = await setup();
     const transport: UdsTransport = async (sock) =>
       ok(new Response(JSON.stringify({ runId: sock }), { status: 200, headers: { "Content-Type": "application/json" } }));
 
@@ -239,7 +232,7 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
       redis: aliveRedis,
       auth: {
         adminToken: "admin-secret",
-        tokenStore: fakeTokenStore({ [acmeHash]: { team: "acme-team", label: "acme" } }),
+        tokenStore,
         logger: silentLog,
       } satisfies AuthDeps,
       registryView,
@@ -254,7 +247,7 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
       // Each completes (releasing the slot) before the next admits → all 200,
       // proving release-on-completion actually returns the slot.
       for (let i = 0; i < 5; i += 1) {
-        const res = await sup.value.handle(mkReq("fug_acme"));
+        const res = await sup.value.handle(mkReq(acmeToken));
         expect(res.status).toBe(200);
       }
     } finally {

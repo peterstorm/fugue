@@ -36,7 +36,7 @@
 
 import type { Context, Next } from "hono";
 import type { AuthIdentity, SignatureVerifiedClaims, JwtVerifyError } from "../../domain/auth.js";
-import { hashToken, isTeamTokenShape } from "../../domain/auth.js";
+import { isTeamTokenShape, type TeamTokenShaped } from "../../domain/auth.js";
 import type { TokenGrant } from "../../domain/auth.js";
 import { realmUserIdentityOf, describeAuthError, unauthorizedMessageOf } from "../../domain/jwt-validation.js";
 import type { AuthError, RealmJwtDeps } from "../../domain/jwt-validation.js";
@@ -277,16 +277,15 @@ const resolveJwtIdentity = async (
   );
 };
 
-/** Path 3: Team token — hash and look up in store. */
+/** Path 3: Team token — the store digests it and looks it up. */
 const resolveTeamIdentity = async (
   c: Context,
   deps: AuthMiddlewareDeps,
-  token: string,
+  token: TeamTokenShaped,
 ): Promise<Result<AuthIdentity, Response>> => {
   let grant: TokenGrant | null;
   try {
-    const hash = await hashToken(token);
-    const resolveResult = await deps.tokenStore.resolve(hash);
+    const resolveResult = await deps.tokenStore.resolve(token);
     if (!resolveResult.ok) {
       // Redis/infrastructure failure — surface as 503 not 401. Log the typed
       // error server-side first (mirrors the JWT `unavailable` branch above):
@@ -304,7 +303,7 @@ const resolveTeamIdentity = async (
       error: e instanceof Error ? e.message : String(e),
       stack: e instanceof Error ? e.stack : undefined,
     });
-    // crypto.subtle or unexpected failure — surface as 503
+    // An unexpected failure (a store adapter that threw) — surface as 503
     return err(authServiceUnavailable(c));
   }
 
@@ -343,6 +342,8 @@ const resolveIdentity = async (
   }
   const realmJwt = jwtPathFor(deps, token);
   if (realmJwt) return resolveJwtIdentity(c, deps, realmJwt, token);
+  // Not team-token shaped: refused without a lookup (ADR-0113).
+  if (!isTeamTokenShape(token)) return err(invalidBearerToken(c));
   return resolveTeamIdentity(c, deps, token);
 };
 

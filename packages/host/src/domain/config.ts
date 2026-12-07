@@ -31,6 +31,8 @@ import { LlmBudgetDeclarationSchema } from "./llm-budget.js";
 import { parseEntraClientId, parseEntraTenantId } from "./entra-guid.js";
 import { parseCapabilityName, type AssignedScopes, type AuthorityOverridesSource, type CapabilityName } from "./capability-catalog.js";
 import { parseCustodyKeyring } from "./custody-keyring.js";
+import { parseTokenStoreKeyring } from "./token-store-keyring.js";
+import { UNKEYED_POSTURE, type TokenDigestPosture } from "./token-digest.js";
 import {
   parseCustodyMaxSeconds,
   parseRecordTtlSeconds,
@@ -252,11 +254,11 @@ const delegatedScope = () =>
  * fixed here once — an enum, not a loose truthy coercion, so a typo fails the
  * parse loudly instead of silently reading as `false`.
  */
-const booleanEnvFlag = () =>
+const booleanEnvFlag = (whenUnset = false) =>
   z
     .union([z.boolean(), z.enum(["true", "false", "1", "0"])])
     .transform((v) => v === true || v === "true" || v === "1")
-    .default(false);
+    .default(whenUnset);
 
 /**
  * The host config's fields, each parsed on its own. The cross-field rules over
@@ -942,6 +944,28 @@ const HostConfigFieldsSchema = z.object({
    */
   FUGUE_SUPERVISOR_HMAC_KEY: z.string().min(1).optional(),
   /**
+   * The team-token store's keyring (ADR-0113), JSON
+   * `{ "active": "<kid>", "keys": { "<kid>": "<base64 of 32 bytes>" } }`.
+   * SENSITIVE: key material, never logged and never echoed by a diagnostic.
+   * Set, every store writes HMAC-SHA256 digests under the active kid's key
+   * (derived per tenant) and still reads every other kid's; a rotation adds a
+   * kid and switches `active`. Unset, the store stays unkeyed SHA-256 and every
+   * boot says so. A malformed keyring refuses the boot.
+   */
+  FUGUE_TOKEN_STORE_KEYS: presentJsonEnv(
+    z.object({ active: z.string().min(1), keys: z.record(z.string(), z.string()) }).strict(),
+    "FUGUE_TOKEN_STORE_KEYS must be valid JSON",
+    "FUGUE_TOKEN_STORE_KEYS must be a JSON object { active, keys: { kid: base64 key } }",
+    parseTokenStoreKeyring,
+  ),
+  /**
+   * Whether a keyed token store still reads legacy SHA-256 records, moving each
+   * to the active digest when its token is next used (ADR-0113). Default true.
+   * Set false once the boot census reports no record awaiting migration: an
+   * unknown token then costs one Redis read fewer. Needs FUGUE_TOKEN_STORE_KEYS.
+   */
+  FUGUE_TOKEN_STORE_LEGACY_READ: booleanEnvFlag(true),
+  /**
    * SUPERVISOR upper bound on simultaneously-live workers (T8/T9). When the
    * bound is reached the supervisor REFUSES a new tenant's worker with
    * `worker-unavailable` (503) rather than evicting to make room
@@ -1274,6 +1298,32 @@ export const workerModeIssues = (c: Pick<HostConfigFields, "TENANT_ID" | "FUGUE_
   );
 
 /**
+ * Switching legacy SHA-256 reads off needs a keyring: an unkeyed store reads
+ * nothing but SHA-256 records, so it would authenticate no token at all.
+ */
+export const tokenStoreIssues = (
+  c: Pick<HostConfigFields, "FUGUE_TOKEN_STORE_KEYS" | "FUGUE_TOKEN_STORE_LEGACY_READ">,
+): readonly ConfigIssue[] =>
+  c.FUGUE_TOKEN_STORE_KEYS === undefined && !c.FUGUE_TOKEN_STORE_LEGACY_READ
+    ? [{
+        field: "FUGUE_TOKEN_STORE_LEGACY_READ",
+        message: "FUGUE_TOKEN_STORE_LEGACY_READ=false needs FUGUE_TOKEN_STORE_KEYS: an unkeyed token store reads only SHA-256 records",
+      }]
+    : [];
+
+/**
+ * The host's team-token digest posture (ADR-0113): keyed under
+ * FUGUE_TOKEN_STORE_KEYS when it is set, unkeyed SHA-256 otherwise.
+ * `tokenStoreIssues` has already refused legacy read off without a keyring.
+ */
+export const tokenDigestPostureOf = (
+  c: Pick<HostConfigFields, "FUGUE_TOKEN_STORE_KEYS" | "FUGUE_TOKEN_STORE_LEGACY_READ">,
+): TokenDigestPosture =>
+  c.FUGUE_TOKEN_STORE_KEYS === undefined
+    ? UNKEYED_POSTURE
+    : { kind: "keyed", keyring: c.FUGUE_TOKEN_STORE_KEYS, legacyRead: c.FUGUE_TOKEN_STORE_LEGACY_READ };
+
+/**
  * Every cross-field check, in the order their issues are reported. The Entra
  * identity keys have none here: a partial Entra leg is dark with a warning, not
  * refused (AS-013, NFR-020); presence gating and the configured leg's
@@ -1289,6 +1339,7 @@ const HOST_CONFIG_CHECKS: readonly ((c: HostConfigFields) => readonly ConfigIssu
   botTransportIssues,
   realmIssuerIssues,
   workerModeIssues,
+  tokenStoreIssues,
 ];
 
 export const HostConfigSchema = HostConfigFieldsSchema.refine(

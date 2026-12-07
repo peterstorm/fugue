@@ -241,6 +241,8 @@ All configuration is via environment variables, validated at startup with Zod. T
 | `DAGS_POLL_INTERVAL_MS` | `30000` | Git polling interval (ms) |
 | `DAGS_LOCAL_PATH` | — | Skip git clone, read from this path (dev mode) |
 | `PORT` | `3000` | HTTP listen port |
+| `FUGUE_TOKEN_STORE_KEYS` | — | Team-token store keyring `{active, keys: {kid: base64 32 bytes}}` (sensitive). Keys each token's digest under an HMAC, per tenant; unset keeps unkeyed SHA-256 and every boot says so. Set it in production ([deployment guide](docs/deployment.md#token-store-keyring), ADR-0113) |
+| `FUGUE_TOKEN_STORE_LEGACY_READ` | `true` | Read SHA-256 records and move each to the active digest on use. `false` needs the keyring |
 | `REDIS_PROBE_INTERVAL_MS` | `10000` | Redis liveness probe interval (ms) |
 | `MAX_GLOBAL_CONCURRENCY` | `50` | Max concurrent DAG **runs** host-wide (run-level) |
 | `DEFAULT_DAG_CONCURRENCY` | `10` | Default max concurrent **runs** of one DAG (run-level; `fugue.yaml` `maxConcurrent` overrides it per DAG) |
@@ -476,7 +478,7 @@ curl -X POST http://fugue-host:3000/admin/teams \
 }
 ```
 
-> ⚠️ **The token is shown ONCE.** Only the SHA-256 hash is stored in Redis. If lost, revoke and re-create.
+> ⚠️ **The token is shown ONCE.** Only its digest is stored in Redis: an HMAC under `FUGUE_TOKEN_STORE_KEYS`, or SHA-256 on a host without a keyring. If lost, revoke and re-create.
 
 Store the token in the team's secret management (1Password, Vault, K8s secrets) and configure their applications to use it.
 
