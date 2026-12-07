@@ -98,7 +98,7 @@ const errorOf = <T, E>(r: Result<T, E>): unknown => (r.ok ? undefined : r.error)
 const CATALOG: CapabilityCatalog = unwrap(
   parseCapabilityCatalog({
     [MAIL_SEND]: { authority: "app", resource: "graph" },
-    [SITES_READ]: { authority: "delegated", resource: "graph", permissions: ["User.Read"] },
+    [SITES_READ]: { authority: "delegated", resource: "graph", permissions: ["Sites.Read.All"] },
     [DYNAMICS_READ]: { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] },
   }),
   "test catalog",

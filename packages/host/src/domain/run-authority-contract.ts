@@ -67,6 +67,12 @@ export type EntraObjectId = Brand<string, "EntraObjectId">;
 export type EntraTenantId = Brand<string, "EntraTenantId">;
 /** An Entra application (client) id (a GUID): a blueprint, an agent identity or a delegated-token client. */
 export type EntraClientId = Brand<string, "EntraClientId">;
+/** An application's directory object id (a GUID), never its client id; parsed only by entra-guid.ts. Agent onboarding writes applications by it. */
+export type EntraApplicationObjectId = Brand<string, "EntraApplicationObjectId">;
+/** A service principal's directory object id (a GUID); parsed only by entra-guid.ts. Consent is granted to and on service principals by it. */
+export type EntraServicePrincipalId = Brand<string, "EntraServicePrincipalId">;
+/** The id (a GUID) of a permission an application publishes, a delegated scope or an app role; parsed only by entra-guid.ts. */
+export type EntraPermissionId = Brand<string, "EntraPermissionId">;
 
 /** The person an Entra token or the realm's entra_oid/entra_tid claims name. */
 export type EntraPrincipal = { readonly oid: EntraObjectId; readonly tid: EntraTenantId };

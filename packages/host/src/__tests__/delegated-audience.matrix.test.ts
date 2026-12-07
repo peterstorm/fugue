@@ -639,7 +639,7 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
 
     /** A delegated run of `owner`'s agent, its custody window open until DEADLINE. */
     const delegatedAuthorityOf = (owner: string): RunAuthority => {
-      const sitesCatalog = catalogOf({ [PARKED.capability]: { authority: "delegated", resource: "graph", permissions: ["User.Read"] } });
+      const sitesCatalog = catalogOf({ [PARKED.capability]: { authority: "delegated", resource: "graph", permissions: ["Sites.Read.All"] } });
       const custodyMax = required(parseCustodySeconds(600, 3600), "custody max");
       return {
         kind: "user-delegated",

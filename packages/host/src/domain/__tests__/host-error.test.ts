@@ -300,10 +300,11 @@ describe("capability-catalog-invalid (AS-009 boot refusal)", () => {
       ["permissions-missing", formatHostError(catalogInvalid({ "msgraph:a": { authority: "delegated", resource: "graph" } }))],
       ["permissions-malformed", formatHostError(catalogInvalid({ "msgraph:a": { authority: "delegated", resource: "graph", permissions: [".default"] } }))],
       ["permissions-not-delegated", formatHostError(catalogInvalid({ "msgraph:a": { authority: "app", resource: "graph", permissions: ["Mail.Send"] } }))],
+      ["permissions-beyond-capability", formatHostError(overridesInvalid({ "msgraph:mail.send": { authority: "delegated", permissions: ["Mail.ReadWrite"] } }))],
       ["override-uncatalogued", formatHostError(overridesInvalid({ "msgraph:a": { authority: "app" } }))],
       ["override-field-forbidden", formatHostError(overridesInvalid({ "msgraph:mail.send": { authority: "app", resource: "dynamics" } }))],
     ]);
-    expect(new Set(lines.keys()).size).toBe(11);
+    expect(new Set(lines.keys()).size).toBe(12);
     expect(new Set(lines.values()).size).toBe(lines.size);
     expect(lines.get("catalog-not-a-record")).toContain("not a record");
     expect(lines.get("scope-malformed")).toContain("<namespace>:<operation>");
@@ -314,6 +315,9 @@ describe("capability-catalog-invalid (AS-009 boot refusal)", () => {
     expect(lines.get("permissions-missing")).toContain("names no permissions");
     expect(lines.get("permissions-malformed")).toContain("'msgraph:a'");
     expect(lines.get("permissions-not-delegated")).toContain("app capability");
+    expect(lines.get("permissions-beyond-capability")).toContain("'msgraph:mail.send' is delegated with a permission its handle cannot use (it may be delegated with: Mail.Send, Mail.Send.Shared)");
+    // The refused permission itself is never echoed back.
+    expect(lines.get("permissions-beyond-capability")).not.toContain("Mail.ReadWrite");
     expect(lines.get("override-uncatalogued")).toContain("CAPABILITY_AUTHORITY names 'msgraph:a'");
     expect(lines.get("override-field-forbidden")).toContain("CAPABILITY_AUTHORITY sets a field other than authority and permissions");
     // A malformed permission is never echoed back: the line names the capability, not the value.

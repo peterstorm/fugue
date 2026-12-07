@@ -24,6 +24,13 @@
  * which the run store's access parse calls too, and `grantOf` their reader.
  * An app entry names none: its credential is always `.default`.
  *
+ * A built-in capability is delegated only with permissions its handle can
+ * use (ADR-0109): `DELEGABLE_PERMISSIONS` names, per code-catalog key, the
+ * standard set (the least the handle needs) and every permitted one, and the
+ * grammar refuses any other (`permissions-beyond-capability`), from a catalog
+ * entry and an override alike. A capability only an embedder's catalog
+ * defines has no bound here: its permissions are the product's own.
+ *
  * A deployment changes how a capability is authorized, never which
  * capabilities exist, through CAPABILITY_AUTHORITY (ADR-0108): each override
  * replaces one catalog entry's mode and, when delegated, names its
@@ -135,6 +142,8 @@ export const parseCapabilityName = (raw: string): Result<CapabilityName, Capabil
  *     one outside the permission grammar (parseDelegatedPermissions).
  *   - `permissions-not-delegated`: an app entry naming `permissions`, which
  *     would narrow nothing: an app credential is always `.default`.
+ *   - `permissions-beyond-capability`: a delegated built-in capability naming
+ *     a permission outside its `DELEGABLE_PERMISSIONS` (ADR-0109).
  *   - `override-uncatalogued`: CAPABILITY_AUTHORITY names a capability the
  *     catalog does not define; an override never adds one.
  *   - `override-field-forbidden`: a CAPABILITY_AUTHORITY entry sets a field
@@ -152,6 +161,7 @@ export type CatalogFault =
         | "permissions-missing"
         | "permissions-malformed"
         | "permissions-not-delegated"
+        | "permissions-beyond-capability"
         | "override-uncatalogued"
         | "override-field-forbidden";
       readonly capability: string;
@@ -219,6 +229,49 @@ export const parseDelegatedPermissions = (raw: unknown): Result<DelegatedPermiss
   return ok(Object.freeze(canonical as DelegatedPermission[]) as unknown as DelegatedPermissions);
 };
 
+// ── Delegable permissions (ADR-0109) ─────────────────────────────────────────
+
+/**
+ * What a built-in capability may be delegated with: `standard`, the least its
+ * handle needs, which onboarding proposes; and `permitted`, every delegated
+ * permission that handle can use, the standard ones among them.
+ */
+export type DelegablePermissions = {
+  readonly standard: NonEmptyArray<string>;
+  readonly permitted: NonEmptyArray<string>;
+};
+
+/**
+ * Every code-catalog capability's delegable permissions, typed over
+ * `CatalogScope`, so a built-in capability without a bound does not compile:
+ *
+ *   - `msgraph:mail.send` posts `/users/{from}/sendMail`: Mail.Send sends as
+ *     the signed-in user; Mail.Send.Shared also from a mailbox the user may
+ *     send as.
+ *   - `msgraph:sites.read` reads `/sites/{id}`: Sites.Read.All reaches every
+ *     site the user can; Sites.Selected only those also granted to the agent.
+ *   - `dynamics:read` reads the Dataverse Web API, whose one delegated
+ *     permission is user_impersonation.
+ *
+ * Delegated, a permission never exceeds the user's own rights: "All" means
+ * every site or record this user can already reach.
+ */
+export const DELEGABLE_PERMISSIONS = {
+  "msgraph:mail.send": { standard: ["Mail.Send"], permitted: ["Mail.Send", "Mail.Send.Shared"] },
+  "msgraph:sites.read": { standard: ["Sites.Read.All"], permitted: ["Sites.Read.All", "Sites.Selected"] },
+  "dynamics:read": { standard: ["user_impersonation"], permitted: ["user_impersonation"] },
+} as const satisfies Record<CatalogScope, DelegablePermissions>;
+
+/** A capability's delegable permissions, or `undefined` for one the code catalog does not define. */
+export const delegableOf = (capability: string): DelegablePermissions | undefined =>
+  Object.hasOwn(DELEGABLE_PERMISSIONS, capability) ? DELEGABLE_PERMISSIONS[capability as CatalogScope] : undefined;
+
+/** True when every permission is one the capability's handle can use, or the capability has no bound. */
+const withinDelegable = (capability: string, permissions: DelegatedPermissions): boolean => {
+  const permitted: readonly string[] | undefined = delegableOf(capability)?.permitted;
+  return permitted === undefined || permissions.every((permission) => permitted.includes(permission));
+};
+
 /** The only minter of a CapabilityScope: called on a parsed key and its parsed definition. Scope and definition are frozen. */
 const scopeOf = (name: CapabilityName, definition: CapabilityDefinition): CapabilityScope => {
   const scope: { readonly name: string; readonly definition: CapabilityDefinition } = { name, definition: Object.freeze(definition) };
@@ -266,7 +319,8 @@ const APP_GRANT: AuthorityGrant = Object.freeze({ mode: "app" });
 
 /**
  * An entry's grant, from its parsed mode and its raw `permissions`: a
- * delegated entry's are parsed, an app entry may name none. The one reading of
+ * delegated entry's are parsed and held within the capability's delegable
+ * permissions, an app entry may name none. The one reading of
  * mode and permissions, for catalog entries and overrides alike.
  */
 const grantFrom = (capability: string, authority: AuthorityMode, permissions: unknown): Result<AuthorityGrant, EntryFault> => {
@@ -274,7 +328,10 @@ const grantFrom = (capability: string, authority: AuthorityMode, permissions: un
     return permissions === undefined ? ok(APP_GRANT) : err({ kind: "permissions-not-delegated", capability });
   }
   const parsed = parseDelegatedPermissions(permissions);
-  return parsed.ok ? ok({ mode: "delegated", permissions: parsed.value }) : err({ kind: parsed.error, capability });
+  if (!parsed.ok) return err({ kind: parsed.error, capability });
+  return withinDelegable(capability, parsed.value)
+    ? ok({ mode: "delegated", permissions: parsed.value })
+    : err({ kind: "permissions-beyond-capability", capability });
 };
 
 /** The definition a grant gives a capability that reaches `resource`. */

@@ -98,7 +98,7 @@ import { parseHostConfig } from "../../domain/config.js";
 import { markTenant } from "../../domain/tenant.js";
 import { epochMsOf } from "../../domain/duration.js";
 import type { AuthorityChange, CapabilityCatalog } from "../../domain/run-authority-contract.js";
-import type { CapabilityDefinitionInput } from "../../domain/capability-catalog.js";
+import { delegableOf, type CapabilityDefinitionInput } from "../../domain/capability-catalog.js";
 import { bootCapabilityCatalog, buildRouterDeps, createHostRuntime } from "../../host.js";
 import {
   createCapturingAuditSink,
@@ -173,13 +173,18 @@ type CatalogEntry = CapabilityDefinitionInput;
 type RawCatalog = Readonly<Record<string, CatalogEntry>>;
 
 const APP_GRAPH: CatalogEntry = { authority: "app", resource: "graph" };
-const DELEGATED_GRAPH: CatalogEntry = { authority: "delegated", resource: "graph", permissions: ["User.Read"] };
+/** A Graph capability delegated with its standard permissions (ADR-0109). */
+const delegatedGraph = (capability: string): CatalogEntry => ({
+  authority: "delegated",
+  resource: "graph",
+  permissions: [...(delegableOf(capability)?.standard ?? ["User.Read"])] as [string, ...string[]],
+});
 const APP_DYNAMICS: CatalogEntry = { authority: "app", resource: "dynamics" };
 
 /** Both Graph capabilities under `app`. */
 const APP_CATALOG: RawCatalog = { [MAIL_SEND]: APP_GRAPH, [SITES_READ]: APP_GRAPH };
 /** sites.read delegated, mail.send app: the CT-3 catalog. */
-const DELEGATING_CATALOG: RawCatalog = { [MAIL_SEND]: APP_GRAPH, [SITES_READ]: DELEGATED_GRAPH };
+const DELEGATING_CATALOG: RawCatalog = { [MAIL_SEND]: APP_GRAPH, [SITES_READ]: delegatedGraph(SITES_READ) };
 
 /** The host env beyond the identity deployment: the owner team's Teams channel, and the agent's scopes (the host's catalog keys). */
 const hostEnv = (catalog: RawCatalog): Readonly<Record<string, string>> => ({
@@ -539,7 +544,7 @@ describe("CT-6 drift at a resume slice", () => {
     async () => {
       const redeployed = await suspendThenRedeploy({
         first: brokered(APP_CATALOG, GRAPH_DAG),
-        second: brokered({ [MAIL_SEND]: DELEGATED_GRAPH, [SITES_READ]: APP_GRAPH }, GRAPH_DAG),
+        second: brokered({ [MAIL_SEND]: delegatedGraph(MAIL_SEND), [SITES_READ]: APP_GRAPH }, GRAPH_DAG),
       });
       await expectAuthorityChanged(redeployed, [{ capability: MAIL_SEND, change: "mode-changed" }], AGENT_CLIENT);
     },
@@ -587,7 +592,7 @@ describe("CT-6 drift at a resume slice", () => {
     async () => {
       const redeployed = await suspendThenRedeploy({
         first: brokered(APP_CATALOG, MIXED_DAG),
-        second: brokered({ [MAIL_SEND]: DELEGATED_GRAPH, [CRM_CONTACTS]: APP_DYNAMICS }, MIXED_DAG),
+        second: brokered({ [MAIL_SEND]: delegatedGraph(MAIL_SEND), [CRM_CONTACTS]: APP_DYNAMICS }, MIXED_DAG),
       });
       await expectAuthorityChanged(
         redeployed,

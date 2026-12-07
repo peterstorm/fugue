@@ -8,7 +8,7 @@
 
 import type { Result } from "@fuguejs/framework";
 import { parseAgentClientId, type AgentClientId } from "../auth.js";
-import { admittedCapabilityOf, parseCapabilityCatalog } from "../capability-catalog.js";
+import { admittedCapabilityOf, delegableOf, parseCapabilityCatalog } from "../capability-catalog.js";
 import { gateAdmitted } from "../capability-gate.js";
 import type { EntraIdentityRef, GatedCapability } from "../capability-authority-contract.js";
 import { parseHostConfig, type HostConfig } from "../config.js";
@@ -69,11 +69,13 @@ export const parsedCatalog = (raw: unknown): CapabilityCatalog => unwrap(parseCa
 /**
  * The scope a one-entry catalog stating `name` under `authority` against
  * `resource` mints, a delegated one with the one permission User.Read
- * (ADR-0106): the parser's refusal, a name outside the catalog grammar
- * included, fails the fixture with the parser's own fault.
+ * (ADR-0106), or a built-in capability's standard permissions (ADR-0109):
+ * the parser's refusal, a name outside the catalog grammar included, fails
+ * the fixture with the parser's own fault.
  */
 export const catalogScope = (name: string, authority: AuthorityMode = "app", resource: CapabilityResource = "graph"): CapabilityScope => {
-  const entry = authority === "delegated" ? { authority, resource, permissions: ["User.Read"] } : { authority, resource };
+  const permissions = delegableOf(name)?.standard ?? ["User.Read"];
+  const entry = authority === "delegated" ? { authority, resource, permissions } : { authority, resource };
   const scope = parsedCatalog({ [name]: entry }).get(name);
   if (scope === undefined) throw new Error(`fixture: the one-entry catalog of '${name}' has no '${name}'`);
   return scope;
