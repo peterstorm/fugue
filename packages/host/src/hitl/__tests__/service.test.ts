@@ -16,6 +16,7 @@ import { z } from "zod";
 import {
   ok,
   err,
+  frameworkError,
   toJson,
   runResumableDagJob,
   defineDag,
@@ -1544,6 +1545,58 @@ describe("HITL run service — approval attempts (AS-043)", () => {
 
     expect(res.ok ? "ok" : res.error.kind).toBe("internal-invariant-violated");
     expect(queue.pending).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A run settled failed: a server fault reaches the operator log (#59)
+// ---------------------------------------------------------------------------
+
+describe("HITL run service — a run settled failed as a server fault is logged once (#59)", () => {
+  const RUN_FAILED = "hitl: run failed";
+
+  /**
+   * A one-node run whose node fails with `error`, through the real kernel,
+   * started and drained to settlement: its settled status and every
+   * RUN_FAILED line the service logged.
+   */
+  const settledWith = async (error: FrameworkError) => {
+    const diagnostics = recordingAudit(() => 0);
+    const failing = defineDag({
+      id: "test-dag",
+      nodes: { failing: makeNode("failing", { run: async () => err(error) }) },
+      edges: [{ from: DAG_INPUT, to: "failing" }],
+      outputNodeId: "failing",
+    });
+    const world = setup(failing, { logger: diagnostics.port });
+    const runId = await startRunOrThrow(world.service);
+    await world.queue.drain();
+    return { runId, status: world.store.runs.get(runId)?.status, runFailed: diagnostics.records.filter((r) => r.message === RUN_FAILED) };
+  };
+
+  it("a run settled failed with a node-crash logs its formatted detail once, naming the run and the DAG", async () => {
+    const crash = frameworkError.nodeCrash("internal-step", "upstream answered SECRET-CANARY-7f3a", { retriability: "non-retriable" });
+
+    const { runId, status, runFailed } = await settledWith(crash);
+
+    expect(status).toEqual({ kind: "failed", error: crash });
+    expect(runFailed).toEqual([
+      {
+        level: "error",
+        message: RUN_FAILED,
+        data: { runId, dagId: "test-dag", kind: "node-crash", detail: expect.stringContaining("SECRET-CANARY-7f3a") },
+        decisionsHeld: 0,
+      },
+    ]);
+  });
+
+  it("a run settled failed with a request-rejected is the caller's to read: no run-failed line", async () => {
+    const rejected = frameworkError.requestRejected("lookup-company", "cvr", "CVR 12345678 was not found");
+
+    const { status, runFailed } = await settledWith(rejected);
+
+    expect(status).toEqual({ kind: "failed", error: rejected });
+    expect(runFailed).toEqual([]);
   });
 });
 

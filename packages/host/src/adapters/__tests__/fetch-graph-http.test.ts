@@ -7,13 +7,20 @@
  *   - FR-002 — a live transport for downstream Graph calls.
  *   - NFR-020 — a settled response surfaces as typed `{ status, json }`; a
  *     transport fault PROPAGATES for `runGraph`'s typed mapping.
+ *   - #59 — a non-2xx answer's upstream code and message go to an operator log
+ *     line, never to the caller's refusal, and a throwing logger changes nothing.
  *
  * `fetch` is INJECTED with a recording fake — NO live network.
  */
 
 import { describe, it, expect } from "bun:test";
 import { createFetchGraphHttp, type GraphFetchLike } from "../fetch-graph-http.js";
-import type { GraphHttp } from "../graph-capability.js";
+import { buildMailSendHandle, type GraphHttp } from "../graph-capability.js";
+import type { DiagnosticLogger } from "../../hitl/diagnostic-logging.js";
+import { collectLogs } from "./fixtures/log-capture.js";
+
+/** A logger nobody reads, for the rows that are not about the operator line. */
+const unread: DiagnosticLogger = {};
 
 const recordingFetch = (
   script: { status: number; body: string } | (() => never),
@@ -30,7 +37,7 @@ const recordingFetch = (
 describe("createFetchGraphHttp — bearer GET (AD-4 / FR-002)", () => {
   it("implements the GraphHttp port", () => {
     const { fetchImpl } = recordingFetch({ status: 200, body: "{}" });
-    const http: GraphHttp = createFetchGraphHttp(fetchImpl);
+    const http: GraphHttp = createFetchGraphHttp(unread, fetchImpl);
     expect(typeof http.request).toBe("function");
   });
 
@@ -39,7 +46,7 @@ describe("createFetchGraphHttp — bearer GET (AD-4 / FR-002)", () => {
       status: 200,
       body: JSON.stringify({ displayName: "Marketing" }),
     });
-    const http = createFetchGraphHttp(fetchImpl);
+    const http = createFetchGraphHttp(unread, fetchImpl);
 
     const res = await http.request({
       method: "GET",
@@ -60,7 +67,7 @@ describe("createFetchGraphHttp — bearer GET (AD-4 / FR-002)", () => {
 describe("createFetchGraphHttp — bearer POST with JSON body", () => {
   it("presents the bearer, JSON-encodes the body, sets the JSON content-type", async () => {
     const { fetchImpl, calls } = recordingFetch({ status: 202, body: "" });
-    const http = createFetchGraphHttp(fetchImpl);
+    const http = createFetchGraphHttp(unread, fetchImpl);
 
     const envelope = { message: { subject: "hi", body: { contentType: "Text", content: "hello" } } };
     const res = await http.request({
@@ -81,7 +88,7 @@ describe("createFetchGraphHttp — bearer POST with JSON body", () => {
 
   it("a POST without a body sends no body and no JSON content-type", async () => {
     const { fetchImpl, calls } = recordingFetch({ status: 200, body: "{}" });
-    const http = createFetchGraphHttp(fetchImpl);
+    const http = createFetchGraphHttp(unread, fetchImpl);
     await http.request({ method: "POST", url: "https://graph.microsoft.com/v1.0/x", bearer: "t" });
     expect(calls[0]?.body).toBeUndefined();
     expect(calls[0]?.headers["Content-Type"]).toBeUndefined();
@@ -94,7 +101,7 @@ describe("createFetchGraphHttp — response mapping (NFR-020)", () => {
       status: 403,
       body: JSON.stringify({ error: { code: "Authorization_RequestDenied", message: "Access denied" } }),
     });
-    const res = await createFetchGraphHttp(fetchImpl).request({
+    const res = await createFetchGraphHttp(unread, fetchImpl).request({
       method: "GET",
       url: "https://graph.microsoft.com/v1.0/sites/forbidden",
       bearer: "t",
@@ -105,7 +112,7 @@ describe("createFetchGraphHttp — response mapping (NFR-020)", () => {
 
   it("a non-JSON body surfaces with json={} so the caller classifies by status", async () => {
     const { fetchImpl } = recordingFetch({ status: 500, body: "Internal Server Error" });
-    const res = await createFetchGraphHttp(fetchImpl).request({
+    const res = await createFetchGraphHttp(unread, fetchImpl).request({
       method: "GET",
       url: "https://graph.microsoft.com/v1.0/x",
       bearer: "t",
@@ -122,7 +129,7 @@ describe("createFetchGraphHttp — request deadline (no unbounded hang, NFR-020)
       seen.push(init.signal);
       return { status: 200, text: async () => "{}" };
     };
-    const http = createFetchGraphHttp(fetchImpl);
+    const http = createFetchGraphHttp(unread, fetchImpl);
     await http.request({ method: "GET", url: "https://graph.microsoft.com/v1.0/x", bearer: "t" });
     await http.request({ method: "POST", url: "https://graph.microsoft.com/v1.0/x", bearer: "t", body: { a: 1 } });
     expect(seen.length).toBe(2);
@@ -137,7 +144,7 @@ describe("createFetchGraphHttp — request deadline (no unbounded hang, NFR-020)
           reject(new DOMException("The operation timed out.", "TimeoutError")),
         );
       });
-    const http = createFetchGraphHttp(fetchImpl, 1);
+    const http = createFetchGraphHttp(unread, fetchImpl, 1);
     await expect(
       http.request({ method: "GET", url: "https://black-hole/v1.0/x", bearer: "t" }),
     ).rejects.toThrow();
@@ -149,9 +156,83 @@ describe("createFetchGraphHttp — transport-unreachable propagates (NFR-020)", 
     const { fetchImpl } = recordingFetch(() => {
       throw new TypeError("fetch failed");
     });
-    const http = createFetchGraphHttp(fetchImpl);
+    const http = createFetchGraphHttp(unread, fetchImpl);
     await expect(
       http.request({ method: "GET", url: "https://graph.microsoft.com/v1.0/x", bearer: "t" }),
     ).rejects.toThrow(/fetch failed/);
+  });
+});
+
+// ── #59: the upstream's own words go to the operator, never the caller ───────
+
+describe("createFetchGraphHttp — operator line for a non-2xx answer (#59)", () => {
+  const MAILBOX_URL = "https://graph.microsoft.com/v1.0/users/leaddesk%40contoso.com/sendMail";
+  const DATAVERSE_URL = "https://org.crm4.dynamics.com/api/data/v9.2/accounts?$filter=name%20eq%20'Contoso'";
+  const LONG_MESSAGE = `Access to mailbox leaddesk@contoso.com is denied by policy ${"x".repeat(1_000)}`;
+  const deniedBody = JSON.stringify({ error: { code: "ErrorAccessDenied", message: LONG_MESSAGE } });
+  const sendMail = { method: "POST", url: MAILBOX_URL, bearer: "secret-bearer", body: { message: { subject: "s" } } } as const;
+
+  it("logs the method, path, status, code and the message cut to 500 characters, and nothing else", async () => {
+    const { logger, logs } = collectLogs();
+    const { fetchImpl } = recordingFetch({ status: 403, body: deniedBody });
+    const res = await createFetchGraphHttp(logger, fetchImpl).request(sendMail);
+
+    expect(res.status).toBe(403);
+    expect(logs).toEqual([
+      {
+        level: "warn",
+        msg: "Downstream answered with an error status; the caller reads only the status and a bounded code",
+        data: {
+          method: "POST",
+          path: "/v1.0/users/leaddesk%40contoso.com/sendMail",
+          status: 403,
+          code: "ErrorAccessDenied",
+          message: `${LONG_MESSAGE.slice(0, 500)}…`,
+        },
+      },
+    ]);
+    // Never the bearer, the request body or the response body beyond those fields.
+    const line = JSON.stringify(logs);
+    expect(line).not.toContain("secret-bearer");
+    expect(line).not.toContain("subject");
+    expect(line).not.toContain("x".repeat(600));
+  });
+
+  it("logs the path without the query string (a Dataverse $filter can carry data)", async () => {
+    const { logger, logs } = collectLogs();
+    const { fetchImpl } = recordingFetch({ status: 404, body: "{}" });
+    await createFetchGraphHttp(logger, fetchImpl).request({ method: "GET", url: DATAVERSE_URL, bearer: "t" });
+    expect(logs.map((l) => l.data)).toEqual([{ method: "GET", path: "/api/data/v9.2/accounts", status: 404 }]);
+  });
+
+  it("logs nothing for a 2xx answer", async () => {
+    const { logger, logs } = collectLogs();
+    const { fetchImpl } = recordingFetch({ status: 202, body: "" });
+    await createFetchGraphHttp(logger, fetchImpl).request(sendMail);
+    expect(logs).toEqual([]);
+  });
+
+  it("a logger that throws changes neither the transport's answer nor the caller's refusal", async () => {
+    const throwing: DiagnosticLogger = {
+      warn: () => {
+        throw new Error("log sink down");
+      },
+    };
+    const { fetchImpl } = recordingFetch({ status: 403, body: deniedBody });
+    const http = createFetchGraphHttp(throwing, fetchImpl);
+
+    const res = await http.request(sendMail);
+    expect(res.status).toBe(403);
+
+    const refused = await buildMailSendHandle("t", http).sendMail({
+      from: "leaddesk@contoso.com",
+      to: "a@b.c",
+      subject: "s",
+      body: "b",
+    });
+    expect(refused).toEqual({
+      ok: false,
+      error: { kind: "downstream-denied", resource: MAILBOX_URL, reason: "Graph denied (HTTP 403, ErrorAccessDenied)" },
+    });
   });
 });

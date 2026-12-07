@@ -131,7 +131,9 @@ Without branded IDs, argument-swap bugs are **invisible at compile time**. A fun
 
 ### What It Does
 
-Runtime operation seams return `Result<T, FrameworkError>` instead of throwing. Smart constructors may throw when a caller violates a construction invariant, and the host's imperative-shell setup factories may reject on infrastructure failure; those exceptions are contained and translated at their outer shell. The `FrameworkError` is a discriminated union of 27 kinds, each with typed fields. A `never` guard in `formatFrameworkError` ensures adding a new error kind without handling it is a **compile error**.
+Runtime operation seams return `Result<T, FrameworkError>` instead of throwing. Smart constructors may throw when a caller violates a construction invariant, and the host's imperative-shell setup factories may reject on infrastructure failure; those exceptions are contained and translated at their outer shell. The `FrameworkError` is a discriminated union of 33 kinds, each with typed fields. `formatFrameworkError` matches every kind with ts-pattern's `.exhaustive()`, so adding a new error kind without handling it is a **compile error**.
+
+A node that refuses the caller's request on purpose (the input passed the DAG's `inputSchema`, but the CVR it names does not exist) returns `frameworkError.requestRejected(nodeId, field, message)`. The host answers it 422 with the author's message and the field at fault. `validation` is a fault in the DAG's own data flow, which the framework also raises, so the host answers it 500 with a generic message and logs the detail ([ADR-0112](adr/0112-a-runs-failure-tells-its-caller-only-what-its-class-allows.md)).
 
 ### What It Catches
 
@@ -162,15 +164,12 @@ const result = await andThenAsync(
 
 // ❌ CAUGHT: Adding a new error kind without handling it
 // In formatFrameworkError:
-switch (e.kind) {
-  case "validation": return ...;
-  case "node-crash": return ...;
-  // ... all 27 kinds ...
-  default: {
-    const _exhaustive: never = e;  // 💥 COMPILE ERROR if you add a kind above without a case
-    return `unhandled: ${JSON.stringify(_exhaustive)}`;
-  }
-}
+match(e)
+  .with({ kind: "validation" }, (e) => ...)
+  .with({ kind: "request-rejected" }, (e) => ...)
+  .with({ kind: "node-crash" }, (e) => ...)
+  // ... all 33 kinds ...
+  .exhaustive();  // 💥 COMPILE ERROR if you add a kind without a .with arm
 ```
 
 ### Why It Matters

@@ -51,11 +51,12 @@ const fetchJwksTransport =
 
 /**
  * The production identity transports. The signing-key transport also rejects,
- * logged on `logger`, on a response body that is not JSON.
+ * logged on `logger`, on a response body that is not JSON; the Graph transport
+ * logs each non-2xx answer's upstream code and message on `logger`.
  */
 export const fetchIdentityTransports = (logger: LogPort): IdentityTransports => ({
   realmToken: createFetchHttpPost(),
   entraToken: createFetchHttpPost(),
   entraJwks: fetchJwksTransport(logger),
-  graph: createFetchGraphHttp(),
+  graph: createFetchGraphHttp(logger),
 });

@@ -89,6 +89,7 @@ import type {
 import { boundAuthorityOf } from "../domain/bound-authority.js";
 import { delegatedBoundOf } from "../domain/run-authority.js";
 import { epochMsOf } from "../domain/duration.js";
+import { discloseFrameworkError } from "../domain/framework-error-http.js";
 import type { LogPort } from "../ports.js";
 import type {
   RunStorePort,
@@ -784,8 +785,27 @@ const settleSlice = async (
   }
   const settled = await settleRunOutcome(ctx.runStore, lease, outcome);
   if (!settled.ok) return settled;
+  if (outcome.kind === "failed") logServerFault(ctx, record, outcome.error);
   if (rejectedAt !== undefined) await clearRejectedDecision(ctx, lease.runId, rejectedAt);
   return ok(processOutcomeOf(outcome));
+};
+
+/**
+ * A run settled failed as a server fault (#59): its status poll answers the
+ * generic message, so its formatted detail is logged here, once, with the run
+ * id the poll names. A settled answer (a refusal, a rejected request) is the
+ * caller's to read and is not logged.
+ */
+const logServerFault = (ctx: Pick<ExecuteCtx, "logger">, record: RunMetadata, error: FrameworkError): void => {
+  const disclosure = discloseFrameworkError(error);
+  if (disclosure.kind === "server-fault") {
+    logWithoutThrowing(ctx.logger, "error", "hitl: run failed", {
+      runId: record.runId,
+      dagId: record.dagId,
+      kind: error.kind,
+      detail: disclosure.detail,
+    });
+  }
 };
 
 /** The gate a failed slice was rejected at, or undefined for any other outcome. */

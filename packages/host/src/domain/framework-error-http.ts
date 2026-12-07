@@ -58,8 +58,18 @@
  *     The settled kinds above fast-fail in the framework's retry policy and so
  *     normally arrive UNWRAPPED — unwrapping here is defense-in-depth so a
  *     wrapped settled "no" can never regress to 500 + breaker trip.
+ *   - `request-rejected` → 422. A DAG rejected the caller's request on purpose
+ *     (#59): the caller's fault, its message written for the caller → does NOT
+ *     count as a circuit failure, no Retry-After.
  *   - everything else (node-crash, validation, …) → 500, a genuine execution
- *     failure → counts as a circuit failure.
+ *     failure → counts as a circuit failure. `validation` stays here: the
+ *     framework also raises it for its own faults, so it cannot mean "the
+ *     caller is wrong"; a DAG says that with `request-rejected`.
+ *
+ * Disclosure (#59): each class also says what the caller may read.
+ * `discloseFrameworkError` answers a 500/503 class with a generic message and
+ * hands its formatted line to the operator log; a settled answer (403, 401,
+ * 409, 422, 429, an identity cause's 502/503) keeps its caller-facing line.
  *
  * Both matches are `.exhaustive()` ON PURPOSE: this classifier decides
  * 403-vs-500 AND breaker counting, so a newly added `FrameworkError` kind must
@@ -75,9 +85,10 @@
 
 import { match, P } from "ts-pattern";
 import { z } from "zod";
-import type { AuthorityUnavailableCause, FrameworkError } from "@fuguejs/framework";
+import { formatFrameworkError } from "@fuguejs/framework";
+import type { AuthorityUnavailableCause, AuthorityUnavailableError, FrameworkError } from "@fuguejs/framework";
 import type { HostError } from "./host-error.js";
-import { httpStatusFor, retryAfterSecondsFor } from "./host-error.js";
+import { GENERIC_SERVER_FAULT_MESSAGE, httpStatusFor, retryAfterSecondsFor } from "./host-error.js";
 
 type RetryExhausted = Extract<FrameworkError, { readonly kind: "retry-exhausted" }>;
 
@@ -94,26 +105,54 @@ interface FrameworkErrorHttp {
   readonly retryAfterSeconds?: number;
 }
 
-const SETTLED_DENIAL: FrameworkErrorHttp = { status: 403, countsAsCircuitFailure: false };
-const BUDGET_LIMIT: FrameworkErrorHttp = { status: 429, countsAsCircuitFailure: false, retryAfterSeconds: 60 };
-const INFRA_OUTAGE: FrameworkErrorHttp = { status: 503, countsAsCircuitFailure: true, retryAfterSeconds: 5 };
-const EXECUTION_FAILURE: FrameworkErrorHttp = { status: 500, countsAsCircuitFailure: true };
+/**
+ * What a framework error's class may tell the caller (#59).
+ *
+ * - `redacted`: a host or DAG fault. Its formatted text names internal nodes
+ *   and can splice internal or downstream state, so the caller reads
+ *   `GENERIC_SERVER_FAULT_MESSAGE` and the operator log gets the detail.
+ * - `curated`: a settled answer whose text is written for the caller: a
+ *   refusal, a usage limit, an identity cause (grants, keys, capabilities and
+ *   closed reasons only, INV-3), or a DAG's own rejection of the request.
+ *
+ * Every class constant below declares one, so a new class chooses its
+ * disclosure where it is written.
+ */
+type Disclosure = "redacted" | "curated";
+
+/** A framework error's class: the HTTP answer, the breaker decision and what the caller may read. */
+interface FrameworkErrorClass extends FrameworkErrorHttp {
+  readonly disclosure: Disclosure;
+}
+
+const SETTLED_DENIAL: FrameworkErrorClass = { status: 403, countsAsCircuitFailure: false, disclosure: "curated" };
+const BUDGET_LIMIT: FrameworkErrorClass = { status: 429, countsAsCircuitFailure: false, retryAfterSeconds: 60, disclosure: "curated" };
+const INFRA_OUTAGE: FrameworkErrorClass = { status: 503, countsAsCircuitFailure: true, retryAfterSeconds: 5, disclosure: "redacted" };
+const EXECUTION_FAILURE: FrameworkErrorClass = { status: 500, countsAsCircuitFailure: true, disclosure: "redacted" };
+/**
+ * A DAG rejected the caller's request on purpose (`request-rejected`, #59):
+ * the caller's fault, answered 422 with the DAG's own caller-facing message.
+ * The host did its job, so it never feeds the breaker; the same request gets
+ * the same answer, so it carries no Retry-After.
+ */
+const REQUEST_REJECTED: FrameworkErrorClass = { status: 422, countsAsCircuitFailure: false, disclosure: "curated" };
 
 type AuthorityCauseKind = AuthorityUnavailableCause["kind"];
 
 /**
- * An identity failure's status per cause kind; none is a host fault (AD-8).
- * The mapped type makes the table total over the cause kinds at compile time,
+ * An identity failure's class per cause kind; none is a host fault (AD-8),
+ * and none carries identity-provider text, so every one is `curated`. The
+ * mapped type makes the table total over the cause kinds at compile time,
  * and its own keys are the one list a cause kind read from text is checked
  * against.
  */
-const AUTHORITY_UNAVAILABLE_STATUS: { readonly [K in AuthorityCauseKind]: FrameworkErrorHttp } = Object.freeze({
+const AUTHORITY_UNAVAILABLE_STATUS: { readonly [K in AuthorityCauseKind]: FrameworkErrorClass } = Object.freeze({
   "federation-grant-missing": SETTLED_DENIAL,
   "capability-not-admitted": SETTLED_DENIAL,
-  "authority-unconfigured": { status: 503, countsAsCircuitFailure: false },
-  "federation-rejected": { status: 502, countsAsCircuitFailure: false },
-  "reauthorization-required": { status: 401, countsAsCircuitFailure: false },
-  "authority-changed": { status: 409, countsAsCircuitFailure: false },
+  "authority-unconfigured": { status: 503, countsAsCircuitFailure: false, disclosure: "curated" },
+  "federation-rejected": { status: 502, countsAsCircuitFailure: false, disclosure: "curated" },
+  "reauthorization-required": { status: 401, countsAsCircuitFailure: false, disclosure: "curated" },
+  "authority-changed": { status: 409, countsAsCircuitFailure: false, disclosure: "curated" },
 });
 
 const isAuthorityCauseKind = (kind: string): kind is AuthorityCauseKind => Object.hasOwn(AUTHORITY_UNAVAILABLE_STATUS, kind);
@@ -148,7 +187,7 @@ const wrappedAuthorityCauseKind = (lastError: string): AuthorityCauseKind | unde
  * An unreadable `lastError` still says "a settled authority answer", so it
  * falls back to the 403 denial, never 500 + breaker.
  */
-const classifyWrappedAuthorityUnavailable = (lastError: string): FrameworkErrorHttp => {
+const classifyWrappedAuthorityUnavailable = (lastError: string): FrameworkErrorClass => {
   const kind = wrappedAuthorityCauseKind(lastError);
   return kind === undefined ? SETTLED_DENIAL : AUTHORITY_UNAVAILABLE_STATUS[kind];
 };
@@ -197,9 +236,10 @@ const EXECUTION_FAILURE_KINDS = [
  * text), so this matches on the kind string, reading `lastError` only for the
  * one kind whose status needs its payload.
  */
-const classifyRootKind = ({ rootErrorKind, lastError }: RetryExhausted): FrameworkErrorHttp =>
+const classifyRootKind = ({ rootErrorKind, lastError }: RetryExhausted): FrameworkErrorClass =>
   match(rootErrorKind)
     .with("policy-refusal", "downstream-denied", () => SETTLED_DENIAL)
+    .with("request-rejected", () => REQUEST_REJECTED)
     // The cause that picks its status is read back from `lastError`.
     .with("authority-unavailable", () => classifyWrappedAuthorityUnavailable(lastError))
     .with("llm-budget-exceeded", "fan-budget-refused", () => BUDGET_LIMIT)
@@ -287,12 +327,14 @@ export const classifyHostError = (
     })
     .exhaustive();
 
-export const classifyFrameworkError = (error: FrameworkError): FrameworkErrorHttp =>
+export const classifyFrameworkError = (error: FrameworkError): FrameworkErrorClass =>
   match(error)
     // Settled authorization "no" — fail-closed, never retried, NOT a host fault.
     // One arm for the pair, matching how `classifyRootKind` already groups them,
     // so the two classifiers cannot drift on what counts as a settled denial.
     .with({ kind: P.union("policy-refusal", "downstream-denied") }, () => SETTLED_DENIAL)
+    // A DAG's deliberate rejection of the caller's request — the caller's fault.
+    .with({ kind: "request-rejected" }, () => REQUEST_REJECTED)
     // An identity failure — its cause decides the status (AD-8, FR-015).
     .with({ kind: "authority-unavailable" }, (e) => AUTHORITY_UNAVAILABLE_STATUS[e.cause.kind])
     // Deterministic per-run usage limit — client should back off, not the host.
@@ -309,3 +351,74 @@ export const classifyFrameworkError = (error: FrameworkError): FrameworkErrorHtt
     // Every other kind is a genuine execution failure.
     .with({ kind: P.union(...EXECUTION_FAILURE_KINDS) }, () => EXECUTION_FAILURE)
     .exhaustive();
+
+/**
+ * The structured part of a caller-facing answer, beside its message: an
+ * identity failure's scope, agent client and typed cause (FR-017, AS-034), so a
+ * caller reads `reauthorization-required{reason}` (and a refused grant's
+ * claims challenge, ADR-0111) without parsing text; a rejected request's field
+ * at fault (#59). The cause names only grants, keys, capabilities and closed
+ * reasons (INV-3), so no credential material rides along.
+ */
+export type FrameworkErrorDetails =
+  | Pick<AuthorityUnavailableError, "scope" | "agentClientId" | "cause">
+  | { readonly field: string };
+
+/**
+ * What a run that ended in a framework error may tell its caller (#59). A
+ * `server-fault` carries the generic message the caller reads and the
+ * `detail` only the operator log may hold, and has no place for structured
+ * details; a `client-safe` answer carries its caller-facing line and details.
+ */
+export type FrameworkErrorDisclosure =
+  | {
+      readonly kind: "client-safe";
+      readonly status: number;
+      readonly message: string;
+      readonly details?: FrameworkErrorDetails;
+    }
+  | { readonly kind: "server-fault"; readonly status: number; readonly message: string; readonly detail: string };
+
+/** What a caller-facing answer says: its line and, for some kinds, structured details. */
+type CuratedAnswer = Pick<Extract<FrameworkErrorDisclosure, { readonly kind: "client-safe" }>, "message" | "details">;
+
+/**
+ * The caller-facing line and details of a `curated` error. A structural
+ * wrapper speaks through what decided it: a fan through its primary child
+ * (its secondaries are operator context, and one may be a redacted fault), a
+ * retry wrapper by its attempt count and root kind, never its node or its
+ * `lastError` text. A rejected request answers the DAG author's own
+ * caller-facing message, naming no internal node, with the field at fault as
+ * its details. Every other curated kind's formatted line is written for the
+ * caller.
+ */
+const curatedAnswerOf = (error: FrameworkError): CuratedAnswer =>
+  match(error)
+    .with({ kind: "fan-child-failed" }, (e) => curatedAnswerOf(e.primary.error))
+    .with({ kind: "retry-exhausted" }, (e) => ({
+      message: `the run gave up after ${e.attempts} attempts (${e.rootErrorKind})`,
+    }))
+    .with({ kind: "authority-unavailable" }, (e) => ({
+      message: formatFrameworkError(e),
+      details: { scope: e.scope, agentClientId: e.agentClientId, cause: e.cause },
+    }))
+    .with({ kind: "request-rejected" }, (e) => ({ message: e.message, details: { field: e.field } }))
+    .otherwise((e) => ({ message: formatFrameworkError(e) }));
+
+/**
+ * THE disclosure decision for a run that ended in a framework error (#59),
+ * the `discloseHostError` of this taxonomy: both client surfaces (the sync
+ * run response and a failed run's status view) read it, so neither decides
+ * what the caller sees on its own.
+ *
+ * A `redacted` class answers `GENERIC_SERVER_FAULT_MESSAGE` and hands the
+ * formatted line back as `detail`, for the operator log alone: at 500 and 503
+ * that text names internal nodes and splices internal and downstream state.
+ * A `curated` class answers its caller-facing line and details.
+ */
+export const discloseFrameworkError = (error: FrameworkError): FrameworkErrorDisclosure => {
+  const { status, disclosure } = classifyFrameworkError(error);
+  return disclosure === "curated"
+    ? { kind: "client-safe", status, ...curatedAnswerOf(error) }
+    : { kind: "server-fault", status, message: GENERIC_SERVER_FAULT_MESSAGE, detail: formatFrameworkError(error) };
+};

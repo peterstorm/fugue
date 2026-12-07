@@ -40,9 +40,11 @@ import type { HostConfig } from "../domain/config.js";
 import type { HostState } from "../domain/host-state.js";
 import { booting, bootComplete, beginDrain, drainComplete, redisDied, redisRecovered, canServeRequests } from "../domain/host-state.js";
 import { emptyRegistry } from "../domain/registry.js";
-import { gitSha } from "@fuguejs/framework";
+import { gitSha, safeErrorMessage } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
-import { httpStatusFor, formatHostError, retryAfterSecondsFor } from "../domain/host-error.js";
+import { discloseHostError, retryAfterSecondsFor, GENERIC_SERVER_FAULT_MESSAGE } from "../domain/host-error.js";
+import { withNoStore } from "../http/middleware/no-store.js";
+import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
 import type { AuthIdentity } from "../domain/auth.js";
 import { authenticateIdentity } from "../http/authenticate-identity.js";
 import type { AuthDeps } from "../http/authenticate-identity.js";
@@ -218,16 +220,24 @@ export const assertNoTenantSecrets = (_deps: SupervisorDeps): void => {
 
 // ── Request pipeline (pure-ish orchestration) ────────────────────────────────
 
-/** Render a HostError as a Response, attaching Retry-After where the error carries one. */
-const errorToResponse = (error: HostError): Response => {
-  const status = httpStatusFor(error);
+/**
+ * Render a HostError as a Response, attaching Retry-After where the error
+ * carries one. What the body says is `discloseHostError`'s, the one authority
+ * every HTTP surface reads (#59): a refusal keeps its curated, non-leaking line
+ * (tenant-unknown names no tenant; quota names only the caller's own tenant),
+ * and a server fault (a worker outage, a proxy fault) answers the generic
+ * message, its detail logged for the operator.
+ */
+const errorToResponse = (logger: LogPort, error: HostError): Response => {
+  const disclosure = discloseHostError(error);
   const headers = new Headers({ "Content-Type": "application/json" });
   const retryAfter = retryAfterSecondsFor(error);
   if (retryAfter !== undefined) headers.set("Retry-After", String(retryAfter));
   if (error.kind === "unauthorized") headers.set("WWW-Authenticate", "Bearer");
-  // Client-facing body is the NON-LEAKING formatHostError message (tenant-unknown
-  // names no tenant; quota/worker name only the caller's own tenant).
-  return new Response(JSON.stringify({ error: formatHostError(error) }), { status, headers });
+  if (disclosure.kind === "server-fault") {
+    logWithoutThrowing(logger, "error", "[supervisor] request refused with a server fault", { kind: error.kind, detail: disclosure.detail });
+  }
+  return new Response(JSON.stringify({ error: disclosure.message }), { status: disclosure.status, headers });
 };
 
 const JSON_HEADERS = { "Content-Type": "application/json" } as const;
@@ -402,7 +412,7 @@ const routeAndProxy = async (
     // acquired slot MUST be released so a worker-down request never leaks a
     // per-tenant slot. Release is idempotent-safe for the no-op case.
     admission.release();
-    return errorToResponse(decision.error);
+    return errorToResponse(ctx.deps.logger, decision.error);
   }
   try {
     const proxied = await proxyToWorker(
@@ -411,7 +421,7 @@ const routeAndProxy = async (
       decision.tenant,
       decision.socketPath,
     );
-    return proxied.ok ? proxied.value : errorToResponse(proxied.error);
+    return proxied.ok ? proxied.value : errorToResponse(ctx.deps.logger, proxied.error);
   } finally {
     admission.release();
   }
@@ -453,7 +463,7 @@ const handleRequest = async (ctx: RequestContext, request: Request): Promise<Res
 
   // 1-2. Authenticate + resolve the Tenant.
   const tenantResult = await authenticateTenant(deps, request);
-  if (!tenantResult.ok) return errorToResponse(tenantResult.error);
+  if (!tenantResult.ok) return errorToResponse(deps.logger, tenantResult.error);
   const tenant: Tenant = tenantResult.value;
 
   // 3. NEW-run admission gate (multi-tenant spec FR-022). Uses the registry's resolveForNewRun
@@ -472,6 +482,20 @@ const handleRequest = async (ctx: RequestContext, request: Request): Promise<Res
 
   // 5-6. Route + reverse-proxy.
   return routeAndProxy(ctx, request, tenant, admission, presence);
+};
+
+/**
+ * The listener's answer to one request: every response, the worker's proxied
+ * ones included, is marked `Cache-Control: no-store` (#59). A throw is this
+ * listener's `onError`: logged for the operator, answered as a generic 500, so
+ * it neither reaches `Bun.serve`'s default error page nor escapes the marking.
+ */
+const answerRequest = async (ctx: RequestContext, request: Request): Promise<Response> =>
+  withNoStore(await handleRequest(ctx, request).catch((e: unknown) => unhandledErrorResponse(ctx.deps.logger, e)));
+
+const unhandledErrorResponse = (logger: LogPort, e: unknown): Response => {
+  logWithoutThrowing(logger, "error", "[supervisor] unhandled error answering a request", { error: safeErrorMessage(e) });
+  return new Response(JSON.stringify({ error: GENERIC_SERVER_FAULT_MESSAGE }), { status: 500, headers: JSON_HEADERS });
 };
 
 // ── HTTP server (single listener — multi-tenant spec FR-001) ─────────────────
@@ -598,7 +622,7 @@ export const createSupervisor = async (
   if (!booted.ok) return booted;
   const shell: SupervisorShell = { state: booted.value, redisProbe: null, server: null };
   const ctx: RequestContext = { deps, transport, shell };
-  const handle = (request: Request): Promise<Response> => handleRequest(ctx, request);
+  const handle = (request: Request): Promise<Response> => answerRequest(ctx, request);
 
   const bound = await bindSupervisorServer(deps, handle);
   if (!bound.ok) return bound;

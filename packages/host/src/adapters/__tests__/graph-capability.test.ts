@@ -9,6 +9,8 @@
  *     targets the specific Graph resource/operation.
  *   - FR-502 — a Graph 4xx is a settled `downstream-denied`; a transport
  *     rejection / 5xx is `infra-unreachable`, kept DISTINCT.
+ *   - #59 — a denial's caller-facing reason carries the status and a bounded
+ *     upstream code, never the upstream message (`readGraphError`).
  *
  * All HTTP egress goes through an injected fake transport — NO live network.
  */
@@ -20,11 +22,14 @@ import {
   buildMailSendHandle,
   buildSitesReadHandle,
   buildDynamicsReadHandle,
+  readGraphError,
   type GraphHttp,
   type GraphRequest,
   type GraphResponse,
 } from "../graph-capability.js";
 import { parseScope, type MailSendHandle, type SitesReadHandle, type DynamicsReadHandle } from "../../domain/capability-scope.js";
+import { classifyFrameworkError } from "../../domain/framework-error-http.js";
+import * as fc from "fast-check";
 
 /** Configured per-org Dynamics/Dataverse host (FR-042) — the handle targets
  *  `https://<DYN_HOST>/api/data/v9.2`, never a hardcoded placeholder. */
@@ -176,7 +181,7 @@ describe("graph-capability — presents the WIF token as the bearer (FR-405)", (
 // ── FR-502: 4xx → downstream-denied; transient → infra-unreachable ──────────
 
 describe("graph-capability — error mapping (FR-502)", () => {
-  it.each([400, 401, 403, 404])("a Graph %p → downstream-denied with the resource + Graph reason", async (status) => {
+  it.each([400, 401, 403, 404])("a Graph %p → downstream-denied with the resource, the status and the upstream code, never its message", async (status) => {
     const { http } = recordingHttp({ status, json: { error: { code: "denied", message: "insufficient privileges" } } });
     const handle = buildMailSendHandle("tok", http);
     const r = await handle.sendMail({ from: "agent@contoso.com", to: "a@b.c", subject: "s", body: "b" });
@@ -185,8 +190,35 @@ describe("graph-capability — error mapping (FR-502)", () => {
     expect(r.error.kind).toBe("downstream-denied");
     if (r.error.kind === "downstream-denied") {
       expect(r.error.resource).toContain("/users/agent%40contoso.com/sendMail");
-      expect(r.error.reason).toBe("insufficient privileges");
+      expect(r.error.reason).toBe(`Graph denied (HTTP ${status}, denied)`);
     }
+  });
+
+  it("a Dataverse 403 reads the same way: status and code, never the message", async () => {
+    const { http } = recordingHttp({
+      status: 403,
+      json: { error: { code: "0x80040220", message: "Principal user (Id=4f1c…) is missing prvReadAccount privilege" } },
+    });
+    const r = await buildDynamicsReadHandle("tok", http, DYN_HOST).read({ entity: "accounts" });
+    expect(r).toEqual({
+      ok: false,
+      error: { kind: "downstream-denied", resource: `https://${DYN_HOST}/api/data/v9.2/accounts`, reason: "Graph denied (HTTP 403, 0x80040220)" },
+    });
+  });
+
+  it("a transport rejection's text stays operator detail: infra-unreachable, a 503 class, never a 4xx", async () => {
+    const { http } = recordingHttp(() => {
+      throw new Error("connect ECONNREFUSED graph.microsoft.com:443");
+    });
+    const r = await buildSitesReadHandle("tok", http).readSite("site-1");
+    if (r.ok) throw new Error("expected err");
+    expect(r.error).toEqual({
+      kind: "infra-unreachable",
+      operation: "downstream",
+      hop: "graph",
+      message: "Graph transport failure: connect ECONNREFUSED graph.microsoft.com:443",
+    });
+    expect(classifyFrameworkError(r.error).status).toBe(503);
   });
 
   it("a Graph 5xx → infra-unreachable (retriable, distinct from a denial)", async () => {
@@ -239,6 +271,86 @@ describe("graph-capability — error mapping (FR-502)", () => {
       expect(r.error.hop).toBe("graph");
       expect(r.error.message).toContain("ECONNRESET");
     }
+  });
+});
+
+// ── #59: readGraphError — the caller reads status + bounded code, the operator the rest ──
+
+describe("readGraphError — caller reason vs operator record (#59)", () => {
+  const REASON_SHAPE = /^Graph denied \(HTTP \d{3}(, [A-Za-z0-9_.-]{1,64})?\)$/;
+  const status = fc.integer({ min: 100, max: 599 });
+  /** Strings drawn from the code charset: the messages most able to pass for a code. */
+  const codeLike = (minLength: number) => fc.stringMatching(new RegExp(`^[A-Za-z0-9_.-]{${minLength},64}$`));
+  const anyMessage = fc.oneof(fc.string(), codeLike(1));
+  const bodyOf = (code: unknown, message?: unknown) => ({ error: message === undefined ? { code } : { code, message } });
+
+  it("property: the upstream message never changes the reason, whatever it holds", () => {
+    fc.assert(
+      fc.property(status, fc.option(fc.oneof(fc.string(), codeLike(1))), anyMessage, anyMessage, (s, code, m1, m2) => {
+        const withM1 = readGraphError(s, bodyOf(code ?? undefined, m1)).reason;
+        expect(readGraphError(s, bodyOf(code ?? undefined, m2)).reason).toBe(withM1);
+        expect(readGraphError(s, bodyOf(code ?? undefined)).reason).toBe(withM1);
+      }),
+    );
+  });
+
+  it("property: a code-charset message appears in the reason only as (part of) the code", () => {
+    // 7+ characters: longer than any code-charset run in the fixed text ("denied"
+    // is 6), so the message can only be found inside the code.
+    fc.assert(
+      fc.property(status, codeLike(1), codeLike(7), (s, code, message) => {
+        const { reason } = readGraphError(s, bodyOf(code, message));
+        if (reason.includes(message)) expect(code.includes(message)).toBe(true);
+      }),
+    );
+  });
+
+  it("a message equal to a bounded code appears, because it IS the code", () => {
+    expect(readGraphError(403, bodyOf("ErrorAccessDenied", "ErrorAccessDenied")).reason).toBe("Graph denied (HTTP 403, ErrorAccessDenied)");
+  });
+
+  it("property: total over any body, and the reason is always status plus an optional bounded code", () => {
+    fc.assert(
+      fc.property(status, fc.anything(), (s, body) => {
+        expect(readGraphError(s, body).reason).toMatch(REASON_SHAPE);
+      }),
+    );
+  });
+
+  it("property: the operator record keeps the message, cut to its first 500 characters", () => {
+    fc.assert(
+      fc.property(status, fc.string({ maxLength: 1_200 }), (s, message) => {
+        const kept = readGraphError(s, bodyOf("code", message)).upstream.message ?? "";
+        expect(kept.startsWith(message.slice(0, 500))).toBe(true);
+        expect(kept).toBe(message.length <= 500 ? message : `${message.slice(0, 500)}…`);
+      }),
+    );
+  });
+
+  it.each([
+    ["65 characters", "a".repeat(65)],
+    ["a space", "Access denied"],
+    ["markup", "<script>"],
+    ["non-ASCII letters", "AdgangNægtet"],
+    ["a colon and an address", "denied:leaddesk@contoso.com"],
+    ["the empty string", ""],
+  ])("drops a code with %s from the reason, and keeps it for the operator", (_label, code) => {
+    const reading = readGraphError(403, bodyOf(code, "msg"));
+    expect(reading.reason).toBe("Graph denied (HTTP 403)");
+    expect(reading.upstream).toEqual({ status: 403, code, message: "msg" });
+  });
+
+  it("keeps a 64-character code (the bound is inclusive)", () => {
+    const code = "A".repeat(64);
+    expect(readGraphError(401, bodyOf(code)).reason).toBe(`Graph denied (HTTP 401, ${code})`);
+  });
+
+  it.each([
+    ["no body", {}],
+    ["a non-string code and message", { error: { code: 42, message: { nested: true } } }],
+    ["an error that is a string", { error: "denied" }],
+  ])("falls back to the status alone for %s", (_label, body) => {
+    expect(readGraphError(404, body)).toEqual({ reason: "Graph denied (HTTP 404)", upstream: { status: 404 } });
   });
 });
 

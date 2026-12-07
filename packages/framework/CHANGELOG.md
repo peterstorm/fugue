@@ -18,9 +18,23 @@ pre-1.0, so a minor bump may carry breaking changes.
 - **File spend store.** `@fuguejs/framework/file` exports
   `createFileSpendStore`, a digest-addressed, locked, atomic whole-snapshot
   persistence surface for host spend-ledger adapters.
+- **`request-rejected` error kind.** A DAG author returns
+  `frameworkError.requestRejected(nodeId, field, message)` to say the caller's
+  request is wrong: it passed the DAG's `inputSchema`, but the DAG's logic
+  refuses it (a CVR that does not exist). `field` names the request field at
+  fault and must be non-empty; `message` reaches the caller, so it must carry
+  no internal state. Non-retriable, persisted and recovered like every other
+  kind (#59). Use it instead of `validation` for a caller fault: `validation`
+  is a fault in the DAG's own data flow (bad upstream data, a schema mismatch
+  between nodes), which the framework also raises for its own server-side
+  faults, so it cannot be read as the caller's fault.
 
 ### Changed
 
+- **Host:** a run that ends in `request-rejected` answers HTTP 422 with the DAG
+  author's message alone (no node name) and `details: {field}`. It never counts
+  against the circuit breaker and carries no `Retry-After`. `validation` still
+  answers 500 (#59, ADR-0112).
 - **Breaking (source):** `resumeRun` takes the run's DAG input:
   `resumeRun(runId, dag, input, ctx, checkpoint)`, in `runDag`'s order. A
   checkpoint holds node outputs only, so the input is the caller's to keep and
@@ -59,6 +73,30 @@ pre-1.0, so a minor bump may carry breaking changes.
   exported from the executor surface. Every retry override re-enters
   `validateDagShape`; the unchecked `DagDef` brand constructor is no longer
   exported, and validated DAGs snapshot caller-owned node data before branding.
+
+### Security
+
+- **Host:** every HTTP response, from the host and from the multi-tenant supervisor (proxied worker answers, errors and 404s included), carries `Cache-Control: no-store`, so no shared cache or proxy keeps run results, status polls, manifests, listings or error bodies (#59).
+- **Host:** a Graph or Dataverse refusal's `downstream-denied.reason`, which the caller reads at 403, is now `Graph denied (HTTP <status>, <code>)` with a bounded upstream code, never the upstream `error.message`; the message, cut to 500 characters, goes to an operator log line instead (#59).
+- **Breaking (wire), host:** a run that fails at 500 (an execution failure,
+  `validation` included) or 503 (`infra-unreachable`) answers the generic
+  message `An unexpected error occurred` with the error kind, `dagId` and
+  `runId` and no `details`, instead of `formatFrameworkError`'s line, which
+  names internal nodes and can carry internal and downstream text. The detail
+  is logged at `error` with the run id: `host: DAG run failed` for a sync run,
+  `hitl: run failed` once when an execution slice settles a durable run
+  failed. Settled answers
+  keep their line; a fan answers through its primary child, and a retry wrapper
+  answers `the run gave up after N attempts (<rootKind>)`, without its node or
+  `lastError` (#59, ADR-0112).
+- **Host:** a failed run's `GET /runs/:runId` view reads the same disclosure:
+  its `error` block is `{kind, message, details?}`, with the generic message for
+  a 500 or 503 class (#59).
+- **Host:** the multi-tenant supervisor renders its own error bodies through
+  `discloseHostError`, as the worker does: a 500 or 503 (a worker it cannot
+  reach, the token store down) answers the generic message and logs
+  `[supervisor] request refused with a server fault` with the kind and detail;
+  a throw while answering is logged and answered as a generic 500 (#59).
 
 ### Fixed
 

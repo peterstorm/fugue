@@ -182,6 +182,8 @@ A node's mint failure becomes the node's framework error. `authority-unavailable
 
 A 429 or 5xx from the realm or Entra, a timeout or a network failure is `infra-unreachable` (retriable). The host never retries internally.
 
+Every cause above keeps its message and its `details` (scope, agent client, cause) in the answer. An `infra-unreachable` answers 503 with the generic message `An unexpected error occurred`; its detail, which can carry a provider's transport error, goes to the operator log under the run id (ADR 0112).
+
 ---
 
 ## Token Table
@@ -475,7 +477,7 @@ fug_a3x8k9m2pL4vR8nT1wF6jH3cY5aD0gEabc123xyzQ_dK-abcdef
 ### Timing attack prevention
 
 - **Admin token:** Constant-time comparison (`constantTimeEqual`) — iterates full max-length regardless of content
-- **Team token:** SHA-256 hash then equality check on fixed-length hex strings (inherently constant-time)
+- **Team token:** the presented token is hashed (SHA-256) and the hash is looked up as a Redis key, so the token itself is never compared byte by byte and a lookup cannot reveal how much of a token matched. The lookup's own latency is observable: see "What an unauthenticated peer can observe".
 
 ### What happens when Redis goes down
 
@@ -483,6 +485,14 @@ fug_a3x8k9m2pL4vR8nT1wF6jH3cY5aD0gEabc123xyzQ_dK-abcdef
 - Team token resolution fails → 503 "auth-service-unavailable" (not 401)
 - A delegated mint that cannot read custody fails `infra-unreachable` (retriable); it never falls back to `app`
 - Host enters `degraded` state, recovers automatically when Redis returns
+
+### What an unauthenticated peer can observe
+
+Every bearer that is not the admin token, and is not a JWT taken by the realm JWT path, is hashed and looked up in Redis before it is refused. An unknown token's 401 therefore takes measurably longer than a missing header's 401, and while Redis is down the same token gets 503 `auth-service-unavailable` instead. The 503 is correct fail-closed behavior: a host that cannot check a token must not call it invalid. The cost is that a peer without credentials can tell when the token store is down; the timing difference is the only other signal, and no answer names Redis. Where that matters, keep the host off networks it does not serve and rate-limit unauthenticated and failed requests at the edge ([`deployment.md`](./deployment.md#http-response-hardening)).
+
+### Token-store hashing
+
+The store keys each grant by the unsalted SHA-256 hex digest of the token (`hashToken`). A team token carries 256 bits of randomness, so a digest read from Redis cannot be reversed by an offline search. The digests and their grants (team, label, creation time) are still readable by anyone who can read Redis, so Redis must require authentication and stay inside the cluster. An HMAC keyed by host configuration would make the store unreadable without that key; it is a considered follow-up for multi-tenant production, not implemented (ADR 0112).
 
 ---
 

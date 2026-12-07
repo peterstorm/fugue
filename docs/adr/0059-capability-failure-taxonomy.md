@@ -249,3 +249,9 @@ categories, is: `"client-credentials"` → `"mint"`, `"token-exchange"` →
 this ADR with ADR-0054's provider-agnostic boundary (FR-204 — no vendor
 literal crosses into the framework): the framework union carries only role
 categories, and vendor hop names travel in the free-form `hop` field.
+
+## Amendment — a Graph refusal's `reason` carries the status and code, never the upstream message (2026-12-07)
+
+**Status:** Accepted (#59). Refines `downstream-denied.reason` for the Graph and Dataverse handles.
+
+The host returns `downstream-denied` to the caller at 403, `reason` included. Graph's and Dataverse's `error.message` can name a tenant, a mailbox, a resource or a policy, so it no longer becomes the reason. `readGraphError` in `packages/host/src/adapters/graph-capability.ts` builds the reason `Graph denied (HTTP <status>, <code>)` from the status and the upstream `error.code`, and only when that code is a bounded token (`^[A-Za-z0-9_.-]{1,64}$`); otherwise the reason is `Graph denied (HTTP <status>)`. The provider's own words go to the audit trail by another route: the Graph transport (`packages/host/src/adapters/fetch-graph-http.ts`) logs each non-2xx answer on an operator line with the method, the URL path, the status, and the upstream code and message, each cut to 500 characters. The decision above, one coarse authorization category with the precise cause preserved for operators, is unchanged; the cause now lives in the operator log rather than in the caller's body.

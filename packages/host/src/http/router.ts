@@ -8,12 +8,16 @@
  * - /health, /readiness — unauthenticated (k8s probes)
  * - /admin/* — requires admin token (includes /admin/capabilities/health)
  * - /dags/* — requires any valid token (team or admin), authorization checked per-DAG
+ *
+ * Every answer, errors and 404s included, carries `Cache-Control: no-store`
+ * (middleware/no-store.ts).
  */
 
 import { Hono } from "hono";
 import type { HostState } from "../domain/host-state.js";
 import { createErrorHandler } from "./middleware/error-handler.js";
 import { createAuthMiddleware } from "./middleware/auth.js";
+import { noStoreMiddleware } from "./middleware/no-store.js";
 import type { AuthMiddlewareDeps } from "./middleware/auth.js";
 import { healthHandler, readinessHandler } from "./handlers/health.js";
 import { listDagsHandler } from "./handlers/list-dags.js";
@@ -170,6 +174,10 @@ export const createRouter = (deps: RouterDeps): Hono<HostEnv> => {
 
   // ── Global error handler ─────────────────────────────────────────────────
   app.onError(createErrorHandler(deps.logger));
+
+  // ── Cache-Control: no-store on every answer (#59) — FIRST, so it wraps the
+  //    error handler's answer and the 404 too ────────────────────────────────
+  app.use("*", noStoreMiddleware);
 
   // ── Inject shared state into context ─────────────────────────────────────
   app.use("*", async (c, next) => {
