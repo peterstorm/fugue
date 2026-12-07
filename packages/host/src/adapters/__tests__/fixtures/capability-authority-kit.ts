@@ -61,8 +61,8 @@ export const CALENDAR_READ = "msgraph:calendar.read";
 export const CATALOG = unwrap(
   parseCapabilityCatalog({
     [MAIL_SEND]: { authority: "app", resource: "graph" },
-    [SITES_READ]: { authority: "delegated", resource: "graph" },
-    [DYNAMICS_READ]: { authority: "delegated", resource: "dynamics" },
+    [SITES_READ]: { authority: "delegated", resource: "graph", permissions: ["Sites.Read.All"] },
+    [DYNAMICS_READ]: { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] },
     [CALENDAR_READ]: { authority: "app", resource: "graph" },
   }),
 );

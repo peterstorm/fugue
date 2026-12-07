@@ -49,7 +49,7 @@ const namesArb = nonEmptyArb(nameArb);
 
 const changeArb: fc.Arbitrary<AuthorityChangedCapability> = fc.record({
   capability: nameArb,
-  change: fc.constantFrom("mode-changed", "removed", "newly-brokered", "resource-changed"),
+  change: fc.constantFrom("mode-changed", "removed", "newly-brokered", "resource-changed", "permissions-changed"),
 });
 const changesArb = nonEmptyArb(changeArb);
 

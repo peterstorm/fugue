@@ -24,38 +24,89 @@
  *     refuses it, over any string.
  *   - uncataloguedAssignmentsOf is exactly the assigned (agent, scope) pairs the
  *     catalog lacks, in assignment order.
+ *   - Delegated permissions (ADR-0106): parseDelegatedPermissions holds exactly
+ *     the names it was given, strictly ascending; the order and repeats they were
+ *     named in change nothing; parsing its own output is the identity; any list
+ *     with a name outside the grammar is refused malformed, an empty or absent
+ *     one missing. A delegated entry without permissions is permissions-missing,
+ *     an app entry with any is permissions-not-delegated.
+ *   - CAPABILITY_AUTHORITY (ADR-0108): overriding keeps every key and every
+ *     resource, gives each named capability exactly the override's grant and
+ *     leaves the rest as they were; applying the same overrides twice is
+ *     applying them once; the order they are named in changes nothing; a
+ *     well-formed name outside the catalog is refused override-uncatalogued,
+ *     and any resource field override-field-forbidden, whatever else is named;
+ *     delegatedOverridesOf is exactly the names overridden to delegated, in
+ *     the order named.
+ *   - Delegable permissions (ADR-0109): every code-catalog capability has a
+ *     bound whose standard set lies within its permitted one; delegated with
+ *     any non-empty selection of its permitted permissions, in any order and
+ *     with repeats, it parses to exactly that set, as an entry and as an
+ *     override; any list naming a permission outside them is refused
+ *     permissions-beyond-capability, as an entry and as an override.
  */
 
 import { describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
 import {
   BUILT_IN_BROKERED_NAMESPACES,
+  CAPABILITY_CATALOG,
+  DELEGABLE_PERMISSIONS,
   authorityOf,
   brokeredNamespacesOf,
   classifyCapability,
+  delegableOf,
+  delegatedOverridesOf,
+  grantOf,
+  overrideAuthority,
   parseCapabilityCatalog,
+  parseDelegatedPermissions,
   parseCapabilityName,
   resourceOf,
   uncataloguedAssignmentsOf,
   type CapabilityClass,
 } from "../capability-catalog.js";
-import type { AuthorityMode, CapabilityCatalog, CapabilityResource } from "../run-authority-contract.js";
-import { parsedCatalog } from "./fixtures.js";
+import type { CapabilityCatalog, CapabilityResource } from "../run-authority-contract.js";
+import { parsedCatalog, unwrap } from "./fixtures.js";
 import { assignedScopesOf } from "./fixtures/capabilities.js";
 
 // ── Arbitraries (valid domain values only, parsed through the production parser) ──
 
-const modeArb: fc.Arbitrary<AuthorityMode> = fc.constantFrom("app", "delegated");
 const resourceArb: fc.Arbitrary<CapabilityResource> = fc.constantFrom("graph", "dynamics");
 const namespaceArb = fc.oneof(
   fc.constantFrom(...BUILT_IN_BROKERED_NAMESPACES),
   fc.stringMatching(/^[a-z][a-z0-9-]{0,8}$/),
 );
 const operationArb = fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9._-]{0,10}$/);
-const capabilityNameArb = fc.tuple(namespaceArb, operationArb).map(([ns, op]) => `${ns}:${op}`);
-const definitionArb = fc.record({ authority: modeArb, resource: resourceArb });
+/**
+ * A name in the catalog grammar outside the code catalog: a code-catalog
+ * capability's delegated permissions are bounded (ADR-0109), which the
+ * properties over it below state, so the generic ones never draw one.
+ */
+const capabilityNameArb = fc
+  .tuple(namespaceArb, operationArb)
+  .map(([ns, op]) => `${ns}:${op}`)
+  .filter((name) => delegableOf(name) === undefined);
+/** A delegated permission as Entra names one: the grammar, OpenID Connect scopes aside. */
+const permissionArb = fc
+  .stringMatching(/^[A-Za-z0-9][A-Za-z0-9._-]{0,12}$/)
+  .filter((p) => !["openid", "profile", "email", "offline_access"].includes(p.toLowerCase()));
 
-type RawCatalog = Readonly<Record<string, { readonly authority: AuthorityMode; readonly resource: CapabilityResource }>>;
+/** Permissions in their canonical form (sorted by code unit, no repeats): what serialize reads back. */
+const canonicalPermissionsArb = fc
+  .uniqueArray(permissionArb, { minLength: 1, maxLength: 4 })
+  .map((names) => [...names].sort());
+
+type RawDefinition =
+  | { readonly authority: "app"; readonly resource: CapabilityResource }
+  | { readonly authority: "delegated"; readonly resource: CapabilityResource; readonly permissions: readonly string[] };
+
+const definitionArb: fc.Arbitrary<RawDefinition> = fc.oneof(
+  fc.record({ authority: fc.constant("app" as const), resource: resourceArb }),
+  fc.record({ authority: fc.constant("delegated" as const), resource: resourceArb, permissions: canonicalPermissionsArb }),
+);
+
+type RawCatalog = Readonly<Record<string, RawDefinition>>;
 
 const rawCatalogArb: fc.Arbitrary<RawCatalog> = fc
   .uniqueArray(fc.tuple(capabilityNameArb, definitionArb), { selector: ([name]) => name, maxLength: 12 })
@@ -63,7 +114,13 @@ const rawCatalogArb: fc.Arbitrary<RawCatalog> = fc
 
 /** The data form of a parsed catalog, read only through the owner's readers. */
 const serialize = (catalog: CapabilityCatalog): RawCatalog =>
-  Object.fromEntries([...catalog].map(([name, scope]) => [name, { authority: authorityOf(scope), resource: resourceOf(scope) }]));
+  Object.fromEntries(
+    [...catalog].map(([name, scope]) => {
+      const grant = grantOf(scope);
+      const resource = resourceOf(scope);
+      return [name, grant.mode === "app" ? { authority: "app", resource } : { authority: "delegated", resource, permissions: [...grant.permissions] }];
+    }),
+  );
 
 // ── Properties ───────────────────────────────────────────────────────────────
 
@@ -110,6 +167,12 @@ describe("capability catalog properties", () => {
         for (const [, scope] of before) {
           expect(Reflect.set(scope.definition, "authority", definition.authority === "app" ? "delegated" : "app")).toBe(false);
           expect(Reflect.set(scope.definition, "resource", definition.resource === "graph" ? "dynamics" : "graph")).toBe(false);
+          expect(Reflect.set(scope.definition, "permissions", ["Everything.ReadWrite.All"])).toBe(false);
+          const granted = grantOf(scope);
+          if (granted.mode === "delegated") {
+            const { permissions } = granted;
+            expect(() => (permissions as unknown as string[]).push("Everything.ReadWrite.All")).toThrow(TypeError);
+          }
           expect(Reflect.set(scope, "definition", definition)).toBe(false);
           expect(Reflect.set(scope, "name", name)).toBe(false);
         }
@@ -313,6 +376,233 @@ describe("uncataloguedAssignmentsOf", () => {
           expect(uncataloguedAssignmentsOf(assigned, catalogOf([...POOL]))).toEqual([]);
         },
       ),
+    );
+  });
+});
+
+// ── Delegated permissions (ADR-0106) ─────────────────────────────────────────
+
+/** A list as an operator might write it: any order, repeats allowed. */
+const namedPermissionsArb = fc.array(permissionArb, { minLength: 1, maxLength: 6 });
+
+/** A name outside the grammar: whitespace, a leading `.`, `/`, empty, or an OpenID Connect scope in any case. */
+const malformedPermissionArb = fc.oneof(
+  fc.constantFrom("", " ", ".default", "Mail.Send ", " Mail.Send", "Mail Send", "https://graph.microsoft.com/Mail.Send", "a/b"),
+  fc.constantFrom("openid", "profile", "email", "offline_access").chain((oidc) =>
+    fc.constantFrom(oidc, oidc.toUpperCase(), oidc[0]!.toUpperCase() + oidc.slice(1)),
+  ),
+  permissionArb.map((p) => `.${p}`),
+);
+
+const permissionsOrThrow = (raw: unknown): readonly string[] => {
+  const parsed = parseDelegatedPermissions(raw);
+  if (!parsed.ok) throw new Error(`expected permissions, got ${parsed.error}`);
+  return parsed.value;
+};
+
+describe("delegated permissions (ADR-0106)", () => {
+  it("hold exactly the names given, strictly ascending by code unit", () => {
+    fc.assert(
+      fc.property(namedPermissionsArb, (named) => {
+        const parsed = permissionsOrThrow(named);
+        expect(new Set(parsed)).toEqual(new Set(named));
+        for (let i = 1; i < parsed.length; i++) expect(parsed[i - 1]! < parsed[i]!).toBe(true);
+      }),
+    );
+  });
+
+  it("the order and repeats the names were given in change nothing", () => {
+    const pairArb = namedPermissionsArb.chain((named) =>
+      fc.tuple(fc.constant(named), fc.shuffledSubarray([...named, ...named], { minLength: named.length * 2 })),
+    );
+    fc.assert(fc.property(pairArb, ([named, renamed]) => expect(permissionsOrThrow(renamed)).toEqual(permissionsOrThrow(named))));
+  });
+
+  it("parsing its own output is the identity, and the output is frozen", () => {
+    fc.assert(
+      fc.property(namedPermissionsArb, (named) => {
+        const once = permissionsOrThrow(named);
+        expect(permissionsOrThrow(once)).toEqual(once);
+        expect(Object.isFrozen(once)).toBe(true);
+      }),
+    );
+  });
+
+  it("any list with a name outside the grammar is refused malformed, wherever the name sits", () => {
+    fc.assert(
+      fc.property(namedPermissionsArb, malformedPermissionArb, fc.nat(), (named, bad, at) => {
+        const list = [...named];
+        list.splice(at % (list.length + 1), 0, bad);
+        expect(parseDelegatedPermissions(list)).toEqual({ ok: false, error: "permissions-malformed" });
+      }),
+    );
+  });
+
+  it("an absent or empty list is missing; anything but a list of strings is malformed", () => {
+    expect(parseDelegatedPermissions(undefined)).toEqual({ ok: false, error: "permissions-missing" });
+    expect(parseDelegatedPermissions([])).toEqual({ ok: false, error: "permissions-missing" });
+    for (const raw of ["Mail.Send", 1, null, { 0: "Mail.Send" }, [1], [null], ["Mail.Send", 2]]) {
+      expect(parseDelegatedPermissions(raw)).toEqual({ ok: false, error: "permissions-malformed" });
+    }
+  });
+
+  it("a delegated entry without permissions is refused permissions-missing; an app entry with any, permissions-not-delegated", () => {
+    fc.assert(
+      fc.property(capabilityNameArb, resourceArb, namedPermissionsArb, (name, resource, permissions) => {
+        expect(parseCapabilityCatalog({ [name]: { authority: "delegated", resource } })).toEqual({
+          ok: false,
+          error: [{ kind: "permissions-missing", capability: name }],
+        });
+        expect(parseCapabilityCatalog({ [name]: { authority: "app", resource, permissions } })).toEqual({
+          ok: false,
+          error: [{ kind: "permissions-not-delegated", capability: name }],
+        });
+      }),
+    );
+  });
+});
+
+// ── CAPABILITY_AUTHORITY (ADR-0108) ──────────────────────────────────────────
+
+type RawGrant =
+  | { readonly authority: "app" }
+  | { readonly authority: "delegated"; readonly permissions: readonly string[] };
+
+const grantArb: fc.Arbitrary<RawGrant> = fc.oneof(
+  fc.record({ authority: fc.constant("app" as const) }),
+  fc.record({ authority: fc.constant("delegated" as const), permissions: canonicalPermissionsArb }),
+);
+
+/** A catalog and overrides for a subset of its capabilities, in a random order. */
+const overriddenArb = rawCatalogArb.chain((raw) =>
+  fc
+    .shuffledSubarray(Object.keys(raw))
+    .chain((names) => fc.tuple(...names.map((name) => grantArb.map((grant) => [name, grant] as const))))
+    .map((entries) => ({ raw, overrides: Object.fromEntries(entries) as Readonly<Record<string, RawGrant>> })),
+);
+
+const applied = (catalog: CapabilityCatalog, overrides: Readonly<Record<string, unknown>>): CapabilityCatalog =>
+  unwrap(overrideAuthority(catalog, overrides));
+
+describe("CAPABILITY_AUTHORITY properties (ADR-0108)", () => {
+  it("keeps every key and resource, gives each named capability the override's grant and leaves the rest unchanged", () => {
+    fc.assert(
+      fc.property(overriddenArb, ({ raw, overrides }) => {
+        const overridden = serialize(applied(parsedCatalog(raw), overrides));
+        expect(Object.keys(overridden)).toEqual(Object.keys(raw));
+        for (const [name, before] of Object.entries(raw)) {
+          const override = overrides[name];
+          expect(overridden[name]).toEqual(override === undefined ? before : { ...override, resource: before.resource });
+        }
+      }),
+    );
+  });
+
+  it("applying the same overrides twice is applying them once", () => {
+    fc.assert(
+      fc.property(overriddenArb, ({ raw, overrides }) => {
+        const once = applied(parsedCatalog(raw), overrides);
+        expect(applied(once, overrides)).toEqual(once);
+      }),
+    );
+  });
+
+  it("the order the overrides are named in changes nothing", () => {
+    fc.assert(
+      fc.property(overriddenArb, ({ raw, overrides }) => {
+        const catalog = parsedCatalog(raw);
+        const reversed = Object.fromEntries(Object.entries(overrides).reverse());
+        expect(serialize(applied(catalog, reversed))).toEqual(serialize(applied(catalog, overrides)));
+      }),
+    );
+  });
+
+  it("a well-formed name outside the catalog is refused override-uncatalogued, whatever else is overridden", () => {
+    fc.assert(
+      fc.property(overriddenArb, capabilityNameArb, grantArb, ({ raw, overrides }, name, grant) => {
+        fc.pre(!Object.hasOwn(raw, name));
+        const result = overrideAuthority(parsedCatalog(raw), { ...overrides, [name]: grant });
+        expect(result.ok).toBe(false);
+        expect(!result.ok && result.error).toContainEqual({ kind: "override-uncatalogued", capability: name });
+      }),
+    );
+  });
+
+  it("any override setting a resource is refused override-field-forbidden", () => {
+    fc.assert(
+      fc.property(overriddenArb, grantArb, resourceArb, ({ raw, overrides }, grant, resource) => {
+        const [name] = Object.keys(raw);
+        fc.pre(name !== undefined);
+        const result = overrideAuthority(parsedCatalog(raw), { ...overrides, [name as string]: { ...grant, resource } });
+        expect(!result.ok && result.error).toContainEqual({ kind: "override-field-forbidden", capability: name });
+      }),
+    );
+  });
+
+  it("delegatedOverridesOf is exactly the names overridden to delegated, in the order named", () => {
+    fc.assert(
+      fc.property(overriddenArb, ({ raw, overrides }) => {
+        const overridden = applied(parsedCatalog(raw), overrides);
+        expect<readonly string[]>(delegatedOverridesOf(overrides, overridden)).toEqual(
+          Object.entries(overrides).flatMap(([name, grant]) => (grant.authority === "delegated" ? [name] : [])),
+        );
+      }),
+    );
+  });
+});
+
+// ── Delegable permissions (ADR-0109) ─────────────────────────────────────────
+
+const builtInNameArb = fc.constantFrom(...(Object.keys(DELEGABLE_PERMISSIONS) as (keyof typeof DELEGABLE_PERMISSIONS)[]));
+
+/** A built-in capability and a non-empty selection of its permitted permissions, in any order, with repeats. */
+const withinBoundArb = builtInNameArb.chain((name) =>
+  fc
+    .array(fc.constantFrom(...DELEGABLE_PERMISSIONS[name].permitted), { minLength: 1, maxLength: 4 })
+    .map((permissions) => ({ name, permissions })),
+);
+
+/** A built-in capability and a list holding at least one grammar-valid permission outside its permitted ones. */
+const beyondBoundArb = builtInNameArb.chain((name) => {
+  const permitted: readonly string[] = DELEGABLE_PERMISSIONS[name].permitted;
+  return fc
+    .tuple(
+      permissionArb.filter((permission) => !permitted.includes(permission)),
+      fc.array(fc.constantFrom(...permitted), { maxLength: 2 }),
+    )
+    .chain(([outside, inside]) => fc.shuffledSubarray([outside, ...inside], { minLength: inside.length + 1 }))
+    .map((permissions) => ({ name, permissions }));
+});
+
+describe("delegable permissions (ADR-0109)", () => {
+  it("every code-catalog capability has a bound, its standard permissions within its permitted ones", () => {
+    expect(Object.keys(DELEGABLE_PERMISSIONS).sort()).toEqual(Object.keys(CAPABILITY_CATALOG).sort());
+    for (const { standard, permitted } of Object.values(DELEGABLE_PERMISSIONS)) {
+      const allowed: readonly string[] = permitted;
+      expect(standard.every((permission) => allowed.includes(permission))).toBe(true);
+    }
+  });
+
+  it("delegated with any selection of its permitted permissions, a built-in capability parses to exactly that set, as an entry and as an override", () => {
+    fc.assert(
+      fc.property(withinBoundArb, ({ name, permissions }) => {
+        const expected = [...new Set(permissions)].sort();
+        const entry = parsedCatalog({ [name]: { authority: "delegated", resource: CAPABILITY_CATALOG[name].resource, permissions } });
+        const overridden = unwrap(overrideAuthority(parsedCatalog(CAPABILITY_CATALOG), { [name]: { authority: "delegated", permissions } }));
+        for (const catalog of [entry, overridden]) {
+          expect<unknown>(grantOf(catalog.get(name)!)).toEqual({ mode: "delegated", permissions: expected });
+        }
+      }),
+    );
+  });
+
+  it("any list naming a permission outside a built-in capability's permitted ones is refused permissions-beyond-capability, as an entry and as an override", () => {
+    fc.assert(
+      fc.property(beyondBoundArb, ({ name, permissions }) => {
+        const refusal = { ok: false, error: [{ kind: "permissions-beyond-capability", capability: name }] } as const;
+        expect(parseCapabilityCatalog({ [name]: { authority: "delegated", resource: CAPABILITY_CATALOG[name].resource, permissions } })).toEqual(refusal);
+        expect(overrideAuthority(parsedCatalog(CAPABILITY_CATALOG), { [name]: { authority: "delegated", permissions } })).toEqual(refusal);
+      }),
     );
   });
 });

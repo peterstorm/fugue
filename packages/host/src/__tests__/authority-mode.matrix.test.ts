@@ -26,6 +26,7 @@
 
 import { describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
+import { match } from "ts-pattern";
 import { dagId, err, nodeId, ok, runId, type Capability } from "@fuguejs/framework";
 import { createCapabilityAuthority } from "../adapters/capability-authority.js";
 import type { AgentClientId } from "../domain/auth.js";
@@ -49,11 +50,14 @@ import { createCapturingAuditSink } from "./acceptance/support/identity-fakes.js
 import {
   BUILT_IN_BROKERED_NAMESPACES,
   CAPABILITY_CATALOG,
+  DELEGABLE_PERMISSIONS,
   admittedCapabilityOf,
   authorityOf,
   brokeredNamespacesOf,
   classifyCapabilities,
+  delegableOf,
   classifyCapability,
+  grantOf,
   inBrokeredNamespace,
   loadCapabilityCatalog,
   parseCapabilityCatalog,
@@ -69,6 +73,8 @@ import type {
   AuthorityMode,
   CapabilityCatalog,
   CapabilityResource,
+  CapabilityScope,
+  DelegatedPermissions,
   EntraObjectId,
   EntraTenantId,
   RawCapabilityRequirement,
@@ -78,17 +84,29 @@ import type {
 
 // ── Generated catalogs: delegated entries and catalogs omitting a built-in namespace ──
 
-type RawEntry = { readonly authority: AuthorityMode; readonly resource: CapabilityResource };
+type RawEntry = { readonly authority: AuthorityMode; readonly resource: CapabilityResource; readonly permissions?: readonly string[] };
+
+/**
+ * An entry under `authority`: a delegated one names `permissions` (ADR-0106),
+ * by default the one these mode properties need; a built-in capability passes
+ * permissions its handle can use (ADR-0109).
+ */
+const entryOf = (authority: AuthorityMode, resource: CapabilityResource, permissions: readonly string[] = ["User.Read"]): RawEntry =>
+  authority === "delegated" ? { authority, resource, permissions } : { authority, resource };
 type RawCatalog = Readonly<Record<string, RawEntry>>;
 
 const modeArb: fc.Arbitrary<AuthorityMode> = fc.constantFrom("app", "delegated");
 const resourceArb: fc.Arbitrary<CapabilityResource> = fc.constantFrom("graph", "dynamics");
 const namespaceArb = fc.oneof(fc.constantFrom(...BUILT_IN_BROKERED_NAMESPACES), fc.constantFrom("crm", "erp-2", "x"));
 const operationArb = fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9._-]{0,8}$/);
-const nameArb = fc.tuple(namespaceArb, operationArb).map(([ns, op]) => `${ns}:${op}`);
+// Outside the code catalog: a built-in capability's delegated permissions are bounded (ADR-0109), which these mode properties do not model.
+const nameArb = fc
+  .tuple(namespaceArb, operationArb)
+  .map(([ns, op]) => `${ns}:${op}`)
+  .filter((name) => delegableOf(name) === undefined);
 
 const catalogArb: fc.Arbitrary<RawCatalog> = fc
-  .uniqueArray(fc.tuple(nameArb, fc.record({ authority: modeArb, resource: resourceArb })), {
+  .uniqueArray(fc.tuple(nameArb, fc.tuple(modeArb, resourceArb).map(([mode, resource]) => entryOf(mode, resource))), {
     selector: ([name]) => name,
     maxLength: 10,
   })
@@ -197,7 +215,7 @@ describe("INV-2 owner: no scope exists without a declared mode", () => {
       parseCapabilityCatalog({
         "msgraph:a": { resource: "graph" },
         "msgraph:b": { authority: "user", resource: "graph" },
-        "msgraph:c": { authority: "delegated", resource: "graph" },
+        "msgraph:c": { authority: "delegated", resource: "graph", permissions: ["User.Read"] },
       }),
     ).toEqual({
       ok: false,
@@ -235,7 +253,7 @@ describe("INV-2 owner: no scope exists without a declared mode", () => {
   });
 
   it("refuses an object source that is not a plain object, whatever entries it carries", () => {
-    const entries = { "msgraph:a": { authority: "delegated", resource: "graph" } } as const;
+    const entries = { "msgraph:a": { authority: "delegated", resource: "graph", permissions: ["User.Read"] } } as const;
     for (const raw of [new Map(Object.entries(entries)), new Date(0), Object.create(entries), Object.assign(Object.create({}), entries)]) {
       expect(parseCapabilityCatalog(raw)).toEqual({ ok: false, error: [{ kind: "catalog-not-a-record" }] });
     }
@@ -256,7 +274,7 @@ describe("INV-2 owner: no scope exists without a declared mode", () => {
       ok: false,
       error: { kind: "capability-catalog-invalid", faults: [{ kind: "authority-missing", capability: "msgraph:a" }] },
     });
-    const loaded = loadCapabilityCatalog({ "msgraph:a": { authority: "delegated", resource: "graph" } });
+    const loaded = loadCapabilityCatalog({ "msgraph:a": { authority: "delegated", resource: "graph", permissions: ["User.Read"] } });
     expect(loaded.ok && authorityOf(loaded.value.get("msgraph:a")!)).toBe("delegated");
   });
 });
@@ -290,7 +308,7 @@ describe("INV-2 owner: a parsed catalog's modes cannot be rewritten", () => {
 describe("INV-2 owner: the one brokered-namespace rule", () => {
   it("brokered namespaces are the built-ins plus every catalog key's prefix", () => {
     expect([...brokeredNamespacesOf(parsed({}))].sort()).toEqual(["dynamics", "msgraph"]);
-    const catalog = parsed({ "crm:read": { authority: "delegated", resource: "dynamics" } });
+    const catalog = parsed({ "crm:read": { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] } });
     expect([...brokeredNamespacesOf(catalog)].sort()).toEqual(["crm", "dynamics", "msgraph"]);
     expect(classifyCapability(catalog, "crm:write")).toEqual({ kind: "unknown", capability: "crm:write" });
   });
@@ -520,26 +538,37 @@ describe("INV-2 sibling: run-start admission resolves every mode through the own
 });
 
 describe("INV-2 sibling: the drift check reads every current mode through the owner (AD-12)", () => {
-  /** A generated catalog and a second one with the chosen entries' mode or resource flipped. */
+  type Flipped = "authority" | "resource" | "permissions";
+
+  /** A generated catalog and a second one with the chosen entries' mode, resource or (delegated only) permissions flipped. */
   const driftArb = catalogArb.chain((raw) =>
     fc.record({
       raw: fc.constant(raw),
       flipped: fc.subarray(Object.keys(raw)),
-      field: fc.constantFrom("authority" as const, "resource" as const),
+      field: fc.constantFrom<Flipped>("authority", "resource", "permissions"),
     }),
   );
 
-  const flip = (raw: RawCatalog, names: readonly string[], field: "authority" | "resource"): RawCatalog =>
-    Object.fromEntries(
-      Object.entries(raw).map(([name, entry]) => {
-        if (!names.includes(name)) return [name, entry];
-        return field === "authority"
-          ? [name, { ...entry, authority: entry.authority === "app" ? "delegated" : "app" }]
-          : [name, { ...entry, resource: entry.resource === "graph" ? "dynamics" : "graph" }];
-      }),
-    );
+  /** The permissions a flipped delegated entry is cataloged with instead of entryOf's. */
+  const FLIPPED_PERMISSIONS = ["Mail.Send", "User.Read"] as const;
 
-  it("admitted under one catalog, a second flipping modes reports mode-changed for exactly the entries whose owner answer changed; resource-changed likewise (IN-22)", () => {
+  const flipEntry = (entry: RawEntry, field: Flipped): RawEntry =>
+    match(field)
+      .with("authority", () => entryOf(entry.authority === "app" ? "delegated" : "app", entry.resource))
+      .with("resource", () => ({ ...entry, resource: entry.resource === "graph" ? ("dynamics" as const) : ("graph" as const) }))
+      .with("permissions", () => (entry.authority === "delegated" ? { ...entry, permissions: FLIPPED_PERMISSIONS } : entry))
+      .exhaustive();
+
+  const flip = (raw: RawCatalog, names: readonly string[], field: Flipped): RawCatalog =>
+    Object.fromEntries(Object.entries(raw).map(([name, entry]) => [name, names.includes(name) ? flipEntry(entry, field) : entry]));
+
+  /** A scope's permissions, or none for an app scope. */
+  const permissionsOf = (scope: CapabilityScope): DelegatedPermissions | undefined => {
+    const grant = grantOf(scope);
+    return grant.mode === "delegated" ? grant.permissions : undefined;
+  };
+
+  it("admitted under one catalog, a second flipping modes reports mode-changed for exactly the entries whose owner answer changed; resource-changed (IN-22) and permissions-changed (ADR-0106) likewise", () => {
     fc.assert(
       fc.property(driftArb, ({ raw, flipped, field }) => {
         const names = [...Object.keys(raw), "http"];
@@ -549,7 +578,21 @@ describe("INV-2 sibling: the drift check reads every current mode through the ow
         const result = checkAdmittedAuthority(access, brokeringOf(ISSUER, LEGS, after), requirementsOf(names));
         const changedModes = Object.keys(raw).filter((name) => authorityOf(after.get(name)!) !== authorityOf(before.get(name)!)).sort();
         const changedResources = Object.keys(raw).filter((name) => resourceOf(after.get(name)!) !== resourceOf(before.get(name)!)).sort();
-        expect(field === "authority" ? changedModes : changedResources).toEqual([...flipped].sort());
+        // A permissions change is one of a capability delegated both then and now.
+        const changedPermissions = Object.keys(raw)
+          .filter((name) => {
+            const [then, now] = [permissionsOf(before.get(name)!), permissionsOf(after.get(name)!)];
+            return then !== undefined && now !== undefined && then.join(" ") !== now.join(" ");
+          })
+          .sort();
+        const delegatedFlipped = flipped.filter((name) => raw[name]?.authority === "delegated");
+        expect(
+          match(field)
+            .with("authority", () => changedModes)
+            .with("resource", () => changedResources)
+            .with("permissions", () => changedPermissions)
+            .exhaustive(),
+        ).toEqual([...(field === "permissions" ? delegatedFlipped : flipped)].sort());
         const expected: readonly AuthorityChange[] = [
           ...changedModes.map((capability): AuthorityChange => ({ capability, change: "mode-changed" })),
           ...changedResources.map((capability): AuthorityChange => ({
@@ -557,6 +600,12 @@ describe("INV-2 sibling: the drift check reads every current mode through the ow
             change: "resource-changed",
             from: resourceOf(before.get(capability)!),
             to: resourceOf(after.get(capability)!),
+          })),
+          ...changedPermissions.map((capability): AuthorityChange => ({
+            capability,
+            change: "permissions-changed",
+            from: permissionsOf(before.get(capability)!)!,
+            to: permissionsOf(after.get(capability)!)!,
           })),
         ];
         const [first, ...rest] = expected;
@@ -581,7 +630,7 @@ const mintCatalogArb: fc.Arbitrary<RawCatalog> = fc
   .tuple(catalogArb, fc.subarray([...HANDLE_KEYS]), fc.tuple(modeArb, modeArb, modeArb))
   .map(([raw, keys, modes]) => ({
     ...raw,
-    ...Object.fromEntries(keys.map((key) => [key, { authority: modes[HANDLE_KEYS.indexOf(key)]!, resource: HANDLE_RESOURCE[key] }])),
+    ...Object.fromEntries(keys.map((key) => [key, entryOf(modes[HANDLE_KEYS.indexOf(key)]!, HANDLE_RESOURCE[key], DELEGABLE_PERMISSIONS[key].standard)])),
   }));
 
 const ENTRA_IDENTITY = { model: "app-registration", tenant: TENANT, identity: "a1a1a1a1-0000-4000-8000-000000000002" as EntraClientId } as EntraIdentityRef;
@@ -659,7 +708,7 @@ describe("INV-2 sibling: the manifest publishes the owner's mode for every scope
         const block = publishedFor(raw, [...Object.keys(raw), "http", "mycorp:widget"]);
         if (block.kind !== "brokered") throw new Error(`expected a brokered block: ${JSON.stringify(block)}`);
         expect(block.capabilities).toEqual(
-          Object.keys(raw).map((name, i) => ({ nodeId: nodeId(`n${i}`), capability: name, mode: authorityOf(catalog.get(name)!) })),
+          Object.keys(raw).map((name, i) => ({ nodeId: nodeId(`n${i}`), capability: name, ...grantOf(catalog.get(name)!) })),
         );
         expect(block.capabilities.map(({ mode }) => mode)).toEqual(Object.values(raw).map((entry) => entry.authority));
       }),

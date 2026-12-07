@@ -19,6 +19,26 @@
  * A parsed catalog is immutable at runtime: its scopes and their definitions
  * are frozen, and its set, delete and clear throw.
  *
+ * A delegated entry names the exact delegated permissions its credential is
+ * requested with (ADR-0106); `parseDelegatedPermissions` is their one parser,
+ * which the run store's access parse calls too, and `grantOf` their reader.
+ * An app entry names none: its credential is always `.default`.
+ *
+ * A built-in capability is delegated only with permissions its handle can
+ * use (ADR-0109): `DELEGABLE_PERMISSIONS` names, per code-catalog key, the
+ * standard set (the least the handle needs) and every permitted one, and the
+ * grammar refuses any other (`permissions-beyond-capability`), from a catalog
+ * entry and an override alike. A capability only an embedder's catalog
+ * defines has no bound here: its permissions are the product's own.
+ *
+ * A deployment changes how a capability is authorized, never which
+ * capabilities exist, through CAPABILITY_AUTHORITY (ADR-0108): each override
+ * replaces one catalog entry's mode and, when delegated, names its
+ * permissions; the resource stays the catalog's. `loadCapabilityCatalog`
+ * parses the overrides with the catalog's own grammar (`grantFrom`) and
+ * applies them (`overrideAuthority`), so the catalog the host boots with is
+ * the one every reader sees, and INV-2 keeps one owner.
+ *
  * The key grammar has one owner, `parseCapabilityName` (minting the
  * `CapabilityName` brand): the catalog parse reads every key through it, and
  * so does the host config for each AGENT_CLIENT_SCOPES name. Whether a
@@ -46,6 +66,8 @@ import type {
   CapabilityRequirement,
   CapabilityResource,
   CapabilityScope,
+  DelegatedPermission,
+  DelegatedPermissions,
   NonEmptyArray,
   RawCapabilityRequirement,
   RequirementRef,
@@ -53,8 +75,14 @@ import type {
 
 // ── Definitions ──────────────────────────────────────────────────────────────
 
-/** A code-catalog entry: the mode and the resource are both required (FR-005: no default). */
-export type CapabilityDefinitionInput = CapabilityDefinition;
+/**
+ * A code-catalog entry, before the parse: the mode and the resource are both
+ * required (FR-005: no default), and a delegated entry names its permissions
+ * as Entra spells them (ADR-0106).
+ */
+export type CapabilityDefinitionInput =
+  | { readonly authority: "app"; readonly resource: CapabilityResource }
+  | { readonly authority: "delegated"; readonly resource: CapabilityResource; readonly permissions: NonEmptyArray<string> };
 
 /** The host's own catalog. Every existing capability declares `app` explicitly (AS-009). */
 export const CAPABILITY_CATALOG = {
@@ -108,6 +136,18 @@ export const parseCapabilityName = (raw: string): Result<CapabilityName, Capabil
  *   - `authority-unknown`: `authority` is present but not `app` or `delegated`.
  *   - `resource-missing`: the entry has no `resource`, or is not a plain object.
  *   - `resource-unknown`: `resource` is present but not `graph` or `dynamics`.
+ *   - `permissions-missing`: a delegated entry with no `permissions`, or an
+ *     empty list.
+ *   - `permissions-malformed`: `permissions` is not a list of strings, or names
+ *     one outside the permission grammar (parseDelegatedPermissions).
+ *   - `permissions-not-delegated`: an app entry naming `permissions`, which
+ *     would narrow nothing: an app credential is always `.default`.
+ *   - `permissions-beyond-capability`: a delegated built-in capability naming
+ *     a permission outside its `DELEGABLE_PERMISSIONS` (ADR-0109).
+ *   - `override-uncatalogued`: CAPABILITY_AUTHORITY names a capability the
+ *     catalog does not define; an override never adds one.
+ *   - `override-field-forbidden`: a CAPABILITY_AUTHORITY entry sets a field
+ *     other than `authority` and `permissions`; the resource is the catalog's.
  */
 export type CatalogFault =
   | { readonly kind: "catalog-not-a-record" }
@@ -117,7 +157,13 @@ export type CatalogFault =
         | "authority-missing"
         | "authority-unknown"
         | "resource-missing"
-        | "resource-unknown";
+        | "resource-unknown"
+        | "permissions-missing"
+        | "permissions-malformed"
+        | "permissions-not-delegated"
+        | "permissions-beyond-capability"
+        | "override-uncatalogued"
+        | "override-field-forbidden";
       readonly capability: string;
     };
 
@@ -146,6 +192,84 @@ const fieldOf = <T extends string>(
   const member = members.find((m) => m === value);
   if (member !== undefined) return ok(member);
   return err({ kind: value === undefined ? missing : unknown, capability });
+};
+
+// ── Delegated permissions ────────────────────────────────────────────────────
+
+/**
+ * A delegated permission as Entra names it: an alphanumeric, then
+ * alphanumerics, '.', '_' or '-'. No whitespace and no leading '.', so
+ * `.default` is outside it.
+ */
+const DELEGATED_PERMISSION = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** OpenID Connect scopes: not a resource's permission, and the host asks for `offline_access` itself. */
+const OIDC_SCOPES: ReadonlySet<string> = new Set(["openid", "profile", "email", "offline_access"]);
+
+/** Why a permission list was refused: absent or empty, or not every element a permission. */
+export type PermissionsFault = "permissions-missing" | "permissions-malformed";
+
+const isDelegatedPermission = (raw: unknown): raw is string =>
+  typeof raw === "string" && DELEGATED_PERMISSION.test(raw) && !OIDC_SCOPES.has(raw.toLowerCase());
+
+/**
+ * The one parser of a delegated capability's permissions, for the catalog and
+ * for the run store's persisted access: at least one permission, each in the
+ * grammar and none an OpenID Connect scope. The result is sorted by code unit
+ * and holds no repeat, so two lists naming the same permissions are equal
+ * element by element, and is frozen.
+ */
+export const parseDelegatedPermissions = (raw: unknown): Result<DelegatedPermissions, PermissionsFault> => {
+  if (raw === undefined || (Array.isArray(raw) && raw.length === 0)) return err("permissions-missing");
+  if (!Array.isArray(raw)) return err("permissions-malformed");
+  const elements: readonly unknown[] = raw;
+  const permissions = elements.filter(isDelegatedPermission);
+  if (permissions.length !== elements.length) return err("permissions-malformed");
+  const canonical = [...new Set(permissions)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return ok(Object.freeze(canonical as DelegatedPermission[]) as unknown as DelegatedPermissions);
+};
+
+// ── Delegable permissions (ADR-0109) ─────────────────────────────────────────
+
+/**
+ * What a built-in capability may be delegated with: `standard`, the least its
+ * handle needs, which onboarding proposes; and `permitted`, every delegated
+ * permission that handle can use, the standard ones among them.
+ */
+export type DelegablePermissions = {
+  readonly standard: NonEmptyArray<string>;
+  readonly permitted: NonEmptyArray<string>;
+};
+
+/**
+ * Every code-catalog capability's delegable permissions, typed over
+ * `CatalogScope`, so a built-in capability without a bound does not compile:
+ *
+ *   - `msgraph:mail.send` posts `/users/{from}/sendMail`: Mail.Send sends as
+ *     the signed-in user; Mail.Send.Shared also from a mailbox the user may
+ *     send as.
+ *   - `msgraph:sites.read` reads `/sites/{id}`: Sites.Read.All reaches every
+ *     site the user can; Sites.Selected only those also granted to the agent.
+ *   - `dynamics:read` reads the Dataverse Web API, whose one delegated
+ *     permission is user_impersonation.
+ *
+ * Delegated, a permission never exceeds the user's own rights: "All" means
+ * every site or record this user can already reach.
+ */
+export const DELEGABLE_PERMISSIONS = {
+  "msgraph:mail.send": { standard: ["Mail.Send"], permitted: ["Mail.Send", "Mail.Send.Shared"] },
+  "msgraph:sites.read": { standard: ["Sites.Read.All"], permitted: ["Sites.Read.All", "Sites.Selected"] },
+  "dynamics:read": { standard: ["user_impersonation"], permitted: ["user_impersonation"] },
+} as const satisfies Record<CatalogScope, DelegablePermissions>;
+
+/** A capability's delegable permissions, or `undefined` for one the code catalog does not define. */
+export const delegableOf = (capability: string): DelegablePermissions | undefined =>
+  Object.hasOwn(DELEGABLE_PERMISSIONS, capability) ? DELEGABLE_PERMISSIONS[capability as CatalogScope] : undefined;
+
+/** True when every permission is one the capability's handle can use, or the capability has no bound. */
+const withinDelegable = (capability: string, permissions: DelegatedPermissions): boolean => {
+  const permitted: readonly string[] | undefined = delegableOf(capability)?.permitted;
+  return permitted === undefined || permissions.every((permission) => permitted.includes(permission));
 };
 
 /** The only minter of a CapabilityScope: called on a parsed key and its parsed definition. Scope and definition are frozen. */
@@ -180,16 +304,50 @@ class FrozenCatalog extends Map<string, CapabilityScope> {
   }
 }
 
+/**
+ * A scope's authority with what its mode carries: app, or delegated with the
+ * exact permissions its credential is requested with (ADR-0106). The reader
+ * admission and the drift check take a delegated entry's permissions from, so
+ * the mode and the permissions are read together, never paired by hand. It is
+ * also what a CAPABILITY_AUTHORITY override replaces (ADR-0108).
+ */
+export type AuthorityGrant =
+  | { readonly mode: "app" }
+  | { readonly mode: "delegated"; readonly permissions: DelegatedPermissions };
+
+const APP_GRANT: AuthorityGrant = Object.freeze({ mode: "app" });
+
+/**
+ * An entry's grant, from its parsed mode and its raw `permissions`: a
+ * delegated entry's are parsed and held within the capability's delegable
+ * permissions, an app entry may name none. The one reading of
+ * mode and permissions, for catalog entries and overrides alike.
+ */
+const grantFrom = (capability: string, authority: AuthorityMode, permissions: unknown): Result<AuthorityGrant, EntryFault> => {
+  if (authority === "app") {
+    return permissions === undefined ? ok(APP_GRANT) : err({ kind: "permissions-not-delegated", capability });
+  }
+  const parsed = parseDelegatedPermissions(permissions);
+  if (!parsed.ok) return err({ kind: parsed.error, capability });
+  return withinDelegable(capability, parsed.value)
+    ? ok({ mode: "delegated", permissions: parsed.value })
+    : err({ kind: "permissions-beyond-capability", capability });
+};
+
+/** The definition a grant gives a capability that reaches `resource`. */
+const definitionOf = (grant: AuthorityGrant, resource: CapabilityResource): CapabilityDefinition =>
+  grant.mode === "app" ? { authority: "app", resource } : { authority: "delegated", resource, permissions: grant.permissions };
+
 const parseEntry = (key: string, entry: unknown): Result<CapabilityScope, readonly EntryFault[]> => {
   const fields = isRecord(entry) ? entry : {};
   const name = parseCapabilityName(key);
   const authority = fieldOf(key, fields["authority"], AUTHORITY_MODES, "authority-missing", "authority-unknown");
   const resource = fieldOf(key, fields["resource"], RESOURCES, "resource-missing", "resource-unknown");
-  if (name.ok && authority.ok && resource.ok) {
-    return ok(scopeOf(name.value, { authority: authority.value, resource: resource.value }));
-  }
+  const grant = authority.ok && resource.ok ? grantFrom(key, authority.value, fields["permissions"]) : undefined;
+  if (name.ok && resource.ok && grant?.ok === true) return ok(scopeOf(name.value, definitionOf(grant.value, resource.value)));
   const malformed: readonly EntryFault[] = name.ok ? [] : [{ kind: "scope-malformed", capability: key }];
-  return err([...malformed, ...[authority, resource].flatMap((field) => (field.ok ? [] : [field.error]))]);
+  const checked: readonly Result<unknown, EntryFault>[] = grant === undefined ? [authority, resource] : [grant];
+  return err([...malformed, ...checked.flatMap((field) => (field.ok ? [] : [field.error]))]);
 };
 
 /** Parse a catalog from any source, reporting every fault, not the first. */
@@ -204,14 +362,106 @@ export const parseCapabilityCatalog = (raw: unknown): Result<CapabilityCatalog, 
   return ok(catalog as CapabilityCatalog);
 };
 
-/** The boot entry: the catalog the host runs with, or capability-catalog-invalid naming every fault. */
-export const loadCapabilityCatalog = (source: unknown): Result<CapabilityCatalog, CapabilityCatalogInvalid> =>
-  mapErr(parseCapabilityCatalog(source), (faults) => ({ kind: "capability-catalog-invalid", faults }));
+// ── Authority overrides (CAPABILITY_AUTHORITY, ADR-0108) ─────────────────────
+
+/** CAPABILITY_AUTHORITY as the host config read it: a JSON object whose entries are not yet parsed. */
+export type AuthorityOverridesSource = Readonly<Record<string, unknown>>;
+
+/** The fields an override may set: the mode and, delegated, its permissions. The resource is the catalog's. */
+const OVERRIDE_FIELDS: ReadonlySet<string> = new Set(["authority", "permissions"]);
+
+type AuthorityOverride = { readonly name: CapabilityName; readonly grant: AuthorityGrant };
+
+/** An override's name as a catalog key: refused outside the grammar, or when the catalog does not define it. */
+const overriddenNameOf = (catalog: CapabilityCatalog, key: string): Result<CapabilityName, EntryFault> => {
+  const name = parseCapabilityName(key);
+  if (!name.ok) return err({ kind: "scope-malformed", capability: key });
+  return catalog.has(name.value) ? name : err({ kind: "override-uncatalogued", capability: key });
+};
+
+/** One override against the catalog: its name and grant, or every fault, the name's definition included. */
+const parseOverride = (catalog: CapabilityCatalog, key: string, entry: unknown): Result<AuthorityOverride, readonly EntryFault[]> => {
+  const fields = isRecord(entry) ? entry : {};
+  const name = overriddenNameOf(catalog, key);
+  const authority = fieldOf(key, fields["authority"], AUTHORITY_MODES, "authority-missing", "authority-unknown");
+  const grant = authority.ok ? grantFrom(key, authority.value, fields["permissions"]) : authority;
+  const forbidden = Object.keys(fields).some((field) => !OVERRIDE_FIELDS.has(field));
+  if (name.ok && grant.ok && !forbidden) return ok({ name: name.value, grant: grant.value });
+  const faults: readonly (EntryFault | undefined)[] = [
+    name.ok ? undefined : name.error,
+    forbidden ? { kind: "override-field-forbidden", capability: key } : undefined,
+    grant.ok ? undefined : grant.error,
+  ];
+  return err(faults.filter((fault) => fault !== undefined));
+};
+
+/**
+ * The catalog with CAPABILITY_AUTHORITY applied: each named capability's grant
+ * replaced and its resource kept, every other capability unchanged. An
+ * override replaces the grant whole, so a capability overridden to delegated
+ * names its permissions (never inherited, never `.default`) and one overridden
+ * to app keeps none. Refused, naming every fault, when an entry is outside the
+ * catalog grammar for a mode and its permissions, sets any other field, or
+ * names a capability the catalog does not define: an override changes how a
+ * capability is authorized, never which capabilities exist.
+ */
+export const overrideAuthority = (
+  catalog: CapabilityCatalog,
+  source: AuthorityOverridesSource,
+): Result<CapabilityCatalog, NonEmptyArray<CatalogFault>> => {
+  const parsed = Object.entries(source).map(([key, entry]) => parseOverride(catalog, key, entry));
+  const [first, ...rest] = parsed.flatMap((override) => (override.ok ? [] : override.error));
+  if (first !== undefined) return err([first, ...rest]);
+  const overrides: ReadonlyMap<string, AuthorityOverride> = new Map(
+    parsed.flatMap((override) => (override.ok ? [[override.value.name, override.value] as const] : [])),
+  );
+  const scopes = [...catalog.values()].map((scope) => {
+    const override = overrides.get(scope.name);
+    return override === undefined ? scope : scopeOf(override.name, definitionOf(override.grant, resourceOf(scope)));
+  });
+  const overridden: ReadonlyMap<string, CapabilityScope> = new FrozenCatalog(scopes);
+  return ok(overridden as CapabilityCatalog);
+};
+
+/**
+ * The capabilities CAPABILITY_AUTHORITY marks delegated, in the order it names
+ * them: each key of `source` whose scope in `catalog` is delegated. `catalog`
+ * is the one `loadCapabilityCatalog` built with `source`, so every key of it
+ * is a catalog key and its scope carries the override's mode.
+ */
+export const delegatedOverridesOf = (
+  source: AuthorityOverridesSource | undefined,
+  catalog: CapabilityCatalog,
+): readonly CapabilityName[] =>
+  Object.keys(source ?? {}).flatMap((key) => {
+    const name = parseCapabilityName(key);
+    const scope = catalog.get(key);
+    return name.ok && scope !== undefined && authorityOf(scope) === "delegated" ? [name.value] : [];
+  });
+
+/**
+ * The boot entry: the catalog the host runs with (the source parsed, then
+ * CAPABILITY_AUTHORITY applied when set), or capability-catalog-invalid naming
+ * every fault. A source that does not parse is refused on its own faults, before
+ * any override is read.
+ */
+export const loadCapabilityCatalog = (
+  source: unknown,
+  overrides?: AuthorityOverridesSource,
+): Result<CapabilityCatalog, CapabilityCatalogInvalid> => {
+  const catalog = parseCapabilityCatalog(source);
+  const overridden = catalog.ok && overrides !== undefined ? overrideAuthority(catalog.value, overrides) : catalog;
+  return mapErr(overridden, (faults) => ({ kind: "capability-catalog-invalid", faults }));
+};
 
 // ── Readers (INV-2) ──────────────────────────────────────────────────────────
 
 /** INV-2 owner: the one source of a capability's authority mode. Total: no scope exists without one. */
 export const authorityOf = (scope: CapabilityScope): AuthorityMode => scope.definition.authority;
+
+/** A scope's grant (AuthorityGrant). Total, and agrees with authorityOf: its `mode` is authorityOf(scope). */
+export const grantOf = (scope: CapabilityScope): AuthorityGrant =>
+  scope.definition.authority === "app" ? APP_GRANT : { mode: "delegated", permissions: scope.definition.permissions };
 
 /** The downstream resource a scope reaches. */
 export const resourceOf = (scope: CapabilityScope): CapabilityResource => scope.definition.resource;

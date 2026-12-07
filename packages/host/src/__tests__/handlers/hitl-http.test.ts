@@ -137,7 +137,7 @@ const DELEGATED_OPEN: RunAuthority = {
   agentClientId: AGENT,
   initiator: initiatorOf("realm-initiator", "7b7b7b7b-0000-4000-8000-00000000007b", "7c7c7c7c-0000-4000-8000-00000000007c"),
   access: delegatingAccessFor(
-    required(parseCapabilityCatalog({ [AWAITING_REAUTHORIZATION.capability]: { authority: "delegated", resource: "graph" } }), "catalog"),
+    required(parseCapabilityCatalog({ [AWAITING_REAUTHORIZATION.capability]: { authority: "delegated", resource: "graph", permissions: ["Sites.Read.All"] } }), "catalog"),
     [{ nodeId: AWAITING_REAUTHORIZATION.nodeId, capability: AWAITING_REAUTHORIZATION.capability }],
   ),
   delegation: openDelegationWindow(epochMsOf(1), durationOfSeconds(3_600), required(parseCustodySeconds(3_600, 3_600), "custody seconds")),

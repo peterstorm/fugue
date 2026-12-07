@@ -29,7 +29,7 @@ import type { HostError } from "./host-error.js";
 import type { TenantId } from "./tenant.js";
 import { LlmBudgetDeclarationSchema } from "./llm-budget.js";
 import { parseEntraClientId, parseEntraTenantId } from "./entra-guid.js";
-import { parseCapabilityName, type AssignedScopes, type CapabilityName } from "./capability-catalog.js";
+import { parseCapabilityName, type AssignedScopes, type AuthorityOverridesSource, type CapabilityName } from "./capability-catalog.js";
 import { parseCustodyKeyring } from "./custody-keyring.js";
 import {
   parseCustodyMaxSeconds,
@@ -219,13 +219,19 @@ const parseAssignedNames = (scopes: readonly string[]): Result<readonly Capabili
   return first === undefined ? ok([...new Set(names.flatMap((name) => (name.ok ? [name.value] : [])))]) : err([first, ...rest]);
 };
 
-/** DELEGATED_CLIENT_APPS: comma-separated Entra GUIDs, at least one, no empty entry. */
+/**
+ * DELEGATED_CLIENT_APPS: comma-separated Entra GUIDs, at least one, no empty
+ * entry. Each client is held once, in first-listed order (GUIDs compared
+ * lowercased): a client listed twice, in any letter case, is one client, so
+ * onboarding never pre-authorizes it twice.
+ */
 const delegatedClientApps = () =>
   z.string().optional().transform((raw, ctx): NonEmptyArray<EntraClientId> | undefined => {
     if (raw === undefined) return undefined;
     const entries = raw.split(",").map((entry) => parseEntraClientId(entry.trim()));
-    const [first, ...rest] = entries.flatMap((entry) => (entry.ok ? [entry.value] : []));
-    if (first !== undefined && rest.length + 1 === entries.length) return [first, ...rest];
+    const parsed = entries.flatMap((entry) => (entry.ok ? [entry.value] : []));
+    const [first, ...rest] = [...new Set(parsed)];
+    if (first !== undefined && parsed.length === entries.length) return [first, ...rest];
     ctx.addIssue({ code: "custom", message: "must be comma-separated Entra GUIDs (at least one, no empty entry)" });
     return z.NEVER;
   });
@@ -510,6 +516,25 @@ const HostConfigFieldsSchema = z.object({
   DELEGATED_CLIENT_APPS: delegatedClientApps(),
   /** The one scope a delegated user token must carry (`scp`, D4); a delegation leg presence key. */
   DELEGATED_SCOPE: delegatedScope(),
+  /**
+   * How this deployment authorizes the catalog's capabilities (ADR-0108): a
+   * JSON object of capability name → `{ "authority": "app" }` or
+   * `{ "authority": "delegated", "permissions": [...] }`, applied over the
+   * capability catalog at boot. Unset, the catalog's own modes stand (no
+   * default, FR-005). Config reads the JSON object only; its entries are parsed
+   * at boot by the catalog module, against the catalog, so an override naming
+   * a capability the catalog lacks, setting a resource or any other field, or
+   * breaking the mode and permissions grammar refuses the boot
+   * (capability-catalog-invalid). Marking one delegated on a brokered host
+   * without a wired delegation leg refuses it too (identity-config-invalid).
+   * No diagnostic echoes the value.
+   */
+  CAPABILITY_AUTHORITY: presentJsonEnv(
+    z.record(z.string(), z.unknown()),
+    "CAPABILITY_AUTHORITY must be valid JSON",
+    "CAPABILITY_AUTHORITY must be a JSON object of capability name → { authority, permissions? }",
+    (shape): Result<AuthorityOverridesSource, string> => ok(Object.freeze({ ...shape })),
+  ),
   /**
    * How long one delegated custody may last, in whole seconds (FR-017),
    * parsed once here by the custody max's one parser (parseCustodyMaxSeconds:
@@ -1400,10 +1425,45 @@ export const parseHostConfig = (env: Record<string, string | undefined>): Result
         })
       : ok(config);
   }
-  const message = result.error.issues
-    .map((i) => `${i.path.join(".")}: ${i.message}`)
-    .join("; ");
-  return err({ kind: "config-invalid", message });
+  return err({ kind: "config-invalid", message: issuesMessage(result.error) });
+};
+
+/** Every issue of a refused config parse, each at its key, in one line. No issue echoes a value. */
+const issuesMessage = (error: z.ZodError): string =>
+  error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+
+// ---------------------------------------------------------------------------
+// Agent onboarding config (ADR-0109)
+// ---------------------------------------------------------------------------
+
+/**
+ * The host keys agent onboarding reads, each through the host's own field
+ * parser, so onboarding and the host it onboards for read one grammar: the
+ * directory (ENTRA_*, AGENT_CLIENT_MAP), each agent's assigned capabilities
+ * (AGENT_CLIENT_SCOPES), the delegated audience's scope and its allowed
+ * clients (DELEGATED_SCOPE, DELEGATED_CLIENT_APPS) and the modes
+ * (CAPABILITY_AUTHORITY). No secret is among them: the custody keys and the
+ * agents' realm credentials are never read.
+ */
+const OnboardingConfigSchema = HostConfigFieldsSchema.pick({
+  AGENT_CLIENT_MAP: true,
+  AGENT_CLIENT_SCOPES: true,
+  ENTRA_TENANT_ID: true,
+  ENTRA_IDENTITY_MODEL: true,
+  ENTRA_AGENT_IDENTITIES: true,
+  ENTRA_AGENT_BLUEPRINTS: true,
+  DELEGATED_CLIENT_APPS: true,
+  DELEGATED_SCOPE: true,
+  CAPABILITY_AUTHORITY: true,
+});
+
+/** The host keys agent onboarding reads, parsed. */
+export type OnboardingConfig = z.infer<typeof OnboardingConfigSchema>;
+
+/** Parse the onboarding keys from the host's environment; refused config-invalid naming every malformed key, never its value. */
+export const parseOnboardingConfig = (env: Record<string, string | undefined>): Result<OnboardingConfig, HostError> => {
+  const result = OnboardingConfigSchema.safeParse(env);
+  return result.success ? ok(result.data) : err({ kind: "config-invalid", message: issuesMessage(result.error) });
 };
 
 /**

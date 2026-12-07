@@ -37,22 +37,22 @@ import { custodyKeyringOf } from "./fixtures/custody-keyring.js";
 import { collectLogs, type CapturedLog } from "./fixtures/log-capture.js";
 import { createMemoryRedis } from "./fixtures/memory-redis.js";
 import { liveSignal } from "./fixtures/scripted-transport.js";
-import { realmAssertionFor, realmJwtFor } from "./fixtures/token-request.js";
+import { permissionsOf, realmAssertionFor, realmJwtFor } from "./fixtures/token-request.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import type {
   AcquiredCredential,
   AcquisitionFault,
   AppAcquisitionFault,
   DelegatedGrantFault,
+  DelegatedRequest,
   EntraIdentityRef,
   ExpiresInSec,
   FederatedAssertion,
   GatedCapability,
-  ResourceAudience,
   RunCustodyCell,
   TransientStatus,
 } from "../../domain/capability-authority-contract.js";
-import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
+import { delegableOf, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { gateAdmitted } from "../../domain/capability-gate.js";
 import {
   beginRedeem,
@@ -132,15 +132,22 @@ const IDENTITY = {
   identity: "11111111-1111-4111-8111-111111111111" as EntraClientId,
 } as EntraIdentityRef;
 
-/** A delegated capability gated the way the mint path gates one. */
+/** A delegated capability gated the way the mint path gates one: a built-in one with its standard permissions (ADR-0109). */
 const gatedOf = (name: string): GatedCapability => {
-  const catalog = unwrap(parseCapabilityCatalog({ [name]: { authority: "delegated", resource: "graph" } }));
+  const permissions = delegableOf(name)?.standard ?? ["Mail.Read"];
+  const catalog = unwrap(parseCapabilityCatalog({ [name]: { authority: "delegated", resource: "graph", permissions } }));
   const decision = gateAdmitted(admittedCapabilityIn(catalog, name), new Set([name]), "org.crm4.dynamics.com");
   if (decision.kind !== "gated") throw new Error(`fixture: '${name}' did not gate`);
   return decision.gated;
 };
 
 const MAIL_READ = gatedOf("msgraph:mail.read");
+
+/** The permissions the run admitted MAIL_READ with, which the redeem asks Entra for (ADR-0106). */
+const MAIL_READ_PERMISSIONS = permissionsOf("Mail.Read");
+
+/** The delegated request the redeem makes for MAIL_READ: its audience and its admitted permissions. */
+const MAIL_READ_REQUEST: DelegatedRequest = { audience: MAIL_READ.audience, permissions: MAIL_READ_PERMISSIONS };
 
 /** The realm assertion through inspectFederatedAssertion, its only builder, its signature segment the ASSERTION sentinel. */
 const assertionFor = (capability: AdmittedCapability): FederatedAssertion => realmAssertionFor(capability, ASSERTION);
@@ -185,7 +192,7 @@ type RedeemCall = {
   readonly identity: EntraIdentityRef;
   readonly assertion: FederatedAssertion;
   readonly refresh: string;
-  readonly resource: ResourceAudience;
+  readonly request: DelegatedRequest;
 };
 
 type WorldOptions = {
@@ -291,9 +298,9 @@ const createWorld = async (options: WorldOptions = {}): Promise<World> => {
         appCalls.push("establishDelegation");
         return err(ENTRA_UNREACHABLE);
       },
-      redeemDelegation: async (identity, assertion, refresh, resource, signal) => {
+      redeemDelegation: async (identity, assertion, refresh, request, signal) => {
         effects.push("redeem");
-        redeemCalls.push({ identity, assertion, refresh: revealSecret(refresh), resource });
+        redeemCalls.push({ identity, assertion, refresh: revealSecret(refresh), request });
         signals.push({ effect: "redeem", signal });
         return (options.redeem ?? (() => ok(credentialOf(ACCESS))))();
       },
@@ -317,7 +324,7 @@ const aborted = (): AbortSignal => {
 };
 
 const redeemOnce = async (world: World, signal: AbortSignal = liveSignal()) =>
-  createRunCustodyCell(world.deps, world.bound).redeem({ identity: IDENTITY, gated: MAIL_READ }, signal);
+  createRunCustodyCell(world.deps, world.bound).redeem({ identity: IDENTITY, gated: MAIL_READ, permissions: MAIL_READ_PERMISSIONS }, signal);
 
 const accessOf = (result: Result<AcquiredCredential, AcquisitionFault>): string => revealSecret(unwrap(result).accessToken);
 
@@ -447,7 +454,7 @@ describe("run custody cell: exactly decideRedeemStep's effects, in order", () =>
 // ── The outcome table through the cell ───────────────────────────────────────
 
 describe("run custody cell: a held record redeemed", () => {
-  it("presents the opened refresh credential through the agent identity for the gated audience and returns the access credential", async () => {
+  it("presents the opened refresh credential through the agent identity for the request's permissions at the gated audience and returns the access credential", async () => {
     const world = await createWorld();
     const before = world.store.atRest();
 
@@ -461,7 +468,7 @@ describe("run custody cell: a held record redeemed", () => {
     const [call] = world.redeemCalls;
     expect(call?.identity).toBe(IDENTITY);
     expect(call?.refresh).toBe(REFRESH);
-    expect(call?.resource).toBe(MAIL_READ.audience);
+    expect(call?.request).toEqual(MAIL_READ_REQUEST);
     expect(call && revealSecret(call.assertion.token)).toBe(realmJwtFor(MAIL_READ.capability, ASSERTION));
     expect(world.store.atRest()).toEqual(before);
     expect(world.appCalls).toEqual([]);
@@ -619,7 +626,7 @@ describe("run custody cell: concurrent redeems", () => {
 
     const results = await Promise.all(
       [MAIL_READ, gatedOf("msgraph:mail.send"), MAIL_READ, gatedOf("msgraph:sites.read")].map((gated) =>
-        cell.redeem({ identity: IDENTITY, gated }, liveSignal()),
+        cell.redeem({ identity: IDENTITY, gated, permissions: MAIL_READ_PERMISSIONS }, liveSignal()),
       ),
     );
 
@@ -697,11 +704,11 @@ describe("run custody cell: a credential travels only into the effect that uses 
 
     const assertion = assertionFor(MAIL_READ.capability);
     const signal = liveSignal();
-    expectTypeOf<RedeemDelegation>().toBeCallableWith(IDENTITY, assertion, redactSecret(REFRESH), MAIL_READ.audience, signal);
+    expectTypeOf<RedeemDelegation>().toBeCallableWith(IDENTITY, assertion, redactSecret(REFRESH), MAIL_READ_REQUEST, signal);
     // @ts-expect-error — no refresh credential at all.
-    expectTypeOf<RedeemDelegation>().toBeCallableWith(IDENTITY, assertion, MAIL_READ.audience, signal);
+    expectTypeOf<RedeemDelegation>().toBeCallableWith(IDENTITY, assertion, MAIL_READ_REQUEST, signal);
     // @ts-expect-error — the plaintext as a bare string, outside its RedactedSecret.
-    expectTypeOf<RedeemDelegation>().toBeCallableWith(IDENTITY, assertion, REFRESH, MAIL_READ.audience, signal);
+    expectTypeOf<RedeemDelegation>().toBeCallableWith(IDENTITY, assertion, REFRESH, MAIL_READ_REQUEST, signal);
   });
 
   it("the grant names no credential, so the cell's answer is the one the redeem returned", () => {

@@ -2,9 +2,10 @@
  * Tests for entra-token-endpoint.ts: the shared Entra v2.0 token-endpoint
  * module both identity-model adapters request through (AD-3, AD-6, AD-8).
  *
- * - the form bodies: client_credentials (to a resource, and the agent-id
- *   blueprint exchange with fmi_path), on-behalf-of with offline_access, and
- *   refresh; every client authenticates with a jwt-bearer client_assertion, and
+ * - the form bodies: client_credentials (to a resource, `.default`, and the
+ *   agent-id blueprint exchange with fmi_path), on-behalf-of with
+ *   offline_access, and refresh; the delegated grants ask for exactly their
+ *   request's permissions at its audience, never `.default` (ADR-0106); every client authenticates with a jwt-bearer client_assertion, and
  *   no body ever carries a client secret or certificate (FR-012)
  * - the client_assertion is the agent's own realm assertion or its T1, never
  *   the user's token, which rides only as the on-behalf-of `assertion` (FR-002)
@@ -26,12 +27,14 @@ import type {
   AppAcquisitionFault,
   DelegatedGrantFault,
   OAuthErrorCode,
+  ResourceAudience,
   TokenEndpointFailure,
 } from "../../domain/capability-authority-contract.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
 import type { EntraClientId, EntraTenantId, TokenEndpointTransport } from "../../domain/run-authority-contract.js";
 import { classifyTokenEndpointError } from "../../domain/token-endpoint-error.js";
 import {
+  delegatedScopeOf,
   requestClientCredentials,
   requestOnBehalfOf,
   requestRefresh,
@@ -59,7 +62,7 @@ import {
   type EndpointAnswer,
   type Posted,
 } from "./fixtures/scripted-transport.js";
-import { GRAPH, REALM_ASSERTION, REALM_JWT } from "./fixtures/token-request.js";
+import { DELEGATED_GRAPH, DELEGATED_GRAPH_SCOPE, GRAPH, permissionsOf, REALM_ASSERTION, REALM_JWT } from "./fixtures/token-request.js";
 
 /** The endpoint over a transport, its diagnostics discarded: entra-token-endpoint.diagnostics.test.ts asserts those. */
 const over = (http: TokenEndpointTransport): EntraTokenEndpoint => ({ http, logger: collectLogs().logger });
@@ -188,7 +191,7 @@ describe("form bodies", () => {
     expectCredential(acquired.value, ACCESS_TOKEN, 3599);
   });
 
-  test("on-behalf-of: the user's token is the assertion, the agent's own assertion authenticates, offline_access requested", async () => {
+  test("on-behalf-of: the user's token is the assertion, the agent's own assertion authenticates, the request's permissions and offline_access requested", async () => {
     const { http, calls } = scriptedTransport(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }));
     await GRANTS["on-behalf-of"](over(http), liveSignal());
     expect(calls()[0]?.url).toBe(TOKEN_URL);
@@ -199,7 +202,7 @@ describe("form bodies", () => {
       client_assertion: REALM_JWT,
       assertion: USER_TOKEN,
       requested_token_use: "on_behalf_of",
-      scope: "https://graph.microsoft.com/.default offline_access",
+      scope: `${DELEGATED_GRAPH_SCOPE} offline_access`,
     });
   });
 
@@ -207,12 +210,12 @@ describe("form bodies", () => {
     const t1 = await obtainT1();
     const { http, calls } = scriptedTransport(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }));
     const client: EntraClient = { tenant: TENANT, clientId: AGENT_IDENTITY, assertion: { kind: "t1", t1 } };
-    await requestOnBehalfOf(over(http), client, USER, GRAPH, liveSignal());
+    await requestOnBehalfOf(over(http), client, USER, DELEGATED_GRAPH, liveSignal());
     expect(formOf(calls()).client_assertion).toBe(T1_TOKEN);
     expect(formOf(calls()).assertion).toBe(USER_TOKEN);
   });
 
-  test("refresh: the stored refresh credential, the agent's own assertion, scope <resource>/.default", async () => {
+  test("refresh: the stored refresh credential, the agent's own assertion, the request's permissions and nothing else", async () => {
     const { http, calls } = scriptedTransport(issued(ACCESS_BODY));
     await GRANTS.refresh(over(http), liveSignal());
     expect(calls()[0]?.url).toBe(TOKEN_URL);
@@ -222,7 +225,7 @@ describe("form bodies", () => {
       client_assertion_type: JWT_BEARER_CLIENT_ASSERTION,
       client_assertion: REALM_JWT,
       refresh_token: REFRESH_TOKEN,
-      scope: "https://graph.microsoft.com/.default",
+      scope: DELEGATED_GRAPH_SCOPE,
     });
   });
 
@@ -232,8 +235,8 @@ describe("form bodies", () => {
     const { http, calls } = scriptedTransport(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }));
     for (const grant of GRANT_NAMES) await GRANTS[grant](over(http), liveSignal());
     await requestClientCredentials(over(http), { kind: "resource", client: t1Client, resource: GRAPH }, liveSignal());
-    await requestOnBehalfOf(over(http), t1Client, USER, GRAPH, liveSignal());
-    await requestRefresh(over(http), t1Client, redactSecret(REFRESH_TOKEN), GRAPH, liveSignal());
+    await requestOnBehalfOf(over(http), t1Client, USER, DELEGATED_GRAPH, liveSignal());
+    await requestRefresh(over(http), t1Client, redactSecret(REFRESH_TOKEN), DELEGATED_GRAPH, liveSignal());
     await requestClientCredentials(
       over(http),
       { kind: "blueprint-exchange", tenant: TENANT, blueprint: BLUEPRINT, agentIdentity: AGENT_IDENTITY, assertion: REALM_ASSERTION },
@@ -245,6 +248,74 @@ describe("form bodies", () => {
       expect(form.client_assertion_type).toBe(JWT_BEARER_CLIENT_ASSERTION);
       expect([REALM_JWT, T1_TOKEN]).toContain(form.client_assertion ?? "");
     }
+  });
+});
+
+// ── Delegated scopes (ADR-0106) ──────────────────────────────────────────────
+
+/** A delegated permission as Entra names one: the catalog's grammar, OpenID Connect scopes aside. */
+const permissionArb = fc
+  .stringMatching(/^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$/)
+  .filter((p) => !["openid", "profile", "email", "offline_access"].includes(p.toLowerCase()));
+
+const permissionListArb = fc.array(permissionArb, { minLength: 1, maxLength: 6 });
+
+const scopeTokens = (scope: string): string[] => scope.split(" ");
+
+describe("delegated scopes (ADR-0106)", () => {
+  test("delegatedScopeOf: every token is a requested permission at the audience, every requested permission appears once, never .default", () => {
+    fc.assert(
+      fc.property(permissionListArb, ([first, ...rest]) => {
+        const scope = delegatedScopeOf({ audience: GRAPH, permissions: permissionsOf(first, ...rest) });
+        const tokens = scopeTokens(scope);
+        const requested = new Set([first, ...rest]);
+        for (const token of tokens) {
+          expect(token.startsWith(`${GRAPH}/`)).toBe(true);
+          expect(requested.has(token.slice(GRAPH.length + 1))).toBe(true);
+        }
+        expect(new Set(tokens).size).toBe(tokens.length);
+        expect(tokens).toHaveLength(requested.size);
+        expect(scope).not.toContain(".default");
+      }),
+    );
+  });
+
+  test("delegatedScopeOf: the order and repeats the permissions were named with do not change the scope", () => {
+    // The same names, each twice, in an arbitrary order.
+    const renamedArb = permissionListArb.chain((named) =>
+      fc.tuple(fc.constant(named), fc.shuffledSubarray([...named, ...named], { minLength: named.length * 2 })),
+    );
+    fc.assert(
+      fc.property(renamedArb, ([[first, ...rest], [head, ...tail]]) => {
+        if (first === undefined || head === undefined) throw new Error("unreachable: both lists are non-empty");
+        expect(delegatedScopeOf({ audience: GRAPH, permissions: permissionsOf(head, ...tail) })).toBe(
+          delegatedScopeOf({ audience: GRAPH, permissions: permissionsOf(first, ...rest) }),
+        );
+      }),
+    );
+  });
+
+  test("on-behalf-of adds offline_access exactly once; refresh never asks for it", async () => {
+    await fc.assert(
+      fc.asyncProperty(permissionListArb, async ([first, ...rest]) => {
+        const delegated = { audience: GRAPH, permissions: permissionsOf(first, ...rest) };
+        const { http, calls } = scriptedTransport(issued({ ...ACCESS_BODY, refresh_token: REFRESH_TOKEN }), issued(ACCESS_BODY));
+        await requestOnBehalfOf(over(http), APP_CLIENT, USER, delegated, liveSignal());
+        await requestRefresh(over(http), APP_CLIENT, redactSecret(REFRESH_TOKEN), delegated, liveSignal());
+        const [obo, refresh] = calls().map(({ form }) => form.scope ?? "");
+        expect(scopeTokens(obo ?? "").filter((t) => t === "offline_access")).toHaveLength(1);
+        expect(obo).toBe(`${delegatedScopeOf(delegated)} offline_access`);
+        expect(refresh).toBe(delegatedScopeOf(delegated));
+      }),
+      { numRuns: 25 },
+    );
+  });
+
+  test("each grant asks the audience of its own request: a Dataverse request names no Graph permission", async () => {
+    const { http, calls } = scriptedTransport(issued(ACCESS_BODY));
+    const dataverse = { audience: "https://org.crm.dynamics.com" as ResourceAudience, permissions: permissionsOf("user_impersonation") };
+    await requestRefresh(over(http), APP_CLIENT, redactSecret(REFRESH_TOKEN), dataverse, liveSignal());
+    expect(formOf(calls()).scope).toBe("https://org.crm.dynamics.com/user_impersonation");
   });
 });
 
@@ -263,8 +334,8 @@ describe("the tenant's endpoint", () => {
           { kind: "blueprint-exchange", tenant: tenant as EntraTenantId, blueprint: BLUEPRINT, agentIdentity: AGENT_IDENTITY, assertion: REALM_ASSERTION },
           liveSignal(),
         ),
-        await requestOnBehalfOf(over(http), client, USER, GRAPH, liveSignal()),
-        await requestRefresh(over(http), client, redactSecret(REFRESH_TOKEN), GRAPH, liveSignal()),
+        await requestOnBehalfOf(over(http), client, USER, DELEGATED_GRAPH, liveSignal()),
+        await requestRefresh(over(http), client, redactSecret(REFRESH_TOKEN), DELEGATED_GRAPH, liveSignal()),
       ];
       for (const result of results) {
         expect(result).toEqual({ ok: false, error: { kind: "unconfigured", why: "rejected", keys: ["ENTRA_TENANT_ID"] } });

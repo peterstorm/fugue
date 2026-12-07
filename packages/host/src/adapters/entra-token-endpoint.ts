@@ -9,6 +9,10 @@
  *   requestOnBehalfOf         on-behalf-of with offline_access: access + refresh credential
  *   requestRefresh            refresh: access credential only
  *
+ * The two delegated grants ask for exactly their DelegatedRequest's
+ * permissions, `<resource>/<permission>` each (delegatedScopeOf), never
+ * `<resource>/.default` (ADR-0106).
+ *
  * Client authentication is always a jwt-bearer `client_assertion`: the agent's
  * own realm assertion or its T1, never the user's token, by type (FR-002). No
  * body ever carries a client secret or a certificate (FR-012). The form-body
@@ -48,6 +52,7 @@ import type {
   AcquiredCredential,
   AppAcquisitionFault,
   DelegatedGrantFault,
+  DelegatedRequest,
   DelegationEstablished,
   ExpiresInSec,
   FederatedAssertion,
@@ -113,6 +118,14 @@ const TOKEN_EXCHANGE_SCOPE = "api://AzureADTokenExchange/.default";
 
 const defaultScopeOf = (resource: ResourceAudience): string => `${resource}/.default`;
 
+/**
+ * A delegated grant's `scope`: each of the request's permissions at its
+ * audience, space-separated, in the request's (canonical) order. Never
+ * `.default`, so the credential carries only these permissions (ADR-0106).
+ */
+export const delegatedScopeOf = ({ audience, permissions }: DelegatedRequest): string =>
+  permissions.map((permission) => `${audience}/${permission}`).join(" ");
+
 /** Client authentication: a jwt-bearer client_assertion, never a client secret or certificate (FR-012). */
 const clientAuthentication = (clientId: EntraClientId, assertion: ClientAssertion): Form => [
   ["client_id", clientId],
@@ -141,19 +154,19 @@ const clientCredentialsForm = (request: ClientCredentialsRequest): Form =>
     ])
     .exhaustive();
 
-const onBehalfOfForm = (client: EntraClient, user: VerifiedDelegationGrant, resource: ResourceAudience): Form => [
+const onBehalfOfForm = (client: EntraClient, user: VerifiedDelegationGrant, delegated: DelegatedRequest): Form => [
   ["grant_type", JWT_BEARER_GRANT],
   ...clientAuthentication(client.clientId, client.assertion),
   ["assertion", revealSecret(user.token)],
   ["requested_token_use", "on_behalf_of"],
-  ["scope", `${defaultScopeOf(resource)} offline_access`],
+  ["scope", `${delegatedScopeOf(delegated)} offline_access`],
 ];
 
-const refreshForm = (client: EntraClient, refresh: RedactedSecret, resource: ResourceAudience): Form => [
+const refreshForm = (client: EntraClient, refresh: RedactedSecret, delegated: DelegatedRequest): Form => [
   ["grant_type", "refresh_token"],
   ...clientAuthentication(client.clientId, client.assertion),
   ["refresh_token", revealSecret(refresh)],
-  ["scope", defaultScopeOf(resource)],
+  ["scope", delegatedScopeOf(delegated)],
 ];
 
 const encoded = (form: Form): string => new URLSearchParams(form.map(([name, value]) => [name, value])).toString();
@@ -319,28 +332,32 @@ export const requestClientCredentials = async (
   return issued.ok ? issued : err(appFaultOf(issued.error));
 };
 
-/** On-behalf-of the verified user with offline_access: the first access credential and the refresh credential custody seals once. */
+/**
+ * On-behalf-of the verified user for the request's permissions with
+ * offline_access: the first access credential and the refresh credential
+ * custody seals once.
+ */
 export const requestOnBehalfOf = async (
   endpoint: EntraTokenEndpoint,
   client: EntraClient,
   user: VerifiedDelegationGrant,
-  resource: ResourceAudience,
+  delegated: DelegatedRequest,
   signal: AbortSignal,
 ): Promise<Result<DelegationEstablished, DelegatedGrantFault>> => {
-  const form = onBehalfOfForm(client, user, resource);
+  const form = onBehalfOfForm(client, user, delegated);
   const issued = await request(endpoint, "on-behalf-of", client.tenant, form, establishmentOf, signal);
   return issued.ok ? issued.value : err(delegatedFaultOf("on-behalf-of", issued.error));
 };
 
-/** Refresh: the access credential only; a refresh credential in the answer is never read (D1). */
+/** Refresh for the request's permissions: the access credential only; a refresh credential in the answer is never read (D1). */
 export const requestRefresh = async (
   endpoint: EntraTokenEndpoint,
   client: EntraClient,
   refresh: RedactedSecret,
-  resource: ResourceAudience,
+  delegated: DelegatedRequest,
   signal: AbortSignal,
 ): Promise<Result<AcquiredCredential, DelegatedGrantFault>> => {
-  const form = refreshForm(client, refresh, resource);
+  const form = refreshForm(client, refresh, delegated);
   const issued = await request(endpoint, "refresh", client.tenant, form, acquiredCredentialOf, signal);
   return issued.ok ? issued : err(delegatedFaultOf("refresh", issued.error));
 };

@@ -85,6 +85,12 @@ export const parseIdentityConfigFault = (value: unknown): IdentityConfigFault | 
       exact("maxSec", "runTtlSec") && isWholeSeconds(value.maxSec) && isWholeSeconds(value.runTtlSec)
         ? { kind, maxSec: value.maxSec, runTtlSec: value.runTtlSec }
         : undefined)
+    .with("delegation-required-by-override", (kind) => {
+      if (!exact("capabilities", "missing")) return undefined;
+      const capabilities = parseNonEmpty(value.capabilities, (name) => (isString(name) ? name : undefined));
+      const missing = parseNonEmpty(value.missing, unavailableKeyOf);
+      return capabilities === undefined || missing === undefined ? undefined : { kind, capabilities, missing };
+    })
     .otherwise(() => undefined);
   return fault === undefined ? undefined : Object.freeze(fault);
 };
@@ -297,6 +303,9 @@ export const describeIdentityFault = (fault: IdentityConfigFault): string =>
       `Entra identity '${f.entraClientId}' is shared by agent clients ${quotedList(f.agentClientIds)}: each needs its own`)
     .with({ kind: "custody-max-exceeds-run-ttl" }, (f) =>
       `DELEGATED_CUSTODY_MAX_SEC ${f.maxSec} exceeds HITL_RUN_TTL_SEC ${f.runTtlSec}`)
+    .with({ kind: "delegation-required-by-override" }, (f) =>
+      `CAPABILITY_AUTHORITY marks ${quotedList(f.capabilities)} delegated, but this host does not delegate: ` +
+      `set ${f.missing.join(", ")}, or mark ${f.capabilities.length === 1 ? "it" : "them"} app`)
     .exhaustive();
 
 const describeRequirements = (requirements: NonEmptyArray<RequirementRef>): string =>

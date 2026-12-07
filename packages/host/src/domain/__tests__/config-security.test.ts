@@ -199,10 +199,50 @@ describe("HostConfig — DELEGATED_CUSTODY_MAX_SEC (optional positive integer, F
   });
 });
 
+describe("HostConfig — CAPABILITY_AUTHORITY (ADR-0108): a JSON object, read at boot against the catalog", () => {
+  const OVERRIDE = { "msgraph:sites.read": { authority: "delegated", permissions: ["Sites.Read.All"] } };
+
+  it("unset loads as undefined: the catalog's own modes stand", () => {
+    const result = parsedWith({});
+    expect(result.ok && result.value.CAPABILITY_AUTHORITY).toBeUndefined();
+  });
+
+  it("a JSON object loads as that object, frozen, its entries unparsed (the catalog reads them at boot)", () => {
+    const result = parsedWith({ CAPABILITY_AUTHORITY: JSON.stringify({ ...OVERRIDE, "msgraph:none": { authority: "owner" } }) });
+    if (!result.ok) throw new Error(JSON.stringify(result.error));
+    expect(result.value.CAPABILITY_AUTHORITY).toEqual({ ...OVERRIDE, "msgraph:none": { authority: "owner" } });
+    expect(Object.isFrozen(result.value.CAPABILITY_AUTHORITY)).toBe(true);
+  });
+
+  it("the object loadConfig answers applies at boot", () => {
+    const result = parsedWith({ CAPABILITY_AUTHORITY: JSON.stringify(OVERRIDE) });
+    if (!result.ok) throw new Error(JSON.stringify(result.error));
+    const catalog = unwrap(loadCapabilityCatalog(CAPABILITY_CATALOG, result.value.CAPABILITY_AUTHORITY));
+    expect(catalog.get("msgraph:sites.read")?.definition.authority).toBe("delegated");
+  });
+
+  it.each([
+    ["not JSON", "{msgraph:sites.read", "must be valid JSON"],
+    ["blank", "", "must be valid JSON"],
+    ["an array", JSON.stringify([OVERRIDE]), "must be a JSON object"],
+    ["a string", JSON.stringify("delegated"), "must be a JSON object"],
+    ["null", "null", "must be a JSON object"],
+  ])("%s fails loadConfig naming the key, never echoing the value", (_case, raw, message) => {
+    const refusal = refusedNaming({ CAPABILITY_AUTHORITY: raw }, "CAPABILITY_AUTHORITY");
+    expect(refusal).toContain(message);
+    if (raw.length > 4) expect(refusal).not.toContain(raw);
+  });
+});
+
 describe("HostConfig — DELEGATED_CLIENT_APPS and DELEGATED_SCOPE (no defaults, D4)", () => {
   it("DELEGATED_CLIENT_APPS parses comma-separated GUIDs into lowercase client ids", () => {
     const result = parsedWith({ DELEGATED_CLIENT_APPS: `${CLIENT_APP},${MAIL_ENTRA.toUpperCase()}` });
     expect(result.ok && result.value.DELEGATED_CLIENT_APPS).toEqual([CLIENT_APP, MAIL_ENTRA] as never);
+  });
+
+  it("DELEGATED_CLIENT_APPS holds a client listed twice, in any letter case, once, in first-listed order", () => {
+    const result = parsedWith({ DELEGATED_CLIENT_APPS: `${MAIL_ENTRA},${CLIENT_APP},${MAIL_ENTRA.toUpperCase()}` });
+    expect(result.ok && result.value.DELEGATED_CLIENT_APPS).toEqual([MAIL_ENTRA, CLIENT_APP] as never);
   });
 
   it.each(["", "not-a-guid", `${CLIENT_APP},,${MAIL_ENTRA}`, `${CLIENT_APP},`])(
@@ -709,5 +749,38 @@ describe("HostConfig — the superRefine composes the cross-field checks in orde
         "BOT_APP_PASSWORD: Required when BOT_APP_ID is set; " +
         "FUGUE_SECRETS_REF: TENANT_ID and FUGUE_SECRETS_REF must be set together (worker mode requires both: the bound tenant and where to resolve its secrets)",
     });
+  });
+});
+
+describe("parseOnboardingConfig — the keys agent onboarding reads (ADR-0109)", () => {
+  const ONBOARDING_ENV = {
+    AGENT_CLIENT_MAP: '{"dag-a":"agent-a"}',
+    AGENT_CLIENT_SCOPES: '{"agent-a":["msgraph:mail.send"]}',
+    ENTRA_TENANT_ID: "3F6C1A52-8D4E-4B7A-9C21-5E0D7F8A9B10",
+    ENTRA_IDENTITY_MODEL: "app-registration",
+    ENTRA_AGENT_IDENTITIES: '{"agent-a":"a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"}',
+    DELEGATED_CLIENT_APPS: "c0ffee00-1234-4abc-8def-0123456789ab",
+    DELEGATED_SCOPE: "access_agent",
+    CAPABILITY_AUTHORITY: '{"msgraph:mail.send":{"authority":"delegated","permissions":["Mail.Send"]}}',
+  };
+
+  it("parses each key with the host's own field parser, needing none of the host's required keys", () => {
+    const parsed = unwrap(hostConfig.parseOnboardingConfig(ONBOARDING_ENV));
+    const host = unwrap(parseHostConfig({ ...baseEnv(), ...ONBOARDING_ENV }));
+    for (const key of Object.keys(ONBOARDING_ENV) as (keyof typeof ONBOARDING_ENV)[]) expect(parsed[key]).toEqual(host[key]);
+  });
+
+  it("never reads a secret: a malformed custody key or realm credential does not stop onboarding", () => {
+    const parsed = hostConfig.parseOnboardingConfig({ ...ONBOARDING_ENV, DELEGATED_CUSTODY_KEYS: "{bad", KEYCLOAK_AGENT_CLIENT_CREDENTIALS: "{bad" });
+    expect(parsed.ok).toBe(true);
+    expect(Object.keys(unwrap(parsed))).not.toContain("DELEGATED_CUSTODY_KEYS");
+  });
+
+  it("a malformed key is refused config-invalid naming the key, never its value", () => {
+    const refused = hostConfig.parseOnboardingConfig({ ...ONBOARDING_ENV, DELEGATED_CLIENT_APPS: "not-a-guid-secretish" });
+    expect(refused.ok).toBe(false);
+    const message = refused.ok ? "" : refused.error.kind === "config-invalid" ? refused.error.message : "";
+    expect(message).toContain("DELEGATED_CLIENT_APPS");
+    expect(message.includes("not-a-guid-secretish")).toBe(false);
   });
 });

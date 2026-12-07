@@ -13,7 +13,8 @@
  *   - open    the cipher opens the held record under the binding it was read under
  *   - redeem  the realm mints the agent's assertion for the capability, then the
  *             agent identity redeems the opened refresh credential for the
- *             gated audience; no app fallback (FR-010)
+ *             request's permissions at the gated audience (ADR-0106); no app
+ *             fallback (FR-010)
  *   - revoke  the redeem's one write, guarded on the bytes read; skipped once
  *             the signal aborted
  *
@@ -102,7 +103,7 @@ const revoke = async (redemption: Redemption, { context, progress }: PerformOf<"
 const redeem = async (redemption: Redemption, { context, progress }: PerformOf<"redeem">, refresh: RedactedSecret): Promise<Redeemed> => {
   const { deps, request, signal } = redemption;
   const granted = await federatedGrant(deps.mint, progress.held.binding.agentClientId, request.gated, signal, (assertion, audience, bounded) =>
-    deps.entra.redeemDelegation(request.identity, assertion, refresh, audience, bounded),
+    deps.entra.redeemDelegation(request.identity, assertion, refresh, { audience, permissions: request.permissions }, bounded),
   );
   if (granted.ok) {
     return match(decideRedeemStep({ context, progress, outcome: { kind: "redeemed" } }))

@@ -48,7 +48,7 @@ describe("bootCapabilityCatalog — the boot step createHost runs after startup"
   });
 
   test("AS-009: a data catalog is parsed as handed, never merged with the code catalog", () => {
-    const data = { "msgraph:calendar.read": { authority: "delegated", resource: "graph" } };
+    const data = { "msgraph:calendar.read": { authority: "delegated", resource: "graph", permissions: ["User.Read"] } };
     const booted = bootCapabilityCatalog({ capabilityCatalog: data });
     expect(booted).toEqual(loadCapabilityCatalog(data));
     expect(booted).not.toEqual(loadCapabilityCatalog(CAPABILITY_CATALOG));
@@ -59,6 +59,14 @@ describe("bootCapabilityCatalog — the boot step createHost runs after startup"
       ok: false,
       error: { kind: "capability-catalog-invalid", faults: [{ kind: "catalog-not-a-record" }] },
     });
+  });
+
+  test("ADR-0108: CAPABILITY_AUTHORITY applies over the catalog the boot selects; unset, the catalog stands", () => {
+    const overrides = { "msgraph:sites.read": { authority: "delegated", permissions: ["Sites.Read.All"] } };
+    expect(bootCapabilityCatalog({}, overrides)).toEqual(loadCapabilityCatalog(CAPABILITY_CATALOG, overrides));
+    expect(bootCapabilityCatalog({}, undefined)).toEqual(loadCapabilityCatalog(CAPABILITY_CATALOG));
+    const data = { "msgraph:sites.read": { authority: "app", resource: "graph" } };
+    expect(bootCapabilityCatalog({ capabilityCatalog: data }, overrides)).toEqual(loadCapabilityCatalog(data, overrides));
   });
 
   test("AS-009: an entry without an authority mode is refused, naming the capability", () => {
@@ -149,7 +157,7 @@ describe("createHost — boot capability catalog (AS-009, FR-005, SC-013)", () =
     const booted = await boot({
       capabilityCatalog: {
         "msgraph:mail.send": { authority: "app", resource: "graph" },
-        "msgraph:calendar.read": { authority: "delegated", resource: "graph" },
+        "msgraph:calendar.read": { authority: "delegated", resource: "graph", permissions: ["User.Read"] },
       },
     });
     expect(booted.result.ok).toBe(true);

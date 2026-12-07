@@ -124,11 +124,14 @@ export const SITES_READ = "msgraph:sites.read";
 /** The raw test catalog (OOS-004) of the two Graph capabilities: mail.send by the agent's app, sites.read delegated. */
 export const GRAPH_CATALOG = {
   [MAIL_SEND]: { authority: "app", resource: "graph" },
-  [SITES_READ]: { authority: "delegated", resource: "graph" },
+  [SITES_READ]: { authority: "delegated", resource: "graph", permissions: ["Sites.Read.All"] },
 } as const;
 
-/** The scope every Graph credential the Entra fake issues is for. */
+/** The scope every app Graph credential the Entra fake issues is for. */
 export const GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default";
+
+/** The scope a delegated sites.read credential is requested for: exactly its catalog permissions, never `.default` (ADR-0106). */
+export const SITES_READ_DELEGATED_SCOPE = "https://graph.microsoft.com/Sites.Read.All";
 
 /** The scopes the realm assigns AGENT_CLIENT: the app and the delegated capability the acceptance DAGs require. */
 const AGENT_SCOPES: readonly string[] = [MAIL_SEND, "msgraph:calendar.read"];

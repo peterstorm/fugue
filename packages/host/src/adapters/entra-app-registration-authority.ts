@@ -7,7 +7,8 @@
  * app, authenticating with the agent's realm assertion as its jwt-bearer
  * client_assertion: client_credentials to `<resource>/.default` (acquireApp),
  * on-behalf-of the user with offline_access (establishDelegation), whose token
- * is issued to that same app, or the refresh (redeemDelegation). No blueprint,
+ * is issued to that same app, or the refresh (redeemDelegation), each delegated
+ * grant for exactly its request's permissions (ADR-0106). No blueprint,
  * no fmi_path, no T1, and no client secret or certificate (FR-012); the bodies
  * and every fault are entra-token-endpoint.ts's.
  *
@@ -45,9 +46,9 @@ export const createAppRegistrationAuthority = ({ directory, endpoint }: AppRegis
   return {
     acquireApp: (identity, assertion, resource, signal) =>
       requestClientCredentials(endpoint, { kind: "resource", client: asAgentApp(identity, assertion), resource }, signal),
-    establishDelegation: (identity, assertion, user, resource, signal) =>
-      requestOnBehalfOf(endpoint, asAgentApp(identity, assertion), user, resource, signal),
-    redeemDelegation: (identity, assertion, refresh, resource, signal) =>
-      requestRefresh(endpoint, asAgentApp(identity, assertion), refresh, resource, signal),
+    establishDelegation: (identity, assertion, user, request, signal) =>
+      requestOnBehalfOf(endpoint, asAgentApp(identity, assertion), user, request, signal),
+    redeemDelegation: (identity, assertion, refresh, request, signal) =>
+      requestRefresh(endpoint, asAgentApp(identity, assertion), refresh, request, signal),
   };
 };

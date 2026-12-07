@@ -21,7 +21,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { dagId, nodeId, runId } from "@fuguejs/framework";
-import { loadCapabilityCatalog, type CatalogFault } from "../capability-catalog.js";
+import { CAPABILITY_CATALOG, loadCapabilityCatalog, type CatalogFault } from "../capability-catalog.js";
 import {
   discloseHostError,
   formatHostError,
@@ -152,6 +152,13 @@ const refused = (refusal: RunAuthorityRefusal): HostError => ({ kind: "run-autho
 const catalogInvalid = (raw: unknown): HostError => {
   const loaded = loadCapabilityCatalog(raw);
   if (loaded.ok) throw new Error("fixture: expected the catalog to be refused");
+  return loaded.error;
+};
+
+/** The refusal of CAPABILITY_AUTHORITY overrides over the code catalog (ADR-0108). */
+const overridesInvalid = (overrides: Readonly<Record<string, unknown>>): HostError => {
+  const loaded = loadCapabilityCatalog(CAPABILITY_CATALOG, overrides);
+  if (loaded.ok) throw new Error("fixture: expected the overrides to be refused");
   return loaded.error;
 };
 
@@ -290,7 +297,14 @@ describe("capability-catalog-invalid (AS-009 boot refusal)", () => {
       ["authority-unknown", formatHostError(catalogInvalid({ "msgraph:a": { authority: "user", resource: "graph" } }))],
       ["resource-missing", formatHostError(catalogInvalid({ "msgraph:a": { authority: "app" } }))],
       ["resource-unknown", formatHostError(catalogInvalid({ "msgraph:a": { authority: "app", resource: "files" } }))],
+      ["permissions-missing", formatHostError(catalogInvalid({ "msgraph:a": { authority: "delegated", resource: "graph" } }))],
+      ["permissions-malformed", formatHostError(catalogInvalid({ "msgraph:a": { authority: "delegated", resource: "graph", permissions: [".default"] } }))],
+      ["permissions-not-delegated", formatHostError(catalogInvalid({ "msgraph:a": { authority: "app", resource: "graph", permissions: ["Mail.Send"] } }))],
+      ["permissions-beyond-capability", formatHostError(overridesInvalid({ "msgraph:mail.send": { authority: "delegated", permissions: ["Mail.ReadWrite"] } }))],
+      ["override-uncatalogued", formatHostError(overridesInvalid({ "msgraph:a": { authority: "app" } }))],
+      ["override-field-forbidden", formatHostError(overridesInvalid({ "msgraph:mail.send": { authority: "app", resource: "dynamics" } }))],
     ]);
+    expect(new Set(lines.keys()).size).toBe(12);
     expect(new Set(lines.values()).size).toBe(lines.size);
     expect(lines.get("catalog-not-a-record")).toContain("not a record");
     expect(lines.get("scope-malformed")).toContain("<namespace>:<operation>");
@@ -298,6 +312,16 @@ describe("capability-catalog-invalid (AS-009 boot refusal)", () => {
     expect(lines.get("authority-unknown")).toContain("app or delegated");
     expect(lines.get("resource-missing")).toContain("no resource");
     expect(lines.get("resource-unknown")).toContain("graph or dynamics");
+    expect(lines.get("permissions-missing")).toContain("names no permissions");
+    expect(lines.get("permissions-malformed")).toContain("'msgraph:a'");
+    expect(lines.get("permissions-not-delegated")).toContain("app capability");
+    expect(lines.get("permissions-beyond-capability")).toContain("'msgraph:mail.send' is delegated with a permission its handle cannot use (it may be delegated with: Mail.Send, Mail.Send.Shared)");
+    // The refused permission itself is never echoed back.
+    expect(lines.get("permissions-beyond-capability")).not.toContain("Mail.ReadWrite");
+    expect(lines.get("override-uncatalogued")).toContain("CAPABILITY_AUTHORITY names 'msgraph:a'");
+    expect(lines.get("override-field-forbidden")).toContain("CAPABILITY_AUTHORITY sets a field other than authority and permissions");
+    // A malformed permission is never echoed back: the line names the capability, not the value.
+    expect(lines.get("permissions-malformed")).not.toContain(".default'");
   });
 
   test("is disclosed as a server fault: the generic message to the caller, the named faults to the log", () => {
@@ -312,6 +336,7 @@ describe("capability-catalog-invalid (AS-009 boot refusal)", () => {
 
   test("is recognised at the throwing seam as a fresh, deeply frozen snapshot", () => {
     expectFreshFrozenSnapshot(catalogInvalid(FAULTY_CATALOG));
+    expectFreshFrozenSnapshot(overridesInvalid({ "msgraph:a": { authority: "app" }, "msgraph:mail.send": { authority: "app", resource: "graph" } }));
     expect(parseHostError(catalogInvalid([]))).toEqual({
       kind: "capability-catalog-invalid",
       faults: [{ kind: "catalog-not-a-record" }],
@@ -362,6 +387,11 @@ const EVERY_IDENTITY_FAULT: NonEmptyArray<IdentityConfigFault> = [
     agentClientIds: ["fugue-agent-x", "fugue-agent-y"].map(agentClientIdOf),
   },
   { kind: "custody-max-exceeds-run-ttl", maxSec: 86_401, runTtlSec: 86_400 },
+  {
+    kind: "delegation-required-by-override",
+    capabilities: ["msgraph:sites.read", "dynamics:read"],
+    missing: ["DELEGATED_CUSTODY_KEYS", "DELEGATED_SCOPE"],
+  },
 ];
 
 const identityInvalid = (faults: NonEmptyArray<IdentityConfigFault>): HostError => ({ kind: "identity-config-invalid", faults });
@@ -420,6 +450,8 @@ describe("identity-config-invalid (AS-013, AS-033 boot refusal)", () => {
     expect(lines.get("custody-max-exceeds-run-ttl")).toContain("DELEGATED_CUSTODY_MAX_SEC");
     expect(lines.get("custody-max-exceeds-run-ttl")).toContain("86401");
     expect(lines.get("custody-max-exceeds-run-ttl")).toContain("86400");
+    expect(lines.get("delegation-required-by-override")).toContain("CAPABILITY_AUTHORITY marks 'msgraph:sites.read', 'dynamics:read' delegated");
+    expect(lines.get("delegation-required-by-override")).toContain("set DELEGATED_CUSTODY_KEYS, DELEGATED_SCOPE, or mark them app");
   });
 
   test("is disclosed as a server fault: the generic message to the caller, the named faults to the log", () => {
@@ -474,6 +506,18 @@ describe("identity-config-invalid (AS-013, AS-033 boot refusal)", () => {
     ["a custody max that is not a number", {
       kind: "identity-config-invalid",
       faults: [{ kind: "custody-max-exceeds-run-ttl", maxSec: "7d", runTtlSec: 60 }],
+    }],
+    ["delegated authority unwired naming no capability", {
+      kind: "identity-config-invalid",
+      faults: [{ kind: "delegation-required-by-override", capabilities: [], missing: ["DELEGATED_SCOPE"] }],
+    }],
+    ["delegated authority unwired naming a key that does not wire delegation", {
+      kind: "identity-config-invalid",
+      faults: [{ kind: "delegation-required-by-override", capabilities: ["msgraph:a"], missing: ["REALM_JWT_ISSUER"] }],
+    }],
+    ["delegated authority unwired without its keys", {
+      kind: "identity-config-invalid",
+      faults: [{ kind: "delegation-required-by-override", capabilities: ["msgraph:a"] }],
     }],
   ])("refuses a malformed identity-config-invalid: %s", (_case, candidate) => {
     expect(parseHostError(candidate)).toBeUndefined();

@@ -16,13 +16,18 @@ import { err, nodeId, ok, type Result } from "@fuguejs/framework";
 import {
   BUILT_IN_BROKERED_NAMESPACES,
   CAPABILITY_CATALOG,
+  DELEGABLE_PERMISSIONS,
   admittedCapabilityOf,
   authorityOf,
   brokeredNamespacesOf,
   classifyCapabilities,
   classifyCapability,
+  delegableOf,
+  delegatedOverridesOf,
+  grantOf,
   inBrokeredNamespace,
   loadCapabilityCatalog,
+  overrideAuthority,
   parseCapabilityCatalog,
   parseCapabilityName,
   resourceOf,
@@ -34,7 +39,7 @@ import {
   type ScopeAssignment,
 } from "../capability-catalog.js";
 import type { AgentClientId } from "../auth.js";
-import { agentClientIdOf, parsedCatalog } from "./fixtures.js";
+import { agentClientIdOf, parsedCatalog, unwrap } from "./fixtures.js";
 import { assignedScopesOf as assignedOf } from "./fixtures/capabilities.js";
 import { formatHostError, httpStatusFor, type HostError } from "../host-error.js";
 import type { CapabilityCatalog } from "../run-authority-contract.js";
@@ -126,7 +131,7 @@ describe("CAPABILITY_CATALOG (AS-009 migration)", () => {
 describe("parseCapabilityCatalog", () => {
   it("mints one scope per key carrying that key and that entry's mode and resource", () => {
     const catalog = parsedCatalog({
-      "msgraph:calendar.read": { authority: "delegated", resource: "graph" },
+      "msgraph:calendar.read": { authority: "delegated", resource: "graph", permissions: ["User.Read"] },
       "crm:accounts.read": { authority: "app", resource: "dynamics" },
     });
     const calendar = catalog.get("msgraph:calendar.read");
@@ -144,7 +149,7 @@ describe("parseCapabilityCatalog", () => {
   });
 
   it("ignores fields beside authority and resource", () => {
-    const scope = parsedCatalog({ "msgraph:x": { authority: "delegated", resource: "graph", note: "n" } }).get("msgraph:x");
+    const scope = parsedCatalog({ "msgraph:x": { authority: "delegated", resource: "graph", permissions: ["User.Read"], note: "n" } }).get("msgraph:x");
     expect(scope && authorityOf(scope)).toBe("delegated");
   });
 
@@ -170,6 +175,29 @@ describe("parseCapabilityCatalog", () => {
     expect(faultsOf({ "msgraph:a": { authority: "app", resource: "sharepoint" } })).toEqual([
       { kind: "resource-unknown", capability: "msgraph:a" },
     ]);
+  });
+
+  it("ADR-0106: a delegated entry names its permissions; an app entry names none", () => {
+    expect(faultsOf({ "msgraph:a": { authority: "delegated", resource: "graph" } })).toEqual([{ kind: "permissions-missing", capability: "msgraph:a" }]);
+    expect(faultsOf({ "msgraph:a": { authority: "delegated", resource: "graph", permissions: [] } })).toEqual([
+      { kind: "permissions-missing", capability: "msgraph:a" },
+    ]);
+    for (const permissions of ["Mail.Send", [".default"], ["Mail Send"], ["openid"], ["OFFLINE_ACCESS"], ["Mail.Send", 7], [""]]) {
+      expect(faultsOf({ "msgraph:a": { authority: "delegated", resource: "graph", permissions } })).toEqual([
+        { kind: "permissions-malformed", capability: "msgraph:a" },
+      ]);
+    }
+    expect(faultsOf({ "msgraph:a": { authority: "app", resource: "graph", permissions: ["Mail.Send"] } })).toEqual([
+      { kind: "permissions-not-delegated", capability: "msgraph:a" },
+    ]);
+  });
+
+  it("ADR-0106: a delegated entry's permissions are held sorted and without repeats, and grantOf reads them with the mode", () => {
+    const scope = parsedCatalog({
+      "msgraph:a": { authority: "delegated", resource: "graph", permissions: ["Sites.Read.All", "Mail.Send", "Sites.Read.All"] },
+    }).get("msgraph:a")!;
+    expect<unknown>(grantOf(scope)).toEqual({ mode: "delegated", permissions: ["Mail.Send", "Sites.Read.All"] });
+    expect(grantOf(parsedCatalog({ "msgraph:b": { authority: "app", resource: "graph" } }).get("msgraph:b")!)).toEqual({ mode: "app" });
   });
 
   it("refuses a key that is not <namespace>:<operation>", () => {
@@ -231,7 +259,7 @@ describe("parseCapabilityCatalog", () => {
 
   it("accepts a null-prototype source", () => {
     const raw: Record<string, unknown> = Object.create(null);
-    raw["msgraph:a"] = { authority: "delegated", resource: "graph" };
+    raw["msgraph:a"] = { authority: "delegated", resource: "graph", permissions: ["User.Read"] };
     const scope = parsedCatalog(raw).get("msgraph:a");
     expect(scope && authorityOf(scope)).toBe("delegated");
   });
@@ -336,8 +364,8 @@ describe("uncataloguedAssignmentsOf", () => {
 // a definition changes anything) is the property in capability-catalog.property.test.ts;
 // these pin the edges it does not reach.
 describe("a parsed catalog is immutable", () => {
-  const source = (): Record<string, { authority: string; resource: string }> => ({
-    "msgraph:a": { authority: "delegated", resource: "graph" },
+  const source = (): Record<string, { authority: string; resource: string; permissions?: string[] }> => ({
+    "msgraph:a": { authority: "delegated", resource: "graph", permissions: ["User.Read"] },
     "crm:b": { authority: "app", resource: "dynamics" },
   });
 
@@ -395,6 +423,208 @@ describe("loadCapabilityCatalog", () => {
     expect(line).toContain("'msgraph:files.read'");
     expect(line).toContain("'msgraph:files.write'");
     expect(line).not.toContain("owner");
+  });
+});
+
+// ── CAPABILITY_AUTHORITY (ADR-0108) ──────────────────────────────────────────
+
+describe("overrideAuthority: CAPABILITY_AUTHORITY over the catalog (ADR-0108)", () => {
+  const code = parsedCatalog(CAPABILITY_CATALOG);
+  const faultsOf = (source: Readonly<Record<string, unknown>>, catalog: CapabilityCatalog = code): readonly CatalogFault[] => {
+    const overridden = overrideAuthority(catalog, source);
+    if (overridden.ok) throw new Error("expected the overrides to be refused");
+    return overridden.error;
+  };
+  const scopeIn = (catalog: CapabilityCatalog, name: string) => {
+    const scope = catalog.get(name);
+    if (scope === undefined) throw new Error(`no '${name}'`);
+    return scope;
+  };
+
+  it("marks an app capability delegated with exactly the permissions it names, keeping the catalog's resource", () => {
+    const overridden = unwrap(overrideAuthority(code, {
+      "msgraph:sites.read": { authority: "delegated", permissions: ["Sites.Read.All"] },
+    }));
+    const sites = scopeIn(overridden, "msgraph:sites.read");
+    expect<unknown>(grantOf(sites)).toEqual({ mode: "delegated", permissions: ["Sites.Read.All"] });
+    expect(resourceOf(sites)).toBe("graph");
+  });
+
+  it("leaves every capability it does not name as the catalog defines it, in the catalog's order", () => {
+    const overridden = unwrap(overrideAuthority(code, {
+      "dynamics:read": { authority: "delegated", permissions: ["user_impersonation"] },
+    }));
+    expect([...overridden.keys()]).toEqual([...code.keys()]);
+    expect(overridden.get("msgraph:mail.send")).toEqual(code.get("msgraph:mail.send"));
+    expect(overridden.get("msgraph:sites.read")).toEqual(code.get("msgraph:sites.read"));
+  });
+
+  it("replaces a delegated capability's grant whole: overridden to app it keeps no permissions", () => {
+    const embedded = parsedCatalog({ "dynamics:read": { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] } });
+    const overridden = unwrap(overrideAuthority(embedded, { "dynamics:read": { authority: "app" } }));
+    expect(grantOf(scopeIn(overridden, "dynamics:read"))).toEqual({ mode: "app" });
+    expect(resourceOf(scopeIn(overridden, "dynamics:read"))).toBe("dynamics");
+  });
+
+  it("never inherits the catalog's permissions: a delegated override without its own is permissions-missing", () => {
+    const embedded = parsedCatalog({ "dynamics:read": { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] } });
+    expect(faultsOf({ "dynamics:read": { authority: "delegated" } }, embedded)).toEqual([
+      { kind: "permissions-missing", capability: "dynamics:read" },
+    ]);
+  });
+
+  it("reads the mode and permissions with the catalog's grammar", () => {
+    expect(faultsOf({
+      "msgraph:mail.send": { authority: "app", permissions: ["Mail.Send"] },
+      "msgraph:sites.read": { authority: "delegated", permissions: [".default"] },
+      "dynamics:read": { authority: "owner" },
+    })).toEqual([
+      { kind: "permissions-not-delegated", capability: "msgraph:mail.send" },
+      { kind: "permissions-malformed", capability: "msgraph:sites.read" },
+      { kind: "authority-unknown", capability: "dynamics:read" },
+    ]);
+    expect(faultsOf({ "msgraph:mail.send": "delegated" })).toEqual([{ kind: "authority-missing", capability: "msgraph:mail.send" }]);
+  });
+
+  it("never adds a capability: a well-formed name the catalog lacks is override-uncatalogued", () => {
+    expect(faultsOf({ "msgraph:files.read": { authority: "app" } })).toEqual([
+      { kind: "override-uncatalogued", capability: "msgraph:files.read" },
+    ]);
+  });
+
+  it("names a key outside the grammar scope-malformed, never also uncatalogued", () => {
+    expect(faultsOf({ "MSGraph:mail.send": { authority: "app" } })).toEqual([
+      { kind: "scope-malformed", capability: "MSGraph:mail.send" },
+    ]);
+  });
+
+  it("never changes a resource: any field but authority and permissions is override-field-forbidden, beside the entry's other faults", () => {
+    expect(faultsOf({
+      "msgraph:mail.send": { authority: "app", resource: "dynamics" },
+      "msgraph:sites.read": { authority: "delegated", permisions: ["Sites.Read.All"] },
+      "msgraph:files.read": { resource: "graph" },
+    })).toEqual([
+      { kind: "override-field-forbidden", capability: "msgraph:mail.send" },
+      { kind: "override-field-forbidden", capability: "msgraph:sites.read" },
+      { kind: "permissions-missing", capability: "msgraph:sites.read" },
+      { kind: "override-uncatalogued", capability: "msgraph:files.read" },
+      { kind: "override-field-forbidden", capability: "msgraph:files.read" },
+      { kind: "authority-missing", capability: "msgraph:files.read" },
+    ]);
+  });
+
+  it("an empty override changes nothing", () => {
+    expect(overrideAuthority(code, {})).toEqual(ok(code));
+  });
+
+  it("the overridden catalog is as read-only as a parsed one", () => {
+    const overridden = unwrap(overrideAuthority(code, { "msgraph:mail.send": { authority: "delegated", permissions: ["Mail.Send"] } }));
+    const writable = overridden as unknown as Map<string, unknown>;
+    expect(() => writable.set("msgraph:mail.send", undefined)).toThrow(TypeError);
+    expect(() => writable.delete("msgraph:mail.send")).toThrow(TypeError);
+    expect(Object.isFrozen(overridden.get("msgraph:mail.send"))).toBe(true);
+  });
+
+  it("loadCapabilityCatalog applies the overrides, and refuses them as capability-catalog-invalid", () => {
+    const loaded = loadCapabilityCatalog(CAPABILITY_CATALOG, { "msgraph:mail.send": { authority: "delegated", permissions: ["Mail.Send"] } });
+    expect(loaded.ok && authorityOf(scopeIn(loaded.value, "msgraph:mail.send"))).toBe("delegated");
+    expect(loadCapabilityCatalog(CAPABILITY_CATALOG, { "msgraph:files.read": { authority: "app" } })).toEqual(
+      err({ kind: "capability-catalog-invalid", faults: [{ kind: "override-uncatalogued", capability: "msgraph:files.read" }] }),
+    );
+  });
+
+  it("loadCapabilityCatalog refuses an invalid source on its own faults, before reading any override", () => {
+    expect(loadCapabilityCatalog({ "msgraph:files.read": { resource: "graph" } }, { "msgraph:mail.send": { authority: "app" } })).toEqual(
+      err({ kind: "capability-catalog-invalid", faults: [{ kind: "authority-missing", capability: "msgraph:files.read" }] }),
+    );
+  });
+
+  it("renders both override faults naming the key and the capability, never a value", () => {
+    const loaded = loadCapabilityCatalog(CAPABILITY_CATALOG, {
+      "msgraph:files.read": { authority: "app" },
+      "dynamics:read": { authority: "app", resource: "secret-resource-value" },
+    });
+    if (loaded.ok) throw new Error("expected the overrides to be refused");
+    const line = formatHostError(loaded.error);
+    expect(line).toContain("CAPABILITY_AUTHORITY names 'msgraph:files.read'");
+    expect(line).toContain("CAPABILITY_AUTHORITY sets a field other than authority and permissions for 'dynamics:read'");
+    expect(line).not.toContain("secret-resource-value");
+  });
+
+  it("delegatedOverridesOf names the capabilities the overrides mark delegated, in the order they name them", () => {
+    const source = {
+      "msgraph:sites.read": { authority: "delegated", permissions: ["Sites.Read.All"] },
+      "msgraph:mail.send": { authority: "app" },
+      "dynamics:read": { authority: "delegated", permissions: ["user_impersonation"] },
+    };
+    const overridden = unwrap(overrideAuthority(code, source));
+    expect<readonly string[]>(delegatedOverridesOf(source, overridden)).toEqual(["msgraph:sites.read", "dynamics:read"]);
+    expect<readonly string[]>(delegatedOverridesOf(undefined, overridden)).toEqual([]);
+  });
+
+  it("delegatedOverridesOf never names a capability the catalog delegates without an override", () => {
+    const embedded = parsedCatalog({ "dynamics:read": { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] } });
+    expect<readonly string[]>(delegatedOverridesOf({}, embedded)).toEqual([]);
+  });
+});
+
+describe("delegable permissions (ADR-0109)", () => {
+  it("names the standard and every permitted delegated permission of each built-in capability", () => {
+    expect(DELEGABLE_PERMISSIONS).toEqual({
+      "msgraph:mail.send": { standard: ["Mail.Send"], permitted: ["Mail.Send", "Mail.Send.Shared"] },
+      "msgraph:sites.read": { standard: ["Sites.Read.All"], permitted: ["Sites.Read.All", "Sites.Selected"] },
+      "dynamics:read": { standard: ["user_impersonation"], permitted: ["user_impersonation"] },
+    });
+    expect(delegableOf("msgraph:files.read")).toBeUndefined();
+    expect(delegableOf("toString")).toBeUndefined();
+  });
+
+  it("a built-in capability delegated within its bound parses, as an entry and as an override", () => {
+    const entry = parsedCatalog({ "msgraph:mail.send": { authority: "delegated", resource: "graph", permissions: ["Mail.Send.Shared", "Mail.Send"] } });
+    expect<unknown>(grantOf(entry.get("msgraph:mail.send")!)).toEqual({ mode: "delegated", permissions: ["Mail.Send", "Mail.Send.Shared"] });
+    const overridden = unwrap(overrideAuthority(parsedCatalog(CAPABILITY_CATALOG), { "msgraph:sites.read": { authority: "delegated", permissions: ["Sites.Selected"] } }));
+    expect<unknown>(grantOf(overridden.get("msgraph:sites.read")!)).toEqual({ mode: "delegated", permissions: ["Sites.Selected"] });
+  });
+
+  it("a permission the handle cannot use is refused permissions-beyond-capability, as an entry and as an override, beside the other faults", () => {
+    expect(parseCapabilityCatalog({
+      "msgraph:sites.read": { authority: "delegated", resource: "graph", permissions: ["Sites.Read.All", "Sites.ReadWrite.All"] },
+      "msgraph:mail.send": { authority: "delegated", resource: "graph", permissions: ["Mail.ReadWrite"] },
+      "msgraph:calendar.read": { authority: "delegated", resource: "graph", permissions: ["Calendars.Read"] },
+    })).toEqual({
+      ok: false,
+      error: [
+        { kind: "permissions-beyond-capability", capability: "msgraph:sites.read" },
+        { kind: "permissions-beyond-capability", capability: "msgraph:mail.send" },
+      ],
+    });
+    expect(overrideAuthority(parsedCatalog(CAPABILITY_CATALOG), {
+      "dynamics:read": { authority: "delegated", permissions: ["user_impersonation", "Accounts.Read"] },
+      "msgraph:files.read": { authority: "delegated", permissions: ["Files.Read"] },
+    })).toEqual({
+      ok: false,
+      error: [
+        { kind: "permissions-beyond-capability", capability: "dynamics:read" },
+        { kind: "override-uncatalogued", capability: "msgraph:files.read" },
+      ],
+    });
+  });
+
+  it("the bound is spelled as Entra spells each permission: another case is outside it", () => {
+    expect(parseCapabilityCatalog({ "msgraph:mail.send": { authority: "delegated", resource: "graph", permissions: ["mail.send"] } })).toEqual({
+      ok: false,
+      error: [{ kind: "permissions-beyond-capability", capability: "msgraph:mail.send" }],
+    });
+  });
+
+  it("the boot refusal names the permissions the capability may be delegated with", () => {
+    const loaded = loadCapabilityCatalog(CAPABILITY_CATALOG, { "msgraph:sites.read": { authority: "delegated", permissions: ["Sites.ReadWrite.All"] } });
+    expect(loaded.ok).toBe(false);
+    if (!loaded.ok) {
+      expect(formatHostError(loaded.error)).toContain(
+        "'msgraph:sites.read' is delegated with a permission its handle cannot use (it may be delegated with: Sites.Read.All, Sites.Selected)",
+      );
+    }
   });
 });
 
@@ -467,7 +697,7 @@ describe("brokeredNamespacesOf / inBrokeredNamespace", () => {
 describe("classifyCapability", () => {
   const catalog = parsedCatalog({
     "msgraph:mail.send": { authority: "app", resource: "graph" },
-    "crm:read": { authority: "delegated", resource: "dynamics" },
+    "crm:read": { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] },
   });
 
   it("classifies a catalog key brokered, carrying its scope", () => {
@@ -507,7 +737,7 @@ describe("classifyCapability", () => {
 describe("classifyCapabilities", () => {
   const catalog = parsedCatalog({
     "msgraph:mail.send": { authority: "app", resource: "graph" },
-    "msgraph:calendar.read": { authority: "delegated", resource: "graph" },
+    "msgraph:calendar.read": { authority: "delegated", resource: "graph", permissions: ["User.Read"] },
   });
   const a = nodeId("a");
   const b = nodeId("b");
@@ -569,7 +799,7 @@ describe("classifyCapabilities", () => {
 
 describe("admittedCapabilityOf", () => {
   it("carries the scope's name and resource, never its mode", () => {
-    const catalog = parsedCatalog({ "crm:read": { authority: "delegated", resource: "dynamics" } });
+    const catalog = parsedCatalog({ "crm:read": { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] } });
     const admitted = admittedCapabilityOf(catalog.get("crm:read")!);
     expect(Object.entries(admitted)).toEqual([
       ["name", "crm:read"],

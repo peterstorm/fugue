@@ -89,7 +89,7 @@ import {
   ACCEPTANCE_INITIATOR,
   AGENT_CLIENT,
   AGENT_ENTRA_ID,
-  GRAPH_DEFAULT_SCOPE,
+  SITES_READ_DELEGATED_SCOPE,
   TENANT_ID,
   USER_OID,
   identityDeploymentOf,
@@ -444,7 +444,8 @@ describe("CT-3 delegated runs", () => {
       expect(t1.has(exchange?.form.client_assertion ?? "")).toBe(true);
       expect(exchange?.form.client_secret).toBeUndefined();
       expect(stringClaim(decodeJwt(exchange?.form.assertion ?? ""), "oid")).toBe(USER_OID);
-      expect(exchange?.form.scope?.split(" ")).toEqual(expect.arrayContaining([GRAPH_DEFAULT_SCOPE, "offline_access"]));
+      // Exactly the capability's permissions and offline_access: never `.default` (ADR-0106).
+      expect(exchange?.form.scope?.split(" ")).toEqual([SITES_READ_DELEGATED_SCOPE, "offline_access"]);
       // The gated node read the site before suspending, on the initiator's behalf.
       expect(world.nodeRuns.get("draft")).toBe(1);
       expectActsForInitiatorOnly(world);

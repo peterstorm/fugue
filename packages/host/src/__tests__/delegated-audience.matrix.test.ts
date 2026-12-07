@@ -90,7 +90,7 @@ const FILES_READ = "msgraph:files.read";
 
 /** The code catalog, and a catalog whose one capability is delegated. */
 const CODE_CATALOG: CapabilityCatalog = catalogOf(CAPABILITY_CATALOG);
-const DELEGATING_CATALOG: CapabilityCatalog = catalogOf({ [FILES_READ]: { authority: "delegated", resource: "graph" } });
+const DELEGATING_CATALOG: CapabilityCatalog = catalogOf({ [FILES_READ]: { authority: "delegated", resource: "graph", permissions: ["User.Read"] } });
 
 type Model = "agent-id" | "app-registration";
 
@@ -639,7 +639,7 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
 
     /** A delegated run of `owner`'s agent, its custody window open until DEADLINE. */
     const delegatedAuthorityOf = (owner: string): RunAuthority => {
-      const sitesCatalog = catalogOf({ [PARKED.capability]: { authority: "delegated", resource: "graph" } });
+      const sitesCatalog = catalogOf({ [PARKED.capability]: { authority: "delegated", resource: "graph", permissions: ["Sites.Read.All"] } });
       const custodyMax = required(parseCustodySeconds(600, 3600), "custody max");
       return {
         kind: "user-delegated",

@@ -7,8 +7,8 @@
  * app authority (FR-010): resolve the agent's identity and gate its delegated
  * capabilities (zero egress on either refusal), then the federated grant
  * (federated-grant.ts): the realm assertion for the first capability the gate
- * passes, then on-behalf-of with offline_access at that capability's
- * audience. Then ONE clock read `t`, after the exchange,
+ * passes, then on-behalf-of with offline_access for that capability's
+ * permissions at its audience (ADR-0106). Then ONE clock read `t`, after the exchange,
  * so a slow exchange never shortens the run's window (IN-3):
  *
  *   - establishDelegation: the run deadline is set here, once, by the INV-8
@@ -59,6 +59,7 @@ import { boundAuthorityOf } from "../domain/bound-authority.js";
 import type { HostError } from "../domain/host-error.js";
 import type {
   AdmittedCapability,
+  DelegatedPermissions,
   DelegatingAccess,
   RedactedSecret,
   UserDelegatedAuthority,
@@ -120,10 +121,13 @@ const custodyDefectOf = (logger: LogPort, runId: RunId, defect: CustodyDefect): 
 
 type GrantMissing = Extract<EstablishmentFault, { readonly kind: "grant-missing" }>;
 
+/** The capability the exchange is made for, and the permissions it was admitted with. */
+type ExchangeCapability = { readonly gated: GatedCapability; readonly permissions: DelegatedPermissions };
+
 /**
  * The capability the exchange is for: the first delegated one (in admission
- * order) the gate passes, whose audience the on-behalf-of credential is
- * requested at. When the gate refuses every one (an unassigned scope, a
+ * order) the gate passes, whose permissions the on-behalf-of credential is
+ * requested for at its audience. When the gate refuses every one (an unassigned scope, a
  * Dynamics resource with no org host), the agent can be granted none of them:
  * grant-missing naming each, before any egress.
  */
@@ -131,12 +135,12 @@ const exchangeCapabilityOf = (
   deps: ExchangeDeps,
   agent: AgentClientId,
   access: DelegatingAccess,
-): Result<GatedCapability, GrantMissing | "delegates-nothing"> => {
+): Result<ExchangeCapability, GrantMissing | "delegates-nothing"> => {
   const assigned = deps.assignedScopes(agent);
   const refused: FederationGrant[] = [];
-  for (const { capability } of access.delegated.values()) {
+  for (const { capability, permissions } of access.delegated.values()) {
     const decision = gateAdmitted(capability, assigned, deps.dynamicsOrgHost);
-    if (decision.kind === "gated") return ok(decision.gated);
+    if (decision.kind === "gated") return ok({ gated: decision.gated, permissions });
     refused.push(capabilityGrantOf(capability));
   }
   const [first, ...rest] = refused;
@@ -157,10 +161,11 @@ const exchangeOnBehalfOf = async (
 ): Promise<Result<RedactedSecret, EstablishmentFault>> => {
   const identity = deps.identityOf(agent);
   if (!identity.ok) return identity;
-  const gated = exchangeCapabilityOf(deps, agent, access);
-  if (!gated.ok) return err(gated.error === "delegates-nothing" ? custodyDefectOf(logger, runId, gated.error) : gated.error);
-  const established = await federatedGrant(deps.mint, agent, gated.value, NEVER_ABORTED, (assertion, audience, signal) =>
-    deps.entra.establishDelegation(identity.value, assertion, grant, audience, signal),
+  const exchange = exchangeCapabilityOf(deps, agent, access);
+  if (!exchange.ok) return err(exchange.error === "delegates-nothing" ? custodyDefectOf(logger, runId, exchange.error) : exchange.error);
+  const { gated, permissions } = exchange.value;
+  const established = await federatedGrant(deps.mint, agent, gated, NEVER_ABORTED, (assertion, audience, signal) =>
+    deps.entra.establishDelegation(identity.value, assertion, grant, { audience, permissions }, signal),
   );
   return established.ok ? ok(established.value.refresh) : established;
 };

@@ -135,7 +135,7 @@ const PARTY: DelegationParty = {
   agentEntra: entraClientOf("11111111-1111-4111-8111-111111111111"),
   entraTenant: entraTenantOf(ENTRA_TENANT),
   initiator: initiatorOf("realm-user-1", "00000000-0000-4000-8000-000000000001", ENTRA_TENANT),
-  catalog: required(parseCapabilityCatalog({ [SITES_READ.capability]: { authority: "delegated", resource: "graph" } }), "catalog"),
+  catalog: required(parseCapabilityCatalog({ [SITES_READ.capability]: { authority: "delegated", resource: "graph", permissions: ["Sites.Read.All"] } }), "catalog"),
   requirements: [SITES_READ],
   dag: { id: dagIdOf("dag-1"), team: markTeam("team-a") },
   admittedAtMs: 1_600_000_000_000,

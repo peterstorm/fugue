@@ -1017,9 +1017,7 @@
       },
       {
         "names": [
-          "Mail.Send",
           "Files.Read.All",
-          "Sites.FullControl.All",
           "AuditLog.Read.All",
           "signIns",
           "federatedCredentialId",
@@ -1035,7 +1033,6 @@
           "parentAppId",
           "agenticAppInstance",
           "oauth2PermissionGrant",
-          "delegatedPermissionIds",
           "publishedPermissionScopes",
           "xms_par_app_azp"
         ],
@@ -1169,7 +1166,6 @@
           "JOSEError",
           "jose.JWTPayload",
           "alg",
-          "ZodError",
           "immer",
           "simple-git",
           "bunx",

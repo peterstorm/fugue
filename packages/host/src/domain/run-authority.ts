@@ -30,9 +30,11 @@
  *
  * Two rules are read here and never re-derived:
  *
- *   - INV-2: every mode comes from authorityOf on a scope the catalog minted
- *     (accessOf at admission, checkAdmittedAuthority at a resume slice); the
- *     mint path reads the admitted access only, through routeRequirement.
+ *   - INV-2: every mode comes from the catalog owner on a scope it minted
+ *     (grantOf, whose mode is authorityOf's: accessOf at admission,
+ *     checkAdmittedAuthority at a resume slice), a delegated capability's
+ *     permissions from the same read (ADR-0106); the mint path reads the
+ *     admitted access only, through routeRequirement.
  *   - INV-5: every delegated audience comes from delegatedAudienceFor, through
  *     the one expectation builder pass 1 and planReauthorization share.
  *
@@ -55,12 +57,14 @@ import { delegatedAudienceFor, delegationOf } from "./authority-legs.js";
 import { boundAuthorityOf } from "./bound-authority.js";
 import {
   admittedCapabilityOf,
-  authorityOf,
   classifyCapabilities,
   classifyCapability,
+  grantOf,
   inBrokeredNamespace,
   parseCapabilityName,
+  parseDelegatedPermissions,
   resourceOf,
+  type AuthorityGrant,
   type CapabilityClass,
 } from "./capability-catalog.js";
 import type { AgentUnmapped } from "./delegated-custody-contract.js";
@@ -91,6 +95,7 @@ import type {
   CapabilityScope,
   CheckAdmittedAuthorityFn,
   DelegatedHeader,
+  DelegatedPermissions,
   DelegatedPresentation,
   DelegatedTokenExpectation,
   DelegatingAccess,
@@ -206,29 +211,40 @@ const delegatingAccessOf = (app: AppEntries, delegated: NonEmptyDelegatedEntries
 const runAccessOf = (app: AppEntries, delegated: DelegatedEntries, passThrough: ReadonlySet<string>): RunAccess =>
   delegated.size === 0 ? appAccessOf(app, passThrough) : delegatingAccessOf(app, delegated as NonEmptyDelegatedEntries, passThrough);
 
+/** A requirement the owner answered delegated for, with the permissions the same answer named (ADR-0106). */
+type DelegatedRequirement = { readonly requirement: CapabilityRequirement; readonly permissions: DelegatedPermissions };
+
 /**
  * The requirements under each mode the owner answers for their scope (INV-2),
- * each in inventory order: one pass, authorityOf read once per requirement.
- * Keyed by every AuthorityMode, so a new mode fails to compile here.
+ * each in inventory order: one pass, grantOf read once per requirement, so a
+ * delegated requirement's permissions come from the read that made it
+ * delegated. The match is exhaustive, so a new mode fails to compile here.
  */
 const requirementsByMode = (
   requirements: readonly CapabilityRequirement[],
-): { readonly [M in AuthorityMode]: readonly CapabilityRequirement[] } => {
-  const byMode: { readonly [M in AuthorityMode]: CapabilityRequirement[] } = { app: [], delegated: [] };
-  for (const requirement of requirements) byMode[authorityOf(requirement.scope)].push(requirement);
-  return byMode;
+): { readonly app: readonly CapabilityRequirement[]; readonly delegated: readonly DelegatedRequirement[] } => {
+  const app: CapabilityRequirement[] = [];
+  const delegated: DelegatedRequirement[] = [];
+  for (const requirement of requirements) {
+    match<AuthorityGrant, void>(grantOf(requirement.scope))
+      .with({ mode: "app" }, () => app.push(requirement))
+      .with({ mode: "delegated" }, ({ permissions }) => delegated.push({ requirement, permissions }))
+      .exhaustive();
+  }
+  return { app, delegated };
 };
 
-/** The entries of requirements the owner answered `mode` for (requirementsByMode's `mode` list), keyed by name. */
-const entriesUnder = <M extends AuthorityMode>(
-  requirements: readonly CapabilityRequirement[],
-  mode: M,
-): ReadonlyMap<string, AccessEntry<M>> =>
-  new Map(requirements.map(({ scope }) => [scope.name, { mode, capability: admittedCapabilityOf(scope) }] as const));
+/** The app entries of requirements the owner answered app for, keyed by name. */
+const appEntriesOf = (requirements: readonly CapabilityRequirement[]): AppEntries =>
+  new Map(requirements.map(({ scope }) => [scope.name, { mode: "app", capability: admittedCapabilityOf(scope) }] as const));
 
 /** The delegated entries of at least one delegated requirement: a map built from a NonEmptyArray is non-empty, the argument's type its proof. */
-const delegatedEntriesOf = (delegated: NonEmptyArray<CapabilityRequirement>): NonEmptyDelegatedEntries =>
-  entriesUnder(delegated, "delegated") as NonEmptyDelegatedEntries;
+const delegatedEntriesOf = (delegated: NonEmptyArray<DelegatedRequirement>): NonEmptyDelegatedEntries => {
+  const entries: ReadonlyMap<string, AccessEntry<"delegated">> = new Map(
+    delegated.map(({ requirement: { scope }, permissions }) => [scope.name, { mode: "delegated", capability: admittedCapabilityOf(scope), permissions }]),
+  );
+  return entries as NonEmptyDelegatedEntries;
+};
 
 /**
  * Pass 1's per-run mode resolution, with the delegated requirements it found:
@@ -239,14 +255,18 @@ type ResolvedAccess =
   | { readonly kind: "app"; readonly access: AppAccess }
   | { readonly kind: "delegating"; readonly access: DelegatingAccess; readonly delegated: NonEmptyArray<CapabilityRequirement> };
 
-/** Pass 1's per-run mode resolution: each brokered name once, under authorityOf's mode (INV-2), beside the names passed through. */
+/** Pass 1's per-run mode resolution: each brokered name once, under the owner's mode (INV-2), beside the names passed through. */
 const resolveAccess = (requirements: readonly CapabilityRequirement[], passThrough: ReadonlySet<string>): ResolvedAccess => {
   const byMode = requirementsByMode(requirements);
-  const app = entriesUnder(byMode.app, "app");
+  const app = appEntriesOf(byMode.app);
   const [first, ...rest] = byMode.delegated;
   if (first === undefined) return { kind: "app", access: appAccessOf(app, passThrough) };
-  const delegated: NonEmptyArray<CapabilityRequirement> = [first, ...rest];
-  return { kind: "delegating", access: delegatingAccessOf(app, delegatedEntriesOf(delegated), passThrough), delegated };
+  const delegated: NonEmptyArray<DelegatedRequirement> = [first, ...rest];
+  return {
+    kind: "delegating",
+    access: delegatingAccessOf(app, delegatedEntriesOf(delegated), passThrough),
+    delegated: [first.requirement, ...rest.map(({ requirement }) => requirement)],
+  };
 };
 
 /** Pass 1's per-run mode resolution, passing nothing through. */
@@ -566,7 +586,11 @@ function route(access: AppAccess, brokered: BrokeredNamespaces, name: string): E
 function route(access: RunAccess, brokered: BrokeredNamespaces, name: string): RequirementRoute;
 function route(access: RunAccess, brokered: BrokeredNamespaces, name: string): RequirementRoute {
   const entry = admittedEntryOf(access, name);
-  if (entry !== undefined) return { kind: entry.mode, capability: entry.capability };
+  if (entry !== undefined) {
+    return entry.mode === "app"
+      ? { kind: "app", capability: entry.capability }
+      : { kind: "delegated", capability: entry.capability, permissions: entry.permissions };
+  }
   return inBrokeredNamespace(brokered, name) ? { kind: "refused-not-admitted", capability: name } : { kind: "pass-through" };
 }
 
@@ -581,12 +605,23 @@ const NOT_BROKERED: CapabilityClass = { kind: "not-brokered" };
 const classifiedNow = (now: BrokeringNow, name: string): CapabilityClass =>
   now.kind === "unbrokered" ? NOT_BROKERED : classifyCapability(now.catalog, name);
 
-/** An admitted entry against the boot catalog's scope: its mode through authorityOf, its resource through resourceOf. */
+/** Two canonical permission lists (parseDelegatedPermissions: sorted, no repeat) name the same permissions iff equal element by element. */
+const samePermissions = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((permission, i) => permission === b[i]);
+
+/** An admitted entry's mode and permissions against the boot catalog's grant: mode-changed, else permissions-changed for a delegated one. */
+const grantDriftOf = (name: string, entry: AccessEntry<AuthorityMode>, grant: AuthorityGrant): readonly AuthorityChange[] => {
+  if (entry.mode !== grant.mode) return [{ capability: name, change: "mode-changed" }];
+  if (entry.mode === "app" || grant.mode === "app" || samePermissions(entry.permissions, grant.permissions)) return [];
+  return [{ capability: name, change: "permissions-changed", from: entry.permissions, to: grant.permissions }];
+};
+
+/** An admitted entry against the boot catalog's scope: its mode and permissions through grantOf, its resource through resourceOf. */
 const driftOf = (name: string, entry: AccessEntry<AuthorityMode>, scope: CapabilityScope): readonly AuthorityChange[] => {
   const from = entry.capability.resource;
   const to = resourceOf(scope);
   return [
-    ...(authorityOf(scope) === entry.mode ? [] : [{ capability: name, change: "mode-changed" } as const]),
+    ...grantDriftOf(name, entry, grantOf(scope)),
     ...(to === from ? [] : [{ capability: name, change: "resource-changed", from, to } as const]),
   ];
 };
@@ -636,11 +671,15 @@ export const planReauthorization: PlanReauthorizationFn = (bound, identity, head
 
 const capabilityWireSchema = z.strictObject({ name: z.string(), resource: z.enum(["graph", "dynamics"]) });
 
-const entryWireSchema = <M extends AuthorityMode>(mode: M) =>
-  z.tuple([z.string(), z.strictObject({ mode: z.literal(mode), capability: capabilityWireSchema })]);
+const appEntryWireSchema = z.strictObject({ mode: z.literal("app"), capability: capabilityWireSchema });
+const delegatedEntryWireSchema = z.strictObject({
+  mode: z.literal("delegated"),
+  capability: capabilityWireSchema,
+  permissions: z.array(z.string()),
+});
 
-const appEntriesSchema = z.array(entryWireSchema("app"));
-const delegatedEntriesSchema = z.array(entryWireSchema("delegated"));
+const appEntriesSchema = z.array(z.tuple([z.string(), appEntryWireSchema]));
+const delegatedEntriesSchema = z.array(z.tuple([z.string(), delegatedEntryWireSchema]));
 const passThroughSchema = z.array(z.string());
 
 const accessWireSchema = z.discriminatedUnion("kind", [
@@ -651,19 +690,29 @@ const accessWireSchema = z.discriminatedUnion("kind", [
 
 /** A run's access as the run store holds it: entries as [name, entry] pairs, names as arrays. */
 export type RunAccessWire = z.input<typeof accessWireSchema>;
-type EntryWire<M extends AuthorityMode> = z.output<ReturnType<typeof entryWireSchema<M>>>;
+type CapabilityWire = z.output<typeof capabilityWireSchema>;
+type AppEntryWire = z.output<typeof appEntryWireSchema>;
+type DelegatedEntryWire = z.output<typeof delegatedEntryWireSchema>;
 
-const entriesWireOf = <M extends AuthorityMode>(entries: ReadonlyMap<string, AccessEntry<M>>): EntryWire<M>[] =>
-  [...entries].map(([name, { mode, capability }]) => [name, { mode, capability: { name: capability.name, resource: capability.resource } }]);
+const capabilityWireOf = ({ name, resource }: AdmittedCapability): CapabilityWire => ({ name, resource });
+
+const appEntriesWireOf = (entries: AppEntries): [string, AppEntryWire][] =>
+  [...entries].map(([name, { capability }]) => [name, { mode: "app", capability: capabilityWireOf(capability) }]);
+
+const delegatedEntriesWireOf = (entries: DelegatedEntries): [string, DelegatedEntryWire][] =>
+  [...entries].map(([name, { capability, permissions }]) => [
+    name,
+    { mode: "delegated", capability: capabilityWireOf(capability), permissions: [...permissions] },
+  ]);
 
 /** The run store's form of an access; parseRunAccess reads it back. */
 export const serializeRunAccess = (access: AdmittedAccess): RunAccessWire => {
   const passThrough = [...access.passThrough];
   if (access.kind === "unbrokered") return { kind: "unbrokered", passThrough };
-  const app = entriesWireOf(access.app);
+  const app = appEntriesWireOf(access.app);
   return access.kind === "app"
     ? { kind: "app", app, passThrough }
-    : { kind: "delegating", app, delegated: entriesWireOf(access.delegated), passThrough };
+    : { kind: "delegating", app, delegated: delegatedEntriesWireOf(access.delegated), passThrough };
 };
 
 /**
@@ -672,7 +721,7 @@ export const serializeRunAccess = (access: AdmittedAccess): RunAccessWire => {
  * catalog key passes) and a resource it read, so the brand means the same on
  * both paths. Undefined for a name outside the grammar.
  */
-const admittedFromWire = ({ name, resource }: z.output<typeof capabilityWireSchema>): AdmittedCapability | undefined => {
+const admittedFromWire = ({ name, resource }: CapabilityWire): AdmittedCapability | undefined => {
   const parsed = parseCapabilityName(name);
   if (!parsed.ok) return undefined;
   // AdmittedCapability's name is a plain string; widen the CapabilityName brand so the one brand cast is AdmittedCapability's.
@@ -686,21 +735,51 @@ const admittedFromWire = ({ name, resource }: z.output<typeof capabilityWireSche
  *   - access-shape: not an access record (an unknown kind, mode or resource, a
  *     missing or extra field, an empty delegated map);
  *   - access-capability-name: a capability name outside the catalog grammar;
+ *   - access-permissions: a delegated entry's permissions no admission could
+ *     have written: empty, outside the permission grammar, or not in the
+ *     canonical order without repeats parseDelegatedPermissions gives (ADR-0106);
  *   - access-name-repeated: a name twice, in one map, across the maps or with
  *     the names passed through (AD-12);
  *   - access-key-mismatch: an entry keyed by another capability's name (IN-4).
  */
-export type AccessCorruptReason = "access-shape" | "access-capability-name" | "access-name-repeated" | "access-key-mismatch";
+export type AccessCorruptReason =
+  | "access-shape"
+  | "access-capability-name"
+  | "access-permissions"
+  | "access-name-repeated"
+  | "access-key-mismatch";
 
-/** One map's wire entries, or the check that refused them: a capability admittedFromWire refuses, or a name twice. */
-const entriesFromWire = <M extends AuthorityMode>(
-  entries: readonly EntryWire<M>[],
-): Result<ReadonlyMap<string, AccessEntry<M>>, "access-capability-name" | "access-name-repeated"> => {
-  const parsed = entries.flatMap(([name, { mode, capability }]) => {
-    const admitted = admittedFromWire(capability);
-    return admitted === undefined ? [] : [[name, { mode, capability: admitted }] as const];
-  });
-  if (parsed.length !== entries.length) return err("access-capability-name");
+type EntryCorruptReason = Extract<AccessCorruptReason, "access-capability-name" | "access-permissions">;
+
+/** A stored permission list, only as admission wrote it: parseDelegatedPermissions's canonical answer is the list itself. */
+const permissionsFromWire = (wire: readonly string[]): DelegatedPermissions | undefined => {
+  const parsed = parseDelegatedPermissions(wire);
+  return parsed.ok && samePermissions(parsed.value, wire) ? parsed.value : undefined;
+};
+
+const appEntryFromWire = ({ capability }: AppEntryWire): Result<AccessEntry<"app">, EntryCorruptReason> => {
+  const admitted = admittedFromWire(capability);
+  return admitted === undefined ? err("access-capability-name") : ok({ mode: "app", capability: admitted });
+};
+
+const delegatedEntryFromWire = ({ capability, permissions }: DelegatedEntryWire): Result<AccessEntry<"delegated">, EntryCorruptReason> => {
+  const admitted = admittedFromWire(capability);
+  if (admitted === undefined) return err("access-capability-name");
+  const parsed = permissionsFromWire(permissions);
+  return parsed === undefined ? err("access-permissions") : ok({ mode: "delegated", capability: admitted, permissions: parsed });
+};
+
+/** One map's wire entries, or the check that refused them: an entry its parser refuses (the first, in order), or a name twice. */
+const entriesFromWire = <W, E>(
+  entries: readonly (readonly [string, W])[],
+  entryOf: (wire: W) => Result<E, EntryCorruptReason>,
+): Result<ReadonlyMap<string, E>, EntryCorruptReason | "access-name-repeated"> => {
+  const parsed: (readonly [string, E])[] = [];
+  for (const [name, wire] of entries) {
+    const entry = entryOf(wire);
+    if (!entry.ok) return entry;
+    parsed.push([name, entry.value]);
+  }
   const map = new Map(parsed);
   return map.size === entries.length ? ok(map) : err("access-name-repeated");
 };
@@ -716,9 +795,9 @@ const accessFromWire = (raw: unknown): Result<AdmittedAccess, AccessCorruptReaso
   const passThrough = new Set(wire.passThrough);
   if (passThrough.size !== wire.passThrough.length) return err("access-name-repeated");
   if (wire.kind === "unbrokered") return ok(unbrokeredAccessWith(passThrough));
-  const app = entriesFromWire(wire.app);
+  const app = entriesFromWire(wire.app, appEntryFromWire);
   if (!app.ok) return app;
-  const delegated = wire.kind === "delegating" ? entriesFromWire(wire.delegated) : ok(NO_DELEGATED);
+  const delegated = wire.kind === "delegating" ? entriesFromWire(wire.delegated, delegatedEntryFromWire) : ok(NO_DELEGATED);
   if (!delegated.ok) return delegated;
   if (!namesDisjoint(app.value, delegated.value, passThrough)) return err("access-name-repeated");
   if (!keyedByOwnName(app.value, delegated.value)) return err("access-key-mismatch");
@@ -728,7 +807,8 @@ const accessFromWire = (raw: unknown): Result<AdmittedAccess, AccessCorruptReaso
 /**
  * The run-store boundary (CT-1's ParseRunAccessFn): a duplicate name (in or
  * across maps), an empty delegated map, a key unequal to its capability, a
- * name outside the catalog grammar, an unknown mode or resource → Err. The
+ * name outside the catalog grammar, an unknown mode or resource, a delegated
+ * entry's permissions no admission could have written → Err. The
  * contract's answer is the one closed `access-corrupt`; parseRunAuthority
  * reads the same record and names the check (AccessCorruptReason).
  */

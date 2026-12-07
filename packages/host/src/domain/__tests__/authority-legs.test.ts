@@ -10,10 +10,11 @@
 import { describe, it, expect } from "bun:test";
 import type { Result } from "@fuguejs/framework";
 import { parseDelegatedScope } from "../delegated-scope.js";
-import { CAPABILITY_CATALOG, loadCapabilityCatalog } from "../capability-catalog.js";
+import { CAPABILITY_CATALOG, loadCapabilityCatalog, parseCapabilityName, type CapabilityName } from "../capability-catalog.js";
 import {
   brokeringOf,
   delegatedAudienceFor,
+  delegatedOverridesFault,
   delegationOf,
   mintLegsOf,
   planAuthorityLegs,
@@ -610,5 +611,53 @@ describe("unbrokeredIdentityWarning — an unbrokered host names the identity ke
     for (const value of [TENANT, MAIL_BLUEPRINT, MAIL_ENTRA, KEY_MATERIAL, CLIENT_APP, "access_agent", "sekret-value"]) {
       expect(warning).not.toContain(value);
     }
+  });
+
+  it("names CAPABILITY_AUTHORITY last when it is set: only a brokered host applies it (ADR-0108)", () => {
+    const authority = JSON.stringify({ "msgraph:mail.send": { authority: "delegated", permissions: ["Mail.Send"] } });
+    expect(unbrokeredIdentityWarning(configOf({ CAPABILITY_AUTHORITY: authority }))).toBe(
+      "REALM_JWT_ISSUER is unset, so this host brokers no capability authority: ignoring CAPABILITY_AUTHORITY " +
+        "(set REALM_JWT_ISSUER to use it)",
+    );
+    const warning = unbrokeredIdentityWarning(configOf({ ENTRA_TENANT_ID: TENANT, CAPABILITY_AUTHORITY: authority }));
+    expect(warning).toContain("ignoring ENTRA_TENANT_ID, CAPABILITY_AUTHORITY (set REALM_JWT_ISSUER to use them)");
+    expect(warning).not.toContain("Mail.Send");
+  });
+});
+
+// ── delegatedOverridesFault (ADR-0108) ───────────────────────────────────────
+
+describe("delegatedOverridesFault — CAPABILITY_AUTHORITY marking delegated on a host that does not delegate refuses the boot (ADR-0108)", () => {
+  const names = (...raw: readonly string[]): readonly CapabilityName[] => raw.map((name) => unwrap(parseCapabilityName(name)));
+  const DELEGATED = names("msgraph:sites.read", "msgraph:mail.send");
+
+  it("a delegating host accepts any capability marked delegated", () => {
+    const legs = legsOf({ ...AGENT_ID_ENV, ...DELEGATION_ENV });
+    expect(delegatedOverridesFault(ISSUER, legs.entra, DELEGATED)).toBeUndefined();
+  });
+
+  it("no capability marked delegated → no fault, on any host", () => {
+    expect(delegatedOverridesFault(ISSUER, legsOf(APP_REGISTRATION_ENV).entra, [])).toBeUndefined();
+    expect(delegatedOverridesFault(ISSUER, legsOf({}).entra, [])).toBeUndefined();
+  });
+
+  it("a dark delegation leg → names every capability marked delegated and every delegation key unset", () => {
+    expect(delegatedOverridesFault(ISSUER, legsOf({ ...APP_REGISTRATION_ENV, DELEGATED_SCOPE: "access_agent" }).entra, DELEGATED)).toEqual({
+      kind: "delegation-required-by-override",
+      capabilities: ["msgraph:sites.read", "msgraph:mail.send"],
+      missing: ["DELEGATED_CUSTODY_KEYS", "DELEGATED_CLIENT_APPS"],
+    });
+  });
+
+  it("a dark Entra leg → names the Entra keys that would wire it", () => {
+    expect(delegatedOverridesFault(ISSUER, legsOf({}).entra, names("dynamics:read"))).toEqual({
+      kind: "delegation-required-by-override",
+      capabilities: ["dynamics:read"],
+      missing: ["ENTRA_TENANT_ID", "ENTRA_AGENT_IDENTITIES"],
+    });
+  });
+
+  it("an unbrokered host brokers nothing, so its overrides are ignored (warned), never refused", () => {
+    expect(delegatedOverridesFault(undefined, legsOf({}, undefined).entra, DELEGATED)).toBeUndefined();
   });
 });

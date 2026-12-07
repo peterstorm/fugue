@@ -103,7 +103,7 @@ const REFUSED: DelegatedGrantFault = { kind: "reauthorization-required", reason:
 
 const CATALOG = required(
   parseCapabilityCatalog({
-    "msgraph:sites.read": { authority: "delegated", resource: "graph" },
+    "msgraph:sites.read": { authority: "delegated", resource: "graph", permissions: ["Sites.Read.All"] },
     "msgraph:mail.send": { authority: "app", resource: "graph" },
   }),
   "catalog",

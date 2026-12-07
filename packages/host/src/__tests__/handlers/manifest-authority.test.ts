@@ -11,8 +11,9 @@
  *     unknown capability publishes the `capability-unknown` requirements it
  *     would be refused for, and a DAG absent from AGENT_CLIENT_MAP the
  *     `agent-client-unmapped` refusal, app-only or delegating; neither a mode;
- *   - otherwise each brokered requirement with the owner's mode
- *     (`authorityOf`, INV-2);
+ *   - otherwise each brokered requirement with the owner's grant (`grantOf`,
+ *     INV-2): its mode and, when delegated, the exact permissions its
+ *     credential is requested for (ADR-0106), which the agent must be consented for;
  *   - whether `X-Fugue-Delegated-Authorization` is required (some mode is
  *     delegated) or refused (none is, or the host brokers nothing);
  *   - when required: the Entra tenant, the audience (`delegatedAudienceFor`,
@@ -51,6 +52,7 @@ import {
   FILES_DIRECTORY as DIRECTORY,
   FILES_ISSUER,
   FILES_READ,
+  FILES_READ_PERMISSIONS,
   FILES_SHA,
   FILES_TENANT as TENANT,
   filesDag,
@@ -106,7 +108,7 @@ describe("manifestAuthorityOf — the authority block per identity model", () =>
     expect(manifestAuthorityOf(publication, DAG_ID, requirements(FILES_READ, MAIL_SEND, "http"))).toEqual({
       kind: "brokered",
       capabilities: [
-        { nodeId: "n0", capability: FILES_READ, mode: "delegated" },
+        { nodeId: "n0", capability: FILES_READ, mode: "delegated", permissions: FILES_READ_PERMISSIONS },
         { nodeId: "n1", capability: MAIL_SEND, mode: "app" },
       ],
       delegatedHeader: requiredHeader({ kind: "audience", audience: BLUEPRINT }),
@@ -117,7 +119,7 @@ describe("manifestAuthorityOf — the authority block per identity model", () =>
     const publication = publicationOf({ ...DIRECTORY["app-registration"], ...DELEGATION });
     expect(manifestAuthorityOf(publication, DAG_ID, requirements(FILES_READ))).toEqual({
       kind: "brokered",
-      capabilities: [{ nodeId: "n0", capability: FILES_READ, mode: "delegated" }],
+      capabilities: [{ nodeId: "n0", capability: FILES_READ, mode: "delegated", permissions: FILES_READ_PERMISSIONS }],
       delegatedHeader: requiredHeader({ kind: "audience", audience: AGENT_OWN_APP }),
     });
   });
@@ -137,7 +139,7 @@ describe("manifestAuthorityOf — the authority block per identity model", () =>
       const block = manifestAuthorityOf(publication, DAG_ID, requirements(FILES_READ));
       expect(block).toEqual({
         kind: "brokered",
-        capabilities: [{ nodeId: "n0", capability: FILES_READ, mode: "delegated" }],
+        capabilities: [{ nodeId: "n0", capability: FILES_READ, mode: "delegated", permissions: FILES_READ_PERMISSIONS }],
         delegatedHeader: requiredHeader({ kind: "agent-unmapped" }),
       });
       expect(JSON.stringify(block)).not.toContain(BLUEPRINT);
@@ -176,7 +178,7 @@ describe("manifestAuthorityOf — the authority block per identity model", () =>
       const block = manifestAuthorityOf(publicationOf(DIRECTORY[model]), DAG_ID, requirements(FILES_READ));
       expect(block).toEqual({
         kind: "brokered",
-        capabilities: [{ nodeId: "n0", capability: FILES_READ, mode: "delegated" }],
+        capabilities: [{ nodeId: "n0", capability: FILES_READ, mode: "delegated", permissions: FILES_READ_PERMISSIONS }],
         delegatedHeader: { kind: "delegation-unconfigured" },
       });
     }
@@ -270,7 +272,7 @@ describe("buildManifest and the handler publish the authority block beside the d
     expect(built.value.id).toBe(DAG);
     expect(built.value.authority).toEqual({
       kind: "brokered",
-      capabilities: [{ nodeId: "read", capability: FILES_READ, mode: "delegated" }],
+      capabilities: [{ nodeId: "read", capability: FILES_READ, mode: "delegated", permissions: FILES_READ_PERMISSIONS }],
       delegatedHeader: requiredHeader({ kind: "audience", audience: AGENT_OWN_APP }),
     });
   });
@@ -293,7 +295,7 @@ describe("buildManifest and the handler publish the authority block beside the d
       id: DAG,
       authority: {
         kind: "brokered",
-        capabilities: [{ nodeId: "read", capability: FILES_READ, mode: "delegated" }],
+        capabilities: [{ nodeId: "read", capability: FILES_READ, mode: "delegated", permissions: FILES_READ_PERMISSIONS }],
         delegatedHeader: requiredHeader({ kind: "audience", audience: BLUEPRINT }),
       },
     });
@@ -351,7 +353,7 @@ describe("createHost publishes the boot catalog's modes and the configured direc
     expect(body).toMatchObject({
       authority: {
         kind: "brokered",
-        capabilities: [{ nodeId: "read", capability: FILES_READ, mode: "delegated" }],
+        capabilities: [{ nodeId: "read", capability: FILES_READ, mode: "delegated", permissions: FILES_READ_PERMISSIONS }],
         delegatedHeader: requiredHeader({ kind: "audience", audience: BLUEPRINT }),
       },
     });

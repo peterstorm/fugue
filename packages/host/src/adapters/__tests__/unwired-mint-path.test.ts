@@ -16,7 +16,7 @@ import { createUnwiredMintPath, type MintPath } from "../unwired-mint-path.js";
 import { entraIdentityOf } from "./fixtures/capability-authority-kit.js";
 import { grantCarrying } from "./fixtures/delegation-deployment.js";
 import { liveSignal } from "./fixtures/scripted-transport.js";
-import { ADMITTED_MAIL_SEND, GRAPH, REALM_ASSERTION } from "./fixtures/token-request.js";
+import { ADMITTED_MAIL_SEND, DELEGATED_GRAPH, GRAPH, REALM_ASSERTION } from "./fixtures/token-request.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import type { IdentityLegKey } from "../../domain/capability-authority-contract.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
@@ -32,8 +32,8 @@ const USER = grantCarrying("user-token");
 const answersOf = async (path: MintPath): Promise<readonly unknown[]> => [
   await path.mint.mintFederationAssertion(AGENT, ADMITTED_MAIL_SEND, liveSignal()),
   await path.entra.acquireApp(IDENTITY, REALM_ASSERTION, GRAPH, liveSignal()),
-  await path.entra.establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, liveSignal()),
-  await path.entra.redeemDelegation(IDENTITY, REALM_ASSERTION, redactSecret("refresh"), GRAPH, liveSignal()),
+  await path.entra.establishDelegation(IDENTITY, REALM_ASSERTION, USER, DELEGATED_GRAPH, liveSignal()),
+  await path.entra.redeemDelegation(IDENTITY, REALM_ASSERTION, redactSecret("refresh"), DELEGATED_GRAPH, liveSignal()),
   path.identityOf(AGENT),
 ];
 
@@ -72,8 +72,8 @@ describe("createUnwiredMintPath — a dark mint leg fails every operation closed
 
   it("establishDelegation and redeemDelegation are never answered with app authority (FR-010)", async () => {
     const path = createUnwiredMintPath(["ENTRA_TENANT_ID"]);
-    const established = await path.entra.establishDelegation(IDENTITY, REALM_ASSERTION, USER, GRAPH, liveSignal());
-    const redeemed = await path.entra.redeemDelegation(IDENTITY, REALM_ASSERTION, redactSecret("refresh"), GRAPH, liveSignal());
+    const established = await path.entra.establishDelegation(IDENTITY, REALM_ASSERTION, USER, DELEGATED_GRAPH, liveSignal());
+    const redeemed = await path.entra.redeemDelegation(IDENTITY, REALM_ASSERTION, redactSecret("refresh"), DELEGATED_GRAPH, liveSignal());
     expect(established.ok).toBe(false);
     expect(redeemed.ok).toBe(false);
   });

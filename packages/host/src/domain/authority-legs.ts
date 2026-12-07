@@ -23,6 +23,8 @@
  * decision. `brokeringOf` is the one owner of "is this host brokering"
  * (IN-21), `mintLegsOf` of the dark-leg rule, `delegationOf` of "does this
  * host delegate" and `delegatedAudienceFor` of the delegated audience (INV-5).
+ * `delegatedOverridesFault` refuses CAPABILITY_AUTHORITY marking a capability
+ * delegated on a brokered host that does not delegate (ADR-0108).
  *
  * @satisfies FR-011, FR-019, NFR-020
  */
@@ -30,6 +32,7 @@
 import { err, ok, type Result } from "@fuguejs/framework";
 import { agentClientIdForDag, parseAgentClientId, type AgentClientId } from "./auth.js";
 import type { HostConfig } from "./config.js";
+import type { CapabilityName } from "./capability-catalog.js";
 import type { AgentUnmapped } from "./delegated-custody-contract.js";
 import { custodySecondsOf } from "./delegated-custody.js";
 import type {
@@ -88,6 +91,9 @@ type IdentityKey = (typeof IDENTITY_KEYS)[number];
 /** The identity keys set in `config`, by name only. */
 const setIdentityKeys = (config: Pick<LegConfig, IdentityKey>): readonly IdentityKey[] =>
   IDENTITY_KEYS.filter((key) => config[key] !== undefined);
+
+/** The keys an unbrokered host ignores: every identity key, and CAPABILITY_AUTHORITY, which only a brokered host applies. */
+type UnbrokeredIgnoredKey = IdentityKey | "CAPABILITY_AUTHORITY";
 
 const REMOVED_ENTRA_CLIENT_ID: IdentityConfigFault = {
   kind: "removed-key",
@@ -303,19 +309,36 @@ const planDirectory = (
   return parts.ok ? ok({ model: "app-registration", tenant, agents: parts.value[1] }) : parts;
 };
 
+/** The keys the directory is planned from, beside the tenant and the identities. */
+export type DirectoryConfig = Pick<LegConfig, "AGENT_CLIENT_MAP" | "ENTRA_IDENTITY_MODEL" | "ENTRA_AGENT_BLUEPRINTS">;
+
+/**
+ * The Entra directory a configured Entra leg holds: every agent client a DAG
+ * maps, with its own identity, and its own blueprint under agent-id; or every
+ * identity fault (AS-013, AS-033). The one planner of the directory: the
+ * boot's Entra leg and agent onboarding (ADR-0109) both read it here. Pure.
+ */
+export const planEntraDirectory = (
+  config: DirectoryConfig,
+  tenant: EntraTenantId,
+  identities: Readonly<Record<string, EntraClientId>>,
+): Planned<EntraDirectory> => {
+  const mapped = mappedAgentsOf(config.AGENT_CLIENT_MAP);
+  return planDirectory(
+    tenant,
+    mapped,
+    planModel(config.ENTRA_IDENTITY_MODEL, config.ENTRA_AGENT_BLUEPRINTS),
+    planAgentMap(mapped, identities, IDENTITY_FAULTS),
+  );
+};
+
 /** A configured Entra leg (tenant and identities both set): wired, or every fault it has. */
 const planConfiguredEntraLeg = (
   config: LegConfig,
   tenant: EntraTenantId,
   identities: Readonly<Record<string, EntraClientId>>,
 ): Planned<EntraLeg> => {
-  const mapped = mappedAgentsOf(config.AGENT_CLIENT_MAP);
-  const directory = planDirectory(
-    tenant,
-    mapped,
-    planModel(config.ENTRA_IDENTITY_MODEL, config.ENTRA_AGENT_BLUEPRINTS),
-    planAgentMap(mapped, identities, IDENTITY_FAULTS),
-  );
+  const directory = planEntraDirectory(config, tenant, identities);
   const parts = both(directory, planDelegationLeg(config));
   if (!parts.ok) return parts;
   const [wired, delegation] = parts.value;
@@ -379,6 +402,30 @@ export const delegatedAudienceFor = (directory: EntraDirectory, agent: AgentClie
   return audience === undefined ? err({ kind: "agent-unmapped", agentClientId: agent }) : ok(audience);
 };
 
+/**
+ * The boot refusal for CAPABILITY_AUTHORITY marking capabilities delegated
+ * (`delegated`, in the order it names them) on a brokered host that cannot
+ * delegate (ADR-0108). The operator set two things that contradict each
+ * other, so the boot names both the capabilities and the keys that would wire
+ * delegation, rather than every run needing one being refused
+ * delegation-unconfigured. `undefined` when none is marked delegated, when the
+ * host delegates, or when it brokers nothing (its boot warning names the key
+ * as ignored). The code catalog marks none delegated, and an embedder's
+ * catalog is the product's own: neither is checked here.
+ */
+export const delegatedOverridesFault = (
+  realmIssuer: string | undefined,
+  entra: EntraLeg,
+  delegated: readonly CapabilityName[],
+): IdentityConfigFault | undefined => {
+  const [first, ...rest] = delegated;
+  if (realmIssuer === undefined || first === undefined) return undefined;
+  const delegation = delegationOf(entra);
+  return delegation.kind === "delegating"
+    ? undefined
+    : { kind: "delegation-required-by-override", capabilities: [first, ...rest], missing: delegation.missing };
+};
+
 /** THE dark-leg rule: minting is wired iff both legs are; dark names every missing key of both, Keycloak's first. */
 export const mintLegsOf = (legs: AuthorityLegs): MintLegs => {
   const { keycloak, entra } = legs;
@@ -399,11 +446,15 @@ export const brokeringOf = (realmIssuer: string | undefined, legs: AuthorityLegs
 
 /**
  * The ONE boot warning of an unbrokered host (no REALM_JWT_ISSUER) naming
- * every set ENTRA_* and DELEGATED_* key it ignores, or `undefined` when none
- * is set (NFR-020). Keys only, never a value (NFR-014).
+ * every set ENTRA_* and DELEGATED_* key, and CAPABILITY_AUTHORITY, it
+ * ignores, or `undefined` when none is set (NFR-020). Keys only, never a value
+ * (NFR-014).
  */
-export const unbrokeredIdentityWarning = (config: Pick<LegConfig, IdentityKey>): string | undefined => {
-  const ignored = setIdentityKeys(config);
+export const unbrokeredIdentityWarning = (config: Pick<HostConfig, UnbrokeredIgnoredKey>): string | undefined => {
+  const ignored: readonly UnbrokeredIgnoredKey[] = [
+    ...setIdentityKeys(config),
+    ...(config.CAPABILITY_AUTHORITY === undefined ? [] : ["CAPABILITY_AUTHORITY" as const]),
+  ];
   return ignored.length === 0
     ? undefined
     : "REALM_JWT_ISSUER is unset, so this host brokers no capability authority: " +

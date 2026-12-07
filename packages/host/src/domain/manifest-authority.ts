@@ -4,8 +4,10 @@
  * reads (the `BrokeringNow` the run-authority wiring built over the boot
  * catalog, and `AGENT_CLIENT_MAP`). The block is admission's own description
  * of the run (`describeRunAuthority`, pass 1's decision order up to the
- * caller), shaped as JSON: its refusal, or each brokered requirement's mode
- * from the catalog owner (`authorityOf`, INV-2) and, when the run delegates,
+ * caller), shaped as JSON: its refusal, or each brokered requirement's grant
+ * from the catalog owner (`grantOf`, INV-2): its mode and, for a delegated
+ * capability, the exact permissions it requests (ADR-0106), which is what an
+ * operator consents the agent for. When the run delegates, also
  * the leg's tenant and scope and the audience from `delegatedAudienceFor`
  * (INV-5). The delegated-token client allowlist is never published.
  *
@@ -16,7 +18,7 @@
 import { match } from "ts-pattern";
 import type { DagId, NodeId } from "@fuguejs/framework";
 import type { AgentClientMap } from "./auth.js";
-import { authorityOf } from "./capability-catalog.js";
+import { grantOf, type AuthorityGrant } from "./capability-catalog.js";
 import {
   agentMappingOf,
   describeRunAuthority,
@@ -26,7 +28,6 @@ import {
 } from "./run-authority.js";
 import { DELEGATED_AUTHORIZATION_HEADER } from "./run-authority-refusal.js";
 import type {
-  AuthorityMode,
   BrokeringNow,
   CapabilityRequirement,
   DelegatedAuthorizationHeaderName,
@@ -47,12 +48,12 @@ export type ManifestPublication = {
   readonly agentClientMap: AgentClientMap;
 };
 
-/** One brokered requirement, under the mode the catalog owner answers for its scope (INV-2). */
-export type PublishedCapability = {
-  readonly nodeId: NodeId;
-  readonly capability: string;
-  readonly mode: AuthorityMode;
-};
+/**
+ * One brokered requirement, under the grant the catalog owner answers for its
+ * scope (INV-2): `app`, or `delegated` with the permissions its credential is
+ * requested for (ADR-0106).
+ */
+export type PublishedCapability = { readonly nodeId: NodeId; readonly capability: string } & AuthorityGrant;
 
 /** The audience a delegated token must carry (INV-5), or the gap the owner named in its place. */
 export type PublishedAudience =
@@ -109,7 +110,7 @@ const REFUSED = { kind: "refused" } as const;
 const publishedCapabilityOf = ({ nodeId, scope }: CapabilityRequirement): PublishedCapability => ({
   nodeId,
   capability: scope.name,
-  mode: authorityOf(scope),
+  ...grantOf(scope),
 });
 
 /** The header a delegated token travels in, with the leg's tenant and scope (never its clients). */

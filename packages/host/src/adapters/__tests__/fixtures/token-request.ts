@@ -11,11 +11,11 @@
  */
 
 import { base64url } from "../../../domain/base64url.js";
-import type { FederatedAssertion, ResourceAudience } from "../../../domain/capability-authority-contract.js";
-import { parseCapabilityCatalog } from "../../../domain/capability-catalog.js";
+import type { DelegatedRequest, FederatedAssertion, ResourceAudience } from "../../../domain/capability-authority-contract.js";
+import { parseCapabilityCatalog, parseDelegatedPermissions } from "../../../domain/capability-catalog.js";
 import { gateAdmitted } from "../../../domain/capability-gate.js";
 import { inspectFederatedAssertion } from "../../../domain/federated-assertion.js";
-import type { AdmittedCapability } from "../../../domain/run-authority-contract.js";
+import type { AdmittedCapability, DelegatedPermissions, NonEmptyArray } from "../../../domain/run-authority-contract.js";
 import { admittedCapabilityIn, MAIL_SEND, unwrap } from "./capability-authority-kit.js";
 
 /** An app-mode Graph capability admitted under `name`. */
@@ -30,6 +30,19 @@ export const GRAPH: ResourceAudience = (() => {
   if (decision.kind !== "gated") throw new Error("fixture: expected a gated capability");
   return decision.gated.audience;
 })();
+
+/** Delegated permissions through the production parser (sorted, without repeats). */
+export const permissionsOf = (...names: NonEmptyArray<string>): DelegatedPermissions =>
+  unwrap(parseDelegatedPermissions(names), "delegated permissions");
+
+/**
+ * A delegated request at GRAPH for two permissions, given out of canonical
+ * order: the request carries them as `Mail.Send Sites.Read.All`.
+ */
+export const DELEGATED_GRAPH: DelegatedRequest = { audience: GRAPH, permissions: permissionsOf("Sites.Read.All", "Mail.Send") };
+
+/** DELEGATED_GRAPH's permissions as the token endpoint's `scope` names them, in canonical order. */
+export const DELEGATED_GRAPH_SCOPE = "https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Sites.Read.All";
 
 /** The audience a realm assertion carries for Entra's token exchange. */
 export const EXCHANGE_AUDIENCE = "api://AzureADTokenExchange";
