@@ -92,5 +92,11 @@ Option 3.
 - The establishing exchange is made for the first delegated capability's
   permissions only. The refresh credential it yields is redeemed for the other
   delegated capabilities' own permissions, which Entra grants when the agent
-  is consented for them. A missing consent surfaces at the redeem as a refused
-  refresh, the same as before.
+  is consented for them. A missing consent surfaces at that redeem, after the
+  run started. Entra answers it with AADSTS 65001 or 82014, which the host
+  classifies on the refresh as on the exchange:
+  `unconfigured{delegated-permission-consent}`, an operator fault that fails
+  the run and keeps the run's custody. Classifying it as a refused refresh
+  would revoke custody and ask the user to re-authorize, which repeats the
+  exchange for the first capability and never fixes the consent (amended
+  2026-12-07, review of #82 and #85).

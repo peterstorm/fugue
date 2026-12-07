@@ -58,6 +58,8 @@ const OTHER_GRANT_FAULTS: readonly DelegatedGrantFault[] = [
   { kind: "grant-missing", grants: [{ kind: "entra-exchange" }] },
   { kind: "unconfigured", why: "absent", keys: ["DELEGATED_SCOPE"] },
   { kind: "unconfigured", why: "rejected", keys: ["offline_access"] },
+  // A refresh for a capability whose permissions the agent is not consented for: the operator's fault, so custody stays.
+  { kind: "unconfigured", why: "rejected", keys: ["delegated-permission-consent"] },
   { kind: "federation-rejected", reason: "audience" },
   { kind: "unreachable", hop: "realm", cause: { kind: "timeout" } },
   { kind: "unreachable", hop: "entra", cause: status(500) },

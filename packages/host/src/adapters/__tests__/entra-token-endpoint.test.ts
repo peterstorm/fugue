@@ -524,12 +524,14 @@ describe("non-2xx answers", () => {
     expect(calls()).toHaveLength(1);
   });
 
-  test("D8 b: a missing delegated-permission consent on on-behalf-of is unconfigured", async () => {
-    const { http } = scriptedTransport({ status: 400, json: { error: "invalid_grant", error_codes: [65001] } });
-    expect(await GRANTS["on-behalf-of"](over(http), liveSignal())).toEqual({
-      ok: false,
-      error: { kind: "unconfigured", why: "rejected", keys: ["delegated-permission-consent"] },
-    });
+  test("D8 b: a missing delegated-permission consent on on-behalf-of or a refresh is unconfigured", async () => {
+    for (const grant of ["on-behalf-of", "refresh"] as const) {
+      const { http } = scriptedTransport({ status: 400, json: { error: "invalid_grant", error_codes: [65001] } });
+      expect(await GRANTS[grant](over(http), liveSignal())).toEqual({
+        ok: false,
+        error: { kind: "unconfigured", why: "rejected", keys: ["delegated-permission-consent"] },
+      });
+    }
   });
 
   test("a client_credentials refusal never classifies to reauthorization-required", async () => {

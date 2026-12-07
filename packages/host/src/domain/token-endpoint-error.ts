@@ -14,6 +14,7 @@
  *                        AADSTS 700213               federation-rejected{subject}
  *                        AADSTS 70021                federation-rejected{unknown}
  *   entra, on-behalf-of  AADSTS 65001, 82014         unconfigured{delegated-permission-consent, rejected} (D8 b)
+ *   or refresh
  *   entra, on-behalf-of  invalid_client,             federation-rejected{unknown}, the first AADSTS
  *   or refresh           unauthorized_client         code riding along: client_credentials' Entra row
  *   entra, on-behalf-of  invalid_grant,              reauthorization-required{refused} (D8 d)
@@ -131,7 +132,9 @@ const classifyDelegated = (response: DelegatedResponse): DelegatedGrantFault => 
   const codes = aadstsCodesOf(settled);
   const federation = federationRejectionOf(codes);
   if (federation !== undefined) return federation;
-  if (response.grant === "on-behalf-of" && codes.some((c) => CONSENT_CODES.has(c))) {
+  // A consent gap on either grant is the operator's to fix: a refresh asks for a capability's own
+  // permissions (ADR 0106), so the agent lacking consent for them is no refusal a re-authorization ends.
+  if (codes.some((c) => CONSENT_CODES.has(c))) {
     return { kind: "unconfigured", why: "rejected", keys: ["delegated-permission-consent"] };
   }
   if (settled.error !== undefined && CLIENT_FAULT_ERRORS.has(settled.error)) return unknownFederationRejection(codes);

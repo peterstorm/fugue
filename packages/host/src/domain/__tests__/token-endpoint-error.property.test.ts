@@ -9,7 +9,7 @@
  * - the AD-8 table row by row: realm invalid_scope → grant-missing naming the
  *   requested grants; realm client-authentication refusals → unconfigured{rejected};
  *   AADSTS 70021/700211/700212/700213 → federation-rejected; AADSTS 65001/82014
- *   on on-behalf-of → unconfigured{delegated-permission-consent} whatever the
+ *   on on-behalf-of or refresh → unconfigured{delegated-permission-consent} whatever the
  *   error string (D8 b); invalid_grant, interaction_required, consent_required
  *   on on-behalf-of or refresh → reauthorization-required{refused};
  *   invalid_client, unauthorized_client on on-behalf-of or refresh →
@@ -278,16 +278,17 @@ describe("classifyTokenEndpointError — Entra rows", () => {
     ).toEqual({ kind: "federation-rejected", reason: "subject", aadsts: 700213 });
   });
 
-  test("D8 b: AADSTS 65001 and 82014 on on-behalf-of classify to unconfigured{delegated-permission-consent, rejected} whatever the error string", () => {
+  test("D8 b: AADSTS 65001 and 82014 on on-behalf-of or refresh classify to unconfigured{delegated-permission-consent, rejected} whatever the error string", () => {
     fc.assert(
       fc.property(
         fc.constantFrom(...CONSENT_CODES),
+        fc.constantFrom<"on-behalf-of" | "refresh">("on-behalf-of", "refresh"),
         statusFailure(settledStatus, oauthError, nonFederationCodes),
-        (consent, failure) => {
+        (consent, grant, failure) => {
           expect<unknown>(
             classifyTokenEndpointError({
               hop: "entra",
-              grant: "on-behalf-of",
+              grant,
               failure: { ...failure, errorCodes: [...failure.errorCodes, consent] },
             }),
           ).toEqual({ kind: "unconfigured", why: "rejected", keys: ["delegated-permission-consent"] });
@@ -306,12 +307,13 @@ describe("classifyTokenEndpointError — Entra rows", () => {
     ).toEqual({ kind: "unconfigured", why: "rejected", keys: ["delegated-permission-consent"] });
   });
 
-  test("the consent codes are on-behalf-of rows only: on refresh they fall to the refused row, on client_credentials to federation-rejected{unknown}", () => {
+  test("the consent codes are delegated rows only: on refresh too they are the operator's consent, never a re-authorization; on client_credentials federation-rejected{unknown}", () => {
     for (const code of CONSENT_CODES) {
       const failure = { kind: "status", status: 400, error: "invalid_request", errorCodes: [code] } as const;
       expect<unknown>(classifyTokenEndpointError({ hop: "entra", grant: "refresh", failure })).toEqual({
-        kind: "reauthorization-required",
-        reason: "refused",
+        kind: "unconfigured",
+        why: "rejected",
+        keys: ["delegated-permission-consent"],
       });
       expect<unknown>(classifyTokenEndpointError({ hop: "entra", grant: "client_credentials", failure })).toEqual({
         kind: "federation-rejected",
