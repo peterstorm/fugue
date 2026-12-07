@@ -219,6 +219,7 @@ describe("reusable verification workflow", () => {
       "bun run lint",
       "bun run typecheck",
       "bun run check:docs",
+      "bun run check:identity-docs",
     ]);
     expect(phaseRuns("workspace-gate")).toEqual([
       "bun run check:verification-prerequisites",

@@ -41,6 +41,8 @@
             # OIDC trusted publishing (`npm publish`); bun handles everything else.
             pkgs.nodejs_24
             pkgs.redis
+            # hitl:smoke mints a throwaway certificate for its local review-card receiver.
+            pkgs.openssl
           ];
 
           shellHook = ''

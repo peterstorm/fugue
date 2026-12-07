@@ -25,14 +25,12 @@ import {
   createNodeContextForDag,
 } from "../../adapters/node-context-factory.js";
 import type { RedisPort, SharedInfra, LogPort } from "../../ports.js";
-import type { AuthIdentity } from "../../domain/auth.js";
 import { tenantId } from "../../domain/tenant.js";
 import type { TenantId } from "../../domain/tenant.js";
-
-/** Build a `TenantId` for a test from a known-good literal via the canonical constructor. */
-// Existing isolation tests are identity-agnostic — an admin identity preserves
-// the prior `agent`-keyed origin behaviour (admin/team → agent placeholder).
-const adminIdentity: AuthIdentity = { kind: "admin" };
+// The isolation tests are authority-agnostic: the context hands the run's
+// authority through untouched, so every context here is the admin's run on an
+// unbrokered host.
+import { UNBROKERED_AUTHORITY } from "../fixtures/run-authority-fakes.js";
 
 // All key-builder calls are now tenant-scoped. These per-DAG isolation tests run
 // within a SINGLE tenant — they prove per-DAG scoping is preserved BENEATH the
@@ -241,9 +239,6 @@ describe("DAG checkpoint writer isolation (integration)", () => {
 // NodeContext factory isolation
 // ---------------------------------------------------------------------------
 
-// FR-040: map every DAG these isolation tests use to a real agent client so the
-// origin resolves (the test exercises cache/checkpoint namespacing, not FR-040).
-const ISO_AGENT_MAP = { "dag-alpha": "fugue-agent-alpha", "dag-beta": "fugue-agent-beta" };
 
 describe("createNodeContextForDag isolation", () => {
   test("contexts for different DAGs use different cache namespaces", async () => {
@@ -254,8 +249,8 @@ describe("createNodeContextForDag isolation", () => {
     const dagA = makeRegisteredDag("dag-alpha");
     const dagB = makeRegisteredDag("dag-beta");
 
-    const { ctx: ctxA } = await createNodeContextForDag(shared, dagA, "run-1" as unknown as RunId, signal, adminIdentity, { agentClientMap: ISO_AGENT_MAP });
-    const { ctx: ctxB } = await createNodeContextForDag(shared, dagB, "run-1" as unknown as RunId, signal, adminIdentity, { agentClientMap: ISO_AGENT_MAP });
+    const { ctx: ctxA } = await createNodeContextForDag(shared, dagA, "run-1" as unknown as RunId, signal, UNBROKERED_AUTHORITY);
+    const { ctx: ctxB } = await createNodeContextForDag(shared, dagB, "run-1" as unknown as RunId, signal, UNBROKERED_AUTHORITY);
 
     // Both contexts are created without error
     expect(ctxA).toBeDefined();
@@ -272,8 +267,8 @@ describe("createNodeContextForDag isolation", () => {
 
     const dag = makeRegisteredDag("dag-alpha");
 
-    const { ctx: ctx1 } = await createNodeContextForDag(shared, dag, "run-1" as unknown as RunId, signal, adminIdentity, { agentClientMap: ISO_AGENT_MAP });
-    const { ctx: ctx2 } = await createNodeContextForDag(shared, dag, "run-2" as unknown as RunId, signal, adminIdentity, { agentClientMap: ISO_AGENT_MAP });
+    const { ctx: ctx1 } = await createNodeContextForDag(shared, dag, "run-1" as unknown as RunId, signal, UNBROKERED_AUTHORITY);
+    const { ctx: ctx2 } = await createNodeContextForDag(shared, dag, "run-2" as unknown as RunId, signal, UNBROKERED_AUTHORITY);
 
     expect(ctx1).not.toBe(ctx2);
   });

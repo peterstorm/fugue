@@ -31,6 +31,8 @@ import {
   fanConcurrencyCap,
   createFetchNode,
   createMapNode,
+  nonEmptyString,
+  authorityChangedError,
 } from "@fuguejs/framework";
 import { compileDagToMachine, persistDagContext } from "@fuguejs/framework/advanced";
 import type {
@@ -42,26 +44,47 @@ import type {
   Capability,
   FrameworkError,
   CapabilityBroker,
+  AuthorityChangedCapability,
 } from "@fuguejs/framework";
 import type { RedisPort, SharedInfra } from "../../../ports.js";
 import type { RegisteredDag } from "../../../domain/registry.js";
 import { tryRunTimestampMs } from "../../types.js";
-import type { PersistedIdentity, QueuedRunRecord, RunTimestampMs } from "../../types.js";
+import type { HitlDecision, QueuedRunRecord, RunTimestampMs } from "../../types.js";
+import type {
+  BoundAuthority,
+  BrokeringNow,
+  CapabilityCatalog,
+  EntraLeg,
+  EntraObjectId,
+  EntraTenantId,
+  RealmSubject,
+  RunAuthority,
+} from "../../../domain/run-authority-contract.js";
+import type { AgentClientId } from "../../../domain/auth.js";
+import { classifyCapabilities, parseCapabilityCatalog } from "../../../domain/capability-catalog.js";
+import { durationOfSeconds, epochMsOf } from "../../../domain/duration.js";
+import { openDelegationWindow, parseCustodySeconds } from "../../../domain/delegated-custody.js";
+import { delegatedAccessOf } from "../../__tests__/fixtures/delegated-access.js";
+import { boundAuthorityOf } from "../../../domain/bound-authority.js";
+import { accessOf, originOf, unbrokeredAccessOf } from "../../../domain/run-authority.js";
+import { createRunAuthorityLifecycle } from "../../../adapters/run-authority-lifecycle.js";
 import type { RunExecutionJob } from "../../ports.js";
 import { makeRunStoreJobLike } from "../../run-store-job.js";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../run-store.js";
-import { createRunExecutor } from "../run-executor.js";
+import { createRunExecutor, isReauthorizationRequired, toSettledOutcome, UNMAPPED_AGENT_CLIENT, type ReauthorizationRequiredError } from "../run-executor.js";
 
-/** The executor deps a test varies: everything but the required operator fan cap. */
-type ExecutorTestDeps = Omit<Parameters<typeof createRunExecutor>[0], "fanConcurrencyCap">;
+/** The executor deps a test varies: everything but the required operator fan cap, with the owner optional. */
+type ExecutorTestDeps = Omit<Parameters<typeof createRunExecutor>[0], "fanConcurrencyCap" | "runAuthority"> & {
+  readonly runAuthority?: Parameters<typeof createRunExecutor>[0]["runAuthority"];
+};
 
 /**
- * The executor under test, at the host default operator fan cap (8). The
- * required cap is stated once here; the one test that varies it calls
- * `createRunExecutor` directly with a non-default cap.
+ * The executor under test, at the host default operator fan cap (8) and, by
+ * default, under the real unbrokered owner. The required cap is stated once
+ * here; the one test that varies it calls `createRunExecutor` directly.
  */
 const makeExecutor = (deps: ExecutorTestDeps) =>
-  createRunExecutor({ fanConcurrencyCap: DEFAULT_FAN_CONCURRENCY_CAP, ...deps });
+  createRunExecutor({ fanConcurrencyCap: DEFAULT_FAN_CONCURRENCY_CAP, runAuthority: UNBROKERED_OWNER, ...deps });
 
 // ── in-memory SharedInfra ─────────────────────────────────────────────────────
 
@@ -152,12 +175,99 @@ const registered = (dag: DagDef, timeout = 30_000): RegisteredDag => ({
   prompts: new Map(),
 });
 
-const ADMIN: PersistedIdentity = { kind: "admin" };
+// ── The run-authority owner a slice runs under ────────────────────────────────
+
+const silentLog = { info: () => {}, warn: () => {}, error: () => {} };
+
+/** The unbrokered authority a run of the admin's carries on an unbrokered host. */
+const UNBROKERED: RunAuthority = { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) };
+
+/** The recorded authority of run-1, bound to its record's run id. */
+const boundOf = (authority: RunAuthority = UNBROKERED): BoundAuthority => boundAuthorityOf({ runId: "run-1" as never, authority });
+
+const EXEC_AGENT = "fugue-agent-exec" as AgentClientId;
+const USERS_READ = "msgraph:users.read";
+const catalogOf = (entries: Record<string, unknown>): CapabilityCatalog => {
+  const parsed = parseCapabilityCatalog(entries);
+  if (!parsed.ok) throw new Error("test catalog");
+  return parsed.value;
+};
+/** The catalog admission classified against: users.read an app capability on Graph. */
+const ADMITTED_CATALOG = catalogOf({ [USERS_READ]: { authority: "app", resource: "graph" } });
+const brokeredOver = (catalog: CapabilityCatalog): BrokeringNow =>
+  ({ kind: "brokered", catalog, entra: { kind: "dark" } as unknown as EntraLeg });
+
+/** The agent's app authority as admission decided it under `catalog` for `requires`. */
+const agentAuthority = (requires: readonly string[], catalog: CapabilityCatalog = ADMITTED_CATALOG): RunAuthority => {
+  const classified = classifyCapabilities(catalog, requires.map((capability) => ({ nodeId: nodeId("only"), capability })));
+  if (!classified.ok) throw new Error("test classification");
+  const access = accessOf(classified.value);
+  if (access.kind !== "app") throw new Error("an app access expected");
+  return { kind: "agent", agentClientId: EXEC_AGENT, access };
+};
+
+/**
+ * The executor agent's delegated authority for users.read, admitted with
+ * User.Read (delegatedAccessOf), its delegation window open from the epoch.
+ */
+const DELEGATED_USERS_READ: RunAuthority = {
+  kind: "user-delegated",
+  agentClientId: EXEC_AGENT,
+  initiator: {
+    realmSub: "user-123" as RealmSubject,
+    entra: { oid: "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f" as EntraObjectId, tid: "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9" as EntraTenantId },
+  },
+  access: delegatedAccessOf(USERS_READ, nodeId("only")),
+  delegation: (() => {
+    const cap = parseCustodySeconds(3_600, 3_600);
+    if (!cap.ok) throw new Error("test custody cap");
+    return openDelegationWindow(epochMsOf(0), durationOfSeconds(3_600), cap.value);
+  })(),
+};
+
+/**
+ * The real run-authority lifecycle under `brokering`, whose capability
+ * authority hands every handle `broker`, recording each forRun. A slice never
+ * establishes or releases, so those legs fail the test if reached.
+ */
+const ownerOver = (brokering: BrokeringNow, broker: CapabilityBroker = { mintFor: async () => ok({}), provides: () => false }) => {
+  const forRuns: BoundAuthority[] = [];
+  const unreachable = async (): Promise<never> => {
+    throw new Error("a slice never establishes or releases");
+  };
+  const lifecycle = createRunAuthorityLifecycle({
+    establish: unreachable,
+    reestablish: unreachable,
+    brokering,
+    capabilityAuthority: {
+      forRun: (bound) => {
+        forRuns.push(bound);
+        return { broker, origin: originOf(bound.authority) };
+      },
+    },
+    custody: { delete: unreachable },
+    logger: silentLog,
+    now: () => epochMsOf(1),
+  });
+  return { lifecycle, forRuns };
+};
+
+const UNBROKERED_OWNER = ownerOver({ kind: "unbrokered" }).lifecycle;
+
 
 const timestamp = (value: number): RunTimestampMs => {
   const parsed = tryRunTimestampMs(value);
   if (!parsed.ok) throw new Error(`invalid test timestamp: ${parsed.error}`);
   return parsed.value;
+};
+
+/**
+ * These tests resolve a gate with their own `onHumanReview` stub instead of
+ * the service's hook, so no decision is ever delivered: the job records every
+ * consumed gate as this one admin approval.
+ */
+const HOOK_BYPASSED = {
+  deliveredAt: (): HitlDecision => ({ channel: "http", approver: { kind: "admin" }, action: { kind: "approve" }, decidedAtMs: epochMsOf(1) }),
 };
 
 /** Seed a real checkpoint for `dag`+`input` and wrap it in a run-store-backed jobLike. */
@@ -182,7 +292,7 @@ const seedJobLike = async (
     dagId: dag.id as DagId,
     ownerTeam: markTeam("eng"),
     input,
-    identity: ADMIN,
+    authority: UNBROKERED,
     status: { kind: "queued" },
     checkpoint,
     createdAtMs: timestamp(1),
@@ -201,7 +311,7 @@ const seedJobLike = async (
           },
         }
       : store;
-  const jl = makeRunStoreJobLike(runStore, lease, checkpoint);
+  const jl = makeRunStoreJobLike(runStore, lease, { checkpoint, approvals: [] }, HOOK_BYPASSED);
   if (!jl.ok) throw new Error("jobLike build failed");
   return {
     ...jl.value,
@@ -213,7 +323,7 @@ const runReq = (dag: DagDef, jobLike: RunExecutionJob, input: unknown) => ({
   runId: "run-1" as never,
   dagId: dag.id as DagId,
   input,
-  identity: ADMIN,
+  authority: boundOf(),
   signal: new AbortController().signal,
   job: jobLike,
   onHumanReview: async () => ({ kind: "approve" }) as never,
@@ -282,14 +392,14 @@ describe("createRunExecutor — channel split (err vs failed)", () => {
       dagId: v1.id as DagId,
       ownerTeam: markTeam("eng"),
       input: null,
-      identity: ADMIN,
+      authority: UNBROKERED,
       status: { kind: "queued" },
       checkpoint: seeded.value,
       createdAtMs: timestamp(1),
       updatedAtMs: timestamp(1),
     };
     await store.create(record);
-    const job = makeRunStoreJobLike(store, leases.acquire(record.runId), seeded.value);
+    const job = makeRunStoreJobLike(store, leases.acquire(record.runId), { checkpoint: seeded.value, approvals: [] }, HOOK_BYPASSED);
     if (!job.ok) throw new Error("job build failed");
     live = registered(v2);
 
@@ -490,55 +600,239 @@ describe("createRunExecutor — channel split (err vs failed)", () => {
   });
 });
 
-describe("createRunExecutor — fail-closed on an empty AGENT_CLIENT_MAP (FR-040)", () => {
-  // A trivial broker makes per-node minting ACTIVE so the FR-040 fail-closed
-  // origin check fires. The broker itself is never reached: the factory refuses
-  // (throws) BEFORE any minting when the DAG has no agent-client mapping.
-  const mintingBroker: CapabilityBroker = {
-    mintFor: async () => { throw new Error("unreachable — fail-closed fires before minting"); },
-    provides: (c) => (c as string).includes(":"),
-  };
+// ── The park seam (LC-3, AD-13): only re-authorization-required parks ────────
 
-  it("a known DAG with NO agent-client mapping (minting active) resolves to `failed` (no fabricated identity), not `completed`", async () => {
-    // The DAG IS registered and the node would succeed — but the worker has no
-    // `agentClientMap` entry for it, so `createNodeContextForDag` refuses to
-    // build an origin (FR-040 fail-closed) and the slice settles as `failed`. The
-    // run never executes under a fabricated/absent agent identity.
-    const dag = singleNodeDag((async () => ok("would-succeed")) as never);
-    const reg = registered(dag);
-    // agentClientMap omitted → defaults to `{}` (every DAG unmapped → fail closed).
-    const exec = makeExecutor({ sharedInfra: sharedInfra(), getRegisteredDag: () => reg, broker: mintingBroker });
-    const jobLike = await seedJobLike(dag, null);
-    const res = await exec.run(runReq(dag, jobLike, null));
+const REAUTHORIZATION: ReauthorizationRequiredError = {
+  kind: "authority-unavailable",
+  scope: "dynamics:accounts.read",
+  agentClientId: "fugue-agent-exec",
+  cause: { kind: "reauthorization-required", reason: "custody-absent" },
+};
 
-    // Host infra is fine (ok channel), but the RUN is refused → `failed`.
-    expect(res.ok).toBe(true);
-    if (res.ok) {
-      expect(res.value.kind).toBe("failed");
-      // It must NOT have silently completed under a fabricated identity.
-      expect(res.value.kind).not.toBe("completed");
+/** Failures that settle the run as they always did: application failures and every other authority cause. */
+const NEVER_PARKED: readonly { readonly name: string; readonly error: FrameworkError }[] = [
+  { name: "an application validation failure", error: { kind: "validation", nodeId: nodeId("only"), message: "bad draft" } },
+  {
+    name: "an app run's federation refusal (AS-007, AS-008)",
+    error: { kind: "authority-unavailable", scope: "msgraph:mail.send", agentClientId: "fugue-agent-exec", cause: { kind: "federation-rejected", reason: "audience" } },
+  },
+  {
+    name: "an unconfigured authority",
+    error: { kind: "authority-unavailable", scope: "msgraph:mail.send", agentClientId: "fugue-agent-exec", cause: { kind: "authority-unconfigured", missing: ["ENTRA_TENANT_ID"] } },
+  },
+  {
+    name: "a capability the run never admitted",
+    error: { kind: "authority-unavailable", scope: "msgraph:mail.send", agentClientId: "fugue-agent-exec", cause: { kind: "capability-not-admitted" } },
+  },
+];
+
+describe("createRunExecutor — the park seam: a node needing re-authorization parks the run", () => {
+  it("isReauthorizationRequired holds for every re-authorization reason", () => {
+    for (const reason of ["refused", "custody-absent", "custody-expired"] as const) {
+      expect(isReauthorizationRequired({ ...REAUTHORIZATION, cause: { kind: "reauthorization-required", reason } })).toBe(true);
     }
   });
 
-  it("an EMPTY agentClientMap object behaves identically to omitting it (explicit {} → fail closed) when minting is active", async () => {
-    const dag = singleNodeDag((async () => ok("would-succeed")) as never);
-    const reg = registered(dag);
-    const exec = makeExecutor({ sharedInfra: sharedInfra(), getRegisteredDag: () => reg, agentClientMap: {}, broker: mintingBroker });
-    const jobLike = await seedJobLike(dag, null);
-    const res = await exec.run(runReq(dag, jobLike, null));
-    expect(res.ok && res.value.kind).toBe("failed");
+  for (const { name, error } of NEVER_PARKED) {
+    it(`AS-008: ${name} never parks`, () => {
+      expect(isReauthorizationRequired(error)).toBe(false);
+    });
+  }
+
+  it("toSettledOutcome maps a parked outcome to awaiting-reauthorization at its node, for its capability and reason", () => {
+    expect(toSettledOutcome({ kind: "parked", nodeId: nodeId("only"), error: REAUTHORIZATION })).toEqual({
+      kind: "awaiting-reauthorization",
+      nodeId: nodeId("only"),
+      capability: "dynamics:accounts.read",
+      reason: "custody-absent",
+    });
   });
 
-  it("zero-regression: with NO broker wired (minting inactive), an unmapped DAG COMPLETES — the no-realm static path must not fail closed", async () => {
-    // No broker → `origin` is never consumed → an unmapped DAG runs the static
-    // path byte-identically to today (SC-001/SC-005) instead of being refused.
+  it("toSettledOutcome keeps completed and suspended as they were", () => {
+    expect(toSettledOutcome({ kind: "completed", output: "x" })).toEqual({ kind: "completed", output: "x" });
+    const prompt = nonEmptyString("Approve?");
+    expect(toSettledOutcome({ kind: "suspended", nodeId: nodeId("only"), prompt })).toEqual({
+      kind: "suspended",
+      nodeId: nodeId("only"),
+      prompt,
+    });
+  });
+
+  it("a node needing re-authorization parks the slice: awaiting-reauthorization, the checkpoint parked at that node", async () => {
+    const dag = singleNodeDag((async () => err(REAUTHORIZATION)) as never);
+    const reg = registered(dag);
+    const exec = makeExecutor({ sharedInfra: sharedInfra(), getRegisteredDag: () => reg, agentClientMap: { "exec-dag": "fugue-agent-exec" } });
+    const jobLike = await seedJobLike(dag, null);
+
+    const res = await exec.run(runReq(dag, jobLike, null));
+
+    expect(res).toEqual(ok({ kind: "awaiting-reauthorization", nodeId: nodeId("only"), capability: "dynamics:accounts.read", reason: "custody-absent" }));
+    expect(JSON.parse(jobLike.persistedCheckpoint()).state.kind).toBe("parked");
+  });
+
+  for (const { name, error } of NEVER_PARKED) {
+    it(`AS-007: a slice whose node fails with ${name} settles failed, never parked`, async () => {
+      const dag = singleNodeDag((async () => err(error)) as never);
+      const reg = registered(dag);
+      const exec = makeExecutor({ sharedInfra: sharedInfra(), getRegisteredDag: () => reg, agentClientMap: { "exec-dag": "fugue-agent-exec" } });
+      const jobLike = await seedJobLike(dag, null);
+
+      const res = await exec.run(runReq(dag, jobLike, null));
+
+      expect(res.ok && res.value.kind).toBe("failed");
+      expect(JSON.parse(jobLike.persistedCheckpoint()).state.kind).not.toBe("parked");
+    });
+  }
+});
+
+describe("createRunExecutor — a slice mints as its recorded authority, never from the agent-client map", () => {
+  /** A one-node DAG requiring `requires`, counting its executions. */
+  const countingDag = (requires: readonly string[]) => {
+    let executions = 0;
+    const dag = singleNodeDag((async () => {
+      executions += 1;
+      return ok("ran");
+    }) as never);
+    const node = dag.nodes[0];
+    if (node === undefined) throw new Error("single node expected");
+    const withRequires: DagDef = { ...dag, nodes: [{ ...node, requires: requires as readonly Capability[] }] } as DagDef;
+    return { dag: withRequires, executions: () => executions };
+  };
+
+  it("a brokered agent run mints through its slice's one handle as its recorded agent, whatever the agent-client map says", async () => {
+    const minted: unknown[] = [];
+    const broker: CapabilityBroker = {
+      mintFor: async (inv) => {
+        minted.push(inv.origin);
+        return ok({});
+      },
+      provides: (c) => (c as string).includes(":"),
+    };
+    // A capability-free node still dispatches through the handle: one mint per node.
+    const { dag, executions } = countingDag([]);
+    const reg = registered(dag);
+    const owner = ownerOver(brokeredOver(ADMITTED_CATALOG), broker);
+    const exec = makeExecutor({ sharedInfra: sharedInfra(), getRegisteredDag: () => reg, agentClientMap: {}, runAuthority: owner.lifecycle });
+
+    const res = await exec.run({ ...runReq(dag, await seedJobLike(dag, null), null), authority: boundOf(agentAuthority([])) });
+
+    expect(res).toEqual(ok({ kind: "completed", output: "ran" }));
+    expect(executions()).toBe(1);
+    expect(owner.forRuns.map(({ runId }) => String(runId))).toEqual(["run-1"]);
+    expect(minted).toEqual([{ kind: "agent", agentClientId: EXEC_AGENT }]);
+  });
+
+  it("zero-regression: an unbrokered run of an unmapped DAG COMPLETES and builds no handle", async () => {
     const dag = singleNodeDag((async () => ok("would-succeed")) as never);
     const reg = registered(dag);
-    const exec = makeExecutor({ sharedInfra: sharedInfra(), getRegisteredDag: () => reg, agentClientMap: {} });
-    const jobLike = await seedJobLike(dag, null);
-    const res = await exec.run(runReq(dag, jobLike, null));
+    const owner = ownerOver({ kind: "unbrokered" });
+    const exec = makeExecutor({ sharedInfra: sharedInfra(), getRegisteredDag: () => reg, agentClientMap: {}, runAuthority: owner.lifecycle });
+    const res = await exec.run(runReq(dag, await seedJobLike(dag, null), null));
     expect(res.ok && res.value.kind).toBe("completed");
+    expect(owner.forRuns).toEqual([]);
   });
+
+  const drifts: readonly {
+    readonly name: string;
+    readonly recorded: RunAuthority;
+    readonly now: BrokeringNow;
+    readonly agentClientMap: Record<string, string>;
+    readonly agent: string;
+    readonly changes: readonly AuthorityChangedCapability[];
+    /** The operator's log line for each change: what moved, from what to what (never a credential). */
+    readonly logged: readonly string[];
+  }[] = [
+    {
+      name: "an app capability the boot catalog now classifies delegated (mode-changed)",
+      recorded: agentAuthority([USERS_READ]),
+      now: brokeredOver(catalogOf({ [USERS_READ]: { authority: "delegated", resource: "graph", permissions: ["User.Read"] } })),
+      agentClientMap: {},
+      agent: EXEC_AGENT,
+      changes: [{ capability: USERS_READ, change: "mode-changed" }],
+      logged: [`${USERS_READ} (mode-changed)`],
+    },
+    {
+      name: "an admitted capability the boot catalog no longer lists (removed)",
+      recorded: agentAuthority([USERS_READ]),
+      now: brokeredOver(catalogOf({})),
+      agentClientMap: {},
+      agent: EXEC_AGENT,
+      changes: [{ capability: USERS_READ, change: "removed" }],
+      logged: [`${USERS_READ} (removed)`],
+    },
+    {
+      // IN-22: the domain's change carries the admitted and current resource;
+      // the run's failure names only the capability and the change, the shape
+      // a persisted authority-unavailable cause re-establishes on recovery.
+      name: "an app capability whose resource the boot catalog changed (resource-changed), its failure naming no resource",
+      recorded: agentAuthority([USERS_READ]),
+      now: brokeredOver(catalogOf({ [USERS_READ]: { authority: "app", resource: "dynamics" } })),
+      agentClientMap: {},
+      agent: EXEC_AGENT,
+      changes: [{ capability: USERS_READ, change: "resource-changed" }],
+      logged: [`${USERS_READ} (resource-changed: graph -> dynamics)`],
+    },
+    {
+      // ADR-0106: a delegated capability's permissions changed since admission.
+      // The failure names only the capability and the change; the log line
+      // names the admitted and current permissions, which carry no credential.
+      name: "a delegated capability whose permissions the boot catalog changed (permissions-changed), its failure naming no permission",
+      recorded: DELEGATED_USERS_READ,
+      now: brokeredOver(catalogOf({ [USERS_READ]: { authority: "delegated", resource: "graph", permissions: ["User.Read.All", "User.Read"] } })),
+      agentClientMap: {},
+      agent: EXEC_AGENT,
+      changes: [{ capability: USERS_READ, change: "permissions-changed" }],
+      logged: [`${USERS_READ} (permissions-changed: User.Read -> User.Read User.Read.All)`],
+    },
+    {
+      name: "an unbrokered record resumed on a host that now brokers its capability (newly-brokered), named by the DAG's mapped agent",
+      recorded: { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([{ nodeId: nodeId("only"), capability: USERS_READ }]) },
+      now: brokeredOver(ADMITTED_CATALOG),
+      agentClientMap: { "exec-dag": "fugue-agent-mapped" },
+      agent: "fugue-agent-mapped",
+      changes: [{ capability: USERS_READ, change: "newly-brokered" }],
+      logged: [`${USERS_READ} (newly-brokered)`],
+    },
+    {
+      name: "the same newly-brokered drift for an unmapped DAG, naming the explicit unmapped marker, never a blank agent",
+      recorded: { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([{ nodeId: nodeId("only"), capability: USERS_READ }]) },
+      now: brokeredOver(ADMITTED_CATALOG),
+      agentClientMap: {},
+      agent: UNMAPPED_AGENT_CLIENT,
+      changes: [{ capability: USERS_READ, change: "newly-brokered" }],
+      logged: [`${USERS_READ} (newly-brokered)`],
+    },
+  ];
+  for (const drift of drifts) {
+    it(`AS-042: ${drift.name} settles the slice failed authority-changed before any node runs or any handle is built`, async () => {
+      const { dag, executions } = countingDag([USERS_READ]);
+      const reg = registered(dag);
+      const owner = ownerOver(drift.now);
+      const errors: { readonly msg: string; readonly data: unknown }[] = [];
+      const exec = makeExecutor({
+        sharedInfra: sharedInfra(),
+        getRegisteredDag: () => reg,
+        agentClientMap: drift.agentClientMap,
+        runAuthority: owner.lifecycle,
+        logger: { ...silentLog, error: (msg, data) => void errors.push({ msg, data }) },
+      });
+      const job = await seedJobLike(dag, null);
+      const before = job.persistedCheckpoint();
+
+      const res = await exec.run({ ...runReq(dag, job, null), authority: boundOf(drift.recorded) });
+
+      const [first, ...rest] = drift.changes;
+      if (first === undefined) throw new Error("a drift row names a change");
+      expect(res).toEqual(ok({ kind: "failed", error: authorityChangedError(drift.agent, [first, ...rest]) }));
+      expect(executions()).toBe(0);
+      expect(owner.forRuns).toEqual([]);
+      expect(job.persistedCheckpoint()).toBe(before);
+      expect(errors).toEqual([{
+        msg: "hitl: run authority changed since admission — failing the run before any node",
+        data: { runId: "run-1", dagId: "exec-dag", changes: drift.logged },
+      }]);
+    });
+  }
 });
 
 describe("createRunExecutor — broker LLM metering survives HITL resume", () => {
@@ -605,13 +899,15 @@ describe("createRunExecutor — broker LLM metering survives HITL resume", () =>
     const exec = makeExecutor({
       sharedInfra: sharedInfra(),
       getRegisteredDag: () => reg,
-      broker,
+      runAuthority: ownerOver(brokeredOver(catalogOf({})), broker).lifecycle,
       agentClientMap: { "exec-dag": "fugue-agent-exec" },
     });
     const job = await seedJobLike(dag, null);
+    const authority = boundOf(agentAuthority([]));
 
     const parked = await exec.run({
       ...runReq(dag, job, null),
+      authority,
       onHumanReview: async () => ({ kind: "pending" }),
     });
     expect(parked.ok && parked.value.kind).toBe("suspended");
@@ -619,6 +915,7 @@ describe("createRunExecutor — broker LLM metering survives HITL resume", () =>
 
     const resumed = await exec.run({
       ...runReq(dag, job, null),
+      authority,
       onHumanReview: async () => ({ kind: "approve" }),
     });
     expect(resumed.ok && resumed.value.kind).toBe("failed");
@@ -868,6 +1165,7 @@ describe("createRunExecutor — the operator fan cap bounds a running fan (FR-03
     const reg = registered(dag);
     const exec = createRunExecutor({
       fanConcurrencyCap: fanConcurrencyCap(2),
+      runAuthority: UNBROKERED_OWNER,
       sharedInfra: { ...sharedInfra(), redis: checkpointingRedis() },
       getRegisteredDag: () => reg,
     });
@@ -952,20 +1250,31 @@ describe("createRunExecutor — forwards deps.tenant as routedTenant (SC-001)", 
   });
 });
 
-describe("createRunExecutor — resume does not depend on a re-presented subject token", () => {
-  it("a USER-identity run resumes and completes on the no-broker static path (no subject token rebound)", async () => {
-    // The executor passes `bindSubjectToken: undefined` on resume: a user run's
-    // verified subject_token is bound at INITIATION, never re-presented across a
-    // park/resume. With no broker wired, the run completes on the static path —
-    // proving resume needs no subject token (and so cannot reuse a stale one). A
-    // regression that started REQUIRING a re-presented token on resume would break
-    // this user-path completion.
-    const user: PersistedIdentity = { kind: "user", sub: "user-123", azp: "fugue-platform" };
+describe("createRunExecutor — a user run resumes on its recorded attribution alone (FR-004)", () => {
+  it("a user's run resumes and completes from its recorded authority (realm subject and Entra principal), with no user credential re-presented", async () => {
+    // The recorded authority names the initiator only: no bearer token is
+    // retained for the run, so none is re-presented on resume either. A
+    // regression that started requiring a user credential to resume would
+    // break this user-path completion.
+    const user: RunAuthority = {
+      kind: "unbrokered",
+      principal: {
+        kind: "user",
+        initiator: {
+          realmSub: "user-123" as RealmSubject,
+          entra: {
+            oid: "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f" as EntraObjectId,
+            tid: "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9" as EntraTenantId,
+          },
+        },
+      },
+      access: unbrokeredAccessOf([]),
+    };
     const dag = singleNodeDag((async () => ok("done")) as never);
     const reg = registered(dag);
     const exec = makeExecutor({ sharedInfra: sharedInfra(), getRegisteredDag: () => reg, agentClientMap: { "exec-dag": "fugue-agent-exec" } });
     const jobLike = await seedJobLike(dag, null);
-    const res = await exec.run({ ...runReq(dag, jobLike, null), identity: user });
+    const res = await exec.run({ ...runReq(dag, jobLike, null), authority: boundOf(user) });
     expect(res.ok && res.value.kind).toBe("completed");
   });
 });

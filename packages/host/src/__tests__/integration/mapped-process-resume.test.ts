@@ -6,16 +6,25 @@ import { compositeNodeKey, dagId, freshnessExecutionEpoch, fromJson, mapIndex, n
 import { buildCheckpointKey, buildCheckpointMetaKey, buildCheckpointNodesKey } from "../../domain/cache-keys.js";
 import { mappedTestTenant, CHECKPOINT_TTL_SEC, RUN_RETENTION_SEC } from "../fixtures/mapped-host.js";
 
+/** The worker's own refusal without REDIS_URL: one stderr line and a dedicated exit code, so no unrelated early crash passes for it. */
+const REDIS_URL_UNSET_REFUSAL = "mapped-resume-worker: REDIS_URL is unset; refusing to run without a real Redis";
+const REDIS_URL_UNSET_EXIT = 78;
+
 const redisUrl = process.env.REDIS_URL;
 const Message = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("prefix"), epoch: z.number() }),
   z.object({ kind: z.literal("epoch-committed"), epoch: z.number() }),
   z.object({ kind: z.literal("outcome"), outcome: z.unknown() }),
 ]);
-const Envelope = z.object({
+/** The framework checkpoint a slice saved. */
+const FrameworkCheckpoint = z.object({
   state: z.object({ kind: z.string() }).passthrough(),
   context: z.object({ freshnessExecutionEpoch: z.number() }).passthrough(),
 });
+/** The checkpoint key holds the CT-5 envelope: the framework checkpoint as a JSON string, and the run's approvals. */
+const CheckpointEnvelope = z.object({ checkpoint: z.string(), approvals: z.array(z.unknown()) });
+const savedCheckpoint = (stored: string) =>
+  FrameworkCheckpoint.parse(fromJson(CheckpointEnvelope.parse(fromJson(stored)).checkpoint));
 const spawnWorker = (tenant: string, id: string, scenario: string, mode: "interrupt" | "finish") => {
   const received = Promise.withResolvers<z.infer<typeof Message>>();
   const worker = Bun.spawn([process.execPath, new URL("../fixtures/mapped-resume-worker.ts", import.meta.url).pathname, tenant, id, scenario, mode], {
@@ -41,6 +50,21 @@ const disposeWorkers = async (workers: readonly ReturnType<typeof spawnWorker>[]
   if (keys.length > 0) await redis.del(...keys);
   await redis.quit();
 };
+
+describe("mapped host process-kill/resume — the worker harness", () => {
+  it("refuses to run without REDIS_URL: the worker exits naming REDIS_URL before any barrier or outcome, never on a substitute store", async () => {
+    const { REDIS_URL: _unset, ...withoutRedis } = process.env;
+    const messages: unknown[] = [];
+    const worker = Bun.spawn(
+      [process.execPath, new URL("../fixtures/mapped-resume-worker.ts", import.meta.url).pathname, "harness-tenant", "harness-run", "resume", "finish"],
+      { env: withoutRedis, stdout: "ignore", stderr: "pipe", ipc: (message) => void messages.push(message) },
+    );
+    const stderr = await new Response(worker.stderr).text();
+    expect(await worker.exited).toBe(REDIS_URL_UNSET_EXIT);
+    expect(stderr).toBe(`${REDIS_URL_UNSET_REFUSAL}\n`);
+    expect(messages).toEqual([]);
+  });
+});
 
 describe.skipIf(!redisUrl)("mapped host process-kill/resume — real Redis + createRunExecutor", () => {
   for (const scenario of ["resume", "changed", "same", "fan"] as const) {
@@ -69,7 +93,7 @@ describe.skipIf(!redisUrl)("mapped host process-kill/resume — real Redis + cre
         expect(metaBefore).not.toBeNull();
         const checkpointBefore = await redis.get(checkpointKey);
         expect(checkpointBefore).not.toBeNull();
-        const saved = Envelope.parse(fromJson(checkpointBefore!));
+        const saved = savedCheckpoint(checkpointBefore!);
         expect(saved.state).toMatchObject({ kind: "running", wave: 1 });
         expect(saved.context.freshnessExecutionEpoch).toBe(epoch);
         const callsBefore = await redis.hgetall(`${prefix}:calls`);
@@ -151,7 +175,7 @@ describe.skipIf(!redisUrl)("mapped host process-kill/resume — real Redis + cre
       expect(await interrupted.message).toEqual({ kind: "epoch-committed", epoch: 1 });
       const checkpoint = await redis.get(`fugue:${tenant}:hitl:ckpt:${id}`);
       expect(checkpoint).not.toBeNull();
-      const envelope = Envelope.parse(fromJson(checkpoint!));
+      const envelope = savedCheckpoint(checkpoint!);
       expect(envelope.state).toMatchObject({ kind: "running", wave: 0 });
       expect(envelope.context.freshnessExecutionEpoch).toBe(1);
       const oldCompletions = await redis.hgetall(nodesKey);

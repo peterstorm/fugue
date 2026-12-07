@@ -17,6 +17,7 @@ import {
   retryAfterSecondsFor,
 } from "../../domain/host-error.js";
 import { errorResponse } from "../response.js";
+import { runAuthorityRefusalDetailsOf, runAuthorityRefusedResponse } from "../run-authority-refused-response.js";
 import { logWithoutThrowing } from "../../hitl/diagnostic-logging.js";
 
 /**
@@ -101,6 +102,7 @@ const rawDetailsFor = (error: HostError): unknown =>
           "async-result-expired",
           "run-not-found",
           "run-lease-lost",
+          "run-not-awaiting-reauthorization",
         ),
       },
       () => undefined,
@@ -118,6 +120,16 @@ const rawDetailsFor = (error: HostError): unknown =>
     .with({ kind: "worker-unavailable" }, (e) => ({ scope: "tenant", tenant: e.tenant }))
     .with({ kind: "internal-invariant-violated" }, () => undefined)
     .with({ kind: "fs-purge-failed" }, () => undefined)
+    // Boot refusals: createHost returns them before any handler exists, so they
+    // never reach this middleware. The rows exist for `.exhaustive()`, and
+    // return undefined so nothing leaks should one ever answer a 500.
+    .with({ kind: "capability-catalog-invalid" }, () => undefined)
+    .with({ kind: "identity-config-invalid" }, () => undefined)
+    // The typed refusal itself, at every status: it names only checks, keys,
+    // fields, nodes, capabilities and the audience (CT-1). A refusal is
+    // answered by `runAuthorityRefusedResponse` before this table is read; the
+    // row keeps the table total with that renderer's own details shape.
+    .with({ kind: "run-authority-refused" }, (e) => runAuthorityRefusalDetailsOf(e.refusal))
     .exhaustive();
 
 const detailsFor = (error: HostError): JsonSafeTree | undefined => {
@@ -157,8 +169,21 @@ const headersFor = (error: HostError): Record<string, string> | undefined => {
  * The 4xx/5xx disclosure discipline itself lives in `discloseHostError`
  * (domain/host-error.ts) so every HTTP surface reads ONE authority; this
  * function only renders what that decision permits, and logs a server fault.
+ * A refused run authority is answered as every surface answers one, by
+ * `runAuthorityRefusedResponse` (its IN-28 operator line included).
  */
 const respondWithHostError = (
+  logger: ErrorHandlerLogger,
+  writeFallback: ErrorHandlerFallback,
+  c: Context,
+  hostErr: HostError,
+): Response =>
+  hostErr.kind === "run-authority-refused"
+    ? runAuthorityRefusedResponse(c, hostErr.refusal, {}, logger, writeFallback)
+    : respondWithDisclosure(logger, writeFallback, c, hostErr);
+
+/** Every other HostError: its disclosure's message, with details and correlation ids, a server fault logged. */
+const respondWithDisclosure = (
   logger: ErrorHandlerLogger,
   writeFallback: ErrorHandlerFallback,
   c: Context,
@@ -180,8 +205,9 @@ const respondWithHostError = (
         headers: headersFor(hostErr),
       });
     })
-    // 4xx — curated, safe, caller-facing messages + details. NOT logged: they
-    // are expected, caller-driven outcomes, not faults.
+    // 4xx, and a `curated` kind (SERVER_STATUS_DISCLOSURE) at any status —
+    // safe, caller-facing messages + details. NOT logged: they are expected,
+    // caller-driven outcomes, not faults.
     .with({ kind: "client-safe" }, (disclosure) =>
       errorResponse(c, disclosure.status, hostErr.kind, disclosure.message, {
         details: detailsFor(hostErr),

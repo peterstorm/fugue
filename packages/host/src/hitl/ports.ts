@@ -11,7 +11,6 @@ import type {
   DagId,
   RunId,
   NodeId,
-  HumanAction,
   HumanReviewOutcome,
   FrameworkError,
   JobLike,
@@ -21,7 +20,18 @@ import type {
 } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
-import type { QueuedRunRecord, RunMetadata, RunRecord, RunStatusUpdate, PersistedIdentity } from "./types.js";
+import type { AwaitingReauthorizationStatus, RecordVersion, Reestablished } from "../domain/delegated-custody-contract.js";
+import type { BoundAuthority } from "../domain/run-authority-contract.js";
+import type {
+  CheckpointEnvelope,
+  HitlDecision,
+  QueuedRunRecord,
+  ResolvePendingResult,
+  RunMetadata,
+  RunNotification,
+  RunRecord,
+} from "./types.js";
+import type { WorkerStatusUpdate } from "./run-status.js";
 
 const RUN_LEASE: unique symbol = Symbol("RunLease");
 const RUN_EXECUTION_FENCE: unique symbol = Symbol("RunExecutionFence");
@@ -108,15 +118,17 @@ export const createRunLeaseAuthority = (): RunLeaseAuthority => {
   });
 };
 
-/**
- * Durable persistence for runs. `checkpoint` is updated on every state-machine
- * transition (via the run-store-backed `JobLike`), so a worker crash resumes
- * from the last persisted state.
- */
 export type RunCreationOutcome =
   | { readonly kind: "created" }
   | { readonly kind: "publication-uncertain" };
 
+/**
+ * Durable persistence for runs. `checkpoint` is updated on every state-machine
+ * transition (via the run-store-backed `JobLike`), so a worker crash resumes
+ * from the last persisted state. The checkpoint is the serialized kernel
+ * checkpoint (`state`, `context` and the `transitions` ordinal); the store
+ * keeps it as opaque bytes, and the run-store job parses it back.
+ */
 export interface RunStorePort {
   /**
    * Create a fresh run record and join the active index. Publication uncertainty
@@ -134,21 +146,27 @@ export interface RunStorePort {
     lease: RunLease,
     timeoutMs: number,
   ): Promise<Result<RunExecutionFence, HostError>>;
-  /** Persist only while both worker ownership and this execution generation remain live. */
+  /**
+   * Persist the checkpoint and the run's approvals together (one envelope, one
+   * guarded write), only while both worker ownership and this execution
+   * generation remain live: a refused write records neither.
+   */
   saveCheckpoint(
     lease: RunLease,
     fence: RunExecutionFence,
-    checkpoint: string,
+    envelope: CheckpointEnvelope,
   ): Promise<Result<void, HostError>>;
   /**
-   * Update the run's lifecycle status only while `lease` is still owned. A
-   * TERMINAL status (`completed`/`failed`)
-   * also removes the run from the per-tenant active-run index (ADR-0074); a
-   * non-terminal status leaves the index untouched.
+   * Update the run's lifecycle status only while `lease` is still owned and
+   * only as LC-2's `transitionRunStatus` accepts it (an undeclared update is
+   * `internal-invariant-violated`, nothing written). A TERMINAL status
+   * (`completed`/`failed`) also removes the run from the per-tenant active-run
+   * index (ADR-0074); a non-terminal status leaves the index untouched.
    */
-  setStatus(lease: RunLease, status: RunStatusUpdate): Promise<Result<void, HostError>>;
+  setStatus(lease: RunLease, status: WorkerStatusUpdate): Promise<Result<void, HostError>>;
   /**
-   * Count this tenant's NON-terminal (queued / running / suspended) runs — the
+   * Count this tenant's NON-terminal (queued / running / suspended /
+   * awaiting-reauthorization / reauthorized) runs — the
    * `maxQueuedRuns` admission axis (ADR-0074). Read from the per-tenant active-run
    * index SET (`fugue:<tenant>:hitl:active`) via `sMembers`, NOT `scan` (which the
    * per-tenant ACL denies, ADR-0067). SELF-HEALING: a member whose run record no
@@ -168,7 +186,38 @@ export interface RunStorePort {
    * members are self-healed.
    */
   listActiveRunIds(): Promise<Result<readonly RunId[], HostError>>;
+  /**
+   * The run's metadata and the exact bytes it was read from (AD-13): the
+   * version the re-authorization commit is guarded on. `undefined` when no
+   * record is stored.
+   */
+  getRunVersioned(runId: RunId): Promise<Result<VersionedRun | undefined, HostError>>;
+  /**
+   * The fenced re-authorization commit (AD-13, INV-7), unleased: the record
+   * read as `version`, now `reauthorized` at its parked node under the
+   * re-established authority with its TTL refreshed, AND the re-established
+   * custody, in one guarded write, or neither. Every answer but `marked`
+   * wrote nothing (see ReauthorizationMark). A re-established authority of
+   * another run, or one naming another run deadline than the record's
+   * (INV-8), and a store failure are Errs, nothing written.
+   */
+  markReauthorized(version: RecordVersion, reestablished: Reestablished): Promise<Result<ReauthorizationMark, HostError>>;
 }
+
+/**
+ * What the fenced re-authorization commit came to:
+ *   - marked: record and custody written together.
+ *   - not-current: the version read is no longer the record (a concurrent
+ *     presentation won, the record ended or was evicted), or it was read not
+ *     awaiting re-authorization; nothing written.
+ *   - window-closed: under one second of the re-established custody was left
+ *     at the commit's own clock read (IN-13); nothing written, the run stays
+ *     awaiting.
+ */
+export type ReauthorizationMark = "marked" | "not-current" | "window-closed";
+
+/** A run's metadata and the version (the bytes read) the re-authorization commit is guarded on. */
+export type VersionedRun = { readonly record: RunMetadata; readonly version: RecordVersion };
 
 /**
  * The wake-up trigger. `enqueue` schedules a worker to (re)process a run. It is
@@ -184,12 +233,14 @@ export interface RunQueuePort {
 }
 
 /**
- * Delivers a "please review" notification when a run parks at a human gate. The
- * Teams adapters (webhook smoke-test transport, then Bot Framework cards)
- * implement this; the engine never imports a concrete transport.
+ * Delivers a run's notifications to its owner team: a "please review" request
+ * when it parks at a human gate, and a re-authorization notice when it parks
+ * awaiting its initiator (AD-13). The Teams adapters (webhook smoke-test
+ * transport, then Bot Framework cards) implement this; the engine never
+ * imports a concrete transport.
  */
 export interface HumanReviewNotifierPort {
-  notify(notification: import("./types.js").ReviewNotification): Promise<Result<void, HostError>>;
+  notify(notification: RunNotification): Promise<Result<void, HostError>>;
 }
 
 /**
@@ -202,28 +253,25 @@ export type PendingReview =
   | { readonly kind: "notification-required"; readonly marker: string }
   | { readonly kind: "notified" };
 
-export type DecisionResolution =
-  | { readonly kind: "accepted" }
-  | { readonly kind: "already-resolved" }
-  | { readonly kind: "not-pending" };
-
 export interface DecisionStorePort {
   /** Create/read the durable pending + notification-delivery state for a gate. */
   preparePending(runId: RunId, nodeId: NodeId): Promise<Result<PendingReview, HostError>>;
   /** Atomically mark the matching pending marker notified after delivery succeeds. */
   markNotified(runId: RunId, nodeId: NodeId, marker: string): Promise<Result<boolean, HostError>>;
   /**
-   * Resolve a pending gate with first-writer-wins semantics. `accepted` means
-   * this action won the atomic create; `already-resolved` preserves the winner;
-   * `not-pending` means this gate cannot currently accept a decision.
+   * Resolve a pending gate with first-writer-wins semantics: the decision is
+   * ONE value written whole, approver included, by one conditional create (SET
+   * NX guarded on the pending marker, in one optimistic transaction) (AD-9).
+   * `accepted` means this decision won the atomic create; `already-resolved` returns the winner as
+   * stored; `not-pending` means this gate cannot currently accept a decision.
    */
   resolvePending(
     runId: RunId,
     nodeId: NodeId,
-    action: HumanAction,
-  ): Promise<Result<DecisionResolution, HostError>>;
-  /** Fetch a recorded decision, or `ok(null)` if none yet. */
-  getDecision(runId: RunId, nodeId: NodeId): Promise<Result<HumanAction | null, HostError>>;
+    decision: HitlDecision,
+  ): Promise<Result<ResolvePendingResult, HostError>>;
+  /** Fetch a recorded decision, parsed whole, or `ok(null)` if none yet. */
+  getDecision(runId: RunId, nodeId: NodeId): Promise<Result<HitlDecision | null, HostError>>;
   /** Remove the pending marker and any decision for a gate (after it resolves). */
   clear(runId: RunId, nodeId: NodeId): Promise<Result<void, HostError>>;
 }
@@ -239,6 +287,8 @@ export interface DecisionStorePort {
 export type RunExecOutcome =
   | { readonly kind: "completed"; readonly output: unknown }
   | { readonly kind: "suspended"; readonly nodeId: NodeId; readonly prompt: NonEmptyString }
+  /** Parked at `nodeId` (AD-13): the delegated credential `capability` (the parked error's scope) needs is unavailable for `reason`. */
+  | AwaitingReauthorizationStatus
   | { readonly kind: "failed"; readonly error: FrameworkError };
 
 /** Durable job factory paired with the typed failure channel for its writes. */
@@ -255,7 +305,8 @@ export interface RunExecutionRequest {
   readonly runId: RunId;
   readonly dagId: DagId;
   readonly input: unknown;
-  readonly identity: PersistedIdentity;
+  /** The record's authority bound to the record's own run id (`boundAuthorityOf(record)`, IN-6). */
+  readonly authority: BoundAuthority;
   /** Aborted immediately when queue lease ownership can no longer be trusted. */
   readonly signal: AbortSignal;
   /** Run-store-backed durable job handle and its typed write-failure channel. */

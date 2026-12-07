@@ -137,6 +137,9 @@ describe("retryAfterSecondsFor", () => {
     "run-not-found": undefined,
     "run-lease-lost": undefined,
     "run-not-suspended": undefined,
+    // A re-authorization presentation for a run not parked awaiting one (409):
+    // the run's state refuses it, so no fixed wait can be promised to clear it.
+    "run-not-awaiting-reauthorization": undefined,
     "notification-failed": undefined,
     unauthorized: undefined,
     forbidden: undefined,
@@ -146,6 +149,14 @@ describe("retryAfterSecondsFor", () => {
     "worker-unavailable": 5,
     "internal-invariant-violated": undefined,
     "fs-purge-failed": undefined,
+    // A boot configuration fault: no retry fixes it until the catalog changes.
+    "capability-catalog-invalid": undefined,
+    // A run's authority refusal (CT-1): the refusal names what failed, and no
+    // fixed wait can be promised to clear it.
+    "run-authority-refused": undefined,
+    // A boot identity-topology fault (Entra/Keycloak wiring): no retry fixes
+    // it until the configuration changes.
+    "identity-config-invalid": undefined,
     // Derived from the error's own field, not a constant — asserted separately
     // below because a fixed expectation here would not prove the derivation.
     "circuit-open": "from-error",

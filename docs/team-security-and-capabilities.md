@@ -1,25 +1,30 @@
 # Fugue Team Security & Capabilities — Single Source of Truth
 
-**Status:** living reference (canonical). Last consolidated 2026-06-15.
-**Scope:** how teams/tenants are isolated, how hosts and DAGs are secured inbound,
-and how DAG nodes reach downstream systems (LLM, Microsoft Graph, Dynamics) with
-scoped, per-invocation authority via Keycloak + Entra.
+**Status:** living reference (canonical). Reconciled with the code on
+2026-12-02, after the agent identity redesign (ADRs 0093 to 0105).
+**Scope:** how teams and tenants are isolated, how hosts and DAGs are secured
+inbound, and how DAG nodes reach downstream systems (Microsoft Graph, Dynamics)
+with per-node authority through the `fugue-platform` realm and Entra.
 
-> **This doc consolidates and supersedes** the following, which have been folded
-> in and removed:
-> - docs/plans/2026-06-14-keycloak-entra-hitl-completion.md (the completion plan)
-> - docs/plans/2026-06-10-identity-scoped-capabilities.md (capability-broker design + wave plan)
-> - docs/runbooks/2026-06-10-entra-fugue-agents-provisioning.md (Entra provisioning → Appendix A)
+> **How to read this doc.** Sections 1 to 8 describe the system as the code
+> implements it today. Every status claim is split into four axes:
+> Implemented, Configured, Deployed and Live-verified ([§3](#3-status-matrix)).
+> No path is described as live: no deployment or live-tenant evidence is
+> recorded in this repository. [§9](#9-decision-history-and-the-replaced-2026-06-design)
+> keeps the 2026-06 design that the redesign replaced, clearly marked as
+> history.
 >
-> The **ADRs remain** as the immutable decision history and are the "why" behind
-> this doc: ADR-0051/0053 (capability registry + per-invocation axis), **0054**
-> (broker port + pass-through), **0055** (one Entra app per trust boundary),
-> **0056** (FIC variant A), **0057** (Keycloak scopes mirror permissions),
-> **0058** (two/three-path inbound host auth + subject-token amendment), 0059
-> (capability failure taxonomy), 0060 (HITL suspend/resume), **0061** (per-team
-> DAG image scoping; amends 0041 to depth-agnostic discovery — see §2). The
-> non-security parts of `docs/plans/2026-06-09-lead-desk-bff-dashboard.md`
-> (BFF/dashboard) stay in that plan.
+> Companion documents:
+> - [`packages/host/docs/identity-chain-sequence.md`](../packages/host/docs/identity-chain-sequence.md):
+>   the sequence diagrams and the per-hop token table (issuer, subject,
+>   authorized party, audience, holder, verifier) for the agent, `app`
+>   user-origin and `delegated` user-origin chains.
+> - [`packages/host/docs/auth.md`](../packages/host/docs/auth.md): the inbound
+>   identities, run admission refusals and HTTP statuses.
+> - [`docs/runbooks/entra-fugue-agents-provisioning.md`](runbooks/entra-fugue-agents-provisioning.md):
+>   the operator's Entra provisioning procedure for both identity models.
+> - [`docs/runbooks/azure-bot-hitl-provisioning.md`](runbooks/azure-bot-hitl-provisioning.md):
+>   the HITL Teams bot's own provisioning.
 
 ---
 
@@ -27,67 +32,65 @@ scoped, per-invocation authority via Keycloak + Entra.
 
 1. [The mental model (read this first)](#1-the-mental-model-read-this-first)
 2. [DAG repo & deployment topology](#2-dag-repo--deployment-topology)
-3. [What works today (live)](#3-what-works-today-live)
-4. [The target model — the correct way to secure hosts and DAGs per team](#4-the-target-model--the-correct-way-to-secure-hosts-and-dags-per-team)
-5. [Gap analysis — current state vs target](#5-gap-analysis--current-state-vs-target)
-6. [Architectural decisions (AD-1 … AD-7)](#6-architectural-decisions-ad-1--ad-7)
-7. [Implementation plan — phases, files, data flow, testing](#7-implementation-plan--phases-files-data-flow-testing)
-8. [Open decisions (confirm before building)](#8-open-decisions--resolved-2026-06-16-before-building)
-9. [Appendix A — `fugue-agents` Entra provisioning runbook](#appendix-a--fugue-agents-entra-provisioning-runbook)
-10. [Appendix B — verification spikes](#appendix-b--verification-spikes)
-11. [Appendix C — cross-side constants & references](#appendix-c--cross-side-constants--references)
+3. [Status matrix](#3-status-matrix)
+4. [Inbound: securing the host per team](#4-inbound-securing-the-host-per-team)
+5. [Outbound: capabilities, authority modes and agent identities](#5-outbound-capabilities-authority-modes-and-agent-identities)
+6. [Delegated continuation, custody and re-authorization](#6-delegated-continuation-custody-and-re-authorization)
+7. [Human-in-the-loop approvals](#7-human-in-the-loop-approvals)
+8. [Configuration reference](#8-configuration-reference)
+9. [Decision history and the replaced 2026-06 design](#9-decision-history-and-the-replaced-2026-06-design)
+10. [Appendix — cross-side constants and references](#appendix--cross-side-constants-and-references)
 
 ---
 
 ## 1. The mental model (read this first)
 
-**Per-team isolation is a *deployment* boundary, not a *code* boundary. Keycloak
-and Entra do not replace that — they sit on top of it to secure two separate
-axes: who may *trigger* a host (inbound) and what a DAG node may *reach outward*
-(capabilities).** Conflating those two axes is the usual source of confusion.
+**Per-team isolation is a *deployment* boundary, not a *code* boundary. The
+realm and Entra do not replace that. They sit on top of it to secure two
+separate axes: who may *trigger* a host (inbound) and what a DAG node may
+*reach outward* (capabilities).** Conflating those two axes is the usual source
+of confusion.
 
 Three layers, and where security lives in each:
 
 | Layer | What it is | Security responsibility |
 |---|---|---|
-| `@fuguejs/framework` (fugue) | The DAG engine. **Provider-agnostic. Zero auth, zero Keycloak/Entra.** | None — by design (ADR-0032 framework independence). It only defines the `CapabilityBroker` *port* and a pass-through default. |
-| `@fugue/host` (the deployment) | The HTTP server that registers + runs DAGs. **This is the trust boundary.** | All of it: inbound auth, authorization, capability minting, token exchange. |
-| `fugue-dags` (e.g. oister-flexii/fugue-dags) | The DAG definitions a team authors + deploys onto a host. | Ownership tag: the `team` field in `fugue.yaml`. |
+| `@fuguejs/framework` (fugue) | The DAG engine. **Provider-agnostic. No auth, no Keycloak or Entra.** | None, by design (ADR-0032 framework independence). It defines the `CapabilityBroker` port, a pass-through default, the `authority-unavailable` error kind and a vendor-neutral park seam (`DagRunOpts.parkOn`, ADR 0096). |
+| `@fuguejs/host` (the deployment) | The HTTP server that registers and runs DAGs. **This is the trust boundary.** | All of it: inbound auth, run admission, capability minting, Entra federation, delegated custody. |
+| `fugue-dags` (e.g. oister-flexii/fugue-dags) | The DAG definitions a team authors and deploys onto a host. | Ownership tag: the `team` field in `fugue.yaml`. |
 
-**One deployed host process = one team.** (PR #13, 2026-06-09, `ce45dff`.) Each
-team's host brings its own env, provider keys, token store. Per-team LLM/provider
-config is therefore *correct by construction* — the host-global singleton is the
-team's config.
+**One deployed host process = one team** (PR #13, 2026-06-09, `ce45dff`). Under
+the multi-tenant supervisor, one tenant worker is one team
+([`multi-tenant-deployment.md`](../packages/host/docs/multi-tenant-deployment.md)).
+Each team's host brings its own env, provider keys, token store and agent
+identities. Per-team provider config is therefore correct by construction.
 
-> **Anti-goal:** do not build per-team client resolution into the host. It would
-> re-create the multi-tenancy the deployment model deliberately rejects. What
-> *remains* open is the **per-agent dimension within one team's host** (metering,
-> budgets, scoped downstream tokens) — that is what the capability broker
-> (§4, §7) addresses.
+> **Anti-goal:** do not build per-team client resolution into the host. It
+> would re-create the multi-tenancy the deployment model rejects. The
+> per-agent dimension *within* one team's host (scoped downstream authority,
+> attribution, metering) is what the capability authority (§5) addresses.
 
-> **Terminology — "agent" ≠ LLM node.** Throughout this doc and the Keycloak/Entra
-> config, **"agent" means an autonomous *service identity*, not an LLM/agentic
-> node.** The naming (`fugue-agent-*` clients, `agentClientId`, "agent path") is
-> historical and routinely misread. Two orthogonal axes are involved:
+> **Terminology: "agent" ≠ LLM node.** Throughout this doc and the realm and
+> Entra config, **"agent" means an autonomous *service identity*, not an LLM
+> node.** Three orthogonal axes are involved:
 >
-> - **Node kind** (`framework/.../node.ts` — `"fetch" | "transform" | "llm" |
->   "guardrail" | "eval-judge"`): what a node *does*. A `fetch`/`transform` node
->   is plain deterministic code — no LLM, no reasoning.
-> - **Invocation origin** (`framework/.../capability-broker.ts`): *who* triggered
->   the run. `{ kind: "agent" }` = **autonomous / no human in the loop** (cron or
->   system-initiated, authenticated via `client_credentials` → app-only token).
->   `{ kind: "user" }` = user-initiated (token exchange preserving `sub`).
+> - **Node kind** (`"fetch" | "transform" | "llm" | "guardrail" | "eval-judge"`):
+>   what a node *does*. A `fetch` or `transform` node is plain deterministic
+>   code.
+> - **Run origin**: *who* started the run. An **agent-origin** run has no human
+>   initiator (team or admin token: cron, services). A **user-origin** run was
+>   started by a human with a realm JWT.
+> - **Authority mode**, per capability (`app` or `delegated`, §5.1): *which
+>   principal* the downstream resource authorizes.
 >
-> These axes are independent. **A deterministic, programmatic data-gathering DAG
-> that never touches an LLM is an `"agent"`-origin run** — that is the *normal*,
-> intended case, not an edge case. "Agent path" = "app-only service-account path",
-> nothing more. See [§4.4 — Programmatic nodes reading Graph/Dynamics](#programmatic-nodes-reading-graphdynamics)
-> for the two ways to wire SharePoint/Dynamics reads from a plain node.
+> These axes are independent. A deterministic DAG that never touches an LLM and
+> runs on a schedule is an agent-origin run: the normal, intended case.
 
 The published `@fuguejs` packages never reference Keycloak or Entra. The
-`fugue-platform` realm, the `fugue-agents` Entra app, the scope mirror, and the
-FIC entries are **deployment artifacts of our host instance**, not framework
-features (see [Framework-only embedders](#framework-only-embedders)).
+`fugue-platform` realm, the per-agent Entra identities, the federated
+credentials and the scope mirror are **deployment artifacts of our host
+instance**, not framework features (see
+[Framework-only embedders](#framework-only-embedders)).
 
 ---
 
@@ -105,15 +108,16 @@ lives, what gets built, and what lands inside a running host.
 
 Why the second is a hard "no": **host = team = trust boundary** (§1). One host
 has *one* set of LLM/provider keys, *one* `DOCUMENTS_FS_ROOT` data volume, and
-*one* set of Entra agent clients. The moment a host serves two teams, those teams
-share keys, data, and downstream identity — the isolation collapses. So you
-cannot run two teams on one host, and therefore **the image (or clone) feeding a
-team's host must contain only that team's DAGs + data.**
+*one* set of agent clients and Entra agent identities. The moment a host serves
+two teams, those teams share keys, data, and downstream identity — the
+isolation collapses. So you cannot run two teams on one host, and therefore
+**the image (or clone) feeding a team's host must contain only that team's
+DAGs + data.**
 
 > **Critical nuance — API isolation ≠ confidentiality at rest.** The host loads
 > **every** DAG in the root it is given (`module-loader.ts` scans `dags/**/dag.ts`,
 > any depth) and isolates at the **API** layer via `canAccessDag` on the
-> `fugue.yaml` `team` field (§3.2). That governs *who can trigger* a DAG — it does
+> `fugue.yaml` `team` field (§4.2). That governs *who can trigger* a DAG — it does
 > **not** protect code/prompts/embedded data *at rest*. Bake all teams into one
 > image and team B's code + workbooks physically sit inside team A's image even
 > though A's token can't run them. Inside a trust boundary, that is a leak.
@@ -135,8 +139,8 @@ Both mechanisms obey the §2.1 rule: in git-sync mode a host clones the **whole*
 repo (there is no sparse-checkout/subdir knob — config is only `DAGS_REPO_URL`,
 `DAGS_REPO_BRANCH`, `DAGS_LOCAL_PATH`), so a multi-team repo would put every
 team's code on every host's disk. Scoping must therefore happen at the build/clone
-step, not be relied upon from `canAccessDag`. The baked-image path now does this
-(per-team `ARG TEAM`, §2.4); git-sync scoping remains unbuilt.
+step, not be relied upon from `canAccessDag`. The baked-image path does this
+(per-team `ARG TEAM`, §2.4); git-sync scoping is not built.
 
 > **Layout & team derivation (ADR-0041 amended, ADR-0061).** Discovery is
 > depth-agnostic: `dags/{team}/.../{dag}/dag.ts`. The **team is the first folder
@@ -169,7 +173,7 @@ business-sales/leads workbooks) — keep it that way.
 - **Image + host: one per team.** `image = team = host = trust boundary`. Build
   one image per team, scoped to that team's subtree + that team's data.
 
-**Implemented (2026-06-15):** the `fugue-dags` `Dockerfile` is now per-team —
+**Implemented (2026-06-15):** the `fugue-dags` `Dockerfile` is per-team —
 `ARG TEAM=business-sales` + explicit `COPY dags/${TEAM}/` (plus shared
 lib/ / `packages/`), replacing the leaky `COPY . .`. Build with
 `--build-arg TEAM=<team>` and tag the image per team.
@@ -186,208 +190,321 @@ team on one host.
 
 ---
 
-## 3. What works today (live)
+## 3. Status matrix
 
-### 3.1 Inbound host auth — two live paths (+ one merged-but-unwired)
+Four separate axes, for every leg:
 
-Source of truth: `packages/host/src/domain/auth.ts`. The resolved request
-identity (`AuthIdentity`) has **three variants**; two are live today:
+- **Implemented**: merged in this repository and covered by the named tests.
+- **Configured**: the settings that switch the leg on. Each leg is gated on
+  its own keys, with no global flag and no default identity value. A leg whose
+  keys are absent or partial stays **dark and fail-closed**, named in one boot
+  warning. It is never silently live.
+- **Deployed** and **Live-verified**: claims about a running environment and
+  an operator's evidence. This repository records neither for any row. The
+  operator records them in the
+  [live-verification evidence template](runbooks/identity-live-verification-evidence.md), following the
+  [provisioning runbook](runbooks/entra-fugue-agents-provisioning.md).
+  A row moves to live-verified only when that evidence exists (ADR 0103).
 
-| Identity | How it resolves | Status |
-|---|---|---|
-| `admin` | `ADMIN_TOKEN` env var, constant-time compare, no Redis, full access. Used to provision teams. | ✅ live |
-| `team` | Opaque `fug_<base64url>` bearer token → SHA-256 hash → Redis lookup → `{ team, label }`. | ✅ live |
-| `user` | A human via a `fugue-platform` realm OIDC JWT → `{ sub, azp, canRunDag }`. | ✅ live when `REALM_JWT_ISSUER` is set — the JWKS verifier (`createRealmJwtVerifier`, jose `createRemoteJWKSet`) and the `authorizeUserRun` policy are wired as one group (`host.ts:496`); unset ⇒ JWT path disabled-by-omission, JWT-shaped tokens 401 (fail-closed). |
+| Leg | Implemented | Configured | Deployed | Live-verified |
+|---|---|---|---|---|
+| Admin token | Yes (`packages/host/src/http/middleware/auth.ts`; `packages/host/src/__tests__/middleware/auth.test.ts`) | Required: `ADMIN_TOKEN` | No evidence recorded | No evidence recorded |
+| Team tokens (`fug_`) and `canAccessDag` | Yes (`packages/host/src/domain/auth.ts`, `packages/host/src/adapters/token-store.ts`) | Always on; provisioned by `POST /admin/teams` | No evidence recorded | No evidence recorded |
+| Realm user JWT (JWKS signature, claims incl. `entra_oid`/`entra_tid`, `teams` authorization) | Yes (`packages/host/src/adapters/realm-jwt-verifier.ts`, `packages/host/src/domain/jwt-validation.ts`) | On when `REALM_JWT_ISSUER` is set (`REALM_JWT_AUDIENCE` defaults to `fugue-host`, `REALM_JWKS_URL` optional). Unset: JWT-shaped tokens get 401 | No evidence recorded | No evidence recorded |
+| Capability catalog with a required authority mode | Yes (`packages/host/src/domain/capability-catalog.ts`; `packages/host/src/__tests__/boot-capability-catalog.test.ts`, `packages/host/src/__tests__/authority-mode.matrix.test.ts`) | Always on. The code catalog declares `app` for every built-in capability. A data catalog (`HostDeps.capabilityCatalog`) is parsed at boot, and one without a valid mode refuses the boot | No evidence recorded | No evidence recorded |
+| Run-start admission (two passes, before the HITL fork or a concurrency slot) | Yes (`packages/host/src/domain/run-authority.ts`, `packages/host/src/adapters/run-authority-admission.ts`; `packages/host/src/__tests__/acceptance/run-authority-admission.acceptance.test.ts`) | On for a brokered host (`REALM_JWT_ISSUER` set); `AGENT_CLIENT_MAP` maps each DAG to its agent client | No evidence recorded | No evidence recorded |
+| Realm federation assertion mint (`client_credentials`, `scope="entra-exchange <capability>"`) | Yes (`packages/host/src/adapters/realm-assertion-mint-http.ts`, `packages/host/src/domain/federated-assertion.ts`) | `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` and a token endpoint (`KEYCLOAK_TOKEN_URL`, or derived from `REALM_JWT_ISSUER`) | No evidence recorded | No evidence recorded |
+| Scope gate before any egress | Yes (`packages/host/src/domain/capability-gate.ts`, `packages/host/src/adapters/capability-authority.ts`; `packages/host/src/__tests__/acceptance/capability-authority.acceptance.test.ts`) | `AGENT_CLIENT_SCOPES`. Unset is an empty policy: everything is refused | No evidence recorded | No evidence recorded |
+| Entra agent identity, `agent-id` model (blueprint, then agent identity through T1) | Yes (`packages/host/src/adapters/entra-agent-id-authority.ts`, `packages/host/src/adapters/entra-token-endpoint.ts`) | `ENTRA_TENANT_ID`, `ENTRA_AGENT_IDENTITIES`, `ENTRA_IDENTITY_MODEL=agent-id`, `ENTRA_AGENT_BLUEPRINTS`. A configured but inconsistent leg (a shared blueprint included) refuses the boot (`packages/host/src/__tests__/boot-identity-refusal.test.ts`) | No evidence recorded | No evidence recorded |
+| Entra agent identity, `app-registration` model (one app per agent client) | Yes (`packages/host/src/adapters/entra-app-registration-authority.ts`) | `ENTRA_TENANT_ID`, `ENTRA_AGENT_IDENTITIES`, `ENTRA_IDENTITY_MODEL=app-registration` | No evidence recorded | No evidence recorded |
+| `app` mode on user-origin runs (initiator attribution, no user token held) | Yes (`packages/host/src/adapters/broker-audit.ts`; `packages/host/src/__tests__/acceptance/user-run-attribution.acceptance.test.ts`) | As the mint and Entra legs | No evidence recorded | No evidence recorded |
+| `delegated` mode: Entra user token verification and binding | Yes (`packages/host/src/domain/entra-user-token.ts`, `packages/host/src/adapters/entra-user-token-verifier.ts`; `packages/host/src/__tests__/delegated-audience.matrix.test.ts`) | The Entra leg plus `DELEGATED_CUSTODY_KEYS`, `DELEGATED_CLIENT_APPS`, `DELEGATED_SCOPE`, and a catalog entry declaring `delegated` (the built-in catalog has none) | No evidence recorded | No evidence recorded |
+| Delegated establishment and custody (on-behalf-of, AES-256-GCM sealed refresh credential in Redis) | Yes (`packages/host/src/adapters/delegation-establishment.ts`, `packages/host/src/adapters/custody-cipher.ts`, `packages/host/src/adapters/delegated-custody-store-redis.ts`, `packages/host/src/adapters/run-custody-cell.ts`; `packages/host/src/__tests__/acceptance/delegated-continuation.acceptance.test.ts`, `packages/host/src/__tests__/custody-release.matrix.test.ts`) | As the delegated mode; cap `DELEGATED_CUSTODY_MAX_SEC` (default min(604800, `HITL_RUN_TTL_SEC`)) | No evidence recorded | No evidence recorded |
+| Re-authorization of a parked HITL run (`POST /runs/:runId/delegation`) | Yes (`packages/host/src/hitl/service.ts`, `packages/host/src/http/handlers/runs.ts`; `packages/host/src/__tests__/acceptance/run-reauthorization.acceptance.test.ts`) | As the delegated mode, plus HITL | No evidence recorded | No evidence recorded |
+| Resume-time authority drift check | Yes (`checkAdmittedAuthority` in `packages/host/src/domain/run-authority.ts`; `packages/host/src/__tests__/acceptance/authority-drift.acceptance.test.ts`) | Always on for brokered HITL runs | No evidence recorded | No evidence recorded |
+| HITL approval recorded with its approver, every attempt audited | Yes (`packages/host/src/hitl/decision.ts`, `packages/host/src/hitl/adapters/decision-store.ts`; `packages/host/src/__tests__/acceptance/hitl-decision-record.acceptance.test.ts`) | On with HITL; Teams approvers through `HITL_APPROVER_TEAMS` | No evidence recorded | No evidence recorded |
+| Resource containment (`Sites.Selected`, RBAC for Applications in Exchange, Dataverse application user) | Not code: Entra and resource configuration, per agent identity | The provisioning runbook | No evidence recorded | No evidence recorded |
+| Realm prerequisites (`entra_oid`/`entra_tid` claims, `entra-exchange` optional scope only on agent clients, no standard token exchange on agent clients) | Not in this repository (the realm config-as-code package) | Realm configuration, deployed before the host | No evidence recorded | No evidence recorded |
 
-**Token model (live):**
-- Team tokens are minted with `crypto.getRandomValues()` (32 bytes), formatted
-  as `fug_<base64url>` by `formatToken` (which *enforces* 32 bytes — the
-  `TeamToken` brand means "carries full entropy").
-- Stored hashed (SHA-256, no salt — tokens are high-entropy) in Redis, every key
-  tenant-prefixed (`token-store.ts`): `fugue:<tenant>:tokens:<hash>` (hot-path
-  lookup) and `fugue:<tenant>:teams:<team>` (reverse index for revocation), plus a
-  `fugue:<tenant>:teams-index` SET for enumeration (the per-tenant ACL denies
-  `SCAN`, so a SET is the only sound listing path — see
-  `docs/migrations/tenant-key-namespacing.md`).
-- `isTeamTokenShape` narrows an inbound string to `TeamTokenShaped` (prefix +
-  ≥43 chars). Shape is *all* it asserts — a forged `fug_aaaa…` resolves to
-  nothing because resolution is hash-based. This is parse-don't-validate: the
-  `TeamTokenShaped` brand routes; only `formatToken` mints the stronger
-  `TeamToken` brand.
-
-### 3.2 Authorization — pure, and already correct
-
-`canAccessDag(identity, dagTeam)` (`auth.ts`, pure, `ts-pattern` match):
-- `admin` → any DAG.
-- `team` → only DAGs where `dag.team === identity.team`.
-- `user` → delegates to the `canRunDag(dagTeam)` policy carried *on the identity*
-  (captured at the auth middleware from the **required** `RealmJwtDeps.authorizeUserRun`).
-
-DAG ownership is `RegisteredDag.team`, resolved from the `team` field in
-`fugue.yaml` (or path-derived). The check runs in the run-dag handler **after**
-registry lookup but **before** concurrency acquire, so denied requests don't
-consume concurrency tokens.
-
-> **So today, securing a team is:** deploy a host for them → mint them a `fug_`
-> token → tag their DAGs with their team. That is a complete, working isolation
-> story. Keycloak/Entra are **not** in the live request path yet.
-
-### 3.3 Capabilities today — boot-time singletons + pass-through broker
-
-- Capabilities (LLM clients, FS, document sources) are **boot-time singletons**:
-  `SharedInfra` holds them, `connectAll` runs once at boot, `extractClients`
-  builds one static `name → client` map injected by reference into every
-  `NodeContext`. There is **no per-invocation authority dimension** yet.
-- The `CapabilityBroker` **port** exists in `@fuguejs/framework` (ADR-0054) with
-  a **pass-through default** that returns the statically-configured clients —
-  i.e. exactly today's behaviour. The default broker *is* the zero-regression
-  migration path.
-
-### 3.4 Merged but fail-closed-unwired (the Keycloak/Entra plumbing)
-
-PRs #16 (identity-scoped-capabilities) and #17 (HITL Teams approvals) landed all
-the **pure core, ports, audit, caching, and fail-closed wiring**. Everything
-currently fails closed (no silent successes); the remaining work is *additive
-wiring*, not a rewrite — every seam already exists as an injected port with a
-recorded-call fake. See the [gap table](#5-gap-analysis--current-state-vs-target).
+**What "brokered" means.** Setting `REALM_JWT_ISSUER` makes the host
+*brokered* (`brokeringOf`, `packages/host/src/domain/authority-legs.ts`): every
+requirement in a brokered namespace (`msgraph`, `dynamics`, or any catalog
+prefix) is classified against the catalog and minted per node. With it unset,
+the host brokers nothing, accepts only admin and team tokens, and runs use the
+boot-scoped static capability set. One boot warning names every `ENTRA_*` and
+`DELEGATED_*` key it ignores.
 
 ---
 
-## 4. The target model — the correct way to secure hosts and DAGs per team
+## 4. Inbound: securing the host per team
 
-There are **two run origins**, and they secure differently. This split is forced
-by a hard Keycloak constraint (§4.5) and is the single most important distinction
-in the design.
+Source of truth: `packages/host/src/domain/auth.ts`,
+`packages/host/src/domain/jwt-validation.ts` and
+[`auth.md`](../packages/host/docs/auth.md).
 
-### 4.1 The `fugue-platform` Keycloak realm
+### 4.1 Three inbound identities
 
-- A **new, dedicated realm** — **not** `toolbox`, **not** bare `fugue`. (The only
-  pre-existing realms are `toolbox` and `2ndbrands`/secondbrands, one
-  self-contained config-as-code package per realm in
-  `~/dev/java/keycloakConfigAsCode`.) `fugue-platform` is the third.
-- A Keycloak realm is an **isolated identity & trust domain** — its own issuer,
-  signing keys, users, clients, roles, IdP, mappers, flows. Tokens from realm A
-  are invalid in realm B. Realms are named for the **user population / product
-  boundary**, never the underlying engine — hence `fugue-platform` (the trust
-  domain of deployed fugue actors + apps), not `fugue` (the engine).
-- Humans come from the **3.dk / mother-company Entra tenant via brokering** (an
-  `azuread` IdP). No realm "owns" the humans; each realm stands up its own broker
-  and maps only the Azure groups it cares about.
-- Issuer URL: `https://<kc-host>/realms/fugue-platform` (exact scheme/host/port,
-  **no trailing slash** — this string must match the Entra FIC byte-for-byte).
-- Governed as **config-as-code** (Java steps in `keycloakConfigAsCode`,
-  PR-reviewed, golden-export-tested). Realm build steps:
-  `RealmStep` → create realm; `AzureIdpStep` → broker Entra + map Azure groups →
-  realm roles (role name == team name, the namespace reserved for teams — ADR-0062);
-  `ClientStep` → declare clients (BFF + per-agent service accounts);
-  `ClientScopesStep` → optional scopes mirroring downstream permissions;
-  `RolesStep` + `ValidationStep` → seal the realm.
+| Identity | How it resolves |
+|---|---|
+| `admin` | `ADMIN_TOKEN`, constant-time compare, no Redis, full access. Used to provision teams. |
+| `team` | Opaque `fug_<base64url>` bearer token, SHA-256 hash, Redis lookup, giving `{ team, label }`. |
+| `user` | A human with a `fugue-platform` realm JWT, giving `{ sub, azp, entra, canRunDag }`. Entered only when `REALM_JWT_ISSUER` is set and the token is not `fug_`-shaped. |
 
-### 4.2 The two run origins
+**Team tokens** are minted with `crypto.getRandomValues()` (32 bytes), formatted
+as `fug_<base64url>` by `formatToken`, and stored hashed (SHA-256, no salt:
+the tokens are high-entropy) under tenant-prefixed keys:
+`fugue:<tenant>:tokens:<hash>`, `fugue:<tenant>:teams:<team>` and the
+`fugue:<tenant>:teams-index` SET (the per-tenant ACL denies `SCAN`; see
+`docs/migrations/tenant-key-namespacing.md`). `isTeamTokenShape` narrows an
+inbound string to `TeamTokenShaped`. Shape is all it asserts: a forged
+`fug_aaaa…` resolves to nothing, because resolution is hash-based.
 
-**Origin A — agent-initiated (cron / autonomous).** No human subject. The host
-authenticates **as the agent's Keycloak client** via `client_credentials`, gets a
-service-account token, presents it as a `client_assertion` to **Entra via
-Workload Identity Federation (WIF)**, and receives an app-only Graph/Dynamics
-token. **Secretless** (no static Entra secret — the SA token *is* the credential).
-Agent runs never use token exchange (exchanging your own `client_credentials`
-token buys nothing).
+**Realm user JWTs** pass three checks, in order:
 
-**Origin B — user-initiated (BFF / human).** A human authenticates to the
-`fugue-platform` realm → realm JWT → host **verifies signature (JWKS) + claims
-(iss/aud/exp)** → host threads the *raw verified token* host-side as a branded
-`SubjectToken` → the broker does **RFC 8693 Standard Token Exchange V2** per hop
-to downscope while keeping `sub` = the user (and `azp` = the agent).
+1. The signature, against the realm JWKS (`createRealmJwtVerifier`, jose remote
+   key set; `REALM_JWKS_URL`, or `<REALM_JWT_ISSUER>/protocol/openid-connect/certs`).
+2. The claims (`validateRealmJwtClaims`): `iss`, `aud` ∋ `REALM_JWT_AUDIENCE`,
+   `exp`, `sub`, `azp`, the `teams` claim (hand-parsed, fail-closed, ADR-0063),
+   and the **required** `entra_oid` and `entra_tid` (GUIDs). A token without a
+   valid Entra principal is refused (`entra-principal-invalid`), so the realm
+   with those mappers must deploy before the host.
+3. Authorization: `authorizeUserRun(user, dagTeam)` = the `teams` claim
+   contains the DAG's team (ADR-0062).
 
-### 4.3 Securing the *host* per team (inbound) — ADR-0058
+A `user` identity cannot exist without the verifier group, and that group
+cannot be built without the `authorizeUserRun` policy (a required member of
+`RealmJwtDeps`). "Verifier wired but authorization undecided" is
+unrepresentable in the types.
 
-The inbound middleware is a **fail-safe, three-path decision tree** (a third path
-added to today's two-path bearer middleware, *not* a rewrite):
+### 4.2 Authorization
 
-1. **Admin token** — constant-time compare (provisioning). Unchanged.
-2. **Realm JWT path (new)** — entered only if `realmJwt` is configured
-   **and** the token is **not** `fug_`-shaped (`!isTeamTokenShape` is an enforced
-   precondition, not an accidental shape property):
-   - Signature verified via JWKS (injected `VerifyRealmJwt` port →
-     `markSignatureVerified`).
-   - Claims validated (`iss`/`aud`/`exp` against `expectedIss`/`expectedAud`, plus
-     the `teams` claim defensively hand-parsed — array of non-empty strings, no Zod,
-     fail-closed on malformed — ADR-0063) in `validateRealmJwtClaims` → branded
-     `AuthenticatedUser`.
-   - `authorizeUserRun(user, dagTeam)` → captured as `canRunDag` on the identity.
-   - Result: `{ kind: "user", sub, azp, canRunDag }`.
-3. **Opaque `fug_` team path** — unchanged.
+`canAccessDag(identity, dagTeam)` (pure): `admin` reaches any DAG, `team` only
+DAGs whose `team` equals its own, `user` delegates to `canRunDag`. DAG ownership
+is `RegisteredDag.team`, from `fugue.yaml`. The check runs after the registry
+lookup and before run admission (§5.2), so a denied request takes no
+concurrency slot.
 
-The brilliant invariant: a `user` identity **cannot exist** without a wired
-`realmJwt` group, and that group **cannot be constructed** without deciding the
-`authorizeUserRun` policy (a *required* member of `RealmJwtDeps`). So "verifier
-wired but authorization undecided" is **unrepresentable in the types** — wiring
-the JWKS verifier *forces* the authz decision at the same construction site, in
-types rather than mirrored SECURITY comments. The JWKS verifier itself is live
-(`createRealmJwtVerifier`); the JWT path is **disabled-by-omission** until
-`REALM_JWT_ISSUER` is configured (fail-closed; JWT-shaped tokens 401 until then).
+**Securing a team is:** deploy a host for it, mint it a `fug_` token or give
+its people the team realm role, and tag its DAGs with its team.
 
-`fug_` tokens remain for bootstrap, local dev, and callers outside the realm;
-deprecate only if they end up unused.
+---
 
-### 4.4 Securing the *DAG* per team (outbound capabilities) — the broker
+## 5. Outbound: capabilities, authority modes and agent identities
 
-This is the per-invocation authority axis (ADR-0053/0054, amending ADR-0051).
-Connection **pools stay boot-scoped; authority becomes invocation-scoped**
-(`connect`/`close`/`healthCheck` untouched).
+The per-invocation authority axis (ADR-0053, ADR-0054). Connection pools stay
+boot-scoped; authority is per run and per node. A node declares what it needs
+in `requires` and receives an **operation-narrowed handle** (`sendMail`,
+`read`), never a token or a raw Graph or Dataverse client (SC-007).
 
-The flow (`mintFor(invocation, requires) → ScopedCapabilityHandle`):
+### 5.1 The capability catalog: every capability declares its authority mode
 
-```
-LLM/Graph node          fugue host (imperative shell)          Keycloak (fugue-platform)        Entra
-────────────            ─────────────────────────────          ─────────────────────────       ─────
-requires:               capability broker (mintFor):
-["msgraph:mail.send"] ─▶ 1. client_credentials AS the     ───▶ grants ONLY if the optional
-                            agent's Keycloak client,            scope is assigned to that
-                            scope=msgraph:mail.send             client — policy lives HERE
-                         2. present that token as          ────────────────────────────────▶ FIC match
-                            client_assertion (WIF)                                            (issuer+sub+aud)
-                         3. receive app-only Graph token   ◀────────────────────────────────  ONE app:
-                         4. wrap in a typed handle                                            "fugue-agents"
-                            exposing ONLY sendMail();
-                            hand the handle to the node
-```
+`packages/host/src/domain/capability-catalog.ts` holds the one catalog. Every
+entry declares `authority` (`app` or `delegated`) and `resource` (`graph` or
+`dynamics`). There is **no default mode and no fallback** (ADR 0094):
 
-The node **never sees a token** — it receives a capability handle whose
-*operation surface* is narrowed in code (`sendMail`, not a raw Graph client).
-Parse-don't-validate at the capability boundary; the functional core never holds
-a credential (SC-007).
+| Capability | Authority | Resource |
+|---|---|---|
+| `msgraph:mail.send` | `app` | Graph |
+| `msgraph:sites.read` | `app` | Graph |
+| `dynamics:read` | `app` | Dynamics (`https://<DYNAMICS_ORG_HOST>`) |
 
-**Keycloak is the policy enforcement point.** Each downstream permission is an
-**optional client scope** named `<provider>:<operation>` (e.g. `msgraph:mail.send`,
-`msgraph:sites.read`, `dynamics:read`). **Assigning a scope to an agent's client
-in `ClientStep` *is* the policy grant** — config-as-code, PR-reviewed,
-golden-export-tested (ADR-0057). If the agent's client lacks the scope, the
-`client_credentials` mint fails **at the Keycloak hop with zero egress to Entra**
-(SC-006, fail-closed). Defense in depth: both the broker's `assignedScopes` gate
-and Keycloak's own scope validation refuse an unassigned scope.
+- A code entry without a mode does not compile. A catalog arriving as data
+  (`HostDeps.capabilityCatalog`) is parsed once at boot, and one with a missing
+  or unknown mode refuses the boot (`capability-catalog-invalid`) naming every
+  offender.
+- **`app`**: the downstream resource authorizes **the agent identity**. On a
+  user-origin run, **the human is recorded for attribution only.**
+- **`delegated`**: **Entra authorizes the user through the agent identity**:
+  the agent identity holds an on-behalf-of credential for the initiator,
+  limited to the delegated permissions granted to the agent and to the user's
+  own access (§6).
 
-**Token cache** keyed on `(identity, audience, scope)` with TTL safely under
-token lifetime (SC-008) — per-invocation *authority* must not mean per-invocation
-*network calls*.
+The built-in catalog declares no `delegated` capability. A deployment marks
+one delegated with `CAPABILITY_AUTHORITY` (ADR 0108), naming its exact
+permissions within the capability's delegable bound (ADR 0109):
 
-For **user-initiated runs**, step 1 becomes Standard Token Exchange V2 of the
-user's token (`sub` stays user, `azp` becomes agent), same scope/audience
-narrowing.
+| Capability | Standard delegated permissions | Permitted |
+|---|---|---|
+| `msgraph:mail.send` | `Mail.Send` | `Mail.Send`, `Mail.Send.Shared` |
+| `msgraph:sites.read` | `Sites.Read.All` | `Sites.Read.All`, `Sites.Selected` |
+| `dynamics:read` | `user_impersonation` | `user_impersonation` |
+
+Any other permission refuses boot (`permissions-beyond-capability`), so no
+configuration widens a handle's token beyond what the handle can use. Each
+delegating agent is then onboarded with one admin command,
+`fugue-onboard-agent --agent <id> --apply`, which makes Entra hold exactly
+what the configuration delegates (runbook §11).
+
+### 5.2 Run-start admission
+
+Before the HITL fork, before a concurrency slot and before any downstream
+egress, every run on a brokered host passes a two-pass admission (ADR 0099,
+`packages/host/src/domain/run-authority.ts`):
+
+1. **Pass 1, pure** (`planRunAuthority`): classifies every requirement against
+   the catalog, then refuses in one fixed order: `capability-unknown` (a
+   brokered-namespace name the catalog lacks), `agent-client-unmapped` (the
+   DAG has no agent client in `AGENT_CLIENT_MAP`),
+   `delegated-capability-requires-user` (an agent-origin run needing
+   `delegated`), `delegated-token-unexpected`, `delegation-unconfigured`,
+   `agent-client-unmapped` again (a delegating run whose mapped agent the
+   Entra directory, `ENTRA_AGENT_IDENTITIES`, does not hold, so it has no
+   delegated audience; the directory belongs to the delegation leg, so this
+   check follows `delegation-unconfigured`), `delegated-token-required`,
+   `delegated-token-invalid{malformed}`.
+2. **Signature**, only when a `delegated` capability needs the Entra user
+   token: RS256 against the tenant's published keys.
+3. **Pass 2, pure** (`admitDelegatedPresentation`): the claim policy and the
+   binding (§6.1).
+
+The admitted `RunAuthority` is one of `agent`, `user-app`, `user-delegated` or
+`unbrokered`. It carries the run's admitted access (which names go `app`,
+which go `delegated`, which pass through), and it is persisted with the HITL
+run record: the authority is bound to the run for its whole life (ADR 0097).
+At every HITL resume slice, `checkAdmittedAuthority` compares that access with
+the current catalog. If a mode changed, a capability was removed, a
+capability's resource changed, or a passed-through name is now brokered, the
+run fails
+`authority-unavailable{authority-changed}` before any node runs (ADR 0105).
+The manifest (`GET /dags/:id/manifest`) publishes the same description, so a
+caller can see which header a run needs before submitting it.
+
+### 5.3 One Entra identity per agent, in one of two models (ADR 0093)
+
+Each realm agent client (`fugue-agent-mail`, `fugue-agent-sites`, …) has **its
+own Entra identity**. This replaces the single shared `fugue-agents` app of
+ADR-0055. Downstream permissions, sign-in logs and revocation are therefore
+per agent. The deployment declares its model explicitly in
+`ENTRA_IDENTITY_MODEL`; there is no default:
+
+| Model | Shape | One grant is |
+|---|---|---|
+| `agent-id` (Entra Agent ID) | Per agent client, its own **blueprint** (`ENTRA_AGENT_BLUEPRINTS`) with one federated credential, and one **agent identity** under it (`ENTRA_AGENT_IDENTITIES`) | Two requests: the agent's blueprint presents the agent's realm assertion with `fmi_path=<agent identity>` and receives T1, then the agent identity authenticates with T1 |
+| `app-registration` (fallback) | One ordinary Entra app per agent client (`ENTRA_AGENT_IDENTITIES`), each with one federated credential | One request: the agent's app authenticates with its realm assertion |
+
+Which model a tenant can use is decided by the operator's Agent ID tenant spike
+(can a blueprint accept a federated credential from the realm issuer?). Both
+models are built and tested, and switching is configuration only. Capability
+and DAG definitions are identical under both.
+
+Under `agent-id` no two agent clients share a blueprint. Entra issues a
+blueprint's T1 for **any** agent identity under it to **any** assertion that
+matches any of its federated credentials, and a user token audienced to a
+blueprint is usable by any agent identity under it. A shared blueprint would
+therefore let one agent's realm credential, or a user's token for one agent,
+reach every other agent's identity. With one blueprint per agent client,
+agent A's assertion authenticates only blueprint A, blueprint A is refused
+T1 for agent B's identity (AADSTS7002134), and a user token for blueprint B is
+refused to agent A's identity (AADSTS82010). The host refuses a shared
+blueprint at boot.
+
+A configured Entra leg must be complete and consistent, or the boot is
+refused naming every offender: no model, an unknown model, under `agent-id` a
+mapped agent client without its own blueprint, a blueprint for an unmapped
+agent client or one blueprint shared by two agent clients, any blueprint under
+`app-registration`, or a mapped agent client with no Entra identity. The removed `ENTRA_CLIENT_ID` is refused by name in
+every leg state.
+
+### 5.4 The agent chain, hop by hop
+
+The full diagrams and the per-hop token table are in
+[`identity-chain-sequence.md`](../packages/host/docs/identity-chain-sequence.md).
+In short, for one `app` capability on a cache miss:
+
+1. **Route** (`routeRequirement`) over the run's admitted access: `app`,
+   `delegated`, pass-through, or `capability-not-admitted` (zero egress).
+2. **Gate** (`gateAdmitted`): the capability must be in the agent client's
+   `AGENT_CLIENT_SCOPES` entry, and a Dynamics capability needs
+   `DYNAMICS_ORG_HOST`. A refusal is `policy-refusal` with zero egress and one
+   audit record.
+3. **Identity** (`identityOf`): the agent's Entra identity. A dark Entra leg is
+   `authority-unavailable{authority-unconfigured}`, zero egress.
+4. **Realm mint**: `client_credentials` as the agent's own realm client, with
+   `scope="entra-exchange <capability>"` and no `audience` parameter. The realm
+   is the policy decision point: it grants the capability scope only if it is
+   assigned to that client (ADR-0057). `inspectFederatedAssertion` then requires
+   `aud` ∋ `api://AzureADTokenExchange` and both scope grants. A missing grant
+   is `authority-unavailable{federation-grant-missing}` naming it, before any
+   Entra egress (ADR 0098).
+5. **Entra**: under `agent-id`, the agent's own blueprint exchange gives T1, then
+   `client_credentials` as the agent identity. Under `app-registration`,
+   `client_credentials` as the agent's app. Either way the scope is
+   `<resource>/.default`, and the client authenticates with a jwt-bearer
+   `client_assertion`, never a client secret or certificate.
+6. **Handle**: the access token is cached in the boot-scoped app access cell,
+   keyed (Entra identity, `app`, capability) with single flight, and revealed
+   only into the narrowed handle's closure.
+
+No token in this chain carries the human. On a user-origin `app` run, the
+initiator (`realmSub`, Entra `oid` and `tid`) is recorded on the run and on
+every mint, reuse and refusal audit record, **for attribution only**. No user
+token is held, exchanged or forwarded. A run that outlives the realm JWT, or
+resumes after HITL approval, keeps working under the agent identity, with the
+initiator read from the durable run record.
+
+### 5.5 Why per-agent identities, and where containment lives
+
+The host process is still the trust boundary (one team per host), and a host
+compromise still yields every federation path the host holds. Per-agent
+identities buy what one shared app could not: Entra sign-in logs, permissions
+and revocation **per agent**, and a blast radius bounded to the one agent:
+each agent has its own blueprint or app, so one agent's realm credential
+reaches only its own Entra identity.
+
+Least privilege is enforced at three points:
+
+- **Before Entra**: the host's scope gate and the realm's optional client
+  scopes, both fail-closed with zero Entra egress.
+- **At Entra**: each agent identity holds only the application permissions its
+  capabilities need.
+- **At the resource**, because an app-only token carries every role granted
+  to that identity:
+  - **`Sites.Selected`** (never `Sites.Read.All`): only explicitly granted
+    SharePoint sites.
+  - **RBAC for Applications** in Exchange Online (not the legacy Application
+    Access Policy): `Mail.Send` limited to the intended mailboxes.
+  - A **Dataverse application user** per agent identity, with a scoped security
+    role.
+
+The runbook gives the procedure and the negative controls.
+
+### 5.6 No static Entra secret
+
+Every Entra request authenticates with a jwt-bearer client assertion: the
+agent's realm assertion, or T1. No body carries a client secret or a
+certificate, and every agent identity (and every blueprint) must hold **zero
+client secrets and zero certificates**. The realm-side credential
+(`KEYCLOAK_AGENT_CLIENT_CREDENTIALS`) is a realm client secret for the
+`client_credentials` mint, sent only to the realm token endpoint and never to
+Entra. The `api://AzureADTokenExchange` audience on the realm assertion is
+rejected by every internal resource server, so the assertion cannot be
+replayed inside the platform.
+
+### 5.7 Failure taxonomy
+
+A capability acquisition fails with a typed `FrameworkError` (ADR-0059,
+extended by ADR 0101). The identity-specific kind is
+`authority-unavailable{cause}`, non-retriable, with these causes:
+
+| Cause | Meaning |
+|---|---|
+| `federation-grant-missing` | The realm did not grant `entra-exchange` or the capability (names the grant) |
+| `authority-unconfigured` | A dark leg, or a configuration fault the realm or Entra reports (e.g. the realm rejecting the agent's client credentials, missing admin consent of the delegated permissions) |
+| `federation-rejected` | Entra refused the assertion: an issuer, subject or audience mismatch, or no federated credential matched it (AADSTS 70021, a missing federated credential). The refusal audit record carries the AADSTS code behind the rejection as `aadsts` (digits only) |
+| `reauthorization-required` | Delegated custody is refused, absent or expired (§6.3) |
+| `capability-not-admitted` | The node requires a capability the run was not admitted with |
+| `authority-changed` | A resume slice found the admitted authority drifted from the catalog (ADR 0105) |
+
+Transient failures stay `infra-unreachable` (retriable). There are no internal
+retries. Gate refusals are `policy-refusal`. No error, audit record or log line
+carries credential material (FR-022, checked by sentinel assertions in the
+acceptance suite).
 
 <a id="programmatic-nodes-reading-graphdynamics"></a>
-#### Programmatic nodes reading Graph/Dynamics (the non-agentic, no-LLM case)
+### 5.8 Programmatic nodes reading Graph or Dynamics (the no-LLM case)
 
-A very common need: **a plain deterministic node gathers data from SharePoint
-(`msgraph:sites.read`) or Dynamics (`dynamics:read`) programmatically — no LLM,
-no agentic reasoning.** This is fully supported and is the *primary* shape, not an
-edge case. Recall the terminology note in §1: a `fetch`/`transform` node with an
-`{ kind: "agent" }` origin is exactly "autonomous run authenticating as a service
-account" — the word "agent" carries no LLM connotation.
-
-Capabilities are decoupled from node kind entirely. Any node declares what it
-needs in `requires`, and the runtime hands it a typed, **operation-narrowed**
-handle on its `NodeContext` — identical ergonomics to using `db` or `http`:
+A plain deterministic node that reads SharePoint (`msgraph:sites.read`) or
+Dynamics (`dynamics:read`) is the primary shape, not an edge case:
 
 ```ts
 const fetchSites = createFetchNode({
@@ -399,647 +516,282 @@ const fetchSites = createFetchNode({
 });
 ```
 
-The handle exposes only `read` — no token, no raw Graph/Dataverse client, no
-agent loop (SC-007). There are **two ways to wire the underlying identity**,
-pick by whether you need per-run scoping:
-
-| | **Option A — static, boot-scoped** | **Option B — per-invocation broker** |
+| | **Option A: static, boot-scoped** | **Option B: brokered per node** |
 |---|---|---|
-| When | One fixed app identity reads the same Graph/Dynamics for every run | Per-DAG/per-team scoping, user-initiated reads (`sub` preserved), per-invocation audit |
-| Wiring | Register a normal boot-scoped `CapabilityHandle` (like the `db`/`http` adapters); **no broker** — `runDag` without a `minting` option skips minting (zero-regression default, §3.3) | The Keycloak-backed broker; origin `{ kind: "agent", agentClientId }` → `client_credentials` → WIF → app-only token (the §4.4 flow) |
-| Per-run identity | None — one app identity | Scoped per invocation, audited on `(runId, dagId, nodeId)` |
+| When | One fixed identity reads the same data for every run | Per-agent identity, per-run attribution and audit, or `delegated` access |
+| Wiring | A boot-scoped capability outside the brokered namespaces (like the documents capability with its `MSGRAPH_*` settings), or any capability on an unbrokered host | A brokered host (§3): the agent chain of §5.4 |
+| Per-run identity | None | The agent identity per invocation, audited on (run, node, agent client, Entra identity, initiator) |
 
-For most "we just pull data programmatically on a schedule" pipelines, **Option A
-is the simplest correct choice** — you don't need the broker/minting machinery at
-all.
+For "pull data on a schedule" pipelines, Option A is the simplest correct
+choice. Option B is what gives per-agent attribution and the `delegated` mode.
 
-**Provisioning is the same either way** (it's an Entra-side requirement, not a
-code one): SharePoint needs `Sites.Selected` on `fugue-agents` with the target
-site(s) explicitly added (never `Sites.Read.All`); Dynamics needs `fugue-agents`
-registered as a **Dataverse application user** with a read security role plus
-`DYNAMICS_ORG_HOST` set (else the `dynamics:read` audience resolves to `undefined`
-and the capability **fails closed with zero egress** — `audienceForScope` in
-`packages/host/src/adapters/keycloak-broker.ts` resolves the Dynamics audience only when the host
-is set). For Option B you additionally assign the
-`msgraph:sites.read` / `dynamics:read` optional scope to that DAG's Keycloak
-service-account client (§4.4).
+### 5.9 The LLM capability
 
-### 4.5 The hard constraint (why two origins, not one chain)
-
-Verified 2026-06-10 against Keycloak nightly 26.6.3 docs, re-confirm before
-building waves 3–4:
-
-- **Keycloak Standard Token Exchange V2 (GA 26.2) is internal→internal
-  DOWNSCOPING ONLY.** It re-audiences/narrows a Keycloak token for another client
-  *in the same realm* ("supports only use-case (1)"). It does **not** stamp the
-  RFC 8693 `act` claim, has no actor_token/delegation/impersonation, requires
-  `subject_token` to be an access token, and **rejects DPoP/mTLS subject tokens**
-  with `invalid_request` (though it *can* emit a DPoP-bound token as output).
-- Therefore "one agent token carries both its own + the user's identity
-  downstream" is **not possible** in Keycloak today. Entra On-Behalf-Of also
-  cannot run through the Keycloak broker (OBO needs Entra-issued tokens).
-- Consequence: identity is preserved by `sub`+`azp` on the V2-exchanged token
-  (`sub` = user, `azp` = requesting agent) plus `traceparent` chain logging — not
-  by an `act` delegation chain. Adopt `act` when Keycloak ships it.
-- **JWT Authorization Grant (RFC 7523)** was promoted preview→SUPPORTED in
-  Keycloak 26.6.0 — a distinct, complementary feature; not required for the paths
-  above but available if a future flow needs it.
-
-### 4.6 One Entra app, union permissions (ADR-0055)
-
-**ONE** Entra app registration, **`fugue-agents`**, holds the **union** of all
-application permissions any agent needs (e.g. `Mail.Send`, `Sites.Selected`,
-Dynamics read), admin-consented **once**. **No per-agent apps.**
-
-Why one app is sound: **the trust boundary is the deployed host process, not the
-agent.** Every DAG runs inside the same host, so one or twenty Entra apps, a host
-compromise yields every federation path regardless. Per-agent apps buy ~no
-containment while costing an app-registration + admin-consent ceremony per agent.
-Per-agent **least privilege is enforced *before* Entra** (Keycloak scopes, §4.4),
-fail-closed at the Keycloak hop with zero Entra egress.
-
-The honest trade-off: **app-only tokens cannot be downscoped per request**
-(`client_credentials` against Entra is `scope=.default` — the token carries all
-granted app roles every time). So the union is bounded **at Entra** by
-resource-scoping policies:
-- **`Sites.Selected`** (never `Sites.Read.All`) — only explicitly granted
-  SharePoint sites.
-- **Exchange application access policies** — `Mail.Send` restricted to specific
-  mailboxes (e.g. the lead-desk shared mailbox).
-- **Dataverse application user** + scoped security role — row/table-level read.
-
-**Escalation path** (the *only* sanctioned reason to add an Entra app): split by
-**sensitivity tier** — `fugue-agents-read` / `fugue-agents-act` — never per agent.
-2–3 apps total, an order of magnitude below per-agent registrations.
-
-### 4.7 Federated Identity Credentials — Variant A (ADR-0056)
-
-**One FIC per agent-type Keycloak client** (`fugue-agent-mail`,
-`fugue-agent-sites`), well under Entra's **20-FIC/app cap**. Each FIC matches,
-**exactly and case-sensitively**:
-- `issuer` = `https://<kc-host>/realms/fugue-platform`
-- `subject` = that client's service-account `sub` (predictable as
-  `service-account-<client_id>` if the sub-claim mapper is in use — gated by spike
-  #2; otherwise read-then-pin the UUID after `ClientStep`)
-- `audience` = `api://AzureADTokenExchange`
-
-This preserves **per-agent-type attribution at Entra's sign-in log** (the matched
-FIC is named — gated by spike #1) at zero runtime cost (FIC granularity is
-provisioning-side only). The `entra-exchange` Keycloak scope mints
-`aud: api://AzureADTokenExchange` on the access token only — a useful side effect:
-that audience is rejected by every internal `fugue-host` resource server, so the
-WIF assertion **cannot be replayed inside the platform**.
-
-> **Variant B** (one funnel client, one FIC) was rejected as the default: it
-> collapses Entra-side attribution (all Graph activity traces to one identity).
-> Choose only if even 20 FICs is too much Entra surface.
-
-### 4.8 No static Entra secret (SC-011)
-
-The Keycloak SA token is the `client_assertion`; the WIF body builder
-structurally omits `client_secret`/cert. `fugue-agents` must carry **0 client
-secrets and 0 certificates** — the only credential is WIF (the FICs). The
-Keycloak-side secret (AD-1) is a *Keycloak* client secret for the
-`client_credentials` mint, **never sent to Entra**.
-
-### 4.9 The LLM capability — same axis, no OIDC
-
-The LLM client (Anthropic/OpenAI key) rides the same `mintFor` seam but is a
-vendor API key — no Keycloak/Entra. The first, cheapest instances of the
-per-invocation axis (no IdP needed):
-- **Wave 0 — usage metering.** Decorator at `createNodeContextForDag` stamps
-  `dagId`/`runId`/`nodeId` onto every LLM call and aggregates (`LlmResponse`
-  already returns `tokensIn`/`tokensOut`; the factory already receives `dag` +
-  `runId`). Per-agent cost attribution, host-only, ~an afternoon.
-- **Wave 1 — budget enforcement.** `llmBudgetTokens` in `fugue.yaml`, enforced by
-  the same decorator; one framework touch (a new `FrameworkError` variant
-  `llm-budget-exceeded`). The first true invocation-scoped capability and the
-  low-risk dry run for the OIDC-backed waves.
+The LLM client (Anthropic, OpenAI, Azure OpenAI) is a vendor API key, not an
+identity hop: no realm and no Entra. Per-run metering and spend budgets are
+covered by ADR-0082 and ADR-0083.
 
 ### Framework-only embedders
 
 An app embedding `@fuguejs/framework` directly (no host) brings its own
 imperative shell and identity substrate:
 
-| Embedder | Identity substrate | Uses `fugue-agents`? |
+| Embedder | Identity substrate | Uses our agent identities? |
 |---|---|---|
-| Our fugue host | `fugue-platform` realm + `fugue-agents` app | Yes — it's this deployment's app |
-| Internal org app, framework-only | Own broker impl; *may* register as a `fugue-platform` client for SSO | **No** — own Entra app/FIC, own union |
-| External/third-party app | Entirely their own (any IdP or none); pass-through broker by default | No — never sees our infra |
+| Our fugue host | `fugue-platform` realm plus the per-agent blueprints or apps | Yes: they are this deployment's |
+| Internal org app, framework-only | Own broker implementation; *may* register as a `fugue-platform` client for SSO | **No**: its own Entra identities and federated credentials |
+| External or third-party app | Entirely its own (any IdP or none); pass-through broker by default | No |
 
-What it inherits free (via framework types): `requires` declarations,
-operation-narrowed handles, no raw credentials. What it must **not** do: federate
-into `fugue-agents` (different process → different trust boundary → its own app).
-
----
-
-## 5. Gap analysis — current state vs target
-
-> **STATUS UPDATE (2026-06-17).** The wiring below **has landed.** On branch
-> feat/keycloak-entra-wiring (commits `86f82db` T1–T8, `2ee0009` ADRs/runbook,
-> `f2a0ed5` review remediation) **every row marked STUB / MISSING / PLACEHOLDER /
-> LIVE-UNWIRED / v1 GAP below is now IMPLEMENTED, merged, and unit/golden-tested.**
-> The table is retained as the pre-wiring baseline (file → seam map). What remains
-> is **Phase 5 only** — operator provisioning + live verification against a real
-> tenant (see the two runbooks). No host code remains to write.
-
-Baseline below verified 2026-06-14 against `main` HEAD (at that point the branch
-was 0 commits ahead). Read the State/Gap columns as the *starting* condition the
-Phase 0–4 wiring closed.
-
-| Component | File | State | Gap |
-|---|---|---|---|
-| Capability broker (pure) | `packages/host/src/adapters/keycloak-broker.ts` | WIRED | — |
-| Auth domain + JWT validation (pure) | `packages/host/src/domain/auth.ts`, `packages/host/src/domain/jwt-validation.ts` | WIRED | — |
-| Token cache, audit, scope-narrow (pure) | `packages/host/src/domain/token-cache.ts`, `packages/host/src/adapters/broker-audit.ts`, `packages/host/src/domain/capability-scope.ts` | WIRED | — |
-| Auth middleware (accepts `RealmJwtDeps`) | `packages/host/src/http/middleware/auth.ts` | WIRED | `realmJwt` left `undefined` at boot (`host.ts:130`) |
-| Keycloak token endpoint | `packages/host/src/adapters/keycloak-token-endpoint-http.ts` (`createKeycloakTokenEndpoint`) + `unwired-token-endpoint.ts` | **WIRED (on config)** | live `createKeycloakTokenEndpoint` when `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` is set, else `createUnwiredTokenEndpoint` (`host.ts:309`) |
-| Entra WIF exchange | `packages/host/src/adapters/entra-wif.ts` (`createEntraWifExchange`) | **WIRED (on config)** | live when `ENTRA_TENANT_ID`+`ENTRA_CLIENT_ID` are set, else `createUnwiredEntraWifExchange` (`host.ts:324`) |
-| Graph HTTP transport | `packages/host/src/adapters/fetch-graph-http.ts` (`createFetchGraphHttp`) | **WIRED (on config)** | live when Entra config present, else `createUnwiredGraphHttp` (`host.ts:328`) |
-| Realm JWT JWKS verifier (`VerifyRealmJwt`) | `packages/host/src/adapters/realm-jwt-verifier.ts` (`createRealmJwtVerifier`, jose) | **WIRED (on config)** | live when `REALM_JWT_ISSUER` is set (`host.ts:499`) |
-| `authorizeUserRun` policy | `RealmJwtDeps.authorizeUserRun` | **WIRED (on config)** | stateless `user.teams.includes(dagTeam)`, built with the verifier group (`host.ts:505`) |
-| Subject-token threading (user exchange) | n/a | **MISSING** | `ExchangeV2Request` carries only `userSub` (ADR-0058 amendment gap) |
-| dagId→Keycloak client mapping | `packages/host/src/domain/auth.ts` `agentClientIdForDag` | **PLACEHOLDER** | identity function (ADR-0056) |
-| Dynamics/Dataverse | `keycloak-broker.ts:154`, `graph-capability.ts:236` | **PLACEHOLDER** | hardcoded host |
-| Entra config (`ENTRA_TENANT_ID`/`ENTRA_CLIENT_ID`) | `packages/host/src/domain/config.ts` | **MISSING** | not in schema |
-| HITL durable suspend/resume + stores | `hitl/**` | WIRED (Redis/BullMQ) | — |
-| HITL Bot connector / inbound verify / endpoint | `hitl/adapters/bot/**`, `packages/host/src/http/router.ts` | WIRED | needs Azure Bot provisioned |
-| HITL Teams card builder | `packages/host/src/hitl/adapters/bot/card.ts` (102 lines) | WIRED | AdaptiveCard v1.4, approve/reject `Action.Execute` (`fugue.review`) + required reason |
-| **HITL Teams-button per-team authz** | `packages/host/src/hitl/adapters/bot/messages-handler.ts` | **IMPLEMENTED** (was v1 GAP) | clicker authorized via `HITL_APPROVER_TEAMS` at parity with HTTP path; non-member click refused (SC-006) |
-| `.env.example` HITL/Entra vars | `.env.example` | **MISSING** | only Server/Redis/MLflow/LLM/Eval vars present |
-
-**Asymmetry (RESOLVED 2026-06-17).** At the 2026-06-14 baseline HITL was
-code-complete bar the Teams-button authz gap, and Keycloak/Entra could not yet
-mint a downstream token. **Both are now wired:** the Teams-button authz gap is
-closed (`messages-handler.ts` authorizes the clicker via `HITL_APPROVER_TEAMS` at
-parity with the HTTP path), the live Keycloak token endpoint
-(`keycloak-token-endpoint-http.ts`), Entra WIF, Graph transport
-(`fetch-graph-http.ts`), and the realm JWT verifier (`realm-jwt-verifier.ts`) are
-all present and config-gated in `selectCapabilityBroker`. The only remaining
-dependency is **provisioning + live verification** (Phase 5), not code.
+What it inherits from the framework types: `requires` declarations,
+operation-narrowed handles, no raw credentials, the `authority-unavailable`
+error kind and the park seam. What it must **not** do: federate into our
+agent identities (different process, different trust boundary).
 
 ---
 
-## 6. Architectural decisions (AD-1 … AD-7)
+## 6. Delegated continuation, custody and re-authorization
 
-### AD-1 — How the host authenticates as each agent's Keycloak client
-**Choice:** an `AgentClientCredentials` port — `(AgentClientId) →
-KeycloakClientCredential | undefined` — resolved from `KEYCLOAK_AGENT_CLIENT_CREDENTIALS`
-(JSON `{ clientId: clientSecret }`), injected into the live token-endpoint
-adapter. A miss is **fail-closed** (`policy-refusal`-shaped, no egress).
-**Why:** each agent client is a confidential service-account client; to mint AS
-`fugue-agent-mail` the host must present that client's secret. One host owns only
-a small fixed set of agent clients (one-host-per-team), so a config/secret map
-suffices. Keeping it a **port** lets a Vault/Key Vault adapter replace the env map
-later with no broker change.
-**Rejected:** one shared host service account (collapses the per-agent trust
-boundary; `azp` audit would lie); secret carried in the request (leaks credential
-across the port surface).
+ADR 0095 (continuation and custody), ADR 0096 (the park seam) and ADR 0100
+(the delegated user token contract). `delegated` mode is implemented and
+tested. No built-in capability uses it yet.
 
-### AD-2 — One shared fetch transport for OAuth form POSTs
-**Choice:** a single `createFetchHttpPost(): HttpPost` reused by **both** the
-Entra WIF exchange and the Keycloak token endpoint (both POST
-`application/x-www-form-urlencoded`, consume `{ status, json }`). Graph gets its
-own `createFetchGraphHttp(): GraphHttp` (bearer + GET/POST + absolute URL).
-**Why:** one transport, one place for timeout/retry/TLS posture. **Rejected:**
-hardcoded `fetch` inside adapters (breaks the "every egress is an injected port"
-invariant that keeps security tests network-free).
+### 6.1 Run start: two tokens from the same person
 
-### AD-3 — Staged go-live via config presence, not a flag
-**Choice:** `selectCapabilityBroker` swaps each unwired stub for its live adapter
-**only when that adapter's config is present** (live Keycloak endpoint when
-`KEYCLOAK_AGENT_CLIENT_CREDENTIALS` set; live WIF when `ENTRA_TENANT_ID` +
-`ENTRA_CLIENT_ID` set; live Graph alongside live WIF). Absent config → keep the
-fail-closed stub + one-time boot warn.
-**Why:** lets the agent path, user path, and Entra leg light up **independently**
-as each is provisioned and spike-verified; each partial state stays provably
-fail-closed. **Rejected:** a single `CAPABILITY_MINTING_ENABLED` flag (forces all
-three egresses live at once — the four-spike gate forbids it).
+A run needing a `delegated` capability must come from a human, carrying:
 
-### AD-4 — Realm JWT verifier mirrors the Bot token verifier
-**Choice:** `createRealmJwtVerifier({ issuer })` builds `VerifyRealmJwt` via
-`jose.createRemoteJWKSet` against `<issuer>/.well-known/openid-configuration` →
-`jwks_uri`, then `markSignatureVerified(claims)`. **Signature only** — iss/aud/exp
-stay in `validateRealmJwtClaims`. Structurally identical to
-`packages/host/src/hitl/adapters/bot/verify.ts`. **Rejected:** hand-rolled JWKS + RS256 verify
-(re-implements `jose`, including key rotation).
+- the realm JWT in `Authorization` (§4.1), and
+- an Entra user token in `X-Fugue-Delegated-Authorization: Bearer <JWT>`.
 
-### AD-5 — `authorizeUserRun` from a realm-role/group claim (recommended)
-**Choice (recommended):** extend `RealmJwtClaims` with optional
-`teams: readonly string[]` (a Keycloak realm-role/group mapper), and
-`authorizeUserRun(user, dagTeam) => user.teams.includes(dagTeam)`. Stateless — the
-mapping is data on the verified token. `authorizeUserRun` is a **required** member
-of `RealmJwtDeps`, so the compiler forces the decision; it can't be silently
-`() => true`. **Rejected:** Redis-backed user→teams grant store (sync/ops burden +
-I/O hop in the auth hot path — defer unless membership must be host-local);
-`() => true` (latent any-user-runs-any-DAG grant).
+The Entra user token is checked in a fixed order: malformed, version (`ver`
+2.0), issuer (`https://login.microsoftonline.com/<ENTRA_TENANT_ID>/v2.0`),
+tenant, audience (the agent's own blueprint under `agent-id`, the agent's own
+app under `app-registration`), client (`azp` ∈ `DELEGATED_CLIENT_APPS`), expired,
+not-yet-valid (60 s skew), not-delegated (no `scp`), scope (`scp` ∋
+`DELEGATED_SCOPE`). Its `oid` and `tid` must equal the realm JWT's `entra_oid`
+and `entra_tid`. A refusal names the failed check, never a claim value. A run
+that delegates nothing and still sends the header gets 400.
 
-### AD-6 — Subject-token threading is a host-side side-channel, never the framework origin
-**Choice:** carry the **raw verified user JWT** host-side: capture it on the
-`user` `AuthIdentity` as a branded `SubjectToken`, store per-run
-(`runId → SubjectToken`) when the shell builds context, add
-`resolveSubjectToken: (runId) => SubjectToken | undefined` to `KeycloakBrokerDeps`.
-The live `exchangeV2` reads it; `ExchangeV2Request` gains a required
-`subjectToken`. The framework `InvocationOrigin` stays string-only.
-**Why:** ADR-0058 amendment (2026-06-12): a real V2 exchange must present the
-user's actual verified JWT as `subject_token` proof; the framework port must not
-depend on a host Keycloak concern, so the token can't ride the origin.
-**Rejected:** proof-less "mint a token claiming this sub" (forbidden by the port
-contract); putting the token on `InvocationOrigin` (leaks a host credential across
-the framework seam).
+### 6.2 Establishment and custody
 
-### AD-7 — Close the HITL Teams-button per-team authz gap by reusing the HTTP path's check
-**Status (2026-06-17): IMPLEMENTED** (commit `86f82db`, Phase 4). `messages-handler.ts`
-resolves the clicker's `from.aadObjectId` via `HITL_APPROVER_TEAMS` to an approver
-identity (fail-closed on unknown id) and gates on the SAME `canAccessDag`
-predicate the HTTP path uses; per-team conversation routing keys on
-`HITL_TEAM_CHANNELS`. The single-team-per-channel fallback below is **no longer
-required**.
-**Choice:** in `messages-handler.ts`, before recording a button decision, resolve
-the approver's AAD identity (`from.aadObjectId` on the verified inbound activity)
-to fugue team membership and authorize against the run's DAG team — the same check
-`runs.ts` applies on the HTTP approve path. Pair with per-team conversation
-routing (store conversation references keyed by team). **Rejected:** ship
-single-channel only and document the limit (acceptable **only** if deployment is
-single-team-per-channel — surfaced as an Open Decision).
+Once admitted, and before the run executes, the agent identity performs **one
+on-behalf-of exchange** with `offline_access`. The realm assertion (and T1
+under `agent-id`) is the client assertion, and the user token is the
+assertion. An answer without a refresh credential means `offline_access` was
+not granted: nothing is stored, and the run is refused. The access token from
+that exchange is dropped. The **refresh credential** is then:
 
----
+- **sealed** with AES-256-GCM under the active kid of `DELEGATED_CUSTODY_KEYS`.
+  The additional authenticated data is the binding (run id, agent client,
+  initiator `oid` and `tid`, custody expiry), so a record replayed under
+  another run, agent or user fails to open;
+- **stored once** in Redis at `fugue:<tenant>:authority:custody:<runId>`, with
+  a TTL equal to the custody expiry. A redeem never writes a credential, and a
+  refresh credential in a redeem answer is never read;
+- **capped** at `DELEGATED_CUSTODY_MAX_SEC` (default min(604800 s,
+  `HITL_RUN_TTL_SEC`), never above `HITL_RUN_TTL_SEC`) and never past the run
+  deadline, which is fixed once at establishment;
+- **deleted** at every terminal state (completed, failed, cancelled, evicted).
+  A record evicted before a sweep loses custody by its own TTL.
 
-## 7. Implementation plan — phases, files, data flow, testing
+The user token is held as a `RedactedSecret` only through admission and that
+exchange, then dropped. It is never persisted.
 
-Everything fails closed today, so this is **additive wiring**. Phases are ordered
-by dependency; items within a phase are parallelizable.
+### 6.3 Each delegated invocation
 
-### Data flow (target)
+On a miss in the run-scoped delegated access cell, keyed (Entra identity,
+`delegated`, `oid`, capability), the run's custody cell reads and opens the
+custody record. The realm then mints the agent's assertion for the capability,
+and the agent identity redeems the refresh credential for that capability's
+resource. **Entra authorizes the user through the agent identity** on every
+redeem, and there is never an `app` fallback. Entra evaluates each refresh:
 
-**Agent-initiated (team/admin token) — Phase 1:**
-```
-team token → auth mw (team identity) → invocationOriginForIdentity → origin{agent, agentClientId}
-  → runDag(minting) → broker.mintFor → policy gate (assignedScopes) → [assigned]
-  → KeycloakTokenEndpoint.mintClientCredentials(creds.secret) → SA token
-  → EntraWifExchange.exchange(SA token as client_assertion) → app-only Graph token
-  → buildGraphHandle → node calls sendMail via GraphHttp.request
-```
+- **Cut-offs that work:** disabling the user, revoking the user's sign-in
+  sessions (Graph revokeSignInSessions), Conditional Access (including sign-in
+  frequency), or ending the run (reject it at its gate, or let it expire).
+- A password change or reset is not a cut-off for this credential (ADR 0095).
 
-**User-initiated (OIDC JWT) — Phase 2+3:**
-```
-realm JWT → auth mw: createRealmJwtVerifier (signature) → validateRealmJwtClaims (iss/aud/exp)
-  → authorizeUserRun(user, dagTeam) → user identity{sub, azp, subjectToken, canRunDag}
-  → origin{user, sub, agentClientId=dagId} ; subjectToken stored runId→token (host side)
-  → broker.mintFor → policy gate → KeycloakTokenEndpoint.exchangeV2(subjectToken) → user-preserving SA token
-  → EntraWifExchange → app-only token → handle
-```
+A refused refresh marks the custody revoked and drops the ciphertext. Custody
+that is absent or expired gives the same answer:
+`authority-unavailable{reauthorization-required}`.
 
-### Phase 0 — Foundations (no dependencies)
-- Add Entra/Keycloak env to `packages/host/src/domain/config.ts` schema + `superRefine` pairing
-  (tenant+client together; creds JSON valid).
-- `createFetchHttpPost` (`HttpPost`) + tests — `packages/host/src/adapters/fetch-http-post.ts`.
-- `createFetchGraphHttp` (`GraphHttp`, bearer GET/POST) + tests — `packages/host/src/adapters/fetch-graph-http.ts`.
-- `createRealmJwtVerifier` (`VerifyRealmJwt`, JWKS via `jose`) + tests — `packages/host/src/adapters/realm-jwt-verifier.ts`.
-- `AgentClientCredentials` port + env-map adapter + tests — `packages/host/src/adapters/agent-client-credentials.ts`.
-- `.env.example`: add all HITL/Bot/Entra/Keycloak vars with comments.
+### 6.4 Park and re-authorization
 
-### Phase 1 — Keycloak/Entra **agent path** end-to-end (depends on Phase 0)
-- `createKeycloakTokenEndpoint` live impl + pure helpers + tests —
-  `packages/host/src/adapters/keycloak-token-endpoint-http.ts`. Pure helpers (mirror
-  `entra-wif.ts`'s `buildWifFormBody`/`mapWifResponse` split exactly):
-  `buildClientCredentialsBody(req, cred)`, `buildExchangeV2Body(req, cred)`,
-  `mapKeycloakTokenResponse(audience, res)`.
-- `selectCapabilityBroker`: swap the three unwired stubs for live adapters under
-  AD-3 config gating (`host.ts`).
-- **Outcome:** an agent-initiated run with `requires:["msgraph:mail.send"]` mints
-  a real token end-to-end against a provisioned tenant. Until provisioning lands,
-  integration tests use recorded-call fakes.
-
-### Phase 1′ — HITL go-live (independent; can run in parallel)
-- Provision Azure Bot + Entra app (out-of-band; set `BOT_APP_ID`/`BOT_APP_PASSWORD`,
-  messaging endpoint → `POST /teams/messages`, install bot in a Teams channel).
-- Smoke-test suspend → card → approve → resume. **Code is ready** — ops only.
-- **Operator runbook:** [`docs/runbooks/azure-bot-hitl-provisioning.md`](runbooks/azure-bot-hitl-provisioning.md)
-  — the full operator-executed procedure (Bot/Entra provisioning, host config, the
-  suspend→card→approve→resume smoke test). **Live provisioning + smoke test are
-  DEFERRED to the operator (Peter Hansen); tracked on GitHub issue #24 and required
-  before production HITL go-live.** This is the Bot's **own** Entra app — distinct
-  from the `fugue-agents` capability-broker app in Appendix A.
-
-### Phase 2 — User inbound path (depends on Phase 0 verifier)
-- Extend `RealmJwtClaims`/`AuthenticatedUser` with `teams` (AD-5); update
-  `packages/host/src/domain/jwt-validation.ts` (parse-don't-validate).
-- Wire the `realmJwt` router dep: `verify` = `createRealmJwtVerifier`,
-  `expectedIss`/`expectedAud` from config, `authorizeUserRun` = team-membership.
-- **Outcome:** user JWTs accepted; DAG execution + static capabilities authorized
-  per team. (Downstream user→Graph exchange still fails closed until Phase 3.)
-
-### Phase 3 — User **downstream** exchange (depends on Phase 1 + Phase 2)
-- Capture `SubjectToken` on the `user` identity (auth mw already holds the raw
-  token); thread `runId→SubjectToken` host-side; add `resolveSubjectToken` to
-  `KeycloakBrokerDeps`; `saDispatch` user branch passes it;
-  `ExchangeV2Request.subjectToken` required.
-- Implement `exchangeV2` as a real RFC 8693 token exchange (ADR-0058 amendment —
-  proof-bearing; never a proof-less impersonation grant).
-- **Files:** `auth.ts`, `run-context.ts`, `keycloak-broker.ts`,
-  `keycloak-token-endpoint-http.ts`, `host.ts`.
-
-### Phase 4 — Hardening (depends on Phase 1–3)
-- **ADR-0056:** replace `agentClientIdForDag` identity function with a
-  config-mapped dagId→real-client-id registry; re-key `AGENT_CLIENT_SCOPES` +
-  `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` on real client ids.
-- **HITL AD-7:** approver AAD→team authz on the Teams-button path + per-team
-  conversation routing (`messages-handler.ts`, `conversation-store.ts`,
-  `packages/host/src/hitl/identity.ts`).
-- **Dynamics (optional):** per-org Dataverse host from `DYNAMICS_ORG_HOST`,
-  threaded through `audienceForScope` + `buildDynamicsReadHandle`.
-
-### Phase 5 — Live verification (depends on a real tenant)
-- Run spikes #1–#3 to PASS; execute the provisioning runbook (Appendix A); verify
-  0 secrets / 0 certs on `fugue-agents`.
-- e2e: agent run mints+sends mail; user run exchanges+reads a scoped site;
-  out-of-scope denied.
-
-### Testing strategy
-
-| Component | Unit (pure) | Integration (I/O) | Property |
-|---|---|---|---|
-| `fetch-http-post` | — | transport reject → throws; status/json passthrough (fetch faked) | — |
-| Keycloak endpoint helpers | `buildClientCredentialsBody`/`buildExchangeV2Body` exact body, **no extra params**; `mapKeycloakTokenResponse` status→Result | live adapter over recorded-call fake: no-egress on creds-miss; 4xx→denied | — |
-| `fetch-graph-http` | — | bearer presented as `Authorization: Bearer`; status/json passthrough | — |
-| `realm-jwt-verifier` | classify infra vs invalid | valid → `SignatureVerifiedClaims`; bad sig → `invalid`; JWKS down → `unavailable` | — |
-| `AgentClientCredentials` | hit → cred; miss → undefined (fail-closed) | — | — |
-| broker subject-token (P3) | user branch sets `subjectToken`; agent branch never does | exchangeV2 fail-closes when `resolveSubjectToken` returns undefined | — |
-| `authorizeUserRun` | member → true; non-member → false | — | any user ∉ team ⇒ `canAccessDag` false |
-| HITL approver authz (P4) | AAD→team map; non-member click → refused | button path refuses cross-team approval (parity with HTTP path) | — |
-| `selectCapabilityBroker` | live vs stub chosen by config presence (AD-3); warns once | — | — |
-
-**Invariants that must stay green** (existing SC tests): SC-006 no-egress-on-refusal,
-SC-007 no raw token reachable from a handle, SC-008 `(identity,audience,scope)`
-dedup, SC-010 per-origin exchange count, SC-011 no static Entra secret, SC-012
-golden-export-tested realm policy.
-
-### Verification checklist
-1. `bun run typecheck` green across `packages/host`.
-2. `bun test packages/host` — all suites incl. the six SC-invariant tests pass.
-3. `.claude/linter` passes (no bare throw, no catch-ignore, no `as any`, no raw-string-ids).
-4. Boot with: (a) no realm config → static path byte-identical; (b)
-   `REALM_JWT_ISSUER` only → broker warns "verifier not wired"; (c) full
-   Entra+Keycloak config → live broker, no warn.
-5. Phase 1/5 manual: agent run sends mail via a minted scoped handle; out-of-scope
-   `requires` refused with zero egress (check audit log).
-6. Phase 1′ manual: suspend a HITL DAG, approve the Teams card in-channel, confirm resume.
-7. Phase 3 manual: user run reads a `Sites.Selected` site it's entitled to; a
-   non-entitled site returns `downstream-denied`.
+- **A HITL run** parks at that node in `awaiting-reauthorization`, through the
+  framework park seam (`parkOn`). Sibling outputs are kept. The owner team
+  receives one notice, and `GET /runs/:runId` shows what to present and until
+  when. A parked run whose deadline passes is settled `failed`, and its
+  custody is released.
+- **A synchronous run** has no suspension and fails with the typed
+  re-authorization-required error (401).
+- **Re-authorization**: only the run's recorded initiator can call
+  `POST /runs/:runId/delegation` with a fresh realm JWT and Entra user token.
+  The same checks apply, plus equality with the recorded `oid` and `tid`. A
+  fresh on-behalf-of exchange runs, and the run record and the new custody are
+  committed in one write fenced on the record's bytes (both or neither). The
+  new custody window never extends the run deadline. The run resumes at the
+  parked node (202). If another presentation won first, the answer is 409.
+  Every attempt is audited.
 
 ---
 
-## 8. Open decisions — RESOLVED 2026-06-16 (before building)
+## 7. Human-in-the-loop approvals
 
-All five were resolved before the Phase 0–4 wiring landed; recorded here for
-provenance:
+ADR-0060 (suspend and resume). Approvals come from `POST /runs/:runId/approve`
+(realm user, team or admin) or from the Teams bot (Bot Framework token verified;
+the clicker's `aadObjectId` is authorized through `HITL_APPROVER_TEAMS` with the
+same `canAccessDag` predicate, and conversations route per team through
+`HITL_TEAM_CHANNELS`).
 
-1. **`authorizeUserRun` source (AD-5):** RESOLVED → stateless `teams` claim on the
-   verified realm JWT (`(u, dagTeam) => u.teams.includes(dagTeam)`). No Redis
-   grant store. (ADR-0062/0063.)
-2. **HITL Teams-button authz (AD-7):** RESOLVED → build approver-AAD→team authz +
-   per-team routing in Phase 4 (`HITL_APPROVER_TEAMS` / `HITL_TEAM_CHANNELS`). The
-   single-team-per-channel fallback was NOT taken.
-3. **Dynamics/Dataverse:** RESOLVED → Graph-only (`msgraph:mail.send` /
-   `msgraph:sites.read`) for v1; the Dynamics leg is wired but stays config-gated
-   (`DYNAMICS_ORG_HOST`) and unassigned until needed.
-4. **Agent-client secrets (AD-1):** RESOLVED → env-map JSON
-   (`KEYCLOAK_AGENT_CLIENT_CREDENTIALS`) for v1, behind the `AgentClientCredentials`
-   port so a Vault/Key Vault adapter can replace it with no broker change.
-5. **Sequencing:** RESOLVED → all phases (0–4) landed together on
-   feat/keycloak-entra-wiring; HITL go-live and the Entra bridge are now both
-   gated only on operator provisioning (Phase 5).
+- **One decision, one write.** The whole decision and its approver are stored
+  in one first-writer-wins write (ADR 0102). Every attempt (accepted, duplicate,
+  not-pending, unauthorized) is audited.
+- **Approval lends no authority.** A `delegated` run keeps acting on behalf of
+  its original initiator, whoever approves. `app` capabilities keep running as
+  the agent identity. The approver is recorded separately.
+- **The approver sees the acting principal.** The review card and the
+  `GET /runs/:runId` review block state whom the gated step acts as: the agent,
+  or the initiator through delegation (`executesAsOf`).
 
----
-
-## Appendix A — `fugue-agents` Entra provisioning runbook
-
-The **human-executed** half of the Entra bridge (Phase 5 / wave 4). The
-config-as-code side (the `fugue-platform` realm package — `entra-exchange` scope,
-agent service-account clients, optional-scope mirror) and the host broker
-(`entra-wif`/`keycloak-broker`) already exist and are golden-/unit-tested. What
-does **not** exist until an operator runs these steps is the Azure-portal
-provisioning of `fugue-agents`, its FICs, and its resource-scoping policies.
-
-Per FR-406, every step has an **explicit, checkable acceptance** verified
-*before moving on*. Several are security-load-bearing (the FIC case-match, the
-no-secret invariant, the resource-scoping denial). A failed acceptance is a hard
-stop.
-
-### A.0 Gating preconditions — the four spikes
-
-This runbook is **gated by the wave-4 spikes** (Appendix B). Each spike's outcome
-must be a recorded **PASS** (with observed token/log evidence) before the gated
-step runs against a real tenant.
-
-| Spike | Gates | Required outcome |
-|---|---|---|
-| #1 FIC sign-in attribution | Step 3 (variant A), Step 6 (attribution) | PASS — sign-in log names the matched FIC (`federatedCredentialId`) |
-| #2 sub-claim × FIC matching | Step 3 (subject/issuer/aud exact match + case-sensitivity) | PASS — minted `sub` matches FIC verbatim; case-flip fails `AADSTS70021` |
-| #3 resource-scoping coverage | Step 4 (`Sites.Selected` + Exchange policy coverage AND denial) | PASS — in-scope granted, out-of-scope denied |
-| #4 identity-chaining e2e | the user-initiated chain feeding the WIF assertion | PASS/PARTIAL — chain composes, `aud: api://AzureADTokenExchange` pinned |
-
-> **Status (2026-06-10):** all four spikes are `PENDING-LIVE-VERIFICATION` (no
-> Entra tenant + no live `fugue-platform` realm reachable at authoring time). **Do
-> not execute against a production tenant until spikes #1–#3 PASS.**
-
-### A.1 Register `fugue-agents` with the union of application permissions (FR-401 / AD-3)
-1. Entra admin center → App registrations → New registration. Name `fugue-agents`.
-   **Single tenant**, no redirect URI (never does interactive auth). Register.
-2. Record **Application (client) ID** + **Directory (tenant) ID** → feed the
-   host's `entra-wif` config.
-3. API permissions → add the **union of *application* (app-only) permissions**,
-   derived from the assigned Keycloak optional scopes:
-
-   | Keycloak optional scope | Entra application permission | API | Used by |
-   |---|---|---|---|
-   | `msgraph:mail.send` | `Mail.Send` | Graph | `fugue-agent-mail` |
-   | `msgraph:sites.read` | `Sites.Selected` (never `Sites.Read.All`) | Graph | `fugue-agent-sites` |
-   | `dynamics:read` | Dataverse application user + read security role | Dynamics 365 | unassigned (host path unwired) |
-
-   > Dynamics has no classic Graph `*.All` app permission; app-only access = register
-   > `fugue-agents` as a **Dataverse application user** with a read-scoped security role.
-
-**Acceptance:** exactly one app `fugue-agents` (no per-agent app — `fugue-agent-*`
-exist only as *Keycloak* clients); permission list is **exactly the union** (no
-broader sibling, no extra); all are **Application** (app-only), not Delegated.
-
-### A.2 Grant admin consent once (FR-401)
-App → API permissions → Grant admin consent → confirm each row **Granted for
-`<tenant>`**. For Dynamics, confirm the application user's security role is
-assigned in the target environment (Graph consent doesn't cover the Dataverse
-role).
-**Acceptance:** every union permission Granted; consent recorded **once** at app
-level; no per-agent consent, no runtime consent prompt possible on the app-only path.
-
-### A.3 Add Federated Identity Credentials — Variant A (FR-402 / AD-4)
-For each agent-type client (`fugue-agent-mail`, then `fugue-agent-sites`):
-1. App → Certificates & secrets → Federated credentials → Add → **Other issuer**.
-2. Set the three match fields, **copy-pasted verbatim** (Entra matches exactly,
-   case-sensitively):
-   - **Issuer** = `https://<kc-host>/realms/fugue-platform` (no trailing slash).
-   - **Subject** = the client's service-account `sub` (e.g.
-     `service-account-fugue-agent-mail` if the predictable-`sub` mapper is in use
-     per spike #2 PASS; else the UUID read after `ClientStep`).
-   - **Audience** = `api://AzureADTokenExchange`.
-   - **Name** = `fugue-agent-mail-fic` / `fugue-agent-sites-fic`.
-3. Record each FIC's name + credential object id (for Step 6).
-
-**Acceptance:** exactly **two** FICs (under the 20-cap), no FIC for any other
-issuer; **positive** — minting an `entra-exchange`-scoped assertion and exchanging
-it at `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token`
-(`grant_type=client_credentials`, `client_assertion_type=...:jwt-bearer`,
-`scope=https://graph.microsoft.com/.default`) returns 200 with an app-only token
-(both agents); issuer/subject/audience match byte-for-byte (`aud` is the string,
-not an array); **negative (mandatory)** — flip one char's case in a FIC subject,
-re-exchange, confirm `AADSTS70021`, then revert.
-
-### A.4 Resource-scoping policies (FR-405 / AD-3)
-The app-only `.default` token carries the full union every call and **cannot be
-downscoped per request** — these two mechanisms are the *only* Entra-side
-containment. Spike #3 must prove both **coverage** and **denial**.
-
-**4a — `Sites.Selected` per-site grant (sites-agent):** with a Graph admin token,
-`POST /sites/{IN_SCOPE_SITE_ID}/permissions` `{ "roles":["read"],
-"grantedToIdentities":[{"application":{"id":"<fugue-agents app id>","displayName":"fugue-agents"}}] }`
-— only the specific site(s), not tenant-wide. **Acceptance:** positive —
-`GET /sites/{IN_SCOPE}/drive/root/children` → 200; negative — out-of-scope site →
-403 `accessDenied`.
-
-**4b — Exchange application access policy (mail-agent):** in Exchange Online
-PowerShell, `New-ApplicationAccessPolicy -AppId <id> -PolicyScopeGroupId
-leaddesk-scope@<tenant> -AccessRight RestrictAccess`; verify with
-`Test-ApplicationAccessPolicy` (Granted for lead-desk, Denied for a control
-mailbox; allow ~30 min propagation). **Acceptance:** positive —
-`POST /users/leaddesk@<tenant>/sendMail` → 202 and message lands; negative —
-control mailbox → 403 ErrorAccessDenied/ApplicationAccessPolicy. (Dynamics:
-the Dataverse role permits only the needed read surface.)
-
-> A green positive path alone does **not** satisfy this step — the value is what
-> these policies *deny*. Both coverage and containment must pass.
-
-### A.5 Confirm zero stored secret/certificate (FR-404 / SC-011)
-App → Certificates & secrets: **Client secrets** empty, **Certificates** empty,
-**Federated credentials** = only the two FICs. The host's `entra-wif` config
-references no Entra secret/cert (only app/tenant IDs + the Keycloak assertion as
-`client_assertion`). **Acceptance:** 0 secrets, 0 certs; WIF is the only
-credential. Any secret/cert present is a hard stop.
-
-### A.6 Sign-in attribution check (spike #1)
-Run a real federated exchange as `fugue-agent-mail`, note UTC time (allow ~15 min),
-then read service-principal sign-in logs:
-```sh
-curl -s -H "Authorization: Bearer ${GRAPH_ADMIN_TOKEN}" \
-  "https://graph.microsoft.com/v1.0/auditLogs/signIns?\$filter=appId eq '<fugue-agents app id>' and signInEventTypes/any(t: t eq 'servicePrincipal')&\$top=20" \
-  | jq '.value[] | {createdDateTime, appId, servicePrincipalId, federatedCredentialId, tokenIssuerName, status}'
-```
-**Acceptance:** an entry shows `federatedCredentialId` resolving to
-`fugue-agent-mail-fic`; a second run as `fugue-agent-sites` is distinguishable
-(resolves to `fugue-agent-sites-fic`). If spike #1 is PARTIAL (no
-`federatedCredentialId`), record the actual discriminating field and note that
-host-side `traceparent` attribution carries the remaining weight.
-
-### A.7 Whole-runbook acceptance
-- [ ] Steps 1–2: one app, union exactly, admin-consented once, no per-agent app.
-- [ ] Step 3: two FICs, byte-for-byte match, positive exchange 200, case-mismatch → `AADSTS70021`.
-- [ ] Step 4: in-scope act succeeds; out-of-scope site (403) + control mailbox (403) denied.
-- [ ] Step 5: zero secrets, zero certificates.
-- [ ] Step 6: sign-in log attributes to the correct FIC.
-- [ ] All four spikes PASS (or PARTIAL with fallback noted) before gated steps trusted.
-
-### A.8 Keycloak side the operator must match against
-Lives in the `fugue-platform` realm package
-(`~/dev/java/keycloakConfigAsCode`, golden-tested):
-- The realm mints the federation assertion's audience via the **`entra-exchange`**
-  optional client scope — a hardcoded-audience protocol mapper stamping
-  `aud: api://AzureADTokenExchange` on the **access token only**, exactly one
-  mapper (FR-403). Every FIC's `audience` must equal this.
-- Agent-type clients **`fugue-agent-mail`** / **`fugue-agent-sites`** are
-  confidential service-account (client-credentials only; ROPC/standard-flow
-  disabled), each carrying the optional scope mapping to its Entra permission.
-  Assigning the scope in `ClientStep` **is** the policy grant (AD-5); the broker
-  fails closed at the Keycloak hop with zero Entra egress if unassigned.
-- Realm issuer URL `https://<kc-host>/realms/fugue-platform` — the exact string
-  each FIC's `issuer` must equal.
-- **Golden-test confirmation:** FuguePlatformRealmGoldenTest.java already
-  asserts both client types present (bothClientTypesPresent(), SC-012) and the
-  `entra-exchange` scope mints exactly `aud: api://AzureADTokenExchange`,
-  access-token-only, single mapper (FR-403), optional-never-default.
+The Teams bot's own Entra app is distinct from the agent identities. Its
+provisioning is in the
+[Azure Bot runbook](runbooks/azure-bot-hitl-provisioning.md).
 
 ---
 
-## Appendix B — verification spikes
+## 8. Configuration reference
 
-Located in `docs/spikes/`. Run waves 3–4 only after these PASS:
+Every identity key is optional with no default, unless stated. Malformed
+values refuse the boot naming their key. Secrets are never logged.
 
-1. **FIC sign-in attribution** (`2026-06-10-spike-1-fic-signin-attribution.md`) —
-   confirm Entra sign-in logs surface *which* FIC matched (decides variant A's
-   forensic value over B).
-2. **Sub-claim mapper × FIC matching** (`2026-06-10-spike-2-subclaim-fic-matching.md`) —
-   Keycloak's sub mapper producing `service-account-<client_id>` must survive
-   Entra's case-sensitive issuer/subject/audience match (negative control: a
-   case-flip fails `AADSTS70021`).
-3. **Resource-scoping coverage** (`2026-06-10-spike-3-resource-scoping-coverage.md`) —
-   `Sites.Selected` + Exchange application access policies must **cover** the
-   needed Graph surfaces **and deny** everything else.
-4. **Identity-chaining end-to-end on 26.6** (`2026-06-10-spike-4-identity-chaining-e2e.md`) —
-   the constituent features are individually supported; the composed
-   user-initiated flow needs a spike before prod, with `aud:
-   api://AzureADTokenExchange` pinned.
+| Leg | Keys |
+|---|---|
+| Inbound user JWT, and brokering | `REALM_JWT_ISSUER` (turns both on), `REALM_JWT_AUDIENCE` (default `fugue-host`), `REALM_JWKS_URL` |
+| Agent mapping and scope gate | `AGENT_CLIENT_MAP` (DAG id → realm agent client id; unmapped DAGs are refused), `AGENT_CLIENT_SCOPES` (agent client → capability names; unset is an empty policy), `CAPABILITY_AUTHORITY` (capability → its mode and, delegated, its permissions, over the catalog; ADR 0108) |
+| Realm mint | `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` (agent client → `{clientId, clientSecret}`; sensitive), `KEYCLOAK_TOKEN_URL` (https only; else derived from the issuer) |
+| Entra identity | `ENTRA_TENANT_ID` and `ENTRA_AGENT_IDENTITIES` (presence keys), `ENTRA_IDENTITY_MODEL` (`agent-id` or `app-registration`), `ENTRA_AGENT_BLUEPRINTS` (`agent-id` only: each agent client's own blueprint). `ENTRA_CLIENT_ID` is removed and refused by name |
+| Delegation (inside a wired Entra leg) | `DELEGATED_CUSTODY_KEYS` (`{active, keys: {kid: base64 32 bytes}}`; sensitive), `DELEGATED_CLIENT_APPS` (comma-separated GUIDs), `DELEGATED_SCOPE` (one scope token), `DELEGATED_CUSTODY_MAX_SEC` |
+| Dynamics | `DYNAMICS_ORG_HOST` (without it, `dynamics:*` capabilities are refused with zero egress) |
+| HITL | `HITL_RUN_TTL_SEC` (default 604800), `HITL_APPROVER_TEAMS`, `HITL_TEAM_CHANNELS`, `BOT_APP_ID`, `BOT_APP_PASSWORD` |
+
+Each leg is wired only when its own keys are present
+(`planAuthorityLegs`). Minting is wired only when both the realm mint leg and
+the Entra leg are wired. If either is dark, both stay dark, and no realm
+request is made for an Entra leg that cannot use it.
 
 ---
 
-## Appendix C — cross-side constants & references
+## 9. Decision history and the replaced 2026-06 design
 
-### Cross-side constants (the Keycloak and Entra sides must agree byte-for-byte)
-
-| Constant | Value | Source of truth |
-|---|---|---|
-| Entra app | `fugue-agents` (one app; the deployed host process is the trust boundary) | AD-3 / FR-401 |
-| Federation audience | `api://AzureADTokenExchange` | minted by the `entra-exchange` Keycloak scope; every FIC's `audience` |
-| Issuer | `https://<kc-host>/realms/fugue-platform` (no trailing slash) | the `fugue-platform` realm; every FIC's `issuer` |
-| Agent-type clients | `fugue-agent-mail`, `fugue-agent-sites` | `fugue-platform` `ClientStep` (one FIC each, variant A) |
-| FIC `subject` | the agent client's service-account `sub` (`service-account-<client_id>` per spike #2, or read-then-pinned) | Keycloak-minted assertion `sub` |
-
-### Config / environment variables
-
-Existing (in schema): `REALM_JWT_ISSUER`, `REALM_JWT_AUDIENCE`, `ADMIN_TOKEN`,
-`BOT_APP_ID`, `BOT_APP_PASSWORD`, LLM provider keys.
-
-To add (Phase 0/4): `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `KEYCLOAK_TOKEN_URL?`
-(derived from `REALM_JWT_ISSUER` or explicit), `KEYCLOAK_AGENT_CLIENT_CREDENTIALS`
-(JSON `{ clientId: clientSecret }` — sensitive, never log), and Phase 4
-`AGENT_CLIENT_MAP`, `DYNAMICS_ORG_HOST?`.
-
-### ADRs (the "why" — kept as immutable decision history)
+### ADRs
 
 - **0051** extensible capability registry · **0052** document source capability ·
-  **0053** per-invocation capability axis
-- **0054** capability broker port + pass-through default
-- **0055** one Entra app per trust boundary
-- **0056** FIC variant A per agent-type client
-- **0057** Keycloak optional scopes mirror permissions
-- **0058** two/three-path inbound host auth (+ 2026-06-12 subject-token amendment)
-- **0059** capability failure taxonomy · **0060** HITL suspend/resume primitive
-- **0061** per-team DAG image scoping (amends **0041** separate DAGs repo → depth-agnostic discovery)
-- **0062** team modeling via realm roles (role name == team name; emit all realm roles as the access-token-only `teams` claim)
-- **0063** `teams` claim defensive parse in the pure host validator (hand-rolled, no Zod; fail-closed on malformed)
+  **0053** per-invocation capability axis: **partially superseded by ADR
+  0097** (the run-bound host broker; the axis stands)
+- **0054** capability broker port and pass-through default: **partially
+  superseded by ADR 0097** (the run-bound host broker; the framework port and
+  default stand)
+- **0055** one Entra app per trust boundary: **superseded by ADR 0093**
+  (per-agent Entra identity)
+- **0056** federated credential variant A per agent client: **partially
+  superseded by ADR 0094**
+- **0057** Keycloak optional scopes mirror permissions: **amended by ADR
+  0098** (still in force: the realm is the policy decision point)
+- **0058** two/three-path inbound host auth: **partially superseded by ADR
+  0094** (no user token exchange; the inbound paths stand)
+- **0059** capability failure taxonomy (extended by `authority-unavailable`) ·
+  **0060** HITL suspend/resume primitive
+- **0061** per-team DAG image scoping · **0062** team modeling via realm roles ·
+  **0063** `teams` claim defensive parse
+- **0093** per-agent Entra identity · **0094** per-capability authority mode,
+  no user token exchange · **0095** delegated continuation and run-bound
+  custody · **0096** durable park on a caller-classified node failure
+- **0097** run-bound authority · **0098** realm assertion mint with the
+  `entra-exchange` scope · **0099** two-pass run-start admission ·
+  **0100** the delegated user token contract
+- **0101** the `authority-unavailable` taxonomy · **0102** the approval record ·
+  **0103** a doc-lint of the identity docs' structure, wording and evidence
+  links (`scripts/check-identity-docs.ts`; it does not compare them with the
+  code) · **0104** identity ports in
+  `packages/host/src/domain/port/` · **0105** resume-time authority drift
+
+### What the 2026-06 design was, and why it was replaced (history)
+
+This subsection is history. It does not describe current behaviour.
+
+The 2026-06 design (consolidated here on 2026-06-15, wired on
+feat/keycloak-entra-wiring) had:
+
+- **One shared Entra app, `fugue-agents`**, holding the union of all
+  application permissions, with one federated credential per agent client.
+- **Agent-origin runs**: the agent's realm `client_credentials` token
+  presented to Entra as the client assertion. That token lacked the
+  `api://AzureADTokenExchange` audience, so the exchange could not succeed.
+- **User-origin runs**: a Keycloak standard token exchange of the user's realm
+  JWT, keeping `sub` = the human, then that token presented to Entra. Entra
+  federated credentials are pinned to agent subjects, so a human-subject
+  assertion could not match (issue #42). The final Entra token was app-only
+  anyway: Graph authorized the shared app, not the human. A process-local
+  run → user-token registry held the raw JWT for the run's life, and a HITL
+  resume had no user token at all.
+
+The redesign (ADRs 0093 to 0105) replaced all of it:
+
+- one Entra identity per agent, in the `agent-id` or `app-registration` model;
+- an `entra-exchange <capability>` grant on every realm assertion;
+- a declared authority mode per capability: `app` acts as the agent identity
+  with the human recorded for attribution only, and `delegated` has Entra
+  authorize the user through the agent identity;
+- run-bound sealed custody for delegated continuation.
+
+The shared-app broker, the user token exchange, the run → token registry and
+their adapters are deleted from the code, with no shims.
+
+### Spikes
+
+The four 2026-06 spikes (`docs/spikes/2026-06-10-spike-*.md`) were written
+against the replaced design. Spike #4 (identity chaining) is superseded by the
+redesign; see its banner. No spike has a recorded live pass. The live checks
+the current design needs, including the Agent ID tenant spike and the delegated
+items (refresh credential returned with `offline_access`, consent inheritance
+through the blueprint, v2 user tokens, Conditional Access sign-in frequency),
+are in the [provisioning runbook](runbooks/entra-fugue-agents-provisioning.md),
+with results recorded in its
+[evidence template](runbooks/identity-live-verification-evidence.md). The
+Agent ID spike and the delegated items were run live against a test tenant
+with the kit in `examples/live-e2e` (results in its README).
+
+---
+
+## Appendix — cross-side constants and references
+
+### Cross-side constants (the realm and Entra sides must agree byte-for-byte)
+
+| Constant | Value | Where it must match |
+|---|---|---|
+| Realm issuer | `https://<kc-host>/realms/fugue-platform` (no trailing slash) | `REALM_JWT_ISSUER`; the `issuer` of every federated credential |
+| Federation audience | `api://AzureADTokenExchange` | Stamped by the realm's `entra-exchange` optional scope; the `audience` of every federated credential |
+| Federated credential subject | The agent client's service-account `sub` (realm-assigned, or derivable with the realm package's predictable-subject option) | The realm assertion's `sub` |
+| Agent clients | e.g. `fugue-agent-mail`, `fugue-agent-sites` | `AGENT_CLIENT_MAP` values; keys of `AGENT_CLIENT_SCOPES`, `KEYCLOAK_AGENT_CLIENT_CREDENTIALS`, `ENTRA_AGENT_IDENTITIES` |
+| Federated credential holder | Each agent's own blueprint (`agent-id`) or each agent's own app (`app-registration`) | `ENTRA_AGENT_BLUEPRINTS` / `ENTRA_AGENT_IDENTITIES` |
+| Delegated audience | The agent's own blueprint client id (`agent-id`) or the agent's app id (`app-registration`) | The `aud` of every Entra user token presented in `X-Fugue-Delegated-Authorization` |
+| Delegated scope | The scope each agent's blueprint (or app) exposes, pre-authorized only for `DELEGATED_CLIENT_APPS`, user consent disabled | `DELEGATED_SCOPE` |
+| Entra principal claims | `entra_oid`, `entra_tid` on realm user access tokens | Required by the host; bound to the Entra user token's `oid` and `tid` |
 
 ### External references
 
-- [Keycloak token exchange](https://www.keycloak.org/securing-apps/token-exchange) ·
-  [identity & authorization chaining](https://www.keycloak.org/securing-apps/oauth-identity-authorization-chaining-across-domains)
+- [Keycloak token exchange](https://www.keycloak.org/securing-apps/token-exchange)
+  (history only: the replaced 2026-06 user path, §9; the current design makes
+  no token exchange)
 - [Entra workload identity federation](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation) ·
-  [client credentials with a federated credential](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow#third-case-access-token-request-with-a-federated-credential)
+  [client credentials with a federated credential](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow#third-case-access-token-request-with-a-federated-credential) ·
+  [on-behalf-of flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-on-behalf-of-flow)
 - [Sites.Selected](https://learn.microsoft.com/en-us/graph/permissions-selected-overview) ·
-  [Exchange application access policies](https://learn.microsoft.com/en-us/graph/auth-limit-mailbox-access)
+  [RBAC for Applications in Exchange Online](https://learn.microsoft.com/en-us/exchange/permissions-exo/application-rbac)
 - Code seams: `packages/host/src/domain/auth.ts`,
-  `packages/host/src/ports.ts` (`SharedInfra`),
-  `packages/host/src/domain/capability-manager.ts` (`extractClients`),
-  `packages/host/src/adapters/node-context-factory.ts` (`createNodeContextForDag`),
-  `packages/framework/src/types/llm.ts` (`LlmResponse` `tokensIn`/`tokensOut`)
+  `packages/host/src/domain/capability-catalog.ts`,
+  `packages/host/src/domain/run-authority.ts`,
+  `packages/host/src/domain/authority-legs.ts`,
+  `packages/host/src/adapters/capability-authority.ts`,
+  `packages/host/src/adapters/run-authority-wiring.ts`,
+  `packages/host/src/domain/delegated-custody.ts`
 - BFF/dashboard (non-security): `docs/plans/2026-06-09-lead-desk-bff-dashboard.md`
-- HITL Teams go-live (Phase 1′) operator runbook: [`docs/runbooks/azure-bot-hitl-provisioning.md`](runbooks/azure-bot-hitl-provisioning.md)
-</content>
-</invoke>

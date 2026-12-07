@@ -1,9 +1,8 @@
 {
-  "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.16/MicrosoftTeams.schema.json",
-  "manifestVersion": "1.16",
+  "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.25/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.25",
   "version": "1.0.0",
   "id": "${{BOT_APP_ID}}",
-  "packageName": "dev.fugue.hitl",
   "developer": {
     "name": "Fugue",
     "websiteUrl": "https://github.com/peterstorm/fugue",
@@ -23,10 +22,11 @@
     "outline": "outline.png"
   },
   "accentColor": "#5B5BD6",
+  "supportsChannelFeatures": "tier1",
   "bots": [
     {
       "botId": "${{BOT_APP_ID}}",
-      "scopes": ["team", "groupchat", "personal"],
+      "scopes": ["team", "groupChat", "personal"],
       "supportsFiles": false,
       "isNotificationOnly": false
     }

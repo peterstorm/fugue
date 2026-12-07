@@ -2,26 +2,43 @@
 
 ## Overview
 
-Each Fugue Host instance serves one team. Authentication uses bearer tokens with three tiers:
+Each Fugue Host instance serves one team. Inbound requests authenticate with a bearer token in one of three tiers:
 
 | Tier | Source | Purpose |
 |------|--------|---------|
 | **Admin** | `ADMIN_TOKEN` env var | Platform ops: team provisioning, monitoring, full access |
-| **User (OIDC)** | `fugue-platform` realm JWT (`REALM_JWT_ISSUER` / `REALM_JWT_AUDIENCE`) | Human-initiated runs: the verified user `sub` is threaded into the run so the capability broker can mint downstream authority per hop *as the user* (ADR-0058) |
+| **User (OIDC)** | `fugue-platform` realm JWT (`REALM_JWT_ISSUER` / `REALM_JWT_AUDIENCE`) | Human-initiated runs. The verified user is recorded on the run as its **initiator** (realm subject, Entra object id, tenant). What the run may do downstream is decided per capability by its authority mode (see [Agent identity and authority modes](#agent-identity-and-authority-modes)) |
 | **Team** | Generated via `POST /admin/teams` | Application credential: what services use to call DAGs |
 
 This separation ensures applications never hold the admin key. A leaked team token can be revoked without restarting the host.
 
-The user tier is **verifier-gated and fail-closed**: the JWT path is only entered when a JWKS signature verifier is injected alongside the `iss`/`aud` policy and the `authorizeUserRun` user-run authorization policy — the three travel together as one required group (`RealmJwtDeps`), so a half-wired state (verifier without a run policy) is unrepresentable. The group is deliberately unwired today (pending the JWKS wave), so a JWT-shaped token currently 401s — it never degrades to a weaker identity. See ADR-0058 for the full design.
+Downstream, **only an agent's own identity federates into Entra**. Each agent client has its own Entra identity; the human who started a run never becomes a downstream principal of an `app` capability, and a `delegated` capability reaches the resource only through the agent identity.
 
-Setting `REALM_JWT_ISSUER` also selects the live Keycloak capability broker for per-hop downstream-scope minting; the broker is gated by `AGENT_CLIENT_SCOPES`, a fail-closed JSON policy mapping each agent client to its allowed `provider:operation` scopes — an absent client or scope mints nothing (a client with no entry has no scopes). For the Teams approval / Bot Framework endpoints (`POST /runs/:runId/approve`, `POST /teams/messages`), see [`hitl-teams.md`](./hitl-teams.md).
+**Decisions.** This model is governed by ADR 0093 per-agent Entra identity, which supersedes ADR 0055 (one shared `fugue-agents` Entra app), and ADR 0094 per-capability authority mode with no user token exchange, which partially supersedes ADR 0056 (one federated credential per agent-type realm client on the shared app, matched by that client's own service-account assertion) and ADR 0058 (the user path that carried the inbound user's subject token downstream). The rest of the identity model is decided in:
+
+- ADR 0095 delegated continuation through run-bound custody
+- ADR 0096 durable park on a caller-classified node failure
+- ADR 0097 run-bound authority
+- ADR 0098 realm assertion mint with the `entra-exchange` scope
+- ADR 0099 two-pass run-start admission
+- ADR 0100 the delegated user token contract
+- ADR 0101 the `authority-unavailable` taxonomy
+- ADR 0102 the approval record
+- ADR 0103 a doc-lint over the identity docs (`scripts/check-identity-docs.ts`): it checks their structure, wording and evidence links (status matrix, banned claims, live-verification evidence), not that they agree with the code
+- ADR 0104 identity ports in `packages/host/src/domain/port/`
+- ADR 0105 resume-time authority drift
+
+The ADRs live in the monorepo's `docs/adr/` directory, which is not shipped with this package.
+
+What the host stores about a run's initiator and approvers, how long it keeps it, and how it handles the delegated refresh credential is in [`data-handling.md`](./data-handling.md). For the Teams approval and Bot Framework endpoints (`POST /runs/:runId/approve`, `POST /teams/messages`), see [`hitl-teams.md`](./hitl-teams.md).
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                         Request Flow                                         │
 │                                                                             │
-│  Application                                                                │
-│  Authorization: Bearer fug_...                                              │
+│  Caller                                                                     │
+│  Authorization: Bearer <admin | realm JWT | fug_...>                        │
+│  [X-Fugue-Delegated-Authorization: Bearer <Entra user token>]               │
 │       │                                                                     │
 │       ▼                                                                     │
 │  ┌─────────────────────────────────────────────────────────────────────┐   │
@@ -30,12 +47,13 @@ Setting `REALM_JWT_ISSUER` also selects the live Keycloak capability broker for 
 │  │  1. Is it ADMIN_TOKEN?  (constant-time comparison)                   │   │
 │  │     → identity = admin  → full access                                │   │
 │  │                                                                       │   │
-│  │  2. JWT-shaped (a.b.c, not fug_) AND verifier configured?            │   │
-│  │     → verify signature (injected JWKS verifier)                      │   │
-│  │     → validate claims (iss = realm, aud = fugue-host, exp)           │   │
-│  │     → identity = { user, sub, azp, canRunDag }                       │   │
+│  │  2. JWT-shaped (a.b.c, not fug_) AND REALM_JWT_ISSUER set?           │   │
+│  │     → verify signature against the realm JWKS                        │   │
+│  │     → validate claims (iss = realm, aud = REALM_JWT_AUDIENCE, exp,   │   │
+│  │       entra_oid and entra_tid present and GUIDs)                     │   │
+│  │     → identity = { user, sub, azp, entra{oid, tid}, canRunDag }      │   │
 │  │     FAIL CLOSED: any failure → 401/503, never falls through          │   │
-│  │     (verifier unwired today → JWT-shaped tokens 401)                 │   │
+│  │     (REALM_JWT_ISSUER unset → JWT-shaped tokens 401)                 │   │
 │  │                                                                       │   │
 │  │  3. SHA-256(token) → Redis lookup                                    │   │
 │  │     → identity = { team, label }  → team-scoped access              │   │
@@ -45,17 +63,187 @@ Setting `REALM_JWT_ISSUER` also selects the live Keycloak capability broker for 
 │       │                                                                     │
 │       ▼                                                                     │
 │  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │ Authorization check (for DAG endpoints)                              │   │
-│  │  identity.team === dag.team → allowed                                │   │
+│  │ DAG access check                                                     │   │
 │  │  identity.kind === "admin" → always allowed                          │   │
-│  │  identity.kind === "user" → gated by the authorizeUserRun policy     │   │
-│  │    (required RealmJwtDeps member, decided at the verifier wiring     │   │
-│  │    site; may refuse → 403); downstream authorization is              │   │
-│  │    additionally enforced per-hop by the capability broker            │   │
-│  │  mismatch → 403 Forbidden                                           │   │
+│  │  identity.team === dag.team → allowed                                │   │
+│  │  identity.kind === "user" → the verified `teams` claim must          │   │
+│  │    include dag.team (authorizeUserRun) → else 403                    │   │
+│  └─────────────────────────────────────────────────────────────────────┘   │
+│       │                                                                     │
+│       ▼                                                                     │
+│  ┌─────────────────────────────────────────────────────────────────────┐   │
+│  │ Run-start authority admission (brokered hosts only)                  │   │
+│  │  pass 1 (pure): classify every node's `requires` against the         │   │
+│  │    capability catalog, decide the run's authority or refuse          │   │
+│  │  only if a delegated capability needs it: verify the Entra user      │   │
+│  │    token, then pass 2 (pure): claims + oid/tid binding               │   │
+│  │  every refusal happens before the HITL fork, a concurrency slot     │   │
+│  │    or any downstream egress                                          │   │
 │  └─────────────────────────────────────────────────────────────────────┘   │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
+
+---
+
+## Status Matrix
+
+Each capability below is reported on four separate axes. **Implemented** means the code is merged in this package and covered by the named tests. **Configured** names the settings that switch it on; nothing below is switched on by a default value except where stated. **Deployed** and **Live-verified** are claims about a running environment and an operator's evidence. This document records neither for any row, so both axes read "no evidence recorded". An operator records live evidence in a filled copy of the evidence template, `docs/runbooks/identity-live-verification-evidence.md` in the monorepo. That template is its own file, a companion of the provisioning runbook `docs/runbooks/entra-fugue-agents-provisioning.md`, and neither is shipped with this package. A row moves to live-verified only when that evidence exists (ADR 0103).
+
+| Capability | Implemented | Configured | Deployed | Live-verified |
+|---|---|---|---|---|
+| Admin token | Yes (`packages/host/src/http/middleware/auth.ts`; `packages/host/src/__tests__/middleware/auth.test.ts`) | Required: `ADMIN_TOKEN` (≥ 16 chars); the host refuses to boot without it | No evidence recorded | No evidence recorded |
+| Team tokens (`fug_`) | Yes (`packages/host/src/http/handlers/admin/`, `packages/host/src/adapters/token-store.ts`) | Always on; tokens are provisioned with `POST /admin/teams` | No evidence recorded | No evidence recorded |
+| Realm user JWT inbound, with the Entra principal claims | Yes (`packages/host/src/domain/jwt-validation.ts`, `packages/host/src/adapters/realm-jwt-verifier.ts`; `packages/host/src/__tests__/middleware/auth.test.ts`) | Off until `REALM_JWT_ISSUER` is set (`REALM_JWT_AUDIENCE` defaults to `fugue-host`, `REALM_JWKS_URL` optional) | No evidence recorded | No evidence recorded |
+| Capability brokering (per-node narrowed handles) | Yes (`packages/host/src/adapters/capability-authority.ts`, `packages/host/src/adapters/run-authority-wiring.ts`; `packages/host/src/__tests__/acceptance/capability-authority.acceptance.test.ts`) | Off until `REALM_JWT_ISSUER` is set; the scope gate is `AGENT_CLIENT_SCOPES`, the DAG-to-agent map `AGENT_CLIENT_MAP` | No evidence recorded | No evidence recorded |
+| Realm federation assertion mint (`entra-exchange <capability>`) | Yes (`packages/host/src/adapters/realm-assertion-mint-http.ts`, `packages/host/src/domain/federated-assertion.ts`) | `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` plus a token endpoint (`KEYCLOAK_TOKEN_URL`, or derived from `REALM_JWT_ISSUER`) | No evidence recorded | No evidence recorded |
+| Entra agent identity, `agent-id` model (one blueprint and one agent identity per agent client) | Yes (`packages/host/src/adapters/entra-agent-id-authority.ts`; `packages/host/src/adapters/__tests__/entra-agent-id-authority.test.ts`) | `ENTRA_TENANT_ID`, `ENTRA_AGENT_IDENTITIES`, `ENTRA_IDENTITY_MODEL=agent-id`, `ENTRA_AGENT_BLUEPRINTS` | No evidence recorded | No: exercised on a test tenant only, with the kit in `examples/live-e2e` (results in its README); no evidence record |
+| Entra agent identity, `app-registration` model (one app per agent) | Yes (`packages/host/src/adapters/entra-app-registration-authority.ts`; `packages/host/src/adapters/__tests__/entra-app-registration-authority.test.ts`) | `ENTRA_TENANT_ID`, `ENTRA_AGENT_IDENTITIES`, `ENTRA_IDENTITY_MODEL=app-registration` | No evidence recorded | No evidence recorded |
+| `app` authority mode | Yes (`packages/host/src/domain/capability-catalog.ts`, `packages/host/src/domain/run-authority.ts`; `packages/host/src/__tests__/acceptance/user-run-attribution.acceptance.test.ts`) | Per capability in the catalog; needs the mint and an Entra model wired | No evidence recorded | No evidence recorded |
+| `delegated` authority mode: run-start verification of the Entra user token | Yes (`packages/host/src/domain/entra-user-token.ts`, `packages/host/src/adapters/entra-user-token-verifier.ts`; `packages/host/src/__tests__/acceptance/run-authority-admission.acceptance.test.ts`) | Per capability in the catalog; needs the Entra leg plus `DELEGATED_CUSTODY_KEYS`, `DELEGATED_CLIENT_APPS`, `DELEGATED_SCOPE` | No evidence recorded | No evidence recorded |
+| Delegated custody (AES-256-GCM sealed refresh credential in Redis) | Yes (`packages/host/src/adapters/custody-cipher.ts`, `packages/host/src/adapters/delegated-custody-store-redis.ts`, `packages/host/src/adapters/run-authority-lifecycle.ts`; `packages/host/src/__tests__/acceptance/delegated-continuation.acceptance.test.ts`) | As the delegated mode; cap `DELEGATED_CUSTODY_MAX_SEC` (default min(604800, `HITL_RUN_TTL_SEC`)) | No evidence recorded | No evidence recorded |
+| Re-authorization of a parked HITL run (`POST /runs/:runId/delegation`) | Yes (`packages/host/src/hitl/service.ts`, `packages/host/src/http/handlers/runs.ts`; `packages/host/src/__tests__/acceptance/run-reauthorization.acceptance.test.ts`) | As the delegated mode, plus a HITL transport and queue backend | No evidence recorded | No evidence recorded |
+| Resume-time authority drift check | Yes (`packages/host/src/domain/run-authority.ts` `checkAdmittedAuthority`; `packages/host/src/__tests__/acceptance/authority-drift.acceptance.test.ts`) | Always on for brokered HITL runs | No evidence recorded | No evidence recorded |
+| Approval recorded with its approver, every attempt audited | Yes (`packages/host/src/hitl/decision.ts`, `packages/host/src/hitl/adapters/decision-store.ts`; `packages/host/src/__tests__/acceptance/hitl-decision-record.acceptance.test.ts`) | On with HITL | No evidence recorded | No evidence recorded |
+| Manifest authority block (`GET /dags/:id/manifest`) | Yes (`packages/host/src/http/handlers/manifest.ts`; `packages/host/src/__tests__/handlers/manifest-authority.test.ts`) | Always on | No evidence recorded | No evidence recorded |
+| Realm-side prerequisites (`entra_oid`/`entra_tid` user claims, `entra-exchange` optional scope, no user token exchange on agent clients, `storeToken=false` on the Entra IdP) | Not in this repository (Keycloak realm configuration, separate repository) | Realm configuration, deployed before the host | No evidence recorded | No evidence recorded |
+
+---
+
+## Agent Identity and Authority Modes
+
+Every brokered capability declares its **authority mode** in the host's capability catalog (`packages/host/src/domain/capability-catalog.ts`). There is no default mode: a catalog entry without `authority`, or with a mode other than `app` or `delegated`, refuses boot (`capability-catalog-invalid`). The mode is read only from the catalog; a DAG cannot choose it (ADR 0094). A deployment sets a capability's mode, and when delegated its permissions, with `CAPABILITY_AUTHORITY`, applied over the catalog at boot. It can never add a capability or change its resource (ADR 0108).
+
+Every acquisition, whatever its mode, starts the same way. The host asks the realm for the agent's **federation assertion**: a `client_credentials` request as the agent's Keycloak client with `scope="entra-exchange <capability>"` and no `audience` parameter. The host checks that the assertion's `aud` contains `api://AzureADTokenExchange` and its `scope` contains both `entra-exchange` and the capability. If either is missing, or the realm answers `invalid_scope`, the host fails `authority-unavailable{federation-grant-missing}` and makes no Entra request. The realm therefore authorizes each capability at every mint (ADR 0098).
+
+The assertion is then presented to Entra under the agent's own identity, in the deployment's identity model (ADR 0093):
+
+- **`agent-id`**: the agent's own blueprint exchanges the assertion for the agent identity (`fmi_path`), yielding an intermediate token (T1). The grant is then made as the agent identity, authenticating with T1. Each agent client has its own blueprint: Entra issues a blueprint's T1 for any agent identity under it, so a shared blueprint would let one agent's realm credential reach another agent's identity. The host refuses a shared blueprint at boot.
+- **`app-registration`**: the agent's own app registration authenticates with the assertion as its `client_assertion`.
+
+No request carries a client secret or a certificate to Entra. The host never performs an RFC 8693 token exchange of a user's token, in the realm or anywhere else.
+
+### The `app` path
+
+An `app` capability is acquired with `client_credentials` to `<resource>/.default` as the agent identity. **The downstream principal is the agent identity; the human is recorded for attribution only.** A user-origin run that uses only `app` capabilities records its initiator (realm subject, Entra object id, tenant) on the run, in its audit records and on its approval cards. That record is attribution only and lends the run no authority. The host never retains, registers or binds the inbound user bearer token for such a run. If the caller sends `X-Fugue-Delegated-Authorization` to a run that delegates nothing, the request is refused with 400 `delegated-token-unexpected`.
+
+### The `delegated` path
+
+A `delegated` capability acts on behalf of the run's initiator: **Entra authorizes the user through the agent identity.** The resource sees the user, and the token is issued to the agent identity. The resource never receives the user's inbound token or a token issued to any other client. The token contract is ADR 0100; continuation through run-bound custody is ADR 0095.
+
+1. **At run start** the caller presents an Entra user token in `X-Fugue-Delegated-Authorization: Bearer <JWT>`, beside the realm JWT in `Authorization`. The host verifies it against the configured tenant's signing keys (`https://login.microsoftonline.com/<tenant>/discovery/v2.0/keys`, RS256 only). The claims are then checked in a fixed order: version `2.0`, issuer `https://login.microsoftonline.com/<tenant>/v2.0`, tenant, audience, authorized party in `DELEGATED_CLIENT_APPS`, `exp` and `nbf` within 60 s, a delegated token, and `scp` containing `DELEGATED_SCOPE` as a whole token. The token's `oid` and `tid` must equal the realm JWT's `entra_oid` and `entra_tid`. A refusal names the failed check, never a claim value.
+2. **Establishment** is one on-behalf-of exchange with `offline_access`, made as the agent identity for exactly the **delegated permissions** the first delegated capability's catalog entry names: `<resource>/<permission>` for each, never `<resource>/.default` (ADR 0106). The returned refresh credential is sealed and written once to the run's custody in Redis (see [`data-handling.md`](./data-handling.md#delegated-refresh-credential-custody)). The user token itself is held only as a redacted value in memory and is dropped when establishment returns.
+3. **Each delegated mint** reads the custody record, opens it, and redeems it through the agent identity for a resource access credential carrying exactly that capability's delegated permissions, as the run was admitted with them. A redeem never writes a new credential. There is **no fallback to `app` authority**.
+4. **When Entra refuses the redeem**, or custody is expired or absent while the run is live, the mint fails `authority-unavailable{reauthorization-required}`. A synchronous run fails with 401. A HITL run parks `awaiting-reauthorization` at that node until its initiator re-authorizes it (see [Re-authorization](#re-authorization-hitl-runs)) or its deadline passes. The run parks only when every node that failed in that wave failed `reauthorization-required`; if any other node failed for another reason, the run fails with that error instead (ADR 0096).
+
+A `delegated` catalog entry names its permissions (`{"authority": "delegated", "resource": "graph", "permissions": ["Sites.Read.All"]}`); an `app` entry names none, since a client-credentials grant accepts only `.default`. The host refuses to boot on a delegated entry without permissions, an empty or malformed list (whitespace, a leading `.`, or an OpenID Connect scope such as `offline_access`, which it adds itself), or permissions on an app entry. So a delegated credential carries only what its capability declares, whatever else the agent has been consented for at that resource. A built-in capability may name only permissions its handle can use (`DELEGABLE_PERMISSIONS`, ADR 0109): `Mail.Send` or `Mail.Send.Shared` for `msgraph:mail.send`, `Sites.Read.All` or `Sites.Selected` for `msgraph:sites.read`, `user_impersonation` for `dynamics:read`. Any other refuses boot (`permissions-beyond-capability`), from a catalog entry or a `CAPABILITY_AUTHORITY` override alike. A permission the agent is not consented for fails the grant as `unconfigured{delegated-permission-consent}`, at establishment or at a later capability's redeem: an operator fault that fails the run, never a re-authorization the user could not resolve (ADR 0106). The admitted permissions are persisted with the run; a resume slice whose catalog now names different ones fails `authority-changed` (`permissions-changed`).
+
+The audience a delegated user token must carry is the agent's own blueprint client id (`agent-id`) or the agent's own app id (`app-registration`), so a user token for one agent is never usable by another. `GET /dags/:id/manifest` publishes it for each DAG, together with the header name, the tenant, the required scope, and each delegated capability's permissions, which is what the operator consents the agent's blueprint or app for. The client allowlist is not published. The operator does not consent by hand: `fugue-onboard-agent --agent <id> --apply`, run with the host's environment, makes Entra hold exactly what the configuration delegates (the scope, the pre-authorized clients, the consent and, under Agent ID, the blueprint's inheritable permissions), and without `--apply` it reports any difference and exits 3 (ADR 0109; runbook §11).
+
+### Unbrokered hosts
+
+With `REALM_JWT_ISSUER` unset the host brokers no capability. Runs use the boot-scoped static capability set, the user JWT path is disabled, and identity keys that are set are ignored with one boot warning naming them.
+
+---
+
+## Run-Start Admission
+
+On a brokered host every run passes admission after lookup, DAG access and input validation, and before the HITL fork, a concurrency slot or any downstream egress. Admission is two passes (ADR 0099), and the authority it decides is bound to the run for its whole life (ADR 0097). Pass 1 is pure. The host calls the Entra signing-key endpoint only when pass 1 cannot refuse the run statically and a delegated capability needs the token. Refusals take precedence in this order, and each refusal's HTTP status is:
+
+| Refusal | Status | When |
+|---|---|---|
+| `capability-unknown` | 503 | A requirement in a brokered namespace (`msgraph`, `dynamics`, or any catalog prefix) the catalog does not define; names every such node and capability |
+| `agent-client-unmapped` | 503 | The DAG has no agent client in `AGENT_CLIENT_MAP` |
+| `delegated-capability-requires-user` | 403 | A delegated capability on a run started by an admin or team token |
+| `delegated-token-unexpected` | 400 | The delegated header on a run that delegates nothing |
+| `delegation-unconfigured` | 503 | A delegated capability on a host whose delegation leg is dark; names the unset keys |
+| `agent-client-unmapped` | 503 | A delegated capability whose mapped agent client the Entra directory (`ENTRA_AGENT_IDENTITIES`) does not hold, so it has no delegated audience. Checked only after the delegation leg, which owns the directory. Boot already refuses a mapped agent with no Entra identity, so this is the fail-closed backstop, never a default audience |
+| `delegated-token-required` | 401 | A delegated capability with no delegated header; names the header and the audience |
+| `delegated-token-invalid` | 401 | The token fails signature or a claim check; names the check (`malformed`, `signature`, `version`, `issuer`, `tenant`, `audience`, `client`, `expired`, `not-yet-valid`, `not-delegated`, `scope`) |
+| `identity-binding-mismatch` | 403 | The Entra token's `oid` or `tid` differs from the realm token's |
+| `delegation-not-established` | 403 / 500 / 502 / 503 | Establishment failed (`refused`, `grant-missing` 403; `defect` 500; `federation-rejected` 502; `unreachable`, `unconfigured` 503) |
+
+### Failures during a run
+
+A node's mint failure becomes the node's framework error. `authority-unavailable` maps to HTTP by cause (ADR 0101):
+
+| Cause | Status | Meaning |
+|---|---|---|
+| `federation-grant-missing` | 403 | The realm did not grant `entra-exchange` or the capability to the agent |
+| `capability-not-admitted` | 403 | A brokered capability the run was not admitted with (a DAG changed after admission cannot widen a run) |
+| `authority-unconfigured` | 503 | A leg is dark or Entra refused the agent's configuration; names the missing keys |
+| `federation-rejected` | 502 | Entra refused the federated assertion: an issuer, subject or audience mismatch, or no federated credential matched it (AADSTS 70021) |
+| `reauthorization-required` | 401 | Delegated custody was refused by Entra, expired or absent |
+| `authority-changed` | 409 | A HITL run resumed after the catalog or brokering changed an admitted capability: its mode changed, it was removed, its resource changed, or a name the run passed through is now brokered. The run fails before any node runs (ADR 0105) |
+
+A 429 or 5xx from the realm or Entra, a timeout or a network failure is `infra-unreachable` (retriable). The host never retries internally.
+
+---
+
+## Token Table
+
+| Token | Issuer | Principal | Audience | Holder | Verifier | Kept |
+|---|---|---|---|---|---|---|
+| Admin token | Operator | Platform admin | This host | Operator | Host, constant-time compare | `ADMIN_TOKEN` env only |
+| Team token (`fug_`) | This host | The team | This host | The team's applications | Host, SHA-256 lookup | Hash only, in Redis |
+| Realm user JWT | `fugue-platform` realm (`REALM_JWT_ISSUER`) | The user (`sub`), via a frontend client (`azp`); carries `entra_oid`, `entra_tid`, `teams` | `REALM_JWT_AUDIENCE` | Caller | Host: realm JWKS signature, `iss`, `aud`, `exp`, Entra principal claims | Per request; never stored |
+| Entra user token (delegated header) | Entra v2.0, configured tenant | The user (`oid`, `tid`), via a client in `DELEGATED_CLIENT_APPS` | The agent's delegated audience | Caller | Host: tenant JWKS (RS256) and claim checks; then Entra at on-behalf-of | Redacted in memory until establishment returns; delegating runs only |
+| Federation assertion | `fugue-platform` realm | The agent's Keycloak client | `api://AzureADTokenExchange`, scope `entra-exchange <capability>` | Host, one grant | Host inspection, then Entra (federated credential) | Never kept beyond the grant |
+| T1 (`agent-id` model only) | Entra | The agent identity, via the agent's own blueprint | `api://AzureADTokenExchange` | Host, one grant | Entra | Never kept beyond the grant |
+| `app` access credential | Entra | The agent identity (app-only) | The resource (Graph, Dynamics) | Host token cell, keyed (agent identity, `app`, capability) | The resource | In memory until expiry |
+| Delegated access credential | Entra | The user, through the agent identity | The resource | Run-scoped token cell, keyed (agent identity, `delegated`, user `oid`, capability) | The resource | In memory, for the run's bracket only |
+| Delegated refresh credential | Entra | The user and the agent identity | Entra token endpoint | Run custody | Entra, at every redeem | AES-256-GCM ciphertext in Redis, capped, deleted at the run's end ([`data-handling.md`](./data-handling.md)) |
+
+---
+
+## Re-authorization (HITL Runs)
+
+When a delegated mint in a HITL run fails `reauthorization-required`, the run parks `awaiting-reauthorization{nodeId, capability, reason}` with `reason` one of `refused`, `custody-expired` or `custody-absent`. Its custody is kept while the window is open. The host sends one `reauthorization-required` notice to the run's owner-team channel (Teams webhook or bot). `GET /runs/:runId` shows the awaiting block: node, capability, reason, `until` (the run deadline) and, while the window is open, the audience, header and endpoint to use. Neither carries credential material.
+
+The run's **initiator** re-authorizes with `POST /runs/:runId/delegation`, presenting a fresh realm JWT and a fresh Entra user token in `X-Fugue-Delegated-Authorization`. Both must pass every run-start check, and the `oid` and `tid` must equal the recorded initiator's. The host then performs a fresh on-behalf-of exchange and replaces the run's custody and record in one guarded write. The run resumes at the parked node. Answers:
+
+| Answer | When |
+|---|---|
+| 202 `{status: "reauthorized"}` | Accepted; the run is woken |
+| 403 `reauthorization-initiator-mismatch` | Not the recorded initiator (`identity`, `oid` or `tid`) |
+| 410 `reauthorization-window-closed` | Under one second of the run deadline left |
+| 401 `reauthorization-token-required` / `delegated-token-invalid` | Header missing or token refused |
+| 503 `delegation-unconfigured` / `reauthorization-agent-unmapped` | The delegation leg is dark, or the agent left the Entra directory |
+| 409 `run-not-awaiting-reauthorization` | Unknown run, not awaiting, or another presentation won first |
+
+Re-authorization never extends the run's deadline, which is fixed when custody is first established. The new custody gets a fresh window capped at `DELEGATED_CUSTODY_MAX_SEC` and never beyond that deadline. A parked run whose deadline passes is settled `failed` and its custody deleted. Every call is audited (`delegation-reauthorization`). A synchronous run never parks; it fails with 401.
+
+---
+
+## Approvals
+
+A HITL decision and its approver are written as one value in one first-writer-wins write (ADR 0102). An accepted decision cannot exist without its approver. The approver is a realm user (realm subject and Entra principal), a team token, the admin, or a Teams user (Entra object id), and the decision records which channel it came from. Every attempt is audited as `hitl-decision` with its outcome (`accepted`, `duplicate`, `not-pending`, `unauthorized`). The review card and the accepted record state the principal the gated step will act as: the agent, and for a delegating run the initiator it acts on behalf of and for which capabilities. Approval lends no authority: approving a step does not change whose authority it runs under.
+
+---
+
+## Identity Configuration
+
+| Key | Leg | Meaning |
+|---|---|---|
+| `REALM_JWT_ISSUER` | Realm | Enables the user JWT path and capability brokering |
+| `REALM_JWT_AUDIENCE` | Realm | Required `aud` of realm user JWTs (default `fugue-host`) |
+| `REALM_JWKS_URL` | Realm | Optional key-fetch URL (split-horizon); requires `REALM_JWT_ISSUER` |
+| `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` | Keycloak | Agent client id → `{clientId, clientSecret}` for the assertion mint (sensitive) |
+| `KEYCLOAK_TOKEN_URL` | Keycloak | Optional https token endpoint; else derived from `REALM_JWT_ISSUER` |
+| `AGENT_CLIENT_MAP` | Brokering | DAG id → agent client id; an unmapped DAG is refused |
+| `AGENT_CLIENT_SCOPES` | Brokering | Agent client id → assigned capabilities; checked before any egress |
+| `ENTRA_TENANT_ID` | Entra (presence) | The tenant every agent identity lives in |
+| `ENTRA_AGENT_IDENTITIES` | Entra (presence) | Agent client id → Entra application id (GUIDs) |
+| `ENTRA_IDENTITY_MODEL` | Entra | `agent-id` or `app-registration`; no default |
+| `ENTRA_AGENT_BLUEPRINTS` | Entra | JSON: agent client id → the client id of its own blueprint. Required under `agent-id` (one per mapped agent client, never shared), refused under `app-registration` |
+| `DELEGATED_CUSTODY_KEYS` | Delegation (presence) | Custody keyring `{active, keys: {kid: base64 32 bytes}}` (sensitive) |
+| `DELEGATED_CLIENT_APPS` | Delegation (presence) | Comma-separated client GUIDs whose user tokens are accepted |
+| `DELEGATED_SCOPE` | Delegation (presence) | The one scope a delegated user token must carry |
+| `DELEGATED_CUSTODY_MAX_SEC` | Delegation | Custody cap in whole seconds; default min(604800, `HITL_RUN_TTL_SEC`); above `HITL_RUN_TTL_SEC` refuses boot |
+| `CAPABILITY_AUTHORITY` | Brokering | JSON: capability name → `{"authority":"app"}` or `{"authority":"delegated","permissions":[…]}`, applied over the catalog (ADR 0108). Unset, the catalog's modes stand. A name the catalog lacks, any other field, or a broken mode or permissions refuses boot (`capability-catalog-invalid`); marking one delegated while the delegation leg is dark refuses boot (`identity-config-invalid`, `delegation-required-by-override`); ignored with a warning when unbrokered |
+
+**Gating.** The Entra leg is configured only when both `ENTRA_TENANT_ID` and `ENTRA_AGENT_IDENTITIES` are set. The delegation leg is configured only when all three `DELEGATED_*` presence keys are set. A leg with missing keys stays **dark**: the host boots, logs one warning naming the missing keys (never values), and fails closed. App acquisitions fail `authority-unconfigured` naming the keys, with zero realm or Entra egress, and delegated runs are refused `delegation-unconfigured`. A configured Entra leg with a missing or unknown model, a blueprint rule broken, or a mapped agent client without an Entra identity refuses boot with `identity-config-invalid` naming every offender. `ENTRA_CLIENT_ID` (the retired single shared app) refuses boot with a migration hint in every leg state.
+
+**Deploy order.** Deploy the realm with the `entra_oid`/`entra_tid` claims before the host. The host answers 401 to a realm user JWT that lacks them, naming the claims.
 
 ---
 
@@ -133,6 +321,16 @@ curl -X POST http://fugue-host:3000/dags/customer-summary/run \
   -d '{"customerId": "cust-001"}'
 ```
 
+A user-initiated run of a DAG with a delegated capability adds the Entra user token:
+
+```bash
+curl -X POST http://fugue-host:3000/dags/mail-triage/run \
+  -H "Authorization: Bearer $REALM_USER_JWT" \
+  -H "X-Fugue-Delegated-Authorization: Bearer $ENTRA_USER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"mailbox": "inbox"}'
+```
+
 ---
 
 ## Admin API Reference
@@ -205,9 +403,9 @@ curl -X DELETE http://fugue-host:3000/admin/teams/cx \
 
 ---
 
-## Token Rotation
+## Replacing a Team Token
 
-No explicit rotate endpoint. Workflow is revoke → re-create:
+No explicit endpoint. Workflow is revoke → re-create:
 
 ```bash
 # 1. Revoke old token
@@ -218,7 +416,7 @@ curl -X DELETE http://fugue-host:3000/admin/teams/cx \
 curl -X POST http://fugue-host:3000/admin/teams \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"team": "cx", "label": "CX team (rotated 2026-06)"}'
+  -d '{"team": "cx", "label": "CX team (replaced 2026-06)"}'
 
 # 3. Update team's applications with new token
 ```
@@ -247,8 +445,12 @@ fug_a3x8k9m2pL4vR8nT1wF6jH3cY5aD0gEabc123xyzQ_dK-abcdef
 |-------|----------|-------|
 | Admin token | `ADMIN_TOKEN` env var (host process memory) | Never persisted to Redis |
 | Raw team token (`fug_...`) | Returned once at creation | Never stored server-side |
-| Token SHA-256 hash | `fugue:tokens:<hash>` in Redis | Used for lookup on each request |
-| Team→hash reverse index | `fugue:teams:<team>` in Redis | Used for revocation and listing |
+| Token SHA-256 hash | `fugue:<tenant>:tokens:<hash>` in Redis | Used for lookup on each request |
+| Team→hash reverse index | `fugue:<tenant>:teams:<team>` in Redis | Used for revocation and listing |
+| Realm user JWT, Entra user token | Request scope only | Never stored; the Entra token is redacted in memory |
+| Run initiator, approvers | HITL run record, decision and checkpoint keys; audit log | See [`data-handling.md`](./data-handling.md) |
+| Delegated refresh credential | `fugue:<tenant>:authority:custody:<runId>` in Redis | AES-256-GCM ciphertext only; see [`data-handling.md`](./data-handling.md) |
+| Resource access credentials | Host memory (token cells) | Never persisted |
 
 ### Timing attack prevention
 
@@ -259,6 +461,7 @@ fug_a3x8k9m2pL4vR8nT1wF6jH3cY5aD0gEabc123xyzQ_dK-abcdef
 
 - Admin token still works (env var comparison, no Redis)
 - Team token resolution fails → 503 "auth-service-unavailable" (not 401)
+- A delegated mint that cannot read custody fails `infra-unreachable` (retriable); it never falls back to `app`
 - Host enters `degraded` state, recovers automatically when Redis returns
 
 ---
@@ -277,7 +480,7 @@ Since you deploy one host per team, all DAGs in the repo typically belong to the
 team: cx
 ```
 
-Authorization check: `identity.team === dag.team` → allowed. Admin always allowed. A `user` identity is gated by the `authorizeUserRun` policy decided at the verifier wiring site (a required member of `RealmJwtDeps`, carried on the identity as `canRunDag`): the policy receives the DAG's team and may refuse — a refused user 403s. A user is not bound to a single host-side team the way a team token is; downstream authorization is additionally enforced per-hop by the capability broker's realm policy (ADR-0058).
+Authorization check: `identity.team === dag.team` → allowed. Admin always allowed. A `user` identity is allowed when its verified `teams` claim includes the DAG's team (`authorizeUserRun`, a required part of the realm JWT wiring); otherwise 403, before any concurrency slot is taken. A user is not bound to a single host-side team the way a team token is. What the run may do downstream is then decided by admission and, per node, by the capability authority and the realm.
 
 ---
 
@@ -297,15 +500,24 @@ Authorization check: `identity.team === dag.team` → allowed. Admin always allo
 | `POST` | `/admin/teams` | Create team token |
 | `GET` | `/admin/teams` | List teams |
 | `DELETE` | `/admin/teams/:team` | Revoke team token |
+| `GET` | `/admin/capabilities/health` | Capability health |
 
-### DAG endpoints (any valid token)
+### DAG endpoints (any valid token with access to the DAG's team)
 
 | Method | Path | Purpose |
 |--------|------|---------|
 | `GET` | `/dags` | List registered DAGs |
-| `GET` | `/dags/:id/manifest` | DAG schema/structure manifest |
+| `GET` | `/dags/:id/manifest` | DAG schema/structure manifest, with the authority block (modes, delegated header requirement, audience, scope, tenant) |
 | `POST` | `/dags/:id/run` | Execute a DAG |
 | `POST` | `/<custom-route>` | Execute via route override |
+
+### HITL run endpoints (HITL configured)
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET` | `/runs/:runId` | Run status, review block (with the acting principal) or awaiting-reauthorization block |
+| `POST` | `/runs/:runId/approve` | One approval attempt at the run's current gate |
+| `POST` | `/runs/:runId/delegation` | The initiator's re-authorization of a parked run |
 
 ---
 
@@ -334,6 +546,8 @@ All team tokens are in Redis. If wiped:
 2. Re-provision the team: `POST /admin/teams`
 3. Distribute new token
 
+Delegated custody and HITL run records are lost with the wipe. A synchronous delegated run still in flight finds its custody absent at its next delegated mint and fails with 401; it never continues under `app` authority.
+
 ### Audit who has access
 
 ```bash
@@ -351,10 +565,22 @@ curl -X DELETE http://fugue-host:3000/admin/teams/cx \
 curl -X POST http://fugue-host:3000/admin/teams \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"team": "cx", "label": "CX team (rotated after compromise)"}'
+  -d '{"team": "cx", "label": "CX team (replaced after compromise)"}'
 ```
 
 The old token stops working immediately on revocation.
+
+### Cut off a user's delegated authority
+
+There are two ways to stop a run acting on a user's behalf, and they work differently.
+
+**Cut the user off at Entra.** Disable the user in Entra, or revoke the user's sign-in sessions (Microsoft Graph revokeSignInSessions). Entra evaluates the delegated refresh credential at every redeem, so it refuses the run's next delegated mint. The host replaces the custody ciphertext with the revoked marker, and the run parks `awaiting-reauthorization{refused}` (HITL) or fails with 401 (synchronous). This applies to every delegated run of that user.
+
+**End the run.** Reject it at its approval gate, or let it reach its deadline. The run ends and the run-authority lifecycle deletes its custody, so no credential is left to redeem. This touches only that one run.
+
+Neither way lets a run continue under `app` authority: a delegated capability never falls back to `app`.
+
+A password change or reset is not a cut-off (see [`data-handling.md`](./data-handling.md#how-it-stops-working)).
 
 ---
 
@@ -364,7 +590,7 @@ The old token stops working immediately on revocation.
 Separation of privilege. If an application credential leaks, you revoke just that team token without restarting the host or affecting admin access. The admin token is for ops, the team token is for apps.
 
 **Q: Can the admin token call DAGs?**
-Yes. Admin identity bypasses team checks — useful for debugging and monitoring.
+Yes. Admin identity bypasses team checks — useful for debugging and monitoring. An admin- or team-started run has no human initiator, so a DAG with a delegated capability is refused `delegated-capability-requires-user`.
 
 **Q: Can one team have multiple tokens?**
 Not currently. One token per team name. If you need multiple app credentials (staging service, cron job, etc.), model them as separate teams: `cx-api`, `cx-cron`.
@@ -380,3 +606,6 @@ Host refuses to start with a config validation error. It's non-negotiable.
 
 **Q: Can I share the same `ADMIN_TOKEN` across multiple host instances?**
 Yes. It's a simple string comparison — no Redis coordination needed. Useful if one ops team manages multiple host instances.
+
+**Q: Does a user-started run reach Graph with the user's permissions?**
+Only for `delegated` capabilities, where Entra authorizes the user through the agent identity. For `app` capabilities the downstream principal is the agent identity, and the human is recorded for attribution only.

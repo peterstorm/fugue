@@ -15,6 +15,7 @@
     "test": "bun run --parallel --filter '*' test",
     "test:scripts": "bun test scripts/",
     "check:docs": "bun scripts/check-doc-links.ts",
+    "check:identity-docs": "bun scripts/check-identity-docs.ts",
     "infra:up": "bash scripts/infra-up.sh",
     "infra:down": "bash scripts/infra-down.sh",
     "eval": "podman-compose -f infra/compose.yaml --profile eval up --build eval",

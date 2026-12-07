@@ -17,7 +17,9 @@ import type {
   LogPort,
   RedisConnectivityPort,
   RedisExpiry,
+  RedisGuardedWrite,
   RedisPort,
+  RedisSpendAppend,
   RedisValueGuard,
 } from "../ports.js";
 import type { HostError } from "../domain/host-error.js";
@@ -90,18 +92,41 @@ const requireTransactionResults = (
   return executed;
 };
 
-/**
- * Adapt one ioredis command connection to the complete host `RedisPort`.
- * WATCH state and error conversion live here so every binary shares the same
- * optimistic-transaction, cleanup, and multi-key command contracts.
- */
-export const createIoredisRedisPort = (
-  client: IoRedis,
-  redisFailure: RedisFailure = redisErr,
-): RedisPort => {
+type IoredisMulti = ReturnType<IoRedis["multi"]>;
+
+/** Run one Redis command, answering a thrown failure as the port's Err. */
+type RedisCall = <T>(
+  describe: () => string,
+  run: () => Promise<T>,
+) => Promise<Result<T, HostError>>;
+
+/** Run one WATCH-using body behind the connection's serialized transaction gate. */
+type WatchGuarded = <T>(
+  operation: string,
+  body: () => Promise<Result<T, HostError>>,
+) => Promise<Result<T, HostError>>;
+
+/** One ioredis command connection with its call wrapper and transaction gate:
+ *  what every per-operation builder below composes its port methods from. */
+interface IoredisConnection {
+  readonly client: IoRedis;
+  readonly redisCall: RedisCall;
+  readonly watchGuarded: WatchGuarded;
+}
+
+const redisCallOf = (redisFailure: RedisFailure): RedisCall =>
+  async (describe, run) => {
+    try {
+      return ok(await run());
+    } catch (error) {
+      return err(redisFailure(describe(), error));
+    }
+  };
+
+/** Queue every transaction on one connection behind the one before it. */
+const createTransactionQueue = () => {
   let transactionTail: Promise<void> = Promise.resolve();
-  let poisonedWatchFailure: HostError | null = null;
-  const serializeTransaction = async <T,>(
+  return async <T,>(
     work: () => Promise<Result<T, HostError>>,
   ): Promise<Result<T, HostError>> => {
     let releaseTurn: () => void = () => {};
@@ -115,11 +140,17 @@ export const createIoredisRedisPort = (
       releaseTurn();
     }
   };
+};
 
-  const watchGuarded = <T>(
-    operation: string,
-    body: () => Promise<Result<T, HostError>>,
-  ): Promise<Result<T, HostError>> =>
+/**
+ * The connection's WATCH gate. WATCH state is per-connection, so a failed
+ * UNWATCH cleanup poisons the connection: every later guarded call fails fast
+ * with the recorded diagnostic instead of running on stale WATCH state.
+ */
+const createWatchGate = (client: IoRedis, redisFailure: RedisFailure): WatchGuarded => {
+  const serializeTransaction = createTransactionQueue();
+  let poisonedWatchFailure: HostError | null = null;
+  return (operation, body) =>
     serializeTransaction(async () => {
       if (poisonedWatchFailure !== null) return err(poisonedWatchFailure);
       try {
@@ -137,235 +168,328 @@ export const createIoredisRedisPort = (
         return err(redisFailure(operation, error));
       }
     });
+};
 
-  const stageExpiringSet = (
-    multi: ReturnType<typeof client.multi>,
-    key: string,
-    value: string,
-    opts: RedisExpiry,
-  ): ReturnType<typeof client.multi> =>
-    opts.expiresInMs !== undefined
-      ? multi.set(key, value, "PX", opts.expiresInMs)
-      : multi.set(key, value, "EX", opts.expiresInSec);
+const stageExpiringSet = (
+  multi: IoredisMulti,
+  key: string,
+  value: string,
+  opts: RedisExpiry,
+): IoredisMulti =>
+  opts.expiresInMs !== undefined
+    ? multi.set(key, value, "PX", opts.expiresInMs)
+    : multi.set(key, value, "EX", opts.expiresInSec);
 
-  /**
-   * WATCH the guard keys, abort unless every one still holds its expected
-   * value, then stage the SET in a MULTI. A null EXEC means a guard changed
-   * under us, so the whole check-and-set retries. Shared by `setIfValue`
-   * (one guard) and `setIfValues` (many); each keeps its own operation label.
-   */
-  const setIfGuardsHold = (
-    guards: readonly RedisValueGuard[],
-    key: string,
-    value: string,
-    opts: RedisExpiry,
-  ) => async (): Promise<Result<boolean, HostError>> => {
-    for (;;) {
-      await client.watch(...guards.map((guard) => guard.key));
-      const actual = await Promise.all(guards.map((guard) => client.get(guard.key)));
-      if (actual.some((observed, index) => observed !== guards[index]!.expectedValue)) {
-        await client.unwatch();
-        return ok(false);
-      }
-      const executed = await stageExpiringSet(client.multi(), key, value, opts).exec();
-      if (executed === null) continue;
-      const [commandError, written] = executed[0] ?? [];
-      if (commandError !== null) throw commandError;
-      return ok(written === "OK");
+/**
+ * WATCH the guard keys, abort unless every one still holds its expected
+ * value, then stage every SET in one MULTI. A null EXEC means a guard
+ * changed under us, so the whole check-and-set retries. Shared by
+ * `setIfValue` (one guard, one write) and `setAllIfValues` (its general
+ * form); each keeps its own operation label. Both lists are non-empty: a
+ * WATCH of no key is a Redis error, and an EXEC of no write would answer a
+ * commit that wrote nothing. A command error in the EXEC reply is thrown into
+ * `watchGuarded`, which answers it as the port's Err.
+ */
+const setIfGuardsHold = (
+  client: IoRedis,
+  guards: readonly [RedisValueGuard, ...RedisValueGuard[]],
+  writes: readonly [RedisGuardedWrite, ...RedisGuardedWrite[]],
+) => async (): Promise<Result<boolean, HostError>> => {
+  for (;;) {
+    await client.watch(...guards.map((guard) => guard.key));
+    const actual = await Promise.all(guards.map((guard) => client.get(guard.key)));
+    if (actual.some((observed, index) => observed !== guards[index]!.expectedValue)) {
+      await client.unwatch();
+      return ok(false);
     }
-  };
-
-  const compareAndRun = (
-    operation: string,
-    key: string,
-    expectedValue: string,
-    stage: (multi: ReturnType<typeof client.multi>) => ReturnType<typeof client.multi>,
-  ): Promise<Result<boolean, HostError>> =>
-    watchGuarded(`${operation} ${key}`, async () => {
-      await client.watch(key);
-      if (await client.get(key) !== expectedValue) {
-        await client.unwatch();
-        return ok(false);
-      }
-      const executed = await stage(client.multi()).exec();
-      if (executed === null) return ok(false);
-      const [commandError, applied] = executed[0] ?? [];
+    const staged = writes.reduce((multi, { key, value, opts }) => stageExpiringSet(multi, key, value, opts), client.multi());
+    const executed = await staged.exec();
+    if (executed === null) continue;
+    // EXEC answers one reply per staged SET; the first command error, in staging order, is thrown before any reply is read.
+    for (const [commandError] of executed) {
       if (commandError !== null) throw commandError;
-      return ok(applied === 1);
-    });
-
-  const redisCall = async <T>(
-    describe: () => string,
-    run: () => Promise<T>,
-  ): Promise<Result<T, HostError>> => {
-    try {
-      return ok(await run());
-    } catch (error) {
-      return err(redisFailure(describe(), error));
     }
-  };
+    return ok(executed.every(([, written]) => written === "OK"));
+  }
+};
 
+const compareAndRun = (
+  { client, watchGuarded }: IoredisConnection,
+  operation: string,
+  key: string,
+  expectedValue: string,
+  stage: (multi: IoredisMulti) => IoredisMulti,
+): Promise<Result<boolean, HostError>> =>
+  watchGuarded(`${operation} ${key}`, async () => {
+    await client.watch(key);
+    if (await client.get(key) !== expectedValue) {
+      await client.unwatch();
+      return ok(false);
+    }
+    const executed = await stage(client.multi()).exec();
+    if (executed === null) return ok(false);
+    const [commandError, applied] = executed[0] ?? [];
+    if (commandError !== null) throw commandError;
+    return ok(applied === 1);
+  });
+
+/** SET `key` NX under a WATCH on `guardKey`, only while the guard key exists. */
+const setNxIfPresentOn = (
+  client: IoRedis,
+  guardKey: string,
+  key: string,
+  value: string,
+  expiresInSec: number,
+) => async (): Promise<Result<"not-present" | "created" | "exists", HostError>> => {
+  for (;;) {
+    await client.watch(guardKey);
+    if (await client.get(guardKey) === null) {
+      await client.unwatch();
+      return ok("not-present");
+    }
+    const executed = await client.multi().set(key, value, "EX", expiresInSec, "NX").exec();
+    if (executed === null) continue;
+    const [commandError, created] = executed[0] ?? [];
+    if (commandError !== null) throw commandError;
+    return ok(created === "OK" ? "created" : "exists");
+  }
+};
+
+/** Plain string-key commands: one Redis call each, no transaction. */
+const keyValueCommandsOf = (
+  { client, redisCall }: IoredisConnection,
+): Pick<RedisPort, "get" | "set" | "del" | "scan" | "setNx"> => ({
+  get: (key) => redisCall(() => `GET ${key}`, () => client.get(key)),
+  set: (key, value, opts) =>
+    redisCall(() => `SET ${key}`, () =>
+      opts?.expiresInSec !== undefined
+        ? client.set(key, value, "EX", opts.expiresInSec)
+        : client.set(key, value)),
+  del: (key, ...additionalKeys) => {
+    const keys = [key, ...additionalKeys];
+    return redisCall(() => `DEL ${keys.join(" ")}`, () => client.del(...keys));
+  },
+  scan: (pattern, cursor = "0") =>
+    redisCall(() => `SCAN ${pattern}`, async () => {
+      const [nextCursor, keys] = await client.scan(cursor, "MATCH", pattern, "COUNT", 100);
+      return { cursor: nextCursor, keys };
+    }),
+  setNx: (key, value, opts) =>
+    redisCall(() => `SETNX ${key}`, async () =>
+      opts?.expiresInSec !== undefined
+        ? (await client.set(key, value, "EX", opts.expiresInSec, "NX")) === "OK"
+        : (await client.setnx(key, value)) === 1),
+});
+
+/** Hash and set commands. */
+const hashAndSetCommandsOf = (
+  { client, redisCall }: IoredisConnection,
+): Pick<RedisPort, "hGetAll" | "hSet" | "sAdd" | "sRem" | "sMembers"> => ({
+  hGetAll: (key) => redisCall(() => `HGETALL ${key}`, () => client.hgetall(key)),
+  // Field write and key TTL are ONE transaction whenever a TTL is asked for
+  // (see the port doc): a crash between a bare HSET and a following EXPIRE
+  // leaves the key immortal. `requireTransactionResults` proves both queued
+  // commands ran and neither reported an error — a queued-command failure
+  // throws and `redisCall` converts it, so a partially-applied transaction
+  // can never be reported as success.
+  hSet: (key, field, value, opts) =>
+    opts?.expiresInSec === undefined
+      ? redisCall(() => `HSET ${key} ${field}`, async () => {
+          await client.hset(key, field, value);
+        })
+      : redisCall(() => `MULTI HSET+EXPIRE ${key} ${field}`, async () => {
+          const executed = await client
+            .multi()
+            .hset(key, field, value)
+            .expire(key, opts.expiresInSec!)
+            .exec();
+          requireTransactionResults(`MULTI HSET+EXPIRE ${key}`, executed, 2);
+        }),
+  sAdd: (key, member) => redisCall(() => `SADD ${key}`, () => client.sadd(key, member)),
+  sRem: (key, member) => redisCall(() => `SREM ${key}`, () => client.srem(key, member)),
+  sMembers: (key) => redisCall(() => `SMEMBERS ${key}`, () => client.smembers(key)),
+});
+
+/** The optimistic (WATCH-guarded) compare-and-write commands. */
+const guardedWriteCommandsOf = (
+  connection: IoredisConnection,
+): Required<Pick<
+  RedisPort,
+  "compareAndDelete" | "compareAndExpire" | "setIfValue" | "setAllIfValues" | "setNxIfPresent"
+>> => {
+  const { client, watchGuarded } = connection;
   return {
-    get: (key) => redisCall(() => `GET ${key}`, () => client.get(key)),
-    set: (key, value, opts) =>
-      redisCall(() => `SET ${key}`, () =>
-        opts?.expiresInSec !== undefined
-          ? client.set(key, value, "EX", opts.expiresInSec)
-          : client.set(key, value)),
-    del: (key, ...additionalKeys) => {
-      const keys = [key, ...additionalKeys];
-      return redisCall(() => `DEL ${keys.join(" ")}`, () => client.del(...keys));
-    },
-    scan: (pattern, cursor = "0") =>
-      redisCall(() => `SCAN ${pattern}`, async () => {
-        const [nextCursor, keys] = await client.scan(cursor, "MATCH", pattern, "COUNT", 100);
-        return { cursor: nextCursor, keys };
-      }),
-    setNx: (key, value, opts) =>
-      redisCall(() => `SETNX ${key}`, async () =>
-        opts?.expiresInSec !== undefined
-          ? (await client.set(key, value, "EX", opts.expiresInSec, "NX")) === "OK"
-          : (await client.setnx(key, value)) === 1),
     compareAndDelete: (key, expectedValue) =>
-      compareAndRun("COMPARE-AND-DELETE", key, expectedValue, (multi) => multi.del(key)),
+      compareAndRun(connection, "COMPARE-AND-DELETE", key, expectedValue, (multi) => multi.del(key)),
     compareAndExpire: (key, expectedValue, expiresInSec) =>
-      compareAndRun("COMPARE-AND-EXPIRE", key, expectedValue, (multi) => multi.expire(key, expiresInSec)),
+      compareAndRun(connection, "COMPARE-AND-EXPIRE", key, expectedValue, (multi) => multi.expire(key, expiresInSec)),
     setIfValue: (guardKey, expectedValue, key, value, opts) =>
       watchGuarded(
         `SET-IF-VALUE ${guardKey} -> ${key}`,
-        setIfGuardsHold([{ key: guardKey, expectedValue }], key, value, opts),
+        setIfGuardsHold(client, [{ key: guardKey, expectedValue }], [{ key, value, opts }]),
       ),
-    setIfValues: (guards, key, value, opts) =>
+    setAllIfValues: (guards, writes) =>
       watchGuarded(
-        `SET-IF-VALUES ${guards.map((guard) => guard.key).join(",")} -> ${key}`,
-        setIfGuardsHold(guards, key, value, opts),
+        `SET-ALL-IF-VALUES ${guards.map((guard) => guard.key).join(",")} -> ${writes.map((write) => write.key).join(",")}`,
+        setIfGuardsHold(client, guards, writes),
       ),
     setNxIfPresent: (guardKey, key, value, opts) =>
-      watchGuarded(`SETNX-IF-PRESENT ${guardKey} -> ${key}`, async () => {
-        for (;;) {
-          await client.watch(guardKey);
-          if (await client.get(guardKey) === null) {
-            await client.unwatch();
-            return ok("not-present");
-          }
-          const executed = await client.multi().set(key, value, "EX", opts.expiresInSec, "NX").exec();
-          if (executed === null) continue;
-          const [commandError, created] = executed[0] ?? [];
-          if (commandError !== null) throw commandError;
-          return ok(created === "OK" ? "created" : "exists");
-        }
-      }),
-    hGetAll: (key) => redisCall(() => `HGETALL ${key}`, () => client.hgetall(key)),
-    // Field write and key TTL are ONE transaction whenever a TTL is asked for
-    // (see the port doc): a crash between a bare HSET and a following EXPIRE
-    // leaves the key immortal. `requireTransactionResults` proves both queued
-    // commands ran and neither reported an error — a queued-command failure
-    // throws and `redisCall` converts it, so a partially-applied transaction
-    // can never be reported as success.
-    hSet: (key, field, value, opts) =>
-      opts?.expiresInSec === undefined
-        ? redisCall(() => `HSET ${key} ${field}`, async () => {
-            await client.hset(key, field, value);
-          })
-        : redisCall(() => `MULTI HSET+EXPIRE ${key} ${field}`, async () => {
-            const executed = await client
+      watchGuarded(`SETNX-IF-PRESENT ${guardKey} -> ${key}`, setNxIfPresentOn(client, guardKey, key, value, opts.expiresInSec)),
+  };
+};
+
+/** One numeric spend field and the delta an append adds to it. */
+type SpendNumericEntry = readonly [field: string, delta: number];
+/** One numeric spend field, its delta and the saturated total it becomes. */
+type SpendTotal = readonly [field: string, delta: number, total: number];
+
+/** What a spend append stages, settled before any WATCH is issued. */
+interface SpendAppendPlan {
+  readonly numericEntries: readonly SpendNumericEntry[];
+  readonly markerFields: readonly string[];
+}
+
+/**
+ * Validate the delta's numeric fields and encode every marker field. Done
+ * before WATCH so hostile model text cannot leave optimistic transaction
+ * state on the shared command connection.
+ */
+const planSpendAppend = (append: RedisSpendAppend): SpendAppendPlan => {
+  const record = recordOf(append.delta);
+  const numericEntries: readonly SpendNumericEntry[] = [
+    [SPEND_HASH_FIELDS.micros, record.micros],
+    [SPEND_HASH_FIELDS.tokens, record.tokens],
+    [SPEND_HASH_FIELDS.calls, record.calls],
+  ];
+  if (numericEntries.some(([, value]) => !Number.isSafeInteger(value) || value < 0)) {
+    throw new Error("Redis spend append rejected a non-negative-safe-integer invariant violation");
+  }
+  const markerFields = [
+    ...(record.usageUnknown ? [SPEND_USAGE_UNKNOWN_FIELD] : []),
+    ...record.unpricedModels.map(unpricedModelHashField),
+  ];
+  return { numericEntries, markerFields };
+};
+
+/** Read the watched hash's current totals and add each delta, saturating. */
+const readSpendTotals = async (
+  client: IoRedis,
+  key: string,
+  numericEntries: readonly SpendNumericEntry[],
+): Promise<readonly SpendTotal[]> => {
+  const currentValues = await Promise.all(
+    numericEntries.map(([field]) => client.hget(key, field)),
+  );
+  return numericEntries.map(([field, delta], index) => {
+    const raw = currentValues[index];
+    const current = raw === null ? 0 : parseSpendRecordInteger(raw);
+    if (current === undefined) {
+      throw new Error(`Redis spend append found malformed ${field} value '${raw}'`);
+    }
+    return [field, delta, delta === 0 ? current : addSpendRecordInteger(current, delta)] as const;
+  });
+};
+
+/** Stage markers, changed totals and the optional TTL in one MULTI, counting
+ *  the queued commands so the EXEC reply can be proved complete. */
+const stageSpendAppend = (
+  client: IoRedis,
+  append: RedisSpendAppend,
+  markerFields: readonly string[],
+  totals: readonly SpendTotal[],
+): { readonly transaction: IoredisMulti; readonly queuedCommands: number } => {
+  const transaction = client.multi();
+  let queuedCommands = 0;
+  for (const field of markerFields) {
+    transaction.hset(append.key, field, SPEND_MARKER_VALUE);
+    queuedCommands += 1;
+  }
+  for (const [field, delta, total] of totals) {
+    if (delta === 0) continue;
+    transaction.hset(append.key, field, total);
+    queuedCommands += 1;
+  }
+  if (append.ttlSec !== undefined) {
+    transaction.expire(append.key, append.ttlSec);
+    queuedCommands += 1;
+  }
+  return { transaction, queuedCommands };
+};
+
+/** WATCH, read, stage and EXEC one spend append, retrying when the hash moved. */
+const appendSpendOn = (
+  client: IoRedis,
+  append: RedisSpendAppend,
+) => async (): Promise<Result<void, HostError>> => {
+  const { numericEntries, markerFields } = planSpendAppend(append);
+  for (;;) {
+    await client.watch(append.key);
+    const totals = await readSpendTotals(client, append.key, numericEntries);
+    const { transaction, queuedCommands } = stageSpendAppend(client, append, markerFields, totals);
+    const executed = await transaction.exec();
+    if (executed === null) continue;
+    requireTransactionResults("Redis spend append", executed, queuedCommands);
+    return ok(undefined);
+  }
+};
+
+/** The Spend Ledger's transactional commands. */
+const spendCommandsOf = (
+  { client, redisCall, watchGuarded }: IoredisConnection,
+): Required<Pick<RedisPort, "appendSpend" | "commitCheckpointAndRetainSpend">> => ({
+  appendSpend: (append) =>
+    watchGuarded(`MULTI SPEND-APPEND ${append.key}`, appendSpendOn(client, append)),
+  // Routed through `watchGuarded`, not bare `serializeTransaction`: WATCH state
+  // is per-CONNECTION, so once a prior transaction's own UNWATCH cleanup has
+  // failed, every later transaction on this shared connection is unreliable —
+  // not only the WATCH-issuing ones. Sharing the gate keeps the port's
+  // "poisoned ⇒ fail fast with the recorded diagnostic" rule uniform instead
+  // of surfacing a generic aborted-EXEC error from this one method.
+  commitCheckpointAndRetainSpend: (commit) =>
+    watchGuarded("Redis checkpoint/spend retention", () =>
+      redisCall(
+        () =>
+          `MULTI CHECKPOINT-SPEND-RETENTION ${commit.checkpointKey} ${commit.spendKey}`,
+        async () => {
+          const executed = requireTransactionResults(
+            "Redis checkpoint/spend retention",
+            await client
               .multi()
-              .hset(key, field, value)
-              .expire(key, opts.expiresInSec!)
-              .exec();
-            requireTransactionResults(`MULTI HSET+EXPIRE ${key}`, executed, 2);
-          }),
-    appendSpend: (append) =>
-      watchGuarded(`MULTI SPEND-APPEND ${append.key}`, async () => {
-        const record = recordOf(append.delta);
-        const numericEntries = [
-          [SPEND_HASH_FIELDS.micros, record.micros],
-          [SPEND_HASH_FIELDS.tokens, record.tokens],
-          [SPEND_HASH_FIELDS.calls, record.calls],
-        ] as const;
-        if (numericEntries.some(([, value]) => !Number.isSafeInteger(value) || value < 0)) {
-          throw new Error("Redis spend append rejected a non-negative-safe-integer invariant violation");
-        }
-        // Encode every marker before WATCH so hostile model text cannot leave
-        // optimistic transaction state on the shared command connection.
-        const markerFields = [
-          ...(record.usageUnknown ? [SPEND_USAGE_UNKNOWN_FIELD] : []),
-          ...record.unpricedModels.map(unpricedModelHashField),
-        ];
-
-        for (;;) {
-          await client.watch(append.key);
-          const currentValues = await Promise.all(
-            numericEntries.map(([field]) => client.hget(append.key, field)),
+              .set(
+                commit.checkpointKey,
+                commit.checkpointValue,
+                "EX",
+                commit.checkpointTtlSec,
+              )
+              .expire(commit.spendKey, commit.spendTtlSec)
+              .exec(),
+            2,
           );
-          const totals = numericEntries.map(([field, delta], index) => {
-            const raw = currentValues[index];
-            const current = raw === null ? 0 : parseSpendRecordInteger(raw);
-            if (current === undefined) {
-              throw new Error(`Redis spend append found malformed ${field} value '${raw}'`);
-            }
-            return [
-              field,
-              delta,
-              delta === 0 ? current : addSpendRecordInteger(current, delta),
-            ] as const;
-          });
-
-          const transaction = client.multi();
-          let queuedCommands = 0;
-          for (const field of markerFields) {
-            transaction.hset(append.key, field, SPEND_MARKER_VALUE);
-            queuedCommands += 1;
-          }
-          for (const [field, delta, total] of totals) {
-            if (delta === 0) continue;
-            transaction.hset(append.key, field, total);
-            queuedCommands += 1;
-          }
-          if (append.ttlSec !== undefined) {
-            transaction.expire(append.key, append.ttlSec);
-            queuedCommands += 1;
-          }
-
-          const executed = await transaction.exec();
-          if (executed === null) continue;
-          requireTransactionResults("Redis spend append", executed, queuedCommands);
-          return ok(undefined);
-        }
-      }),
-    // Routed through `watchGuarded`, not bare `serializeTransaction`: WATCH state
-    // is per-CONNECTION, so once a prior transaction's own UNWATCH cleanup has
-    // failed, every later transaction on this shared connection is unreliable —
-    // not only the WATCH-issuing ones. Sharing the gate keeps the port's
-    // "poisoned ⇒ fail fast with the recorded diagnostic" rule uniform instead
-    // of surfacing a generic aborted-EXEC error from this one method.
-    commitCheckpointAndRetainSpend: (commit) =>
-      watchGuarded("Redis checkpoint/spend retention", () =>
-        redisCall(
-          () =>
-            `MULTI CHECKPOINT-SPEND-RETENTION ${commit.checkpointKey} ${commit.spendKey}`,
-          async () => {
-            const executed = requireTransactionResults(
-              "Redis checkpoint/spend retention",
-              await client
-                .multi()
-                .set(
-                  commit.checkpointKey,
-                  commit.checkpointValue,
-                  "EX",
-                  commit.checkpointTtlSec,
-                )
-                .expire(commit.spendKey, commit.spendTtlSec)
-                .exec(),
-              2,
-            );
-            return (executed[0]?.[1] ?? null) as string | null;
-          },
-        ),
+          return (executed[0]?.[1] ?? null) as string | null;
+        },
       ),
-    sAdd: (key, member) => redisCall(() => `SADD ${key}`, () => client.sadd(key, member)),
-    sRem: (key, member) => redisCall(() => `SREM ${key}`, () => client.srem(key, member)),
-    sMembers: (key) => redisCall(() => `SMEMBERS ${key}`, () => client.smembers(key)),
+    ),
+});
+
+/**
+ * Adapt one ioredis command connection to the complete host `RedisPort`.
+ * WATCH state and error conversion live here so every binary shares the same
+ * optimistic-transaction, cleanup, and multi-key command contracts.
+ */
+export const createIoredisRedisPort = (
+  client: IoRedis,
+  redisFailure: RedisFailure = redisErr,
+): RedisPort => {
+  const connection: IoredisConnection = {
+    client,
+    redisCall: redisCallOf(redisFailure),
+    watchGuarded: createWatchGate(client, redisFailure),
+  };
+  return {
+    ...keyValueCommandsOf(connection),
+    ...guardedWriteCommandsOf(connection),
+    ...hashAndSetCommandsOf(connection),
+    ...spendCommandsOf(connection),
   };
 };
 
@@ -381,7 +505,7 @@ export const createIoredisRedisPort = (
 export type RedisClientFactory = (redisUrl: string, options: RedisOptions) => IoRedis;
 
 export const requireHitlRedisPort = (redis: RedisPort): HitlRedisPort => {
-  const missing = (["compareAndExpire", "setIfValue", "setIfValues", "setNxIfPresent"] as const)
+  const missing = (["compareAndExpire", "setIfValue", "setAllIfValues", "setNxIfPresent"] as const)
     .filter((capability) => redis[capability] === undefined);
   if (missing.length > 0) {
     throw new Error(`hitl: Redis transaction capabilities unavailable: ${missing.join(", ")}`);

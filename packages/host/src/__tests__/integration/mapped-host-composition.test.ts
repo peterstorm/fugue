@@ -1,12 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Redis from "ioredis";
 import { z } from "zod";
 import {
   DAG_INPUT, dagId, createFetchNode, createMapNode, createTransformNode, defineDag, err, fixedClock,
   fromJson, nodeId, ok, runDag, runId, tokensOnly,
-  InMemoryCheckpointer, makeNodeContext, fanConcurrencyCap, formatFrameworkError,
+  InMemoryCheckpointer, makeNodeContext, fanConcurrencyCap, formatFrameworkError, createInMemoryBackend, gitSha, noopTracer,
 } from "@fuguejs/framework";
 import type {
   Capability, CapabilityBroker, DagDef, FanConcurrencyCap, FanEstimator, FrameworkError, Invocation, LlmClient,
@@ -15,12 +16,28 @@ import type {
 import { createNodeContextForDag } from "../../adapters/node-context-factory.js";
 import { createRedisConnectivity } from "../../adapters/redis-connectivity.js";
 import type { NodeContextForDag } from "../../domain/run-context.js";
-import type { AuthIdentity } from "../../domain/auth.js";
+import type { AgentClientId } from "../../domain/auth.js";
+import type {
+  BrokeredRunAuthority,
+  EntraObjectId,
+  EntraTenantId,
+  IdentityTransports,
+  RealmSubject,
+} from "../../domain/run-authority-contract.js";
+import { accessOf, originOf } from "../../domain/run-authority.js";
+import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
+import { composeRunAuthorityWiring } from "../../adapters/run-authority-wiring.js";
 import { buildCacheKey, buildCheckpointKey, buildCheckpointNodesKey, buildSpendKey } from "../../domain/cache-keys.js";
-import { parseHostConfig } from "../../domain/config.js";
-import type { RegisteredDag } from "../../domain/registry.js";
-import { syncRunOptions } from "../../host.js";
+import type { HostConfig } from "../../domain/config.js";
+import { freeze, type RegisteredDag } from "../../domain/registry.js";
+import { composeHitlRunService, createDagExecutor, syncRunOptions } from "../../adapters/run-composition.js";
+import { createInMemoryRedis } from "../acceptance/support/identity-fakes.js";
+import { fakeGit, fakeInfra, fakeLoader, fakeRedis, makeConfig, parseTestHostConfig, testLogger } from "../fixtures/host-boot-fakes.js";
+import { createHost, type HostDeps } from "../../host.js";
+import { CAPABILITY_CATALOG, loadCapabilityCatalog } from "../../domain/capability-catalog.js";
+import { booting, type HostState } from "../../domain/host-state.js";
 import { mappedTestTenant, mappedHostInfra, registeredMapDag, RUN_RETENTION_SEC, CHECKPOINT_TTL_SEC } from "../fixtures/mapped-host.js";
+import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY as UNBROKERED } from "../fixtures/run-authority-fakes.js";
 
 interface MappedReader { readonly read: (n: number) => Promise<number> }
 interface MappedLlm extends LlmClient { readonly critique: LlmClient["sendStructured"] }
@@ -41,10 +58,45 @@ const fanOf = (child: DagDef) => createMapNode({
 const outerOf = (child: DagDef) => defineDag({
   id: "mapped-root", nodes: { fan: fanOf(child) }, edges: [{ from: DAG_INPUT, to: "fan" }], outputNodeId: "fan",
 });
-const mintingFor = (built: NodeContextForDag, broker: CapabilityBroker): MintingAuthority => {
-  if (built.origin === undefined) throw new Error("Host failed to select root origin");
-  return { origin: built.origin, broker, meterLlm: built.meterMintedLlm };
+// ── The run's authority: the lifecycle decides it, the context hands it through ──
+
+const ROOT_AGENT = "host-root-agent" as AgentClientId;
+const APP_ACCESS = (() => {
+  const access = accessOf([]);
+  if (access.kind !== "app") throw new Error("an empty classification is app access");
+  return access;
+})();
+
+/** A brokered run of the root agent, as itself and on a realm user's behalf: the origins its handle mints as. */
+const AGENT_RUN: BrokeredRunAuthority = { kind: "agent", agentClientId: ROOT_AGENT, access: APP_ACCESS };
+const USER_RUN: BrokeredRunAuthority = {
+  kind: "user-app",
+  agentClientId: ROOT_AGENT,
+  initiator: {
+    realmSub: "alice" as RealmSubject,
+    entra: { oid: "6f1c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f" as EntraObjectId, tid: "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9" as EntraTenantId },
+  },
+  access: APP_ACCESS,
 };
+
+/** The minting authority the lifecycle's handle hands the kernel for `authority`: `originOf` it, with the context's meter. */
+const mintingFor = (authority: BrokeredRunAuthority, built: NodeContextForDag, broker: CapabilityBroker): MintingAuthority =>
+  ({ origin: originOf(authority), broker, meterLlm: built.meterMintedLlm });
+
+/** Transports a composition never calls: any call fails the row. */
+const UNREACHED_TRANSPORTS: IdentityTransports = (() => {
+  const unreached = (): never => {
+    throw new Error("composition makes no identity egress");
+  };
+  return { realmToken: { post: unreached }, entraToken: { post: unreached }, entraJwks: unreached, graph: { request: unreached } };
+})();
+
+/** The real lifecycle of an unbrokered host: a decided plan never establishes, and nothing is brokered. */
+const UNBROKERED_OWNER = lifecycleFake();
+
+/** The admin's admission of `registered` on an unbrokered host under a fresh run id, as admitRunAuthority answers it. */
+const admittedUnbrokered = (registered: Pick<RegisteredDag, "id" | "team">) => admittedOf(registered, runId(crypto.randomUUID()));
+
 const live = async (test: (resources: {
   readonly infra: ReturnType<typeof mappedHostInfra>;
   readonly redis: Redis;
@@ -64,13 +116,9 @@ const live = async (test: (resources: {
 };
 
 describe.skipIf(!redisUrl)("mapped child composition — actual host factory + runtime + Redis", () => {
-  const identities: readonly AuthIdentity[] = [
-    { kind: "admin" },
-    { kind: "user", sub: "alice", azp: "frontend-must-not-become-agent", canRunDag: () => true },
-  ];
-  for (const identity of identities) {
+  for (const authority of [AGENT_RUN, USER_RUN]) {
     for (const policy of ["deliver", "deny-static"] as const) {
-      it(`${identity.kind}/${policy}: direct and mapped child dispatch retain root origin without widening map requirements`, async () => live(async ({ infra, tenant }) => {
+      it(`${authority.kind}/${policy}: direct and mapped child dispatch retain root origin without widening map requirements`, async () => live(async ({ infra, tenant }) => {
         const egress: number[] = [];
         const reader: MappedReader = { read: async (n) => { egress.push(n); return n * 2; } };
         const child = defineDag({
@@ -97,19 +145,19 @@ describe.skipIf(!redisUrl)("mapped child composition — actual host factory + r
         for (const shape of ["direct", "mapped"] as const) {
           const dag = shape === "direct" ? child : outer;
           const id = runId(`${shape}-${crypto.randomUUID()}`);
-          const built = await createNodeContextForDag(shared, registeredMapDag(dag, tenant), id, new AbortController().signal, identity, {
-            routedTenant: tenant, mintingActive: true, agentClientMap: { [dag.id]: "host-root-agent" },
+          const built = await createNodeContextForDag(shared, registeredMapDag(dag, tenant), id, new AbortController().signal, authority, {
+            routedTenant: tenant,
           });
           if (policy === "deliver") expect(Object.hasOwn(built.ctx, "mapped:read")).toBe(false);
           const start = calls.length;
-          const result = await runDag(dag, shape === "direct" ? 3 : { items: [3, 4] }, built.ctx, { minting: mintingFor(built, broker) });
+          const result = await runDag(dag, shape === "direct" ? 3 : { items: [3, 4] }, built.ctx, { minting: mintingFor(authority, built, broker) });
           if (policy === "deliver") expect(result).toMatchObject({ ok: true, value: shape === "direct" ? 6 : [6, 8] });
           else expect(result).toMatchObject({ ok: false, error: { kind: "downstream-denied" } });
           const invocations = calls.slice(start);
           const childCalls = invocations.filter(({ inv }) => inv.nodeId === "read");
           expect(childCalls).toHaveLength(shape === "mapped" && policy === "deliver" ? 2 : 1);
           for (const { inv, requires } of childCalls) {
-            expect(inv).toEqual({ runId: id, dagId: dagId("mapped-child"), nodeId: nodeId("read"), origin: identity.kind === "user"
+            expect(inv).toEqual({ runId: id, dagId: dagId("mapped-child"), nodeId: nodeId("read"), origin: authority.kind === "user-app"
               ? { kind: "user", sub: "alice", agentClientId: "host-root-agent" }
               : { kind: "agent", agentClientId: "host-root-agent" } });
             expect(requires).toEqual(["mapped:read"]);
@@ -117,7 +165,7 @@ describe.skipIf(!redisUrl)("mapped child composition — actual host factory + r
           expect(invocations.filter(({ inv }) => inv.nodeId === "fan").map(({ requires }) => requires))
             .toEqual(shape === "mapped" ? [["checkpointer"]] : []);
           if (shape === "mapped" && policy === "deliver") {
-            const replay = await runDag(dag, { items: [3, 4] }, built.ctx, { minting: mintingFor(built, broker) });
+            const replay = await runDag(dag, { items: [3, 4] }, built.ctx, { minting: mintingFor(authority, built, broker) });
             expect(replay).toMatchObject({ ok: true, value: [6, 8] });
             expect(calls.slice(start).filter(({ inv }) => inv.nodeId === "read")).toHaveLength(2);
           }
@@ -138,7 +186,7 @@ describe.skipIf(!redisUrl)("mapped child composition — actual host factory + r
     const scope = createFetchNode({ id: "scope", inputSchema: items, outputSchema: items, fetch: async (input) => { predecessorCalls++; return ok(input); } });
     const dag = defineDag({ id: "missing-root", nodes: { scope, fan: fanOf(child) }, edges: [{ from: DAG_INPUT, to: "scope" }, { from: "scope", to: "fan" }], outputNodeId: "fan" });
     for (const input of [{ items: [] }, { items: [1] }]) {
-      const built = await createNodeContextForDag(infra, registeredMapDag(dag, tenant), runId(crypto.randomUUID()), new AbortController().signal, { kind: "admin" });
+      const built = await createNodeContextForDag(infra, registeredMapDag(dag, tenant), runId(crypto.randomUUID()), new AbortController().signal, UNBROKERED);
       expect(await runDag(dag, input, built.ctx)).toMatchObject({ ok: false, error: { kind: "missing-capability" } });
       expect(predecessorCalls).toBe(0);
     }
@@ -178,18 +226,18 @@ describe.skipIf(!redisUrl)("mapped child composition — actual host factory + r
         "mapped:llm": { clientKind: "llm", client: custom, pricingModel: { kind: "request" }, runScopedOperations: { critique: "sendStructured" } },
       } : {}),
     };
-    const options = { routedTenant: tenant, resumableRunTtlSec: RUN_RETENTION_SEC, mintingActive: true, agentClientMap: { "llm-root": "host-root-agent" } };
-    const built = await createNodeContextForDag(shared, budgeted, id, new AbortController().signal, { kind: "admin" }, options);
+    const options = { routedTenant: tenant, resumableRunTtlSec: RUN_RETENTION_SEC };
+    const built = await createNodeContextForDag(shared, budgeted, id, new AbortController().signal, AGENT_RUN, options);
     expect(Object.hasOwn(built.ctx, "mapped:llm")).toBe(false);
-    expect(await runDag(dag, {}, built.ctx, { minting: mintingFor(built, broker) })).toMatchObject({ ok: true, value: [7, 7] });
+    expect(await runDag(dag, {}, built.ctx, { minting: mintingFor(AGENT_RUN, built, broker) })).toMatchObject({ ok: true, value: [7, 7] });
     expect(egress).toEqual(["main", "critique", "critique"]);
     expect(budgets).toHaveLength(3);
     for (const budget of budgets) expect(budget).toBe(built.ctx.budget);
     expect(built.ctx.budget?.spent()).toMatchObject({ calls: 3, tokens: 45 });
-    const hydrated = await createNodeContextForDag(shared, budgeted, id, new AbortController().signal, { kind: "admin" }, options);
+    const hydrated = await createNodeContextForDag(shared, budgeted, id, new AbortController().signal, AGENT_RUN, options);
     expect(hydrated.ctx.budget).not.toBe(built.ctx.budget);
     expect(hydrated.ctx.budget?.spent()).toEqual(built.ctx.budget?.spent());
-    expect(await runDag(child, 1, hydrated.ctx, { minting: mintingFor(hydrated, broker) })).toMatchObject({ ok: false, error: { kind: "llm-budget-exceeded" } });
+    expect(await runDag(child, 1, hydrated.ctx, { minting: mintingFor(AGENT_RUN, hydrated, broker) })).toMatchObject({ ok: false, error: { kind: "llm-budget-exceeded" } });
     expect(egress).toHaveLength(3);
     const spendKey = buildSpendKey(tenant, registered.id, id);
     expect(await redis.hget(spendKey, "calls")).toBe("3");
@@ -211,7 +259,7 @@ describe.skipIf(!redisUrl)("mapped child composition — actual host factory + r
     const dag = defineDag({ id: "resource-root", nodes: { step, a, b }, edges: [{ from: DAG_INPUT, to: "step" }, { from: "step", to: "a" }, { from: "a", to: "b" }], outputNodeId: "b" });
     const registered = registeredMapDag(dag, tenant);
     const id = runId(crypto.randomUUID());
-    const built = await createNodeContextForDag({ ...infra, capabilities: [{ name: "clock", client: clock }] }, registered, id, signal, { kind: "admin" });
+    const built = await createNodeContextForDag({ ...infra, capabilities: [{ name: "clock", client: clock }] }, registered, id, signal, UNBROKERED);
     const events: ObserverEvent[] = [];
     const observer = { observe: (event: ObserverEvent) => { events.push(event); } };
     expect(await runDag(dag, { items: [1, 2] }, { ...built.ctx, observer }, { now: () => 4321 })).toMatchObject({ ok: true, value: [4, 8] });
@@ -261,7 +309,7 @@ describe.skipIf(!redisUrl)("mapped child composition — actual host factory + r
       },
     }) }, edges: [{ from: DAG_INPUT, to: "step" }], outputNodeId: "step" });
     const dag = outerOf(child);
-    const built = await createNodeContextForDag(infra, registeredMapDag(dag, tenant), runId(crypto.randomUUID()), abort.signal, { kind: "admin" });
+    const built = await createNodeContextForDag(infra, registeredMapDag(dag, tenant), runId(crypto.randomUUID()), abort.signal, UNBROKERED);
     const running = runDag(dag, { items: [1, 2] }, built.ctx);
     await Promise.race([entered.promise, running.then((result) => { throw new Error(`Run ended before child abort barrier: ${JSON.stringify(result)}`); })]);
     abort.abort();
@@ -282,19 +330,9 @@ describe.skipIf(!redisUrl)("mapped child composition — actual host factory + r
 // factory and the Redis checkpointer, including the refusal seed's lifecycle
 // across a process restart and a budget-raising redeploy.
 
-const HOST_ENV = {
-  DAGS_REPO_URL: "https://github.com/org/dags.git",
-  REDIS_URL: "redis://localhost:6379",
-  ADMIN_TOKEN: "test-admin-token-long-enough",
-  ANTHROPIC_API_KEY: "sk-ant-test-key",
-};
-
-/** The operator cap exactly as the host derives it at startup; an invalid setting never gets this far. */
-const operatorCap = (env: Readonly<Record<string, string>> = {}): FanConcurrencyCap => {
-  const parsed = parseHostConfig({ ...HOST_ENV, ...env });
-  if (!parsed.ok) throw new Error(`host config rejected: ${JSON.stringify(parsed.error)}`);
-  return parsed.value.FAN_CHILD_CONCURRENCY_MAX;
-};
+/** The operator cap exactly as the host derives it at startup (the shared test config, parsed by `parseHostConfig`). */
+const operatorCap = (env: Readonly<Record<string, string>> = {}): FanConcurrencyCap =>
+  makeConfig(env).FAN_CHILD_CONCURRENCY_MAX;
 
 /**
  * A map fan whose children record when they start and finish and hold for a
@@ -396,9 +434,29 @@ describe("host fan cap composition — env → startup config → kernel (FR-030
     expect(Object.keys(syncRunOptions(operatorCap(), undefined)).sort()).toEqual(["fanConcurrencyCap", "minting"]);
   });
 
+  it("FR-030: the host's createDagExecutor runs a sync fan under its config's FAN_CHILD_CONCURRENCY_MAX", async () => {
+    for (const max of [1, 3]) {
+      const { dag, stats } = occupancyFan({ childConcurrency: 12 });
+      const run = watched(inMemoryCtx());
+      const executeDag = createDagExecutor(makeConfig({ FAN_CHILD_CONCURRENCY_MAX: String(max) }));
+      const admitted = admittedUnbrokered(registeredMapDag(dag, mappedTestTenant("fan-cap-executor")));
+
+      // The sync bracket hands the executor the run it authorized: unbrokered, so the kernel mints nothing.
+      const executed = await UNBROKERED_OWNER.withEstablishedAuthority(admitted, durationOfSeconds(60), async (authorized) => ({
+        ending: { outcome: "completed" },
+        value: await executeDag(dag, width(9), run.ctx, authorized, () => {
+          throw new Error("unbrokered: never metered");
+        }),
+      }));
+      expect(executed).toEqual(ok(ok(doubled(9))));
+      expect(stats.maxInFlight).toBe(max);
+      expect(run.fanStarts()).toEqual([expect.objectContaining({ authored: 12, cap: max, effective: max, clamped: true })]);
+    }
+  });
+
   for (const bad of ["0", "-2", "1.5", "eight", ""]) {
     it(`AS-030: FAN_CHILD_CONCURRENCY_MAX=${JSON.stringify(bad)} fails host startup with an error naming the setting`, () => {
-      const parsed = parseHostConfig({ ...HOST_ENV, FAN_CHILD_CONCURRENCY_MAX: bad });
+      const parsed = parseTestHostConfig({ FAN_CHILD_CONCURRENCY_MAX: bad });
       expect(parsed.ok).toBe(false);
       if (parsed.ok) return;
       expect(parsed.error).toMatchObject({ kind: "config-invalid" });
@@ -407,8 +465,8 @@ describe("host fan cap composition — env → startup config → kernel (FR-030
   }
 
   it("AS-031: errors and warnings name the per-fan child setting, never the run-level limits, and vice versa", async () => {
-    const fanError = parseHostConfig({ ...HOST_ENV, FAN_CHILD_CONCURRENCY_MAX: "0" });
-    const runError = parseHostConfig({ ...HOST_ENV, MAX_GLOBAL_CONCURRENCY: "0" });
+    const fanError = parseTestHostConfig({ FAN_CHILD_CONCURRENCY_MAX: "0" });
+    const runError = parseTestHostConfig({ MAX_GLOBAL_CONCURRENCY: "0" });
     if (fanError.ok || runError.ok) throw new Error("both settings must reject 0");
     expect(JSON.stringify(fanError.error)).not.toMatch(/MAX_GLOBAL_CONCURRENCY|DEFAULT_DAG_CONCURRENCY/);
     expect(JSON.stringify(runError.error)).not.toContain("FAN_CHILD_CONCURRENCY_MAX");
@@ -455,6 +513,145 @@ describe("host fan cap composition — env → startup config → kernel (FR-030
   }
 });
 
+// ---------------------------------------------------------------------------
+// The durable HITL composition: composeHitlRunService over an in-memory Redis
+// and queue backend. Its executor resolves a run's DAG through the host state
+// read at run time, never a registry captured at composition.
+// ---------------------------------------------------------------------------
+
+describe("HITL run composition — composeHitlRunService resolves DAGs through the current registry", () => {
+  const tenant = mappedTestTenant("hitl-composition");
+
+  const composedService = (getHostState: () => HostState) => {
+    const sharedInfra = fakeInfra(createInMemoryRedis().redis);
+    return composeHitlRunService(
+      { config: makeConfig(), sharedInfra, routedTenant: tenant, runAuthority: { lifecycle: UNBROKERED_OWNER }, getHostState },
+      createInMemoryBackend(),
+      { notify: async () => ok(undefined) },
+    ).service;
+  };
+
+  it("starts a run of a DAG the live registry holds and refuses an unregistered one", async () => {
+    const { dag } = occupancyFan({});
+    const registered = registeredMapDag(dag, tenant);
+    let hostState: HostState = booting(Date.now());
+    const service = composedService(() => hostState);
+
+    // Before the first sync there is no registry: every DAG is not found, and nothing crashes.
+    expect(await service.startRun(admittedUnbrokered(registered), width(2))).toMatchObject({ ok: false, error: { kind: "dag-not-found" } });
+
+    hostState = { phase: "ready", registry: freeze([registered], gitSha("abc1234"), Date.now()), lastSyncAt: Date.now(), lastSyncSha: gitSha("abc1234") };
+    const admitted = admittedUnbrokered(registered);
+    expect(await service.startRun(admitted, width(2))).toEqual(ok({ runId: admitted.runId }));
+    const unregistered = admittedUnbrokered({ id: dagId("never-registered"), team: registered.team });
+    expect(await service.startRun(unregistered, width(2)))
+      .toMatchObject({ ok: false, error: { kind: "dag-not-found", dagId: "never-registered" } });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The authority the run composition is handed: the run-authority wiring
+// createHost composes for the boot topology, and the boot refusals that stop
+// createHost before any run factory is composed.
+// ---------------------------------------------------------------------------
+
+describe("host authority composition — the run-authority wiring run composition receives, and the boots that compose nothing", () => {
+  const ISSUER = "https://kc.example.test/realms/fugue-platform";
+  const MAIL = "fugue-agent-mail";
+  const BROKERED = {
+    REALM_JWT_ISSUER: ISSUER,
+    KEYCLOAK_AGENT_CLIENT_CREDENTIALS: JSON.stringify({ [MAIL]: { clientId: MAIL, clientSecret: "realm-secret" } }),
+    AGENT_CLIENT_MAP: JSON.stringify({ "mail-dag": MAIL }),
+  };
+  const ENTRA_LEG = {
+    ENTRA_TENANT_ID: "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10",
+    ENTRA_AGENT_IDENTITIES: JSON.stringify({ [MAIL]: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d" }),
+    ENTRA_IDENTITY_MODEL: "agent-id",
+    ENTRA_AGENT_BLUEPRINTS: JSON.stringify({ [MAIL]: "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6" }),
+  };
+
+  /** The wiring createHost composes for `config`, over the code catalog and transports a composition never calls. */
+  const wiringFor = (config: HostConfig) => {
+    const catalog = loadCapabilityCatalog(CAPABILITY_CATALOG);
+    if (!catalog.ok) throw new Error("the code catalog must parse");
+    const logger = testLogger();
+    const wiring = composeRunAuthorityWiring({
+      config,
+      catalog: catalog.value,
+      redis: fakeRedis().redis,
+      routedTenant: mappedTestTenant("authority-composition"),
+      transports: UNREACHED_TRANSPORTS,
+      logger,
+      tracer: noopTracer,
+      audit: logger,
+      now: () => epochMsOf(Date.now()),
+    });
+    if (!wiring.ok) throw new Error(`test topology refused: ${JSON.stringify(wiring.error)}`);
+    return wiring.value;
+  };
+
+  /** The deps every boot here shares: the boot fakes, a fresh unix socket and `tenant`, over the test config for `env`. */
+  const bootDeps = (tenant: string, env?: Record<string, string | undefined>): HostDeps => {
+    const redis = fakeRedis();
+    return {
+      config: makeConfig(env),
+      git: fakeGit(),
+      loader: fakeLoader(),
+      redis: redis.port,
+      sharedInfra: fakeInfra(redis.redis),
+      logger: testLogger(),
+      tenant: mappedTestTenant(tenant),
+      bind: { unix: join(tmpdir(), `fugue-composition-${crypto.randomUUID()}.sock`) },
+    };
+  };
+
+  /** Boot a host over `env`, then shut it down: the warnings it logged on the way up. */
+  const bootWarnings = async (env: Record<string, string>) => {
+    const logger = testLogger();
+    const result = await createHost({ ...bootDeps("authority-warnings", env), logger, identityTransports: UNREACHED_TRANSPORTS });
+    if (!result.ok) throw new Error(`the host refused to boot: ${result.error.kind}`);
+    await result.value.shutdown();
+    return logger.logs.filter(({ level }) => level === "warn").map(({ msg }) => msg);
+  };
+
+  it("an unbrokered config composes an unbrokered wiring, and its boot warns once naming the identity keys it ignores", async () => {
+    const env = { ENTRA_TENANT_ID: ENTRA_LEG.ENTRA_TENANT_ID };
+    expect(wiringFor(makeConfig(env)).brokering).toEqual({ kind: "unbrokered" });
+    const warnings = await bootWarnings(env);
+    expect(warnings.filter((msg) => msg.includes("REALM_JWT_ISSUER is unset") && msg.includes("ignoring ENTRA_TENANT_ID"))).toHaveLength(1);
+  });
+
+  it("a brokered config composes a brokered wiring over the code catalog, and its boot ignores no identity key", async () => {
+    const brokering = wiringFor(makeConfig(BROKERED)).brokering;
+    expect(brokering.kind).toBe("brokered");
+    expect((await bootWarnings(BROKERED)).some((msg) => msg.includes("ignoring"))).toBe(false);
+  });
+
+  /** Boot a host that is expected to refuse; one that boots anyway is shut down before the refusal is asserted. */
+  const refusalOfBoot = async ({ env, ...deps }: Partial<HostDeps> & { readonly env?: Record<string, string | undefined> }) => {
+    const result = await createHost({ ...bootDeps("boot-refusal", env), ...deps });
+    if (result.ok) {
+      await result.value.shutdown();
+      throw new Error("the host booted");
+    }
+    return result.error;
+  };
+
+  it("a startup failure is the boot's answer: no run composition is built", async () => {
+    const unreachable = { kind: "redis-unavailable", operation: "ping" } as const;
+    expect(await refusalOfBoot({ redis: { ping: async () => err(unreachable) } })).toEqual(unreachable);
+  });
+
+  it("a data catalog that does not parse refuses the boot with capability-catalog-invalid", async () => {
+    expect(await refusalOfBoot({ capabilityCatalog: null })).toMatchObject({ kind: "capability-catalog-invalid" });
+  });
+
+  it("an identity topology fault refuses the boot with identity-config-invalid", async () => {
+    expect(await refusalOfBoot({ env: { ...BROKERED, ...ENTRA_LEG, ENTRA_IDENTITY_MODEL: undefined, ENTRA_AGENT_BLUEPRINTS: undefined } }))
+      .toEqual({ kind: "identity-config-invalid", faults: [{ kind: "identity-model-missing" }] });
+  });
+});
+
 /** A fan whose every child makes exactly one metered LLM call through the host's root client. */
 const meteredFan = (childConcurrency?: number) => {
   const child = defineDag({ id: "metered-child", nodes: { ask: createFetchNode({
@@ -485,7 +682,7 @@ describe.skipIf(!redisUrl)("fan scheduling through the host factory + Redis chec
     const { dag, stats } = occupancyFan({ childConcurrency: 12 });
     const registered = registeredMapDag(dag, tenant);
     const id = runId(crypto.randomUUID());
-    const built = await createNodeContextForDag(infra, registered, id, new AbortController().signal, { kind: "admin" });
+    const built = await createNodeContextForDag(infra, registered, id, new AbortController().signal, UNBROKERED);
     const run = watched(built.ctx);
     expect(await runDag(dag, width(16), run.ctx, syncRunOptions(operatorCap(), undefined))).toEqual(ok(doubled(16)));
     expect(stats.maxInFlight).toBe(8);
@@ -510,7 +707,7 @@ describe.skipIf(!redisUrl)("fan scheduling through the host factory + Redis chec
     const options = { routedTenant: tenant, resumableRunTtlSec: RUN_RETENTION_SEC };
 
     // Slice 1: the probe (index 0) spends 1 of 2 calls; 3 × 1 > 1 left ⇒ refused.
-    const first = await createNodeContextForDag(counting(infra), registered, id, new AbortController().signal, { kind: "admin" }, options);
+    const first = await createNodeContextForDag(counting(infra), registered, id, new AbortController().signal, UNBROKERED, options);
     const refusal = refusalOf(await runDag(v1, input, first.ctx, syncRunOptions(operatorCap(), undefined)));
     expect(refusal).toMatchObject({ axis: "calls", ceiling: { kind: "calls", limit: 2 }, completed: 1, remaining: 3, effectiveConcurrency: 1 });
     expect(egress).toHaveLength(1);
@@ -526,7 +723,7 @@ describe.skipIf(!redisUrl)("fan scheduling through the host factory + Redis chec
     if (!reconnected.ok) throw new Error(JSON.stringify(reconnected.error));
     try {
       const restarted = counting(mappedHostInfra(reconnected.value.redis));
-      const second = await createNodeContextForDag(restarted, registered, id, new AbortController().signal, { kind: "admin" }, options);
+      const second = await createNodeContextForDag(restarted, registered, id, new AbortController().signal, UNBROKERED, options);
       const again = refusalOf(await runDag(v1, input, second.ctx, syncRunOptions(operatorCap(), undefined)));
       expect(again).toEqual(refusal);
       expect(egress).toHaveLength(1);
@@ -534,7 +731,7 @@ describe.skipIf(!redisUrl)("fan scheduling through the host factory + Redis chec
       // The redeploy: a retuned fan AND a larger budget. Every saved index is reused.
       const v2 = meteredFan(2);
       const redeployed = withCallBudget(registeredMapDag(v2, tenant), 10);
-      const third = await createNodeContextForDag(restarted, redeployed, id, new AbortController().signal, { kind: "admin" }, options);
+      const third = await createNodeContextForDag(restarted, redeployed, id, new AbortController().signal, UNBROKERED, options);
       expect(await runDag(v2, input, third.ctx, syncRunOptions(operatorCap(), undefined))).toEqual(ok([7, 7, 7, 7]));
       expect(egress).toHaveLength(4);
       expect(Object.keys(await redis.hgetall(nodesKey)).filter((k) => k.startsWith("dag@fan@")).sort())
@@ -548,12 +745,12 @@ describe.skipIf(!redisUrl)("fan scheduling through the host factory + Redis chec
     const v1 = meteredFan();
     const registered = withCallBudget(registeredMapDag(v1, tenant), 2);
     const id = runId(crypto.randomUUID());
-    const first = await createNodeContextForDag(infra, registered, id, new AbortController().signal, { kind: "admin" });
+    const first = await createNodeContextForDag(infra, registered, id, new AbortController().signal, UNBROKERED);
     refusalOf(await runDag(v1, width(4), first.ctx, syncRunOptions(operatorCap(), undefined)));
     await redis.hset(buildCheckpointNodesKey(tenant, registered.id, id), "fan-seed@fan@0@0", "{ not a node state");
 
     const raised = withCallBudget(registered, 100);
-    const resumed = await createNodeContextForDag(infra, raised, id, new AbortController().signal, { kind: "admin" });
+    const resumed = await createNodeContextForDag(infra, raised, id, new AbortController().signal, UNBROKERED);
     const run = watched(resumed.ctx);
     const result = await runDag(v1, width(4), run.ctx, syncRunOptions(operatorCap(), undefined));
     // The kernel reports the fan's refusal through its retry envelope; the root cause is the corruption.

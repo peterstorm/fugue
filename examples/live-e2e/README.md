@@ -1,0 +1,154 @@
+# Live end-to-end identity test
+
+Runs the real host against a **throwaway** Keycloak realm and a **test** Entra tenant, so the identity chain is exercised over the wire: the realm mints an agent's assertion, Entra federates it into the agent's own Graph token, and a DAG node spends it.
+
+This is a functional test of the code, not live verification of a deployment. The evidence template ([`docs/runbooks/identity-live-verification-evidence.md`](../../docs/runbooks/identity-live-verification-evidence.md)) only accepts results from the target tenant and realm.
+
+## Pieces
+
+| File | What it does |
+|---|---|
+| `provision-realm.sh` | Deletes and recreates the `fugue-e2e` realm to the host's realm contract (runbook §6.1): agent clients `fugue-e2e-agent-mail`, `fugue-e2e-agent-sites` and `fugue-e2e-agent-dynamics`, the `entra-exchange` audience scope, capability scopes, and a frontend client plus test user whose tokens carry `aud=fugue-host`, `entra_oid`, `entra_tid` and `teams`. |
+| `provision-tenant.sh` | Under the app-registration model (runbook §9): one app per agent client, one federated credential each, pinned to that agent's service-account `sub`, and `Sites.Selected` for the sites agent. It is idempotent, so re-run it after the issuer URL changes. |
+| `provision-agent-id.sh` | Under the Entra Agent ID model (runbook §8), beside the app registrations: per agent client, its own blueprint (`<client>-blueprint`, Graph beta) and principal, exactly one federated credential on it (that client's), and one agent identity under it; `Sites.Selected` for the sites agent's identity. Deletes the shared `fugue-e2e-blueprint` an earlier version made. Idempotent; records `.agentId` in `tenant.json`. |
+| `provision-dataverse.sh` | For each agent granted `dynamics:read`: a Dataverse application user for each of its Entra identities (app registration, and agent identity when provisioned), holding one custom role that can only read accounts (runbook §10.3). Records the org host for `DYNAMICS_ORG_HOST`. |
+| `provision-teams-bot.sh` | The in-Teams review transport (runbook `azure-bot-hitl-provisioning.md`): the bot's own Entra app and secret, an Azure Bot on the free F0 tier with the Teams channel and its endpoint at the host's tunnel, the Teams app package, and a team "Fugue e2e reviews" with the test user in it. Needs a Teams licence (a Microsoft 365 Business Basic trial) and an Azure subscription the admin is Contributor on. Records `teams.json`. |
+| `admin-client.sh` | Sourced by the scripts that act as the admin with a Graph permission the Azure CLI's token lacks: one public client, `fugue-e2e-admin`, holding exactly `AppCatalog.ReadWrite.All`, `TeamsAppInstallation.ReadWriteForTeam` and `Sites.FullControl.All`, consented for the admin alone. One device-code sign-in, then its refresh token is kept in `$E2E_STATE/admin-client.json` (mode 600); a scope added later reaches the same token after consent propagates (it waits out `AADSTS65001`). It was first `fugue-e2e-teams-publisher`, renamed in place so an existing sign-in carries over. |
+| `publish-teams-app.sh` | Publishes the Teams app package to the tenant catalog and installs it in the team, which the Azure CLI login cannot do, as the admin through `admin-client.sh`. Run it with the host up under the bot transport. |
+| `provision-m365.sh` | App-mode resource grants on a tenant with Microsoft 365 licences (runbook §10.1, §10.2), for each of the mail and sites agents' Entra identities (app registration, and agent identity when provisioned). SharePoint: `read` on the root site for the sites agent (`Sites.Selected`), none on the e2e team's site (the control). Exchange, RBAC for Applications only: the test user's mailbox tagged `CustomAttribute10=fugue-e2e-mail`, a management scope over it, the identity registered with Exchange and assigned `Application Mail.Send` over that scope; the admin's mailbox is the control. It customizes a new tenant's Exchange organization first, which can take hours to reach every Exchange server (re-run until `New-ManagementScope` is accepted). Also makes `fugue-e2e-private`, a private group site without the test user, for delegated mode. Records `m365.json`. |
+| `restart-host.sh` | Stops the host on its port, flushes its Redis (so no cached token survives) and starts `run-host.sh` again. `E2E_KEEP_REDIS=1` keeps Redis, and with it the Teams channel the bot captured. |
+| `run-host.sh` | Boots `packages/host` with this directory as the DAG repo, configured from the state files: the identity keys from `host-env.sh`, then the secrets (the agents' realm credentials, the custody keys) and the HITL transport. Without `tenant.json` the Entra leg stays dark. `E2E_IDENTITY_MODEL=agent-id` boots the Agent ID objects, `E2E_DELEGATION=off` boots app mode with delegation provisioned, and `E2E_AGENT_IDENTITIES` / `E2E_AGENT_BLUEPRINTS` / `E2E_AGENT_CLIENT_MAP` / `E2E_AGENT_CLIENT_SCOPES` / `E2E_CAPABILITY_AUTHORITY` override the maps and the capability modes for negative controls. It boots the stock `packages/host/src/main.ts` either way. |
+| `host-env.sh` | Sourced by `run-host.sh` and `provision-delegation.sh`: exports the host's identity configuration from the state files, none of it secret (`AGENT_CLIENT_MAP`, `AGENT_CLIENT_SCOPES`, the `ENTRA_*` keys, `DELEGATED_CLIENT_APPS`, `DELEGATED_SCOPE`, and `CAPABILITY_AUTHORITY` from `.delegation.agents`, ADR-0108): exactly what `fugue-onboard-agent` reads. To check the tenant against it: `source host-env.sh && host_env && bun ../../packages/host/src/main-onboard-agent.ts --all` (exit 3 names what differs). |
+| `provision-delegation.sh` | Delegated mode for one agent (`E2E_DELEGATED_AGENT`, default the dynamics agent; runbook §11), under either model (`E2E_IDENTITY_MODEL`). It makes the kit's own client, `fugue-e2e-user-client` (`DELEGATED_CLIENT_APPS`), admin-consented for `offline_access` so its refresh token can be kept; records the agent's delegation under `.delegation.agents`: the capability the realm assigns it, with that capability's standard delegated permissions (`DELEGABLE_PERMISSIONS`, ADR-0109) or `E2E_DELEGATED_PERMISSIONS`, and a custody key; then onboards the agent with the production command, `fugue-onboard-agent --agent <agent> --apply`, under the configuration `run-host.sh` boots with (`host-env.sh`). That one step exposes the audience's admin-only `access_agent` scope with v2 tokens, pre-authorizes the client, admin-consents the permissions and `offline_access`, and under Agent ID declares them inheritable on the blueprint. Both delegated grants then request exactly those permissions (`<resource>/<permission>`, never `.default`, ADR-0106). |
+| `sign-in-user.sh` | The test user's Entra token for `X-Fugue-Delegated-Authorization`, for the delegated audience of `E2E_IDENTITY_MODEL` and `E2E_DELEGATED_AGENT` (each delegating agent has its own audience; one kept refresh token serves them all). It redeems the refresh token kept from the last sign-in (the client is admin-consented for `offline_access`), so after the first sign-in it needs no device code until that token expires (about 90 days unused) or is revoked; `E2E_DEVICE_CODE=1` forces a new sign-in. It refuses to keep a token for anyone but the test user, such as an admin session the browser reused. |
+| `webhook-receiver.ts` | Answers the review notifications with 200 (the host fails a review whose notification is not delivered, ADR-0060). Run it behind a quick tunnel. |
+| `dags/e2e/sites`, `dags/e2e/mail`, `dags/e2e/dynamics` | One node each, calling `readSite`, `sendMail` or the Dataverse `read` through the brokered handle. |
+| `dags/e2e/dynamics-review` | A human-review gate, then the Dataverse read: the delegated flow (establish at start, park with sealed custody, redeem on resume). |
+
+Secrets (client secrets, the test user's password, the admin token) live only in `$E2E_STATE`, mode 600. No script puts a secret, token, refresh token or device code on a command line, where any local user reads it (ps, /proc/PID/cmdline): `jq` reads them from its environment (`SECRET=… jq '$ENV.SECRET'`), and `curl` reads them from stdin (`-d @-`, `--data-urlencode name@-`) or from a `/dev/fd` path (`-H @<(printf 'Authorization: Bearer %s\n' "$TOKEN")`; `printf` is a bash builtin, so it starts no process).
+
+## Run
+
+```sh
+export E2E_STATE=$(mktemp -d)
+# 1. Keycloak, reachable by Entra through a quick tunnel (the URL is the issuer host)
+cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8180 &       # note the https://….trycloudflare.com URL
+docker run -d --name fugue-e2e-keycloak -p 127.0.0.1:8180:8080 \
+  -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD="$KC_ADMIN_PASSWORD" \
+  -e KC_HOSTNAME="$TUNNEL_URL" -e KC_HOSTNAME_BACKCHANNEL_DYNAMIC=true -e KC_PROXY_HEADERS=xforwarded -e KC_HTTP_ENABLED=true \
+  quay.io/keycloak/keycloak:26.8.2 start-dev
+# 2. Realm, then tenant (az logged in as a tenant admin)
+KC_ADMIN_PASSWORD=… E2E_TEAM=e2e ./provision-realm.sh
+REALM_ISSUER="$TUNNEL_URL/realms/fugue-e2e" ./provision-tenant.sh
+DATAVERSE_HOST=orgXXXX.crm4.dynamics.com ./provision-dataverse.sh     # optional: a free Power Apps Developer Plan environment
+# 3. Host (Redis on 6406)
+redis-server --port 6406 --save '' --appendonly no --daemonize yes
+REALM_ISSUER="$TUNNEL_URL/realms/fugue-e2e" ./run-host.sh &
+```
+
+A quick tunnel gets a new URL on every start. The issuer changes with it, so re-run all three steps.
+
+## Limits of a free tenant
+
+Without Microsoft 365 licences there are no mailboxes and no SharePoint. The token acquisition and its refusals are real, but the final Graph call answers with a refusal (`downstream-denied`).
+
+The success path runs through Dataverse instead, or through mail and SharePoint on a tenant with a Microsoft 365 licence ([below](#microsoft-365-mail-and-sharepoint)). A free Power Apps Developer Plan environment (sign up as a work account of the tenant) has sample accounts. `e2e-dynamics` with `{"entity":"accounts"}` returns them, and `{"entity":"contacts"}` is refused, because the agent's role reads accounts only.
+
+## Teams review cards
+
+```sh
+HOST_PUBLIC_URL=$(…tunnel to :3077…)
+HOST_PUBLIC_URL=… ./provision-teams-bot.sh                  # bot app, Azure Bot (F0), Teams channel, package, team
+HOST_PUBLIC_URL=… REALM_ISSUER=… ./restart-host.sh           # run-host.sh picks the bot transport from teams.json
+HOST_PUBLIC_URL=… ./provision-teams-bot.sh                  # again, with the host up: the team and its member
+./publish-teams-app.sh                                       # publish and install: the host logs the captured channel
+E2E_KEEP_REDIS=1 E2E_DELEGATION=off … ./restart-host.sh      # later restarts keep the captured channel
+```
+
+`run-host.sh` with `teams.json` sets `BOT_APP_ID`, `BOT_APP_PASSWORD`, `BOT_TOKEN_URL` (new Azure Bots are single tenant), `HITL_APPROVER_TEAMS` (only the test user may approve team `e2e`) and `HITL_TEAM_CHANNELS` (the team's channel gets team `e2e`'s cards); `E2E_HITL_TRANSPORT=webhook` keeps the webhook instead. What the 2026-12-06 run showed, on a Business Basic trial:
+
+| Case | Result |
+|---|---|
+| Install | the host captured the team's channel as team `e2e`'s (`captured per-team conversation reference`) |
+| Card | `e2e-dynamics-review` parked and its card posted to the channel |
+| Admin clicks Approve (not in `HITL_APPROVER_TEAMS`) | "not authorized to act on this review"; the host refused it (`approver not authorized for the run's team`) and recorded nothing; the run stayed parked |
+| Test user clicks Approve | accepted (the single-tenant bot's Bot Framework token verified), the run resumed and completed with 10 accounts |
+| Test user clicks Reject with a reason | the run failed `rejected` ("node 'review' rejected: testing reject") and never minted a credential |
+
+Teams refused the repository's original manifest (v1.16): it now requires manifest v1.25 with `supportsChannelFeatures: "tier1"` for a channel app, and v1.25 drops `packageName` and spells the scope `groupChat`.
+
+## Delegated flow
+
+```sh
+./provision-delegation.sh
+DATAVERSE_HOST=orgXXXX.crm4.dynamics.com DATAVERSE_ENV_ID=<environment id> ./provision-dataverse.sh   # licenses, syncs and roles the test user
+bun webhook-receiver.ts & cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8190 &
+TEAMS_WEBHOOK_URL=https://….trycloudflare.com/hook REALM_ISSUER=… ./restart-host.sh
+./sign-in-user.sh                                          # sign in as the test user
+REALM_USER_TOKEN=…                                         # the realm user's access token
+curl -H @<(printf 'Authorization: Bearer %s\nX-Fugue-Delegated-Authorization: Bearer %s\n' "$REALM_USER_TOKEN" "$(jq -r .access_token "$E2E_STATE/user-entra.json")") \
+  -d '{"entity":"accounts"}' -H 'Content-Type: application/json' http://127.0.0.1:3077/dags/e2e-dynamics-review/run
+# poll GET /runs/<runId> until suspended, POST /runs/<runId>/approve {"decision":"approve"}, poll until completed
+```
+
+The run establishes delegation at start (on-behalf-of with `offline_access`, as the agent), parks holding one sealed custody record, redeems it on approval and reads with the user's own Dataverse rights: with every role removed from the test user's Dataverse record the same read is refused, naming that user.
+
+## Entra Agent ID model
+
+```sh
+REALM_ISSUER=… ./provision-agent-id.sh                    # one blueprint, credential and agent identity per agent client
+DATAVERSE_HOST=orgXXXX.crm4.dynamics.com ./provision-dataverse.sh   # a Dataverse user for the agent identity too
+E2E_IDENTITY_MODEL=agent-id E2E_DELEGATION=off REALM_ISSUER=… ./restart-host.sh                       # app mode
+E2E_IDENTITY_MODEL=agent-id ./provision-delegation.sh                                               # delegated audience = the agent's own blueprint
+E2E_IDENTITY_MODEL=agent-id TEAMS_WEBHOOK_URL=… REALM_ISSUER=… ./restart-host.sh && E2E_IDENTITY_MODEL=agent-id ./sign-in-user.sh
+```
+
+Agent ID is a Microsoft preview, created through Graph beta; a free developer tenant accepted it on 2026-12-04. The host acquires a resource credential in two steps: the blueprint exchanges the agent's realm assertion for a T1 naming the agent identity (`fmi_path`), and the agent identity spends the T1. What the 2026-12-04 run showed, against the runbook's §7 items:
+
+| Item | Result |
+|---|---|
+| S1 | Graph accepted the Keycloak issuer on the blueprint, and step 1 returned a T1 (`azp` the blueprint, `sub` naming the agent identity) |
+| S2 | The T1 yielded Graph and Dataverse credentials issued to the agent identity (`oid` and `azp` the agent identity, `xms_par_app_azp` the blueprint) |
+| S3 | One changed hex digit of the subject: `AADSTS700213`, 200 again after reverting. Step 1 issues a T1 for **any** `fmi_path`; step 2 refuses an identity outside the blueprint (`700211`) and a T1 presented as a sibling (`7002142`). The agent identity cannot use the realm assertion directly (`70025`) |
+| S5 | A Dataverse application user for the agent identity reads accounts; contacts are denied |
+| S6 | Sign-ins: step 1 under the blueprint (`agentIdentityBlueprintPrincipal`, with `federatedCredentialId`), step 2 under the agent identity (`agenticAppInstance`, `parentAppId` the blueprint) |
+| S7 | No secret or certificate on the blueprint, its principal or the agent identities |
+| D8 (a) to (c) | v2 user token with `aud` the blueprint; on-behalf-of as the agent identity through inherited, blueprint-granted consent returned a refresh credential; the delegated read ran with the user's rights (refused when the user had no Dataverse role) |
+| Host | `ENTRA_IDENTITY_MODEL=agent-id`: real rows in app and delegated mode, audit naming blueprint and identity, cache reuse; refusals for an identity outside the blueprint (`federation-rejected`, `700211`) and a subject mismatch (`700213`) |
+| Per-agent blueprints (rerun 2026-12-04) | With `ENTRA_AGENT_BLUEPRINTS`: app mode reads accounts (contacts denied), delegated mode completes through review with the user's rights. Two agents' identities swapped: Entra refuses step 1 (`7002134`), no credential. Two agents' blueprints swapped: `700213`. A shared blueprint: the host refuses to boot (`blueprint-shared`). On-behalf-of by the mail agent's identity with a user token for the dynamics agent's blueprint: `AADSTS82010` (the assertion audience is not the identity's parent) |
+| Not run | D8 (d). S4 (Exchange) and the SharePoint half of S5 ran on 2026-12-06 under a licence: [Microsoft 365 mail and SharePoint](#microsoft-365-mail-and-sharepoint) |
+
+**Why one blueprint per agent client.** Step 1 issues a T1 for any identity under a blueprint, so the first run, with one blueprint shared by every agent, let one agent's realm credential reach every agent identity there: with two agents' identities swapped in `E2E_AGENT_IDENTITIES`, Entra minted a credential for the other agent's identity and only its Dataverse role stopped the read. With each agent client on its own blueprint, Entra refuses that swap, and a user token for one agent's blueprint is refused to every other agent's identity. Runbook §2 and ADR 0093's amendment record this.
+
+## Microsoft 365 mail and SharePoint
+
+Issue #80 item 6, on a Microsoft 365 Business Basic trial (Exchange Online and SharePoint for the admin and the test user).
+
+```sh
+./provision-m365.sh                                                     # app-mode site and mailbox grants, the private control site
+for a in fugue-e2e-agent-dynamics fugue-e2e-agent-mail fugue-e2e-agent-sites; do
+  E2E_DELEGATED_AGENT=$a ./provision-delegation.sh                      # once per model: E2E_IDENTITY_MODEL=agent-id too
+done
+E2E_DELEGATED_AGENT=fugue-e2e-agent-sites ./sign-in-user.sh             # the user token for that agent's audience
+# e2e-sites {"siteId": …} and e2e-mail {"from": …, "to": …}, as the test user; app mode with E2E_DELEGATION=off
+```
+
+What the 2026-12-06 run showed. This is the kit's functional test on a test tenant; it is not deployment evidence, which the evidence template takes only from the target tenant.
+
+| Case | app-registration | agent-id |
+|---|---|---|
+| App, SharePoint, granted root site | 200, the site read | **401 `unauthenticated`** ("Request is allowed in this context."), with a token carrying `roles: [Sites.Selected]` and the grant in place |
+| App, SharePoint, ungranted team site | 403 `accessDenied` | 401, as above |
+| App, Exchange RBAC (`Test-ServicePrincipalAuthorization`) | `Application Mail.Send` InScope True on the test user's mailbox, False on the admin's | the same |
+| App, sendMail from the scoped mailbox | 202, delivered (message trace) | **401, empty body** |
+| App, sendMail from the admin's mailbox | 403 `ErrorAccessDenied` | 401, as above |
+| Delegated, read the root site and the team site (the user can read both) | 200, both | 200, both |
+| Delegated, read `fugue-e2e-private` (the user is not a member) | 403 `accessDenied` | 403 `accessDenied` |
+| Delegated, sendMail from the user's own mailbox | 202, delivered | 202, delivered |
+| Delegated, sendMail from the admin's mailbox | 403 `ErrorAccessDenied` | 403 `ErrorAccessDenied` |
+| Delegated, a user token for the sites agent's audience presented to `e2e-mail` | 401 `delegated-token-invalid{audience}`, before any Entra call | the same |
+
+Each delegated grant asked for the capability's one permission (`Mail.Send`, `Sites.Read.All`), never `.default` (ADR-0106).
+
+Under Agent ID, SharePoint and Exchange refuse the agent identity's **app-only** token at authentication (401) while accepting its on-behalf-of token: delegated mode works, `app` mode does not. Microsoft documents neither; two public Microsoft Q&A threads report the same refusals ([SharePoint](https://learn.microsoft.com/en-us/answers/questions/5919010/sites-selected-per-site-write-grant-returns-401-no), [Exchange](https://learn.microsoft.com/en-us/answers/questions/5951873/do-entra-agent-id-agent-identities-support-exchang)). A deployment needing app-mode mail or SharePoint selects `app-registration` (runbook §3) until Agent ID supports it. The Exchange 401 was observed inside the 30-minute to 2-hour window Exchange takes to apply a new assignment; the app registration's identical assignment already worked, and the refusal is at authentication, not scope.
+

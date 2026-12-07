@@ -1,7 +1,17 @@
 // State-machine kernel barrel export
 
 // Types
-export type { Machine, Executor, JobLike, RecordedEvent, KernelRunOpts, TraceEvent } from "./types.js";
+export type { Machine, Executor, JobLike, KernelCheckpoint, RecordedEvent, KernelRunOpts, TraceEvent } from "./types.js";
+
+// Transition ordinal
+export {
+  GENESIS_TRANSITIONS,
+  nextTransitionOrdinal,
+  parseCheckpointTransitions,
+  parseTransitionOrdinal,
+  transitionDedupPreimage,
+} from "./transition-ordinal.js";
+export type { TransitionOrdinal } from "./transition-ordinal.js";
 
 // Runner
 export { runStateMachine } from "./runner.js";

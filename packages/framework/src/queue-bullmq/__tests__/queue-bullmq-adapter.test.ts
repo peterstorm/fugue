@@ -11,7 +11,7 @@ import { DAG_INPUT } from "../../types/ids.js";
 import { describe, it, expect, afterEach } from "bun:test";
 import Redis from "ioredis";
 import type { Job } from "bullmq";
-import type { JobLike } from "../../state-machine/types.js";
+import type { JobLike, KernelCheckpoint } from "../../state-machine/types.js";
 import type { Machine } from "../../state-machine/types.js";
 import { replayEvents, replayEventsUntil, replayEventSlice } from "../../state-machine/replay.js";
 import {
@@ -21,6 +21,7 @@ import {
 } from "../index.js";
 import { __parseEnvelope, __resetEventLogState } from "../event-log.js";
 import { adaptBullMQJob } from "../job.js";
+import { T } from "../../__tests__/_transition-helpers.js";
 import { __dispatchFailureHandler, __parseConnection } from "../adapter.js";
 
 // ---------------------------------------------------------------------------
@@ -419,7 +420,7 @@ describe("createBullMQBackend enqueue + process", () => {
           outputs: new Map([...incoming.context.outputs, ["c", 3]]),
           retries: new Map([...incoming.context.retries, ["nodeX", 1]]),
         };
-        await job.updateData({ state: { kind: "running" }, context: next });
+        await job.updateData({ state: { kind: "running" }, context: next, transitions: T(1) });
         // Read-after-write should also be a live Map
         capturedAfterUpdate = job.data;
       },
@@ -449,14 +450,14 @@ describe("createBullMQBackend enqueue + process", () => {
   redisIt("updateData persists across job reload (via job.data after updateData)", async () => {
     const backend = createBullMQBackend(REDIS_URL!);
     const queueName = `${RUN_ID}-update`;
-    const snapshots: Array<{ state: S; context: C }> = [];
+    const snapshots: Array<KernelCheckpoint<S, C>> = [];
 
     const queue = backend.createQueue<S, C>(queueName);
     const worker = backend.createWorker<S, C>(
       queueName,
       async (job: JobLike<S, unknown, C>) => {
         snapshots.push({ ...job.data });
-        await job.updateData({ state: { kind: "running" }, context: { value: 99 } });
+        await job.updateData({ state: { kind: "running" }, context: { value: 99 }, transitions: T(3) });
         snapshots.push({ ...job.data });
       },
     );
@@ -468,6 +469,10 @@ describe("createBullMQBackend enqueue + process", () => {
     expect(snapshots[0].state).toEqual({ kind: "pending" });
     expect(snapshots[1].state).toEqual({ kind: "running" });
     expect(snapshots[1].context).toEqual({ value: 99 });
+    // An enqueue is a fresh run at the genesis ordinal; the checkpoint's
+    // transition ordinal round-trips through Redis.
+    expect<number>(snapshots[0].transitions).toBe(0);
+    expect<number>(snapshots[1].transitions).toBe(3);
 
     await worker.close();
     await queue.close();
@@ -718,7 +723,7 @@ describe("adaptBullMQJob — Map/Set round-trip (pure)", () => {
     );
 
     const outputs = new Map<string, number>([["a", 1], ["b", 2]]);
-    await jobLike.updateData({ state: { k: "running" }, context: { outputs } });
+    await jobLike.updateData({ state: { k: "running" }, context: { outputs }, transitions: T(2) });
 
     // Storage must be JSON-safe (no live Map instance under the hood).
     const raw = JSON.parse(JSON.stringify(stored)) as Record<string, unknown>;
@@ -729,6 +734,7 @@ describe("adaptBullMQJob — Map/Set round-trip (pure)", () => {
     expect(restored.context.outputs).toBeInstanceOf(Map);
     expect(restored.context.outputs.get("a")).toBe(1);
     expect(restored.context.outputs.get("b")).toBe(2);
+    expect<number>(restored.transitions).toBe(2);
   });
 });
 

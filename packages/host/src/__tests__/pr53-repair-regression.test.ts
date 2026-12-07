@@ -37,14 +37,14 @@ import {
   createMapNode,
   defineDag,
   dagId,
-  fanConcurrencyCap,
   gitSha,
   noopTracer,
   ok,
 } from "@fuguejs/framework";
 import type { DagDef, LlmPricingModel } from "@fuguejs/framework";
 import { createHost } from "../host.js";
-import type { HostConfig, HostInstance } from "../host.js";
+import type { HostInstance } from "../host.js";
+import type { HostConfig } from "../domain/config.js";
 import type {
   BulkLoadResult,
   GitPort,
@@ -55,7 +55,7 @@ import type {
 } from "../ports.js";
 import { createRedisConnectivity } from "../adapters/redis-connectivity.js";
 import { createInMemorySpendLedger } from "../adapters/spend-ledger-memory.js";
-import { testLogger } from "./fixtures/host-boot-fakes.js";
+import { makeConfigOnEphemeralPort, testLogger } from "./fixtures/host-boot-fakes.js";
 
 const redisUrl = process.env.REDIS_URL;
 
@@ -115,35 +115,19 @@ const fanCapDag = (): DagDef => {
 
 // ── Host boot fakes (modelled on integration/full-lifecycle.test.ts) ───────
 
-const testConfig = (fanCap: number): HostConfig => ({
-  DAGS_REPO_URL: "https://github.com/test/dags.git",
-  DAGS_REPO_BRANCH: "main",
-  DAGS_POLL_INTERVAL_MS: 60_000, // Long interval — the run is triggered over HTTP
-  REDIS_PROBE_INTERVAL_MS: 60_000, // Long interval — the probe must not fire mid-run
-  DAGS_LOCAL_PATH: "/tmp/pr53-fan-cap-dags",
-  REDIS_URL: "redis://localhost:6379",
-  PORT: 0, // Let Bun pick a random port
-  MAX_GLOBAL_CONCURRENCY: 50,
-  DEFAULT_DAG_CONCURRENCY: 10,
-  DEFAULT_DAG_TIMEOUT_MS: 30_000,
-  MAX_DAG_TIMEOUT_MS: 120_000,
-  DRAIN_TIMEOUT_MS: 5_000,
-  LLM_PROVIDER: "anthropic" as const,
-  ANTHROPIC_API_KEY: "test-key",
-  ADMIN_TOKEN: "test-admin-token-long-enough",
-  OTEL_EXPORTER_OTLP_ENDPOINT: undefined,
-  MLFLOW_TRACKING_URI: undefined,
-  MLFLOW_EXPERIMENT_ID: undefined,
-  OPENAI_API_KEY: undefined,
-  AZURE_OPENAI_ENDPOINT: undefined,
-  AZURE_OPENAI_API_KEY: undefined,
-  AZURE_OPENAI_DEPLOYMENT: undefined,
-  CIRCUIT_BREAKER_THRESHOLD: 5,
-  CIRCUIT_BREAKER_WINDOW_MS: 60_000,
-  DEFAULT_CACHE_TTL_MS: 300_000,
-  DEFAULT_CHECKPOINT_TTL_MS: 86_400_000,
-  FAN_CHILD_CONCURRENCY_MAX: fanConcurrencyCap(fanCap),
-});
+/**
+ * The shared test config (parsed by `parseHostConfig`, so it carries every
+ * schema default `createHost` reads, served on a free port), with the
+ * operator fan cap under test and the shorter run timeout and drain this
+ * suite pins.
+ */
+const testConfig = (fanCap: number): HostConfig =>
+  makeConfigOnEphemeralPort({
+    DAGS_LOCAL_PATH: "/tmp/pr53-fan-cap-dags",
+    DEFAULT_DAG_TIMEOUT_MS: "30000",
+    DRAIN_TIMEOUT_MS: "5000",
+    FAN_CHILD_CONCURRENCY_MAX: String(fanCap),
+  });
 
 const fakeGit = (): GitPort => ({
   clone: async () => ok(undefined),

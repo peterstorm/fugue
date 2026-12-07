@@ -1,10 +1,12 @@
 // State-machine kernel types — pure machine, executor, event journal, job handle
 
 import type { RunId } from "../types/ids.js";
+import type { TransitionOrdinal } from "./transition-ordinal.js";
 // Re-export so `state-machine` consumers can import `RunId` from a single
 // place rather than reaching into `types/`. The brand types are referenced
 // in `RunOptions` and downstream `TraceEvent` consumers.
 export type { RunId };
+export type { TransitionOrdinal };
 
 // FR-001: Pure state-machine definition
 export interface Machine<S, E, C> {
@@ -32,18 +34,36 @@ export interface Machine<S, E, C> {
    */
   readonly isRetryTransition?: (prevState: S, nextState: S) => boolean;
   /**
-   * Structural keyer used by the runner to derive `prevStateKey` /
-   * `stateKey` for the retry-counter and dedup-key derivation. Required:
+   * Structural keyer used by the runner to derive `prevStateKey` for the
+   * dedup-key derivation and `stateKey` for retry classification. Required:
    * `JSON.stringify` is unreliable for `Map`/`Set`/`Date` state, so the
    * machine MUST opt into a concrete keyer. Implementations should produce
    * a key that is stable across attempts — i.e. `stateKey(s)` returns the
    * same string for any two structurally-equivalent values of `s`.
+   *
+   * A key must not start with decimal digits followed by `|`. Keys of that
+   * shape are the one way a checkpoint written before the kernel persisted
+   * transition ordinals, resumed at genesis, could re-derive a dedup key its
+   * run already logged (`parseCheckpointTransitions`). Starting every key with
+   * a letter, as the DAG machine's phase kinds do, rules it out.
    */
   readonly stateKey: (state: S) => string;
 }
 
 // FR-002: Side-effect dispatcher — returns an event, not a state
 export type Executor<S, E, C> = (state: S, context: C) => Promise<E>;
+
+/**
+ * What a `JobLike` checkpoints after every committed transition: the machine
+ * state and context, and `transitions`, how many transitions the run has
+ * committed (the next transition's ordinal). A durable adapter persists all
+ * three and parses `transitions` back with `parseCheckpointTransitions`.
+ */
+export interface KernelCheckpoint<S, C> {
+  readonly state: S;
+  readonly context: C;
+  readonly transitions: TransitionOrdinal;
+}
 
 // FR-003: Abstract job handle — checkpoint + progress + event-log writes
 //
@@ -52,8 +72,10 @@ export type Executor<S, E, C> = (state: S, context: C) => Promise<E>;
 // type still compile; callers that thread the machine event type (e.g. the
 // DAG layer uses `DagEvent`) get type-checked `appendEvent` payloads.
 export interface JobLike<S, E = unknown, C = unknown> {
-  readonly data: { readonly state: S; readonly context: C };
-  updateData(d: { state: S; context: C }): Promise<void>;
+  /** The last checkpoint, `transitions` included: a run call resumes from it. */
+  readonly data: KernelCheckpoint<S, C>;
+  /** Durably replace the checkpoint; `transitions` is the count after the transition just appended. */
+  updateData(d: KernelCheckpoint<S, C>): Promise<void>;
   updateProgress(pct: number): Promise<void>;
   /**
    * Append an event to the durable log.
@@ -106,11 +128,14 @@ export interface KernelRunOpts<S, E, C> {
    */
   now?: () => number;
   /**
-   * Deterministic per-transition dedup key. Injected by the shell so the
-   * kernel stays runtime-agnostic (no node:crypto). When omitted, the runner
-   * uses a simple string-concat fallback (unique but not collision-resistant).
+   * Deterministic per-transition dedup key: `ordinal` is the prior
+   * checkpoint's `transitions`, `prevStateKey` the prior state's key. Injected
+   * by the shell so the kernel stays runtime-agnostic (no node:crypto); a
+   * shell keyer digests `transitionDedupPreimage(ordinal, prevStateKey,
+   * event)`. When omitted, the runner uses that preimage verbatim (unique, but
+   * unbounded and `|`-bearing).
    */
-  computeDedupKey?: (prevStateKey: string, attemptNumber: number, event: E) => string;
+  computeDedupKey?: (ordinal: TransitionOrdinal, prevStateKey: string, event: E) => string;
   /**
    * Logger for kernel-internal warnings (e.g., onTrace threw). The kernel
    * has zero ambient state — all dependencies are explicit. Defaults to

@@ -4,6 +4,10 @@ import { DEFAULT_FAN_CONCURRENCY_CAP, fanConcurrencyCap } from "@fuguejs/framewo
 import type { FanConcurrencyCap } from "@fuguejs/framework";
 import { parseHostConfig, parseFugueYaml, HostConfigSchema, FugueYamlSchema } from "../domain/config.js";
 import type { HostConfig, FugueYaml } from "../domain/config.js";
+import type { AgentClientId } from "../domain/auth.js";
+
+/** An AGENT_CLIENT_SCOPES key as the parsed config holds it: an agent client id. */
+const MAIL_AGENT = "fugue-agent-mail" as AgentClientId;
 
 describe("HostConfigSchema", () => {
   const validEnv = {
@@ -619,7 +623,63 @@ describe("HostConfigSchema", () => {
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.value.AGENT_CLIENT_SCOPES["fugue-agent-mail"]).toEqual(["msgraph:mail.send"]);
+    expect(result.value.AGENT_CLIENT_SCOPES[MAIL_AGENT]).toEqual(["msgraph:mail.send"]);
+  });
+
+  it("freezes the parsed AGENT_CLIENT_SCOPES policy and every client's scope list, as ENTRA_AGENT_IDENTITIES is", () => {
+    const result = parseHostConfig({
+      ...validEnv,
+      AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-mail": ["msgraph:mail.send"], "fugue-agent-sites": ["msgraph:sites.read", "dynamics:read"] }),
+    });
+    if (!result.ok) throw new Error("expected AGENT_CLIENT_SCOPES to parse");
+    const scopes = result.value.AGENT_CLIENT_SCOPES;
+    expect(Object.isFrozen(scopes)).toBe(true);
+    for (const names of Object.values(scopes)) expect(Object.isFrozen(names)).toBe(true);
+  });
+
+  it("REJECTS at boot an AGENT_CLIENT_SCOPES entry keyed by an empty client id, naming the key parseAgentClientId refused", () => {
+    const result = parseHostConfig({
+      ...validEnv,
+      AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-mail": ["msgraph:mail.send"], "": ["msgraph:sites.read"] }),
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toEqual({
+      kind: "config-invalid",
+      message: 'AGENT_CLIENT_SCOPES: AGENT_CLIENT_SCOPES must key each entry by an agent client id (not: "")',
+    });
+  });
+
+  it("REJECTS at boot an empty AGENT_CLIENT_SCOPES key and a malformed scope name together, one issue each", () => {
+    const result = parseHostConfig({
+      ...validEnv,
+      AGENT_CLIENT_SCOPES: JSON.stringify({ "": ["msgraph:sites.read"], "fugue-agent-mail": ["mail.send"] }),
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toEqual({
+      kind: "config-invalid",
+      message: [
+        'AGENT_CLIENT_SCOPES: AGENT_CLIENT_SCOPES must key each entry by an agent client id (not: "")',
+        'AGENT_CLIENT_SCOPES: AGENT_CLIENT_SCOPES contains malformed scope name(s): fugue-agent-mail → "mail.send" (expected "<provider>:<operation>", e.g. "msgraph:mail.send")',
+      ].join("; "),
+    });
+  });
+
+  it("parses AGENT_CLIENT_SCOPES into each client's assigned set: a repeated scope is held once, in first-listed order", () => {
+    const result = parseHostConfig({
+      ...validEnv,
+      AGENT_CLIENT_SCOPES: JSON.stringify({
+        "fugue-agent-mail": ["msgraph:mail.send", "crm:contacts.read", "msgraph:mail.send", "crm:contacts.read"],
+        "fugue-agent-sites": ["msgraph:sites.read", "msgraph:sites.read"],
+      }),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.AGENT_CLIENT_SCOPES).toEqual({
+      "fugue-agent-mail": ["msgraph:mail.send", "crm:contacts.read"],
+      "fugue-agent-sites": ["msgraph:sites.read"],
+    });
   });
 
   it("defaults AGENT_CLIENT_SCOPES to {} when unset", () => {
@@ -720,7 +780,7 @@ describe("HostConfigSchema", () => {
     const result = parseHostConfig({ ...validEnv, DYNAMICS_ORG_HOST: "org.crm4.dynamics.com" });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.value.DYNAMICS_ORG_HOST).toBe("org.crm4.dynamics.com");
+    expect<string | undefined>(result.value.DYNAMICS_ORG_HOST).toBe("org.crm4.dynamics.com");
   });
 
   it("leaves DYNAMICS_ORG_HOST undefined when unset (dynamics:read fails closed at the broker)", () => {
@@ -922,16 +982,53 @@ describe("HostConfigSchema", () => {
     expect(result.error.message).toContain("ORACLE_POOL_MAX");
   });
 
-  it("REJECTS at boot an AGENT_CLIENT_SCOPES with a typo'd/unrecognised scope name (fails at boot, never at runtime)", () => {
+  it.each([
+    ["no colon", "mail.send"],
+    ["an empty provider", ":mail.send"],
+    ["an empty operation", "msgraph:"],
+    ["an uppercase provider", "MsGraph:mail.send"],
+    ["whitespace in the operation", "msgraph:mail send"],
+    ["a second colon", "msgraph:mail:send"],
+    ["an operation starting with a dot", "msgraph:.send"],
+    ["the empty string", ""],
+  ])("REJECTS at boot an AGENT_CLIENT_SCOPES name with %s (%j): not <provider>:<operation>", (_why, scope) => {
     const result = parseHostConfig({
       ...validEnv,
-      // msgrpah is a typo — caught at boot rather than fail-closing every mint.
-      AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-mail": ["msgrpah:mail.send"] }),
+      AGENT_CLIENT_SCOPES: JSON.stringify({ "fugue-agent-mail": ["crm:contacts.read", scope] }),
     });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.kind).toBe("config-invalid");
-    expect(result.error.message).toContain("unrecognised scope");
+    expect(result.error.message).toContain("AGENT_CLIENT_SCOPES");
+    expect(result.error.message).toContain("malformed scope name");
+    expect(result.error.message).toContain(`fugue-agent-mail → ${JSON.stringify(scope)}`);
+    // Only the offender is named, never a well-formed neighbour.
+    expect(result.error.message).not.toContain('"crm:contacts.read"');
+  });
+
+  it("names every malformed AGENT_CLIENT_SCOPES name across agents, not the first", () => {
+    const result = parseHostConfig({
+      ...validEnv,
+      AGENT_CLIENT_SCOPES: JSON.stringify({ "agent-a": ["mail.send"], "agent-b": ["crm:contacts.read", "CRM:x"] }),
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.message).toContain('agent-a → "mail.send"');
+    expect(result.error.message).toContain('agent-b → "CRM:x"');
+    expect(result.error.message).not.toContain('"crm:contacts.read"');
+  });
+
+  it("ACCEPTS well-formed AGENT_CLIENT_SCOPES names the code catalog lacks: the boot catalog, not config, decides membership", () => {
+    // A typo'd provider is well-formed; the run-authority wiring names it at boot against the loaded catalog.
+    const assigned = {
+      "fugue-agent-mail": ["msgraph:mail.send", "msgraph:calendar.read", "msgrpah:mail.send"],
+      "fugue-agent-crm": ["crm:contacts.read", "dynamics:Account_read-2"],
+      "fugue-agent-idle": [],
+    };
+    const result = parseHostConfig({ ...validEnv, AGENT_CLIENT_SCOPES: JSON.stringify(assigned) });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.AGENT_CLIENT_SCOPES).toEqual(assigned);
   });
 
   it("REJECTS malformed AGENT_CLIENT_SCOPES JSON", () => {

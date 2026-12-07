@@ -4,23 +4,28 @@
  *
  *   POST /dags/approval-demo/run   → 202 { runId }   (forks to the durable engine)
  *   GET  /runs/:runId  (poll)      → status: "suspended"  (parked for review)
+ *   GET  <receiver>/deliveries     → { cards: n ≥ 1 }  (the review card arrived)
  *   POST /runs/:runId/approve      → 200 { status: "resuming" }
  *   GET  /runs/:runId  (poll)      → status: "completed"  (+ final output)
  *
  * No Azure / Teams / bot credentials needed — approval is delivered over the
- * authenticated HTTP API. `run.sh` starts the host with the right env and then
- * runs this; or start the host yourself and run `bun examples/hitl-smoke/smoke.ts`.
+ * authenticated HTTP API. `run.sh` starts the host and the local review-card
+ * receiver with the right env and then runs this; or start the host yourself and
+ * run `bun examples/hitl-smoke/smoke.ts`.
  *
  * Env:
- *   ADMIN_TOKEN     (required) — bearer used for run + approve (admin sees all teams)
- *   SMOKE_BASE_URL  (default http://localhost:3000)
- *   SMOKE_DECISION  (default "approve"; try "reject" to see the run fail)
+ *   ADMIN_TOKEN         (required) — bearer used for run + approve (admin sees all teams)
+ *   SMOKE_BASE_URL      (default http://localhost:3000)
+ *   SMOKE_DECISION      (default "approve"; try "reject" to see the run fail)
+ *   SMOKE_RECEIVER_URL  the local receiver run.sh starts; unset when TEAMS_WEBHOOK_URL
+ *                       points elsewhere, and then card delivery is not checked
  */
 
-import { decisionBody, expectedTerminal, isPollDone, parseDecision } from "./smoke-logic.js";
+import { cardDelivery, decisionBody, expectedTerminal, isPollDone, isRecord, parseDecision } from "./smoke-logic.js";
 
 const BASE = process.env.SMOKE_BASE_URL ?? "http://localhost:3000";
 const TOKEN = process.env.ADMIN_TOKEN;
+const RECEIVER = process.env.SMOKE_RECEIVER_URL;
 const DAG_ID = "approval-demo";
 
 if (!TOKEN) {
@@ -42,9 +47,6 @@ const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/js
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const log = (step: string, detail?: unknown) =>
   console.log(`\n▶ ${step}${detail !== undefined ? `\n${JSON.stringify(detail, null, 2)}` : ""}`);
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The host wraps handler results in `{ ok, data, … }`; the status view is `data`. */
 const unwrap = (body: Record<string, unknown>): Record<string, unknown> =>
@@ -95,6 +97,20 @@ const pollUntil = async (
   throw new Error(`timed out after ${timeoutMs}ms waiting for '${want}' (last: ${JSON.stringify(last)})`);
 };
 
+/**
+ * Assert the parked run's review card reached run.sh's local receiver. A run
+ * parks only after its notification is delivered, so a missing card means the
+ * host parked without notifying anyone.
+ */
+const checkCardDelivered = async (receiver: string): Promise<void> => {
+  const res = await fetch(`${receiver}/deliveries`);
+  const body = await res.text();
+  if (!res.ok) throw new Error(`GET ${receiver}/deliveries → HTTP ${res.status}: ${body || "(empty body)"}`);
+  const delivery = cardDelivery(body);
+  if (!delivery.ok) throw new Error(`GET ${receiver}/deliveries: ${delivery.reason}`);
+  log(`Review card DELIVERED to the receiver (cards: ${delivery.cards})`);
+};
+
 const main = async () => {
   // 1. Trigger — a humanReview DAG forks to the durable engine and returns 202.
   const runRes = await fetch(`${BASE}/dags/${DAG_ID}/run`, {
@@ -118,6 +134,8 @@ const main = async () => {
     throw new Error(`run did not park (status '${suspended.status}'): ${JSON.stringify(suspended.error ?? suspended)}`);
   }
   log("Run SUSPENDED (awaiting human review)", suspended);
+  if (RECEIVER) await checkCardDelivered(RECEIVER);
+  else log("Review card delivery NOT checked (TEAMS_WEBHOOK_URL points at an external receiver)");
 
   // 3. Approve (or reject) over the authenticated HTTP API.
   const approveRes = await fetch(`${BASE}/runs/${encodeURIComponent(runId)}/approve`, {

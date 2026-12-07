@@ -1,0 +1,57 @@
+# ADR-0096: Re-authorization parks the run at the node through a vendor-neutral framework seam
+
+## Status
+Accepted (2026-12-02)
+
+## Context
+A `user-delegated` HITL run continues on its initiator's behalf through run-bound custody ([ADR-0095](0095-delegated-continuation-run-bound-custody.md)). When Entra refuses a redeem, or custody is absent or expired while the run is live, the mint fails `authority-unavailable{reauthorization-required}` ([ADR-0101](0101-extend-the-capability-failure-taxonomy-with-authority-unavailable.md)). The initiator can fix that by presenting fresh consent, so the run should wait for them at the failing node. It should not fail and start over, which re-executes and re-bills completed siblings (FR-017, FR-027, AS-034, AS-041).
+
+In the framework, a non-retriable node failure is terminal. The run's checkpoint is the only place that knows the wave, the siblings that completed and the node to re-run, so the decision to wait must be made where the failure is recorded. The framework must stay vendor-neutral ([ADR-0032](0032-framework-independence.md), [ADR-0054](0054-capability-broker-port-passthrough.md)). It cannot know Entra, custody or re-authorization, only that a caller considers some failure remediable. A wave can also fail several nodes at once, and a resume must never retry a node that failed for a reason re-authorization cannot clear.
+
+## Options Considered
+
+1. **A vendor-neutral park seam in the framework (chosen)**
+   - Pros: the decision is made where the failure is recorded. The phase machine stays pure and exhaustive. A resume re-runs only the parked node and its unfinished siblings. Callers that pass no predicate are unchanged.
+   - Cons: adds a phase, an event and an outcome variant that every exhaustive consumer of `DagPhase` and `StatefulOutcome` must handle. The framework now carries a pause that its own callers never trigger.
+
+2. **Host-only translation of a `failed` checkpoint into a resumable one**
+   - Pros: no framework change.
+   - Cons: the host rewrites framework phases from outside. It also breaks the terminal-failure guarantee that every reader of a `failed` checkpoint relies on.
+
+3. **Settle the run `failed` and resume it as "failed-resumable"**
+   - Pros: reuses the existing terminal path.
+   - Cons: a terminal status that is not terminal contradicts `transitionRunStatus`. The terminal write releases custody, and a restart re-executes completed siblings.
+
+4. **Park through the existing `awaiting-human` gate**
+   - Pros: the durable suspend and resume already exist ([ADR-0060](0060-hitl-suspend-resume-primitive.md)).
+   - Cons: that gate belongs to approvers. It carries a prompt and resolves through the decision store, so any approver could clear a re-authorization by approving it, which FR-025 forbids.
+
+5. **Extend the custody window or run deadline instead of re-consenting**
+   - Rejected: the custody cap is the delegation guarantee (FR-017). A re-authorization is fresh consent under a fresh window, and the run deadline never moves.
+
+## Decision
+**The framework parks a wave on a caller-supplied type guard, `DagRunOpts.parkOn`. Only the host's HITL executor passes one, and it parks exactly on `reauthorization-required`.**
+
+Framework:
+- `ParkOn<P extends FrameworkError> = (error: FrameworkError) => error is P` and `ParkedOutcome<P>` are defined in `packages/framework/src/dag-runtime/run-dag-stateful.ts` and exported from `packages/framework/src/index.ts`. `DagRunOpts<P>.parkOn` and `RunOptions<P>.parkOn` (`packages/framework/src/executor/run-dag.ts`) carry the guard. `StatefulOutcome<O, P>` and `WorkerJobOutcome<O, P>` gain `parked{nodeId, error: P}`.
+- The park decision is made in one place: `waveFailureEvent` in `packages/framework/src/dag-runtime/wave-execution.ts`. A failure is parkable when it is non-retriable and satisfies the guard; retriable failures go through the retry machinery and the guard never sees them. If every failure in the wave is parkable, the event is `node-parked` at the first failure in wave order, and the others are recorded as `coFailedNodeIds`. Otherwise the event is `node-failed` with the first non-parkable error, so `parked` never holds a hard failure that a resume would retry. With no guard, nothing is parkable. A guard that throws makes that failure hard: it becomes a non-retriable `node-crash` at the failed node naming the throw and the failure being classified, so `executeWave` never rejects on a guard defect. Both consultations of the guard, this one and the re-check at the parked terminal, go through one total function, `parkVerdict` in `packages/framework/src/dag-runtime/park-verdict.ts`, so a guard that throws on the re-check fails the run with the same non-retriable `node-crash` at the parked node.
+- LC-3 (`packages/framework/src/dag-runtime/transition.ts`) stays a pure reducer. `node-parked` takes `running`, `retrying` or `parked` to `parked{wave, nodeId, error}`. A re-park from `parked` repeats the prior state key, so the phase alone cannot tell two re-parks apart; the kernel's transition ordinal, persisted with every checkpoint and folded into each event's dedup key (ADR 0014), makes each re-park its own transition with its own key rather than a replay of the previous resume's. It merges the completed siblings' partial outputs and leaves the retry budget untouched, because a park is not a retry. `parked` accepts exactly the wave events, so `packages/framework/src/dag-runtime/executor.ts` resumes it the way it resumes `retrying`, minus the delay. `isHalted` in `packages/framework/src/dag-runtime/machine.ts` covers `parked` alongside `suspended`, and `DAG_PHASE_KINDS` (`packages/framework/src/dag-runtime/types.ts`) lists it.
+- The outcome boundary (`packages/framework/src/dag-runtime/run-dag-stateful.ts`) calls the guard again as a separate narrowing step, not a second park decision: it is the only place `parked.error` is narrowed to `P`. If the guard no longer holds there, the result is an invariant violation attributed to the parked node, not a park. What a park then means is the entry's `PauseResolution`, the one policy the kernel applies at both pause terminals, `parked` and `suspended` ([ADR-0060](0060-hitl-suspend-resume-primitive.md)). `runDagStatefulOutcome` and `runResumableDagJob` over a durable `jobLike` pause (`pauseOnPause`): the root span closes cleanly and no run-end is emitted. Entries that cannot pause — the synchronous `runDag` and `runDagStateful`, a mapped child, and `runResumableDagJob` without a durable `jobLike` (whose pause would be acked and lost) — go through `runDagStatefulUnpaused` and fail closed (`failOnPause`): for a park the result is `err(error)`, the same as without `parkOn`; for a suspend it is the entry's cannot-pause invariant error. Either way the run's telemetry is closed as a failed run's, with a balanced run-start and run-end.
+
+Host:
+- `sliceRunOptions` (`packages/host/src/hitl/adapters/run-executor.ts`) alone passes `parkOn: isReauthorizationRequired`. That guard narrows to `authority-unavailable{cause: reauthorization-required}`, so `toSettledOutcome` reads `capability` and `reason` without re-testing or casting. No other cause parks, and sync runs fail 401.
+- `packages/host/src/hitl/run-store-job.ts` parses a persisted `parked` checkpoint like a `failed` one. The LC-2 statuses `awaiting-reauthorization` and `reauthorized` (`packages/host/src/hitl/run-status.ts`), the notice, `POST /runs/:runId/delegation` and the fenced commit of record and custody are built on this seam. [ADR-0095](0095-delegated-continuation-run-bound-custody.md) records the custody side.
+
+## Consequences
+
+**Positive:**
+- A re-authorized run resumes at the parked node. Completed siblings are not re-executed, and the park spends none of the node's retry budget.
+- The framework knows nothing of Entra. `parkOn` is a general mechanism for any caller-classified remediable failure, and a caller that omits it gets exactly the behaviour it had before.
+- Mixed waves fail closed. One hard failure fails the run with that error, so no remedy can lead a resume into a node that failed for another reason.
+- The type guard makes the host's parked error statically typed, with no re-test or cast between the framework and the settle.
+
+**Negative:**
+- `DagPhase`, `DagEvent` and both outcome unions grew. Every exhaustive consumer and checkpoint parser must handle `parked`, including the host's phase parser map, and future consumers must too.
+- A parked run holds its checkpoint and its custody until it is re-authorized or reconciliation expires it past the run deadline. The framework does not bound how long a park lasts; the caller does.
+- Whether a run parks depends on a caller predicate. A predicate that changes between park and resume makes the outcome an invariant violation rather than a park. Only the re-check at the outcome boundary catches this.
+- A synchronous or mapped-child run with `parkOn` still fails, as does `runResumableDagJob` without a durable `jobLike`. The seam pays off only on the durable `runResumableDagJob` path.

@@ -56,3 +56,62 @@ const TERMINAL_STATUSES: ReadonlySet<string> = new Set(["completed", "failed"]);
  */
 export const isPollDone = (status: unknown, want: string): boolean =>
   status === want || (typeof status === "string" && TERMINAL_STATUSES.has(status));
+
+// --- Review-card delivery -------------------------------------------------------
+//
+// The host fails a review whose notification is not delivered (ADR-0060, the
+// 2026-08-22 durable-delivery amendment), so run.sh points the webhook at a local
+// receiver (`webhook-receiver.ts`). The receiver accepts only what the host's
+// webhook notifier posts for a review, a Teams message carrying an Adaptive Card,
+// and reports how many it got; the driver then asserts the card actually arrived.
+
+const ADAPTIVE_CARD_CONTENT_TYPE = "application/vnd.microsoft.card.adaptive";
+
+/** A JSON object, as opposed to an array, null or a primitive. */
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isUnknownArray = (value: unknown): value is readonly unknown[] => Array.isArray(value);
+
+type ParsedJson = { readonly ok: true; readonly value: unknown } | { readonly ok: false };
+
+const parseJsonText = (text: string): ParsedJson => {
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false };
+  }
+};
+
+/**
+ * Whether a webhook POST body is a Teams message carrying an Adaptive Card: the
+ * shape the host's webhook notifier posts for a review. Anything else (not JSON,
+ * another envelope, a card of another content type) is not a review card.
+ */
+export const isAdaptiveCardMessage = (body: string): boolean => {
+  const parsed = parseJsonText(body);
+  if (!parsed.ok || !isRecord(parsed.value) || parsed.value["type"] !== "message") return false;
+  const attachments = parsed.value["attachments"];
+  return isUnknownArray(attachments) && attachments.some((a) => isRecord(a) && a["contentType"] === ADAPTIVE_CARD_CONTENT_TYPE);
+};
+
+/** Whether the review card arrived, read from the receiver's `GET /deliveries`. */
+export type CardDelivery =
+  | { readonly ok: true; readonly cards: number }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * Read the receiver's `{ "cards": n }` answer: one card or more is a delivery,
+ * zero means the run parked without notifying anyone, and an answer that is not
+ * a non-negative integer count is refused rather than guessed at.
+ */
+export const cardDelivery = (body: string): CardDelivery => {
+  const parsed = parseJsonText(body);
+  const cards = parsed.ok && isRecord(parsed.value) ? parsed.value["cards"] : undefined;
+  if (typeof cards !== "number" || !Number.isInteger(cards) || cards < 0) {
+    return { ok: false, reason: `unreadable receiver answer: ${body.slice(0, 200)}` };
+  }
+  return cards === 0
+    ? { ok: false, reason: "the run parked, but no review card reached the receiver" }
+    : { ok: true, cards };
+};

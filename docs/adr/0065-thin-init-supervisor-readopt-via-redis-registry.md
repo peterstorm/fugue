@@ -151,6 +151,24 @@ Key invariants:
 - **Workers are not the supervisor's children in the kill-on-death sense.** A
   supervisor exit (clean or crash) never kills a worker; PID-1 thin-init holds
   the re-parented children alive and only reaps them once *they* exit.
+- **The reaper reaps every child; the supervisor's exit is reconciled across
+  both waiters.** The zombie reaper is a `waitpid(-1, WNOHANG)` drain, which
+  cannot exclude a pid, so it also collects the `Bun.spawn`-owned supervisor
+  whenever it runs between the supervisor's exit and Bun's own per-pid wait.
+  Bun then rejects `proc.exited` with ECHILD instead of resolving it. Unhandled,
+  that rejection escaped the supervise loop and exited PID 1, which SIGKILLs
+  every live worker: the outcome this ADR exists to prevent. It was seen as a
+  roughly 1-in-60 failure of the PID-namespace reaping test under load. The
+  adapter (`bun-init-process-adapter.ts`) claims each pid it spawns. The reaper
+  records the raw wait status of any claimed pid it collects, and the pure
+  `resolveSupervisorExit` (`supervisor-exit.ts`) reads an owner ECHILD for a
+  recorded pid as "already reaped by PID 1", recovering the real exit code
+  (`128 + signal` for a signal death, as Bun reports it). The adapter's exit
+  promise never rejects. An unattributable exit becomes an abnormal exit that
+  counts against the crash-loop budget. Making the reaper skip owned pids was
+  rejected: it would need a per-pid wait or a `/proc` child scan with
+  platform-specific waitid siginfo layouts, and it would weaken the "reap everything"
+  guarantee for no gain.
 - **The registry is the source of truth for "who is alive."** Re-adoption is a
   deterministic reconcile (enumerate → probe → adopt/prune), not a guess. The
   supervisor's in-memory map is reconstructed from durable state on every restart.
@@ -228,6 +246,10 @@ workers (`second.spawned.length === 0`).
   persisted `WorkerHealth` is derived from.
 - `packages/host/src/supervisor/lifecycle/thin-init.ts` — PID-1 init + pure
   `decideSupervisorRestart` (this decision in code).
+- `packages/host/src/supervisor/lifecycle/supervisor-exit.ts` — pure
+  reconciliation of the reaper/owner race for the supervisor's exit status;
+  `packages/host/src/__tests__/supervisor/lifecycle/init-owned-exit-harness.ts`
+  forces that race deterministically.
 - `packages/host/src/supervisor/lifecycle/worker-registry-redis.ts` — the Redis
   worker-registry + `reconcileReadopt` over the UDS probe.
 - `packages/host/src/supervisor/lifecycle/worker-lifecycle-manager.ts` — the

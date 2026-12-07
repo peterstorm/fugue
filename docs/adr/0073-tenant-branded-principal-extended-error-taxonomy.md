@@ -75,7 +75,7 @@ breaker counting, and carry non-leaking bodies?**
 1. **`Tenant` / `TenantId` / `SecretsRef` as hard-branded principals with smart constructors and a strict id regex (chosen).**
    - Pros: "this object is a tenant the registry admitted under a shape-validated
      id" becomes *unforgeable* — a `unique symbol` brand (the established
-     `RunId` / `SubjectToken` pattern in `auth.ts`) means a plain object or bare
+     `RunId` / SubjectToken pattern in `auth.ts`) means a plain object or bare
      string does not inhabit `Tenant`, so it cannot be passed where a routed
      principal is required. The sole producer (`markTenant`) is a single,
      greppable seam; resolution (`resolveTenant`) is a pure lookup that *consumes*

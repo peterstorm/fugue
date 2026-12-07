@@ -16,12 +16,13 @@
  *      supervisor structurally lacks it, FR-005/FR-006, SC-002).
  *   3. merge resolved secrets OVER the worker's base env, then `parseHostConfig`.
  *   4. `createHost` bound to this tenant, binding the per-tenant UDS (chmod 0600).
- *   5. any failure → log the STEP + reason (never a secret VALUE) and exit 1.
+ *   5. register the process signal handlers: SIGTERM/SIGINT drain the host, then exit.
+ *   6. any failure → log the STEP + reason (never a secret VALUE) and exit 1.
  *
  * This file has side effects (secret read, Redis connect, git clone, UDS bind,
- * process.exit). It is NOT re-exported from the library surface — only the pure
- * `buildWorkerBootstrap` planner below is, so the wiring is unit-testable without
- * binding a real socket.
+ * process-wide signal handlers, process.exit). It is NOT re-exported from the
+ * library surface — only the pure `buildWorkerBootstrap` planner below is, so
+ * the wiring is unit-testable without binding a real socket.
  *
  * @satisfies FR-007 — one worker, one tenant; one tenant's config/secrets/state.
  * @satisfies FR-031 — the tenant's secrets are resolved only inside this worker.
@@ -49,7 +50,8 @@ import type { RedisAclCredential, RedisConnectivityBundle } from "./adapters/red
 import { closeHitlQueueBackend, createHitlQueueBackend } from "./hitl/queue-backend.js";
 import { ok, err } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
-import { createJsonConsoleLogger } from "./entrypoint-wiring.js";
+import { createJsonConsoleLogger, realProcessSignalPort } from "./entrypoint-wiring.js";
+import { bootOwningProcess } from "./lifecycle/signals.js";
 import type { LogPort } from "./ports.js";
 
 // ── Pure bootstrap planner (functional core — unit-testable, no I/O) ──────────
@@ -252,24 +254,31 @@ const bootWorkerHost = async (
   const queueBackend = await createHitlQueueBackend(config, logger);
 
   // Step 6: createHost bound to THIS tenant, serving on the per-tenant UDS.
-  const hostResult = await createHost({
-    config,
-    git,
-    loader,
-    redis: redis.port,
-    sharedInfra,
-    logger,
-    queueBackend,
-    tenant,
-    bind: { unix: socketPath },
-    onShutdown: async () => {
-      await closeHitlQueueBackend(queueBackend, logger);
-      await redis.disconnect();
-    },
-  });
+  // Step 7: once booted, this binary owns the process — SIGTERM/SIGINT (the
+  // supervisor's eviction, the pod's shutdown broadcast) drain the host, then
+  // exit (FR-060); an uncaught exception or unhandled rejection exits 1.
+  const owned = await bootOwningProcess(
+    () =>
+      createHost({
+        config,
+        git,
+        loader,
+        redis: redis.port,
+        sharedInfra,
+        logger,
+        queueBackend,
+        tenant,
+        bind: { unix: socketPath },
+        onShutdown: async () => {
+          await closeHitlQueueBackend(queueBackend, logger);
+          await redis.disconnect();
+        },
+      }),
+    { logger, process: realProcessSignalPort },
+  );
 
-  if (!hostResult.ok) {
-    logger.error(`Worker failed to start: ${formatHostError(hostResult.error)}`);
+  if (!owned.ok) {
+    logger.error(`Worker failed to start: ${formatHostError(owned.error)}`);
     await redis.disconnect();
     process.exit(1);
   }

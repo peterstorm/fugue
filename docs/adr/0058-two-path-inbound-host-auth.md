@@ -4,7 +4,24 @@
 
 ## Status
 
-Accepted
+Accepted; partially superseded by [ADR 0094 — per-capability authority mode, no user exchange](0094-per-capability-authority-mode-no-user-exchange.md) (2026-12-02).
+
+> **Successor pointer.** The decision below is the historical record. Its wording is unchanged; the only edit is that identifiers which no longer exist in the code (deleted files, functions and types) lost their code formatting, so they no longer read as live references. Read it with these changes.
+>
+> **Superseded:**
+>
+> - **Decision item 4 (origin-dispatched downstream authority).** No user token is exchanged anywhere, for any origin ([ADR 0094](0094-per-capability-authority-mode-no-user-exchange.md)). Every acquisition mints the agent client's own realm assertion. The capability's declared authority mode decides the downstream principal, and the run's origin does not. Under `app`, the principal is the agent's Entra identity, and a human initiator is recorded for attribution only: realm `sub`, Entra `oid` and `tid`. Under `delegated`, Entra authorizes the user through the agent identity by on-behalf-of. This uses a separately presented Entra user token ([ADR 0100](0100-inbound-delegated-token-contract-and-identity-binding.md)), continued through run-bound custody ([ADR 0095](0095-delegated-continuation-run-bound-custody.md)). The INV-1 lint rule keeps the token-exchange grant out of production source.
+> - **Decision item 3 (threading `sub` into the origin).** The run's `InvocationOrigin` is now derived only from its admitted `RunAuthority`, by `originOf` in `packages/host/src/domain/run-authority.ts`. Its `agentClientId` is the run's mapped agent client, not the `dagId` placeholder. The authority is bound to the run for its whole life ([ADR 0097](0097-run-bound-authority-replaces-the-process-global-subject-token-side-channel.md)).
+> - **The cache identity.** Credentials are keyed by the `CredentialCacheKey` ADT in `packages/host/src/domain/token-cache.ts`: by mode, Entra identity and capability, plus the user's `oid` for `delegated` only.
+> - **The 2026-06-12 amendment (subject-token threading), in full.** The host never retains, threads or forwards the inbound user bearer. The subject-token registry and its brand were deleted.
+> - **The consequence that a user-origin run reaches Microsoft Graph or Dynamics as the user** now holds only for a `delegated` capability.
+>
+> **Still in force:**
+>
+> - The inbound identity paths (admin token, opaque `fug_` team token, verified `fugue-platform` realm JWT) and their fail-safe resolution order, with the `!isTeamTokenShape` guard. They live in `packages/host/src/http/authenticate-identity.ts` and `packages/host/src/http/middleware/auth.ts`.
+> - The invariant that there is no third, weaker inbound path.
+> - The `user` variant of `AuthIdentity`. It now also carries the required Entra principal from the realm's `entra_oid` and `entra_tid` claims. A realm JWT without them is refused with 401.
+> - The delegated-token header `X-Fugue-Delegated-Authorization` is an additional presentation bound to the realm identity ([ADR 0100](0100-inbound-delegated-token-contract-and-identity-binding.md)). It is not an inbound identity path.
 
 ## Date
 
@@ -27,7 +44,7 @@ opposite: when a human initiates a run, the user's subject must survive all the
 way down to the per-hop downstream token exchange so that resource-level
 authorization (mailbox, site, record scoping) is evaluated *as the user*, not as
 an over-broad agent service account. The broker built in the same effort
-(`keycloak-broker.ts`, ADR-covered separately) already dispatches on
+(keycloak-broker.ts, ADR-covered separately) already dispatches on
 `InvocationOrigin.kind`: a `user` origin performs a Standard Token Exchange V2
 (`sub` stays the user, `azp` becomes the agent) while an `agent` origin mints
 direct `client_credentials`. But the broker can only act on a `user` origin if
@@ -111,7 +128,7 @@ Concretely, four seams change:
    ready to construct the group when the verifier lands.
 
 3. **`sub` threads into `Invocation.origin`** via the pure, exported
-   `invocationOriginForIdentity` (`packages/host/src/domain/run-context.ts` — the domain-owned
+   invocationOriginForIdentity (`packages/host/src/domain/run-context.ts` — the domain-owned
    contract; `node-context-factory.ts` keeps a backward-compat re-export),
    exhaustive over `AuthIdentity`:
    - `user`  → `{ kind: "user", sub, agentClientId: dagId }`. `agentClientId`
@@ -130,10 +147,10 @@ Concretely, four seams change:
    `createNodeContextForDag`, which builds the `Invocation` carried into
    `broker.mintFor`.
 
-4. **Origin-dispatched downstream authority** in `keycloak-broker.ts`:
-   - `user`  → Standard Token Exchange V2 per hop (`exchangeV2`), `sub` stays
+4. **Origin-dispatched downstream authority** in keycloak-broker.ts:
+   - `user`  → Standard Token Exchange V2 per hop (exchangeV2), `sub` stays
      the user, `azp` becomes the agent (FR-308 / SC-010);
-   - `agent` → direct `client_credentials` (`mintClientCredentials`), **no
+   - `agent` → direct `client_credentials` (mintClientCredentials), **no
      exchange** (FR-309 / SC-010).
 
    The cache-dedup identity follows the origin — the pair
@@ -225,7 +242,7 @@ but unverifiable JWT is rejected, not downgraded.
 **Status:** Accepted. Decides a gap the original decision left implicit.
 
 The decision above threads the user's `sub` into `InvocationOrigin`, and the
-`exchangeV2` port (`packages/host/src/adapters/keycloak-token-endpoint.ts`) carries only
+exchangeV2 port (packages/host/src/adapters/keycloak-token-endpoint.ts) carries only
 `userSub: string`. But a *real* Standard Token Exchange (RFC 8693 / Keycloak
 Token Exchange V2) requires presenting the user's actual verified JWT as the
 `subject_token` proof — and no value in the current chain carries it: the auth
@@ -247,7 +264,7 @@ gap.
   provider-agnostic strings, no bearer credential. Widening it would leak a
   host auth concern through the framework port (FR-204 tension) and is
   rejected.
-- `ExchangeV2Request` gains the subject-token field in the same change that
+- ExchangeV2Request gains the subject-token field in the same change that
   wires the live endpoint; the unwired default keeps failing closed until then.
 - An impersonation-style fallback (minting a token that *claims* `sub` without
   presenting the user's token as proof) is explicitly rejected: it would
@@ -255,4 +272,4 @@ gap.
   every test green.
 
 Until that wave lands, the gap is documented at the port
-(`ExchangeV2Request` JSDoc) and is unreachable by construction.
+(ExchangeV2Request JSDoc) and is unreachable by construction.

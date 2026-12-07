@@ -2,6 +2,7 @@
 // Transition loop, event sourcing, checkpoint persistence, idempotency, trace emission
 
 import type { Machine, Executor, JobLike, KernelRunOpts, TraceEvent } from "./types.js";
+import { nextTransitionOrdinal, transitionDedupPreimage } from "./transition-ordinal.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 
 const defaultClassifyError = (error: unknown): { retriable: boolean; message: string } => ({
@@ -54,39 +55,18 @@ const reportWithoutThrowing = (report: () => void): void => {
 };
 
 /**
- * The event's `type` discriminant, or a fixed placeholder for an event that has
- * none. ONE encoding: both the fallback checkpoint key and the retry dedup slot
- * are derived from it, and a divergence between them would silently change
- * which events collapse onto the same slot.
- */
-const eventTypeOf = (event: unknown): string =>
-  typeof (event as { type?: unknown })?.type === "string"
-    ? (event as { type: string }).type
-    : "<event>";
-
-/**
- * Fallback dedup key when no `computeDedupKey` is injected via opts.
- * Uses string concatenation (no crypto) so the kernel stays runtime-agnostic.
- * Callers wanting collision-resistant keys (e.g., the DAG runtime) inject a
- * SHA-256 variant via `KernelRunOpts.computeDedupKey`.
- */
-const fallbackDedupKey = (
-  prevStateKey: string,
-  attemptNumber: number,
-  event: unknown,
-): string => `${prevStateKey}|${attemptNumber}|${eventTypeOf(event)}`;
-
-/**
  * Drive a machine to terminal state, checkpointing after every successful
  * transition (FR-005), wrapping executor errors via classifyError (FR-006),
  * throwing on terminal-failed so the queue layer can retry (FR-007).
  *
- * FR-011: retry counters are per-invocation (fresh Map) — a fresh queue
- * attempt never inherits stale counts from a prior attempt.
+ * The run resumes from `job.data`, `transitions` included: each committed
+ * transition's event is keyed by that durable ordinal, so neither a crash
+ * re-derivation nor a later run call over the same job (a resumed slice) can
+ * reuse a key another transition committed.
  *
  * NOTE: retry-cap enforcement is the machine's responsibility. The runner
- * tracks counts for trace emission only (`"retry"` outcome). When the machine
- * decides a state is terminal-failed, the runner throws regardless of counters.
+ * classifies retries for trace emission only (`"retry"` outcome). When the
+ * machine decides a state is terminal-failed, the runner throws.
  */
 export const runStateMachine = async <S, E, C>(
   // All four kernel surfaces (`JobLike`, `Machine`, `Executor`, `RunOptions`)
@@ -100,7 +80,10 @@ export const runStateMachine = async <S, E, C>(
 ): Promise<{ state: S; context: C }> => {
   const classify = opts.classifyError ?? defaultClassifyError;
   const nowFn = opts.now ?? Date.now;
-  const dedupKeyFn = opts.computeDedupKey ?? fallbackDedupKey;
+  // The fallback keyer is the preimage itself: unique, crypto-free, but
+  // unbounded and `|`-bearing, so durable adapters with a key grammar (the
+  // file journal) need a digesting `computeDedupKey`.
+  const dedupKeyFn = opts.computeDedupKey ?? transitionDedupPreimage;
   const log = opts.logger ?? { warn: () => {}, error: () => {} };
   const readTraceNow = (): number | undefined => {
     try {
@@ -112,10 +95,6 @@ export const runStateMachine = async <S, E, C>(
       return undefined;
     }
   };
-
-  // FR-011: retry counters are per-invocation (fresh map = counters start
-  // at 0 for every queue-level attempt).
-  const retryCounters = new Map<string, number>();
 
   // A throwing onTrace must never escape: traces are diagnostic and are emitted
   // AFTER the transition is durable, so surfacing the throw would report a
@@ -132,7 +111,7 @@ export const runStateMachine = async <S, E, C>(
     }
   };
 
-  let { state, context } = job.data;
+  let { state, context, transitions } = job.data;
 
   while (!machine.isTerminal(state)) {
     // FR-012: beforeExecute hook — abort if returns false
@@ -204,16 +183,6 @@ export const runStateMachine = async <S, E, C>(
         ? machine.isRetryTransition(prevState, state)
         : stateKey === prevStateKey);
 
-    // Keyed by (prevState, event-type) rather than stateKey alone, so
-    // successive retry cycles where prevState repeats (running → retrying →
-    // running → retrying in the DAG machine) produce distinct dedup keys.
-    // Keying by stateKey alone collapses cross-cycle retries onto a single
-    // dedup slot and suppresses the second node-failed event in the audit log.
-    const dedupSlot = `${prevStateKey}::${eventTypeOf(event)}`;
-    if (isRetry) {
-      retryCounters.set(dedupSlot, (retryCounters.get(dedupSlot) ?? 0) + 1);
-    }
-
     // FR-005: checkpoint after every successful transition.
     // Order: appendEvent FIRST so the audit/event log is never missing a transition
     // whose post-state is already persisted. If appendEvent fails, the state is not
@@ -224,15 +193,20 @@ export const runStateMachine = async <S, E, C>(
     // because they satisfy `!isFailed` — the runner then breaks out of the
     // loop normally on the `isTerminal` check below.
     //
-    // appendEvent carries a deterministic `dedupKey` so a worker crash between
-    // `appendEvent` and `updateData` does not duplicate the event on retry —
-    // the same transition re-derives the same key, and the adapter dedups.
-    // Replay consumers see at-most-once delivery.
+    // appendEvent carries a deterministic `dedupKey` derived from the PRIOR
+    // checkpoint's transition ordinal. A worker crash between `appendEvent`
+    // and `updateData` leaves that checkpoint (and its ordinal) in place, so
+    // the retry re-derives the same transition with the same key and the
+    // adapter dedups: replay consumers see at-most-once delivery. Every
+    // committed transition advances the persisted ordinal, so a transition
+    // that repeats an earlier (state, event) pair — a retry cycle, a reroute,
+    // a resumed slice re-suspending or re-parking — still gets a fresh key.
     if (!isFailed) {
-      const attemptNumber = retryCounters.get(dedupSlot) ?? 0;
-      const dedupKey = dedupKeyFn(prevStateKey, attemptNumber, event);
+      const dedupKey = dedupKeyFn(transitions, prevStateKey, event);
+      const committed = nextTransitionOrdinal(transitions);
       await job.appendEvent(event, dedupKey);
-      await job.updateData({ state, context });
+      await job.updateData({ state, context, transitions: committed });
+      transitions = committed;
       // ADR-0060: post-commit hook — fires ONLY after the post-state is durably
       // persisted, so a caller's effectively-once side effect (e.g. consuming a
       // human decision) is ordered strictly after durability. A crash between

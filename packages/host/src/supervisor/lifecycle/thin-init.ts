@@ -37,9 +37,12 @@
  *   SINGLE-tenant entrypoint — a deployment choice, selectable by overriding the
  *   CMD — not a spec requirement.)
  *   The spawn/restart loop AND orphan reaping are validated against a REAL PID
- *   namespace (zero zombies; `proc.exited` never hangs despite the reaper racing
- *   Bun for the same children) in
- *   `__tests__/supervisor/lifecycle/bun-init-process-adapter.test.ts`.
+ *   namespace (zero zombies; the loop never hangs) in
+ *   `__tests__/supervisor/lifecycle/bun-init-process-adapter.test.ts`. The reaper
+ *   DOES race Bun for the supervisor (`waitpid(-1)` collects it first whenever it
+ *   runs between the exit and Bun's own wait, and Bun then rejects `proc.exited`
+ *   with ECHILD); the adapter reconciles that race (supervisor-exit.ts), so
+ *   `spawnSupervisor().exited` resolves the real exit code and never rejects.
  *
  * @satisfies AD-2  — thin init is PID 1; supervisor restart does NOT kill workers.
  * @satisfies multi-tenant spec FR-019 — live workers continue serving across a supervisor restart.
@@ -115,7 +118,11 @@ export const decideSupervisorRestart = (
  * production wiring binds these to `Bun.spawn` / signal handlers.
  */
 export interface InitProcessPort {
-  /** Spawn the supervisor process; resolves the exit code (null on signal) when it exits. */
+  /**
+   * Spawn the supervisor process; resolves its exit code when it exits. MUST NOT
+   * reject: a rejection escapes the supervise loop and ends PID 1, SIGKILLing every
+   * live worker. A non-start or an unattributable exit resolves an abnormal code.
+   */
   readonly spawnSupervisor: () => { readonly exited: Promise<number | null> };
   /**
    * Reap any re-parented zombie children (orphaned workers that have since

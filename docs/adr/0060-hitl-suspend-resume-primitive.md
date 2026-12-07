@@ -74,6 +74,19 @@ executor emits when the hook returns `pending`.
 `suspended` is **not** terminal and **not** failed, so the kernel checkpoints it
 (durability) and never reports it as an error.
 
+**Re-suspend dedup (2026-12-03 amendment).** A resume that still finds no
+decision takes `suspended → suspended` with the same payload, so the prior
+state key is identical on every re-suspend. The kernel used to derive each
+event's dedup key from that prior state key plus an attempt counter that every
+run call restarted, so a resumed run re-derived the previous slice's key and the
+in-memory and BullMQ jobs dropped the second consecutive re-suspend's
+`human-suspend` event. The dedup key now includes the kernel's **transition
+ordinal**, the count of committed transitions that every checkpoint persists
+beside `state` and `context` (ADR 0014), so each re-suspend is a new transition
+with a new key. The phase carries no counter of its own: `suspended` keeps
+exactly the `awaiting-human` payload, and its state key is
+`suspended:<nodeId>:<wave>`. `parked` re-parks the same way (ADR 0096).
+
 ### 3. The kernel can *halt* (not just terminate)
 
 `Machine` gains an optional `isHalted(state)` predicate. After each transition,
@@ -97,13 +110,27 @@ work with one predicate and no extra bookkeeping.
   it unwraps `completed → ok(output)`. A `suspended` outcome under plain `runDag`
   is a misuse (the caller supplied a `pending`-returning hook to a synchronous
   run) and surfaces as an invariant `err` — the synchronous contract never
-  silently swallows a paused run.
+  silently swallows a paused run. Since the 2026-12-03 amendment the kernel
+  fails that run closed (`runDagStatefulUnpaused`): the run's telemetry is
+  closed as a failed run's, a balanced run-start and run-end with error status.
 - A new worker entry, `runResumableDagJob`, returns
   `WorkerJobOutcome<O> = { kind: "completed"; output } | { kind: "suspended"; nodeId; prompt }`.
   It **throws on a genuine `err`** (so the queue retries real failures, like
   `runDagAsWorkerJob`) but **returns `suspended` without throwing** — so the
   queue acks the job and the run stays parked in its durable `JobLike` until an
   approval re-enqueues it.
+- **No durable job, no pause (2026-12-03 amendment).** `runResumableDagJob`
+  returns `suspended` only over a durable `opts.jobLike`. Without one the
+  kernel's in-memory fallback would hold the only copy of the paused state, so
+  acking it would lose the pause on process exit. Such a run fails closed
+  exactly as the synchronous `runDag` does: it rethrows a non-retriable
+  `node-crash` whose message ends "cannot pause; use runResumableDagJob with a
+  durable jobLike for HITL runs.", carried as the thrown error's `cause`, and
+  the run's telemetry is closed as a failed run's. The kernel entry
+  `runDagStatefulOutcome` still surfaces `suspended` under its in-memory job:
+  only the worker entry fails closed. A park behaves the same way (ADR 0096);
+  both pauses go through one kernel resolution policy (`PauseResolution`:
+  `pauseOnPause` or `failOnPause`).
 
 ### Resume mechanics (host, informative)
 
@@ -255,7 +282,7 @@ execution read and therefore fail closed on a torn active record.
     conversation fails closed and never falls back to the default channel; DAG
     reassignment/removal cannot transfer historical-run access.
 - The host's run-store-backed `JobLike.appendEvent` is a **no-op**: the durable
-  run record carries the latest `{state, context}` checkpoint (sufficient for
+  run record carries the latest `{state, context, transitions}` checkpoint (sufficient for
   suspend/resume correctness) but **not** the kernel's per-transition event
   journal. So HITL runs have no at-most-once event audit trail the way a
   Redis-Streams-backed durable job would. Acceptable for v1 (the status record +
@@ -299,24 +326,40 @@ consumption. Clear failures no longer add another path into that residual.
 One narrow, recoverable race is accepted rather than fixed; recorded here so it
 is a conscious decision, not an oversight.
 
-- **Transient `running`-window 409 at the approve pre-checks.** `recordDecision`
-  is the authority and gates on the decision-store *pending marker* (present for
-  the whole window a reviewer can respond), so the engine never drops an approval
-  that lands after `notify` but before `processRun` folds `suspended` back into
-  the store. The HTTP (`runs.ts`) and bot (`messages-handler.ts`) handlers,
-  however, pre-check the *lagging* run status to derive the gate node id and
-  render distinct UX before delegating — so a decision that arrives in that
-  sub-second window is rejected at the boundary (HTTP 409 / "already running")
-  even though the engine would accept it. **Recoverable:** no decision is
+> **Successor ([ADR-0102](0102-approval-is-recorded-with-its-decision-in-one-write-and-lends-no-authority.md)).**
+> The v1 decision path these bullets name, recordDecision, no longer exists.
+> `HitlRunService.recordApproval` (`packages/host/src/hitl/service.ts`) replaced
+> it for both channels, and a decision is now written by one first-writer-wins
+> conditional create: `resolvePending`
+> (`packages/host/src/hitl/adapters/decision-store.ts`) publishes it with one
+> `setNxIfPresent`, a `SET NX` guarded on the gate's pending marker. The
+> duplicate-approval bullet below is therefore historical; each bullet says what
+> still holds.
+
+- **Transient `running`-window 409 at the approve pre-checks.** In v1,
+  recordDecision was the authority and gated on the decision-store *pending
+  marker* (present for the whole window a reviewer can respond), so the engine
+  never dropped an approval that landed after `notify` but before `processRun`
+  folded `suspended` back into the store. The HTTP (`runs.ts`) and bot
+  (`messages-handler.ts`) handlers, however, pre-checked the *lagging* run status
+  to derive the gate node id and render distinct UX before delegating — so a
+  decision that arrived in that sub-second window was rejected at the boundary (HTTP 409 / "already running")
+  even though the engine would have accepted it. **Recoverable:** no decision is
   recorded, so a retry once the status settles succeeds; the run is not stranded.
   The clean fix is a redesign (the HTTP body carries no node id, so accepting in
   the window needs either a body `nodeId` — a breaking API change — or a
   "list pending markers for run" store/port operation), disproportionate to a
   sub-second recoverable window. Deferred to a dedicated design cycle.
+  **Still holds over HTTP:** `resolvePending` still gates on the pending marker,
+  but `recordApproval` derives an HTTP decision's gate node from the lagging run
+  status (`gateNodeOf`), so an HTTP decision in the window is `not-pending` and
+  answered 409 `run-not-suspended`. A Teams card names its gate node, so a click
+  in the window is written; only a click that finds no pending marker is asked to
+  retry ("still being prepared").
 
-- **Duplicate approval → redundant resume slice.** `recordDecision` is a
-  read-check-write (isPending → putDecision → `enqueue`) that is not a single
-  atomic compare-and-set. Two valid approvals racing the *same* open gate (e.g. an
+- **Duplicate approval → redundant resume slice (historical).** v1's
+  recordDecision was a read-check-write (isPending → putDecision → `enqueue`)
+  that is not a single atomic compare-and-set. Two valid approvals racing the *same* open gate (e.g. an
   HTTP call and a Teams click landing together) can both pass isPending and both
   `enqueue`. This does **not** double-execute the gated node nor emit a duplicate
   card for the resolved gate: the worker's single-flight Redis lock
@@ -328,6 +371,12 @@ is a conscious decision, not an oversight.
   resolve to whichever wrote last — acceptable for v1; a true CAS (`SET` with a
   pending-marker guard, or making the enqueue idempotent per `(runId, nodeId)`)
   would tighten it if approve/reject contention ever becomes a concern.
+  **Closed by ADR-0102:** `resolvePending` is that guarded `SET NX`. The first
+  write wins; a racing second approval reads `already-resolved` and is
+  classified `duplicate` (the same click) or `not-pending`, so approve-then-reject
+  can no longer overwrite, and only an accepted or duplicate attempt requests a
+  wakeup. A duplicate's wakeup can still cost one redundant slice, absorbed by
+  the same lock and `processRun` guards.
 
 - **Creation publication uncertainty is acknowledged only with a recovery source.**
   Metadata is the normal executable publication point. The checkpoint key first

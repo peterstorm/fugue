@@ -61,8 +61,12 @@ export type { HostDeps, HostInstance } from "./host.js";
 export { executeStartup, validateRedis, buildSyncConfig } from "./lifecycle/startup.js";
 export type { StartupDeps, BootResult } from "./lifecycle/startup.js";
 export type { RedisConnectivityPort } from "./ports.js";
+// `createHost` never touches the process: an embedder that owns its process wires
+// SIGTERM/SIGINT to `HostInstance.shutdown` exactly as `main.ts` does, with
+// `registerSignalHandlers({ onShutdown: host.shutdown, logger, process: realProcessSignalPort })`.
 export { registerSignalHandlers } from "./lifecycle/signals.js";
-export type { SignalHandlerDeps, SignalHandlerHandle } from "./lifecycle/signals.js";
+export { realProcessSignalPort } from "./entrypoint-wiring.js";
+export type { SignalHandlerDeps, SignalHandlerHandle, ProcessSignalPort } from "./lifecycle/signals.js";
 
 // ── Sync ───────────────────────────────────────────────────────────────────
 
@@ -95,3 +99,8 @@ export { encodeNodeCheckpoint } from "./adapters/node-checkpoint-encoding.js";
 // used wherever an Oracle connect string is logged.
 export { buildCdratorCapability } from "./adapters/cdrator-capability.js";
 export { buildOracleCapability, connectStringHost } from "./adapters/oracle-capability.js";
+
+// `fugue-onboard-agent` (ADR-0109) as a function: an embedder that boots its
+// host with its own capability catalog onboards its agents for that catalog.
+export { runFugueOnboardAgent } from "./onboard-agent-wiring.js";
+export type { FugueOnboardAgentOptions } from "./onboard-agent-wiring.js";

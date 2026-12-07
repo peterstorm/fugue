@@ -2,9 +2,9 @@
  * Token Cell — a single-flight, freshness-cached cell of minted tokens, the
  * stateful shell over the pure `domain/token-cache.ts`.
  *
- * One cell holds one egress's tokens (the Keycloak broker keeps two: the SA
- * token and the Entra app-only token). `obtain(key, acquire)` is the whole
- * interface:
+ * One cell holds one acquisition path's tokens (the capability authority keeps
+ * one per authority mode: an app cell for the host's lifetime, a delegated
+ * cell per run). `obtain(key, acquire)` is the whole interface:
  *   - a FRESH cached token for `key` is reused (`cache-reuse`), no `acquire`;
  *   - else, when an acquisition for `key` is already in flight, the caller
  *     joins it and reports the shared token as `cache-reuse` (it did not
@@ -44,14 +44,16 @@ import {
   emptyCache,
   lookup,
   store,
+  type EncodedCacheKey,
   type TokenCache,
 } from "../domain/token-cache.js";
+import type { EpochMs } from "../domain/run-authority-contract.js";
 
 /** What an acquisition returns: the token, its issuer-reported lifetime and the caller's witness. */
 export type FreshToken<W> = {
   readonly token: string;
   readonly expiresInSec: number;
-  /** Caller-defined evidence of how the token was minted (the broker's `via` strategy). */
+  /** Caller-defined evidence of how the token was minted (e.g. the authority mode the capability authority mints under). */
   readonly witness: W;
 };
 
@@ -64,26 +66,26 @@ export type TokenAcquisition<W> =
   | { readonly acquisition: "cache-reuse"; readonly token: string };
 
 export interface TokenCell<W, E> {
-  /** Reuse, join or lead an acquisition for `key`; never rejects (see module doc). */
+  /** Reuse, join or lead an acquisition for `key`, a credential cache key `cacheKeyOf` encoded; never rejects (see module doc). */
   readonly obtain: (
-    key: string,
+    key: EncodedCacheKey,
     acquire: () => Promise<Result<FreshToken<W>, E>>,
   ) => Promise<Result<TokenAcquisition<W>, E>>;
 }
 
 export interface TokenCellDeps<E> {
-  /** Injected clock (epoch millis). Read once per lookup and once per store. */
-  readonly now: () => number;
+  /** Injected clock (an EpochMs instant). Read once per lookup and once per store. */
+  readonly now: () => EpochMs;
   /** Map a value thrown by `acquire` (or by the clock at lookup or store time) onto the error channel. */
   readonly onThrow: (thrown: unknown) => E;
 }
 
 export const createTokenCell = <W, E>(deps: TokenCellDeps<E>): TokenCell<W, E> => {
   let cache: TokenCache = emptyCache;
-  const inFlight = new Map<string, Promise<Result<TokenAcquisition<W>, E>>>();
+  const inFlight = new Map<EncodedCacheKey, Promise<Result<TokenAcquisition<W>, E>>>();
 
   const lead = async (
-    key: string,
+    key: EncodedCacheKey,
     acquire: () => Promise<Result<FreshToken<W>, E>>,
   ): Promise<Result<TokenAcquisition<W>, E>> => {
     try {

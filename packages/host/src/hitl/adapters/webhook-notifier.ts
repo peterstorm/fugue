@@ -21,8 +21,8 @@ import { ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
 import type { HumanReviewNotifierPort } from "../ports.js";
-import type { ReviewNotification } from "../types.js";
-import { reviewCardBody } from "./bot/card.js";
+import type { RunNotification } from "../types.js";
+import { ADAPTIVE_CARD_CONTENT_TYPE, adaptiveCard, notificationContentOf } from "./notification-content.js";
 
 /** A minimal JSON POST transport — injected so the notifier is fakeable. */
 export interface WebhookHttp {
@@ -46,37 +46,38 @@ export const approvalUrl = (approvalBaseUrl: string, runId: string): string =>
   `${approvalBaseUrl.replace(/\/$/, "")}/runs/${encodeURIComponent(runId)}`;
 
 /**
- * Build the Teams `attachments`-envelope Adaptive Card for a parked review.
- * PURE and exported so a test asserts the prompt, the run/node identity, and the
- * single `Action.OpenUrl` deep-link without any network.
+ * The title of the card's one link out: a review links to the run to review
+ * it; a re-authorization notice links to the same run status, where the
+ * initiator reads the open window (the presentation itself is their POST).
+ */
+const linkTitleOf = (notification: RunNotification): string =>
+  notification.kind === "reauthorization-required" ? "View run" : "Review";
+
+/**
+ * Build the Teams `attachments`-envelope Adaptive Card for a parked review, or
+ * for a run's re-authorization notice (AD-13): the shared notification content
+ * (which states the principal a gated step acts as, FR-028, or what to
+ * present, where and until when) with the single `Action.OpenUrl` deep-link.
+ * PURE and exported so a test asserts the card without any network.
  */
 export const buildAdaptiveCardPayload = (
-  notification: ReviewNotification,
+  notification: RunNotification,
   approvalBaseUrl: string,
 ): unknown => {
-  const link = approvalUrl(approvalBaseUrl, notification.runId);
+  const link = { type: "Action.OpenUrl", title: linkTitleOf(notification), url: approvalUrl(approvalBaseUrl, notification.runId) };
   return {
     type: "message",
-    attachments: [
-      {
-        contentType: "application/vnd.microsoft.card.adaptive",
-        content: {
-          $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
-          type: "AdaptiveCard",
-          version: "1.4",
-          body: reviewCardBody(notification),
-          actions: [{ type: "Action.OpenUrl", title: "Review", url: link }],
-        },
-      },
-    ],
+    attachments: [{ contentType: ADAPTIVE_CARD_CONTENT_TYPE, content: adaptiveCard(notificationContentOf(notification).body, [link]) }],
   };
 };
 
 /**
  * Construct the webhook notifier. `notify` POSTs the card; a non-2xx status is
- * surfaced as a `notification-failed` (HTTP 502) on the Result channel — the
- * review hook treats a notify failure as non-fatal (the run stays parked) and
- * logs it — and a transport rejection is mapped the same way rather than thrown.
+ * surfaced as a `notification-failed` (HTTP 502) on the Result channel, and a
+ * transport rejection is mapped the same way rather than thrown. The review hook
+ * logs the failure and retries; a review whose card is never delivered does not
+ * park, and the run fails when the node's retries run out (ADR-0060,
+ * durable-delivery amendment).
  */
 export const createWebhookNotifier = (
   config: WebhookNotifierConfig,
@@ -85,15 +86,15 @@ export const createWebhookNotifier = (
   async notify(notification): Promise<Result<void, HostError>> {
     // The whole card build runs INSIDE the try so any residual throw (a
     // hostile output that defeats both JSON.stringify and the total fallback)
-    // maps to `notification-failed` instead of escaping as a raw rejection
-    // (the review hook would escalate a PARKED run to a retriable node-failed).
+    // maps to `notification-failed`, naming the failed operation in the hook's
+    // log, instead of escaping as a raw rejection.
     let body: string;
     try {
       body = JSON.stringify(buildAdaptiveCardPayload(notification, config.approvalBaseUrl));
     } catch (e) {
       return err({
         kind: "notification-failed",
-        operation: `Teams webhook card build: ${safeErrorMessage(e)}`, 
+        operation: `Teams webhook card build: ${safeErrorMessage(e)}`,
       });
     }
     let res: { status: number };
@@ -102,7 +103,7 @@ export const createWebhookNotifier = (
     } catch (e) {
       return err({
         kind: "notification-failed",
-        operation: `Teams webhook POST: ${safeErrorMessage(e)}`, 
+        operation: `Teams webhook POST: ${safeErrorMessage(e)}`,
       });
     }
     if (res.status < 200 || res.status >= 300) {

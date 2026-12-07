@@ -4,7 +4,24 @@
 
 ## Status
 
-Accepted
+Accepted; partially superseded by [ADR 0094 — per-capability authority mode, no user exchange](0094-per-capability-authority-mode-no-user-exchange.md) (2026-12-02). Where the credentials live follows [ADR 0093 — per-agent Entra identity](0093-per-agent-entra-identity.md).
+
+> **Successor pointer.** The decision below is the historical record. Its wording is unchanged, with two edits only: identifiers which no longer exist in the code (deleted files and functions) lost their code formatting, so they no longer read as live references, and marked historical notes follow the stale runtime-path sentence and the stale runbook reference. Read it with these changes.
+>
+> **Superseded:**
+>
+> - **What a federated credential may match.** [ADR 0094](0094-per-capability-authority-mode-no-user-exchange.md) removes the user token exchange. The only assertion the host ever presents to Entra is the agent client's own realm `client_credentials` assertion. A token whose subject is a human is never presented as a federated assertion, under any authority mode. The authority mode is declared per capability in `packages/host/src/domain/capability-catalog.ts`: `app` acts as the agent identity, and `delegated` uses on-behalf-of through the agent identity.
+> - **Where the credentials live.** The credentials no longer sit on the shared `fugue-agents` app, which is removed ([ADR 0093](0093-per-agent-entra-identity.md)). Under `agent-id`, one federated credential per agent client sits on the deployment's blueprint, so the 20-credential cap bounds the blueprint. Under `app-registration`, each agent's own app carries exactly one.
+> - **Where attribution comes from.** Each agent now has its own Entra identity, so sign-in logs attribute a mint by that identity's `appId`. Attribution no longer depends on which credential matched on a shared app.
+> - **The runtime path.** The entra-wif.ts adapter and buildWifFormBody were deleted. The assertion is minted by `packages/host/src/adapters/realm-assertion-mint-http.ts` with `scope="entra-exchange <capability>"`, and its audience and grants are inspected before any Entra egress ([ADR 0098](0098-every-realm-mint-requests-entra-exchange-capability-and-the-assertion-is-inspected-before-entra-egress.md)). It is then presented by `packages/host/src/adapters/entra-agent-id-authority.ts` or `packages/host/src/adapters/entra-app-registration-authority.ts`.
+>
+> **Still in force:**
+>
+> - One federated credential per agent-type realm client, never per running instance.
+> - `issuer`, `subject` and `audience` must match exactly and case-sensitively. The subject is `service-account-<client_id>` when the realm's predictable subject is on; otherwise it is read and then pinned.
+> - The audience is `api://AzureADTokenExchange`, added by the `entra-exchange` client scope.
+>
+> The current procedure is `docs/runbooks/entra-fugue-agents-provisioning.md`.
 
 ## Context
 
@@ -63,15 +80,20 @@ Concretely:
     minted by the `entra-exchange` scope (FR-403) and not an array.
 - The FIC count tracks **agent types**, not dynamic instances — bounded and small, well
   under 20.
-- The runtime path is unchanged by this choice: `buildWifFormBody` in
-  `packages/host/src/adapters/entra-wif.ts` emits `client_id = fugue-agents` and presents the
+- The runtime path is unchanged by this choice: buildWifFormBody in
+  packages/host/src/adapters/entra-wif.ts emits `client_id = fugue-agents` and presents the
   agent's Keycloak SA token as `client_assertion`; Entra selects the matching FIC by the
   assertion's `iss`/`sub`/`aud`. Which FIC matched is the agent-type discriminator.
+  *(Historical: this runtime path no longer exists. See the successor pointer under
+  Status and [ADR 0093](0093-per-agent-entra-identity.md) /
+  [ADR 0094](0094-per-capability-authority-mode-no-user-exchange.md) for the current one.)*
 
-Spike outcomes that gate this decision (recorded in the wave-4 runbook
-`docs/team-security-and-capabilities.md (Appendix A)`, currently
+Spike outcomes that gate this decision (recorded in the wave-4 runbook, then
+Appendix A of [`docs/team-security-and-capabilities.md`](../team-security-and-capabilities.md), currently
 `PENDING-LIVE-VERIFICATION` against a live tenant + realm; the runbook's spike table
-carries the expected PASS criteria each step asserts):
+carries the expected PASS criteria each step asserts)
+*(Historical: Appendix A no longer exists. The provisioning procedure and its live-verification
+status moved to [`docs/runbooks/entra-fugue-agents-provisioning.md`](../runbooks/entra-fugue-agents-provisioning.md).)*:
 
 - **Spike #1** (`docs/spikes/2026-06-10-spike-1-fic-signin-attribution.md`) — expected PASS:
   the service-principal sign-in log surfaces the matched FIC via `federatedCredentialId`
@@ -101,7 +123,7 @@ default and is committed here; the runbook Step 3 is gated on the live spike run
   if agent *types* proliferate past ~20, which is an organizational, not a runtime, bound.
 - Zero runtime-code cost: the host's WIF exchange already presents the agent's SA token as the
   assertion; FIC granularity is entirely a provisioning-side (FIC-list) concern. No change to
-  `entra-wif.ts`.
+  entra-wif.ts.
 - FIC subjects are config-as-code (`service-account-<client_id>`), so the FIC list is declarative
   and reviewable, written ahead of client creation (spike #2 PASS) with no read-then-pin step.
 

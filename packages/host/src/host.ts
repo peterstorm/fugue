@@ -9,8 +9,14 @@
  * - Creates the live state cells (HostState, ConcurrencyState, CircuitBreaker map)
  * - Wires sync loop → registry swap + circuit breaker force-reset
  * - Wires HTTP router → read current state
- * - Handles SIGTERM → stop sync loop + Redis probe → draining state → await
- *   in-flight drain → close server → stopped → exit (see `performShutdown`)
+ * - Shuts down on `HostInstance.shutdown`: stop sync loop + Redis probe →
+ *   draining state → await in-flight drain → close server → stopped (see
+ *   `performShutdown`)
+ *
+ * It never touches the process: no process-wide listener, no exit. The binary
+ * entrypoint (`main.ts`, `worker-main.ts`) boots it through `bootOwningProcess`
+ * over `realProcessSignalPort`, which wires SIGTERM/SIGINT to `shutdown` and
+ * exits, so a test or an embedder that boots a host keeps its own process.
  *
  * @satisfies FR-060 — Host MUST exit cleanly on SIGTERM after draining in-flight requests
  * @satisfies NFR-020 — Host MUST log startup/shutdown lifecycle events
@@ -18,13 +24,11 @@
 
 import { match } from "ts-pattern";
 import { ok, err, runId as makeRunId, safeErrorMessage } from "@fuguejs/framework";
-import type { Result, DagId, NodeContext, DagDef, FrameworkError, RunId, CapabilityHandle, FanConcurrencyCap, RunOptions, GitSha } from "@fuguejs/framework";
-import { runDag } from "@fuguejs/framework";
+import type { Result, DagId, CapabilityHandle, GitSha } from "@fuguejs/framework";
 import type { HostConfig } from "./domain/config.js";
 import type { HostState } from "./domain/host-state.js";
 import { booting, bootComplete, beginDrain, drainComplete, redisDied, redisRecovered } from "./domain/host-state.js";
-import type { RegisteredDag, Registry } from "./domain/registry.js";
-import type { AuthIdentity, SubjectToken } from "./domain/auth.js";
+import type { Registry } from "./domain/registry.js";
 import { initConcurrency, reconcileDagLimits } from "./domain/concurrency.js";
 import type { CircuitState } from "./domain/circuit-breaker.js";
 import { initCircuit } from "./domain/circuit-breaker.js";
@@ -34,9 +38,15 @@ import type { SharedInfra } from "./ports.js";
 import type { LogPort } from "./ports.js";
 
 import type { RedisConnectivityPort } from "./ports.js";
-import { requireHitlRedisPort } from "./adapters/redis-connectivity.js";
-import { createNodeContextForDag } from "./adapters/node-context-factory.js";
-import type { NodeContextForDag } from "./domain/run-context.js";
+import {
+  composeHitlRunService,
+  createDagExecutor,
+  createRunContextFactory,
+  type HitlWiringArgs,
+} from "./adapters/run-composition.js";
+import { composeRunAuthorityWiring, type RunAuthorityWiring } from "./adapters/run-authority-wiring.js";
+import { fetchIdentityTransports } from "./adapters/fetch-identity-transports.js";
+import { epochMsOf } from "./domain/duration.js";
 import { createRedisTokenStore } from "./adapters/token-store.js";
 import { tenantId } from "./domain/tenant.js";
 import type { TenantId } from "./domain/tenant.js";
@@ -46,55 +56,33 @@ import { verifyTenantHeader, TENANT_HEADER_NAME } from "./domain/tenant-header.j
 import { createRealmJwtVerifier } from "./adapters/realm-jwt-verifier.js";
 import type { RealmJwtDeps } from "./http/middleware/auth.js";
 import type { AuthenticatedUser, Team } from "./domain/auth.js";
-import type {
-  CapabilityBroker,
-  InvocationOrigin,
-  ScopedLlmMeter,
-} from "@fuguejs/framework";
-import { createKeycloakBroker } from "./adapters/keycloak-broker.js";
-import type { AssignedScopes } from "./adapters/keycloak-broker.js";
-import { createSubjectTokenRegistry } from "./adapters/subject-token-registry.js";
-import type { SubjectTokenRegistry } from "./adapters/subject-token-registry.js";
-import { createUnwiredTokenEndpoint } from "./adapters/unwired-token-endpoint.js";
-import { createUnwiredEntraWifExchange, createUnwiredGraphHttp } from "./adapters/unwired-entra-wif.js";
-import { createKeycloakTokenEndpoint } from "./adapters/keycloak-token-endpoint-http.js";
-import { createEntraWifExchange } from "./adapters/entra-wif.js";
-import type { EntraWifExchange } from "./adapters/entra-wif.js";
-import { planAuthorityLegs, unwiredLegsWarning } from "./domain/authority-legs.js";
-import type { EntraLeg, KeycloakLeg } from "./domain/authority-legs.js";
-import type { KeycloakTokenEndpoint } from "./adapters/keycloak-token-endpoint.js";
-import type { GraphHttp } from "./adapters/graph-capability.js";
-import { createFetchHttpPost } from "./adapters/fetch-http-post.js";
-import { createFetchGraphHttp } from "./adapters/fetch-graph-http.js";
-import { createAgentClientCredentials } from "./adapters/agent-client-credentials.js";
+import {
+  CAPABILITY_CATALOG,
+  loadCapabilityCatalog,
+  type AuthorityOverridesSource,
+  type CapabilityCatalogInvalid,
+} from "./domain/capability-catalog.js";
+import type { CapabilityCatalog, IdentityTransports } from "./domain/run-authority-contract.js";
+import { unbrokeredIdentityWarning, unwiredLegsWarning } from "./domain/authority-legs.js";
 import { createRouter } from "./http/router.js";
 import type { RouterDeps } from "./http/router.js";
-import { getRegistry } from "./domain/host-state.js";
-import { lookupDag } from "./domain/registry.js";
 import type { QueueBackend, WorkerHandle } from "@fuguejs/framework";
-import { createHitlRunService } from "./hitl/service.js";
 import { logWithoutThrowing } from "./hitl/diagnostic-logging.js";
 import type { HitlRunService } from "./hitl/service.js";
-import { createRedisRunStore } from "./hitl/adapters/run-store.js";
-import { createRedisDecisionStore } from "./hitl/adapters/decision-store.js";
-import { createRunExecutor } from "./hitl/adapters/run-executor.js";
-import { createRunQueue } from "./hitl/adapters/run-queue.js";
 import { createWebhookNotifier, fetchWebhookHttp } from "./hitl/adapters/webhook-notifier.js";
-import { createRunLeaseAuthority } from "./hitl/ports.js";
-import type { HumanReviewNotifierPort, RunExecutorPort } from "./hitl/ports.js";
+import type { HumanReviewNotifierPort } from "./hitl/ports.js";
 import { createBotFrameworkNotifier } from "./hitl/adapters/bot/notifier.js";
 import { createBotConnector } from "./hitl/adapters/bot/connector.js";
 import { createBotTokenVerifier } from "./hitl/adapters/bot/verify.js";
 import { createRedisConversationStore } from "./hitl/adapters/bot/conversation-store.js";
 import type { ConversationStorePort } from "./hitl/adapters/bot/ports.js";
 import { handleBotActivity } from "./hitl/adapters/bot/messages-handler.js";
+import { describeRejectedApproverKey, parseApproverTeams } from "./hitl/identity.js";
 import type { BotResponse } from "./hitl/adapters/bot/messages-handler.js";
 import { startSyncLoop } from "./sync/sync-loop.js";
 import type { SyncLoopHandle, SyncLogger, SyncConfig } from "./sync/sync-loop.js";
 import { createSyncCallbacks } from "./sync/sync-callbacks.js";
 import { executeStartup } from "./lifecycle/startup.js";
-import { registerSignalHandlers } from "./lifecycle/signals.js";
-import type { SignalHandlerHandle } from "./lifecycle/signals.js";
 import { startRedisProbe } from "./lifecycle/redis-probe.js";
 import type { RedisProbeHandle } from "./lifecycle/redis-probe.js";
 import { owned } from "./lifecycle/owned.js";
@@ -172,8 +160,26 @@ export interface HostDeps {
    * pair); absent either, HITL is off and a `humanReview` DAG is refused with 501.
    */
   readonly queueBackend?: QueueBackend;
-  /** Optional embedder/test authority; production defaults to config selection. */
-  readonly capabilityBroker?: CapabilityBroker;
+  /**
+   * The identity subsystem's network edges (realm and Entra token endpoints,
+   * Entra signing keys, Graph), the ONLY seam a test or embedder substitutes in
+   * the run-authority wiring. UNSET uses the fetch transports
+   * (`fetchIdentityTransports`). Everything above the transports is composed by
+   * `composeRunAuthorityWiring` and cannot be replaced.
+   */
+  readonly identityTransports?: IdentityTransports;
+  /**
+   * A capability catalog arriving as data (AS-009, FR-005), parsed once at
+   * boot by `loadCapabilityCatalog` exactly as the code catalog is. UNSET
+   * boots with the code catalog `CAPABILITY_CATALOG`; a set value that does
+   * not parse (an entry without an authority mode, a mode outside
+   * `app | delegated`, or not a record at all, `null` included) refuses the
+   * boot with `capability-catalog-invalid` naming every offending capability.
+   * There is no fallback to the code catalog. CAPABILITY_AUTHORITY, when set,
+   * is applied over it (ADR-0108). The parsed catalog is the one the
+   * capability gate classifies every requirement against.
+   */
+  readonly capabilityCatalog?: unknown;
   /** Called during graceful shutdown to clean up infrastructure (e.g., close Redis). */
   readonly onShutdown?: () => Promise<void>;
   /**
@@ -235,237 +241,56 @@ export const stopBoundServerAfterBindFailure = (
   }
 };
 
-// ── Capability Broker selection (T8 / per-node minting) ───────────────────
+// ── Identity topology warnings ────────────────────────────────────────────
 
 /**
- * The fail-safe default `resolveSubjectToken`: resolves NO token for any run, so
- * a broker constructed without the live `SubjectTokenRegistry` fails the user
- * RFC 8693 exchange CLOSED (no `subject_token` proof → no exchange) rather than
- * minting a proof-less token. Named (not an inline literal) so `createHost` can
- * detect when this inert default would back a LIVE broker — a wiring slip that
- * would silently close every user hop — and warn (defense-in-depth; the
- * fail-closed behaviour itself is unchanged).
- */
-const inertResolveSubjectToken = (
-  _runId: RunId,
-): SubjectToken | undefined => undefined;
-
-/**
- * Run `execute`, then ALWAYS `release(runId)` from the registry — on the normal
- * return AND when `execute` throws. This bounds a user run's in-memory subject
- * token to its run (NFR-014): the token must not outlive the run on any exit,
- * including a crash. `release` is a no-op for non-user runs (never bound) and for
- * a never-bound id, so this is safe to call unconditionally at every teardown.
- *
- * The `finally` is the load-bearing invariant — extracted and exported so the
- * release-on-both-paths wiring is asserted directly against the real registry,
- * rather than re-implemented in a test that could drift from `executeDag`.
- */
-export const withSubjectTokenRelease = async <T>(
-  registry: Pick<SubjectTokenRegistry, "release">,
-  runId: RunId,
-  execute: () => Promise<T>,
-): Promise<T> => {
-  try {
-    return await execute();
-  } finally {
-    registry.release(runId);
-  }
-};
-
-/**
- * Kernel options for a synchronous (non-HITL) HTTP run. The operator fan cap is
- * a REQUIRED argument, so `executeDag` cannot start a run without it: the
- * host-wide `FAN_CHILD_CONCURRENCY_MAX` ceiling (FR-030) applies to sync runs
- * exactly as it does to resumable ones, and is never a per-run input (FR-034).
- * `minting` is passed through unchanged (`undefined` when no broker is wired).
- *
- * Pure and exported so the cap-reaches-the-kernel wiring is asserted directly,
- * the same way `withSubjectTokenRelease` pins the teardown.
- */
-export const syncRunOptions = (
-  operatorFanCap: FanConcurrencyCap,
-  minting: RunOptions["minting"],
-): Pick<RunOptions, "minting" | "fanConcurrencyCap"> => ({
-  minting,
-  fanConcurrencyCap: operatorFanCap,
-});
-
-/**
- * Operability (mirror of the empty-policy warning in `warnLiveBrokerMisconfig`):
- * a scope POLICY is configured but no broker is enabled, so the policy is
- * silently inert — every `requires` resolves against the static base context,
- * unguarded by the per-node gate the operator evidently intended. Surface it once.
+ * Operability: a scope POLICY is configured but the host brokers nothing
+ * (`REALM_JWT_ISSUER` unset), so the policy is silently inert — every
+ * `requires` resolves against the static base context, unguarded by the
+ * per-node gate the operator evidently intended. Surface it once.
  * Defensive `?? {}`: hand-built test configs may bypass the zod default.
  */
 const warnInertScopePolicy = (config: HostConfig, logger: SyncLogger): void => {
   if (Object.keys(config.AGENT_CLIENT_SCOPES ?? {}).length > 0) {
     logger.warn(
-      "AGENT_CLIENT_SCOPES is configured but REALM_JWT_ISSUER is unset — no capability broker " +
-        "is wired, so the scope policy is inert (set REALM_JWT_ISSUER to enable the broker)",
+      "AGENT_CLIENT_SCOPES is configured but REALM_JWT_ISSUER is unset — the host brokers no " +
+        "capability, so the scope policy is inert (set REALM_JWT_ISSUER to broker capabilities)",
     );
   }
 };
 
 /**
- * Operability warnings for a LIVE broker selection.
- *
- * An empty scope policy means every mint fails closed (safe but surprising).
- * Surface it once at boot so a misconfigured realm policy is diagnosable from
- * the logs rather than from a wall of per-mint refusals.
- *
- * Defense-in-depth: the LIVE broker is being selected but its
- * `resolveSubjectToken` is the inert fail-safe — the host-side
- * `SubjectTokenRegistry` was not wired in. Every USER hop's RFC 8693 exchange
- * will then fail CLOSED (no `subject_token` proof resolvable), which is safe
- * but, if unintended, looks like an opaque per-run refusal. Surface the
- * misconfiguration ONCE so it is diagnosable from the boot log. The fail-closed
- * behaviour is unchanged — this only names the cause. (In normal `createHost`
- * wiring the live registry's `resolve` is always passed, so this never fires;
- * it guards against a future wiring regression.)
+ * Operability warning for a brokered host: an empty scope policy means every
+ * mint fails closed (safe but surprising). Surface it once at boot so a
+ * misconfigured realm policy is diagnosable from the logs rather than from a
+ * wall of per-mint refusals.
  */
-const warnLiveBrokerMisconfig = (
-  config: HostConfig,
-  logger: SyncLogger,
-  resolveSubjectToken: (runId: RunId) => SubjectToken | undefined,
-): void => {
+const warnEmptyScopePolicy = (config: HostConfig, logger: SyncLogger): void => {
   if (Object.keys(config.AGENT_CLIENT_SCOPES ?? {}).length === 0) {
     logger.warn(
-      "live capability broker selected with empty scope policy — all mints will fail closed",
-    );
-  }
-  if (resolveSubjectToken === inertResolveSubjectToken) {
-    logger.warn(
-      "live capability broker selected without a subject-token resolver — user-initiated " +
-        "runs will FAIL CLOSED on the RFC 8693 exchange (the SubjectTokenRegistry is not wired)",
+      "capabilities are brokered with an empty scope policy — all mints will fail closed",
     );
   }
 };
 
 /**
- * Build the Keycloak SA-mint leg's endpoint from its plan: the live endpoint over
- * the fetch transport, or the fail-closed unwired stub.
+ * The boot warnings of the wiring's identity topology, read from the wiring's
+ * own `brokering` and `legs` (never re-planned here, IN-21). An unbrokered
+ * host warns once naming every set ENTRA_* and DELEGATED_* key it ignores
+ * (NFR-020) and once if a scope policy is inert; a brokered host warns once
+ * naming the keys that would wire each dark leg (AD-3), and once if its scope
+ * policy is empty.
  */
-const buildKeycloakEndpoint = (leg: KeycloakLeg): KeycloakTokenEndpoint =>
-  match(leg)
-    .with({ kind: "wired" }, (wired) =>
-      createKeycloakTokenEndpoint({
-        config: { tokenUrl: wired.tokenUrl },
-        http: createFetchHttpPost(),
-        credentials: createAgentClientCredentials(wired.credentials),
-      }),
-    )
-    .with({ kind: "unwired" }, () => createUnwiredTokenEndpoint())
-    .exhaustive();
-
-/**
- * Build the Entra leg from its plan. The WIF exchange and the Graph transport are
- * wired TOGETHER (the app-only token from WIF is what the Graph transport
- * presents). The SA token is the only credential (SC-011): no static Entra secret.
- */
-const buildEntraAuthority = (
-  leg: EntraLeg,
-): { readonly entraWif: EntraWifExchange; readonly graphHttp: GraphHttp } =>
-  match(leg)
-    .with({ kind: "wired" }, (wired) => ({
-      entraWif: createEntraWifExchange({ tenantId: wired.tenantId, clientId: wired.clientId }, createFetchHttpPost()),
-      graphHttp: createFetchGraphHttp(),
-    }))
-    .with({ kind: "unwired" }, () => ({
-      entraWif: createUnwiredEntraWifExchange(),
-      graphHttp: createUnwiredGraphHttp(),
-    }))
-    .exhaustive();
-
-/**
- * Own-property lookup only — never resolve an inherited Object.prototype key
- * (`constructor`, `toString`, …) to a scope set; an unknown agent client
- * resolves to NO scopes (fail-closed), matching the sibling guards in
- * `createAgentClientCredentials` / `approverTeamIdentity`.
- */
-const assignedScopesFor = (config: HostConfig): AssignedScopes => (agentClientId) => {
-  const scopes = config.AGENT_CLIENT_SCOPES ?? {};
-  return new Set(
-    Object.prototype.hasOwnProperty.call(scopes, agentClientId) ? scopes[agentClientId] : [],
-  );
-};
-
-/**
- * Select the capability broker for this boot — the per-invocation AUTHORITY
- * seam. Exported so the selection logic (config → broker, `AGENT_CLIENT_SCOPES`
- * → `assignedScopes` closure, unwired fail-closed endpoints) is testable
- * without booting a full host.
- *
- * When the Keycloak realm config is present (`REALM_JWT_ISSUER` set) this
- * returns the live Keycloak-backed broker: it fails closed on an unassigned
- * scope BEFORE any Entra call, mints narrowly-scoped operation handles PER
- * NODE (the framework calls `mintFor` at dispatch with that node's real
- * `requires`), and emits a correlated audit record for every mint and refusal.
- * The minted handles are merged OVER the boot-scoped static client set.
- *
- * When realm config is ABSENT this returns `undefined` — no minting authority
- * is wired into `runDag`, so the framework skips per-node minting entirely and
- * every node runs against the boot-scoped static client set, byte-identical to
- * today (SC-005), zero regression. Pools stay boot-scoped either way
- * (FR-205); only authority resolution moves behind the broker.
- *
- * AD-3 config-presence gating (FR-011): each authority leg is wired LIVE only
- * when ITS OWN config is present — there is no single global enable flag.
- *   - live Keycloak token endpoint  ⟸ `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` present;
- *   - live Entra WIF exchange + live Graph transport ⟸ `ENTRA_TENANT_ID` AND
- *     `ENTRA_CLIENT_ID` present (validated as an inseparable pair at boot);
- *   - otherwise EACH leg retains its fail-closed unwired stub.
- * When a leg is partially/unwired, EXACTLY ONE boot warning is emitted naming the
- * unwired leg(s) (FR-011). An assigned-but-not-yet-wired scope still surfaces
- * `infra-unreachable` (retriable), never a silent success — and an un-granted
- * scope is refused at the local gate BEFORE either leg (zero Entra egress, FR-012).
- *
- * The decision is the pure `planAuthorityLegs` (`domain/authority-legs.ts`);
- * this shell only builds the adapters each leg's plan names and emits that one
- * warning (`unwiredLegsWarning`).
- */
-export const selectCapabilityBroker = (
-  config: HostConfig,
-  sharedInfra: Pick<SharedInfra, "tracer" | "logger">,
-  logger: SyncLogger,
-  now: () => number = Date.now,
-  /**
-   * Resolve a user run's verified `subject_token` for the RFC 8693 exchange,
-   * threaded from the host-side `SubjectTokenRegistry` the run-context factory
-   * binds at run start (FR-030/FR-032). Defaults to the inert fail-safe
-   * (`inertResolveSubjectToken`) so a broker constructed without the registry
-   * fails the user path CLOSED (no proof → no exchange) — never a proof-less
-   * token. `createHost` passes the live registry's `resolve`.
-   */
-  resolveSubjectToken: (runId: RunId) => SubjectToken | undefined = inertResolveSubjectToken,
-): CapabilityBroker | undefined => {
-  if (config.REALM_JWT_ISSUER === undefined) {
+const warnIdentityTopology = (config: HostConfig, wiring: Pick<RunAuthorityWiring, "legs" | "brokering">, logger: SyncLogger): void => {
+  if (wiring.brokering.kind === "unbrokered") {
     warnInertScopePolicy(config, logger);
-    return undefined;
+    const ignoredIdentity = unbrokeredIdentityWarning(config);
+    if (ignoredIdentity !== undefined) logger.warn(ignoredIdentity);
+    return;
   }
-  warnLiveBrokerMisconfig(config, logger, resolveSubjectToken);
-
-  // ── AD-3 config-presence gating (FR-011): the pure plan decides each leg from
-  //    its own config; this shell builds the adapters and emits the ONE warning.
-  const legs = planAuthorityLegs(config, config.REALM_JWT_ISSUER);
-  const unwiredWarning = unwiredLegsWarning(legs);
+  warnEmptyScopePolicy(config, logger);
+  const unwiredWarning = unwiredLegsWarning(wiring.legs);
   if (unwiredWarning !== undefined) logger.warn(unwiredWarning);
-  const entra = buildEntraAuthority(legs.entra);
-
-  return createKeycloakBroker({
-    endpoint: buildKeycloakEndpoint(legs.keycloak),
-    entraWif: entra.entraWif,
-    graphHttp: entra.graphHttp,
-    assignedScopes: assignedScopesFor(config),
-    // Per-org Dynamics/Dataverse host (FR-042) — the `dynamics:read` audience +
-    // read URL target `https://<host>/api/data/v9.2`. Unset → that scope fails
-    // closed at the broker (zero egress); `msgraph` scopes are unaffected.
-    ...(config.DYNAMICS_ORG_HOST !== undefined ? { dynamicsOrgHost: config.DYNAMICS_ORG_HOST } : {}),
-    resolveSubjectToken,
-    tracer: sharedInfra.tracer,
-    logger: sharedInfra.logger,
-    now,
-  });
 };
 
 // ── HITL notifier transport selection (ADR-0060) ──────────────────────────
@@ -475,7 +300,7 @@ export const selectCapabilityBroker = (
  * AUTHORITY seam. Exported so the selection logic (config → transport, Bot
  * precedence over webhook, the derived approval base URL, and the
  * `BOT_APP_ID`-without-password classification) is testable without booting a
- * full host — the sibling seam to `selectCapabilityBroker`.
+ * full host — the sibling seam to `fetchIdentityTransports`.
  *
  * Precedence: the Bot Framework in-Teams transport requires the COMPLETE
  * `BOT_APP_ID` + `BOT_APP_PASSWORD` pair and wins when both transports are
@@ -570,17 +395,6 @@ export type HitlWiring =
       readonly teamsBotHandle: TeamsBotHandle | undefined;
     };
 
-/** The inputs every HITL wiring step reads. */
-interface HitlWiringArgs {
-  readonly config: HostConfig;
-  readonly sharedInfra: SharedInfra;
-  readonly routedTenant: TenantId;
-  readonly logger: LogPort;
-  readonly broker: CapabilityBroker | undefined;
-  readonly queueBackend: QueueBackend | undefined;
-  readonly getHostState: () => HostState;
-}
-
 /** The notifier (and, for the Bot Framework transport, its conversation store) a selection yields. */
 interface NotifierWiring {
   readonly notifier: HumanReviewNotifierPort | undefined;
@@ -588,11 +402,22 @@ interface NotifierWiring {
 }
 
 /**
+ * The host's HITL wiring inputs: the composition's (`HitlWiringArgs`), plus
+ * the boot logger and the injected queue backend, absent when the embedder
+ * wired none (HITL off). The composition itself takes the backend as a
+ * required argument, so its absence is decided here, once.
+ */
+type HostHitlArgs = HitlWiringArgs & {
+  readonly logger: LogPort;
+  readonly queueBackend: QueueBackend | undefined;
+};
+
+/**
  * Build the notifier for the selected transport. Exhaustive over the selection
  * union: a fourth transport cannot be added without the compiler demanding its
  * wiring here.
  */
-const buildHitlNotifier = (selection: HitlNotifierSelection, args: HitlWiringArgs): NotifierWiring =>
+const buildHitlNotifier = (selection: HitlNotifierSelection, args: HostHitlArgs): NotifierWiring =>
   match(selection)
     .with({ kind: "bot-framework" }, (bot): NotifierWiring => {
       // SECURITY (FR-013 / SC-001): the HITL conversation store is bound to the
@@ -679,87 +504,9 @@ const startHitlReconciliation = async (
   };
 };
 
-/**
- * Compose the HITL run executor over the host's DAG registry. FR-013 / SC-001
- * tenancy: it is bound to the `routedTenant`. `getHostState` is read at RUN time
- * so the executor always resolves DAGs against the current registry.
- */
-const createHitlExecutor = (args: HitlWiringArgs): RunExecutorPort => {
-  const { config, sharedInfra, routedTenant, broker, getHostState } = args;
-  return createRunExecutor({
-    sharedInfra,
-    getRegisteredDag: (id) => {
-      const reg = getRegistry(getHostState());
-      return reg ? lookupDag(reg, id as DagId) : undefined;
-    },
-    broker,
-    agentClientMap: config.AGENT_CLIENT_MAP,
-    tenant: routedTenant,
-    runRetentionTtlSec: config.HITL_RUN_TTL_SEC,
-    // FR-030: the operator ceiling on map-fan child concurrency, branded by
-    // the config parse; the executor applies it to every resumable slice.
-    fanConcurrencyCap: config.FAN_CHILD_CONCURRENCY_MAX,
-    logger: sharedInfra.logger,
-  });
-};
-
-/**
- * Compose the HITL stores, executor, queue and service. Every HITL store is
- * bound to the `routedTenant` (FR-013 / SC-001) so every `fugue:<tenant>:hitl:*`
- * key stays under that tenant's Redis ACL.
- */
-const composeHitlRunService = (
-  args: HitlWiringArgs,
-  queueBackend: QueueBackend,
-  notifier: HumanReviewNotifierPort,
-): { readonly service: HitlRunService; readonly runQueue: ReturnType<typeof createRunQueue> } => {
-  const { config, sharedInfra, routedTenant } = args;
-  // Parse the generic Redis adapter once at composition. Every HITL adapter
-  // below receives a required transaction capability; incomplete wiring fails
-  // before a queue worker can acquire or execute any run.
-  const hitlRedis = requireHitlRedisPort(sharedInfra.redis);
-  const leaseAuthority = createRunLeaseAuthority();
-  const runStore = createRedisRunStore(
-    hitlRedis,
-    routedTenant,
-    { ttlSec: config.HITL_RUN_TTL_SEC },
-    leaseAuthority.verifier,
-    sharedInfra.logger,
-  );
-  const decisions = createRedisDecisionStore(hitlRedis, routedTenant, { ttlSec: config.HITL_RUN_TTL_SEC }, sharedInfra.logger);
-  const executor = createHitlExecutor(args);
-  const runQueue = createRunQueue({
-    backend: queueBackend,
-    redis: hitlRedis,
-    leaseIssuer: leaseAuthority.issuer,
-    // FR-013 / SC-001: scope the single-flight lock key to the `routedTenant`
-    // (`fugue:<tenant>:hitl:lock:*`).
-    tenant: routedTenant,
-    lockTtlSec: config.HITL_LOCK_TTL_SEC,
-    logger: sharedInfra.logger,
-  });
-  const service = createHitlRunService({
-    runStore,
-    runQueue: runQueue.queue,
-    decisions,
-    notifier,
-    executor,
-    clock: Date.now,
-    newRunId: () => makeRunId(crypto.randomUUID()),
-    // ADR-0074: gate per-tenant outstanding HITL runs at `startRun`. `tenant` is
-    // the worker's resolved id (names its OWN over-quota error); `maxQueuedRuns`
-    // arrives via the spawn env from the tenant registry config. Unset → unlimited
-    // (single-tenant `main.ts` path, or a worker spawned before the field is set).
-    tenant: routedTenant,
-    ...(config.FUGUE_MAX_QUEUED_RUNS !== undefined ? { maxQueuedRuns: config.FUGUE_MAX_QUEUED_RUNS } : {}),
-    logger: sharedInfra.logger,
-  });
-  return { service, runQueue };
-};
-
 /** Compose the run service, start its queue worker, and start reconciling. */
 const startDurableRunEngine = async (
-  args: HitlWiringArgs,
+  args: HostHitlArgs,
   queueBackend: QueueBackend,
   notifier: HumanReviewNotifierPort,
 ): Promise<DurableRunEngine> => {
@@ -777,13 +524,17 @@ const startDurableRunEngine = async (
  */
 const connectInboundTransport = (
   selection: HitlNotifierSelection,
-  args: HitlWiringArgs,
+  args: HostHitlArgs,
   service: HitlRunService,
   conversations: ConversationStorePort | undefined,
 ): TeamsBotHandle | undefined => {
   const { config, sharedInfra, logger } = args;
   if (selection.kind === "bot-framework" && conversations !== undefined) {
     const verify = createBotTokenVerifier({ appId: selection.appId });
+    // FR-041: the approver-team map is parsed once, here; a key that names no
+    // approver (not an Entra object id, or a duplicate) is logged at boot.
+    const approvers = parseApproverTeams(config.HITL_APPROVER_TEAMS);
+    for (const rejected of approvers.rejected) logger.warn(describeRejectedApproverKey(rejected));
     logger.info("HITL durable run engine enabled (Bot Framework in-Teams transport)");
     return (input) =>
       handleBotActivity(
@@ -793,7 +544,7 @@ const connectInboundTransport = (
           conversations,
           // FR-041: authorize the Teams approver against the immutable owning
           // team persisted on the run, at parity with the HTTP path.
-          approverTeams: config.HITL_APPROVER_TEAMS,
+          approverTeams: approvers.approvers,
           // FR-041 (confidentiality routing): on `conversationUpdate` map the
           // Teams team `aadGroupId` to a fugue team so the captured reference is
           // stored per team and the notifier routes that team's cards to its own
@@ -832,7 +583,7 @@ const connectInboundTransport = (
  * `getHostState` is a thunk, not a value: the executor resolves DAGs through the
  * registry at RUN time, long after boot, and must see the current state.
  */
-const wireHitlRunEngine = async (args: HitlWiringArgs): Promise<HitlWiring> => {
+const wireHitlRunEngine = async (args: HostHitlArgs): Promise<HitlWiring> => {
   const { config, logger, queueBackend } = args;
   const selection = selectHitlNotifierTransport(config);
   const { notifier, conversations } = buildHitlNotifier(selection, args);
@@ -858,7 +609,7 @@ const routerHitlDeps = (hitl: HitlWiring): Pick<RouterDeps, "hitl" | "teamsBot">
 // ── Host shell state ─────────────────────────────────────────────────────
 
 /** A live, replaceable value shared between the host and the subsystems it wires. */
-interface Cell<T> {
+export interface Cell<T> {
   readonly get: () => T;
   readonly set: (value: T) => void;
 }
@@ -872,7 +623,7 @@ const cell = <T>(initial: T): Cell<T> => {
  * The live state the host shares with the router, the sync loop, the Redis
  * probe and the drain: read and replaced while the host serves.
  */
-interface HostRuntime {
+export interface HostRuntime {
   readonly hostState: Cell<HostState>;
   readonly concurrency: Cell<ConcurrencyState>;
   readonly circuitBreakers: Map<DagId, CircuitState>;
@@ -889,7 +640,6 @@ interface HostResources {
   readonly server: Owned<BoundServer>;
   readonly syncLoop: Owned<SyncLoopHandle>;
   readonly redisProbe: Owned<RedisProbeHandle>;
-  readonly signalHandle: Owned<SignalHandlerHandle>;
   /** The connected capability handles, in dependency order. */
   readonly capabilities: Owned<readonly CapabilityHandle[]>;
   /** The running HITL engine: its queue worker and reconciliation sweep, released together. */
@@ -899,7 +649,8 @@ interface HostResources {
 /** What boot holds before the HTTP server binds: all a pre-server teardown may release. */
 type AcquiredBeforeServer = Pick<HostResources, "hitl" | "capabilities">;
 
-const createHostRuntime = (config: HostConfig): HostRuntime => ({
+/** A host's live state at boot: booting, the configured concurrency limits, no circuit breaker yet. */
+export const createHostRuntime = (config: HostConfig): HostRuntime => ({
   hostState: cell(booting(Date.now())),
   concurrency: cell(initConcurrency(config.MAX_GLOBAL_CONCURRENCY, config.DEFAULT_DAG_CONCURRENCY)),
   circuitBreakers: new Map<DagId, CircuitState>(),
@@ -909,7 +660,6 @@ const createHostResources = (): HostResources => ({
   server: owned(),
   syncLoop: owned(),
   redisProbe: owned(),
-  signalHandle: owned(),
   capabilities: owned(),
   hitl: owned(),
 });
@@ -1019,77 +769,11 @@ const buildRealmJwtDeps = (config: HostConfig): RealmJwtDeps | undefined =>
       }
     : undefined;
 
-/** The boot-selected authority a run is executed under. */
-interface RunAuthority {
-  readonly broker: CapabilityBroker | undefined;
-  readonly subjectTokens: SubjectTokenRegistry;
-  readonly routedTenant: TenantId;
-}
-
 /**
- * Build the per-run NodeContext factory. The resolved inbound identity is
- * threaded through to the factory (FR-307), which derives `Invocation.origin`
- * from it: an OIDC `user` carries its `sub` (with the DAG's agent-type client as
- * `agentClientId`) so the run is correctly attributed to the user instead of
- * being silently re-labelled `agent`. The origin is returned alongside the base
- * context and threaded into `executeDag` so the broker can authorize each node.
- *
- * The factory also binds the user run's verified subject token host-side
- * (FR-030/FR-032): it reads it off the identity via the pure seam and stores it
- * under the run id so the broker can resolve it for the RFC 8693 exchange.
- * Non-user runs bind nothing. `executeDag` releases it on completion.
- */
-const createRunContextFactory = (
-  config: HostConfig,
-  sharedInfra: SharedInfra,
-  authority: RunAuthority,
-): RouterDeps["createContext"] =>
-  (registered: RegisteredDag, rid: RunId, signal: AbortSignal, identity: AuthIdentity): Promise<NodeContextForDag> =>
-    createNodeContextForDag(sharedInfra, registered, rid, signal, identity, {
-      agentClientMap: config.AGENT_CLIENT_MAP,
-      mintingActive: authority.broker !== undefined,
-      bindSubjectToken: authority.subjectTokens.bind,
-      routedTenant: authority.routedTenant,
-    });
-
-/**
- * Build the synchronous DAG executor. Injects the boot-selected broker + run
- * origin (as one MintingAuthority — the framework's option type makes
- * broker-without-origin unrepresentable) so the framework mints each node's
- * declared scopes PER NODE at dispatch. When `broker` is undefined (no realm
- * config) no minting authority is wired and the framework skips minting —
- * byte-identical to today. `origin` is guaranteed defined whenever `broker` is
- * wired (the factory fails closed on an unmapped DAG, FR-040); the
- * `origin !== undefined` guard is the type-honest, fail-closed expression of
- * that invariant.
- *
- * The teardown that releases the run's subject token (NFR-014) is the exported
- * `withSubjectTokenRelease` seam, so the release-on-BOTH-paths wiring (resolve
- * AND throw) is unit-testable against the real registry.
- */
-const createDagExecutor = (config: HostConfig, authority: RunAuthority): RouterDeps["executeDag"] =>
-  async <I, O>(
-    dag: DagDef,
-    input: I,
-    ctx: NodeContext,
-    origin: InvocationOrigin | undefined,
-    meterMintedLlm: ScopedLlmMeter,
-  ): Promise<Result<O, FrameworkError>> => {
-    const { broker, subjectTokens } = authority;
-    return withSubjectTokenRelease(subjectTokens, ctx.runId, () =>
-      runDag<I, O>(dag, input, ctx, syncRunOptions(
-        // FR-030 / FR-032: the operator fan cap, branded by the host config
-        // parse (its only mint site) — the same value every resumable slice gets.
-        config.FAN_CHILD_CONCURRENCY_MAX,
-        broker !== undefined && origin !== undefined
-          ? { broker, origin, meterLlm: meterMintedLlm }
-          : undefined,
-      )),
-    );
-  };
-
-/**
- * Assemble the router dependencies.
+ * Assemble the router dependencies: the host's one router composition.
+ * Exported so a test that serves a host's routes over its own wiring and HITL
+ * composition (the unbrokered acceptance host) crosses this production
+ * assembly instead of a hand-written copy that could drift from it.
  *
  * SECURITY (FR-013 / US2 / SC-001): the token store is bound to the
  * `routedTenant` so every `fugue:<tenant>:tokens:*` / `fugue:<tenant>:teams:*`
@@ -1099,21 +783,25 @@ const createDagExecutor = (config: HostConfig, authority: RunAuthority): RouterD
  *
  * The fugue-platform OIDC (`user`) inbound path is the grouped `realmJwt` dep
  * (JWKS verifier + iss/aud policy + the REQUIRED `authorizeUserRun` policy,
- * AD-5): when `REALM_JWT_ISSUER` is unset it is absent and the JWT path is
- * disabled (fail-closed).
+ * AD-5), built from the config: when `REALM_JWT_ISSUER` is unset it is absent
+ * and the JWT path is disabled (fail-closed).
  */
-const buildRouterDeps = (
-  deps: HostDeps,
+export const buildRouterDeps = (
+  deps: Pick<HostDeps, "config" | "sharedInfra" | "logger">,
   runtime: HostRuntime,
   getCapabilities: () => readonly CapabilityHandle[],
-  authority: RunAuthority,
-  hitl: HitlWiring,
-  realmJwt: RealmJwtDeps | undefined,
+  run: {
+    readonly wiring: Pick<RunAuthorityWiring, "admitRunAuthority" | "lifecycle" | "brokering">;
+    readonly routedTenant: TenantId;
+  },
+  hitl: Pick<RouterDeps, "hitl" | "teamsBot">,
 ): RouterDeps => {
   const { config, sharedInfra, logger } = deps;
-  const tokenStore = createRedisTokenStore(sharedInfra.redis, authority.routedTenant, sharedInfra.logger);
+  const { wiring, routedTenant } = run;
+  const realmJwt = buildRealmJwtDeps(config);
+  const tokenStore = createRedisTokenStore(sharedInfra.redis, routedTenant, sharedInfra.logger);
   return {
-    ...routerHitlDeps(hitl),
+    ...hitl,
     getHostState: runtime.hostState.get,
     getConcurrency: runtime.concurrency.get,
     setConcurrency: runtime.concurrency.set,
@@ -1121,8 +809,12 @@ const buildRouterDeps = (
       get: (id) => runtime.circuitBreakers.get(id) ?? initCircuit(Date.now()),
       set: (id, s) => { runtime.circuitBreakers.set(id, s); },
     },
-    createContext: createRunContextFactory(config, sharedInfra, authority),
-    executeDag: createDagExecutor(config, authority),
+    // One wiring per host: admission and the sync bracket the route runs
+    // under are the same instance the HITL composition holds.
+    admitRunAuthority: wiring.admitRunAuthority,
+    runAuthority: wiring.lifecycle,
+    createContext: createRunContextFactory(sharedInfra, routedTenant),
+    executeDag: createDagExecutor(config),
     clock: Date.now,
     newRunId: () => makeRunId(crypto.randomUUID()),
     circuitConfig: {
@@ -1143,6 +835,9 @@ const buildRouterDeps = (
     // freeze the diagnostic at the boot-time list.
     capabilityHealthDeps: { getHandles: getCapabilities },
     logger,
+    // The manifest publishes from the boot values admission reads (IN-21).
+    brokering: wiring.brokering,
+    agentClientMap: config.AGENT_CLIENT_MAP,
   };
 };
 
@@ -1633,25 +1328,48 @@ const createShutdown = (
 
 // ── Host factory ─────────────────────────────────────────────────────────
 
-/** The host-side `SubjectTokenRegistry` and the capability broker every run executes under. */
-const selectRunAuthority = (deps: HostDeps, routedTenant: TenantId): RunAuthority => {
-  // Host-side side-channel carrying each user run's verified `subject_token` from
-  // the run-context factory (bind at run start) to the broker (resolve at per-node
-  // dispatch) — FR-030/FR-032. The raw token travels ONLY through here; it never
-  // crosses `InvocationOrigin` (string-only) nor reaches a capability handle.
-  const subjectTokens = createSubjectTokenRegistry();
-  // Capability Broker selection (T8 / per-node minting): see `selectCapabilityBroker`.
-  // A live Keycloak broker is returned when `REALM_JWT_ISSUER` is set, `undefined`
-  // otherwise (no minting authority wired — the zero-regression static path).
-  const broker: CapabilityBroker | undefined = deps.capabilityBroker ??
-    selectCapabilityBroker(
-      deps.config,
-      deps.sharedInfra,
-      deps.logger,
-      Date.now,
-      subjectTokens.resolve,
-    );
-  return { broker, subjectTokens, routedTenant };
+/**
+ * The boot capability catalog, parsed once (AS-009, FR-005): the data catalog
+ * the embedder hands, else the code catalog `CAPABILITY_CATALOG` through the
+ * same parser, with the deployment's CAPABILITY_AUTHORITY applied when set
+ * (ADR-0108). A refusal names every offending capability. `undefined` alone
+ * selects the code catalog: a `null` data catalog is refused, never replaced.
+ */
+export const bootCapabilityCatalog = (
+  deps: Pick<HostDeps, "capabilityCatalog">,
+  overrides?: AuthorityOverridesSource,
+): Result<CapabilityCatalog, CapabilityCatalogInvalid> =>
+  loadCapabilityCatalog(deps.capabilityCatalog === undefined ? CAPABILITY_CATALOG : deps.capabilityCatalog, overrides);
+
+/**
+ * The host's one run-authority wiring (AS-013, AS-033, FR-019), in boot order:
+ * the capability catalog, then `composeRunAuthorityWiring` over it, the shared
+ * Redis, the routed tenant and the identity transports (`HostDeps.identityTransports`,
+ * else `fetchIdentityTransports`). The first refusal is the boot's: a catalog
+ * refusal as itself, every identity fault as `identity-config-invalid`. The
+ * wiring plans the legs and builds the one `BrokeringNow` (IN-21); the host
+ * reads both from it, plans nothing itself, and warns once about the composed
+ * topology (`warnIdentityTopology`).
+ */
+const bootRunAuthorityWiring = (deps: HostDeps, routedTenant: TenantId): Result<RunAuthorityWiring, HostError> => {
+  const catalog = bootCapabilityCatalog(deps, deps.config.CAPABILITY_AUTHORITY);
+  if (!catalog.ok) return catalog;
+  const { config, sharedInfra } = deps;
+  const wiring = composeRunAuthorityWiring({
+    config,
+    catalog: catalog.value,
+    redis: sharedInfra.redis,
+    routedTenant,
+    transports: deps.identityTransports ?? fetchIdentityTransports(deps.logger),
+    logger: sharedInfra.logger,
+    tracer: sharedInfra.tracer,
+    // Identity audit records are structured lines on the host's log channel.
+    audit: sharedInfra.logger,
+    now: () => epochMsOf(Date.now()),
+  });
+  if (!wiring.ok) return err({ kind: "identity-config-invalid", faults: wiring.error });
+  warnIdentityTopology(config, wiring.value, deps.logger);
+  return wiring;
 };
 
 /**
@@ -1682,10 +1400,7 @@ const hostInstanceOf = (
   getState: runtime.hostState.get,
   getConcurrency: runtime.concurrency.get,
   getCircuitBreakers: () => runtime.circuitBreakers,
-  shutdown: () => {
-    resources.signalHandle.take()?.unregister();
-    return shutdown();
-  },
+  shutdown,
   triggerSync: async () => {
     const syncLoop = resources.syncLoop.peek();
     if (syncLoop !== undefined) {
@@ -1699,24 +1414,29 @@ const hostInstanceOf = (
  * Create and boot the Fugue host.
  *
  * This is the imperative shell — it constructs mutable state, wires subsystems,
- * and manages lifecycle, in a fixed order: startup → capabilities → ready →
- * authority + HITL → router → HTTP server → sync loop → Redis probe → signals.
+ * and manages lifecycle, in a fixed order: startup → capability catalog → run-authority wiring →
+ * capabilities → ready → HITL → router → HTTP server → sync loop → Redis probe.
+ * Signal handling is the entrypoint's (`bootOwningProcess`), not the host's.
+ * A capability catalog or identity topology refusal stops the boot before any
+ * capability connects, any route is built or any socket is bound. The one
+ * wiring feeds both the router (admission and the sync bracket) and the HITL
+ * composition, so a HITL run's start-time custody is visible to its resumed executor.
  */
 export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, HostError>> => {
   const { config, git, loader, redis, sharedInfra, logger } = deps;
 
-  // The tenant every per-tenant Redis key/ACL namespace is scoped under. T6: a
-  // worker passes its resolved `Tenant.id`; the legacy single-tenant entrypoint
-  // (and main.ts) omit it and keep the constant `default` namespace (FR-035).
+  // The per-tenant Redis key/ACL namespace: a worker passes its resolved `Tenant.id`; the
+  // legacy single-tenant entrypoint (and main.ts) omit it for the `default` namespace (FR-035).
   const routedTenant: TenantId = deps.tenant ?? DEFAULT_TENANT_ID;
   const runtime = createHostRuntime(config);
   const resources = createHostResources();
 
   const startupResult = await executeStartup({ config, redis, git, loader, logger });
-  if (!startupResult.ok) {
-    return startupResult as Result<never, HostError>;
-  }
+  if (!startupResult.ok) return startupResult as Result<never, HostError>;
   const { registry, sha, syncConfig } = startupResult.value;
+
+  const wiring = bootRunAuthorityWiring(deps, routedTenant);
+  if (!wiring.ok) return wiring;
 
   const connected = await connectCapabilities(deps);
   if (!connected.ok) return connected;
@@ -1726,21 +1446,21 @@ export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, H
 
   foldRegistryConcurrency(runtime.concurrency, registry);
 
-  const authority = selectRunAuthority(deps, routedTenant);
-  const realmJwt = buildRealmJwtDeps(config);
   const hitl = await wireHitlRunEngine({
     config,
     sharedInfra,
     routedTenant,
     logger,
-    broker: authority.broker,
+    runAuthority: wiring.value,
     queueBackend: deps.queueBackend,
     getHostState: runtime.hostState.get,
   });
   if (hitl.kind === "enabled") resources.hitl.set(hitl.engine);
 
   const getCapabilities = (): readonly CapabilityHandle[] => resources.capabilities.peek() ?? [];
-  const app = createRouter(buildRouterDeps(deps, runtime, getCapabilities, authority, hitl, realmJwt));
+  const app = createRouter(
+    buildRouterDeps(deps, runtime, getCapabilities, { wiring: wiring.value, routedTenant }, routerHitlDeps(hitl)),
+  );
   const bound = await bindHttpServer(deps, resources, app, routedTenant);
   if (!bound.ok) return bound;
   resources.server.set(bound.value);
@@ -1749,8 +1469,6 @@ export const createHost = async (deps: HostDeps): Promise<Result<HostInstance, H
   resources.redisProbe.set(startHostRedisProbe(deps, runtime));
 
   const shutdown = createShutdown(deps, runtime, resources);
-  resources.signalHandle.set(registerSignalHandlers({ onShutdown: shutdown, logger }));
-
   logHostBooted(bound.value.port, registry, logger);
   return ok(hostInstanceOf(runtime, resources, shutdown));
 };
