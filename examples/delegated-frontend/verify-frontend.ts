@@ -46,7 +46,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { z } from "zod";
-import { base32Bytes, totp } from "./totp.js";
+import { ENTRA_HOST, entraPages, entraRoundTrips, SIGN_IN_PHASES, verdictOf, type AgentPhase, type Observations, type Phase } from "./src/verdict.js";
+import { base32Bytes, totp, totpStep } from "./totp.js";
 
 const FrontendState = z.object({
   employee: z.object({ upn: z.string(), oid: z.string(), password: z.string(), totpSecret: z.string().optional() }),
@@ -63,18 +64,15 @@ const m365 = M365State.parse(JSON.parse(readFileSync(join(statePath, "m365.json"
 const cookies = z.enum(["allowed", "blocked"]).parse(process.env["THIRD_PARTY_COOKIES"] ?? "allowed");
 const origin = new URL(frontend.spa.appOrigin).origin;
 const reauthorizing = process.env["REAUTHORIZE"] === "1";
-/** The phases where Entra may rightly ask the employee to sign in: the first sign-in, and re-authorizing after their sessions were revoked. */
-const SIGN_IN_PHASES: ReadonlySet<string> = new Set(["sign-in", "reauthorize"]);
-const ENTRA_HOST = "login.microsoftonline.com";
 const MYSIGNINS_HOST = "mysignins.microsoft.com";
 
-/** What the browser did at Entra and Keycloak, by phase; hosts and step names only. */
-type Visit = { readonly phase: string; readonly host: string };
-const visits: Visit[] = [];
-const prompts: { readonly phase: string; readonly prompt: string }[] = [];
-const roundTrips: string[] = [];
+/** What the browser did at Entra and Keycloak, by phase (hosts and step names only): collected here, judged by verdictOf. */
+const visits: Observations["visits"][number][] = [];
+const prompts: Observations["prompts"][number][] = [];
+const roundTrips: Phase[] = [];
 const pageErrors: string[] = [];
-let phase = "sign-in";
+/** The phase the check is in; the page's event handlers tag what they see with it. */
+let phase: Phase = "sign-in";
 
 const redact = (text: string): string => text.replace(/eyJ[\w-]+\.[\w-]+\.[\w-]*/g, "<jwt>").replace(/[\w.%+-]+@[\w.-]+\.[a-z]{2,}/gi, "<upn>");
 
@@ -86,13 +84,14 @@ const visible = async (page: Page, selector: string): Promise<boolean> => page.l
  * wizard and keeps its secret in frontend.json (mode 600); later sign-ins
  * answer Entra's code prompt with it. A code is used at most once per step.
  */
-let lastStep = -1;
+let lastStep = -1n;
 const nextCode = async (page: Page): Promise<string> => {
   const key = base32Bytes(frontend.employee.totpSecret ?? "");
   if (key === undefined) throw new Error("Entra asks for a code, but no authenticator is registered in frontend.json");
-  while (Math.floor(Date.now() / 30_000) === lastStep) await page.waitForTimeout(1000);
-  lastStep = Math.floor(Date.now() / 30_000);
-  return totp(key, Date.now());
+  while (totpStep(Date.now()) === lastStep) await page.waitForTimeout(1000);
+  const now = Date.now();
+  lastStep = totpStep(now);
+  return totp(key, now);
 };
 const keepSecret = (secret: string): void => {
   const path = join(statePath, "frontend.json");
@@ -149,10 +148,11 @@ const answerPage = async (page: Page): Promise<string | undefined> => {
   }
   for (const step of STEPS) {
     if (step.host !== url.hostname) continue;
-    if (!(await page.getByRole("heading", { name: step.heading }).first().isVisible().catch(() => false))) continue;
+    const heading = page.getByRole("heading", { name: step.heading }).first();
+    if (!(await heading.isVisible().catch(() => false))) continue;
     await step.act(page);
     // The step is answered once: wait for its page to go (a verifying spinner can keep its heading a while).
-    await page.getByRole("heading", { name: step.heading }).first().waitFor({ state: "hidden", timeout: 30_000 }).catch(() => undefined);
+    await heading.waitFor({ state: "hidden", timeout: 30_000 }).catch(() => undefined);
     return step.name;
   }
   if (url.hostname !== new URL(origin).hostname && (await visible(page, "#kc-idp-review-profile-form, #kc-update-profile-form"))) {
@@ -183,7 +183,7 @@ const settle = async (page: Page, states: readonly string[], timeoutMs: number):
   throw new Error(`the app did not reach ${states.join("/")} during ${phase} (at ${new URL(page.url()).hostname})`);
 };
 
-const runOf = async (page: Page, dagId: string, input: unknown): Promise<unknown> => {
+const runOf = async (page: Page, dagId: AgentPhase, input: unknown): Promise<unknown> => {
   phase = dagId;
   await page.fill("#dag", dagId);
   await page.fill("#input", JSON.stringify(input));
@@ -299,52 +299,33 @@ page.on("console", (message) => {
   if (message.type() === "error") pageErrors.push(redact(message.text()).slice(0, 300));
 });
 
-let outcome: Record<string, unknown>;
+let outcome: Observations["outcome"];
 try {
   await page.goto(origin);
   await settle(page, ["ready"], 180_000);
   const sites = await runOf(page, "e2e-sites", { siteId: m365.sites.inScope });
   const mail = await runOf(page, "e2e-mail", { from: frontend.employee.upn, to: frontend.employee.upn });
-  outcome = reauthorizing ? { sites, mail, reauthorization: await reauthorizationOf(page) } : { sites, mail };
+  outcome = { kind: "ran", sites, mail, ...(reauthorizing ? { reauthorization: await reauthorizationOf(page) } : {}) };
 } catch (e) {
-  outcome = { error: redact(e instanceof Error ? e.message : String(e)) };
+  outcome = { kind: "errored", error: redact(e instanceof Error ? e.message : String(e)) };
 } finally {
   await context.close();
 }
 
-/** Entra pages the browser showed (committed navigations) in a phase. */
-const entraPages = (of: string): number => visits.filter((v) => v.phase === of && v.host === ENTRA_HOST).length;
-/** Top-level requests to Entra in a phase, shown or answered with a redirect. */
-const entraRoundTrips = (of: string): number => roundTrips.filter((p) => p === of).length;
-const done = (run: unknown): boolean => typeof run === "object" && run !== null && "state" in run && run.state === "done";
-const allowedRoundTrips = cookies === "allowed" ? 0 : 1;
-/** The parked run published everything a client needs, was re-authorized, and completed. */
-const reauthorized = (run: unknown): boolean => {
-  const parsed = z
-    .object({ state: z.literal("done"), finalStatus: z.literal("completed"), published: z.object({ window: z.literal("open"), audience: z.literal("named"), tenant: z.literal("named"), scope: z.literal("named"), header: z.literal("named"), endpoint: z.literal("named") }) })
-    .safeParse(run);
-  return parsed.success;
-};
-const passed =
-  !("error" in outcome) &&
-  done(outcome["sites"]) &&
-  done(outcome["mail"]) &&
-  prompts.every((p) => SIGN_IN_PHASES.has(p.phase)) &&
-  entraPages("e2e-sites") === 0 &&
-  entraPages("e2e-mail") === 0 &&
-  entraRoundTrips("e2e-sites") <= allowedRoundTrips &&
-  entraRoundTrips("e2e-mail") === 0 &&
-  (!reauthorizing || reauthorized(outcome["reauthorization"]));
+const observed: Observations = { visits, prompts, roundTrips, outcome };
+const verdict = verdictOf(observed, { cookies, reauthorizing });
+const passed = verdict.kind === "passed";
 
 console.log(
   JSON.stringify(
     {
       thirdPartyCookies: cookies,
       passed,
+      ...(verdict.kind === "failed" ? { failed: verdict.criteria } : {}),
       signInSteps: prompts.filter((p) => p.phase === "sign-in").map((p) => p.prompt),
       promptsAfterSignIn: prompts.filter((p) => p.phase !== "sign-in"),
-      entraPagesShown: { signIn: entraPages("sign-in"), "e2e-sites": entraPages("e2e-sites"), "e2e-mail": entraPages("e2e-mail") },
-      entraRoundTrips: { signIn: entraRoundTrips("sign-in"), "e2e-sites": entraRoundTrips("e2e-sites"), "e2e-mail": entraRoundTrips("e2e-mail") },
+      entraPagesShown: { signIn: entraPages(observed, "sign-in"), "e2e-sites": entraPages(observed, "e2e-sites"), "e2e-mail": entraPages(observed, "e2e-mail") },
+      entraRoundTrips: { signIn: entraRoundTrips(observed, "sign-in"), "e2e-sites": entraRoundTrips(observed, "e2e-sites"), "e2e-mail": entraRoundTrips(observed, "e2e-mail") },
       runs: JSON.parse(redact(JSON.stringify(outcome))) as unknown,
       pageErrors: pageErrors.slice(0, 10),
     },

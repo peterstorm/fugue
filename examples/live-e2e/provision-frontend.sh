@@ -134,6 +134,8 @@ ADMIN=$(curl -sf -d grant_type=password -d client_id=admin-cli -d username=admin
   --data-urlencode "password@"<(printf %s "$KC_ADMIN_PASSWORD") "$KC_URL/realms/master/protocol/openid-connect/token" | jq -r .access_token)
 A="$KC_URL/admin/realms/$REALM"
 kc() { local m=$1 p=$2; shift 2; curl -sf -X "$m" -H @<(printf 'Authorization: Bearer %s\n' "$ADMIN") -H "Content-Type: application/json" "$A$p" "$@"; }
+# The HTTP status of a GET of $1: tells "absent" (404) from a refused or failed read.
+kc_status() { curl -s -o /dev/null -w '%{http_code}' -H @<(printf 'Authorization: Bearer %s\n' "$ADMIN") "$A$1"; }
 
 ENTRA="https://login.microsoftonline.com/$TENANT_ID"
 IDP_JSON=$(BROKER_SECRET="$(jq -r .broker.secret "$FRONTEND_JSON")" jq -nc --arg alias "$IDP" --arg e "$ENTRA" --arg c "$BROKER_APP_ID" '{
@@ -143,11 +145,12 @@ IDP_JSON=$(BROKER_SECRET="$(jq -r .broker.secret "$FRONTEND_JSON")" jq -nc --arg
     jwksUrl:($e + "/discovery/v2.0/keys"), useJwksUrl:"true", validateSignature:"true",
     clientId:$c, clientSecret:$ENV.BROKER_SECRET, clientAuthMethod:"client_secret_post",
     defaultScope:"openid profile email", pkceEnabled:"true", pkceMethod:"S256", loginHint:"true", syncMode:"FORCE"}}')
-if kc GET "/identity-provider/instances/$IDP" >/dev/null 2>&1; then
-  kc PUT "/identity-provider/instances/$IDP" -d @<(printf %s "$IDP_JSON") >/dev/null
-else
-  kc POST "/identity-provider/instances" -d @<(printf %s "$IDP_JSON") >/dev/null
-fi
+IDP_STATUS=$(kc_status "/identity-provider/instances/$IDP")
+case "$IDP_STATUS" in
+  200) kc PUT "/identity-provider/instances/$IDP" -d @<(printf %s "$IDP_JSON") >/dev/null ;;
+  404) kc POST "/identity-provider/instances" -d @<(printf %s "$IDP_JSON") >/dev/null ;;
+  *) echo "reading the realm's identity provider $IDP answered HTTP $IDP_STATUS (an expired admin token, or Keycloak down)" >&2; exit 1 ;;
+esac
 # The mappers, replaced whole: Entra's oid and tid on every login, the team once.
 for m in $(kc GET "/identity-provider/instances/$IDP/mappers" | jq -r '.[].id'); do kc DELETE "/identity-provider/instances/$IDP/mappers/$m" >/dev/null; done
 claim() { jq -nc --arg i "$IDP" --arg c "$1" --arg a "$2" '{name:$a, identityProviderAlias:$i, identityProviderMapper:"oidc-user-attribute-idp-mapper", config:{claim:$c, "user.attribute":$a, syncMode:"FORCE"}}'; }

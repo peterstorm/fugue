@@ -5,11 +5,12 @@ A browser app that starts delegated Fugue runs and re-authorizes parked ones, bu
 | File | What it is |
 |---|---|
 | `src/app.ts` | The page, in this order:<br>1. keycloak-js sign-in, with the Entra identity provider hint.<br>2. MSAL `initialize` and `handleRedirectPromise`.<br>3. The delegation client with `msalUserTokens`.<br>An action the redirect fallback interrupted resumes with no click. `#token-path` shows each MSAL step and how it ended (`cache:ok`, `sso-iframe:login_required`, …). |
+| `src/actions.ts`, `src/pending.ts` | Running an action and the page states it passes through. The action is kept in `sessionStorage` only while the redirect fallback has the page at Entra, and is read once on return, so a failed load never replays it. |
+| `src/token-path.ts` | The token path's entries: each MSAL step and how it ended. |
 | `src/redirect.ts`, `redirect.html` | MSAL's redirect URI: the redirect bridge, which hands the answer back to the app and boots nothing. |
 | `src/config.ts` | The app's configuration, parsed from the environment and served as `/config.json`. Nothing in it is secret: the browser is a public client. |
-| `src/proxy.ts`, `server.ts` | `Bun.serve`: the pages (bundled on start), and a same-origin proxy for `/dags/*` and `/runs/*`, since the host sends no CORS headers. The proxy forwards only the auth, content-type and accept headers. |
-| `src/pending.ts` | The action kept in `sessionStorage` across a redirect. |
-| `verify-frontend.ts`, `totp.ts` | The live check, below. |
+| `src/proxy.ts`, `server.ts` | `Bun.serve` (`server.ts`): the pages (bundled on start), and a same-origin proxy for `/dags/*` and `/runs/*` (`forwardToHost`), since the host sends no CORS headers. The proxy forwards only the auth, content-type and accept headers, passes a host redirect back without following it, and answers 502 `host-unreachable` when the host does not answer. |
+| `verify-frontend.ts`, `src/verdict.ts`, `totp.ts` | The live check, below; `verdict.ts` is its pass criteria, pure and property-tested. |
 
 ## Run it
 
@@ -30,7 +31,7 @@ Elsewhere, set the variables `server.ts` names:
 
 ## The live check
 
-`verify-frontend.ts` drives the system's Chrome with Playwright as the kit's employee. It signs in, then runs two agents with different audiences: `e2e-sites`, then `e2e-mail`. It fails if Entra asks anything after sign-in. It answers Entra's MFA itself: the first sign-in registers an authenticator app and keeps its secret in `$E2E_STATE/frontend.json` (mode 600), and later sign-ins compute the code. It prints a JSON summary with no token, password or address.
+`verify-frontend.ts` drives the system's Chrome with Playwright as the kit's employee. It signs in, then runs two agents with different audiences: `e2e-sites`, then `e2e-mail`. It fails if Entra asks anything after sign-in. It answers Entra's MFA itself: the first sign-in registers an authenticator app and keeps its secret in `$E2E_STATE/frontend.json` (mode 600), and later sign-ins compute the code. It prints a JSON summary with no token, password or address; a failed check lists each criterion it failed (`failed`: a run not done, a prompt after sign-in, an Entra page or a round trip over the allowance, re-authorization not completed).
 
 ```sh
 E2E_STATE=… CHROME=google-chrome bun verify-frontend.ts                         # third-party cookies allowed

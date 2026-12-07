@@ -5,18 +5,19 @@
  *   - base32 decodes RFC 4648's examples, case-blind, and refuses any other
  *     alphabet; decoding is the inverse of encoding
  *   - every code has exactly the asked digits
+ *   - a counter an 8-byte HOTP counter cannot hold is refused, never wrapped
  */
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { base32Bytes, hotp, totp } from "../../totp.js";
+import { base32Bytes, hotp, totp, totpStep, type Digits } from "../../totp.js";
 
 const RFC_KEY = new TextEncoder().encode("12345678901234567890");
 
 describe("totp", () => {
   test("RFC 4226 Appendix D: HOTP of the reference key at counters 0..9", () => {
     const expected = ["755224", "287082", "359152", "969429", "338314", "254676", "287922", "162583", "399871", "520489"];
-    expected.forEach((code, counter) => expect(hotp(RFC_KEY, counter)).toBe(code));
+    expected.forEach((code, counter) => expect(hotp(RFC_KEY, BigInt(counter))).toBe(code));
   });
 
   test("RFC 6238 Appendix B: SHA-1 TOTP, 8 digits, at the reference times", () => {
@@ -33,10 +34,19 @@ describe("totp", () => {
 
   test("every code has exactly the digits asked for", () => {
     fc.assert(
-      fc.property(fc.uint8Array({ minLength: 10, maxLength: 32 }), fc.nat({ max: 2 ** 40 }), fc.constantFrom(6, 8), (key, now, digits) => {
+      fc.property(fc.uint8Array({ minLength: 10, maxLength: 32 }), fc.nat({ max: 2 ** 40 }), fc.constantFrom<Digits>(6, 7, 8), (key, now, digits) => {
         expect(totp(key, now, digits)).toMatch(new RegExp(`^\\d{${digits}}$`));
       }),
     );
+  });
+});
+
+describe("hotp counter", () => {
+  test("the step count is the floor of 30-second steps, and a counter beyond 8 bytes, or negative, throws", () => {
+    expect(totpStep(59_999)).toBe(1n);
+    expect(totpStep(60_000)).toBe(2n);
+    expect(() => hotp(RFC_KEY, -1n)).toThrow(RangeError);
+    expect(() => hotp(RFC_KEY, 2n ** 64n)).toThrow(RangeError);
   });
 });
 

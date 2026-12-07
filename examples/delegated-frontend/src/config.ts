@@ -33,22 +33,48 @@ export const FrontendConfigWire = z.object({
 
 export type FrontendConfig = z.infer<typeof FrontendConfigWire>;
 
+/** Why a configuration was refused: each offending setting named with what it must be, never its value. */
 export type ConfigFault = { readonly kind: "config-invalid"; readonly why: string };
 
-const why = (error: z.ZodError): string => error.issues.map((i) => `${i.path.join(".") || "(config)"}: ${i.message}`).join("; ");
+type Parsed = { readonly ok: true; readonly value: FrontendConfig } | { readonly ok: false; readonly error: ConfigFault };
 
-/** The configuration as served at /config.json. */
-export const parseFrontendConfig = (raw: unknown): { readonly ok: true; readonly value: FrontendConfig } | { readonly ok: false; readonly error: ConfigFault } => {
+/** Parses `raw`, naming each refused field by `nameOf` its config path. */
+const parseNaming = (raw: unknown, nameOf: (path: string) => string): Parsed => {
   const parsed = FrontendConfigWire.safeParse(raw);
-  return parsed.success ? { ok: true, value: parsed.data } : { ok: false, error: { kind: "config-invalid", why: why(parsed.error) } };
+  if (parsed.success) return { ok: true, value: parsed.data };
+  const why = parsed.error.issues.map((i) => `${nameOf(i.path.join("."))}: ${i.message}`).join("; ");
+  return { ok: false, error: { kind: "config-invalid", why } };
 };
 
-/** The configuration from the server's environment; names the variable, never a value. */
-export const frontendConfigFromEnv = (env: Readonly<Record<string, string | undefined>>) =>
-  parseFrontendConfig({
-    keycloak: { url: env["KEYCLOAK_URL"], realm: env["KEYCLOAK_REALM"], clientId: env["KEYCLOAK_CLIENT_ID"], idpHint: env["KEYCLOAK_IDP_HINT"] || undefined },
-    entra: { tenantId: env["ENTRA_TENANT_ID"], clientId: env["ENTRA_SPA_CLIENT_ID"] },
-    fallback: env["MSAL_FALLBACK"] ?? "redirect",
-    dagId: env["DEFAULT_DAG"] ?? "e2e-sites",
-    input: env["DEFAULT_INPUT"] ?? "{}",
-  });
+/** The configuration as served at /config.json; a fault names the config field (`entra.tenantId`), never its value. */
+export const parseFrontendConfig = (raw: unknown): Parsed => parseNaming(raw, (path) => path || "(config)");
+
+/** The environment variable each config field is read from. */
+export const ENV_VARIABLE_OF = {
+  "keycloak.url": "KEYCLOAK_URL",
+  "keycloak.realm": "KEYCLOAK_REALM",
+  "keycloak.clientId": "KEYCLOAK_CLIENT_ID",
+  "keycloak.idpHint": "KEYCLOAK_IDP_HINT",
+  "entra.tenantId": "ENTRA_TENANT_ID",
+  "entra.clientId": "ENTRA_SPA_CLIENT_ID",
+  fallback: "MSAL_FALLBACK",
+  dagId: "DEFAULT_DAG",
+  input: "DEFAULT_INPUT",
+} as const;
+
+const isConfigPath = (path: string): path is keyof typeof ENV_VARIABLE_OF => path in ENV_VARIABLE_OF;
+
+/** The configuration from the server's environment; a fault names the environment variable (`ENTRA_TENANT_ID`), never its value. */
+export const frontendConfigFromEnv = (env: Readonly<Record<string, string | undefined>>): Parsed => {
+  const read = (path: keyof typeof ENV_VARIABLE_OF): string | undefined => env[ENV_VARIABLE_OF[path]];
+  return parseNaming(
+    {
+      keycloak: { url: read("keycloak.url"), realm: read("keycloak.realm"), clientId: read("keycloak.clientId"), idpHint: read("keycloak.idpHint") || undefined },
+      entra: { tenantId: read("entra.tenantId"), clientId: read("entra.clientId") },
+      fallback: read("fallback") ?? "redirect",
+      dagId: read("dagId") ?? "e2e-sites",
+      input: read("input") ?? "{}",
+    },
+    (path) => (isConfigPath(path) ? ENV_VARIABLE_OF[path] : path || "(environment)"),
+  );
+};

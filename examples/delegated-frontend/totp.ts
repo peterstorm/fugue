@@ -1,6 +1,6 @@
 /**
  * Time-based one-time passwords (RFC 6238, HMAC-SHA1, 30-second steps, 6
- * digits), as an authenticator app computes them from the secret Entra shows
+ * digits by default), as an authenticator app computes them from the secret Entra shows
  * when a third-party app is registered. The live check registers one for the
  * automation employee, whose tenant requires MFA, and answers Entra's code
  * prompts with it. Pure but for the HMAC.
@@ -20,15 +20,25 @@ export const base32Bytes = (secret: string): Uint8Array | undefined => {
   return bytes;
 };
 
-/** The HOTP value (RFC 4226) of `key` at `counter`, as `digits` digits. */
-export const hotp = (key: Uint8Array, counter: number, digits = 6): string => {
+/** The code lengths RFC 4226 allows: its 31-bit value stays near uniform modulo 10^6..10^8, not beyond. */
+export type Digits = 6 | 7 | 8;
+
+/**
+ * The HOTP value (RFC 4226) of `key` at `counter`, as `digits` digits. The
+ * counter is a bigint, so a fraction cannot reach it; one outside 0..2^64-1
+ * throws a RangeError (an 8-byte counter cannot hold it).
+ */
+export const hotp = (key: Uint8Array, counter: bigint, digits: Digits = 6): string => {
   const message = Buffer.alloc(8);
-  message.writeBigUInt64BE(BigInt(counter));
+  message.writeBigUInt64BE(counter);
   const mac = createHmac("sha1", key).update(message).digest();
   const offset = (mac[mac.length - 1] ?? 0) & 0x0f;
   const binary = (mac.readUInt32BE(offset) & 0x7fffffff) % 10 ** digits;
   return binary.toString().padStart(digits, "0");
 };
 
+/** The 30-second step `nowMs` (epoch milliseconds) falls in. */
+export const totpStep = (nowMs: number): bigint => BigInt(Math.floor(nowMs / 30_000));
+
 /** The TOTP value of `key` at `nowMs`: HOTP over the 30-second step count. */
-export const totp = (key: Uint8Array, nowMs: number, digits = 6): string => hotp(key, Math.floor(nowMs / 30_000), digits);
+export const totp = (key: Uint8Array, nowMs: number, digits: Digits = 6): string => hotp(key, totpStep(nowMs), digits);

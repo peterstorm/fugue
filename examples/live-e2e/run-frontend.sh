@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # run-frontend.sh: serve the reference browser app (examples/delegated-frontend,
-# ADR-0110) on APP_ORIGIN's port, configured from the state provision-frontend.sh
-# recorded, proxying the run API to the e2e host. Nothing it passes is secret:
+# ADR-0110) on the port of the app origin provision-frontend.sh recorded (its
+# APP_ORIGIN, default http://localhost:5173), configured from that state,
+# proxying the run API to the e2e host. Nothing it passes is secret:
 # the browser is a public client.
 #
 # Env: E2E_STATE, REALM_ISSUER (required); FUGUE_HOST (default

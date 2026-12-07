@@ -13,7 +13,7 @@
 import index from "./index.html";
 import redirect from "./redirect.html";
 import { frontendConfigFromEnv } from "./src/config.js";
-import { forwardedHeaders, upstreamOf } from "./src/proxy.js";
+import { forwardToHost } from "./src/proxy.js";
 
 const config = frontendConfigFromEnv(process.env);
 if (!config.ok) {
@@ -22,18 +22,7 @@ if (!config.ok) {
 }
 const host = new URL(process.env["FUGUE_HOST"] ?? "http://127.0.0.1:3077");
 
-const proxy = async (req: Request): Promise<Response> => {
-  const upstream = upstreamOf(new URL(req.url), host);
-  if (upstream === undefined) return new Response("not found", { status: 404 });
-  const hasBody = req.method !== "GET" && req.method !== "HEAD";
-  try {
-    const answer = await fetch(upstream, { method: req.method, headers: forwardedHeaders(req.headers), redirect: "manual", ...(hasBody ? { body: await req.arrayBuffer() } : {}) });
-    return new Response(answer.body, { status: answer.status, headers: { "content-type": answer.headers.get("content-type") ?? "application/json" } });
-  } catch (e) {
-    const why = e instanceof Error ? e.message : String(e);
-    return Response.json({ ok: false, error: "host-unreachable", message: `the host did not answer: ${why}` }, { status: 502 });
-  }
-};
+const proxy = (req: Request): Promise<Response> => forwardToHost(req, host, (url, init) => fetch(url, init));
 
 const server = Bun.serve({
   port: Number(process.env["PORT"] ?? 5173),
