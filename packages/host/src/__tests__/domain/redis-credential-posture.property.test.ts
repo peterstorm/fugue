@@ -8,8 +8,11 @@
  *
  *   - a socket path the driver would dial is `local`;
  *   - a password the driver would present is `credentialed`;
- *   - otherwise no host or a loopback host is `local`, and any other host is
- *     `unauthenticated-remote` naming the host the driver dials.
+ *   - otherwise no host is `local`, and a host is `local` or
+ *     `unauthenticated-remote` by whether the generator drew it from the
+ *     loopback or the network pool. The driver does not judge loopback; the
+ *     generator's label does, and a remote posture names the host the driver
+ *     dials.
  *
  * And the warning exists exactly for `unauthenticated-remote`, naming the host
  * and never the URL's username or password.
@@ -123,7 +126,7 @@ describe("redisCredentialPosture agrees with the driver", () => {
     expect(redisCredentialPosture("redis://redis.internal?password=x").kind).toBe("credentialed");
   });
 
-  it("reads a loopback shorthand the driver resolves as remote, erring toward a warning", () => {
+  it("reads a loopback shorthand it does not recognise (127.1) as remote, erring toward a warning", () => {
     expect(redisCredentialPosture("redis://127.1:6379").kind).toBe("unauthenticated-remote");
   });
 

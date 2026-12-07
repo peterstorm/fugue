@@ -37,12 +37,22 @@ export type Exposure =
 const LOOPBACK: Exposure = { kind: "loopback" };
 const ALL_INTERFACES = "all interfaces";
 
-/** 127.0.0.0/8 and `::1`: the addresses only this machine can reach. */
+/**
+ * 127.0.0.0/8 and `::1`: the addresses only this machine can reach. These are
+ * bind addresses as docker, podman and redis-server take them (a bare IPv6, no
+ * names). The host's `REDIS_URL` posture (`redis-credential-posture.ts`) reads
+ * URL hostnames instead, so it also accepts `localhost` and a bracketed `[::1]`;
+ * the two predicates differ by input grammar, not by what counts as loopback.
+ */
 export const isLoopbackAddress = (address: string): boolean =>
   address === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(address);
 
 const addressExposure = (address: string): Exposure =>
   isLoopbackAddress(address) ? LOOPBACK : { kind: "exposed", address };
+
+/** `value` as a string-keyed record when it is a plain object (a YAML mapping). */
+const asRecord = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 
 /**
  * The exposure of a docker/podman short-syntax publish spec:
@@ -50,32 +60,30 @@ const addressExposure = (address: string): Exposure =>
  * no IP the engine binds every interface.
  */
 export const publishSpecExposure = (spec: string): Exposure => {
+  const unreadable: Exposure = { kind: "unreadable", reason: `publish spec "${spec}"` };
   const ports = spec.replace(/\/[a-z]+$/i, "");
   if (ports.startsWith("[")) {
     const close = ports.indexOf("]");
-    if (close === -1 || ports[close + 1] !== ":" || ports.length <= close + 2) return { kind: "unreadable", reason: `publish spec "${spec}"` };
+    if (close === -1 || ports[close + 1] !== ":" || ports.length <= close + 2) return unreadable;
     return addressExposure(ports.slice(1, close));
   }
   const parts = ports.split(":");
-  if (parts.some((part, i) => part === "" && !(parts.length === 3 && i === 1))) {
-    return { kind: "unreadable", reason: `publish spec "${spec}"` };
-  }
+  if (parts.some((part, i) => part === "" && !(parts.length === 3 && i === 1))) return unreadable;
   return match(parts.length)
     .with(1, 2, (): Exposure => ({ kind: "exposed", address: ALL_INTERFACES }))
     .with(3, () => addressExposure(parts[0]!))
-    .otherwise((): Exposure => ({ kind: "unreadable", reason: `publish spec "${spec}"` }));
+    .otherwise(() => unreadable);
 };
 
 /** The exposure of one compose `ports` entry: a short-syntax spec, a bare port, or the long syntax. */
 export const composePortExposure = (entry: unknown): Exposure => {
   if (typeof entry === "number") return { kind: "exposed", address: ALL_INTERFACES };
   if (typeof entry === "string") return publishSpecExposure(entry);
-  if (typeof entry === "object" && entry !== null && !Array.isArray(entry)) {
-    const hostIp: unknown = (entry as Record<string, unknown>)["host_ip"];
-    if (hostIp === undefined) return { kind: "exposed", address: ALL_INTERFACES };
-    return typeof hostIp === "string" ? addressExposure(hostIp) : { kind: "unreadable", reason: "a non-string host_ip" };
-  }
-  return { kind: "unreadable", reason: "a ports entry that is not a spec, port or mapping" };
+  const longSyntax = asRecord(entry);
+  if (longSyntax === undefined) return { kind: "unreadable", reason: "a ports entry that is not a spec, port or mapping" };
+  const hostIp = longSyntax["host_ip"];
+  if (hostIp === undefined) return { kind: "exposed", address: ALL_INTERFACES };
+  return typeof hostIp === "string" ? addressExposure(hostIp) : { kind: "unreadable", reason: "a non-string host_ip" };
 };
 
 /**
@@ -126,8 +134,12 @@ export interface Finding {
   readonly exposure: Exclude<Exposure, { kind: "loopback" }>;
 }
 
-/** One shell command, its continuation lines joined, at the line it starts on. */
-interface Command {
+/** The finding an exposure makes, if any: loopback makes none. */
+const findingsOf = (file: string, line: number, subject: string, exposure: Exposure): readonly Finding[] =>
+  exposure.kind === "loopback" ? [] : [{ file, line, subject, exposure }];
+
+/** A source line, or a shell command with its continuation lines joined, at the line it starts on. */
+interface SourceLine {
   readonly line: number;
   readonly text: string;
 }
@@ -138,7 +150,7 @@ const words = (text: string): readonly string[] =>
 
 const COMMAND_PREFIXES: ReadonlySet<string> = new Set(["sudo", "nohup", "exec", "command", "env"]);
 
-/** The command word and its arguments, past `sudo`/`nohup`/`exec`/`command` and `VAR=value` prefixes. */
+/** The command word and its arguments, past `sudo`/`nohup`/`exec`/`command`/`env` and `VAR=value` prefixes. */
 const commandWords = (segment: string): readonly string[] => {
   const all = words(segment);
   const start = all.findIndex((w) => !COMMAND_PREFIXES.has(w) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
@@ -146,7 +158,7 @@ const commandWords = (segment: string): readonly string[] => {
 };
 
 /** The exposures one command starts, each with the subject a finding names. */
-const commandExposures = (command: Command): readonly { readonly subject: string; readonly exposure: Exposure }[] =>
+const commandExposures = (command: SourceLine): readonly { readonly subject: string; readonly exposure: Exposure }[] =>
   command.text
     .split(/&&|\|\||;|\||\$\(|`/)
     .flatMap((segment) => {
@@ -161,9 +173,9 @@ const commandExposures = (command: Command): readonly { readonly subject: string
     });
 
 /** Join `\`-continued lines into commands, skipping blank and comment lines. */
-const commandsOf = (lines: readonly { readonly line: number; readonly text: string }[]): readonly Command[] => {
-  const commands: Command[] = [];
-  let pending: Command | undefined;
+const commandsOf = (lines: readonly SourceLine[]): readonly SourceLine[] => {
+  const commands: SourceLine[] = [];
+  let pending: SourceLine | undefined;
   for (const { line, text } of lines) {
     const trimmed = text.trim();
     if (pending === undefined && (trimmed === "" || trimmed.startsWith("#"))) continue;
@@ -178,11 +190,10 @@ const commandsOf = (lines: readonly { readonly line: number; readonly text: stri
   return commands;
 };
 
-const numbered = (text: string): readonly { readonly line: number; readonly text: string }[] =>
-  text.split("\n").map((t, i) => ({ line: i + 1, text: t }));
+const numbered = (text: string): readonly SourceLine[] => text.split("\n").map((t, i) => ({ line: i + 1, text: t }));
 
 /** The lines inside markdown code fences: the only markdown text that is a command. */
-const fencedLines = (text: string): readonly { readonly line: number; readonly text: string }[] => {
+const fencedLines = (text: string): readonly SourceLine[] => {
   let inFence = false;
   return numbered(text).filter(({ text: t }) => {
     if (/^\s*(```|~~~)/.test(t)) {
@@ -193,26 +204,53 @@ const fencedLines = (text: string): readonly { readonly line: number; readonly t
   });
 };
 
-/** The compose `ports` findings of a YAML document with a top-level `services` map. */
+/** The 1-based line of a top-level `services:` key, if the text has one in block style. */
+const servicesLineOf = (lines: readonly string[]): number | undefined => {
+  const at = lines.findIndex((l) => /^services:\s*$/.test(l));
+  return at === -1 ? undefined : at + 1;
+};
+
+/**
+ * The 1-based line declaring service `name` under `services:` (block style,
+ * plain or quoted key), else the `services:` line itself, else line 1.
+ */
+const serviceLineOf = (lines: readonly string[], name: string): number => {
+  const services = servicesLineOf(lines) ?? 1;
+  const keys = new Set([`${name}:`, `"${name}":`, `'${name}':`]);
+  const at = lines.findIndex((l, i) => i >= services && /^\s/.test(l) && keys.has(l.trim()));
+  return at === -1 ? services : at + 1;
+};
+
+/**
+ * The findings of a YAML document read as a compose file: one with a
+ * top-level `services` map. A file that declares `services:` but does not
+ * parse, a `services` that is not a map, and a `ports` that is not a list are
+ * each a finding, not a silent skip: their published ports cannot be read.
+ */
 const composeFindings = (file: string, text: string): readonly Finding[] => {
+  const lines = text.split("\n");
   let doc: unknown;
   try {
     doc = Bun.YAML.parse(text);
   } catch {
-    return [];
+    const services = servicesLineOf(lines);
+    return services === undefined
+      ? []
+      : [{ file, line: services, subject: "compose file", exposure: { kind: "unreadable", reason: "its YAML does not parse" } }];
   }
-  if (typeof doc !== "object" || doc === null || Array.isArray(doc)) return [];
-  const services: unknown = (doc as Record<string, unknown>)["services"];
-  if (typeof services !== "object" || services === null || Array.isArray(services)) return [];
-  const lines = text.split("\n");
-  return Object.entries(services as Record<string, unknown>).flatMap(([name, service]): readonly Finding[] => {
-    const ports: unknown = typeof service === "object" && service !== null ? (service as Record<string, unknown>)["ports"] : undefined;
-    if (!Array.isArray(ports)) return [];
-    const serviceLine = lines.findIndex((l) => new RegExp(`^\\s+${name}:\\s*$`).test(l)) + 1;
-    return ports.flatMap((entry): readonly Finding[] => {
-      const exposure = composePortExposure(entry);
-      return exposure.kind === "loopback" ? [] : [{ file, line: serviceLine, subject: `compose service ${name}`, exposure }];
-    });
+  const root = asRecord(doc);
+  if (root === undefined || root["services"] === undefined) return [];
+  const services = asRecord(root["services"]);
+  if (services === undefined) {
+    return [{ file, line: servicesLineOf(lines) ?? 1, subject: "compose file", exposure: { kind: "unreadable", reason: "services is not a map" } }];
+  }
+  return Object.entries(services).flatMap(([name, service]): readonly Finding[] => {
+    const ports = asRecord(service)?.["ports"];
+    if (ports === undefined) return [];
+    const line = serviceLineOf(lines, name);
+    const subject = `compose service ${name}`;
+    if (!Array.isArray(ports)) return findingsOf(file, line, subject, { kind: "unreadable", reason: "ports is not a list" });
+    return ports.flatMap((entry) => findingsOf(file, line, subject, composePortExposure(entry)));
   });
 };
 
@@ -220,8 +258,7 @@ const composeFindings = (file: string, text: string): readonly Finding[] => {
 export const scanArtifact = (file: string, text: string): readonly Finding[] => {
   const lines = file.endsWith(".md") ? fencedLines(text) : numbered(text);
   const commandFindings = commandsOf(lines).flatMap((command) =>
-    commandExposures(command).flatMap(({ subject, exposure }): readonly Finding[] =>
-      exposure.kind === "loopback" ? [] : [{ file, line: command.line, subject, exposure }]),
+    commandExposures(command).flatMap(({ subject, exposure }) => findingsOf(file, command.line, subject, exposure)),
   );
   const isYaml = file.endsWith(".yml") || file.endsWith(".yaml");
   return isYaml ? [...composeFindings(file, text), ...commandFindings] : commandFindings;
@@ -242,18 +279,32 @@ export const describeFinding = (finding: Finding): string =>
       `${finding.file}:${finding.line}: ${finding.subject} cannot be shown to bind loopback: ${reason}`)
     .exhaustive();
 
-/** The shell: list the tracked artifacts, scan them, print, exit non-zero on any finding. */
-export const runCli = (root: string): number => {
+/** Where the CLI writes: stdout for the summary, stderr for findings and failures. */
+export interface CliOutput {
+  readonly out: (line: string) => void;
+  readonly err: (line: string) => void;
+}
+
+const consoleOutput: CliOutput = { out: (line) => console.log(line), err: (line) => console.error(line) };
+
+/**
+ * The shell: list the tracked artifacts, scan them, print. Exit 0 when nothing
+ * is found, 1 on any finding, 2 when the tracked files cannot be listed.
+ */
+export const runCli = (root: string, output: CliOutput = consoleOutput): number => {
   const listed = Bun.spawnSync(["git", "ls-files", "-z"], { cwd: root });
   if (listed.exitCode !== 0) {
-    console.error(`check-service-exposure: git ls-files failed: ${listed.stderr.toString()}`);
+    output.err(`check-service-exposure: git ls-files failed: ${listed.stderr.toString().trim()}`);
     return 2;
   }
   const files = listed.stdout.toString().split("\0").filter((f) => f !== "" && isScannedArtifact(f));
   const findings = files.flatMap((file) => scanArtifact(file, readFileSync(resolve(root, file), "utf8")));
-  for (const finding of findings) console.error(describeFinding(finding));
+  for (const finding of findings) output.err(describeFinding(finding));
   if (findings.length > 0) return 1;
-  console.log(`check-service-exposure: ${files.length} artifacts, every started service binds loopback`);
+  output.out(
+    `check-service-exposure: ${files.length} artifacts read; every compose port, docker/podman run publish ` +
+      "and redis-server invocation in them binds loopback",
+  );
   return 0;
 };
 

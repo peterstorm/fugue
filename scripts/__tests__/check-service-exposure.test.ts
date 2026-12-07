@@ -7,7 +7,10 @@
 // and the loopback spellings that replaced them. The real repository is
 // checked by its one gate, `bun run check:service-exposure`.
 
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   composePortExposure,
   containerRunExposures,
@@ -15,6 +18,7 @@ import {
   isScannedArtifact,
   publishSpecExposure,
   redisServerExposure,
+  runCli,
   scanArtifact,
 } from "../check-service-exposure.ts";
 
@@ -179,6 +183,105 @@ describe("scanArtifact", () => {
     expect(finding).toBeDefined();
     if (finding === undefined) return;
     expect(describeFinding(finding)).toBe("x.sh:1: docker run listens on all interfaces; bind it to 127.0.0.1");
+  });
+});
+
+describe("scanArtifact reads every spelling it claims to", () => {
+  it("reads `docker container run` and `~~~` fences", () => {
+    expect(scanArtifact("x.sh", "docker container run -p 6379:6379 redis").map((f) => f.subject)).toEqual(["docker run"]);
+    const tilde = ["~~~sh", "redis-server --daemonize yes", "~~~", "redis-server --daemonize yes"].join("\n");
+    expect(scanArtifact("x.md", tilde).map((f) => f.line)).toEqual([2]);
+  });
+
+  it("cannot read a non-string host_ip or a --bind with no address before the next flag", () => {
+    const compose = ["services:", "  redis:", "    ports:", "      - target: 6379", "        host_ip: 123"].join("\n");
+    expect(scanArtifact("c.yaml", compose)).toEqual([
+      { file: "c.yaml", line: 2, subject: "compose service redis", exposure: { kind: "unreadable", reason: "a non-string host_ip" } },
+    ]);
+    expect(scanArtifact("x.sh", "redis-server --bind --daemonize yes").map((f) => f.exposure)).toEqual([
+      { kind: "unreadable", reason: "--bind with no address" },
+    ]);
+  });
+
+  it("locates a service by its exact key, quoted or with regex metacharacters", () => {
+    const compose = [
+      "services:",
+      "  redisXcache:",
+      "    image: redis",
+      "  redis.cache:",
+      "    ports: ['6379:6379']",
+      '  "quoted":',
+      "    ports: ['6380:6379']",
+    ].join("\n");
+    expect(scanArtifact("c.yaml", compose).map((f) => [f.line, f.subject])).toEqual([
+      [4, "compose service redis.cache"],
+      [6, "compose service quoted"],
+    ]);
+  });
+
+  it("reports a compose file it cannot read instead of skipping it", () => {
+    const broken = ["services:", "  redis:", "    ports: [6379:6379", "  bad: : :"].join("\n");
+    expect(scanArtifact("c.yaml", broken)).toEqual([
+      { file: "c.yaml", line: 1, subject: "compose file", exposure: { kind: "unreadable", reason: "its YAML does not parse" } },
+    ]);
+    expect(scanArtifact("c.yaml", "services: [redis]").map((f) => f.exposure)).toEqual([
+      { kind: "unreadable", reason: "services is not a map" },
+    ]);
+    expect(scanArtifact("c.yaml", ["services:", "  redis:", "    ports: '6379:6379'"].join("\n")).map((f) => f.exposure)).toEqual([
+      { kind: "unreadable", reason: "ports is not a list" },
+    ]);
+    expect(scanArtifact("w.yml", "on: [push]\njobs: {")).toEqual([]);
+  });
+});
+
+describe("runCli", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** A git repository holding `files`, tracked. */
+  const repoWith = (files: Readonly<Record<string, string>>): string => {
+    const dir = mkdtempSync(join(tmpdir(), "fugue-exposure-"));
+    dirs.push(dir);
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+    for (const args of [["init", "-q"], ["add", "."]]) {
+      const git = Bun.spawnSync(["git", ...args], { cwd: dir });
+      if (git.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed`);
+    }
+    return dir;
+  };
+
+  const run = (root: string) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = runCli(root, { out: (l) => out.push(l), err: (l) => err.push(l) });
+    return { code, out, err };
+  };
+
+  it("exits 1 and names each finding when a tracked artifact exposes a service", () => {
+    const root = repoWith({ "compose.yaml": "services:\n  redis:\n    ports: ['6379:6379']\n", "notes.txt": "redis-server" });
+    expect(run(root)).toEqual({
+      code: 1,
+      out: [],
+      err: ["compose.yaml:2: compose service redis listens on all interfaces; bind it to 127.0.0.1"],
+    });
+  });
+
+  it("exits 0 when every tracked artifact binds loopback, and skips historical records", () => {
+    const root = repoWith({ "run.sh": "podman run -p 127.0.0.1::6379 redis\n", "CHANGELOG.md": "```\nredis-server\n```\n" });
+    const result = run(root);
+    expect(result.code).toBe(0);
+    expect(result.err).toEqual([]);
+    expect(result.out[0]).toStartWith("check-service-exposure: 1 artifacts read;");
+  });
+
+  it("exits 2 when the tracked files cannot be listed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fugue-exposure-nogit-"));
+    dirs.push(dir);
+    const result = run(dir);
+    expect(result.code).toBe(2);
+    expect(result.err[0]).toStartWith("check-service-exposure: git ls-files failed:");
   });
 });
 
