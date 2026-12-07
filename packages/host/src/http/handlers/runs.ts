@@ -44,6 +44,7 @@ import { errorResponse, successResponse } from "../response.js";
 import type { HostError } from "../../domain/host-error.js";
 import { discloseHostError } from "../../domain/host-error.js";
 import { discloseFrameworkError } from "../../domain/framework-error-http.js";
+import type { FrameworkErrorDetails } from "../../domain/framework-error-http.js";
 import type {
   AwaitingReauthorizationStatus,
   DelegatedAudienceAnswer,
@@ -137,13 +138,16 @@ const unparkedStatusView = ({ record, executesAs }: UnparkedRunView): Readonly<R
  * message with no details (its detail was logged once, when the run settled
  * failed), and a settled answer keeps its caller-facing line and details.
  */
-const failedRunError = (error: FrameworkError): Readonly<Record<string, unknown>> => {
-  const disclosure = discloseFrameworkError(error);
-  return {
-    kind: error.kind,
-    message: disclosure.message,
-    ...(disclosure.kind === "client-safe" && disclosure.details !== undefined ? { details: disclosure.details } : {}),
-  };
+const failedRunError = (error: FrameworkError): FailedRunError => {
+  const { message, details } = discloseFrameworkError(error);
+  return { kind: error.kind, message, ...(details !== undefined ? { details } : {}) };
+};
+
+/** A failed run's `error` block: its kind and what the disclosure lets the caller read. */
+type FailedRunError = {
+  readonly kind: FrameworkError["kind"];
+  readonly message: string;
+  readonly details?: FrameworkErrorDetails;
 };
 
 /**

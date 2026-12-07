@@ -1216,7 +1216,8 @@ kind: a deterministic failure is `node-crash` with
 - `frameworkError.requestRejected(nodeId, field, message)` — the **caller's
   request is wrong**. It passed the DAG's `inputSchema`, but your logic refuses
   it: a CVR that does not exist, a date range the data does not cover. `field`
-  names the request field at fault; `message` **reaches the caller**, so write
+  names the request field at fault and must not be blank (the factory throws on
+  an empty or whitespace-only field); `message` **reaches the caller**, so write
   it for them and keep internal state out of it (no node names, upstream
   responses, internal ids). Non-retriable: the same request gets the same answer.
 - `frameworkError.validation(nodeId, message, path?)` — a fault in the **DAG's

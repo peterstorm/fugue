@@ -31,3 +31,24 @@ Branch `fix/http-hardening-59`, worktree `~/dev/agentic/fugue-http-hardening`.
 4. Graph reason + transport operator log.
 5. Docs + ADR.
 6. Review rounds, distill, PR, #59 comment.
+
+## Review round 1 (run r59-round1: 6 reviewers, 0 critical, 9 advisory)
+
+Fixed:
+- type-design: `FrameworkErrorClass` allowed a redacted 4xx. Now a union: a
+  caller status (401/403/409/422/429) is always `curated`.
+- type-design + architecture: `request-rejected.field` is `NonEmptyString`
+  (factory and persisted schema refuse blank).
+- simplifier: server-fault carries `details?: undefined`, so both surfaces read
+  `disclosure.details` without narrowing.
+- type-design: GET /runs failed view typed (`FailedRunError`).
+- simplifier: `AUTHORITY_UNAVAILABLE_STATUS` renamed `_CLASS` (ADR-0101 updated).
+- simplifier: unused `GraphErrorCode` brand dropped.
+- pr-test: retry-exhausted rooted in request-rejected pinned at 422 (mutant killed).
+- architecture: `downstream-denied.reason` documented as caller-facing on the type;
+  `readGraphError` is its only producer.
+
+Dismissed:
+- simplifier + architecture: classify-then-disclose and the two server-fault log
+  sites. Both are pure reads of one table, their agreement is a property test,
+  and the two shells log different ids and messages.

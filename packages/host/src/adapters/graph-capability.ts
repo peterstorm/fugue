@@ -105,7 +105,7 @@ const graphErrorBodySchema = z.object({
  * 64 characters or outside this charset is dropped, so it cannot carry the free
  * text the upstream message does.
  */
-const graphErrorCodeSchema = z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/).brand<"GraphErrorCode">();
+const graphErrorCodeSchema = z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/);
 
 /** How much of an upstream code or message the operator log keeps. */
 const OPERATOR_TEXT_LIMIT = 500;

@@ -543,12 +543,11 @@ const resultAnswer = (run: SyncRun, { built, result }: PipelineSettlement, durat
   if (disclosure.kind === "server-fault") {
     logWithoutThrowing(deps.logger, "error", "host: DAG run failed", { dagId, runId, kind, detail: disclosure.detail });
   }
-  const details = disclosure.kind === "client-safe" ? disclosure.details : undefined;
   return {
     ending,
     value: {
       response: errorResponse(c, disclosure.status, kind, disclosure.message, {
-        details,
+        details: disclosure.details,
         dagId,
         runId,
         ...(cls.retryAfterSeconds !== undefined ? { headers: { "Retry-After": String(cls.retryAfterSeconds) } } : {}),

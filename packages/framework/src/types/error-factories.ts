@@ -29,6 +29,7 @@
 
 import { nodeId as brandNodeId, runId as brandRunId } from "./ids.js";
 import { buildCheckpointWriteFailed } from "./checkpoint-address.js";
+import { nonEmptyString } from "./non-empty-string.js";
 import type { NodeId, RunId } from "./ids.js";
 import type { FrameworkError, MissingCapability, Retriability } from "./errors.js";
 import type { FanFailureCauses, FanRefusal, IndexedError } from "./fan-scheduling.js";
@@ -71,13 +72,12 @@ export const frameworkError = {
    * reaches the CALLER, so write it for them and keep internal state out of it.
    * Non-retriable. A fault in the DAG's own data flow is `validation` instead.
    *
-   * Throws (constructor invariant) on an empty `field`: a refusal that names
-   * no field tells the caller nothing to fix.
+   * Throws (constructor invariant, like the node id's) on a blank `field`,
+   * empty or all whitespace: a refusal that names no field tells the caller
+   * nothing to fix.
    */
-  requestRejected: (nid: string | NodeId, field: string, message: string): FrameworkError => {
-    if (field.length === 0) throw new Error("requestRejected: field must name the request field at fault");
-    return { kind: "request-rejected", nodeId: toNodeId(nid), field, message };
-  },
+  requestRejected: (nid: string | NodeId, field: string, message: string): FrameworkError =>
+    ({ kind: "request-rejected", nodeId: toNodeId(nid), field: nonEmptyString(field), message }),
 
   nodeCrash: (nid: string | NodeId, message: string, opts?: {
     retriability?: Retriability;

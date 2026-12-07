@@ -120,10 +120,24 @@ interface FrameworkErrorHttp {
  */
 type Disclosure = "redacted" | "curated";
 
-/** A framework error's class: the HTTP answer, the breaker decision and what the caller may read. */
-interface FrameworkErrorClass extends FrameworkErrorHttp {
-  readonly disclosure: Disclosure;
-}
+/** A status the caller's own request or standing decides: a refusal, a limit, a conflict. */
+type CallerStatus = 401 | 403 | 409 | 422 | 429;
+
+/** A status a host, DAG or provider condition decides. */
+type ServerStatus = 500 | 502 | 503;
+
+/**
+ * A framework error's class: the HTTP answer, the breaker decision and what
+ * the caller may read. A caller status is always `curated`, so a redacted 4xx
+ * (an answer that tells the caller nothing about its own fault) cannot be
+ * written; a server status chooses either, since an identity cause at 502/503
+ * is a settled answer with a caller-facing line (AD-8).
+ */
+type FrameworkErrorClass = FrameworkErrorHttp &
+  (
+    | { readonly status: CallerStatus; readonly disclosure: "curated" }
+    | { readonly status: ServerStatus; readonly disclosure: Disclosure }
+  );
 
 const SETTLED_DENIAL: FrameworkErrorClass = { status: 403, countsAsCircuitFailure: false, disclosure: "curated" };
 const BUDGET_LIMIT: FrameworkErrorClass = { status: 429, countsAsCircuitFailure: false, retryAfterSeconds: 60, disclosure: "curated" };
@@ -146,7 +160,7 @@ type AuthorityCauseKind = AuthorityUnavailableCause["kind"];
  * and its own keys are the one list a cause kind read from text is checked
  * against.
  */
-const AUTHORITY_UNAVAILABLE_STATUS: { readonly [K in AuthorityCauseKind]: FrameworkErrorClass } = Object.freeze({
+const AUTHORITY_UNAVAILABLE_CLASS: { readonly [K in AuthorityCauseKind]: FrameworkErrorClass } = Object.freeze({
   "federation-grant-missing": SETTLED_DENIAL,
   "capability-not-admitted": SETTLED_DENIAL,
   "authority-unconfigured": { status: 503, countsAsCircuitFailure: false, disclosure: "curated" },
@@ -155,7 +169,7 @@ const AUTHORITY_UNAVAILABLE_STATUS: { readonly [K in AuthorityCauseKind]: Framew
   "authority-changed": { status: 409, countsAsCircuitFailure: false, disclosure: "curated" },
 });
 
-const isAuthorityCauseKind = (kind: string): kind is AuthorityCauseKind => Object.hasOwn(AUTHORITY_UNAVAILABLE_STATUS, kind);
+const isAuthorityCauseKind = (kind: string): kind is AuthorityCauseKind => Object.hasOwn(AUTHORITY_UNAVAILABLE_CLASS, kind);
 
 /** The fields of a wrapped identity failure the status depends on: its kind and its cause's kind. */
 const wrappedAuthorityUnavailableSchema = z.object({
@@ -189,7 +203,7 @@ const wrappedAuthorityCauseKind = (lastError: string): AuthorityCauseKind | unde
  */
 const classifyWrappedAuthorityUnavailable = (lastError: string): FrameworkErrorClass => {
   const kind = wrappedAuthorityCauseKind(lastError);
-  return kind === undefined ? SETTLED_DENIAL : AUTHORITY_UNAVAILABLE_STATUS[kind];
+  return kind === undefined ? SETTLED_DENIAL : AUTHORITY_UNAVAILABLE_CLASS[kind];
 };
 
 /**
@@ -336,7 +350,7 @@ export const classifyFrameworkError = (error: FrameworkError): FrameworkErrorCla
     // A DAG's deliberate rejection of the caller's request — the caller's fault.
     .with({ kind: "request-rejected" }, () => REQUEST_REJECTED)
     // An identity failure — its cause decides the status (AD-8, FR-015).
-    .with({ kind: "authority-unavailable" }, (e) => AUTHORITY_UNAVAILABLE_STATUS[e.cause.kind])
+    .with({ kind: "authority-unavailable" }, (e) => AUTHORITY_UNAVAILABLE_CLASS[e.cause.kind])
     // Deterministic per-run usage limit — client should back off, not the host.
     // A fan's budget projection refusal is the same class of settled per-run
     // usage limit: the client must raise the budget, the host did its job.
@@ -377,7 +391,15 @@ export type FrameworkErrorDisclosure =
       readonly message: string;
       readonly details?: FrameworkErrorDetails;
     }
-  | { readonly kind: "server-fault"; readonly status: number; readonly message: string; readonly detail: string };
+  | {
+      readonly kind: "server-fault";
+      readonly status: number;
+      readonly message: string;
+      /** For the operator log alone. */
+      readonly detail: string;
+      /** A server fault's body never carries details: the field exists only to be absent. */
+      readonly details?: undefined;
+    };
 
 /** What a caller-facing answer says: its line and, for some kinds, structured details. */
 type CuratedAnswer = Pick<Extract<FrameworkErrorDisclosure, { readonly kind: "client-safe" }>, "message" | "details">;

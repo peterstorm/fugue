@@ -22,9 +22,11 @@ pre-1.0, so a minor bump may carry breaking changes.
   `frameworkError.requestRejected(nodeId, field, message)` to say the caller's
   request is wrong: it passed the DAG's `inputSchema`, but the DAG's logic
   refuses it (a CVR that does not exist). `field` names the request field at
-  fault and must be non-empty; `message` reaches the caller, so it must carry
-  no internal state. Non-retriable, persisted and recovered like every other
-  kind (#59). Use it instead of `validation` for a caller fault: `validation`
+  fault and is a `NonEmptyString` (the factory throws on a blank one, empty or
+  all whitespace, and the persisted schema refuses it); `message` reaches the
+  caller, so it must carry no internal state. Non-retriable, persisted and
+  recovered like every other kind (#59). Use it instead of `validation` for a
+  caller fault: `validation`
   is a fault in the DAG's own data flow (bad upstream data, a schema mismatch
   between nodes), which the framework also raises for its own server-side
   faults, so it cannot be read as the caller's fault.
@@ -78,6 +80,7 @@ pre-1.0, so a minor bump may carry breaking changes.
 
 - **Host:** every HTTP response, from the host and from the multi-tenant supervisor (proxied worker answers, errors and 404s included), carries `Cache-Control: no-store`, so no shared cache or proxy keeps run results, status polls, manifests, listings or error bodies (#59).
 - **Host:** a Graph or Dataverse refusal's `downstream-denied.reason`, which the caller reads at 403, is now `Graph denied (HTTP <status>, <code>)` with a bounded upstream code, never the upstream `error.message`; the message, cut to 500 characters, goes to an operator log line instead (#59).
+- **Framework:** `downstream-denied.reason` is documented as caller-facing: a producer writes no upstream or internal text into it, and upstream detail goes to the operator log (#59, ADR-0059 amendment, ADR-0112).
 - **Breaking (wire), host:** a run that fails at 500 (an execution failure,
   `validation` included) or 503 (`infra-unreachable`) answers the generic
   message `An unexpected error occurred` with the error kind, `dagId` and

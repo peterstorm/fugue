@@ -61,6 +61,8 @@ import type { FanFailureCauses, FanRefusal, IndexedError } from "./fan-schedulin
 import { FAN_ESTIMATORS } from "./fan-scheduling.js";
 import type { MapIndex } from "./map-index.js";
 import { asMapIndex } from "./map-index.js";
+import type { NonEmptyString } from "./non-empty-string.js";
+import { asNonEmptyString } from "./non-empty-string.js";
 import type { MicroUsd } from "./spend.js";
 import { microUsd, unpricedModels } from "./spend.js";
 import type { TokenUsage } from "./token-usage.js";
@@ -212,7 +214,9 @@ export type FrameworkError =
        * logic refuses it (a CVR that does not exist, a date range the data
        * does not cover). Build it with `frameworkError.requestRejected`.
        *
-       * `field` names the request field at fault (non-empty). `message` is
+       * `field` names the request field at fault; a `NonEmptyString`, so a
+       * refusal naming no field (empty or all whitespace) cannot be written.
+       * `message` is
        * caller-facing text written by the DAG author and IS meant to reach the
        * caller, so it must carry no internal state (no node names, upstream
        * responses, ids of internal records or stack detail).
@@ -223,7 +227,7 @@ export type FrameworkError =
        */
       readonly kind: "request-rejected";
       readonly nodeId: NodeId;
-      readonly field: string;
+      readonly field: NonEmptyString;
       readonly message: string;
     }
   | {
@@ -505,9 +509,15 @@ export type FrameworkError =
        * policy can branch on the kind alone.
        *
        * `resource` is the downstream resource/audience that was refused (e.g. a
-       * Graph or Dynamics resource id); `reason` carries the provider's stated
-       * cause (FIC mismatch, audience not permitted) for the audit record.
-       * (FR-502)
+       * Graph or Dynamics resource id).
+       *
+       * `reason` is CALLER-FACING: a host answers this kind at 403 with its
+       * formatted line verbatim. A producer therefore writes no upstream or
+       * internal text into it (no provider message, tenant, mailbox, policy or
+       * stack detail), only what the caller may read, such as the status and a
+       * bounded upstream code (`Graph denied (HTTP 403, <code>)`). The
+       * provider's own words go to the operator log, never to `reason`
+       * (ADR-0059 amendment 2026-12-07, ADR-0112). (FR-502)
        */
       readonly kind: "downstream-denied";
       readonly resource: string;
@@ -689,6 +699,14 @@ const persistedBreachSchema = z.union([
   }),
 ]);
 const PersistedCapabilitySchema: z.ZodType<Capability> = z.string().transform((value) => value as Capability);
+// A blank string (empty or all whitespace) is refused, so the parsed value is
+// the `NonEmptyString` brand the in-memory type declares.
+const PersistedNonEmptyStringSchema: z.ZodType<NonEmptyString> = z.string().transform((value, context) => {
+  const parsed = asNonEmptyString(value);
+  if (parsed !== undefined) return parsed;
+  context.addIssue({ code: "custom", message: "value must contain at least one non-whitespace character" });
+  return z.NEVER;
+});
 const PersistedMapIndexSchema: z.ZodType<MapIndex> = z.number().transform((value, context) => {
   const index = asMapIndex(value);
   if (index !== undefined) return index;
@@ -831,7 +849,7 @@ export const isFrameworkErrorKind = (value: unknown): value is FrameworkErrorKin
 
 const PersistedFrameworkErrorSchemaDefinition = z.discriminatedUnion("kind", [
   z.looseObject({ kind: z.literal("validation"), nodeId: PersistedNodeIdSchema, message: z.string(), path: z.string().optional() }),
-  z.looseObject({ kind: z.literal("request-rejected"), nodeId: PersistedNodeIdSchema, field: z.string().min(1), message: z.string() }),
+  z.looseObject({ kind: z.literal("request-rejected"), nodeId: PersistedNodeIdSchema, field: PersistedNonEmptyStringSchema, message: z.string() }),
   z.looseObject({ kind: z.literal("retry-exhausted"), nodeId: PersistedNodeIdSchema, attempts: z.number(), lastError: z.string(), rootErrorKind: persistedFrameworkErrorKinds.exclude(["retry-exhausted"]) }),
   z.looseObject({ kind: z.literal("checkpoint-missing"), runId: PersistedRunIdSchema }),
   z.looseObject({ kind: z.literal("checkpoint-expired"), runId: PersistedRunIdSchema, expiredAt: z.string() }),
