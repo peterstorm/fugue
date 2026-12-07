@@ -3,8 +3,12 @@
  *   GET  /runs/:runId          — poll a run's status (LC-2: queued/running/
  *                                suspended/awaiting-reauthorization/reauthorized/
  *                                completed/failed), a suspended run's review block
- *                                stating the principal its gated step acts as. The
- *                                async counterpart to the synchronous run response.
+ *                                stating the principal its gated step acts as, and
+ *                                an awaiting run's block stating what its initiator
+ *                                presents (the audience with the delegating leg's
+ *                                tenant and scope, the header and the endpoint)
+ *                                until when. The async counterpart to the
+ *                                synchronous run response.
  *   POST /runs/:runId/approve  — one approval attempt at the run's current gate
  *                                (FR-028): the service stores the whole decision,
  *                                approver included (first writer wins), audits the
@@ -36,7 +40,7 @@ import type { AuthIdentity } from "../../domain/auth.js";
 import { errorResponse, successResponse } from "../response.js";
 import type { HostError } from "../../domain/host-error.js";
 import { discloseHostError } from "../../domain/host-error.js";
-import type { ReauthorizationView } from "../../domain/delegated-custody-contract.js";
+import type { DelegatedAudienceAnswer, ReauthorizationView } from "../../domain/delegated-custody-contract.js";
 import type { ApprovalAnswer, HitlRunService } from "../../hitl/service.js";
 import type { RunView } from "../../hitl/types.js";
 import type { LogPort } from "../../ports.js";
@@ -51,17 +55,27 @@ interface RunsHandlerDeps {
 }
 
 /**
+ * What the initiator's token must carry, as the awaiting block states it: a
+ * named audience as the expected `aud` GUID beside the delegating leg's
+ * `tenant` and `scope`, the same values the DAG manifest's `required` block
+ * publishes, so a browser client can request the token from this block alone;
+ * a gap as its own `{kind}` under `audience`, naming no tenant or scope.
+ */
+const presentedAudience = (answer: DelegatedAudienceAnswer): Readonly<Record<string, unknown>> =>
+  answer.kind === "audience" ? { audience: answer.audience, tenant: answer.tenant, scope: answer.scope } : { audience: answer };
+
+/**
  * What to present and until when, as the `GET /runs/:runId` awaiting block
- * states it (AS-034): `until` in epoch ms and the window; open, the audience
- * (the expected `aud`, or the gap's own `{kind}`), the header and the
- * endpoint.
+ * states it (AS-034): `until` in epoch ms and the window; open, what the token
+ * must carry (`presentedAudience`: the audience with its tenant and scope, or
+ * the gap), the header and the endpoint; closed, nothing to present.
  */
 const presentedView = (view: ReauthorizationView): Readonly<Record<string, unknown>> =>
   view.window === "open"
     ? {
         until: view.until,
         window: view.window,
-        audience: view.audience.kind === "audience" ? view.audience.audience : view.audience,
+        ...presentedAudience(view.audience),
         header: view.header,
         endpoint: view.endpoint,
       }

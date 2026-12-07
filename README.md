@@ -15,11 +15,13 @@ The nine public packages version in lockstep (currently **0.5.1**) and publish u
 | [`packages/adapter-ms-graph`](packages/adapter-ms-graph/) | `@fuguejs/ms-graph` | Microsoft Graph / OneDrive / SharePoint `DocumentSource` adapter |
 | [`packages/adapter-pg`](packages/adapter-pg/) | `@fuguejs/pg` | PostgreSQL capability adapter |
 | [`packages/adapter-oracle`](packages/adapter-oracle/) | `@fuguejs/oracle` | Oracle thin-mode capability adapter |
+| [`packages/delegation-client`](packages/delegation-client/) | `@fuguejs/delegation-client` | Browser client for delegated runs: reads what the host requires and presents the user's Entra token per agent, silently through MSAL under a realm that brokers Entra (ADR-0110) |
 | [`packages/http-auth`](packages/http-auth/) | `@fuguejs/http-auth` | OAuth client-credentials HTTP capability with token reuse and credential-safe errors |
 | [`packages/xlsx`](packages/xlsx/) | `@fuguejs/xlsx` | Workbook parsing (`.xlsx` → typed rows) |
 | [`packages/examples`](packages/examples/) | `@fuguejs/examples` | Ten golden, lint-clean example DAGs (`01`–`10`) |
 | [`apps/customer-summary`](apps/customer-summary/) | `@fuguejs/customer-summary` | Example DAG app — CRM summarization pipeline with a Python eval harness |
 | [`examples/hitl-smoke`](examples/hitl-smoke/) | `@fuguejs/hitl-smoke` | End-to-end human-in-the-loop suspend/approve/resume smoke test |
+| [`examples/delegated-frontend`](examples/delegated-frontend/) | `@fuguejs/delegated-frontend` | Reference browser app for delegated runs (keycloak-js, MSAL, the delegation client) with its live Playwright check |
 
 ## Quick Start
 

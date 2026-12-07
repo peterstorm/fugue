@@ -5,29 +5,13 @@
 // delegated, redeems the user's custody). A tenant without SharePoint answers
 // the read with a Graph refusal; the acquisition before it is what the test proves.
 
-import { z } from "zod";
-import { createFetchNode, defineLinearDag, err, nodeId } from "@fuguejs/framework";
+import { defineLinearDag } from "@fuguejs/framework";
 import type { DagRegistration } from "@fuguejs/host/contract";
-import { operationOf } from "../../../capability-handle.js";
-
-const InputSchema = z.object({ siteId: z.string().min(1) });
-const SiteSchema = z.object({ siteId: z.string(), title: z.string() });
-
-const readSite = createFetchNode({
-  id: "read-site",
-  inputSchema: InputSchema,
-  outputSchema: SiteSchema,
-  requires: ["msgraph:sites.read"] as const,
-  fetch: async (input, ctx) => {
-    const read = operationOf<string, z.infer<typeof SiteSchema>>(ctx, "msgraph:sites.read", "readSite");
-    if (read === undefined) return err({ kind: "validation", nodeId: nodeId("read-site"), message: "no msgraph:sites.read handle in the node context" });
-    return read(input.siteId);
-  },
-});
+import { readSiteNode, SiteQuerySchema } from "../../../sites-read.js";
 
 const registration: DagRegistration = {
-  dag: defineLinearDag({ id: "e2e-sites", nodes: [readSite] }),
-  inputSchema: InputSchema,
+  dag: defineLinearDag({ id: "e2e-sites", nodes: [readSiteNode()] }),
+  inputSchema: SiteQuerySchema,
   meta: { description: "Live e2e: read a site through msgraph:sites.read.", version: "1.0.0" },
 };
 

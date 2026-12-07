@@ -62,11 +62,13 @@ import type {
   CustodySeconds,
   DelegatedAuthorizationHeaderName,
   DelegatedHeader,
+  DelegatedScope,
   DelegatingEntraLeg,
   DelegationWindow,
   DurationMs,
   EntraClientId,
   EntraPrincipal,
+  EntraTenantId,
   EpochMs,
   EstablishmentRefusal,
   IdentityConfigFault,
@@ -486,9 +488,16 @@ export type ReestablishDelegationDeps = Omit<EstablishDelegationDeps, "custody">
 /** delegatedAudienceFor's Err (authority-legs.ts, the INV-5 owner): the agent is absent from the directory. */
 export type AgentUnmapped = { readonly kind: "agent-unmapped"; readonly agentClientId: AgentClientId };
 
-/** The audience a re-authorizing initiator's Entra user token must carry, or the configuration gap that prevents one. */
+/**
+ * What a re-authorizing initiator's Entra user token must carry, or the
+ * configuration gap that prevents one. `audience` is everything a token for
+ * this agent must carry, all from the one delegating leg: the agent's
+ * audience in its directory, the directory's tenant and the leg's delegated
+ * scope, as the manifest's `required` block names them. A gap names no tenant
+ * or scope: the host states them exactly when it can state the audience.
+ */
 export type DelegatedAudienceAnswer =
-  | { readonly kind: "audience"; readonly audience: EntraClientId }
+  | { readonly kind: "audience"; readonly audience: EntraClientId; readonly tenant: EntraTenantId; readonly scope: DelegatedScope }
   | { readonly kind: "delegation-unconfigured" }
   | AgentUnmapped;
 
@@ -531,8 +540,9 @@ export type AwaitingReauthorizationStatus = {
 
 /**
  * What to present and until when: `until` is the run deadline; closed iff
- * !reauthorizationOpen, and then no audience, header or endpoint is named. A
- * gap answer (delegation-unconfigured, agent-unmapped) is presented as such.
+ * !reauthorizationOpen, and then no audience (nor its tenant and scope), header
+ * or endpoint is named. A gap answer (delegation-unconfigured, agent-unmapped)
+ * is presented as such.
  * No credential material is representable.
  */
 export type ReauthorizationView = { readonly until: EpochMs } & (

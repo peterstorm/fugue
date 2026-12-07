@@ -60,7 +60,7 @@ import { markTeam } from "../domain/auth.js";
 import type { DelegatedGrantFault } from "../domain/capability-authority-contract.js";
 import { parseCapabilityCatalog } from "../domain/capability-catalog.js";
 import { releaseCauseOf } from "../domain/custody-release.js";
-import type { EstablishFn, HitlRunEnding, RunBracketEnding } from "../domain/delegated-custody-contract.js";
+import type { DelegatedAudienceAnswer, EstablishFn, HitlRunEnding, RunBracketEnding } from "../domain/delegated-custody-contract.js";
 import { custodyBindingOf } from "../domain/delegated-custody.js";
 import { durationOfMs, epochMsOf } from "../domain/duration.js";
 import type { HostError } from "../domain/host-error.js";
@@ -88,7 +88,7 @@ import {
   type DelegationParty,
 } from "./fixtures/custody-lifecycle-world.js";
 import { fakeCustodyBackend } from "./fixtures/custody-store-contract.js";
-import { agentOf, appAccessFor, entraClientOf, entraTenantOf, initiatorOf, required } from "./fixtures/delegation-fixtures.js";
+import { agentOf, appAccessFor, audienceAnswerOf, delegatingLegOf, entraClientOf, entraTenantOf, initiatorOf, required } from "./fixtures/delegation-fixtures.js";
 import { hitlServiceOf, parkRun, type AwaitingReauthorization } from "./fixtures/parked-run.js";
 import { admittedOf, SILENT_LOGGER, UNMETERED } from "./fixtures/run-authority-fakes.js";
 import { readyHostState, requestRun, runRouteApp } from "./fixtures/run-route.js";
@@ -128,6 +128,9 @@ const PARTY: DelegationParty = {
   tokenExpiresAtMs: T0 + 3_600_000,
 };
 const { tenant: TENANT, agent: AGENT, agentEntra: AGENT_ENTRA, initiator: INITIATOR } = PARTY;
+
+/** The owner's answer for the party's agent: its audience, with its delegating leg's tenant and scope. */
+const AGENT_AUDIENCE: DelegatedAudienceAnswer = audienceAnswerOf(delegatingLegOf({ agent: AGENT, agentEntra: AGENT_ENTRA, entraTenant: PARTY.entraTenant, maxSec: 300 }), AGENT_ENTRA);
 
 /** The grant a re-authorization presents: a verified presentation of the initiator's token. */
 const GRANT = delegatedGrantOf(PARTY, "user-token-1");
@@ -431,7 +434,7 @@ const hitlServiceOver = (world: World, behavior: SliceBehavior = "completed", op
       verifyReauthorization: async () => {
         throw new Error("no row here presents a re-authorization");
       },
-      delegatedAudience: (who) => (who === AGENT ? { kind: "audience", audience: AGENT_ENTRA } : { kind: "agent-unmapped", agentClientId: who }),
+      delegatedAudience: (who) => (who === AGENT ? AGENT_AUDIENCE : { kind: "agent-unmapped", agentClientId: who }),
     },
     runTtl: WINDOW,
     tenant: TENANT,

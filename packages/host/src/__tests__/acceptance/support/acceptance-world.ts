@@ -115,7 +115,8 @@ export const ENTRA_TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
 export const BLUEPRINT = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
 export const AGENT_ENTRA_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 export const ALLOWED_CLIENT = "c0ffee00-1234-4abc-8def-0123456789ab";
-const DELEGATED_SCOPE = "access_agent";
+/** The delegation leg's scope (DELEGATED_SCOPE) when a deployment shape names none. */
+export const DELEGATED_SCOPE = "access_agent";
 
 /** The brokered Graph capabilities the acceptance DAGs require: one app, one delegated in the HITL and authority catalogs. */
 export const MAIL_SEND = "msgraph:mail.send";

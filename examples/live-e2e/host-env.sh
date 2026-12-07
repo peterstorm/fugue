@@ -19,7 +19,7 @@
 
 host_env() {
   local realm_json="$E2E_STATE/realm.json" tenant_json="$E2E_STATE/tenant.json"
-  local default_map='{"e2e-sites":"fugue-e2e-agent-sites","e2e-mail":"fugue-e2e-agent-mail","e2e-dynamics":"fugue-e2e-agent-dynamics","e2e-dynamics-review":"fugue-e2e-agent-dynamics"}'
+  local default_map='{"e2e-sites":"fugue-e2e-agent-sites","e2e-mail":"fugue-e2e-agent-mail","e2e-dynamics":"fugue-e2e-agent-dynamics","e2e-dynamics-review":"fugue-e2e-agent-dynamics","e2e-sites-review":"fugue-e2e-agent-sites"}'
   AGENT_CLIENT_MAP="${E2E_AGENT_CLIENT_MAP:-$default_map}"
   AGENT_CLIENT_SCOPES="${E2E_AGENT_CLIENT_SCOPES:-$(jq -c '.agents | map_values(.scopes)' "$realm_json")}"
   export AGENT_CLIENT_MAP AGENT_CLIENT_SCOPES

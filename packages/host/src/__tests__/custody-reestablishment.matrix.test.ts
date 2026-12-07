@@ -56,6 +56,7 @@ import * as fc from "fast-check";
 import { dagId, err, nodeId, ok, runId, type RunId } from "@fuguejs/framework";
 import { markTeam } from "../domain/auth.js";
 import { parseCapabilityCatalog } from "../domain/capability-catalog.js";
+import type { DelegatedAudienceAnswer } from "../domain/delegated-custody-contract.js";
 import { custodyBindingOf, custodyExpiryFor, custodyTtlSecOf, parseCustodySeconds } from "../domain/delegated-custody.js";
 import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../domain/duration.js";
 import { custodyKeyOf } from "../domain/port/delegated-custody-store.js";
@@ -75,7 +76,7 @@ import {
   type DelegationParty,
 } from "./fixtures/custody-lifecycle-world.js";
 import { fakeCustodyBackend, inMemoryRedisCustodyBackend, type CustodyBackend } from "./fixtures/custody-store-contract.js";
-import { agentOf, appAccessFor, entraClientOf, entraTenantOf, initiatorOf, required, userIdentityOf } from "./fixtures/delegation-fixtures.js";
+import { agentOf, appAccessFor, audienceAnswerOf, delegatingLegOf, entraClientOf, entraTenantOf, initiatorOf, required, userIdentityOf } from "./fixtures/delegation-fixtures.js";
 import { parkRun, runsAppOver, unreachedPort } from "./fixtures/parked-run.js";
 import { admittedOf } from "./fixtures/run-authority-fakes.js";
 
@@ -105,6 +106,9 @@ const PARTY: DelegationParty = {
   tokenExpiresAtMs: ESTABLISHED_AT + 7_200_000,
 };
 const { tenant, agent, agentEntra, initiator: person } = PARTY;
+
+/** The owner's answer for the party's agent: its audience, with its delegating leg's tenant and scope. */
+const AGENT_AUDIENCE: DelegatedAudienceAnswer = audienceAnswerOf(delegatingLegOf({ agent, agentEntra, entraTenant: PARTY.entraTenant, maxSec: 900 }), agentEntra);
 
 /** A presentation of `token`, as the verifier answers it. */
 const presented = (token: string): VerifiedDelegationGrant => delegatedGrantOf(PARTY, token);
@@ -469,7 +473,7 @@ describe("INV-7 sibling rows (LC-2): no status write, wake or runs route re-esta
           },
         },
         verifyReauthorization: async () => ok(presented("second-token")),
-        delegatedAudience: (who) => (who === agent ? { kind: "audience", audience: agentEntra } : { kind: "agent-unmapped", agentClientId: who }),
+        delegatedAudience: (who) => (who === agent ? AGENT_AUDIENCE : { kind: "agent-unmapped", agentClientId: who }),
       },
       runTtl: durationOfSeconds(RUN_WINDOW_SEC),
       tenant,

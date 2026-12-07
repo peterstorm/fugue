@@ -551,6 +551,26 @@
       ]
     },
     {
+      "module": "packages/delegation-client/",
+      "description": "The browser reference client for delegated runs (ADR-0110): a pure core over the host's published wire, a fetch shell and an MSAL adapter. Runs in a browser, so it reads no Node API, no framework runtime and no other package's source.",
+      "allow": [
+        "./",
+        "packages/delegation-client/src/",
+        "zod",
+        "ts-pattern",
+        "@azure/msal-browser",
+        "bun:test",
+        "fast-check"
+      ],
+      "deny": [
+        "packages/host/",
+        "@fuguejs/host",
+        "@fuguejs/framework",
+        "packages/framework/",
+        "node:"
+      ]
+    },
+    {
       "module": "packages/document-source/",
       "description": "The document-source port and its shared types. Framework Result surface only.",
       "allow": [
@@ -689,6 +709,29 @@
       ],
       "deny": [
         "packages/"
+      ]
+    },
+    {
+      "module": "examples/delegated-frontend/",
+      "description": "The reference browser app for delegated runs (ADR-0110): the delegation client's public entries, MSAL, keycloak-js and zod; a Bun server that serves it and proxies the host's run API. Never the host or framework internals.",
+      "allow": [
+        "./",
+        "examples/delegated-frontend/",
+        "@fuguejs/delegation-client",
+        "@fuguejs/delegation-client/msal",
+        "@azure/msal-browser",
+        "@azure/msal-browser/redirect-bridge",
+        "keycloak-js",
+        "zod",
+        "playwright-core",
+        "node:",
+        "bun:test",
+        "fast-check"
+      ],
+      "deny": [
+        "packages/",
+        "@fuguejs/host",
+        "@fuguejs/framework"
       ]
     },
     {
@@ -1048,8 +1091,6 @@
           "fugue-agents-act",
           "fugue-hitl-bot",
           "toolbox",
-          "azuread",
-          "fugue-frontend",
           "fugueplatform",
           "business-sales"
         ],
@@ -1151,7 +1192,6 @@
           "EventEmitter",
           "Atomics",
           "SharedArrayBuffer",
-          "child_process",
           "workerData",
           "Hash.update",
           "AsyncIterable",
