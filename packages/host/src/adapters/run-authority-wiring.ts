@@ -213,10 +213,12 @@ const delegatedPathOf = (delegation: DelegationAnswer, deps: DelegatedPathDeps):
         establish: (admitted, window) => establish(establishment, admitted, window),
         reestablish: (bound, grant) => reestablish(establishment, bound, grant),
         custodyCellOf: (bound) => createRunCustodyCell({ custody, cipher, mint, entra, logger, now }, bound),
-        // INV-5: the owner's audience for the delegating leg's directory.
+        // INV-5: the owner's audience for the delegating leg's directory, with that leg's tenant and scope.
         audienceOf: (agent) => {
           const audience = delegatedAudienceFor(leg.directory, agent);
-          return audience.ok ? { kind: "audience", audience: audience.value } : audience.error;
+          return audience.ok
+            ? { kind: "audience", audience: audience.value, tenant: leg.directory.tenant, scope: leg.delegation.scope }
+            : audience.error;
         },
       };
     })

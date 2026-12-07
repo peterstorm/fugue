@@ -185,7 +185,7 @@ N/A if the delegation leg is dark (§2). Delegated DAG and test capability used:
 | Cut-off: disable the user | next delegated invocation → parked `awaiting-reauthorization{refused}` Y/N; custody revoked Y/N | |
 | Cut-off: revokeSignInSessions | same as above Y/N | |
 | Control: password reset does NOT revoke | after reset, the next redeem succeeds Y/N (expected: Y) | |
-| Re-authorization notice and status | owner-team notice received Y/N, no credential in it Y/N; `GET /runs/<id>` reauthorization block: reason ____ window ____ until ____ audience ____ | |
+| Re-authorization notice and status | owner-team notice received Y/N, no credential in it Y/N; `GET /runs/<id>` reauthorization block: reason ____ window ____ until ____ audience ____ tenant ____ scope ____ (audience, tenant and scope equal the manifest's: Y/N) | |
 | Re-authorization by the initiator | `POST /runs/<id>/delegation` HTTP ____ (expect 202); resumed at node ____; new custody expiry ____ ≤ run deadline ____ (unchanged) Y/N | |
 | Re-authorization by someone else | HTTP ____ refusal ____ (expect `reauthorization-initiator-mismatch`); run stays parked Y/N; audited Y/N | |
 | Sync delegated run with refused refresh | HTTP ____ (expect 401 `reauthorization-required`), no `app` fallback Y/N | |

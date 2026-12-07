@@ -1,0 +1,51 @@
+{
+  "name": "@fuguejs/delegation-client",
+  "version": "0.1.0",
+  "description": "Reference client for starting and re-authorizing delegated Fugue runs from a browser: reads what the host requires and presents the user's Entra token (ADR-0110).",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/peterstorm/fugue.git",
+    "directory": "packages/delegation-client"
+  },
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./msal": "./src/msal.ts"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test --path-ignore-patterns='dist/**'"
+  },
+  "peerDependencies": {
+    "@azure/msal-browser": "^5.30.0",
+    "ts-pattern": "^5.9.0",
+    "zod": "^4.3.6"
+  },
+  "peerDependenciesMeta": {
+    "@azure/msal-browser": {
+      "optional": true
+    },
+    "zod": {
+      "optional": false
+    },
+    "ts-pattern": {
+      "optional": false
+    }
+  },
+  "devDependencies": {
+    "@azure/msal-browser": "5.30.0",
+    "@types/bun": "1.4.1",
+    "fast-check": "^4.8.0",
+    "ts-pattern": "^5.9.0",
+    "zod": "^4.3.6"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "src",
+    "!src/__tests__"
+  ]
+}

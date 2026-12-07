@@ -24,8 +24,9 @@
  * through the wiring's `delegatedAudience` (hitl/run-view.ts's
  * reauthorizationViewOf, composed by adapters/run-composition.ts): the
  * awaiting block of a parked delegated run carries exactly the owner's answer,
- * the audience of a mapped agent or the gap of an unmapped one, and nothing
- * the record persisted; a parked run with no delegation has no run deadline
+ * the audience of a mapped agent (with the delegating leg's tenant and scope,
+ * as the manifest publishes them) or the gap of an unmapped one (with
+ * neither), and nothing the record persisted; a parked run with no delegation has no run deadline
  * and is refused as an invariant breach, with no audience at all.
  */
 
@@ -594,14 +595,18 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
     return { wiring: composed.value, legs: legsOf({ ...env, KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS }) };
   };
 
-  test("a mapped agent is {audience: owner answer} under both models; an outsider is agent-unmapped from the owner's Err", () => {
+  /** The wiring's answer for a mapped agent: the owner's audience, with the deployment's tenant and delegated scope (the manifest's `required` values). */
+  const namedAudienceOf = (owner: ReturnType<typeof audienceOrThrow>) =>
+    ({ kind: "audience", audience: owner, tenant: entraTenantOf(TENANT), scope: DELEGATED_SCOPE as never }) as const;
+
+  test("a mapped agent is {audience: owner answer, the leg's tenant and scope} under both models; an outsider is agent-unmapped from the owner's Err", () => {
     fc.assert(
       fc.property(directoryArb, (d) => {
         const { wiring, legs } = wiredFrom(envOf(d, DELEGATION_KEYS));
         const directory = directoryOf(legs);
         for (const mapped of d.identities.keys()) {
           const owner = audienceOrThrow(directory, mapped);
-          expect(wiring.delegatedAudience(agent(mapped))).toEqual({ kind: "audience", audience: owner });
+          expect(wiring.delegatedAudience(agent(mapped))).toEqual(namedAudienceOf(owner));
           expect(owner).toBe(expectedAudience(d, mapped) as never);
         }
         for (const outsider of d.outsiders) {
@@ -677,9 +682,9 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
       return { id, get: () => app.request(`/runs/${id}`) };
     };
 
-    /** The open awaiting block's audience as the runs handler presents the wiring's answer. */
-    const presentedAudience = (answer: ReturnType<RunAuthorityWiring["delegatedAudience"]>): unknown =>
-      answer.kind === "audience" ? answer.audience : answer;
+    /** The open awaiting block's audience fields as the runs handler presents the wiring's answer: a named one with its tenant and scope, a gap alone. */
+    const presentedAudience = (answer: ReturnType<RunAuthorityWiring["delegatedAudience"]>): Readonly<Record<string, unknown>> =>
+      answer.kind === "audience" ? { audience: answer.audience, tenant: answer.tenant, scope: answer.scope } : { audience: answer };
 
     test("for every agent of either model, mapped or not, a parked delegated run's open view names exactly the wiring's answer: the owner's audience, or its gap, and no other id of the directory", async () => {
       await fc.assert(
@@ -693,7 +698,7 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
             const text = await res.text();
             const answer = wiring.delegatedAudience(agent(owner));
             const owned = delegatedAudienceFor(directory, agent(owner));
-            expect(answer).toEqual(owned.ok ? { kind: "audience", audience: owned.value } : owned.error);
+            expect(answer).toEqual(owned.ok ? namedAudienceOf(owned.value) : owned.error);
             expect(JSON.parse(text)).toEqual({
               ok: true,
               data: {
@@ -706,7 +711,7 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
                   reason: PARKED.reason,
                   until: DEADLINE,
                   window: "open",
-                  audience: presentedAudience(answer),
+                  ...presentedAudience(answer),
                   header: "X-Fugue-Delegated-Authorization",
                   endpoint: `/runs/${served.id}/delegation`,
                 },
@@ -728,7 +733,11 @@ describe("INV-5 sibling: composeRunAuthorityWiring's delegatedAudience answers t
           const { wiring } = wiredFrom(envOf(d));
           for (const owner of [...d.identities.keys(), ...d.outsiders]) {
             const res = await (await parkedRunServed(owner, wiring, delegatedAuthorityOf(owner))).get();
-            expect(JSON.parse(await res.text())).toMatchObject({ data: { reauthorization: { window: "open", audience: { kind: "delegation-unconfigured" } } } });
+            const body: unknown = JSON.parse(await res.text());
+            expect(body).toMatchObject({ data: { reauthorization: { window: "open", audience: { kind: "delegation-unconfigured" } } } });
+            // A gap names no tenant or scope: the host states them exactly when it names the audience.
+            expect(body).not.toMatchObject({ data: { reauthorization: { tenant: expect.anything() } } });
+            expect(body).not.toMatchObject({ data: { reauthorization: { scope: expect.anything() } } });
           }
         }),
         { numRuns: 10 },

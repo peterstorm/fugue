@@ -551,6 +551,26 @@
       ]
     },
     {
+      "module": "packages/delegation-client/",
+      "description": "The browser reference client for delegated runs (ADR-0110): a pure core over the host's published wire, a fetch shell and an MSAL adapter. Runs in a browser, so it reads no Node API, no framework runtime and no other package's source.",
+      "allow": [
+        "./",
+        "packages/delegation-client/src/",
+        "zod",
+        "ts-pattern",
+        "@azure/msal-browser",
+        "bun:test",
+        "fast-check"
+      ],
+      "deny": [
+        "packages/host/",
+        "@fuguejs/host",
+        "@fuguejs/framework",
+        "packages/framework/",
+        "node:"
+      ]
+    },
+    {
       "module": "packages/document-source/",
       "description": "The document-source port and its shared types. Framework Result surface only.",
       "allow": [

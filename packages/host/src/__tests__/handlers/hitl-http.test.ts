@@ -32,7 +32,8 @@ import type { AdmittedRun, RunAuthority } from "../../domain/run-authority-contr
 import { APPROVER, INITIATOR, buildHitlWorld, useWorldScope } from "../acceptance/support/hitl-world.js";
 import { identityDeploymentOf } from "../acceptance/support/acceptance-world.js";
 import { createCapturingAuditSink, createInProcessUdsTransport } from "../acceptance/support/identity-fakes.js";
-import { agentOf, delegatingAccessFor, entraClientOf, initiatorOf, NO_APP_ACCESS, required } from "../fixtures/delegation-fixtures.js";
+import { parseDelegatedScope } from "../../domain/delegated-scope.js";
+import { agentOf, delegatingAccessFor, entraClientOf, entraTenantOf, initiatorOf, NO_APP_ACCESS, required } from "../fixtures/delegation-fixtures.js";
 import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY, UNMETERED } from "../fixtures/run-authority-fakes.js";
 import { runRouteApp } from "../fixtures/run-route.js";
 
@@ -107,9 +108,15 @@ const record = (overrides: Partial<RunMetadata> = {}): RunMetadata => ({
 
 /** The audience the owner names for every agent here: what an open re-authorization window tells its initiator to request. */
 const AUDIENCE = entraClientOf("7a7a7a7a-0000-4000-8000-00000000007a");
+/** The delegating leg's tenant (the initiator's own, see DELEGATED_OPEN) and delegated scope, named beside the audience. */
+const ENTRA_TENANT = entraTenantOf("7c7c7c7c-0000-4000-8000-00000000007c");
+const DELEGATED_SCOPE = required(parseDelegatedScope("access_agent"), "delegated scope");
 
 /** The service's view clock: 1 ms, the instant every record here was last updated. */
-const PRESENTER: ReauthorizationPresenter = { audienceOf: () => ({ kind: "audience", audience: AUDIENCE }), nowMs: epochMsOf(1) };
+const PRESENTER: ReauthorizationPresenter = {
+  audienceOf: () => ({ kind: "audience", audience: AUDIENCE, tenant: ENTRA_TENANT, scope: DELEGATED_SCOPE }),
+  nowMs: epochMsOf(1),
+};
 
 /** The service's view of a run, through its one issuer: its record, the principal its gated step acts as and, parked, what to present. */
 const viewOf = (r: RunMetadata, presenter: ReauthorizationPresenter = PRESENTER): RunView => {
@@ -135,7 +142,7 @@ const RUN_DEADLINE_MS = 1 + 3_600_000;
 const DELEGATED_OPEN: RunAuthority = {
   kind: "user-delegated",
   agentClientId: AGENT,
-  initiator: initiatorOf("realm-initiator", "7b7b7b7b-0000-4000-8000-00000000007b", "7c7c7c7c-0000-4000-8000-00000000007c"),
+  initiator: initiatorOf("realm-initiator", "7b7b7b7b-0000-4000-8000-00000000007b", ENTRA_TENANT),
   access: delegatingAccessFor(
     required(parseCapabilityCatalog({ [AWAITING_REAUTHORIZATION.capability]: { authority: "delegated", resource: "graph", permissions: ["Sites.Read.All"] } }), "catalog"),
     [{ nodeId: AWAITING_REAUTHORIZATION.nodeId, capability: AWAITING_REAUTHORIZATION.capability }],
@@ -267,19 +274,55 @@ describe("GET /runs/:runId", () => {
         until: RUN_DEADLINE_MS,
         window: "open",
         audience: AUDIENCE,
+        tenant: ENTRA_TENANT,
+        scope: DELEGATED_SCOPE,
         header: "X-Fugue-Delegated-Authorization",
         endpoint: "/runs/run-1/delegation",
       },
     });
   });
 
-  it("AS-034: an open window whose agent the directory no longer maps prints the gap as the audience", async () => {
+  it("an open window names the delegating leg's tenant and scope beside the audience GUID: everything a browser client needs to request the token", async () => {
+    const hitl = fakeHitl(record({ authority: DELEGATED_OPEN, status: AWAITING_REAUTHORIZATION }));
+    const body = await (await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1")).json();
+    const { audience, tenant, scope } = body.data.reauthorization;
+    expect({ audience, tenant, scope }).toEqual({ audience: "7a7a7a7a-0000-4000-8000-00000000007a", tenant: "7c7c7c7c-0000-4000-8000-00000000007c", scope: "access_agent" });
+  });
+
+  it("AS-034: an open window whose agent the directory no longer maps prints the gap as the audience, naming no tenant or scope", async () => {
     const run = record({ authority: DELEGATED_OPEN, status: AWAITING_REAUTHORIZATION });
     const unmapped = viewOf(run, { ...PRESENTER, audienceOf: (agent) => ({ kind: "agent-unmapped", agentClientId: agent }) });
     const hitl: HitlRunService = { ...fakeHitl(run), getRun: async () => ok(unmapped) };
     const res = await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1");
     const body = await res.json();
-    expect(body.data.reauthorization).toMatchObject({ window: "open", audience: { kind: "agent-unmapped", agentClientId: "agent-hitl" } });
+    expect(body.data.reauthorization).toEqual({
+      nodeId: "read-sites",
+      capability: "msgraph:sites.read",
+      reason: "custody-expired",
+      until: RUN_DEADLINE_MS,
+      window: "open",
+      audience: { kind: "agent-unmapped", agentClientId: "agent-hitl" },
+      header: "X-Fugue-Delegated-Authorization",
+      endpoint: "/runs/run-1/delegation",
+    });
+  });
+
+  it("an open window on a host whose delegation leg is dark prints the delegation-unconfigured gap, naming no tenant or scope", async () => {
+    const run = record({ authority: DELEGATED_OPEN, status: AWAITING_REAUTHORIZATION });
+    const dark = viewOf(run, { ...PRESENTER, audienceOf: () => ({ kind: "delegation-unconfigured" }) });
+    const hitl: HitlRunService = { ...fakeHitl(run), getRun: async () => ok(dark) };
+    const body = await (await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1")).json();
+    expect(body.data.reauthorization.audience).toEqual({ kind: "delegation-unconfigured" });
+    expect(body.data.reauthorization).not.toHaveProperty("tenant");
+    expect(body.data.reauthorization).not.toHaveProperty("scope");
+  });
+
+  it("a closed window names no audience, tenant or scope, even when the owner could name them", async () => {
+    const run = record({ authority: DELEGATED_OPEN, status: AWAITING_REAUTHORIZATION });
+    const closed = viewOf(run, { ...PRESENTER, nowMs: epochMsOf(RUN_DEADLINE_MS) });
+    const hitl: HitlRunService = { ...fakeHitl(run), getRun: async () => ok(closed) };
+    const body = await (await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1")).json();
+    for (const field of ["audience", "tenant", "scope", "header", "endpoint"]) expect(body.data.reauthorization).not.toHaveProperty(field);
   });
 
   it("LC-2: a reauthorized run prints its state and the node it resumes at", async () => {

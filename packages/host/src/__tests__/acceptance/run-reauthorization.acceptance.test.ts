@@ -56,7 +56,9 @@
  *   `until` the run deadline in epoch ms; with `window: "open"` it also names
  *   `audience` (the expected `aud`, or `{kind}` of a gap), `header:
  *   "X-Fugue-Delegated-Authorization"` and `endpoint:
- *   "/runs/<runId>/delegation"`; with `window: "closed"` none of them.
+ *   "/runs/<runId>/delegation"`, and beside a named audience the delegation
+ *   leg's `tenant` and `scope` (a gap names neither); with `window: "closed"`
+ *   none of them.
  * - The notice, as each transport received it, names the run id, node,
  *   capability, reason, audience, header, endpoint and deadline (its epoch ms
  *   or ISO-8601 form), and is the only delivered item naming the endpoint.
@@ -105,6 +107,8 @@ import {
   BLUEPRINT,
   CUSTODY_KEYSPACE,
   DELEGATED_HEADER,
+  DELEGATED_SCOPE,
+  ENTRA_TENANT,
   GRAPH_CATALOG,
   INVALID_ENTRA_TOKEN_CASES,
   MAIL_SEND,
@@ -183,9 +187,12 @@ const reasonSchema = z.enum(PARK_REASONS);
 type ParkReason = ParkCause;
 
 const viewCore = { nodeId: z.string(), capability: z.string(), reason: reasonSchema, until: z.number().int() } as const;
-const audienceSchema = z.union([z.string(), z.object({ kind: z.enum(["agent-unmapped", "delegation-unconfigured"]) }).passthrough()]);
-const reauthorizationViewSchema = z.discriminatedUnion("window", [
-  z.object({ ...viewCore, window: z.literal("open"), audience: audienceSchema, header: z.literal(DELEGATED_HEADER), endpoint: z.string() }).strict(),
+const openCore = { ...viewCore, window: z.literal("open"), header: z.literal(DELEGATED_HEADER), endpoint: z.string() } as const;
+const gapSchema = z.object({ kind: z.enum(["agent-unmapped", "delegation-unconfigured"]) }).passthrough();
+// An open window names the audience with the delegation leg's tenant and scope, or a gap with neither.
+const reauthorizationViewSchema = z.union([
+  z.object({ ...openCore, audience: z.string(), tenant: z.string(), scope: z.string() }).strict(),
+  z.object({ ...openCore, audience: gapSchema }).strict(),
   z.object({ ...viewCore, window: z.literal("closed") }).strict(),
 ]);
 type ReauthorizationView = z.infer<typeof reauthorizationViewSchema>;
@@ -462,6 +469,8 @@ describe("CT-3 park", () => {
           until: deadline,
           window: "open",
           audience: BLUEPRINT,
+          tenant: ENTRA_TENANT,
+          scope: DELEGATED_SCOPE,
           header: DELEGATED_HEADER,
           endpoint: endpointOf(runId),
         });
@@ -808,6 +817,9 @@ describe("CT-3 re-authorization refusals", () => {
       const rebooted = await buildWorld({ over: first, agentRemoved: true });
       const view = await viewOf(rebooted, runId);
       expect(view).toMatchObject({ window: "open", audience: { kind: "agent-unmapped" } });
+      // A gap names no tenant or scope: the host states them exactly when it can state the audience.
+      expect(view).not.toHaveProperty("tenant");
+      expect(view).not.toHaveProperty("scope");
       const presentation = await freshPresentation(rebooted);
       const res = await rebooted.reauthorize(runId, presentation);
       await expectRefusedUnchanged(rebooted, runId, res, 503, { kind: "reauthorization-agent-unmapped" }, custodyBefore, 0);

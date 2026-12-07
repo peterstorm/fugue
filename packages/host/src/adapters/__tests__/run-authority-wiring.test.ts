@@ -41,6 +41,7 @@ import type {
   BoundAuthority,
   CapabilityCatalog,
   DelegatedHeader,
+  DelegatedScope,
   EntraClientId,
   EntraObjectId,
   EntraTenantId,
@@ -604,13 +605,17 @@ describe("composeRunAuthorityWiring: IN-21, the boot BrokeringNow", () => {
 // ── INV-5 sibling: delegatedAudience, and the re-authorization verifier ──────
 
 describe("composeRunAuthorityWiring: delegatedAudience (INV-5) and verifyReauthorization", () => {
+  /** The owner's named audience, with the deployment's tenant and delegated scope (DELEGATION_KEYS). */
+  const audienceAnswer = (audience: string) =>
+    ({ kind: "audience", audience: audience as EntraClientId, tenant: TENANT as EntraTenantId, scope: "access_agent" as DelegatedScope }) as const;
+
   test("INV-5: the audience is the owner's answer for the wired directory: the agent's own blueprint, its own app, agent-unmapped, or delegation-unconfigured", () => {
     const agentId = wiringOf(worldOf(envOf("agent-id")));
-    expect(agentId.delegatedAudience(AGENT as AgentClientId)).toEqual({ kind: "audience", audience: BLUEPRINT as EntraClientId });
-    expect(agentId.delegatedAudience(IDLE as AgentClientId)).toEqual({ kind: "audience", audience: IDLE_BLUEPRINT as EntraClientId });
+    expect(agentId.delegatedAudience(AGENT as AgentClientId)).toEqual(audienceAnswer(BLUEPRINT));
+    expect(agentId.delegatedAudience(IDLE as AgentClientId)).toEqual(audienceAnswer(IDLE_BLUEPRINT));
     const appRegistration = wiringOf(worldOf(envOf("app-registration")));
-    expect(appRegistration.delegatedAudience(AGENT as AgentClientId)).toEqual({ kind: "audience", audience: AGENT_APP as EntraClientId });
-    expect(appRegistration.delegatedAudience(IDLE as AgentClientId)).toEqual({ kind: "audience", audience: IDLE_APP as EntraClientId });
+    expect(appRegistration.delegatedAudience(AGENT as AgentClientId)).toEqual(audienceAnswer(AGENT_APP));
+    expect(appRegistration.delegatedAudience(IDLE as AgentClientId)).toEqual(audienceAnswer(IDLE_APP));
     expect(appRegistration.delegatedAudience("fugue-agent-gone" as AgentClientId)).toEqual({
       kind: "agent-unmapped",
       agentClientId: "fugue-agent-gone" as AgentClientId,
@@ -621,6 +626,23 @@ describe("composeRunAuthorityWiring: delegatedAudience (INV-5) and verifyReautho
     expect(wiringOf(worldOf(without(envOf("agent-id"), ["ENTRA_TENANT_ID"]))).delegatedAudience(AGENT as AgentClientId)).toEqual({
       kind: "delegation-unconfigured",
     });
+  });
+
+  test("a named audience carries the delegating leg's tenant and scope, the very values its manifest publishes, read from that leg", () => {
+    const OTHER_TENANT = "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a";
+    const OTHER_SCOPE = "user_impersonation";
+    for (const model of ["agent-id", "app-registration"] as const) {
+      const wiring = wiringOf(worldOf(envOf(model, { ENTRA_TENANT_ID: OTHER_TENANT, DELEGATED_SCOPE: OTHER_SCOPE })));
+      const { entra } = wiring.legs;
+      if (entra.kind !== "wired" || entra.delegation.kind !== "wired") throw new Error("expected a delegating leg");
+      expect(wiring.delegatedAudience(AGENT as AgentClientId)).toEqual({
+        kind: "audience",
+        audience: AUDIENCE_OF[model] as EntraClientId,
+        tenant: OTHER_TENANT as EntraTenantId,
+        scope: OTHER_SCOPE as DelegatedScope,
+      });
+      expect(wiring.delegatedAudience(AGENT as AgentClientId)).toMatchObject({ tenant: entra.directory.tenant, scope: entra.delegation.scope });
+    }
   });
 
   test("AD-13: verifyReauthorization checks a parked run's fresh token over the wiring's own legs and signing keys", async () => {

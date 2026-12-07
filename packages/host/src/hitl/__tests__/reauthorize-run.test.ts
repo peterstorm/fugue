@@ -118,6 +118,9 @@ const leg: DelegatingEntraLeg = {
   },
 } as unknown as DelegatingEntraLeg;
 
+/** The owner's answer for the agent: its audience in the leg's directory, with the leg's tenant and scope. */
+const AGENT_AUDIENCE: DelegatedAudienceAnswer = { kind: "audience", audience: agentEntra, tenant: leg.directory.tenant, scope: leg.delegation.scope };
+
 /** A real checkpoint: the one-node DAG's initial envelope, as the executor seeds it. */
 const SEEDED_CHECKPOINT = (() => {
   const read = createTransformNode({ id: "read", inputSchema: z.unknown(), outputSchema: z.unknown(), transform: () => ok(null) });
@@ -253,7 +256,7 @@ const buildWorld = () => {
         return scripted.verify ?? ok(presented(SENTINEL.second));
       },
       delegatedAudience: (who): DelegatedAudienceAnswer =>
-        who === agent ? { kind: "audience", audience: agentEntra } : { kind: "agent-unmapped", agentClientId: who },
+        who === agent ? AGENT_AUDIENCE : { kind: "agent-unmapped", agentClientId: who },
     },
     runTtl: durationOfSeconds(RUN_TTL_SEC),
     tenant,
@@ -368,7 +371,7 @@ describe("park (AD-13)", () => {
         dagId: dagId("reauth-run-dag"),
         ownerTeam: OWNER,
         status: PARKED,
-        view: { until: world.deadlineOf(id), window: "open", audience: { kind: "audience", audience: agentEntra }, header: HEADER, endpoint: `/runs/${id}/delegation` },
+        view: { until: world.deadlineOf(id), window: "open", audience: AGENT_AUDIENCE, header: HEADER, endpoint: `/runs/${id}/delegation` },
       },
     ]);
     expect(world.reauthorizationAudits(id)).toEqual([]);
@@ -384,7 +387,7 @@ describe("park (AD-13)", () => {
     expect("reauthorization" in view.value ? view.value.reauthorization : undefined).toEqual({
       until: world.deadlineOf(id),
       window: "open",
-      audience: { kind: "audience", audience: agentEntra },
+      audience: AGENT_AUDIENCE,
       header: HEADER,
       endpoint: `/runs/${id}/delegation`,
     });
