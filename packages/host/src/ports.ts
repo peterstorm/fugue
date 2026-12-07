@@ -254,6 +254,8 @@ export type RedisPort = {
    * (one guard, two writes, AD-13) both go through it. Both lists are
    * non-empty in the type: a WATCH of no key is a Redis error, and a
    * transaction staging no write would report a commit that wrote nothing.
+   * A guard that changes between WATCH and EXEC repeats the round, a bounded
+   * number of times; a guard that keeps changing fails as a typed Redis failure.
    */
   readonly setAllIfValues?: (
     guards: readonly [RedisValueGuard, ...RedisValueGuard[]],
@@ -300,8 +302,9 @@ export type RedisPort = {
    * The transaction reads and saturates numeric axes, then queues every
    * unpriced-model marker `HSET`, nonzero numeric `HSET`s cost-first (`micros`,
    * `tokens`, `calls`), and one optional `EXPIRE`. A proven WATCH conflict may
-   * retry; command failure or ambiguous acknowledgement returns one typed
-   * failure. Callers and the Redis driver never replay a transaction that may
+   * retry, a bounded number of times (a key that keeps changing fails as a
+   * typed Redis failure); command failure or ambiguous acknowledgement returns
+   * one typed failure. Callers and the Redis driver never replay a transaction that may
    * already have committed.
    */
   readonly appendSpend?: (append: RedisSpendAppend) => Promise<Result<void, HostError>>;

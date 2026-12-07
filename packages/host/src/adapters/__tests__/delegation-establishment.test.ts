@@ -56,13 +56,8 @@ import type {
   ReestablishDelegationDeps,
   SealedFor,
 } from "../../domain/delegated-custody-contract.js";
-import {
-  custodyBindingOf,
-  custodyExpiryFor,
-  custodyTtlSecOf,
-  openDelegationWindow,
-  parseCustodySeconds,
-} from "../../domain/delegated-custody.js";
+import { custodyBindingOf, custodyExpiryFor, custodyTtlSecOf, openDelegationWindow } from "../../domain/delegated-custody.js";
+import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-seconds.js";
 import { addDuration, durationOfMs, epochMsOf } from "../../domain/duration.js";
 import { custodyKeyOf, readCustody } from "../../domain/port/delegated-custody-store.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";

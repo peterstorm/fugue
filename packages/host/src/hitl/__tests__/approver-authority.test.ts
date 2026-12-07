@@ -20,20 +20,21 @@ import { epochMsOf } from "../../domain/duration.js";
 import { unbrokeredAccessOf } from "../../domain/run-authority.js";
 import type { Initiator, RunAuthority } from "../../domain/run-authority-contract.js";
 import { tryRunTimestampMs, parseTeamsActivityId } from "../types.js";
-import type { DecideAttempt, RunMetadata, RunView, UnauthorizedAttempt } from "../types.js";
+import type { DecideAttempt, RunMetadata, RunView, UnauthorizedAttempt, UnknownRunAttempt } from "../types.js";
 import { describeRejectedApproverKey, httpApproverOf, parseApproverTeams, teamsApproverIn } from "../identity.js";
 import { approvalAuditOf } from "../decision.js";
 import type { AttemptResolution } from "../decision.js";
 import { runViewOf } from "../run-view.js";
 import type { ReauthorizationPresenter } from "../run-view.js";
-import { decideAttemptOf, guidArb, oidArb, principalArb, realmSubArb, teamArb, unwrap, userIdentityOf } from "./fixtures/identity-generators.js";
+import { userIdentityOf } from "../../domain/__tests__/fixtures/user-identity.js";
+import { decideAttemptOf, guidArb, oidArb, principalArb, realmSubArb, teamArb, unwrap } from "./fixtures/identity-generators.js";
 
 // ── The approver an identity names ───────────────────────────────────────────
 
 describe("httpApproverOf — every AuthIdentity variant names its HTTP approver", () => {
   test("AS-043: a realm user is the realm-user approver with its realm subject and Entra principal, and nothing of its policy or client", () => {
     fc.assert(fc.property(realmSubArb, principalArb, (sub, entra) => {
-      const approver = httpApproverOf(userIdentityOf(sub, entra));
+      const approver = httpApproverOf(userIdentityOf({ realmSub: sub, entra }));
       expect(approver).toEqual({ kind: "realm-user", realmSub: sub, entra });
       expect(Object.keys(approver).sort()).toEqual(["entra", "kind", "realmSub"]);
     }));
@@ -150,10 +151,10 @@ const agentView: RunView = unwrap(runViewOf(metadataOf({ kind: "unbrokered", pri
 
 /** Decide attempts as the service obtains them: each by a caller the run's owner team admits. */
 const decideArb: fc.Arbitrary<DecideAttempt> = fc.oneof(
-  fc.tuple(realmSubArb, principalArb).map(([sub, entra]) =>
+  initiatorArb.map((initiator) =>
     decideAttemptOf({
       channel: "http",
-      identity: userIdentityOf(sub, entra),
+      identity: userIdentityOf(initiator),
       gate: { kind: "current" },
       action: { kind: "approve" },
     }, OWNER_TEAM)),
@@ -167,20 +168,38 @@ const decideArb: fc.Arbitrary<DecideAttempt> = fc.oneof(
     }, OWNER_TEAM)),
 );
 
+/** A click naming no approver: refused wherever it lands, and the only refusal at an unknown run (`unknownRunAttemptOf`). */
+const unnamedClickArb: fc.Arbitrary<UnauthorizedAttempt> =
+  fc.constant<UnauthorizedAttempt>({ kind: "unauthorized", channel: "teams", approver: { kind: "unknown" }, teamsActivityId: ACTIVITY });
+
+/** Refusals at a known run: an unnamed click, or an approver its owning team does not admit. */
 const refusedArb: fc.Arbitrary<UnauthorizedAttempt> = fc.oneof(
-  fc.constant<UnauthorizedAttempt>({ kind: "unauthorized", channel: "teams", approver: { kind: "unknown" }, teamsActivityId: ACTIVITY }),
+  unnamedClickArb,
   oidArb.map((aadObjectId): UnauthorizedAttempt => ({ kind: "unauthorized", channel: "teams", approver: { kind: "teams-user", aadObjectId }, teamsActivityId: ACTIVITY })),
   teamArb.map((team): UnauthorizedAttempt => ({ kind: "unauthorized", channel: "http", approver: { kind: "team", team } })),
 );
 
-/** Every resolution an attempt can come to, at `view` (an unauthorized or not-pending one also at an unknown run). */
+/** Attempts at an unknown run that name an approver: there is no team to refuse them against. */
+const unknownRunArb: fc.Arbitrary<UnknownRunAttempt> = fc.oneof(
+  teamArb.map((team): UnknownRunAttempt => ({ kind: "unknown-run", channel: "http", approver: { kind: "team", team } })),
+  oidArb.map((aadObjectId): UnknownRunAttempt => ({ kind: "unknown-run", channel: "teams", approver: { kind: "teams-user", aadObjectId }, teamsActivityId: ACTIVITY })),
+);
+
+/**
+ * Every resolution an attempt can come to, at `view`: a decided attempt only
+ * at the known run, and an unauthorized or not-pending one also at an unknown
+ * run (an unknown-run attempt, never a decided one; an unnamed click, never
+ * another refusal).
+ */
 const resolutionArb = (view: RunView): fc.Arbitrary<AttemptResolution> =>
   fc.oneof(
     decideArb.map((attempt): AttemptResolution => ({ outcome: "accepted", attempt, view, nodeId: GATE })),
     decideArb.map((attempt): AttemptResolution => ({ outcome: "duplicate", attempt, view, nodeId: GATE })),
-    fc.tuple(decideArb, fc.constantFrom(view, undefined), fc.constantFrom(GATE, undefined)).map(([attempt, v, nodeId]): AttemptResolution =>
-      nodeId === undefined ? { outcome: "not-pending", attempt, view: v } : { outcome: "not-pending", attempt, view: v, nodeId }),
-    fc.tuple(refusedArb, fc.constantFrom(view, undefined)).map(([attempt, v]): AttemptResolution => ({ outcome: "unauthorized", attempt, view: v })),
+    fc.tuple(decideArb, fc.constantFrom(GATE, undefined)).map(([attempt, nodeId]): AttemptResolution =>
+      nodeId === undefined ? { outcome: "not-pending", attempt, view } : { outcome: "not-pending", attempt, view, nodeId }),
+    unknownRunArb.map((attempt): AttemptResolution => ({ outcome: "not-pending", attempt, view: undefined })),
+    refusedArb.map((attempt): AttemptResolution => ({ outcome: "unauthorized", attempt, view })),
+    unnamedClickArb.map((attempt): AttemptResolution => ({ outcome: "unauthorized", attempt, view: undefined })),
   );
 
 const withUserView = userViewArb.chain(({ view, initiator }) => resolutionArb(view).map((resolution) => ({ resolution, view, initiator })));
@@ -212,14 +231,14 @@ describe("approvalAuditOf — the hitl-decision record names the approver and th
     fc.assert(fc.property(resolutionArb(agentView), (resolution) => {
       expect("initiator" in approvalAuditOf(RUN_ID, AT, resolution)).toBe(false);
     }));
-    fc.assert(fc.property(refusedArb, decideArb, (refused, decided) => {
+    fc.assert(fc.property(unnamedClickArb, unknownRunArb, (refused, unknownRun) => {
       for (const resolution of [
         { outcome: "unauthorized", attempt: refused, view: undefined },
-        { outcome: "not-pending", attempt: decided, view: undefined },
+        { outcome: "not-pending", attempt: unknownRun, view: undefined },
       ] satisfies AttemptResolution[]) {
-        const unknownRun = approvalAuditOf(RUN_ID, AT, resolution);
-        expect("initiator" in unknownRun).toBe(false);
-        expect("executesAs" in unknownRun).toBe(false);
+        const audit = approvalAuditOf(RUN_ID, AT, resolution);
+        expect("initiator" in audit).toBe(false);
+        expect("executesAs" in audit).toBe(false);
       }
     }));
   });
@@ -227,7 +246,7 @@ describe("approvalAuditOf — the hitl-decision record names the approver and th
   test("names the gate a decided attempt was decided at when one is known, and none on a refused attempt", () => {
     fc.assert(fc.property(withUserView, ({ resolution }) => {
       const audit = approvalAuditOf(RUN_ID, AT, resolution);
-      const gate = resolution.outcome === "unauthorized" ? undefined : resolution.nodeId;
+      const gate = "nodeId" in resolution ? resolution.nodeId : undefined;
       if (gate === undefined) expect("nodeId" in audit).toBe(false);
       else expect(audit.outcome !== "unauthorized" && audit.nodeId).toBe(gate);
     }));

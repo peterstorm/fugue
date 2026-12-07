@@ -193,7 +193,7 @@ const fakes = (script: Script = {}) => {
       const { agentClientId, initiator, access } = run.plan;
       const delegation = openDelegationWindow(now(), window, MAX);
       custody.set(run.runId, "held");
-      return ok({ runId: run.runId, authority: { kind: "user-delegated", agentClientId, initiator, access, delegation } } as BoundAuthority<UserDelegatedAuthority>);
+      return ok(boundAuthorityOf({ runId: run.runId, authority: { kind: "user-delegated", agentClientId, initiator, access, delegation } }));
     },
     reestablish: async (bound, presented) => {
       reestablished.push({ bound, grant: presented });

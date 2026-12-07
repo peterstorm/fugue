@@ -245,6 +245,9 @@ interface WorkerBroadcastSeams {
  *     signals ZERO workers is distinguishable from a clean broadcast. Each per-pid
  *     `kill` failure is swallowed (the pid is gone / not ours) but counted.
  *
+ * Never throws: it runs while PID 1 terminates, so every log goes through
+ * `logWithoutThrowing` (stderr when the logger itself fails).
+ *
  * Exported with injected seams so this PID-1-only path is unit-testable without a
  * real PID namespace (production passes `readdirSync("/proc")` + `process.kill`).
  */
@@ -254,9 +257,11 @@ export const broadcastSignalToWorkers = (sig: "SIGTERM" | "SIGINT", seams: Worke
   try {
     entries = seams.enumerate();
   } catch (e) {
-    seams.logger?.error?.(
+    logWithoutThrowing(
+      seams.logger,
+      "error",
       "[thin-init] pod shutdown: cannot enumerate /proc — workers will NOT receive the drain signal; the grace-timer exit will SIGKILL them mid-drain",
-      { sig, error: e instanceof Error ? e.message : String(e) },
+      { sig, error: safeErrorMessage(e) },
     );
     return;
   }
@@ -278,12 +283,12 @@ export const broadcastSignalToWorkers = (sig: "SIGTERM" | "SIGINT", seams: Worke
     }
   }
   if (failures.length > 0) {
-    seams.logger?.warn?.("[thin-init] pod shutdown: worker drain signals failed", {
+    logWithoutThrowing(seams.logger, "warn", "[thin-init] pod shutdown: worker drain signals failed", {
       sig,
       failures,
     });
   }
-  seams.logger?.info?.("[thin-init] pod shutdown: broadcast drain signal to workers", {
+  logWithoutThrowing(seams.logger, "info", "[thin-init] pod shutdown: broadcast drain signal to workers", {
     sig,
     enumerated,
     signalled,
@@ -492,7 +497,10 @@ export const createReapFaultEscalation = (
     onFault: (): void => {
       consecutiveFaults += 1;
       if (consecutiveFaults === 1 || consecutiveFaults % 10 === 0) {
-        logger?.error?.(
+        // Runs in drainReap's catch inside the SIGCHLD handler: a throwing logger must not escape it.
+        logWithoutThrowing(
+          logger,
+          "error",
           "[thin-init] waitpid FFI fault — reap cycle stopped; zombies will accumulate until the next SIGCHLD/interval",
           { faultCount: consecutiveFaults },
         );

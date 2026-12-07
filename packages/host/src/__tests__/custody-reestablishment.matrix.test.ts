@@ -57,7 +57,8 @@ import { dagId, err, nodeId, ok, runId, type RunId } from "@fuguejs/framework";
 import { markTeam } from "../domain/auth.js";
 import { parseCapabilityCatalog } from "../domain/capability-catalog.js";
 import type { DelegatedAudienceAnswer } from "../domain/delegated-custody-contract.js";
-import { custodyBindingOf, custodyExpiryFor, custodyTtlSecOf, parseCustodySeconds } from "../domain/delegated-custody.js";
+import { custodyBindingOf, custodyExpiryFor, custodyTtlSecOf } from "../domain/delegated-custody.js";
+import { parseCustodySeconds } from "../domain/__tests__/fixtures/custody-seconds.js";
 import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../domain/duration.js";
 import { custodyKeyOf } from "../domain/port/delegated-custody-store.js";
 import type { CustodySeconds, EpochMs, UserDelegatedAuthority, VerifiedDelegationGrant } from "../domain/run-authority-contract.js";
@@ -76,7 +77,8 @@ import {
   type DelegationParty,
 } from "./fixtures/custody-lifecycle-world.js";
 import { fakeCustodyBackend, inMemoryRedisCustodyBackend, type CustodyBackend } from "./fixtures/custody-store-contract.js";
-import { agentOf, appAccessFor, audienceAnswerOf, delegatingLegOf, entraClientOf, entraTenantOf, initiatorOf, required, userIdentityOf } from "./fixtures/delegation-fixtures.js";
+import { agentOf, appAccessFor, audienceAnswerOf, delegatingLegOf, entraClientOf, entraTenantOf, initiatorOf, required } from "./fixtures/delegation-fixtures.js";
+import { userIdentityOf } from "../domain/__tests__/fixtures/user-identity.js";
 import { parkRun, runsAppOver, unreachedPort } from "./fixtures/parked-run.js";
 import { admittedOf } from "./fixtures/run-authority-fakes.js";
 

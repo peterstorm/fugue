@@ -20,11 +20,11 @@ import { parseHostConfig } from "../config.js";
 import {
   custodySecondsOf,
   parseCustodyMaxSeconds,
-  parseCustodySeconds,
   parseRecordTtlSeconds,
   type CustodyMaxSeconds,
   type RecordTtlSeconds,
 } from "../delegated-custody.js";
+import { parseCustodySeconds } from "./fixtures/custody-seconds.js";
 import { hostConfigOf, unwrap, VALID_HOST_ENV } from "./fixtures.js";
 
 const DEFAULT_CUSTODY_MAX_SEC = 604_800;

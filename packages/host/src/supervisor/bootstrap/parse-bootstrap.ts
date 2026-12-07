@@ -24,7 +24,7 @@
  * the token. (Mirrors `env-file-secrets-source.ts`.)
  */
 
-import { ok, err } from "@fuguejs/framework";
+import { ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
 import { tenantId } from "../../domain/tenant.js";
@@ -63,7 +63,7 @@ export const parseTenantsBootstrap = (
   try {
     parsed = JSON.parse(raw);
   } catch (e) {
-    return fileError(source, `not valid JSON (${e instanceof Error ? e.message : String(e)})`);
+    return fileError(source, `not valid JSON (${safeErrorMessage(e)})`);
   }
   if (!Array.isArray(parsed)) {
     return fileError(source, "must be a JSON array of tenant config objects");

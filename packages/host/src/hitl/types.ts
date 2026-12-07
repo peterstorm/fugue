@@ -147,8 +147,8 @@ declare const decideAttemptBrand: unique symbol;
  * An authorized attempt to decide a gate; the service stamps its decision
  * time. Branded: only `approvalAttemptOf` issues one, after `authorizeApproval`
  * admitted its caller against a known run's owning team, so no unauthorized
- * attempt (nor one at an unknown run, `UnknownRunAttempt`) can reach
- * `resolvePending`.
+ * attempt (nor one at an unknown run, which `unknownRunAttemptOf` issues as an
+ * `UnknownRunAttempt`) can reach `resolvePending`.
  */
 export type DecideAttempt = DecideAttemptFields & { readonly [decideAttemptBrand]: "DecideAttempt" };
 
@@ -165,13 +165,18 @@ export type UnauthorizedAttempt = { readonly kind: "unauthorized" } & RefusedCha
 
 /**
  * An attempt at a run the store does not hold, by a caller naming a known
- * approver: there is no owning team to authorize it against, so it is neither
- * a `DecideAttempt` (nothing was authorized) nor refused. It is classified
- * not-pending, audited, and never reaches `resolvePending`.
+ * approver (`unknownRunAttemptOf`): there is no owning team to authorize it
+ * against, so it is neither a `DecideAttempt` (nothing was authorized) nor
+ * refused. It is classified not-pending, audited, and never reaches
+ * `resolvePending`.
  */
 export type UnknownRunAttempt = { readonly kind: "unknown-run" } & ApprovalChannel;
 
-/** An attempt as the service classified it against the run's owning team (`approvalAttemptOf`). */
+/**
+ * An attempt as the service classified it: against a known run's owning team
+ * (`approvalAttemptOf`), or at a run the store does not hold
+ * (`unknownRunAttemptOf`).
+ */
 export type ApprovalAttempt = DecideAttempt | UnknownRunAttempt | UnauthorizedAttempt;
 
 /**
@@ -187,8 +192,9 @@ export type TeamsClicker =
 /**
  * What a channel hands the service (FR-028): the gate and action, and who is
  * asking as the channel verified them, not yet authorized. The service
- * authorizes it against the one run view it loads (`approvalAttemptOf`), so
- * no caller decides an attempt is unauthorized.
+ * authorizes it against the one run view it loads (`approvalAttemptOf`), or
+ * classifies it at an unknown run when it loads none (`unknownRunAttemptOf`),
+ * so no caller decides an attempt is unauthorized.
  */
 export type ApprovalRequest = { readonly gate: DecisionGate; readonly action: HumanAction } & (
   | { readonly channel: "http"; readonly identity: AuthIdentity }

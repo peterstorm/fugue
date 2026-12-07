@@ -53,7 +53,7 @@ import type { HitlRunEnding, RunAuthorityLifecycleDeps } from "../../domain/dele
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import type { HostState } from "../../domain/host-state.js";
 import { freeze, type RegisteredDag } from "../../domain/registry.js";
-import { accessOf, originOf } from "../../domain/run-authority.js";
+import { accessOf, originOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
 import type {
   AdmittedRun,
   AuthorizedRun,
@@ -194,7 +194,8 @@ const admitUnbrokered = async (wiring: RunAuthorityWiring, registered: Registere
 
 const USERS: RawCapabilityRequirement = { nodeId: nodeId("users"), capability: "msgraph:users.read" };
 const BOOT: CapabilityCatalog = unwrap(parseCapabilityCatalog({ "msgraph:users.read": { authority: "app", resource: "graph" } }), "catalog");
-const BROKERING: BrokeringNow = { kind: "brokered", catalog: BOOT, entra: { kind: "dark" } as unknown as EntraLeg };
+const DARK_ENTRA: EntraLeg = { kind: "dark", missing: ["ENTRA_TENANT_ID", "ENTRA_AGENT_IDENTITIES"], ignored: [] };
+const BROKERING: BrokeringNow = { kind: "brokered", catalog: BOOT, entra: DARK_ENTRA };
 const AGENT = "agent-composition" as AgentClientId;
 const INITIATOR = {
   realmSub: "realm-sub-composition" as RealmSubject,
@@ -278,7 +279,7 @@ describe("createRunContextFactory(sharedInfra, routedTenant)", () => {
   test("an unmapped DAG builds its context: nothing at context build fails closed on the agent client map", async () => {
     const { sharedInfra } = unbrokeredWiring();
     const registered = registeredMapDag(chainDag(1, "composition-unmapped"), TEAM);
-    const authority = { kind: "unbrokered", principal: { kind: "agent" }, access: { kind: "unbrokered", passThrough: new Set() } } as unknown as RunAuthority;
+    const authority: RunAuthority = { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) };
     const built = await createRunContextFactory(sharedInfra, ROUTED_TENANT)(registered, runId("composition-unmapped-run"), new AbortController().signal, authority);
     expect(built.authority).toBe(authority);
   });
@@ -418,7 +419,7 @@ const countedWiring = (wiring: RunAuthorityWiring): { readonly wiring: RunAuthor
   };
 };
 
-const silentNotifier: HumanReviewNotifierPort = { notify: async () => ok(undefined) } as unknown as HumanReviewNotifierPort;
+const silentNotifier: HumanReviewNotifierPort = { notify: async () => ok(undefined) };
 
 /** The in-memory queue backend, with a `drain` over every queue the composition created on it: an in-memory queue runs a job only when drained. */
 const drainableBackend = (): { readonly backend: QueueBackend; readonly drain: () => Promise<void> } => {

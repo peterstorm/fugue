@@ -28,11 +28,12 @@
 
 import { describe, expect, expectTypeOf, it } from "bun:test";
 import * as fc from "fast-check";
-import { err, ok, runId as runIdOf, type Result } from "@fuguejs/framework";
+import { err, ok, type Result } from "@fuguejs/framework";
 import { createRunCustodyCell } from "../run-custody-cell.js";
 import { createCustodyCipher } from "../custody-cipher.js";
 import { createRedisDelegatedCustodyStore } from "../delegated-custody-store-redis.js";
-import { admittedCapabilityIn, unwrap } from "./fixtures/capability-authority-kit.js";
+import { admittedCapabilityIn, credentialOf, entraIdentityOf, unwrap } from "./fixtures/capability-authority-kit.js";
+import { boundOf as custodyBoundOf } from "../../domain/__tests__/fixtures/custody.js";
 import { custodyKeyringOf } from "./fixtures/custody-keyring.js";
 import { collectLogs, type CapturedLog } from "./fixtures/log-capture.js";
 import { createMemoryRedis } from "./fixtures/memory-redis.js";
@@ -46,7 +47,6 @@ import type {
   DelegatedGrantFault,
   DelegatedRequest,
   EntraIdentityRef,
-  ExpiresInSec,
   FederatedAssertion,
   GatedCapability,
   RunCustodyCell,
@@ -59,9 +59,9 @@ import {
   custodyBindingOf,
   decideRedeemStep,
   openDelegationWindow,
-  parseCustodySeconds,
   transitionCustody,
 } from "../../domain/delegated-custody.js";
+import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-seconds.js";
 import type {
   CustodyBinding,
   CustodyCipher,
@@ -80,12 +80,7 @@ import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
 import type {
   AdmittedCapability,
   BoundAuthority,
-  DelegatingAccess,
-  EntraClientId,
-  EntraObjectId,
-  EntraTenantId,
   EpochMs,
-  RealmSubject,
   RedactedSecret,
   UserDelegatedAuthority,
 } from "../../domain/run-authority-contract.js";
@@ -105,32 +100,13 @@ const SENTINELS: readonly string[] = [REFRESH, ACCESS, ASSERTION];
 
 const CAP = unwrap(parseCustodySeconds(3600, 604_800));
 
-/** The run's bound authority as establishDelegation returns it: custody expires an hour after T0, the run a day after. */
+/** The run's bound authority as establishDelegation returns it (boundAuthorityOf): custody expires an hour after T0, the run a day after. */
 const boundOf = (id = "run-0001"): BoundAuthority<UserDelegatedAuthority> =>
-  ({
-    runId: runIdOf(id),
-    authority: {
-      kind: "user-delegated",
-      agentClientId: AGENT,
-      initiator: {
-        realmSub: "realm-user-1" as RealmSubject,
-        entra: {
-          oid: "00000000-0000-4000-8000-00000000a11c" as EntraObjectId,
-          tid: "00000000-0000-4000-8000-0000000071d0" as EntraTenantId,
-        },
-      },
-      access: { kind: "delegating" } as unknown as DelegatingAccess,
-      delegation: openDelegationWindow(epochMsOf(T0), durationOfMs(24 * HOUR_MS), CAP),
-    },
-  }) as BoundAuthority<UserDelegatedAuthority>;
+  custodyBoundOf({ id, agent: AGENT, delegation: openDelegationWindow(epochMsOf(T0), durationOfMs(24 * HOUR_MS), CAP) });
 
 const EXPIRY = T0 + HOUR_MS;
 
-const IDENTITY = {
-  model: "app-registration",
-  tenant: "00000000-0000-4000-8000-0000000071d0" as EntraTenantId,
-  identity: "11111111-1111-4111-8111-111111111111" as EntraClientId,
-} as EntraIdentityRef;
+const IDENTITY: EntraIdentityRef = entraIdentityOf("11111111-1111-4111-8111-111111111111");
 
 /** A delegated capability gated the way the mint path gates one: a built-in one with its standard permissions (ADR-0109). */
 const gatedOf = (name: string): GatedCapability => {
@@ -151,9 +127,6 @@ const MAIL_READ_REQUEST: DelegatedRequest = { audience: MAIL_READ.audience, perm
 
 /** The realm assertion through inspectFederatedAssertion, its only builder, its signature segment the ASSERTION sentinel. */
 const assertionFor = (capability: AdmittedCapability): FederatedAssertion => realmAssertionFor(capability, ASSERTION);
-
-const credentialOf = (token: string): AcquiredCredential =>
-  ({ accessToken: redactSecret(token), expiresInSec: 3600 as ExpiresInSec }) as AcquiredCredential;
 
 const REFUSED: DelegatedGrantFault = { kind: "reauthorization-required", reason: "refused" };
 const ENTRA_UNREACHABLE: DelegatedGrantFault = { kind: "unreachable", hop: "entra", cause: { kind: "status", status: 503 as TransientStatus } };

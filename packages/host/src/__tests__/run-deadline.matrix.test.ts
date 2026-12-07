@@ -12,8 +12,11 @@
  *     sequence of re-authorizations and bound every custody expiry by it and by
  *     now + custodySecondsToMs(max); the reestablish guard and
  *     `reauthorizationOpen` agree on when the window is open
- *   - the custody max: `parseCustodySeconds` admits only whole seconds up to
- *     the run TTL
+ *   - the custody max: the owner's parsers (`parseRecordTtlSeconds`,
+ *     `parseCustodyMaxSeconds`, then `custodySecondsOf`) admit only whole
+ *     seconds up to the run TTL, driven from raw seconds through
+ *     `parseCustodySeconds`, the test fixture composing them
+ *     (domain/__tests__/fixtures/custody-seconds.ts)
  *   - the record TTL: `parseRecordTtlSeconds` admits only whole seconds > 0, so
  *     the TTL a re-authorized custody is bounded by is never zero or unbounded
  *   - redeem: from the custody expiry on, `beginRedeem` reads nothing and
@@ -69,7 +72,6 @@ import {
   custodySecondsToMs,
   custodyTtlSecOf,
   openDelegationWindow,
-  parseCustodySeconds,
   parseDelegationWindow,
   parseRecordTtlSeconds,
   parseReestablished,
@@ -81,6 +83,7 @@ import {
   transitionCustody,
   type RecordTtlSeconds,
 } from "../domain/delegated-custody.js";
+import { parseCustodySeconds } from "../domain/__tests__/fixtures/custody-seconds.js";
 import { addDuration, durationOfMs, epochMsOf } from "../domain/duration.js";
 import type {
   BoundAuthority,
@@ -281,7 +284,7 @@ describe("INV-8 owner: re-authorization never moves the deadline", () => {
 });
 
 describe("INV-8 owner: the custody max that bounds every expiry", () => {
-  test("parseCustodySeconds admits exactly the whole seconds 0 < s ≤ the run TTL, so no max reaches past the run record", () => {
+  test("the owner's parsers (composed by the parseCustodySeconds fixture) admit exactly the whole seconds 0 < s ≤ the run TTL, so no max reaches past the run record", () => {
     fc.assert(
       fc.property(fc.integer({ min: 60, max: 2 * RUN_TTL_SEC }), fc.integer({ min: -5, max: 3 * RUN_TTL_SEC }), (runTtlSec, s) => {
         const parsed = parseCustodySeconds(s, runTtlSec);

@@ -102,7 +102,9 @@ import type {
 } from "./ports.js";
 import { tryRunTimestampMs } from "./types.js";
 import type {
-  ApprovalAttempt,
+  DecideAttempt,
+  UnauthorizedAttempt,
+  UnknownRunAttempt,
   ApprovalRequest,
   DecisionAttemptOutcome,
   DecisionGate,
@@ -124,6 +126,7 @@ import {
   classifyDecisionAttempt,
   decisionOf,
   requestApproverOf,
+  unknownRunAttemptOf,
 } from "./decision.js";
 import { approverDisplayOf } from "./approval-display.js";
 import type { AttemptResolution } from "./decision.js";
@@ -936,21 +939,20 @@ const gateNodeOf = (gate: DecisionGate, view: RunView): NodeId | undefined => {
 };
 
 /**
- * Decide one authorized-or-refused attempt (IN-20): a refused attempt and one
- * with no gate to decide write nothing; otherwise the decision store's one
- * `resolvePending` write, classified. The pending marker is the gate's
- * authority during a run's brief `running` window, so a card naming its gate
- * is written even then.
+ * Decide one authorized-or-refused attempt at a known run (IN-20): a refused
+ * attempt and one with no gate to decide write nothing; otherwise the decision
+ * store's one `resolvePending` write, classified. The pending marker is the
+ * gate's authority during a run's brief `running` window, so a card naming its
+ * gate is written even then.
  */
-const decideAttempt = async (
+const decideAtRun = async (
   ctx: Pick<ApprovalCtx, "decisions">,
   runId: RunId,
-  attempt: ApprovalAttempt,
-  view: RunView | undefined,
+  attempt: DecideAttempt | UnauthorizedAttempt,
+  view: RunView,
   decidedAtMs: EpochMs,
 ): Promise<Result<AttemptResolution, HostError>> => {
   if (attempt.kind === "unauthorized") return ok({ outcome: "unauthorized", attempt, view });
-  if (attempt.kind === "unknown-run" || view === undefined) return ok({ outcome: "not-pending", attempt, view });
   const nodeId = gateNodeOf(attempt.gate, view);
   if (nodeId === undefined) return ok({ outcome: "not-pending", attempt, view });
   const resolved = await ctx.decisions.resolvePending(runId, nodeId, decisionOf(attempt, decidedAtMs));
@@ -958,6 +960,12 @@ const decideAttempt = async (
   const outcome = classifyDecisionAttempt(attempt, resolved.value);
   return ok({ outcome, attempt, view, nodeId });
 };
+
+/** An attempt at an unknown run writes nothing: refused, or not pending with no view and no gate. */
+const unknownRunResolutionOf = (attempt: UnknownRunAttempt | UnauthorizedAttempt): AttemptResolution =>
+  attempt.kind === "unauthorized"
+    ? { outcome: "unauthorized", attempt, view: undefined }
+    : { outcome: "not-pending", attempt, view: undefined };
 
 /** What the channel is answered: the outcome and the run as the attempt read it, or run-unknown when it read none. */
 const answerOf = (resolution: AttemptResolution): ApprovalAnswer =>
@@ -1009,9 +1017,11 @@ const resolveRequest = async (
   const atMs = now.value;
   const fetched = await viewRun(ctx, runId, atMs);
   if (!fetched.ok) return fetched;
-  const view = fetched.value ?? undefined;
-  const attempt = approvalAttemptOf(request, view?.record.ownerTeam);
-  const decided = await decideAttempt(ctx, runId, attempt, view, atMs);
+  const view = fetched.value;
+  const decided =
+    view === null
+      ? ok(unknownRunResolutionOf(unknownRunAttemptOf(request)))
+      : await decideAtRun(ctx, runId, approvalAttemptOf(request, view.record.ownerTeam), view, atMs);
   return decided.ok ? ok({ resolution: decided.value, atMs }) : decided;
 };
 

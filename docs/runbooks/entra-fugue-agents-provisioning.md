@@ -478,6 +478,8 @@ Use `["write"]` only for an agent that must write. Acceptance: `GET /v1.0/sites/
 
 Only if provisioned. In the Power Platform admin center (Environment, Settings, Users + permissions, Application users), add an application user for `<agent-entra-id>` with a security role that can read only the needed tables. Acceptance: a scoped read succeeds, and a read of an out-of-scope table is denied.
 
+Set `DYNAMICS_ORG_HOST` to the environment's bare host name, as the admin center's environment URL shows it without `https://` (for example `org.crm4.dynamics.com`). The capability's audience is built as `https://<host>`, so the value takes no scheme, port (`:443`), path or trailing dot: any of them fails the boot with a config error naming the key.
+
 ### 10.4 Zero secrets, zero certificates
 
 ```sh

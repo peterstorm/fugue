@@ -89,6 +89,8 @@ What the host stores about a run's initiator and approvers, how long it keeps it
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
+Two listeners run this order: the host's Hono auth middleware (`packages/host/src/http/middleware/auth.ts`) and the supervisor's `Bun.serve` listener (`packages/host/src/http/authenticate-identity.ts`). Each step they share (the admin compare, the JWT-shape pre-filter, realm-JWT authentication and its failure log, the team-token lookup) has one framework-neutral owner in `packages/host/src/http/auth-resolution.ts`, which returns a typed result. Each listener shapes that result into its own answer, a Hono response or a host error.
+
 ---
 
 ## Status Matrix
@@ -97,7 +99,7 @@ Each capability below is reported on four separate axes. **Implemented** means t
 
 | Capability | Implemented | Configured | Deployed | Live-verified |
 |---|---|---|---|---|
-| Admin token | Yes (`packages/host/src/http/middleware/auth.ts`; `packages/host/src/__tests__/middleware/auth.test.ts`) | Required: `ADMIN_TOKEN` (≥ 16 chars); the host refuses to boot without it | No evidence recorded | No evidence recorded |
+| Admin token | Yes (`packages/host/src/http/middleware/auth.ts`, `packages/host/src/http/auth-resolution.ts`; `packages/host/src/__tests__/middleware/auth.test.ts`) | Required: `ADMIN_TOKEN` (≥ 16 chars); the host refuses to boot without it | No evidence recorded | No evidence recorded |
 | Team tokens (`fug_`) | Yes (`packages/host/src/http/handlers/admin/`, `packages/host/src/adapters/token-store.ts`) | Always on; tokens are provisioned with `POST /admin/teams` | No evidence recorded | No evidence recorded |
 | Realm user JWT inbound, with the Entra principal claims | Yes (`packages/host/src/domain/jwt-validation.ts`, `packages/host/src/adapters/realm-jwt-verifier.ts`; `packages/host/src/__tests__/middleware/auth.test.ts`) | Off until `REALM_JWT_ISSUER` is set (`REALM_JWT_AUDIENCE` defaults to `fugue-host`, `REALM_JWKS_URL` optional) | No evidence recorded | No evidence recorded |
 | Capability brokering (per-node narrowed handles) | Yes (`packages/host/src/adapters/capability-authority.ts`, `packages/host/src/adapters/run-authority-wiring.ts`; `packages/host/src/__tests__/acceptance/capability-authority.acceptance.test.ts`) | Off until `REALM_JWT_ISSUER` is set; the scope gate is `AGENT_CLIENT_SCOPES`, the DAG-to-agent map `AGENT_CLIENT_MAP` | No evidence recorded | No evidence recorded |
@@ -477,7 +479,7 @@ fug_a3x8k9m2pL4vR8nT1wF6jH3cY5aD0gEabc123xyzQ_dK-abcdef
 
 ### Timing attack prevention
 
-- **Admin token:** Constant-time comparison (`constantTimeEqual`) — iterates full max-length regardless of content
+- **Admin token:** Constant-time comparison (`constantTimeEqual`, in `packages/host/src/http/auth-resolution.ts`) — iterates full max-length regardless of content
 - **Team token:** the presented `fug_` token is digested and each digest the host reads is looked up as a Redis key, so the token itself is never compared byte by byte and a lookup cannot reveal how much of a token matched. The lookup's own latency is observable: see "What an unauthenticated peer can observe".
 
 ### What happens when Redis goes down

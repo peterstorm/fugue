@@ -12,8 +12,9 @@
  *   on on-behalf-of or refresh → unconfigured{delegated-permission-consent} whatever the
  *   error string (D8 b); invalid_grant, interaction_required, consent_required
  *   on on-behalf-of or refresh → reauthorization-required{refused};
- *   invalid_client, unauthorized_client on on-behalf-of or refresh →
- *   client_credentials' Entra answer, federation-rejected{unknown}
+ *   invalid_client, unauthorized_client, unsupported_grant_type, invalid_resource
+ *   on on-behalf-of or refresh → client_credentials' Entra answer,
+ *   federation-rejected{unknown}
  * - the explicit default row per hop × grant (IN-2)
  * - a client_credentials response never classifies to reauthorization-required
  * - no input reaches the fault but closed vocabulary, the requested grants and
@@ -70,8 +71,11 @@ const FEDERATION_CODES: readonly number[] = FEDERATION_ROWS.map((row) => row.cod
 const CONSENT_CODES = [65001, 82014] as const;
 const LISTED_CODES: readonly number[] = [...FEDERATION_CODES, ...CONSENT_CODES];
 const REAUTHORIZATION_ERRORS = ["invalid_grant", "interaction_required", "consent_required"] as const;
-/** Entra refusing the client itself (its client_assertion or its grant), which no re-authorization fixes. */
-const CLIENT_FAULT_ERRORS = ["invalid_client", "unauthorized_client"] as const;
+/**
+ * Entra refusing the request itself (the client's assertion, its right to the
+ * grant, the grant type, or the resource it named), which no re-authorization fixes.
+ */
+const CLIENT_FAULT_ERRORS = ["invalid_client", "unauthorized_client", "unsupported_grant_type", "invalid_resource"] as const;
 
 // ── Arbitraries ──────────────────────────────────────────────────────────────
 
@@ -376,7 +380,7 @@ describe("classifyTokenEndpointError — Entra rows", () => {
     );
   });
 
-  test("invalid_client and unauthorized_client on on-behalf-of or refresh are the client_credentials Entra answer, federation-rejected{unknown} with the first AADSTS code, never refused", () => {
+  test("invalid_client, unauthorized_client, unsupported_grant_type and invalid_resource on on-behalf-of or refresh are the client_credentials Entra answer, federation-rejected{unknown} with the first AADSTS code, never refused", () => {
     fc.assert(
       fc.property(
         delegatedResponse(statusFailure(settledStatus, fc.constantFrom(...CLIENT_FAULT_ERRORS), unlistedCodes)),
@@ -401,6 +405,22 @@ describe("classifyTokenEndpointError — Entra rows", () => {
         failure: { kind: "status", status: 401, error: "invalid_client", errorCodes: [7000215] },
       }),
     ).toEqual({ kind: "federation-rejected", reason: "unknown", aadsts: 7000215 });
+    // AADSTS500011 (the resource principal is not in the tenant) and AADSTS70003 (the grant type
+    // is not supported for the app): host configuration, which no user's re-authorization changes.
+    expect<unknown>(
+      classifyTokenEndpointError({
+        hop: "entra",
+        grant: "on-behalf-of",
+        failure: { kind: "status", status: 400, error: "invalid_resource", errorCodes: [500011] },
+      }),
+    ).toEqual({ kind: "federation-rejected", reason: "unknown", aadsts: 500011 });
+    expect<unknown>(
+      classifyTokenEndpointError({
+        hop: "entra",
+        grant: "refresh",
+        failure: { kind: "status", status: 400, error: "unsupported_grant_type", errorCodes: [70003] },
+      }),
+    ).toEqual({ kind: "federation-rejected", reason: "unknown", aadsts: 70003 });
   });
 
   test("AADSTS codes are parsed: an entry that is no positive safe integer is never copied, and the first code that is rides the default row", () => {

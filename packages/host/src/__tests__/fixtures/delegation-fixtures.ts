@@ -19,7 +19,7 @@
  */
 
 import { dagId as dagIdOf, nodeId, type Result, type RunId } from "@fuguejs/framework";
-import { parseAgentClientId, type AgentClientId, type AuthIdentity, type Team } from "../../domain/auth.js";
+import { parseAgentClientId, type AgentClientId } from "../../domain/auth.js";
 import { delegationOf } from "../../domain/authority-legs.js";
 import { classifyCapabilities, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { createCustodyCipher } from "../../adapters/custody-cipher.js";
@@ -78,21 +78,6 @@ export const realmSubjectOf = (raw: string): RealmSubject => required(parseRealm
 export const initiatorOf = (realmSub: string, oid: string, tid: string): Initiator => ({
   realmSub: realmSubjectOf(realmSub),
   entra: { oid: entraObjectOf(oid), tid: entraTenantOf(tid) },
-});
-
-/** A realm user's authenticated identity, as the realm JWT middleware builds one. */
-export type UserIdentity = Extract<AuthIdentity, { readonly kind: "user" }>;
-
-/** `initiator` authenticated through `azp`, allowed to run the DAGs of the teams `canRunDag` admits (every team by default). */
-export const userIdentityOf = (
-  initiator: Initiator,
-  options: { readonly azp?: string; readonly canRunDag?: (dagTeam: Team) => boolean } = {},
-): UserIdentity => ({
-  kind: "user",
-  sub: initiator.realmSub,
-  azp: options.azp ?? "fixture-frontend",
-  entra: initiator.entra,
-  canRunDag: options.canRunDag ?? (() => true),
 });
 
 // ── The deployment ───────────────────────────────────────────────────────────

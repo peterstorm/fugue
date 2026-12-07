@@ -9,11 +9,13 @@
  *   authorizeApproval        — may this identity decide the run's gate? The
  *                              same `canAccessDag` predicate every DAG access
  *                              uses, for an HTTP caller and a Teams clicker.
- *   approvalAttemptOf        — a channel's request, authorized against the
- *                              run's owning team: a decide attempt, an attempt
- *                              at an unknown run, or an unauthorized one. The
- *                              only producer of each, and the only issuer of
- *                              the `DecideAttempt` brand.
+ *   approvalAttemptOf        — a channel's request at a known run, authorized
+ *                              against its owning team: a decide attempt or an
+ *                              unauthorized one. The only issuer of the
+ *                              `DecideAttempt` brand.
+ *   unknownRunAttemptOf      — a channel's request at a run the store does not
+ *                              know: an attempt at an unknown run, or an
+ *                              unauthorized one (a click naming no approver).
  *   decisionOf              — the whole `HitlDecision` an authorized attempt
  *                              writes, stamped with its decision time.
  *   classifyDecisionAttempt  — what the one write came to (IN-20): accepted
@@ -34,7 +36,6 @@ import type { AuthIdentity, Team, TeamsApprover } from "../domain/auth.js";
 import type { EpochMs, Initiator, RunAuthority } from "../domain/run-authority-contract.js";
 import type {
   ActingPrincipal,
-  ApprovalAttempt,
   ApprovalChannel,
   ApprovalRecord,
   ApprovalRequest,
@@ -67,6 +68,15 @@ const teamsApproverRefOf = (clicker: TeamsClicker): TeamsApproverRef | UnknownAp
   clicker.kind === "unknown" ? clicker : { kind: "teams-user", aadObjectId: clicker.aadObjectId };
 
 /**
+ * The Teams approver a click names, or its refusal: a click naming no
+ * approver is unauthorized wherever it lands, at a known run or an unknown one.
+ */
+const teamsApproverOrRefused = (clicker: TeamsClicker, teamsActivityId: TeamsActivityId): Result<TeamsApproverRef, UnauthorizedAttempt> => {
+  const approver = teamsApproverRefOf(clicker);
+  return approver.kind === "unknown" ? err({ kind: "unauthorized", channel: "teams", approver, teamsActivityId }) : ok(approver);
+};
+
+/**
  * The approver a request names, whether or not it is authorized: what its
  * channel verified of the caller (an HTTP identity's approver, a Teams
  * clicker's object id), or no approver for a click that carried none.
@@ -75,36 +85,43 @@ export const requestApproverOf = (request: ApprovalRequest): ApproverRef | Unkno
   request.channel === "http" ? httpApproverOf(request.identity) : teamsApproverRefOf(request.clicker);
 
 /**
- * A request authorized against the owning team of the run it names
- * (`undefined`: the run is unknown). An identity `authorizeApproval` refuses,
- * a Teams object id the approver-team map holds no approver for, and a click
- * naming no approver are unauthorized attempts. A request for an unknown run
- * that names an approver is an `UnknownRunAttempt`: there is no team to refuse
- * it against and nothing pending for it to write, and since nothing was
- * authorized it is no `DecideAttempt`.
+ * A request at a known run, authorized against the team that owns it. An
+ * identity `authorizeApproval` refuses, a Teams object id the approver-team
+ * map holds no approver for, and a click naming no approver are unauthorized
+ * attempts; every other request is a decide attempt.
  */
-export const approvalAttemptOf = (request: ApprovalRequest, ownerTeam: Team | undefined): ApprovalAttempt => {
+export const approvalAttemptOf = (request: ApprovalRequest, ownerTeam: Team): DecideAttempt | UnauthorizedAttempt => {
   const { gate } = request;
   if (request.channel === "http") {
     const approver = httpApproverOf(request.identity);
-    if (ownerTeam === undefined) return unknownRunAttempt({ channel: "http", approver });
     return authorizeApproval(request.identity, ownerTeam).ok
       ? decideAttempt({ kind: "decide", gate, action: decidedActionOf(request.action), channel: "http", approver })
       : { kind: "unauthorized", channel: "http", approver };
   }
   const { clicker, teamsActivityId } = request;
-  if (clicker.kind === "unknown") return { kind: "unauthorized", channel: "teams", approver: clicker, teamsActivityId };
-  const approver: TeamsApproverRef = { kind: "teams-user", aadObjectId: clicker.aadObjectId };
-  if (ownerTeam === undefined) return unknownRunAttempt({ channel: "teams", approver, teamsActivityId });
+  const named = teamsApproverOrRefused(clicker, teamsActivityId);
+  if (!named.ok) return named.error;
+  const approver = named.value;
   return clicker.kind === "teams-approver" && authorizeApproval(clicker, ownerTeam).ok
     ? decideAttempt({ kind: "decide", gate, action: decidedActionOf(request.action), channel: "teams", approver, teamsActivityId })
     : { kind: "unauthorized", channel: "teams", approver, teamsActivityId };
 };
 
+/**
+ * A request at a run the store does not know. A click naming no approver is
+ * unauthorized, as at a known run; any other request is an `UnknownRunAttempt`:
+ * there is no team to refuse it against and nothing pending for it to write,
+ * and since nothing was authorized it is no `DecideAttempt`.
+ */
+export const unknownRunAttemptOf = (request: ApprovalRequest): UnknownRunAttempt | UnauthorizedAttempt => {
+  if (request.channel === "http") return { kind: "unknown-run", channel: "http", approver: httpApproverOf(request.identity) };
+  const { teamsActivityId } = request;
+  const named = teamsApproverOrRefused(request.clicker, teamsActivityId);
+  return named.ok ? { kind: "unknown-run", channel: "teams", approver: named.value, teamsActivityId } : named.error;
+};
+
 /** The one issuer of the `DecideAttempt` brand: module-private, reached only from `approvalAttemptOf` above. */
 const decideAttempt = (attempt: DecideAttemptFields): DecideAttempt => attempt as DecideAttempt;
-
-const unknownRunAttempt = (channel: ApprovalChannel): UnknownRunAttempt => ({ kind: "unknown-run", ...channel });
 
 /**
  * The action as a decide attempt carries it and its decision stores it: no
@@ -209,21 +226,21 @@ const initiatorOf = (authority: RunAuthority): Initiator | undefined =>
 
 /**
  * What one attempt came to (IN-20), with what its audit record and answer
- * need: an accepted or duplicate attempt resolved a known run's gate; a
- * not-pending one may name no run or gate (an attempt at an unknown run is
- * one); an unauthorized one wrote nothing. `view` is the run as the service
- * viewed it, `undefined` for an unknown run.
+ * need: an accepted or duplicate attempt resolved a known run's gate. A
+ * not-pending attempt is one of two exact cases: a decide attempt at a known
+ * run with nothing pending to write (its gate named when one was), or an
+ * attempt at an unknown run, which has no view and no gate. An unauthorized
+ * attempt wrote nothing, and is likewise one of two: refused against a known
+ * run's owning team, or (a click naming no approver) at an unknown run. `view`
+ * is the run as the service viewed it, `undefined` exactly for an unknown run.
  */
 export type AttemptResolution =
   | { readonly outcome: "accepted"; readonly attempt: DecideAttempt; readonly view: RunView; readonly nodeId: NodeId }
   | { readonly outcome: "duplicate"; readonly attempt: DecideAttempt; readonly view: RunView; readonly nodeId: NodeId }
-  | {
-      readonly outcome: "not-pending";
-      readonly attempt: DecideAttempt | UnknownRunAttempt;
-      readonly view: RunView | undefined;
-      readonly nodeId?: NodeId;
-    }
-  | { readonly outcome: "unauthorized"; readonly attempt: UnauthorizedAttempt; readonly view: RunView | undefined };
+  | { readonly outcome: "not-pending"; readonly attempt: DecideAttempt; readonly view: RunView; readonly nodeId?: NodeId }
+  | { readonly outcome: "not-pending"; readonly attempt: UnknownRunAttempt; readonly view: undefined }
+  | { readonly outcome: "unauthorized"; readonly attempt: UnauthorizedAttempt; readonly view: RunView }
+  | { readonly outcome: "unauthorized"; readonly attempt: UnauthorizedAttempt; readonly view: undefined };
 
 /** The outcome part of a decided attempt's audit record: the gate it was decided at, and the acting principal on an accepted one only (AS-043). */
 type AuditedDecision =
@@ -259,12 +276,13 @@ export const approvalAuditOf = (runId: RunId, atMs: EpochMs, resolution: Attempt
       executesAs: view.executesAs,
     }))
     .with({ outcome: "duplicate" }, ({ attempt, nodeId }) => ({ ...run, ...channelOf(attempt), outcome: "duplicate", nodeId }))
-    .with({ outcome: "not-pending" }, ({ attempt, nodeId }) => ({
+    .with({ outcome: "not-pending", attempt: { kind: "decide" } }, ({ attempt, nodeId }) => ({
       ...run,
       ...channelOf(attempt),
       outcome: "not-pending",
       ...(nodeId !== undefined ? { nodeId } : {}),
     }))
+    .with({ outcome: "not-pending", attempt: { kind: "unknown-run" } }, ({ attempt }) => ({ ...run, ...channelOf(attempt), outcome: "not-pending" }))
     .with({ outcome: "unauthorized" }, ({ attempt }) => ({ ...run, ...channelOf(attempt), outcome: "unauthorized" }))
     .exhaustive();
 };

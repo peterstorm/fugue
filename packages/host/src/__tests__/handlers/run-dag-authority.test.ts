@@ -49,8 +49,8 @@ import {
   NO_APP_ACCESS,
   pendingPlanOf,
   required,
-  userIdentityOf,
 } from "../fixtures/delegation-fixtures.js";
+import { userIdentityOf } from "../../domain/__tests__/fixtures/user-identity.js";
 import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY } from "../fixtures/run-authority-fakes.js";
 import { readyHostState, requestRun, runRouteApp } from "../fixtures/run-route.js";
 import { routeOf } from "../fixtures/run-route-seams.js";

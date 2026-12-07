@@ -64,7 +64,8 @@ import { createInMemoryRunLeaseAuthority, createInMemoryRunStore } from "../adap
 import { createHitlRunService } from "../service.js";
 import type { HitlRunService } from "../service.js";
 import type { AgentClientId } from "../../domain/auth.js";
-import { openDelegationWindow, parseCustodySeconds } from "../../domain/delegated-custody.js";
+import { openDelegationWindow } from "../../domain/delegated-custody.js";
+import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-seconds.js";
 import type { DurationMs, EstablishmentRefusal, RunAuthority } from "../../domain/run-authority-contract.js";
 import type { EstablishForRecordFailure } from "../../domain/delegated-custody-contract.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";

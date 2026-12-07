@@ -243,7 +243,7 @@ export type AdmittedAccess = RunAccess | UnbrokeredAccess;
 
 /** One scope token, no whitespace (DELEGATED_SCOPE); built only by delegated-scope.ts's parseDelegatedScope. No default (D4). */
 export type DelegatedScope = Brand<string, "DelegatedScope">;
-/** 0 < seconds ≤ HITL_RUN_TTL_SEC; built only by custodySecondsOf (parseCustodySeconds reads raw seconds into it). */
+/** 0 < seconds ≤ HITL_RUN_TTL_SEC; built only by custodySecondsOf. */
 export type CustodySeconds = Brand<number, "CustodySeconds">;
 /** DELEGATED_CUSTODY_KEYS parsed: every key 32 bytes and `active` one of them; built only by parseCustodyKeyring, which freezes it. */
 export type CustodyKeyring = Brand<

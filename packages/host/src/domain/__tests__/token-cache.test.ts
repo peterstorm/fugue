@@ -33,7 +33,9 @@ import {
   forgedAgentIdIdentity,
   forgedAppRegistrationIdentity,
   gatedCapability as gated,
+  unwrap,
 } from "./fixtures.js";
+import { parseEntraObjectId } from "../entra-guid.js";
 
 // The cache's clock reads are EpochMs instants and its TTLs DurationMs spans:
 // the scenarios below are written in plain millis, parsed through the brands'
@@ -52,8 +54,8 @@ const TENANT = "11111111-1111-4111-8111-111111111111";
 const BLUEPRINT = "22222222-2222-4222-8222-222222222222";
 const MAIL_AGENT = "33333333-3333-4333-8333-333333333333";
 const OPS_AGENT = "44444444-4444-4444-8444-444444444444";
-const USER_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" as EntraObjectId;
-const USER_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" as EntraObjectId;
+const USER_A = unwrap(parseEntraObjectId("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+const USER_B = unwrap(parseEntraObjectId("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"));
 const DYN_HOST = "org.crm4.dynamics.com";
 const MAIL_SEND = gated("msgraph:mail.send", "graph", DYN_HOST);
 const SITES_READ = gated("msgraph:sites.read", "graph", DYN_HOST);
@@ -75,7 +77,8 @@ const capabilityArb: fc.Arbitrary<GatedCapability> = fc
   )
   .map(([name, resource, host]) => gated(name, resource, host));
 
-const oidArb = fc.constantFrom(USER_A, USER_B, TENANT as EntraObjectId);
+/** The tenant's GUID drawn as an oid too, so an oid can collide with another component's value. */
+const oidArb = fc.constantFrom(USER_A, USER_B, unwrap(parseEntraObjectId(TENANT)));
 
 const credentialKeyArb: fc.Arbitrary<CredentialCacheKey> = fc.oneof(
   fc.record({ mode: fc.constant("app" as const), identity: identityArb, capability: capabilityArb }),
@@ -178,7 +181,8 @@ describe("cacheKeyOf — injective whatever its components contain", () => {
       const capability = gated(name, resource, host);
       return oid === undefined
         ? { mode: "app", identity, capability }
-        : { mode: "delegated", identity, oid: oid as EntraObjectId, capability };
+        : // Forged like the identities above: a confusable string no oid parser admits, to probe the encoding alone.
+          { mode: "delegated", identity, oid: oid as EntraObjectId, capability };
     });
 
   it("FR-014: two keys encode equal iff they name the same entry, even when components carry U+001F, digits or ':'", () => {
@@ -358,7 +362,7 @@ describe("SC-008 property: a key is reused (not re-minted) within its TTL window
           // Both are fresh hits → both reuse the SAME token → at most one mint.
           expect(hit1).toEqual(entry);
           expect(hit2).toEqual(entry);
-          expect(hit1?.token).toBe(hit2?.token as string);
+          expect(hit1?.token).toBe(hit2?.token);
         },
       ),
     );

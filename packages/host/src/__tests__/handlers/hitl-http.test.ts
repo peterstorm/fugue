@@ -20,9 +20,10 @@ import { runViewOf } from "../../hitl/run-view.js";
 import type { ReauthorizationPresenter } from "../../hitl/run-view.js";
 import type { ApprovalAnswer, HitlRunService } from "../../hitl/service.js";
 import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
-import { openDelegationWindow, parseCustodySeconds } from "../../domain/delegated-custody.js";
+import { openDelegationWindow } from "../../domain/delegated-custody.js";
+import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-seconds.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
-import { approvalAttemptOf } from "../../hitl/decision.js";
+import { attemptAtRunOf } from "../../hitl/__tests__/fixtures/identity-generators.js";
 import type { ActingPrincipal, ApprovalAttempt, ApprovalRequest, DecidedAction, RunMetadata, RunTimestampMs, RunView } from "../../hitl/types.js";
 import { tryRunTimestampMs } from "../../hitl/types.js";
 import type { RunStatus } from "../../hitl/run-status.js";
@@ -157,9 +158,10 @@ type FakeHitl = HitlRunService & { readonly attempts: readonly ApprovalAttempt[]
 /**
  * A fake service over one run (`null`: unknown). Its recordApproval
  * authorizes each request exactly as the service does (the real
- * `approvalAttemptOf`, against the run's owning team), answers run-unknown
- * for an unknown run, an unauthorized attempt as such, and a decide attempt
- * with `answer` (accepted by default).
+ * `approvalAttemptOf` against the run's owning team, `unknownRunAttemptOf`
+ * for an unknown run, through `attemptAtRunOf`), answers run-unknown for an
+ * unknown run, an unauthorized attempt as such, and a decide attempt with
+ * `answer` (accepted by default).
  */
 const fakeHitl = (
   run: RunMetadata | null = record(),
@@ -172,7 +174,7 @@ const fakeHitl = (
     startRun: mock(async () => ok({ runId: mkRunId("run-1") })),
     processRun: async () => ok(undefined),
     recordApproval: mock(async (_runId: RunId, request: ApprovalRequest) => {
-      const attempt = approvalAttemptOf(request, run?.ownerTeam);
+      const attempt = attemptAtRunOf(request, run?.ownerTeam);
       attempts.push(attempt);
       if (view === undefined) return ok({ outcome: "run-unknown" as const });
       return ok(attempt.kind === "unauthorized" ? { outcome: "unauthorized" as const, view } : answer(view));

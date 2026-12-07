@@ -44,8 +44,8 @@ import {
   entraTenantOf,
   NO_APP_ACCESS,
   realmSubjectOf,
-  userIdentityOf,
 } from "../fixtures/delegation-fixtures.js";
+import { userIdentityOf } from "../../domain/__tests__/fixtures/user-identity.js";
 import { BASE_ENV, catalogOf, configOf } from "../fixtures/identity-deployment-env.js";
 import { admittedOf, handlesThrough, lifecycleFake, UNMETERED } from "../fixtures/run-authority-fakes.js";
 import { runRouteApp } from "../fixtures/run-route.js";

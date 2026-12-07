@@ -41,7 +41,7 @@ import type {
 } from "../../domain/capability-authority-contract.js";
 import { classifyCapabilities, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import type { DelegatedAudienceAnswer, ReauthorizeRunRefusal, VerifyReauthorizationFn } from "../../domain/delegated-custody-contract.js";
-import { parseCustodySeconds } from "../../domain/delegated-custody.js";
+import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-seconds.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { custodyKeyOf } from "../../domain/port/delegated-custody-store.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";

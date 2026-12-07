@@ -38,6 +38,7 @@ import {
 import { runThinInit } from "../../../supervisor/lifecycle/thin-init.js";
 import type { LogPort } from "../../../ports.js";
 import { harnessReport, runHarness } from "./harness-run.js";
+import { throwingLogger, withStderrCaptured } from "../../fixtures/stderr-capture.js";
 
 const noopLogger: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
 
@@ -47,6 +48,7 @@ interface CapturedLog {
   readonly msg: string;
   readonly data?: Record<string, unknown>;
 }
+
 const capturingLogger = (): { logger: LogPort; logs: CapturedLog[] } => {
   const logs: CapturedLog[] = [];
   return {
@@ -276,6 +278,21 @@ describe("createReapFaultEscalation (broken-seam escalation policy)", () => {
       esc.runCycle(() => esc.onFault());
     }).not.toThrow();
   });
+
+  test("a throwing logger never escapes onFault: it runs in drainReap's catch, inside the SIGCHLD handler; each fault diagnostic reaches stderr", async () => {
+    const esc = createReapFaultEscalation(throwingLogger);
+    const { writes } = await withStderrCaptured(() => {
+      expect(() => {
+        for (let i = 0; i < 10; i++) esc.runCycle(() => esc.onFault());
+      }).not.toThrow();
+    });
+    // The 1st and 10th consecutive faults are logged (see the throttling test above).
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).toContain("waitpid FFI fault");
+    expect(writes[0]).toContain("faultCount=1;");
+    expect(writes[1]).toContain("waitpid FFI fault");
+    expect(writes[1]).toContain("faultCount=10;");
+  });
 });
 
 // ── broadcastSignalToWorkers: PID-1-only drain broadcast + observability ──────────
@@ -355,6 +372,39 @@ describe("broadcastSignalToWorkers (pod-shutdown worker drain)", () => {
     });
     const summary = logs.find((l) => l.level === "info");
     expect(summary?.data).toMatchObject({ sig: "SIGINT", enumerated: 2, signalled: 0 });
+  });
+
+  test.each([
+    ["an enumeration failure (error log)", () => { throw new Error("EACCES"); }, () => {}, ["cannot enumerate /proc"]],
+    ["per-pid signal failures (warn log)", () => ["2", "3"], () => { throw new Error("EPERM"); }, ["worker drain signals failed", "broadcast drain signal to workers"]],
+    ["a clean broadcast (info summary)", () => ["2", "3"], () => {}, ["broadcast drain signal to workers"]],
+  ] as const)("a throwing logger never escapes the broadcast during termination, and each diagnostic reaches stderr: %s", async (_label, enumerate, kill, diagnostics) => {
+    const { writes } = await withStderrCaptured(() => {
+      expect(() =>
+        broadcastSignalToWorkers("SIGTERM", { selfPid: 1, enumerate, kill, logger: throwingLogger }),
+      ).not.toThrow();
+    });
+    expect(writes).toHaveLength(diagnostics.length);
+    diagnostics.forEach((message, i) => expect(writes[i]).toContain(message));
+  });
+
+  test("a throwing logger does not stop the broadcast signalling every worker; its diagnostics reach stderr", async () => {
+    const killed: number[] = [];
+    const { writes } = await withStderrCaptured(() =>
+      broadcastSignalToWorkers("SIGTERM", {
+        selfPid: 1,
+        enumerate: () => ["2", "3", "4"],
+        kill: (pid) => {
+          killed.push(pid);
+          if (pid === 3) throw new Error("ESRCH");
+        },
+        logger: throwingLogger,
+      }),
+    );
+    expect(killed).toEqual([2, 3, 4]);
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).toContain("worker drain signals failed");
+    expect(writes[1]).toContain("broadcast drain signal to workers");
   });
 });
 
@@ -676,19 +726,20 @@ describe("createBunInitProcessAdapter (fork-failure resilience)", () => {
     expect(() => adapter.beginTermination("SIGTERM")).not.toThrow();
   });
 
-  test("a logger that throws on every call never turns a started supervisor into a non-start: its real exit code is answered, nothing thrown", async () => {
-    const throwingLogger: LogPort = {
-      info: () => { throw new Error("logger info down"); },
-      warn: () => { throw new Error("logger warn down"); },
-      error: () => { throw new Error("logger error down"); },
-    };
+  test("a logger that throws on every call never turns a started supervisor into a non-start: its real exit code is answered, nothing thrown, the spawn line on stderr", async () => {
     const adapter = createBunInitProcessAdapter(
       { supervisorEntry: "/irrelevant/main-supervisor.ts", spawn: () => ({ pid: 4243, exited: Promise.resolve(7) }) },
       throwingLogger,
     );
-    let spawned: ReturnType<typeof adapter.spawnSupervisor> | undefined;
-    expect(() => { spawned = adapter.spawnSupervisor(); }).not.toThrow();
-    expect(await spawned?.exited).toBe(7);
+    const { result: exitCode, writes } = await withStderrCaptured(async () => {
+      let spawned: ReturnType<typeof adapter.spawnSupervisor> | undefined;
+      expect(() => { spawned = adapter.spawnSupervisor(); }).not.toThrow();
+      return spawned?.exited;
+    });
+    expect(exitCode).toBe(7);
+    expect(writes).toEqual([
+      "[host diagnostic fallback] info [thin-init] supervisor spawned; pid=4243; loggerError=logger info down",
+    ]);
   });
 
   test("a throwing spawn log never strands the supervisor's pid claim: a later supervisor reusing the pid is claimed afresh", async () => {
@@ -702,10 +753,16 @@ describe("createBunInitProcessAdapter (fork-failure resilience)", () => {
       { supervisorEntry: "/irrelevant/main-supervisor.ts", spawn: () => ({ pid: 4244, exited: Promise.resolve(0) }) },
       infoThrows,
     );
-    expect(await adapter.spawnSupervisor().exited).toBe(0);
-    // The kernel reuses the pid for the next supervisor: the first claim was released on settle.
-    expect(await adapter.spawnSupervisor().exited).toBe(0);
+    const { result: exitCodes, writes } = await withStderrCaptured(async () => {
+      const first = await adapter.spawnSupervisor().exited;
+      // The kernel reuses the pid for the next supervisor: the first claim was released on settle.
+      const second = await adapter.spawnSupervisor().exited;
+      return [first, second];
+    });
+    expect(exitCodes).toEqual([0, 0]);
     expect(errors).toEqual([]);
+    const spawnLine = "[host diagnostic fallback] info [thin-init] supervisor spawned; pid=4244; loggerError=logger info down";
+    expect(writes).toEqual([spawnLine, spawnLine]);
   });
 
   test("a persistent spawn failure drives the supervise loop to a clean crash-loop give-up (never hangs, never throws)", async () => {
@@ -860,18 +917,25 @@ describe("settleSupervisorExit (never rejects; recovers a reaper-collected statu
     ]);
   });
 
-  test("a logger that throws on the reconciliation log never rejects the settle: the recovered and the unaccounted exit codes stand", async () => {
-    const throwingLogger: LogPort = {
-      info: () => { throw new Error("logger info down"); },
-      warn: () => { throw new Error("logger warn down"); },
-      error: () => { throw new Error("logger error down"); },
-    };
+  test("a logger that throws on the reconciliation log never rejects the settle: the recovered and the unaccounted exit codes stand, each reconciliation line on stderr", async () => {
     const owned = createOwnedChildExits();
     const claim = owned.claim(48);
     owned.record(48, 7 << 8);
-    expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), claim, owned, throwingLogger)).toBe(7);
-    expect(await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), owned.claim(49), owned, throwingLogger)).toBe(-1);
+    const { result: exitCodes, writes } = await withStderrCaptured(async () => [
+      await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), claim, owned, throwingLogger),
+      await settleSupervisorExit(Promise.reject(waitRejection("ECHILD")), owned.claim(49), owned, throwingLogger),
+    ]);
+    expect(exitCodes).toEqual([7, -1]);
     expect(owned.claim(48).kind).toBe("claimed"); // released before the log, so a throwing log strands nothing
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).toStartWith(
+      "[host diagnostic fallback] info [thin-init] supervisor exit collected by the PID-1 reaper; status recovered from its reap record; pid=48 exitCode=7 ",
+    );
+    expect(writes[0]).toEndWith("; loggerError=logger info down");
+    expect(writes[1]).toStartWith(
+      "[host diagnostic fallback] error [thin-init] supervisor exit status unaccounted; counting it as an abnormal exit; pid=49 ",
+    );
+    expect(writes[1]).toEndWith("claim=pending; loggerError=logger error down");
   });
 
   test("composes with runThinInit: a reaper-won supervisor exit drives the restart budget instead of crashing PID 1", async () => {
