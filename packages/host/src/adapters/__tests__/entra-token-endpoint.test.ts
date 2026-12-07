@@ -18,6 +18,11 @@
  *   answer is never read (D1)
  * - a body that is no JSON object, on any status, is classified, never a rejection
  * - no credential material in a credential's renderings or in any fault (FR-022)
+ * - an error body's `claims` reaches the classifier only as a parsed claims
+ *   challenge (ADR-0111): text the parser refuses, a non-string, or an
+ *   oversized value is dropped, and no other body text rides along; a value
+ *   present but refused is warned once naming the grant, the status and its
+ *   length, never its text (INV-3), and a valid or absent one logs nothing
  */
 
 import { describe, expect, test } from "bun:test";
@@ -30,6 +35,7 @@ import type {
   ResourceAudience,
   TokenEndpointFailure,
 } from "../../domain/capability-authority-contract.js";
+import { CA_CLAIMS, CA_CLAIMS_TEXT, claimsChallengeArb, nonChallengeArb } from "../../domain/__tests__/fixtures/claims-challenge.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
 import type { EntraClientId, EntraTenantId, TokenEndpointTransport } from "../../domain/run-authority-contract.js";
 import { classifyTokenEndpointError } from "../../domain/token-endpoint-error.js";
@@ -539,6 +545,104 @@ describe("non-2xx answers", () => {
     const result = await GRANTS.client_credentials(over(http), liveSignal());
     expect<unknown>(result).toEqual({ ok: false, error: classified("client_credentials", expectedFailure(400, "invalid_grant", undefined)) });
     expect(result.ok ? undefined : result.error.kind).not.toBe("reauthorization-required");
+  });
+});
+
+// ── Claims challenge (ADR-0111) ──────────────────────────────────────────────
+
+describe("an error body's claims challenge", () => {
+  const STEP_UP_BODY = {
+    error: "interaction_required",
+    error_codes: [50076],
+    error_description: `AADSTS50076: ${DESCRIPTION_SENTINEL}`,
+    claims: CA_CLAIMS_TEXT,
+  };
+
+  test("Entra's step-up answer to on-behalf-of: the challenge reaches the fault as the parser writes it", async () => {
+    const { http } = scriptedTransport({ status: 400, json: STEP_UP_BODY });
+    const result = await GRANTS["on-behalf-of"](over(http), liveSignal());
+    expect(result).toEqual({ ok: false, error: { kind: "reauthorization-required", reason: "refused", claims: CA_CLAIMS } });
+    expectNoMaterial(result, DESCRIPTION_SENTINEL);
+  });
+
+  test("every grant hands the classifier the parsed challenge beside the status, error and codes", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.constantFrom(...GRANT_NAMES), nonSuccessStatus, errorField, claimsChallengeArb, async (grant, status, error, claims) => {
+        const { http } = scriptedTransport({ status, json: { error, error_codes: [50076], claims } });
+        const result = await GRANTS[grant](over(http), liveSignal());
+        const code = OAUTH_ERRORS.find((known) => known === error);
+        const failure: TokenEndpointFailure =
+          code === undefined
+            ? { kind: "status", status, errorCodes: [50076], claims }
+            : { kind: "status", status, error: code, errorCodes: [50076], claims };
+        expect(result).toEqual({ ok: false, error: classified(grant, failure) });
+      }),
+      { numRuns: 200 },
+    );
+  });
+
+  test("text the parser refuses, a non-string or an oversized value is dropped: the fault is the one with no claims", async () => {
+    const refusedClaims = fc.oneof(
+      nonChallengeArb.map((text): unknown => text),
+      fc.constantFrom<unknown>(null, 42, true, [CA_CLAIMS_TEXT], { access_token: { capolids: { essential: true } } }),
+    );
+    await fc.assert(
+      fc.asyncProperty(fc.constantFrom(...GRANT_NAMES), nonSuccessStatus, errorField, refusedClaims, async (grant, status, error, claims) => {
+        const { http } = scriptedTransport({ status, json: { error, error_codes: [50076], claims } });
+        const result = await GRANTS[grant](over(http), liveSignal());
+        expect(result).toEqual({ ok: false, error: classified(grant, expectedFailure(status, error, [50076])) });
+        expect(result.ok ? [] : Object.keys(result.error)).not.toContain("claims");
+      }),
+      { numRuns: 200 },
+    );
+  });
+
+  test("a claims value present but refused is dropped and warned once, naming the grant, the status and its length, never its text", async () => {
+    const OVERSIZED = JSON.stringify({ access_token: { capolids: { essential: true, values: [`${DESCRIPTION_SENTINEL}-${"x".repeat(2048)}`] } } });
+    const NOT_JSON = `not json ${DESCRIPTION_SENTINEL}`;
+    for (const grant of GRANT_NAMES) {
+      for (const claims of [OVERSIZED, NOT_JSON, { text: DESCRIPTION_SENTINEL }]) {
+        const { logger, logs } = collectLogs();
+        const { http } = scriptedTransport({ status: 400, json: { error: "interaction_required", error_codes: [50076], claims } });
+        const result = await GRANTS[grant]({ http, logger }, liveSignal());
+        expect(result).toEqual({ ok: false, error: classified(grant, expectedFailure(400, "interaction_required", [50076])) });
+        expect(logs).toEqual([
+          { level: "warn", msg: "entra-token-claims-refused", data: typeof claims === "string" ? { grant, status: 400, length: claims.length } : { grant, status: 400 } },
+        ]);
+        expect(JSON.stringify(logs)).not.toContain(DESCRIPTION_SENTINEL);
+      }
+    }
+  });
+
+  test("a valid challenge, or no claims at all, logs nothing", async () => {
+    for (const grant of GRANT_NAMES) {
+      for (const json of [STEP_UP_BODY, { error: "interaction_required", error_codes: [50076] }]) {
+        const { logger, logs } = collectLogs();
+        const { http } = scriptedTransport({ status: 400, json });
+        await GRANTS[grant]({ http, logger }, liveSignal());
+        expect(logs).toEqual([]);
+      }
+    }
+  });
+
+  test("no other body text rides with the challenge: description, tokens and unknown fields never reach the fault", async () => {
+    for (const grant of ["on-behalf-of", "refresh"] as const) {
+      const { http } = scriptedTransport({
+        status: 400,
+        json: { ...STEP_UP_BODY, suberror: DESCRIPTION_SENTINEL, access_token: ACCESS_TOKEN, refresh_token: REFRESH_TOKEN, trace_id: USER_TOKEN },
+      });
+      const result = await GRANTS[grant](over(http), liveSignal());
+      if (result.ok) throw new Error("expected a refusal");
+      expect<unknown>(result.error).toEqual({ kind: "reauthorization-required", reason: "refused", claims: CA_CLAIMS });
+      expectNoMaterial(result, DESCRIPTION_SENTINEL, ACCESS_TOKEN, REFRESH_TOKEN, USER_TOKEN);
+    }
+  });
+
+  test("a 2xx answer's claims is never read", async () => {
+    const { http } = scriptedTransport(issued({ ...ACCESS_BODY, claims: CA_CLAIMS_TEXT }));
+    const result = await GRANTS.refresh(over(http), liveSignal());
+    if (!result.ok) throw new Error(`expected a credential, got ${JSON.stringify(result.error)}`);
+    expectCredential(result.value, ACCESS_TOKEN, 3599);
   });
 });
 

@@ -345,6 +345,27 @@
         }
       }
     },
+    "openSteppedUp": {
+      "ok": true,
+      "data": {
+        "runId": "parked-fugue-agent-files",
+        "dagId": "files-dag",
+        "status": "awaiting-reauthorization",
+        "reauthorization": {
+          "nodeId": "read",
+          "capability": "msgraph:files.read",
+          "reason": "refused",
+          "until": 1900000600000,
+          "window": "open",
+          "audience": "b1b1b1b1-0000-4000-8000-000000000001",
+          "tenant": "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10",
+          "scope": "access_agent",
+          "claims": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}",
+          "header": "X-Fugue-Delegated-Authorization",
+          "endpoint": "/runs/parked-fugue-agent-files/delegation"
+        }
+      }
+    },
     "openAgentUnmapped": {
       "ok": true,
       "data": {
@@ -400,6 +421,36 @@
           "window": "closed"
         }
       }
+    },
+    "closedSteppedUp": {
+      "ok": true,
+      "data": {
+        "runId": "parked-fugue-agent-files",
+        "dagId": "files-dag",
+        "status": "awaiting-reauthorization",
+        "reauthorization": {
+          "nodeId": "read",
+          "capability": "msgraph:files.read",
+          "reason": "refused",
+          "until": 1900000600000,
+          "window": "closed"
+        }
+      }
+    }
+  },
+  "refusal": {
+    "stepUp": {
+      "ok": false,
+      "error": "run-authority-refused",
+      "message": "run authority refused: delegated authority could not be established: 'refused'",
+      "details": {
+        "refusal": {
+          "kind": "delegation-not-established",
+          "reason": "refused",
+          "claims": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}"
+        }
+      },
+      "dagId": "files-dag"
     }
   }
 }

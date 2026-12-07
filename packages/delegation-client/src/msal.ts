@@ -18,6 +18,11 @@
  *      in), `popup` (the same in a window; call it from a click), or `none`
  *      (answer interaction-required and let the app decide).
  *
+ * A presentation that names claims (a Conditional Access step-up, ADR-0111)
+ * sends them with every step: MSAL then skips its cache, and Entra asks the
+ * user for exactly the missing step, silently when the session already
+ * satisfies it.
+ *
  * Every token handed back is checked to be the realm user's account; another
  * account's token is never returned, since the host refuses it, and a blank
  * one is refused (`acquisition-failed`, `blank-token`). A fault names
@@ -100,7 +105,11 @@ const faultOf = (ended: AttemptFault): UserTokenFault =>
 export const msalUserTokens =
   (msal: MsalClient, options: MsalUserTokensOptions): EntraUserTokens =>
   async ({ presentation, identity, freshness }) => {
-    const request = { scopes: [presentation.scope], authority: `https://login.microsoftonline.com/${presentation.tenant}` };
+    const request = {
+      scopes: [presentation.scope],
+      authority: `https://login.microsoftonline.com/${presentation.tenant}`,
+      ...(presentation.claims === undefined ? {} : { claims: presentation.claims }),
+    };
     const hint = options.loginHint?.(identity);
     const hinted = hint === undefined ? request : { ...request, loginHint: hint };
 

@@ -11,7 +11,9 @@
  *   park (window open)    awaiting-reauthorization, custody kept, one notice
  *   park (window closed)  failed{authority-unavailable{reauthorization-required}},
  *                         no notice, audited expired once, custody released
- *   reconciliation        skips an open awaiting run, wakes a closed one
+ *   reconciliation        skips an open awaiting run, wakes a closed one; a
+ *                         run parked with a claims challenge settles failed
+ *                         without it (ADR-0111)
  *   reauthorizeRun        verify → reauthorize → markReauthorized (record and
  *                         custody in one fenced write) → wakeup; one audit
  *   refusals              nothing written, audited refused once
@@ -67,6 +69,7 @@ import { createHitlRunService } from "../service.js";
 import type { RunNotification } from "../types.js";
 import { createMemoryRedis } from "../../adapters/__tests__/fixtures/memory-redis.js";
 import { admittedOf } from "../../domain/__tests__/fixtures/admitted-run.js";
+import { CA_CLAIMS } from "../../domain/__tests__/fixtures/claims-challenge.js";
 import { unwrap } from "./fixtures/identity-generators.js";
 
 // ── One delegated run ────────────────────────────────────────────────────────
@@ -451,6 +454,29 @@ describe("park (AD-13)", () => {
     expect(world.releases).toEqual([id]);
     expect(world.custodyAtRest(id)).toHaveLength(0);
     expect(world.slices).toHaveLength(1);
+  });
+
+  test("ADR-0111: a run parked refused with a claims challenge, once its window closes, settles failed with the bare reason: no own claims key", async () => {
+    const world = buildWorld();
+    const id = await world.started("park-claims-closed");
+    world.scripted.outcomes.push({ ...PARKED, claims: CA_CLAIMS });
+    await world.pass(id);
+    expect(world.record(id).status).toEqual({ ...PARKED, claims: CA_CLAIMS });
+
+    clock.set(world.deadlineOf(id) - 500);
+    expect(await world.service.reconcileActiveRuns()).toEqual(ok([{ kind: "woken", runId: id }]));
+    await world.pass(id);
+    const failed = z
+      .object({ kind: z.literal("failed"), error: z.looseObject({ cause: z.record(z.string(), z.unknown()) }) })
+      .parse(world.record(id).status);
+    expect(failed.error).toEqual({
+      kind: "authority-unavailable",
+      agentClientId: agent,
+      scope: PARKED.capability,
+      cause: { kind: "reauthorization-required", reason: "refused" },
+    });
+    expect(Object.keys(failed.error.cause).sort()).toEqual(["kind", "reason"]);
+    expect(world.reauthorizationAudits(id)).toEqual([{ runId: id, outcome: "expired" }]);
   });
 });
 

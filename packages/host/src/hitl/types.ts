@@ -22,7 +22,7 @@ import type {
   RealmSubject,
   RunAuthority,
 } from "../domain/run-authority-contract.js";
-import type { AwaitingReauthorizationStatus, ReauthorizationView } from "../domain/delegated-custody-contract.js";
+import type { NoticedReauthorizationStatus, ReauthorizationView } from "../domain/delegated-custody-contract.js";
 import type { RunStatus } from "./run-status.js";
 
 /** A non-negative safe-integer epoch-millisecond timestamp. */
@@ -245,14 +245,16 @@ export interface ReviewNotification {
  * The owner team's notice that a run parked awaiting its initiator's
  * re-authorization (AD-13, FR-017): the parked status and the open view from
  * the run's `RunView`, what to present and until when. Sent only while the
- * window is open; no credential material is representable.
+ * window is open; no credential material is representable, and no claims
+ * challenge: the status is the noticed one (ADR-0111), and a client reads the
+ * challenge from the run's view, which the notice links.
  */
 export type ReauthorizationNotice = {
   readonly kind: "reauthorization-required";
   readonly runId: RunId;
   readonly dagId: DagId;
   readonly ownerTeam: Team;
-  readonly status: AwaitingReauthorizationStatus;
+  readonly status: NoticedReauthorizationStatus;
   readonly view: Extract<ReauthorizationView, { readonly window: "open" }>;
 };
 

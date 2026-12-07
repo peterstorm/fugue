@@ -4,20 +4,22 @@
  * configuration fault (`identity-config-invalid`). One module owns, for each:
  *
  *   - parse: the snapshot parser the HostError seam rebuilds it with, exact
- *     keys per kind, every branded id through its own parser, frozen;
+ *     keys per kind, every branded id through its own parser and a refused
+ *     delegation's claims challenge through `claimsChallengeSchema`, frozen;
  *   - status: a refusal's HTTP status, typed by the contract's
  *     RunAuthorityRefusalHttpStatus (an identity fault is always a 500 host
  *     configuration fault, which host-error.ts decides with its kind);
  *   - describe: the one line a caller or an operator reads, naming only
  *     checks, keys, fields, nodes, capabilities, agent clients and the
- *     audience, never a claim value or a secret.
+ *     audience, never a claim value, a claims challenge or a secret (a
+ *     client reads a challenge from the refusal's `details`, ADR-0111).
  *
  * host-error.ts delegates to these through one entry per HostError kind, so
  * adding a refusal kind or an identity fault touches the contract and this
  * module only. Every table here is total over its union at compile time.
  */
 
-import { tryDagId, tryNodeId } from "@fuguejs/framework";
+import { claimsChallengeSchema, tryDagId, tryNodeId } from "@fuguejs/framework";
 import { match, P } from "ts-pattern";
 import { parseAgentClientId, type AgentClientId } from "./auth.js";
 import { parseEntraClientId } from "./entra-guid.js";
@@ -171,6 +173,23 @@ const parseDelegatedCapabilityRequiresUser: RefusalParser<"delegated-capability-
     : Object.freeze({ kind: "delegated-capability-requires-user", nodeId, capability: snapshot.capability });
 };
 
+/**
+ * A not-established refusal: its reason, and for `refused` an optional claims
+ * challenge re-parsed by `claimsChallengeSchema` (ADR-0111). A challenge that
+ * no longer parses, or one on any other reason, makes the snapshot unreadable,
+ * as the framework's persisted cause refuses it.
+ */
+const parseDelegationNotEstablished: RefusalParser<"delegation-not-established"> = (snapshot) => {
+  const reason = notEstablishedReasonOf(snapshot.reason);
+  if (reason === undefined) return undefined;
+  if (hasExactOwnStringKeys(snapshot, ["kind", "reason"])) {
+    return frozenRefusal({ kind: "delegation-not-established", reason });
+  }
+  if (reason !== "refused" || !hasExactOwnStringKeys(snapshot, ["kind", "reason", "claims"])) return undefined;
+  const claims = claimsChallengeSchema.safeParse(snapshot.claims);
+  return claims.success ? frozenRefusal({ kind: "delegation-not-established", reason, claims: claims.data }) : undefined;
+};
+
 const parseDelegatedTokenRequired: RefusalParser<"delegated-token-required"> = (snapshot) => {
   if (!hasExactOwnStringKeys(snapshot, ["kind", "requirements", "audience"])) return undefined;
   const requirements = parseNonEmpty(snapshot.requirements, parseRequirementRef);
@@ -214,10 +233,7 @@ const REFUSAL_PARSERS = Object.freeze({
     (missing) => ({ kind: "delegation-unconfigured", missing }),
   ),
   "agent-client-unmapped": oneFieldRefusal("dagId", parseDagId, (dagId) => ({ kind: "agent-client-unmapped", dagId })),
-  "delegation-not-established": oneFieldRefusal("reason", notEstablishedReasonOf, (reason) => ({
-    kind: "delegation-not-established",
-    reason,
-  })),
+  "delegation-not-established": parseDelegationNotEstablished,
 } satisfies { readonly [K in RefusalKind]: RefusalParser<K> });
 
 /** A refusal kind is exactly a key of the parser table: the table that parses each kind is the one list that names them. */

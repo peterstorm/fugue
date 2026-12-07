@@ -6,7 +6,8 @@
  *                                stating the principal its gated step acts as, and
  *                                an awaiting run's block stating what its initiator
  *                                presents (the audience with the delegating leg's
- *                                tenant and scope, the header and the endpoint)
+ *                                tenant and scope, Entra's claims challenge when
+ *                                it refused with one, the header and the endpoint)
  *                                until when. The async counterpart to the
  *                                synchronous run response.
  *   POST /runs/:runId/approve  — one approval attempt at the run's current gate
@@ -18,7 +19,9 @@
  *   POST /runs/:runId/delegation — the initiator's re-authorization of a run
  *                                awaiting it (AD-13): the delegated token in
  *                                X-Fugue-Delegated-Authorization; 202, a
- *                                run-authority-refused refusal, or 409
+ *                                run-authority-refused refusal (a refused
+ *                                on-behalf-of naming its claims challenge in
+ *                                details.refusal.claims, ADR-0111), or 409
  *                                run-not-awaiting-reauthorization.
  *
  * Authorization mirrors run submission: the caller's identity must be able to
@@ -32,15 +35,19 @@
 import { requireAuthIdentity, callerTeamLabel } from "./dag-access.js";
 import { match, P } from "ts-pattern";
 import type { Context } from "hono";
-import type { HumanAction, Result, RunId } from "@fuguejs/framework";
-import { err, formatFrameworkError, ok, tryRunId, tryNodeId } from "@fuguejs/framework";
+import type { ClaimsChallenge, HumanAction, Result, RunId } from "@fuguejs/framework";
+import { claimsField, err, formatFrameworkError, ok, tryRunId, tryNodeId } from "@fuguejs/framework";
 import type { HostEnv } from "../env.js";
 import { canAccessDag } from "../../domain/auth.js";
 import type { AuthIdentity } from "../../domain/auth.js";
 import { errorResponse, successResponse } from "../response.js";
 import type { HostError } from "../../domain/host-error.js";
 import { discloseHostError } from "../../domain/host-error.js";
-import type { DelegatedAudienceAnswer, ReauthorizationView } from "../../domain/delegated-custody-contract.js";
+import type {
+  AwaitingReauthorizationStatus,
+  DelegatedAudienceAnswer,
+  ReauthorizationView,
+} from "../../domain/delegated-custody-contract.js";
 import type { ApprovalAnswer, HitlRunService } from "../../hitl/service.js";
 import type { RunView } from "../../hitl/types.js";
 import type { LogPort } from "../../ports.js";
@@ -54,28 +61,37 @@ interface RunsHandlerDeps {
   readonly logger?: LogPort;
 }
 
+/** A parked refusal's claims challenge (ADR-0111), the challenge `parseClaimsChallenge` wrote; none for a custody reason or a refusal that named none. */
+const parkedClaimsOf = (status: AwaitingReauthorizationStatus): ClaimsChallenge | undefined =>
+  status.reason === "refused" ? status.claims : undefined;
+
 /**
  * What the initiator's token must carry, as the awaiting block states it: a
  * named audience as the expected `aud` GUID beside the delegating leg's
  * `tenant` and `scope`, the same values the DAG manifest's `required` block
- * publishes, so a browser client can request the token from this block alone;
- * a gap as its own `{kind}` under `audience`, naming no tenant or scope.
+ * publishes, and the parked refusal's `claims` challenge when it named one, so
+ * a browser client can request the token from this block alone; a gap as its
+ * own `{kind}` under `audience`, naming no tenant, scope or claims: there is
+ * no token to step up.
  */
-const presentedAudience = (answer: DelegatedAudienceAnswer): Readonly<Record<string, unknown>> =>
-  answer.kind === "audience" ? { audience: answer.audience, tenant: answer.tenant, scope: answer.scope } : { audience: answer };
+const presentedAudience = (answer: DelegatedAudienceAnswer, claims: ClaimsChallenge | undefined): Readonly<Record<string, unknown>> =>
+  answer.kind === "audience"
+    ? { audience: answer.audience, tenant: answer.tenant, scope: answer.scope, ...claimsField(claims) }
+    : { audience: answer };
 
 /**
  * What to present and until when, as the `GET /runs/:runId` awaiting block
  * states it (AS-034): `until` in epoch ms and the window; open, what the token
- * must carry (`presentedAudience`: the audience with its tenant and scope, or
- * the gap), the header and the endpoint; closed, nothing to present.
+ * must carry (`presentedAudience`: the audience with its tenant, scope and any
+ * claims challenge, or the gap), the header and the endpoint; closed, nothing
+ * to present, no challenge either.
  */
-const presentedView = (view: ReauthorizationView): Readonly<Record<string, unknown>> =>
+const presentedView = (view: ReauthorizationView, claims: ClaimsChallenge | undefined): Readonly<Record<string, unknown>> =>
   view.window === "open"
     ? {
         until: view.until,
         window: view.window,
-        ...presentedAudience(view.audience),
+        ...presentedAudience(view.audience, claims),
         header: view.header,
         endpoint: view.endpoint,
       }
@@ -87,10 +103,15 @@ type AwaitingRunView = Extract<RunView, { readonly reauthorization: Reauthorizat
 /** Every other run's view: its status is any LC-2 state but awaiting-reauthorization. */
 type UnparkedRunView = Exclude<RunView, AwaitingRunView>;
 
-/** An awaiting run's block: the node, capability and reason from its status, then what to present and until when. */
+/** An awaiting run's block: the node, capability and reason from its status, then what to present (with the status's claims challenge, if any) and until when. */
 const awaitingStatusView = ({ record: { status }, reauthorization }: AwaitingRunView): Readonly<Record<string, unknown>> => ({
   status: "awaiting-reauthorization",
-  reauthorization: { nodeId: status.nodeId, capability: status.capability, reason: status.reason, ...presentedView(reauthorization) },
+  reauthorization: {
+    nodeId: status.nodeId,
+    capability: status.capability,
+    reason: status.reason,
+    ...presentedView(reauthorization, parkedClaimsOf(status)),
+  },
 });
 
 const unparkedStatusView = ({ record, executesAs }: UnparkedRunView): Readonly<Record<string, unknown>> =>

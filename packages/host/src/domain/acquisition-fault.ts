@@ -1,6 +1,7 @@
 /**
- * The two total projections of the acquisition-fault vocabulary (AD-8), each
- * applied in exactly one module.
+ * The total projections of the acquisition-fault vocabulary (AD-8). The first
+ * two are each applied in exactly one module; the third is shared by the first
+ * and the parked status.
  *
  *   frameworkErrorOf (capability-authority.ts): a mint-path fault becomes the
  *   node's framework error. `unreachable` is the only retriable projection
@@ -13,11 +14,18 @@
  *   EstablishmentRefusalReasonOf rows. `window-closed` (IN-19) is its own
  *   reason, never `unreachable`.
  *
+ *   reauthorizationNeedOf (frameworkErrorOf, and run-executor.ts's park): why
+ *   a delegated credential needs its initiator again, as the framework cause
+ *   and the parked status both carry it.
+ *
  * Nothing here carries free text: an infra-unreachable message is rendered
- * from the hop, the status digits and fixed words only (FR-022, INV-3).
+ * from the hop, the status digits and fixed words only (FR-022, INV-3). The
+ * one identity-provider value either projection carries is a refusal's claims
+ * challenge, already parsed (ADR-0111): onto the framework cause
+ * `reauthorization-required{refused}` and onto `delegation-not-established{refused}`.
  */
 
-import type { AuthorityUnavailableCause } from "@fuguejs/framework";
+import { claimsField, type AuthorityUnavailableCause } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import type { AgentClientId } from "./auth.js";
 import type {
@@ -28,10 +36,11 @@ import type {
   FrameworkErrorOfFn,
   Hop,
   MintPathFrameworkError,
+  ReauthorizationNeed,
   RunAuthorityRefusalOfFn,
   UnreachableCause,
 } from "./capability-authority-contract.js";
-import type { NonEmptyArray } from "./run-authority-contract.js";
+import type { EstablishmentRefusal, NonEmptyArray } from "./run-authority-contract.js";
 
 type InfraUnreachable = Extract<MintPathFrameworkError, { readonly kind: "infra-unreachable" }>;
 type Unreachable = Extract<AcquisitionFault, { readonly kind: "unreachable" }>;
@@ -74,12 +83,28 @@ const infraUnreachableOf = ({ hop, cause }: Unreachable): InfraUnreachable => ({
   message: unreachableMessageOf(hop, cause),
 });
 
+/**
+ * Why a delegated credential needs its initiator again, and nothing else: the
+ * reason and, for Entra's refusal, the claims challenge it named (ADR-0111).
+ * The one projection onto ReauthorizationNeed, for the acquisition fault, the
+ * framework cause and the parked status alike: whatever else the source holds
+ * (its `kind`) is dropped, a custody reason never carries a challenge, and an
+ * absent challenge is no own `claims` key at all, since `isFrameworkError`
+ * compares own data exactly.
+ */
+export const reauthorizationNeedOf = (need: ReauthorizationNeed): ReauthorizationNeed =>
+  match(need)
+    .returnType<ReauthorizationNeed>()
+    .with({ reason: "refused" }, ({ reason, claims }) => ({ reason, ...claimsField(claims) }))
+    .with({ reason: "custody-expired" }, { reason: "custody-absent" }, ({ reason }) => ({ reason }))
+    .exhaustive();
+
 const settledCauseOf = (fault: SettledFault): SettledCause =>
   match(fault)
     .with({ kind: "grant-missing" }, ({ grants }): SettledCause => ({ kind: "federation-grant-missing", grants: scopeTokensOf(grants) }))
     .with({ kind: "unconfigured" }, ({ keys }): SettledCause => ({ kind: "authority-unconfigured", missing: keys }))
     .with({ kind: "federation-rejected" }, ({ reason }): SettledCause => ({ kind: "federation-rejected", reason }))
-    .with({ kind: "reauthorization-required" }, ({ reason }): SettledCause => ({ kind: "reauthorization-required", reason }))
+    .with({ kind: "reauthorization-required" }, (fault): SettledCause => ({ kind: "reauthorization-required", ...reauthorizationNeedOf(fault) }))
     .exhaustive();
 
 const authorityUnavailable = (
@@ -118,7 +143,18 @@ const REFUSAL_REASON_OF: EstablishmentRefusalReasonOf = {
   "custody-defect": "defect",
 };
 
-export const runAuthorityRefusalOf: RunAuthorityRefusalOfFn = <F extends EstablishmentFault>(fault: F) => {
-  const kind: F["kind"] = fault.kind;
-  return { kind: "delegation-not-established" as const, reason: REFUSAL_REASON_OF[kind] };
-};
+/**
+ * Overloaded as the classifier is: the generic signature keeps each fault
+ * kind's reason in the result type; the implementation is total over
+ * EstablishmentFault. A re-authorization fault is the one row whose refusal
+ * may carry a claims challenge (ADR-0111), its `refused` reason the table's.
+ */
+function refusalOf<F extends EstablishmentFault>(
+  fault: F,
+): EstablishmentRefusal & { readonly reason: EstablishmentRefusalReasonOf[F["kind"]] };
+function refusalOf(fault: EstablishmentFault): EstablishmentRefusal {
+  const refusal: EstablishmentRefusal = { kind: "delegation-not-established", reason: REFUSAL_REASON_OF[fault.kind] };
+  return fault.kind === "reauthorization-required" ? { ...refusal, ...claimsField(fault.claims) } : refusal;
+}
+
+export const runAuthorityRefusalOf: RunAuthorityRefusalOfFn = refusalOf;

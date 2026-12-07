@@ -25,6 +25,7 @@ import {
 } from "../../http/run-authority-refused-response.js";
 import { runAuthorityRefusalStatus } from "../../domain/run-authority-refusal.js";
 import type { RunAuthorityRefusal } from "../../domain/run-authority-contract.js";
+import { CA_CLAIMS } from "../../domain/__tests__/fixtures/claims-challenge.js";
 import type { HitlRunService } from "../../hitl/service.js";
 import type { LogPort } from "../../ports.js";
 
@@ -40,6 +41,8 @@ const recordingLogger = (): { readonly logger: LogPort; readonly lines: LogLine[
 const REFUSALS: readonly { readonly refusal: RunAuthorityRefusal; readonly status: number }[] = [
   { refusal: { kind: "identity-binding-mismatch", field: "oid" }, status: 403 },
   { refusal: { kind: "delegation-not-established", reason: "refused" }, status: 403 },
+  // Entra's claims challenge (ADR-0111) reaches the client in details.refusal, at the refused row's status.
+  { refusal: { kind: "delegation-not-established", reason: "refused", claims: CA_CLAIMS }, status: 403 },
   { refusal: { kind: "delegation-not-established", reason: "defect" }, status: 500 },
   { refusal: { kind: "delegation-not-established", reason: "federation-rejected" }, status: 502 },
   { refusal: { kind: "delegation-not-established", reason: "unreachable" }, status: 503 },

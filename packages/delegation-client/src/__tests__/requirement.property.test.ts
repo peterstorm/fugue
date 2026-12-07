@@ -16,13 +16,33 @@
  *   - an open block over a gap, which the host sends with no tenant or scope,
  *     reads as refused naming the gap
  *   - a deadline that is not epoch milliseconds (a fraction, a negative) is unreadable
+ *   - an open block's claims challenge rides its presentation; a `claims`
+ *     value that is no challenge degrades to none, never an unreadable block
+ *     (ADR-0111)
  *   - total: any JSON value parses to a value or a fault, never a throw
+ *   - nextPresentation: a 403 refusal naming new claims steps the same
+ *     presentation up to carry them; the claims already carried, another
+ *     status, no claims or a value that is no challenge ask for nothing, so a
+ *     stepped-up presentation refused again is never stepped up again
  */
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { reauthorizationOf, runDelegationOf } from "../requirement.js";
-import { awaitingBody, capabilityArb, HEADER, manifestWith, openBlockArb, PARKED_NODE, requiredArb, scopeTokenArb } from "./wire.js";
+import { claimsChallengeOf } from "../claims-challenge.js";
+import { nextPresentation, reauthorizationOf, runDelegationOf, type DelegatedPresentation } from "../requirement.js";
+import { claimsChallengeArb, CONTEXT_CLAIMS, MFA_CLAIMS } from "./fixtures/claims-challenge.js";
+import {
+  awaitingBody,
+  capabilityArb,
+  HEADER,
+  manifestWith,
+  openBlockArb,
+  PARKED_NODE,
+  refusalBody,
+  requiredArb,
+  scopeTokenArb,
+  STEP_UP_REFUSAL,
+} from "./wire.js";
 
 describe("runDelegationOf", () => {
   test("a required header with an audience is that presentation: GUIDs lowercased, the scope api://<audience>/<scope>", () => {
@@ -205,5 +225,104 @@ describe("reauthorizationOf", () => {
       fc.pre(other !== HEADER);
       expect(reauthorizationOf(awaitingBody({ ...block, header: other })).ok).toBe(false);
     }));
+  });
+});
+
+/** A `claims` value the client reads as no challenge: outside the shape, not JSON, past the bound, or no string. */
+const nonChallengeArb = fc.oneof(
+  fc.constantFrom<unknown>('{"access_token":{"nbf":{"description":"text"}}}', "not json", "", "x".repeat(2049), 42, null, true, [], { access_token: { acrs: null } }),
+  fc.string().filter((text) => claimsChallengeOf(text) === undefined),
+);
+
+describe("reauthorizationOf: a claims challenge (ADR-0111)", () => {
+  test("an open block's claims ride its presentation", () => {
+    fc.assert(
+      fc.property(openBlockArb, fc.constantFrom(MFA_CLAIMS, CONTEXT_CLAIMS), (block, claims) => {
+        const read = reauthorizationOf(awaitingBody({ ...block, claims }));
+        expect<unknown>(read.ok && read.value.kind === "open" && read.value.presentation.claims).toBe(claims);
+      }),
+    );
+  });
+
+  test("claims that are not a challenge degrade to none: the block still reads as open, its presentation carrying no claims key", () => {
+    fc.assert(
+      fc.property(openBlockArb, nonChallengeArb, (block, claims) => {
+        const degraded = reauthorizationOf(awaitingBody({ ...block, claims }));
+        expect(degraded).toEqual(reauthorizationOf(awaitingBody(block)));
+        if (!degraded.ok || degraded.value.kind !== "open") throw new Error("expected an open block");
+        expect(Object.hasOwn(degraded.value.presentation, "claims")).toBe(false);
+      }),
+    );
+  });
+
+  test("a block with no claims names none", () => {
+    fc.assert(
+      fc.property(openBlockArb, (block) => {
+        const plain = reauthorizationOf(awaitingBody(block));
+        expect(plain.ok && plain.value.kind === "open" && Object.hasOwn(plain.value.presentation, "claims")).toBe(false);
+      }),
+    );
+  });
+});
+
+describe("nextPresentation: step up once, never on the claims already carried (ADR-0111)", () => {
+  /** A presentation as the client reads one from an open block, carrying a challenge or none. */
+  const presentationArb = fc.record({ block: openBlockArb, claims: fc.option(claimsChallengeArb, { nil: undefined }) }).map(({ block, claims }) => {
+    const read = reauthorizationOf(awaitingBody(claims === undefined ? block : { ...block, claims }));
+    if (!read.ok || read.value.kind !== "open") throw new Error("an open block reads as open");
+    return read.value.presentation;
+  });
+  const stepUp = (claims: unknown) => refusalBody({ ...STEP_UP_REFUSAL, claims });
+  const withoutClaims = ({ claims: _claims, ...rest }: DelegatedPresentation) => rest;
+
+  test("a 403 naming new claims is the same presentation stepped up: carrying them, tenant, audience and scope unchanged", () => {
+    fc.assert(
+      fc.property(presentationArb, claimsChallengeArb, (presentation, claims) => {
+        fc.pre(claims !== presentation.claims);
+        const next = nextPresentation(presentation, 403, stepUp(claims));
+        if (next === undefined) throw new Error("new claims step up");
+        expect(next.claims).toBe(claims);
+        expect(withoutClaims(next)).toEqual(withoutClaims(presentation));
+      }),
+    );
+  });
+
+  test("a 403 naming the claims the presentation already carries asks for nothing: refused again on a step-up, there is no second one", () => {
+    fc.assert(
+      fc.property(presentationArb, claimsChallengeArb, (presentation, claims) => {
+        const carrying = nextPresentation(presentation, 403, stepUp(claims)) ?? presentation;
+        expect(carrying.claims).toBe(claims);
+        expect(nextPresentation(carrying, 403, stepUp(claims))).toBeUndefined();
+      }),
+    );
+  });
+
+  test("any status but 403 asks for nothing, whatever claims the body names", () => {
+    fc.assert(
+      fc.property(presentationArb, claimsChallengeArb, fc.integer({ min: 100, max: 599 }), (presentation, claims, status) => {
+        fc.pre(status !== 403);
+        expect(nextPresentation(presentation, status, stepUp(claims))).toBeUndefined();
+      }),
+    );
+  });
+
+  test("a 403 naming no claims, or a value that is no challenge, asks for nothing", () => {
+    fc.assert(
+      fc.property(presentationArb, nonChallengeArb, (presentation, claims) => {
+        expect(nextPresentation(presentation, 403, refusalBody(STEP_UP_REFUSAL))).toBeUndefined();
+        expect(nextPresentation(presentation, 403, stepUp(claims))).toBeUndefined();
+      }),
+    );
+  });
+
+  test("total: any status and JSON body ask for nothing or for new claims on the same presentation, never a throw", () => {
+    fc.assert(
+      fc.property(presentationArb, fc.integer(), fc.jsonValue(), (presentation, status, body) => {
+        const next = nextPresentation(presentation, status, body);
+        if (next === undefined) return;
+        expect(next.claims).not.toBe(presentation.claims);
+        expect(withoutClaims(next)).toEqual(withoutClaims(presentation));
+      }),
+    );
   });
 });

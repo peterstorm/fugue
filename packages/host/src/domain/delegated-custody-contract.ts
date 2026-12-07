@@ -46,6 +46,7 @@ import type {
   EntraIdentityResolver,
   EstablishmentFault,
   RealmAssertionMint,
+  ReauthorizationNeed,
   ReauthorizationReason,
   RunCustodyCell,
   UnreachableCause,
@@ -224,8 +225,15 @@ export type RedeemProgress =
   | { readonly kind: "open"; readonly held: HeldRead }
   /** Mint, then redeemDelegation with the opened credential. */
   | { readonly kind: "redeem"; readonly held: HeldRead }
-  /** After Entra refused the redeem; skipped if the signal aborted. */
-  | { readonly kind: "revoke"; readonly read: HeldRead };
+  /**
+   * After Entra refused the redeem; skipped if the signal aborted. Carries the
+   * refusal as Entra gave it, so the redeem finishes with it whatever the
+   * revoke answers, its claims challenge included (ADR-0111).
+   */
+  | { readonly kind: "revoke"; readonly read: HeldRead; readonly refusal: DelegatedGrantRefusal };
+
+/** Entra's refusal of a delegated grant: `reauthorization-required{refused}`, with any claims challenge it named. */
+export type DelegatedGrantRefusal = Extract<DelegatedGrantFault, { readonly kind: "reauthorization-required" }>;
 
 /**
  * Each progress's context. `read` takes the RedeemContext, binding included;
@@ -530,13 +538,23 @@ export type ComposeContinuityWiringFn = (
 
 // ── The awaiting-re-authorization state, as presented (S2) ───────────────────
 
-/** LC-2's parked status: the node, the parked error's capability and the accurate reason. */
-export type AwaitingReauthorizationStatus = {
-  readonly kind: "awaiting-reauthorization";
-  readonly nodeId: NodeId;
-  readonly capability: string;
-  readonly reason: ReauthorizationReason;
-};
+/** Where a run parked: the node and the parked error's capability. */
+type ParkedAt = { readonly kind: "awaiting-reauthorization"; readonly nodeId: NodeId; readonly capability: string };
+
+/**
+ * LC-2's parked status: the node, the parked error's capability and the
+ * accurate reason. Parked on Entra's refusal it carries the claims challenge
+ * Entra named, if any (ADR-0111), which the run's view presents while the
+ * window is open; a custody reason never carries one, by type.
+ */
+export type AwaitingReauthorizationStatus = ParkedAt & ReauthorizationNeed;
+
+/**
+ * A parked status as the owner team's notice names it: the node, capability
+ * and reason, never the claims challenge (ADR-0111: the notice links the run,
+ * and the run's view is the one place a client reads what to present).
+ */
+export type NoticedReauthorizationStatus = ParkedAt & { readonly reason: ReauthorizationReason; readonly claims?: never };
 
 /**
  * What to present and until when: `until` is the run deadline; closed iff
@@ -559,7 +577,12 @@ export type ReauthorizationView = { readonly until: EpochMs } & (
 /** Every refusal POST /runs/:runId/delegation answers as `run-authority-refused{refusal}`. */
 export type ReauthorizeRunRefusal = ReauthorizationRefusal | PresentationRefusal | EstablishmentRefusal;
 
-/** One delegation-reauthorization audit record per call, and one per expiry settle; no claim value. */
+/**
+ * One delegation-reauthorization audit record per call, and one per expiry
+ * settle. No token claim value: a refusal names at most the claims challenge
+ * Entra asked for (ADR-0111), which holds policy ids and authentication
+ * contexts, never the user's claims.
+ */
 export type DelegationReauthorizationOutcome =
   | { readonly outcome: "accepted" }
   | { readonly outcome: "refused"; readonly refusal: ReauthorizeRunRefusal | { readonly kind: "run-not-awaiting-reauthorization" } }

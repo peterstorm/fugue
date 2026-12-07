@@ -267,6 +267,12 @@ const NO_LOG: readonly CustodyLogEvent[] = [];
 
 const finish = (result: RedeemResult, log: readonly CustodyLogEvent[] = NO_LOG): RedeemStep => ({ kind: "finish", result, log });
 const faulted = (fault: AcquisitionFault, log?: readonly CustodyLogEvent[]): RedeemStep => finish({ kind: "fault", fault }, log);
+/**
+ * A re-authorization the custody state decides, with no Entra answer to carry:
+ * an expired, absent or unopenable custody, or one Entra refused at an earlier
+ * redeem. Custody stores no claims challenge, so a revoked custody read later
+ * names none; the redeem Entra refused carries it (afterRevoke).
+ */
 const reauthorizationRequired = (reason: ReauthorizationReason, log?: readonly CustodyLogEvent[]): RedeemStep =>
   faulted({ kind: "reauthorization-required", reason }, log);
 
@@ -298,16 +304,17 @@ const afterRedeem = ({ context, progress: { held }, outcome }: AwaitingOf<"redee
     .with({ kind: "redeemed" }, () => finish({ kind: "grant" }))
     .with(
       { kind: "redeem-failed", fault: { kind: "reauthorization-required", reason: "refused" } },
-      (): RedeemStep => ({ kind: "perform", context, progress: { kind: "revoke", read: held } }),
+      ({ fault }): RedeemStep => ({ kind: "perform", context, progress: { kind: "revoke", read: held, refusal: fault } }),
     )
     .with({ kind: "redeem-failed" }, ({ fault }) => faulted(fault))
     .exhaustive();
 
-const afterRevoke = ({ progress: { read }, outcome }: AwaitingOf<"revoke">): RedeemStep =>
+/** Whatever the revoke answered, the redeem finishes with Entra's own refusal: its claims challenge is never dropped (ADR-0111). */
+const afterRevoke = ({ progress: { read, refusal }, outcome }: AwaitingOf<"revoke">): RedeemStep =>
   match(outcome)
-    .with({ kind: "revoked" }, { kind: "not-current" }, { kind: "skipped-aborted" }, () => reauthorizationRequired("refused"))
+    .with({ kind: "revoked" }, { kind: "not-current" }, { kind: "skipped-aborted" }, () => faulted(refusal))
     .with({ kind: "store-failed" }, ({ error }) =>
-      reauthorizationRequired("refused", [{ kind: "custody-revocation-write-failed", runId: read.binding.runId, error }]),
+      faulted(refusal, [{ kind: "custody-revocation-write-failed", runId: read.binding.runId, error }]),
     )
     .exhaustive();
 

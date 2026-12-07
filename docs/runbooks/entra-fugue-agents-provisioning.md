@@ -622,11 +622,12 @@ A delegated run needs its initiator's delegated authority. The run never falls b
 
 - When Entra refuses the refresh credential (`refused`: a disabled account, revoked sessions, or Conditional Access including sign-in frequency), or when custody has expired (`custody-expired`) or is gone (`custody-absent`, which includes custody sealed under a key no longer in the keyring), a **HITL** run parks `awaiting-reauthorization` at that node and keeps its custody slot while its window is open.
 - A **sync** run cannot park. It fails with 401 `reauthorization-required`, and the caller starts a new run.
+- A **run start** whose first on-behalf-of exchange Conditional Access refuses answers 403 `delegation-not-established{refused}` with `claims` in `details.refusal`, and stores nothing. `@fuguejs/delegation-client`'s `startRun` asks for one fresh token carrying them and starts again (ADR-0111).
 
 Steps:
 
 1. **Notice.** The run's owner-team notification channel (Teams card or webhook) receives one "Re-authorization required" notice per park. It names the DAG, node, run, capability and reason, and states what to present (a delegated token issued to the audience, in the `X-Fugue-Delegated-Authorization` header), where (`POST /runs/<runId>/delegation`) and until when. It carries no credential.
-2. **Status.** `GET /runs/<runId>` returns `status: "awaiting-reauthorization"` and a `reauthorization` block with `nodeId`, `capability`, `reason`, `until` (epoch ms) and `window`. While `window` is `open`, the block also holds `audience` (the agent's delegated audience), `tenant` (`ENTRA_TENANT_ID`), `scope` (`DELEGATED_SCOPE`), `header` and `endpoint`: the same tenant, scope and audience the DAG's manifest publishes, so a browser client can request the token from this block alone. When the host cannot name an audience (the agent left `ENTRA_AGENT_IDENTITIES`, or the delegation leg is dark), `audience` is that gap's `{kind}` and the block holds no `tenant` or `scope`. Once it is `closed`, the run cannot be recovered: past the run deadline, it is settled `failed` and its custody is released.
+2. **Status.** `GET /runs/<runId>` returns `status: "awaiting-reauthorization"` and a `reauthorization` block with `nodeId`, `capability`, `reason`, `until` (epoch ms) and `window`. While `window` is `open`, the block also holds `audience` (the agent's delegated audience), `tenant` (`ENTRA_TENANT_ID`), `scope` (`DELEGATED_SCOPE`), `header` and `endpoint`: the same tenant, scope and audience the DAG's manifest publishes, so a browser client can request the token from this block alone. When Entra refused with a Conditional Access claims challenge (an MFA or authentication-context policy, or a continuous-access-evaluation revocation), the open block also holds `claims`: the claims the next token must carry, parsed and bounded by the host (ADR-0111). When the host cannot name an audience (the agent left `ENTRA_AGENT_IDENTITIES`, or the delegation leg is dark), `audience` is that gap's `{kind}` and the block holds no `tenant` or `scope`. Once it is `closed`, the run cannot be recovered: past the run deadline, it is settled `failed` and its custody is released.
 3. **Present.** Only the **original initiator** can re-authorize; an approver, a team token or an admin cannot. The initiator signs in again to obtain a fresh realm token and a fresh Entra user token from the block's `tenant`, for its `audience` with its `scope`, through an allowlisted client, then:
 
    ```sh
@@ -635,12 +636,14 @@ Steps:
      -H "X-Fugue-Delegated-Authorization: Bearer ${INITIATOR_ENTRA_TOKEN}"
    ```
 
-   A browser frontend does this with `@fuguejs/delegation-client`'s `reauthorize(runId)`. It reads the block, asks Entra for a new token (never one MSAL holds from before the refusal), and posts it to the block's endpoint. When the user's sessions were revoked, that means a Microsoft sign-in.
+   With `claims` in the block, request the token with them (MSAL's `claims` request parameter), so Entra asks the user for exactly the missing step. A token without them is refused again.
+
+   A browser frontend does this with `@fuguejs/delegation-client`'s `reauthorize(runId)`. It reads the block, asks Entra for a new token (never one MSAL holds from before the refusal) carrying the block's `claims`, and posts it to the block's endpoint. When the user's sessions were revoked, that means a Microsoft sign-in; under a step-up policy, the step it names (an MFA approval, for instance).
 
 4. **Outcome.**
    - **202** `{ok: true, data: {runId, status: "reauthorized"}}`: the host ran a fresh on-behalf-of exchange and replaced custody with a fresh window, min(now + `DELEGATED_CUSTODY_MAX_SEC`, run deadline). The run deadline is never extended. The run resumes from its checkpoint at the parked node.
    - **409** `run-not-awaiting-reauthorization`: the run is not parked, is unknown, or another presentation won.
-   - A `run-authority-refused` refusal names the failed check in `details.refusal`: `reauthorization-initiator-mismatch` (someone else presented), `reauthorization-window-closed`, `reauthorization-token-required`, `reauthorization-agent-unmapped`, `delegated-token-invalid{reason}`, `identity-binding-mismatch{field}` or `delegation-not-established{reason}`. The run stays parked, and the refusal is audited.
+   - A `run-authority-refused` refusal names the failed check in `details.refusal`: `reauthorization-initiator-mismatch` (someone else presented), `reauthorization-window-closed`, `reauthorization-token-required`, `reauthorization-agent-unmapped`, `delegated-token-invalid{reason}`, `identity-binding-mismatch{field}` or `delegation-not-established{reason}`. The run stays parked, and the refusal is audited. A `delegation-not-established{refused}` that Conditional Access caused names `claims` too: request a token with them and present again. `@fuguejs/delegation-client` does this once; a second refusal is the policy refusing the user.
 
 How often this happens in a tenant is the D8 (d) measurement.
 

@@ -36,6 +36,7 @@ import { parseDelegatedScope } from "../../domain/delegated-scope.js";
 import { agentOf, delegatingAccessFor, entraClientOf, entraTenantOf, initiatorOf, NO_APP_ACCESS, required } from "../fixtures/delegation-fixtures.js";
 import { admittedOf, lifecycleFake, UNBROKERED_AUTHORITY, UNMETERED } from "../fixtures/run-authority-fakes.js";
 import { runRouteApp } from "../fixtures/run-route.js";
+import { CA_CLAIMS } from "../../domain/__tests__/fixtures/claims-challenge.js";
 
 const sha = gitSha("a".repeat(40));
 
@@ -323,6 +324,47 @@ describe("GET /runs/:runId", () => {
     const hitl: HitlRunService = { ...fakeHitl(run), getRun: async () => ok(closed) };
     const body = await (await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1")).json();
     for (const field of ["audience", "tenant", "scope", "header", "endpoint"]) expect(body.data.reauthorization).not.toHaveProperty(field);
+  });
+
+  it("ADR-0111: an open window on a run Entra refused under a claims challenge names the challenge beside the audience", async () => {
+    const hitl = fakeHitl(record({ authority: DELEGATED_OPEN, status: { ...AWAITING_REAUTHORIZATION, reason: "refused", claims: CA_CLAIMS } }));
+    const body = await (await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1")).json();
+    expect(body.data.reauthorization).toEqual({
+      nodeId: "read-sites",
+      capability: "msgraph:sites.read",
+      reason: "refused",
+      until: RUN_DEADLINE_MS,
+      window: "open",
+      audience: AUDIENCE,
+      tenant: ENTRA_TENANT,
+      scope: DELEGATED_SCOPE,
+      claims: CA_CLAIMS,
+      header: "X-Fugue-Delegated-Authorization",
+      endpoint: "/runs/run-1/delegation",
+    });
+  });
+
+  it("ADR-0111: a closed window names no claims challenge, even for a run parked under one", async () => {
+    const run = record({ authority: DELEGATED_OPEN, status: { ...AWAITING_REAUTHORIZATION, reason: "refused", claims: CA_CLAIMS } });
+    const closed = viewOf(run, { ...PRESENTER, nowMs: epochMsOf(RUN_DEADLINE_MS) });
+    const hitl: HitlRunService = { ...fakeHitl(run), getRun: async () => ok(closed) };
+    const body = await (await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1")).json();
+    expect(body.data.reauthorization).toEqual({
+      nodeId: "read-sites",
+      capability: "msgraph:sites.read",
+      reason: "refused",
+      until: RUN_DEADLINE_MS,
+      window: "closed",
+    });
+  });
+
+  it("ADR-0111: an open window on a refusal that named no challenge, or on a custody reason, names no claims", async () => {
+    for (const status of [{ ...AWAITING_REAUTHORIZATION, reason: "refused" } as const, AWAITING_REAUTHORIZATION]) {
+      const hitl = fakeHitl(record({ authority: DELEGATED_OPEN, status }));
+      const body = await (await app(baseRunDagDeps({ hitl }), state).request("/runs/run-1")).json();
+      expect(body.data.reauthorization.window).toBe("open");
+      expect(body.data.reauthorization).not.toHaveProperty("claims");
+    }
   });
 
   it("LC-2: a reauthorized run prints its state and the node it resumes at", async () => {
