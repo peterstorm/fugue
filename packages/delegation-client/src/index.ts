@@ -14,7 +14,7 @@ export { accountFor, realmIdentityOf } from "./realm-identity.js";
 export type { EntraAccount, RealmIdentity, RealmTokenFault } from "./realm-identity.js";
 export { claimsChallengeOf } from "./claims-challenge.js";
 export type { ClaimsChallenge } from "./claims-challenge.js";
-export { DELEGATED_AUTHORIZATION_HEADER, reauthorizationOf, runDelegationOf, steppedUp, stepUpOf } from "./requirement.js";
+export { DELEGATED_AUTHORIZATION_HEADER, nextPresentation, reauthorizationOf, runDelegationOf } from "./requirement.js";
 export type { DelegatedPresentation, EpochMs, ManifestRefusal, Reauthorization, ReauthorizationEndpoint, RunDelegation, Unreadable } from "./requirement.js";
 export type { EntraUserTokens, TokenFreshness, UserTokenFault, UserTokenRequest } from "./user-tokens.js";
 export type { Result } from "./result.js";

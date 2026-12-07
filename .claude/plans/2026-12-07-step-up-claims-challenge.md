@@ -20,3 +20,26 @@ The engine run ended `terminal-blocked`: the pr-test-analyzer retry read none of
 | 10 | The sync run's 401 `details.cause.claims` untested (pr-test-analyzer) | fixed: `run-dag-authority.test.ts` |
 | 11 | The client README's list lost its lead-in (comment-analyzer) | fixed |
 | 12 | CONTEXT and ADR omit the sync run's 401 path (comment-analyzer) | fixed |
+
+## Review round 2 (standalone reviews `rf-step-up-r2a` non-host, `rf-step-up-r2b` host; 14 reviewers, 0 critical)
+
+The 410-case agreement corpus is generated data and was left out of the scope; the rest was split in two to fit the engine's read budget.
+
+| # | Finding (reviewer) | Disposition |
+|---|---|---|
+| 1 | Reauthorize's one-step-up bound untested against a second, different challenge (pr-test) | fixed: [CONTEXT, MFA, REAUTHORIZED] ends host-refused after 2 posts |
+| 2 | Step-up discriminators (error, refusal kind, reason) untested (pr-test) | fixed: a table, one discriminator changed per row |
+| 3 | Expiry dropping the claims untested (pr-test) | fixed: `reauthorize-run.test.ts` |
+| 4 | The step-up decision split across `stepUpOf`, `steppedUp` and the shell (architecture) | fixed: one pure `nextPresentation`, property-tested; `stepUpOf`/`steppedUp` left the public API |
+| 5 | Two copies of the reason-to-need match (architecture, code-simplifier) | fixed: one exported `reauthorizationNeedOf` in `acquisition-fault.ts` |
+| 6 | `runs.ts` passing the whole status for one field (code-simplifier) | fixed: the claims are computed once and passed down |
+| 7 | The client brand is string-keyed (type-design) | fixed: module-private `unique symbol` |
+| 8 | Client claim-name regex inline (code-simplifier) | dismissed: hoisting it makes the client's block token-identical to the framework's, and the linter's duplicate-block rule refuses that; rules outrank taste |
+| 9 | The ADR's "no room for a JWT" charset argument is overstated (comment-analyzer) | fixed: it rests on the bounds now |
+| 10 | "Consent row" ambiguous in the classifier header (comment-analyzer) | fixed |
+| 11 | Bounds written twice (type-design, architecture) | dismissed: ADR-0111's choice (no framework runtime in the browser); the corpus holds them together |
+| 12 | Client drops out-of-bounds block claims silently (silent-failure-hunter) | dismissed: reachable only on version skew, which the corpus catches; the host logs every refused value at the source, and a browser library has no log port |
+| 13 | `claims?` admits an own `undefined` without `exactOptionalPropertyTypes` (type-design) | dismissed: that flag is a repo-wide change; `claimsField`, the schema and the exact-own-data tests hold the rule |
+| 14 | A type forbidding a second step-up (type-design) | dismissed: `postPresented` posts at most twice by structure, and `nextPresentation` refuses the claims already carried |
+| 15 | Hard-coded 2048 in client tests (code-simplifier) | dismissed: exporting the constant widens the package's interface; the corpus pins the bound |
+| 16 | `refusalOf` alias (code-simplifier, again) | dismissed as in round 1 |

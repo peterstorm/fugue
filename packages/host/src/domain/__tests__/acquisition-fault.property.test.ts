@@ -18,6 +18,10 @@
  *   framework cause and its run-authority refusal, unchanged; no other fault
  *   and no other reason ever carries one, and no refusal has an own `claims`
  *   key it was not given
+ * - reauthorizationNeedOf, the one projection onto ReauthorizationNeed: a
+ *   refusal keeps its claims exactly when it names them, a custody reason
+ *   never has an own `claims` key, nothing else rides along, and it is
+ *   idempotent
  */
 
 import { describe, expect, test } from "bun:test";
@@ -25,7 +29,7 @@ import * as fc from "fast-check";
 import { formatFrameworkError } from "@fuguejs/framework";
 import { admitted } from "./fixtures/capabilities.js";
 import { CA_CLAIMS, claimsChallengeArb } from "./fixtures/claims-challenge.js";
-import { frameworkErrorOf, runAuthorityRefusalOf } from "../acquisition-fault.js";
+import { frameworkErrorOf, reauthorizationNeedOf, runAuthorityRefusalOf } from "../acquisition-fault.js";
 import type { AgentClientId } from "../auth.js";
 import { httpStatusFor } from "../host-error.js";
 import type {
@@ -40,6 +44,7 @@ import type {
   Hop,
   IdentityLegKey,
   MintPathFault,
+  ReauthorizationNeed,
   ReauthorizationReason,
   TransientStatus,
   UnreachableCause,
@@ -345,6 +350,60 @@ describe("frameworkErrorOf — properties", () => {
         expect(rendered.length).toBeGreaterThan(0);
         expect(rendered).not.toContain("[object Object]");
         expect(rendered).not.toContain("undefined");
+      }),
+    );
+  });
+});
+
+// ── reauthorizationNeedOf ────────────────────────────────────────────────────
+
+describe("reauthorizationNeedOf — the one projection onto ReauthorizationNeed (ADR-0111)", () => {
+  const custodyNeedArb = fc.constantFrom<ReauthorizationNeed>({ reason: "custody-expired" }, { reason: "custody-absent" });
+  const needArb: fc.Arbitrary<ReauthorizationNeed> = fc.oneof(
+    fc.constant<ReauthorizationNeed>({ reason: "refused" }),
+    claimsChallengeArb.map((claims): ReauthorizationNeed => ({ reason: "refused", claims })),
+    custodyNeedArb,
+  );
+  /** A need as its carriers hold it: bare, or under an acquisition fault's or a framework cause's `kind`. */
+  const carriedArb = fc.tuple(needArb, fc.boolean()).map(([need, kinded]) => (kinded ? { kind: "reauthorization-required" as const, ...need } : need));
+  const claimsOf = (need: ReauthorizationNeed) => (need.reason === "refused" ? need.claims : undefined);
+
+  test("refused with claims keeps them, refused without has no own claims key, and nothing else rides along", () => {
+    fc.assert(
+      fc.property(carriedArb, (carried) => {
+        const need = reauthorizationNeedOf(carried);
+        expect(need.reason).toBe(carried.reason);
+        expect(claimsOf(need)).toBe(claimsOf(carried));
+        expect(Object.keys(need).sort()).toEqual(claimsOf(carried) === undefined ? ["reason"] : ["claims", "reason"]);
+      }),
+    );
+  });
+
+  test("a custody reason never carries an own claims key, even from a source that holds one", () => {
+    fc.assert(
+      fc.property(custodyNeedArb, claimsChallengeArb, ({ reason }, claims) => {
+        const smuggled = { reason, claims };
+        expect(Object.keys(reauthorizationNeedOf(smuggled))).toEqual(["reason"]);
+      }),
+    );
+  });
+
+  test("idempotent: a projected need projects to itself", () => {
+    fc.assert(
+      fc.property(carriedArb, (carried) => {
+        const need = reauthorizationNeedOf(carried);
+        expect(reauthorizationNeedOf(need)).toEqual(need);
+      }),
+    );
+  });
+
+  test("the framework cause frameworkErrorOf builds is the fault's need under its kind, so a parked status and the cause agree", () => {
+    fc.assert(
+      fc.property(needArb, (need) => {
+        const error = frameworkErrorOf(failed({ kind: "reauthorization-required", ...need }), AGENT);
+        if (error.kind !== "authority-unavailable" || error.cause.kind !== "reauthorization-required") throw new Error("a re-authorization fault projects to its cause");
+        expect(reauthorizationNeedOf(error.cause)).toEqual(reauthorizationNeedOf(need));
+        expect(Object.keys(error.cause).sort()).toEqual(["kind", ...Object.keys(reauthorizationNeedOf(need))].sort());
       }),
     );
   });

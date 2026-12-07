@@ -33,8 +33,10 @@
  * that is no positive safe integer is no AADSTS code: no row reads it and no
  * fault carries it. The failure's claims challenge, already parsed by the
  * adapter (ADR-0111), is copied onto the two reauthorization-required{refused}
- * rows only (`claims?` above), the one answer a client can meet by asking the
- * user for a token carrying it; a federation, consent or client-fault row and
+ * rows only (`claims?` above, `consent_required` among them), the one answer a
+ * client can meet by asking the user for a token carrying it. The federation
+ * rows, the AADSTS 65001/82014 consent-permission row (admin consent the
+ * operator grants, which no user token can carry), the client-fault row and
  * every client_credentials row drop it.
  */
 

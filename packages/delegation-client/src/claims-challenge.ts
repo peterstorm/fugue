@@ -14,7 +14,10 @@
 
 import { z } from "zod";
 
-export type ClaimsChallenge = string & { readonly __brand: "ClaimsChallenge" };
+declare const brand: unique symbol;
+
+/** A claims challenge read by {@link claimsChallengeOf}: JSON text within the host's bounds. Only that reading mints one. */
+export type ClaimsChallenge = string & { readonly [brand]: void };
 
 /** The longest claims text read, in characters. */
 const MAX_LENGTH = 2048;

@@ -16,19 +16,12 @@ import * as fc from "fast-check";
 import { z } from "zod";
 import { ClaimsChallengeWire, claimsChallengeOf } from "../claims-challenge.js";
 import claimsAgreement from "./fixtures/claims-agreement.json" with { type: "json" };
-
-const value = fc.stringMatching(/^[A-Za-z0-9._:-]{1,24}$/);
-const name = fc.stringMatching(/^[a-z][a-z0-9_]{0,12}$/);
-const request = fc.oneof(fc.constant(null), fc.record({ essential: fc.boolean(), value, values: fc.array(value, { minLength: 1, maxLength: 4 }) }, { requiredKeys: [] }));
-const claims = fc.dictionary(name, request, { minKeys: 1, maxKeys: 8 });
-const challenge = fc
-  .record({ access_token: claims, id_token: claims }, { requiredKeys: [] })
-  .filter((r) => r.access_token !== undefined || r.id_token !== undefined);
+import { claimsRequestArb } from "./fixtures/claims-challenge.js";
 
 describe("claimsChallengeOf", () => {
   test("a request in the shape reads as itself, and its reading parses to itself", () => {
     fc.assert(
-      fc.property(challenge, (r) => {
+      fc.property(claimsRequestArb, (r) => {
         const text = JSON.stringify(r);
         fc.pre(text.length <= 2048);
         const read = claimsChallengeOf(text);

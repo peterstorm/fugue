@@ -25,7 +25,7 @@
  */
 
 import { match } from "ts-pattern";
-import { asNonEmptyString, authorityChangedError, claimsField, runResumableDagJob, ok, err, EXECUTOR_NODE_ID, asFrameworkError, safeErrorMessage, GENESIS_TRANSITIONS } from "@fuguejs/framework";
+import { asNonEmptyString, authorityChangedError, runResumableDagJob, ok, err, EXECUTOR_NODE_ID, asFrameworkError, safeErrorMessage, GENESIS_TRANSITIONS } from "@fuguejs/framework";
 import type {
   Result,
   FrameworkError,
@@ -49,7 +49,7 @@ import { createNodeContextForDag } from "../../adapters/node-context-factory.js"
 import type { AgentClientMap } from "../../domain/auth.js";
 import { agentClientIdForDag } from "../../domain/auth.js";
 import type { RunAuthorityLifecycle } from "../../domain/delegated-custody-contract.js";
-import type { ReauthorizationNeed } from "../../domain/capability-authority-contract.js";
+import { reauthorizationNeedOf } from "../../domain/acquisition-fault.js";
 import { requirementsOf } from "../../domain/run-authority.js";
 import type { AuthorityChange, AuthorityChanged } from "../../domain/run-authority-contract.js";
 import { mintingAuthorityOf } from "../../adapters/run-authority-lifecycle.js";
@@ -429,25 +429,13 @@ export const toSettledOutcome = (outcome: WorkerJobOutcome<unknown, Reauthorizat
       }
       return { kind: "suspended", nodeId, prompt };
     })
+    // Why it parked, as its status keeps it: the cause's reason and any claims challenge, which the view presents while the window is open.
     .with({ kind: "parked" }, ({ nodeId, error }) => ({
       kind: "awaiting-reauthorization",
       nodeId,
       capability: error.scope,
       ...reauthorizationNeedOf(error.cause),
     }))
-    .exhaustive();
-
-/**
- * Why the run parked, as its status keeps it: the cause's reason and, parked
- * on Entra's refusal, the claims challenge it named (ADR-0111), the run's view
- * presents while the window is open. Built field by field, so an absent
- * challenge is no own `claims` key.
- */
-const reauthorizationNeedOf = (cause: ReauthorizationRequiredError["cause"]): ReauthorizationNeed =>
-  match(cause)
-    .returnType<ReauthorizationNeed>()
-    .with({ reason: "refused" }, ({ reason, claims }) => ({ reason, ...claimsField(claims) }))
-    .with({ reason: "custody-expired" }, { reason: "custody-absent" }, ({ reason }) => ({ reason }))
     .exhaustive();
 
 /**

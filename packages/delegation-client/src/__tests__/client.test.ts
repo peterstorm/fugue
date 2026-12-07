@@ -28,17 +28,20 @@
  *     unreadable
  *   - step-up (ADR-0111): a refusal naming claims gets one more fresh token
  *     carrying them and one more post; the block's claims are asked for at
- *     once; a challenge the token already carried, a second refusal, a refusal
- *     naming none, and a token fault on the step-up end it
+ *     once; a challenge the token already carried, a second refusal (at a run
+ *     start or a re-authorization), a refusal naming none, a 403 whose error,
+ *     refusal kind or reason is not the step-up's, and a token fault on the
+ *     step-up end it
  */
 
 import { describe, expect, test } from "bun:test";
 import { createFugueDelegationClient } from "../client.js";
 import { entraUserToken } from "../entra.js";
+import { nextPresentation, runDelegationOf } from "../requirement.js";
 import { err } from "../result.js";
 import type { EntraUserTokens, UserTokenRequest } from "../user-tokens.js";
 import { CONTEXT_CLAIMS, MFA_CLAIMS } from "./fixtures/claims-challenge.js";
-import { awaitingBody, HEADER, jwtOf, manifestWith } from "./wire.js";
+import { awaitingBody, HEADER, jwtOf, manifestWith, refusalBody, STEP_UP_REFUSAL } from "./wire.js";
 
 const TENANT = "3e98947b-7c20-4447-a594-3078a0b728c1";
 const AUDIENCE = "e8755d58-c88b-4ecf-a759-50ee22ea3839";
@@ -276,12 +279,7 @@ describe("step-up (ADR-0111)", () => {
   const PRESENTATION = { tenant: TENANT, audience: AUDIENCE, scope: `api://${AUDIENCE}/access_agent` };
   const refusedWith = (claims?: string, status = 403): Reply => ({
     status,
-    body: {
-      ok: false,
-      error: "run-authority-refused",
-      message: "delegated authority could not be established: 'refused'",
-      details: { refusal: { kind: "delegation-not-established", reason: "refused", ...(claims === undefined ? {} : { claims }) } },
-    },
+    body: refusalBody({ ...STEP_UP_REFUSAL, ...(claims === undefined ? {} : { claims }) }),
   });
   const COMPLETED: Reply = { status: 200, body: { ok: true, data: "done", runId: "run-1" } };
   const REAUTHORIZED: Reply = { status: 202, body: { ok: true, data: { runId: "run-7", status: "reauthorized" } } };
@@ -321,6 +319,21 @@ describe("step-up (ADR-0111)", () => {
     }
   });
 
+  test.each([
+    ["an error that is not run-authority-refused", refusalBody({ ...STEP_UP_REFUSAL, claims: MFA_CLAIMS }, "delegated-token-invalid")],
+    ["a refusal of another kind", refusalBody({ ...STEP_UP_REFUSAL, kind: "identity-binding-mismatch", claims: MFA_CLAIMS })],
+    ["a refusal for another reason", refusalBody({ ...STEP_UP_REFUSAL, reason: "unreachable", claims: MFA_CLAIMS })],
+  ])("a 403 carrying valid claims but %s is no step-up: one post, one token, reported as the host answered", async (_label, body) => {
+    const { client, sent, asked } = clientOver({ "GET /dags/d/manifest": { status: 200, body: manifestWith(REQUIRED) }, "POST /dags/d/run": [{ status: 403, body }, COMPLETED] });
+    const answer = await client.startRun("d", {});
+    expect(answer.ok === false && answer.error.kind).toBe("host-refused");
+    expect(posts(sent)).toHaveLength(1);
+    expect(asked).toHaveLength(1);
+    const delegation = runDelegationOf(manifestWith(REQUIRED));
+    if (!delegation.ok || delegation.value.kind !== "delegated") throw new Error("the required manifest reads as delegated");
+    expect(nextPresentation(delegation.value.presentation, 403, body)).toBeUndefined();
+  });
+
   test("a token fault on the step-up posts nothing more", async () => {
     const answers = [entraUserToken(USER_TOKEN), err({ kind: "redirecting" as const })];
     const userTokens: EntraUserTokens = async () => answers.shift() ?? err({ kind: "interaction-required" });
@@ -345,6 +358,20 @@ describe("step-up (ADR-0111)", () => {
     const other = clientOver({ "GET /runs/run-7": { status: 200, body: awaitingBody({ ...OPEN, claims: MFA_CLAIMS }) }, "POST /runs/run-7/delegation": [refusedWith(CONTEXT_CLAIMS), REAUTHORIZED] });
     expect<unknown>(await other.client.reauthorize("run-7")).toEqual({ ok: true, value: { runId: "run-7" } });
     expect<unknown>(other.asked.map((a) => a.presentation.claims)).toEqual([MFA_CLAIMS, CONTEXT_CLAIMS]);
+  });
+
+  test("re-authorization refused again after its step-up is the answer: two posts, two tokens, never a third", async () => {
+    const { client, sent, asked } = clientOver({
+      "GET /runs/run-7": { status: 200, body: awaitingBody(OPEN) },
+      "POST /runs/run-7/delegation": [refusedWith(CONTEXT_CLAIMS), refusedWith(MFA_CLAIMS), REAUTHORIZED],
+    });
+    const answer = await client.reauthorize("run-7");
+    expect(answer.ok === false && answer.error.kind === "host-refused" && answer.error.status).toBe(403);
+    expect(posts(sent)).toHaveLength(2);
+    expect<unknown>(asked.map((a) => [a.presentation.claims, a.freshness])).toEqual([
+      [undefined, "fresh"],
+      [CONTEXT_CLAIMS, "fresh"],
+    ]);
   });
 });
 

@@ -13,6 +13,10 @@
  *   EstablishmentRefusalReasonOf rows. `window-closed` (IN-19) is its own
  *   reason, never `unreachable`.
  *
+ *   reauthorizationNeedOf (here, and run-executor.ts's park): why a delegated
+ *   credential needs its initiator again, as the framework cause and the
+ *   parked status both carry it.
+ *
  * Nothing here carries free text: an infra-unreachable message is rendered
  * from the hop, the status digits and fixed words only (FR-022, INV-3). The
  * one identity-provider value either projection carries is a refusal's claims
@@ -31,6 +35,7 @@ import type {
   FrameworkErrorOfFn,
   Hop,
   MintPathFrameworkError,
+  ReauthorizationNeed,
   RunAuthorityRefusalOfFn,
   UnreachableCause,
 } from "./capability-authority-contract.js";
@@ -39,7 +44,6 @@ import type { EstablishmentRefusal, NonEmptyArray } from "./run-authority-contra
 type InfraUnreachable = Extract<MintPathFrameworkError, { readonly kind: "infra-unreachable" }>;
 type Unreachable = Extract<AcquisitionFault, { readonly kind: "unreachable" }>;
 type SettledFault = Exclude<AcquisitionFault, Unreachable>;
-type ReauthorizationRequired = Extract<AcquisitionFault, { readonly kind: "reauthorization-required" }>;
 type SettledCause = Exclude<AuthorityUnavailableCause, { readonly kind: "authority-changed" | "capability-not-admitted" }>;
 
 // ── frameworkErrorOf ─────────────────────────────────────────────────────────
@@ -79,15 +83,19 @@ const infraUnreachableOf = ({ hop, cause }: Unreachable): InfraUnreachable => ({
 });
 
 /**
- * A re-authorization fault as the framework cause carries it: the reason, and a
- * refusal's claims challenge when Entra named one (ADR-0111). Built field by
- * field, so an absent challenge is no own `claims` key at all.
+ * Why a delegated credential needs its initiator again, and nothing else: the
+ * reason and, for Entra's refusal, the claims challenge it named (ADR-0111).
+ * The one projection onto ReauthorizationNeed, for the acquisition fault, the
+ * framework cause and the parked status alike: whatever else the source holds
+ * (its `kind`) is dropped, a custody reason never carries a challenge, and an
+ * absent challenge is no own `claims` key at all, since `isFrameworkError`
+ * compares own data exactly.
  */
-const reauthorizationCauseOf = (fault: ReauthorizationRequired): SettledCause =>
-  match(fault)
-    .returnType<SettledCause>()
-    .with({ reason: "refused" }, ({ claims }) => ({ kind: "reauthorization-required", reason: "refused", ...claimsField(claims) }))
-    .with({ reason: "custody-expired" }, { reason: "custody-absent" }, ({ reason }) => ({ kind: "reauthorization-required", reason }))
+export const reauthorizationNeedOf = (need: ReauthorizationNeed): ReauthorizationNeed =>
+  match(need)
+    .returnType<ReauthorizationNeed>()
+    .with({ reason: "refused" }, ({ reason, claims }) => ({ reason, ...claimsField(claims) }))
+    .with({ reason: "custody-expired" }, { reason: "custody-absent" }, ({ reason }) => ({ reason }))
     .exhaustive();
 
 const settledCauseOf = (fault: SettledFault): SettledCause =>
@@ -95,7 +103,7 @@ const settledCauseOf = (fault: SettledFault): SettledCause =>
     .with({ kind: "grant-missing" }, ({ grants }): SettledCause => ({ kind: "federation-grant-missing", grants: scopeTokensOf(grants) }))
     .with({ kind: "unconfigured" }, ({ keys }): SettledCause => ({ kind: "authority-unconfigured", missing: keys }))
     .with({ kind: "federation-rejected" }, ({ reason }): SettledCause => ({ kind: "federation-rejected", reason }))
-    .with({ kind: "reauthorization-required" }, reauthorizationCauseOf)
+    .with({ kind: "reauthorization-required" }, (fault): SettledCause => ({ kind: "reauthorization-required", ...reauthorizationNeedOf(fault) }))
     .exhaustive();
 
 const authorityUnavailable = (

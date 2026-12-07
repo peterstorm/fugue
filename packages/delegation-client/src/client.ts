@@ -20,10 +20,9 @@ import { segmentOf, type PathSegment } from "./path-segment.js";
 import { realmIdentityOf, type RealmTokenFault } from "./realm-identity.js";
 import {
   DELEGATED_AUTHORIZATION_HEADER,
+  nextPresentation,
   reauthorizationOf,
   runDelegationOf,
-  steppedUp,
-  stepUpOf,
   type DelegatedPresentation,
   type ManifestRefusal,
   type Reauthorization,
@@ -192,9 +191,10 @@ const reauthorizationFor = (session: Session, realmToken: string, run: PathSegme
   });
 
 /**
- * Presents `presentation` and posts to `path`. A 403 refusal naming claims
- * the token did not carry gets one more fresh token with them, and one more
- * post; whatever the host answers then is the answer.
+ * Presents `presentation` and posts to `path`, then asks the core what to
+ * present next (`nextPresentation`): when it names a stepped-up presentation,
+ * one more fresh token for it and one more post; whatever the host answers
+ * then is the answer.
  */
 const postPresented = async (
   session: Session,
@@ -211,9 +211,8 @@ const postPresented = async (
   };
   const answer = await post(presentation, freshness);
   if (!answer.ok) return answer;
-  const claims = stepUpOf(answer.value.status, answer.value.body);
-  // A challenge the token already answered is the policy refusing the user: no second prompt.
-  return claims === undefined || claims === presentation.claims ? answer : post(steppedUp(presentation, claims), "fresh");
+  const next = nextPresentation(presentation, answer.value.status, answer.value.body);
+  return next === undefined ? answer : post(next, "fresh");
 };
 
 const startRunOver =

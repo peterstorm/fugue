@@ -42,6 +42,17 @@ export const awaitingBody = (reauthorization: Record<string, unknown>) => ({
   },
 });
 
+/** The refusal a step-up answers: Conditional Access refused the delegated grant (http/run-authority-refused-response.ts). */
+export const STEP_UP_REFUSAL = { kind: "delegation-not-established", reason: "refused" } as const;
+
+/** A host error body carrying `details.refusal`, as the host refuses a presented token; `error` the host's kind. */
+export const refusalBody = (refusal: Readonly<Record<string, unknown>>, error = "run-authority-refused") => ({
+  ok: false,
+  error,
+  message: "delegated authority could not be established: 'refused'",
+  details: { refusal },
+});
+
 export const openBlockArb = fc.record({
   window: fc.constant("open"),
   header: fc.constant(HEADER),

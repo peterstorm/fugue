@@ -7,8 +7,8 @@
  * header. When Conditional Access refused what an earlier token led to, the
  * host also names the claims the next token must carry (ADR-0111): in the
  * parked run's block, or in the refusal of a run start or re-authorization
- * (`stepUpOf`). Pure: every body is parsed, never cast, and a body this module
- * cannot read is `unreadable`, naming the field.
+ * (`nextPresentation`). Pure: every body is parsed, never cast, and a body this
+ * module cannot read is `unreadable`, naming the field.
  */
 
 import { match, P } from "ts-pattern";
@@ -49,9 +49,6 @@ const presentationOf = (tenant: EntraTenantId, audience: EntraClientId, scope: D
   scope: entraScopeOf(audience, scope),
   ...(claims === undefined ? {} : { claims }),
 });
-
-/** `presentation` stepped up: the same token, now required to carry `claims`. */
-export const steppedUp = (presentation: DelegatedPresentation, claims: ClaimsChallenge): DelegatedPresentation => ({ ...presentation, claims });
 
 /** A run's delegation: none (the header must not be sent), or the presentation it requires. */
 export type RunDelegation = { readonly kind: "none" } | { readonly kind: "delegated"; readonly presentation: DelegatedPresentation };
@@ -234,8 +231,22 @@ const StepUpWire = z.looseObject({
  * token to carry: `undefined` for every other answer, including a refusal
  * that names no claims (the user cannot answer it with a step-up).
  */
-export const stepUpOf = (status: number, body: unknown): ClaimsChallenge | undefined => {
+const stepUpOf = (status: number, body: unknown): ClaimsChallenge | undefined => {
   if (status !== 403) return undefined;
   const parsed = StepUpWire.safeParse(body);
   return parsed.success ? parsed.data.details.refusal.claims : undefined;
+};
+
+/**
+ * What to present once more after the host answered `status` and `body` to
+ * `presentation`: the same presentation stepped up to carry the claims a 403
+ * refusal names, or `undefined` for every other answer. A refusal naming no
+ * claims, or the claims `presentation` already carried, gets none: the policy
+ * is refusing the user, not asking for a missing step, and a second prompt
+ * would only be refused again. The caller asks this once per request, so a
+ * stepped-up presentation is posted at most once.
+ */
+export const nextPresentation = (presentation: DelegatedPresentation, status: number, body: unknown): DelegatedPresentation | undefined => {
+  const claims = stepUpOf(status, body);
+  return claims === undefined || claims === presentation.claims ? undefined : { ...presentation, claims };
 };

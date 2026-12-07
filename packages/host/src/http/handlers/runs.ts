@@ -74,9 +74,9 @@ const parkedClaimsOf = (status: AwaitingReauthorizationStatus): ClaimsChallenge 
  * own `{kind}` under `audience`, naming no tenant, scope or claims: there is
  * no token to step up.
  */
-const presentedAudience = (answer: DelegatedAudienceAnswer, status: AwaitingReauthorizationStatus): Readonly<Record<string, unknown>> =>
+const presentedAudience = (answer: DelegatedAudienceAnswer, claims: ClaimsChallenge | undefined): Readonly<Record<string, unknown>> =>
   answer.kind === "audience"
-    ? { audience: answer.audience, tenant: answer.tenant, scope: answer.scope, ...claimsField(parkedClaimsOf(status)) }
+    ? { audience: answer.audience, tenant: answer.tenant, scope: answer.scope, ...claimsField(claims) }
     : { audience: answer };
 
 /**
@@ -86,12 +86,12 @@ const presentedAudience = (answer: DelegatedAudienceAnswer, status: AwaitingReau
  * claims challenge, or the gap), the header and the endpoint; closed, nothing
  * to present, no challenge either.
  */
-const presentedView = (view: ReauthorizationView, status: AwaitingReauthorizationStatus): Readonly<Record<string, unknown>> =>
+const presentedView = (view: ReauthorizationView, claims: ClaimsChallenge | undefined): Readonly<Record<string, unknown>> =>
   view.window === "open"
     ? {
         until: view.until,
         window: view.window,
-        ...presentedAudience(view.audience, status),
+        ...presentedAudience(view.audience, claims),
         header: view.header,
         endpoint: view.endpoint,
       }
@@ -103,14 +103,14 @@ type AwaitingRunView = Extract<RunView, { readonly reauthorization: Reauthorizat
 /** Every other run's view: its status is any LC-2 state but awaiting-reauthorization. */
 type UnparkedRunView = Exclude<RunView, AwaitingRunView>;
 
-/** An awaiting run's block: the node, capability and reason from its status, then what to present and until when. */
+/** An awaiting run's block: the node, capability and reason from its status, then what to present (with the status's claims challenge, if any) and until when. */
 const awaitingStatusView = ({ record: { status }, reauthorization }: AwaitingRunView): Readonly<Record<string, unknown>> => ({
   status: "awaiting-reauthorization",
   reauthorization: {
     nodeId: status.nodeId,
     capability: status.capability,
     reason: status.reason,
-    ...presentedView(reauthorization, status),
+    ...presentedView(reauthorization, parkedClaimsOf(status)),
   },
 });
 

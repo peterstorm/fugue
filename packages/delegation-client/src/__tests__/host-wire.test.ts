@@ -9,15 +9,16 @@
  *     names), refused for each gap the host can name, or window-closed
  *   - a parked run with a claims challenge reads as open with the claims in
  *     its presentation; closed, it names none
- *   - the step-up refusal reads as the claims the next token must carry, and
- *     the client's reading equals the framework's written form (ADR-0111)
+ *   - the step-up refusal steps the manifest's presentation up to the claims
+ *     the next token must carry, and the client's reading equals the
+ *     framework's written form (ADR-0111)
  */
 
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import hostWire from "./fixtures/host-wire.json" with { type: "json" };
 import { claimsChallengeOf } from "../claims-challenge.js";
-import { reauthorizationOf, runDelegationOf, stepUpOf } from "../requirement.js";
+import { nextPresentation, reauthorizationOf, runDelegationOf } from "../requirement.js";
 
 /** The golden file's two groups of bodies, each body kept as the unknown JSON the client must parse itself. */
 const wire = z
@@ -102,7 +103,9 @@ describe("a step-up the host asks for (ADR-0111)", () => {
     expect<unknown>(reauthorizationOf(body("runStatus", "closedSteppedUp"))).toEqual({ ok: true, value: { kind: "window-closed", until: 1_900_000_600_000 } });
   });
 
-  test("the refused run start reads as the claims the next token must carry", () => {
-    expect<unknown>(stepUpOf(403, body("refusal", "stepUp"))).toBe(CLAIMS);
+  test("the refused run start steps the manifest's presentation up to the claims the next token must carry", () => {
+    const delegation = runDelegationOf(body("manifest", "required"));
+    if (!delegation.ok || delegation.value.kind !== "delegated") throw new Error("the required manifest reads as delegated");
+    expect<unknown>(nextPresentation(delegation.value.presentation, 403, body("refusal", "stepUp"))).toEqual({ ...PRESENTATION, claims: CLAIMS });
   });
 });
