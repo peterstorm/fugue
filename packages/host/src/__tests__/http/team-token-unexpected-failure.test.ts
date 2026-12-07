@@ -13,7 +13,7 @@ import { err } from "@fuguejs/framework";
 import { authenticateIdentity } from "../../http/authenticate-identity.js";
 import { createAuthMiddleware, type AuthEnv } from "../../http/middleware/auth.js";
 import type { LogPort, TokenStorePort } from "../../ports.js";
-import { withStderrCaptured } from "../fixtures/stderr-capture.js";
+import { throwingLogger, withStderrCaptured } from "../fixtures/stderr-capture.js";
 
 const ADMIN_TOKEN = "admin-secret-token-long-enough";
 const TEAM_TOKEN = "fug_well-formed-team-token-not-the-admin-secret";
@@ -45,12 +45,6 @@ const recordingLogger = () => {
   return { logger, errors };
 };
 
-const throwingLogger: LogPort = {
-  info: () => { throw new Error("logger down"); },
-  warn: () => { throw new Error("logger down"); },
-  error: () => { throw new Error("logger down"); },
-};
-
 const middlewareStatus = async (tokenStore: TokenStorePort, logger: LogPort): Promise<number> => {
   const app = new Hono<AuthEnv>();
   app.use("*", createAuthMiddleware({ adminToken: ADMIN_TOKEN, tokenStore, logger }));
@@ -66,8 +60,9 @@ describe("a token store that throws something unprintable", () => {
     expect(await middlewareStatus(storeThrowing(thrown()), logger)).toBe(503);
 
     const [logged] = errors;
-    expect(logged?.msg).toContain("Token resolution failed unexpectedly");
+    expect(logged?.msg).toBe("[auth-middleware] Token resolution failed unexpectedly");
     expect(typeof logged?.data?.error).toBe("string");
+    expect(Object.keys(logged?.data ?? {}).sort()).toEqual(["error", "stack"]);
   });
 
   it.each(UNPRINTABLE_THROWS)("authenticateIdentity: %s → redis-unavailable, logged with a printable message", async (_label, thrown) => {
@@ -77,8 +72,9 @@ describe("a token store that throws something unprintable", () => {
 
     expect(result).toEqual({ ok: false, error: { kind: "redis-unavailable", operation: "token-resolve" } });
     const [logged] = errors;
-    expect(logged?.msg).toContain("Token resolution failed unexpectedly");
+    expect(logged?.msg).toBe("[supervisor] Token resolution failed unexpectedly");
     expect(typeof logged?.data?.error).toBe("string");
+    expect(Object.keys(logged?.data ?? {}).sort()).toEqual(["error", "stack"]);
   });
 });
 
@@ -88,7 +84,9 @@ describe("a token store that throws, with a logger that throws too", () => {
       middlewareStatus(storeThrowing(new Error("redis socket exploded")), throwingLogger));
 
     expect(result).toBe(503);
-    expect(writes).toEqual([expect.stringContaining("error [auth-middleware] Token resolution failed unexpectedly;")]);
+    expect(writes).toEqual([
+      expect.stringContaining("error [auth-middleware] Token resolution failed unexpectedly; error=redis socket exploded stack=Error: redis socket exploded"),
+    ]);
   });
 
   it("authenticateIdentity still answers redis-unavailable, and the diagnostic reaches stderr", async () => {
@@ -99,6 +97,8 @@ describe("a token store that throws, with a logger that throws too", () => {
       ));
 
     expect(result).toEqual({ ok: false, error: { kind: "redis-unavailable", operation: "token-resolve" } });
-    expect(writes).toEqual([expect.stringContaining("error [supervisor] Token resolution failed unexpectedly;")]);
+    expect(writes).toEqual([
+      expect.stringContaining("error [supervisor] Token resolution failed unexpectedly; error=redis socket exploded stack=Error: redis socket exploded"),
+    ]);
   });
 });

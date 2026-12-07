@@ -38,7 +38,7 @@ import {
 import { runThinInit } from "../../../supervisor/lifecycle/thin-init.js";
 import type { LogPort } from "../../../ports.js";
 import { harnessReport, runHarness } from "./harness-run.js";
-import { withStderrCaptured } from "../../fixtures/stderr-capture.js";
+import { throwingLogger, withStderrCaptured } from "../../fixtures/stderr-capture.js";
 
 const noopLogger: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
 
@@ -48,12 +48,6 @@ interface CapturedLog {
   readonly msg: string;
   readonly data?: Record<string, unknown>;
 }
-/** A logger whose every level throws: diagnostics on PID 1's signal paths must survive it. */
-const throwingPid1Logger: LogPort = {
-  info: () => { throw new Error("logger info down"); },
-  warn: () => { throw new Error("logger warn down"); },
-  error: () => { throw new Error("logger error down"); },
-};
 
 const capturingLogger = (): { logger: LogPort; logs: CapturedLog[] } => {
   const logs: CapturedLog[] = [];
@@ -286,7 +280,7 @@ describe("createReapFaultEscalation (broken-seam escalation policy)", () => {
   });
 
   test("a throwing logger never escapes onFault: it runs in drainReap's catch, inside the SIGCHLD handler; each fault diagnostic reaches stderr", async () => {
-    const esc = createReapFaultEscalation(throwingPid1Logger);
+    const esc = createReapFaultEscalation(throwingLogger);
     const { writes } = await withStderrCaptured(() => {
       expect(() => {
         for (let i = 0; i < 10; i++) esc.runCycle(() => esc.onFault());
@@ -387,7 +381,7 @@ describe("broadcastSignalToWorkers (pod-shutdown worker drain)", () => {
   ] as const)("a throwing logger never escapes the broadcast during termination, and each diagnostic reaches stderr: %s", async (_label, enumerate, kill, diagnostics) => {
     const { writes } = await withStderrCaptured(() => {
       expect(() =>
-        broadcastSignalToWorkers("SIGTERM", { selfPid: 1, enumerate, kill, logger: throwingPid1Logger }),
+        broadcastSignalToWorkers("SIGTERM", { selfPid: 1, enumerate, kill, logger: throwingLogger }),
       ).not.toThrow();
     });
     expect(writes).toHaveLength(diagnostics.length);
@@ -404,7 +398,7 @@ describe("broadcastSignalToWorkers (pod-shutdown worker drain)", () => {
           killed.push(pid);
           if (pid === 3) throw new Error("ESRCH");
         },
-        logger: throwingPid1Logger,
+        logger: throwingLogger,
       }),
     );
     expect(killed).toEqual([2, 3, 4]);
@@ -733,11 +727,6 @@ describe("createBunInitProcessAdapter (fork-failure resilience)", () => {
   });
 
   test("a logger that throws on every call never turns a started supervisor into a non-start: its real exit code is answered, nothing thrown, the spawn line on stderr", async () => {
-    const throwingLogger: LogPort = {
-      info: () => { throw new Error("logger info down"); },
-      warn: () => { throw new Error("logger warn down"); },
-      error: () => { throw new Error("logger error down"); },
-    };
     const adapter = createBunInitProcessAdapter(
       { supervisorEntry: "/irrelevant/main-supervisor.ts", spawn: () => ({ pid: 4243, exited: Promise.resolve(7) }) },
       throwingLogger,
@@ -929,11 +918,6 @@ describe("settleSupervisorExit (never rejects; recovers a reaper-collected statu
   });
 
   test("a logger that throws on the reconciliation log never rejects the settle: the recovered and the unaccounted exit codes stand, each reconciliation line on stderr", async () => {
-    const throwingLogger: LogPort = {
-      info: () => { throw new Error("logger info down"); },
-      warn: () => { throw new Error("logger warn down"); },
-      error: () => { throw new Error("logger error down"); },
-    };
     const owned = createOwnedChildExits();
     const claim = owned.claim(48);
     owned.record(48, 7 << 8);

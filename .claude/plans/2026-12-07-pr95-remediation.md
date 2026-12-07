@@ -52,3 +52,25 @@ Scope: the PR diff against `origin/main` (`all` reviewers, no `--files` slice).
 
 - `bun run typecheck` 0; `bun run lint` 0.
 - Host suite with a live loopback Redis (`REDIS_URL`): 5886 pass, 2 skip, 0 fail (before the stderr fixture move); the two stderr test files after it: 77 pass, 0 fail, no fallback lines printed.
+
+## Distill apply pass (after round 2)
+
+- One move: `setNxIfPresentOn`'s `settled` calls take the outcome type from the round's declared return type (cut noise). Skipped: re-planning per round in `appendSpendOn` (hoisting changes an error mode), `requireTransactionResults` reuse in `setIfGuardsHold` (adds a failure mode).
+- Wrongness found and fixed (commit c0509155): `logRealmJwtFailure` and both "Token store unavailable" diagnostics called the logger directly; a throwing logger turned the JWT 503/401 into a 500 and relabelled a store outage. All go through `logWithoutThrowing`, with six red-then-green tests.
+
+## Round 3
+
+- Review run: `.claude/reviews/review-and-fix-runs/rf78-r3`. Engine counts: 0 surviving critical, 0 refuted critical, 7 advisory.
+- Policy publication: `.claude/reviews/review-and-fix-runs/rf78-r3-policy`. Defect family: `not-required`.
+
+| Finding | Decision | Fix or reason |
+|---|---|---|
+| pr-test-analyzer-1 | accepted | All four `logRealmJwtFailure` branches are pinned on both listeners (verifier threw, claims rejected added). |
+| comment-analyzer-1 | accepted | `custody-seconds.property.test.ts` header names the owner's parsers and the test-only `parseCustodySeconds` fixture. |
+| comment-analyzer-2 | accepted | `run-deadline.matrix.test.ts` header and the INV-8 owner test name call `parseCustodySeconds` the fixture composition. |
+| architecture-tech-lead-1 | dismissed | The fixture composes production's parsers into `custodySecondsOf`, the one owner of the max ≤ run TTL invariant the leg planner also calls; no parallel invariant can drift, and a production raw-seconds entry point is what #78 removed. |
+| architecture-tech-lead-2 | accepted | `resolveTeamGrant` (middleware/auth.ts) owns the team-token lookup and both diagnostics; the middleware and `authenticateIdentity` only shape answers. The supervisor's log data now matches the middleware's (`error` JSON on an Err, `stack` on a throw). |
+| code-simplifier-1 | accepted | One `throwingLogger` in `__tests__/fixtures/stderr-capture.ts` replaces four copies. |
+| code-simplifier-2 | accepted | `teamsApproverOrRefused` holds the refused-click rule once. |
+
+Validation: `bun run typecheck` 0; `bun run lint` 0; host suite with live Redis 5896 pass, 2 skip, 0 fail.

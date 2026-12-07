@@ -68,6 +68,15 @@ const teamsApproverRefOf = (clicker: TeamsClicker): TeamsApproverRef | UnknownAp
   clicker.kind === "unknown" ? clicker : { kind: "teams-user", aadObjectId: clicker.aadObjectId };
 
 /**
+ * The Teams approver a click names, or its refusal: a click naming no
+ * approver is unauthorized wherever it lands, at a known run or an unknown one.
+ */
+const teamsApproverOrRefused = (clicker: TeamsClicker, teamsActivityId: TeamsActivityId): Result<TeamsApproverRef, UnauthorizedAttempt> => {
+  const approver = teamsApproverRefOf(clicker);
+  return approver.kind === "unknown" ? err({ kind: "unauthorized", channel: "teams", approver, teamsActivityId }) : ok(approver);
+};
+
+/**
  * The approver a request names, whether or not it is authorized: what its
  * channel verified of the caller (an HTTP identity's approver, a Teams
  * clicker's object id), or no approver for a click that carried none.
@@ -90,8 +99,9 @@ export const approvalAttemptOf = (request: ApprovalRequest, ownerTeam: Team): De
       : { kind: "unauthorized", channel: "http", approver };
   }
   const { clicker, teamsActivityId } = request;
-  if (clicker.kind === "unknown") return { kind: "unauthorized", channel: "teams", approver: clicker, teamsActivityId };
-  const approver: TeamsApproverRef = { kind: "teams-user", aadObjectId: clicker.aadObjectId };
+  const named = teamsApproverOrRefused(clicker, teamsActivityId);
+  if (!named.ok) return named.error;
+  const approver = named.value;
   return clicker.kind === "teams-approver" && authorizeApproval(clicker, ownerTeam).ok
     ? decideAttempt({ kind: "decide", gate, action: decidedActionOf(request.action), channel: "teams", approver, teamsActivityId })
     : { kind: "unauthorized", channel: "teams", approver, teamsActivityId };
@@ -105,9 +115,9 @@ export const approvalAttemptOf = (request: ApprovalRequest, ownerTeam: Team): De
  */
 export const unknownRunAttemptOf = (request: ApprovalRequest): UnknownRunAttempt | UnauthorizedAttempt => {
   if (request.channel === "http") return { kind: "unknown-run", channel: "http", approver: httpApproverOf(request.identity) };
-  const { clicker, teamsActivityId } = request;
-  if (clicker.kind === "unknown") return { kind: "unauthorized", channel: "teams", approver: clicker, teamsActivityId };
-  return { kind: "unknown-run", channel: "teams", approver: { kind: "teams-user", aadObjectId: clicker.aadObjectId }, teamsActivityId };
+  const { teamsActivityId } = request;
+  const named = teamsApproverOrRefused(request.clicker, teamsActivityId);
+  return named.ok ? { kind: "unknown-run", channel: "teams", approver: named.value, teamsActivityId } : named.error;
 };
 
 /** The one issuer of the `DecideAttempt` brand: module-private, reached only from `approvalAttemptOf` above. */

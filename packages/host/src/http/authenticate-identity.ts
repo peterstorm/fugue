@@ -10,23 +10,23 @@
  */
 
 import { match } from "ts-pattern";
-import { ok, err, safeErrorMessage } from "@fuguejs/framework";
+import { ok, err } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
 import type { AuthIdentity } from "../domain/auth.js";
 import { isTeamTokenShape, type TeamTokenShaped } from "../domain/auth.js";
-import { authenticateRealmJwt, constantTimeEqual, isJwtShape, logRealmJwtFailure } from "./middleware/auth.js";
+import { authenticateRealmJwt, constantTimeEqual, isJwtShape, logRealmJwtFailure, resolveTeamGrant } from "./middleware/auth.js";
 import type { RealmJwtAuthFailure } from "./middleware/auth.js";
 import { unauthorizedMessageOf } from "../domain/jwt-validation.js";
-import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
 import type { RealmJwtDeps } from "../domain/jwt-validation.js";
 import type { TokenStorePort, LogPort } from "../ports.js";
 
 /**
  * Authenticate an inbound bearer token to an `AuthIdentity`, REUSING the exact
  * primitives the Hono `auth.ts` middleware uses (constant-time admin compare,
- * JWT-shape pre-filter + injected verifier + claim validation, hashed team-token
- * lookup) — but without a Hono context, because the supervisor's listener is a
+ * JWT-shape pre-filter, the realm-JWT owner `authenticateRealmJwt` +
+ * `logRealmJwtFailure`, the team-token owner `resolveTeamGrant`) — but without
+ * a Hono context, because the supervisor's listener is a
  * raw `Bun.serve` fetch handler. Same resolution ORDER and same fail-closed
  * semantics as the middleware:
  *   1. admin token (constant-time) → admin
@@ -107,26 +107,17 @@ const authenticateRealmUser = async (
   );
 };
 
-/** Path 3: resolve the team token's grant from the token store. */
+/**
+ * Path 3: the team token, resolved by the middleware's own owner
+ * (`resolveTeamGrant`, which logs any store failure). Store unavailable →
+ * redis-unavailable (503); no grant → unauthorized "invalid token".
+ */
 const resolveTeamToken = async (
   deps: AuthDeps,
   token: TeamTokenShaped,
 ): Promise<Result<AuthIdentity, HostError>> => {
-  try {
-    const resolveResult = await deps.tokenStore.resolve(token);
-    if (!resolveResult.ok) {
-      // Total on a throwing logger, so the catch below never relabels the outage.
-      logWithoutThrowing(deps.logger, "error", "[supervisor] Token store unavailable", { errorKind: resolveResult.error.kind });
-      return err({ kind: "redis-unavailable", operation: "token-resolve" });
-    }
-    const grant = resolveResult.value;
-    if (!grant) {
-      return err({ kind: "unauthorized", reason: "invalid token" });
-    }
-    return ok({ kind: "team", team: grant.team, label: grant.label });
-  } catch (e) {
-    // Total on whatever was thrown, and on a logger that throws: the answer is the store being unavailable.
-    logWithoutThrowing(deps.logger, "error", "[supervisor] Token resolution failed unexpectedly", { error: safeErrorMessage(e) });
-    return err({ kind: "redis-unavailable", operation: "token-resolve" });
-  }
+  const grant = await resolveTeamGrant(deps.tokenStore, token, deps.logger, "supervisor");
+  if (!grant.ok) return err({ kind: "redis-unavailable", operation: "token-resolve" });
+  if (!grant.value) return err({ kind: "unauthorized", reason: "invalid token" });
+  return ok({ kind: "team", team: grant.value.team, label: grant.value.label });
 };

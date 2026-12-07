@@ -14,6 +14,11 @@
  *    CLOSED — never falls through to the team path on failure.
  * 3. Team token (`fug_`-shaped) — hash → Redis lookup → scoped access.
  *
+ * Paths 2 and 3 each have ONE owner here that the supervisor's listener
+ * (`authenticate-identity.ts`) reuses: `authenticateRealmJwt` +
+ * `logRealmJwtFailure` for the realm JWT, `resolveTeamGrant` for the team
+ * token. Each listener only shapes the owner's typed answer into its response.
+ *
  * DISCRIMINATING JWT vs OPAQUE (fail-safe ordering):
  *   - The admin path is tried FIRST and is byte-unchanged. The admin token is an
  *     arbitrary high-entropy string, never JWT-shaped.
@@ -280,47 +285,59 @@ const resolveJwtIdentity = async (
   );
 };
 
-/** Path 3: Team token — the store digests it and looks it up. */
+// ---------------------------------------------------------------------------
+// The team-token path — THE one token → grant owner for both listeners
+// ---------------------------------------------------------------------------
+
+/**
+ * Resolve a `fug_`-shaped team token's grant through the token store: the
+ * grant, `null` for a token the store holds no grant for, or
+ * `store-unavailable` when the store answered its outage as a typed Err or
+ * threw. Either failure is logged server-side under `origin` (the listener's
+ * log prefix) before it is answered: the reason never reaches the client, so
+ * without the log a token-store outage is a 503 storm with zero diagnostics.
+ * Total on whatever the store throws and on a logger that throws (the
+ * diagnostic goes to stderr instead), so an outage is never relabelled as an
+ * unexpected failure and never escapes as a 500. The Hono middleware and the
+ * supervisor listener (authenticate-identity.ts) each map the answer to their
+ * own response.
+ */
+export const resolveTeamGrant = async (
+  tokenStore: TokenStorePort,
+  token: TeamTokenShaped,
+  logger: LogPort | undefined,
+  origin: string,
+): Promise<Result<TokenGrant | null, "store-unavailable">> => {
+  try {
+    const resolved = await tokenStore.resolve(token);
+    if (resolved.ok) return resolved;
+    logWithoutThrowing(logger, "error", `[${origin}] Token store unavailable`, {
+      errorKind: resolved.error.kind,
+      error: JSON.stringify(resolved.error),
+    });
+    return err("store-unavailable");
+  } catch (e) {
+    logWithoutThrowing(logger, "error", `[${origin}] Token resolution failed unexpectedly`, {
+      error: safeErrorMessage(e),
+      stack: safeErrorStack(e),
+    });
+    return err("store-unavailable");
+  }
+};
+
+/**
+ * Path 3: Team token, resolved by `resolveTeamGrant` (which logs any store
+ * failure). Store unavailable → 503; no grant → the invalid-token 401.
+ */
 const resolveTeamIdentity = async (
   c: Context,
   deps: AuthMiddlewareDeps,
   token: TeamTokenShaped,
 ): Promise<Result<AuthIdentity, Response>> => {
-  let grant: TokenGrant | null;
-  try {
-    const resolveResult = await deps.tokenStore.resolve(token);
-    if (!resolveResult.ok) {
-      // Redis/infrastructure failure — surface as 503 not 401. Log the typed
-      // error server-side first (mirrors the JWT `unavailable` branch above):
-      // without it, a token-store outage is a 503 storm with zero diagnostics.
-      // Total on a throwing logger, so the catch below never relabels the outage.
-      logWithoutThrowing(deps.logger, "error", "[auth-middleware] Token store unavailable", {
-        errorKind: resolveResult.error.kind,
-        error: JSON.stringify(resolveResult.error),
-      });
-      return err(authServiceUnavailable(c));
-    }
-    grant = resolveResult.value;
-  } catch (e) {
-    // Log the actual error server-side for diagnostics, total on whatever was
-    // thrown and on a logger that throws: the answer stays the 503 below.
-    logWithoutThrowing(deps.logger, "error", "[auth-middleware] Token resolution failed unexpectedly", {
-      error: safeErrorMessage(e),
-      stack: safeErrorStack(e),
-    });
-    // An unexpected failure (a store adapter that threw) — surface as 503
-    return err(authServiceUnavailable(c));
-  }
-
-  if (!grant) {
-    return err(invalidBearerToken(c));
-  }
-
-  return ok({
-    kind: "team",
-    team: grant.team,
-    label: grant.label,
-  } satisfies AuthIdentity);
+  const grant = await resolveTeamGrant(deps.tokenStore, token, deps.logger, "auth-middleware");
+  if (!grant.ok) return err(authServiceUnavailable(c));
+  if (!grant.value) return err(invalidBearerToken(c));
+  return ok({ kind: "team", team: grant.value.team, label: grant.value.label } satisfies AuthIdentity);
 };
 
 /**

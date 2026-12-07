@@ -3,10 +3,22 @@
  * fallback channel (`logWithoutThrowing` writes to `process.stderr` when the
  * logger itself throws). The write is spied on and never called through, so a
  * test's diagnostics stay out of the run output, and the spy is restored
- * however the captured act ends.
+ * however the captured act ends. `throwingLogger` is the logger that sends
+ * every diagnostic there.
  */
 
 import { spyOn } from "bun:test";
+import type { LogPort } from "../../ports.js";
+
+/**
+ * A logger whose every level throws `logger <level> down`, so a fallback line
+ * names the level whose logger failed (`loggerError=logger info down`).
+ */
+export const throwingLogger: LogPort = {
+  info: () => { throw new Error("logger info down"); },
+  warn: () => { throw new Error("logger warn down"); },
+  error: () => { throw new Error("logger error down"); },
+};
 
 const decoder = new TextDecoder();
 

@@ -1,10 +1,13 @@
 /**
- * Property tests for CustodySeconds' bound against the run TTL
- * (domain/delegated-custody.ts): parseCustodySeconds reads both of its raw
- * inputs through their one parsers, so an invalid run TTL (NaN, fractional,
- * zero, negative, non-finite) is refused as record-ttl-invalid and never
- * leaves a max unbounded; the default min(604800, run TTL) has one owner, so
- * the raw and parsed entry points agree on it.
+ * Property tests for CustodySeconds' bound against the run TTL: the production
+ * owner is domain/delegated-custody.ts (its parsers parseRecordTtlSeconds and
+ * parseCustodyMaxSeconds, then custodySecondsOf), exercised from raw seconds
+ * through `parseCustodySeconds`, the test-only composition of those three in
+ * fixtures/custody-seconds.ts. Both raw inputs are read through their one
+ * parsers, so an invalid run TTL (NaN, fractional, zero, negative,
+ * non-finite) is refused as record-ttl-invalid and never leaves a max
+ * unbounded; the default min(604800, run TTL) has one owner, custodySecondsOf,
+ * so the raw and parsed paths agree on it.
  */
 
 import { describe, expect, test } from "bun:test";
