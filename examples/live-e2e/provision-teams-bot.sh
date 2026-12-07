@@ -61,7 +61,8 @@ if [ -z "$SECRET" ] || [ "$(state .botAppId)" != "$APP_ID" ]; then
   SECRET=$(rest post "$G/applications/$APP_OBJ/addPassword" --body '{"passwordCredential":{"displayName":"fugue-e2e host"}}' | jq -r .secretText)
 fi
 [ -s "$TEAMS_JSON" ] || echo '{}' > "$TEAMS_JSON"
-record --arg a "$APP_ID" --arg s "$SECRET" '. + {botAppId:$a, botAppPassword:$s}'
+# The secret reaches jq through its environment, never its argument list (which any local user can read).
+BOT_SECRET="$SECRET" record --arg a "$APP_ID" '. + {botAppId:$a, botAppPassword:$ENV.BOT_SECRET}'
 echo "bot app $APP_NAME ($APP_ID), one client secret in $TEAMS_JSON"
 
 # 2. The Azure Bot, its endpoint and the Teams channel.

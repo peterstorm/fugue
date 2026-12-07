@@ -16,6 +16,10 @@
 #
 # Needs: E2E_STATE, AZ (logged in as the same tenant admin), TENANT_JSON.
 # Provides: admin_token <scope...> (sets ADMIN_TOKEN) and graph <method> <url> [curl args].
+#
+# No token, refresh token or device code goes on a command line, where any
+# local user reads it (ps, /proc/<pid>/cmdline): curl reads them from stdin or
+# from a /dev/fd path (process substitution; printf is a builtin).
 
 ADMIN_APP_NAME=fugue-e2e-admin
 ADMIN_APP_OLD_NAME=fugue-e2e-teams-publisher
@@ -76,8 +80,8 @@ admin_token() {
     # A scope consented moments ago (admin_client) can take a minute to reach
     # the token endpoint, which answers 65001 meanwhile: wait for it.
     for attempt in 1 2 3 4 5 6 7 8; do
-      answer=$(curl -s "$authority/token" -d grant_type=refresh_token -d "client_id=$ADMIN_CLIENT_ID" --data-urlencode "scope=$scope" \
-        --data-urlencode "refresh_token=$(jq -r .refreshToken "$ADMIN_CACHE")")
+      answer=$(jq -j .refreshToken "$ADMIN_CACHE" | curl -s "$authority/token" -d grant_type=refresh_token -d "client_id=$ADMIN_CLIENT_ID" \
+        --data-urlencode "scope=$scope" --data-urlencode refresh_token@-)
       ADMIN_TOKEN=$(jq -r '.access_token // empty' <<<"$answer" 2>/dev/null || true)
       if [ -n "$ADMIN_TOKEN" ]; then admin_keep "$answer"; echo "admin token from the kept refresh token"; return 0; fi
       jq -e '.error_codes // [] | index(65001)' <<<"$answer" >/dev/null 2>&1 || break
@@ -90,7 +94,7 @@ admin_token() {
   interval=$(jq -r '.interval // 5' <<<"$device"); code=$(jq -r .device_code <<<"$device")
   while :; do
     sleep "$interval"
-    answer=$(curl -s "$authority/token" -d grant_type=urn:ietf:params:oauth:grant-type:device_code -d "client_id=$ADMIN_CLIENT_ID" -d "device_code=$code")
+    answer=$(curl -s "$authority/token" -d grant_type=urn:ietf:params:oauth:grant-type:device_code -d "client_id=$ADMIN_CLIENT_ID" -d @<(printf 'device_code=%s' "$code"))
     ADMIN_TOKEN=$(jq -r '.access_token // empty' <<<"$answer" 2>/dev/null || true)
     if [ -n "$ADMIN_TOKEN" ]; then admin_keep "$answer"; echo "signed in"; return 0; fi
     # An answer that is not JSON (a transport hiccup) is polled again.
@@ -105,7 +109,7 @@ admin_token() {
 # Graph as the admin: the body on success; on failure, the status and Graph's error, then exit.
 graph() {
   local m=$1 url=$2 out code; shift 2
-  out=$(mktemp); code=$(curl -s -o "$out" -w '%{http_code}' -X "$m" -H "Authorization: Bearer $ADMIN_TOKEN" "$url" "$@")
+  out=$(mktemp); code=$(curl -s -o "$out" -w '%{http_code}' -X "$m" -H @<(printf 'Authorization: Bearer %s\n' "$ADMIN_TOKEN") "$url" "$@")
   case "$code" in
     2??) cat "$out"; rm -f "$out" ;;
     *) echo "Graph $m ${url%%\?*} answered $code: $(jq -c '.error | {code, message}' "$out" 2>/dev/null || head -c 300 "$out")" >&2; rm -f "$out"; exit 1 ;;

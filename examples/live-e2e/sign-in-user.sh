@@ -22,6 +22,11 @@
 #      .delegation.agent: every delegating agent has its own audience, and one
 #      kept refresh token serves them all), E2E_DEVICE_CODE=1 to skip the
 #      refresh token and sign in again.
+#
+# No token, refresh token or device code goes on a command line, where any
+# local user reads it (ps, /proc/<pid>/cmdline): curl reads them from a
+# /dev/fd path (process substitution; printf is a builtin), jq from its
+# environment.
 set -euo pipefail
 : "${E2E_STATE:?}"
 TENANT_JSON="$E2E_STATE/tenant.json"
@@ -51,7 +56,7 @@ keep() { # token response, how it was obtained
   fi
   local previous=""; [ -f "$TOKEN_JSON" ] && previous=$(jq -r '.refresh_token // empty' "$TOKEN_JSON")
   umask 077
-  jq --arg r "$previous" 'if (.refresh_token // "") == "" and $r != "" then .refresh_token = $r else . end' <<<"$1" > "$TOKEN_JSON.next"
+  PREVIOUS="$previous" jq 'if (.refresh_token // "") == "" and $ENV.PREVIOUS != "" then .refresh_token = $ENV.PREVIOUS else . end' <<<"$1" > "$TOKEN_JSON.next"
   mv "$TOKEN_JSON.next" "$TOKEN_JSON"
   echo "$2; token response in $TOKEN_JSON"
   exit 0
@@ -61,7 +66,7 @@ REFRESH=""
 [ "${E2E_DEVICE_CODE:-0}" = 1 ] || { [ -f "$TOKEN_JSON" ] && REFRESH=$(jq -r '.refresh_token // empty' "$TOKEN_JSON"); }
 if [ -n "$REFRESH" ]; then
   ANSWER=$(curl -s "$AUTHORITY/token" -d grant_type=refresh_token -d "client_id=$CLIENT" \
-    --data-urlencode "refresh_token=$REFRESH" --data-urlencode "scope=$SCOPE")
+    --data-urlencode "refresh_token@"<(printf %s "$REFRESH") --data-urlencode "scope=$SCOPE")
   jq -e .access_token <<<"$ANSWER" >/dev/null && keep "$ANSWER" "refreshed with the kept refresh token, no sign-in"
   echo "the kept refresh token was refused ($(jq -c '{error, error_codes}' <<<"$ANSWER")); signing in again" >&2
 fi
@@ -73,7 +78,7 @@ INTERVAL=$(jq -r '.interval // 5' <<<"$DEVICE")
 
 while :; do
   sleep "$INTERVAL"
-  ANSWER=$(curl -s "$AUTHORITY/token" -d grant_type=urn:ietf:params:oauth:grant-type:device_code -d "client_id=$CLIENT" -d "device_code=$CODE")
+  ANSWER=$(curl -s "$AUTHORITY/token" -d grant_type=urn:ietf:params:oauth:grant-type:device_code -d "client_id=$CLIENT" -d @<(printf 'device_code=%s' "$CODE"))
   jq -e .access_token <<<"$ANSWER" >/dev/null && keep "$ANSWER" "signed in"
   case "$(jq -r .error <<<"$ANSWER")" in
     authorization_pending) ;;

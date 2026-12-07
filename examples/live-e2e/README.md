@@ -25,7 +25,7 @@ This is a functional test of the code, not live verification of a deployment. Th
 | `dags/e2e/sites`, `dags/e2e/mail`, `dags/e2e/dynamics` | One node each, calling `readSite`, `sendMail` or the Dataverse `read` through the brokered handle. |
 | `dags/e2e/dynamics-review` | A human-review gate, then the Dataverse read: the delegated flow (establish at start, park with sealed custody, redeem on resume). |
 
-Secrets (client secrets, the test user's password, the admin token) live only in `$E2E_STATE`, mode 600.
+Secrets (client secrets, the test user's password, the admin token) live only in `$E2E_STATE`, mode 600. No script puts a secret, token, refresh token or device code on a command line, where any local user reads it (ps, /proc/PID/cmdline): `jq` reads them from its environment (`SECRET=… jq '$ENV.SECRET'`), and `curl` reads them from stdin (`-d @-`, `--data-urlencode name@-`) or from a `/dev/fd` path (`-H @<(printf 'Authorization: Bearer %s\n' "$TOKEN")`; `printf` is a bash builtin, so it starts no process).
 
 ## Run
 
@@ -85,7 +85,8 @@ DATAVERSE_HOST=orgXXXX.crm4.dynamics.com DATAVERSE_ENV_ID=<environment id> ./pro
 bun webhook-receiver.ts & cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8190 &
 TEAMS_WEBHOOK_URL=https://….trycloudflare.com/hook REALM_ISSUER=… ./restart-host.sh
 ./sign-in-user.sh                                          # sign in as the test user
-curl -H "Authorization: Bearer <realm user token>" -H "X-Fugue-Delegated-Authorization: Bearer <user-entra access_token>" \
+REALM_USER_TOKEN=…                                         # the realm user's access token
+curl -H @<(printf 'Authorization: Bearer %s\nX-Fugue-Delegated-Authorization: Bearer %s\n' "$REALM_USER_TOKEN" "$(jq -r .access_token "$E2E_STATE/user-entra.json")") \
   -d '{"entity":"accounts"}' -H 'Content-Type: application/json' http://127.0.0.1:3077/dags/e2e-dynamics-review/run
 # poll GET /runs/<runId> until suspended, POST /runs/<runId>/approve {"decision":"approve"}, poll until completed
 ```

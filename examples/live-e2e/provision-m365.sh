@@ -31,6 +31,9 @@
 #      E2E_OUT_OF_SCOPE_SITE is set), AZ (default az; a tenant admin),
 #      E2E_MAIL_AGENT (default fugue-e2e-agent-mail), E2E_SITES_AGENT (default
 #      fugue-e2e-agent-sites).
+#
+# Tokens reach curl through a /dev/fd path (process substitution; printf is a
+# builtin), never its argument list, which any local user can read.
 set -euo pipefail
 : "${E2E_STATE:?}"
 AZ=${AZ:-az}
@@ -69,7 +72,7 @@ PRIVATE=$("$AZ" rest --url "$G/groups?\$filter=displayName eq 'fugue-e2e-private
   '{displayName:"fugue-e2e-private", mailNickname:"fugue-e2e-private", mailEnabled:true, securityEnabled:false, groupTypes:["Unified"], visibility:"Private", "owners@odata.bind":[$me], "members@odata.bind":[$me]}')")
 NO_ACCESS_SITE=""
 for _ in $(seq 1 30); do # a new group's site takes a minute or two to appear
-  NO_ACCESS_SITE=$(curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$G/groups/$PRIVATE/sites/root" | jq -r '.id // empty')
+  NO_ACCESS_SITE=$(curl -s -H @<(printf 'Authorization: Bearer %s\n' "$ADMIN_TOKEN") "$G/groups/$PRIVATE/sites/root" | jq -r '.id // empty')
   [ -n "$NO_ACCESS_SITE" ] && break; sleep 20
 done
 [ -n "$NO_ACCESS_SITE" ] || { echo "the private group's site did not appear; re-run later" >&2; exit 1; }
@@ -93,7 +96,7 @@ EXO_TOKEN=$("$AZ" account get-access-token --resource https://outlook.office365.
 # One Exchange cmdlet; prints its value array, or names the cmdlet and Exchange's error and exits.
 exo() {
   local cmdlet=$1 params=$2 out
-  out=$(curl -s -X POST "https://outlook.office365.com/adminapi/beta/$TID/InvokeCommand" -H "Authorization: Bearer $EXO_TOKEN" \
+  out=$(curl -s -X POST "https://outlook.office365.com/adminapi/beta/$TID/InvokeCommand" -H @<(printf 'Authorization: Bearer %s\n' "$EXO_TOKEN") \
     -H 'Content-Type: application/json' -d "$(jq -nc --arg c "$cmdlet" --argjson p "$params" '{CmdletInput:{CmdletName:$c, Parameters:$p}}')")
   if jq -e '.error' <<<"$out" >/dev/null 2>&1; then echo "Exchange $cmdlet: $(jq -r '[.error.message] + [.error.details[]?.message] | join(": ")' <<<"$out" | head -c 600)" >&2; exit 1; fi
   jq -c '.value // []' <<<"$out"

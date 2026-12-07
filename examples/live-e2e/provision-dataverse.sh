@@ -21,7 +21,9 @@ ORG="https://$DATAVERSE_HOST"
 D="$ORG/api/data/v9.2"
 ROLE_NAME=fugue-e2e-account-reader
 TOKEN=$("$AZ" account get-access-token --resource "$ORG" --query accessToken -o tsv)
-dv() { local m=$1 p=$2; shift 2; curl -sf -X "$m" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -H "OData-Version: 4.0" -H "Accept: application/json" "$D/$p" "$@"; }
+# Tokens reach curl through a /dev/fd path (process substitution; printf is a
+# builtin), never its argument list, which any local user can read.
+dv() { local m=$1 p=$2; shift 2; curl -sf -X "$m" -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") -H "Content-Type: application/json" -H "OData-Version: 4.0" -H "Accept: application/json" "$D/$p" "$@"; }
 q() { jq -rn --arg v "$1" '$v|@uri'; }
 
 BU=$(dv GET "businessunits?\$select=businessunitid&\$filter=$(q '_parentbusinessunitid_value eq null')" | jq -r '.value[0].businessunitid')
@@ -66,7 +68,7 @@ if [ -n "${DATAVERSE_ENV_ID:-}" ] && [ "$(jq -r '.user.oid // empty' "$E2E_STATE
   # change): retry, and on giving up name the status instead of exiting silently.
   status=""
   for _ in 1 2 3 4 5; do
-    status=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $BAP" -H "Content-Type: application/json" -d "$(jq -nc --arg o "$OID" '{objectId:$o}')" \
+    status=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H @<(printf 'Authorization: Bearer %s\n' "$BAP") -H "Content-Type: application/json" -d "$(jq -nc --arg o "$OID" '{objectId:$o}')" \
       "https://api.bap.microsoft.com/providers/Microsoft.BusinessAppPlatform/scopes/admin/environments/$DATAVERSE_ENV_ID/addUser?api-version=2020-10-01")
     case "$status" in 2??) break ;; esac; sleep 6
   done

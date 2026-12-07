@@ -10,7 +10,10 @@
 #     entra_tid and teams (direct-access grants on, for scripted test logins)
 #
 # Destructive by design: it DELETES and recreates the realm. Secrets go to
-# $E2E_STATE/realm.json (mode 600), never to stdout.
+# $E2E_STATE/realm.json (mode 600), never to stdout, and never to a command
+# line, where any local user reads them (ps, /proc/<pid>/cmdline): jq reads
+# them from its environment, curl from stdin or a /dev/fd path (process
+# substitution; printf is a builtin).
 #
 # Env: KC_URL (default http://127.0.0.1:8180), KC_ADMIN_PASSWORD (required),
 #      E2E_STATE (required, a directory), REALM (default fugue-e2e),
@@ -27,10 +30,9 @@ TENANT_ID=${E2E_TENANT_ID:-$ZERO}
 
 secret() { head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 32; }
 ADMIN=$(curl -sf -d grant_type=password -d client_id=admin-cli -d username=admin \
-  --data-urlencode "password=${KC_ADMIN_PASSWORD}" "$KC_URL/realms/master/protocol/openid-connect/token" | jq -r .access_token)
-H=(-H "Authorization: Bearer $ADMIN" -H "Content-Type: application/json")
+  --data-urlencode "password@"<(printf %s "$KC_ADMIN_PASSWORD") "$KC_URL/realms/master/protocol/openid-connect/token" | jq -r .access_token)
 A="$KC_URL/admin/realms"
-api() { local m=$1 p=$2; shift 2; curl -sf -X "$m" "${H[@]}" "$A$p" "$@"; }
+api() { local m=$1 p=$2; shift 2; curl -sf -X "$m" -H @<(printf 'Authorization: Bearer %s\n' "$ADMIN") -H "Content-Type: application/json" "$A$p" "$@"; }
 
 api DELETE "/$REALM" 2>/dev/null || true
 api POST "" -d "$(jq -n --arg r "$REALM" '{realm:$r, enabled:true, accessTokenLifespan:300}')"
@@ -56,11 +58,11 @@ scope fugue-host-audience "[$(aud fugue-host-audience fugue-host)]"
 
 MAIL_SECRET=$(secret); SITES_SECRET=$(secret); DYNAMICS_SECRET=$(secret)
 agent() { # clientId, secret, capability scopes (json array)
-  api POST "/$REALM/clients" -d "$(jq -n --arg c "$1" --arg s "$2" --argjson caps "$3" '{
-    clientId:$c, enabled:true, protocol:"openid-connect", publicClient:false, secret:$s,
+  CLIENT_SECRET="$2" jq -n --arg c "$1" --argjson caps "$3" '{
+    clientId:$c, enabled:true, protocol:"openid-connect", publicClient:false, secret:$ENV.CLIENT_SECRET,
     serviceAccountsEnabled:true, standardFlowEnabled:false, implicitFlowEnabled:false, directAccessGrantsEnabled:false,
     fullScopeAllowed:false, attributes:{"standard.token.exchange.enabled":"false"},
-    defaultClientScopes:["basic"], optionalClientScopes:(["entra-exchange"] + $caps)}')"
+    defaultClientScopes:["basic"], optionalClientScopes:(["entra-exchange"] + $caps)}' | api POST "/$REALM/clients" -d @-
 }
 agent fugue-e2e-agent-mail "$MAIL_SECRET" '["msgraph:mail.send"]'
 agent fugue-e2e-agent-sites "$SITES_SECRET" '["msgraph:sites.read"]'
@@ -72,19 +74,19 @@ api POST "/$REALM/clients" -d "$(jq -n '{
   defaultClientScopes:["basic","fugue-entra-identity","fugue-teams","fugue-host-audience"], optionalClientScopes:[]}')"
 
 USER_PW=$(secret)
-api POST "/$REALM/users" -d "$(jq -n --arg pw "$USER_PW" --arg oid "$USER_OID" --arg tid "$TENANT_ID" --arg team "$TEAM" '{
+USER_PW="$USER_PW" jq -n --arg oid "$USER_OID" --arg tid "$TENANT_ID" --arg team "$TEAM" '{
   username:"e2e-user", enabled:true, emailVerified:true, firstName:"E2E", lastName:"User", email:"e2e-user@example.invalid",
   attributes:{entra_oid:[$oid], entra_tid:[$tid], teams:[$team]},
-  credentials:[{type:"password", value:$pw, temporary:false}]}')"
+  credentials:[{type:"password", value:$ENV.USER_PW, temporary:false}]}' | api POST "/$REALM/users" -d @-
 
 # The agents' service-account subjects: Entra federated credentials pin these.
 sub_of() { local id; id=$(api GET "/$REALM/clients?clientId=$1" | jq -r '.[0].id'); api GET "/$REALM/clients/$id/service-account-user" | jq -r .id; }
 umask 077
-jq -n --arg r "$REALM" --arg ms "$MAIL_SECRET" --arg ss "$SITES_SECRET" --arg ds "$DYNAMICS_SECRET" --arg upw "$USER_PW" \
+MAIL_SECRET="$MAIL_SECRET" SITES_SECRET="$SITES_SECRET" DYNAMICS_SECRET="$DYNAMICS_SECRET" USER_PW="$USER_PW" jq -n --arg r "$REALM" \
   --arg msub "$(sub_of fugue-e2e-agent-mail)" --arg ssub "$(sub_of fugue-e2e-agent-sites)" --arg dsub "$(sub_of fugue-e2e-agent-dynamics)" '{
   realm:$r,
-  agents:{"fugue-e2e-agent-mail":{secret:$ms, sub:$msub, scopes:["msgraph:mail.send"]},
-          "fugue-e2e-agent-sites":{secret:$ss, sub:$ssub, scopes:["msgraph:sites.read"]},
-          "fugue-e2e-agent-dynamics":{secret:$ds, sub:$dsub, scopes:["dynamics:read"]}},
-  user:{username:"e2e-user", password:$upw, client:"fugue-e2e-frontend"}}' > "$E2E_STATE/realm.json"
+  agents:{"fugue-e2e-agent-mail":{secret:$ENV.MAIL_SECRET, sub:$msub, scopes:["msgraph:mail.send"]},
+          "fugue-e2e-agent-sites":{secret:$ENV.SITES_SECRET, sub:$ssub, scopes:["msgraph:sites.read"]},
+          "fugue-e2e-agent-dynamics":{secret:$ENV.DYNAMICS_SECRET, sub:$dsub, scopes:["dynamics:read"]}},
+  user:{username:"e2e-user", password:$ENV.USER_PW, client:"fugue-e2e-frontend"}}' > "$E2E_STATE/realm.json"
 echo "realm $REALM provisioned; state in $E2E_STATE/realm.json"
