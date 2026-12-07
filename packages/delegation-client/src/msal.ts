@@ -18,7 +18,8 @@
  *      (answer interaction-required and let the app decide).
  *
  * Every token handed back is checked to be the realm user's account; another
- * account's token is never returned, since the host refuses it. A fault names
+ * account's token is never returned, since the host refuses it, and a blank
+ * one is refused (`acquisition-failed`, `blank-token`). A fault names
  * MSAL's error code, never its message.
  *
  * The app owns the PublicClientApplication: it initializes it and calls
@@ -30,7 +31,7 @@ import { InteractionRequiredAuthError, type AccountInfo, type AuthenticationResu
 import { match } from "ts-pattern";
 import { entraUserToken, type EntraUserToken } from "./entra.js";
 import { accountFor, type RealmIdentity } from "./realm-identity.js";
-import { err, ok, type Result } from "./result.js";
+import { err, type Result } from "./result.js";
 import type { EntraUserTokens, UserTokenFault } from "./user-tokens.js";
 
 /** What the adapter does when no silent path answers. */
@@ -88,7 +89,7 @@ const attempt = async <T>(step: () => Promise<T>): Promise<Attempt<T>> => {
 /** A result's token, when it was issued to the realm user's account. */
 const tokenOf = (result: AuthenticationResult, identity: RealmIdentity) => {
   const account: AccountInfo | null = result.account;
-  return account !== null && accountFor([account], identity) !== undefined ? ok(entraUserToken(result.accessToken)) : err<UserTokenFault>({ kind: "account-mismatch" });
+  return account !== null && accountFor([account], identity) !== undefined ? entraUserToken(result.accessToken) : err<UserTokenFault>({ kind: "account-mismatch" });
 };
 
 /** An attempt that ended without a result, as the port's fault. */

@@ -7,7 +7,8 @@
  *     interaction-required, popup and redirect run that one interaction
  *   - a fresh request (re-authorization) forces MSAL to redeem its refresh
  *     token instead of handing back the access token it holds
- *   - a token of another account than the realm user's is never returned
+ *   - a token of another account than the realm user's is never returned, nor
+ *     a blank one
  *   - an error code that is not "Entra needs the user" is reported as it is,
  *     with no fallback, at whichever step it happens (silent, ssoSilent,
  *     popup, redirect)
@@ -117,6 +118,11 @@ describe("msalUserTokens", () => {
       const { msal } = fakeMsal([], { [step]: { kind: "token", who: THEIRS } });
       expect<unknown>(await msalUserTokens(msal, { fallback: "popup" })(REQUEST)).toEqual({ ok: false, error: { kind: "account-mismatch" } });
     }
+  });
+
+  test("a blank token, even for the realm user's account, is refused as blank-token", async () => {
+    const blank: MsalClient = { ...fakeMsal([MINE], {}).msal, acquireTokenSilent: async () => resultFor(MINE, "  ") };
+    expect<unknown>(await msalUserTokens(blank, { fallback: "none" })(REQUEST)).toEqual({ ok: false, error: { kind: "acquisition-failed", code: "blank-token" } });
   });
 
   test("a failure that is not Entra needing the user is reported with its code, and no fallback runs", async () => {

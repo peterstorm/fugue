@@ -15,6 +15,7 @@ import {
   DelegatedScopeNameWire,
   TenantIdWire,
   entraScopeOf,
+  type DelegatedScopeName,
   type EntraClientId,
   type EntraScope,
   type EntraTenantId,
@@ -30,6 +31,13 @@ export type DelegatedPresentation = {
   readonly audience: EntraClientId;
   readonly scope: EntraScope;
 };
+
+/** The presentation for `audience` in `tenant`: the one place its Entra scope is built (`api://<audience>/<scope>`). */
+const presentationOf = (tenant: EntraTenantId, audience: EntraClientId, scope: DelegatedScopeName): DelegatedPresentation => ({
+  tenant,
+  audience,
+  scope: entraScopeOf(audience, scope),
+});
 
 /** A run's delegation: none (the header must not be sent), or the presentation it requires. */
 export type RunDelegation = { readonly kind: "none" } | { readonly kind: "delegated"; readonly presentation: DelegatedPresentation };
@@ -94,7 +102,7 @@ const delegationOf = (header: DelegatedHeaderWire): Result<RunDelegation, Manife
     .with({ kind: "delegation-unconfigured" }, () => err({ kind: "delegation-unconfigured" }))
     .with({ kind: "required", audience: { kind: "agent-unmapped" } }, () => err({ kind: "agent-unmapped" }))
     .with({ kind: "required", audience: { kind: "audience" } }, ({ tenant, audience: { audience }, scope }) =>
-      ok({ kind: "delegated", presentation: { tenant, audience, scope: entraScopeOf(audience, scope) } }),
+      ok({ kind: "delegated", presentation: presentationOf(tenant, audience, scope) }),
     )
     .exhaustive();
 
@@ -136,9 +144,13 @@ export type Reauthorization =
       readonly reason: string;
     };
 
+/** `.` or `..`, plain or percent-encoded: a segment a URL resolves away, taking the path elsewhere. */
+const isDotSegment = (segment: string): boolean => segment.replace(/%2e/gi, ".") === "." || segment.replace(/%2e/gi, ".") === "..";
+
 const EndpointWire = z
   .string()
   .regex(/^\/runs\/[^/?#]+\/delegation$/, "not the host's own /runs/<id>/delegation path")
+  .refine((path) => !isDotSegment(path.split("/")[2] ?? ""), "a run id that is a dot segment, which resolves elsewhere")
   .transform((path) => path as ReauthorizationEndpoint);
 
 const EpochMsWire = z
@@ -176,7 +188,7 @@ export const reauthorizationOf = (runStatus: unknown): Result<Reauthorization, U
   if (!("tenant" in block)) return ok({ kind: "refused", refusal: { kind: block.audience.kind } });
   return ok({
     kind: "open",
-    presentation: { tenant: block.tenant, audience: block.audience, scope: entraScopeOf(block.audience, block.scope) },
+    presentation: presentationOf(block.tenant, block.audience, block.scope),
     endpoint: block.endpoint,
     until: block.until,
     nodeId: block.nodeId,

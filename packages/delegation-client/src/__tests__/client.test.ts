@@ -16,6 +16,9 @@
  *     carries a token
  *   - a realm token source that fails answers realm-token-unavailable, and
  *     nothing is sent
+ *   - an empty or dot-segment DAG or run id answers id-invalid before any
+ *     token is asked or request sent (`/dags/../manifest` would resolve elsewhere)
+ *   - entraUserToken refuses a blank token
  *   - re-authorization: a token fault posts nothing; a 202 without the
  *     reauthorized run, a 200 run start that is not the host's answer, and a run status the
  *     host refuses are each named
@@ -24,7 +27,7 @@
 import { describe, expect, test } from "bun:test";
 import { createFugueDelegationClient } from "../client.js";
 import { entraUserToken } from "../entra.js";
-import { err, ok } from "../result.js";
+import { err } from "../result.js";
 import type { EntraUserTokens, UserTokenRequest } from "../user-tokens.js";
 import { awaitingBody, HEADER, jwtOf, manifestWith } from "./wire.js";
 
@@ -52,7 +55,7 @@ const fakeHost = (replies: Readonly<Record<string, Reply>>) => {
   return { fetch, sent };
 };
 
-const tokens = (answer: Awaited<ReturnType<EntraUserTokens>> = ok(entraUserToken(USER_TOKEN))) => {
+const tokens = (answer: Awaited<ReturnType<EntraUserTokens>> = entraUserToken(USER_TOKEN)) => {
   const asked: UserTokenRequest[] = [];
   const userTokens: EntraUserTokens = async (request) => {
     asked.push(request);
@@ -172,6 +175,16 @@ describe("startRun", () => {
     expect(sent).toEqual([]);
   });
 
+  test("an empty or dot-segment id answers id-invalid, and nothing is asked or sent", async () => {
+    for (const id of ["", ".", ".."]) {
+      const { client, sent, asked } = clientOver({});
+      expect<unknown>(await client.startRun(id, {})).toEqual({ ok: false, error: { kind: "id-invalid", which: "dag" } });
+      expect<unknown>(await client.reauthorize(id)).toEqual({ ok: false, error: { kind: "id-invalid", which: "run" } });
+      expect(sent).toEqual([]);
+      expect(asked).toEqual([]);
+    }
+  });
+
   test("a 200 that is not the host's answer, and a 202 without a queued run id, are unreadable", async () => {
     for (const [status, body, why] of [
       [200, "<html>gateway page</html>", "200 without the run's output"],
@@ -242,5 +255,12 @@ describe("reauthorize", () => {
       ok: false,
       error: { kind: "host-refused", status: 403, error: "run-authority-refused", message: "not the run's initiator" },
     });
+  });
+});
+
+describe("entraUserToken", () => {
+  test("refuses an empty or whitespace token, keeps any other as it is", () => {
+    for (const blank of ["", " ", "\t\n"]) expect<unknown>(entraUserToken(blank)).toEqual({ ok: false, error: { kind: "acquisition-failed", code: "blank-token" } });
+    expect<unknown>(entraUserToken(USER_TOKEN)).toEqual({ ok: true, value: USER_TOKEN });
   });
 });

@@ -8,8 +8,9 @@
  *   - each refusal the host publishes reads as that refusal; capability-unknown
  *     names each refused capability once
  *   - a parked run's open block reads as its presentation and endpoint; an
- *     endpoint that is not the host's own /runs/<id>/delegation path is never
- *     read as open (no token is sent anywhere else)
+ *     endpoint that is not the host's own /runs/<id>/delegation path, or whose
+ *     id is a dot segment (plain or percent-encoded) that would resolve it
+ *     elsewhere, is never read as open (no token is sent anywhere else)
  *   - an open block over a gap, which the host sends with no tenant or scope,
  *     reads as refused naming the gap
  *   - a deadline that is not epoch milliseconds (a fraction, a negative) is unreadable
@@ -72,15 +73,13 @@ describe("runDelegationOf", () => {
   test("a header the host does not send, an audience that is no GUID, or a scope that is not one token is unreadable", () => {
     fc.assert(
       fc.property(requiredArb, fc.constantFrom("header", "audience", "tenant", "scope"), (header, field) => {
-        const broken =
-          field === "header"
-            ? { ...header, header: "Authorization" }
-            : field === "audience"
-              ? { ...header, audience: { kind: "audience", audience: "fugue-agent-mail" } }
-              : field === "tenant"
-                ? { ...header, tenant: "contoso.onmicrosoft.com" }
-                : { ...header, scope: "access agent" };
-        const read = runDelegationOf(manifestWith(broken));
+        const broken: Readonly<Record<typeof field, object>> = {
+          header: { ...header, header: "Authorization" },
+          audience: { ...header, audience: { kind: "audience", audience: "fugue-agent-mail" } },
+          tenant: { ...header, tenant: "contoso.onmicrosoft.com" },
+          scope: { ...header, scope: "access agent" },
+        };
+        const read = runDelegationOf(manifestWith(broken[field]));
         expect(read.ok === false && read.error.kind).toBe("unreadable");
       }),
     );
@@ -131,6 +130,16 @@ describe("reauthorizationOf", () => {
         expect(read.ok === false && read.error.kind).toBe("unreadable");
       }),
     );
+    // Dot segments match the path's shape but resolve elsewhere (/runs/../delegation is /delegation).
+    for (const id of [".", "..", "%2e", "%2E%2e", ".%2e", "%2e."]) {
+      fc.assert(
+        fc.property(openBlockArb, (block) => {
+          const read = reauthorizationOf(awaitingBody({ ...block, endpoint: `/runs/${id}/delegation` }));
+          expect(read.ok === false && read.error.kind).toBe("unreadable");
+        }),
+        { numRuns: 5 },
+      );
+    }
   });
 
   test("a closed window, and an agent the host cannot take a token for, read as themselves", () => {

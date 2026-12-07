@@ -8,6 +8,7 @@
  */
 
 import { z } from "zod";
+import { err, ok, type Result } from "./result.js";
 
 type Brand<T, B extends string> = T & { readonly __brand: B };
 
@@ -48,5 +49,13 @@ export const DelegatedScopeNameWire = z
  */
 export const entraScopeOf = (audience: EntraClientId, scope: DelegatedScopeName): EntraScope => `api://${audience}/${scope}` as EntraScope;
 
-/** A token an Entra library handed back, branded as the user token it is: what an EntraUserTokens adapter returns. */
-export const entraUserToken = (raw: string): EntraUserToken => raw as EntraUserToken;
+/** Why a token an Entra library handed back is not one: it was empty or only whitespace. An EntraUserTokens fault as it stands. */
+export type BlankToken = { readonly kind: "acquisition-failed"; readonly code: "blank-token" };
+
+/**
+ * A token an Entra library handed back, as the user token it is: what an
+ * EntraUserTokens adapter returns. A blank one is refused, never sent as a
+ * bearer token; its contents are the library's, and the host verifies them.
+ */
+export const entraUserToken = (raw: string): Result<EntraUserToken, BlankToken> =>
+  raw.trim() === "" ? err({ kind: "acquisition-failed", code: "blank-token" }) : ok(raw as EntraUserToken);

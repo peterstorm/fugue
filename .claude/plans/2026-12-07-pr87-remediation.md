@@ -49,6 +49,53 @@ Support paths (outside the r1b scope): `examples/delegated-frontend/src/{actions
 
 None. Every finding in both slices was advisory, and no critical reached the Refutation Panel.
 
+# Review round 2
+
+- Review runs (immutable): `rf-pr87-r2a` (package + host, the 15 files round 1 changed there) and `rf-pr87-r2b` (example, kit and the client README, 18 files).
+- Policy publications: `rf-pr87-policy2a`, `rf-pr87-policy2b` (both `standalone-disposition-published`). Every advisory was accepted.
+- Surviving criticals: none. Remediations start with `defectFamily: {"kind":"not-required"}`.
+
+## Slice A — rf-pr87-r2a
+
+| Finding | Fix |
+|---|---|
+| code-reviewer-1 | `EndpointWire` refuses a run id that is a dot segment, plain or percent-encoded (`/runs/../delegation` resolves to `/delegation`). The property test adds `.`, `..`, `%2e`, `%2E%2e`, `.%2e`, `%2e.`. A URL round-trip check was rejected because it would also refuse ids that URL percent-encodes, such as a space. |
+| type-design-analyzer-1 | `entraUserToken` returns `Result<EntraUserToken, BlankToken>` and refuses an empty or whitespace token (`acquisition-failed`, `blank-token`). The MSAL adapter returns that refusal. `BlankToken` is exported. Tested in the client and MSAL tests. |
+| type-design-analyzer-2 | `segmentOf` refuses an empty, `.` or `..` DAG or run id before any token is asked or request sent: new fault `{kind: "id-invalid", which: "dag" \| "run"}`. Tested. |
+| architecture-tech-lead-1 | `presentationOf(tenant, audience, scope)` is the one place a presentation is built. Both parse paths use it. |
+| architecture-tech-lead-2 | `Session.read(operation, path, realmToken, parse)` does the GET, the 200 check, the refusal mapping and the parse. `delegationFor` and the new `reauthorizationFor` use it. |
+| code-simplifier-1 | The broken-field test uses a record of breakers instead of a nested ternary. |
+| code-simplifier-2 | `startedOf` uses `START_RUN` directly, and the manifest read has its own `READ_MANIFEST`. |
+
+Support paths (outside the r2a scope): `packages/delegation-client/src/msal.ts` (it returns the blank-token refusal), and this plan.
+
+## Slice B — rf-pr87-r2b
+
+| Finding | Fix |
+|---|---|
+| code-reviewer-1 | `provision-frontend.sh` builds the create and patch bodies inside one jq call that reads `$ENV.PASSWORD`. No password reaches a command line. |
+| silent-failure-hunter-1 | `run-frontend.sh` reads every state field through `field`, which uses `jq -er` and stops naming the file and field. Checked by hand with a missing and a present key. |
+| silent-failure-hunter-2 | `forwardToHost` reads the browser's body first (`bodyOf`). An unreadable body answers 400 `request-unreadable`, and the host is never asked. Tested with an erroring stream. |
+| pr-test-analyzer-1 | The upstream property adds the base path `/base/`. |
+| pr-test-analyzer-2 | `traced` moved into `src/traced.ts` over an injected `TokenPathStore`. Tests check that every step is recorded under its name, that answers and throws (rejected or synchronous) pass through unchanged, and that a failure records its error code. A synchronous MSAL throw is now recorded too. |
+| pr-test-analyzer-3 | Tests that PUT carries its body and HEAD carries none. |
+| type-design-analyzer-1, architecture-tech-lead-1, code-simplifier-1 | The run observations are typed: `RunSeen` and `ReauthorizationSeen`, and the re-authorization is `not-asked` or `asked` with what was seen. `verdictOf(observed, cookies)` takes no `reauthorizing` flag, since the observation carries it. `publishedOf(block): Published` (with `Presence`) moved into `verdict.ts` and is property-tested. Its nested ternary became early returns. |
+| type-design-analyzer-2 | `Show` takes a `PageView` union: only `done` carries a value, and only `failed` an error. |
+| comment-analyzer-1, comment-analyzer-2 | The `actions.ts` header and the README row say the action is saved for the whole client call. It therefore survives the redirect fallback or a mid-call unload, and is read once on the next load. |
+| architecture-tech-lead-2 | `src/observer.ts` (`createObserver`: `phase`, `enter`, `visited`, `prompted`, `trippedToEntra`, `snapshot`) owns the phase and what was seen, and is property-tested. The module-level mutable arrays and `let phase` are gone. The Playwright page driver (`settle`, `answerPage`, `STEPS`) stays covered by the live run. Faking the locator API would be the mock-heavy test the architecture rule warns against. |
+| code-simplifier-2 | `resultOf` and `tokenPathOf`. |
+| code-simplifier-3 | `readState(name, schema)`. |
+| code-simplifier-4 | `PHASES` and `AGENT_PHASES` are exported const arrays, and `Phase` and `AgentPhase` derive from them. The test imports them. |
+| code-simplifier-5 | `src/message.ts` `messageOf`, used by `actions.ts`, `app.ts`, `proxy.ts` and `verify-frontend.ts`. |
+
+Support paths (outside the r2b scope): `examples/delegated-frontend/src/{message,observer,traced}.ts`.
+
+## Validation (round 2)
+
+- `bun run typecheck`, `bun run lint` (full tier, no violations), `bun run check:docs`, `bun run check:identity-docs`
+- `bun run test`: every workspace passes (delegation-client 53, delegated-frontend 40)
+- Live re-check after the app change: `verify-frontend.ts` with cookies allowed, cookies blocked, and `REAUTHORIZE=1`
+
 ## Validation
 
 - `bun run typecheck` (all workspaces + scripts)
