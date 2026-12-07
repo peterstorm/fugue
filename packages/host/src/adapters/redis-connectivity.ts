@@ -169,6 +169,34 @@ const createWatchGate = (client: IoRedis, redisFailure: RedisFailure): WatchGuar
     });
 };
 
+/**
+ * How many WATCH rounds an optimistic transaction gets. A null EXEC proves a
+ * watched key changed and nothing committed, so the round is safe to repeat,
+ * but a key another writer keeps changing must not hold the connection's
+ * transaction queue forever: after this many aborted rounds the operation
+ * fails with the port's typed Redis failure.
+ */
+export const WATCHED_EXEC_ROUNDS = 16;
+
+/** One WATCH round: settled with the operation's result, or aborted by a watched key's change. */
+type WatchRound<T> = { readonly kind: "settled"; readonly result: Result<T, HostError> } | { readonly kind: "exec-aborted" };
+
+const settled = <T,>(result: Result<T, HostError>): WatchRound<T> => ({ kind: "settled", result });
+const EXEC_ABORTED: WatchRound<never> = Object.freeze({ kind: "exec-aborted" });
+
+/**
+ * Repeat `round` while its EXEC aborts, up to WATCHED_EXEC_ROUNDS. Exhaustion
+ * is thrown into `watchGuarded`, which answers it as the port's Err, the same
+ * route an EXEC command error takes. A null EXEC has already cleared the WATCH.
+ */
+const retryAbortedExec = async <T,>(round: () => Promise<WatchRound<T>>): Promise<Result<T, HostError>> => {
+  for (let attempt = 0; attempt < WATCHED_EXEC_ROUNDS; attempt++) {
+    const outcome = await round();
+    if (outcome.kind === "settled") return outcome.result;
+  }
+  throw new Error(`a watched key changed before EXEC on each of ${WATCHED_EXEC_ROUNDS} rounds`);
+};
+
 const stageGuardedSet = (
   multi: IoredisMulti,
   key: string,
@@ -184,7 +212,8 @@ const stageGuardedSet = (
 /**
  * WATCH the guard keys, abort unless every one still holds its expected
  * value, then stage every SET in one MULTI. A null EXEC means a guard
- * changed under us, so the whole check-and-set retries. Shared by
+ * changed under us, so the whole check-and-set retries (`retryAbortedExec`
+ * bounds the rounds). Shared by
  * `setIfValue` (one guard, one write) and `setAllIfValues` (its general
  * form); each keeps its own operation label. Both lists are non-empty: a
  * WATCH of no key is a Redis error, and an EXEC of no write would answer a
@@ -195,24 +224,23 @@ const setIfGuardsHold = (
   client: IoRedis,
   guards: readonly [RedisValueGuard, ...RedisValueGuard[]],
   writes: readonly [RedisGuardedWrite, ...RedisGuardedWrite[]],
-) => async (): Promise<Result<boolean, HostError>> => {
-  for (;;) {
+) => (): Promise<Result<boolean, HostError>> =>
+  retryAbortedExec(async () => {
     await client.watch(...guards.map((guard) => guard.key));
     const actual = await Promise.all(guards.map((guard) => client.get(guard.key)));
     if (actual.some((observed, index) => observed !== guards[index]!.expectedValue)) {
       await client.unwatch();
-      return ok(false);
+      return settled(ok(false));
     }
     const staged = writes.reduce((multi, { key, value, opts }) => stageGuardedSet(multi, key, value, opts), client.multi());
     const executed = await staged.exec();
-    if (executed === null) continue;
+    if (executed === null) return EXEC_ABORTED;
     // EXEC answers one reply per staged SET; the first command error, in staging order, is thrown before any reply is read.
     for (const [commandError] of executed) {
       if (commandError !== null) throw commandError;
     }
-    return ok(executed.every(([, written]) => written === "OK"));
-  }
-};
+    return settled(ok(executed.every(([, written]) => written === "OK")));
+  });
 
 const compareAndRun = (
   { client, watchGuarded }: IoredisConnection,
@@ -241,20 +269,19 @@ const setNxIfPresentOn = (
   key: string,
   value: string,
   expiresInSec: number,
-) => async (): Promise<Result<"not-present" | "created" | "exists", HostError>> => {
-  for (;;) {
+) => (): Promise<Result<"not-present" | "created" | "exists", HostError>> =>
+  retryAbortedExec(async () => {
     await client.watch(guardKey);
     if (await client.get(guardKey) === null) {
       await client.unwatch();
-      return ok("not-present");
+      return settled(ok("not-present" as const));
     }
     const executed = await client.multi().set(key, value, "EX", expiresInSec, "NX").exec();
-    if (executed === null) continue;
+    if (executed === null) return EXEC_ABORTED;
     const [commandError, created] = executed[0] ?? [];
     if (commandError !== null) throw commandError;
-    return ok(created === "OK" ? "created" : "exists");
-  }
-};
+    return settled(ok(created === "OK" ? ("created" as const) : ("exists" as const)));
+  });
 
 /** Plain string-key commands: one Redis call each, no transaction. */
 const keyValueCommandsOf = (
@@ -417,21 +444,21 @@ const stageSpendAppend = (
   return { transaction, queuedCommands };
 };
 
-/** WATCH, read, stage and EXEC one spend append, retrying when the hash moved. */
+/** WATCH, read, stage and EXEC one spend append, retrying (bounded) when the hash moved. */
 const appendSpendOn = (
   client: IoRedis,
   append: RedisSpendAppend,
-) => async (): Promise<Result<void, HostError>> => {
+) => (): Promise<Result<void, HostError>> => {
   const { numericEntries, markerFields } = planSpendAppend(append);
-  for (;;) {
+  return retryAbortedExec(async () => {
     await client.watch(append.key);
     const totals = await readSpendTotals(client, append.key, numericEntries);
     const { transaction, queuedCommands } = stageSpendAppend(client, append, markerFields, totals);
     const executed = await transaction.exec();
-    if (executed === null) continue;
+    if (executed === null) return EXEC_ABORTED;
     requireTransactionResults("Redis spend append", executed, queuedCommands);
-    return ok(undefined);
-  }
+    return settled(ok(undefined));
+  });
 };
 
 /** The Spend Ledger's transactional commands. */

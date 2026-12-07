@@ -97,6 +97,7 @@ export { remainingFor, snapshotSpend } from "./budget-capability.js";
 // absence-vs-failure question one encoding.
 export {
   safeErrorMessage,
+  safeErrorStack,
   probeErrorCode,
   isMissingPathError,
 } from "./safe-error.js";

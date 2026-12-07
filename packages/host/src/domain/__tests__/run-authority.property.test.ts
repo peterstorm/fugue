@@ -35,7 +35,10 @@ import {
   parseCapabilityCatalog,
   parseDelegatedPermissions,
 } from "../capability-catalog.js";
-import { openDelegationWindow, parseCustodySeconds, reauthorizationOpen } from "../delegated-custody.js";
+import {
+  openDelegationWindow, reauthorizationOpen,
+} from "../delegated-custody.js";
+import { parseCustodySeconds } from "./fixtures/custody-seconds.js";
 import { durationOfSeconds, epochMsOf } from "../duration.js";
 import { parseEntraClientId, parseEntraObjectId, parseEntraTenantId } from "../entra-guid.js";
 import { issuerFor, validateEntraUserTokenClaims } from "../entra-user-token.js";

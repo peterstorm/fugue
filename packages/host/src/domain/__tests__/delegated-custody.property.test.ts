@@ -35,24 +35,9 @@ import type {
   RevokedCustody,
 } from "../delegated-custody-contract.js";
 import {
-  custodyAadOf,
-  custodyBindingOf,
-  custodyExpiryFor,
-  custodySecondsToMs,
-  custodyTtlSecOf,
-  establishFaultOf,
-  openDelegationWindow,
-  parseCustodySeconds,
-  parseDelegationWindow,
-  parseRecordTtlSeconds,
-  parseReestablished,
-  planReauthorizedRecord,
-  reauthorizationOpen,
-  reauthorizationReasonOf,
-  renewDelegationWindow,
-  renewedAuthority,
-  transitionCustody,
+  custodyAadOf, custodyBindingOf, custodyExpiryFor, custodySecondsToMs, custodyTtlSecOf, establishFaultOf, openDelegationWindow, parseDelegationWindow, parseRecordTtlSeconds, parseReestablished, planReauthorizedRecord, reauthorizationOpen, reauthorizationReasonOf, renewDelegationWindow, renewedAuthority, transitionCustody,
 } from "../delegated-custody.js";
+import { parseCustodySeconds } from "./fixtures/custody-seconds.js";
 import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../duration.js";
 import type { BoundAuthority, CustodySeconds, UserDelegatedAuthority } from "../run-authority-contract.js";
 import { unwrap } from "./fixtures.js";

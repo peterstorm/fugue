@@ -40,7 +40,8 @@ import { runAuthorityRefusedResponse } from "../http/run-authority-refused-respo
 import { composeRunAuthorityWiring, type RunAuthorityWiring } from "../adapters/run-authority-wiring.js";
 import { CAPABILITY_CATALOG } from "../domain/capability-catalog.js";
 import { markTeam, type AuthIdentity } from "../domain/auth.js";
-import { openDelegationWindow, parseCustodySeconds } from "../domain/delegated-custody.js";
+import { openDelegationWindow } from "../domain/delegated-custody.js";
+import { parseCustodySeconds } from "../domain/__tests__/fixtures/custody-seconds.js";
 import { durationOfSeconds, epochMsOf } from "../domain/duration.js";
 import type { HostState } from "../domain/host-state.js";
 import { freeze } from "../domain/registry.js";

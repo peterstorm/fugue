@@ -10,7 +10,7 @@
  */
 
 import { match } from "ts-pattern";
-import { ok, err } from "@fuguejs/framework";
+import { ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
 import type { AuthIdentity } from "../domain/auth.js";
@@ -18,6 +18,7 @@ import { isTeamTokenShape, type TeamTokenShaped } from "../domain/auth.js";
 import { authenticateRealmJwt, constantTimeEqual, isJwtShape, logRealmJwtFailure } from "./middleware/auth.js";
 import type { RealmJwtAuthFailure } from "./middleware/auth.js";
 import { unauthorizedMessageOf } from "../domain/jwt-validation.js";
+import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
 import type { RealmJwtDeps } from "../domain/jwt-validation.js";
 import type { TokenStorePort, LogPort } from "../ports.js";
 
@@ -123,9 +124,8 @@ const resolveTeamToken = async (
     }
     return ok({ kind: "team", team: grant.team, label: grant.label });
   } catch (e) {
-    deps.logger?.error("[supervisor] Token resolution failed unexpectedly", {
-      error: e instanceof Error ? e.message : String(e),
-    });
+    // Total on whatever was thrown, and on a logger that throws: the answer is the store being unavailable.
+    logWithoutThrowing(deps.logger, "error", "[supervisor] Token resolution failed unexpectedly", { error: safeErrorMessage(e) });
     return err({ kind: "redis-unavailable", operation: "token-resolve" });
   }
 };

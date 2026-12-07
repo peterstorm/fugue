@@ -47,6 +47,13 @@ interface CapturedLog {
   readonly msg: string;
   readonly data?: Record<string, unknown>;
 }
+/** A logger whose every level throws: diagnostics on PID 1's signal paths must survive it. */
+const throwingPid1Logger: LogPort = {
+  info: () => { throw new Error("logger info down"); },
+  warn: () => { throw new Error("logger warn down"); },
+  error: () => { throw new Error("logger error down"); },
+};
+
 const capturingLogger = (): { logger: LogPort; logs: CapturedLog[] } => {
   const logs: CapturedLog[] = [];
   return {
@@ -276,6 +283,13 @@ describe("createReapFaultEscalation (broken-seam escalation policy)", () => {
       esc.runCycle(() => esc.onFault());
     }).not.toThrow();
   });
+
+  test("a throwing logger never escapes onFault: it runs in drainReap's catch, inside the SIGCHLD handler", () => {
+    const esc = createReapFaultEscalation(throwingPid1Logger);
+    expect(() => {
+      for (let i = 0; i < 10; i++) esc.runCycle(() => esc.onFault());
+    }).not.toThrow();
+  });
 });
 
 // ── broadcastSignalToWorkers: PID-1-only drain broadcast + observability ──────────
@@ -355,6 +369,30 @@ describe("broadcastSignalToWorkers (pod-shutdown worker drain)", () => {
     });
     const summary = logs.find((l) => l.level === "info");
     expect(summary?.data).toMatchObject({ sig: "SIGINT", enumerated: 2, signalled: 0 });
+  });
+
+  test.each([
+    ["an enumeration failure (error log)", () => { throw new Error("EACCES"); }, () => {}],
+    ["per-pid signal failures (warn log)", () => ["2", "3"], () => { throw new Error("EPERM"); }],
+    ["a clean broadcast (info summary)", () => ["2", "3"], () => {}],
+  ] as const)("a throwing logger never escapes the broadcast during termination: %s", (_label, enumerate, kill) => {
+    expect(() =>
+      broadcastSignalToWorkers("SIGTERM", { selfPid: 1, enumerate, kill, logger: throwingPid1Logger }),
+    ).not.toThrow();
+  });
+
+  test("a throwing logger does not stop the broadcast signalling every worker", () => {
+    const killed: number[] = [];
+    broadcastSignalToWorkers("SIGTERM", {
+      selfPid: 1,
+      enumerate: () => ["2", "3", "4"],
+      kill: (pid) => {
+        killed.push(pid);
+        if (pid === 3) throw new Error("ESRCH");
+      },
+      logger: throwingPid1Logger,
+    });
+    expect(killed).toEqual([2, 3, 4]);
   });
 });
 

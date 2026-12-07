@@ -64,7 +64,8 @@ import { agentOf as agent, delegatingAccessFor, entraTenantOf, initiatorOf, requ
 import { hitlServiceOf, parkRun, runsAppOver } from "./fixtures/parked-run.js";
 import { UNBROKERED_AUTHORITY } from "./fixtures/run-authority-fakes.js";
 import { tenantId } from "../domain/tenant-id.js";
-import { openDelegationWindow, parseCustodySeconds } from "../domain/delegated-custody.js";
+import { openDelegationWindow } from "../domain/delegated-custody.js";
+import { parseCustodySeconds } from "../domain/__tests__/fixtures/custody-seconds.js";
 import { durationOfSeconds, epochMsOf } from "../domain/duration.js";
 import { issuerFor } from "../domain/entra-user-token.js";
 import { redactSecret } from "../domain/redacted-secret.js";

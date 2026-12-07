@@ -76,9 +76,6 @@ type CustodyMaxExceedsRunTtl = Extract<IdentityConfigFault, { readonly kind: "cu
 /** Zero, negative, fractional or non-finite: custody is never unbounded and never instantaneous. */
 export type CustodyMaxInvalid = { readonly kind: "custody-max-invalid"; readonly maxSec: number };
 
-/** Why raw seconds cannot be a custody cap: the max is invalid or above the run TTL, or the run TTL itself is invalid. */
-export type CustodySecondsFault = CustodyMaxExceedsRunTtl | CustodyMaxInvalid | RecordTtlSecondsFault;
-
 /** Whole, finite and > 0: Number.isInteger refuses NaN, ±Infinity and fractions. The one owner of the rule. */
 const isWholePositive = (seconds: number): boolean => Number.isInteger(seconds) && seconds > 0;
 
@@ -115,7 +112,9 @@ const defaultCustodyMaxOf = (runTtlSec: RecordTtlSeconds): CustodyMaxSeconds =>
  * defaultCustodyMaxOf when unset, when it is at most the run TTL, so custody
  * never outlives the run record it continues. Its only fault is a max above
  * the run TTL; an invalid max or run TTL cannot reach it. The leg planner
- * calls it with config's parsed values; parseCustodySeconds, with raw ones.
+ * calls it with config's parsed values. Tests start from raw seconds through
+ * the `parseCustodySeconds` fixture (domain/__tests__/fixtures), which
+ * composes the same parsers.
  */
 export const custodySecondsOf = (
   max: CustodyMaxSeconds | undefined,
@@ -123,20 +122,6 @@ export const custodySecondsOf = (
 ): Result<CustodySeconds, CustodyMaxExceedsRunTtl> => {
   const maxSec: number = max ?? defaultCustodyMaxOf(runTtlSec);
   return maxSec > runTtlSec ? err({ kind: "custody-max-exceeds-run-ttl", maxSec, runTtlSec }) : ok(maxSec as CustodySeconds);
-};
-
-/**
- * A CustodySeconds from unparsed seconds: the run TTL through
- * parseRecordTtlSeconds and a set max through parseCustodyMaxSeconds, then
- * custodySecondsOf. A run TTL that is not whole seconds > 0 is refused, so no
- * NaN or fractional bound can admit an unbounded max.
- */
-export const parseCustodySeconds = (raw: number | undefined, runTtlSec: number): Result<CustodySeconds, CustodySecondsFault> => {
-  const runTtl = parseRecordTtlSeconds(runTtlSec);
-  if (!runTtl.ok) return runTtl;
-  if (raw === undefined) return custodySecondsOf(undefined, runTtl.value);
-  const max = parseCustodyMaxSeconds(raw);
-  return max.ok ? custodySecondsOf(max.value, runTtl.value) : max;
 };
 
 export const custodySecondsToMs: CustodySecondsToMsFn = (seconds) => durationOfSeconds(seconds);

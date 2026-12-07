@@ -104,7 +104,8 @@ by one lifecycle owner at every run ending.**
 - **Expiry (INV-8).** `custodyExpiryFor(now, max, runDeadline)` = min(now + max,
   run deadline), owned by `packages/host/src/domain/delegated-custody.ts`. `max` comes from
   `DELEGATED_CUSTODY_MAX_SEC`, or min(604800, `HITL_RUN_TTL_SEC`) when unset,
-  and `parseCustodySeconds` refuses a value above `HITL_RUN_TTL_SEC`. The run
+  and `custodySecondsOf` refuses a value above `HITL_RUN_TTL_SEC`, failing
+  the boot (config's identity leg plan). The run
   deadline is `t` + the DAG timeout or HITL `runTtl`. It is set only by
   `openDelegationWindow` and stored in the run's `DelegationWindow`. A
   re-authorization is fresh consent: `renewDelegationWindow` re-derives the

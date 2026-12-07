@@ -16,7 +16,9 @@
  *   entra, on-behalf-of  AADSTS 65001, 82014         unconfigured{delegated-permission-consent, rejected} (D8 b)
  *   or refresh
  *   entra, on-behalf-of  invalid_client,             federation-rejected{unknown}, the first AADSTS
- *   or refresh           unauthorized_client         code riding along: client_credentials' Entra row
+ *   or refresh           unauthorized_client,        code riding along: client_credentials' Entra row
+ *                        unsupported_grant_type,
+ *                        invalid_resource
  *   entra, on-behalf-of  invalid_grant,              reauthorization-required{refused, claims?} (D8 d)
  *   or refresh           interaction_required,
  *                        consent_required
@@ -125,13 +127,21 @@ const classifyApp = (response: AppResponse): AppAcquisitionFault => {
 };
 
 /**
- * Entra refusing the client itself: its client_assertion (invalid_client, e.g.
- * AADSTS 7000215) or its right to the grant (unauthorized_client, e.g. AADSTS
- * 700016). The assertion and the identity are the ones client_credentials
- * presents, so a delegated grant answers as client_credentials' Entra row
- * does: no re-authorization by the user can fix either.
+ * Entra refusing the request rather than the user: the client's
+ * client_assertion (invalid_client, e.g. AADSTS 7000215), its right to the
+ * grant (unauthorized_client, e.g. AADSTS 700016), the grant type
+ * (unsupported_grant_type, e.g. AADSTS 70003), or the resource the scope names
+ * (invalid_resource, e.g. AADSTS 500011, a resource principal not in the
+ * tenant). Each is the host's configuration, and the assertion and identity
+ * are the ones client_credentials presents, so a delegated grant answers as
+ * client_credentials' Entra row does: no re-authorization by the user fixes any.
  */
-const CLIENT_FAULT_ERRORS: ReadonlySet<OAuthErrorCode> = new Set(["invalid_client", "unauthorized_client"]);
+const CLIENT_FAULT_ERRORS: ReadonlySet<OAuthErrorCode> = new Set([
+  "invalid_client",
+  "unauthorized_client",
+  "unsupported_grant_type",
+  "invalid_resource",
+]);
 
 const classifyDelegated = (response: DelegatedResponse): DelegatedGrantFault => {
   const settled = transientRows(response.hop, response.failure);

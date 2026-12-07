@@ -42,9 +42,10 @@ import { realmUserIdentityOf, describeAuthError, unauthorizedMessageOf } from ".
 import type { AuthError, RealmJwtDeps } from "../../domain/jwt-validation.js";
 import type { LogPort, TokenStorePort } from "../../ports.js";
 import { match } from "ts-pattern";
-import { ok, err, safeErrorMessage } from "@fuguejs/framework";
+import { ok, err, safeErrorMessage, safeErrorStack } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import { errorResponse } from "../response.js";
+import { logWithoutThrowing } from "../../hitl/diagnostic-logging.js";
 
 // ---------------------------------------------------------------------------
 // Realm JWT verifier port (signature verification — INJECTED, never hardcoded)
@@ -298,10 +299,11 @@ const resolveTeamIdentity = async (
     }
     grant = resolveResult.value;
   } catch (e) {
-    // Log the actual error server-side for diagnostics
-    deps.logger?.error("[auth-middleware] Token resolution failed unexpectedly", {
-      error: e instanceof Error ? e.message : String(e),
-      stack: e instanceof Error ? e.stack : undefined,
+    // Log the actual error server-side for diagnostics, total on whatever was
+    // thrown and on a logger that throws: the answer stays the 503 below.
+    logWithoutThrowing(deps.logger, "error", "[auth-middleware] Token resolution failed unexpectedly", {
+      error: safeErrorMessage(e),
+      stack: safeErrorStack(e),
     });
     // An unexpected failure (a store adapter that threw) — surface as 503
     return err(authServiceUnavailable(c));

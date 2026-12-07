@@ -64,7 +64,8 @@ import type {
 import type { AgentClientId } from "../../../domain/auth.js";
 import { classifyCapabilities, parseCapabilityCatalog } from "../../../domain/capability-catalog.js";
 import { durationOfSeconds, epochMsOf } from "../../../domain/duration.js";
-import { openDelegationWindow, parseCustodySeconds } from "../../../domain/delegated-custody.js";
+import { openDelegationWindow } from "../../../domain/delegated-custody.js";
+import { parseCustodySeconds } from "../../../domain/__tests__/fixtures/custody-seconds.js";
 import { delegatedAccessOf } from "../../__tests__/fixtures/delegated-access.js";
 import { boundAuthorityOf } from "../../../domain/bound-authority.js";
 import { accessOf, originOf, unbrokeredAccessOf } from "../../../domain/run-authority.js";

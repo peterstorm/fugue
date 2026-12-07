@@ -571,6 +571,9 @@ export type InspectFederatedAssertionFn = (
  * unconfigured{keys: [delegated-permission-consent], why: rejected}, matched
  * before the error codes; invalid_grant, interaction_required and
  * consent_required on on-behalf-of or refresh → reauthorization-required{refused};
+ * invalid_client, unauthorized_client, unsupported_grant_type and
+ * invalid_resource on on-behalf-of or refresh → client_credentials' Entra
+ * answer, federation-rejected{unknown};
  * 429 and 5xx → unreachable{cause: status, the TransientStatus it mints};
  * timeout, network → unreachable; every other 4xx has its hop and grant's
  * explicit default row and is never `unreachable`. Copies codes only, and the

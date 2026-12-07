@@ -39,7 +39,8 @@ import type {
   FederatedAssertion,
 } from "../domain/capability-authority-contract.js";
 import { parseHostConfig } from "../domain/config.js";
-import { openDelegationWindow, parseCustodySeconds } from "../domain/delegated-custody.js";
+import { openDelegationWindow } from "../domain/delegated-custody.js";
+import { parseCustodySeconds } from "../domain/__tests__/fixtures/custody-seconds.js";
 import { durationOfMs, epochMsOf } from "../domain/duration.js";
 import { redactSecret } from "../domain/redacted-secret.js";
 import { boundAuthorityOf } from "../domain/bound-authority.js";

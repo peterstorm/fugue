@@ -83,7 +83,10 @@ export const requestApproverOf = (request: ApprovalRequest): ApproverRef | Unkno
  * it against and nothing pending for it to write, and since nothing was
  * authorized it is no `DecideAttempt`.
  */
-export const approvalAttemptOf = (request: ApprovalRequest, ownerTeam: Team | undefined): ApprovalAttempt => {
+export function approvalAttemptOf(request: ApprovalRequest, ownerTeam: Team): DecideAttempt | UnauthorizedAttempt;
+export function approvalAttemptOf(request: ApprovalRequest, ownerTeam: undefined): UnknownRunAttempt | UnauthorizedAttempt;
+export function approvalAttemptOf(request: ApprovalRequest, ownerTeam: Team | undefined): ApprovalAttempt;
+export function approvalAttemptOf(request: ApprovalRequest, ownerTeam: Team | undefined): ApprovalAttempt {
   const { gate } = request;
   if (request.channel === "http") {
     const approver = httpApproverOf(request.identity);
@@ -99,7 +102,7 @@ export const approvalAttemptOf = (request: ApprovalRequest, ownerTeam: Team | un
   return clicker.kind === "teams-approver" && authorizeApproval(clicker, ownerTeam).ok
     ? decideAttempt({ kind: "decide", gate, action: decidedActionOf(request.action), channel: "teams", approver, teamsActivityId })
     : { kind: "unauthorized", channel: "teams", approver, teamsActivityId };
-};
+}
 
 /** The one issuer of the `DecideAttempt` brand: module-private, reached only from `approvalAttemptOf` above. */
 const decideAttempt = (attempt: DecideAttemptFields): DecideAttempt => attempt as DecideAttempt;
@@ -209,20 +212,18 @@ const initiatorOf = (authority: RunAuthority): Initiator | undefined =>
 
 /**
  * What one attempt came to (IN-20), with what its audit record and answer
- * need: an accepted or duplicate attempt resolved a known run's gate; a
- * not-pending one may name no run or gate (an attempt at an unknown run is
- * one); an unauthorized one wrote nothing. `view` is the run as the service
- * viewed it, `undefined` for an unknown run.
+ * need: an accepted or duplicate attempt resolved a known run's gate; an
+ * unauthorized one wrote nothing. A not-pending attempt is one of two exact
+ * cases: a decide attempt at a known run with nothing pending to write (its
+ * gate named when one was), or an attempt at an unknown run, which has no view
+ * and no gate. `view` is the run as the service viewed it, `undefined` for an
+ * unknown run.
  */
 export type AttemptResolution =
   | { readonly outcome: "accepted"; readonly attempt: DecideAttempt; readonly view: RunView; readonly nodeId: NodeId }
   | { readonly outcome: "duplicate"; readonly attempt: DecideAttempt; readonly view: RunView; readonly nodeId: NodeId }
-  | {
-      readonly outcome: "not-pending";
-      readonly attempt: DecideAttempt | UnknownRunAttempt;
-      readonly view: RunView | undefined;
-      readonly nodeId?: NodeId;
-    }
+  | { readonly outcome: "not-pending"; readonly attempt: DecideAttempt; readonly view: RunView; readonly nodeId?: NodeId }
+  | { readonly outcome: "not-pending"; readonly attempt: UnknownRunAttempt; readonly view: undefined }
   | { readonly outcome: "unauthorized"; readonly attempt: UnauthorizedAttempt; readonly view: RunView | undefined };
 
 /** The outcome part of a decided attempt's audit record: the gate it was decided at, and the acting principal on an accepted one only (AS-043). */
@@ -259,12 +260,13 @@ export const approvalAuditOf = (runId: RunId, atMs: EpochMs, resolution: Attempt
       executesAs: view.executesAs,
     }))
     .with({ outcome: "duplicate" }, ({ attempt, nodeId }) => ({ ...run, ...channelOf(attempt), outcome: "duplicate", nodeId }))
-    .with({ outcome: "not-pending" }, ({ attempt, nodeId }) => ({
+    .with({ outcome: "not-pending", attempt: { kind: "decide" } }, ({ attempt, nodeId }) => ({
       ...run,
       ...channelOf(attempt),
       outcome: "not-pending",
       ...(nodeId !== undefined ? { nodeId } : {}),
     }))
+    .with({ outcome: "not-pending", attempt: { kind: "unknown-run" } }, ({ attempt }) => ({ ...run, ...channelOf(attempt), outcome: "not-pending" }))
     .with({ outcome: "unauthorized" }, ({ attempt }) => ({ ...run, ...channelOf(attempt), outcome: "unauthorized" }))
     .exhaustive();
 };

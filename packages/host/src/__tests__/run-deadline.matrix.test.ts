@@ -62,25 +62,8 @@ import { markTeam } from "../domain/auth.js";
 import type { ReauthorizationReason } from "../domain/capability-authority-contract.js";
 import { parseCapabilityCatalog } from "../domain/capability-catalog.js";
 import type { CustodyBinding, RecordVersion } from "../domain/delegated-custody-contract.js";
-import {
-  beginRedeem,
-  custodyBindingOf,
-  custodyExpiryFor,
-  custodySecondsToMs,
-  custodyTtlSecOf,
-  openDelegationWindow,
-  parseCustodySeconds,
-  parseDelegationWindow,
-  parseRecordTtlSeconds,
-  parseReestablished,
-  planReauthorizedRecord,
-  reauthorizationOpen,
-  reauthorizationReasonOf,
-  renewDelegationWindow,
-  renewedAuthority,
-  transitionCustody,
-  type RecordTtlSeconds,
-} from "../domain/delegated-custody.js";
+import { beginRedeem, custodyBindingOf, custodyExpiryFor, custodySecondsToMs, custodyTtlSecOf, openDelegationWindow, parseDelegationWindow, parseRecordTtlSeconds, parseReestablished, planReauthorizedRecord, reauthorizationOpen, reauthorizationReasonOf, renewDelegationWindow, renewedAuthority, transitionCustody, type RecordTtlSeconds } from "../domain/delegated-custody.js";
+import { parseCustodySeconds } from "../domain/__tests__/fixtures/custody-seconds.js";
 import { addDuration, durationOfMs, epochMsOf } from "../domain/duration.js";
 import type {
   BoundAuthority,

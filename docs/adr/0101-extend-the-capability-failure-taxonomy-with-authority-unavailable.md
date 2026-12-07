@@ -72,6 +72,7 @@ The unwired realm mint and Entra authority (`packages/host/src/adapters/unwired-
 | AADSTS 700211, 700212, 700213, 70021 | `federation-rejected` (issuer, audience, subject, unknown) |
 | AADSTS 65001, 82014 on on-behalf-of | `unconfigured{rejected}` |
 | `invalid_grant`, `interaction_required`, `consent_required` (on-behalf-of or refresh) | `reauthorization-required{refused}` |
+| `invalid_client`, `unauthorized_client`, `unsupported_grant_type`, `invalid_resource` (on-behalf-of or refresh) | `federation-rejected{unknown}`, as `client_credentials` answers it: the request's client, grant type or resource is the host's configuration, which no re-authorization changes (the last two added by issue #78) |
 
 Every hop and grant has an explicit default row (IN-2). The Entra adapter, not the classifier, reads a 2xx on-behalf-of response: one without a `refresh_token` is `unconfigured{keys: [offline_access], why: rejected}`, so establishment fails with zero custody writes.
 
