@@ -250,14 +250,32 @@ with 501 when neither transport is configured. See [`hitl-teams.md`](./hitl-team
 | `HITL_LOCK_TTL_SEC` | optional | Single-flight lock TTL per run slice (default 300) |
 | `HITL_WORKER_CONCURRENCY` | optional | Concurrent HITL run slices the worker processes (default 4) |
 
-**Identity-scoped capabilities (Keycloak).** Wires the live capability broker and
-the realm-JWT inbound mode. See [`auth.md`](./auth.md).
+**Identity-scoped capabilities (per-agent Entra identity).** `REALM_JWT_ISSUER`
+turns on the realm-JWT inbound mode and makes the host *brokered* (ADR 0097):
+each brokered capability (`msgraph:*`, `dynamics:*`) is minted per node
+through the agent's own realm assertion and its own Entra identity, in the
+capability's declared authority mode (`app` or `delegated`, ADR 0094). The
+realm never exchanges a user token. Each leg is switched on by its own keys
+and stays dark and fail-closed until they are all set. The full key list,
+with each key's leg and meaning, is the
+[identity configuration table in `auth.md`](./auth.md#identity-configuration);
+the operator's procedure is the provisioning runbook,
+`docs/runbooks/entra-fugue-agents-provisioning.md` in the monorepo.
 
 | Env var | Required | Purpose |
 |---------|----------|---------|
-| `REALM_JWT_ISSUER` | enables JWT mode | Issuer URL of the `fugue-platform` realm; also selects the live Keycloak broker |
+| `REALM_JWT_ISSUER` | enables JWT mode and brokering | Issuer URL of the `fugue-platform` realm |
 | `REALM_JWT_AUDIENCE` | optional | Audience the host must appear in (default `fugue-host`) |
+| `REALM_JWKS_URL` | optional | Key-fetch URL for split-horizon networks; requires `REALM_JWT_ISSUER` |
+| `AGENT_CLIENT_MAP` | brokered DAGs | DAG id → agent client id; an unmapped DAG is refused at run start |
 | `AGENT_CLIENT_SCOPES` | optional | Fail-closed scope policy: JSON `{ clientId: ["provider:operation", …] }` — absent client/scope mints nothing |
+| `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` | realm mint leg | Agent client id → `{clientId, clientSecret}` for the agent's realm assertion (sensitive, never sent to Entra) |
+| `KEYCLOAK_TOKEN_URL` | optional | https realm token endpoint; else derived from `REALM_JWT_ISSUER` |
+| `ENTRA_TENANT_ID`, `ENTRA_AGENT_IDENTITIES` | Entra leg | The tenant, and agent client id → its own Entra identity |
+| `ENTRA_IDENTITY_MODEL`, `ENTRA_AGENT_BLUEPRINTS` | Entra leg | `agent-id` or `app-registration` (no default); under `agent-id`, each agent client's own blueprint |
+| `DELEGATED_CUSTODY_KEYS`, `DELEGATED_CLIENT_APPS`, `DELEGATED_SCOPE`, `DELEGATED_CUSTODY_MAX_SEC` | delegation leg | Custody keyring (sensitive), accepted client apps, required user-token scope, custody cap |
+| `CAPABILITY_AUTHORITY` | optional | Capability → `app`, or `delegated` with its exact permissions, over the code catalog (ADR 0108) |
+| `DYNAMICS_ORG_HOST` | `dynamics:*` capabilities | Bare Dataverse org host (e.g. `org.crm4.dynamics.com`); unset, a `dynamics:*` capability is refused with zero egress |
 
 **Documents capability.** Required for DAGs declaring `requires: ["documents"]`
 (the `fs` adapter is backed by `packages/adapter-fs` + `packages/document-source`,

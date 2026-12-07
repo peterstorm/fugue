@@ -95,6 +95,8 @@ Expected host behaviour on failure: (a) `delegation-not-established{unconfigured
 | R-4 idempotent re-apply | AS-018, FR-034 | second apply admin writes: ____ (expect 0); realm-diff compare: identical Y/N | seeded malformed object rejected by name: ____ | |
 | R-5 predictable subject (opt-in) | AS-019, FR-033 | on/off ____; sub ____; after re-create sub ____, unchanged credential still matches Y/N | n/a | |
 | R-6 broker tokens not stored | FR-035 | storeToken ____, addReadTokenRoleOnCreate ____ | n/a | |
+| R-7 no full scope on agent and frontend clients | realm package full-scope pin | per client: `fullScopeAllowed` ____ (expect false) | agent assertion carries no realm_access / resource_access: Y/N; team member's token still carries the team: Y/N | |
+| R-8 `teams` claim shape | ADR 0062, ADR 0063 | mapper scope ____, type ____, multivalued ____, access token ____, ID token ____ (expect false); access token `teams` is an array naming the team: Y/N | ID token carries no `teams`: Y/N; agent token carries no `teams`: Y/N | |
 | Broker-token purge | FR-035 | stored tokens before ____, after ____ (expect 0); method SQL / API; logout-all at (UTC) ____ | toolbox realm untouched: Y/N | |
 
 Realm repo acceptance (`mvn -pl java-configuration test`, and the external integration test against Keycloak 26.8.2): ____ tests, ____ failures. Observed answer for an unassigned scope: invalid_scope / omitted.
@@ -173,7 +175,7 @@ Exchange cache window respected (≥ 2 h after the last RBAC change before recor
 
 ## 10. Host end to end, `delegated` authority (runbook §11, §14, §15)
 
-N/A if the delegation leg is dark (§2). Delegated DAG and test capability used: ____ (no production capability is `delegated` yet, OOS-004).
+N/A if the delegation leg is dark (§2). Delegated DAG and test capability used: ____ (the code catalog declares every built-in capability `app`; record the `CAPABILITY_AUTHORITY` entry that marks this one `delegated`, ADR 0108: ____).
 
 | Check | Observation | Result |
 |---|---|---|
@@ -271,7 +273,7 @@ Date (UTC):                __________
 Tenant / deployment:       __________ / __________
 Selected model:            agent-id / app-registration         (runbook §3 updated: Y/N)
 Spike S1 to S7:            ____    D8 a ____ b ____ c ____ d (interval) ____
-Realm R-1 to R-6:          ____    broker tokens after purge: ____
+Realm R-1 to R-8:          ____    broker tokens after purge: ____
 Zero secrets / certificates on every identity:   CONFIRMED / FAILED
 Exchange scoping by RBAC for Applications only:  CONFIRMED / FAILED
 Resource controls (positive AND negative):       ____

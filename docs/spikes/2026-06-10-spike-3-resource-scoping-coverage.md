@@ -1,4 +1,22 @@
-# Spike 3 — resource-scoping coverage
+# Spike 3 — resource-scoping coverage — SUPERSEDED
+
+> **Status: SUPERSEDED (2026-12-02).**
+>
+> Written against the single `fugue-agents` app
+> ([ADR 0055](../adr/0055-one-entra-app-per-trust-boundary.md), superseded by
+> [ADR 0093](../adr/0093-per-agent-entra-identity.md)). The agent identity
+> redesign (issue #71, PR #72; raised by #42) gives every agent its own Entra
+> identity, so the question this spike asked is answered elsewhere:
+>
+> - Exchange application access policies are replaced by Exchange RBAC for
+>   Applications ([runbook §10.1](../runbooks/entra-fugue-agents-provisioning.md#101-exchange-mailbox-scoping-with-rbac-for-applications)),
+>   and SharePoint by a `Sites.Selected` grant per site.
+> - The kit's functional run on a test tenant (the 2026-12-06 table in the
+>   [live-e2e README](../../examples/live-e2e/README.md)) recorded both bounds holding under the
+>   app-registration model: the granted site and the scoped mailbox answered
+>   200/202, the ungranted site and the admin's mailbox 403. Under Agent ID the
+>   app-only token was refused with 401. That is a functional test, not
+>   deployment evidence.
 
 > **Date:** 2026-06-10 · **Spec anchors:** FR-603, SC-014, US7 ·
 > **Gates:** Phase 5 Entra bridge (wave 4) — resource-scoping policies as the
@@ -128,7 +146,11 @@ illusory. Both directions must be proven.
 
 ## Outcome
 
-**`PENDING-LIVE-VERIFICATION`**
+**Not run against this design.** Live checks belong to the operator: the
+[Entra provisioning runbook](../runbooks/entra-fugue-agents-provisioning.md) and its
+[evidence template](../runbooks/identity-live-verification-evidence.md).
+
+The 2026-06-10 note that follows is kept as history.
 
 Not observed. This environment has **no Entra tenant admin access**, **no
 Exchange Online PowerShell connection**, and **no `fugue-agents` app or

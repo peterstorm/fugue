@@ -1,7 +1,7 @@
 # ADR-0095: Delegated authority is established eagerly at admission and continued through write-once, Redis-held custody
 
 ## Status
-Accepted (2026-12-02)
+Accepted (2026-12-02). Amended by [ADR-0106](0106-a-delegated-capability-requests-exactly-the-permissions-its-catalog-entry-names.md): on-behalf-of and refresh request the capability's permissions, never `<resource>/.default`.
 
 ## Context
 

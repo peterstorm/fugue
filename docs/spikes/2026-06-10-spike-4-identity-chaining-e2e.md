@@ -4,7 +4,9 @@
 >
 > The chain this spike set out to verify ran a user's realm token through a
 > realm-side token exchange and on to Entra. The agent identity redesign
-> ([peterstorm/fugue#42](https://github.com/peterstorm/fugue/issues/42); spec
+> (issue [#71](https://github.com/peterstorm/fugue/issues/71), PR
+> [#72](https://github.com/peterstorm/fugue/pull/72); raised by
+> [#42](https://github.com/peterstorm/fugue/issues/42); spec
 > `.claude/specs/2026-11-24-agent-identity-redesign/spec.md`) removed that
 > chain. These replace it:
 >

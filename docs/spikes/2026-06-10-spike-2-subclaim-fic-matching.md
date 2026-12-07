@@ -1,4 +1,24 @@
-# Spike 2 — sub-claim mapper × FIC matching
+# Spike 2 — sub-claim mapper × FIC matching — SUPERSEDED
+
+> **Status: SUPERSEDED (2026-12-02).**
+>
+> Written against the single `fugue-agents` app
+> ([ADR 0055](../adr/0055-one-entra-app-per-trust-boundary.md), superseded by
+> [ADR 0093](../adr/0093-per-agent-entra-identity.md)). The agent identity
+> redesign (issue #71, PR #72; raised by #42) gives every agent its own Entra
+> identity. The question this spike asked now lives in the runbook:
+>
+> - The predictable service-account subject is an opt-in realm feature (R6,
+>   `predictableServiceAccountSubject`), turned on only after the realm repo's
+>   external integration test shows Keycloak emits it, and then checked by
+>   realm check R-5 ([runbook §6.3](../runbooks/entra-fugue-agents-provisioning.md#63-operator-checks)).
+>   With it off, each federated credential pins the subject read from a real
+>   mint (read-then-pin, [runbook §8.3](../runbooks/entra-fugue-agents-provisioning.md#83-federated-credentials-on-the-blueprint)).
+> - The kit's functional run on a test tenant (row S3 of the
+>   [live-e2e README](../../examples/live-e2e/README.md)) recorded that a subject differing by one hex
+>   digit is refused (`AADSTS700213`) and accepted again once reverted: exact
+>   matching. Case sensitivity was not exercised, since the subject is a
+>   lower-case GUID. That is a functional test, not deployment evidence.
 
 > **Date:** 2026-06-10 · **Spec anchors:** FR-602, SC-014, US7 ·
 > **Gates:** Phase 5 Entra bridge (wave 4) — FIC subject wiring mechanism.
@@ -118,7 +138,11 @@ into the FIC.
 
 ## Outcome
 
-**`PENDING-LIVE-VERIFICATION`**
+**Not run against this design.** Live checks belong to the operator: the
+[Entra provisioning runbook](../runbooks/entra-fugue-agents-provisioning.md) and its
+[evidence template](../runbooks/identity-live-verification-evidence.md).
+
+The 2026-06-10 note that follows is kept as history.
 
 Not observed. No `fugue-platform` Keycloak realm exists in this environment
 (no `kcadm.sh`, no `keycloakConfigAsCode` directory, no realm export in-repo)

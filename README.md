@@ -86,8 +86,8 @@ A production container image is at [`packages/host/Dockerfile`](packages/host/Do
 - **[Human-in-the-Loop in Teams](packages/host/docs/hitl-teams.md)** — approval transports (webhook + Bot Framework)
 
 **Reference**
-- **[Team Security & Capabilities](docs/team-security-and-capabilities.md)** — single source of truth for team/tenant isolation, inbound host/DAG auth, and Keycloak/Entra capability minting (today's live state + the target model + the wiring plan)
-- **[ADR Index](docs/adr/README.md)** — 60 Architecture Decision Records
+- **[Team Security & Capabilities](docs/team-security-and-capabilities.md)** — single source of truth for team/tenant isolation, inbound host/DAG auth, and per-agent Entra capability minting (the system as implemented, its four-axis status matrix, and the replaced 2026-06 design as history)
+- **[ADR Index](docs/adr/README.md)** — the numbered Architecture Decision Records
 - **[Features](docs/features.md)** — the feature surface, end to end
 - **[Observability Backends](docs/observability-backends.md)** / **[Tracing Pipeline](docs/tracing-pipeline.md)** — MLflow + Azure AI Foundry
 - **[Eval Pipeline](docs/eval-pipeline.md)** — the customer-summary evaluation harness
@@ -119,7 +119,7 @@ A production container image is at [`packages/host/Dockerfile`](packages/host/Do
                           └─────────────────┘
 ```
 
-A DAG can suspend at a **human-review gate**, persist its state to Redis, and resume when an approver responds over HTTP or in Microsoft Teams. Nodes reach the outside world only through **capabilities** (LLM, cache, prompts, HTTP, clock, documents, …); under identity-scoped operation the host mints a per-identity, downscoped token (Keycloak token exchange) before handing a capability to a node.
+A DAG can suspend at a **human-review gate**, persist its state to Redis, and resume when an approver responds over HTTP or in Microsoft Teams. Nodes reach the outside world only through **capabilities** (LLM, cache, prompts, HTTP, clock, documents, …); on a brokered host (`REALM_JWT_ISSUER` set) the host acquires each Microsoft 365 capability (Graph, Dataverse) per node under the agent's own Entra identity, federated from the agent's realm `client_credentials` assertion, and, for a `delegated` capability, on behalf of the run's initiator. The node receives an operation-narrowed handle, never the token. The realm never exchanges a user token (ADR 0094, ADR 0097).
 
 ## Key Design Principles
 
