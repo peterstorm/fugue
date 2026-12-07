@@ -409,8 +409,8 @@ team must not share a kernel/pod with any other.
 | Symptom | Likely cause |
 |---------|--------------|
 | Registration reports `dagsRoot must be '/dags/<tenant>'…` or `fsRoot must be '/srv/<tenant>'…` | The path was non-canonical, outside the tenant-id subtree, or belonged to another tenant. |
-| Worker boots but `dagCount: 0` at `/readiness` | The team's initContainer staged into a different subdir than the registered `dagsRoot`. |
+| Worker boots but `GET /dags` with the team's token lists no DAGs | The team's initContainer staged into a different subdir than the registered `dagsRoot`. (The supervisor's own `/readiness` answers `{ready, phase}` only, with no DAG count.) |
 | Worker exits 1 with `FUGUE_SECRETS_REF is required` / `env-file secrets source '…': …` | The tenant's secret isn't mounted at its `secretsRef` path, or the env-file is malformed. |
-| `503 worker-unavailable` on first request | Spawn failed (OOM / heap cap too low / ACL provisioning error). Check `oc logs` for the underlying cause. |
+| `503` with `{"error":"An unexpected error occurred"}` on first request | Usually `worker-unavailable`: the spawn failed (OOM / heap cap too low / ACL provisioning error). The supervisor answers every 500 or 503 of its own with this generic body and logs the kind and detail as `[supervisor] request refused with a server fault`; find that line in `oc logs`. |
 | Probe 401/404 | Probes must hit `/health` + `/readiness` on the supervisor's TCP port — not a worker socket. |
 | Supervisor exits 1 with `declarative bootstrap failed` | A bootstrap file is malformed or inconsistent — read the message: bad JSON, duplicate id/team, a non-`fug_` token, or a token whose team no tenant owns. Fail-closed by design (fix the ConfigMap/Secret and re-sync). |

@@ -4,8 +4,8 @@
 
 import { describe, it, expect, mock } from "bun:test";
 import type { Hono } from "hono";
-import { dagId, err, gitSha, nonEmptyString, ok, runId as mkRunId } from "@fuguejs/framework";
-import type { NodeId, NodeContext, RunId } from "@fuguejs/framework";
+import { dagId, err, frameworkError, gitSha, nonEmptyString, ok, runId as mkRunId } from "@fuguejs/framework";
+import type { FrameworkError, NodeId, NodeContext, RunId } from "@fuguejs/framework";
 import { z } from "zod";
 import type { HostEnv } from "../../http/env.js";
 import type { RunDagDeps } from "../../http/handlers/run-dag.js";
@@ -378,6 +378,34 @@ describe("GET /runs/:runId", () => {
       status: "reauthorized",
       reauthorization: { nodeId: "read-sites" },
     });
+  });
+
+  // A failed run's error block says what the sync run response would (#59):
+  // a server fault polls the generic message under its kind, a settled answer
+  // its caller-facing line and details.
+
+  /** GET /runs/run-1 of a run settled failed with `error`: the status, the body text and the parsed view. */
+  const pollFailed = async (error: FrameworkError) => {
+    const res = await app(baseRunDagDeps({ hitl: fakeHitl(record({ status: { kind: "failed", error } })) }), state).request("/runs/run-1");
+    const text = await res.text();
+    return { status: res.status, text, data: JSON.parse(text).data };
+  };
+
+  it("#59: a run failed with a node-crash polls the generic message under its kind, its node and internal text never disclosed", async () => {
+    const polled = await pollFailed(frameworkError.nodeCrash("internal-step", "upstream answered SECRET-CANARY-7f3a", { retriability: "non-retriable" }));
+
+    expect(polled.status).toBe(200);
+    expect(polled.data).toEqual({ runId: "run-1", dagId: "hitl-dag", status: "failed", error: { kind: "node-crash", message: GENERIC_SERVER_FAULT_MESSAGE } });
+    expect(polled.text).not.toContain("SECRET-CANARY");
+    expect(polled.text).not.toContain("internal-step");
+  });
+
+  it("#59: a run failed with a request-rejected polls the DAG's message and the field at fault", async () => {
+    const polled = await pollFailed(frameworkError.requestRejected("lookup-company", "cvr", "CVR 12345678 was not found"));
+
+    expect(polled.status).toBe(200);
+    expect(polled.data.error).toMatchObject({ kind: "request-rejected", details: { field: "cvr" } });
+    expect(polled.data.error.message).toBe("CVR 12345678 was not found");
   });
 
   it("404 for an unknown run", async () => {

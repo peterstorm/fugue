@@ -27,7 +27,6 @@
 
 import type { Context } from "hono";
 import type {
-  AuthorityUnavailableError,
   Result,
   NodeContext,
   FrameworkError,
@@ -78,7 +77,7 @@ import type {
 } from "../../domain/run-authority-contract.js";
 import type { HitlRunService } from "../../hitl/service.js";
 import { settleBeforeDeadline, type DeadlineDiagnostics } from "../../domain/settle-before-deadline.js";
-import { logWithoutThrowing } from "../../hitl/diagnostic-logging.js";
+import { discloseAndLogFrameworkError, logWithoutThrowing } from "../../hitl/diagnostic-logging.js";
 import type { LogPort } from "../../ports.js";
 import { DELEGATED_AUTHORIZATION_HEADER, parseDelegatedTokenHeader } from "../delegated-token-header.js";
 
@@ -519,43 +518,34 @@ const lateSettlementDiagnostics = (run: SyncRun): DeadlineDiagnostics<PipelineSe
 };
 
 /**
- * An authority-unavailable failure's structured answer (FR-017, AS-034): the
- * scope, the agent client and the typed cause, so a caller reads
- * `reauthorization-required{reason}` without parsing the message. The cause
- * names only grants, keys, capabilities and closed reasons (INV-3), so no
- * credential material rides along; a refused delegated grant's cause also
- * carries Entra's claims challenge, parsed and bounded (ADR-0111), so a
- * client reads it as `details.cause.claims`. A `fan-child-failed` answers its primary
- * child's details, recursively through nested fans, exactly as
- * `classifyFrameworkError` takes its status from that primary, so a 401 always
- * carries the cause that decided it. Every other framework error has none.
- */
-const failureDetailsOf = (error: FrameworkError): Pick<AuthorityUnavailableError, "scope" | "agentClientId" | "cause"> | undefined => {
-  if (error.kind === "fan-child-failed") return failureDetailsOf(error.primary.error);
-  return error.kind === "authority-unavailable" ? { scope: error.scope, agentClientId: error.agentClientId, cause: error.cause } : undefined;
-};
-
-/**
  * Map the DAG's Result to the HTTP answer (review I4). A settled authorization
- * "no" (policy-refusal / downstream-denied → 403) and a per-run usage limit
- * (llm-budget-exceeded → 429) are NOT host malfunctions: they map to
- * client-facing statuses and are a circuit `success`. Genuine execution
- * failures (500) and transient infra-unreachable (503) are a `failure`.
+ * "no" (policy-refusal / downstream-denied → 403), a rejected request (422) and
+ * a per-run usage limit (llm-budget-exceeded → 429) are NOT host malfunctions:
+ * they map to client-facing statuses and are a circuit `success`. Genuine
+ * execution failures (500) and transient infra-unreachable (503) are a
+ * `failure`.
+ *
+ * What the body says is `discloseFrameworkError`'s (#59): a server fault
+ * answers the generic message with no details, its formatted line logged here
+ * with the run id the body carries, so an operator finds it from a caller's
+ * report; a settled answer keeps its caller-facing line and details.
  */
 const resultAnswer = (run: SyncRun, { built, result }: PipelineSettlement, durationMs: number): BodyAnswer => {
-  const { c, admitted } = run;
+  const { c, deps, admitted: { dagId } } = run;
   const runId = built.ctx.runId;
   const ending = endingOf(result);
   if (result.ok) {
     return { ending, value: { response: successResponse(c, result.value, { runId, durationMs }), verdict: "success" } };
   }
+  const { kind } = result.error;
   const cls = classifyFrameworkError(result.error);
+  const disclosure = discloseAndLogFrameworkError(deps.logger, "host: DAG run failed", { dagId, runId }, result.error);
   return {
     ending,
     value: {
-      response: errorResponse(c, cls.status, result.error.kind, formatFrameworkError(result.error), {
-        details: failureDetailsOf(result.error),
-        dagId: admitted.dagId,
+      response: errorResponse(c, disclosure.status, kind, disclosure.message, {
+        details: disclosure.details,
+        dagId,
         runId,
         ...(cls.retryAfterSeconds !== undefined ? { headers: { "Retry-After": String(cls.retryAfterSeconds) } } : {}),
       }),

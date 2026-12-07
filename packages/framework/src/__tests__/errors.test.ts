@@ -562,6 +562,8 @@ describe("retriabilityOf — single source of truth for the retry fast-fail fork
     // Deterministic failures — fast-fail, preserve the retry budget.
     [{ kind: "predicate-malformed", nodeId: nid, message: "bad predicate" }, "non-retriable"],
     [{ kind: "validation", nodeId: nid, message: "schema mismatch" }, "non-retriable"],
+    // The same request gets the same answer.
+    [frameworkError.requestRejected(nid, "cvr", "CVR 123 not found"), "non-retriable"],
     [{ kind: "checkpoint-write-failed", runId: rid2, nodeId: nid, message: "disk full" }, "non-retriable"],
     [{ kind: "aborted", reason: "caller cancelled" }, "non-retriable"],
     [{ kind: "policy-refusal", scope: "msgraph:mail.send" }, "non-retriable"],
@@ -685,6 +687,7 @@ describe("usageOfError — FR-001 token-attribution contract", () => {
     [{ kind: "aborted", reason: "caller cancelled" }, undefined],
     // Every other kind reads undefined — one row per kind.
     [{ kind: "validation", nodeId: nid, message: "schema mismatch" }, undefined],
+    [frameworkError.requestRejected(nid, "cvr", "CVR 123 not found"), undefined],
     [{ kind: "checkpoint-write-failed", runId: rid2, nodeId: nid, message: "disk full" }, undefined],
     [{ kind: "policy-refusal", scope: "msgraph:mail.send" }, undefined],
     [{ kind: "downstream-denied", resource: "https://graph", reason: "FIC mismatch" }, undefined],

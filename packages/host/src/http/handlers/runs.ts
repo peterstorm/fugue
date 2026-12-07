@@ -35,14 +35,16 @@
 import { requireAuthIdentity, callerTeamLabel } from "./dag-access.js";
 import { match, P } from "ts-pattern";
 import type { Context } from "hono";
-import type { ClaimsChallenge, HumanAction, Result, RunId } from "@fuguejs/framework";
-import { claimsField, err, formatFrameworkError, ok, tryRunId, tryNodeId } from "@fuguejs/framework";
+import type { ClaimsChallenge, FrameworkError, HumanAction, Result, RunId } from "@fuguejs/framework";
+import { claimsField, err, ok, tryRunId, tryNodeId } from "@fuguejs/framework";
 import type { HostEnv } from "../env.js";
 import { canAccessDag } from "../../domain/auth.js";
 import type { AuthIdentity } from "../../domain/auth.js";
 import { errorResponse, successResponse } from "../response.js";
 import type { HostError } from "../../domain/host-error.js";
 import { discloseHostError } from "../../domain/host-error.js";
+import { discloseFrameworkError } from "../../domain/framework-error-http.js";
+import type { FrameworkErrorDetails } from "../../domain/framework-error-http.js";
 import type {
   AwaitingReauthorizationStatus,
   DelegatedAudienceAnswer,
@@ -127,11 +129,26 @@ const unparkedStatusView = ({ record, executesAs }: UnparkedRunView): Readonly<R
       reauthorization: { nodeId: s.nodeId },
     }))
     .with({ kind: "completed" }, (s) => ({ status: "completed", output: s.output }))
-    .with({ kind: "failed" }, (s) => ({
-      status: "failed",
-      error: { kind: s.error.kind, message: formatFrameworkError(s.error) },
-    }))
+    .with({ kind: "failed" }, (s) => ({ status: "failed", error: failedRunError(s.error) }))
     .exhaustive();
+
+/**
+ * A failed run's `error` block, as the sync run response would say it (#59):
+ * `discloseFrameworkError` decides, so a server fault reads the generic
+ * message with no details (its detail was logged once, when the run settled
+ * failed), and a settled answer keeps its caller-facing line and details.
+ */
+const failedRunError = (error: FrameworkError): FailedRunError => {
+  const { message, details } = discloseFrameworkError(error);
+  return { kind: error.kind, message, ...(details !== undefined ? { details } : {}) };
+};
+
+/** A failed run's `error` block: its kind and what the disclosure lets the caller read. */
+type FailedRunError = {
+  readonly kind: FrameworkError["kind"];
+  readonly message: string;
+  readonly details?: FrameworkErrorDetails;
+};
 
 /**
  * A run's status block, chosen by the view's discriminant (`record.status.kind`):

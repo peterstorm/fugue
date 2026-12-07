@@ -127,7 +127,7 @@ import {
 } from "./decision.js";
 import { approverDisplayOf } from "./approval-display.js";
 import type { AttemptResolution } from "./decision.js";
-import { logWithoutThrowing } from "./diagnostic-logging.js";
+import { discloseAndLogFrameworkError, logWithoutThrowing } from "./diagnostic-logging.js";
 
 /**
  * What the service needs of the run-authority owner (AD-13, INV-4 sibling),
@@ -784,6 +784,10 @@ const settleSlice = async (
   }
   const settled = await settleRunOutcome(ctx.runStore, lease, outcome);
   if (!settled.ok) return settled;
+  // A failed run's status poll answers what `discloseFrameworkError` allows
+  // (#59): a server fault's detail is logged here, once, under the run id the
+  // poll names.
+  if (outcome.kind === "failed") discloseAndLogFrameworkError(ctx.logger, "hitl: run failed", record, outcome.error);
   if (rejectedAt !== undefined) await clearRejectedDecision(ctx, lease.runId, rejectedAt);
   return ok(processOutcomeOf(outcome));
 };

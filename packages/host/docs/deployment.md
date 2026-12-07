@@ -28,6 +28,8 @@ Deploy a Fugue Host instance for a team on OpenShift with their own LLM credenti
 14. [Map Fan Concurrency](#map-fan-concurrency)
 15. [Scaling](#scaling)
 16. [Upgrading](#upgrading)
+17. [HTTP Response Hardening](#http-response-hardening)
+18. [Security Checklist](#security-checklist)
 
 ---
 
@@ -594,6 +596,12 @@ Deploy one host instance per team. They share nothing except the container image
 | `warn` | `Redis liveness probe failed` | Redis lost; host degrades |
 | `info` | `Redis recovered` | Redis back; host auto-recovers |
 | `error` | `Redis is unreachable — host cannot start` | Fatal at boot |
+| `warn` | `Downstream answered with an error status; …` | Graph or Dataverse refused or failed a capability call; the line holds the upstream code and message the caller does not see ([details](#http-response-hardening)) |
+| `error` | `host: DAG run failed` | A sync run failed at 500 or 503; the caller got the generic message. Holds `dagId`, `runId`, `kind` and `detail` ([details](#http-response-hardening)) |
+| `error` | `hitl: run failed` | An execution slice settled a durable run failed at 500 or 503; logged once. Holds `runId`, `dagId`, `kind` and `detail` |
+| `error` | `Host error in run-dag handler` | A host refusal at 500 or 503 before or around a run (`circuit-open`, `dag-disabled`, a HITL enqueue failure); holds `kind`, `detail` and `dagId` |
+| `error` | `[supervisor] request refused with a server fault` | Multi-tenant: the supervisor refused at 500 or 503 (a worker it could not reach, the token store down); holds `kind` and `detail` |
+| `error` | `[auth-middleware] Token store unavailable` | Redis could not resolve a bearer; the caller got 503 `auth-service-unavailable` |
 
 ### Common issues
 
@@ -605,7 +613,10 @@ Deploy one host instance per team. They share nothing except the container image
 | 401 on DAG calls | Token invalid or revoked | Re-provision team |
 | 429 | Concurrency limit hit | Increase `maxConcurrent` in fugue.yaml |
 | 429 `fan-budget-refused` | A map fan's whole-fan projection says its remaining children cannot fit the DAG's `llmBudget` | Push the DAG with a larger `llmBudget`, or lower the fan's width. A resumed run of the same fan stays refused until a ceiling is raised ([details](#resume-after-a-refusal)) |
-| 503 `dag-disabled` | Circuit breaker open | Wait 30s or push fix |
+| 422 `request-rejected` | The DAG refused the caller's request on purpose; `details.field` names the field | Fix the request. Not a host fault: it never trips the breaker |
+| 500 or 503 `An unexpected error occurred` | A run failed (a node crashed, a provider was unreachable) | Find the body's `runId` in the `host: DAG run failed` or `hitl: run failed` log line ([details](#http-response-hardening)) |
+| 503 `circuit-open` | Circuit breaker open after repeated run failures | Wait for `Retry-After` (30s by default) or push a fix |
+| 503 `dag-disabled` | The DAG is registered but disabled | Read the reason in the `Host error in run-dag handler` log line |
 
 ---
 
@@ -779,12 +790,124 @@ Push to the DAG repo. Host auto-syncs within `DAGS_POLL_INTERVAL_MS`. No restart
 
 ---
 
+## HTTP Response Hardening
+
+**No response is cacheable.** Every response carries `Cache-Control: no-store`:
+data, errors and 404s, on the host and on the multi-tenant supervisor, whose
+proxied worker responses are marked too. Run results, `GET /runs/:runId` polls,
+manifests, `/dags` listings and error bodies can carry user data or DAG output,
+so a shared cache, a proxy or a browser's history must never keep them. Do not
+let an edge route or proxy override the header.
+
+**Downstream refusals name a status and a code, never the upstream's words.**
+When Microsoft Graph or Dataverse refuses a capability call, the caller's 403
+`downstream-denied` reason is `Graph denied (HTTP <status>, <code>)`. The code
+is the upstream's error code only when it is a short token
+(`[A-Za-z0-9_.-]`, 1 to 64 characters), else just `Graph denied (HTTP <status>)`.
+The upstream's message can name a tenant, a mailbox, a resource or a policy, so
+it goes only to the operator log: a `warn` line
+`Downstream answered with an error status; …` carrying the method, the URL path
+(no query string), the status, and the upstream code and message, each cut to
+500 characters. The bearer, the request body and the rest of the response body
+are never logged.
+
+**A run's failure tells the caller only what its class allows.** A run that
+fails at 500 (a crashed node, a `validation` fault in the DAG's data flow, any
+other execution failure) or at 503 (`infra-unreachable`: a provider could not
+be reached) answers the generic message `An unexpected error occurred`, with
+the error kind, `dagId` and `runId` and no `details`:
+
+```json
+{ "ok": false, "error": "node-crash", "message": "An unexpected error occurred",
+  "dagId": "customer-summary", "runId": "f644de42-2085-44cf-880d-e9efd659c590" }
+```
+
+The detail (the failing node, the crash message, a retry's last error) goes to
+the operator log at `error`, keyed by the same run id: `host: DAG run failed`
+for a sync run, with `dagId`, `runId`, `kind` and `detail`; `hitl: run failed`
+for a durable (HITL) run, logged once when an execution slice settles the run
+failed, with the same fields. A durable run settled failed outside a slice has
+its own line: `hitl: corrupt checkpoint — settling run failed`, or
+`hitl: run processing threw — abandoning the run`. Ask a caller for the `runId` and search the log for it. An answer
+the caller can act on keeps its own line: a 403 refusal, a 401, 409, 502 or 503
+identity cause, a 429 budget limit (which names the node, so the caller knows
+whose budget to raise), and a 422 `request-rejected`, whose message is the DAG
+author's own, with the field at fault in `details.field`. A failed run polled
+at `GET /runs/:runId` answers the same way. The full table is in ADR 0112
+(`docs/adr/` in the monorepo).
+
+**A sync run's id is a correlation id, not a handle.** The `runId` in a
+synchronous answer (200, 408, and every run-failure body) names the run in the
+operator log. The host does not store a sync run, so `GET /runs/:runId` cannot
+find it. Only a durable run's id, from its `202`, can be polled.
+
+**An open circuit refuses before anything runs.** When a DAG's breaker is open,
+`POST /dags/:id/run` answers 503 `circuit-open` with the generic message and a
+`Retry-After` equal to the breaker's cooldown, rounded up to whole seconds: the
+DAG's `circuitBreaker.resetTimeoutMs` when it sets one, else
+`CIRCUIT_BREAKER_COOLDOWN_MS` (30 seconds by default). The refusal comes after
+admission and the concurrency check and before the run starts: the concurrency
+slot is given back, no delegated authority is established, no node runs and no
+run is stored, so the body carries no `runId`. The refusal is logged as
+`Host error in run-dag handler` with `kind: "circuit-open"` and the DAG id. The
+breaker guards synchronous runs only; a HITL DAG's run is queued before it.
+
+**The supervisor answers the same way.** In the multi-tenant topology, the
+supervisor's own refusals carry a generic message at 500 or 503 too (a worker
+that cannot be spawned, the token store unreachable) and log the detail as
+`[supervisor] request refused with a server fault`, with `kind` and `detail`.
+Its 4xx refusals keep their messages.
+
+**`/readiness` tells an unauthenticated caller how many DAGs are loaded.** The
+probe is unauthenticated by design, for the kubelet. On a serving host it
+answers `{"ready":true,"dagCount":<n>,"phase":"ready"}`; while booting or
+draining, 503 with `dagCount: 0` (the supervisor's own `/readiness` answers
+`{ready, phase}` only). Anyone who can reach the path learns the size of the
+deployed inventory, and, with a public DAG repository, which workload this is.
+The kubelet calls the probe on the pod's IP, not through the Route, so an
+operator who wants to hide the count can refuse `/readiness` and `/health` at
+the edge (a gateway path rule, or a dedicated Route for those paths restricted
+to internal sources) without breaking the probes.
+
+**A wrong bearer costs a token-store lookup, and a Redis outage answers 503.**
+Every bearer that is not the admin token, and is not a JWT taken by the realm
+JWT path, is hashed and looked up in the Redis token store before it is
+refused. So:
+
+- an unknown token's 401 (`Invalid bearer token`) takes measurably longer than
+  the 401 for a missing header, which needs no lookup;
+- when Redis cannot answer, the lookup fails closed: 503
+  `auth-service-unavailable` (`Authentication service temporarily unavailable`)
+  instead of 401, logged as `[auth-middleware] Token store unavailable`. The
+  supervisor answers 503 with the generic message and logs
+  `[supervisor] Token store unavailable`.
+
+The 503-versus-401 split is correct: a host that cannot check a token must not
+call it invalid. Its side effect is that an unauthenticated peer can tell when
+the token store is down. The timing difference is the only other signal; the
+answer bodies name nothing about Redis. If that matters for a deployment, keep
+the host off networks it does not serve (NetworkPolicy, no public Route for
+internal-only hosts) and rate-limit unauthenticated and failed requests at the
+edge, which bounds how often a peer can sample either signal.
+
+---
+
 ## Security Checklist
 
 - [ ] `ADMIN_TOKEN` is 32+ chars of random data, stored in OpenShift secret
 - [ ] Team token distributed via secure channel (Vault, 1Password, K8s secrets)
-- [ ] Redis has a password and is not exposed outside the cluster
-- [ ] Route uses TLS (edge termination)
+- [ ] Redis has a password and is not exposed outside the cluster. Anyone who
+      can read it reads the token store: each team token's SHA-256 hash and its
+      grant (team, label, creation time). The hashes cannot be reversed (256-bit
+      tokens), but they are not keyed by any host secret (ADR 0112)
+- [ ] Route uses TLS (edge termination). Every caller sends a bearer token, so
+      no path reaches the host over plain HTTP from outside the pod network: no
+      NodePort or open port-forward, and a dev listener stays on a lab segment.
+      `--insecure-policy=Redirect` still lets a misconfigured client send one
+      cleartext request; the insecure policy None refuses it
+- [ ] `/readiness` and `/health` refused at the edge if the deployed DAG count
+      must not be public ([details](#http-response-hardening))
+- [ ] Unauthenticated and failed requests rate-limited at the edge
 - [ ] DAGs repo has branch protection (no force-push to main)
 - [ ] Container runs as non-root (built into Dockerfile)
 - [ ] Resource limits set

@@ -9,9 +9,10 @@ import {
   defineDagFromArray,
   createFetchNode,
   makeNodeContext,
+  mapIndex,
   DAG_INPUT,
 } from "@fuguejs/framework";
-import type { NodeContext, FrameworkError, DagId, Capability, CapabilityBroker } from "@fuguejs/framework";
+import type { AuthorityUnavailableCause, NodeContext, FrameworkError, DagId, Capability, CapabilityBroker } from "@fuguejs/framework";
 import { z } from "zod";
 import { settleBeforeDeadline } from "../../domain/settle-before-deadline.js";
 import type { RunDagDeps } from "../../http/handlers/run-dag.js";
@@ -35,6 +36,7 @@ import { unbrokeredAccessOf } from "../../domain/run-authority.js";
 import { epochMsOf } from "../../domain/duration.js";
 import type { HitlRunService } from "../../hitl/service.js";
 import type { HostError } from "../../domain/host-error.js";
+import { GENERIC_SERVER_FAULT_MESSAGE } from "../../domain/host-error.js";
 import {
   agentOf,
   DARK_ENTRA_LEG,
@@ -873,6 +875,112 @@ describe("run-dag handler", () => {
     const res = await post(runRouteApp(deps, readyState), "test-dag", { query: "hi" });
     expect(res.status).toBe(503);
   });
+
+  // ── Run-failure disclosure (#59) ───────────────────────────────────────────
+  // A failed sync run's body says what `discloseFrameworkError` allows. A
+  // server fault (500, 503) answers the generic message with no details: its
+  // formatted line names internal nodes and splices internal and downstream
+  // state, so it goes to the operator log with the run id the body carries. A
+  // settled answer (a refusal, a rejected request, an identity cause) keeps its
+  // caller-facing line and details.
+
+  /** Internal state a server fault's formatted line carries, and the node it names: neither may reach the caller. */
+  const CANARY = "SECRET-CANARY-7f3a";
+  const INTERNAL_NODE = "internal-step";
+  const RUN_FAILED = "host: DAG run failed";
+  const CRASHED = frameworkError.nodeCrash(INTERNAL_NODE, `upstream answered ${CANARY}`, { retriability: "non-retriable" });
+
+  /**
+   * One sync run of test-dag ending in `error`, its circuit seeded closed at two
+   * failures so a failure (3) and a success (0) read apart: the response, its
+   * body text and JSON, the RUN_FAILED lines logged and the circuit after.
+   */
+  const failedRun = async (error: FrameworkError) => {
+    const { deps, circuits } = observedDeps({ state: "closed", failureCount: 2, windowStart: Date.now() }, initConcurrency(50, 10));
+    const { logs, logger } = capturingLogger();
+    const res = await post(runRouteApp({ ...deps, logger, executeDag: failWith(error) }, readyState), "test-dag", { query: "hi" });
+    const text = await res.text();
+    return {
+      res,
+      text,
+      body: JSON.parse(text),
+      runFailedLogs: logs.filter((entry) => entry.message === RUN_FAILED),
+      circuit: circuits.get(dagId("test-dag")),
+    };
+  };
+
+  const SERVER_FAULTS: readonly (readonly [FrameworkError["kind"], FrameworkError, number, string | null])[] = [
+    ["node-crash", CRASHED, 500, null],
+    ["infra-unreachable", { kind: "infra-unreachable", operation: "downstream", hop: `graph-${CANARY}`, message: `connect refused: ${CANARY}` }, 503, "5"],
+  ];
+
+  it.each(SERVER_FAULTS)(
+    "#59: a %s answers the generic message with no details, its detail logged with the run id, a circuit failure",
+    async (kind, error, status, retryAfter) => {
+      const run = await failedRun(error);
+
+      expect(run.res.status).toBe(status);
+      expect(run.res.headers.get("Retry-After")).toBe(retryAfter);
+      // Exactly these fields: no `details`, the kind kept as the caller's handle, the run id to report.
+      expect(run.body).toEqual({ ok: false, error: kind, message: GENERIC_SERVER_FAULT_MESSAGE, dagId: "test-dag", runId: "test-run-id" });
+      expect(run.text).not.toContain(CANARY);
+      expect(run.text).not.toContain(INTERNAL_NODE);
+      // Withheld from the caller, not lost: the operator finds it by the run id the body carries.
+      expect(run.runFailedLogs).toEqual([
+        { message: RUN_FAILED, data: { dagId: "test-dag", runId: "test-run-id", kind, detail: expect.stringContaining(CANARY) } },
+      ]);
+      expect(run.circuit).toMatchObject({ state: "closed", failureCount: 3 });
+    },
+  );
+
+  it("#59: a request-rejected answers 422 with the DAG's message and the field at fault: a circuit success, no Retry-After, not logged as a run failure", async () => {
+    const run = await failedRun(frameworkError.requestRejected("lookup-company", "cvr", "CVR 12345678 was not found"));
+
+    expect(run.res.status).toBe(422);
+    expect(run.res.headers.get("Retry-After")).toBeNull();
+    expect(run.body).toMatchObject({ ok: false, error: "request-rejected", dagId: "test-dag", runId: "test-run-id" });
+    // The author's caller-facing message alone: the DAG's internal node is never named.
+    expect(run.body.message).toBe("CVR 12345678 was not found");
+    expect(run.text).not.toContain("lookup-company");
+    expect(run.body.details).toEqual({ field: "cvr" });
+    expect(run.runFailedLogs).toEqual([]);
+    // The caller's fault: the host did its job, so the breaker counts a success.
+    expect(run.circuit).toMatchObject({ state: "closed", failureCount: 0 });
+  });
+
+  it("#59: a fan whose primary child was refused answers 403 through that primary: a crashed secondary's internal text never reaches the body", async () => {
+    const refusal: FrameworkError = { kind: "policy-refusal", scope: "msgraph:mail.send", agentClientId: "agent-x" };
+    const fan = frameworkError.fanChildFailed("fan", { index: mapIndex(0), error: refusal }, { kind: "secondaries", secondary: [{ index: mapIndex(1), error: CRASHED }] });
+
+    const run = await failedRun(fan);
+
+    expect(run.res.status).toBe(403);
+    expect(run.body.error).toBe("fan-child-failed");
+    // The fan says exactly what its primary alone would: its secondaries are operator context.
+    expect(run.body.message).toBe((await failedRun(refusal)).body.message);
+    expect(run.text).not.toContain(CANARY);
+    expect(run.text).not.toContain(INTERNAL_NODE);
+    expect(run.runFailedLogs).toEqual([]);
+    expect(run.circuit).toMatchObject({ state: "closed", failureCount: 0 });
+  });
+
+  const AUTHORITY_CAUSES: readonly (readonly [AuthorityUnavailableCause, number])[] = [
+    [{ kind: "reauthorization-required", reason: "custody-expired" }, 401],
+    // A 503 that is a settled identity answer, not a server fault: it keeps its line and details.
+    [{ kind: "authority-unconfigured", missing: ["ENTRA_AGENT_SECRET"] }, 503],
+  ];
+
+  it.each(AUTHORITY_CAUSES)(
+    "#59: an authority-unavailable %j keeps its caller-facing line and its scope, agent client and cause as details",
+    async (cause, status) => {
+      const run = await failedRun({ kind: "authority-unavailable", scope: "msgraph:sites.read", agentClientId: "agent-x", cause } as FrameworkError);
+
+      expect(run.res.status).toBe(status);
+      expect(run.body.details).toEqual({ scope: "msgraph:sites.read", agentClientId: "agent-x", cause });
+      expect(run.body.message).not.toBe(GENERIC_SERVER_FAULT_MESSAGE);
+      expect(run.runFailedLogs).toEqual([]);
+    },
+  );
 
   it("maps a broker refusal through the REAL runDag to 403 and never opens the circuit (I4 end-to-end)", async () => {
     // The handler-level I4 tests above inject bare error kinds via an executeDag

@@ -42,7 +42,7 @@ describe("retry-exhausted rooted in authority-unavailable", () => {
     it(`a wrapped ${cause.kind} answers ${status}, its unwrapped status, and does NOT trip the circuit`, () => {
       const wrapped = classifyFrameworkError(exhausted(failure(cause)));
       expect(wrapped).toEqual(classifyFrameworkError(failure(cause)));
-      expect(wrapped.status).toBe(status);
+      expect<number>(wrapped.status).toBe(status);
       expect(wrapped.countsAsCircuitFailure).toBe(false);
       expect(wrapped.retryAfterSeconds).toBeUndefined();
     });
@@ -56,6 +56,6 @@ describe("retry-exhausted rooted in authority-unavailable", () => {
     ["JSON null", "null"],
   ])("an unreadable lastError (%s) falls back to the settled 403, never 500", (_label, lastError) => {
     const c = classifyFrameworkError(exhausted(failure({ kind: "capability-not-admitted" }), lastError));
-    expect(c).toEqual({ status: 403, countsAsCircuitFailure: false });
+    expect(c).toEqual({ status: 403, countsAsCircuitFailure: false, disclosure: "curated" });
   });
 });

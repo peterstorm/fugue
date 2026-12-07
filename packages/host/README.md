@@ -575,7 +575,13 @@ A DAG that reaches a `humanReview` gate suspends and the run is durably parked. 
 | 429 | `global-concurrency-exceeded` | Global limit hit |
 | 429 | `llm-budget-exceeded` | The host per-call meter refused an LLM call against the DAG's `llmBudget` |
 | 429 | `fan-budget-refused` | A map fan's whole-fan projection refused: its remaining children cannot fit the `llmBudget`. Redeploy with a larger budget ([details](#whole-fan-budget-projection)) |
-| 503 | `dag-disabled` | Circuit breaker open |
+| 422 | `request-rejected` | A node refused the request on purpose (`frameworkError.requestRejected`); the message is the DAG author's, `details.field` names the field |
+| 500 | the failing kind (`node-crash`, `validation`, …) | The run failed; generic message, detail in the operator log |
+| 503 | `infra-unreachable` | A provider could not be reached; generic message, `Retry-After: 5` |
+| 503 | `circuit-open` | Circuit breaker open; nothing ran. `Retry-After` is the breaker's cooldown |
+| 503 | `dag-disabled` | The DAG is registered but disabled |
+
+A run that fails at 500 or 503 answers `"message": "An unexpected error occurred"` with the kind, `dagId` and `runId`, and no `details`. The detail is logged as `host: DAG run failed` (sync) or `hitl: run failed` (durable) under that `runId`. Settled answers (403, 401, 409, 422, 429) keep their own message. Every response carries `Cache-Control: no-store`. See ADR 0112 and the deployment guide's [HTTP Response Hardening](docs/deployment.md#http-response-hardening).
 
 ---
 

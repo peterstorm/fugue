@@ -18,7 +18,9 @@
  * `downstream-denied` (kept distinct from `infra-unreachable`); a transport
  * rejection, a throttle or an unexpected status is a reach failure →
  * `infra-unreachable`. The operation methods NEVER throw — they return on the
- * framework Result channel.
+ * framework Result channel. A denial's `reason`, which the host returns to the
+ * caller at 403, carries the status and a bounded upstream code only
+ * (`readGraphError`); the upstream message goes to the operator log.
  *
  * @satisfies US7 — the node calls Graph/Dynamics through a narrowly-scoped handle
  *   over the acquired token; no raw client/token is reachable.
@@ -30,6 +32,7 @@
  * @satisfies SC-007 — 0 raw-client and 0 token/key fields reachable from a handle.
  */
 
+import { z } from "zod";
 import type { Result, FrameworkError } from "@fuguejs/framework";
 import { ok, err } from "@fuguejs/framework";
 import type { CatalogScope } from "../domain/capability-catalog.js";
@@ -86,18 +89,69 @@ export interface GraphHttp {
 const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
 
 /**
- * Extract a human-readable reason from a Graph error body (`{ error: { code,
- * message } }`), falling back to the status. Pure.
+ * The Graph and Dataverse error envelope, `{ error: { code, message } }`. Each
+ * field is read only when it is a string; anything else in the body is ignored.
  */
-const graphErrorReason = (status: number, json: Record<string, unknown>): string => {
-  const error = json.error;
-  if (error !== null && typeof error === "object") {
-    const message = (error as Record<string, unknown>).message;
-    if (typeof message === "string") return message;
-    const code = (error as Record<string, unknown>).code;
-    if (typeof code === "string") return code;
-  }
-  return `Graph denied (HTTP ${status})`;
+const graphErrorBodySchema = z.object({
+  error: z.object({
+    code: z.string().optional().catch(undefined),
+    message: z.string().optional().catch(undefined),
+  }),
+});
+
+/**
+ * An upstream error code the caller may read: a bounded token such as Graph's
+ * Authorization_RequestDenied or Dataverse's 0x80040220. A code longer than
+ * 64 characters or outside this charset is dropped, so it cannot carry the free
+ * text the upstream message does.
+ */
+const graphErrorCodeSchema = z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/);
+
+/** How much of an upstream code or message the operator log keeps. */
+const OPERATOR_TEXT_LIMIT = 500;
+
+const boundedForOperator = (text: string): string =>
+  text.length > OPERATOR_TEXT_LIMIT ? `${text.slice(0, OPERATOR_TEXT_LIMIT)}…` : text;
+
+/**
+ * What the upstream said about a non-2xx answer: operator detail only. The
+ * message can name a tenant, a mailbox, a resource or a policy, so it never
+ * reaches the caller.
+ */
+export interface GraphUpstreamError {
+  readonly status: number;
+  readonly code?: string;
+  readonly message?: string;
+}
+
+/** A non-2xx Graph or Dataverse answer, read once: the caller's reason and the operator's record. */
+export interface GraphErrorReading {
+  /** `Graph denied (HTTP <status>, <code>)`, or `Graph denied (HTTP <status>)` with no bounded code. */
+  readonly reason: string;
+  readonly upstream: GraphUpstreamError;
+}
+
+/** A 2xx: the one answer `runGraph` returns as data and the transport does not log. */
+export const isGraphSuccess = (status: number): boolean => status >= 200 && status < 300;
+
+/**
+ * Read a non-2xx answer's body (#59). The caller-facing `reason` carries the
+ * status and a bounded upstream code, never the upstream message; `upstream`
+ * keeps the code and message, each cut to 500 characters, for the operator
+ * log. Pure and total over any body.
+ */
+export const readGraphError = (status: number, json: unknown): GraphErrorReading => {
+  const body = graphErrorBodySchema.safeParse(json);
+  const { code, message } = body.success ? body.data.error : {};
+  const callerCode = graphErrorCodeSchema.safeParse(code);
+  return {
+    reason: callerCode.success ? `Graph denied (HTTP ${status}, ${callerCode.data})` : `Graph denied (HTTP ${status})`,
+    upstream: {
+      status,
+      ...(code === undefined ? {} : { code: boundedForOperator(code) }),
+      ...(message === undefined ? {} : { message: boundedForOperator(message) }),
+    },
+  };
 };
 
 /**
@@ -115,7 +169,9 @@ const mapGraphError = (
   res: GraphResponse,
 ): FrameworkError => {
   if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404) {
-    return { kind: "downstream-denied", resource, reason: graphErrorReason(res.status, res.json) };
+    // The caller reads the status and a bounded code; the upstream message is
+    // operator detail, logged by the transport (fetch-graph-http.ts).
+    return { kind: "downstream-denied", resource, reason: readGraphError(res.status, res.json).reason };
   }
   // Throttling (429) / service-unavailable (503): a retriable reach failure named
   // so operators read the throttle, not a generic "unreachable". Retry unchanged.
@@ -144,6 +200,8 @@ const runGraph = async (
   try {
     res = await http.request(req);
   } catch (e) {
+    // The transport's own text is operator detail: `infra-unreachable` is a
+    // 503, whose message the host logs and does not return to the caller.
     return err({
       kind: "infra-unreachable",
       operation: "downstream",
@@ -151,7 +209,7 @@ const runGraph = async (
       message: `Graph transport failure: ${e instanceof Error ? e.message : String(e)}`,
     });
   }
-  if (res.status >= 200 && res.status < 300) return ok(res);
+  if (isGraphSuccess(res.status)) return ok(res);
   return err(mapGraphError(resource, res));
 };
 

@@ -356,13 +356,49 @@ All errors are structured JSON:
 | 408 | `timeout` | Execution exceeded timeout |
 | 429 | `dag-concurrency-exceeded` | Per-DAG concurrency limit hit |
 | 429 | `global-concurrency-exceeded` | Global concurrency limit hit |
-| 503 | `dag-disabled` | Circuit breaker is open |
+| 422 | `request-rejected` | A node refused the request with `frameworkError.requestRejected` (below) |
+| 500 | the failing kind (`node-crash`, `validation`, …) | The run failed. The message is the generic `An unexpected error occurred`; the detail is in the operator log under the body's `runId` |
+| 503 | `infra-unreachable` | A provider could not be reached; generic message |
+| 503 | `circuit-open` | Circuit breaker is open; nothing ran |
+| 503 | `dag-disabled` | The DAG is registered but disabled |
+
+### Rejecting the caller's request
+
+The `inputSchema` check covers the request's shape. When the request is well
+formed but your logic refuses it (a CVR that does not exist, a date range your
+data does not cover), return `request-rejected` from the node:
+
+```typescript
+import { err, frameworkError } from "@fuguejs/framework";
+
+// inside the node's run:
+return err(frameworkError.requestRejected("lookup-cvr", "cvr", "CVR 12345678 not found"));
+```
+
+The caller gets 422 with your message as written and the field at fault:
+
+```json
+{
+  "ok": false,
+  "error": "request-rejected",
+  "message": "CVR 12345678 not found",
+  "details": { "field": "cvr" },
+  "dagId": "customer-summary",
+  "runId": "f644de42-2085-44cf-880d-e9efd659c590"
+}
+```
+
+The message reaches the caller, so keep internal state out of it: no node
+names, upstream responses or internal ids. The rejection is never retried and
+never counts against the circuit breaker. Do not use `validation` for this:
+`validation` is a fault in the DAG's own data flow, answered 500 with a generic
+message (ADR 0112).
 
 ## Circuit Breaker
 
 Each DAG has an automatic circuit breaker:
 - **Closed** → normal operation
-- **Open** → after `CIRCUIT_BREAKER_THRESHOLD` failures within `CIRCUIT_BREAKER_WINDOW_MS`
+- **Open** → after `CIRCUIT_BREAKER_THRESHOLD` failures within `CIRCUIT_BREAKER_WINDOW_MS`. Only host and DAG faults count (a run that fails at 500, or at 503 `infra-unreachable`); refusals, identity causes, budget limits and `request-rejected` never do
 - **Half-open** → after 30s cooldown, allows one test request
 - **Force-reset** → when a new git commit is synced, all circuits reset
 

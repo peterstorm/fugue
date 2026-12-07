@@ -7,8 +7,8 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import { authorityChangedError, type AuthorityUnavailableCause, type FrameworkError } from "@fuguejs/framework";
-import { classifyFrameworkError } from "../../domain/framework-error-http.js";
+import { authorityChangedError, frameworkError, type AuthorityUnavailableCause, type FrameworkError } from "@fuguejs/framework";
+import { classifyFrameworkError, discloseFrameworkError } from "../../domain/framework-error-http.js";
 
 describe("classifyFrameworkError", () => {
   it("policy-refusal → 403, does NOT trip the circuit (settled authz no)", () => {
@@ -309,6 +309,18 @@ describe("classifyFrameworkError", () => {
       const c = classifyFrameworkError(wrapped("llm-budget-exceeded"));
       expect(c.status).toBe(429);
       expect(c.countsAsCircuitFailure).toBe(false);
+    });
+
+    it("rooted in request-rejected → 422 like the unwrapped rejection, does NOT trip the circuit, no Retry-After (#59)", () => {
+      const c = classifyFrameworkError(wrapped("request-rejected"));
+      expect(c).toEqual({ status: 422, countsAsCircuitFailure: false, disclosure: "curated" });
+      expect(c).toEqual(classifyFrameworkError(frameworkError.requestRejected("n", "cvr", "no such company")));
+      // Only the kind survives the wrapper: the caller reads the attempts and the root kind, never the node or lastError.
+      expect(discloseFrameworkError(wrapped("request-rejected"))).toEqual({
+        kind: "client-safe",
+        status: 422,
+        message: "the run gave up after 3 attempts (request-rejected)",
+      });
     });
 
     it("rooted in fan-budget-refused → 429, does NOT trip the circuit", () => {

@@ -118,6 +118,34 @@ describe("createRouter — /admin/* defense-in-depth guard", () => {
   });
 });
 
+// ── Cache-Control: no-store on every answer (#59) ───────────────────────────
+//
+// Run results, status polls, manifests, listings and error bodies can carry
+// user data or DAG output; no shared cache may keep any of them. Each row goes
+// through a different answer path: a handler, the auth middleware's refusal,
+// `app.onError` and Hono's `notFound`.
+describe("createRouter — every answer carries Cache-Control: no-store (#59)", () => {
+  const admin = { Authorization: `Bearer ${ADMIN_TOKEN}` };
+  const throwingHealth: RouterDeps["capabilityHealthDeps"] = {
+    getHandles: () => {
+      throw new Error("capability handles unavailable");
+    },
+  };
+
+  it.each([
+    ["a 200 data response (GET /dags)", "/dags", admin, 200, undefined],
+    ["a 4xx refusal (GET /dags without a token)", "/dags", {}, 401, undefined],
+    ["a 5xx answered by app.onError (a handler that throws)", "/admin/capabilities/health", admin, 500, throwingHealth],
+    ["a 404 answered by notFound (GET on no route)", "/no-such-route", admin, 404, undefined],
+  ] as const)("%s", async (_label, path, headers, status, capabilityHealthDeps) => {
+    const deps = makeRouterDeps(createInMemoryTokenStore());
+    const app = createRouter(capabilityHealthDeps === undefined ? deps : { ...deps, capabilityHealthDeps });
+    const res = await app.request(path, { headers });
+    expect(res.status).toBe(status);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Custom route overrides (DagRegistration.route / fugue.yaml route)
 // ---------------------------------------------------------------------------

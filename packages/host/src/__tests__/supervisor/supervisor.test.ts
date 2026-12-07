@@ -42,7 +42,7 @@ import type { AdmissionDecision } from "../../supervisor/routing.js";
 import type { HostError } from "../../domain/host-error.js";
 import type { HostConfig } from "../../domain/config.js";
 import type { TokenStorePort, LogPort, RedisConnectivityPort } from "../../ports.js";
-import { workerUnavailable } from "../../domain/host-error.js";
+import { formatHostError, retryAfterSeconds, tenantOverQuota, workerUnavailable } from "../../domain/host-error.js";
 import { markSignatureVerified, markTeam, hashToken } from "../../domain/auth.js";
 import type { RealmJwtClaims, SignatureVerifiedClaims } from "../../domain/auth.js";
 import type { RealmJwtDeps } from "../../http/middleware/auth.js";
@@ -516,6 +516,85 @@ describe("createSupervisor — unauthenticated health probes (Docker HEALTHCHECK
     const res = await sup.value.handle(new Request("http://host/readiness", { method: "GET" }));
     expect(res.status).toBe(503);
     expect(((await res.json()) as { ready: boolean }).ready).toBe(false);
+  });
+});
+
+// ── Cache-Control: no-store on every answer (#59) ───────────────────────────
+//
+// The supervisor is the multi-tenant deployment's only inbound listener, so
+// every answer it gives, a worker's proxied one included, must stay out of
+// shared caches.
+describe("createSupervisor — every answer carries Cache-Control: no-store (#59)", () => {
+  /** One request through a freshly booted supervisor whose team token fug_acme resolves to tenant acme. */
+  const answer = async (over: Partial<SupervisorDeps>, request: Request): Promise<Response> => {
+    const hash = (await hashToken("fug_acme")) as unknown as string;
+    const sup = await createSupervisor(buildDeps({
+      auth: { adminToken: "admin-secret", tokenStore: fakeTokenStore({ [hash]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      registryView: registryViewOf([makeTenant("acme")]),
+      ...over,
+    }));
+    if (!sup.ok) throw new Error("supervisor boot failed");
+    try {
+      return await sup.value.handle(request);
+    } finally {
+      await sup.value.shutdown();
+    }
+  };
+  const run = (headers: Record<string, string> = { Authorization: "Bearer fug_acme" }) =>
+    new Request("http://host/runs/dag1", { method: "POST", headers, body: "{}" });
+  const live = lifecycleLive("/run/fugue/acme.sock");
+
+  it.each([
+    ["a proxied worker 200", { lifecycle: live, transport: async () => ok(Response.json({ runId: "r1" })) }, run(), 200],
+    ["the unauthenticated /health probe", {}, new Request("http://host/health"), 200],
+    ["a 401 refusal (no Authorization)", {}, run({}), 401],
+    ["a 503 refusal (worker down)", { lifecycle: lifecycleDown }, run(), 503],
+    ["a 500 for a throw while proxying", { lifecycle: live, transport: async () => { throw new Error("socket vanished"); } }, run(), 500],
+  ] as const satisfies readonly (readonly [string, Partial<SupervisorDeps>, Request, number])[])(
+    "%s",
+    async (_label, over, request, status) => {
+      const res = await answer(over, request);
+      expect(res.status).toBe(status);
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+    },
+  );
+
+  it("a throw is answered as a generic 500 and its detail goes only to the operator log", async () => {
+    const logged: { msg: string; data?: Record<string, unknown> }[] = [];
+    const logger: LogPort = { ...silentLog, error: (msg, data) => { logged.push({ msg, data }); } };
+    const res = await answer(
+      { logger, lifecycle: live, transport: async () => { throw new Error("socket /run/fugue/acme.sock vanished"); } },
+      run(),
+    );
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "An unexpected error occurred" });
+    expect(logged).toEqual([
+      { msg: "[supervisor] unhandled error answering a request", data: { error: "socket /run/fugue/acme.sock vanished" } },
+    ]);
+  });
+
+  it("a worker outage answers the generic 503 through discloseHostError, its detail logged, Retry-After kept", async () => {
+    const logged: { msg: string; data?: Record<string, unknown> }[] = [];
+    const logger: LogPort = { ...silentLog, error: (msg, data) => { logged.push({ msg, data }); } };
+    const res = await answer({ logger, lifecycle: lifecycleDown }, run());
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("5");
+    expect(await res.json()).toEqual({ error: "An unexpected error occurred" });
+    expect(logged).toEqual([
+      {
+        msg: "[supervisor] request refused with a server fault",
+        data: { kind: "worker-unavailable", detail: formatHostError(workerUnavailable(makeTenant("acme").id)) },
+      },
+    ]);
+  });
+
+  it("a refusal below 500 keeps its curated line and logs nothing", async () => {
+    const logged: string[] = [];
+    const logger: LogPort = { ...silentLog, error: (msg) => { logged.push(msg); } };
+    const res = await answer({ logger, admission: admissionAlways({ kind: "over-quota", retryAfterSeconds: 12 }) }, run());
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ error: formatHostError(tenantOverQuota(makeTenant("acme").id, retryAfterSeconds(12))) });
+    expect(logged).toEqual([]);
   });
 });
 

@@ -1206,9 +1206,24 @@ regions; use those bindings without changing integrity-hashed imports.
 **Build errors with the `frameworkError.*` factories** in ordinary modules,
 not raw object literals: the factories brand the `nodeId`, fill required fields,
 and keep call sites stable as the error types evolve. The kinds an author
-typically constructs are `validation`, `transient`, and `node-crash` — all
-carry the (branded) `nodeId`. There is **no** `permanent` kind: a deterministic
-failure is `node-crash` with `retriability: "non-retriable"`.
+typically constructs are `request-rejected`, `validation`, `transient`, and
+`node-crash` — all carry the (branded) `nodeId`. There is **no** `permanent`
+kind: a deterministic failure is `node-crash` with
+`retriability: "non-retriable"`.
+
+**`request-rejected` vs `validation`.** Whose fault is it?
+
+- `frameworkError.requestRejected(nodeId, field, message)` — the **caller's
+  request is wrong**. It passed the DAG's `inputSchema`, but your logic refuses
+  it: a CVR that does not exist, a date range the data does not cover. `field`
+  names the request field at fault and must not be blank (the factory throws on
+  an empty or whitespace-only field); `message` **reaches the caller**, so write
+  it for them and keep internal state out of it (no node names, upstream
+  responses, internal ids). Non-retriable: the same request gets the same answer.
+- `frameworkError.validation(nodeId, message, path?)` — a fault in the **DAG's
+  own data flow**: bad upstream data, a bad config sheet, a value your own code
+  should never have produced. A server-side fault; the framework raises it too
+  (schema mismatch between nodes, for example).
 
 ```ts
 import { ok, err, frameworkError } from "@fuguejs/framework";
@@ -1217,8 +1232,11 @@ import type { Result, FrameworkError } from "@fuguejs/framework";
 // Success
 return ok(value);
 
-// Bad input / bad upstream data — names the problem, optional path
-return err(frameworkError.validation("score", "CVR not found", "cvr"));
+// The caller's request is wrong — names the field; the message reaches the caller
+return err(frameworkError.requestRejected("score", "cvr", "CVR 123 not found"));
+
+// Bad upstream data / config — a fault in the DAG's own data flow, optional path
+return err(frameworkError.validation("score", "usage weight must be positive", "weights.usage"));
 
 // Retriable failure — the runtime applies the node's retry budget
 return err(frameworkError.transient("fetch-user", "API timeout"));
@@ -1240,7 +1258,7 @@ A factory call is exactly a branded object literal — this is equivalent to the
 
 ```ts
 import { err, nodeId } from "@fuguejs/framework";
-return err({ kind: "validation", nodeId: nodeId("score"), message: "CVR not found", path: "cvr" });
+return err({ kind: "validation", nodeId: nodeId("score"), message: "usage weight must be positive", path: "weights.usage" });
 ```
 
 </details>

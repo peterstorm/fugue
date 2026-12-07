@@ -20,6 +20,12 @@
  *     try/catch maps it to `infra-unreachable`. The bearer is presented as
  *     `Authorization: Bearer <token>` and a POST body is JSON-encoded with the
  *     matching `Content-Type`.
+ *   - A non-2xx answer is logged on an operator line (#59): the request's
+ *     method and path, the status, and the upstream error code and message,
+ *     each cut to 500 characters (`readGraphError`). The caller's refusal
+ *     carries only the status and a bounded code, so this line is where the
+ *     upstream's own words go. Never the bearer, the request body, the query
+ *     string or the rest of the response body.
  *
  * @satisfies FR-002 — a live transport for downstream Graph calls.
  * @satisfies AD-4 — Graph's own bearer GET/POST transport over absolute URLs,
@@ -29,7 +35,9 @@
  */
 
 import type { GraphHttp, GraphRequest, GraphResponse } from "./graph-capability.js";
+import { isGraphSuccess, readGraphError } from "./graph-capability.js";
 import { parseJsonObject } from "./parse-json-object.js";
+import { logWithoutThrowing, type DiagnosticLogger } from "../hitl/diagnostic-logging.js";
 
 /** The minimal `fetch` surface the Graph transport uses — injected for network-free tests. */
 export type GraphFetchLike = (
@@ -56,13 +64,26 @@ export type GraphFetchLike = (
 const DEFAULT_GRAPH_HTTP_TIMEOUT_MS = 30_000;
 
 /**
+ * The operator line for a non-2xx answer. A logger that throws cannot replace
+ * the answer (`logWithoutThrowing`).
+ */
+const logUpstreamError = (logger: DiagnosticLogger, req: GraphRequest, res: GraphResponse): void =>
+  logWithoutThrowing(logger, "warn", "Downstream answered with an error status; the caller reads only the status and a bounded code", {
+    method: req.method,
+    path: URL.parse(req.url)?.pathname,
+    ...readGraphError(res.status, res.json).upstream,
+  });
+
+/**
  * Build the live `GraphHttp` transport over an injected `fetch` (default: global
  * `fetch`). The bearer is presented as `Authorization: Bearer <token>`; a POST
  * carries its JSON body with `Content-Type: application/json`; a GET sends no
  * body. RESOLVES on any settled response, REJECTS only on a transport fault (or a
- * `timeoutMs` deadline abort, mapped to `infra-unreachable`).
+ * `timeoutMs` deadline abort, mapped to `infra-unreachable`). A non-2xx answer
+ * is logged on `logger` for the operator.
  */
 export const createFetchGraphHttp = (
+  logger: DiagnosticLogger,
   fetchImpl: GraphFetchLike = globalThis.fetch as GraphFetchLike,
   timeoutMs: number = DEFAULT_GRAPH_HTTP_TIMEOUT_MS,
 ): GraphHttp => ({
@@ -89,7 +110,8 @@ export const createFetchGraphHttp = (
     // Transport-level fault (or timeout abort) propagates untouched — `runGraph`
     // owns the `infra-unreachable` mapping (NFR-020).
     const res = await fetchImpl(req.url, init);
-    const text = await res.text();
-    return { status: res.status, json: parseJsonObject(text) };
+    const settled: GraphResponse = { status: res.status, json: parseJsonObject(await res.text()) };
+    if (!isGraphSuccess(settled.status)) logUpstreamError(logger, req, settled);
+    return settled;
   },
 });
