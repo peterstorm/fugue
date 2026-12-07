@@ -10,6 +10,7 @@
  * decisions; `forwardToHost` is the forward, over an injected fetch.
  */
 
+import type { Result } from "@fuguejs/delegation-client";
 import { messageOf } from "./message.js";
 
 const FORWARDED_PATHS = /^\/(dags|runs)\/[^]*$/;
@@ -39,12 +40,12 @@ export const forwardedHeaders = (headers: Headers): Headers => {
 export type Fetch = (url: URL, init: RequestInit) => Promise<Response>;
 
 /** The browser's body, on a write (none on GET or HEAD), or why it could not be read. */
-const bodyOf = async (req: Request): Promise<{ readonly ok: true; readonly value: ArrayBuffer | undefined } | { readonly ok: false; readonly why: string }> => {
+const bodyOf = async (req: Request): Promise<Result<ArrayBuffer | undefined, string>> => {
   if (req.method === "GET" || req.method === "HEAD") return { ok: true, value: undefined };
   try {
     return { ok: true, value: await req.arrayBuffer() };
   } catch (e) {
-    return { ok: false, why: messageOf(e) };
+    return { ok: false, error: messageOf(e) };
   }
 };
 
@@ -59,7 +60,7 @@ export const forwardToHost = async (req: Request, host: URL, fetchImpl: Fetch): 
   const upstream = upstreamOf(new URL(req.url), host);
   if (upstream === undefined) return new Response("not found", { status: 404 });
   const body = await bodyOf(req);
-  if (!body.ok) return Response.json({ ok: false, error: "request-unreadable", message: `the request body could not be read: ${body.why}` }, { status: 400 });
+  if (!body.ok) return Response.json({ ok: false, error: "request-unreadable", message: `the request body could not be read: ${body.error}` }, { status: 400 });
   try {
     const init: RequestInit = { method: req.method, headers: forwardedHeaders(req.headers), redirect: "manual", ...(body.value === undefined ? {} : { body: body.value }) };
     const answer = await fetchImpl(upstream, init);

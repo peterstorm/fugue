@@ -5,6 +5,7 @@
  * /config.json; the browser parses what it is served. Pure.
  */
 
+import type { Result } from "@fuguejs/delegation-client";
 import { z } from "zod";
 
 const Guid = z
@@ -36,7 +37,7 @@ export type FrontendConfig = z.infer<typeof FrontendConfigWire>;
 /** Why a configuration was refused: each offending setting named with what it must be, never its value. */
 export type ConfigFault = { readonly kind: "config-invalid"; readonly why: string };
 
-type Parsed = { readonly ok: true; readonly value: FrontendConfig } | { readonly ok: false; readonly error: ConfigFault };
+type Parsed = Result<FrontendConfig, ConfigFault>;
 
 /** Parses `raw`, naming each refused field by `nameOf` its config path. */
 const parseNaming = (raw: unknown, nameOf: (path: string) => string): Parsed => {

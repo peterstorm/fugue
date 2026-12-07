@@ -12,7 +12,7 @@
  *     once, and a load that fails on the way never replays it
  */
 
-import type { FugueDelegationClient } from "@fuguejs/delegation-client";
+import type { FugueDelegationClient, Result } from "@fuguejs/delegation-client";
 import { messageOf } from "./message.js";
 import { decodePending, encodePending, PENDING_KEY, type PendingAction } from "./pending.js";
 
@@ -38,12 +38,12 @@ export const takePending = (storage: ActionStorage): PendingAction | undefined =
 };
 
 /** The form's input as JSON, or why not. */
-const inputOf = (text: string): { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly why: string } => {
+const inputOf = (text: string): Result<unknown, string> => {
   try {
     const value: unknown = JSON.parse(text);
     return { ok: true, value };
   } catch (e) {
-    return { ok: false, why: messageOf(e) };
+    return { ok: false, error: messageOf(e) };
   }
 };
 
@@ -52,7 +52,7 @@ export type ActionDeps = { readonly client: FugueDelegationClient; readonly stor
 /** Runs `action`, showing each state it passes through; a client that throws leaves nothing pending and rethrows. */
 export const performAction = async ({ client, storage, show }: ActionDeps, action: PendingAction): Promise<void> => {
   const input = action.kind === "start" ? inputOf(action.input) : { ok: true as const, value: undefined };
-  if (!input.ok) return show({ state: "failed", error: { kind: "input-not-json", why: input.why } });
+  if (!input.ok) return show({ state: "failed", error: { kind: "input-not-json", why: input.error } });
   storage.setItem(PENDING_KEY, encodePending(action));
   show({ state: "running" });
   const answer = await (action.kind === "start" ? client.startRun(action.dagId, input.value) : client.reauthorize(action.runId)).catch((e: unknown) => {
