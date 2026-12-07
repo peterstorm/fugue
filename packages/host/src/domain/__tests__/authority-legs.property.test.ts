@@ -16,6 +16,10 @@
  *   scope, never a default, and a whole custody max 0 < s ≤ HITL_RUN_TTL_SEC;
  * - mintLegsOf is wired iff both legs are wired, and its missing set is the
  *   union of both legs' missing keys.
+ * - planEntraDirectory, over the keys agent onboarding parses (ADR-0109),
+ *   answers the directory the host wires, and refuses exactly the directory
+ *   faults the host's boot refuses, so onboarding and the host never read two
+ *   directories from one configuration.
  *
  * Every config is generated as env strings and parsed by the production
  * parser, so the generator only produces configurations loadConfig accepts.
@@ -23,10 +27,10 @@
 
 import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
-import type { HostConfig } from "../config.js";
-import { delegationOf, mintLegsOf, planAuthorityLegs } from "../authority-legs.js";
+import { parseOnboardingConfig, type HostConfig } from "../config.js";
+import { delegationOf, mintLegsOf, planAuthorityLegs, planEntraDirectory } from "../authority-legs.js";
 import type { IdentityConfigFault } from "../run-authority-contract.js";
-import { hostConfigOf } from "./fixtures.js";
+import { hostConfigOf, unwrap } from "./fixtures.js";
 
 const ISSUER = "https://kc.example.com/realms/fugue-platform";
 const TENANT = "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10";
@@ -310,6 +314,37 @@ describe("mintLegsOf — the dark-leg rule", () => {
           expect<unknown>(mint).toEqual({ kind: "dark", missing: [...keycloakMissing, ...entraMissing] });
           expect(mint.kind === "dark" && mint.missing.length).toBeGreaterThan(0);
         }
+      }),
+      RUNS,
+    );
+  });
+});
+
+describe("planEntraDirectory — onboarding reads the host's directory (ADR-0109)", () => {
+  /** The directory faults: what planAuthorityLegs refuses beyond the removed key and the custody bound. */
+  const directoryFaultKinds = (s: Scenario) => {
+    const kinds = expectedFaultKinds(s);
+    kinds.delete("removed-key");
+    kinds.delete("custody-max-exceeds-run-ttl");
+    return kinds;
+  };
+
+  it("over the onboarding config, answers the directory the host wires, and refuses exactly its directory faults", () => {
+    fc.assert(
+      fc.property(scenarioArb.filter(configured), (s) => {
+        const config = unwrap(parseOnboardingConfig(envOf(s)));
+        const { ENTRA_TENANT_ID: tenant, ENTRA_AGENT_IDENTITIES: identities } = config;
+        if (tenant === undefined || identities === undefined) throw new Error("a configured scenario parses both presence keys");
+        const directory = planEntraDirectory(config, tenant, identities);
+        const expected = directoryFaultKinds(s);
+        if (expected.size > 0) {
+          if (directory.ok) throw new Error(`expected refusal for ${[...expected].join(", ")}`);
+          expect(new Set(directory.error.map((f) => f.kind))).toEqual(expected);
+          return;
+        }
+        const host = planAuthorityLegs(configOf({ ...s, removedClientId: false, maxSec: undefined, runTtlSec: 604_800 }), ISSUER);
+        if (!host.ok || host.value.entra.kind !== "wired") throw new Error("the host wires a fault-free configured leg");
+        expect(directory).toEqual({ ok: true, value: host.value.entra.directory });
       }),
       RUNS,
     );

@@ -18,14 +18,17 @@
 #
 # Env: E2E_STATE (required; tenant.json with .delegation present),
 #      E2E_IDENTITY_MODEL (app-registration, the default, or agent-id),
-#      E2E_DEVICE_CODE=1 to skip the refresh token and sign in again.
+#      E2E_DELEGATED_AGENT (the agent whose audience the token is for; default
+#      .delegation.agent: every delegating agent has its own audience, and one
+#      kept refresh token serves them all), E2E_DEVICE_CODE=1 to skip the
+#      refresh token and sign in again.
 set -euo pipefail
 : "${E2E_STATE:?}"
 TENANT_JSON="$E2E_STATE/tenant.json"
 TOKEN_JSON="$E2E_STATE/user-entra.json"
 TID=$(jq -r .tenantId "$TENANT_JSON")
 CLIENT=$(jq -r '.delegation.clientApps[0]' "$TENANT_JSON")
-AGENT=$(jq -r '.delegation.agent' "$TENANT_JSON")
+AGENT=${E2E_DELEGATED_AGENT:-$(jq -r '.delegation.agent' "$TENANT_JSON")}
 TEST_USER_OID=$(jq -r '.user.oid // empty' "$TENANT_JSON")
 # The delegated audience: the agent's app, or under Agent ID the agent's own blueprint.
 case "${E2E_IDENTITY_MODEL:-app-registration}" in

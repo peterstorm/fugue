@@ -24,7 +24,7 @@ import { dagId as dagIdOf, nodeId, runId as runIdOf, type RunId } from "@fuguejs
 import { admittedWith } from "../../../domain/__tests__/fixtures/admitted-run.js";
 import { canonicalTeam, type AgentClientId } from "../../../domain/auth.js";
 import { brokeringOf, delegationOf, planAuthorityLegs } from "../../../domain/authority-legs.js";
-import { parseCapabilityCatalog } from "../../../domain/capability-catalog.js";
+import { delegableOf, parseCapabilityCatalog } from "../../../domain/capability-catalog.js";
 import { parseHostConfig } from "../../../domain/config.js";
 import { parseEntraObjectId, parseEntraTenantId } from "../../../domain/entra-guid.js";
 import { issuerFor } from "../../../domain/entra-user-token.js";
@@ -65,12 +65,16 @@ export const BARE_HOST_ENV = {
 /** The one delegated permission the fixture catalogs a capability with when its spec names only a resource (ADR-0106). */
 export const PERMISSION_OF: { readonly [R in CapabilityResource]: string } = { graph: "User.Read", dynamics: "user_impersonation" };
 
-/** A delegated capability as a deployment spec names it: its resource (cataloged with PERMISSION_OF), or its resource and permissions. */
+/**
+ * A delegated capability as a deployment spec names it: its resource
+ * (cataloged with PERMISSION_OF, or a built-in capability's standard
+ * permissions, ADR-0109), or its resource and permissions.
+ */
 export type DelegatedSpec = CapabilityResource | { readonly resource: CapabilityResource; readonly permissions: NonEmptyArray<string> };
 
-const catalogEntryOf = (spec: DelegatedSpec) =>
+const catalogEntryOf = (name: string, spec: DelegatedSpec) =>
   typeof spec === "string"
-    ? { authority: "delegated", resource: spec, permissions: [PERMISSION_OF[spec]] }
+    ? { authority: "delegated", resource: spec, permissions: delegableOf(name)?.standard ?? [PERMISSION_OF[spec]] }
     : { authority: "delegated", resource: spec.resource, permissions: spec.permissions };
 
 export type DelegationDeploymentSpec = {
@@ -112,7 +116,7 @@ export const delegationDeploymentOf = (spec: DelegationDeploymentSpec): Delegati
   const delegation = delegationOf(legs.entra);
   if (delegation.kind !== "delegating") throw new Error(`fixture: the deployment does not delegate: ${delegation.missing.join(", ")}`);
   const catalog = unwrap(
-    parseCapabilityCatalog(Object.fromEntries(Object.entries(spec.delegated).map(([name, entry]) => [name, catalogEntryOf(entry)]))),
+    parseCapabilityCatalog(Object.fromEntries(Object.entries(spec.delegated).map(([name, entry]) => [name, catalogEntryOf(name, entry)]))),
     "catalog",
   );
   return { leg: delegation.leg, catalog, brokering: brokeringOf(ISSUER, legs, catalog), spec };

@@ -10,7 +10,7 @@ import { match, P } from "ts-pattern";
 import type { z } from "zod";
 import type { DagId, RunId } from "@fuguejs/framework";
 import { tryDagId, tryRunId } from "@fuguejs/framework";
-import type { CapabilityCatalogInvalid, CatalogFault } from "./capability-catalog.js";
+import { delegableOf, type CapabilityCatalogInvalid, type CatalogFault } from "./capability-catalog.js";
 import type { IdentityConfigFault, NonEmptyArray, RunAuthorityRefusal } from "./run-authority-contract.js";
 import {
   describeIdentityFault,
@@ -549,6 +549,9 @@ const catalogEntryFaultKindOf = memberOf<Exclude<CatalogFault["kind"], "catalog-
   "permissions-missing": "permissions-missing",
   "permissions-malformed": "permissions-malformed",
   "permissions-not-delegated": "permissions-not-delegated",
+  "permissions-beyond-capability": "permissions-beyond-capability",
+  "override-uncatalogued": "override-uncatalogued",
+  "override-field-forbidden": "override-field-forbidden",
 });
 
 /** A catalog fault names its capability and nothing else (never a value); not-a-record names none. */
@@ -757,6 +760,12 @@ export const httpStatusFor = (error: HostError): number =>
     .with({ kind: "run-authority-refused" }, (e) => runAuthorityRefusalStatus(e.refusal))
     .exhaustive();
 
+/** The permissions a built-in capability may be delegated with, as a clause; empty for one without a bound. */
+const permittedHint = (capability: string): string => {
+  const permitted = delegableOf(capability)?.permitted;
+  return permitted === undefined ? "" : ` (it may be delegated with: ${permitted.join(", ")})`;
+};
+
 /** One catalog fault, naming its capability and never a value, with what the entry must declare. */
 const describeCatalogFault = (fault: CatalogFault): string =>
   match(fault)
@@ -770,6 +779,11 @@ const describeCatalogFault = (fault: CatalogFault): string =>
     .with({ kind: "permissions-malformed" }, (f) =>
       `'${f.capability}' names permissions that are not a list of Entra delegated permission names (no whitespace, no leading '.', no OpenID Connect scope)`)
     .with({ kind: "permissions-not-delegated" }, (f) => `'${f.capability}' is an app capability and names permissions (an app credential is always .default)`)
+    .with({ kind: "permissions-beyond-capability" }, (f) => `'${f.capability}' is delegated with a permission its handle cannot use${permittedHint(f.capability)}`)
+    .with({ kind: "override-uncatalogued" }, (f) =>
+      `CAPABILITY_AUTHORITY names '${f.capability}', which the capability catalog does not define (an override changes how a capability is authorized, never adds one)`)
+    .with({ kind: "override-field-forbidden" }, (f) =>
+      `CAPABILITY_AUTHORITY sets a field other than authority and permissions for '${f.capability}' (its resource is the catalog's)`)
     .exhaustive();
 
 /**

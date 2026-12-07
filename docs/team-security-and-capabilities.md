@@ -319,8 +319,21 @@ entry declares `authority` (`app` or `delegated`) and `resource` (`graph` or
   limited to the delegated permissions granted to the agent and to the user's
   own access (§6).
 
-The built-in catalog declares no `delegated` capability. A deployment that
-needs one adds it through a data catalog.
+The built-in catalog declares no `delegated` capability. A deployment marks
+one delegated with `CAPABILITY_AUTHORITY` (ADR 0108), naming its exact
+permissions within the capability's delegable bound (ADR 0109):
+
+| Capability | Standard delegated permissions | Permitted |
+|---|---|---|
+| `msgraph:mail.send` | `Mail.Send` | `Mail.Send`, `Mail.Send.Shared` |
+| `msgraph:sites.read` | `Sites.Read.All` | `Sites.Read.All`, `Sites.Selected` |
+| `dynamics:read` | `user_impersonation` | `user_impersonation` |
+
+Any other permission refuses boot (`permissions-beyond-capability`), so no
+configuration widens a handle's token beyond what the handle can use. Each
+delegating agent is then onboarded with one admin command,
+`fugue-onboard-agent --agent <id> --apply`, which makes Entra hold exactly
+what the configuration delegates (runbook §11).
 
 ### 5.2 Run-start admission
 
@@ -653,7 +666,7 @@ values refuse the boot naming their key. Secrets are never logged.
 | Leg | Keys |
 |---|---|
 | Inbound user JWT, and brokering | `REALM_JWT_ISSUER` (turns both on), `REALM_JWT_AUDIENCE` (default `fugue-host`), `REALM_JWKS_URL` |
-| Agent mapping and scope gate | `AGENT_CLIENT_MAP` (DAG id → realm agent client id; unmapped DAGs are refused), `AGENT_CLIENT_SCOPES` (agent client → capability names; unset is an empty policy) |
+| Agent mapping and scope gate | `AGENT_CLIENT_MAP` (DAG id → realm agent client id; unmapped DAGs are refused), `AGENT_CLIENT_SCOPES` (agent client → capability names; unset is an empty policy), `CAPABILITY_AUTHORITY` (capability → its mode and, delegated, its permissions, over the catalog; ADR 0108) |
 | Realm mint | `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` (agent client → `{clientId, clientSecret}`; sensitive), `KEYCLOAK_TOKEN_URL` (https only; else derived from the issuer) |
 | Entra identity | `ENTRA_TENANT_ID` and `ENTRA_AGENT_IDENTITIES` (presence keys), `ENTRA_IDENTITY_MODEL` (`agent-id` or `app-registration`), `ENTRA_AGENT_BLUEPRINTS` (`agent-id` only: each agent client's own blueprint). `ENTRA_CLIENT_ID` is removed and refused by name |
 | Delegation (inside a wired Entra leg) | `DELEGATED_CUSTODY_KEYS` (`{active, keys: {kid: base64 32 bytes}}`; sensitive), `DELEGATED_CLIENT_APPS` (comma-separated GUIDs), `DELEGATED_SCOPE` (one scope token), `DELEGATED_CUSTODY_MAX_SEC` |

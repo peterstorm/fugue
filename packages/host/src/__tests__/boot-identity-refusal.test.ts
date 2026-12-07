@@ -20,9 +20,12 @@ import {
   bootHarness,
   ENTRA_BLUEPRINT as BLUEPRINT,
   expectRefusedBeforeBuild,
+  getAsAdmin,
   MAIL_AGENT as MAIL,
+  MAIL_CAPABILITY,
   MAIL_DAG,
   MAIL_ENTRA,
+  mailDagLoader,
   REALM_ISSUER as ISSUER,
   refusalOf,
 } from "./fixtures/boot-harness.js";
@@ -249,5 +252,82 @@ describe("createHost — the capability catalog is booted before the identity to
     const booted = await boot({ ...BROKERED, ...ENTRA_LEG }, { capabilityCatalog: null });
     expect(refusalOf(booted).kind).toBe("capability-catalog-invalid");
     expectRefusedBeforeBuild(booted);
+  });
+});
+
+// ── CAPABILITY_AUTHORITY (ADR-0108) ──────────────────────────────────────────
+
+/** The delegation leg, complete. */
+const DELEGATION_LEG = {
+  DELEGATED_CUSTODY_KEYS: JSON.stringify({ active: "k1", keys: { k1: Buffer.from(new Uint8Array(32).fill(7)).toString("base64") } }),
+  DELEGATED_CLIENT_APPS: "c0ffee00-1234-4abc-8def-0123456789ab",
+  DELEGATED_SCOPE: "access_agent",
+};
+
+const MAIL_DELEGATED = JSON.stringify({ [MAIL_CAPABILITY]: { authority: "delegated", permissions: ["Mail.Send"] } });
+
+describe("createHost — CAPABILITY_AUTHORITY changes how a capability is authorized, at boot (ADR-0108)", () => {
+  test("marking a capability delegated on a host whose delegation leg is dark refuses to boot, naming it and the keys to set", async () => {
+    const booted = await boot({ ...BROKERED, ...ENTRA_LEG, CAPABILITY_AUTHORITY: MAIL_DELEGATED });
+    const error = refusalOf(booted);
+    expect(error).toEqual({
+      kind: "identity-config-invalid",
+      faults: [{
+        kind: "delegation-required-by-override",
+        capabilities: [MAIL_CAPABILITY],
+        missing: ["DELEGATED_CUSTODY_KEYS", "DELEGATED_CLIENT_APPS", "DELEGATED_SCOPE"],
+      }],
+    });
+    expect(formatHostError(error)).toContain(`CAPABILITY_AUTHORITY marks '${MAIL_CAPABILITY}' delegated`);
+    expectRefusedBeforeBuild(booted);
+  });
+
+  test("an override the catalog cannot take refuses to boot as capability-catalog-invalid, before the identity topology", async () => {
+    const booted = await boot({
+      ...BROKERED,
+      ...ENTRA_LEG,
+      ENTRA_IDENTITY_MODEL: undefined,
+      CAPABILITY_AUTHORITY: JSON.stringify({ "msgraph:files.read": { authority: "app" }, [MAIL_CAPABILITY]: { authority: "app", resource: "dynamics" } }),
+    });
+    expect(refusalOf(booted)).toEqual({
+      kind: "capability-catalog-invalid",
+      faults: [
+        { kind: "override-uncatalogued", capability: "msgraph:files.read" },
+        { kind: "override-field-forbidden", capability: MAIL_CAPABILITY },
+      ],
+    });
+    expectRefusedBeforeBuild(booted);
+  });
+
+  test("an app override needs no delegation: the host boots", async () => {
+    const booted = await boot({ ...BROKERED, ...ENTRA_LEG, CAPABILITY_AUTHORITY: JSON.stringify({ [MAIL_CAPABILITY]: { authority: "app" } }) });
+    expect(booted.result.ok).toBe(true);
+    expect(existsSync(booted.socket)).toBe(true);
+  });
+
+  test("an unbrokered host boots, warning that it ignores CAPABILITY_AUTHORITY, even when it marks a capability delegated", async () => {
+    const booted = await boot({ CAPABILITY_AUTHORITY: MAIL_DELEGATED });
+    expect(booted.result.ok).toBe(true);
+    const ignored = booted.logs.filter((l) => l.level === "warn" && l.msg.includes("ignoring CAPABILITY_AUTHORITY"));
+    expect(ignored).toHaveLength(1);
+    expect(ignored[0]?.msg).not.toContain("Mail.Send");
+  });
+
+  test("a delegating host boots with the override, and the manifest publishes the capability delegated with its permissions", async () => {
+    const booted = await harness.boot({
+      env: { ...BROKERED, ...ENTRA_LEG, ...DELEGATION_LEG, CAPABILITY_AUTHORITY: MAIL_DELEGATED },
+      loader: mailDagLoader().loader,
+    });
+    expect(booted.result.ok).toBe(true);
+    const res = await getAsAdmin(booted, `/dags/${MAIL_DAG}/manifest`);
+    expect(res.status).toBe(200);
+    const manifest: unknown = await res.json();
+    expect(manifest).toMatchObject({
+      authority: {
+        kind: "brokered",
+        capabilities: [{ capability: MAIL_CAPABILITY, mode: "delegated", permissions: ["Mail.Send"] }],
+        delegatedHeader: { kind: "required", header: "X-Fugue-Delegated-Authorization" },
+      },
+    });
   });
 });
