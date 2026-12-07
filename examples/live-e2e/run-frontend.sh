@@ -14,12 +14,14 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FRONTEND_JSON="$E2E_STATE/frontend.json"
 [ -s "$FRONTEND_JSON" ] || { echo "run provision-frontend.sh first" >&2; exit 1; }
 
-ORIGIN=$(jq -r .spa.appOrigin "$FRONTEND_JSON")
+# A field of a state file, or the script stops naming it (jq -r alone prints "null" for a missing key).
+field() { jq -er "$2 // empty" "$1" || { echo "$1 has no $2: run provision-frontend.sh again" >&2; exit 1; }; }
+ORIGIN=$(field "$FRONTEND_JSON" .spa.appOrigin)
 export KEYCLOAK_URL="${REALM_ISSUER%/realms/*}/" KEYCLOAK_REALM="${REALM_ISSUER##*/realms/}"
-KEYCLOAK_CLIENT_ID=$(jq -r .spa.keycloakClientId "$FRONTEND_JSON"); export KEYCLOAK_CLIENT_ID
-KEYCLOAK_IDP_HINT=$(jq -r .spa.idpHint "$FRONTEND_JSON"); export KEYCLOAK_IDP_HINT
-ENTRA_TENANT_ID=$(jq -r .tenantId "$E2E_STATE/tenant.json"); export ENTRA_TENANT_ID
-ENTRA_SPA_CLIENT_ID=$(jq -r .spa.entraClientId "$FRONTEND_JSON"); export ENTRA_SPA_CLIENT_ID
+KEYCLOAK_CLIENT_ID=$(field "$FRONTEND_JSON" .spa.keycloakClientId); export KEYCLOAK_CLIENT_ID
+KEYCLOAK_IDP_HINT=$(field "$FRONTEND_JSON" .spa.idpHint); export KEYCLOAK_IDP_HINT
+ENTRA_TENANT_ID=$(field "$E2E_STATE/tenant.json" .tenantId); export ENTRA_TENANT_ID
+ENTRA_SPA_CLIENT_ID=$(field "$FRONTEND_JSON" .spa.entraClientId); export ENTRA_SPA_CLIENT_ID
 export FUGUE_HOST="${FUGUE_HOST:-http://127.0.0.1:3077}" MSAL_FALLBACK="${MSAL_FALLBACK:-redirect}"
 PORT="${ORIGIN##*:}"; export PORT
 exec bun "$HERE/../delegated-frontend/server.ts"

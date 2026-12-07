@@ -108,15 +108,16 @@ UPN="$EMPLOYEE_NICK@$DOMAIN"
 EMPLOYEE=$(rest get "$V1/users?\$filter=userPrincipalName eq '$UPN'" | jq -c '.value[0] // empty')
 if [ -z "$EMPLOYEE" ] || [ -z "$(jq -r '.employee.password // empty' "$FRONTEND_JSON")" ]; then
   PASSWORD="$(secret)aA1!"
-  PROFILE=$(PASSWORD="$PASSWORD" jq -nc '{forceChangePasswordNextSignIn:false, password:$ENV.PASSWORD}')
+  # The password reaches jq through its environment, never its command line.
+  PROFILE='{forceChangePasswordNextSignIn:false, password:$ENV.PASSWORD}'
   if [ -z "$EMPLOYEE" ]; then
-    EMPLOYEE=$(rest post "$V1/users" --body @<(jq -nc --arg u "$UPN" --arg n "$EMPLOYEE_NICK" --arg c "$COUNTRY" --argjson p "$PROFILE" '{
+    EMPLOYEE=$(rest post "$V1/users" --body @<(PASSWORD="$PASSWORD" jq -nc --arg u "$UPN" --arg n "$EMPLOYEE_NICK" --arg c "$COUNTRY" '{
       accountEnabled:true, displayName:"Fugue E2E Employee", givenName:"Fugue", surname:"Employee", mailNickname:$n,
-      userPrincipalName:$u, usageLocation:$c, passwordPolicies:"DisablePasswordExpiration", passwordProfile:$p}'))
+      userPrincipalName:$u, usageLocation:$c, passwordPolicies:"DisablePasswordExpiration", passwordProfile:'"$PROFILE"'}'))
     # A new user has no authenticator registered: drop any secret kept for an earlier one.
     PASSWORD="$PASSWORD" record --arg u "$UPN" --arg o "$(jq -r .id <<<"$EMPLOYEE")" '.employee = {upn:$u, oid:$o, password:$ENV.PASSWORD}'
   else
-    rest patch "$V1/users/$(jq -r .id <<<"$EMPLOYEE")" --body @<(jq -nc --argjson p "$PROFILE" '{passwordProfile:$p, passwordPolicies:"DisablePasswordExpiration"}') >/dev/null
+    rest patch "$V1/users/$(jq -r .id <<<"$EMPLOYEE")" --body @<(PASSWORD="$PASSWORD" jq -nc '{passwordProfile:'"$PROFILE"', passwordPolicies:"DisablePasswordExpiration"}') >/dev/null
     # A password reset leaves the user's registered authenticator in place: keep its secret.
     PASSWORD="$PASSWORD" record --arg u "$UPN" --arg o "$(jq -r .id <<<"$EMPLOYEE")" '.employee = ((.employee // {}) + {upn:$u, oid:$o, password:$ENV.PASSWORD})'
   fi

@@ -46,7 +46,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { z } from "zod";
-import { ENTRA_HOST, entraPages, entraRoundTrips, SIGN_IN_PHASES, verdictOf, type AgentPhase, type Observations, type Phase } from "./src/verdict.js";
+import { messageOf } from "./src/message.js";
+import { createObserver } from "./src/observer.js";
+import { ENTRA_HOST, entraPages, entraRoundTrips, publishedOf, SIGN_IN_PHASES, verdictOf, type AgentPhase, type Observations, type ReauthorizationSeen, type RunSeen } from "./src/verdict.js";
 import { base32Bytes, totp, totpStep } from "./totp.js";
 
 const FrontendState = z.object({
@@ -59,20 +61,18 @@ const TenantState = z.object({ issuer: z.url() });
 
 const statePath = process.env["E2E_STATE"];
 if (statePath === undefined) throw new Error("E2E_STATE is required");
-const frontend = FrontendState.parse(JSON.parse(readFileSync(join(statePath, "frontend.json"), "utf8")) as unknown);
-const m365 = M365State.parse(JSON.parse(readFileSync(join(statePath, "m365.json"), "utf8")) as unknown);
+/** A kit state file, parsed. */
+const readState = <T>(name: string, schema: z.ZodType<T>): T => schema.parse(JSON.parse(readFileSync(join(statePath, name), "utf8")) as unknown);
+const frontend = readState("frontend.json", FrontendState);
+const m365 = readState("m365.json", M365State);
 const cookies = z.enum(["allowed", "blocked"]).parse(process.env["THIRD_PARTY_COOKIES"] ?? "allowed");
 const origin = new URL(frontend.spa.appOrigin).origin;
 const reauthorizing = process.env["REAUTHORIZE"] === "1";
 const MYSIGNINS_HOST = "mysignins.microsoft.com";
 
 /** What the browser did at Entra and Keycloak, by phase (hosts and step names only): collected here, judged by verdictOf. */
-const visits: Observations["visits"][number][] = [];
-const prompts: Observations["prompts"][number][] = [];
-const roundTrips: Phase[] = [];
+const observer = createObserver();
 const pageErrors: string[] = [];
-/** The phase the check is in; the page's event handlers tag what they see with it. */
-let phase: Phase = "sign-in";
 
 const redact = (text: string): string => text.replace(/eyJ[\w-]+\.[\w-]+\.[\w-]*/g, "<jwt>").replace(/[\w.%+-]+@[\w.-]+\.[a-z]{2,}/gi, "<upn>");
 
@@ -172,27 +172,30 @@ const settle = async (page: Page, states: readonly string[], timeoutMs: number):
     } else {
       const step = await answerPage(page);
       if (step !== undefined) {
-        prompts.push({ phase, prompt: step });
-        if (!SIGN_IN_PHASES.has(phase)) throw new Error(`Entra asked the employee for "${step}" during ${phase}`);
+        observer.prompted(step);
+        if (!SIGN_IN_PHASES.has(observer.phase())) throw new Error(`Entra asked the employee for "${step}" during ${observer.phase()}`);
       }
     }
     await page.waitForTimeout(400);
   }
   const shot = process.env["SCREENSHOT"];
   if (shot !== undefined) await page.screenshot({ path: shot }).catch(() => undefined);
-  throw new Error(`the app did not reach ${states.join("/")} during ${phase} (at ${new URL(page.url()).hostname})`);
+  throw new Error(`the app did not reach ${states.join("/")} during ${observer.phase()} (at ${new URL(page.url()).hostname})`);
 };
 
-const runOf = async (page: Page, dagId: AgentPhase, input: unknown): Promise<unknown> => {
-  phase = dagId;
+/** The last answer the page showed (#result). */
+const resultOf = async (page: Page): Promise<unknown> => JSON.parse((await page.textContent("#result")) ?? "null") as unknown;
+
+/** How MSAL answered, over the whole tab session (#token-path; a redirect reloads the page and it carries on). */
+const tokenPathOf = async (page: Page): Promise<string> => (await page.textContent("#token-path"))?.trim() ?? "";
+
+const runOf = async (page: Page, dagId: AgentPhase, input: unknown): Promise<RunSeen> => {
+  observer.enter(dagId);
   await page.fill("#dag", dagId);
   await page.fill("#input", JSON.stringify(input));
   await page.click("#start");
   const state = await settle(page, ["done", "failed"], 180_000);
-  const result: unknown = JSON.parse((await page.textContent("#result")) ?? "null");
-  // How MSAL answered, over the whole page session (a redirect reloads the page and starts it again).
-  const tokenPath = (await page.textContent("#token-path"))?.trim() ?? "";
-  return { state, tokenPath, result };
+  return { state, tokenPath: await tokenPathOf(page), result: await resultOf(page) };
 };
 
 // ── Re-authorization: the host's run API as the kit's realm user, and Graph as the admin ──
@@ -201,8 +204,8 @@ const hostUrl = process.env["FUGUE_HOST"] ?? "http://127.0.0.1:3077";
 
 /** The kit's realm user's access token (a direct grant on the realm's frontend client): the approver. */
 const approverToken = async (): Promise<string> => {
-  const realm = RealmState.parse(JSON.parse(readFileSync(join(statePath, "realm.json"), "utf8")) as unknown);
-  const issuer = TenantState.parse(JSON.parse(readFileSync(join(statePath, "tenant.json"), "utf8")) as unknown).issuer;
+  const realm = readState("realm.json", RealmState);
+  const issuer = readState("tenant.json", TenantState).issuer;
   const form = new URLSearchParams({ grant_type: "password", client_id: realm.user.client, username: realm.user.username, password: realm.user.password, scope: "openid" });
   const answer = await fetch(`${issuer}/protocol/openid-connect/token`, { method: "POST", body: form });
   const parsed = z.object({ access_token: z.string() }).safeParse(await answer.json());
@@ -210,7 +213,7 @@ const approverToken = async (): Promise<string> => {
   return parsed.data.access_token;
 };
 
-const RunStatusWire = z.object({ ok: z.literal(true), data: z.looseObject({ status: z.string(), reauthorization: z.looseObject({}).optional() }) });
+const RunStatusWire = z.object({ ok: z.literal(true), data: z.looseObject({ status: z.string(), reauthorization: z.unknown() }) });
 type RunStatus = z.infer<typeof RunStatusWire>["data"];
 
 const runStatus = async (runId: string): Promise<RunStatus> => {
@@ -238,18 +241,18 @@ const revokeEmployeeSessions = (): void => {
   if (revoked.status !== 0) throw new Error(`revoking the employee's sessions failed: ${redact(revoked.stderr).slice(0, 200)}`);
 };
 
-const reauthorizationOf = async (page: Page): Promise<unknown> => {
-  phase = "start-review";
+const reauthorizationOf = async (page: Page): Promise<ReauthorizationSeen> => {
+  observer.enter("start-review");
   await page.fill("#dag", "e2e-sites-review");
   await page.fill("#input", JSON.stringify({ siteId: m365.sites.inScope }));
   await page.click("#start");
   await settle(page, ["done", "failed"], 180_000);
-  const started = z.object({ kind: z.literal("queued"), runId: z.string() }).safeParse(JSON.parse((await page.textContent("#result")) ?? "null"));
+  const started = z.object({ kind: z.literal("queued"), runId: z.string() }).safeParse(await resultOf(page));
   if (!started.success) throw new Error("e2e-sites-review did not queue");
   const runId = started.data.runId;
   await awaitStatus(runId, ["suspended"], 120_000);
 
-  phase = "revoke-and-approve";
+  observer.enter("revoke-and-approve");
   revokeEmployeeSessions();
   const approved = await fetch(`${hostUrl}/runs/${encodeURIComponent(runId)}/approve`, {
     method: "POST",
@@ -259,19 +262,16 @@ const reauthorizationOf = async (page: Page): Promise<unknown> => {
   if (!approved.ok) throw new Error(`the approval was refused (HTTP ${approved.status})`);
   const parked = await awaitStatus(runId, ["awaiting-reauthorization", "completed", "failed"], 180_000);
   if (parked.status !== "awaiting-reauthorization") throw new Error(`the run ${parked.status} without parking: redeeming custody was not refused`);
-  const block = parked.reauthorization ?? {};
-  // What the block names, as presence: no GUID, scope or path is printed. A gap audience is shown as its kind.
-  const named = (k: string): unknown => (!(k in block) ? "absent" : typeof block[k] === "string" ? "named" : block[k]);
-  const published = { window: block["window"], ...Object.fromEntries(["audience", "tenant", "scope", "header", "endpoint"].map((k) => [k, named(k)])) };
-  const reason = block["reason"];
+  const published = publishedOf(parked.reauthorization);
+  const reason = z.object({ reason: z.string() }).safeParse(parked.reauthorization);
 
-  phase = "reauthorize";
+  observer.enter("reauthorize");
   await page.fill("#run", runId);
   await page.click("#reauthorize");
   const state = await settle(page, ["done", "failed"], 240_000);
-  const result: unknown = JSON.parse((await page.textContent("#result")) ?? "null");
+  const result = await resultOf(page);
   const finished = state === "done" ? await awaitStatus(runId, ["completed", "failed"], 180_000) : undefined;
-  return { state, reason, published, result, finalStatus: finished?.status, tokenPath: (await page.textContent("#token-path"))?.trim() ?? "" };
+  return { state, reason: reason.success ? reason.data.reason : undefined, published, result, finalStatus: finished?.status, tokenPath: await tokenPathOf(page) };
 };
 
 const profile = mkdtempSync(join(tmpdir(), "fugue-frontend-"));
@@ -288,12 +288,12 @@ const context = await chromium.launchPersistentContext(profile, {
 const page = context.pages()[0] ?? (await context.newPage());
 // A top-level request to Entra is a round trip even when Entra answers with a redirect and no page is ever shown.
 page.on("request", (request) => {
-  if (request.isNavigationRequest() && request.frame() === page.mainFrame() && new URL(request.url()).hostname === ENTRA_HOST) roundTrips.push(phase);
+  if (request.isNavigationRequest() && request.frame() === page.mainFrame() && new URL(request.url()).hostname === ENTRA_HOST) observer.trippedToEntra();
 });
 page.on("framenavigated", (frame) => {
   if (frame !== page.mainFrame()) return;
   const host = new URL(frame.url()).hostname;
-  if (host !== new URL(origin).hostname) visits.push({ phase, host });
+  if (host !== new URL(origin).hostname) observer.visited(host);
 });
 page.on("console", (message) => {
   if (message.type() === "error") pageErrors.push(redact(message.text()).slice(0, 300));
@@ -305,16 +305,21 @@ try {
   await settle(page, ["ready"], 180_000);
   const sites = await runOf(page, "e2e-sites", { siteId: m365.sites.inScope });
   const mail = await runOf(page, "e2e-mail", { from: frontend.employee.upn, to: frontend.employee.upn });
-  outcome = { kind: "ran", sites, mail, ...(reauthorizing ? { reauthorization: await reauthorizationOf(page) } : {}) };
+  outcome = { kind: "ran", sites, mail, reauthorization: reauthorizing ? { kind: "asked", seen: await reauthorizationOf(page) } : { kind: "not-asked" } };
 } catch (e) {
-  outcome = { kind: "errored", error: redact(e instanceof Error ? e.message : String(e)) };
+  outcome = { kind: "errored", error: redact(messageOf(e)) };
 } finally {
   await context.close();
 }
 
-const observed: Observations = { visits, prompts, roundTrips, outcome };
-const verdict = verdictOf(observed, { cookies, reauthorizing });
+const observed = observer.snapshot(outcome);
+const verdict = verdictOf(observed, cookies);
 const passed = verdict.kind === "passed";
+/** The runs as printed: the re-authorization's result beside the agents' only when it was asked for. */
+const runs =
+  outcome.kind === "errored"
+    ? outcome
+    : { sites: outcome.sites, mail: outcome.mail, ...(outcome.reauthorization.kind === "asked" ? { reauthorization: outcome.reauthorization.seen } : {}) };
 
 console.log(
   JSON.stringify(
@@ -322,11 +327,11 @@ console.log(
       thirdPartyCookies: cookies,
       passed,
       ...(verdict.kind === "failed" ? { failed: verdict.criteria } : {}),
-      signInSteps: prompts.filter((p) => p.phase === "sign-in").map((p) => p.prompt),
-      promptsAfterSignIn: prompts.filter((p) => p.phase !== "sign-in"),
+      signInSteps: observed.prompts.filter((p) => p.phase === "sign-in").map((p) => p.prompt),
+      promptsAfterSignIn: observed.prompts.filter((p) => p.phase !== "sign-in"),
       entraPagesShown: { signIn: entraPages(observed, "sign-in"), "e2e-sites": entraPages(observed, "e2e-sites"), "e2e-mail": entraPages(observed, "e2e-mail") },
       entraRoundTrips: { signIn: entraRoundTrips(observed, "sign-in"), "e2e-sites": entraRoundTrips(observed, "e2e-sites"), "e2e-mail": entraRoundTrips(observed, "e2e-mail") },
-      runs: JSON.parse(redact(JSON.stringify(outcome))) as unknown,
+      runs: JSON.parse(redact(JSON.stringify(runs))) as unknown,
       pageErrors: pageErrors.slice(0, 10),
     },
     null,

@@ -23,12 +23,14 @@
 
 import { PublicClientApplication } from "@azure/msal-browser";
 import { createFugueDelegationClient, realmIdentityOf, type FugueDelegationClient } from "@fuguejs/delegation-client";
-import { msalUserTokens, type MsalClient } from "@fuguejs/delegation-client/msal";
+import { msalUserTokens } from "@fuguejs/delegation-client/msal";
 import Keycloak from "keycloak-js";
-import { performAction, takePending, type PageState } from "./actions.js";
+import { performAction, takePending, type PageView } from "./actions.js";
 import { parseFrontendConfig, type FrontendConfig } from "./config.js";
+import { messageOf } from "./message.js";
 import type { PendingAction } from "./pending.js";
-import { appendStep, outcomeOf, TOKEN_PATH_KEY } from "./token-path.js";
+import { TOKEN_PATH_KEY } from "./token-path.js";
+import { traced } from "./traced.js";
 
 const element = <T extends HTMLElement>(id: string): T => {
   const found = document.getElementById(id);
@@ -36,20 +38,21 @@ const element = <T extends HTMLElement>(id: string): T => {
   return found as T;
 };
 
-const show = (state: PageState, result?: unknown): void => {
-  document.body.dataset["state"] = state;
-  element("state").textContent = state;
-  if (result !== undefined) element("result").textContent = JSON.stringify(result, null, 2);
+const show = (view: PageView): void => {
+  document.body.dataset["state"] = view.state;
+  element("state").textContent = view.state;
+  if (view.state === "done") element("result").textContent = JSON.stringify(view.value, null, 2);
+  if (view.state === "failed") element("result").textContent = JSON.stringify(view.error, null, 2);
 };
 
 /** A throw the page did not expect, shown as the last answer. */
-const pageError = (e: unknown): void => show("failed", { kind: "page-error", why: e instanceof Error ? e.message : String(e) });
+const pageError = (e: unknown): void => show({ state: "failed", error: { kind: "page-error", why: messageOf(e) } });
 
 const signIn = async (config: FrontendConfig): Promise<Keycloak | undefined> => {
   const keycloak = new Keycloak({ url: config.keycloak.url, realm: config.keycloak.realm, clientId: config.keycloak.clientId });
   const authenticated = await keycloak.init({ pkceMethod: "S256", checkLoginIframe: false });
   if (authenticated) return keycloak;
-  show("signing-in");
+  show({ state: "signing-in" });
   await keycloak.login(config.keycloak.idpHint === undefined ? {} : { idpHint: config.keycloak.idpHint });
   return undefined; // the page is leaving for Keycloak
 };
@@ -68,36 +71,19 @@ const msalFor = async (config: FrontendConfig): Promise<PublicClientApplication>
   return msal;
 };
 
-/** MSAL, noting each step it is asked to take and how that ended (a result, or the error code) in the token path. */
-const traced = (msal: PublicClientApplication): MsalClient => {
-  const note = async <T>(step: string, attempt: Promise<T>): Promise<T> => {
-    const ended = (outcome: string): void => {
-      const path = appendStep(sessionStorage.getItem(TOKEN_PATH_KEY), step, outcome);
-      sessionStorage.setItem(TOKEN_PATH_KEY, path);
-      element("token-path").textContent = path;
-    };
-    try {
-      const result = await attempt;
-      ended("ok");
-      return result;
-    } catch (e) {
-      ended(outcomeOf(e));
-      throw e;
-    }
-  };
-  return {
-    getAllAccounts: (filter) => msal.getAllAccounts(filter),
-    acquireTokenSilent: (request) => note("cache", msal.acquireTokenSilent(request)),
-    ssoSilent: (request) => note("sso-iframe", msal.ssoSilent(request)),
-    acquireTokenPopup: (request) => note("popup", msal.acquireTokenPopup(request)),
-    acquireTokenRedirect: (request) => note("redirect", msal.acquireTokenRedirect(request)),
-  };
+/** The token path, kept in session storage across the redirect fallback's reload and shown in #token-path. */
+const tokenPathStore = {
+  read: () => sessionStorage.getItem(TOKEN_PATH_KEY),
+  write: (path: string) => {
+    sessionStorage.setItem(TOKEN_PATH_KEY, path);
+    element("token-path").textContent = path;
+  },
 };
 
 const main = async (): Promise<void> => {
-  show("loading");
+  show({ state: "loading" });
   const config = parseFrontendConfig(await (await fetch("/config.json")).json());
-  if (!config.ok) return show("failed", config.error);
+  if (!config.ok) return show({ state: "failed", error: config.error });
   const keycloak = await signIn(config.value);
   if (keycloak === undefined) return;
   // Taken before anything else can fail: a load that fails from here on does not replay the action on the next.
@@ -112,7 +98,7 @@ const main = async (): Promise<void> => {
   const client: FugueDelegationClient = createFugueDelegationClient({
     host: new URL(window.location.origin),
     realmToken,
-    userTokens: msalUserTokens(traced(msal), { fallback: config.value.fallback }),
+    userTokens: msalUserTokens(traced(msal, tokenPathStore), { fallback: config.value.fallback }),
   });
 
   const identity = realmIdentityOf(await realmToken());
@@ -136,7 +122,7 @@ const main = async (): Promise<void> => {
   });
 
   if (pending !== undefined) return perform(pending);
-  show("ready");
+  show({ state: "ready" });
 };
 
 main().catch(pageError);

@@ -5,9 +5,11 @@
  *     path with the query kept; any other path, or one climbing with ".."
  *     (plain or percent-encoded), goes nowhere outside the run API; only the
  *     allowlisted headers travel, so the browser's cookies never reach the host
- *   - the forward: a body travels on a write and never on a read; a host
- *     redirect is passed back, not followed; the host's status and content
- *     type come back; a host that does not answer is a 502 host-unreachable
+ *   - the forward: a body travels on a write (POST, PUT) and never on a read
+ *     (GET, HEAD); a host redirect is passed back, not followed; the host's
+ *     status and content type come back; a host that does not answer is a 502
+ *     host-unreachable; a browser body that cannot be read is a 400
+ *     request-unreadable, and the host is never asked
  *   - pending action: what is stored reads back as the same action; anything
  *     else stored reads as nothing pending, never a throw
  *   - configuration: a complete environment parses with GUIDs lowercased; a
@@ -26,10 +28,10 @@ const segmentArb = fc.stringMatching(/^[A-Za-z0-9_-]{1,12}$/);
 describe("upstreamOf", () => {
   test("the run API goes to the host at the same path, query kept, under the host's base path", () => {
     fc.assert(
-      fc.property(fc.constantFrom("dags", "runs"), fc.array(segmentArb, { minLength: 1, maxLength: 3 }), fc.constantFrom("", "?a=1"), fc.constantFrom("", "/base"), (root, segments, search, base) => {
+      fc.property(fc.constantFrom("dags", "runs"), fc.array(segmentArb, { minLength: 1, maxLength: 3 }), fc.constantFrom("", "?a=1"), fc.constantFrom("", "/base", "/base/"), (root, segments, search, base) => {
         const path = `/${root}/${segments.join("/")}`;
         const upstream = upstreamOf(new URL(`http://localhost:5173${path}${search}`), new URL(`http://127.0.0.1:3077${base}`));
-        expect(upstream?.toString()).toBe(`http://127.0.0.1:3077${base}${path}${search}`);
+        expect(upstream?.toString()).toBe(`http://127.0.0.1:3077${base.replace(/\/$/, "")}${path}${search}`);
       }),
     );
   });
@@ -124,6 +126,29 @@ describe("forwardToHost", () => {
   test("a path outside the run API is a 404 that never reaches the host", async () => {
     const host = fakeHost(new Response("{}"));
     for (const path of ["/config.json", "/admin/x", "/dagsx/y"]) expect((await forwardToHost(browser(path), HOST, host.fetchImpl)).status).toBe(404);
+    expect(host.reached).toEqual([]);
+  });
+
+  test("PUT carries its body and HEAD none", async () => {
+    const put = fakeHost(new Response("{}"));
+    await forwardToHost(browser("/runs/r", { method: "PUT", body: "x" }), HOST, put.fetchImpl);
+    expect(new TextDecoder().decode(put.reached[0]?.init.body as ArrayBuffer)).toBe("x");
+    const head = fakeHost(new Response(null));
+    await forwardToHost(browser("/runs/r", { method: "HEAD" }), HOST, head.fetchImpl);
+    expect(head.reached[0]?.init).toMatchObject({ method: "HEAD" });
+    expect(head.reached[0]?.init.body).toBeUndefined();
+  });
+
+  test("a browser body that cannot be read is a 400, and the host is never asked", async () => {
+    const host = fakeHost(new Response("{}"));
+    const aborted = new ReadableStream({
+      start: (controller) => {
+        controller.error(new Error("upload aborted"));
+      },
+    });
+    const answer = await forwardToHost(browser("/dags/d/run", { method: "POST", body: aborted, duplex: "half" } as RequestInit), HOST, host.fetchImpl);
+    expect(answer.status).toBe(400);
+    expect<unknown>(await answer.json()).toEqual({ ok: false, error: "request-unreadable", message: "the request body could not be read: upload aborted" });
     expect(host.reached).toEqual([]);
   });
 

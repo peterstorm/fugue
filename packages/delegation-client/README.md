@@ -5,9 +5,9 @@ Starts delegated Fugue runs from a browser and re-authorizes parked ones. It rea
 A delegating run needs two tokens: the realm token in `Authorization`, and an Entra user token whose audience is the run's agent. Each agent has its own audience, so a user who runs three agents needs three tokens. This package asks for exactly the one each run needs:
 
 - **Starting a run.** It reads the DAG manifest's `delegatedHeader`: `none` (send no header), the presentation (tenant, audience, scope), or the host's refusal (no token is asked for).
-- **Re-authorizing.** It reads `GET /runs/:runId`. While the awaiting block's window is open and names the agent's audience, it presents a token at that block's endpoint. It sends a token only to the host's own `/runs/<id>/delegation` path. When the window is open but the host names a gap in the audience's place (`agent-unmapped`, `delegation-unconfigured`), no token is asked for.
+- **Re-authorizing.** It reads `GET /runs/:runId`. While the awaiting block's window is open and names the agent's audience, it presents a token at that block's endpoint. It sends a token only to the host's own `/runs/<id>/delegation` path, and an id that is a dot segment (`..`, `%2e%2e`), which would resolve that path elsewhere, makes the block unreadable. When the window is open but the host names a gap in the audience's place (`agent-unmapped`, `delegation-unconfigured`), no token is asked for.
 
-The core is pure and property-tested: manifest and run-status parsing, reading `entra_oid`/`entra_tid` from the realm token, and matching that identity to an MSAL account. The shell sequences it over `fetch` and returns a `Result`. Its faults never carry a token or a claim value. A `realmToken` that rejects (a session that can no longer refresh) answers `realm-token-unavailable`: sign the user in again.
+The core is pure and property-tested: manifest and run-status parsing, reading `entra_oid`/`entra_tid` from the realm token, and matching that identity to an MSAL account. The shell sequences it over `fetch` and returns a `Result`. Its faults never carry a token or a claim value. A `realmToken` that rejects (a session that can no longer refresh) answers `realm-token-unavailable`: sign the user in again. An empty or dot-segment DAG or run id answers `id-invalid` before anything is asked or sent.
 
 The wire it reads is pinned to the host's: `src/__tests__/fixtures/host-wire.json` holds manifest and run-status bodies the host serves through its real handlers, a host contract test (`packages/host/src/__tests__/delegation-client-wire.contract.test.ts`) keeps them equal to what it serves, and this package's tests parse them.
 
@@ -60,7 +60,7 @@ A token issued to any other account is never returned (`account-mismatch`), beca
 
 ## Without MSAL
 
-`userTokens` is a single function, `({ presentation, identity, freshness }) => Promise<Result<EntraUserToken, UserTokenFault>>`, so any token source fits; brand the token your library returns with `entraUserToken`. `presentation.scope` is the scope to request (`api://<audience>/<scope>`), and `identity` is the realm user's Entra object id and tenant. `freshness` is `"fresh"` when a token held from before must not be used.
+`userTokens` is a single function, `({ presentation, identity, freshness }) => Promise<Result<EntraUserToken, UserTokenFault>>`, so any token source fits; read the token your library returns with `entraUserToken`, which answers a `Result` and refuses a blank one (`acquisition-failed`, `blank-token`). `presentation.scope` is the scope to request (`api://<audience>/<scope>`), and `identity` is the realm user's Entra object id and tenant. `freshness` is `"fresh"` when a token held from before must not be used.
 
 ## Requirements
 

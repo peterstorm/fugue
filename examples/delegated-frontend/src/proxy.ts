@@ -10,6 +10,8 @@
  * decisions; `forwardToHost` is the forward, over an injected fetch.
  */
 
+import { messageOf } from "./message.js";
+
 const FORWARDED_PATHS = /^\/(dags|runs)\/[^]*$/;
 
 /** The headers the host's run API reads. */
@@ -36,22 +38,33 @@ export const forwardedHeaders = (headers: Headers): Headers => {
 
 export type Fetch = (url: URL, init: RequestInit) => Promise<Response>;
 
+/** The browser's body, on a write (none on GET or HEAD), or why it could not be read. */
+const bodyOf = async (req: Request): Promise<{ readonly ok: true; readonly value: ArrayBuffer | undefined } | { readonly ok: false; readonly why: string }> => {
+  if (req.method === "GET" || req.method === "HEAD") return { ok: true, value: undefined };
+  try {
+    return { ok: true, value: await req.arrayBuffer() };
+  } catch (e) {
+    return { ok: false, why: messageOf(e) };
+  }
+};
+
 /**
  * `req` forwarded to `host`: 404 for a path that is not the host's run API,
- * the host's status and body (with its content type) for one that is, and a
- * 502 `host-unreachable` answer, in the host's error shape, when the host does
- * not answer.
+ * the host's status and body (with its content type) for one that is, a 400
+ * `request-unreadable` when the browser's own body cannot be read (the host is
+ * never asked), and a 502 `host-unreachable`, in the host's error shape, when
+ * the host does not answer.
  */
 export const forwardToHost = async (req: Request, host: URL, fetchImpl: Fetch): Promise<Response> => {
   const upstream = upstreamOf(new URL(req.url), host);
   if (upstream === undefined) return new Response("not found", { status: 404 });
-  const hasBody = req.method !== "GET" && req.method !== "HEAD";
+  const body = await bodyOf(req);
+  if (!body.ok) return Response.json({ ok: false, error: "request-unreadable", message: `the request body could not be read: ${body.why}` }, { status: 400 });
   try {
-    const init: RequestInit = { method: req.method, headers: forwardedHeaders(req.headers), redirect: "manual", ...(hasBody ? { body: await req.arrayBuffer() } : {}) };
+    const init: RequestInit = { method: req.method, headers: forwardedHeaders(req.headers), redirect: "manual", ...(body.value === undefined ? {} : { body: body.value }) };
     const answer = await fetchImpl(upstream, init);
     return new Response(answer.body, { status: answer.status, headers: { "content-type": answer.headers.get("content-type") ?? "application/json" } });
   } catch (e) {
-    const why = e instanceof Error ? e.message : String(e);
-    return Response.json({ ok: false, error: "host-unreachable", message: `the host did not answer: ${why}` }, { status: 502 });
+    return Response.json({ ok: false, error: "host-unreachable", message: `the host did not answer: ${messageOf(e)}` }, { status: 502 });
   }
 };

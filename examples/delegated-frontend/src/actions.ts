@@ -1,24 +1,31 @@
 /**
  * Running what the employee asked for (start a run, re-authorize one) and the
  * page states it passes through, over an injected client, session storage and
- * page. The one rule beyond the client's: an action is kept pending only while
- * MSAL's redirect fallback has the page at Entra, so the page finishes it on
- * return with no second click, and is never replayed otherwise.
+ * page. The one rule beyond the client's: the action is saved while the client
+ * runs it, so the redirect fallback's reload finishes it on return with no
+ * second click.
  *
- *   - takePending removes what it reads: a load that fails before finishing
- *     the action does not run it again on the next load
- *   - performAction saves the action before running it, and clears it on any
- *     answer but `redirecting`, and when the client throws
+ *   - performAction saves the action before the client runs, and clears it on
+ *     any answer but `redirecting`, and when the client throws. It therefore
+ *     survives only the redirect fallback, or a page that unloads mid-call
+ *   - takePending removes what it reads, so the next load finishes it at most
+ *     once, and a load that fails on the way never replays it
  */
 
 import type { FugueDelegationClient } from "@fuguejs/delegation-client";
+import { messageOf } from "./message.js";
 import { decodePending, encodePending, PENDING_KEY, type PendingAction } from "./pending.js";
 
 /** What the page is doing, shown in the body's state data attribute. */
 export type PageState = "loading" | "signing-in" | "ready" | "running" | "redirecting" | "done" | "failed";
 
-/** Shows `state`, and `result` as the last answer when given. */
-export type Show = (state: PageState, result?: unknown) => void;
+/** What the page shows: a state, and for an ended action its answer (`done`) or its fault (`failed`). */
+export type PageView =
+  | { readonly state: Exclude<PageState, "done" | "failed"> }
+  | { readonly state: "done"; readonly value: unknown }
+  | { readonly state: "failed"; readonly error: unknown };
+
+export type Show = (view: PageView) => void;
 
 /** The session storage a pending action is kept in. */
 export type ActionStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -36,7 +43,7 @@ const inputOf = (text: string): { readonly ok: true; readonly value: unknown } |
     const value: unknown = JSON.parse(text);
     return { ok: true, value };
   } catch (e) {
-    return { ok: false, why: e instanceof Error ? e.message : String(e) };
+    return { ok: false, why: messageOf(e) };
   }
 };
 
@@ -45,15 +52,14 @@ export type ActionDeps = { readonly client: FugueDelegationClient; readonly stor
 /** Runs `action`, showing each state it passes through; a client that throws leaves nothing pending and rethrows. */
 export const performAction = async ({ client, storage, show }: ActionDeps, action: PendingAction): Promise<void> => {
   const input = action.kind === "start" ? inputOf(action.input) : { ok: true as const, value: undefined };
-  if (!input.ok) return show("failed", { kind: "input-not-json", why: input.why });
+  if (!input.ok) return show({ state: "failed", error: { kind: "input-not-json", why: input.why } });
   storage.setItem(PENDING_KEY, encodePending(action));
-  show("running");
+  show({ state: "running" });
   const answer = await (action.kind === "start" ? client.startRun(action.dagId, input.value) : client.reauthorize(action.runId)).catch((e: unknown) => {
     storage.removeItem(PENDING_KEY);
     throw e;
   });
-  if (!answer.ok && answer.error.kind === "user-token" && answer.error.fault.kind === "redirecting") return show("redirecting"); // the page is leaving for Entra; the action finishes on return
+  if (!answer.ok && answer.error.kind === "user-token" && answer.error.fault.kind === "redirecting") return show({ state: "redirecting" }); // the page is leaving for Entra; the action finishes on return
   storage.removeItem(PENDING_KEY);
-  if (answer.ok) show("done", answer.value);
-  else show("failed", answer.error);
+  show(answer.ok ? { state: "done", value: answer.value } : { state: "failed", error: answer.error });
 };
