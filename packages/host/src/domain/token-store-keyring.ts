@@ -56,7 +56,6 @@ export type TokenStoreKeyring = {
 /** The keyring as FUGUE_TOKEN_STORE_KEYS spells it: the active kid and every kid's base64 key. */
 export type TokenStoreKeyringShape = { readonly active: string; readonly keys: Readonly<Record<string, string>> };
 
-
 /** The only TokenStoreKeyring builder. Names kids, never key material. */
 export const parseTokenStoreKeyring = (shape: TokenStoreKeyringShape): Result<TokenStoreKeyring, string> => {
   const keys = new Map<TokenStoreKid, Uint8Array>();

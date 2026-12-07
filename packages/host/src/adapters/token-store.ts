@@ -176,12 +176,17 @@ const parseJson = (json: string): Result<unknown, string> => {
   }
 };
 
+/** A persisted JSON object's fields, or why the value is not an object. */
+const objectFieldsOf = (value: unknown, what: string): Result<Record<string, unknown>, string> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? ok(value as Record<string, unknown>)
+    : err(`${what} must be an object`);
+
 /** Parse untrusted persisted bytes into the complete authorization grant. */
 const parseTokenGrant = (value: unknown): Result<TokenGrant, string> => {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return err("grant must be an object");
-  }
-  const record = value as Record<string, unknown>;
+  const fields = objectFieldsOf(value, "grant");
+  if (!fields.ok) return fields;
+  const record = fields.value;
   if (
     typeof record.team !== "string" ||
     record.team.length === 0 ||
@@ -225,10 +230,9 @@ const parseRetiredDigests = (value: unknown): Result<readonly TokenDigest[], str
 const parseStoredTeamRecord = (json: string): Result<StoredTeamRecord, string> => {
   const parsed = parseJson(json);
   if (!parsed.ok) return parsed;
-  if (typeof parsed.value !== "object" || parsed.value === null || Array.isArray(parsed.value)) {
-    return err("record must be an object");
-  }
-  const record = parsed.value as Record<string, unknown>;
+  const fields = objectFieldsOf(parsed.value, "record");
+  if (!fields.ok) return fields;
+  const record = fields.value;
   const digest = parseRecordedDigest(record.hash, "hash");
   if (!digest.ok) return digest;
   const retired = parseRetiredDigests(record.retired);
