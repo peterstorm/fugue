@@ -9,6 +9,7 @@ import type { LlmResponse } from "../types/llm.js";
 import type { FrameworkError } from "../types/errors.js";
 import type { Result } from "../types/result.js";
 import { ok, err } from "../types/result.js";
+import { frameworkError } from "../types/error-factories.js";
 import { N, R, D } from "./_id-helpers.js";
 
 // ---------------------------------------------------------------------------
@@ -220,6 +221,23 @@ describe("runLlmCallPipeline", () => {
 
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toEqual(error);
+  });
+
+  it("callFn returns request-rejected → no FR-021 repair retry, error unchanged", async () => {
+    // The repair retry is for malformed LLM OUTPUT (`validation`). A refusal of
+    // the caller's request gets the same answer on a second call.
+    let attempt = 0;
+    const error = frameworkError.requestRejected(N("test-llm"), "cvr", "CVR 123 not found");
+    const callFn: LlmCallFn<Output> = async () => {
+      attempt++;
+      return err(error);
+    };
+
+    const result = await runLlmCallPipeline(baseConfig, callFn, makeCtx());
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toEqual(error);
+    expect(attempt).toBe(1);
   });
 
   it("no cache on context → skips cache entirely, calls LLM", async () => {
