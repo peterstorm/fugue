@@ -7,6 +7,7 @@
 
 import { ok } from "@fuguejs/framework";
 import { isTeamTokenShape, markTeam, TOKEN_MIN_LENGTH, TOKEN_PREFIX, type TeamTokenShaped, type TokenGrant } from "../../domain/auth.js";
+import type { TokenDigestPosture } from "../../domain/token-digest.js";
 import { parseTokenStoreKeyring, type TokenStoreKeyring } from "../../domain/token-store-keyring.js";
 import type { TokenStorePort } from "../../ports.js";
 
@@ -42,6 +43,16 @@ export const testKeyring = (active: string, keys: Readonly<Record<string, Uint8A
   if (!parsed.ok) throw new Error(parsed.error);
   return parsed.value;
 };
+
+/**
+ * A keyed digest posture, as production should run (ADR-0113), with legacy
+ * SHA-256 records still read: what every acceptance world's token store uses.
+ */
+export const KEYED_TOKEN_POSTURE: TokenDigestPosture = Object.freeze({
+  kind: "keyed",
+  keyring: testKeyring("acceptance-1", { "acceptance-1": new Uint8Array(32).fill(3) }),
+  legacyRead: true,
+});
 
 /**
  * A token store that resolves exactly the given tokens, each to its team and

@@ -27,3 +27,27 @@ The diff was over the reviewers' read budget, so the scope was split into two ex
 | Stale `fug_acme` comments; "Team→hash reverse index" row; onboarding fake comment | comment-analyzer (B) | **Fixed.** Comments reworded; auth.md row says digest and retired; the onboarding e2e now uses `createInMemoryTokenStore`. |
 | Third hand-written token store in onboarding e2e | architecture-tech-lead (B) | **Fixed.** Replaced by the adapter. |
 | Bound `token` vs repeated `teamToken("acme")`; `acmeToken` unused in requests; three shape guards; async `authDeps` | code-simplifier (B) | **Fixed.** Bound values used; `asTeamToken` fixture; `authDeps` synchronous over `resolvingTokenStore`. |
+
+## Round 2 (runs `hmac92-r2A`, `hmac92-r2B`)
+
+5 of 13 reviewers clean; the rest advisory, no criticals.
+
+| Finding | Reviewer(s) | Disposition |
+|---|---|---|
+| Supervisor's posture wiring (platform store, bootstrap tenant stores, warn level) untested | pr-test-analyzer (A) | **Fixed.** Extracted `openSupervisorTokenStores` (`supervisor/token-stores.ts`); `main-supervisor.ts` opens every store through it. `supervisor/token-stores.test.ts`: keyed stores write HMAC, per tenant; unkeyed warns. |
+| Bootstrap reconcile not exercised against digesting stores | pr-test-analyzer (A) | **Fixed.** Same file: a legacy re-seed migrates to one HMAC record in both stores; a rotation leaves one record and the old token resolves to nothing. |
+| Persisted `retired` parse paths untested | pr-test-analyzer (A) | **Fixed.** Two corrupt-record rows (not a list, not a digest) and a row where `retired` names the live digest twice: listing reads it, revoke deletes every copy. |
+| `StoredTeamRecord` invariant only in the parser | type-design-analyzer (A) | **Fixed.** Branded; `teamRecordOf` is its only builder (store, move, parse). |
+| `tokenDigestPostureOf` accepts the illegal env pair | type-design-analyzer (A) | **Dismissed** (as round 1): the posture type cannot represent it, and the schema refuses the pair. |
+| Unreadable record is a plain 401 with no per-request signal | silent-failure-hunter (A) | **Dismissed.** A missed lookup names no team, and the key that would find the record is the one removed; the boot census warns with the consequence and the remedy, and the runbook says when to drop a kid. |
+| Migration guard/write set and revoke pass built inline in the shell | architecture-tech-lead (A) | **Dismissed.** The guard/write pairing is the adapter's key layout; the decisions (`digestMigrationOf`, `retiredDigestsBesides`) are pure and property-tested, and the contract runs the real interleavings over a live Redis. |
+| Census port carries `posture` as data; level policy at two call sites | architecture-tech-lead (A) | **Dismissed.** Carrying the store's own posture is what round 1 asked for (the report describes the store counted); the level is a fact of each deployment shape, one per entry point, both tested. |
+| `copyKey` duplicated in both keyrings | code-simplifier (A) | **Fixed.** `copyKeyBytes` in `base64-key.ts`. |
+| 34 × `createRedisTokenStore(tokenStoreRedisOf(…), TENANT, UNKEYED_POSTURE, …)` | code-simplifier (A) | **Fixed.** `storeOf` helper. |
+| `found` array of which only the first is read | code-simplifier (A) | **Fixed.** `hit ??=`, every read still checked. |
+| Empty `none` arm | code-simplifier (A) | **Fixed.** One-line note that resolve never reaches it. |
+| `keyringOf` alias | code-simplifier (A) | **Fixed.** Uses `testKeyring`. |
+| Runbook says both env vars are set; manifest wires only the keyring | comment-analyzer (B) | **Fixed.** deployment.md says the manifest wires the keyring only and how to add legacy read. |
+| Onboarding e2e asserts the adapter's `_grants` | architecture-tech-lead (B) | **Fixed.** Asserts through `listTeams`. |
+| Keyed acceptance posture lives in a world module | architecture-tech-lead (B) | **Fixed.** `KEYED_TOKEN_POSTURE` in `fixtures/team-token.ts`. |
+| Repeated acme auth literal; inline two-tenant store; repeated `asTeamToken` | code-simplifier (B) | **Fixed.** `acmeAuth`, `tenantTokenStore` in setup, narrowed once. |

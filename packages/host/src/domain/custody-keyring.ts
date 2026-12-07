@@ -17,7 +17,7 @@
 import { err, ok } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 import { copyingMapOf } from "./frozen-collections.js";
-import { decodeCanonicalBase64Key } from "./base64-key.js";
+import { copyKeyBytes, decodeCanonicalBase64Key } from "./base64-key.js";
 import type { CustodyKeyring } from "./run-authority-contract.js";
 
 /** An AES-256 key: exactly 32 bytes. */
@@ -27,7 +27,6 @@ const CUSTODY_KEY_BYTES = 32;
 export type CustodyKeyringShape = { readonly active: string; readonly keys: Readonly<Record<string, string>> };
 
 /** A key's own copy: what the keyring stores and what every read answers. */
-const copyKey = (key: Uint8Array): Uint8Array => new Uint8Array(key);
 
 /** The only CustodyKeyring builder: every key 32 bytes and `active` one of them. Names kids, never key material. */
 export const parseCustodyKeyring = (shape: CustodyKeyringShape): Result<CustodyKeyring, string> => {
@@ -43,7 +42,7 @@ export const parseCustodyKeyring = (shape: CustodyKeyringShape): Result<CustodyK
   if (!keys.has(shape.active)) return err(`DELEGATED_CUSTODY_KEYS active kid '${shape.active}' is not one of its keys`);
   const keyring: { readonly active: string; readonly keys: ReadonlyMap<string, Uint8Array> } = Object.freeze({
     active: shape.active,
-    keys: copyingMapOf(keys, copyKey),
+    keys: copyingMapOf(keys, copyKeyBytes),
   });
   return ok(keyring as CustodyKeyring);
 };

@@ -204,7 +204,7 @@ describe("Integration — runtime onboarding e2e (SC-004, FR-036, US1)", () => {
       const grant: TokenGrant = { team: NEW_TEAM, label: NEW_ID, createdAt: 1_000 };
       const mint = await tokenStore.store(NEW_TEAM, NEW_TOKEN, grant);
       expect(mint.ok).toBe(true);
-      expect(tokenStore._grants.size).toBe(1);
+      expect(await tokenStore.listTeams()).toEqual({ ok: true, value: [grant] });
 
       // ── PRE-CONDITION (token minted, tenant NOT registered): the credential now
       //    authenticates, but the tenant is NOT pre-provisioned in the running

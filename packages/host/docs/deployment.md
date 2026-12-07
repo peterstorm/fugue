@@ -917,8 +917,10 @@ edge, which bounds how often a peer can sample either signal.
 `FUGUE_TOKEN_STORE_KEYS` keys the team-token store's digests: an HMAC-SHA256 of
 each token under a key derived per tenant from the active kid's key (ADR 0113).
 `FUGUE_TOKEN_STORE_LEGACY_READ` (default `true`) keeps unkeyed SHA-256 records
-readable. Under the supervisor, both are set on the `fugue-host` container and
-every worker inherits them.
+readable. Under the supervisor, set both on the `fugue-host` container, and
+every worker inherits them. The reference manifest
+(`deploy/multi-tenant-openshift.yaml`) wires the keyring only; add a
+`FUGUE_TOKEN_STORE_LEGACY_READ` env entry to turn legacy read off.
 
 Every boot logs the posture and a census of the store's team records:
 

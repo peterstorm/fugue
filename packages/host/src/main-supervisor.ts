@@ -64,7 +64,7 @@ import {
   createCompoundAuditSink,
 } from "./supervisor/audit/audit-sink-log-redis.js";
 import type { AuditPort } from "./supervisor/audit/audit-port.js";
-import { createRedisTokenStore, reportTokenStoreAtBoot, tokenStoreRedisOf } from "./adapters/token-store.js";
+import { openSupervisorTokenStores, type SupervisorTokenStores } from "./supervisor/token-stores.js";
 import { createRedisBundle } from "./adapters/redis-bundle.js";
 import { runBootstrap } from "./supervisor/bootstrap/run-bootstrap.js";
 import { createRealmJwtVerifier } from "./adapters/realm-jwt-verifier.js";
@@ -436,31 +436,18 @@ const readoptWorkersOrFailClosed = async (
   }
 };
 
-/** A tenant's team-token store under the host's digest posture (ADR-0113): the one construction every supervisor store goes through. */
-const configuredTokenStore = (config: SupervisorConfig, redis: RedisBundleValue["redis"], tenant: TenantId, logger: LogPort) =>
-  createRedisTokenStore(tokenStoreRedisOf(redis), tenant, tokenDigestPostureOf(config), logger);
-
-/**
- * The supervisor's team-token store is intentionally keyed under the reserved
- * platform tenant: token→team resolution is a platform-boundary concern, while
- * the resolved team is mapped to its owning tenant by the registry view. Worker
- * re-authentication separately uses each tenant's scoped token store.
- */
-const createPlatformTokenStore = async (
+/** The supervisor's team-token stores under the host's digest posture, keyed for routing under the reserved platform tenant (ADR-0113). */
+const openTokenStores = async (
   config: SupervisorConfig,
   redis: RedisBundleValue["redis"],
   logger: LogPort,
   failClosed: FailClosed,
-): Promise<TokenStorePort> => {
+): Promise<SupervisorTokenStores> => {
   const platformTenant = tenantId("platform");
   if (!platformTenant.ok) {
     return failClosed("[supervisor] unreachable: 'platform' failed tenant-id validation");
   }
-  const store = configuredTokenStore(config, redis, platformTenant.value, logger);
-  // Every tenant's team tokens are digested here too, so an unkeyed posture
-  // is a warning: Redis is shared by every tenant (ADR-0113).
-  await reportTokenStoreAtBoot(store, logger, "warn");
-  return store;
+  return openSupervisorTokenStores(tokenDigestPostureOf(config), redis, platformTenant.value, logger);
 };
 
 /** Mounted-file read authority lives in the shell (fail-closed): any read failure is a Left. */
@@ -486,9 +473,8 @@ const readBootstrapFile = (p: string): Result<string, HostError> => {
  */
 const runBootstrapOrFailClosed = async (
   config: SupervisorConfig,
-  redis: RedisBundleValue["redis"],
   registry: TenantRegistryHandle,
-  tokenStore: TokenStorePort,
+  tokenStores: SupervisorTokenStores,
   logger: LogPort,
   failClosed: FailClosed,
 ): Promise<void> => {
@@ -496,9 +482,9 @@ const runBootstrapOrFailClosed = async (
     {
       registry,
       // Supervisor routing resolves the token here (platform-keyed)…
-      platformTokenStore: tokenStore,
+      platformTokenStore: tokenStores.platform,
       // …and the worker re-auths against its own per-tenant store, so seed both.
-      tenantTokenStore: (t: TenantId) => configuredTokenStore(config, redis, t, logger),
+      tenantTokenStore: tokenStores.tenant,
       now: () => Date.now(),
       readFile: readBootstrapFile,
       logger,
@@ -768,10 +754,11 @@ const main = async () => {
   const lifecycleTimers = startLifecycleSweeps(config, lifecycle, logger);
   await readoptWorkersOrFailClosed(lifecycle, logger, failClosed);
 
-  const tokenStore = await createPlatformTokenStore(config, redis, logger, failClosed);
+  const tokenStores = await openTokenStores(config, redis, logger, failClosed);
+  const tokenStore = tokenStores.platform;
   // Tenant bootstrap needs the registry (hydrated above); token bootstrap needs
-  // `tokenStore` (just built) and the post-seed registry snapshot.
-  await runBootstrapOrFailClosed(config, redis, registry, tokenStore, logger, failClosed);
+  // the token stores (just opened) and the post-seed registry snapshot.
+  await runBootstrapOrFailClosed(config, registry, tokenStores, logger, failClosed);
   const auth = buildAuthDeps(config, tokenStore, logger);
   warnIfHmacKeyUnset(config, logger);
 

@@ -210,10 +210,10 @@ describe("DELETE /admin/teams/:team", () => {
       headers: { ...adminHeaders, "Content-Type": "application/json" },
       body: JSON.stringify({ team: "team-revoke" }),
     });
-    const { token } = await createRes.json();
+    const token = asTeamToken((await createRes.json()).token);
 
     // Verify token works
-    const grantResult = await tokenStore.resolve(asTeamToken(token));
+    const grantResult = await tokenStore.resolve(token);
     expect(grantResult.ok).toBe(true);
     expect(grantResult.ok && grantResult.value).not.toBeNull();
     const revokeRes = await app.request("/admin/teams/team-revoke", {
@@ -226,7 +226,7 @@ describe("DELETE /admin/teams/:team", () => {
     expect(body.revoked).toBe(true);
 
     // Verify token no longer resolves
-    const afterRevoke = await tokenStore.resolve(asTeamToken(token));
+    const afterRevoke = await tokenStore.resolve(token);
     expect(afterRevoke.ok && afterRevoke.value).toBeNull();
   });
 
@@ -244,9 +244,11 @@ describe("DELETE /admin/teams/:team", () => {
       body: JSON.stringify({ team: "Team-MIXED" }),
     });
     expect(createRes.status).toBe(201);
-    const { token, team } = await createRes.json();
+    const created = await createRes.json();
+    const token = asTeamToken(created.token);
+    const { team } = created;
     expect(team).toBe("team-mixed");
-    expect((await tokenStore.resolve(asTeamToken(token))).ok).toBe(true);
+    expect((await tokenStore.resolve(token)).ok).toBe(true);
 
     // Revoke via a path segment with yet ANOTHER casing.
     const revokeRes = await app.request("/admin/teams/tEaM-MiXeD", {
@@ -258,7 +260,7 @@ describe("DELETE /admin/teams/:team", () => {
     expect(revokeBody.team).toBe("team-mixed");
 
     // The token created under the canonical key no longer resolves.
-    const afterRevoke = await tokenStore.resolve(asTeamToken(token));
+    const afterRevoke = await tokenStore.resolve(token);
     expect(afterRevoke.ok && afterRevoke.value).toBeNull();
   });
 
@@ -289,10 +291,10 @@ describe("team token used for DAG access after provisioning", () => {
       headers: { ...adminHeaders, "Content-Type": "application/json" },
       body: JSON.stringify({ team: "team-verify" }),
     });
-    const { token } = await res.json();
+    const token = asTeamToken((await res.json()).token);
 
     // Resolve the raw token — what auth middleware does after its shape check
-    const grantResult = await tokenStore.resolve(asTeamToken(token));
+    const grantResult = await tokenStore.resolve(token);
 
     expect(grantResult.ok).toBe(true);
     const grant = grantResult.ok ? grantResult.value : null;

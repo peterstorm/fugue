@@ -47,8 +47,7 @@ import { initCircuit } from "../../../domain/circuit-breaker.js";
 import type { CircuitState } from "../../../domain/circuit-breaker.js";
 import { parseHostConfig } from "../../../domain/config.js";
 import { createRedisTokenStore, tokenStoreRedisOf } from "../../../adapters/token-store.js";
-import type { TokenDigestPosture } from "../../../domain/token-digest.js";
-import { testKeyring } from "../../fixtures/team-token.js";
+import { KEYED_TOKEN_POSTURE } from "../../fixtures/team-token.js";
 import { markTenant } from "../../../domain/tenant.js";
 import type { Tenant, TenantId } from "../../../domain/tenant.js";
 import { tenantId as parseTenantId } from "../../../domain/tenant-id.js";
@@ -150,16 +149,6 @@ export const SUPERVISOR_HMAC_KEY = "acceptance-supervisor-hmac-key-0123456789";
 export const SOCKET_PATH = "/run/fugue/acme.sock";
 /** The routed tenant's team, which owns the acceptance DAGs. */
 export const TEAM_A = canonicalTeam("team-a");
-
-/**
- * The team-token store's digest posture in every acceptance world: keyed, as
- * production should be (ADR-0113), with legacy SHA-256 records still read.
- */
-export const ACCEPTANCE_TOKEN_POSTURE: TokenDigestPosture = Object.freeze({
-  kind: "keyed",
-  keyring: testKeyring("acceptance-1", { "acceptance-1": new Uint8Array(32).fill(3) }),
-  legacyRead: true,
-});
 
 export const TENANT_ID: TenantId = unwrap(parseTenantId("acme"), "tenant id");
 const TENANT: Tenant = markTenant(TENANT_ID, TEAM_A);
@@ -817,7 +806,7 @@ export const createAcceptanceWorld = async <D extends string, T extends string =
   const ledger = createCredentialLedger();
   const composed = await composeWiring(options, ledger);
   const logger = composed.workerLogger;
-  const tokenStore = createRedisTokenStore(tokenStoreRedisOf(composed.storage.redis), TENANT_ID, ACCEPTANCE_TOKEN_POSTURE, logger);
+  const tokenStore = createRedisTokenStore(tokenStoreRedisOf(composed.storage.redis), TENANT_ID, KEYED_TOKEN_POSTURE, logger);
   const teamTokens = await mintTeamTokens(tokenStore, options.variant);
   const registry = freeze(Object.values<RegisteredDag>(options.dags), sha, Date.now());
   const hostState: HostState = { phase: "ready", registry, lastSyncAt: Date.now(), lastSyncSha: sha };

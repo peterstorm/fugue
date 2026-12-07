@@ -40,13 +40,12 @@ const tenant = fc
 const kid = fc.stringMatching(/^[A-Za-z0-9_-]{1,32}$/);
 const keyBytes = fc.uint8Array({ minLength: 32, maxLength: 32 });
 const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
-const keyringOf = testKeyring;
 
 /** A keyring of 1 to 4 kids, one of them active. */
 const keyring = fc
   .uniqueArray(fc.tuple(kid, keyBytes), { minLength: 1, maxLength: 4, selector: ([k]) => k })
   .chain((entries) =>
-    fc.nat({ max: entries.length - 1 }).map((i) => keyringOf(entries[i]![0], Object.fromEntries(entries))),
+    fc.nat({ max: entries.length - 1 }).map((i) => testKeyring(entries[i]![0], Object.fromEntries(entries))),
   );
 
 const keyedPosture = fc
@@ -72,7 +71,7 @@ describe("tokenDigestsOf", () => {
       fc.property(kid, keyBytes, keyBytes, tenant, token, (k, a, b, t, tok) => {
         fc.pre(Buffer.compare(Buffer.from(a), Buffer.from(b)) !== 0);
         const under = (bytes: Uint8Array) =>
-          tokenDigestsOf({ kind: "keyed", keyring: keyringOf(k, { [k]: bytes }), legacyRead: false }, t, tok)[0];
+          tokenDigestsOf({ kind: "keyed", keyring: testKeyring(k, { [k]: bytes }), legacyRead: false }, t, tok)[0];
         expect(under(a).hex).not.toBe(under(b).hex);
       }),
       RUNS,
@@ -149,7 +148,7 @@ describe("tokenDigestsOf", () => {
     const tok = `fug_${"A".repeat(43)}` as TeamTokenShaped;
     const acme = tenantId("acme");
     if (!acme.ok) throw new Error("acme is a tenant id");
-    const ring = keyringOf("k1", { k1: new Uint8Array(32).fill(1) });
+    const ring = testKeyring("k1", { k1: new Uint8Array(32).fill(1) });
     expect(suffixes(tokenDigestsOf({ kind: "keyed", keyring: ring, legacyRead: true }, acme.value, tok))).toEqual([
       "hmac-sha256:k1:4962547b82759d9c7b27c960432d21dfee8b920945d6aaec9a1a37ff8fc16a35",
       "10d1fd3b56e3fd968be962a3f67630af422984fbdcd8a9aac561bb21796e6b8d",

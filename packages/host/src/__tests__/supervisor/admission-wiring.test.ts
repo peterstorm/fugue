@@ -39,7 +39,7 @@ import type { TenantConcurrencyState } from "../../supervisor/admission.js";
 import { createRedisTenantRegistry, createInMemoryRedisFake } from "../../supervisor/registry/redis-registry-adapter.js";
 import { tenantConfig } from "../../supervisor/registry/tenant-registry.js";
 import { markSecretsRef } from "../../domain/tenant.js";
-import { resolvingTokenStore, teamToken } from "../fixtures/team-token.js";
+import { teamToken, tenantTokenStore } from "../fixtures/team-token.js";
 
 const KEY = "internal-hmac-not-a-secret";
 const silentLog: LogPort = { info: () => {}, warn: () => {}, error: () => {} };
@@ -151,14 +151,19 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
 
     const sockOf = (t: TenantId): string => `/run/fugue/${t}.sock`;
 
-    return { registry, registryView, acmeToken, betaToken, sockOf };
+    const tokenStore = tenantTokenStore([
+      { id: "acme", team: "acme-team" },
+      { id: "beta", team: "beta-team" },
+    ]);
+
+    return { registry, registryView, acmeToken, betaToken, tokenStore, sockOf };
   };
 
   const mkReq = (token: string) =>
     new Request("http://host/runs/dag1", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: "{}" });
 
   it("acme at ceiling=1 → 2nd concurrent run gets 429 + Retry-After; beta unaffected (SC-011/SC-012)", async () => {
-    const { registry, registryView, acmeToken, betaToken, sockOf } = await setup();
+    const { registry, registryView, acmeToken, betaToken, tokenStore, sockOf } = await setup();
 
     // The first acme run BLOCKS in the proxy (gate held), so its slot stays held
     // while the second acme request races in and must be refused 429.
@@ -177,10 +182,7 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
       redis: aliveRedis,
       auth: {
         adminToken: "admin-secret",
-        tokenStore: resolvingTokenStore({
-          [acmeToken]: { team: "acme-team", label: "acme" },
-          [betaToken]: { team: "beta-team", label: "beta" },
-        }),
+        tokenStore,
         logger: silentLog,
       } satisfies AuthDeps,
       registryView,
@@ -221,7 +223,7 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
   });
 
   it("sequential acme runs (each completes before the next) never hit the ceiling", async () => {
-    const { registry, registryView, acmeToken, sockOf } = await setup();
+    const { registry, registryView, acmeToken, tokenStore, sockOf } = await setup();
     const transport: UdsTransport = async (sock) =>
       ok(new Response(JSON.stringify({ runId: sock }), { status: 200, headers: { "Content-Type": "application/json" } }));
 
@@ -230,7 +232,7 @@ describe("admission wiring — REAL admitTenant enforces per-tenant ceiling (T9)
       redis: aliveRedis,
       auth: {
         adminToken: "admin-secret",
-        tokenStore: resolvingTokenStore({ [acmeToken]: { team: "acme-team", label: "acme" } }),
+        tokenStore,
         logger: silentLog,
       } satisfies AuthDeps,
       registryView,

@@ -143,6 +143,13 @@ const baseConfig = {
   REDIS_PROBE_INTERVAL_MS: 1_000_000, // effectively never fires during the test
 } as unknown as HostConfig;
 
+/** Auth whose store resolves `token` to acme's team, as every acme request below presents it. */
+const acmeAuth = (token: string): AuthDeps => ({
+  adminToken: "admin-secret",
+  tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }),
+  logger: silentLog,
+});
+
 const buildDeps = (over: Partial<SupervisorDeps>): SupervisorDeps => ({
   config: baseConfig,
   redis: aliveRedis,
@@ -531,7 +538,7 @@ describe("createSupervisor — every answer carries Cache-Control: no-store (#59
   /** One request through a freshly booted supervisor whose team token `token` resolves to tenant acme. */
   const answer = async (over: Partial<SupervisorDeps>, request: Request): Promise<Response> => {
     const sup = await createSupervisor(buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: acmeAuth(token),
       registryView: registryViewOf([makeTenant("acme")]),
       ...over,
     }));
@@ -612,7 +619,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
       return ok(new Response(JSON.stringify({ runId: "r1" }), { status: 200, headers: { "Content-Type": "application/json" } }));
     };
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: acmeAuth(token),
       registryView: registryViewOf([tenant]),
       admission: admissionAlways({ kind: "admitted" }),
       lifecycle: lifecycleLive("/run/fugue/acme.sock"),
@@ -661,7 +668,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const token = teamToken("acme");
     const tenant = makeTenant("acme");
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: acmeAuth(token),
       registryView: registryViewOf([tenant]),
       // resolveForNewRun fails closed while degraded → admission 'unknown'
       admission: admissionAlways({ kind: "unknown" }),
@@ -681,7 +688,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const token = teamToken("acme");
     const tenant = makeTenant("acme");
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: acmeAuth(token),
       registryView: registryViewOf([tenant]),
       admission: admissionAlways({ kind: "admitted" }),
       lifecycle: lifecycleDown,
@@ -702,7 +709,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const tenant = makeTenant("acme");
     let transportCalled = false;
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: acmeAuth(token),
       registryView: registryViewOf([tenant]),
       admission: admissionAlways({ kind: "admitted" }),
       // lifecycle hands back a DIFFERENT tenant's socket — must be rejected
@@ -736,7 +743,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const tenant = makeTenant("acme");
     let transportCalled = false;
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: acmeAuth(token),
       registryView: registryViewOf([tenant]),
       // Drive admission with a fake returning over-quota (the per-tenant ceiling
       // is T9/Wave-4; here we prove the routing/error path is reachable + tested).
@@ -761,7 +768,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const tenant = makeTenant("acme");
     const tracked = admissionAlwaysTracked({ kind: "admitted" });
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: acmeAuth(token),
       registryView: registryViewOf([tenant]),
       admission: tracked.port,
       lifecycle: lifecycleLive("/run/fugue/acme.sock"),
@@ -784,7 +791,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const tenant = makeTenant("acme");
     const tracked = admissionAlwaysTracked({ kind: "admitted" });
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: acmeAuth(token),
       registryView: registryViewOf([tenant]),
       admission: tracked.port,
       lifecycle: lifecycleLive("/run/fugue/acme.sock"),
@@ -808,7 +815,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const tenant = makeTenant("acme");
     const tracked = admissionAlwaysTracked({ kind: "admitted" });
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: acmeAuth(token),
       registryView: registryViewOf([tenant]),
       admission: tracked.port, // admit SUCCEEDS (slot acquired)
       lifecycle: lifecycleDown, // but the worker is unavailable → routing refuses
@@ -830,7 +837,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const tenant = makeTenant("acme");
     const tracked = admissionAlwaysTracked({ kind: "over-quota", retryAfterSeconds: 7 });
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: acmeAuth(token),
       registryView: registryViewOf([tenant]),
       admission: tracked.port,
       lifecycle: lifecycleLive("/run/fugue/acme.sock"),
@@ -862,7 +869,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const tenant = makeTenant("acme");
     const recording = lifecycleRecording("/run/fugue/acme.sock");
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: acmeAuth(token),
       registryView: registryViewOf([tenant]),
       // resolveForNewRun fails closed while degraded → admission 'unknown'
       admission: admissionAlways({ kind: "unknown" }),
@@ -885,7 +892,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const tenant = makeTenant("acme");
     const recording = lifecycleRecording("/run/fugue/acme.sock");
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: acmeAuth(token),
       registryView: registryViewOf([tenant]),
       admission: admissionAlways({ kind: "over-quota", retryAfterSeconds: 12 }),
       lifecycle: recording.port,
@@ -906,7 +913,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const tenant = makeTenant("acme");
     const recording = lifecycleRecording("/run/fugue/acme.sock");
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: acmeAuth(token),
       registryView: registryViewOf([tenant]),
       admission: admissionAlways({ kind: "unavailable" }),
       lifecycle: recording.port,
@@ -927,7 +934,7 @@ describe("createSupervisor — routing + proxy with fakes", () => {
     const tenant = makeTenant("acme");
     const recording = lifecycleRecording("/run/fugue/acme.sock");
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: acmeAuth(token),
       registryView: registryViewOf([tenant]),
       admission: admissionAlways({ kind: "admitted" }),
       lifecycle: recording.port,
@@ -984,7 +991,7 @@ describe("FR-022 — probe→registry degraded gate (real registry + in-memory R
     };
 
     const deps = buildDeps({
-      auth: { adminToken: "admin-secret", tokenStore: resolvingTokenStore({ [token]: { team: "acme-team", label: "acme" } }), logger: silentLog },
+      auth: acmeAuth(token),
       registryView,
       admission,
       lifecycle: lifecycleLive("/run/fugue/acme.sock"),

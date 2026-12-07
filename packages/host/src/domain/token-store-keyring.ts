@@ -22,7 +22,7 @@
 
 import { err, ok } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
-import { decodeCanonicalBase64Key } from "./base64-key.js";
+import { copyKeyBytes, decodeCanonicalBase64Key } from "./base64-key.js";
 import { copyingMapOf } from "./frozen-collections.js";
 
 /** An HMAC-SHA256 key: 32 bytes, the hash's own block-sized strength. */
@@ -56,7 +56,6 @@ export type TokenStoreKeyring = {
 /** The keyring as FUGUE_TOKEN_STORE_KEYS spells it: the active kid and every kid's base64 key. */
 export type TokenStoreKeyringShape = { readonly active: string; readonly keys: Readonly<Record<string, string>> };
 
-const copyKey = (key: Uint8Array): Uint8Array => new Uint8Array(key);
 
 /** The only TokenStoreKeyring builder. Names kids, never key material. */
 export const parseTokenStoreKeyring = (shape: TokenStoreKeyringShape): Result<TokenStoreKeyring, string> => {
@@ -80,11 +79,11 @@ export const parseTokenStoreKeyring = (shape: TokenStoreKeyringShape): Result<To
   const active = [...keys].find(([kid]) => kid === shape.active);
   if (active === undefined) return err(`FUGUE_TOKEN_STORE_KEYS active kid '${shape.active}' is not one of its keys`);
   const [activeKid, activeKey] = active;
-  const view = copyingMapOf(keys, copyKey);
+  const view = copyingMapOf(keys, copyKeyBytes);
   const keyring: Omit<TokenStoreKeyring, typeof __keyringBrand> = Object.freeze({
     active: activeKid,
     get activeKey(): Uint8Array {
-      return copyKey(activeKey);
+      return copyKeyBytes(activeKey);
     },
     keys: view,
   });

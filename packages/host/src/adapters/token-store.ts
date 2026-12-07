@@ -124,16 +124,28 @@ const PERSISTENT: RedisPersistent = Object.freeze({ persist: true });
 /** How many times revoke re-reads a team record a concurrent move changed. */
 const REVOKE_ATTEMPTS = 3;
 
+declare const __teamRecordBrand: unique symbol;
+
 /**
  * A team's record: the digest its token is under, every older digest a copy of
  * the token's record may still sit under (until revoke deletes them), and the
- * team's grant.
+ * team's grant. Built only by `teamRecordOf`, so `retired` never names the
+ * live digest (a `finish` deletes the retired list, and must never delete the
+ * live record) and never names one digest twice.
  */
-interface StoredTeamRecord {
+type StoredTeamRecord = {
   readonly digest: TokenDigest;
   readonly retired: readonly TokenDigest[];
   readonly grant: TokenGrant;
-}
+} & { readonly [__teamRecordBrand]: "StoredTeamRecord" };
+
+/** The only StoredTeamRecord builder: `retired` is every given list's digests, once each, without the live one. */
+const teamRecordOf = (
+  digest: TokenDigest,
+  grant: TokenGrant,
+  ...retired: readonly (readonly TokenDigest[])[]
+): StoredTeamRecord =>
+  ({ digest, retired: retiredDigestsBesides(digest, ...retired), grant }) as StoredTeamRecord;
 
 const serializeTeamRecord = (record: StoredTeamRecord): string =>
   JSON.stringify({
@@ -222,11 +234,7 @@ const parseStoredTeamRecord = (json: string): Result<StoredTeamRecord, string> =
   const retired = parseRetiredDigests(record.retired);
   if (!retired.ok) return retired;
   const grant = parseTokenGrant(record.grant);
-  // A record never names its live digest as retired, nor one digest twice: a
-  // `finish` deletes the retired list, and must never delete the live record.
-  return grant.ok
-    ? ok({ digest: digest.value, retired: retiredDigestsBesides(digest.value, retired.value), grant: grant.value })
-    : grant;
+  return grant.ok ? ok(teamRecordOf(digest.value, grant.value, retired.value)) : grant;
 };
 
 /** A read's value when it holds one: an absent key and an empty string are both "no record". */
@@ -395,6 +403,7 @@ export const createRedisTokenStore = (
     const owner: OwningTeamRecord | undefined =
       read.value.kind === "present" ? { ...read.value.record, json: read.value.json } : undefined;
     await match(digestMigrationOf(found.digest, active, owner))
+      // Unreachable from `resolve`, which moves only a non-active hit; the decision stays total.
       .with({ kind: "none" }, async () => {})
       .with({ kind: "unowned" }, async () => {
         reportTokenStore(logger, "warn", "[token-store] Found a token record its team record does not name; left in place", context);
@@ -420,7 +429,7 @@ export const createRedisTokenStore = (
     context: Record<string, unknown>,
   ): Promise<void> => {
     const { grant } = teamRecord;
-    const retired = retiredDigestsBesides(active, teamRecord.retired, postureRetired);
+    const moved = teamRecordOf(active, grant, teamRecord.retired, postureRetired);
     const teamK = teamKey(tenant, grant.team);
     const committed = await redis.setAllIfValues(
       [
@@ -428,7 +437,7 @@ export const createRedisTokenStore = (
         { key: tokenKey(tenant, found.digest), expectedValue: found.json },
       ],
       [
-        { key: teamK, value: serializeTeamRecord({ digest: active, retired, grant }), opts: PERSISTENT },
+        { key: teamK, value: serializeTeamRecord(moved), opts: PERSISTENT },
         { key: tokenKey(tenant, active), value: found.json, opts: PERSISTENT },
       ],
     );
@@ -439,7 +448,7 @@ export const createRedisTokenStore = (
     // Not committed: a concurrent use moved it first, or a revoke removed it.
     if (!committed.value) return;
     reportTokenStore(logger, "info", "[token-store] Migrated a team-token record to the active digest", context);
-    await dropRetired(grant.team, retired);
+    await dropRetired(grant.team, moved.retired);
   };
 
   /**
@@ -500,13 +509,13 @@ export const createRedisTokenStore = (
       const reads = await Promise.all(
         digests.map(async (digest) => ({ digest, read: await redis.get(tokenKey(tenant, digest)) })),
       );
-      const found: FoundTokenRecord[] = [];
+      // Every read must have succeeded; the hit is the first present record in lookup order.
+      let hit: FoundTokenRecord | undefined;
       for (const { digest, read } of reads) {
         if (!read.ok) return err(redisUnavailable("token-resolve"));
         const json = presentValue(read.value);
-        if (json !== undefined) found.push({ digest, json });
+        if (json !== undefined) hit ??= { digest, json };
       }
-      const [hit] = found;
       if (hit === undefined) return ok(null);
       const parsed = parseStoredTokenGrant(hit.json);
       if (!parsed.ok) {
@@ -532,7 +541,7 @@ export const createRedisTokenStore = (
       const [digest] = tokenDigestsOf(posture, tenant, token);
       // Atomic check-and-set: claim the team slot via SETNX to prevent races.
       // Two concurrent store() calls for the same team: exactly one wins.
-      const teamJson = serializeTeamRecord({ digest, retired: [], grant });
+      const teamJson = serializeTeamRecord(teamRecordOf(digest, grant));
       const claimResult = await redis.setNx(teamKey(tenant, team), teamJson);
       if (!claimResult.ok) {
         return err(redisUnavailable("token-store-claim"));
