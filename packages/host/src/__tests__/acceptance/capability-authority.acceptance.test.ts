@@ -1476,19 +1476,17 @@ for (const model of MODELS) {
     test(
       `AS-005: a transient Entra failure at the same step is infra-unreachable, distinct from a federation rejection (${model})`,
       async () => {
-        const rejected = await wiredWorld(model);
-        rejected.respond.entra = () => ({ status: 400, json: { error: "invalid_client", error_codes: [700213] } });
-        const transient = await wiredWorld(model);
-        transient.respond.entra = () => ({ status: 503, json: { error: "temporarily_unavailable" } });
-        const failures = [];
-        for (const w of [rejected, transient]) {
-          failures.push(
-            await inRun(w, { dag: "mailApp", identity: TEAM_IDENTITY }, async (run) => expectFailure(await run.mint("send", [MAIL_SEND]))),
-          );
-        }
-        expect(failures[0]?.kind).toBe("authority-unavailable");
-        expect(authorityCause(failures[0] as FrameworkError)).toEqual({ kind: "federation-rejected", reason: "subject" });
-        expect(failures[1]?.kind).toBe("infra-unreachable");
+        const failureIn = (w: World): Promise<FrameworkError> =>
+          inRun(w, { dag: "mailApp", identity: TEAM_IDENTITY }, async (run) => expectFailure(await run.mint("send", [MAIL_SEND])));
+        const rejectedWorld = await wiredWorld(model);
+        rejectedWorld.respond.entra = () => ({ status: 400, json: { error: "invalid_client", error_codes: [700213] } });
+        const transientWorld = await wiredWorld(model);
+        transientWorld.respond.entra = () => ({ status: 503, json: { error: "temporarily_unavailable" } });
+        const rejected = await failureIn(rejectedWorld);
+        const transient = await failureIn(transientWorld);
+        expect(rejected.kind).toBe("authority-unavailable");
+        expect(authorityCause(rejected)).toEqual({ kind: "federation-rejected", reason: "subject" });
+        expect(transient.kind).toBe("infra-unreachable");
       },
       TEST_TIMEOUT_MS,
     );

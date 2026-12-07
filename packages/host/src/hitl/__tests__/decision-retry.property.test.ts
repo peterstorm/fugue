@@ -27,8 +27,8 @@ import {
   principalArb,
   realmSubArb,
   teamArb,
-  userIdentityOf,
 } from "./fixtures/identity-generators.js";
+import { userIdentityOf } from "../../domain/__tests__/fixtures/user-identity.js";
 
 // ── Generators ───────────────────────────────────────────────────────────────
 
@@ -38,7 +38,7 @@ type Caller =
   | { readonly channel: "teams"; readonly clicker: TeamsClicker; readonly teamsActivityId: TeamsActivityId };
 
 const httpCallerArb: fc.Arbitrary<Caller> = fc.oneof(
-  fc.tuple(realmSubArb, principalArb).map(([sub, entra]): Caller => ({ channel: "http", identity: userIdentityOf(sub, entra) })),
+  fc.tuple(realmSubArb, principalArb).map(([realmSub, entra]): Caller => ({ channel: "http", identity: userIdentityOf({ realmSub, entra }) })),
   teamArb.map((team): Caller => ({ channel: "http", identity: { kind: "team", team, label: `team:${team}` } })),
   fc.constant<Caller>({ channel: "http", identity: { kind: "admin" } }),
 );

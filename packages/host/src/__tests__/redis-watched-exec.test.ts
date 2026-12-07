@@ -74,8 +74,8 @@ const guardedWrites = (redis: RedisPort) => {
 
 const OPERATIONS = ["setAllIfValues", "setNxIfPresent", "appendSpend"] as const;
 
-describe("optimistic transactions retry an aborted EXEC a bounded number of times", () => {
-  it.each(OPERATIONS)("%s: a key that keeps changing fails as a typed Redis failure after the bound", async (operation) => {
+for (const operation of OPERATIONS) describe(`${operation}: an aborted EXEC is retried a bounded number of times`, () => {
+  it("a key that keeps changing fails as a typed Redis failure after the bound", async () => {
     const scripted = scriptedClient();
     const ops = guardedWrites(createIoredisRedisPort(scripted.client));
     scripted.abortNext(Number.MAX_SAFE_INTEGER);
@@ -92,7 +92,7 @@ describe("optimistic transactions retry an aborted EXEC a bounded number of time
     expect(scripted.rounds()).toBe(WATCHED_EXEC_ROUNDS);
   });
 
-  it.each(OPERATIONS)("%s: the connection is usable after an exhausted transaction", async (operation) => {
+  it("the connection is usable after an exhausted transaction", async () => {
     const scripted = scriptedClient();
     const ops = guardedWrites(createIoredisRedisPort(scripted.client));
     scripted.abortNext(Number.MAX_SAFE_INTEGER);
@@ -104,7 +104,7 @@ describe("optimistic transactions retry an aborted EXEC a bounded number of time
     expect(next.ok).toBe(true);
   });
 
-  it.each(OPERATIONS)("%s: an EXEC that commits on the last allowed round succeeds", async (operation) => {
+  it("an EXEC that commits on the last allowed round succeeds", async () => {
     const scripted = scriptedClient();
     const ops = guardedWrites(createIoredisRedisPort(scripted.client));
     scripted.abortNext(WATCHED_EXEC_ROUNDS - 1);

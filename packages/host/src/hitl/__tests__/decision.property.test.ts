@@ -58,8 +58,8 @@ import {
   principalArb,
   realmSubArb,
   teamArb,
-  userIdentityOf,
 } from "./fixtures/identity-generators.js";
+import { userIdentityOf } from "../../domain/__tests__/fixtures/user-identity.js";
 
 // ── Generators ───────────────────────────────────────────────────────────────
 
@@ -94,7 +94,7 @@ const gateArb: fc.Arbitrary<DecisionGate> = fc.oneof(
 const admittedIdentityOf = (approver: HttpApproverRef): AuthIdentity =>
   match(approver)
     .returnType<AuthIdentity>()
-    .with({ kind: "realm-user" }, ({ realmSub, entra }) => userIdentityOf(realmSub, entra))
+    .with({ kind: "realm-user" }, ({ realmSub, entra }) => userIdentityOf({ realmSub, entra }))
     .with({ kind: "team" }, ({ team }) => ({ kind: "team", team, label: `team:${team}` }))
     .with({ kind: "admin" }, () => ({ kind: "admin" }))
     .exhaustive();
@@ -242,13 +242,8 @@ const membersOf = (teams: readonly Team[]) => (t: Team): boolean => teams.includ
 const identityArb: fc.Arbitrary<AuthIdentity | TeamsApprover> = fc.oneof(
   fc.constant<AuthIdentity>({ kind: "admin" }),
   teamArb.map((team): AuthIdentity => ({ kind: "team", team, label: `team:${team}` })),
-  fc.tuple(realmSubArb, principalArb, fc.subarray([...TEAMS].map(markTeam))).map(([sub, entra, teams]): AuthIdentity => ({
-    kind: "user",
-    sub,
-    azp: "frontend",
-    entra,
-    canRunDag: membersOf(teams),
-  })),
+  fc.tuple(realmSubArb, principalArb, fc.subarray([...TEAMS].map(markTeam))).map(([realmSub, entra, teams]): AuthIdentity =>
+    userIdentityOf({ realmSub, entra }, { canRunDag: membersOf(teams) })),
   fc.tuple(oidArb, fc.subarray([...TEAMS].map(markTeam))).map(([aadObjectId, teams]): TeamsApprover => ({
     kind: "teams-approver",
     aadObjectId,

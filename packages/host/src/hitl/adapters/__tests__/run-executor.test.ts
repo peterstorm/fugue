@@ -47,7 +47,9 @@ import type {
   AuthorityChangedCapability,
 } from "@fuguejs/framework";
 import type { RedisPort, SharedInfra } from "../../../ports.js";
+import { createMemoryRedis } from "../../../adapters/__tests__/fixtures/memory-redis.js";
 import type { RegisteredDag } from "../../../domain/registry.js";
+import { DEFAULT_HOST_TIMEOUT_DEFAULTS } from "../../../domain/dag-factory.js";
 import { tryRunTimestampMs } from "../../types.js";
 import { CA_CLAIMS } from "../../../domain/__tests__/fixtures/claims-challenge.js";
 import type { HitlDecision, QueuedRunRecord, RunTimestampMs } from "../../types.js";
@@ -90,20 +92,6 @@ const makeExecutor = (deps: ExecutorTestDeps) =>
 
 // ── in-memory SharedInfra ─────────────────────────────────────────────────────
 
-const stubRedis = (m = new Map<string, string>()): RedisPort => {
-  return {
-    async get(k) { return ok(m.get(k) ?? null); },
-    async set(k, v) { m.set(k, v); return ok("OK"); },
-    async del(k) { const had = m.delete(k); return ok(had ? 1 : 0); },
-    async scan() { return ok({ cursor: "0", keys: [...m.keys()] }); },
-    async setNx(k, v) { if (m.has(k)) return ok(false); m.set(k, v); return ok(true); },
-    async compareAndDelete(k, expected) { if (m.get(k) !== expected) return ok(false); m.delete(k); return ok(true); },
-    async sAdd() { return ok(1); },
-    async sRem() { return ok(1); },
-    async sMembers() { return ok([]); },
-  } as RedisPort;
-};
-
 const stubLlm: LlmClient = {
   chat: async () => ({ content: "", usage: { inputTokens: 0, outputTokens: 0 } }),
 } as unknown as LlmClient;
@@ -111,7 +99,7 @@ const stubLlm: LlmClient = {
 const sharedInfra = (): SharedInfra => ({
   llm: stubLlm,
   llmPricingModel: { kind: "request" },
-  redis: stubRedis(),
+  redis: createMemoryRedis().port,
   spendLedger: createInMemorySpendLedger(),
   tracer: noopTracer,
   contentFilter: null,
@@ -162,13 +150,23 @@ const singleNodeDag = (run: TestNodeDef["run"]): DagDef =>
     outputNodeId: "only",
   });
 
+/**
+ * `dag` as the registry holds it, its cache and checkpoint TTLs the host
+ * defaults a DAG with no overrides runs under: the registration parsers admit
+ * only positive TTLs, and Redis refuses an EX of 0.
+ */
 const registered = (dag: DagDef, timeout = 30_000): RegisteredDag => ({
   id: dag.id as DagId,
   team: markTeam("eng"),
   route: "/dags/exec-dag/run",
   dag,
   inputSchema: z.unknown(),
-  config: { timeout, maxConcurrency: 10, cacheTtlMs: 0, checkpointTtlMs: 0 },
+  config: {
+    timeout,
+    maxConcurrency: 10,
+    cacheTtlMs: DEFAULT_HOST_TIMEOUT_DEFAULTS.defaultCacheTtlMs,
+    checkpointTtlMs: DEFAULT_HOST_TIMEOUT_DEFAULTS.defaultCheckpointTtlMs,
+  },
   meta: { description: "t", version: "1.0.0" },
   loadedAt: 1,
   sha: gitSha("abc123"),
@@ -1154,11 +1152,11 @@ describe("createRunExecutor — slice timeout (AbortController wiring)", () => {
 // and the framework's fallback (8), so an executor that dropped its dependency
 // would run the fan 6-wide and fail the assertion.
 
-/** stubRedis plus the two hash primitives a map node's checkpointer needs. */
+/** The shared in-memory RedisPort plus the two hash primitives a map node's checkpointer needs, which it does not carry. */
 const checkpointingRedis = (): RedisPort => {
   const hashes = new Map<string, Map<string, string>>();
   return {
-    ...stubRedis(),
+    ...createMemoryRedis().port,
     async hGetAll(k) { return ok(Object.fromEntries(hashes.get(k) ?? [])); },
     async hSet(k, field, value) {
       hashes.set(k, new Map(hashes.get(k)).set(field, value));
@@ -1251,14 +1249,14 @@ const mkTenant = (s: string) => {
 
 /** A single-node DAG that writes one cache key, over an inspectable in-memory Redis. */
 const cacheProbe = () => {
-  const store = new Map<string, string>();
-  const infra: SharedInfra = { ...sharedInfra(), redis: stubRedis(store) };
+  const redis = createMemoryRedis();
+  const infra: SharedInfra = { ...sharedInfra(), redis: redis.port };
   const dag = singleNodeDag((async (_i: unknown, ctx: NodeContext) => {
     if (!ctx.cache) throw new Error("expected a namespaced cache on the node context");
     await ctx.cache.set("probe", { v: 1 });
     return ok("done");
   }) as never);
-  return { store, infra, dag, reg: registered(dag) };
+  return { redis, infra, dag, reg: registered(dag) };
 };
 
 describe("createRunExecutor — forwards deps.tenant as routedTenant (SC-001)", () => {
@@ -1266,7 +1264,7 @@ describe("createRunExecutor — forwards deps.tenant as routedTenant (SC-001)", 
     // The DAG is owned by team "eng" (see `registered`); the worker is routed for
     // tenant "acme-prod". A node writes a cache key during the run — it must land
     // under fugue:acme-prod:, proving deps.tenant flowed into the node context.
-    const { store, infra, dag, reg } = cacheProbe();
+    const { redis, infra, dag, reg } = cacheProbe();
     const exec = makeExecutor({
       sharedInfra: infra,
       getRegisteredDag: () => reg,
@@ -1277,7 +1275,7 @@ describe("createRunExecutor — forwards deps.tenant as routedTenant (SC-001)", 
     const res = await exec.run(runReq(dag, jobLike, null));
     expect(res.ok && res.value.kind).toBe("completed");
 
-    const keys = [...store.keys()];
+    const keys = redis.keys();
     const namespaced = keys.filter((k) => k.startsWith("fugue:"));
     expect(namespaced.length).toBeGreaterThan(0); // non-vacuous: the node DID write
     expect(namespaced.every((k) => k.startsWith("fugue:acme-prod:"))).toBe(true);
@@ -1285,13 +1283,13 @@ describe("createRunExecutor — forwards deps.tenant as routedTenant (SC-001)", 
   });
 
   it("OMITTING deps.tenant falls back to the dag.team derivation (single-tenant parity)", async () => {
-    const { store, infra, dag, reg } = cacheProbe();
+    const { redis, infra, dag, reg } = cacheProbe();
     // No `tenant` → the factory derives the namespace from dag.team ("eng").
     const exec = makeExecutor({ sharedInfra: infra, getRegisteredDag: () => reg, agentClientMap: { "exec-dag": "fugue-agent-exec" } });
     const jobLike = await seedJobLike(dag, null);
     const res = await exec.run(runReq(dag, jobLike, null));
     expect(res.ok && res.value.kind).toBe("completed");
-    expect([...store.keys()].some((k) => k.startsWith("fugue:eng:"))).toBe(true);
+    expect(redis.keys().some((k) => k.startsWith("fugue:eng:"))).toBe(true);
   });
 });
 

@@ -43,10 +43,10 @@ import { createRedisDelegatedCustodyStore } from "../../adapters/delegated-custo
 import type { CustodyBinding, CustodyRead, DelegatedCustodyStore, HeldFor, HeldRead } from "../../domain/delegated-custody-contract.js";
 import { transitionCustody } from "../../domain/delegated-custody.js";
 import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-seconds.js";
-import { epochMsOf } from "../../domain/duration.js";
+import { durationOfMs, epochMsOf } from "../../domain/duration.js";
 import { custodyKeyOf, encodeCustody } from "../../domain/port/delegated-custody-store.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
-import type { EpochMs } from "../../domain/run-authority-contract.js";
+import type { DurationMs, EpochMs } from "../../domain/run-authority-contract.js";
 import type { TenantId } from "../../domain/tenant-id.js";
 import { createInMemoryRedis, type InMemoryRedis } from "../acceptance/support/identity-fakes.js";
 import { createDelegatedCustodyStoreFake } from "./delegated-custody-store-fake.js";
@@ -92,8 +92,8 @@ export type ContractWorld = {
   readonly tenant: TenantId;
   readonly store: DelegatedCustodyStore;
   readonly now: () => EpochMs;
-  /** Moves the clock the store judges expiry by `ms` forward: a controlled clock's step, or a real wait for a live server's. */
-  readonly advance: (ms: number) => Promise<void>;
+  /** Moves the clock the store judges expiry by `by` forward: a controlled clock's step, or a real wait for a live server's. */
+  readonly advance: (by: DurationMs) => Promise<void>;
   /** Every live custody record of the tenant, key → stored bytes, as a scan of the backend finds it. */
   readonly atRest: () => Promise<ReadonlyMap<string, string>>;
 };
@@ -260,9 +260,9 @@ const CONTRACT_CASES: readonly ContractCase[] = [
       const { binding } = await established(world, "fractional-floor", 2_500.5);
       expect(await world.store.revoke(await heldReadIn(world, binding), world.now())).toEqual(ok("revoked"));
 
-      await world.advance(2_499);
+      await world.advance(durationOfMs(2_499));
       expect(await world.store.get(binding)).toEqual(REVOKED_READ);
-      await world.advance(1);
+      await world.advance(durationOfMs(1));
       expect(await world.store.get(binding)).toEqual(ok({ kind: "absent" }));
       expect((await world.atRest()).size).toBe(0);
     },
@@ -322,7 +322,7 @@ const CONTRACT_CASES: readonly ContractCase[] = [
       // 2.5 s to the binding expiry: a TTL of 2 s, so the revoke lands with the record gone and the binding open.
       const { binding } = await established(world, "expired-before-revoke", 2_500);
       const read = await heldReadIn(world, binding);
-      await world.advance(2_250);
+      await world.advance(durationOfMs(2_250));
 
       expect(await world.store.revoke(read, world.now())).toEqual(ok("not-current"));
       expect((await world.atRest()).size).toBe(0);
@@ -360,7 +360,7 @@ const CONTRACT_CASES: readonly ContractCase[] = [
       expect([...(await world.atRest()).values()]).toEqual([encodeCustody(replacement)]);
 
       // Nothing was written: past the stale binding's expiry, the replacement is still held as it was.
-      await world.advance(2_000);
+      await world.advance(durationOfMs(2_000));
       expect(await heldReadIn(world, later)).toMatchObject({ version: { raw: encodeCustody(replacement) } });
     },
   },
@@ -418,7 +418,7 @@ const CONTRACT_CASES: readonly ContractCase[] = [
       const refused = await world.store.put(await sealedHeld(later, world.now()), world.now());
       expect(refused.ok ? undefined : refused.error.kind).toBe("internal-invariant-violated");
 
-      await world.advance(1_600);
+      await world.advance(durationOfMs(1_600));
       expect(await world.store.get(binding)).toEqual(ok({ kind: "absent" }));
       expect((await world.atRest()).size).toBe(0);
       const renewed = await sealedHeld(later, world.now());
@@ -437,7 +437,7 @@ const CONTRACT_CASES: readonly ContractCase[] = [
           const { binding } = await established(world, `ttl-probe-${probed}`, remainingMs);
           const ttlMs = Math.floor(remainingMs / 1_000) * 1_000;
 
-          await world.advance(probeMs);
+          await world.advance(durationOfMs(probeMs));
 
           expect(await world.store.get(binding)).toMatchObject(ok({ kind: probeMs < ttlMs ? "held" : "absent" }));
         }),
@@ -452,11 +452,11 @@ const CONTRACT_CASES: readonly ContractCase[] = [
       const { binding } = await established(world, "expired-revoked", 2_500);
       expect(await world.store.revoke(await heldReadIn(world, binding), world.now())).toEqual(ok("revoked"));
 
-      await world.advance(2_100);
+      await world.advance(durationOfMs(2_100));
       expect(await world.store.get(binding)).toEqual(ok({ kind: "revoked", reason: "refused" }));
       expect([...(await world.atRest()).values()]).toEqual([REVOKED_AT_REST]);
 
-      await world.advance(700);
+      await world.advance(durationOfMs(700));
       expect(await world.store.get(binding)).toEqual(ok({ kind: "absent" }));
       expect((await world.atRest()).size).toBe(0);
     },

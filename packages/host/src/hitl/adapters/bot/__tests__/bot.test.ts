@@ -25,6 +25,7 @@ import { markTeam } from "../../../../domain/auth.js";
 import { unbrokeredAccessOf } from "../../../../domain/run-authority.js";
 import { epochMsOf } from "../../../../domain/duration.js";
 import type { RedisPort } from "../../../../ports.js";
+import { createMemoryRedis } from "../../../../adapters/__tests__/fixtures/memory-redis.js";
 import type { HostError } from "../../../../domain/host-error.js";
 import { tenantId } from "../../../../domain/tenant.js";
 import type { TenantId } from "../../../../domain/tenant.js";
@@ -837,29 +838,16 @@ describe("isTrustedBotServiceUrl", () => {
 });
 
 // ── Redis ConversationStore ─────────────────────────────────────────────────
-
-const fakeRedis = (): RedisPort & { _set: (k: string, v: string) => void } => {
-  const m = new Map<string, string>();
-  return {
-    _set: (k, v) => m.set(k, v),
-    async get(k) { return ok(m.get(k) ?? null); },
-    async set(k, v) { m.set(k, v); return ok("OK" as string | null); },
-    async del(k) { const had = m.delete(k); return ok(had ? 1 : 0); },
-    async scan() { return ok({ cursor: "0", keys: [...m.keys()] }); },
-    async setNx(k, v) { if (m.has(k)) return ok(false); m.set(k, v); return ok(true); },
-    async compareAndDelete(k, expected) { if (m.get(k) !== expected) return ok(false); m.delete(k); return ok(true); },
-    async sAdd() { return ok(1); },
-    async sRem() { return ok(1); },
-    async sMembers() { return ok([]); },
-  } as RedisPort & { _set: (k: string, v: string) => void };
-};
+// Over the adapters' shared in-memory RedisPort (createMemoryRedis): its
+// inspection half reads the keys a store wrote, and `seed` arranges bytes as
+// another writer would leave them.
 
 describe("createRedisConversationStore", () => {
   // Tenant-prefixed key (AD-4 / FR-013 / SC-001).
   const REF_KEY = "fugue:tenant-a:hitl:bot:convref:default";
 
   it("round-trips the default reference and returns null when unset", async () => {
-    const store = createRedisConversationStore(fakeRedis(), TENANT);
+    const store = createRedisConversationStore(createMemoryRedis().port, TENANT);
     expect((await store.getDefaultReference())).toEqual(ok(null));
     await store.saveDefaultReference({ serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:abc" });
     const got = await store.getDefaultReference();
@@ -867,24 +855,23 @@ describe("createRedisConversationStore", () => {
   });
 
   it("writes the default reference under the bound tenant's prefix", async () => {
-    const redis = fakeRedis();
-    const store = createRedisConversationStore(redis, TENANT);
+    const redis = createMemoryRedis();
+    const store = createRedisConversationStore(redis.port, TENANT);
     await store.saveDefaultReference({ serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:abc" });
-    const keys = (await redis.scan("", "0"));
-    expect(keys.ok && keys.value.keys).toEqual([REF_KEY]);
+    expect(redis.keys()).toEqual([REF_KEY]);
   });
 
   it("errs internal-invariant-violated on a corrupt (non-JSON) stored reference", async () => {
-    const redis = fakeRedis();
-    redis._set(REF_KEY, "{not json");
-    const store = createRedisConversationStore(redis, TENANT);
+    const redis = createMemoryRedis();
+    redis.seed(REF_KEY, "{not json");
+    const store = createRedisConversationStore(redis.port, TENANT);
     const got = await store.getDefaultReference();
     expect(got.ok).toBe(false);
     if (!got.ok) expect(got.error.kind).toBe("internal-invariant-violated");
   });
 
   it("propagates a Redis get failure", async () => {
-    const broken: RedisPort = { ...fakeRedis(), async get(): Promise<Result<string | null, HostError>> { return err({ kind: "redis-unavailable", operation: "GET" }); } };
+    const broken: RedisPort = { ...createMemoryRedis().port, async get(): Promise<Result<string | null, HostError>> { return err({ kind: "redis-unavailable", operation: "GET" }); } };
     const store = createRedisConversationStore(broken, TENANT);
     const got = await store.getDefaultReference();
     expect(got.ok).toBe(false);
@@ -893,7 +880,7 @@ describe("createRedisConversationStore", () => {
 
   // ── Per-team conversation routing (FR-041) ──────────────────────────────────
   it("round-trips PER-TEAM references under distinct keys; one team's ref does not leak to another", async () => {
-    const store = createRedisConversationStore(fakeRedis(), TENANT);
+    const store = createRedisConversationStore(createMemoryRedis().port, TENANT);
     // A team with no reference returns null; the notifier treats that as no route and fails closed.
     expect(await store.getTeamReference("sales")).toEqual(ok(null));
 
@@ -920,9 +907,9 @@ describe("createRedisConversationStore", () => {
 
   // ── Cross-tenant isolation (SECURITY: AD-4 / FR-013 / SC-001) ───────────────
   it("two conversation stores over one Redis never collide on default OR per-team refs (SAME team name)", async () => {
-    const redis = fakeRedis();
-    const a = createRedisConversationStore(redis, TENANT);
-    const b = createRedisConversationStore(redis, OTHER_TENANT);
+    const redis = createMemoryRedis();
+    const a = createRedisConversationStore(redis.port, TENANT);
+    const b = createRedisConversationStore(redis.port, OTHER_TENANT);
 
     await a.saveDefaultReference({ serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:a-default" });
     await b.saveDefaultReference({ serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:b-default" });
@@ -941,9 +928,7 @@ describe("createRedisConversationStore", () => {
     expect(bSales.ok && bSales.value?.conversationId).toBe("19:b-sales");
 
     // Every persisted key is under its OWN tenant prefix; the two sets are disjoint.
-    const scan = await redis.scan("", "0");
-    if (!scan.ok) throw new Error("scan failed");
-    const keys = scan.value.keys;
+    const keys = redis.keys();
     expect(keys.every((k) => k.startsWith("fugue:tenant-a:hitl:bot:") || k.startsWith("fugue:tenant-b:hitl:bot:"))).toBe(true);
     expect(keys.filter((k) => k.startsWith("fugue:tenant-a:hitl:bot:")).length).toBe(2);
     expect(keys.filter((k) => k.startsWith("fugue:tenant-b:hitl:bot:")).length).toBe(2);

@@ -6,7 +6,9 @@
  * is submitted at proxyToWorker with a realm user JWT carrying the sub,
  * entra_oid and entra_tid claims. It crosses an in-process UDS transport into a
  * worker that verifies the signed tenant header and mounts createAuthMiddleware
- * then createRunDagHandler in createRouter's order. The route's deps are the
+ * then createRunDagHandler in createRouter's order (acceptance-world.ts's
+ * workerHarness, over run-path-seams.ts's loadRunPathSeams, the one request
+ * path every acceptance world is assembled over). The route's deps are the
  * production ones: admission and the sync bracket from composeRunAuthorityWiring,
  * `createContext` from run-composition.ts's createRunContextFactory (which
  * builds the context with createNodeContextForDag) and `executeDag` from its
@@ -23,6 +25,9 @@
  * handed it with the broker swapped for an observing Proxy that forwards every
  * call and records each node's Invocation and handle. An executeDag that mints
  * through anything but that handle records no invocation and fails.
+ *
+ * The initiator is the shared acceptance user (acceptance-world.ts's
+ * ACCEPTANCE_USER, recorded as ACCEPTANCE_INITIATOR).
  *
  * Supported domain (each row decided below, for both identity models):
  *
@@ -46,7 +51,6 @@
  */
 
 import { beforeAll, describe, expect, test } from "bun:test";
-import { Hono } from "hono";
 import { decodeJwt } from "jose";
 import { z } from "zod";
 import {
@@ -70,13 +74,7 @@ import type {
   ScopedCapabilityHandle,
   ScopedLlmMeter,
 } from "@fuguejs/framework";
-import { proxyToWorker } from "../../supervisor/uds-proxy.js";
-import { createAuthMiddleware } from "../../http/middleware/auth.js";
-import type { AuthMiddlewareDeps } from "../../http/middleware/auth.js";
-import { createRunDagHandler } from "../../http/handlers/run-dag.js";
 import type { RunDagDeps } from "../../http/handlers/run-dag.js";
-import { createErrorHandler } from "../../http/middleware/error-handler.js";
-import type { HostEnv } from "../../http/env.js";
 import { createNodeContextForDag } from "../../adapters/node-context-factory.js";
 import type { createDagExecutor, createRunContextFactory } from "../../adapters/run-composition.js";
 import type { NodeContextForDag } from "../../domain/run-context.js";
@@ -90,7 +88,6 @@ import type { RegisteredDag } from "../../domain/registry.js";
 import type { HostState } from "../../domain/host-state.js";
 import { initConcurrency } from "../../domain/concurrency.js";
 import type { ConcurrencyState } from "../../domain/concurrency.js";
-import type { AuthenticatedUser, Team } from "../../domain/auth.js";
 import type { MailSendHandle, SitesReadHandle } from "../../domain/capability-scope.js";
 import { epochMsOf } from "../../domain/duration.js";
 import type { SharedInfra } from "../../ports.js";
@@ -98,7 +95,6 @@ import type { GraphRequest, GraphResponse } from "../../adapters/graph-capabilit
 import type {
   AuthorizedRun,
   CapabilityCatalog,
-  ComposeRunAuthorityWiringFn,
   OriginOfFn,
   RunAuthority,
   RunMintingAuthority,
@@ -108,10 +104,8 @@ import {
   createCapturingAuditSink,
   createCapturingLogger,
   createCapturingTracer,
-  createFakeRealmVerifier,
   createIdentityTransports,
   createInMemoryRedis,
-  createInProcessUdsTransport,
   createSharedInfra,
   identityDeploymentEnv,
 } from "./support/identity-fakes.js";
@@ -132,10 +126,13 @@ import {
 } from "./support/credential-sentinel.js";
 import type { CredentialLeak, CredentialLedger, Needle } from "./support/credential-sentinel.js";
 import {
+  ACCEPTANCE_INITIATOR,
   ADMIN_TOKEN,
   AGENT_CLIENT,
   AGENT_ENTRA_ID,
   BLUEPRINT,
+  CUSTODY_KEYSPACE,
+  ENTRA_IDENTITY_MODELS as MODELS,
   ENTRA_TENANT,
   MAIL_SEND,
   SITES_READ,
@@ -148,16 +145,15 @@ import {
   createSubmitter,
   identityDeploymentOf,
   mintTeamTokens,
+  realmJwtDeps,
   signRealmUserToken,
-  tenantCheckedWorker,
+  workerHarness,
 } from "./support/acceptance-world.js";
-import type { AcceptanceSigners, Submitted, Submitter } from "./support/acceptance-world.js";
+import type { AcceptanceSigners, EntraIdentityModel as Model, RunPathSeams, Submitted, Submitter } from "./support/acceptance-world.js";
+import { loadRunPathSeams } from "./support/run-path-seams.js";
 import { isRecord, unwrap } from "./support/parse.js";
 
 // ── Deployment ───────────────────────────────────────────────────────────────
-
-type Model = "agent-id" | "app-registration";
-const MODELS: readonly Model[] = ["agent-id", "app-registration"];
 
 type AppCapability = typeof MAIL_SEND | typeof SITES_READ;
 
@@ -173,14 +169,15 @@ const AGENT_SCOPES = { [AGENT_CLIENT]: [MAIL_SEND, SITES_READ] } as const;
 const DAG_ID = "attribution-dag";
 const CLIENT_ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
-const CUSTODY_PREFIX = `fugue:${TENANT_ID}:authority:custody:`;
 const SITE_TITLE = "Acceptance site";
 const TEST_TIMEOUT_MS = 30_000;
 
-/** The initiator a user-app RunAuthority carries (CT-1's Initiator). */
-const INITIATOR = { realmSub: USER_SUB, entra: { oid: USER_OID, tid: ENTRA_TENANT } };
-/** The initiator an audit record carries (FR-021's flat shape). */
-const AUDITED_INITIATOR = { realmSub: USER_SUB, oid: USER_OID, tid: ENTRA_TENANT };
+/** The initiator an audit record carries (FR-021's flat shape): ACCEPTANCE_INITIATOR, the one a user-app RunAuthority carries, flattened. */
+const AUDITED_INITIATOR = {
+  realmSub: ACCEPTANCE_INITIATOR.realmSub,
+  oid: ACCEPTANCE_INITIATOR.entra.oid,
+  tid: ACCEPTANCE_INITIATOR.entra.tid,
+};
 /** originOf of the admitted user-app authority: user origin, the initiator's realm sub, the DAG's agent client. */
 const USER_ORIGIN: InvocationOrigin = { kind: "user", sub: USER_SUB, agentClientId: AGENT_CLIENT };
 const AGENT_ORIGIN: InvocationOrigin = { kind: "agent", agentClientId: AGENT_CLIENT };
@@ -281,33 +278,35 @@ const attributionDag = (): RegisteredDag => {
 // ── The production seams, loaded per world ───────────────────────────────────
 
 /**
- * The run path's production factories, typed by their own signatures and the
- * CT-1 contract's function types: a drift in production fails to compile here.
- * The hops they build are the route's RunDagDeps fields, so the route and this
- * test cross one typed interface.
+ * The run path's production seams: the five every run-start world is built
+ * from (RunPathSeams, loaded by run-path-seams.ts), and the hops past admission
+ * CT-4 runs for real and observes, typed by the production factories' own
+ * signatures and the CT-1 contract's function types: a drift in production
+ * fails to compile here. The hops they build are the route's RunDagDeps fields,
+ * so the route and this test cross one typed interface.
  */
-type ProductionSeams = {
-  readonly composeRunAuthorityWiring: ComposeRunAuthorityWiringFn;
-  readonly createRunContextFactory: typeof createRunContextFactory;
-  readonly createDagExecutor: typeof createDagExecutor;
-  readonly createNodeContextForDag: typeof createNodeContextForDag;
-  readonly originOf: OriginOfFn;
-};
+type ProductionSeams = RunPathSeams &
+  Readonly<{
+    createRunContextFactory: typeof createRunContextFactory;
+    createDagExecutor: typeof createDagExecutor;
+    createNodeContextForDag: typeof createNodeContextForDag;
+    originOf: OriginOfFn;
+  }>;
 
 /** The route's two observed hops, as RunDagDeps names them. */
 type RunHops = Pick<RunDagDeps, "createContext" | "executeDag">;
 
 /**
- * The run path's production factories, the wiring, run-composition and
- * run-authority modules imported per world so a load failure fails a testcase,
- * never collection.
+ * The run path's production seams: the shared five, then the run-composition
+ * and run-authority modules, each imported per world so a load failure fails a
+ * testcase, never collection.
  */
 const productionSeams = async (): Promise<ProductionSeams> => {
-  const { composeRunAuthorityWiring } = await import("../../adapters/run-authority-wiring.js");
+  const runPath = await loadRunPathSeams();
   const composition = await import("../../adapters/run-composition.js");
   const { originOf } = await import("../../domain/run-authority.js");
   return {
-    composeRunAuthorityWiring,
+    ...runPath,
     createRunContextFactory: composition.createRunContextFactory,
     createDagExecutor: composition.createDagExecutor,
     createNodeContextForDag,
@@ -476,24 +475,17 @@ const buildWorld = async (model: Model): Promise<World> => {
 
   const dag = attributionDag();
   const hostState: HostState = { phase: "ready", registry: freeze([dag], sha, Date.now()), lastSyncAt: Date.now(), lastSyncSha: sha };
-  const realmJwt: AuthMiddlewareDeps["realmJwt"] = {
-    verify: createFakeRealmVerifier(signers.realm),
-    expectedIss: realm.issuer,
-    expectedAud: realm.audience,
-    authorizeUserRun: (user: AuthenticatedUser, dagTeam: Team) => user.teams.includes(dagTeam),
-  };
-  const app = new Hono<HostEnv>();
-  app.onError(createErrorHandler(workerLogger));
-  app.use("*", async (c, next) => {
-    c.set("hostState", hostState);
-    await next();
+  const uds = workerHarness({
+    seams,
+    hostState,
+    logger: workerLogger,
+    auth: { adminToken: ADMIN_TOKEN, tokenStore, logger: workerLogger, realmJwt: realmJwtDeps(signers.realm, realm) },
+    routes: (app) => {
+      app.post("/dags/:id/run", seams.createRunDagHandler(deps));
+    },
   });
-  app.use("*", createAuthMiddleware({ adminToken: ADMIN_TOKEN, tokenStore, logger: workerLogger, realmJwt }));
-  app.post("/dags/:id/run", createRunDagHandler(deps));
-
-  const uds = createInProcessUdsTransport(tenantCheckedWorker(app));
   const proxyLogger = createCapturingLogger();
-  const submitter = createSubmitter(proxyToWorker, { attribution: dag }, uds, proxyLogger);
+  const submitter = createSubmitter(seams.proxyToWorker, { attribution: dag }, uds, proxyLogger);
 
   return {
     model,
@@ -699,7 +691,7 @@ for (const model of MODELS) {
       async () => {
         const w = await buildWorld(model);
         const run = await runAs(w, bearer(await w.realmUserToken()));
-        expect(run.authority).toMatchObject({ kind: "user-app", agentClientId: AGENT_CLIENT, initiator: INITIATOR });
+        expect(run.authority).toMatchObject({ kind: "user-app", agentClientId: AGENT_CLIENT, initiator: ACCEPTANCE_INITIATOR });
         expectAgentOwnDownstreamCredentials(w, NODES.length);
         expectRealmMintsOnly(w);
         expectAgentOwnEntraGrants(w);
@@ -716,7 +708,7 @@ for (const model of MODELS) {
         const w = await buildWorld(model);
         const userRun = await runAs(w, bearer(await w.realmUserToken()));
         expect(userRun.authority.kind).toBe("user-app");
-        expect(userRun.authority).toMatchObject({ agentClientId: AGENT_CLIENT, initiator: INITIATOR, access: { kind: "app" } });
+        expect(userRun.authority).toMatchObject({ agentClientId: AGENT_CLIENT, initiator: ACCEPTANCE_INITIATOR, access: { kind: "app" } });
         // createContext and executeDag are handed the one admitted authority: none dropped, swapped or rebuilt.
         expect(userRun.context.authority).toBe(userRun.authority);
         expect(userRun.authorized.authority).toBe(userRun.authority);
@@ -762,7 +754,7 @@ for (const model of MODELS) {
         expect(leaksIn(w.audit.records, inbound)).toEqual([]);
         expect(leaksIn(logLines(w), inbound)).toEqual([]);
         expect(leaksIn(w.storage.entries(), inbound)).toEqual([]);
-        expect(w.storage.entries(CUSTODY_PREFIX)).toEqual([]);
+        expect(w.storage.entries(CUSTODY_KEYSPACE)).toEqual([]);
       },
       TEST_TIMEOUT_MS,
     );
@@ -790,7 +782,7 @@ for (const model of MODELS) {
         expect(Object.keys(run.context)).not.toContain("origin");
         const inbound = inboundBearerNeedles(w);
         expect(leaksIn([direct, run.context], inbound)).toEqual([]);
-        expect(w.storage.entries(CUSTODY_PREFIX)).toEqual([]);
+        expect(w.storage.entries(CUSTODY_KEYSPACE)).toEqual([]);
       },
       TEST_TIMEOUT_MS,
     );

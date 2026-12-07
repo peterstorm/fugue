@@ -41,7 +41,8 @@ import { planRunAuthority } from "../../domain/run-authority.js";
 import type { RawCapabilityRequirement } from "../../domain/run-authority-contract.js";
 import type { BulkLoadResult, LoadResult, ModuleLoaderPort } from "../../ports.js";
 import { bootHarness, getAsAdmin, hostOf, postAsAdmin, warningsOf } from "../fixtures/boot-harness.js";
-import { initiatorOf, userIdentityOf } from "../fixtures/delegation-fixtures.js";
+import { initiatorOf } from "../fixtures/delegation-fixtures.js";
+import { userIdentityOf } from "../../domain/__tests__/fixtures/user-identity.js";
 import {
   FILES_AGENT as AGENT,
   FILES_AGENT_APP as AGENT_OWN_APP,

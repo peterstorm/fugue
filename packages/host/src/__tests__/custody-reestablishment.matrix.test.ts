@@ -77,7 +77,8 @@ import {
   type DelegationParty,
 } from "./fixtures/custody-lifecycle-world.js";
 import { fakeCustodyBackend, inMemoryRedisCustodyBackend, type CustodyBackend } from "./fixtures/custody-store-contract.js";
-import { agentOf, appAccessFor, audienceAnswerOf, delegatingLegOf, entraClientOf, entraTenantOf, initiatorOf, required, userIdentityOf } from "./fixtures/delegation-fixtures.js";
+import { agentOf, appAccessFor, audienceAnswerOf, delegatingLegOf, entraClientOf, entraTenantOf, initiatorOf, required } from "./fixtures/delegation-fixtures.js";
+import { userIdentityOf } from "../domain/__tests__/fixtures/user-identity.js";
 import { parkRun, runsAppOver, unreachedPort } from "./fixtures/parked-run.js";
 import { admittedOf } from "./fixtures/run-authority-fakes.js";
 

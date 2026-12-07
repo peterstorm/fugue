@@ -26,14 +26,15 @@ import { approvalAuditOf } from "../decision.js";
 import type { AttemptResolution } from "../decision.js";
 import { runViewOf } from "../run-view.js";
 import type { ReauthorizationPresenter } from "../run-view.js";
-import { decideAttemptOf, guidArb, oidArb, principalArb, realmSubArb, teamArb, unwrap, userIdentityOf } from "./fixtures/identity-generators.js";
+import { userIdentityOf } from "../../domain/__tests__/fixtures/user-identity.js";
+import { decideAttemptOf, guidArb, oidArb, principalArb, realmSubArb, teamArb, unwrap } from "./fixtures/identity-generators.js";
 
 // ── The approver an identity names ───────────────────────────────────────────
 
 describe("httpApproverOf — every AuthIdentity variant names its HTTP approver", () => {
   test("AS-043: a realm user is the realm-user approver with its realm subject and Entra principal, and nothing of its policy or client", () => {
     fc.assert(fc.property(realmSubArb, principalArb, (sub, entra) => {
-      const approver = httpApproverOf(userIdentityOf(sub, entra));
+      const approver = httpApproverOf(userIdentityOf({ realmSub: sub, entra }));
       expect(approver).toEqual({ kind: "realm-user", realmSub: sub, entra });
       expect(Object.keys(approver).sort()).toEqual(["entra", "kind", "realmSub"]);
     }));
@@ -150,10 +151,10 @@ const agentView: RunView = unwrap(runViewOf(metadataOf({ kind: "unbrokered", pri
 
 /** Decide attempts as the service obtains them: each by a caller the run's owner team admits. */
 const decideArb: fc.Arbitrary<DecideAttempt> = fc.oneof(
-  fc.tuple(realmSubArb, principalArb).map(([sub, entra]) =>
+  initiatorArb.map((initiator) =>
     decideAttemptOf({
       channel: "http",
-      identity: userIdentityOf(sub, entra),
+      identity: userIdentityOf(initiator),
       gate: { kind: "current" },
       action: { kind: "approve" },
     }, OWNER_TEAM)),

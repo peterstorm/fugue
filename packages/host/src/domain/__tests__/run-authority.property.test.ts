@@ -41,6 +41,7 @@ import {
 import { parseCustodySeconds } from "./fixtures/custody-seconds.js";
 import { durationOfSeconds, epochMsOf } from "../duration.js";
 import { parseEntraClientId, parseEntraObjectId, parseEntraTenantId } from "../entra-guid.js";
+import { parseDelegatedScope } from "../delegated-scope.js";
 import { issuerFor, validateEntraUserTokenClaims } from "../entra-user-token.js";
 import { boundAuthorityOf } from "../bound-authority.js";
 import { redactSecret } from "../redacted-secret.js";
@@ -83,7 +84,6 @@ import type {
   DelegationUnavailableKey,
   EntraClientId,
   EntraPrincipal,
-  EpochMs,
   Initiator,
   NonEmptyArray,
   PendingPlan,
@@ -112,6 +112,9 @@ const AGENT_APP = "a1a1a1a1-0000-4000-8000-000000000002";
 const OTHER_AGENT_APP = "a2a2a2a2-0000-4000-8000-000000000003";
 const CLIENT_APP = "c0ffee00-1234-4abc-8def-0123456789ab";
 const SCOPE = "access_agent";
+/** The tenant and scope as the host's parsers brand them: what a parsed leg holds. */
+const TENANT_ID = unwrap(parseEntraTenantId(TENANT));
+const SCOPE_ID = unwrap(parseDelegatedScope(SCOPE));
 const USER_OID = "0b0b0b0b-0000-4000-8000-000000000004";
 const OTHER_OID = "0c0c0c0c-0000-4000-8000-000000000005";
 
@@ -523,12 +526,7 @@ describe("planRunAuthority (pass 1)", () => {
         const step = actual.value;
         expect([s.brokered, s.state, s.agent, s.header]).toEqual([true, "delegating", "mapped", "present"]);
         expect(step.token).toBe(token);
-        expect({ ...step.expect, clients: [...step.expect.clients] }).toEqual({
-          tenant: TENANT,
-          audience: audienceFor(s.model),
-          clients: [CLIENT_APP],
-          scope: SCOPE,
-        } as never);
+        expect(step.expect).toEqual(delegatedTokenExpectation({ tenant: TENANT, audience: audienceFor(s.model), clients: [CLIENT_APP], scope: SCOPE }));
         expect(step.pending.agentClientId).toBe(AGENT);
         const identity = identityOf(s.identity);
         if (identity.kind !== "user") throw new Error("only a user run reaches the verify step");
@@ -673,7 +671,7 @@ describe("describeRunAuthority (pass 1's decision order, before the caller)", ()
         // A delegating run names the requirements it delegates, non-empty by type, in inventory order.
         expect<readonly RawCapabilityRequirement[]>(run.delegated).toEqual(delegatedRequirementsOf(s));
         if (run.delegation.kind === "unconfigured") return;
-        expect([run.delegation.leg.directory.tenant, run.delegation.leg.delegation.scope]).toEqual([TENANT, SCOPE] as never);
+        expect([run.delegation.leg.directory.tenant, run.delegation.leg.delegation.scope]).toEqual([TENANT_ID, SCOPE_ID]);
         if (run.delegation.kind === "ready") expect(run.delegation.expect.audience).toBe(audienceFor(s.model));
       }),
       { numRuns: 300 },
@@ -1175,7 +1173,9 @@ describe("bindAdmission, boundAuthorityOf and delegatedBoundOf", () => {
           if (bound.kind === "pending") expect(bound.admitted).toBe(admitted);
           return;
         }
-        expect(bindAdmission(admittedOf(REGISTERED, RUN, authority))).toEqual({ kind: "bound", bound: { runId: RUN, authority } as never });
+        const bound = bindAdmission(admittedOf(REGISTERED, RUN, authority));
+        if (bound.kind !== "bound") throw new Error("a decided plan binds");
+        expect([bound.bound.runId, bound.bound.authority]).toEqual([RUN, authority]);
       }),
     );
   });
@@ -1184,12 +1184,17 @@ describe("bindAdmission, boundAuthorityOf and delegatedBoundOf", () => {
     fc.assert(
       fc.property(admittedArb, fc.stringMatching(/^[a-z0-9-]{1,12}$/), ({ authority }, id) => {
         const record = { runId: runId(`r-${id}`), authority };
-        expect(boundAuthorityOf(record)).toEqual({ runId: record.runId, authority } as never);
-        expect(delegatedBoundOf(record)).toEqual(
-          authority.kind === "user-delegated"
-            ? { ok: true, value: { runId: record.runId, authority } as never }
-            : { ok: false, error: { kind: "record-not-delegated" } },
-        );
+        const bound = boundAuthorityOf(record);
+        expect(bound.runId).toBe(record.runId);
+        expect(bound.authority).toBe(authority);
+        const delegated = delegatedBoundOf(record);
+        if (authority.kind !== "user-delegated") {
+          expect(delegated).toEqual({ ok: false, error: { kind: "record-not-delegated" } });
+          return;
+        }
+        if (!delegated.ok) throw new Error("a user-delegated record binds");
+        expect(delegated.value.runId).toBe(record.runId);
+        expect(delegated.value.authority).toBe(authority);
       }),
     );
   });
@@ -1375,7 +1380,7 @@ describe("planReauthorization (AD-13)", () => {
       fc.property(reauthArb, (r) => {
         const { step, bound, authority } = establishedOf(r.model);
         const token = redactSecret("reauthorization-token");
-        const nowMs = epochMsOf(T0 + r.elapsedMs) as EpochMs;
+        const nowMs = epochMsOf(T0 + r.elapsedMs);
         const actual = planReauthorization(bound, reauthIdentityOf(r.identity), headerOf(r.header, token), reauthLegsOf(r), nowMs);
         const mismatch = reauthMismatchOf(r.identity);
         const open = reauthorizationOpen(authority.delegation, nowMs);

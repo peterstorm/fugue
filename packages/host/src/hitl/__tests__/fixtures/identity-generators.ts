@@ -15,11 +15,11 @@ import * as fc from "fast-check";
 import { nodeId } from "@fuguejs/framework";
 import type { NodeId, Result } from "@fuguejs/framework";
 import { markTeam } from "../../../domain/auth.js";
-import type { AuthIdentity, Team } from "../../../domain/auth.js";
+import type { Team } from "../../../domain/auth.js";
 import { epochMsOf } from "../../../domain/duration.js";
 import { parseEntraObjectId, parseEntraPrincipal } from "../../../domain/entra-guid.js";
 import { parseRealmSubject } from "../../../domain/jwt-validation.js";
-import type { EntraObjectId, EntraPrincipal, EpochMs, RealmSubject } from "../../../domain/run-authority-contract.js";
+import type { EntraObjectId, EpochMs } from "../../../domain/run-authority-contract.js";
 import { approvalAttemptOf } from "../../decision.js";
 import { parseTeamsActivityId } from "../../types.js";
 import type { ApprovalRequest, DecideAttempt, TeamsActivityId } from "../../types.js";
@@ -50,15 +50,6 @@ export const activityIdArb: fc.Arbitrary<TeamsActivityId> = fc
   .map((s) => unwrap(parseTeamsActivityId(s)));
 /** A decision time. */
 export const atArb: fc.Arbitrary<EpochMs> = fc.nat({ max: 2 ** 40 }).map(epochMsOf);
-
-/** The realm user `sub` (Entra principal `entra`), signed in through the frontend and allowed to run every team's DAGs. */
-export const userIdentityOf = (sub: RealmSubject, entra: EntraPrincipal): Extract<AuthIdentity, { readonly kind: "user" }> => ({
-  kind: "user",
-  sub,
-  azp: "frontend",
-  entra,
-  canRunDag: () => true,
-});
 
 /** The team whose run admits every caller here but a team credential. */
 const ADMITTING_TEAM: Team = markTeam("sales");
