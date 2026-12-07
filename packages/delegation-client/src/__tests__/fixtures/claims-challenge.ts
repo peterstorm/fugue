@@ -31,7 +31,7 @@ const claimRequestArb = fc.oneof(
 );
 const tokenClaimsArb = fc.dictionary(claimNameArb, claimRequestArb, { minKeys: 1, maxKeys: 8 });
 
-/** A claims request in OIDC's shape (one or both tokens, 1 to 8 claims each), as JSON data; its text may still pass the length bound. */
+/** A claims request in OIDC's shape (one or both tokens, 1 to 8 claims each), as JSON data. Its JSON text may still exceed the 2048-character bound, so a caller that needs a challenge filters on the text's length (as `claimsChallengeArb` does by reading it). */
 export const claimsRequestArb = fc
   .record({ access_token: tokenClaimsArb, id_token: tokenClaimsArb }, { requiredKeys: [] })
   .filter((request) => request.access_token !== undefined || request.id_token !== undefined);

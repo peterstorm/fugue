@@ -190,29 +190,33 @@ const reauthorizationFor = (session: Session, realmToken: string, run: PathSegme
     return parked.ok ? parked : err(unreadableAt(READ_RUN, parked.error));
   });
 
+/** One POST as the realm token's user: what it does (named in a fault), where it goes, and the JSON it sends, if any. */
+type HostPost = { readonly operation: string; readonly path: string; readonly realmToken: string; readonly body?: unknown };
+
+/** Posts `request` with the realm token in `Authorization` and `headers` beside it. */
+const post = (session: Session, request: HostPost, headers: Record<string, string> = {}): Promise<Result<Answer, DelegationClientFault>> =>
+  session.call(request.operation, "POST", request.path, { ...bearer(request.realmToken), ...headers }, request.body);
+
 /**
- * Presents `presentation` and posts to `path`, then asks the core what to
+ * Posts `request` presenting `presentation`, then asks the core what to
  * present next (`nextPresentation`): when it names a stepped-up presentation,
  * one more fresh token for it and one more post; whatever the host answers
  * then is the answer.
  */
 const postPresented = async (
   session: Session,
-  operation: string,
-  path: string,
-  realmToken: string,
+  request: HostPost,
   presentation: DelegatedPresentation,
   freshness: TokenFreshness,
-  body?: unknown,
 ): Promise<Result<Answer, DelegationClientFault>> => {
-  const post = async (presenting: DelegatedPresentation, fresh: TokenFreshness): Promise<Result<Answer, DelegationClientFault>> => {
-    const presented = await session.presented(realmToken, presenting, fresh);
-    return presented.ok ? session.call(operation, "POST", path, { ...bearer(realmToken), ...presented.value }, body) : presented;
+  const present = async (presenting: DelegatedPresentation, fresh: TokenFreshness): Promise<Result<Answer, DelegationClientFault>> => {
+    const presented = await session.presented(request.realmToken, presenting, fresh);
+    return presented.ok ? post(session, request, presented.value) : presented;
   };
-  const answer = await post(presentation, freshness);
+  const answer = await present(presentation, freshness);
   if (!answer.ok) return answer;
   const next = nextPresentation(presentation, answer.value.status, answer.value.body);
-  return next === undefined ? answer : post(next, "fresh");
+  return next === undefined ? answer : present(next, "fresh");
 };
 
 const startRunOver =
@@ -225,11 +229,11 @@ const startRunOver =
     const realmToken = realm.value;
     const delegation = await delegationFor(session, realmToken, dag);
     if (!delegation.ok) return delegation;
-    const path = `/dags/${dag}/run`;
+    const request: HostPost = { operation: START_RUN, path: `/dags/${dag}/run`, realmToken, body: input };
     const answer =
       delegation.value.kind === "delegated"
-        ? await postPresented(session, START_RUN, path, realmToken, delegation.value.presentation, "cached", input)
-        : await session.call(START_RUN, "POST", path, bearer(realmToken), input);
+        ? await postPresented(session, request, delegation.value.presentation, "cached")
+        : await post(session, request);
     return answer.ok ? startedOf(answer.value) : answer;
   };
 
@@ -245,7 +249,7 @@ const reauthorizeOver =
     if (!parked.ok) return parked;
     if (parked.value.kind !== "open") return err({ kind: "not-reauthorizable", reauthorization: parked.value });
     // Fresh: the host refused what the earlier token led to; one held from before would be refused again.
-    const answer = await postPresented(session, REAUTHORIZE_RUN, parked.value.endpoint, realmToken, parked.value.presentation, "fresh");
+    const answer = await postPresented(session, { operation: REAUTHORIZE_RUN, path: parked.value.endpoint, realmToken }, parked.value.presentation, "fresh");
     if (!answer.ok) return answer;
     if (answer.value.status !== 202) return err(refusalOf(REAUTHORIZE_RUN, answer.value));
     const accepted = ReauthorizedWire.safeParse(answer.value.body);

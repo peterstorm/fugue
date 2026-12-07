@@ -43,3 +43,19 @@ The 410-case agreement corpus is generated data and was left out of the scope; t
 | 14 | A type forbidding a second step-up (type-design) | dismissed: `postPresented` posts at most twice by structure, and `nextPresentation` refuses the claims already carried |
 | 15 | Hard-coded 2048 in client tests (code-simplifier) | dismissed: exporting the constant widens the package's interface; the corpus pins the bound |
 | 16 | `refusalOf` alias (code-simplifier, again) | dismissed as in round 1 |
+
+## Review round 3 (standalone review `rf-step-up-r3` over round 2's 18 files; 7 reviewers, 0 critical)
+
+| # | Finding (reviewer) | Disposition |
+|---|---|---|
+| 1 | The second post's headers untested (pr-test) | fixed: the step-up posts present the first, then the fresh token |
+| 2 | `claimsRequestArb` doc says "pass" for "exceed" (comment-analyzer) | fixed |
+| 3 | `postPresented` takes seven positional parameters (architecture) | fixed: a `HostPost` record; the non-delegated start posts through the same `post` |
+| 4 | `refusalOf` repeats the base literal (code-simplifier) | fixed: the base is built once; the typed contract binding is kept |
+| 5 | The `StepUpWire` envelope is a second copy of the host's (architecture) | dismissed: pinned like every other wire field, by the golden file served through the host's real handlers and read through `nextPresentation` |
+| 6 | Hoist the claims out of `presentedAudience` (code-simplifier) | dismissed: it would reopen round 1's gap-audience leak |
+| 7 | Silent client drop; discriminated presentation type (silent-failure, type-design) | dismissed as in round 2 |
+
+## Distill (apply mode, final pass)
+
+Moves: a comment that repeated `toSettledOutcome`'s doc was removed; `acquisition-fault.ts`'s header was corrected (three projections, not two); a step-up test now uses the shared client builder. Skipped, with reasons: the client's local spreads and parser copy (no framework runtime), `statusFailureOf`'s two arms (key order), `ClaimsReading` (a union is the tighter shape), and two reason constants of different shape. No deepen opportunity surfaced.

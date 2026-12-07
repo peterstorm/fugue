@@ -429,7 +429,6 @@ export const toSettledOutcome = (outcome: WorkerJobOutcome<unknown, Reauthorizat
       }
       return { kind: "suspended", nodeId, prompt };
     })
-    // Why it parked, as its status keeps it: the cause's reason and any claims challenge, which the view presents while the window is open.
     .with({ kind: "parked" }, ({ nodeId, error }) => ({
       kind: "awaiting-reauthorization",
       nodeId,

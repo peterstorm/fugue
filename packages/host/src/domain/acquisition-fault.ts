@@ -1,6 +1,7 @@
 /**
- * The two total projections of the acquisition-fault vocabulary (AD-8), each
- * applied in exactly one module.
+ * The total projections of the acquisition-fault vocabulary (AD-8). The first
+ * two are each applied in exactly one module; the third is shared by the first
+ * and the parked status.
  *
  *   frameworkErrorOf (capability-authority.ts): a mint-path fault becomes the
  *   node's framework error. `unreachable` is the only retriable projection
@@ -13,9 +14,9 @@
  *   EstablishmentRefusalReasonOf rows. `window-closed` (IN-19) is its own
  *   reason, never `unreachable`.
  *
- *   reauthorizationNeedOf (here, and run-executor.ts's park): why a delegated
- *   credential needs its initiator again, as the framework cause and the
- *   parked status both carry it.
+ *   reauthorizationNeedOf (frameworkErrorOf, and run-executor.ts's park): why
+ *   a delegated credential needs its initiator again, as the framework cause
+ *   and the parked status both carry it.
  *
  * Nothing here carries free text: an infra-unreachable message is rendered
  * from the hop, the status digits and fixed words only (FR-022, INV-3). The
@@ -152,10 +153,8 @@ function refusalOf<F extends EstablishmentFault>(
   fault: F,
 ): EstablishmentRefusal & { readonly reason: EstablishmentRefusalReasonOf[F["kind"]] };
 function refusalOf(fault: EstablishmentFault): EstablishmentRefusal {
-  const kind = "delegation-not-established";
-  return fault.kind === "reauthorization-required"
-    ? { kind, reason: REFUSAL_REASON_OF[fault.kind], ...claimsField(fault.claims) }
-    : { kind, reason: REFUSAL_REASON_OF[fault.kind] };
+  const refusal: EstablishmentRefusal = { kind: "delegation-not-established", reason: REFUSAL_REASON_OF[fault.kind] };
+  return fault.kind === "reauthorization-required" ? { ...refusal, ...claimsField(fault.claims) } : refusal;
 }
 
 export const runAuthorityRefusalOf: RunAuthorityRefusalOfFn = refusalOf;
