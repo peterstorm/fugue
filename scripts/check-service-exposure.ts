@@ -7,15 +7,18 @@
 // remote `CONFIG SET` away from code execution. Docker and podman publish a
 // bare `HOST:CONTAINER` on 0.0.0.0, and a bare `redis-server` binds every
 // interface too, so the safe spelling has to be written each time. This check
-// reads every tracked artifact that starts a service and refuses any that does
-// not bind loopback:
+// reads every tracked `.sh`, `.md`, `.yml` and `.yaml` file (other file types,
+// such as a Dockerfile or Makefile, are not read) and refuses any service they
+// start that does not bind loopback:
 //
 //   - compose files (a YAML document with a top-level `services` map): each
 //     `ports` entry, in short (`IP:HOST:CONTAINER`) or long (`host_ip`) syntax;
 //   - shell commands in scripts, workflow YAML and markdown code fences:
 //     `docker run`/`podman run` publish flags (`-p`, `--publish`, `-P`), and
 //     `redis-server` invocations, which need `--bind` with loopback addresses
-//     only (or `--port 0`, which turns TCP off).
+//     only (or `--port 0`, which turns TCP off). A command is found behind
+//     wrappers (`sudo`, `timeout 30`, `env`…), shell keywords, a YAML `run:`
+//     key, and inside a quoted `sh -c "…"` string.
 //
 // Historical records (ADRs, plans, spikes, reviews, the changelogs, agent
 // state) describe what happened rather than what to run, and are not read.
@@ -167,11 +170,27 @@ const COMMAND_PREFIXES: ReadonlySet<string> = new Set([
 const isLeadingAssignmentOrKey = (word: string): boolean =>
   /^[A-Za-z_][A-Za-z0-9_]*=/.test(word) || /^[A-Za-z_][A-Za-z0-9_-]*:$/.test(word);
 
-/** The command word and its arguments, past every prefix word a command may carry. */
-const commandWords = (segment: string): readonly string[] => {
-  const all = words(segment);
+/** `timeout`'s options that take a separate value (`-k 5`, `--signal KILL`). */
+const TIMEOUT_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-k", "-s", "--kill-after", "--signal"]);
+
+/** The words after `timeout`'s options and duration: the command it runs. */
+const afterTimeout = (args: readonly string[]): readonly string[] => {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (TIMEOUT_VALUE_OPTIONS.has(arg)) i++;
+    else if (!arg.startsWith("-")) return args.slice(i + 1);
+  }
+  return [];
+};
+
+/**
+ * The command word and its arguments, past every prefix word a command may
+ * carry. `timeout` takes its options and duration with it.
+ */
+const commandWords = (all: readonly string[]): readonly string[] => {
   const start = all.findIndex((w) => !COMMAND_PREFIXES.has(w) && !isLeadingAssignmentOrKey(w));
-  return start === -1 ? [] : all.slice(start);
+  if (start === -1) return [];
+  return all[start] === "timeout" ? commandWords(afterTimeout(all.slice(start + 1))) : all.slice(start);
 };
 
 /**
@@ -191,19 +210,27 @@ const runVerbEnd = (args: readonly string[]): number => {
   return -1;
 };
 
-/** The exposures one command starts, each with the subject a finding names. */
-const commandExposures = (command: SourceLine): readonly { readonly subject: string; readonly exposure: Exposure }[] =>
-  command.text
+type CommandExposure = { readonly subject: string; readonly exposure: Exposure };
+
+/**
+ * The exposures a command line starts, each with the subject a finding names.
+ * A quoted word that is itself a command line (`sh -c "docker run …"`) is read
+ * the same way.
+ */
+const commandExposures = (text: string): readonly CommandExposure[] =>
+  text
     .split(/&&|;|\||\$\(|`/)
-    .flatMap((segment) => {
-      const [program, ...args] = commandWords(segment.replace(/\)\s*$/, ""));
-      if (program === "redis-server") return [{ subject: "redis-server", exposure: redisServerExposure(args) }];
+    .flatMap((segment): readonly CommandExposure[] => {
+      const all = words(segment.replace(/\)\s*$/, ""));
+      const quoted = all.filter((w) => /\s/.test(w)).flatMap(commandExposures);
+      const [program, ...args] = commandWords(all);
+      if (program === "redis-server") return [{ subject: "redis-server", exposure: redisServerExposure(args) }, ...quoted];
       if (program === "docker" || program === "podman") {
         const runEnd = runVerbEnd(args);
-        if (runEnd === -1) return [];
-        return containerRunExposures(args.slice(runEnd)).map((exposure) => ({ subject: `${program} run`, exposure }));
+        if (runEnd === -1) return quoted;
+        return [...containerRunExposures(args.slice(runEnd)).map((exposure) => ({ subject: `${program} run`, exposure })), ...quoted];
       }
-      return [];
+      return quoted;
     });
 
 /** Join `\`-continued lines into commands, skipping blank and comment lines. */
@@ -245,6 +272,16 @@ const servicesLineOf = (lines: readonly string[]): number | undefined => {
 };
 
 /**
+ * The 1-based line of the first `services` key in any spelling (quoted,
+ * indented, flow style): what an unparsable file is judged by, since its
+ * structure cannot be read.
+ */
+const anyServicesKeyLineOf = (lines: readonly string[]): number | undefined => {
+  const at = lines.findIndex((l) => /(^|[\s{,])["']?services["']?\s*:/.test(l));
+  return at === -1 ? undefined : at + 1;
+};
+
+/**
  * The 1-based line declaring service `name` under `services:` (block style,
  * plain or quoted key), else the `services:` line itself, else line 1.
  */
@@ -268,7 +305,7 @@ const composeFindings = (file: string, text: string): readonly Finding[] => {
   try {
     parsed = Bun.YAML.parse(text);
   } catch {
-    const services = servicesLineOf(lines);
+    const services = anyServicesKeyLineOf(lines);
     return services === undefined
       ? []
       : findingsOf(file, services, "compose file", { kind: "unreadable", reason: "its YAML does not parse" });
@@ -299,7 +336,7 @@ const composeDocumentFindings = (file: string, lines: readonly string[], doc: un
 export const scanArtifact = (file: string, text: string): readonly Finding[] => {
   const lines = file.endsWith(".md") ? fencedLines(text) : numbered(text);
   const commandFindings = commandsOf(lines).flatMap((command) =>
-    commandExposures(command).flatMap(({ subject, exposure }) => findingsOf(file, command.line, subject, exposure)),
+    commandExposures(command.text).flatMap(({ subject, exposure }) => findingsOf(file, command.line, subject, exposure)),
   );
   const isYaml = file.endsWith(".yml") || file.endsWith(".yaml");
   return isYaml ? [...composeFindings(file, text), ...commandFindings] : commandFindings;

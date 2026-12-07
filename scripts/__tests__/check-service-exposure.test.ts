@@ -129,6 +129,8 @@ describe("containerRunExposures", () => {
       { kind: "exposed", address: "all interfaces" },
     ]);
     expect(containerRunExposures(["-d", "--name", "x", "redis:7-alpine"])).toEqual([]);
+    expect(containerRunExposures(["--publish-all", "redis"])).toEqual([{ kind: "exposed", address: "all interfaces" }]);
+    expect(containerRunExposures(["redis", "-p"])).toEqual([{ kind: "unreadable", reason: "-p with no spec" }]);
   });
 });
 
@@ -228,6 +230,10 @@ describe("scanArtifact reads every spelling it claims to", () => {
       "do podman run -p 6379:6379 redis",
       "if ! docker -H tcp://10.0.0.1:2375 run -p 6379:6379 redis; then",
       "( cd x && podman --remote run --publish 6379:6379 redis )",
+      "timeout 30 docker run -p 6379:6379 redis",
+      "timeout -k 5 30s redis-server --port 6379",
+      'bash -c "docker run -p 6379:6379 redis"',
+      "sh -c 'redis-server --daemonize yes'",
     ]) {
       expect([command, scanArtifact("x.yml", command).map((f) => f.exposure.kind)]).toEqual([command, ["exposed"]]);
     }
@@ -251,6 +257,9 @@ describe("scanArtifact reads every spelling it claims to", () => {
     ]);
     expect(scanArtifact("c.yaml", ["services:", "  redis:", "    ports: '6379:6379'"].join("\n")).map((f) => f.exposure)).toEqual([
       { kind: "unreadable", reason: "ports is not a list" },
+    ]);
+    expect(scanArtifact("c.yaml", '{"services": {"redis": {"ports": ["6379:6379"]}').map((f) => f.exposure)).toEqual([
+      { kind: "unreadable", reason: "its YAML does not parse" },
     ]);
     expect(scanArtifact("w.yml", "on: [push]\njobs: {")).toEqual([]);
   });

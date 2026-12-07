@@ -35,6 +35,22 @@ No surviving criticals. Advisories, all fixed:
 | comment-analyzer-1 | The `isLoopbackAddress` comment states that `localhost` is exposed here and why the host accepts it |
 | code-simplifier-1 | Redundant `\|\|` alternative dropped from the separator regex |
 
+## Round 3 (`.claude/reviews/review-and-fix-runs/r69-round3`, reviewed `83f3ac00`)
+
+No surviving criticals; findings converging.
+
+| Finding | Decision | Reason / fix |
+|---|---|---|
+| silent-failure-hunter-1 | fixed | `timeout` (with its options and duration) is read through, and a quoted `sh -c "…"` string is read as a command line |
+| silent-failure-hunter-2 | fixed | An unparsable file with a `services` key in any spelling (quoted, indented, flow) is an `unreadable` finding |
+| pr-test-analyzer-1 | fixed | Tests for `--publish-all` and a dangling `-p` |
+| comment-analyzer-1 | fixed | Posture header: the URL shows only that the host presents a password; a Redis 6+ `default` user without a password accepts any |
+| comment-analyzer-2 | fixed | Check header names the file types it reads |
+| type-design-analyzer-1 | dismissed | Splitting the `exposed` sentinel into its own variant has no consumer: the only reader prints the address |
+| type-design-analyzer-2 | dismissed | Splitting `local` or branding `host` has no consumer: the warning builder is the only reader (as round 1) |
+| architecture-tech-lead-1 | deferred | Splitting the check into a shell-command reader and a compose reader is a later tidy; the FC/IS split is already clean and `runCli` is the only I/O |
+| code-simplifier-1 | dismissed | One shared numeric-loopback predicate would cross the scripts/host package seam; the parity test pins the two |
+
 ## Validation
 
 typecheck, lint (full tier), check:docs, check:identity-docs, check:service-exposure, test:scripts, workspace `bun run test` against a disposable loopback Redis.

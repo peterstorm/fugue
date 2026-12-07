@@ -10,8 +10,9 @@
  * at boot.
  *
  * What the URL can prove is narrow, and the posture claims only that:
- *   - a password means the host authenticates. It does not prove the server
- *     refuses others, but a server that accepts a password has one set;
+ *   - a password means the host presents one. The URL cannot show whether the
+ *     server enforces it: a Redis 6+ `default` user left without a password accepts any
+ *     password, so this reads the host's side of the connection only;
  *   - no password means the host connects unauthenticated. If that works, the
  *     server answers anyone with the same network access;
  *   - a loopback host or a Unix socket keeps that to the machine itself, which
