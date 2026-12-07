@@ -21,6 +21,20 @@ No surviving criticals. Advisories:
 | architecture-tech-lead-1 | deferred | A single structural owner needs one boot step shared by two entrypoints whose parse and log flows differ; the ordering is pinned by the source test instead |
 | code-simplifier-1/2/3 | fixed | `SourceLine` type, one `unreadable` local, `findingsOf` helper |
 
+## Round 2 (`.claude/reviews/review-and-fix-runs/r69-round2`, reviewed `9447376a`)
+
+No surviving criticals. Advisories, all fixed:
+
+| Finding | Fix |
+|---|---|
+| code-reviewer-1 | A command behind a YAML key (`run:`), a list marker, a shell keyword (`if`/`then`/`do`/`!`…) or a subshell is found |
+| silent-failure-hunter-1 | docker/podman global options and their values before `run` are skipped; another verb (`exec`, `compose`) stops the search |
+| silent-failure-hunter-2 | Every document of a `---`-separated compose file is read |
+| architecture-tech-lead-1 | A tracked file missing from the working tree exits 2 with its path, not a stack trace |
+| type-design-analyzer-1 / architecture-tech-lead-2 | A test runs `isLoopbackAddress` and the host's `redisCredentialPosture` over one address table |
+| comment-analyzer-1 | The `isLoopbackAddress` comment states that `localhost` is exposed here and why the host accepts it |
+| code-simplifier-1 | Redundant `\|\|` alternative dropped from the separator regex |
+
 ## Validation
 
 typecheck, lint (full tier), check:docs, check:identity-docs, check:service-exposure, test:scripts, workspace `bun run test` against a disposable loopback Redis.

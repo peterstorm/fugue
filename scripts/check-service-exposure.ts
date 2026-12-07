@@ -38,11 +38,14 @@ const LOOPBACK: Exposure = { kind: "loopback" };
 const ALL_INTERFACES = "all interfaces";
 
 /**
- * 127.0.0.0/8 and `::1`: the addresses only this machine can reach. These are
- * bind addresses as docker, podman and redis-server take them (a bare IPv6, no
- * names). The host's `REDIS_URL` posture (`redis-credential-posture.ts`) reads
- * URL hostnames instead, so it also accepts `localhost` and a bracketed `[::1]`;
- * the two predicates differ by input grammar, not by what counts as loopback.
+ * 127.0.0.0/8 and `::1`: the addresses only this machine can reach. Bind
+ * addresses are literal IPs (docker, podman and redis-server take a bare IPv6
+ * and no names), so only the numeric loopbacks count here and `localhost` is
+ * reported as exposed. The host's `REDIS_URL` posture
+ * (`redis-credential-posture.ts`) reads URL hostnames, where the driver
+ * resolves `localhost` and IPv6 is bracketed, so it also accepts `localhost`
+ * and `[::1]`. A test runs both over one address table to keep the numeric
+ * rule the same.
  */
 export const isLoopbackAddress = (address: string): boolean =>
   address === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(address);
@@ -148,26 +151,57 @@ interface SourceLine {
 const words = (text: string): readonly string[] =>
   [...text.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3] ?? "");
 
-const COMMAND_PREFIXES: ReadonlySet<string> = new Set(["sudo", "nohup", "exec", "command", "env"]);
+/**
+ * Words that come before a command without being it: wrappers (`sudo`,
+ * `nohup`, `exec`, `command`, `env`, `time`), shell keywords that introduce a
+ * command (`if`, `then`, `else`, `elif`, `do`, `while`, `until`, `!`), grouping
+ * (`(`, `{`) and a YAML list marker (`-`).
+ */
+const COMMAND_PREFIXES: ReadonlySet<string> = new Set([
+  "sudo", "nohup", "exec", "command", "env", "time",
+  "if", "then", "else", "elif", "do", "while", "until", "!",
+  "(", "{", "-",
+]);
 
-/** The command word and its arguments, past `sudo`/`nohup`/`exec`/`command`/`env` and `VAR=value` prefixes. */
+/** A `VAR=value` assignment, or a YAML key (`run:`) carrying the command on its line. */
+const isLeadingAssignmentOrKey = (word: string): boolean =>
+  /^[A-Za-z_][A-Za-z0-9_]*=/.test(word) || /^[A-Za-z_][A-Za-z0-9_-]*:$/.test(word);
+
+/** The command word and its arguments, past every prefix word a command may carry. */
 const commandWords = (segment: string): readonly string[] => {
   const all = words(segment);
-  const start = all.findIndex((w) => !COMMAND_PREFIXES.has(w) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
+  const start = all.findIndex((w) => !COMMAND_PREFIXES.has(w) && !isLeadingAssignmentOrKey(w));
   return start === -1 ? [] : all.slice(start);
+};
+
+/**
+ * Where a docker/podman argument list's `run` verb ends (the index after `run`
+ * or `container run`), past global options and their values
+ * (`docker -H tcp://x run`), or -1 when the verb is something else.
+ */
+const runVerbEnd = (args: readonly string[]): number => {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "run") return i + 1;
+    if (arg === "container" && args[i + 1] === "run") return i + 2;
+    const previous = args[i - 1];
+    const isOptionValue = previous !== undefined && previous.startsWith("-") && !previous.includes("=");
+    if (!arg.startsWith("-") && !isOptionValue) return -1;
+  }
+  return -1;
 };
 
 /** The exposures one command starts, each with the subject a finding names. */
 const commandExposures = (command: SourceLine): readonly { readonly subject: string; readonly exposure: Exposure }[] =>
   command.text
-    .split(/&&|\|\||;|\||\$\(|`/)
+    .split(/&&|;|\||\$\(|`/)
     .flatMap((segment) => {
       const [program, ...args] = commandWords(segment.replace(/\)\s*$/, ""));
       if (program === "redis-server") return [{ subject: "redis-server", exposure: redisServerExposure(args) }];
       if (program === "docker" || program === "podman") {
-        const runAt = args[0] === "run" ? 1 : args[0] === "container" && args[1] === "run" ? 2 : -1;
-        if (runAt === -1) return [];
-        return containerRunExposures(args.slice(runAt)).map((exposure) => ({ subject: `${program} run`, exposure }));
+        const runEnd = runVerbEnd(args);
+        if (runEnd === -1) return [];
+        return containerRunExposures(args.slice(runEnd)).map((exposure) => ({ subject: `${program} run`, exposure }));
       }
       return [];
     });
@@ -222,22 +256,29 @@ const serviceLineOf = (lines: readonly string[], name: string): number => {
 };
 
 /**
- * The findings of a YAML document read as a compose file: one with a
- * top-level `services` map. A file that declares `services:` but does not
- * parse, a `services` that is not a map, and a `ports` that is not a list are
- * each a finding, not a silent skip: their published ports cannot be read.
+ * The findings of a YAML file read as compose: each of its documents (a
+ * `---`-separated file has several) that has a top-level `services` map. A
+ * file that declares `services:` but does not parse, a `services` that is not
+ * a map, and a `ports` that is not a list are each a finding, not a silent
+ * skip: their published ports cannot be read.
  */
 const composeFindings = (file: string, text: string): readonly Finding[] => {
   const lines = text.split("\n");
-  let doc: unknown;
+  let parsed: unknown;
   try {
-    doc = Bun.YAML.parse(text);
+    parsed = Bun.YAML.parse(text);
   } catch {
     const services = servicesLineOf(lines);
     return services === undefined
       ? []
       : [{ file, line: services, subject: "compose file", exposure: { kind: "unreadable", reason: "its YAML does not parse" } }];
   }
+  const documents = Array.isArray(parsed) && /^---/m.test(text) ? parsed : [parsed];
+  return documents.flatMap((doc) => composeDocumentFindings(file, lines, doc));
+};
+
+/** The findings of one parsed YAML document, when it is a compose document. */
+const composeDocumentFindings = (file: string, lines: readonly string[], doc: unknown): readonly Finding[] => {
   const root = asRecord(doc);
   if (root === undefined || root["services"] === undefined) return [];
   const services = asRecord(root["services"]);
@@ -289,7 +330,8 @@ const consoleOutput: CliOutput = { out: (line) => console.log(line), err: (line)
 
 /**
  * The shell: list the tracked artifacts, scan them, print. Exit 0 when nothing
- * is found, 1 on any finding, 2 when the tracked files cannot be listed.
+ * is found, 1 on any finding, 2 when the tracked files cannot be listed or one
+ * of them cannot be read.
  */
 export const runCli = (root: string, output: CliOutput = consoleOutput): number => {
   const listed = Bun.spawnSync(["git", "ls-files", "-z"], { cwd: root });
@@ -298,7 +340,19 @@ export const runCli = (root: string, output: CliOutput = consoleOutput): number 
     return 2;
   }
   const files = listed.stdout.toString().split("\0").filter((f) => f !== "" && isScannedArtifact(f));
-  const findings = files.flatMap((file) => scanArtifact(file, readFileSync(resolve(root, file), "utf8")));
+  const texts: (readonly [string, string])[] = [];
+  for (const file of files) {
+    try {
+      texts.push([file, readFileSync(resolve(root, file), "utf8")]);
+    } catch (error) {
+      // A tracked file missing from the working tree (mid-rename, deleted and
+      // not yet staged) cannot be shown to bind loopback: say so and fail.
+      const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "unknown";
+      output.err(`check-service-exposure: cannot read tracked file ${file} (${code})`);
+      return 2;
+    }
+  }
+  const findings = texts.flatMap(([file, text]) => scanArtifact(file, text));
   for (const finding of findings) output.err(describeFinding(finding));
   if (findings.length > 0) return 1;
   output.out(

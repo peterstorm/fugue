@@ -11,10 +11,12 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { redisCredentialPosture } from "../../packages/host/src/domain/redis-credential-posture.ts";
 import {
   composePortExposure,
   containerRunExposures,
   describeFinding,
+  isLoopbackAddress,
   isScannedArtifact,
   publishSpecExposure,
   redisServerExposure,
@@ -219,6 +221,26 @@ describe("scanArtifact reads every spelling it claims to", () => {
     ]);
   });
 
+  it("finds a command behind a YAML key, a list marker, a shell keyword, a subshell or docker global options", () => {
+    for (const command of [
+      "      - run: docker run -p 6379:6379 redis",
+      "then redis-server --port 6379",
+      "do podman run -p 6379:6379 redis",
+      "if ! docker -H tcp://10.0.0.1:2375 run -p 6379:6379 redis; then",
+      "( cd x && podman --remote run --publish 6379:6379 redis )",
+    ]) {
+      expect([command, scanArtifact("x.yml", command).map((f) => f.exposure.kind)]).toEqual([command, ["exposed"]]);
+    }
+    for (const notARun of ["docker compose up -d", "docker --debug ps -a", "podman -l info", "docker exec web run -p 8080:80"]) {
+      expect(scanArtifact("x.sh", notARun)).toEqual([]);
+    }
+  });
+
+  it("reads every document of a multi-document compose file", () => {
+    const compose = ["---", "services:", "  a:", "    ports: ['127.0.0.1:1:1']", "---", "services:", "  b:", "    ports: ['6379:6379']"].join("\n");
+    expect(scanArtifact("c.yaml", compose).map((f) => [f.line, f.subject])).toEqual([[7, "compose service b"]]);
+  });
+
   it("reports a compose file it cannot read instead of skipping it", () => {
     const broken = ["services:", "  redis:", "    ports: [6379:6379", "  bad: : :"].join("\n");
     expect(scanArtifact("c.yaml", broken)).toEqual([
@@ -276,12 +298,33 @@ describe("runCli", () => {
     expect(result.out[0]).toStartWith("check-service-exposure: 1 artifacts read;");
   });
 
+  it("exits 2 when a tracked file is missing from the working tree", () => {
+    const root = repoWith({ "run.sh": "podman run -p 127.0.0.1::6379 redis\n" });
+    rmSync(join(root, "run.sh"));
+    expect(run(root)).toEqual({ code: 2, out: [], err: ["check-service-exposure: cannot read tracked file run.sh (ENOENT)"] });
+  });
+
   it("exits 2 when the tracked files cannot be listed", () => {
     const dir = mkdtempSync(join(tmpdir(), "fugue-exposure-nogit-"));
     dirs.push(dir);
     const result = run(dir);
     expect(result.code).toBe(2);
     expect(result.err[0]).toStartWith("check-service-exposure: git ls-files failed:");
+  });
+});
+
+describe("isLoopbackAddress and the host's REDIS_URL posture agree on numeric loopback", () => {
+  // Two predicates, one per input grammar: bind addresses here, URL hostnames
+  // in the host (`redis-credential-posture.ts`). Over one table of numeric
+  // addresses they must answer alike; only the URL grammar adds `localhost`.
+  it("classifies every address in the table the same way", () => {
+    for (const address of [...LOOPBACK_V4, ...NETWORK_V4, "::1", "fd00::1", "2001:db8::7"]) {
+      const urlHost = address.includes(":") ? `[${address}]` : address;
+      const hostSaysLocal = redisCredentialPosture(`redis://${urlHost}:6379`).kind === "local";
+      expect([address, isLoopbackAddress(address)]).toEqual([address, hostSaysLocal]);
+    }
+    expect(isLoopbackAddress("localhost")).toBe(false);
+    expect(redisCredentialPosture("redis://localhost:6379").kind).toBe("local");
   });
 });
 
