@@ -170,15 +170,9 @@ type BannedPhrase =
 const REGEX_SPECIALS = /[.*+?^${}()|[\]\\]/g;
 
 /** A ban that reads the whole text, inline code spans included. */
-const allTextBan = ({
-  pattern,
-  unlessSentenceMatches,
-  reason,
-}: Readonly<{ pattern: RegExp; unlessSentenceMatches?: RegExp; reason: string }>): BannedPhrase => ({
+const allTextBan = (ban: Readonly<{ pattern: RegExp; unlessSentenceMatches?: RegExp; reason: string }>): BannedPhrase => ({
   reads: "all-text",
-  pattern,
-  ...(unlessSentenceMatches === undefined ? {} : { unlessSentenceMatches }),
-  reason,
+  ...ban,
 });
 
 /** A prose-only ban on one word, its identifier guard built in. */
@@ -312,44 +306,109 @@ const PATH_STATEMENTS: readonly Readonly<{ authorityPath: AuthorityPath; describ
 // ---------------------------------------------------------------------------
 // Blocks: markdown as it renders. A paragraph, list item or block quote joins
 // its hard-wrapped lines; a heading, table row or code line stands alone.
+//
+// A table is what GFM renders as one: a header row, then a delimiter row with
+// as many cells (each one or more hyphens, with optional alignment colons),
+// then every following line, piped or not, up to a blank line, a change of
+// block quote, or a line that starts another block. Outer pipes are optional.
 
-type Block = Readonly<{ kind: "heading" | "table-row" | "code" | "prose"; line: number; text: string }>;
+/**
+ * A `table-row` is one line of a table (its header, delimiter or a body row),
+ * tagged with the line its table's header is on. A `pipe-row` starts with a
+ * pipe but belongs to no table; it is still read cell by cell.
+ */
+type Block =
+  | Readonly<{ kind: "heading" | "pipe-row" | "code" | "prose"; line: number; text: string }>
+  | Readonly<{ kind: "table-row"; line: number; text: string; table: number }>;
 
-type Scan = Readonly<{ inFence: boolean; blocks: readonly Block[]; open: Block | undefined; openQuoted: boolean }>;
+type TableLine = Extract<Block, { kind: "table-row" }>;
+
+type Scan = Readonly<{
+  inFence: boolean;
+  blocks: readonly Block[];
+  open: Block | undefined;
+  openQuoted: boolean;
+  /** The table the previous line belonged to: its header's line, and whether it sits in a block quote. */
+  table: Readonly<{ header: number; quoted: boolean }> | undefined;
+}>;
 
 const FENCE = /^\s*(?:```|~~~)/;
 const QUOTE_MARKERS = /^\s*(?:>\s?)+/;
 const LIST_ITEM = /^(?:[-*+]|\d+[.)])\s/;
 const HEADING = /^#{1,6}\s/;
+const THEMATIC_BREAK = /^(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/;
+const UNESCAPED_PIPE = /(?<!\\)\|/;
+const DELIMITER_CELL = /^:?-+:?$/;
+
+const cellsOf = (row: string): readonly string[] =>
+  row
+    .replace(/^\|/, "")
+    .replace(/(?<!\\)\|$/, "")
+    .split(UNESCAPED_PIPE)
+    .map((cell) => cell.trim());
+
+/** A line's content without its block-quote markers and indentation, and whether it was quoted. */
+const contentOf = (raw: string): Readonly<{ quoted: boolean; content: string }> => ({
+  quoted: QUOTE_MARKERS.test(raw),
+  content: raw.replace(QUOTE_MARKERS, "").trim(),
+});
+
+/** A line that starts a block of its own, so it ends a table rather than adding a row to it. */
+const startsBlock = (content: string): boolean =>
+  HEADING.test(content) || LIST_ITEM.test(content) || THEMATIC_BREAK.test(content);
+
+/** A GFM delimiter row: a pipe, and every cell a delimiter cell. A line that opens a list item is the list item. */
+const isDelimiterRow = (content: string): boolean =>
+  UNESCAPED_PIPE.test(content) && !LIST_ITEM.test(content) && cellsOf(content).every((cell) => DELIMITER_CELL.test(cell));
+
+/** `content` is a table's header row when the next line, in the same block quote, is a delimiter row with as many cells. */
+const opensTable = (content: string, quoted: boolean, next: string | undefined): boolean => {
+  if (next === undefined) return false;
+  const delimiter = contentOf(next);
+  return (
+    delimiter.quoted === quoted &&
+    isDelimiterRow(delimiter.content) &&
+    cellsOf(delimiter.content).length === cellsOf(content).length
+  );
+};
+
+const withBlock = (scan: Scan, block: Block): Scan => ({ ...scan, blocks: [...scan.blocks, block] });
 
 const closeOpen = (scan: Scan): Scan =>
   scan.open === undefined ? scan : { ...scan, blocks: [...scan.blocks, scan.open], open: undefined };
 
-const scanLine = (scan: Scan, raw: string, index: number): Scan => {
-  const line = index + 1;
-  if (FENCE.test(raw)) {
-    const closed = closeOpen(scan);
-    return { ...closed, inFence: !scan.inFence, blocks: [...closed.blocks, { kind: "code", line, text: raw }] };
+/** A non-blank line outside any table: a heading, a table's header row, a loose pipe row, or prose. */
+const scanOutsideTable = (scan: Scan, line: number, quoted: boolean, content: string, next: string | undefined): Scan => {
+  if (HEADING.test(content)) return withBlock(closeOpen(scan), { kind: "heading", line, text: content });
+  if (opensTable(content, quoted, next)) {
+    return { ...withBlock(closeOpen(scan), { kind: "table-row", line, text: content, table: line }), table: { header: line, quoted } };
   }
-  if (scan.inFence) return { ...scan, blocks: [...scan.blocks, { kind: "code", line, text: raw }] };
-
-  const quoted = QUOTE_MARKERS.test(raw);
-  const content = raw.replace(QUOTE_MARKERS, "").trim();
-  if (content === "") return closeOpen(scan);
-  if (content.startsWith("|") || HEADING.test(content)) {
-    const closed = closeOpen(scan);
-    const kind = content.startsWith("|") ? "table-row" : "heading";
-    return { ...closed, blocks: [...closed.blocks, { kind, line, text: content }] };
-  }
+  if (content.startsWith("|")) return withBlock(closeOpen(scan), { kind: "pipe-row", line, text: content });
   if (scan.open === undefined || LIST_ITEM.test(content) || quoted !== scan.openQuoted) {
     return { ...closeOpen(scan), open: { kind: "prose", line, text: content }, openQuoted: quoted };
   }
   return { ...scan, open: { ...scan.open, text: `${scan.open.text} ${content}` } };
 };
 
+const scanLine = (scan: Scan, raw: string, index: number, lines: readonly string[]): Scan => {
+  const line = index + 1;
+  if (FENCE.test(raw)) {
+    return { ...withBlock(closeOpen(scan), { kind: "code", line, text: raw }), inFence: !scan.inFence, table: undefined };
+  }
+  if (scan.inFence) return withBlock(scan, { kind: "code", line, text: raw });
+
+  const { quoted, content } = contentOf(raw);
+  if (content === "") return { ...closeOpen(scan), table: undefined };
+  if (scan.table !== undefined && scan.table.quoted === quoted && !startsBlock(content)) {
+    return withBlock(scan, { kind: "table-row", line, text: content, table: scan.table.header });
+  }
+  return scanOutsideTable({ ...scan, table: undefined }, line, quoted, content, lines[index + 1]);
+};
+
 const blocksOf = (text: string): readonly Block[] =>
-  closeOpen(text.split(/\r?\n/).reduce(scanLine, { inFence: false, blocks: [], open: undefined, openQuoted: false }))
-    .blocks;
+  closeOpen(
+    text.split(/\r?\n/).reduce(scanLine, { inFence: false, blocks: [], open: undefined, openQuoted: false, table: undefined }),
+  ).blocks;
 
 /** Emphasis markers do not change what a sentence claims. */
 const plain = (text: string): string => text.replace(/\*\*/g, "");
@@ -382,37 +441,26 @@ type Row = Readonly<{ line: number; cells: readonly string[] }>;
 /** `line` is where the header row starts. */
 type Table = Readonly<{ line: number; header: readonly string[]; rows: readonly Row[] }>;
 
-const cellsOf = (row: string): readonly string[] =>
-  row
-    .replace(/^\|/, "")
-    .replace(/(?<!\\)\|$/, "")
-    .split(/(?<!\\)\|/)
-    .map((cell) => cell.trim());
-
-const isSeparator = (cells: readonly string[]): boolean => cells.every((cell) => /^:?-{3,}:?$/.test(cell));
-
 const headerName = (cell: string): string => plain(cell).replace(/`/g, "").trim().toLowerCase();
 
-/** Runs of table rows on consecutive lines whose second row is a separator. */
+/** The tables the block scan found: each table's lines, grouped by its header, then read past the delimiter row. */
 const tablesOf = (blocks: readonly Block[]): readonly Table[] =>
   blocks
-    .filter((block) => block.kind === "table-row")
-    .reduce<readonly (readonly Block[])[]>((runs, row) => {
-      const run = runs.at(-1);
-      return run !== undefined && run.at(-1)?.line === row.line - 1
-        ? [...runs.slice(0, -1), [...run, row]]
-        : [...runs, [row]];
+    .flatMap((block): readonly TableLine[] => (block.kind === "table-row" ? [block] : []))
+    .reduce<readonly (readonly TableLine[])[]>((tables, row) => {
+      const table = tables.at(-1);
+      return table?.[0]?.table === row.table ? [...tables.slice(0, -1), [...table, row]] : [...tables, [row]];
     }, [])
-    .flatMap(([head, separator, ...rows]) =>
-      head !== undefined && separator !== undefined && isSeparator(cellsOf(separator.text))
-        ? [
+    .flatMap(([head, _delimiter, ...rows]): readonly Table[] =>
+      head === undefined
+        ? []
+        : [
             {
               line: head.line,
               header: cellsOf(head.text).map(headerName),
               rows: rows.map((r) => ({ line: r.line, cells: cellsOf(r.text) })),
             },
-          ]
-        : [],
+          ],
     );
 
 const columnOf = (table: Table, name: string): number => table.header.indexOf(name.toLowerCase());
@@ -472,7 +520,7 @@ const bannedPhrases = (path: string, blocks: readonly Block[]): readonly Problem
 const pendingWithoutEvidence = (path: string, blocks: readonly Block[]): readonly Problem[] =>
   blocks
     .filter((block) =>
-      (block.kind === "table-row" ? cellsOf(block.text) : [block.text]).some(
+      (block.kind === "table-row" || block.kind === "pipe-row" ? cellsOf(block.text) : [block.text]).some(
         (segment) => segment.includes(PENDING) && !EVIDENCE_TEMPLATE_LINK.test(segment),
       ),
     )

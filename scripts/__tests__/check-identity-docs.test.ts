@@ -149,8 +149,20 @@ describe("FR-042: status matrix", () => {
 
   it("does not count a paragraph after a header-only matrix as its data row", () => {
     const header = "| Capability | Implemented | Configured | Deployed | Live-verified |";
-    const doc = [APP_STATEMENT, DELEGATED_STATEMENT, `${header}\n|---|---|---|---|---|\nAgent: Yes, No, No, No.`].join("\n\n");
+    const doc = [APP_STATEMENT, DELEGATED_STATEMENT, `${header}\n|---|---|---|---|---|`, "Agent: Yes, No, No, No."].join("\n\n");
     expect(kinds(lintIdentityDoc(AUTH, doc))).toEqual(["empty-status-matrix"]);
+  });
+
+  // GFM reads a non-blank line straight after a table as one more row, its
+  // missing cells empty: the line is no evidence, so its empty cells are refused.
+  it("reads a line straight after a matrix's delimiter row as a row, as GFM renders it, and refuses its empty cells", () => {
+    const header = "| Capability | Implemented | Configured | Deployed | Live-verified |";
+    const doc = [APP_STATEMENT, DELEGATED_STATEMENT, `${header}\n|---|---|---|---|---|\nAgent: Yes, No, No, No.`].join("\n\n");
+    const line = lineOf(doc, "Agent: Yes");
+    expect(lintIdentityDoc(AUTH, doc)).toEqual([
+      { kind: "invalid-status-cell", path: AUTH_DOC, line, column: "Deployed", text: "" },
+      { kind: "invalid-status-cell", path: AUTH_DOC, line, column: "Live-verified", text: "" },
+    ]);
   });
 
   it("ignores a status-matrix-shaped table inside a fenced code block", () => {
@@ -292,6 +304,86 @@ describe("FR-042: evidence gating", () => {
   it("does not gate Implemented or Configured, which this repository can show without live evidence", () => {
     expect(lintIdentityDoc(AUTH, statusDoc(statusRow("No", "No evidence recorded")))).toEqual([]);
   });
+});
+
+// Every table GFM renders is a table the lint reads: a delimiter cell is one
+// or more hyphens with optional alignment colons, outer pipes are optional,
+// the header and delimiter rows have the same number of cells, and a table runs
+// until a blank line or the start of another block.
+const MATRIX_HEADER = "| Leg | Implemented | Configured | Deployed | Live-verified |";
+const GFM_MATRIX_DELIMITERS = [
+  "|-|-|-|-|-|",
+  "|:-|-:|:-:|-|:-|",
+  "| - | :- | -: | :-: | - |",
+  "-|-|-|-|-",
+  ":-|-|-|-|-:",
+] as const;
+
+describe("FR-042: every status matrix GFM renders is checked", () => {
+  for (const delimiter of GFM_MATRIX_DELIMITERS) {
+    it(`gates a second status matrix whose delimiter row is ${delimiter}`, () => {
+      const doc = compliantDoc([MATRIX_HEADER, delimiter, statusRow("Done", "✅")].join("\n"));
+      const line = lineOf(doc, "| Agent |");
+      expect(lintIdentityDoc(AUTH, doc)).toEqual([
+        { kind: "invalid-status-cell", path: AUTH_DOC, line, column: "Deployed", text: "Done" },
+        { kind: "invalid-status-cell", path: AUTH_DOC, line, column: "Live-verified", text: "✅" },
+      ]);
+    });
+
+    it(`recognises a doc's only status matrix whose delimiter row is ${delimiter}, and checks it like any other`, () => {
+      const onlyMatrix = (row: string): string =>
+        [APP_STATEMENT, DELEGATED_STATEMENT, [MATRIX_HEADER, delimiter, row].join("\n")].join("\n\n");
+      expect(lintIdentityDoc(AUTH, onlyMatrix(statusRow("No", "No")))).toEqual([]);
+      const doc = onlyMatrix(statusRow("No", "Done"));
+      expect(lintIdentityDoc(AUTH, doc)).toEqual([
+        { kind: "invalid-status-cell", path: AUTH_DOC, line: lineOf(doc, "| Agent |"), column: "Live-verified", text: "Done" },
+      ]);
+    });
+  }
+
+  it("gates a second status matrix written without outer pipes", () => {
+    const row = "Agent | Yes | Yes | Done | No";
+    const doc = compliantDoc(["Leg | Implemented | Configured | Deployed | Live-verified", "--- | --- | --- | --- | ---", row].join("\n"));
+    expect(lintIdentityDoc(AUTH, doc)).toEqual([
+      { kind: "invalid-status-cell", path: AUTH_DOC, line: lineOf(doc, row), column: "Deployed", text: "Done" },
+    ]);
+  });
+
+  it("gates a row written without outer pipes under a piped matrix", () => {
+    const row = "Agent B | Yes | Yes | Done | No";
+    const doc = statusDoc(statusRow("No", "No"), row);
+    expect(lintIdentityDoc(AUTH, doc)).toEqual([
+      { kind: "invalid-status-cell", path: AUTH_DOC, line: lineOf(doc, row), column: "Deployed", text: "Done" },
+    ]);
+  });
+
+  it("finds a matrix whose header row directly follows a loose pipe line, which GFM renders as a paragraph above it", () => {
+    const table = ["| Note: see below |", MATRIX_HEADER, "|---|---|---|---|---|", statusRow("Done", "No")].join("\n");
+    const doc = [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n");
+    expect(lintIdentityDoc(AUTH, doc)).toEqual([
+      { kind: "invalid-status-cell", path: AUTH_DOC, line: lineOf(doc, "| Agent |"), column: "Deployed", text: "Done" },
+    ]);
+  });
+
+  it("does not read a header and a delimiter row with different cell counts as a table, as GFM does not", () => {
+    const table = [MATRIX_HEADER, "|---|---|---|---|", statusRow("No", "No")].join("\n");
+    expect(kinds(lintIdentityDoc(AUTH, [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n")))).toEqual([
+      "missing-status-matrix",
+    ]);
+  });
+
+  it("does not read a delimiter row that opens a list item as a delimiter, as GFM does not", () => {
+    const table = ["Leg | Implemented | Configured | Deployed | Live-verified", "- | - | - | - | -"].join("\n");
+    expect(kinds(lintIdentityDoc(AUTH, [APP_STATEMENT, DELEGATED_STATEMENT, table].join("\n\n")))).toEqual([
+      "missing-status-matrix",
+    ]);
+  });
+
+  for (const after of ["> Done, per the operator.", "- Done, per the operator.", "## Next", "***"]) {
+    it(`ends a matrix at a line that starts another block, which GFM does not read as a row: "${after}"`, () => {
+      expect(lintIdentityDoc(AUTH, `${statusDoc(statusRow("No", "No"))}\n${after}`)).toEqual([]);
+    });
+  }
 });
 
 // One example per banned claim. Every BANNED entry must be caught by at least
@@ -694,8 +786,9 @@ describe("AS-032: per-hop token table", () => {
   });
 
   for (const chain of ["agent", "app", "delegated"] as const) {
+    const heading = CHAIN_SECTIONS[chain].split("\n")[0]!;
+
     it(`AS-032: refuses a sequence doc whose ${chain} chain has no hop table`, () => {
-      const heading = CHAIN_SECTIONS[chain].split("\n")[0]!;
       const doc = sequenceDoc({ ...CHAIN_SECTIONS, [chain]: `${heading}\n\nProse only.` });
       expect(lintIdentityDoc(SEQUENCE, doc)).toEqual([{ kind: "missing-hop-token-table", path: SEQUENCE_DOC, chain }]);
     });
@@ -708,7 +801,6 @@ describe("AS-032: per-hop token table", () => {
     // A hop table with the six token columns and no hop row documents no hop:
     // it is refused at the line its header starts on, like an empty status matrix.
     it(`AS-032: refuses a header-only hop table in the ${chain} chain`, () => {
-      const heading = CHAIN_SECTIONS[chain].split("\n")[0]!;
       const doc = sequenceDoc({ ...CHAIN_SECTIONS, [chain]: `${heading}\n\n${HOP_HEADER}\n${HOP_SEPARATOR}` });
       expect(lintIdentityDoc(SEQUENCE, doc)).toEqual([
         { kind: "empty-hop-token-table", path: SEQUENCE_DOC, line: lineOf(doc, heading) + 2, chain },
@@ -746,6 +838,29 @@ describe("AS-032: per-hop token table", () => {
     });
   }
 
+  for (const delimiter of ["|-|-|-|-|-|-|-|-|-|", "|:-|-:|:-:|-|-|-|-|-|-|", "-|-|-|-|-|-|-|-|-"]) {
+    it(`AS-032: checks a second hop table whose delimiter row is ${delimiter}`, () => {
+      const row = "| A2 | TB-3 | TK-4 | Entra | Agent identity | | Resource | Host cell | Graph |";
+      const doc = sequenceDoc({ ...CHAIN_SECTIONS, agent: `${CHAIN_SECTIONS.agent}\n\n${[HOP_HEADER, delimiter, row].join("\n")}` });
+      expect(lintIdentityDoc(SEQUENCE, doc)).toEqual([
+        { kind: "hop-missing-field", path: SEQUENCE_DOC, line: lineOf(doc, row), field: "Authorized party" },
+      ]);
+    });
+
+    it(`AS-032: recognises a chain's only hop table whose delimiter row is ${delimiter}`, () => {
+      const table = [HOP_HEADER, delimiter, "| A1 | TB-3 | TK-4 | Entra | Agent identity | Agent app | Resource | Host cell | Graph |"].join("\n");
+      expect(lintIdentityDoc(SEQUENCE, sequenceDoc({ ...CHAIN_SECTIONS, agent: `## Agent chain\n\n${table}` }))).toEqual([]);
+    });
+  }
+
+  it("AS-032: checks a hop row written without outer pipes under a piped hop table", () => {
+    const row = "A2 | TB-3 | TK-4 | Entra | Agent identity | Agent app | Resource | | Graph";
+    const doc = sequenceDoc({ ...CHAIN_SECTIONS, agent: `${CHAIN_SECTIONS.agent}\n${row}` });
+    expect(lintIdentityDoc(SEQUENCE, doc)).toEqual([
+      { kind: "hop-missing-field", path: SEQUENCE_DOC, line: lineOf(doc, row), field: "Holder" },
+    ]);
+  });
+
   it("AS-032: owes no hop tables for a doc other than the sequence doc", () => {
     expect(lintIdentityDoc(AUTH, compliantDoc())).toEqual([]);
   });
@@ -757,6 +872,9 @@ describe("AS-032: per-hop token table", () => {
 });
 
 const STATUS_BEARING_PATHS = STATUS_DOCS.map((doc) => doc.path);
+
+// A clean doc set: every listed doc passes every rule.
+const cleanDocSet = (path: string): string => (path === SEQUENCE_DOC ? sequenceDoc(CHAIN_SECTIONS) : compliantDoc());
 
 describe("lintIdentityDocSet", () => {
   it("lints exactly the identity doc set, each doc in its class, in this order", () => {
@@ -838,9 +956,6 @@ describe("lintIdentityDocSet", () => {
     expect(problems.filter((p) => p.kind === "banned-phrase").map((p) => p.path)).toEqual(IDENTITY_DOCS.map((doc) => doc.path));
   });
 });
-
-// A clean doc set: every listed doc passes every rule.
-const cleanDocSet = (path: string): string => (path === SEQUENCE_DOC ? sequenceDoc(CHAIN_SECTIONS) : compliantDoc());
 
 describe("runCli", () => {
   it("exits 0 for a clean doc set with both counts as its one stdout line", () => {

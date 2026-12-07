@@ -37,3 +37,8 @@ Validation: `check:identity-docs` 0 (13 docs); `bun test scripts/` 451 pass, 1 s
 | comment-analyzer-1, -2 | Test title and script header wording. |
 
 Validation: `check:identity-docs` 0; `bun test scripts/` 454 pass, 1 skip, 0 fail; typecheck, lint and `check:docs` 0; the bearer test 16 pass.
+
+## Distill apply pass (after round 2)
+
+- Moves: `allTextBan` spreads its argument (delete incidental code); one `heading` per chain loop pass and one `mintingOrigin` (same-change duplication); `cleanDocSet` before its first use (altitude).
+- Wrongness found and fixed (red-then-green, 22 new failing tests first): the lint's table detection did not follow GFM. A one-hyphen delimiter, a pipe-less row, a loose pipe line above a header, or mismatched header/delimiter cell counts let a rendered status matrix or hop table skip its checks. The block scanner now decides table structure once, per GFM, and `tablesOf` groups by header.

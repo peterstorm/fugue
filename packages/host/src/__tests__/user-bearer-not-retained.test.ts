@@ -263,12 +263,13 @@ describe("FR-004: a user-origin sync run binds no bearer token", () => {
     });
     if (!answered.ok) throw new Error(`the bracket refused: ${JSON.stringify(answered.error)}`);
     const { context, run, result } = answered.value;
+    const mintingOrigin = run.kind === "brokered" ? run.minting.origin : undefined;
 
     const attribution: InvocationOrigin = { kind: "user", sub: "user-fr004", agentClientId: AGENT_CLIENT };
     expect(originOf(plan)).toEqual(attribution);
     expect(context.authority).toBe(plan);
     expect(Object.keys(context)).not.toContain("origin");
-    expect(run.kind === "brokered" ? run.minting.origin : undefined).toEqual(attribution);
+    expect(mintingOrigin).toEqual(attribution);
     expect(result).toEqual(ok(4));
     expect(mints.map((inv) => String(inv.nodeId)).sort()).toEqual(["first", "second"]);
     for (const inv of mints) {
@@ -276,7 +277,7 @@ describe("FR-004: a user-origin sync run binds no bearer token", () => {
       expect(inv.runId).toBe(rid);
       expect(bearerCopiesIn(inv)).toEqual([]);
     }
-    expect(bearerCopiesIn([plan, run.authority, run.kind === "brokered" ? run.minting.origin : undefined])).toEqual([]);
+    expect(bearerCopiesIn([plan, run.authority, mintingOrigin])).toEqual([]);
   });
 });
 
