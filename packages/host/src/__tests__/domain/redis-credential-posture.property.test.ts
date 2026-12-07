@@ -71,8 +71,10 @@ const tcpUrl = fc
     queryPassword: fc.boolean(),
   })
   // ioredis reads a scheme-less string as `host:port` only from the host on, so
-  // userinfo and a db path need the scheme.
-  .filter((u) => u.scheme !== "" || (u.userinfo === "" && u.db === undefined))
+  // userinfo and a db path need the scheme. A scheme-less bracketed IPv6 is a
+  // driver quirk with its own example below, so the scheme-less form draws
+  // IPv4 and names only.
+  .filter((u) => u.scheme !== "" || (u.userinfo === "" && u.db === undefined && !u.host.spelling.startsWith("[")))
   .map((u) => ({
     host: u.host,
     url:
@@ -130,6 +132,14 @@ describe("redisCredentialPosture agrees with the driver", () => {
     expect(redisCredentialPosture("redis://127.1:6379").kind).toBe("unauthenticated-remote");
   });
 
+  it("reads a scheme-less bracketed IPv6 as the host it names, where the driver cannot connect at all", () => {
+    // ioredis's legacy parser gives `[fd00::1]` with no scheme the socket path
+    // "/", so the driver never reaches the host. The posture warns about the
+    // host written, the safer reading of a URL that cannot work.
+    expect((parseURL("[fd00::1]:6379") as { readonly path?: string }).path).toBe("/");
+    expect(redisCredentialPosture("[fd00::1]:6379")).toEqual({ kind: "unauthenticated-remote", host: "[fd00::1]" });
+  });
+
   it("is silent about a string the URL parser rejects", () => {
     const posture = redisCredentialPosture("redis://[not-an-address:6379");
     expect(posture).toEqual({ kind: "unreadable" });
@@ -148,7 +158,9 @@ describe("redisCredentialWarning", () => {
           return;
         }
         expect(warning).toContain(posture.host);
-        for (const secret of [USER, PASSWORD, QUERY_PASSWORD, url]) expect(warning).not.toContain(secret);
+        for (const secret of [USER, PASSWORD, QUERY_PASSWORD]) expect(warning).not.toContain(secret);
+        // The whole URL, when it says more than the host (a bare `a` is in any sentence).
+        if (url.includes("@") || url.includes("?")) expect(warning).not.toContain(url);
       }),
     );
   });
