@@ -54,7 +54,9 @@ export interface RunOptions<P extends FrameworkError = FrameworkError> {
    * Crash-resume checkpoint. Nodes in `checkpoint` are skipped (with their
    * output validated against the current `outputSchema`) on first encounter;
    * remaining nodes run normally. `runId` is informational and is expected
-   * to match `ctx.runId` for the resumed run.
+   * to match `ctx.runId` for the resumed run. The checkpoint holds no DAG
+   * input: pass the run's original input, which every node that runs again
+   * and reads `$input` receives.
    *
    * @see ADR-0017 — checkpoint fingerprinting and version-mismatch detection
    */
@@ -348,17 +350,18 @@ export const runResumableDagJob = async <I, O, P extends FrameworkError = Framew
 };
 
 /**
- * Resume a previously-failed run from a checkpoint. Convenience wrapper
- * around `runDag` with the `resume` option.
+ * Resume a previously-failed run from a checkpoint: `runDag` with the `resume`
+ * option. `input` is the run's original DAG input. The checkpoint holds node
+ * outputs only, so every node that runs again reads `$input` from here; the
+ * root of a run that failed at its root reads nothing else (issue #57).
  */
-export const resumeRun = async <O>(
+export const resumeRun = async <I, O>(
   runId: string,
   dag: DagDef,
+  input: I,
   ctx: NodeContext,
   checkpoint: Map<string, unknown>,
-): Promise<Result<O, FrameworkError>> => {
-  return runDag(dag, undefined, ctx, { resume: { runId, checkpoint } });
-};
+): Promise<Result<O, FrameworkError>> => runDag<I, O>(dag, input, ctx, { resume: { runId, checkpoint } });
 
 /**
  * Wrapper around `runDag` for use inside a queue worker's `process` callback.
