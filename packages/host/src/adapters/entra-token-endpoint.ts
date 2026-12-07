@@ -30,7 +30,9 @@
  * over as a network failure. That and a non-deadline transport failure are
  * the two failures the classifier cannot tell from an outage, so each is first
  * logged as a warning naming the grant and the status or the thrown value's
- * name, never body or message text. The request itself (its signal bound and
+ * name, never body or message text. A `claims` value the parser refuses is
+ * dropped, and logged as a warning naming the grant, the status and its
+ * length, never its text (INV-3). The request itself (its signal bound and
  * timeout/network classification) is token-endpoint-call.ts's, shared with
  * the realm mint. Two outcomes are this module's own, both before
  * or beside any classification:
@@ -46,7 +48,7 @@
  * answer is never read (write-once custody, D1).
  */
 
-import { err, ok, parseClaimsChallenge, type ClaimsChallenge, type Result } from "@fuguejs/framework";
+import { claimsField, err, ok, parseClaimsChallenge, type ClaimsChallenge, type Result } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import { z } from "zod";
 import type {
@@ -198,9 +200,14 @@ const NETWORK: TokenEndpointFailure = { kind: "network" };
 /** Why a request failed before the classifier: a rejected tenant (zero egress), or the failure it is handed. */
 type RequestFailure = { readonly kind: "tenant-rejected" } | TokenEndpointFailure;
 
-/** The two diagnostics: the grant and the status or the thrown value's name, never body or message text (FR-022). */
+/**
+ * The diagnostics: the grant and the status, the thrown value's name or a
+ * refused claims value's length, never body, message or claims text (FR-022,
+ * INV-3).
+ */
 const ANSWER_UNREADABLE = "entra-token-answer-unreadable";
 const TRANSPORT_FAILED = "entra-token-transport-failed";
+const CLAIMS_REFUSED = "entra-token-claims-refused";
 
 /**
  * No answer to read: a timeout, or a network failure whose cause would be lost
@@ -221,29 +228,44 @@ const errorBodySchema = z
   .object({ error: z.unknown(), error_codes: z.array(z.unknown()).catch([]), claims: z.unknown() })
   .catch({ error: undefined, error_codes: [], claims: undefined });
 
+type StatusFailure = Extract<TokenEndpointFailure, { readonly kind: "status" }>;
+
+/** A `claims` value present that is no challenge, as the log names it: a string's length, never its text (INV-3). */
+type RefusedClaims = { readonly length?: number };
+
 /**
- * Entra's claims challenge (ADR-0111): only a string `parseClaimsChallenge`
- * accepts, as it writes it out again; anything else (absent, no string, no
- * claims request, past the bound) is no challenge, so its text never leaves
- * this module.
+ * Entra's `claims` value (ADR-0111): absent; a string `parseClaimsChallenge`
+ * accepts, as it writes it out again; or refused (no string, no claims
+ * request, past the bound), so its text never leaves this module.
  */
-const claimsChallengeOf = (claims: unknown): { readonly claims?: ClaimsChallenge } => {
-  const challenge = typeof claims === "string" ? parseClaimsChallenge(claims) : undefined;
-  return challenge === undefined ? {} : { claims: challenge };
+type ClaimsReading =
+  | { readonly kind: "absent" }
+  | { readonly kind: "challenge"; readonly challenge: ClaimsChallenge }
+  | { readonly kind: "refused"; readonly refused: RefusedClaims };
+
+const CLAIMS_ABSENT: ClaimsReading = { kind: "absent" };
+
+const claimsReadingOf = (claims: unknown): ClaimsReading => {
+  if (claims === undefined) return CLAIMS_ABSENT;
+  if (typeof claims !== "string") return { kind: "refused", refused: {} };
+  const challenge = parseClaimsChallenge(claims);
+  return challenge === undefined ? { kind: "refused", refused: { length: claims.length } } : { kind: "challenge", challenge };
 };
 
 /**
  * A settled non-2xx answer: its status, closed OAuth error code, raw numeric
  * AADSTS entries (only the classifier mints an AadstsCode) and parsed claims
- * challenge, no text.
+ * challenge, no text; and a `claims` value it refused, for the log.
  */
-const statusFailureOf = (status: number, body: unknown): TokenEndpointFailure => {
+const statusFailureOf = (status: number, body: unknown): Extract<EntraAnswer<never>, { readonly kind: "failed" }> => {
   const parsed = errorBodySchema.parse(body);
   const errorCodes = parsed.error_codes.filter((entry): entry is number => typeof entry === "number");
-  const claims = claimsChallengeOf(parsed.claims);
-  return isOAuthErrorCode(parsed.error)
+  const reading = claimsReadingOf(parsed.claims);
+  const claims = claimsField(reading.kind === "challenge" ? reading.challenge : undefined);
+  const failure: StatusFailure = isOAuthErrorCode(parsed.error)
     ? { kind: "status", status, error: parsed.error, errorCodes, ...claims }
     : { kind: "status", status, errorCodes, ...claims };
+  return { kind: "failed", failure, refusedClaims: reading.kind === "refused" ? reading.refused : undefined };
 };
 
 /** `expires_in` is a positive safe integer: no credential is held for a lifetime Entra did not grant. */
@@ -274,12 +296,13 @@ const establishmentOf = (body: unknown): Result<DelegationEstablished, Delegated
 
 /**
  * What the tenant answered: what the grant's reading issued from a 2xx, a
- * status failure for the classifier, or a 2xx the reading found no credential
- * in (logged by `request` with its status).
+ * status failure for the classifier (with a `claims` value it refused, logged
+ * by `request`), or a 2xx the reading found no credential in (logged by
+ * `request` with its status).
  */
 type EntraAnswer<T> =
   | { readonly kind: "issued"; readonly issued: T }
-  | { readonly kind: "failed"; readonly failure: TokenEndpointFailure }
+  | { readonly kind: "failed"; readonly failure: StatusFailure; readonly refusedClaims: RefusedClaims | undefined }
   | { readonly kind: "unreadable"; readonly status: number };
 
 /**
@@ -291,7 +314,7 @@ const entraAnswerOf =
   <T>(read: (body: unknown) => T | undefined) =>
   ({ status, json }: TokenEndpointAnswer): EntraAnswer<T> => {
     const body: unknown = json;
-    if (status < 200 || status > 299) return { kind: "failed", failure: statusFailureOf(status, body) };
+    if (status < 200 || status > 299) return statusFailureOf(status, body);
     const issued = read(body);
     return issued === undefined ? { kind: "unreadable", status } : { kind: "issued", issued };
   };
@@ -302,7 +325,8 @@ const entraAnswerOf =
  * timeout/network classification the realm hop shares), so a read that throws
  * fails as the realm hop's does. A 2xx with no credential is no answer, logged
  * with the grant and status; anything else is the failure the classifier is
- * handed.
+ * handed, a `claims` value it carried but that is no challenge first logged
+ * with the grant, the status and its length (ADR-0111).
  */
 const request = async <T>(
   { http, logger }: EntraTokenEndpoint,
@@ -319,7 +343,10 @@ const request = async <T>(
   return match(answer.value)
     .returnType<Result<T, RequestFailure>>()
     .with({ kind: "issued" }, ({ issued }) => ok(issued))
-    .with({ kind: "failed" }, ({ failure }) => err(failure))
+    .with({ kind: "failed" }, ({ failure, refusedClaims }) => {
+      if (refusedClaims !== undefined) logWithoutThrowing(logger, "warn", CLAIMS_REFUSED, { grant, status: failure.status, ...refusedClaims });
+      return err(failure);
+    })
     .with({ kind: "unreadable" }, ({ status }) => {
       logWithoutThrowing(logger, "warn", ANSWER_UNREADABLE, { grant, status });
       return err(NETWORK);

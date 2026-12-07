@@ -16,12 +16,17 @@
  *   - an open block over a gap, which the host sends with no tenant or scope,
  *     reads as refused naming the gap
  *   - a deadline that is not epoch milliseconds (a fraction, a negative) is unreadable
+ *   - an open block's claims challenge rides its presentation; a `claims`
+ *     value that is no challenge degrades to none, never an unreadable block
+ *     (ADR-0111)
  *   - total: any JSON value parses to a value or a fault, never a throw
  */
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
+import { claimsChallengeOf } from "../claims-challenge.js";
 import { reauthorizationOf, runDelegationOf } from "../requirement.js";
+import { CONTEXT_CLAIMS, MFA_CLAIMS } from "./fixtures/claims-challenge.js";
 import { awaitingBody, capabilityArb, HEADER, manifestWith, openBlockArb, PARKED_NODE, requiredArb, scopeTokenArb } from "./wire.js";
 
 describe("runDelegationOf", () => {
@@ -209,18 +214,37 @@ describe("reauthorizationOf", () => {
 });
 
 describe("reauthorizationOf: a claims challenge (ADR-0111)", () => {
-  test("an open block's claims ride its presentation; claims that are not a challenge make the block unreadable", () => {
+  /** A `claims` value the client reads as no challenge: outside the shape, not JSON, past the bound, or no string. */
+  const nonChallengeArb = fc.oneof(
+    fc.constantFrom<unknown>('{"access_token":{"nbf":{"description":"text"}}}', "not json", "", "x".repeat(2049), 42, null, true, [], { access_token: { acrs: null } }),
+    fc.string().filter((text) => claimsChallengeOf(text) === undefined),
+  );
+
+  test("an open block's claims ride its presentation", () => {
     fc.assert(
-      fc.property(openBlockArb, (block) => {
-        const claims = '{"access_token":{"acrs":{"essential":true,"value":"c1"}}}';
+      fc.property(openBlockArb, fc.constantFrom(MFA_CLAIMS, CONTEXT_CLAIMS), (block, claims) => {
         const read = reauthorizationOf(awaitingBody({ ...block, claims }));
         expect<unknown>(read.ok && read.value.kind === "open" && read.value.presentation.claims).toBe(claims);
-        for (const bad of ['{"access_token":{"nbf":{"description":"text"}}}', "not json", 42]) {
-          const refused = reauthorizationOf(awaitingBody({ ...block, claims: bad }));
-          expect(refused.ok === false && refused.error.kind).toBe("unreadable");
-        }
+      }),
+    );
+  });
+
+  test("claims that are not a challenge degrade to none: the block still reads as open, its presentation carrying no claims key", () => {
+    fc.assert(
+      fc.property(openBlockArb, nonChallengeArb, (block, claims) => {
+        const degraded = reauthorizationOf(awaitingBody({ ...block, claims }));
+        expect(degraded).toEqual(reauthorizationOf(awaitingBody(block)));
+        if (!degraded.ok || degraded.value.kind !== "open") throw new Error("expected an open block");
+        expect(Object.hasOwn(degraded.value.presentation, "claims")).toBe(false);
+      }),
+    );
+  });
+
+  test("a block with no claims names none", () => {
+    fc.assert(
+      fc.property(openBlockArb, (block) => {
         const plain = reauthorizationOf(awaitingBody(block));
-        expect(plain.ok && plain.value.kind === "open" && "claims" in plain.value.presentation).toBe(false);
+        expect(plain.ok && plain.value.kind === "open" && Object.hasOwn(plain.value.presentation, "claims")).toBe(false);
       }),
     );
   });

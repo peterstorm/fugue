@@ -178,11 +178,19 @@ const OpenFields = { ...ParkedFields, window: z.literal("open"), header: z.liter
  * The block as the host serves it: closed; open naming the agent's audience,
  * with the tenant and scope a token is requested for and the claims Entra
  * asked for, if any; or open over a gap the host can name instead of an
- * audience, which carries no tenant, scope or claims.
+ * audience, which carries no tenant, scope or claims. A `claims` value that is
+ * no challenge degrades to none, never an unreadable block: the client still
+ * re-authorizes, with a plain sign-in (ADR-0111).
  */
 const ReauthorizationWire = z.union([
   z.object({ ...ParkedFields, window: z.literal("closed") }),
-  z.object({ ...OpenFields, audience: ClientIdWire, tenant: TenantIdWire, scope: DelegatedScopeNameWire, claims: ClaimsChallengeWire.optional() }),
+  z.object({
+    ...OpenFields,
+    audience: ClientIdWire,
+    tenant: TenantIdWire,
+    scope: DelegatedScopeNameWire,
+    claims: ClaimsChallengeWire.optional().catch(undefined),
+  }),
   z.object({ ...OpenFields, audience: z.looseObject({ kind: z.enum(["agent-unmapped", "delegation-unconfigured"]) }) }),
 ]);
 

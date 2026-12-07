@@ -35,8 +35,8 @@
 import { requireAuthIdentity, callerTeamLabel } from "./dag-access.js";
 import { match, P } from "ts-pattern";
 import type { Context } from "hono";
-import type { HumanAction, Result, RunId } from "@fuguejs/framework";
-import { err, formatFrameworkError, ok, tryRunId, tryNodeId } from "@fuguejs/framework";
+import type { ClaimsChallenge, HumanAction, Result, RunId } from "@fuguejs/framework";
+import { claimsField, err, formatFrameworkError, ok, tryRunId, tryNodeId } from "@fuguejs/framework";
 import type { HostEnv } from "../env.js";
 import { canAccessDag } from "../../domain/auth.js";
 import type { AuthIdentity } from "../../domain/auth.js";
@@ -61,38 +61,37 @@ interface RunsHandlerDeps {
   readonly logger?: LogPort;
 }
 
+/** A parked refusal's claims challenge (ADR-0111), the challenge `parseClaimsChallenge` wrote; none for a custody reason or a refusal that named none. */
+const parkedClaimsOf = (status: AwaitingReauthorizationStatus): ClaimsChallenge | undefined =>
+  status.reason === "refused" ? status.claims : undefined;
+
 /**
  * What the initiator's token must carry, as the awaiting block states it: a
  * named audience as the expected `aud` GUID beside the delegating leg's
  * `tenant` and `scope`, the same values the DAG manifest's `required` block
- * publishes, so a browser client can request the token from this block alone;
- * a gap as its own `{kind}` under `audience`, naming no tenant or scope.
+ * publishes, and the parked refusal's `claims` challenge when it named one, so
+ * a browser client can request the token from this block alone; a gap as its
+ * own `{kind}` under `audience`, naming no tenant, scope or claims: there is
+ * no token to step up.
  */
-const presentedAudience = (answer: DelegatedAudienceAnswer): Readonly<Record<string, unknown>> =>
-  answer.kind === "audience" ? { audience: answer.audience, tenant: answer.tenant, scope: answer.scope } : { audience: answer };
-
-/**
- * A parked refusal's claims challenge as the open block names it (ADR-0111):
- * `claims`, the challenge `parseClaimsChallenge` wrote, beside the audience it
- * applies to; nothing for a custody reason or a refusal that named none.
- */
-const presentedClaims = (status: AwaitingReauthorizationStatus): Readonly<Record<string, unknown>> =>
-  status.reason === "refused" && status.claims !== undefined ? { claims: status.claims } : {};
+const presentedAudience = (answer: DelegatedAudienceAnswer, status: AwaitingReauthorizationStatus): Readonly<Record<string, unknown>> =>
+  answer.kind === "audience"
+    ? { audience: answer.audience, tenant: answer.tenant, scope: answer.scope, ...claimsField(parkedClaimsOf(status)) }
+    : { audience: answer };
 
 /**
  * What to present and until when, as the `GET /runs/:runId` awaiting block
  * states it (AS-034): `until` in epoch ms and the window; open, what the token
- * must carry (`presentedAudience`: the audience with its tenant and scope, or
- * the gap; and a refusal's claims challenge, `presentedClaims`), the header
- * and the endpoint; closed, nothing to present, no challenge either.
+ * must carry (`presentedAudience`: the audience with its tenant, scope and any
+ * claims challenge, or the gap), the header and the endpoint; closed, nothing
+ * to present, no challenge either.
  */
 const presentedView = (view: ReauthorizationView, status: AwaitingReauthorizationStatus): Readonly<Record<string, unknown>> =>
   view.window === "open"
     ? {
         until: view.until,
         window: view.window,
-        ...presentedAudience(view.audience),
-        ...presentedClaims(status),
+        ...presentedAudience(view.audience, status),
         header: view.header,
         endpoint: view.endpoint,
       }

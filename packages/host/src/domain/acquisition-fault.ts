@@ -20,7 +20,7 @@
  * `reauthorization-required{refused}` and onto `delegation-not-established{refused}`.
  */
 
-import type { AuthorityUnavailableCause, ClaimsChallenge } from "@fuguejs/framework";
+import { claimsField, type AuthorityUnavailableCause } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import type { AgentClientId } from "./auth.js";
 import type {
@@ -41,14 +41,6 @@ type Unreachable = Extract<AcquisitionFault, { readonly kind: "unreachable" }>;
 type SettledFault = Exclude<AcquisitionFault, Unreachable>;
 type ReauthorizationRequired = Extract<AcquisitionFault, { readonly kind: "reauthorization-required" }>;
 type SettledCause = Exclude<AuthorityUnavailableCause, { readonly kind: "authority-changed" | "capability-not-admitted" }>;
-
-/**
- * A refusal's claims challenge as an own `claims` key, or no key at all: the
- * framework compares an error's own data exactly, so an absent challenge is
- * never an own `claims: undefined`.
- */
-const claimsOf = (claims: ClaimsChallenge | undefined): { readonly claims?: ClaimsChallenge } =>
-  claims === undefined ? {} : { claims };
 
 // ── frameworkErrorOf ─────────────────────────────────────────────────────────
 
@@ -94,7 +86,7 @@ const infraUnreachableOf = ({ hop, cause }: Unreachable): InfraUnreachable => ({
 const reauthorizationCauseOf = (fault: ReauthorizationRequired): SettledCause =>
   match(fault)
     .returnType<SettledCause>()
-    .with({ reason: "refused" }, ({ claims }) => ({ kind: "reauthorization-required", reason: "refused", ...claimsOf(claims) }))
+    .with({ reason: "refused" }, ({ claims }) => ({ kind: "reauthorization-required", reason: "refused", ...claimsField(claims) }))
     .with({ reason: "custody-expired" }, { reason: "custody-absent" }, ({ reason }) => ({ kind: "reauthorization-required", reason }))
     .exhaustive();
 
@@ -154,7 +146,7 @@ function refusalOf<F extends EstablishmentFault>(
 function refusalOf(fault: EstablishmentFault): EstablishmentRefusal {
   const kind = "delegation-not-established";
   return fault.kind === "reauthorization-required"
-    ? { kind, reason: REFUSAL_REASON_OF[fault.kind], ...claimsOf(fault.claims) }
+    ? { kind, reason: REFUSAL_REASON_OF[fault.kind], ...claimsField(fault.claims) }
     : { kind, reason: REFUSAL_REASON_OF[fault.kind] };
 }
 

@@ -16,6 +16,9 @@
  *     registered timeout from request arrival.
  *   - an establishment refusal answers its refusal, after the slot was taken,
  *     and gives the slot back.
+ *   - a mint refused reauthorization-required answers 401 with its cause in
+ *     `details`: a refusal's claims challenge with it (ADR-0111), a custody
+ *     reason with no claims key.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -23,6 +26,7 @@ import * as fc from "fast-check";
 import { z } from "zod";
 import { dagId, err, frameworkError, gitSha, mapIndex, nodeId, ok } from "@fuguejs/framework";
 import type { AuthorityUnavailableCause, FrameworkError, RunId } from "@fuguejs/framework";
+import { CA_CLAIMS } from "../../domain/__tests__/fixtures/claims-challenge.js";
 import { markTeam, type AuthIdentity } from "../../domain/auth.js";
 import type { CircuitState } from "../../domain/circuit-breaker.js";
 import { initConcurrency, type ConcurrencyState } from "../../domain/concurrency.js";
@@ -318,6 +322,21 @@ describe("run-dag: one sync bracket per run", () => {
       expect(observed.endings).toEqual([{ outcome: "failed" }]);
       expect(observed.circuitWrites).toEqual([HALF_OPEN, PROBE_TAKEN, { state: "closed", failureCount: 0, windowStart: clock.now() }]);
     }
+  });
+
+  test("ADR-0111: a refusal's claims challenge rides details.cause; a custody reason's cause carries no claims key", async () => {
+    const refused = { kind: "reauthorization-required", reason: "refused", claims: CA_CLAIMS } as const;
+    const stepUp = routeOf({ execute: async () => err(authorityUnavailableOf(refused)) });
+    const steppedUp = await submit(appOf(stepUp.deps, [SYNC]), SYNC, { query: "q" });
+    expect(steppedUp.status).toBe(401);
+    expect(steppedUp.json["details"]).toEqual({ scope: MINT_SCOPE, agentClientId: MINT_AGENT, cause: refused });
+
+    const custody = routeOf({ execute: async () => err(authorityUnavailableOf({ kind: "reauthorization-required", reason: "custody-expired" })) });
+    const expired = await submit(appOf(custody.deps, [SYNC]), SYNC, { query: "q" });
+    expect(expired.status).toBe(401);
+    const details = z.object({ cause: z.record(z.string(), z.unknown()) }).parse(expired.json["details"]);
+    expect(details.cause).toEqual({ kind: "reauthorization-required", reason: "custody-expired" });
+    expect(Object.hasOwn(details.cause, "claims")).toBe(false);
   });
 
   test("FR-017, AS-034: a fan whose primary child was refused reauthorization-required answers 401 with that child's scope, agent client and cause as details, through nested fans", async () => {

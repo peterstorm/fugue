@@ -25,7 +25,7 @@
  */
 
 import { match } from "ts-pattern";
-import { asNonEmptyString, authorityChangedError, runResumableDagJob, ok, err, EXECUTOR_NODE_ID, asFrameworkError, safeErrorMessage, GENESIS_TRANSITIONS } from "@fuguejs/framework";
+import { asNonEmptyString, authorityChangedError, claimsField, runResumableDagJob, ok, err, EXECUTOR_NODE_ID, asFrameworkError, safeErrorMessage, GENESIS_TRANSITIONS } from "@fuguejs/framework";
 import type {
   Result,
   FrameworkError,
@@ -446,7 +446,7 @@ export const toSettledOutcome = (outcome: WorkerJobOutcome<unknown, Reauthorizat
 const reauthorizationNeedOf = (cause: ReauthorizationRequiredError["cause"]): ReauthorizationNeed =>
   match(cause)
     .returnType<ReauthorizationNeed>()
-    .with({ reason: "refused" }, ({ reason, claims }) => (claims === undefined ? { reason } : { reason, claims }))
+    .with({ reason: "refused" }, ({ reason, claims }) => ({ reason, ...claimsField(claims) }))
     .with({ reason: "custody-expired" }, { reason: "custody-absent" }, ({ reason }) => ({ reason }))
     .exhaustive();
 

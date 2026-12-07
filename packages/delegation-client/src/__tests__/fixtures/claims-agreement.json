@@ -1,0 +1,2054 @@
+{
+  "cases": [
+    {
+      "family": "bound-edge",
+      "text": "{\"access_token\":{\"acrs\":{\"value\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\"}}}",
+      "challenge": "{\"access_token\":{\"acrs\":{\"value\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\"}}}"
+    },
+    {
+      "family": "bound-past",
+      "text": "{\"access_token\":{\"acrs\":{\"value\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\"}}}",
+      "challenge": null
+    },
+    {
+      "family": "bound-edge",
+      "text": "{\"access_token\":{\"c0\":null,\"c1\":null,\"c2\":null,\"c3\":null,\"c4\":null,\"c5\":null,\"c6\":null,\"c7\":null}}",
+      "challenge": "{\"access_token\":{\"c0\":null,\"c1\":null,\"c2\":null,\"c3\":null,\"c4\":null,\"c5\":null,\"c6\":null,\"c7\":null}}"
+    },
+    {
+      "family": "bound-past",
+      "text": "{\"access_token\":{\"c0\":null,\"c1\":null,\"c2\":null,\"c3\":null,\"c4\":null,\"c5\":null,\"c6\":null,\"c7\":null,\"c8\":null}}",
+      "challenge": null
+    },
+    {
+      "family": "bound-edge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"p0\",\"p1\",\"p2\",\"p3\",\"p4\",\"p5\",\"p6\",\"p7\",\"p8\",\"p9\",\"p10\",\"p11\",\"p12\",\"p13\",\"p14\",\"p15\"]}}}",
+      "challenge": "{\"access_token\":{\"capolids\":{\"values\":[\"p0\",\"p1\",\"p2\",\"p3\",\"p4\",\"p5\",\"p6\",\"p7\",\"p8\",\"p9\",\"p10\",\"p11\",\"p12\",\"p13\",\"p14\",\"p15\"]}}}"
+    },
+    {
+      "family": "bound-past",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"p0\",\"p1\",\"p2\",\"p3\",\"p4\",\"p5\",\"p6\",\"p7\",\"p8\",\"p9\",\"p10\",\"p11\",\"p12\",\"p13\",\"p14\",\"p15\",\"p16\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "bound-edge",
+      "text": "{\"access_token\":{\"abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\":null}}",
+      "challenge": "{\"access_token\":{\"abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\":null}}"
+    },
+    {
+      "family": "bound-past",
+      "text": "{\"access_token\":{\"abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\":null}}",
+      "challenge": null
+    },
+    {
+      "family": "bound-edge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              ",
+      "challenge": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}"
+    },
+    {
+      "family": "bound-past",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               ",
+      "challenge": null
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"C_Tm9G9_\":null,\"UbreAD\":{\"essential\":true,\"value\":\"_:lq:hk.\",\"values\":[\"_5-8Gx9.:\",\"-..33SP_\",\"p-5.Nc3_.w_.\"]},\"B3Fe\":{\"essential\":false,\"value\":\".-n::3212:.c\"},\"A_dq\":{\"essential\":true,\"values\":[\"O----A0\"]}},\"id_token\":{\"b\":null,\"rL_PS_5\":null}}",
+      "challenge": "{\"access_token\":{\"C_Tm9G9_\":null,\"UbreAD\":{\"essential\":true,\"value\":\"_:lq:hk.\",\"values\":[\"_5-8Gx9.:\",\"-..33SP_\",\"p-5.Nc3_.w_.\"]},\"B3Fe\":{\"essential\":false,\"value\":\".-n::3212:.c\"},\"A_dq\":{\"essential\":true,\"values\":[\"O----A0\"]}},\"id_token\":{\"b\":null,\"rL_PS_5\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"Vctr\":null},\"id_token\":{\"EtoString\":null}}",
+      "challenge": "{\"access_token\":{\"Vctr\":null},\"id_token\":{\"EtoString\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"Zv_6z87T_1\":null,\"a\":null},\"id_token\":{\"p0aRXzpIAu_\":null}}",
+      "challenge": "{\"access_token\":{\"Zv_6z87T_1\":null,\"a\":null},\"id_token\":{\"p0aRXzpIAu_\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"zPbS\":null,\"r_V_nG7_E6_\":null},\"id_token\":{\"cR__pK\":{\"essential\":true,\"value\":\"-_..28-z.\"},\"D__lLF\":{\"value\":\"_._\"}}}",
+      "challenge": "{\"access_token\":{\"zPbS\":null,\"r_V_nG7_E6_\":null},\"id_token\":{\"cR__pK\":{\"essential\":true,\"value\":\"-_..28-z.\"},\"D__lLF\":{\"value\":\"_._\"}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"Darguments\":null,\"E__ju7_8_fA\":null}}",
+      "challenge": "{\"id_token\":{\"Darguments\":null,\"E__ju7_8_fA\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"X_\":{\"essential\":false,\"value\":\"n1T-\",\"values\":[\".I\",\"-:.-\"]}}}",
+      "challenge": "{\"id_token\":{\"X_\":{\"essential\":false,\"value\":\"n1T-\",\"values\":[\".I\",\"-:.-\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"U_2E\":{\"value\":\"L.-:7-:u6\",\"values\":[\"_z_h3:\",\"C-V5\",\"3-W_\",\"3-0VD1J\"]},\"M__I_\":null}}",
+      "challenge": "{\"id_token\":{\"U_2E\":{\"value\":\"L.-:7-:u6\",\"values\":[\"_z_h3:\",\"C-V5\",\"3-W_\",\"3-0VD1J\"]},\"M__I_\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"Rpihn9PVX\":null,\"efG_v3H_Y_Z\":null,\"x7181DIEm_\":{\"essential\":false,\"value\":\"..6_-::-M.\"}},\"id_token\":{\"On__8\":{\"essential\":false},\"i4_ZQ__NOU\":{\"essential\":true,\"values\":[\"l.J.RR6::l:\"]}}}",
+      "challenge": "{\"access_token\":{\"Rpihn9PVX\":null,\"efG_v3H_Y_Z\":null,\"x7181DIEm_\":{\"essential\":false,\"value\":\"..6_-::-M.\"}},\"id_token\":{\"On__8\":{\"essential\":false},\"i4_ZQ__NOU\":{\"essential\":true,\"values\":[\"l.J.RR6::l:\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"iH5fu__4C_\":{\"essential\":true,\"values\":[\"f8-g4.Fal__\",\":-__\"]},\"en\":null,\"z\":null,\"wJ2cA0A\":{\"essential\":true,\"values\":[\"-W_XO::\",\"55-s4\",\"-12h-.:A\",\"v7\"]}},\"id_token\":{\"i__Y5J\":{\"essential\":true,\"value\":\"9-b.\",\"values\":[\"LX6_3\",\"_-I--\"]},\"hf_561UJ_\":{\"values\":[\"_-aY\",\"V-.rX6Q4:.-7\",\"c_\"]},\"m4_22SVs_S\":{\"value\":\"_.Iro\",\"values\":[\".:2.Fy\",\"91-ce-.-\"]},\"E\":null}}",
+      "challenge": "{\"access_token\":{\"iH5fu__4C_\":{\"essential\":true,\"values\":[\"f8-g4.Fal__\",\":-__\"]},\"en\":null,\"z\":null,\"wJ2cA0A\":{\"essential\":true,\"values\":[\"-W_XO::\",\"55-s4\",\"-12h-.:A\",\"v7\"]}},\"id_token\":{\"i__Y5J\":{\"essential\":true,\"value\":\"9-b.\",\"values\":[\"LX6_3\",\"_-I--\"]},\"hf_561UJ_\":{\"values\":[\"_-aY\",\"V-.rX6Q4:.-7\",\"c_\"]},\"m4_22SVs_S\":{\"value\":\"_.Iro\",\"values\":[\".:2.Fy\",\"91-ce-.-\"]},\"E\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"L2E3___yWy\":null},\"id_token\":{\"KPv\":{\"value\":\"6:D\",\"values\":[\":-2:69_:-\",\"G_:::5::q.\",\".-348:4\"]},\"R\":null,\"uF_67__82\":{\"essential\":false},\"J5J2H_1NR\":null}}",
+      "challenge": "{\"access_token\":{\"L2E3___yWy\":null},\"id_token\":{\"KPv\":{\"value\":\"6:D\",\"values\":[\":-2:69_:-\",\"G_:::5::q.\",\".-348:4\"]},\"R\":null,\"uF_67__82\":{\"essential\":false},\"J5J2H_1NR\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"J\":{\"essential\":true,\"value\":\"2-_\",\"values\":[\".Lo.-\"]},\"abx__\":{\"value\":\"l7\",\"values\":[\".\"]}},\"id_token\":{\"bc_s\":{\"essential\":true,\"value\":\".\"}}}",
+      "challenge": "{\"access_token\":{\"J\":{\"essential\":true,\"value\":\"2-_\",\"values\":[\".Lo.-\"]},\"abx__\":{\"value\":\"l7\",\"values\":[\".\"]}},\"id_token\":{\"bc_s\":{\"essential\":true,\"value\":\".\"}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"WF7j_c_1\":{\"values\":[\"-\",\".2.-:_2.:h\",\"-.I\"]},\"uv7T_1H_\":{\"essential\":false,\"value\":\"8._kdk-\",\"values\":[\":::Y..j_7\"]}},\"id_token\":{\"Q_F\":{\"value\":\"_:\",\"values\":[\"-_\",\"9_\",\"j-\"]},\"LzrA3\":{\"value\":\"O8Q:F:-.:.6\",\"values\":[\"g6:.zxwe9.Q:\",\".-_i_:o7.lY.\",\"-207es_:.-tK\"]}}}",
+      "challenge": "{\"access_token\":{\"WF7j_c_1\":{\"values\":[\"-\",\".2.-:_2.:h\",\"-.I\"]},\"uv7T_1H_\":{\"essential\":false,\"value\":\"8._kdk-\",\"values\":[\":::Y..j_7\"]}},\"id_token\":{\"Q_F\":{\"value\":\"_:\",\"values\":[\"-_\",\"9_\",\"j-\"]},\"LzrA3\":{\"value\":\"O8Q:F:-.:.6\",\"values\":[\"g6:.zxwe9.Q:\",\".-_i_:o7.lY.\",\"-207es_:.-tK\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"n_bT___60_s\":{\"essential\":true,\"value\":\"--:_:-_gp\",\"values\":[\"c3.bN9\"]},\"p8EMo28\":null,\"Ik8_y8U_X__\":null},\"id_token\":{\"l8j_4\":null,\"j38_oaTX_\":null}}",
+      "challenge": "{\"access_token\":{\"n_bT___60_s\":{\"essential\":true,\"value\":\"--:_:-_gp\",\"values\":[\"c3.bN9\"]},\"p8EMo28\":null,\"Ik8_y8U_X__\":null},\"id_token\":{\"l8j_4\":null,\"j38_oaTX_\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"h3QN\":{\"essential\":true,\"value\":\"_::__-1pS_.-\",\"values\":[\"6\",\":\"]},\"i74JT__r\":null,\"rdKxz7H_8Y_\":{\"value\":\"5g_c.WB\",\"values\":[\"F\"]},\"YB_4i5Ks\":{\"essential\":true,\"value\":\"-..\"}},\"id_token\":{\"t_x_Nh__0\":null,\"Y\":null}}",
+      "challenge": "{\"access_token\":{\"h3QN\":{\"essential\":true,\"value\":\"_::__-1pS_.-\",\"values\":[\"6\",\":\"]},\"i74JT__r\":null,\"rdKxz7H_8Y_\":{\"value\":\"5g_c.WB\",\"values\":[\"F\"]},\"YB_4i5Ks\":{\"essential\":true,\"value\":\"-..\"}},\"id_token\":{\"t_x_Nh__0\":null,\"Y\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"wpnl\":null,\"G0yXB_b\":{\"value\":\"b8:S2-f\"},\"GoE\":null},\"id_token\":{\"C2\":null,\"WF_2X__\":{\"value\":\".4-.C3\",\"values\":[\"_-\",\":-::8k-2.AI\",\"I:_:_D.\",\".\"]}}}",
+      "challenge": "{\"access_token\":{\"wpnl\":null,\"G0yXB_b\":{\"value\":\"b8:S2-f\"},\"GoE\":null},\"id_token\":{\"C2\":null,\"WF_2X__\":{\"value\":\".4-.C3\",\"values\":[\"_-\",\":-::8k-2.AI\",\"I:_:_D.\",\".\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"a_H4hXD\":{\"essential\":true,\"value\":\"Ej5:_0X:v-\",\"values\":[\"_\"]},\"ji_M_RlG8\":null,\"x\":null,\"EbImuz\":null},\"id_token\":{\"v_X\":{\"essential\":false,\"values\":[\"-__\",\".:-.U-.1P___\",\":-U-.ym6z\",\"p3yrv::\"]}}}",
+      "challenge": "{\"access_token\":{\"a_H4hXD\":{\"essential\":true,\"value\":\"Ej5:_0X:v-\",\"values\":[\"_\"]},\"ji_M_RlG8\":null,\"x\":null,\"EbImuz\":null},\"id_token\":{\"v_X\":{\"essential\":false,\"values\":[\"-__\",\".:-.U-.1P___\",\":-U-.ym6z\",\"p3yrv::\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"i6Q_N\":null,\"D74d_SE\":null,\"w0A__w\":null,\"B8_1a0F\":null}}",
+      "challenge": "{\"access_token\":{\"i6Q_N\":null,\"D74d_SE\":null,\"w0A__w\":null,\"B8_1a0F\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"F8i0SL_B\":{\"essential\":false,\"value\":\"_x--1a_:\",\"values\":[\"A:_\",\"S\",\"r:R-dK9:\"]}},\"id_token\":{\"r3_\":null}}",
+      "challenge": "{\"access_token\":{\"F8i0SL_B\":{\"essential\":false,\"value\":\"_x--1a_:\",\"values\":[\"A:_\",\"S\",\"r:R-dK9:\"]}},\"id_token\":{\"r3_\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"CQ\":{\"essential\":false,\"value\":\"2_.J-:-\",\"values\":[\":--F\",\".Q\",\"3__::-_:Zv-I\"]},\"Crv5x6So\":{\"values\":[\"-_Q.\",\"n5_.o-\",\":H:87_:-b\",\"Q\"]}}}",
+      "challenge": "{\"id_token\":{\"CQ\":{\"essential\":false,\"value\":\"2_.J-:-\",\"values\":[\":--F\",\".Q\",\"3__::-_:Zv-I\"]},\"Crv5x6So\":{\"values\":[\"-_Q.\",\"n5_.o-\",\":H:87_:-b\",\"Q\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"v0\":{\"essential\":true,\"value\":\"-v-7_.Y\",\"values\":[\"-.w:-U\",\"-\",\":-T6\",\"_A-__h:__3\"]},\"u_Q\":null},\"id_token\":{\"DPJ\":null}}",
+      "challenge": "{\"access_token\":{\"v0\":{\"essential\":true,\"value\":\"-v-7_.Y\",\"values\":[\"-.w:-U\",\"-\",\":-T6\",\"_A-__h:__3\"]},\"u_Q\":null},\"id_token\":{\"DPJ\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"RCNh48yR_\":null,\"OTpum\":{}}}",
+      "challenge": "{\"id_token\":{\"RCNh48yR_\":null,\"OTpum\":{}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"KJhC65f\":{\"essential\":false,\"value\":\"-kQ\",\"values\":[\"lQ-:.89\"]},\"pn_5_____\":null,\"aSl\":{\"essential\":false,\"values\":[\":\",\"-.jH...E:5.\"]},\"A\":{\"essential\":true,\"value\":\".:B\",\"values\":[\"a8:_-\",\"0B..\",\"b:2::rI5Tp-_\"]}}}",
+      "challenge": "{\"id_token\":{\"KJhC65f\":{\"essential\":false,\"value\":\"-kQ\",\"values\":[\"lQ-:.89\"]},\"pn_5_____\":null,\"aSl\":{\"essential\":false,\"values\":[\":\",\"-.jH...E:5.\"]},\"A\":{\"essential\":true,\"value\":\".:B\",\"values\":[\"a8:_-\",\"0B..\",\"b:2::rI5Tp-_\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"C\":null},\"id_token\":{\"sQ\":null,\"awF_Mm\":{\"essential\":true,\"value\":\"1_d:._:.-_\",\"values\":[\"KJ5Do:-.R.\",\"m4-2Q4j5\"]}}}",
+      "challenge": "{\"access_token\":{\"C\":null},\"id_token\":{\"sQ\":null,\"awF_Mm\":{\"essential\":true,\"value\":\"1_d:._:.-_\",\"values\":[\"KJ5Do:-.R.\",\"m4-2Q4j5\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"sgj___\":{\"essential\":true,\"value\":\"_\",\"values\":[\"_E7o:.-n\"]},\"vWYZF9jYzG\":{\"essential\":false,\"value\":\"Ib..ll._\",\"values\":[\"l-3.3_:-1:\"]}}}",
+      "challenge": "{\"id_token\":{\"sgj___\":{\"essential\":true,\"value\":\"_\",\"values\":[\"_E7o:.-n\"]},\"vWYZF9jYzG\":{\"essential\":false,\"value\":\"Ib..ll._\",\"values\":[\"l-3.3_:-1:\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"r70MO_\":{\"essential\":false,\"value\":\".\",\"values\":[\"n-jM.:.w8..\",\"_q_.:_-.R:_\",\"R-:\",\"q_9yz-o-.80C\"]},\"Sor_\":{\"essential\":true,\"value\":\"S9-nY-.\",\"values\":[\"X..8-_p9:\",\":-2\",\"_.:-:-._:_sM\"]},\"MOrgE__CR\":null,\"ot\":{\"value\":\":q:s:_\",\"values\":[\"mx-o.nHQ:_\",\"_0_4.7Z.5_\",\"Vy-K\"]}},\"id_token\":{\"N_\":{\"essential\":true,\"value\":\"9_5-A.-\",\"values\":[\"2..-.51m:\"]}}}",
+      "challenge": "{\"access_token\":{\"r70MO_\":{\"essential\":false,\"value\":\".\",\"values\":[\"n-jM.:.w8..\",\"_q_.:_-.R:_\",\"R-:\",\"q_9yz-o-.80C\"]},\"Sor_\":{\"essential\":true,\"value\":\"S9-nY-.\",\"values\":[\"X..8-_p9:\",\":-2\",\"_.:-:-._:_sM\"]},\"MOrgE__CR\":null,\"ot\":{\"value\":\":q:s:_\",\"values\":[\"mx-o.nHQ:_\",\"_0_4.7Z.5_\",\"Vy-K\"]}},\"id_token\":{\"N_\":{\"essential\":true,\"value\":\"9_5-A.-\",\"values\":[\"2..-.51m:\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"N3A4\":null,\"D__LHF\":{\"essential\":true,\"values\":[\":g0_0--d\",\"16--o\",\"aC\"]},\"l33D0l2_9u\":null},\"id_token\":{\"a_l6a_2\":null,\"f__UaxhQ_Q\":{\"essential\":false,\"value\":\"_7._n3g-\",\"values\":[\":\",\"-5.:\",\"1\"]},\"X2wPB\":{\"essential\":true,\"value\":\".._::-....\",\"values\":[\"7l:.._--\",\"o8j:-_:\",\"j6.\"]},\"t\":null}}",
+      "challenge": "{\"access_token\":{\"N3A4\":null,\"D__LHF\":{\"essential\":true,\"values\":[\":g0_0--d\",\"16--o\",\"aC\"]},\"l33D0l2_9u\":null},\"id_token\":{\"a_l6a_2\":null,\"f__UaxhQ_Q\":{\"essential\":false,\"value\":\"_7._n3g-\",\"values\":[\":\",\"-5.:\",\"1\"]},\"X2wPB\":{\"essential\":true,\"value\":\".._::-....\",\"values\":[\"7l:.._--\",\"o8j:-_:\",\"j6.\"]},\"t\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"cM5_25HPg_L\":{\"essential\":true,\"value\":\"y__l1_--.:\",\"values\":[\"c_\",\":8\"]}}}",
+      "challenge": "{\"access_token\":{\"cM5_25HPg_L\":{\"essential\":true,\"value\":\"y__l1_--.:\",\"values\":[\"c_\",\":8\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"J0\":null,\"VT\":null,\"gsj\":{\"essential\":true,\"value\":\"hI_\",\"values\":[\"__y5:_._:-.5\"]},\"N_I\":{\"value\":\"p3:_-V::\"}}}",
+      "challenge": "{\"access_token\":{\"J0\":null,\"VT\":null,\"gsj\":{\"essential\":true,\"value\":\"hI_\",\"values\":[\"__y5:_._:-.5\"]},\"N_I\":{\"value\":\"p3:_-V::\"}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"DQ_\":null,\"RA__l__KE\":null,\"Zo_S1g\":null}}",
+      "challenge": "{\"access_token\":{\"DQ_\":null,\"RA__l__KE\":null,\"Zo_S1g\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"b60\":{\"essential\":true,\"value\":\"::uj.9._:_\",\"values\":[\"7iF3_:_\",\".-_m85B-\",\"-_:E\"]},\"j_Y_XY__\":{\"essential\":true,\"value\":\".S88_8:S\",\"values\":[\"12lx-x3-_N5\",\"53gl-\"]}},\"id_token\":{\"aKU__6w\":{\"essential\":true,\"value\":\":.9Q6:.p5B\",\"values\":[\"Zg-\",\"::9J-:-_\",\"QSu:-9It\"]},\"HA\":{\"essential\":false,\"value\":\".\",\"values\":[\"F\",\"._53.\"]},\"t956__r_v\":null,\"I_\":{\"essential\":false,\"value\":\".\",\"values\":[\"-S:s_q_\",\"A..F_7\",\"ey\",\"u-__j_\"]}}}",
+      "challenge": "{\"access_token\":{\"b60\":{\"essential\":true,\"value\":\"::uj.9._:_\",\"values\":[\"7iF3_:_\",\".-_m85B-\",\"-_:E\"]},\"j_Y_XY__\":{\"essential\":true,\"value\":\".S88_8:S\",\"values\":[\"12lx-x3-_N5\",\"53gl-\"]}},\"id_token\":{\"aKU__6w\":{\"essential\":true,\"value\":\":.9Q6:.p5B\",\"values\":[\"Zg-\",\"::9J-:-_\",\"QSu:-9It\"]},\"HA\":{\"essential\":false,\"value\":\".\",\"values\":[\"F\",\"._53.\"]},\"t956__r_v\":null,\"I_\":{\"essential\":false,\"value\":\".\",\"values\":[\"-S:s_q_\",\"A..F_7\",\"ey\",\"u-__j_\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"FQX1p_H\":{\"essential\":false,\"values\":[\":_:_-:-.._e\",\"s_aD_fp\",\"-:__-.tP\",\"-o-4-B-3\"]},\"a_0u_67_F\":{\"value\":\".e:.K\",\"values\":[\".::_x.:.--F\"]},\"y28__\":{\"values\":[\":x_--\",\"q__65:\"]},\"G\":null},\"id_token\":{\"Q8oLocaleSt\":null,\"Cc\":null}}",
+      "challenge": "{\"access_token\":{\"FQX1p_H\":{\"essential\":false,\"values\":[\":_:_-:-.._e\",\"s_aD_fp\",\"-:__-.tP\",\"-o-4-B-3\"]},\"a_0u_67_F\":{\"value\":\".e:.K\",\"values\":[\".::_x.:.--F\"]},\"y28__\":{\"values\":[\":x_--\",\"q__65:\"]},\"G\":null},\"id_token\":{\"Q8oLocaleSt\":null,\"Cc\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"y2ZU_1\":{\"essential\":true,\"values\":[\".-__:_-.-\",\"j8:-::-J_\",\"-E_T-_\",\"__MCv_E_:_:\"]},\"Qb\":null,\"c\":null,\"zo_OSF3k3e_\":null},\"id_token\":{\"C_\":{\"essential\":true,\"value\":\"3\"}}}",
+      "challenge": "{\"access_token\":{\"y2ZU_1\":{\"essential\":true,\"values\":[\".-__:_-.-\",\"j8:-::-J_\",\"-E_T-_\",\"__MCv_E_:_:\"]},\"Qb\":null,\"c\":null,\"zo_OSF3k3e_\":null},\"id_token\":{\"C_\":{\"essential\":true,\"value\":\"3\"}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"b_\":null,\"Q\":{\"essential\":true,\"value\":\"-___.\",\"values\":[\"v\",\"-8-.:81\",\"_-s:x.-g.\"]},\"blL_r_Ah__Q\":null,\"sG_I1\":{\"essential\":true,\"value\":\"Hlg.-:74N.\",\"values\":[\"_Lc_u:_6\",\"g._3_R:._:Z\",\"7--9.\"]}},\"id_token\":{\"YW__1___F_\":null}}",
+      "challenge": "{\"access_token\":{\"b_\":null,\"Q\":{\"essential\":true,\"value\":\"-___.\",\"values\":[\"v\",\"-8-.:81\",\"_-s:x.-g.\"]},\"blL_r_Ah__Q\":null,\"sG_I1\":{\"essential\":true,\"value\":\"Hlg.-:74N.\",\"values\":[\"_Lc_u:_6\",\"g._3_R:._:Z\",\"7--9.\"]}},\"id_token\":{\"YW__1___F_\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"AC\":null,\"LUj_pY1\":{\"essential\":false,\"value\":\"-\",\"values\":[\"_-__\",\":-_\",\"-.:-::Q-.4.1\"]},\"iz4_\":{\"essential\":true,\"value\":\"qCh_.\",\"values\":[\"V_-._3U:2\",\"._-_u7\",\"__:B:-O:8-u\"]},\"M___a\":{\"values\":[\"H-254jHe\",\"U9B-g___\"]}},\"id_token\":{\"N_6E\":null,\"uG\":null,\"m_3___v1rw_\":null}}",
+      "challenge": "{\"access_token\":{\"AC\":null,\"LUj_pY1\":{\"essential\":false,\"value\":\"-\",\"values\":[\"_-__\",\":-_\",\"-.:-::Q-.4.1\"]},\"iz4_\":{\"essential\":true,\"value\":\"qCh_.\",\"values\":[\"V_-._3U:2\",\"._-_u7\",\"__:B:-O:8-u\"]},\"M___a\":{\"values\":[\"H-254jHe\",\"U9B-g___\"]}},\"id_token\":{\"N_6E\":null,\"uG\":null,\"m_3___v1rw_\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"w_68\":null,\"j____5R3_\":{\"essential\":true,\"value\":\"-::\",\"values\":[\"z19Q.:0F-\",\".:1_Ruc\",\"::__:-:SP_\",\"A\"]},\"pcall\":{\"essential\":false,\"value\":\"_F.3-_\",\"values\":[\"_.:_6\",\"9-oZ9-:u1_d3\"]},\"M_D_v7\":{\"values\":[\"31z6\",\"P\"]}},\"id_token\":{\"L3Tb_GJ__\":null,\"Cz\":{\"essential\":true,\"value\":\"_3-.:\",\"values\":[\"Qg.\"]},\"wg8mVVB_\":{\"essential\":true,\"values\":[\"fC\",\"5J:--:b_n:\",\"_--5\",\"J\"]},\"md4\":null}}",
+      "challenge": "{\"access_token\":{\"w_68\":null,\"j____5R3_\":{\"essential\":true,\"value\":\"-::\",\"values\":[\"z19Q.:0F-\",\".:1_Ruc\",\"::__:-:SP_\",\"A\"]},\"pcall\":{\"essential\":false,\"value\":\"_F.3-_\",\"values\":[\"_.:_6\",\"9-oZ9-:u1_d3\"]},\"M_D_v7\":{\"values\":[\"31z6\",\"P\"]}},\"id_token\":{\"L3Tb_GJ__\":null,\"Cz\":{\"essential\":true,\"value\":\"_3-.:\",\"values\":[\"Qg.\"]},\"wg8mVVB_\":{\"essential\":true,\"values\":[\"fC\",\"5J:--:b_n:\",\"_--5\",\"J\"]},\"md4\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"N1\":{\"values\":[\":\",\"_._p\"]},\"DU\":{\"essential\":false,\"value\":\"e7:6z9:eFf\",\"values\":[\"c.3:meB.h-\",\".J4:_T:\",\":-:_i:Pi-:5\",\"b:_x6.:T\"]}},\"id_token\":{\"u77\":null}}",
+      "challenge": "{\"access_token\":{\"N1\":{\"values\":[\":\",\"_._p\"]},\"DU\":{\"essential\":false,\"value\":\"e7:6z9:eFf\",\"values\":[\"c.3:meB.h-\",\".J4:_T:\",\":-:_i:Pi-:5\",\"b:_x6.:T\"]}},\"id_token\":{\"u77\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"e9_1\":null,\"PUDP\":{\"essential\":false,\"values\":[\"X._:S.O--\",\"O:.--y\",\":5u:RS\"]},\"fp5_B_\":{\"essential\":false,\"value\":\".2.Q:-gK:_X\"}}}",
+      "challenge": "{\"id_token\":{\"e9_1\":null,\"PUDP\":{\"essential\":false,\"values\":[\"X._:S.O--\",\"O:.--y\",\":5u:RS\"]},\"fp5_B_\":{\"essential\":false,\"value\":\".2.Q:-gK:_X\"}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"cAc_key\":{\"value\":\"-9.O.\",\"values\":[\"-:8.l.:-._\"]},\"vNF_\":{\"essential\":true,\"value\":\"t_\",\"values\":[\"--\"]},\"n8__\":{\"essential\":false,\"value\":\".3.__sR\",\"values\":[\".:p_._\",\"3:7_C.--z\",\":0_.-1\"]},\"Dg_LL\":{\"value\":\":-\",\"values\":[\":v:_4::.k.1\",\"37::-\"]}},\"id_token\":{\"O\":null,\"c396Z\":{\"essential\":true,\"value\":\"_\"}}}",
+      "challenge": "{\"access_token\":{\"cAc_key\":{\"value\":\"-9.O.\",\"values\":[\"-:8.l.:-._\"]},\"vNF_\":{\"essential\":true,\"value\":\"t_\",\"values\":[\"--\"]},\"n8__\":{\"essential\":false,\"value\":\".3.__sR\",\"values\":[\".:p_._\",\"3:7_C.--z\",\":0_.-1\"]},\"Dg_LL\":{\"value\":\":-\",\"values\":[\":v:_4::.k.1\",\"37::-\"]}},\"id_token\":{\"O\":null,\"c396Z\":{\"essential\":true,\"value\":\"_\"}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"MmTo3\":null,\"VzS52V_\":null}}",
+      "challenge": "{\"access_token\":{\"MmTo3\":null,\"VzS52V_\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"A_Wq____MV9\":{\"essential\":false,\"value\":\":.W_-\"},\"cl_\":null},\"id_token\":{\"t_a2A_xk\":{\"essential\":true,\"value\":\".m_0-G_r.YC\",\"values\":[\":---..Z12:q2\"]},\"L0k7_sk_N\":{\"essential\":true}}}",
+      "challenge": "{\"access_token\":{\"A_Wq____MV9\":{\"essential\":false,\"value\":\":.W_-\"},\"cl_\":null},\"id_token\":{\"t_a2A_xk\":{\"essential\":true,\"value\":\".m_0-G_r.YC\",\"values\":[\":---..Z12:q2\"]},\"L0k7_sk_N\":{\"essential\":true}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"n_j4__8_4\":null,\"Du_o_c__Kh\":{\"values\":[\"tI-\"]}},\"id_token\":{\"L_aXJQIO\":null,\"E_p___Q_\":null}}",
+      "challenge": "{\"access_token\":{\"n_j4__8_4\":null,\"Du_o_c__Kh\":{\"values\":[\"tI-\"]}},\"id_token\":{\"L_aXJQIO\":null,\"E_p___Q_\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"kQSL_m__\":{\"essential\":false,\"value\":\"_5e\",\"values\":[\"-\"]},\"H_\":{\"value\":\"65-_\",\"values\":[\"2-.h.._-\"]},\"w_Q8L\":null,\"tkK3f31Q4X\":{\"essential\":false,\"value\":\"-73:I.:U\"}},\"id_token\":{\"WeW__6E_N8B\":null,\"s_50kw\":{\"essential\":false,\"value\":\"b-\",\"values\":[\"_-v.-\",\"w_90:N_t\",\"S.9.x_m:.\"]}}}",
+      "challenge": "{\"access_token\":{\"kQSL_m__\":{\"essential\":false,\"value\":\"_5e\",\"values\":[\"-\"]},\"H_\":{\"value\":\"65-_\",\"values\":[\"2-.h.._-\"]},\"w_Q8L\":null,\"tkK3f31Q4X\":{\"essential\":false,\"value\":\"-73:I.:U\"}},\"id_token\":{\"WeW__6E_N8B\":null,\"s_50kw\":{\"essential\":false,\"value\":\"b-\",\"values\":[\"_-v.-\",\"w_90:N_t\",\"S.9.x_m:.\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"d_ETaNP_N\":null}}",
+      "challenge": "{\"id_token\":{\"d_ETaNP_N\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"dW2ySf_7_\":null,\"L3Ve__\":{\"value\":\".n.y\",\"values\":[\"_-.-183q2.__\",\".v-.Vk-\",\"YG__7-::-:_.\",\".8_l\"]},\"o4WF_\":{\"essential\":true,\"value\":\"DNy8\",\"values\":[\"-W:\",\".-a-r__7.:\"]}}}",
+      "challenge": "{\"id_token\":{\"dW2ySf_7_\":null,\"L3Ve__\":{\"value\":\".n.y\",\"values\":[\"_-.-183q2.__\",\".v-.Vk-\",\"YG__7-::-:_.\",\".8_l\"]},\"o4WF_\":{\"essential\":true,\"value\":\"DNy8\",\"values\":[\"-W:\",\".-a-r__7.:\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"ee_EOey\":null},\"id_token\":{\"X47_3T_\":{\"essential\":false,\"value\":\"e1xz_\",\"values\":[\"V:_.-_2-4E\",\".:Y..u\",\"8S3X:4m:\"]},\"Ic\":null,\"lyo6D\":null,\"f6\":null}}",
+      "challenge": "{\"access_token\":{\"ee_EOey\":null},\"id_token\":{\"X47_3T_\":{\"essential\":false,\"value\":\"e1xz_\",\"values\":[\"V:_.-_2-4E\",\".:Y..u\",\"8S3X:4m:\"]},\"Ic\":null,\"lyo6D\":null,\"f6\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"fPL_jd__\":null,\"BYB\":{\"essential\":false,\"value\":\"E.-\",\"values\":[\"8.2_e.:t.:\",\".YOc\",\"W:_\",\"B-:\"]},\"H\":{\"essential\":false,\"value\":\"J_4.\",\"values\":[\"i\"]},\"CF8bn9\":null},\"id_token\":{\"cs6_0\":{\"essential\":true,\"values\":[\".Y..q_\"]}}}",
+      "challenge": "{\"access_token\":{\"fPL_jd__\":null,\"BYB\":{\"essential\":false,\"value\":\"E.-\",\"values\":[\"8.2_e.:t.:\",\".YOc\",\"W:_\",\"B-:\"]},\"H\":{\"essential\":false,\"value\":\"J_4.\",\"values\":[\"i\"]},\"CF8bn9\":null},\"id_token\":{\"cs6_0\":{\"essential\":true,\"values\":[\".Y..q_\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"W5_UPR__\":{\"essential\":true,\"value\":\":_-_:X0.-\",\"values\":[\"E_:Jf9..8\",\"-._-_-._\",\"zb_R\",\"._\"]},\"f4_O___\":{\"essential\":false,\"value\":\":j:\",\"values\":[\"e.3_.8E-8U\"]},\"S7y_7_M4\":null}}",
+      "challenge": "{\"id_token\":{\"W5_UPR__\":{\"essential\":true,\"value\":\":_-_:X0.-\",\"values\":[\"E_:Jf9..8\",\"-._-_-._\",\"zb_R\",\"._\"]},\"f4_O___\":{\"essential\":false,\"value\":\":j:\",\"values\":[\"e.3_.8E-8U\"]},\"S7y_7_M4\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"Q5Q_I\":null,\"k9eCk\":null,\"o47O_6\":{\"essential\":true,\"values\":[\"_-M\",\"a\",\"k.-\"]},\"N0_rG8K_4_\":null},\"id_token\":{\"h9_\":{\"value\":\"8-_...7.73-a\",\"values\":[\"KBk\",\"5m7:__.B-\"]},\"v2Js____\":{\"essential\":true,\"value\":\"_:Q1:.\",\"values\":[\"End_P5r\",\"r\",\"...7R_2\"]}}}",
+      "challenge": "{\"access_token\":{\"Q5Q_I\":null,\"k9eCk\":null,\"o47O_6\":{\"essential\":true,\"values\":[\"_-M\",\"a\",\"k.-\"]},\"N0_rG8K_4_\":null},\"id_token\":{\"h9_\":{\"value\":\"8-_...7.73-a\",\"values\":[\"KBk\",\"5m7:__.B-\"]},\"v2Js____\":{\"essential\":true,\"value\":\"_:Q1:.\",\"values\":[\"End_P5r\",\"r\",\"...7R_2\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"V0g\":null},\"id_token\":{\"O_\":null}}",
+      "challenge": "{\"access_token\":{\"V0g\":null},\"id_token\":{\"O_\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"ly2__Y4\":null,\"k_1BR_7_g29\":null,\"E\":{\"essential\":false,\"value\":\"_\",\"values\":[\"-B.0RXjEF-::\",\"5K\",\"-:.::\"]}},\"id_token\":{\"OCk\":{\"essential\":true,\"value\":\"03::\",\"values\":[\"s_:OiX:.Z1-\",\"7C:1..:7-19\",\"Hb5-2v.._\"]},\"b5\":{\"essential\":true,\"value\":\"9_.\",\"values\":[\".-sU:--E_6K.\",\".\",\"-3.-3__:r:ZV\"]}}}",
+      "challenge": "{\"access_token\":{\"ly2__Y4\":null,\"k_1BR_7_g29\":null,\"E\":{\"essential\":false,\"value\":\"_\",\"values\":[\"-B.0RXjEF-::\",\"5K\",\"-:.::\"]}},\"id_token\":{\"OCk\":{\"essential\":true,\"value\":\"03::\",\"values\":[\"s_:OiX:.Z1-\",\"7C:1..:7-19\",\"Hb5-2v.._\"]},\"b5\":{\"essential\":true,\"value\":\"9_.\",\"values\":[\".-sU:--E_6K.\",\".\",\"-3.-3__:r:ZV\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"QT_a\":{\"essential\":false,\"value\":\"_wD-Y9wu_r\",\"values\":[\"._.::V.F\",\".-:\",\".:T-fI:27\",\"C.\"]},\"X__Sb_T9__4\":null,\"b07\":{\"essential\":true,\"value\":\":V1e_MwDb:.\",\"values\":[\":Y:\",\"3y:q--H_Q\",\"-\"]}},\"id_token\":{\"HDdJ\":null,\"li_E2_R5_\":null,\"Td4S5\":{\"essential\":false,\"value\":\":Ja_.::AV._.\"},\"x\":{\"essential\":true,\"value\":\"_._x.4\",\"values\":[\"_-l:L--_-\",\"::bT4U-45.r\",\":dU7n8x\"]}}}",
+      "challenge": "{\"access_token\":{\"QT_a\":{\"essential\":false,\"value\":\"_wD-Y9wu_r\",\"values\":[\"._.::V.F\",\".-:\",\".:T-fI:27\",\"C.\"]},\"X__Sb_T9__4\":null,\"b07\":{\"essential\":true,\"value\":\":V1e_MwDb:.\",\"values\":[\":Y:\",\"3y:q--H_Q\",\"-\"]}},\"id_token\":{\"HDdJ\":null,\"li_E2_R5_\":null,\"Td4S5\":{\"essential\":false,\"value\":\":Ja_.::AV._.\"},\"x\":{\"essential\":true,\"value\":\"_._x.4\",\"values\":[\"_-l:L--_-\",\"::bT4U-45.r\",\":dU7n8x\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"je\":{\"essential\":false,\"value\":\"_:5:-_R.H\"},\"PAFbNnJ7\":null,\"C_BJ_i\":null,\"X0\":{\"essential\":true,\"value\":\".v_7_O-DkI:\",\"values\":[\"-\"]}},\"id_token\":{\"x256Rm6\":null,\"k66v__q\":null}}",
+      "challenge": "{\"access_token\":{\"je\":{\"essential\":false,\"value\":\"_:5:-_R.H\"},\"PAFbNnJ7\":null,\"C_BJ_i\":null,\"X0\":{\"essential\":true,\"value\":\".v_7_O-DkI:\",\"values\":[\"-\"]}},\"id_token\":{\"x256Rm6\":null,\"k66v__q\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"D_6s\":{\"essential\":false}},\"id_token\":{\"yRA_n_\":null}}",
+      "challenge": "{\"access_token\":{\"D_6s\":{\"essential\":false}},\"id_token\":{\"yRA_n_\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"x__8w_7y_2_\":null,\"qLy5Q_\":null,\"w6_6Jci\":{\"essential\":true,\"value\":\"-.E.-\",\"values\":[\"..:.P.\",\"_-7k_ec-h0\",\"8:C_\",\".k_-qa1:f2_\"]}},\"id_token\":{\"VSh____71_Q\":null,\"XU\":null,\"I__H2Ab5\":{\"essential\":true,\"value\":\"E\"},\"lfd8\":null}}",
+      "challenge": "{\"access_token\":{\"x__8w_7y_2_\":null,\"qLy5Q_\":null,\"w6_6Jci\":{\"essential\":true,\"value\":\"-.E.-\",\"values\":[\"..:.P.\",\"_-7k_ec-h0\",\"8:C_\",\".k_-qa1:f2_\"]}},\"id_token\":{\"VSh____71_Q\":null,\"XU\":null,\"I__H2Ab5\":{\"essential\":true,\"value\":\"E\"},\"lfd8\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"ER\":{\"value\":\"._._LE\",\"values\":[\"1-:X::fk-_\",\"1\"]}},\"id_token\":{\"UHw\":null}}",
+      "challenge": "{\"access_token\":{\"ER\":{\"value\":\"._._LE\",\"values\":[\"1-:X::fk-_\",\"1\"]}},\"id_token\":{\"UHw\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"EMF_w\":null,\"S_vi__\":null,\"l_\":{\"essential\":false,\"values\":[\"m62_P3_s.-\",\"-c4F.-.\",\"u:_98-.---\"]}}}",
+      "challenge": "{\"id_token\":{\"EMF_w\":null,\"S_vi__\":null,\"l_\":{\"essential\":false,\"values\":[\"m62_P3_s.-\",\"-c4F.-.\",\"u:_98-.---\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"qqa\":null,\"YsoC56NYU__\":null,\"g_3au57KZ\":null,\"O__V7__lQQ0\":{\"value\":\"-.9-Osnl\",\"values\":[\"hi2j7:::\"]}}}",
+      "challenge": "{\"id_token\":{\"qqa\":null,\"YsoC56NYU__\":null,\"g_3au57KZ\":null,\"O__V7__lQQ0\":{\"value\":\"-.9-Osnl\",\"values\":[\"hi2j7:::\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"Hf92_\":{\"essential\":false,\"value\":\"-_vU:.H1u\"},\"m___7\":{\"essential\":false,\"values\":[\"9D.\",\"-B:01\",\":F\",\"_-__:0yF6_:t\"]},\"QHK___4__Z\":null},\"id_token\":{\"dWP_j\":null,\"Pa02b8xH\":null,\"A_\":{\"essential\":true,\"value\":\"7-yptR.._p.-\",\"values\":[\"_x.JF-\",\"m.\",\"-\"]}}}",
+      "challenge": "{\"access_token\":{\"Hf92_\":{\"essential\":false,\"value\":\"-_vU:.H1u\"},\"m___7\":{\"essential\":false,\"values\":[\"9D.\",\"-B:01\",\":F\",\"_-__:0yF6_:t\"]},\"QHK___4__Z\":null},\"id_token\":{\"dWP_j\":null,\"Pa02b8xH\":null,\"A_\":{\"essential\":true,\"value\":\"7-yptR.._p.-\",\"values\":[\"_x.JF-\",\"m.\",\"-\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"Gp48__6G0\":null,\"O1\":{\"essential\":false,\"value\":\"w._\",\"values\":[\"_P-B--:47_\"]}},\"id_token\":{\"V1_\":{\"essential\":false,\"values\":[\".\",\"B:_7__:\"]},\"Q_C__\":null,\"J0IQY__\":{\"essential\":true,\"value\":\".:..7_S_\",\"values\":[\"3-.-._:_c-\"]}}}",
+      "challenge": "{\"access_token\":{\"Gp48__6G0\":null,\"O1\":{\"essential\":false,\"value\":\"w._\",\"values\":[\"_P-B--:47_\"]}},\"id_token\":{\"V1_\":{\"essential\":false,\"values\":[\".\",\"B:_7__:\"]},\"Q_C__\":null,\"J0IQY__\":{\"essential\":true,\"value\":\".:..7_S_\",\"values\":[\"3-.-._:_c-\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"K5M_l6we_w\":null,\"r__O10_G_\":null},\"id_token\":{\"a69yD\":{\"essential\":false,\"value\":\"R:W.\",\"values\":[\".t.-x_:-HA\",\"dU:\",\"00.T\",\"V-4-7:b\"]},\"c3\":{\"value\":\"--\",\"values\":[\"..--3\",\":z\"]}}}",
+      "challenge": "{\"access_token\":{\"K5M_l6we_w\":null,\"r__O10_G_\":null},\"id_token\":{\"a69yD\":{\"essential\":false,\"value\":\"R:W.\",\"values\":[\".t.-x_:-HA\",\"dU:\",\"00.T\",\"V-4-7:b\"]},\"c3\":{\"value\":\"--\",\"values\":[\"..--3\",\":z\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"B\":null,\"Hq7E8\":null}}",
+      "challenge": "{\"access_token\":{\"B\":null,\"Hq7E8\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"t_92\":null,\"kk3M\":null,\"wV4s80_Lf_\":{\"values\":[\"G\",\".569-_\"]}}}",
+      "challenge": "{\"access_token\":{\"t_92\":null,\"kk3M\":null,\"wV4s80_Lf_\":{\"values\":[\"G\",\".569-_\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"z5\":{\"essential\":true,\"value\":\"Z:.2\"},\"NU35m_Y\":{\"essential\":true,\"value\":\"IEN:Q\",\"values\":[\"O._-w.1_-_\",\"::fb::Qo_hw7\",\"4.:-0:cP:3.\"]},\"vz_U\":{\"essential\":false},\"Brxx91Q\":{\"essential\":false,\"value\":\"-.50qS.U._:.\",\"values\":[\"9_:.:7_S-\",\":0:-.\",\"2\",\"___\"]}},\"id_token\":{\"wf__9__\":{\"essential\":false,\"values\":[\".\",\"G-39.-7-:5.4\",\"-z.:6\",\":BmX3_.09\"]},\"De0ca_1jTI_\":null}}",
+      "challenge": "{\"access_token\":{\"z5\":{\"essential\":true,\"value\":\"Z:.2\"},\"NU35m_Y\":{\"essential\":true,\"value\":\"IEN:Q\",\"values\":[\"O._-w.1_-_\",\"::fb::Qo_hw7\",\"4.:-0:cP:3.\"]},\"vz_U\":{\"essential\":false},\"Brxx91Q\":{\"essential\":false,\"value\":\"-.50qS.U._:.\",\"values\":[\"9_:.:7_S-\",\":0:-.\",\"2\",\"___\"]}},\"id_token\":{\"wf__9__\":{\"essential\":false,\"values\":[\".\",\"G-39.-7-:5.4\",\"-z.:6\",\":BmX3_.09\"]},\"De0ca_1jTI_\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"TwRju351M\":null,\"D\":null,\"SlY\":{\"essential\":false},\"gI9y\":null}}",
+      "challenge": "{\"access_token\":{\"TwRju351M\":null,\"D\":null,\"SlY\":{\"essential\":false},\"gI9y\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"o\":null,\"AlfTQ\":{\"essential\":false},\"WP20G\":null},\"id_token\":{\"Aa__\":null,\"g1TP_V37\":null,\"F_D__\":{\"essential\":true,\"value\":\"3l.\",\"values\":[\"4m\",\"_:F--_8-\",\"_IZ:-.:2t\",\"hwc_\"]},\"b730Ou\":{\"essential\":false,\"value\":\".EE_:\",\"values\":[\"..\",\".-_.6:5-_3j6\"]}}}",
+      "challenge": "{\"access_token\":{\"o\":null,\"AlfTQ\":{\"essential\":false},\"WP20G\":null},\"id_token\":{\"Aa__\":null,\"g1TP_V37\":null,\"F_D__\":{\"essential\":true,\"value\":\"3l.\",\"values\":[\"4m\",\"_:F--_8-\",\"_IZ:-.:2t\",\"hwc_\"]},\"b730Ou\":{\"essential\":false,\"value\":\".EE_:\",\"values\":[\"..\",\".-_.6:5-_3j6\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"BD_2C_15D2\":{\"values\":[\"-s.\",\":0._A0L\",\".\",\"Z-.-.C:-5\"]},\"vG_ig8L_l4A\":{\"essential\":true,\"value\":\"q2\",\"values\":[\".y:-1o.6::\",\":.\",\"7.7-.aK_TK:_\"]},\"J\":{\"essential\":false,\"value\":\"-1:-Ww\",\"values\":[\"_-\",\":8\",\".x-.\"]}}}",
+      "challenge": "{\"id_token\":{\"BD_2C_15D2\":{\"values\":[\"-s.\",\":0._A0L\",\".\",\"Z-.-.C:-5\"]},\"vG_ig8L_l4A\":{\"essential\":true,\"value\":\"q2\",\"values\":[\".y:-1o.6::\",\":.\",\"7.7-.aK_TK:_\"]},\"J\":{\"essential\":false,\"value\":\"-1:-Ww\",\"values\":[\"_-\",\":8\",\".x-.\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"c3u_\":{\"essential\":true,\"value\":\"_E..__:G.-A\",\"values\":[\"Z.a\",\"-\"]}},\"id_token\":{\"qKJb7oL\":{\"values\":[\"_\",\"P-4-8o..\"]}}}",
+      "challenge": "{\"access_token\":{\"c3u_\":{\"essential\":true,\"value\":\"_E..__:G.-A\",\"values\":[\"Z.a\",\"-\"]}},\"id_token\":{\"qKJb7oL\":{\"values\":[\"_\",\"P-4-8o..\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"zUfV_wt\":null,\"VM5\":{\"value\":\"-_mb\"},\"uOb\":null,\"z03t\":null}}",
+      "challenge": "{\"access_token\":{\"zUfV_wt\":null,\"VM5\":{\"value\":\"-_mb\"},\"uOb\":null,\"z03t\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"bm_\":{\"essential\":true,\"value\":\".1-2-q_.a\",\"values\":[\":vK.u\",\"5T:-4b._6\",\"yh:\",\"_:--6\"]},\"eY_B4_6bK\":{\"essential\":false,\"value\":\"1_.\",\"values\":[\"0q\",\"-:6V18..5.K\",\"-ecN:_\",\"._.:-.-S_\"]}}}",
+      "challenge": "{\"access_token\":{\"bm_\":{\"essential\":true,\"value\":\".1-2-q_.a\",\"values\":[\":vK.u\",\"5T:-4b._6\",\"yh:\",\"_:--6\"]},\"eY_B4_6bK\":{\"essential\":false,\"value\":\"1_.\",\"values\":[\"0q\",\"-:6V18..5.K\",\"-ecN:_\",\"._.:-.-S_\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"k_\":{\"essential\":false,\"value\":\"_-\",\"values\":[\"k_--k\",\".b.-7h.p..\",\"_F_Cj_:_S_1.\",\".1:wB\"]}},\"id_token\":{\"M_W_\":{\"essential\":true,\"value\":\"92\",\"values\":[\"5\",\":l\"]}}}",
+      "challenge": "{\"access_token\":{\"k_\":{\"essential\":false,\"value\":\"_-\",\"values\":[\"k_--k\",\".b.-7h.p..\",\"_F_Cj_:_S_1.\",\".1:wB\"]}},\"id_token\":{\"M_W_\":{\"essential\":true,\"value\":\"92\",\"values\":[\"5\",\":l\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"Rnx\":{\"essential\":false,\"value\":\".:L71.\",\"values\":[\":-v\",\"mC:G\",\"v3Q_J__i_.\",\"y\"]},\"Vi\":{\"essential\":true,\"value\":\"::51\",\"values\":[\"_-.\"]}},\"id_token\":{\"HrdtCz_\":null,\"I9_28_2E\":{\"essential\":false,\"value\":\"7\",\"values\":[\".-.:\",\".:_7-:\",\"_-W72_y6.:9L\",\".::\"]},\"B39_Nrq_k6r\":null}}",
+      "challenge": "{\"access_token\":{\"Rnx\":{\"essential\":false,\"value\":\".:L71.\",\"values\":[\":-v\",\"mC:G\",\"v3Q_J__i_.\",\"y\"]},\"Vi\":{\"essential\":true,\"value\":\"::51\",\"values\":[\"_-.\"]}},\"id_token\":{\"HrdtCz_\":null,\"I9_28_2E\":{\"essential\":false,\"value\":\"7\",\"values\":[\".-.:\",\".:_7-:\",\"_-W72_y6.:9L\",\".::\"]},\"B39_Nrq_k6r\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"wve\":{\"values\":[\"-6F\",\"T\"]}},\"id_token\":{\"vR_5\":{\"essential\":false,\"value\":\"-\",\"values\":[\"_0_76Y\",\"w_\",\"W\"]}}}",
+      "challenge": "{\"access_token\":{\"wve\":{\"values\":[\"-6F\",\"T\"]}},\"id_token\":{\"vR_5\":{\"essential\":false,\"value\":\"-\",\"values\":[\"_0_76Y\",\"w_\",\"W\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"llM2K__QJ_g\":{\"essential\":false,\"value\":\"_---\",\"values\":[\"::\",\"--_..V:.r._s\",\"7..--\"]},\"sBIK_\":null}}",
+      "challenge": "{\"id_token\":{\"llM2K__QJ_g\":{\"essential\":false,\"value\":\"_---\",\"values\":[\"::\",\"--_..V:.r._s\",\"7..--\"]},\"sBIK_\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"k__67T\":null,\"NKdDF6T0l\":{\"essential\":true,\"value\":\"S5v5\",\"values\":[\".u:---5j.k.\",\"M2._\"]},\"x_zj85_yo8S\":{\"essential\":true,\"value\":\":4j.--y0\",\"values\":[\".0_\"]},\"K5V6E2_c5\":null},\"id_token\":{\"sz_7_\":null,\"eb_3T\":{\"essential\":false,\"value\":\"key\",\"values\":[\"ref\",\"bE..\"]},\"ggZ8\":null,\"Ty9i\":{\"essential\":true,\"value\":\"_ds\"}}}",
+      "challenge": "{\"access_token\":{\"k__67T\":null,\"NKdDF6T0l\":{\"essential\":true,\"value\":\"S5v5\",\"values\":[\".u:---5j.k.\",\"M2._\"]},\"x_zj85_yo8S\":{\"essential\":true,\"value\":\":4j.--y0\",\"values\":[\".0_\"]},\"K5V6E2_c5\":null},\"id_token\":{\"sz_7_\":null,\"eb_3T\":{\"essential\":false,\"value\":\"key\",\"values\":[\"ref\",\"bE..\"]},\"ggZ8\":null,\"Ty9i\":{\"essential\":true,\"value\":\"_ds\"}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"nIh5j1X66j\":null,\"uyn_x\":{\"essential\":true,\"value\":\"u--._05_Pz:\"},\"t__fT__xm4\":null,\"AUoi_V8__\":{\"essential\":true,\"value\":\"X_:M.ii.\",\"values\":[\"8-.z___.5_\",\".0:.:_-e__\",\"t-i::_.\"]}},\"id_token\":{\"W_fAVVVv6__\":null}}",
+      "challenge": "{\"access_token\":{\"nIh5j1X66j\":null,\"uyn_x\":{\"essential\":true,\"value\":\"u--._05_Pz:\"},\"t__fT__xm4\":null,\"AUoi_V8__\":{\"essential\":true,\"value\":\"X_:M.ii.\",\"values\":[\"8-.z___.5_\",\".0:.:_-e__\",\"t-i::_.\"]}},\"id_token\":{\"W_fAVVVv6__\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"F_T_PrHI\":{\"essential\":true,\"value\":\"9t_\",\"values\":[\"4H_\",\"__:q:.\",\"_\",\"4\"]}},\"id_token\":{\"vY3GdX_a3Sn\":null}}",
+      "challenge": "{\"access_token\":{\"F_T_PrHI\":{\"essential\":true,\"value\":\"9t_\",\"values\":[\"4H_\",\"__:q:.\",\"_\",\"4\"]}},\"id_token\":{\"vY3GdX_a3Sn\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"A_xrsy_GN\":{\"value\":\"G::\",\"values\":[\"r-:-U\"]},\"Hyw\":{\"essential\":true,\"value\":\"_7\"},\"R_fS_pSW\":null}}",
+      "challenge": "{\"access_token\":{\"A_xrsy_GN\":{\"value\":\"G::\",\"values\":[\"r-:-U\"]},\"Hyw\":{\"essential\":true,\"value\":\"_7\"},\"R_fS_pSW\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"TY77_\":null,\"J_L\":{\"essential\":true,\"value\":\"-_\"}}}",
+      "challenge": "{\"access_token\":{\"TY77_\":null,\"J_L\":{\"essential\":true,\"value\":\"-_\"}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"L53_U_\":null,\"v_\":null,\"q7_y3\":{\"essential\":true,\"value\":\"y_:KU-CC\",\"values\":[\"_l._-_W\",\"c._b:H-d4-\"]}},\"id_token\":{\"Kt_5_E\":{\"essential\":true,\"value\":\"F\",\"values\":[\"m:9..L:_\",\"Y.\"]}}}",
+      "challenge": "{\"access_token\":{\"L53_U_\":null,\"v_\":null,\"q7_y3\":{\"essential\":true,\"value\":\"y_:KU-CC\",\"values\":[\"_l._-_W\",\"c._b:H-d4-\"]}},\"id_token\":{\"Kt_5_E\":{\"essential\":true,\"value\":\"F\",\"values\":[\"m:9..L:_\",\"Y.\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"CS__\":{\"essential\":true,\"value\":\".DW.-JA.7\"}}}",
+      "challenge": "{\"id_token\":{\"CS__\":{\"essential\":true,\"value\":\".DW.-JA.7\"}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"L_TSwB1__5\":{\"essential\":false,\"values\":[\"-m-71._.M\",\"-\",\".\",\"--7_I-B:\"]},\"dAT1_\":null,\"k_P__f6Hw\":{\"essential\":true,\"value\":\"nY:g:\",\"values\":[\"c.3.t7l\",\"61:2.y_\",\"-37-7.84.F:5\",\"8x:_:h:.3\"]},\"K6Zc_3Ro7_\":{\"essential\":true,\"value\":\".2\",\"values\":[\"56d:\",\"8-.yo-.X:\",\"g8\"]}}}",
+      "challenge": "{\"access_token\":{\"L_TSwB1__5\":{\"essential\":false,\"values\":[\"-m-71._.M\",\"-\",\".\",\"--7_I-B:\"]},\"dAT1_\":null,\"k_P__f6Hw\":{\"essential\":true,\"value\":\"nY:g:\",\"values\":[\"c.3.t7l\",\"61:2.y_\",\"-37-7.84.F:5\",\"8x:_:h:.3\"]},\"K6Zc_3Ro7_\":{\"essential\":true,\"value\":\".2\",\"values\":[\"56d:\",\"8-.yo-.X:\",\"g8\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"r9_k96m3D\":null,\"m\":null,\"c3n_1q\":{\"essential\":false,\"value\":\"valueOf\",\"values\":[\":\"]}},\"id_token\":{\"LzMBPbg\":null,\"UFe\":{\"value\":\"-_:.Pe\",\"values\":[\"7_t_\"]}}}",
+      "challenge": "{\"access_token\":{\"r9_k96m3D\":null,\"m\":null,\"c3n_1q\":{\"essential\":false,\"value\":\"valueOf\",\"values\":[\":\"]}},\"id_token\":{\"LzMBPbg\":null,\"UFe\":{\"value\":\"-_:.Pe\",\"values\":[\"7_t_\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"C2_D93nD__\":{\"essential\":true,\"value\":\"v.\",\"values\":[\"y__M_.6:\",\"W\"]},\"k9pr\":{\"essential\":true,\"value\":\"v\",\"values\":[\"j:.7R9.\"]},\"Af\":null,\"yJlj_f6_lC\":{\"essential\":false,\"value\":\"::5:\",\"values\":[\".\",\"l\"]}}}",
+      "challenge": "{\"id_token\":{\"C2_D93nD__\":{\"essential\":true,\"value\":\"v.\",\"values\":[\"y__M_.6:\",\"W\"]},\"k9pr\":{\"essential\":true,\"value\":\"v\",\"values\":[\"j:.7R9.\"]},\"Af\":null,\"yJlj_f6_lC\":{\"essential\":false,\"value\":\"::5:\",\"values\":[\".\",\"l\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"NJalL_\":null,\"K35i\":null},\"id_token\":{\"Za96r\":null,\"dq__\":null,\"sWLaZ\":null}}",
+      "challenge": "{\"access_token\":{\"NJalL_\":null,\"K35i\":null},\"id_token\":{\"Za96r\":null,\"dq__\":null,\"sWLaZ\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"gn\":null,\"RH024\":null}}",
+      "challenge": "{\"id_token\":{\"gn\":null,\"RH024\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"sS_\":{\"essential\":true,\"value\":\"1._\",\"values\":[\"--\"]},\"ZOBgDO57e41\":{\"essential\":true,\"value\":\":0\",\"values\":[\"IH:__b:8_9v\",\"y:-\",\"C_\",\"ED-.U\"]},\"p7w0g3\":{\"essential\":false,\"value\":\"9::_F-J.sk2\",\"values\":[\":.-:\",\":-.2t_2\"]},\"d_nh6\":{\"essential\":true,\"value\":\"_-I..3\",\"values\":[\"--3xj2VSnB.\",\"89:\"]}}}",
+      "challenge": "{\"access_token\":{\"sS_\":{\"essential\":true,\"value\":\"1._\",\"values\":[\"--\"]},\"ZOBgDO57e41\":{\"essential\":true,\"value\":\":0\",\"values\":[\"IH:__b:8_9v\",\"y:-\",\"C_\",\"ED-.U\"]},\"p7w0g3\":{\"essential\":false,\"value\":\"9::_F-J.sk2\",\"values\":[\":.-:\",\":-.2t_2\"]},\"d_nh6\":{\"essential\":true,\"value\":\"_-I..3\",\"values\":[\"--3xj2VSnB.\",\"89:\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"bG_\":{\"value\":\"_H2J-A:_\",\"values\":[\"ZD-_d_.._\"]},\"p1G21PaA2E\":null,\"e_kLat\":null,\"wg_\":{\"essential\":true,\"value\":\"-Oc__:\",\"values\":[\"b\",\"EOL7._:X\"]}},\"id_token\":{\"E\":null,\"Sm\":{\"essential\":false,\"value\":\"::::---:.\"},\"H_aU_8I_\":null,\"hHE_A__\":{\"value\":\":-.N\",\"values\":[\"b---..x::\"]}}}",
+      "challenge": "{\"access_token\":{\"bG_\":{\"value\":\"_H2J-A:_\",\"values\":[\"ZD-_d_.._\"]},\"p1G21PaA2E\":null,\"e_kLat\":null,\"wg_\":{\"essential\":true,\"value\":\"-Oc__:\",\"values\":[\"b\",\"EOL7._:X\"]}},\"id_token\":{\"E\":null,\"Sm\":{\"essential\":false,\"value\":\"::::---:.\"},\"H_aU_8I_\":null,\"hHE_A__\":{\"value\":\":-.N\",\"values\":[\"b---..x::\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"e\":{\"essential\":true,\"value\":\":0.:P\",\"values\":[\"_i_-\",\"I2__:Z-\",\"-._:.\",\":__P\"]},\"d4_6\":{\"essential\":true,\"value\":\"wW_-\"}}}",
+      "challenge": "{\"access_token\":{\"e\":{\"essential\":true,\"value\":\":0.:P\",\"values\":[\"_i_-\",\"I2__:Z-\",\"-._:.\",\":__P\"]},\"d4_6\":{\"essential\":true,\"value\":\"wW_-\"}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"XaKe_k3_g_\":{\"essential\":false,\"value\":\"c\"},\"rnz_P____I0\":{\"essential\":true,\"value\":\"8-.p_-_-\",\"values\":[\"e\"]}},\"id_token\":{\"U__5U\":null,\"v\":{\"essential\":true,\"value\":\":.i_4.6_--.e\",\"values\":[\"S.V-e_U-S.\",\"_-.-_-i53j\"]}}}",
+      "challenge": "{\"access_token\":{\"XaKe_k3_g_\":{\"essential\":false,\"value\":\"c\"},\"rnz_P____I0\":{\"essential\":true,\"value\":\"8-.p_-_-\",\"values\":[\"e\"]}},\"id_token\":{\"U__5U\":null,\"v\":{\"essential\":true,\"value\":\":.i_4.6_--.e\",\"values\":[\"S.V-e_U-S.\",\"_-.-_-i53j\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"k2\":{\"essential\":true,\"value\":\"-:8:Jd.\",\"values\":[\"_gO.P\",\"_\"]}}}",
+      "challenge": "{\"id_token\":{\"k2\":{\"essential\":true,\"value\":\"-:8:Jd.\",\"values\":[\"_gO.P\",\"_\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"N\":{\"essential\":true,\"value\":\"s..6_c__5:..\"},\"p__\":{\"value\":\".:\"},\"gcj5I3_\":{\"essential\":false,\"value\":\"--\",\"values\":[\"i6S-y:9w\",\"-B.-9:-.\",\"S_.61O.\"]},\"b\":null},\"id_token\":{\"DAnE2o5w\":{\"value\":\":zB:\",\"values\":[\":\"]},\"KVW2U_z_\":null}}",
+      "challenge": "{\"access_token\":{\"N\":{\"essential\":true,\"value\":\"s..6_c__5:..\"},\"p__\":{\"value\":\".:\"},\"gcj5I3_\":{\"essential\":false,\"value\":\"--\",\"values\":[\"i6S-y:9w\",\"-B.-9:-.\",\"S_.61O.\"]},\"b\":null},\"id_token\":{\"DAnE2o5w\":{\"value\":\":zB:\",\"values\":[\":\"]},\"KVW2U_z_\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"l_8m___I\":null,\"LB_0ov__p5\":null},\"id_token\":{\"k6_Y_vL\":null}}",
+      "challenge": "{\"access_token\":{\"l_8m___I\":null,\"LB_0ov__p5\":null},\"id_token\":{\"k6_Y_vL\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"Y\":{\"value\":\"m_D:_.wRaj_\",\"values\":[\"0-\",\"B7-\"]},\"yuY_9\":null,\"bn_113N\":null}}",
+      "challenge": "{\"id_token\":{\"Y\":{\"value\":\"m_D:_.wRaj_\",\"values\":[\"0-\",\"B7-\"]},\"yuY_9\":null,\"bn_113N\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"pju566_Z\":{\"essential\":false,\"value\":\"x_g_5.c\",\"values\":[\"._.-.:\",\"_G-3J.5:8\",\"-2y.:\",\"_:_9nU.x_U-\"]},\"M9Jw__\":{\"value\":\"-VM_\",\"values\":[\":\",\".334._:\"]},\"M__u04a2_\":null,\"K_\":null}}",
+      "challenge": "{\"id_token\":{\"pju566_Z\":{\"essential\":false,\"value\":\"x_g_5.c\",\"values\":[\"._.-.:\",\"_G-3J.5:8\",\"-2y.:\",\"_:_9nU.x_U-\"]},\"M9Jw__\":{\"value\":\"-VM_\",\"values\":[\":\",\".334._:\"]},\"M__u04a2_\":null,\"K_\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"qg9_l8u__7\":{\"essential\":false,\"value\":\".6s-__x_\",\"values\":[\"._\",\"z__...-\",\"_vi__0\",\"-v-1xh-\"]},\"p_cq_\":null,\"Ax\":{\"essential\":false,\"value\":\"__k\",\"values\":[\".:_.1ROn5_\",\":0_\",\".61.\",\":z4..-m_W2.\"]}},\"id_token\":{\"EV_S_Jf6\":{\"essential\":false,\"values\":[\"::\",\"-Q.\",\"jD5\"]},\"X_x__r_b\":{\"essential\":false,\"value\":\"x_\",\"values\":[\"Pal0--_-4_\"]}}}",
+      "challenge": "{\"access_token\":{\"qg9_l8u__7\":{\"essential\":false,\"value\":\".6s-__x_\",\"values\":[\"._\",\"z__...-\",\"_vi__0\",\"-v-1xh-\"]},\"p_cq_\":null,\"Ax\":{\"essential\":false,\"value\":\"__k\",\"values\":[\".:_.1ROn5_\",\":0_\",\".61.\",\":z4..-m_W2.\"]}},\"id_token\":{\"EV_S_Jf6\":{\"essential\":false,\"values\":[\"::\",\"-Q.\",\"jD5\"]},\"X_x__r_b\":{\"essential\":false,\"value\":\"x_\",\"values\":[\"Pal0--_-4_\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"bP7T\":{\"essential\":false,\"value\":\"o_Jp._.\",\"values\":[\"rj69:\"]},\"t\":{\"essential\":true,\"values\":[\"7_Z\"]},\"X_2AA_1_\":null,\"z__P\":null},\"id_token\":{\"do6\":{\"essential\":false,\"value\":\"QkR-mu7:_\",\"values\":[\":\",\"._W:Ox---_\"]}}}",
+      "challenge": "{\"access_token\":{\"bP7T\":{\"essential\":false,\"value\":\"o_Jp._.\",\"values\":[\"rj69:\"]},\"t\":{\"essential\":true,\"values\":[\"7_Z\"]},\"X_2AA_1_\":null,\"z__P\":null},\"id_token\":{\"do6\":{\"essential\":false,\"value\":\"QkR-mu7:_\",\"values\":[\":\",\"._W:Ox---_\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"X\":null}}",
+      "challenge": "{\"access_token\":{\"X\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"IH__\":{},\"W_0l23\":null},\"id_token\":{\"LLjiLykiTBx\":null,\"J\":null,\"V1\":{\"value\":\"-.m1..K--\",\"values\":[\"A\",\"-_-6V_\",\"4_C._t-.-e.-\",\"-_.\"]}}}",
+      "challenge": "{\"access_token\":{\"IH__\":{},\"W_0l23\":null},\"id_token\":{\"LLjiLykiTBx\":null,\"J\":null,\"V1\":{\"value\":\"-.m1..K--\",\"values\":[\"A\",\"-_-6V_\",\"4_C._t-.-e.-\",\"-_.\"]}}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"id_token\":{\"Z0_Iname\":{\"values\":[\"call\"]},\"zhQ_6\":null}}",
+      "challenge": "{\"id_token\":{\"Z0_Iname\":{\"values\":[\"call\"]},\"zhQ_6\":null}}"
+    },
+    {
+      "family": "challenge",
+      "text": "{\"access_token\":{\"cu2Q__H_A\":{\"essential\":true,\"value\":\"V.\",\"values\":[\"b\",\":--8__.-M33e\",\".:-_\",\"NI-4-B\"]},\"Cgma_gG_9_n\":null,\"p3__u6Jm_\":{\"essential\":false,\"values\":[\"7.5-C-.D9_i\",\"-:B\"]}}}",
+      "challenge": "{\"access_token\":{\"cu2Q__H_A\":{\"essential\":true,\"value\":\"V.\",\"values\":[\"b\",\":--8__.-M33e\",\".:-_\",\"NI-4-B\"]},\"Cgma_gG_9_n\":null,\"p3__u6Jm_\":{\"essential\":false,\"values\":[\"7.5-C-.D9_i\",\"-:B\"]}}}"
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "not json",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "y@yY",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"refresh_token\":{\"x\":null}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "Y*",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "so6aE,`",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "null",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "l9p\\\\lS3q9",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "[]",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "`VfI@",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "#B",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "Z3y0G:B;",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "not json",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "qTdKLzf$O",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "\"K",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "not json",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "null",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "tAi8FN]e`K",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "null",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "null",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"refresh_token\":{\"x\":null}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "R[e",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "?{^lH3",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": ">fg",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "D){",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "~ :",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "FgN{GhTH",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "not json",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "\"67",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "[]",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "\"qeCx",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "ut~k-!]0U",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "[]",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"essential\":true,\"values\":[\"c4b6ea1c-1a5c-4f5d-8a3e-0e2f7c3b9d11\"]}}}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "S#\\!\"gt\\%",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "h",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "not json",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": ";",
+      "challenge": null
+    },
+    {
+      "family": "non-challenge",
+      "text": "{\"access_token\":{\"capolids\":{\"values\":[\"has space\"]}}}",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "L",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "x}#jor$#",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "$",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "EMTa(  L~",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "a",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "W",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "~'x$,y*,",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "sbtV0H",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": " #&",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "@Ylx}eI\"u!",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "G5Lk:",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "94\"[f$",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "I6J-/#6>",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "}",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "CC?f}n",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": ">x",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": " (~",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "^ 7",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "34NOT",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "~;=",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "|epT4<@(9f",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": ".8nE9q?VH",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "$",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "MR;",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "H",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "i",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "#!",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "| {$$B/x",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "?call__loo",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "$# %R",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "x\"Ot_7N",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "'T!",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "&tsMex",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "H\"",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "&$^dlR-",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "EY2&{g",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "8{'",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "`47P2{~Lh",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "tya7",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "wI3",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "h^#{%",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "s!x\"",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "~",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": " l.constru",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "%@J=",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "~",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "u)P",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "qv8Vh",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "__l",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "8aVh<",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "\\sp[3:g-",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "Bfn1/~-KL",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "CR\"Z",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "#{9fPt",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "*)",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "B",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "&}u%%S\"d}",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "`Och#=c",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "m$%OdQ",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "p?e#y",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "[",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "a",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "_LbYhfYtAn",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "Ua",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "C5",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "}(Tb4fxUg7",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "P<;af;*",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "pb$ =w(`[m",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "toString",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "valueOf",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "Pu",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "j~>L_",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "Uco",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "yJJ~{4g>2T",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "hv!gNP92p",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "}y_",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "+",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "p",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "W",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "/",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "[-Hdig!3",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "g5S`* GM",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "|1T[[s73ZN",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "/3E?",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "iM",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "@Yd]v%:KK",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "%E",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "Y%%",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "N<|!#szlGq",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "r",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "!",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "SX8m",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "!(F",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "X2%P",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": "di;EN^!6",
+      "challenge": null
+    },
+    {
+      "family": "string",
+      "text": ",j%=\"$",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"U0\":null,\"%\":\"\",\"y=!h\":-2e-323,\"Hkk$t|\":{},\"f1Fa'?baR\":\"caller\",\"\\\\9\":-5.016028437940758e-285,\".^JMi7*ThL\":\"$Izzgn\",\"W\":-1.7976931348623125e+308,\"?z xHN~ t\":true}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[{\"Ep\":\"HYs!zu\",\"\":true,\"Q]&\":null,\"JQgPGY=\":-1.1875278526894959e-152,\"zVBLe\":6.753602197400202e-290,\"^5@\":null,\"6'+\":\"K[S\",\"KJ&{G0_m\":null,\"R]@x}[Adp\":\"5r7*y\"}]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "6.349016820748161e-168",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"jXxu9>|\":false,\"?z-P]B6V\":\"Gc\",\".\":false,\"]O6\":false,\"k\":\"}Sj\",\"O$b?Xu&\":true,\"to\":7.472220798963437e-132}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "1.7976931348623137e+308",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[null]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[false,8.163527952049864e+182,\"&zh#qy:\",\"#&m`!#%\\\"z\",\"li0V:\",false,6.275497843839396e-12,true,\"\\\" ~\",[6.4e-323,true,true,true,-1.7976931348623127e+308]]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[null,\"/W)la'k\",null,false,null,false,null,false]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "5.44825767375923e-178",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "true",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[false,null,{\"[<_]qK@zI\":9.146099234317261e-231,\"|&\":null,\"dc}66\":false,\"|z3PB1g|\":null},true,\"eq\",null,false]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[{\"nZHDz;Q,==\":true,\"gTy)\":[{\"G:PN{)`C\":-2.8421058077631158e+218,\"R7\":null},\"na\",\"bF='D\",null,false]}]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "\"?L\"",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[[null,true,-3.777082753964947e-289,null,-3.283445339733877e-176,-2.456883217110886,-6.160719217794441e+230,null,null],{\"13>*V\":6.114065355711147e+224},4.1905921251663424e-132,-2.673329972226832e-288]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "0",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"42\":5.24450539576713e+144,\"O.Yq\\\\d\":null,\"J9WiiNV2s\":\"uMO'/\",\"$lyuo\":true,\"#\\\"=Kx|,n\":null,\"=R%;\":\"d$rP`|t\",\"o!G,\":false,\"b\":\"\",\"TKsOl-H\":-5.883312975335855e-139}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "1.4467281865354386e-289",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"i~R6z!3,\":{\"|uI(CE$\":9.4e-323,\"Lwh7~r>{x\":[null,-4.486360940478539e+150,\"?[\",18.855173835002837,null,[false,-529802863579090.2,\"\\\\vjyUg\",null,-1.9466048800367668e+176]],\"Sp\":{\"^k\":[true,false,null,-4.582829913994965e-193,true,\"+{*Q\",-3.6690567943185337e-237],\"=T9,S\":null}}}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[true,{}]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "false",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "true",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[9e-323,{\"oTNr'!Js\":true,\"U=PC\":{},\"6C,4y/.&\":\"[4!22!o6\",\"!fA\":null},-3.5e-323]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "-1.1449923959423027e-128",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "null",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[{\"=4O\":\"YhV\",\"'=s2&_r\":1.1491547396001098e-290,\"GgKTcJ%\":\",\",\"at*l\":\"H\",\"{otiej4(\":null,\"W3>,gV_\":false,\")`{~Y&\\\"\":null,\"^\":-9.416655027442024e-277}]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[true,{\"name\":{\"<oqp#Z\":-7.900533254147988e-159},\"Df$P/1\":{\"m@tV\":true,\"V;gOd3VZC\":1.8899974624134758e+199}}]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "-3.913118562796914e-123",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "true",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"\":\"\",\"Cu&Z}M[\":{\"7PN<\":null,\"tm\":-8.203967334142837e+301,\">2>\":1.48662369790403e+77,\"yV5h Sl\":null,\"M;&2,cp9ZJ\":null,\"f4%Xs[j\":[true,true,null],\".[7h|qu\":-6.167998070735864e-89,\"?\":null,\"r3_r8VR\":null},\",\":true,\"TmnKcwDEA\":5.371478475654046e+234}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "null",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[{\"G[j3O%\":true,\"{Y4 =Z-.\":2.939198443083346e+271,\"Y:\":1.5333735164488105e-204}]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "false",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[-2.3375957450777437e+165,\"1gxte/@hg\",false,false,null]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"j\":-1.2793157338955694e-152,\"1@PG\":[{\"m$\":-4.904527565332527e+301,\"ZL2tRg\":\".Ekid+hy\"},\"X*\",false,\"qm/j:zup8\",true,-7.582044089104663e-141,false,false]}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"cI=\":\"<u]/$--\",\"^MoJ\":\"5\",\"%'n\\\"R=z0\":false,\"M1\":null,\"7e:\":7.749049355088426e+180,\"/p;}&&c*F^\":false,\"M \":\"(3\"}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[\"BgH:t/f(\",-1.1486705173870159e-108,-7.993407352003509e-106,null]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "\"c,^OUc\"",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[[false],[9.951428097357568e-301,3.9940886976838696e-85,null,true,false,null,\"y/k*~\"]]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "null",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"ab?H}X#M-\":null,\"5O0f-:`1\\\"\":null,\"\":\"}U\\\"$|;\",\"%|$FN?\":true,\"vd(L\":null,\"&(<\":-1.3492401252447408e+237,\"}\":2.3085210509459044e-214,\"wBv4\":true,\"/X \\\"$\":null,\"P\\\"s5;\":{\"$x\":false,\")_w+*a\":\"$f|,\",\"IuS_\":null,\"\":null,\"P\\\\>us\":\"PZEPh^q!Q\",\"9)s[asl6w'\":\"3\"}}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[false,[],-2.464395153512501e-196,\"ja@f\",7.797223799411808e-138,6.178893413850243e-152]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"\":\"\",\"@\":null,\"nFb#b0TE\":true,\"q\":true,\"-Z@g\":[{\"vbSC#\":false,\"J_ _\":1.4730551782933082e+307,\"g:$H.ps\":null,\" 6.'Mi*qZl\":-1.4502308786417561e-36,\"RA(axxE%`\":-7.574643241285532e+214,\"afz)5NZn\":false,\"zdRAs=M[3e\":true,\"-}U(,PSQ%s\":null},\"LuB%Ide-\",null]}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"Wj;I:\":{},\"Efxw!t^Y0\":null}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"i=-'#\":null,\"{1y<%)\":null,\"ijH\\\"+\\\"r*Pl\":true,\"\\\"$\":-5e-324,\"/BfP9i\":\"+G\",\"$argument\":\"~\",\"k\":\"[`n!aq\",\"P\":1.7976931348623153e+308,\">~y{!$W\":-6.4e-323,\"i{ G;>1$%#\":\"X\"}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[-7.474222842332187e-61,\"l#&i\",[\"*+f5`HN\",null],false,\"'uD=m=N\",1.5675984772905447e-230,\"=MnFaK\",\"&Pb9\",null]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[true,null,9.421164216449206e-44,-1.2842146073530205e-248,{\"W>9f\":5.665108723755295e+100,\"Er~'\":5.867883402645405e+224,\"n&sC4ww9l\":\"`1DbVP+Eq\",\"\":true,\";,9Yy'N\":\"XH~#~sox\",\"mp'08&&QK\":\"0kTuB\"},3.7576856354557153e+161,false]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[true,{\",HUR{3o5\":1.6270507774718792e+137,\"k40~y\":null,\"@WB7BS4\":3.954110933000782e+234,\"[d0\":\":sS(\",\"q_G[7%;\":-1.7533645554565075e+222,\"2>,cgVj!\":null,\"t?p_pWCK\":null,\"o^/O>13A\":1.0420783818501155e+132,\"x}g[b\":-1.1507117153352538e-250,\"=1?h\":\"jQ\"},6e-323,false,2.5e-323,null,\"a\",null]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[\"BGwFRj~4fh\",2.5349691766929688e+215,-2.933681946878507e-209,\"j\",null,null,false,[\"_h+J~\",-2.087927545777081e+273,false]]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "null",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[false,\"T\",-3.686146998637285e-68,true,4.8647241432704105e-300]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\":$TXdImu\":\"zg&\",\"l\":{\"ncrh(R\":\">O(e\",\" \":false,\"\":[true,\"e(\",-1.047162886880056e+137,null,true],\"aV\":\"t1b\",\"q[,r)B:\":[null,null,-7.131119781550315e+157,null,null,null,false,-2.376065637935895e+281,\",ev5=ZQ\"]},\"LE\":{\"\":-1.9934235162295967e+245,\"_K7vY\":-4.669305064421188e+236,\"N\\\"d\":null,\"F<f \":[null,\"lE~@awn~()\",[\")$wspob_W`\",true,null,\"V[TBk=vO8\",null,false,7.265040752845678e+172]],\"#\":1.5453621724907934e-237,\"?;;T`+-(\":\"'}\"}}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "true",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[{\"8(!\":true,\"*JZpiZ\":-5.24286991325138e-27,\"[M>Z%E\":-3.066804397025729e+234,\"a\\\\EY7L\":-8.001444261193656e-289,\"!}\":{\"iEY K \":null,\"dChy$J&\":\"V$}\",\"_kV-=d\":-526.8612976805725}}]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "null",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "false",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[[\"GD\\\"TvM\\\\\"],[3.4976885338693194e+247,\"h< \",false,2.072247568639572e-200,\"mB-B\",null,false,true,\"5w8IJ\",\"}|mI4\"],\"B6@O\",null]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"h\":null,\"#w3\":[-1.2125601024319156e+233,130658678313679360000,\"3s;NN.B?\",4.7135288040882535e-12,-6.740734373645537e+43,5.111402730595295e-146,true,\">gz30`/}d/\"],\"jII\":{\"79\":[null,\"f\",null,false,-7.75094037113578e+172,5.850946006757353e-126,false,true,null],\"?vS\":null,\"aC:?<Z,<r\":3.4489974951283136e-288,\"?7b,=w\":null,\"K8y'{\\\\}\":\"Gs\",\"l;)\":null}}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[{\"U5!#A$1\":-58643958111123010,\"vj'pAXW/w\":null},[false,null,null,1.4362142615966748e-47,null,true,true,\"\"],null]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"57c>\":[false,{\"_?KOSk*1\":[\"U<t\",null,-4.611246657678263e-249,null,\"o_W65-V\"],\"9/\":null,\"M0a0d|Y*[\":true,\"m? q:OUta\":-5.571253264721938e-282}],\"_jRc\":false,\",lOnV4J\\\\U\":{\"II($_{|x\":\"4E4Q?,|1\\\"\",\"\":1.568352729478255e-273,\"c5'69GG;\":\"EFP{a5)Nm\"}}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "null",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "null",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"O&r<9>H\":null,\"mgJ<7R&\":-1.3891267371402163e-188,\"TV\":\"2=\",\"l7xhE\":false,\"W*KC\":2.999308894596158e+258,\"Yx?b^9b;\":\"\",\"Pvs<_]N\":\"o\\\\}\\\\8Gpl31\",\"S{^%JO-\":\"O\",\"x9aG33n-(\":-4.3785718114068166e+284}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[\"P\\\"CN{@z(V\",null,\"!d\",-1.7976931348623127e+308,\". Cg%,Zz&j\"]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "4.929001055726834e+252",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[{\"z}\":null,\"6`%Yo5\\\\\":false},\"~j_s<|U!@\"]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[false,\"\",null,null,null,{\"=]f\\\\R/`@s\":8.067021904962284e+249,\";i09\":\"%sEThz\",\"j\":\"vI!h'>H u\",\"7\\\">/{v3!\":\"j/^?\",\"c%QX\":null,\"\":true,\"]w2dBt^Fv7\":\"j\",\"cJw!\":false,\"/\":-3.430559498802001e-172,\"/282\":null},true,-2.6151961488772392e+100]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[[],-8.644708666331363e-229]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"&6&SH\":{\";0'ZL\":null,\"<'q*`\":true}}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "\"\"",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[-1.1615142734794186e+185,true,{\"\":\"9\"},\"W8+$>xXY\",null,3.20196601189138e-272,-1.7976931348623131e+308,\"BM\"]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"BIPp4\":false,\"5I`*l#_\":-1.7976931348623127e+308,\"/&\":{\"VdV4,d@m\":-1.448075625444812e-92,\"w\":null,\"\":\"1\",\"J|T\":null,\"z~\":\"dypWafaU\",\"]D'|r'|I\":\"sTiA~e/~\",\"'gXL\":1.2026415218794958e+225,\"Nqd\":true,\".jT?\":1.1006110332268258e+111},\"re\":null,\"vw\\\\6\":1.4726081358988667e+275,\"VIX(\":null}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[null,null,true,\".KN\",\"@t \\\"\",-2.863910154405583e-109,\"|\\\"=\",{\"V@c9qpzqP\":null,\"d;SM;{PFp\":null,\"{iJ\":2.7267758093346876e+104}]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[\"n%c`k>-=%\\\"\",false,false,false,[null],[null,-3.1853000626671007e+63],\"\"]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[[{\"ISGZ\":null,\"RkI,kDP=\":null,\"`0UvS(:+Nh\":\"JD5\",\"yUHJUv'\":true,\"&,QUyr\":false,\"YOzEQL\":\"{0E\",\"\":null},-2.13307854775076e-294,\"n\"],{\"lc~\":\"?I/aP\\\"\",\"wvmVtkF=\":-2.0874032953054845e-200,\"{f.)AIW('\":\"|6,K+DwM0\"}]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"M+yE\":-3.2318549315444566e+217,\"&z\":false,\"eo-8\":null,\"R\":true}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"}K9S?\":false,\"_@W<u\":\"NtX}\\\"ay\",\"*({iV*#&O\":null,\"=Ymi<><MH\":null,\" %__lookup\":false}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "true",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "-2.074385684137866e+99",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[null,{\"\":{\"OR\":\";hUHa\",\"3.V\":\"_#_(.KI\",\"V71Vl7m\":1.0072293072846558e+220,\"#v7m*CQWw\":null,\"rGL ,\":null,\"v\":\"-K>x3[2YmY\",\"pz$[It!Fu/\":\"c\",\"Yh\":false},\"{5Gfr&CJ;n\":{\"!\\\"=-=y\":-2.9581253164175405e+41,\"2H<q\":\"(oQv\",\"=\":null,\"$Cq?\":\"l714\",\"fMIN\":true,\"ovz\":null,\"HOmQ\":\"|a\",\"z`i\\\"aAT* i\":false,\"OoD7C us\":true},\"v<Vli?\":null}]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "true",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[{\"<z\\\\85n\":null,\"w{%p=$\":false,\"&wUi\\\"at;{\":false,\"|wkIpCn\":null,\"H\":\"j)\",\"f=4H}\":1.0745573661294952e+235},[4.4e-323,\"8\",{\"}\":null,\"7eXtoSt\":\"G\",\"GP}VfhXn]\":null,\";r+_\\\"\":false,\"0M~H2=yiO\":true,\"%i@\":\"arg\"}],{\"\":\"nORRRiS\",\"MH&n0\":null,\"L@MI)BVW\":null,\"i9JN||\":-7.327809304468847e-152,\"B4J<.Gmgp\":null,\"K3-VZ\":null,\"N\\\"\\\"\":false}]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"*dvvA\":\"IWs#,eG:h,\",\"3]\":\"\",\" T@5_I\":\" 9{)(YSo\",\"}\\\"&E`K;yBc\":null,\"f>\":false,\"MTh_K\":-5.440394300706054e-40,\"A?^m'\":null,\"Ol\":false,\"nwSS'\":null}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[\"z\",-7.79911075507352e-296,{\"rf\":-1.5430398445573704e+117,\"B:`a-(^FU#\":[true,null],\"x6T\":null},true,null]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"3j7.4`!zj\":null,\"yGGx%T%!3I\":\"3Up\",\"3@rz(W`i\":\"x\",\"%Gk\":[],\"1l*cfUZ]?\":false}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[[false,\"2Pf\",true,{\" KP,,E`c\":\"w=};e\",\"L`xUqD|7[+\":null,\"Sue!=\":1.7780573177223853e-13,\";vAB{N\":1.5326465379599468e-288,\"}}#e$t>\":null,\"\":-1.1619030428782483e+205,\"G_\":null,\"oUD4^klw[j\":null,\"eAo&5\":1.293680476804545e+279},\"8IWZ@\"],\"S7V{_U'$X3\",null,null]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[null,-2.9149390772543534e-176,\"`\",null,null,\"\\\"Vr\",false]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "true",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[false,false,{\"KEK,\":false,\"DFppfj0RP\":true,\"m^::\":\"1:#\",\"{m>qu~\":[null],\"UEN4s;Ofpm\":false},true,false]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\"-lq&Dg\":true,\",<@\":true}",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "null",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "null",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "[[null,false,false,\"8p\",-100687692294.08044,-3.7336520036962462e+124,true,\"d\"],null,[true,{\"G[I\":\"gxa\",\"Z'z]]E7'?\":2.8537784201634365e+55,\"w>>N\":\"R/w/@>0$\",\"No:\":true,\"(KLq\":5.101725715273951e-222,\"\":\"B\\\"{\"},true,-1.7124031116424497e-75],\"N/f.Ep\",null]",
+      "challenge": null
+    },
+    {
+      "family": "json",
+      "text": "{\":::oD<~y6\":[[-3.5472999277957874e+155,null,\"p[\"],-8.024201725259508e-176,true,{\"A\":\"\",\"\":\"\"},false,null,\"\",false],\"\":true,\"~Eyg;4k:\":false,\"h 8+=-p\":5.19205601212215e+164,\"Gw[v\":null,\"{7G8t[*\":false,\"l\":null,\"]&mSUZzPt\":-8.36053095672568e+49}",
+      "challenge": null
+    }
+  ]
+}

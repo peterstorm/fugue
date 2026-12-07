@@ -24,6 +24,8 @@
  *     the refusal projection, answered by runAuthorityRefusedResponse.
  *   - Parity: the open block names exactly the tenant, audience and scope the
  *     manifest's required header names for the same agent.
+ *   - A gap names no tenant, scope or claims: a refusal's challenge rides only
+ *     beside a named audience.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -128,9 +130,6 @@ const delegatedAuthorityOf = (agent: string): RunAuthority => ({
   delegation: openDelegationWindow(epochMsOf(T), durationOfSeconds(WINDOW_SEC), required(parseCustodySeconds(WINDOW_SEC, 3600), "custody max")),
 });
 
-/** The claims challenge Entra's step-up answers name, as the framework parses it. */
-const CHALLENGE = CA_CLAIMS;
-
 /** GET /runs/:runId of a run of `agent` parked awaiting re-authorization, polled at `at`, its audience from `wiring`. */
 const parkedRunBody = async (agent: string, wiring: RunAuthorityWiring, at: number, parked: AwaitingReauthorization = PARKED): Promise<unknown> => {
   const leases = createInMemoryRunLeaseAuthority();
@@ -155,7 +154,7 @@ const stepUpRefusalBody = async (): Promise<unknown> => {
   const fault = classifyTokenEndpointError({
     hop: "entra",
     grant: "on-behalf-of",
-    failure: { kind: "status", status: 400, error: "interaction_required", errorCodes: [50076], claims: CHALLENGE },
+    failure: { kind: "status", status: 400, error: "interaction_required", errorCodes: [50076], claims: CA_CLAIMS },
   });
   if (fault.kind !== "reauthorization-required") throw new Error(`the step-up classified as ${fault.kind}`);
   const app = new Hono();
@@ -179,11 +178,11 @@ const servedWire = async () => {
     },
     runStatus: {
       open: await parkedRunBody(FILES_AGENT, wiring, T),
-      openSteppedUp: await parkedRunBody(FILES_AGENT, wiring, T, { ...PARKED, claims: CHALLENGE }),
+      openSteppedUp: await parkedRunBody(FILES_AGENT, wiring, T, { ...PARKED, claims: CA_CLAIMS }),
       openAgentUnmapped: await parkedRunBody(REMOVED_AGENT, wiring, T),
       openDelegationUnconfigured: await parkedRunBody(FILES_AGENT, wiringOf(DARK_ENV), T),
       closed: await parkedRunBody(FILES_AGENT, wiring, DEADLINE),
-      closedSteppedUp: await parkedRunBody(FILES_AGENT, wiring, DEADLINE, { ...PARKED, claims: CHALLENGE }),
+      closedSteppedUp: await parkedRunBody(FILES_AGENT, wiring, DEADLINE, { ...PARKED, claims: CA_CLAIMS }),
     },
     refusal: {
       stepUp: await stepUpRefusalBody(),
@@ -214,6 +213,22 @@ describe("the wire @fuguejs/delegation-client reads is the wire the host serves"
       expect(gap).toMatchObject({ data: { reauthorization: { window: "open", audience: { kind: expect.any(String) } } } });
       expect(gap).not.toMatchObject({ data: { reauthorization: { tenant: expect.anything() } } });
       expect(gap).not.toMatchObject({ data: { reauthorization: { scope: expect.anything() } } });
+    }
+  });
+
+  test("a gap names no claims either: a run parked on a refusal that named a challenge presents it only beside a named audience", async () => {
+    const wiring = wiringOf(DELEGATING_ENV);
+    const steppedUp = { ...PARKED, claims: CA_CLAIMS };
+    const named = await parkedRunBody(FILES_AGENT, wiring, T, steppedUp);
+    expect(named).toMatchObject({ data: { reauthorization: { window: "open", audience: expect.any(String), claims: CA_CLAIMS } } });
+    for (const gap of [
+      await parkedRunBody(REMOVED_AGENT, wiring, T, steppedUp),
+      await parkedRunBody(FILES_AGENT, wiringOf(DARK_ENV), T, steppedUp),
+    ]) {
+      expect(gap).toMatchObject({ data: { reauthorization: { window: "open", audience: { kind: expect.any(String) } } } });
+      const block = (gap as { data: { reauthorization: Record<string, unknown> } }).data.reauthorization;
+      expect(Object.hasOwn(block, "claims")).toBe(false);
+      expect(JSON.stringify(gap)).not.toContain("capolids");
     }
   });
 });

@@ -65,7 +65,7 @@ import type { MicroUsd } from "./spend.js";
 import { microUsd, unpricedModels } from "./spend.js";
 import type { TokenUsage } from "./token-usage.js";
 import { safeDiagnosticRender, safeErrorMessage } from "./safe-error.js";
-import { parseClaimsChallenge } from "./claims-challenge.js";
+import { claimsChallengeSchema } from "./claims-challenge.js";
 import type { ClaimsChallenge } from "./claims-challenge.js";
 
 /** A single unsatisfied capability declaration: which node required which capability. */
@@ -716,16 +716,10 @@ const persistedAuthorityChangeSchema = z.object({
   change: z.enum(AUTHORITY_CHANGE_KINDS),
 });
 const persistedNamesSchema = z.tuple([z.string()], z.string());
-// A claims challenge on the wire is parsed again, so only the bounded shape
-// `parseClaimsChallenge` writes survives recovery.
-const persistedClaimsChallengeSchema: z.ZodType<ClaimsChallenge> = z.string().transform((text, context) => {
-  const challenge = parseClaimsChallenge(text);
-  if (challenge !== undefined) return challenge;
-  context.addIssue({ code: "custom", message: "value is not a claims challenge" });
-  return z.NEVER;
-});
+// A claims challenge on the wire is parsed again (`claimsChallengeSchema`), so
+// only the bounded shape `parseClaimsChallenge` writes survives recovery.
 const persistedReauthorizationRequiredSchema = z.discriminatedUnion("reason", [
-  z.object({ kind: z.literal("reauthorization-required"), reason: z.literal("refused"), claims: persistedClaimsChallengeSchema.optional() }),
+  z.object({ kind: z.literal("reauthorization-required"), reason: z.literal("refused"), claims: claimsChallengeSchema.optional() }),
   z.object({ kind: z.literal("reauthorization-required"), reason: z.enum(CUSTODY_REAUTHORIZATION_REASONS) }),
 ]);
 const persistedAuthorityUnavailableCauseSchema = z.discriminatedUnion("kind", [

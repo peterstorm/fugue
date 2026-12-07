@@ -27,9 +27,9 @@ import * as fc from "fast-check";
 import { BrowserAuthError, InteractionRequiredAuthError, type AccountInfo, type AuthenticationResult } from "@azure/msal-browser";
 import { attemptFault, msalUserTokens, type InteractiveFallback, type MsalClient } from "../msal.js";
 import { entraScopeOf, type DelegatedScopeName, type EntraClientId, type EntraTenantId } from "../entra.js";
-import { claimsChallengeOf, type ClaimsChallenge } from "../claims-challenge.js";
 import { realmIdentityOf } from "../realm-identity.js";
 import type { UserTokenRequest } from "../user-tokens.js";
+import { CONTEXT_CLAIMS } from "./fixtures/claims-challenge.js";
 import { jwtOf } from "./wire.js";
 
 const TENANT = "3e98947b-7c20-4447-a594-3078a0b728c1";
@@ -82,14 +82,13 @@ const fakeMsal = (accounts: readonly AccountInfo[], outcomes: Partial<Record<Ste
 
 describe("msalUserTokens", () => {
   test("a presentation's claims challenge rides every step it takes, and none rides without one", async () => {
-    const claims = claimsChallengeOf('{"access_token":{"acrs":{"essential":true,"value":"c1"}}}') as ClaimsChallenge;
     for (const fallback of ["popup", "redirect"] as const) {
       const { msal, calls } = fakeMsal([MINE], {});
-      await msalUserTokens(msal, { fallback })({ ...REQUEST, presentation: { ...REQUEST.presentation, claims }, freshness: "fresh" });
+      await msalUserTokens(msal, { fallback })({ ...REQUEST, presentation: { ...REQUEST.presentation, claims: CONTEXT_CLAIMS }, freshness: "fresh" });
       expect(calls.map((c) => [c.step, c.request["claims"]])).toEqual([
-        ["silent", claims],
-        ["sso", claims],
-        [fallback, claims],
+        ["silent", CONTEXT_CLAIMS],
+        ["sso", CONTEXT_CLAIMS],
+        [fallback, CONTEXT_CLAIMS],
       ]);
     }
     const plain = fakeMsal([MINE], {});

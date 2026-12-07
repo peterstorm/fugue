@@ -132,7 +132,7 @@ export { runtimeNodeInventory } from "./shared/runtime-node-inventory.js";
 export { authorityChangedError } from "./types/errors.js";
 export type { AuthorityChangedCapability, AuthorityUnavailableCause, AuthorityUnavailableError } from "./types/errors.js";
 // The claims challenge a refused delegated grant may carry (ADR-0111).
-export { CLAIMS_CHALLENGE_MAX_LENGTH, parseClaimsChallenge } from "./types/claims-challenge.js";
+export { CLAIMS_CHALLENGE_MAX_LENGTH, claimsChallengeSchema, claimsField, parseClaimsChallenge } from "./types/claims-challenge.js";
 export type { ClaimsChallenge } from "./types/claims-challenge.js";
 // Built-in capability catalogue — runtime values consumed by `fugue capabilities`
 // and any tooling that needs the authoritative built-in set + its metadata.

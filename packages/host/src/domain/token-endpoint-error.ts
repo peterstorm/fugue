@@ -38,6 +38,7 @@
  * every client_credentials row drop it.
  */
 
+import { claimsField } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import type {
   AadstsCode,
@@ -145,8 +146,7 @@ const classifyDelegated = (response: DelegatedResponse): DelegatedGrantFault => 
   // The error-string rows (invalid_grant, interaction_required, consent_required) and IN-2's default
   // answer alike: every other settled answer is Entra refusing the delegated grant, with the claims
   // challenge Entra named, if any (ADR-0111): the only row a challenge rides on.
-  const { claims } = settled;
-  return { kind: "reauthorization-required", reason: "refused", ...(claims === undefined ? {} : { claims }) };
+  return { kind: "reauthorization-required", reason: "refused", ...claimsField(settled.claims) };
 };
 
 function classify(response: AppResponse): AppAcquisitionFault;

@@ -7,7 +7,9 @@
  *
  * Read with the host's own bounds (`parseClaimsChallenge` in the framework),
  * so this browser package needs no framework runtime; the golden wire test
- * keeps the two readings together. Pure; never throws.
+ * and the shared agreement corpus (`__tests__/fixtures/claims-agreement.json`,
+ * every bound's edge included) keep the two readings together. Pure; never
+ * throws.
  */
 
 import { z } from "zod";

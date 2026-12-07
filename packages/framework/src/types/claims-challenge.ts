@@ -67,3 +67,25 @@ export const parseClaimsChallenge = (text: string): ClaimsChallenge | undefined 
   const parsed = ClaimsRequest.safeParse(json);
   return parsed.success ? (JSON.stringify(parsed.data) as ClaimsChallenge) : undefined;
 };
+
+/**
+ * A claims challenge on the wire (a persisted cause, a stored run status, a
+ * refusal snapshot): a string `parseClaimsChallenge` accepts, read as the
+ * challenge it writes out again. Anything else fails the parse, so only the
+ * bounded shape survives recovery.
+ */
+export const claimsChallengeSchema: z.ZodType<ClaimsChallenge, string> = z.string().transform((text, context) => {
+  const challenge = parseClaimsChallenge(text);
+  if (challenge !== undefined) return challenge;
+  context.addIssue({ code: "custom", message: "not a claims challenge" });
+  return z.NEVER;
+});
+
+/**
+ * A refusal's claims challenge as an own `claims` key, or no key at all.
+ * `isFrameworkError` compares an error's own data exactly, so a value that
+ * carries no challenge must never hold an own `claims: undefined`: spread this
+ * in instead of writing the key.
+ */
+export const claimsField = (claims: ClaimsChallenge | undefined): { readonly claims?: ClaimsChallenge } =>
+  claims === undefined ? {} : { claims };

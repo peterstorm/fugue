@@ -20,7 +20,9 @@
  * - no credential material in a credential's renderings or in any fault (FR-022)
  * - an error body's `claims` reaches the classifier only as a parsed claims
  *   challenge (ADR-0111): text the parser refuses, a non-string, or an
- *   oversized value is dropped, and no other body text rides along
+ *   oversized value is dropped, and no other body text rides along; a value
+ *   present but refused is warned once naming the grant, the status and its
+ *   length, never its text (INV-3), and a valid or absent one logs nothing
  */
 
 import { describe, expect, test } from "bun:test";
@@ -593,6 +595,34 @@ describe("an error body's claims challenge", () => {
       }),
       { numRuns: 200 },
     );
+  });
+
+  test("a claims value present but refused is dropped and warned once, naming the grant, the status and its length, never its text", async () => {
+    const OVERSIZED = JSON.stringify({ access_token: { capolids: { essential: true, values: [`${DESCRIPTION_SENTINEL}-${"x".repeat(2048)}`] } } });
+    const NOT_JSON = `not json ${DESCRIPTION_SENTINEL}`;
+    for (const grant of GRANT_NAMES) {
+      for (const claims of [OVERSIZED, NOT_JSON, { text: DESCRIPTION_SENTINEL }]) {
+        const { logger, logs } = collectLogs();
+        const { http } = scriptedTransport({ status: 400, json: { error: "interaction_required", error_codes: [50076], claims } });
+        const result = await GRANTS[grant]({ http, logger }, liveSignal());
+        expect(result).toEqual({ ok: false, error: classified(grant, expectedFailure(400, "interaction_required", [50076])) });
+        expect(logs).toEqual([
+          { level: "warn", msg: "entra-token-claims-refused", data: typeof claims === "string" ? { grant, status: 400, length: claims.length } : { grant, status: 400 } },
+        ]);
+        expect(JSON.stringify(logs)).not.toContain(DESCRIPTION_SENTINEL);
+      }
+    }
+  });
+
+  test("a valid challenge, or no claims at all, logs nothing", async () => {
+    for (const grant of GRANT_NAMES) {
+      for (const json of [STEP_UP_BODY, { error: "interaction_required", error_codes: [50076] }]) {
+        const { logger, logs } = collectLogs();
+        const { http } = scriptedTransport({ status: 400, json });
+        await GRANTS[grant]({ http, logger }, liveSignal());
+        expect(logs).toEqual([]);
+      }
+    }
   });
 
   test("no other body text rides with the challenge: description, tokens and unknown fields never reach the fault", async () => {

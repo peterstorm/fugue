@@ -5,7 +5,7 @@
  *
  *   - parse: the snapshot parser the HostError seam rebuilds it with, exact
  *     keys per kind, every branded id through its own parser and a refused
- *     delegation's claims challenge through `parseClaimsChallenge`, frozen;
+ *     delegation's claims challenge through `claimsChallengeSchema`, frozen;
  *   - status: a refusal's HTTP status, typed by the contract's
  *     RunAuthorityRefusalHttpStatus (an identity fault is always a 500 host
  *     configuration fault, which host-error.ts decides with its kind);
@@ -19,7 +19,7 @@
  * module only. Every table here is total over its union at compile time.
  */
 
-import { parseClaimsChallenge, tryDagId, tryNodeId } from "@fuguejs/framework";
+import { claimsChallengeSchema, tryDagId, tryNodeId } from "@fuguejs/framework";
 import { match, P } from "ts-pattern";
 import { parseAgentClientId, type AgentClientId } from "./auth.js";
 import { parseEntraClientId } from "./entra-guid.js";
@@ -175,7 +175,7 @@ const parseDelegatedCapabilityRequiresUser: RefusalParser<"delegated-capability-
 
 /**
  * A not-established refusal: its reason, and for `refused` an optional claims
- * challenge re-parsed by `parseClaimsChallenge` (ADR-0111). A challenge that
+ * challenge re-parsed by `claimsChallengeSchema` (ADR-0111). A challenge that
  * no longer parses, or one on any other reason, makes the snapshot unreadable,
  * as the framework's persisted cause refuses it.
  */
@@ -185,11 +185,9 @@ const parseDelegationNotEstablished: RefusalParser<"delegation-not-established">
   if (hasExactOwnStringKeys(snapshot, ["kind", "reason"])) {
     return frozenRefusal({ kind: "delegation-not-established", reason });
   }
-  if (reason !== "refused" || !hasExactOwnStringKeys(snapshot, ["kind", "reason", "claims"]) || !isString(snapshot.claims)) {
-    return undefined;
-  }
-  const claims = parseClaimsChallenge(snapshot.claims);
-  return claims === undefined ? undefined : frozenRefusal({ kind: "delegation-not-established", reason, claims });
+  if (reason !== "refused" || !hasExactOwnStringKeys(snapshot, ["kind", "reason", "claims"])) return undefined;
+  const claims = claimsChallengeSchema.safeParse(snapshot.claims);
+  return claims.success ? frozenRefusal({ kind: "delegation-not-established", reason, claims: claims.data }) : undefined;
 };
 
 const parseDelegatedTokenRequired: RefusalParser<"delegated-token-required"> = (snapshot) => {

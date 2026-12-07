@@ -31,16 +31,16 @@ import { DecidedAtMsSchema, NodeIdSchema, approvalChannelShapes, brandedId } fro
 import { z } from "zod";
 import {
   asNonEmptyString,
+  claimsChallengeSchema,
   ok,
   err,
-  parseClaimsChallenge,
   PersistedFrameworkErrorSchema,
   safeErrorMessage,
   tryRunId,
   tryDagId,
   fromJson,
 } from "@fuguejs/framework";
-import type { ClaimsChallenge, HumanAction, NonEmptyString, Result, RunId } from "@fuguejs/framework";
+import type { HumanAction, NonEmptyString, Result, RunId } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
 import { internalInvariantViolated } from "../../domain/host-error.js";
 import { markTeam } from "../../domain/auth.js";
@@ -145,26 +145,17 @@ const CUSTODY_REAUTHORIZATION_REASONS: { readonly [R in Exclude<ReauthorizationR
   "custody-absent": "custody-absent",
 };
 
-/**
- * A stored claims challenge, parsed again on every read (ADR-0111): only the
- * bounded shape `parseClaimsChallenge` writes survives, and a stored value it
- * refuses makes the record corrupt, never a challenge presented.
- */
-const StoredClaimsChallengeSchema: z.ZodType<ClaimsChallenge> = z.string().transform((text, context) => {
-  const challenge = parseClaimsChallenge(text);
-  if (challenge !== undefined) return challenge;
-  context.addIssue({ code: "custom", message: "claims is not a claims challenge" });
-  return z.NEVER;
-});
-
 const parkedAt = { kind: z.literal("awaiting-reauthorization"), nodeId: NodeIdSchema, capability: z.string() } as const;
 
 /**
- * A parked status, by reason: a refusal may carry its claims challenge; a
- * custody reason never does, so one stored with a `claims` key is corrupt.
+ * A parked status, by reason: a refusal may carry its claims challenge, parsed
+ * again on every read (`claimsChallengeSchema`, ADR-0111), so a stored value
+ * the parser refuses makes the record corrupt, never a challenge presented; a
+ * custody reason never carries one, so one stored with a `claims` key is
+ * corrupt.
  */
 const AwaitingReauthorizationSchema = z.discriminatedUnion("reason", [
-  z.object({ ...parkedAt, reason: z.literal("refused"), claims: StoredClaimsChallengeSchema.optional() }),
+  z.object({ ...parkedAt, reason: z.literal("refused"), claims: claimsChallengeSchema.optional() }),
   z.object({ ...parkedAt, reason: z.enum(CUSTODY_REAUTHORIZATION_REASONS), claims: z.never().optional() }),
 ]);
 
