@@ -67,8 +67,8 @@ import type { MicroUsd } from "./spend.js";
 import { microUsd, unpricedModels } from "./spend.js";
 import type { TokenUsage } from "./token-usage.js";
 import { safeDiagnosticRender, safeErrorMessage } from "./safe-error.js";
-import { aadstsCodeSchema } from "./aadsts-code.js";
-import type { AadstsCode } from "./aadsts-code.js";
+import { aadstsCodeSchema, omitAadsts } from "./aadsts-code.js";
+import type { AadstsCode, WithoutAadsts } from "./aadsts-code.js";
 import { claimsChallengeSchema } from "./claims-challenge.js";
 import type { ClaimsChallenge } from "./claims-challenge.js";
 
@@ -160,6 +160,28 @@ export type AuthorityUnavailableError =
       readonly scope: AuthorityChangedScope;
       readonly cause: AuthorityChangedCause;
     });
+
+/**
+ * A cause as a caller may read it: a federation rejection without its AADSTS
+ * code (the operator's, #73), every other cause as it is. Derived by omission,
+ * so a field added to a cause reaches the caller unless it is omitted here.
+ */
+export type CallerSafeAuthorityUnavailableCause = WithoutAadsts<AuthorityUnavailableCause>;
+
+/** Each AuthorityUnavailableError variant with its cause caller-safe. */
+type CallerSafeOf<E> = E extends { readonly cause: infer C } ? Omit<E, "cause"> & { readonly cause: WithoutAadsts<C> } : never;
+
+/** An `authority-unavailable` failure as a caller may read it: its cause caller-safe, every other field as it is. */
+export type CallerSafeAuthorityUnavailable = CallerSafeOf<AuthorityUnavailableError>;
+
+/**
+ * The one builder of CallerSafeAuthorityUnavailable: a federation rejection's
+ * cause through omitAadsts, every other failure unchanged. Idempotent. A host
+ * answering a caller reads this; the operator surfaces (the persisted failure,
+ * a log line, an audit record) keep the code.
+ */
+export const callerSafeAuthorityUnavailable = (e: AuthorityUnavailableError): CallerSafeAuthorityUnavailable =>
+  e.cause.kind === "federation-rejected" ? { ...e, cause: omitAadsts(e.cause) } : e;
 
 /**
  * The one construction of an `authority-changed` failure: `scope` is derived

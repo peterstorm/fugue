@@ -41,7 +41,7 @@ import { durationOfSeconds, epochMsOf } from "../duration.js";
 import { parseEntraClientId, parseEntraObjectId, parseEntraTenantId } from "../entra-guid.js";
 import { parseDelegatedScope } from "../delegated-scope.js";
 import { issuerFor, validateEntraUserTokenClaims } from "../entra-user-token.js";
-import { boundFromRecord } from "../bound-authority.js";
+import { boundFromEstablishment, boundFromRecord, boundFromRenewal } from "../bound-authority.js";
 import { redactSecret } from "../redacted-secret.js";
 import {
   accessOf,
@@ -97,7 +97,7 @@ import type {
   VerifyDelegatedStep,
 } from "../run-authority-contract.js";
 import { agentClientIdOf, delegatedTokenExpectation, hostConfigOf, realmSubjectOf, unwrap } from "./fixtures.js";
-import { admittedOf, admittedWith, boundAs } from "./fixtures/admitted-run.js";
+import { admittedOf, admittedWith, boundAs, recordedAs } from "./fixtures/admitted-run.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -429,10 +429,10 @@ const delegatedAuthorityOf = (pending: PendingPlan, runSec = RUN_WINDOW_SEC): Us
   delegation: windowOf(runSec),
 });
 
-/** The authority a run admitted with `requirements` (every name admissible under `raw`) ends up holding. */
-const admitUnder = (raw: RawCatalog, brokered: boolean, model: Model, requirements: readonly RawCapabilityRequirement[], who: "agent" | "user"): RunAuthority => {
+/** Pass 1's step for a run with `requirements` (every name admissible under `raw`). */
+const stepUnder = (raw: RawCatalog, brokered: boolean, model: Model, requirements: readonly RawCapabilityRequirement[], who: "agent" | "user"): AdmissionStep => {
   const delegating = brokered && requirements.some(({ capability }) => raw[capability]?.authority === "delegated");
-  const step = unwrap(
+  return unwrap(
     planRunAuthority({
       dagId: DAG,
       identity: delegating || who === "user" ? USER : { kind: "admin" },
@@ -442,6 +442,11 @@ const admitUnder = (raw: RawCatalog, brokered: boolean, model: Model, requiremen
       header: delegating ? { kind: "present", token: redactSecret("t") } : { kind: "absent" },
     }),
   );
+};
+
+/** The authority a run admitted with `requirements` (every name admissible under `raw`) ends up holding. */
+const admitUnder = (raw: RawCatalog, brokered: boolean, model: Model, requirements: readonly RawCapabilityRequirement[], who: "agent" | "user"): RunAuthority => {
+  const step = stepUnder(raw, brokered, model, requirements, who);
   return step.kind === "decided" ? step.plan : delegatedAuthorityOf(verified(step));
 };
 
@@ -450,6 +455,7 @@ type Admitted = {
   readonly requirements: readonly RawCapabilityRequirement[];
   readonly brokered: boolean;
   readonly model: Model;
+  readonly step: AdmissionStep;
   readonly authority: RunAuthority;
 };
 
@@ -464,8 +470,16 @@ const admittedArb: fc.Arbitrary<Admitted> = fc
   .map(({ raw, picks, brokered, model, who }) => {
     const pool = [...Object.keys(raw), ...PASS_POOL];
     const requirements = requirementsFrom(picks.map((p) => pool[p % pool.length]!));
-    return { raw, requirements, brokered, model, authority: admitUnder(raw, brokered, model, requirements, who) };
+    const step = stepUnder(raw, brokered, model, requirements, who);
+    const authority = step.kind === "decided" ? step.plan : delegatedAuthorityOf(verified(step));
+    return { raw, requirements, brokered, model, step, authority };
   });
+
+/** A pending plan as pass 2 admits one: through the real planner and a verified presentation, grant and all. */
+const pendingArb: fc.Arbitrary<PendingPlan> = admittedArb
+  .map(({ step }) => step)
+  .filter((step): step is VerifyDelegatedStep => step.kind === "verify-delegated")
+  .map(verified);
 
 const roundTrip = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
 
@@ -1151,7 +1165,7 @@ describe("parseRunAuthority", () => {
 
 // ── Binding a run id ─────────────────────────────────────────────────────────
 
-describe("bindAdmission, boundFromRecord and delegatedBoundOf", () => {
+describe("bindAdmission, the binders and delegatedBoundOf", () => {
   const REGISTERED = { id: DAG, team: TEAM };
 
   test("bindAdmission binds a decided plan to the admitted run id and hands a pending plan on whole", () => {
@@ -1178,10 +1192,35 @@ describe("bindAdmission, boundFromRecord and delegatedBoundOf", () => {
     );
   });
 
+  test("boundFromEstablishment binds the pending plan's agent, initiator and access under the opened window, and leaves the grant behind", () => {
+    fc.assert(
+      fc.property(pendingArb, fc.integer({ min: 1, max: 86_400 }), (pending, runSec) => {
+        const bound = boundFromEstablishment(admittedWith(REGISTERED, RUN, pending), windowOf(runSec));
+        expect<object>(bound).toEqual({ runId: RUN, authority: delegatedAuthorityOf(pending, runSec) });
+        expect(Object.keys(bound).sort()).toEqual(["authority", "runId"]);
+        expect(Object.keys(bound.authority).sort()).toEqual(["access", "agentClientId", "delegation", "initiator", "kind"]);
+      }),
+    );
+  });
+
+  test("boundFromRenewal keeps the run id and every authority field, replacing only the window", () => {
+    fc.assert(
+      fc.property(pendingArb, fc.integer({ min: 1, max: 86_400 }), fc.integer({ min: 1, max: 86_400 }), (pending, runSec, renewedSec) => {
+        const bound = boundFromEstablishment(admittedWith(REGISTERED, RUN, pending), windowOf(runSec));
+        const renewed = boundFromRenewal(bound, windowOf(renewedSec));
+        expect<object>(renewed).toEqual({ runId: bound.runId, authority: { ...bound.authority, delegation: windowOf(renewedSec) } });
+        const { delegation: _was, ...kept } = bound.authority;
+        const { delegation: _now, ...still } = renewed.authority;
+        expect(still).toEqual(kept);
+        expect(renewed.authority.access).toBe(bound.authority.access);
+      }),
+    );
+  });
+
   test("IN-6: boundFromRecord(record).runId is the record's own run id; delegatedBoundOf is Ok iff the authority is user-delegated", () => {
     fc.assert(
       fc.property(admittedArb, fc.stringMatching(/^[a-z0-9-]{1,12}$/), ({ authority }, id) => {
-        const record = { runId: runId(`r-${id}`), dagId: DAG, ownerTeam: TEAM, authority };
+        const record = recordedAs({ runId: runId(`r-${id}`), dagId: DAG, ownerTeam: TEAM, authority });
         const bound = boundFromRecord(record);
         expect(bound.runId).toBe(record.runId);
         expect(bound.authority).toBe(authority);

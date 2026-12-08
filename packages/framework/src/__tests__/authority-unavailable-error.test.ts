@@ -22,6 +22,8 @@ import {
   aadstsField,
   asFrameworkError,
   authorityChangedError,
+  callerSafeAuthorityUnavailable,
+  omitAadsts,
   formatFrameworkError,
   isFrameworkError,
   isFrameworkErrorKind,
@@ -33,6 +35,8 @@ import {
   type AuthorityChangedCapability,
   type AuthorityUnavailableCause,
   type AuthorityUnavailableError,
+  type CallerSafeAuthorityUnavailable,
+  type CallerSafeAuthorityUnavailableCause,
   type FrameworkError,
 } from "../index.js";
 import { FRAMEWORK_ERROR_KINDS, messageOf, retriabilityOf } from "../types/errors.js";
@@ -382,3 +386,40 @@ describe("parseAadstsCode — the one AadstsCode builder (#73)", () => {
     expect<unknown>(aadstsField(parseAadstsCode(70021))).toEqual({ aadsts: 70021 });
   });
 });
+
+describe("callerSafeAuthorityUnavailable — the caller-safe view, by omission (#73)", () => {
+  it("drops exactly a federation rejection's aadsts and keeps every other field of every cause as it is", () => {
+    fc.assert(
+      fc.property(errorArb, (e) => {
+        const safe = callerSafeAuthorityUnavailable(e);
+        const expected = e.cause.kind === "federation-rejected" ? { ...e, cause: { kind: e.cause.kind, reason: e.cause.reason } } : e;
+        expect<unknown>(safe).toEqual(expected);
+        expect(Object.hasOwn(safe.cause, "aadsts")).toBe(false);
+        // Idempotent: the view of a view is itself.
+        expect<unknown>(callerSafeAuthorityUnavailable(safe)).toEqual(safe);
+      }),
+    );
+  });
+
+  it("omits by key, never by rebuild: a field it does not name rides along", () => {
+    const withExtra = { kind: "federation-rejected" as const, reason: "issuer" as const, ...aadstsField(parseAadstsCode(700211)), note: "kept" };
+    expect<unknown>(omitAadsts(withExtra)).toEqual({ kind: "federation-rejected", reason: "issuer", note: "kept" });
+  });
+});
+
+/**
+ * Compile-time pins, never called: the caller-safe federation cause has no
+ * aadsts key, and every other cause is the cause itself (`void` keeps them
+ * used, as capability-gate.test.ts's gateBrandPins does).
+ */
+const callerSafePins = (): void => {
+  type SafeFederation = Extract<CallerSafeAuthorityUnavailableCause, { readonly kind: "federation-rejected" }>;
+  const noCode: "aadsts" extends keyof SafeFederation ? false : true = true;
+  const reauthorizationKept: Extract<CallerSafeAuthorityUnavailableCause, { readonly kind: "reauthorization-required" }> = {
+    kind: "reauthorization-required",
+    reason: "refused",
+  };
+  const safeIsAnError: AuthorityUnavailableError = {} as CallerSafeAuthorityUnavailable;
+  void [noCode, reauthorizationKept, safeIsAnError];
+};
+void callerSafePins;

@@ -85,8 +85,8 @@
 
 import { match, P } from "ts-pattern";
 import { z } from "zod";
-import { formatFrameworkError } from "@fuguejs/framework";
-import type { AuthorityUnavailableCause, AuthorityUnavailableError, FrameworkError, NonEmptyString } from "@fuguejs/framework";
+import { callerSafeAuthorityUnavailable, formatFrameworkError } from "@fuguejs/framework";
+import type { AuthorityUnavailableCause, CallerSafeAuthorityUnavailable, FrameworkError, NonEmptyString } from "@fuguejs/framework";
 import type { HostError } from "./host-error.js";
 import { GENERIC_SERVER_FAULT_MESSAGE, httpStatusFor, retryAfterSecondsFor } from "./host-error.js";
 
@@ -375,7 +375,7 @@ export const classifyFrameworkError = (error: FrameworkError): FrameworkErrorCla
  * reasons (INV-3), so no credential material rides along.
  */
 export type FrameworkErrorDetails =
-  | Pick<AuthorityUnavailableError, "scope" | "agentClientId" | "cause">
+  | Pick<CallerSafeAuthorityUnavailable, "scope" | "agentClientId" | "cause">
   | { readonly field: NonEmptyString };
 
 /**
@@ -406,18 +406,6 @@ export type FrameworkErrorDisclosure =
 type CuratedAnswer = Pick<Extract<FrameworkErrorDisclosure, { readonly kind: "client-safe" }>, "message" | "details">;
 
 /**
- * An identity failure as its caller reads it: a federation rejection's AADSTS
- * code is dropped (#73). The rejection is the operator's to fix (502), the
- * caller can act on no Entra code, and the operator reads it in the broker
- * audit record and the run's persisted failure; the caller reads the closed
- * reason alone. Every other cause is caller-facing as it is.
- */
-const callerViewOf = (e: AuthorityUnavailableError): AuthorityUnavailableError =>
-  e.cause.kind === "federation-rejected"
-    ? { kind: e.kind, scope: e.scope, agentClientId: e.agentClientId, cause: { kind: e.cause.kind, reason: e.cause.reason } }
-    : e;
-
-/**
  * The caller-facing line and details of a `curated` error. A structural
  * wrapper speaks through what decided it: a fan through its primary child
  * (its secondaries are operator context, and one may be a redacted fault), a
@@ -434,7 +422,10 @@ const curatedAnswerOf = (error: FrameworkError): CuratedAnswer =>
       message: `the run gave up after ${e.attempts} attempts (${e.rootErrorKind})`,
     }))
     .with({ kind: "authority-unavailable" }, (e) => {
-      const caller = callerViewOf(e);
+      // The framework's caller-safe view (#73): a federation rejection's AADSTS
+      // code is the operator's to read (502, the broker audit, the persisted
+      // failure), never the caller's; every other field is caller-facing as it is.
+      const caller = callerSafeAuthorityUnavailable(e);
       return { message: formatFrameworkError(caller), details: { scope: caller.scope, agentClientId: caller.agentClientId, cause: caller.cause } };
     })
     .with({ kind: "request-rejected" }, (e) => ({ message: e.message, details: { field: e.field } }))

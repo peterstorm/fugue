@@ -25,12 +25,14 @@
  *                            renewal, the persisted record)
  *   - run-authority-admission.ts  AdmittedRun (admitRunAuthority)
  *   - run-authority-lifecycle.ts  AuthorizedRun (authorizedRunOf)
+ *   - hitl/adapters/run-store.ts  RecordedRun (a run store's read of a record)
  *
  * TypeScript compiles `x as Brand` wherever `x` has the unbranded shape, so
  * declaring a brand here cannot by itself keep it to one minter. For the
- * catalog brands, BoundAuthority, AdmittedRun and CustodyKeyring the
- * contract-brand-single-minter lint rules refuse that cast outside the owner
- * file and the tests (#73); the list above is otherwise held by review.
+ * catalog brands, BoundAuthority, AdmittedRun, RecordedRun and CustodyKeyring
+ * the contract-brand-single-minter lint rules refuse that cast (`as Brand`,
+ * `<Brand>x`, `as Brand<…, "Label">`) outside the owner file and the tests
+ * (#73); the list above is otherwise held by review.
  *
  * authority-legs.ts builds the unbranded leg values (planAuthorityLegs,
  * delegationOf, mintLegsOf) and its configuration faults over the
@@ -511,10 +513,12 @@ export type RunAuthorityPlan =
     };
 
 export type PendingPlan = Extract<RunAuthorityPlan, { readonly kind: "user-delegated-pending" }>;
+/** A plan admission decided: the authority itself, with no establishment pending. */
+export type DecidedPlan = Exclude<RunAuthorityPlan, PendingPlan>;
 
 /** Pass 1's result: a decided plan, or the one step that needs the verifier. */
 export type AdmissionStep =
-  | { readonly kind: "decided"; readonly plan: Exclude<RunAuthorityPlan, { readonly kind: "user-delegated-pending" }> }
+  | { readonly kind: "decided"; readonly plan: DecidedPlan }
   | {
       readonly kind: "verify-delegated";
       readonly token: RedactedSecret;
@@ -536,8 +540,16 @@ export type VerifyDelegatedStep = Extract<AdmissionStep, { readonly kind: "verif
  * brand kept, with no cast and no second field mirroring the kind.
  */
 export type AdmittedRun<P extends RunAuthorityPlan = RunAuthorityPlan> = P extends RunAuthorityPlan
-  ? Brand<{ readonly runId: RunId; readonly dagId: DagId; readonly ownerTeam: Team; readonly plan: P }, "AdmittedRun">
+  ? Brand<AdmittedRunFields<P>, "AdmittedRun">
   : never;
+
+/** An AdmittedRun's fields without its brand: what its one builder (admittedRunOf) casts. */
+export type AdmittedRunFields<P extends RunAuthorityPlan = RunAuthorityPlan> = {
+  readonly runId: RunId;
+  readonly dagId: DagId;
+  readonly ownerTeam: Team;
+  readonly plan: P;
+};
 
 /**
  * An authority paired with its own run's id (IN-6). Minted only by
@@ -546,29 +558,36 @@ export type AdmittedRun<P extends RunAuthorityPlan = RunAuthorityPlan> = P exten
  * boundFromAdmission (an AdmittedRun with a decided plan), boundFromEstablishment
  * (an AdmittedRun with a pending plan and its opened window), boundFromRenewal
  * (a bound user-delegated authority and its renewed window) and boundFromRecord
- * (a RecordedRun: the persisted run record).
+ * (a RecordedRun: a run record as the run store parsed it).
  *
  * Distributive over its authority, like AdmittedRun, so a holder narrows a
  * bound by matching `{ authority: { kind } }` and keeps the very pair it held:
  * nothing re-pairs a run id to narrow it.
  *
- * The limit the type cannot close: that a run id is that run's own is proved
- * by the source each binder takes (the admission's brand, the record's own
- * fields), not by the id itself, since a RunId carries nothing of the run.
+ * That a run id is that run's own is proved by the brand each binder takes
+ * (AdmittedRun, minted by admission; RecordedRun, minted by the run store's
+ * read), not by the id itself, since a RunId carries nothing of the run. The
+ * limit no type closes: a holder of a branded value can spread it and replace
+ * a field (`{ ...record, runId }`), and the spread keeps the brand; the brands
+ * stop a pair being made from loose parts, not one being edited on purpose.
  */
 export type BoundAuthority<A extends RunAuthority = RunAuthority> = A extends RunAuthority
   ? Brand<{ readonly runId: RunId; readonly authority: A }, "BoundAuthority">
   : never;
 
 /**
- * What the record binder reads of a persisted run record: its identity and the
- * authority admission (and establishment) recorded for it. hitl's RunRecord
- * and RunMetadata are assignable to it; the domain cannot name them (hitl sits
- * above it), so this is their shape here. It asks for the run's DAG and owner
- * beside the pair, so neither an AdmittedRun, a BoundAuthority nor a bare
- * `{ runId, authority }` passes as a record.
+ * A persisted run record as the run store read it: its identity and the
+ * authority admission (and establishment) recorded for it. Minted only by
+ * hitl/adapters/run-store.ts, where a store reads a record (the Redis store
+ * at its parse of the stored bytes, the in-memory store at the record it
+ * holds), so a structural `{ runId, dagId, ownerTeam, authority }` literal is
+ * not one (#73). hitl's RunRecord and RunMetadata carry this brand; the domain
+ * cannot name them (hitl sits above it), so the record binder names this.
  */
-export type RecordedRun<A extends RunAuthority = RunAuthority> = {
+export type RecordedRun<A extends RunAuthority = RunAuthority> = Brand<RecordedRunFields<A>, "RecordedRun">;
+
+/** A RecordedRun's fields without its brand: what its one minter (run-store.ts's recordedOf) casts. */
+export type RecordedRunFields<A extends RunAuthority = RunAuthority> = {
   readonly runId: RunId;
   readonly dagId: DagId;
   readonly ownerTeam: Team;

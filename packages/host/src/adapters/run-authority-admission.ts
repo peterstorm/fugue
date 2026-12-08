@@ -21,8 +21,8 @@
  * an outage, never as a refusal of the user's token.
  */
 
-import { ok, type DagId, type RunId } from "@fuguejs/framework";
-import type { AgentClientMap, Team } from "../domain/auth.js";
+import { ok } from "@fuguejs/framework";
+import type { AgentClientMap } from "../domain/auth.js";
 import type { VerifyReauthorizationFn } from "../domain/delegated-custody-contract.js";
 import {
   admitPresentedStep,
@@ -35,11 +35,11 @@ import {
 import type {
   AdmitRunAuthorityFn,
   AdmittedRun,
+  AdmittedRunFields,
   AuthorityLegs,
   BrokeringNow,
   EntraJwks,
   EpochMs,
-  RunAuthorityPlan,
 } from "../domain/run-authority-contract.js";
 import { verifyEntraUserToken } from "./entra-user-token-verifier.js";
 
@@ -51,12 +51,7 @@ const SIGNING_KEYS_TIMEOUT_MS = 5_000;
  * plan) admitted `plan` for this run. AdmittedRun is distributive over its
  * plan, so the one run built here is the arm its plan's kind names.
  */
-const admittedRunOf = (run: {
-  readonly runId: RunId;
-  readonly dagId: DagId;
-  readonly ownerTeam: Team;
-  readonly plan: RunAuthorityPlan;
-}): AdmittedRun => run as AdmittedRun;
+const admittedRunOf = (run: AdmittedRunFields): AdmittedRun => run as AdmittedRun;
 
 /** The verify-delegated step's signature check through the tenant's signing keys, bounded by the timeout. */
 const signingKeyVerifier =

@@ -36,6 +36,7 @@ import {
   transitionCustody,
 } from "../../../domain/delegated-custody.js";
 import { parseCustodySeconds } from "../../../domain/__tests__/fixtures/custody-seconds.js";
+import { recordedAs } from "../../../domain/__tests__/fixtures/admitted-run.js";
 import { durationOfSeconds } from "../../../domain/duration.js";
 import { redactSecret } from "../../../domain/redacted-secret.js";
 import { CA_CLAIMS, CA_CLAIMS_TEXT } from "../../../domain/__tests__/fixtures/claims-challenge.js";
@@ -868,7 +869,7 @@ describe("RedisRunStore", () => {
     const got = await store.get(r.runId);
     expect(got.ok).toBe(true);
     // A created run holds no approvals yet (FR-028).
-    if (got.ok) expect(got.value).toEqual({ ...r, approvals: [] });
+    if (got.ok) expect(got.value).toEqual(recordedAs({ ...r, approvals: [] }));
   });
 
   it("create applies the configured TTL to both the meta (SET NX EX) and checkpoint keys", async () => {
@@ -1835,8 +1836,8 @@ describe("RedisRunStore — active-run index (ADR-0074)", () => {
 
     expect(created).toEqual(ok({ kind: "publication-uncertain" }));
     expect(base.kv.has("fugue:tenant-a:hitl:run:run-1")).toBe(false);
-    expect(await store.get(expected.runId)).toEqual(ok({ ...expected, approvals: [] }));
-    expect(await store.getMetadata(expected.runId)).toEqual(ok({
+    expect(await store.get(expected.runId)).toEqual(ok(recordedAs({ ...expected, approvals: [] })));
+    expect(await store.getMetadata(expected.runId)).toEqual(ok(recordedAs({
       runId: expected.runId,
       dagId: expected.dagId,
       ownerTeam: expected.ownerTeam,
@@ -1845,7 +1846,7 @@ describe("RedisRunStore — active-run index (ADR-0074)", () => {
       status: expected.status,
       createdAtMs: expected.createdAtMs,
       updatedAtMs: expected.updatedAtMs,
-    }));
+    })));
     expect(await store.listActiveRunIds()).toEqual(ok([expected.runId]));
   });
 

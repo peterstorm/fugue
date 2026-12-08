@@ -453,9 +453,13 @@ describe("graph-capability — buildGraphHandle selects the handle per parsed sc
     if (parsed === undefined) throw new Error("parse failed for dynamics:read");
     // An UNSET host must not silently synthesise an empty-host Dataverse URL.
     expect(() => buildGraphHandle(parsed, "tok", http, undefined)).toThrow(/DYNAMICS_ORG_HOST/);
-    // A blank host is no DynamicsOrgHost (#73): it cannot reach the builder at all.
-    // @ts-expect-error a raw string is no DynamicsOrgHost: only parseDynamicsOrgHost (via config) builds one
-    const blank: Parameters<typeof buildGraphHandle>[3] = "";
-    expect<unknown>(blank).toBe("");
   });
 });
+
+/** Compile-time pin, never called: a blank host is no DynamicsOrgHost (#73), so it cannot reach the builder at all. */
+const parsedHostPin = (): void => {
+  // @ts-expect-error a raw string is no DynamicsOrgHost: only parseDynamicsOrgHost (via config) builds one
+  const blank: Parameters<typeof buildGraphHandle>[3] = "";
+  void blank;
+};
+void parsedHostPin;

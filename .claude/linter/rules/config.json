@@ -736,13 +736,14 @@
     },
     {
       "module": "scripts/",
-      "description": "Repo tooling and connectivity smokes: may drive any workspace package (including its source, to smoke one adapter in isolation); nothing imports scripts/.",
+      "description": "Repo tooling and connectivity smokes: may drive any workspace package (including its source, to smoke one adapter in isolation); nothing imports scripts/. The Loom linter module is allowed so the project's own lint rules are tested by the engine that runs them (contract-brand-rules.test.ts).",
       "allow": [
         "./",
         "../",
         "scripts/",
         "packages/",
         "@fuguejs/http-auth",
+        "@peterstorm/loom/engine/src/linter/",
         "node:",
         "bun:test",
         "zod",

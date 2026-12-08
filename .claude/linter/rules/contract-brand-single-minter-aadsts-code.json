@@ -1,0 +1,18 @@
+{
+  "kind": "regex",
+  "name": "contract-brand-single-minter-aadsts-code",
+  "description": "#73: AadstsCode is minted only in packages/framework/src/types/aadsts-code.ts, by parseAadstsCode (a positive safe integer), which the persisted schema (aadstsCodeSchema) reads through. A cast elsewhere would let a fractional, non-positive or unsafe number ride a federation-rejected cause; this rule refuses a cast to AadstsCode outside its owner file and the tests. Its brand is a module-private unique symbol, not the host contract's Brand, so it has no Brand literal form. Every cast form is refused: `as X` (which also catches `as unknown as X`), the angle-bracket `<X>x`, and, for a brand built on the contract's Brand, the literal `as Brand<..., \"X\">`. The linter reads one line at a time, so a cast split across lines is held by review. (the contract-brand-single-minter-* family, table-tested by scripts/__tests__/contract-brand-rules.test.ts).",
+  "extensions": [
+    ".ts",
+    ".tsx"
+  ],
+  "pattern": "\\bas\\s+(?:AadstsCode)\\b|(?<![\\w$])<\\s*(?:AadstsCode)\\s*>\\s*[\\w$(\\[{<]",
+  "flags": "",
+  "excludePatterns": [
+    "packages/framework/src/types/aadsts-code.ts",
+    ".test.ts",
+    "__tests__/"
+  ],
+  "fixHint": "Read the code with parseAadstsCode(code) (undefined when it is no code) or aadstsCodeSchema on the wire, from @fuguejs/framework's aadsts-code.ts.",
+  "enabled": true
+}

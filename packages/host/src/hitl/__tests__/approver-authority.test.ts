@@ -26,6 +26,7 @@ import { approvalAuditOf } from "../decision.js";
 import type { AttemptResolution } from "../decision.js";
 import { runViewOf } from "../run-view.js";
 import type { ReauthorizationPresenter } from "../run-view.js";
+import { recordedAs } from "../../domain/__tests__/fixtures/admitted-run.js";
 import { userIdentityOf } from "../../domain/__tests__/fixtures/user-identity.js";
 import { decideAttemptOf, guidArb, oidArb, principalArb, realmSubArb, teamArb, unwrap } from "./fixtures/identity-generators.js";
 
@@ -120,16 +121,17 @@ const ACTIVITY = unwrap(parseTeamsActivityId("f:activity-1"));
 
 const OWNER_TEAM = markTeam("sales");
 
-const metadataOf = (authority: RunAuthority): RunMetadata => ({
-  runId: RUN_ID,
-  dagId: "approvals-dag" as DagId,
-  ownerTeam: OWNER_TEAM,
-  input: null,
-  authority,
-  status: { kind: "suspended", nodeId: GATE, prompt: "Approve?" as never },
-  createdAtMs: unwrap(tryRunTimestampMs(1)),
-  updatedAtMs: unwrap(tryRunTimestampMs(1)),
-});
+const metadataOf = (authority: RunAuthority): RunMetadata =>
+  recordedAs({
+    runId: RUN_ID,
+    dagId: "approvals-dag" as DagId,
+    ownerTeam: OWNER_TEAM,
+    input: null,
+    authority,
+    status: { kind: "suspended", nodeId: GATE, prompt: "Approve?" as never },
+    createdAtMs: unwrap(tryRunTimestampMs(1)),
+    updatedAtMs: unwrap(tryRunTimestampMs(1)),
+  });
 
 /** What a view is computed at: the runs here are suspended at a gate, so no re-authorization view is presented. */
 const PRESENTER: ReauthorizationPresenter = { audienceOf: () => ({ kind: "delegation-unconfigured" }), nowMs: epochMsOf(1) };

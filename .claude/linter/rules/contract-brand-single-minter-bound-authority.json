@@ -1,11 +1,18 @@
 {
   "kind": "regex",
   "name": "contract-brand-single-minter-bound-authority",
-  "description": "#73: BoundAuthority (CT-1, IN-6) is minted only in packages/host/src/domain/bound-authority.ts, by the one module-private cast its source-specific binders share (boundFromAdmission, boundFromEstablishment, boundFromRenewal, boundFromRecord). A cast elsewhere would pair an authority with any run id; this rule refuses `as BoundAuthority` outside its owner file and the tests (the contract-brand-single-minter-* family).",
-  "extensions": [".ts", ".tsx"],
-  "pattern": "\\bas\\s+BoundAuthority\\b",
+  "description": "#73: BoundAuthority (CT-1, IN-6) is minted only in packages/host/src/domain/bound-authority.ts, by the one module-private cast its source-specific binders share (boundFromAdmission, boundFromEstablishment, boundFromRenewal, boundFromRecord). A cast elsewhere would pair an authority with any run id; this rule refuses a cast to BoundAuthority outside its owner file and the tests. Every cast form is refused: `as X` (which also catches `as unknown as X`), the angle-bracket `<X>x`, and, for a brand built on the contract's Brand, the literal `as Brand<..., \"X\">`. The linter reads one line at a time, so a cast split across lines is held by review. (the contract-brand-single-minter-* family, table-tested by scripts/__tests__/contract-brand-rules.test.ts).",
+  "extensions": [
+    ".ts",
+    ".tsx"
+  ],
+  "pattern": "\\bas\\s+(?:BoundAuthority)\\b|(?<![\\w$])<\\s*(?:BoundAuthority)\\s*>\\s*[\\w$(\\[{<]|(?:\\bas\\s+|(?<![\\w$])<\\s*)Brand<.*[\\\"'](?:BoundAuthority)[\\\"']",
   "flags": "",
-  "excludePatterns": ["packages/host/src/domain/bound-authority.ts", ".test.ts", "__tests__/"],
-  "fixHint": "Bind through bound-authority.ts by where the pair comes from: boundFromAdmission(admitted) for a decided admission, boundFromEstablishment(admitted, window) and boundFromRenewal(bound, window) for delegation, boundFromRecord(record) for a persisted run record. Narrow a bound you hold with a ts-pattern match on its authority, never by re-pairing.",
+  "excludePatterns": [
+    "packages/host/src/domain/bound-authority.ts",
+    ".test.ts",
+    "__tests__/"
+  ],
+  "fixHint": "Bind through bound-authority.ts by where the pair comes from: boundFromAdmission(admitted) for a decided admission, boundFromEstablishment(admitted, window) and boundFromRenewal(bound, window) for delegation, boundFromRecord(record) for a run record the run store read. Narrow a bound you hold with a ts-pattern match on its authority, never by re-pairing.",
   "enabled": true
 }

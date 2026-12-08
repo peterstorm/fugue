@@ -187,12 +187,12 @@ const gateBrandPins = (capability: AdmittedCapability): void => {
 };
 void gateBrandPins;
 
-describe("the gate reads only a parsed org host (#73)", () => {
-  it("a raw string is no DynamicsOrgHost: a blank or padded host cannot reach the gate, by type", () => {
-    // @ts-expect-error a raw string is no DynamicsOrgHost: only parseDynamicsOrgHost (via config) builds one
-    const blank: Parameters<typeof audienceOfResource>[1] = "";
-    // @ts-expect-error a raw string is no DynamicsOrgHost: only parseDynamicsOrgHost (via config) builds one
-    const padded: Parameters<typeof gateAdmitted>[2] = " org.crm4.dynamics.com";
-    expect([blank, padded]).toHaveLength(2);
-  });
-});
+/** Compile-time pins, never called: the gate reads only a parsed org host, so a blank or padded raw string cannot reach it (#73). */
+const parsedHostPins = (): void => {
+  // @ts-expect-error a raw string is no DynamicsOrgHost: only parseDynamicsOrgHost (via config) builds one
+  const blank: Parameters<typeof audienceOfResource>[1] = "";
+  // @ts-expect-error a raw string is no DynamicsOrgHost: only parseDynamicsOrgHost (via config) builds one
+  const padded: Parameters<typeof gateAdmitted>[2] = " org.crm4.dynamics.com";
+  void [blank, padded];
+};
+void parsedHostPins;

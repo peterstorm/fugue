@@ -41,6 +41,14 @@ pre-1.0, so a minor bump may carry breaking changes.
   `aadstsField` spreads it in as an own key or none. `formatFrameworkError`
   names it (`… rejected the federation (audience, AADSTS700212)`). The host
   keeps it out of the HTTP answer (#73, ADR-0114).
+- **The caller-safe view of an identity failure.** `CallerSafeAuthorityUnavailable`
+  is `AuthorityUnavailableError` with `aadsts` omitted from the
+  federation-rejected cause (`CallerSafeAuthorityUnavailableCause`), derived
+  by omission (`WithoutAadsts<T>`), so a field added to a cause later reaches
+  a caller unless it is omitted too. `callerSafeAuthorityUnavailable` is its
+  one builder, idempotent, and `omitAadsts` drops the code and keeps every
+  other field. A host renders what a caller reads from this view; the
+  persisted failure keeps the code (#73, ADR-0114).
 
 ### Changed
 

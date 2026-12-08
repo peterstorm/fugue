@@ -37,3 +37,15 @@ export const aadstsCodeSchema: z.ZodType<AadstsCode, number> = z.number().transf
  */
 export const aadstsField = (aadsts: AadstsCode | undefined): { readonly aadsts?: AadstsCode } =>
   aadsts === undefined ? {} : { aadsts };
+
+/** `T` with its `aadsts` key omitted, distributive over a union: what a caller may read of a value that carries Entra's code. */
+export type WithoutAadsts<T> = T extends unknown ? Omit<T, "aadsts"> : never;
+
+/**
+ * `value` with its `aadsts` key omitted and every other field kept, by key,
+ * never by rebuilding it: a field added beside the code later rides along
+ * unless it is omitted here too, a decision made in one place, never a silent
+ * drop. The one omission of the code (the framework's caller-safe view,
+ * callerSafeAuthorityUnavailable, applies it).
+ */
+export const omitAadsts = <T extends { readonly aadsts?: AadstsCode }>({ aadsts: _omitted, ...rest }: T): Omit<T, "aadsts"> => rest;

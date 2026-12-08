@@ -1,0 +1,24 @@
+# PR #99 remediation record (#73 contract revision)
+
+The PR's frozen diff (about 356k UTF-16 units) exceeds a reviewer's read budget, so each round reviews three partitions: `ct13` (CT-1/CT-3 code and tests, lint rules), `ct2` (CT-2, framework, acceptance) and `docs`.
+
+## Round 1
+
+- Review runs: `.claude/reviews/review-and-fix-runs/rf73-r1-{ct13,ct2,docs}`. Engine counts: 0 surviving critical, 0 refuted critical; 8 + 7 + 3 advisory.
+- Policy publications: `rf73-r1-{ct13,ct2,docs}-policy`. 17 accepted, 1 dismissed (ct13 code-simplifier-2: the reviewer judged the duplicated keying in `decideRedeemStep` deliberate, since it keeps the exhaustive check over every pair).
+- Defect family: `not-required`.
+
+| Finding | Fix |
+|---|---|
+| ct13 type-design-analyzer-1, architecture-tech-lead-1 | `RecordedRun` is a brand minted only by `recordedOf` at the run store's read; `RunRecord`/`RunMetadata` carry it; `boundFromRecord` refuses a structural literal (pinned). Test producers are test-side casts. |
+| ct13 pr-test-analyzer-2 | Properties: `boundFromEstablishment` yields exactly the five authority fields (no grant); `boundFromRenewal` changes only `delegation`. |
+| ct13 pr-test-analyzer-1, type-design-analyzer-2; ct2 pr-test-analyzer-2, architecture-tech-lead-1 | Every single-minter rule refuses `as X`, `<X>x` and `Brand<…, "X">` forgeries; new rules for `RecordedRun`, `DynamicsOrgHost`, `AadstsCode`; `scripts/__tests__/contract-brand-rules.test.ts` table-tests every rule through the Loom linter engine. |
+| ct13 code-simplifier-1, -3 | `AdmittedRunFields` and `DecidedPlan` exported once from CT-1. |
+| ct2 pr-test-analyzer-1 | Acceptance: a persisted cause with AADSTS 700212 never reaches the sync 502, `GET /runs/:id` or the approve 409 (stored record proven to hold it). No leak found. |
+| ct2 type-design-analyzer-1 | `CallerSafeAuthorityUnavailable` derived by `omitAadsts` in the framework; the host's hand-built copy is deleted. |
+| ct2 architecture-tech-lead-2, code-simplifier-1 | One `admitted` routing arm via a mode-generic `onPath`; a delegated path still cannot record `app` (pinned). |
+| ct2 code-simplifier-2 | Type pins use `void`, not runtime `toEqual`. |
+| docs comment-analyzer-1 | ADR-0097 names the four binders. |
+| docs architecture-tech-lead-1, -2 | Each reference doc states the current reason set once and names `ReauthorizationReason` (CT-2) as owner; dated history notes removed from living docs. CONTEXT.md and ADR-0102 describe `RecordedRun` as the store-minted brand. ADR-0114 records all of it. |
+
+Validation: `bun run verify` 0 (host 5927 pass, framework 4631 pass, scripts 566 pass, lint clean).

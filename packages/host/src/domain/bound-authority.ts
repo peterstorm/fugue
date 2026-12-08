@@ -11,19 +11,23 @@
  *                             and the window establishment opened;
  *   - boundFromRenewal        a re-establishment: the bound it renews, every
  *                             field kept but the window;
- *   - boundFromRecord         a persisted run record's own run id and authority.
+ *   - boundFromRecord         a RecordedRun: a run record as the run store read
+ *                             it, its own run id and authority.
  *
  * All four end in `bind`, the module's one cast; the
- * contract-brand-single-minter-bound-authority lint rule refuses
- * `as BoundAuthority` anywhere else outside the tests (#73). A bound is narrowed
+ * contract-brand-single-minter-bound-authority lint rule refuses a
+ * BoundAuthority cast anywhere else outside the tests (#73). A bound is narrowed
  * by matching `{ authority: { kind } }` (BoundAuthority is distributive), which
  * keeps the very pair it held, so no binder exists for narrowing.
  *
- * The limit the types cannot close: that the run id is the run's own rests on
- * the source each binder takes (the AdmittedRun brand admission minted, the
- * record the run store parsed), since a RunId carries nothing of its run.
- * `boundFromRecord` takes a RecordedRun, which is structural: hitl's RunRecord
- * sits above the domain, so the binder names its shape, not its type.
+ * That the run id is the run's own rests on the brand each binder takes, since
+ * a RunId carries nothing of its run: the AdmittedRun admission minted, the
+ * BoundAuthority a binder minted, or the RecordedRun only the run store's read
+ * mints (hitl/adapters/run-store.ts). None of them is a structural literal.
+ * The limit the types cannot close: a holder of a branded value can spread it
+ * and replace a field (`{ ...record, runId }`), and the spread keeps the
+ * brand. The brands stop a pair being assembled from loose parts, not a
+ * branded one being edited on purpose.
  *
  * A leaf module, below both run-authority.ts and delegated-custody.ts: the
  * former imports the latter, so the binders cannot live in either without an
@@ -34,16 +38,13 @@ import type { RunId } from "@fuguejs/framework";
 import type {
   AdmittedRun,
   BoundAuthority,
+  DecidedPlan,
   DelegationWindow,
   PendingPlan,
   RecordedRun,
   RunAuthority,
-  RunAuthorityPlan,
   UserDelegatedAuthority,
 } from "./run-authority-contract.js";
-
-/** A plan admission decided: the authority itself, no establishment pending. */
-type DecidedPlan = Exclude<RunAuthorityPlan, PendingPlan>;
 
 /** The module's one cast: every binder below pairs a run id with an authority only through it. */
 const bind = <A extends RunAuthority>(runId: RunId, authority: A): BoundAuthority<A> =>
@@ -73,6 +74,6 @@ export const boundFromRenewal = (
   delegation: DelegationWindow,
 ): BoundAuthority<UserDelegatedAuthority> => bind<UserDelegatedAuthority>(bound.runId, { ...bound.authority, delegation });
 
-/** A persisted run record's authority, bound to the record's own run id where it is used. */
+/** A run record the run store read: its authority, bound to the record's own run id where it is used. */
 export const boundFromRecord = <A extends RunAuthority>(record: RecordedRun<A>): BoundAuthority<A> =>
   bind(record.runId, record.authority);

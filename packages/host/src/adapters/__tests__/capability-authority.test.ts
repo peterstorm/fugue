@@ -755,20 +755,19 @@ describe("one custody cell per user-delegated forRun", () => {
 /** Whether a function type accepts an argument of type `A`, decided by the compiler. */
 type Accepts<F extends (arg: never) => unknown, A> = [A] extends [Parameters<F>[0]] ? true : false;
 
-describe("an acquisition path takes only audit fields of its own mode (#73)", () => {
-  it("a delegated path cannot record authority: app, and an app path cannot record delegated", () => {
-    const delegatedTakesApp: Accepts<AcquisitionPath<"delegated">["acquire"], FederationAuditFields<"app">> = false;
-    const delegatedTakesDelegated: Accepts<AcquisitionPath<"delegated">["acquire"], FederationAuditFields<"delegated">> = true;
-    const appTakesDelegated: Accepts<AcquisitionPath<"app">["acquire"], FederationAuditFields<"delegated">> = false;
-    const appTakesEither: Accepts<AcquisitionPath<"app">["acquire"], FederationAuditFields> = false;
-    // @ts-expect-error a delegated path's audit record names its own mode, never "app"
-    const appOnDelegated: FederationAuditFields<"delegated">["authority"] = "app";
-    expect<readonly unknown[]>([delegatedTakesApp, delegatedTakesDelegated, appTakesDelegated, appTakesEither, appOnDelegated]).toEqual([
-      false,
-      true,
-      false,
-      false,
-      "app",
-    ]);
-  });
-});
+/**
+ * Compile-time pins, never called (the compiler is the assertion; `void` keeps
+ * them used, as capability-gate.test.ts's gateBrandPins does): an acquisition
+ * path takes only audit fields of its own mode, so a delegated path cannot
+ * record authority: app, and an app path cannot record delegated.
+ */
+const auditModePins = (): void => {
+  const delegatedTakesApp: Accepts<AcquisitionPath<"delegated">["acquire"], FederationAuditFields<"app">> = false;
+  const delegatedTakesDelegated: Accepts<AcquisitionPath<"delegated">["acquire"], FederationAuditFields<"delegated">> = true;
+  const appTakesDelegated: Accepts<AcquisitionPath<"app">["acquire"], FederationAuditFields<"delegated">> = false;
+  const appTakesEither: Accepts<AcquisitionPath<"app">["acquire"], FederationAuditFields> = false;
+  // @ts-expect-error a delegated path's audit record names its own mode, never "app"
+  const appOnDelegated: FederationAuditFields<"delegated">["authority"] = "app";
+  void [delegatedTakesApp, delegatedTakesDelegated, appTakesDelegated, appTakesEither, appOnDelegated];
+};
+void auditModePins;

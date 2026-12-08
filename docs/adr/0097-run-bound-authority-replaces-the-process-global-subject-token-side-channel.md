@@ -77,9 +77,11 @@ lifecycle.**
   is `unbrokered | agent | user-app | user-delegated`, each brokered variant
   carrying the agent client, the initiator where there is one, and its admitted
   `access`. No variant holds a run id or an audience. The branded
-  `BoundAuthority` pairs it with the run id, built only by `bindAdmission`,
-  delegation establishment, `boundFromRecord` (from a record's own `runId`) and
-  `renewedAuthority`.
+  `BoundAuthority` pairs it with the run id, built only by the four binders in
+  `packages/host/src/domain/bound-authority.ts`: `boundFromAdmission`,
+  `boundFromEstablishment`, `boundFromRenewal` and `boundFromRecord`, the
+  record binder taking the `RecordedRun` brand that only the run store's read
+  mints (amended below).
 - **Sources.** The sync route takes it from admission; a HITL slice takes it
   from `RunRecord.authority` (`packages/host/src/hitl/types.ts`) through
   `boundFromRecord(record)`.
@@ -89,16 +91,24 @@ lifecycle.**
     source, each taking that source's own proof of the pairing:
     `boundFromAdmission` (a decided `AdmittedRun`), `boundFromEstablishment`
     (a pending `AdmittedRun` and its window), `boundFromRenewal` (the bound it
-    renews) and `boundFromRecord` (a `RecordedRun`: run id, DAG, owner team
-    and authority, the persisted record's shape). A loose pair no longer
-    compiles as a record. `BoundAuthority` is distributive over its authority,
-    so a holder narrows it with a ts-pattern match on `authority.kind` and
-    keeps the very pair; nothing re-pairs a run id. The
-    contract-brand-single-minter-bound-authority rule
-    (`.claude/linter/rules/contract-brand-single-minter-bound-authority.json`)
-    refuses `as BoundAuthority` outside `bound-authority.ts` and the tests. The
-    limit the types cannot close: a `RunId` carries nothing of its run, so the
-    record binder trusts the record the run store parsed.
+    renews) and `boundFromRecord` (a `RecordedRun`: a run record as the run
+    store read it). `RecordedRun` is a brand minted only in
+    `packages/host/src/hitl/adapters/run-store.ts`, at the Redis store's parse
+    of the stored record and at the in-memory store's create; `RunRecord` and
+    `RunMetadata` carry it, and what a caller hands a store to write is the
+    unbranded `RunRecordFields`. Neither a loose pair nor a structural literal
+    of every record field compiles as a record. `BoundAuthority` is
+    distributive over its authority, so a holder narrows it with a ts-pattern
+    match on `authority.kind` and keeps the very pair; nothing re-pairs a run
+    id. The contract-brand-single-minter-bound-authority and
+    -recorded-run rules
+    (`.claude/linter/rules/contract-brand-single-minter-bound-authority.json`,
+    `.claude/linter/rules/contract-brand-single-minter-recorded-run.json`)
+    refuse a cast to either brand outside its owner and the tests. The limit
+    the types cannot close: a holder of a branded record can spread it and
+    replace a field, and the spread keeps the brand; the brands stop a pair
+    being assembled from loose parts, not a branded one being edited on
+    purpose.
 - **The broker.** `createCapabilityAuthority`
   (`packages/host/src/adapters/capability-authority.ts`) is boot-scoped and
   exposes only `forRun(bound: BoundAuthority<BrokeredRunAuthority>)`, which

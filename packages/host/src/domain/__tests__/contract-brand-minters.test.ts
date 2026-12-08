@@ -8,9 +8,9 @@
  *     (admittedCapabilityOf) and the run-store wire both go through it, and it
  *     takes only a CapabilityName.
  *   - BoundAuthority: each binder takes its own source's proof of the pairing;
- *     the record binder takes a persisted run's shape, never a loose
- *     `{ runId, authority }`, and the admission binders take an AdmittedRun of
- *     the right plan.
+ *     the record binder (and delegatedBoundOf) takes a RecordedRun, which only
+ *     the run store's read mints, never a structural literal of a record's
+ *     fields, and the admission binders take an AdmittedRun of the right plan.
  *   - AdmittedRun / BoundAuthority are distributive, so a match narrows the
  *     branded value itself with no cast.
  *   - KeycloakLeg: unwired names a non-empty list of exactly its own keys.
@@ -33,11 +33,12 @@ import {
   parseCapabilityName,
   resourceOf,
 } from "../capability-catalog.js";
-import { accessOf, bindAdmission, parseRunAuthority, serializeRunAuthority } from "../run-authority.js";
+import { accessOf, bindAdmission, delegatedBoundOf, parseRunAuthority, serializeRunAuthority } from "../run-authority.js";
 import type {
   AdmittedRun,
   BoundAuthority,
   CapabilityScope,
+  DecidedPlan,
   KeycloakLeg,
   PendingPlan,
   RecordedRun,
@@ -45,9 +46,7 @@ import type {
   RunAuthorityPlan,
   UserDelegatedAuthority,
 } from "../run-authority-contract.js";
-import { admittedWith, boundAs, UNBROKERED_AUTHORITY } from "./fixtures/admitted-run.js";
-
-type DecidedPlan = Exclude<RunAuthorityPlan, PendingPlan>;
+import { admittedWith, boundAs, recordedAs, UNBROKERED_AUTHORITY } from "./fixtures/admitted-run.js";
 
 const unwrap = <T>(result: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }): T => {
   if (!result.ok) throw new Error(`fixture: ${JSON.stringify(result.error)}`);
@@ -115,7 +114,7 @@ describe("BoundAuthority: each binder pairs a run id only with its own source's 
     const admitted = admittedWith(REGISTERED, RUN, UNBROKERED_AUTHORITY);
     const bound = boundFromAdmission(admitted);
     expect([bound.runId, bound.authority]).toEqual([RUN, UNBROKERED_AUTHORITY]);
-    const recorded = boundFromRecord({ runId: RUN, dagId: REGISTERED.id, ownerTeam: REGISTERED.team, authority: UNBROKERED_AUTHORITY });
+    const recorded = boundFromRecord(recordedAs({ runId: RUN, dagId: REGISTERED.id, ownerTeam: REGISTERED.team, authority: UNBROKERED_AUTHORITY }));
     expect<BoundAuthority>(recorded).toEqual(bound);
   });
 
@@ -137,8 +136,15 @@ describe("BoundAuthority: each binder pairs a run id only with its own source's 
 });
 
 const boundAuthorityPins = (admitted: AdmittedRun, pending: AdmittedRun<PendingPlan>, decided: AdmittedRun<DecidedPlan>, bound: BoundAuthority): void => {
-  // @ts-expect-error a loose { runId, authority } is not a persisted run: the record binder takes the record's shape
+  const fields = { runId: RUN, dagId: REGISTERED.id, ownerTeam: REGISTERED.team, authority: UNBROKERED_AUTHORITY };
+  // @ts-expect-error a loose { runId, authority } is not a persisted run: the record binder takes the store's read
   boundFromRecord({ runId: RUN, authority: UNBROKERED_AUTHORITY });
+  // @ts-expect-error every field of a record, as a literal, is still not one the run store read (#73)
+  boundFromRecord(fields);
+  // @ts-expect-error delegatedBoundOf takes the same proof: a structural record is refused
+  delegatedBoundOf(fields);
+  // @ts-expect-error an object literal is not a RecordedRun: only the run store's read mints one
+  const recorded: RecordedRun = fields;
   // @ts-expect-error an AdmittedRun carries a plan, not a recorded authority
   boundFromRecord(admitted);
   // @ts-expect-error a BoundAuthority is not a record: re-binding an already bound pair has no binder
@@ -153,7 +159,6 @@ const boundAuthorityPins = (admitted: AdmittedRun, pending: AdmittedRun<PendingP
   const delegated: BoundAuthority<UserDelegatedAuthority> = bound;
   // @ts-expect-error an object literal is not a BoundAuthority: only the binders brand one
   const forged: BoundAuthority = { runId: RUN, authority: UNBROKERED_AUTHORITY };
-  const recorded: RecordedRun = { runId: RUN, dagId: REGISTERED.id, ownerTeam: REGISTERED.team, authority: UNBROKERED_AUTHORITY };
   void [delegated, forged, recorded];
 };
 void boundAuthorityPins;

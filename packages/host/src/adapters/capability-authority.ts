@@ -297,15 +297,18 @@ type Routed =
   | { readonly kind: "not-admitted"; readonly route: RefusedNotAdmittedRoute }
   | Admitted;
 
-/** An admitted requirement and the path it acquires on; its authority mode is that path's, never a field of its own. */
-type AdmittedOn<M extends AuthorityMode> = {
+/**
+ * An admitted requirement and the path it acquires on. Its authority mode is
+ * that path's, never a field of its own, and the path is reached only through
+ * `onPath`, whose `use` is generic in the mode: inside it the path and the
+ * audit fields built from it share one `M`, so every caller handles both
+ * modes with one body and none can hand a path another mode's fields.
+ */
+type Admitted = {
   readonly kind: "admitted";
   readonly capability: AdmittedCapability;
-  readonly path: AcquisitionPath<M>;
+  readonly onPath: <R>(use: <M extends AuthorityMode>(path: AcquisitionPath<M>) => R) => R;
 };
-
-/** One AdmittedOn per mode, so matching the path's mode narrows the whole requirement to that mode. */
-type Admitted = { readonly [M in AuthorityMode]: AdmittedOn<M> }[AuthorityMode];
 
 /** A run's routing: each requirement name to what its access makes of it. */
 type Routing = (name: string) => Routed;
@@ -320,10 +323,10 @@ const routedOf = <R extends AdmittedRoute>(route: R | PassThroughRoute | Refused
 };
 
 /** A route admitted under mode `M` takes only the path that acquires under `M`. */
-const admittedOf = <M extends AuthorityMode>(route: Extract<AdmittedRoute, { readonly kind: M }>, path: AcquisitionPath<M>): AdmittedOn<M> => ({
+const admittedOf = <M extends AuthorityMode>(route: Extract<AdmittedRoute, { readonly kind: M }>, path: AcquisitionPath<M>): Admitted => ({
   kind: "admitted",
   capability: route.capability,
-  path,
+  onPath: (use) => use(path),
 });
 
 /** The boot-scoped half every run shares. */
@@ -428,7 +431,7 @@ const acquireHandle = async <M extends AuthorityMode>(
 };
 
 /** Performs exactly the effect decideAdmitted names; no decision is taken here. */
-const mintAdmitted = <M extends AuthorityMode>(run: Run, nodeId: NodeId, requirement: Capability, admitted: AdmittedOn<M>): Step | Promise<Step> => {
+const mintAdmitted = (run: Run, nodeId: NodeId, requirement: Capability, admitted: Admitted): Step | Promise<Step> => {
   const { deps, audit } = run.boot;
   const scope = admitted.capability.name;
   const decision = decideAdmitted(admitted.capability, {
@@ -438,7 +441,7 @@ const mintAdmitted = <M extends AuthorityMode>(run: Run, nodeId: NodeId, require
   });
   return match<AdmittedDecision, Step | Promise<Step>>(decision)
     .with({ kind: "audited-refusal" }, async ({ reason, subject }) => {
-      await audit.refusal(federationFields(run, nodeId, admitted.path, subject), reason);
+      await admitted.onPath((path) => audit.refusal(federationFields(run, nodeId, path, subject), reason));
       return policyRefusal(scope, run.agent);
     })
     .with({ kind: "unaudited-refusal" }, ({ reason }) => {
@@ -450,7 +453,7 @@ const mintAdmitted = <M extends AuthorityMode>(run: Run, nodeId: NodeId, require
       return err(frameworkErrorOf({ kind: "acquisition-failed", capability: admitted.capability, fault }, run.agent));
     })
     .with({ kind: "acquire" }, ({ subject, scope: served }) =>
-      acquireHandle(run, federationFields(run, nodeId, admitted.path, subject), admitted.path, { requirement, scope: served }),
+      admitted.onPath((path) => acquireHandle(run, federationFields(run, nodeId, path, subject), path, { requirement, scope: served })),
     )
     .exhaustive();
 };
@@ -459,8 +462,7 @@ const mintRequirement = (run: Run, nodeId: NodeId, requirement: Capability): Ste
   match<Routed, Step | Promise<Step>>(run.route(requirement))
     .with({ kind: "pass-through" }, () => ok(undefined))
     .with({ kind: "not-admitted" }, ({ route }) => notAdmitted(run, nodeId, route))
-    .with({ kind: "admitted", path: { mode: "app" } }, (admitted) => mintAdmitted(run, nodeId, requirement, admitted))
-    .with({ kind: "admitted", path: { mode: "delegated" } }, (admitted) => mintAdmitted(run, nodeId, requirement, admitted))
+    .with({ kind: "admitted" }, (admitted) => mintAdmitted(run, nodeId, requirement, admitted))
     .exhaustive();
 
 /**

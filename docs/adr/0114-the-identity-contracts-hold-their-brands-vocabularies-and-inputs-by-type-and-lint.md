@@ -27,7 +27,7 @@ Option 3. The work landed in three groups: A (`ba46526f`, CT-1 and the keyring),
 |---|---|---|---|---|
 | 1 | `CapabilityScope` and `CapabilityCatalog` minted outside their declaring contract (s01 architecture-tech-lead-2) | A | `capability-catalog.ts` mints each through one module-private cast (`scopeOf`, `catalogOf`); lint refuses the cast elsewhere | ADR-0094 amendment (Consequences) |
 | 2 | `AdmittedCapability` minted by cast in two places (s18 type-design-analyzer-2) | A | One exported builder, `admittedCapabilityFrom(CapabilityName, resource)`, used by admission and the run store's parse | ADR-0094 amendment |
-| 3 | boundAuthorityOf binds any `{runId, authority}` (s18 type-design-analyzer-4) | A | One binder per source, each taking its source's proof: `boundFromAdmission`, `boundFromEstablishment`, `boundFromRenewal`, `boundFromRecord` (over `RecordedRun`) | ADR-0097 amendment, ADR-0102 amendment |
+| 3 | boundAuthorityOf binds any `{runId, authority}` (s18 type-design-analyzer-4) | A | One binder per source, each taking its source's proof: `boundFromAdmission`, `boundFromEstablishment`, `boundFromRenewal`, `boundFromRecord`. `boundFromRecord` takes a `RecordedRun`, a brand minted only by `recordedOf` in `packages/host/src/hitl/adapters/run-store.ts` at the store's read. hitl's `RunRecord` and `RunMetadata` carry that brand; what a store is handed to write (`RunRecordFields`, `RunMetadataFields`, `QueuedRunRecord` at create) is unbranded. Remaining limit: spreading a branded value keeps the brand, so `{ ...record, authority }` still type-checks as a record; review holds that | ADR-0097 amendment, ADR-0102 amendment |
 | 4 | `GatedCapability` and `ResourceAudience` minted by `as` in the gate (s18 architecture-tech-lead-4) | B | `audienceOfResource` returns `ResourceAudience` and holds its one cast; `gateAdmitted` holds the `GatedCapability` cast; the contract-brand-single-minter-capability-gate rule refuses both casts elsewhere. (The same advisory's `BoundAuthority` half is item 3.) | This ADR |
 | 5 | ADR-0095 documents an unopenable record persisting as `custody-absent` (s01 silent-failure-hunter-2) | B | `custody-unopenable` is a re-authorization reason | ADR-0095 amendment, ADR-0101 amendment |
 | 6 | afterOpen (the open rule) answers `custody-absent` for a present record (s19 silent-failure-hunter-1) | B | `REDEEM_RULES.open.unopenable` answers `custody-unopenable`; the warn log stays, for the kid | ADR-0095 amendment |
@@ -45,7 +45,7 @@ Option 3. The work landed in three groups: A (`ba46526f`, CT-1 and the keyring),
 
 ### What moved from convention into type or lint
 
-**Into lint.** One rule per owner module refuses `as <Brand>` outside that module and the tests (`.claude/linter/rules/`):
+**Into lint.** One rule per owner module refuses a cast to its brands outside that module and the tests (`.claude/linter/rules/`):
 
 | Rule | Brands | Owner |
 |---|---|---|
@@ -54,15 +54,26 @@ Option 3. The work landed in three groups: A (`ba46526f`, CT-1 and the keyring),
 | contract-brand-single-minter-admitted-run | `AdmittedRun` | `run-authority-admission.ts` |
 | contract-brand-single-minter-custody-keyring | `CustodyKeyring` | `custody-keyring.ts` |
 | contract-brand-single-minter-capability-gate | `ResourceAudience`, `GatedCapability` | `capability-gate.ts` |
+| contract-brand-single-minter-recorded-run | `RecordedRun`, `RunRecord`, `RunMetadata` | `packages/host/src/hitl/adapters/run-store.ts` |
+| contract-brand-single-minter-dynamics-org-host | `DynamicsOrgHost` | `packages/host/src/domain/dynamics-org-host.ts` |
+| contract-brand-single-minter-aadsts-code | `AadstsCode` | `packages/framework/src/types/aadsts-code.ts` |
+
+Every rule refuses each cast form for each of its brands `X`:
+
+- `as X`, which also catches `as unknown as X`;
+- the angle-bracket `<X>x`;
+- `as Brand<…, "X">` and `<Brand<…, "X">>x`, for a brand built on the host contract's `Brand`. `AadstsCode` has no such form: its brand is a module-private unique symbol.
+
+The family is table-tested by `scripts/__tests__/contract-brand-rules.test.ts`, through the Loom engine's own ReDoS analysis, exclusion parser and executor: every form is refused in a non-owner production file and allowed in the owner and the tests, and a look-alike name, a type annotation, a generic argument and the brand's own declaration are not refused. So scripts/ may now import the Loom engine's linter (`@peterstorm/loom/engine/src/linter/`, the scripts boundary in `.claude/linter/rules/config.json`). Limit: the linter reads one line at a time, so a cast split across lines is caught only by review.
 
 The brands stay declared in the contracts, so a type alone still cannot refuse a cast; the lint rule does, and the project lint runs in `bun run verify`.
 
 **Into types.**
 
-- `BoundAuthority` and `AdmittedRun` are distributive over their authority and plan, so narrowing needs no assertion (items 3, 12).
+- `BoundAuthority` and `AdmittedRun` are distributive over their authority and plan, so narrowing needs no assertion (items 3, 12). CT-1 exports the unbranded shapes beside them: `DecidedPlan` (a plan that is not pending), `AdmittedRunFields` (what `AdmittedRun` brands) and `RecordedRunFields` (what `RecordedRun` brands).
 - The keyring's active key is `{kid, key}`, so a keyring whose active kid has no key does not compile (items 8, 9).
 - `KeycloakLeg` unwired holds a non-empty list of its own two keys (items 10, 11).
-- `FederationAuditFields<M>` ties an acquisition's audit record to its path's mode (item 7). `Admitted` is a distributive mapped union, so `mintRequirement` dispatches on `path.mode` and each arm calls a path with fields of its own mode. A compile-time pin in `packages/host/src/adapters/__tests__/capability-authority.test.ts` (`Accepts<F, A>`) refuses a delegated path called with app fields, an app path called with delegated fields, and an app path called with fields of either mode.
+- `FederationAuditFields<M>` ties an acquisition's audit record to its path's mode (item 7). An `Admitted` requirement reaches its path only through `onPath`, whose callback is generic in the mode, so the path and the audit fields `federationFields` builds from it share one `M`. `mintRequirement` therefore has one `admitted` arm for both modes, with no cast, and a delegated path still cannot record `app`: forcing `federationFields` to answer `"app"`, or handing `acquireHandle` fields of the other mode, does not compile. A compile-time pin in `packages/host/src/adapters/__tests__/capability-authority.test.ts` (`Accepts<F, A>`) refuses a delegated path called with app fields, an app path called with delegated fields, and an app path called with fields of either mode.
 - `RedeemSuccessorTable` is a type that `decideRedeemStep` returns entries of (item 14).
 - `dynamicsOrgHost` is a `DynamicsOrgHost`, parsed once at boot (`parseHostConfig`), so the gate no longer parses it again (item 17). A blank or raw host does not compile at the gate or the Dynamics handle builder (pinned with `@ts-expect-error` in `capability-gate.test.ts` and `graph-capability.test.ts`).
 - `ReauthorizationReason` and the framework's custody reasons name `custody-unopenable` (items 5, 6). `AadstsCode` is the framework's brand with one builder, `parseAadstsCode` (item 16).
@@ -84,7 +95,9 @@ The `custody-unopenable` warn log is kept: it names the record's kid, which the 
 
 **The AADSTS code in the federation-rejected cause (item 16).** `AadstsCode` moves into the framework (`packages/framework/src/types/aadsts-code.ts`), next to the claims challenge that ADR-0111 put there. It is a positive safe integer built only by `parseAadstsCode`. The host's token-endpoint classifier now reads codes through that parser. The framework cause `federation-rejected` carries `aadsts?: AadstsCode`: its persisted schema parses the code again and refuses a fractional, non-positive, unsafe or textual one, and `formatFrameworkError` names it (`… rejected the federation (audience, AADSTS700212)`). `frameworkErrorOf` copies the fault's code onto the cause, so a failed run's persisted error tells the operator which federation check Entra failed.
 
-**ADR-0112 decision: the caller never reads the code.** A federation rejection is the operator's configuration to fix (502); the caller can act on no Entra code. Under ADR-0112, a class tells its caller only what it can act on. The operator already reads the code in the broker audit record (`aadsts`) and now in the persisted failure. So the one disclosure authority, `discloseFrameworkError`, answers the cause without its code, through `callerViewOf` in `packages/host/src/domain/framework-error-http.ts`: both the `details.cause` and the formatted line omit it, and a fan whose primary child was so rejected answers the same.
+**ADR-0112 decision: the caller never reads the code.** A federation rejection is the operator's configuration to fix (502); the caller can act on no Entra code. Under ADR-0112, a class tells its caller only what it can act on. The operator already reads the code in the broker audit record (`aadsts`) and now in the persisted failure. So the one disclosure authority, `discloseFrameworkError` (`packages/host/src/domain/framework-error-http.ts`), answers the cause without its code: both the `details.cause` and the formatted line omit it, and a fan whose primary child was so rejected answers the same.
+
+The caller-safe shape is a type, derived by omission. The framework's `CallerSafeAuthorityUnavailable` is `AuthorityUnavailableError` with `aadsts` omitted from the federation-rejected cause (`CallerSafeAuthorityUnavailableCause = WithoutAadsts<AuthorityUnavailableCause>`), and `callerSafeAuthorityUnavailable` is its one builder. It omits through `omitAadsts`, next to `aadstsField` in `aadsts-code.ts`, which drops the one key and keeps every other field. A field added to a cause later therefore reaches the caller unless it is omitted there too: a decision made in one place, never a silent drop by a field-by-field rebuild. The host's `FrameworkErrorDetails` is typed over the caller-safe shape, so a body carrying the code does not compile.
 
 ### Rollout: roll forward, not back
 
@@ -109,7 +122,7 @@ Before rolling back, drain or re-authorize every run parked `custody-unopenable`
 
 **Negative:**
 - `custody-unopenable` breaks a consumer's exhaustive match on the reason, and a host cannot be rolled back while a run is parked with it.
-- The lint rules match the text `as <Brand>`; a cast written another way (a generic helper, `satisfies` with a widening) is caught only by review. The brands stay declared in the contracts, so the type system alone does not stop a mint.
+- The lint rules match a cast's text on one line (`as X`, `<X>x`, the `Brand<…, "X">` literal); a cast split across lines, or written another way (a generic helper, `satisfies` with a widening), is caught only by review. Spreading a branded record keeps its brand. The brands stay declared in the contracts, so the type system alone does not stop a mint.
 - The framework now owns an Entra-specific value object (`AadstsCode`), as it already owns the claims challenge.
 
 ## Verification
@@ -121,7 +134,9 @@ Before rolling back, drain or re-authorize every run parked `custody-unopenable`
   - The run-store parse: `redis-stores.test.ts` and `run-status.property.test.ts`.
   - The HTTP and awaiting bodies: `framework-error-http.test.ts` (401), the CT-2 and CT-3 acceptance rows with a retired kid (`capability-authority.acceptance.test.ts`, `delegated-continuation.acceptance.test.ts`), `run-reauthorization.acceptance.test.ts`, and the client's golden body (`delegation-client-wire.contract.test.ts`, `packages/delegation-client/src/__tests__/host-wire.test.ts`).
   - Re-authorization: AS-041 in `run-reauthorization.acceptance.test.ts` runs with the same assertions for `custody-unopenable` as for `custody-absent`.
-- **Item 7.** The `Accepts<F, A>` pin in `capability-authority.test.ts`. Loosening `acquire` back to `FederationAuditFields` breaks the build in three places.
+- **Item 7.** The `Accepts<F, A>` pin in `capability-authority.test.ts`, a never-called `auditModePins` whose values are kept by `void` (as `gateBrandPins` in `capability-gate.test.ts`), so the compiler is the only assertion. Loosening `acquire` back to `FederationAuditFields` breaks the build in three places. With the single `admitted` arm, forcing `federationFields` to answer `"app"` fails to compile (`"app"` is not assignable to `M`), and so does handing `acquireHandle` fields marked `delegated`.
+- **The caller-safe view.** `authority-unavailable-error.test.ts` checks, over every generated `authority-unavailable` error, that `callerSafeAuthorityUnavailable` drops exactly a federation rejection's `aadsts` and keeps every other field, idempotently, and that `omitAadsts` keeps a field it does not name; a compile-time pin checks the caller-safe federation cause has no `aadsts` key. Red first: the tests failed on the missing exports.
+- **No HTTP body shows the code.** `run-failure-disclosure.acceptance.test.ts` runs a node failing `federation-rejected` with AADSTS 700212 through the real host path. Sync: the 502 body names the reason alone. Durable, after an approved gate: the stored run record holds `"aadsts":700212`, so the check is not vacuous, and neither `GET /runs/:runId` of the failed run nor a later approve's 409 carries the digits. These are every route that renders a persisted failure: the run view is the only one (`runs.ts`, `failedRunError`), the run start answers its in-hand failure through the same disclosure, and the approve and re-authorization refusals name the run's status only. Bypassing the caller-safe view in `framework-error-http.ts` fails both tests.
 - **Item 16.** Red first, then green:
   - The mapping: `acquisition-fault.property.test.ts`.
   - The round trip and the schema refusals: `authority-unavailable-error.test.ts`.

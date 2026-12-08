@@ -75,13 +75,14 @@ import type {
   CheckpointEnvelope,
   QueuedRunRecord,
   RunMetadata,
+  RunMetadataFields,
   RunRecord,
   RunTimestampMs,
 } from "../types.js";
 import { epochMsOf } from "../../domain/duration.js";
 import { delegatedBoundOf, parseRunAccess, parseRunAuthority, serializeRunAuthority } from "../../domain/run-authority.js";
 import type { RunAuthorityWire } from "../../domain/run-authority.js";
-import type { RunAuthority } from "../../domain/run-authority-contract.js";
+import type { RecordedRun, RunAuthority } from "../../domain/run-authority-contract.js";
 import { isDeepStrictEqual } from "node:util";
 import { describeRunStatusRefusal, isTerminalRunStatus, transitionRunStatus } from "../run-status.js";
 import type { RunStatus, RunStatusRefusal, WorkerStatusUpdate } from "../run-status.js";
@@ -250,16 +251,28 @@ const lifecycleUpdateRefused = (runId: RunId, refusal: RunStatusRefusal): Result
 const runAlreadyExists = (runId: RunId): Result<never, HostError> =>
   err({ kind: "internal-invariant-violated", message: `run '${runId}' already exists`, context: {} });
 
-const metadataOf = (record: RunRecord): RunMetadata => ({
-  runId: record.runId,
-  dagId: record.dagId,
-  ownerTeam: record.ownerTeam,
-  input: record.input,
-  authority: record.authority,
-  status: record.status,
-  createdAtMs: record.createdAtMs,
-  updatedAtMs: record.updatedAtMs,
-});
+/**
+ * THE one minter of CT-1's RecordedRun brand (#73): a record this module read.
+ * The Redis store mints at its parse of the stored bytes (parseStoredMeta, and
+ * a recoverable creation intent's metadata, which the same schema parsed); the
+ * in-memory store at create, for the record it then holds and hands back. No
+ * other module pairs a run id with an authority as a record: the
+ * contract-brand-single-minter-recorded-run lint rule refuses the cast
+ * elsewhere, so the record binder (boundFromRecord) takes only a store's read.
+ */
+const recordedOf = <R extends RunMetadataFields>(fields: R): RecordedRun & R => fields as RecordedRun & R;
+
+const metadataOf = (record: RunRecord): RunMetadata =>
+  recordedOf({
+    runId: record.runId,
+    dagId: record.dagId,
+    ownerTeam: record.ownerTeam,
+    input: record.input,
+    authority: record.authority,
+    status: record.status,
+    createdAtMs: record.createdAtMs,
+    updatedAtMs: record.updatedAtMs,
+  });
 
 const leaseLost = (lease: RunLease): Result<never, HostError> =>
   err({ kind: "run-lease-lost", runId: lease.runId });
@@ -434,7 +447,7 @@ export const createInMemoryRunStore = (
       if (runs.has(record.runId)) {
         return runAlreadyExists(record.runId);
       }
-      runs.set(record.runId, { ...record, approvals: [] }); // a fresh run has consumed no decision
+      runs.set(record.runId, recordedOf({ ...record, approvals: [] })); // a fresh run has consumed no decision
       active.add(record.runId); // a fresh run is non-terminal — join the index
       return ok({ kind: "created" });
     },
@@ -622,9 +635,9 @@ interface RedisRunStoreConfig {
 }
 
 /** Run metadata as the store writes it: the authority in its stored form (`serializeRunAuthority`, IN-40). */
-type StoredRunMeta = Omit<RunMetadata, "authority"> & { readonly authority: RunAuthorityWire };
+type StoredRunMeta = Omit<RunMetadataFields, "authority"> & { readonly authority: RunAuthorityWire };
 
-const storedMetaOf = (meta: RunMetadata): StoredRunMeta => ({ ...meta, authority: serializeRunAuthority(meta.authority) });
+const storedMetaOf = (meta: RunMetadataFields): StoredRunMeta => ({ ...meta, authority: serializeRunAuthority(meta.authority) });
 
 type EncodeSubject = { readonly operation: string; readonly root: string; readonly subject: string };
 
@@ -642,7 +655,7 @@ const encodeReadable = <S, W>(stored: S, written: W, reader: z.ZodType<W>, subje
     : err({ kind: "internal-invariant-violated", message: `${subject.subject} does not read back as written`, context: {} });
 };
 
-const serializeRunMeta = (meta: RunMetadata): Result<string, HostError> =>
+const serializeRunMeta = (meta: RunMetadataFields): Result<string, HostError> =>
   encodeReadable(storedMetaOf(meta), meta, RunMetaSchema, {
     operation: "serializeRunMeta",
     root: "metadata",
@@ -651,7 +664,7 @@ const serializeRunMeta = (meta: RunMetadata): Result<string, HostError> =>
 
 const serializeRunCreationIntent = (
   kind: RunCreationIntent["kind"],
-  metadata: RunMetadata,
+  metadata: RunMetadataFields,
   checkpoint: string,
 ): Result<string, HostError> => {
   const intent: RunCreationIntent = { kind, metadata, checkpoint };
@@ -739,7 +752,7 @@ const decodeStoredCheckpoint = (
   }
   const envelope = envelopeOfCreation(intent.data.checkpoint);
   return intent.data.kind === "run-creation-intent"
-    ? ok({ kind: "recoverable-intent", envelope, metadata: intent.data.metadata })
+    ? ok({ kind: "recoverable-intent", envelope, metadata: recordedOf(intent.data.metadata) })
     : ok({ kind: "prepared-create", envelope });
 };
 
@@ -953,7 +966,7 @@ const parseStoredMeta = (runId: RunId, stored: string, logger: LogPort | undefin
     });
     return corruptStored(runId, "run metadata");
   }
-  return ok(parsed.data);
+  return ok(recordedOf(parsed.data));
 };
 
 const pruneActiveMember = async (
