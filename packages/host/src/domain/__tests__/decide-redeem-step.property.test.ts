@@ -16,6 +16,8 @@
  * - held → open → redeem → redeemed is the only granting path
  * - no step ever writes a credential: the only write a step can name is the revoke
  * - an outcome of another progress does not compile (@ts-expect-error)
+ * - decideRedeemStep's answer is typed as RedeemSuccessorTable's entry for its
+ *   progress and outcome, and no other successor compiles (@ts-expect-error)
  */
 
 import { describe, expect, test } from "bun:test";
@@ -29,15 +31,23 @@ import type {
 } from "../capability-authority-contract.js";
 import type {
   CustodyBinding,
+  CustodyLogEvent,
   DelegatedGrantRefusal,
   HeldRead,
   RedeemAwaiting,
+  RedeemBegun,
   RedeemContext,
+  RedeemFaulted,
+  RedeemGranted,
   RedeemOutcomeOf,
   RedeemPerform,
+  RedeemPerformOf,
+  RedeemPerformStep,
   RedeemProgress,
+  RedeemProgressKind,
   RedeemResult,
   RedeemStep,
+  RedeemSuccessorAt,
 } from "../delegated-custody-contract.js";
 import { beginRedeem, decideRedeemStep } from "../delegated-custody.js";
 import { epochMsOf } from "../duration.js";
@@ -76,37 +86,31 @@ const OTHER_GRANT_FAULTS: readonly DelegatedGrantFault[] = [
 ];
 const REVOKE_WRITE_ERRORS: readonly HostError["kind"][] = ["redis-unavailable", "internal-invariant-violated"];
 
-/** Every outcome each progress can report, as the cell would. */
-const outcomesOf = (progress: RedeemProgress, binding: CustodyBinding): readonly RedeemAwaiting["outcome"][] => {
-  switch (progress.kind) {
-    case "read":
-      return [
-        { kind: "absent" },
-        { kind: "revoked", reason: "refused" },
-        heldReadOf(binding),
-        ...CAUSES.map((cause) => ({ kind: "store-failed", cause }) as const),
-      ];
-    case "open":
-      return [{ kind: "opened" }, { kind: "unopenable" }];
-    case "redeem":
-      return [
-        { kind: "redeemed" },
-        ...REFUSALS.map((fault) => ({ kind: "redeem-failed", fault }) as const),
-        ...OTHER_GRANT_FAULTS.map((fault) => ({ kind: "redeem-failed", fault }) as const),
-      ];
-    case "revoke":
-      return [
-        { kind: "revoked" },
-        { kind: "not-current" },
-        { kind: "skipped-aborted" },
-        ...REVOKE_WRITE_ERRORS.map((error) => ({ kind: "store-failed", error }) as const),
-      ];
-    default: {
-      const unreachable: never = progress;
-      return unreachable;
-    }
-  }
+/** Every outcome each progress can report, as the cell would, keyed by progress: the mapped type makes it total. */
+const OUTCOMES_OF: { readonly [P in RedeemProgressKind]: (binding: CustodyBinding) => readonly RedeemOutcomeOf[P][] } = {
+  read: (binding) => [
+    { kind: "absent" },
+    { kind: "revoked", reason: "refused" },
+    heldReadOf(binding),
+    ...CAUSES.map((cause) => ({ kind: "store-failed", cause }) as const),
+  ],
+  open: () => [{ kind: "opened" }, { kind: "unopenable" }],
+  redeem: () => [
+    { kind: "redeemed" },
+    ...REFUSALS.map((fault) => ({ kind: "redeem-failed", fault }) as const),
+    ...OTHER_GRANT_FAULTS.map((fault) => ({ kind: "redeem-failed", fault }) as const),
+  ],
+  revoke: () => [
+    { kind: "revoked" },
+    { kind: "not-current" },
+    { kind: "skipped-aborted" },
+    ...REVOKE_WRITE_ERRORS.map((error) => ({ kind: "store-failed", error }) as const),
+  ],
 };
+
+/** Every outcome `progress` can report, as the cell would. */
+const outcomesOf = (progress: RedeemProgress, binding: CustodyBinding): readonly RedeemAwaiting["outcome"][] =>
+  OUTCOMES_OF[progress.kind](binding);
 
 /** The awaiting value for a performed step: the step's own context and progress, plus one of its outcomes. */
 const awaitingOf = (perform: RedeemPerform, outcome: RedeemAwaiting["outcome"]): RedeemAwaiting =>
@@ -132,7 +136,7 @@ const finishOf = (step: RedeemStep): Extract<RedeemStep, { kind: "finish" }> => 
   return step;
 };
 
-const reauthorizationRequired = (reason: ReauthorizationReason): RedeemResult => ({
+const reauthorizationRequired = (reason: ReauthorizationReason): Extract<RedeemResult, { kind: "fault" }> => ({
   kind: "fault",
   fault: { kind: "reauthorization-required", reason },
 });
@@ -224,12 +228,12 @@ describe("decideRedeemStep: the read rows", () => {
 describe("decideRedeemStep: the open rows", () => {
   const open = { context: { nowMs: NOW }, progress: { kind: "open", held: HELD } } as const;
 
-  test("unopenable → custody-absent, logged custody-unopenable with the run id and kid only", () => {
+  test("unopenable → custody-unopenable (#73: a present record that cannot be opened says so, never custody-absent), logged with the run id and kid only", () => {
     const held = heldReadOf(BINDING, "kid-7");
     const step = decideRedeemStep({ ...open, progress: { kind: "open", held }, outcome: { kind: "unopenable" } });
     expect(step).toEqual({
       kind: "finish",
-      result: reauthorizationRequired("custody-absent"),
+      result: reauthorizationRequired("custody-unopenable"),
       log: [{ kind: "custody-unopenable", runId: BINDING.runId, kid: "kid-7" }],
     });
     expect(JSON.stringify(step)).not.toContain(held.sealed.ciphertext);
@@ -464,6 +468,72 @@ describe("every redeem path", () => {
   });
 });
 
+// ── Every (progress, outcome) pair, walked at run time ───────────────────────
+
+/**
+ * The protocol's pairs, each with the step kinds its entry may answer. An
+ * object literal under this annotation must name every outcome of every
+ * progress, and only those, so the walk below cannot skip a pair the
+ * contract adds.
+ */
+const EVERY_PAIR: { readonly [P in RedeemProgressKind]: { readonly [O in RedeemOutcomeOf[P]["kind"]]: readonly RedeemStep["kind"][] } } = {
+  read: { "store-failed": ["finish"], absent: ["finish"], revoked: ["finish"], held: ["perform"] },
+  open: { unopenable: ["finish"], opened: ["perform"] },
+  redeem: { redeemed: ["finish"], "redeem-failed": ["perform", "finish"] },
+  revoke: { revoked: ["finish"], "not-current": ["finish"], "store-failed": ["finish"], "skipped-aborted": ["finish"] },
+};
+
+/** One performed step of each progress, under that progress's own context. */
+const PERFORMED: { readonly [P in RedeemProgressKind]: RedeemPerformOf<P> } = {
+  read: { context: CONTEXT, progress: { kind: "read" } },
+  open: { context: { nowMs: NOW }, progress: { kind: "open", held: HELD } },
+  redeem: { context: { nowMs: NOW }, progress: { kind: "redeem", held: HELD } },
+  revoke: { context: { nowMs: NOW }, progress: { kind: "revoke", read: HELD, refusal: REFUSED } },
+};
+
+/** Every progress kind, keyed by itself: the mapped type makes the list exhaustive. */
+const PROGRESS_KINDS: { readonly [P in RedeemProgressKind]: P } = { read: "read", open: "open", redeem: "redeem", revoke: "revoke" };
+
+/** An outcome's kind as its own type: a property read on a generic outcome would widen it to every progress's kinds. */
+const kindOf = <O extends { readonly kind: string }>(outcome: O): O["kind"] => outcome.kind;
+
+/**
+ * Row `progress` walked: each of its outcomes answered by decideRedeemStep, the
+ * step's kind one its EVERY_PAIR entry names. Generic in the progress, so the
+ * entry is indexed by that progress's own outcome kinds, with no widening.
+ * Answers the pairs it reached.
+ */
+const walkRow = <P extends RedeemProgressKind>(progress: P): readonly string[] =>
+  OUTCOMES_OF[progress](BINDING).map((outcome) => {
+    const kinds: readonly RedeemStep["kind"][] = EVERY_PAIR[progress][kindOf(outcome)];
+    const step = decideRedeemStep(awaitingOf(PERFORMED[progress], outcome));
+    expect(kinds).toContain(step.kind);
+    return `${progress}/${outcome.kind}`;
+  });
+
+describe("decideRedeemStep: every (progress, outcome) pair", () => {
+  test("each pair the contract declares is reached, and answers a step of a kind its entry names", () => {
+    const reached = new Set(Object.values(PROGRESS_KINDS).flatMap(walkRow));
+    const declared = Object.entries(EVERY_PAIR).flatMap(([progress, row]) => Object.keys(row).map((outcome) => `${progress}/${outcome}`));
+    expect([...reached].sort()).toEqual(declared.sort());
+  });
+});
+
+// ── The shared answers are frozen ────────────────────────────────────────────
+
+describe("the redeem protocol's shared answers", () => {
+  test("the one grant and the one empty log every finish without diagnostics shares are frozen, so no holder can change another's", () => {
+    const granted = decideRedeemStep({ ...PERFORMED.redeem, outcome: { kind: "redeemed" } });
+    const absent = finishOf(decideRedeemStep({ ...PERFORMED.read, outcome: { kind: "absent" } }));
+    const expired = finishOf(beginRedeem({ binding: BINDING, nowMs: BINDING.expiresAtMs }));
+    expect(decideRedeemStep({ ...PERFORMED.redeem, outcome: { kind: "redeemed" } })).toBe(granted);
+    for (const shared of [granted, granted.result, granted.log, absent.log, expired.log]) expect(Object.isFrozen(shared)).toBe(true);
+    expect(absent.log).toBe(granted.log);
+    expect(() => (granted.log as CustodyLogEvent[]).push({ kind: "custody-unopenable", runId: BINDING.runId, kid: "k" })).toThrow();
+    expect(granted.log).toEqual([]);
+  });
+});
+
 // ── Compile-time: each progress admits only its own outcomes ─────────────────
 
 describe("RedeemAwaiting pairs a progress with its own outcomes only", () => {
@@ -480,5 +550,45 @@ describe("RedeemAwaiting pairs a progress with its own outcomes only", () => {
     const _openWithRevokeOutcome: RedeemAwaiting = { context: { nowMs: NOW }, progress: { kind: "open", held: HELD }, outcome: { kind: "revoked" } };
     const outcome: RedeemOutcomeOf["open"] = { kind: "unopenable" };
     expect([_readWithOpenOutcome, _revokeWithRedeemOutcome, _openWithRevokeOutcome, outcome]).toHaveLength(4);
+  });
+});
+
+// ── Compile-time: decideRedeemStep returns exactly RedeemSuccessorTable's entry ──
+
+describe("RedeemSuccessorTable: decideRedeemStep's answer is the entry its progress and outcome name", () => {
+  const opened = { context: { nowMs: NOW }, progress: { kind: "open", held: HELD }, outcome: { kind: "opened" } } as const;
+  const redeemed = { context: { nowMs: NOW }, progress: { kind: "redeem", held: HELD }, outcome: { kind: "redeemed" } } as const;
+  const refused = { context: { nowMs: NOW }, progress: { kind: "redeem", held: HELD }, outcome: { kind: "redeem-failed", fault: REFUSED } } as const;
+  const revoked = { context: { nowMs: NOW }, progress: { kind: "revoke", read: HELD, refusal: REFUSED }, outcome: { kind: "revoked" } } as const;
+
+  test("each entry is its own type: held → open, opened → redeem, redeemed → grant, a revoke → a fault", () => {
+    const heldNext: RedeemPerformStep<"open"> = decideRedeemStep({ context: CONTEXT, progress: { kind: "read" }, outcome: HELD });
+    const openedNext: RedeemPerformStep<"redeem"> = decideRedeemStep(opened);
+    const redeemedNext: RedeemGranted = decideRedeemStep(redeemed);
+    const revokedNext: RedeemFaulted = decideRedeemStep(revoked);
+    const begun: RedeemBegun = beginRedeem(CONTEXT);
+    const entry: RedeemSuccessorAt<"redeem", "redeem-failed"> = decideRedeemStep(refused);
+    expect([heldNext.progress.kind, openedNext.progress.kind, redeemedNext.result.kind, revokedNext.result.kind, begun.kind, entry.kind]).toEqual([
+      "open",
+      "redeem",
+      "grant",
+      "fault",
+      "perform",
+      "perform",
+    ]);
+  });
+
+  test("a successor the table does not name for that outcome does not compile", () => {
+    // @ts-expect-error — an opened custody is redeemed next: the open row's `opened` entry is never a finish.
+    const _openedFinishes: RedeemFaulted = decideRedeemStep(opened);
+    // @ts-expect-error — redeemed grants: the redeem row's `redeemed` entry is never a fault.
+    const _redeemedFaults: RedeemFaulted = decideRedeemStep(redeemed);
+    // @ts-expect-error — every revoke outcome finishes: the revoke row names no perform.
+    const _revokedPerforms: RedeemPerformStep<"revoke"> = decideRedeemStep(revoked);
+    // @ts-expect-error — a failed redeem revokes only when Entra refused, so its entry may also be a fault.
+    const _failedAlwaysRevokes: RedeemPerformStep<"revoke"> = decideRedeemStep(refused);
+    // @ts-expect-error — the redeem row has no `opened` entry.
+    const _noSuchEntry: RedeemSuccessorAt<"redeem", "opened"> = decideRedeemStep(opened);
+    expect([_openedFinishes, _redeemedFaults, _revokedPerforms, _failedAlwaysRevokes, _noSuchEntry]).toHaveLength(5);
   });
 });

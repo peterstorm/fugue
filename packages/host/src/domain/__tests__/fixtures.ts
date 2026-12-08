@@ -13,6 +13,7 @@ import { gateAdmitted } from "../capability-gate.js";
 import type { EntraIdentityRef, GatedCapability } from "../capability-authority-contract.js";
 import { parseHostConfig, type HostConfig } from "../config.js";
 import { parseDelegatedScope } from "../delegated-scope.js";
+import { parseDynamicsOrgHost, type DynamicsOrgHost } from "../dynamics-org-host.js";
 import { parseEntraClientId, parseEntraObjectId, parseEntraTenantId } from "../entra-guid.js";
 import { parseRealmSubject } from "../jwt-validation.js";
 import type { Unbranded } from "../run-authority.js";
@@ -87,10 +88,13 @@ export const catalogScope = (name: string, authority: AuthorityMode = "app", res
  * of just that name and the Dynamics org host.
  */
 export const gatedCapability = (name: string, resource: CapabilityResource, dynamicsOrgHost: string): GatedCapability => {
-  const decision = gateAdmitted(admittedCapabilityOf(catalogScope(name, "app", resource)), new Set([name]), dynamicsOrgHost);
+  const decision = gateAdmitted(admittedCapabilityOf(catalogScope(name, "app", resource)), new Set([name]), orgHostOf(dynamicsOrgHost));
   if (decision.kind !== "gated") throw new Error(`fixture: '${name}' did not gate`);
   return decision.gated;
 };
+
+/** A Dynamics org host as config parses DYNAMICS_ORG_HOST: the contracts carry the parsed host, never a string (#73). */
+export const orgHostOf = (raw: string): DynamicsOrgHost => unwrap(parseDynamicsOrgHost(raw));
 
 // ── Entra ids, minted by entra-guid.ts's parsers ─────────────────────────────
 

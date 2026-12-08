@@ -9,13 +9,19 @@
  * capability. Nothing is parsed at module load: the host parses its catalog
  * once at boot (`loadCapabilityCatalog`).
  *
- * `parseCapabilityCatalog` is the only builder of `CapabilityCatalog` and the
- * module-private `scopeOf` the only minter of `CapabilityScope` by convention,
- * not by the compiler: both brand types are exported from
- * run-authority-contract.ts, so a cast elsewhere would compile until IN-7
- * moves the scope's brand into this module. Every scope minted here carries a
- * declared mode, so `authorityOf` is total. Every module needing a mode reads
- * it through `authorityOf`; none keeps a second table.
+ * This module is the one minter of the catalog brands CT-1 declares, each
+ * through one module-private cast: `scopeOf` mints every `CapabilityScope`,
+ * `catalogOf` every `CapabilityCatalog` (the parse and the overrides both end
+ * there), `admittedCapabilityFrom` every `AdmittedCapability` (admission's
+ * `admittedCapabilityOf` and the run store's access parse both call it),
+ * `parseDelegatedPermissions` every `DelegatedPermissions` and
+ * `brokeredNamespacesOf` every `BrokeredNamespaces`. TypeScript lets any module
+ * cast an unbranded shape to a brand it can name, so the single minter is
+ * enforced by lint, not by the type: the contract-brand-single-minter-catalog rule
+ * refuses `as <brand>` for these five outside this file and the tests (#73).
+ * Every scope minted here carries a declared mode, so `authorityOf` is total.
+ * Every module needing a mode reads it through `authorityOf`; none keeps a
+ * second table.
  * A parsed catalog is immutable at runtime: its scopes and their definitions
  * are frozen, and its set, delete and clear throw.
  *
@@ -274,7 +280,7 @@ const withinDelegable = (capability: string, permissions: DelegatedPermissions):
 
 /** The only minter of a CapabilityScope: called on a parsed key and its parsed definition. Scope and definition are frozen. */
 const scopeOf = (name: CapabilityName, definition: CapabilityDefinition): CapabilityScope => {
-  const scope: { readonly name: string; readonly definition: CapabilityDefinition } = { name, definition: Object.freeze(definition) };
+  const scope: { readonly name: CapabilityName; readonly definition: CapabilityDefinition } = { name, definition: Object.freeze(definition) };
   return Object.freeze(scope) as CapabilityScope;
 };
 
@@ -303,6 +309,16 @@ class FrozenCatalog extends Map<string, CapabilityScope> {
     return readOnly();
   }
 }
+
+/**
+ * The only minter of a CapabilityCatalog, which parseCapabilityCatalog and
+ * overrideAuthority both end in: each scope keyed by its own name, in a
+ * FrozenCatalog no holder can change.
+ */
+const catalogOf = (scopes: readonly CapabilityScope[]): CapabilityCatalog => {
+  const catalog: ReadonlyMap<string, CapabilityScope> = new FrozenCatalog(scopes);
+  return catalog as CapabilityCatalog;
+};
 
 /**
  * A scope's authority with what its mode carries: app, or delegated with the
@@ -356,10 +372,7 @@ export const parseCapabilityCatalog = (raw: unknown): Result<CapabilityCatalog, 
   const entries = Object.entries(raw).map(([name, entry]) => parseEntry(name, entry));
   const [first, ...rest] = entries.flatMap((entry) => (entry.ok ? [] : entry.error));
   if (first !== undefined) return err([first, ...rest]);
-  const catalog: ReadonlyMap<string, CapabilityScope> = new FrozenCatalog(
-    entries.flatMap((entry) => (entry.ok ? [entry.value] : [])),
-  );
-  return ok(catalog as CapabilityCatalog);
+  return ok(catalogOf(entries.flatMap((entry) => (entry.ok ? [entry.value] : []))));
 };
 
 // ── Authority overrides (CAPABILITY_AUTHORITY, ADR-0108) ─────────────────────
@@ -419,8 +432,7 @@ export const overrideAuthority = (
     const override = overrides.get(scope.name);
     return override === undefined ? scope : scopeOf(override.name, definitionOf(override.grant, resourceOf(scope)));
   });
-  const overridden: ReadonlyMap<string, CapabilityScope> = new FrozenCatalog(scopes);
-  return ok(overridden as CapabilityCatalog);
+  return ok(catalogOf(scopes));
 };
 
 /**
@@ -466,9 +478,20 @@ export const grantOf = (scope: CapabilityScope): AuthorityGrant =>
 /** The downstream resource a scope reaches. */
 export const resourceOf = (scope: CapabilityScope): CapabilityResource => scope.definition.resource;
 
+/**
+ * The only builder of an AdmittedCapability: a name in the catalog grammar
+ * (the CapabilityName brand proves it) and the resource it was admitted
+ * against, never its mode. Admission builds one from a scope
+ * (admittedCapabilityOf), the run store's access parse from a persisted
+ * name it read through parseCapabilityName, so the brand means the same on
+ * both paths. Frozen.
+ */
+export const admittedCapabilityFrom = (name: CapabilityName, resource: CapabilityResource): AdmittedCapability =>
+  Object.freeze({ name, resource }) as AdmittedCapability;
+
 /** The capability a run admits for a scope: its name and resource, never its mode. */
 export const admittedCapabilityOf = (scope: CapabilityScope): AdmittedCapability =>
-  ({ name: scope.name, resource: resourceOf(scope) }) as AdmittedCapability;
+  admittedCapabilityFrom(scope.name, resourceOf(scope));
 
 // ── Assigned scopes against the catalog ──────────────────────────────────────
 

@@ -16,14 +16,21 @@
  *   sync    | frameworkError.nodeCrash      | 500 node-crash, the generic message, no details      | the detail, with the run id
  *   durable | requestRejected (after gate)  | GET /runs/:runId failed, message and details.field   | no run-failed line
  *   durable | nodeCrash (after gate)        | GET /runs/:runId failed, the generic message         | the detail, once, with the run id
+ *   sync    | federation-rejected{aadsts}   | 502, the reason, never the AADSTS digits              | (curated: none)
+ *   durable | federation-rejected{aadsts}   | GET /runs/:runId failed and a later approve's 409:    | (curated: none)
+ *           |   (after gate)                |   the reason, never the digits, though the stored     |
+ *           |                               |   failure keeps them (#73, ADR-0112)                  |
  *
  * The crash's message carries a canary and names an internal node: neither
- * may appear anywhere in what the caller reads.
+ * may appear anywhere in what the caller reads. A federation rejection's AADSTS
+ * code is the operator's: the persisted failure holds it, and no HTTP body that
+ * renders that failure (the sync answer, the run view, a refused decision on
+ * the failed run) shows its digits.
  */
 
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
-import { DAG_INPUT, createTransformNode, defineDag, err, frameworkError, ok, withHumanReview } from "@fuguejs/framework";
+import { DAG_INPUT, createTransformNode, defineDag, err, federationRejectedCause, frameworkError, ok, parseAadstsCode, withHumanReview } from "@fuguejs/framework";
 import type { FrameworkError } from "@fuguejs/framework";
 import { GENERIC_SERVER_FAULT_MESSAGE } from "../../domain/host-error.js";
 import type { RegisteredDag } from "../../domain/registry.js";
@@ -38,6 +45,7 @@ import {
   parseOrFail,
   registeredDag,
   startedRunId,
+  storedRunRecord,
   useWorldScope,
 } from "./support/hitl-world.js";
 import type { HitlWorld } from "./support/hitl-world.js";
@@ -58,6 +66,15 @@ const DURABLE_RUN_FAILED = "hitl: run failed";
 /** What a failing node returns: the caller's request refused on purpose, or a crash splicing internal state. */
 const REJECTED: FrameworkError = frameworkError.requestRejected(INTERNAL_NODE, FIELD, REJECTION);
 const CRASHED: FrameworkError = frameworkError.nodeCrash(INTERNAL_NODE, `upstream answered ${CANARY}`, { retriability: "non-retriable" });
+/** Entra's code behind the rejection: the digits no caller-facing body may carry. */
+const AADSTS = 700212;
+/** What a delegated or app mint answers when Entra rejects the federated assertion: the cause carries Entra's code (#73). */
+const FEDERATION_REJECTED: FrameworkError = {
+  kind: "authority-unavailable",
+  scope: "msgraph:sites.read",
+  agentClientId: "fugue-agent-issue59",
+  cause: federationRejectedCause("audience", parseAadstsCode(AADSTS)),
+};
 
 /** A node of the framework's own transform factory that fails with `error`. */
 const failingNode = (error: FrameworkError) =>
@@ -91,6 +108,8 @@ const DAGS = {
   syncCrashed: syncDag("issue59-sync-crashed", CRASHED),
   durableRejected: gatedDag("issue59-durable-rejected", REJECTED),
   durableCrashed: gatedDag("issue59-durable-crashed", CRASHED),
+  syncFederationRejected: syncDag("issue73-sync-federation-rejected", FEDERATION_REJECTED),
+  durableFederationRejected: gatedDag("issue73-durable-federation-rejected", FEDERATION_REJECTED),
 } as const;
 
 const buildWorld = (): Promise<HitlWorld> =>
@@ -205,6 +224,45 @@ describe("issue #59: a failed run's disclosure through the real host path", () =
           data: { runId, dagId: DAGS.durableCrashed.id, kind: "node-crash", detail: expect.stringContaining(CANARY) },
         },
       ]);
+    },
+    60_000,
+  );
+
+  test(
+    "#73: a sync run failing federation-rejected with an AADSTS code answers 502 with the reason alone; the digits never reach the body",
+    async () => {
+      const world = await buildWorld();
+
+      const answered = await world.startRun(DAGS.syncFederationRejected.id);
+
+      expect(answered.status).toBe(502);
+      const body = parseOrFail(syncErrorBody, answered.json, "the 502 body");
+      expect(body.details).toEqual({ scope: "msgraph:sites.read", agentClientId: "fugue-agent-issue59", cause: { kind: "federation-rejected", reason: "audience" } });
+      expect(answered.text).not.toContain(String(AADSTS));
+    },
+    60_000,
+  );
+
+  test(
+    "#73: a durable run that failed federation-rejected keeps the AADSTS code in its stored failure, and no body that renders that failure (its view, a refused approve) shows the digits",
+    async () => {
+      const world = await buildWorld();
+
+      const { runId, text, error } = await approvedToFailure(world, DAGS.durableFederationRejected);
+
+      // The stored failure holds the code: the operator's, so the check below is not vacuous.
+      expect(JSON.stringify(storedRunRecord(world, runId))).toContain(`"aadsts":${AADSTS}`);
+      // GET /runs/:runId of the failed run: the reason, never the code.
+      expect(error).toEqual({
+        kind: "authority-unavailable",
+        message: expect.stringContaining("the identity provider rejected the federation (audience)"),
+        details: { scope: "msgraph:sites.read", agentClientId: "fugue-agent-issue59", cause: { kind: "federation-rejected", reason: "audience" } },
+      });
+      expect(text).not.toContain(String(AADSTS));
+      // A decision posted to the failed run is refused naming its status only.
+      const approved = await world.approve(runId, APPROVER);
+      expect(approved.status).toBe(409);
+      expect(approved.text).not.toContain(String(AADSTS));
     },
     60_000,
   );

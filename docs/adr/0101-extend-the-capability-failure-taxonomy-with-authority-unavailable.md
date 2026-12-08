@@ -1,7 +1,7 @@
 # ADR-0101: Extend the capability failure taxonomy with `authority-unavailable`
 
 ## Status
-Accepted (2026-12-02). Amends [ADR-0059](0059-capability-failure-taxonomy.md): Entra token-endpoint refusals and dark identity legs are no longer `downstream-denied` or `infra-unreachable`. Amended by [ADR-0111](0111-a-conditional-access-claims-challenge-reaches-the-client-parsed-and-bounded.md): `reauthorization-required{refused}` carries Entra's parsed claims challenge, one bounded exception to INV-3's codes-only rule.
+Accepted (2026-12-02). Amends [ADR-0059](0059-capability-failure-taxonomy.md): Entra token-endpoint refusals and dark identity legs are no longer `downstream-denied` or `infra-unreachable`. Amended by [ADR-0111](0111-a-conditional-access-claims-challenge-reaches-the-client-parsed-and-bounded.md): `reauthorization-required{refused}` carries Entra's parsed claims challenge, one bounded exception to INV-3's codes-only rule. Amended by [ADR-0114](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md) (2026-12-08, #73): `reauthorization-required` gains `custody-unopenable`, and `federation-rejected` carries the AADSTS code for the operator.
 
 ## Context
 
@@ -37,8 +37,8 @@ On the host, each acquisition adapter had its own fault type, mapped where used,
 
 - `federation-grant-missing{grants}`
 - `authority-unconfigured{missing}`
-- `federation-rejected{reason: issuer | subject | audience | unknown}`
-- `reauthorization-required{reason: refused | custody-expired | custody-absent}`
+- `federation-rejected{reason: issuer | subject | audience | unknown, aadsts?}` (`aadsts` amended 2026-12-08, #73: the AADSTS code, for the operator)
+- `reauthorization-required{reason}`, `reason` a `ReauthorizationReason` (CT-2, `packages/host/src/domain/capability-authority-contract.ts`, derived from this cause; the set is written out in [CONTEXT.md](../../CONTEXT.md)'s Re-authorization entry, and the framework lists it at run time as `REAUTHORIZATION_REASONS`) (`custody-unopenable` added 2026-12-08, #73)
 - `capability-not-admitted`
 - `authority-changed{changes}`: a `NonEmptyArray` of `{capability, change}`, `change` being `mode-changed`, `removed`, `newly-brokered` or `resource-changed{from, to}`; `scope` is the first change's capability (built by `authorityChangedError`)
 
@@ -69,7 +69,7 @@ The unwired realm mint and Entra authority (`packages/host/src/adapters/unwired-
 | 429, 5xx, timeout or network (any hop, any grant) | `unreachable` |
 | Realm `invalid_scope` | `grant-missing` |
 | Any other realm 4xx (every 4xx except 429) | `unconfigured{rejected}` |
-| AADSTS 700211, 700212, 700213, 70021 | `federation-rejected` (issuer, audience, subject, unknown) |
+| AADSTS 700211, 700212, 700213, 70021 | `federation-rejected` (issuer, audience, subject, unknown), carrying the code (amended 2026-12-08, #73) |
 | AADSTS 65001, 82014 on on-behalf-of | `unconfigured{rejected}` |
 | `invalid_grant`, `interaction_required`, `consent_required` (on-behalf-of or refresh) | `reauthorization-required{refused}` |
 | `invalid_client`, `unauthorized_client`, `unsupported_grant_type`, `invalid_resource` (on-behalf-of or refresh) | `federation-rejected{unknown}`, as `client_credentials` answers it: the request's client, grant type or resource is the host's configuration, which no re-authorization changes |
@@ -90,3 +90,24 @@ Every hop and grant has an explicit default row (IN-2). The Entra adapter, not t
 - Two exhaustive levels (kind, then cause) must stay in step across the framework and the host. A new cause is a persisted-schema change and touches every cause match.
 - The AADSTS mapping is a judgement about Entra's error semantics. Unlisted codes fall to conservative defaults (`federation-rejected{unknown}`, `refused`, `unconfigured`) that may tell an operator less than the real cause.
 - `federation-rejected{unknown}` and `authority-unconfigured` both need operator action, but return different statuses (502 and 503). Clients must not treat 502 as transient.
+
+## Amendment (2026-12-08): the cause says what happened, and the operator reads the AADSTS code
+
+A contract revision of CT-2 and the framework cause ([ADR-0114](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md), [#73](https://github.com/peterstorm/fugue/issues/73)). It changes behaviour.
+
+- **`custody-unopenable`.** `reauthorization-required` gains a reason:
+  a custody record that is present but cannot be opened. It answered
+  `custody-absent` before (ADR-0095's amendment). It is a 401 like the
+  others, never carries a claims challenge, and parks a HITL run like them.
+  Adding it breaks an exhaustive match on the reason (framework CHANGELOG).
+- **`federation-rejected{aadsts?}`.** `AadstsCode` is now the framework's brand
+  (`packages/framework/src/types/aadsts-code.ts`), a positive safe integer
+  built only by `parseAadstsCode`. The classifier reads codes through it, and
+  `frameworkErrorOf` copies a fault's code onto the cause. The persisted schema
+  parses the code again and refuses anything else. `formatFrameworkError`
+  names it, so a run's persisted failure tells the operator which federation
+  check Entra failed. This is a second identity-provider value on a cause,
+  but it is a code, not text, so INV-3's codes-only rule holds.
+- **The caller never reads the code.** `discloseFrameworkError` answers the
+  cause without it, in `details.cause` and in the line (ADR-0112: a
+  federation rejection is the operator's to fix). The status stays 502.

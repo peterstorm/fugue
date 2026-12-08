@@ -30,8 +30,9 @@ import { unwrap } from "./parse.js";
  * What a probe's act did over the custody under its key.
  * - acted: the act succeeded, so custody opened for the probe.
  * - custody-unopenable: the delegated acquisition was refused
- *   reauthorization-required{custody-absent}, the one answer a custody record
- *   the cipher cannot open gets.
+ *   reauthorization-required{custody-unopenable}, the one answer a custody
+ *   record the cipher cannot open gets (#73). custody-absent is not it: a
+ *   record that is gone shows nothing about the binding.
  * - failed: anything else; `cause` names it, never a credential.
  */
 export type ProbeActOutcome =
@@ -59,9 +60,9 @@ export type TransplantProbeWorld = {
   readonly withProbeRun: (body: (probe: ProbeRun) => Promise<boolean>) => Promise<boolean>;
 };
 
-/** A failure is the custody refusal an unopenable record gets: authority-unavailable{reauthorization-required{custody-absent}}. */
+/** A failure is the custody refusal an unopenable record gets: authority-unavailable{reauthorization-required{custody-unopenable}}. */
 const isCustodyUnopenable = (error: FrameworkError): boolean =>
-  error.kind === "authority-unavailable" && error.cause.kind === "reauthorization-required" && error.cause.reason === "custody-absent";
+  error.kind === "authority-unavailable" && error.cause.kind === "reauthorization-required" && error.cause.reason === "custody-unopenable";
 
 /** A delegated mint's answer as a probe outcome. */
 export const probeOutcomeOfMint = (minted: Result<unknown, FrameworkError>): ProbeActOutcome => {
@@ -74,13 +75,13 @@ const settledViewSchema = z.object({
   data: z.object({ status: z.string(), reauthorization: z.object({ reason: z.string() }).passthrough().optional() }).passthrough(),
 });
 
-/** A probe run's settled GET /runs/:runId body as a probe outcome: completed acted, parked custody-absent was refused by its custody. */
+/** A probe run's settled GET /runs/:runId body as a probe outcome: completed acted, parked custody-unopenable was refused by its custody. */
 export const probeOutcomeOfRunView = (body: unknown): ProbeActOutcome => {
   const parsed = settledViewSchema.safeParse(body);
   if (!parsed.success) return { kind: "failed", cause: "the probe run's status could not be read" };
   const { status, reauthorization } = parsed.data.data;
   if (status === "completed") return ACTED;
-  if (status === "awaiting-reauthorization" && reauthorization?.reason === "custody-absent") return CUSTODY_UNOPENABLE;
+  if (status === "awaiting-reauthorization" && reauthorization?.reason === "custody-unopenable") return CUSTODY_UNOPENABLE;
   return { kind: "failed", cause: `the probe run settled ${status}${reauthorization === undefined ? "" : `{${reauthorization.reason}}`}` };
 };
 

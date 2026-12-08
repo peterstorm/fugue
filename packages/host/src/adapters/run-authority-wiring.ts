@@ -71,6 +71,7 @@ import type {
   ReestablishFn,
   RunContinuityWiring,
 } from "../domain/delegated-custody-contract.js";
+import type { DynamicsOrgHost } from "../domain/dynamics-org-host.js";
 import type {
   AuthorityLegs,
   BrokeringNow,
@@ -172,7 +173,7 @@ type DelegatedPath = {
 /** The gate both paths read alike: the realm-side scope assignment and the Dataverse host. */
 type Gate = {
   readonly assignedScopes: (agent: AgentClientId) => ReadonlySet<CapabilityName>;
-  readonly dynamicsOrgHost?: string;
+  readonly dynamicsOrgHost?: DynamicsOrgHost;
 };
 
 type DelegatedPathDeps = MintPath &

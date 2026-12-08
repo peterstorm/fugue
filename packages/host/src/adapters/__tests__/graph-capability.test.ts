@@ -29,11 +29,13 @@ import {
 } from "../graph-capability.js";
 import { parseScope, type MailSendHandle, type SitesReadHandle, type DynamicsReadHandle } from "../../domain/capability-scope.js";
 import { classifyFrameworkError } from "../../domain/framework-error-http.js";
+import { orgHostOf } from "../../domain/__tests__/fixtures.js";
+import type { Equals, Pins, Refuses } from "../../domain/__tests__/fixtures/type-pins.js";
 import * as fc from "fast-check";
 
 /** Configured per-org Dynamics/Dataverse host (FR-042) — the handle targets
  *  `https://<DYN_HOST>/api/data/v9.2`, never a hardcoded placeholder. */
-const DYN_HOST = "org.crm4.dynamics.com";
+const DYN_HOST = orgHostOf("org.crm4.dynamics.com");
 
 /** A call-recording fake transport returning a scripted response per call. */
 const recordingHttp = (response: GraphResponse | (() => never)) => {
@@ -50,21 +52,15 @@ const recordingHttp = (response: GraphResponse | (() => never)) => {
 
 // ── SC-007: only the named operation is reachable (type-level + runtime) ──────
 
-type _Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
-type _Expect<T extends true> = T;
-// A graph-capability handle's static type exposes EXACTLY its operation method.
-type _MailExact = _Expect<_Equal<keyof MailSendHandle, "sendMail">>;
-type _SitesExact = _Expect<_Equal<keyof SitesReadHandle, "readSite">>;
-type _DynExact = _Expect<_Equal<keyof DynamicsReadHandle, "read">>;
-const _mailOk: _MailExact = true;
-const _sitesOk: _SitesExact = true;
-const _dynOk: _DynExact = true;
+/** Compile-time pins: a graph-capability handle's static type exposes exactly its operation method. */
+export type HandleKeyPins = Pins<
+  [Equals<keyof MailSendHandle, "sendMail">, Equals<keyof SitesReadHandle, "readSite">, Equals<keyof DynamicsReadHandle, "read">]
+>;
+
+/** Compile-time pin: a blank host is no DynamicsOrgHost (#73), so it cannot reach the builder at all. */
+export type ParsedHostPins = Pins<[Refuses<Parameters<typeof buildGraphHandle>[3], "">]>;
 
 describe("graph-capability — SC-007: only the operation is reachable, no raw client/token", () => {
-  it("type-level: each handle's key set is exactly its operation", () => {
-    expect(_mailOk && _sitesOk && _dynOk).toBe(true);
-  });
-
   it("runtime: built handles expose only the operation own-key (no client/token/apiKey)", () => {
     const { http } = recordingHttp({ status: 202, json: {} });
     const mail = buildMailSendHandle("app-only-tok", http) as unknown as Record<string, unknown>;
@@ -422,7 +418,7 @@ describe("graph-capability — buildGraphHandle selects the handle per parsed sc
     ] as const) {
       const parsed = parseScope(name);
       if (parsed === undefined) throw new Error(`parse failed for ${name}`);
-      const handle = buildGraphHandle(parsed, "tok", http, "org.crm4.dynamics.com") as unknown as Record<string, unknown>;
+      const handle = buildGraphHandle(parsed, "tok", http, DYN_HOST) as unknown as Record<string, unknown>;
       expect(Object.keys(handle)).toEqual([op]);
       // The dispatch is exhaustive — exercise the value to keep ts-pattern honest.
       match(parsed)
@@ -452,6 +448,5 @@ describe("graph-capability — buildGraphHandle selects the handle per parsed sc
     if (parsed === undefined) throw new Error("parse failed for dynamics:read");
     // An UNSET host must not silently synthesise an empty-host Dataverse URL.
     expect(() => buildGraphHandle(parsed, "tok", http, undefined)).toThrow(/DYNAMICS_ORG_HOST/);
-    expect(() => buildGraphHandle(parsed, "tok", http, "")).toThrow(/DYNAMICS_ORG_HOST/);
   });
 });

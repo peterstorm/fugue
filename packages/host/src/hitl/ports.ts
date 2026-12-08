@@ -305,7 +305,7 @@ export interface RunExecutionRequest {
   readonly runId: RunId;
   readonly dagId: DagId;
   readonly input: unknown;
-  /** The record's authority bound to the record's own run id (`boundAuthorityOf(record)`, IN-6). */
+  /** The record's authority bound to the record's own run id (`boundFromRecord(record)`, IN-6). */
   readonly authority: BoundAuthority;
   /** Aborted immediately when queue lease ownership can no longer be trusted. */
   readonly signal: AbortSignal;

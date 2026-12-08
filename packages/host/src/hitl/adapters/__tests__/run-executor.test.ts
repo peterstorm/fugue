@@ -33,6 +33,10 @@ import {
   createMapNode,
   nonEmptyString,
   authorityChangedError,
+  CUSTODY_REAUTHORIZATION_REASONS,
+  federationRejectedCause,
+  REAUTHORIZATION_REASONS,
+  runId,
 } from "@fuguejs/framework";
 import { compileDagToMachine, persistDagContext } from "@fuguejs/framework/advanced";
 import type {
@@ -69,7 +73,7 @@ import { durationOfSeconds, epochMsOf } from "../../../domain/duration.js";
 import { openDelegationWindow } from "../../../domain/delegated-custody.js";
 import { parseCustodySeconds } from "../../../domain/__tests__/fixtures/custody-seconds.js";
 import { delegatedAccessOf } from "../../__tests__/fixtures/delegated-access.js";
-import { boundAuthorityOf } from "../../../domain/bound-authority.js";
+import { boundAs } from "../../../domain/__tests__/fixtures/admitted-run.js";
 import { accessOf, originOf, unbrokeredAccessOf } from "../../../domain/run-authority.js";
 import { createRunAuthorityLifecycle } from "../../../adapters/run-authority-lifecycle.js";
 import type { RunExecutionJob } from "../../ports.js";
@@ -183,7 +187,7 @@ const silentLog = { info: () => {}, warn: () => {}, error: () => {} };
 const UNBROKERED: RunAuthority = { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) };
 
 /** The recorded authority of run-1, bound to its record's run id. */
-const boundOf = (authority: RunAuthority = UNBROKERED): BoundAuthority => boundAuthorityOf({ runId: "run-1" as never, authority });
+const boundOf = (authority: RunAuthority = UNBROKERED): BoundAuthority => boundAs(runId("run-1"), authority);
 
 const EXEC_AGENT = "fugue-agent-exec" as AgentClientId;
 const USERS_READ = "msgraph:users.read";
@@ -614,7 +618,7 @@ const NEVER_PARKED: readonly { readonly name: string; readonly error: FrameworkE
   { name: "an application validation failure", error: { kind: "validation", nodeId: nodeId("only"), message: "bad draft" } },
   {
     name: "an app run's federation refusal (AS-007, AS-008)",
-    error: { kind: "authority-unavailable", scope: "msgraph:mail.send", agentClientId: "fugue-agent-exec", cause: { kind: "federation-rejected", reason: "audience" } },
+    error: { kind: "authority-unavailable", scope: "msgraph:mail.send", agentClientId: "fugue-agent-exec", cause: federationRejectedCause("audience") },
   },
   {
     name: "an unconfigured authority",
@@ -628,7 +632,7 @@ const NEVER_PARKED: readonly { readonly name: string; readonly error: FrameworkE
 
 describe("createRunExecutor — the park seam: a node needing re-authorization parks the run", () => {
   it("isReauthorizationRequired holds for every re-authorization reason", () => {
-    for (const reason of ["refused", "custody-absent", "custody-expired"] as const) {
+    for (const reason of REAUTHORIZATION_REASONS) {
       expect(isReauthorizationRequired({ ...REAUTHORIZATION, cause: { kind: "reauthorization-required", reason } })).toBe(true);
     }
   });
@@ -666,7 +670,7 @@ describe("createRunExecutor — the park seam: a node needing re-authorization p
   });
 
   it("ADR-0111: a custody reason never parks with a claims key", () => {
-    for (const reason of ["custody-absent", "custody-expired"] as const) {
+    for (const reason of CUSTODY_REAUTHORIZATION_REASONS) {
       const parked = toSettledOutcome({
         kind: "parked",
         nodeId: nodeId("only"),

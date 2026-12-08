@@ -1,7 +1,7 @@
 # ADR-0094: Authority mode is part of the capability definition, in one catalog with no default
 
 ## Status
-Accepted (2026-12-02). Partially supersedes [ADR-0056](0056-fic-variant-a-per-agent-client.md) and [ADR-0058](0058-two-path-inbound-host-auth.md). Amended by [ADR-0108](0108-a-deployment-sets-a-capabilitys-authority-mode-by-configuration-never-its-existence.md): a deployment can mark a built-in capability `delegated` with `CAPABILITY_AUTHORITY`, without a data catalog.
+Accepted (2026-12-02). Partially supersedes [ADR-0056](0056-fic-variant-a-per-agent-client.md) and [ADR-0058](0058-two-path-inbound-host-auth.md). Amended by [ADR-0108](0108-a-deployment-sets-a-capabilitys-authority-mode-by-configuration-never-its-existence.md): a deployment can mark a built-in capability `delegated` with `CAPABILITY_AUTHORITY`, without a data catalog. Amended by [ADR-0114](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md) (2026-12-08, #73): the catalog brands have one minter each, held by lint.
 
 ## Context
 
@@ -69,5 +69,6 @@ Refusing unknown requirements when the DAG loads was also considered and rejecte
 **Negative:**
 - On a user-origin run, an `app` capability acts as the agent. The resource cannot scope by user, and the human appears only in the host's records. User-scoped access costs the full delegated machinery: a second header, an on-behalf-of exchange and Redis custody.
 - The single minter of `CapabilityScope` is held by convention, not by the compiler. The `CapabilityCatalog` and `CapabilityScope` brands are declared in `run-authority-contract.ts`, so a cast elsewhere would compile. The matrix test and review hold the line until the scope's brand moves into the catalog module.
+  - *Amended 2026-12-08 (#73):* the line is now held by lint, not convention. `packages/host/src/domain/capability-catalog.ts` mints each catalog brand through one module-private cast: `scopeOf` every `CapabilityScope`, `catalogOf` every `CapabilityCatalog` (`parseCapabilityCatalog` and `overrideAuthority` both end there), `admittedCapabilityFrom` every `AdmittedCapability` (admission and the run store's access parse both call it). The contract-brand-single-minter-catalog rule (`.claude/linter/rules/contract-brand-single-minter-catalog.json`) refuses `as CapabilityScope`, `as CapabilityCatalog`, `as AdmittedCapability`, `as DelegatedPermissions` and `as BrokeredNamespaces` outside that file and the tests; ADR-0114's [rule table](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md#what-moved-from-convention-into-type-or-lint) lists the rest of the family. The brands stay declared in the contract, so the type alone still cannot refuse the cast. `CapabilityScope.name` is now a `CapabilityName`, so `admittedCapabilityFrom` takes only a parsed name.
 - Changing a capability's mode fails in-flight HITL runs admitted under the old mode at their next slice (ADR 0105), and a data catalog that omits a mode stops the host from booting.
 - A custom capability provider cannot claim the `msgraph:` or `dynamics:` namespaces, even where the catalog has no key there.

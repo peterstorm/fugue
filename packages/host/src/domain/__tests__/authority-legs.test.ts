@@ -16,6 +16,7 @@ import {
   delegatedAudienceFor,
   delegatedOverridesFault,
   delegationOf,
+  keycloakMissingOf,
   mintLegsOf,
   planAuthorityLegs,
   unbrokeredIdentityWarning,
@@ -81,6 +82,10 @@ const faultsOf = <T>(r: Result<T, readonly IdentityConfigFault[]>): readonly Ide
 const legsOf = (env: Readonly<Record<string, string | undefined>>, issuer: string | undefined = ISSUER): AuthorityLegs =>
   unwrap(planAuthorityLegs(configOf(env), issuer));
 
+/** A host with no realm issuer, so no token endpoint derives from one (`legsOf(env, undefined)` takes the default issuer). */
+const issuerlessLegsOf = (env: Readonly<Record<string, string | undefined>>): AuthorityLegs =>
+  unwrap(planAuthorityLegs(configOf(env), undefined));
+
 const wiredEntra = (leg: EntraLeg): Extract<EntraLeg, { kind: "wired" }> => {
   if (leg.kind !== "wired") throw new Error(`expected a wired Entra leg, got ${JSON.stringify(leg)}`);
   return leg;
@@ -88,9 +93,11 @@ const wiredEntra = (leg: EntraLeg): Extract<EntraLeg, { kind: "wired" }> => {
 
 // ── The Keycloak leg ─────────────────────────────────────────────────────────
 
-describe("planAuthorityLegs — the Keycloak leg is wired only by its own credentials", () => {
-  it("no credentials → unwired, naming the key that would wire it", () => {
-    expect(legsOf({}).keycloak).toEqual({ kind: "unwired", missing: "KEYCLOAK_AGENT_CLIENT_CREDENTIALS" });
+describe("planAuthorityLegs — the Keycloak leg is wired only by its own credentials and a token endpoint", () => {
+  it("no credentials → unwired with the credentials absent and the endpoint set, naming the key that would wire it", () => {
+    const leg = legsOf({}).keycloak;
+    expect(leg).toEqual({ kind: "unwired", credentials: "absent", endpoint: "set" });
+    expect(leg.kind === "unwired" && keycloakMissingOf(leg)).toEqual(["KEYCLOAK_AGENT_CLIENT_CREDENTIALS"]);
   });
 
   it("credentials present → wired with the token URL derived from the issuer (a trailing slash dropped)", () => {
@@ -106,9 +113,16 @@ describe("planAuthorityLegs — the Keycloak leg is wired only by its own creden
     expect(leg.kind === "wired" && leg.tokenUrl).toBe("https://kc.internal/token");
   });
 
-  it("no issuer and no explicit token URL → unwired: there is no endpoint to post the credentials to", () => {
+  it("credentials, but no issuer and no explicit token URL → unwired naming the token URL alone, never the credentials it holds", () => {
     const legs = unwrap(planAuthorityLegs(configOf({ KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS }), undefined));
-    expect(legs.keycloak).toEqual({ kind: "unwired", missing: "KEYCLOAK_AGENT_CLIENT_CREDENTIALS" });
+    expect(legs.keycloak).toEqual({ kind: "unwired", credentials: "set", endpoint: "absent" });
+    expect(legs.keycloak.kind === "unwired" && keycloakMissingOf(legs.keycloak)).toEqual(["KEYCLOAK_TOKEN_URL"]);
+  });
+
+  it("neither credentials nor an endpoint → unwired naming both keys, the credentials first", () => {
+    const leg = issuerlessLegsOf({}).keycloak;
+    expect(leg).toEqual({ kind: "unwired", credentials: "absent", endpoint: "absent" });
+    expect(leg.kind === "unwired" && keycloakMissingOf(leg)).toEqual(["KEYCLOAK_AGENT_CLIENT_CREDENTIALS", "KEYCLOAK_TOKEN_URL"]);
   });
 
   it("no issuer but an explicit token URL → wired against that URL", () => {
@@ -236,8 +250,9 @@ describe("planAuthorityLegs — a configured, consistent Entra leg is wired with
       legsOf({ ...AGENT_ID_ENV, ...DELEGATION_ENV, DELEGATED_CLIENT_APPS: `${CLIENT_APP},${MAIL_ENTRA}` }).entra,
     ).delegation;
     if (delegation.kind !== "wired") throw new Error("expected a wired delegation leg");
-    expect(delegation.keys.active).toBe("k1");
-    expect(delegation.keys.keys.get("k1")).toEqual(new Uint8Array(32).fill(7));
+    expect<string>(delegation.keys.active.kid).toBe("k1");
+    expect(delegation.keys.active.key).toEqual(new Uint8Array(32).fill(7));
+    expect(delegation.keys.retired.size).toBe(0);
     expect<ReadonlySet<EntraClientId>>(delegation.clients).toEqual(new Set([CLIENT_APP, MAIL_ENTRA].map(entraClient)));
     expect(delegation.scope).toBe(unwrap(parseDelegatedScope("access_agent")));
     expect<number>(delegation.maxSec).toBe(604_800);
@@ -510,6 +525,13 @@ describe("mintLegsOf — THE dark-leg rule: wired iff both legs are", () => {
       missing: ["ENTRA_AGENT_IDENTITIES"],
     });
   });
+
+  it("credentials with no token endpoint → dark naming KEYCLOAK_TOKEN_URL, not the credentials that are set", () => {
+    expect(mintLegsOf(issuerlessLegsOf({ ...AGENT_ID_ENV, KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS }))).toEqual({
+      kind: "dark",
+      missing: ["KEYCLOAK_TOKEN_URL"],
+    });
+  });
 });
 
 // ── brokeringOf (IN-21) ──────────────────────────────────────────────────────
@@ -552,6 +574,19 @@ describe("unwiredLegsWarning — one warning naming every dark leg by its keys, 
     expect(warning).toContain("KEYCLOAK_AGENT_CLIENT_CREDENTIALS");
     expect(warning).toContain("ENTRA_TENANT_ID");
     expect(warning).toContain("ENTRA_AGENT_IDENTITIES");
+  });
+
+  it("credentials with no token endpoint → names KEYCLOAK_TOKEN_URL as the key to set, never the credentials", () => {
+    const warning = unwiredLegsWarning(issuerlessLegsOf({ ...AGENT_ID_ENV, ...DELEGATION_ENV, KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS }));
+    expect(warning).toContain("(set KEYCLOAK_TOKEN_URL)");
+    expect(warning).not.toContain("KEYCLOAK_AGENT_CLIENT_CREDENTIALS");
+    expect(warning).not.toContain("sekret-value");
+  });
+
+  it("neither credentials nor an endpoint → names both Keycloak keys to set, the credentials first, and no value", () => {
+    const warning = unwiredLegsWarning(issuerlessLegsOf({}));
+    expect(warning).toContain("Keycloak agent mint (set KEYCLOAK_AGENT_CLIENT_CREDENTIALS, KEYCLOAK_TOKEN_URL)");
+    for (const value of ["sekret-value", "kc-client", ISSUER, TENANT, KEY_MATERIAL, CLIENT_APP]) expect(warning).not.toContain(value);
   });
 
   it("a partial Entra leg → names the missing presence key and the ignored keys, never their values", () => {
@@ -658,6 +693,6 @@ describe("delegatedOverridesFault — CAPABILITY_AUTHORITY marking delegated on 
   });
 
   it("an unbrokered host brokers nothing, so its overrides are ignored (warned), never refused", () => {
-    expect(delegatedOverridesFault(undefined, legsOf({}, undefined).entra, DELEGATED)).toBeUndefined();
+    expect(delegatedOverridesFault(undefined, issuerlessLegsOf({}).entra, DELEGATED)).toBeUndefined();
   });
 });

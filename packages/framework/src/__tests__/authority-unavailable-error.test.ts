@@ -21,17 +21,27 @@ import fc from "fast-check";
 import {
   asFrameworkError,
   authorityChangedError,
+  callerSafeAuthorityUnavailable,
+  CUSTODY_REAUTHORIZATION_REASONS,
+  FEDERATION_REJECTION_REASONS,
+  federationRejectedCause,
   formatFrameworkError,
   isFrameworkError,
   isFrameworkErrorKind,
+  parseAadstsCode,
   parseClaimsChallenge,
   PersistedFrameworkErrorSchema,
+  REAUTHORIZATION_REASONS,
+  type AadstsCode,
   type ClaimsChallenge,
   type AuthorityChangedCapability,
   type AuthorityUnavailableCause,
   type AuthorityUnavailableError,
+  type CallerSafeAuthorityUnavailable,
+  type CallerSafeAuthorityUnavailableCause,
   type FrameworkError,
 } from "../index.js";
+import { omitAadsts } from "../types/aadsts-code.js";
 import { FRAMEWORK_ERROR_KINDS, messageOf, retriabilityOf } from "../types/errors.js";
 
 // ---------------------------------------------------------------------------
@@ -64,17 +74,24 @@ const claimsArb: fc.Arbitrary<ClaimsChallenge> = fc
   )
   .map((text) => parseClaimsChallenge(text) as ClaimsChallenge);
 
+/** AADSTS codes as Entra reports them, through the one parser: positive safe integers. */
+const aadstsArb: fc.Arbitrary<AadstsCode> = fc
+  .integer({ min: 1, max: Number.MAX_SAFE_INTEGER })
+  .map((code) => parseAadstsCode(code) as AadstsCode);
+
+/** federationRejectedCause's arguments: every reason, with a code or none. */
+const federationArgsArb = fc.record({
+  reason: fc.constantFrom(...FEDERATION_REJECTION_REASONS),
+  aadsts: fc.option(aadstsArb, { nil: undefined }),
+});
+
 const causeArb: fc.Arbitrary<AuthorityUnavailableCause> = fc.oneof(
   namesArb.map((grants) => ({ kind: "federation-grant-missing" as const, grants })),
   namesArb.map((missing) => ({ kind: "authority-unconfigured" as const, missing })),
-  fc
-    .constantFrom("issuer", "subject", "audience", "unknown")
-    .map((reason) => ({ kind: "federation-rejected" as const, reason })),
-  fc.constant({ kind: "reauthorization-required" as const, reason: "refused" as const }),
+  federationArgsArb.map(({ reason, aadsts }) => federationRejectedCause(reason, aadsts)),
+  // Every reason, from the one runtime list; a refusal may also carry claims.
+  fc.constantFrom(...REAUTHORIZATION_REASONS).map((reason) => ({ kind: "reauthorization-required" as const, reason })),
   claimsArb.map((claims) => ({ kind: "reauthorization-required" as const, reason: "refused" as const, claims })),
-  fc
-    .constantFrom("custody-expired", "custody-absent")
-    .map((reason) => ({ kind: "reauthorization-required" as const, reason })),
   fc.constant({ kind: "capability-not-admitted" as const }),
   changesArb.map((changes) => ({ kind: "authority-changed" as const, changes })),
 );
@@ -105,7 +122,7 @@ const viaWire = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
 const examples: readonly AuthorityUnavailableError[] = [
   { kind: "authority-unavailable", scope: "graph:mail.send", agentClientId: "agent-a", cause: { kind: "federation-grant-missing", grants: ["entra-exchange", "graph:mail.send"] } },
   { kind: "authority-unavailable", scope: "graph:mail.send", agentClientId: "agent-a", cause: { kind: "authority-unconfigured", missing: ["ENTRA_TENANT_ID", "ENTRA_AGENT_IDENTITIES"] } },
-  { kind: "authority-unavailable", scope: "graph:mail.send", agentClientId: "agent-a", cause: { kind: "federation-rejected", reason: "subject" } },
+  { kind: "authority-unavailable", scope: "graph:mail.send", agentClientId: "agent-a", cause: federationRejectedCause("subject") },
   { kind: "authority-unavailable", scope: "graph:mail.send", agentClientId: "agent-a", cause: { kind: "reauthorization-required", reason: "custody-expired" } },
   { kind: "authority-unavailable", scope: "graph:mail.send", agentClientId: "agent-a", cause: { kind: "capability-not-admitted" } },
   authorityChangedError("agent-a", [
@@ -153,6 +170,51 @@ describe("authority-unavailable: persisted wire schema", () => {
     );
   });
 
+  it("a federation rejection keeps Entra's AADSTS code through the persisted schema, and its formatted line names it (#73)", () => {
+    const wire: unknown = {
+      kind: "authority-unavailable",
+      scope: "msgraph:sites.read",
+      agentClientId: "agent-a",
+      cause: { kind: "federation-rejected", reason: "audience", aadsts: 700212 },
+    };
+    expect<unknown>(PersistedFrameworkErrorSchema.parse(wire)).toEqual(wire);
+    const recovered = asFrameworkError(wire);
+    expect<unknown>(recovered).toEqual(wire);
+    if (recovered === undefined) throw new Error("the rejection recovers");
+    expect(formatFrameworkError(recovered)).toContain("the identity provider rejected the federation (audience, AADSTS700212)");
+    // With no code: no own key at all, and the line as it was.
+    const bare = federationRejectedCause("audience");
+    expect(Object.keys(bare)).toEqual(["kind", "reason"]);
+    expect(formatFrameworkError({ kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: bare })).toContain(
+      "the identity provider rejected the federation (audience)",
+    );
+  });
+
+  it("a federation rejection with an own `aadsts: undefined` is not canonical: it is no FrameworkError as it stands, and recovery drops the key (#73)", () => {
+    const own: unknown = {
+      kind: "authority-unavailable",
+      scope: "s",
+      agentClientId: "a",
+      cause: { kind: "federation-rejected", reason: "audience", aadsts: undefined },
+    };
+    expect(isFrameworkError(own)).toBe(false);
+    const recovered = asFrameworkError(own);
+    expect(recovered?.kind === "authority-unavailable" && Object.hasOwn(recovered.cause, "aadsts")).toBe(false);
+    expect<unknown>(recovered).toEqual({ kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "federation-rejected", reason: "audience" } });
+  });
+
+  it("a custody record that could not be opened persists as custody-unopenable, never as custody-absent (#73)", () => {
+    const unopenable: FrameworkError = {
+      kind: "authority-unavailable",
+      scope: "msgraph:sites.read",
+      agentClientId: "agent-a",
+      cause: { kind: "reauthorization-required", reason: "custody-unopenable" },
+    };
+    expect(asFrameworkError(viaWire(unopenable))).toEqual(unopenable);
+    expect(isFrameworkError(unopenable)).toBe(true);
+    expect(formatFrameworkError(unopenable)).toContain("re-authorize the delegation (custody-unopenable)");
+  });
+
   /**
    * A wire record in the `authority-unavailable` envelope with `cause`, so a
    * row shows only its defect. `overrides` replaces or (as `undefined`) drops
@@ -169,6 +231,11 @@ describe("authority-unavailable: persisted wire schema", () => {
   const refused: ReadonlyArray<readonly [string, unknown]> = [
     ["an unknown cause kind", record({ kind: "made-up" })],
     ["a federation-rejected reason outside the closed set", record({ kind: "federation-rejected", reason: "expired" })],
+    ["a fractional AADSTS code", record({ kind: "federation-rejected", reason: "audience", aadsts: 700212.5 })],
+    ["a zero AADSTS code", record({ kind: "federation-rejected", reason: "audience", aadsts: 0 })],
+    ["a negative AADSTS code", record({ kind: "federation-rejected", reason: "audience", aadsts: -700212 })],
+    ["an AADSTS code past the safe integers", record({ kind: "federation-rejected", reason: "audience", aadsts: 2 ** 53 })],
+    ["an AADSTS code written as text", record({ kind: "federation-rejected", reason: "audience", aadsts: "700212" })],
     ["a reauthorization-required reason outside the closed set", record({ kind: "reauthorization-required", reason: "timeout" })],
     ["an authority-changed cause with no change", record({ kind: "authority-changed", changes: [] })],
     ["an authority-changed change outside the closed set", record({ kind: "authority-changed", changes: [{ capability: "s", change: "renamed" }] })],
@@ -300,8 +367,8 @@ describe("authority-unavailable: a refusal's claims challenge (ADR-0111)", () =>
     }
   });
 
-  it("never survives on custody expiry or absence: the cause strips it", () => {
-    for (const reason of ["custody-expired", "custody-absent"]) {
+  it("never survives on custody expiry, absence or an unopenable record: the cause strips it", () => {
+    for (const reason of CUSTODY_REAUTHORIZATION_REASONS) {
       const smuggled = { kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "reauthorization-required", reason, claims: challenge } };
       expect(isFrameworkError(smuggled)).toBe(false);
       expect(asFrameworkError(smuggled)).toEqual({ kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "reauthorization-required", reason } } as FrameworkError);
@@ -314,3 +381,98 @@ describe("authority-unavailable: a refusal's claims challenge (ADR-0111)", () =>
     expect(text).not.toContain("acrs");
   });
 });
+
+describe("parseAadstsCode — the one AadstsCode builder (#73)", () => {
+  it("a positive safe integer is a code, and parses to itself", () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 1, max: Number.MAX_SAFE_INTEGER }), (code) => {
+        const parsed = parseAadstsCode(code);
+        expect<number | undefined>(parsed).toBe(code);
+        expect(parsed === undefined ? undefined : parseAadstsCode(parsed)).toBe(parsed);
+      }),
+    );
+  });
+
+  it("anything else is no code", () => {
+    for (const notACode of [0, -1, 700212.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53]) {
+      expect(parseAadstsCode(notACode)).toBeUndefined();
+    }
+  });
+});
+
+describe("federationRejectedCause — the one builder of a federation-rejected cause (#73)", () => {
+  it("writes an own aadsts key exactly when there is a code, and every cause it builds is canonical", () => {
+    fc.assert(
+      fc.property(federationArgsArb, ({ reason, aadsts }) => {
+        const cause = federationRejectedCause(reason, aadsts);
+        expect(Object.hasOwn(cause, "aadsts")).toBe(aadsts !== undefined);
+        expect<unknown>(cause).toEqual(aadsts === undefined ? { kind: "federation-rejected", reason } : { kind: "federation-rejected", reason, aadsts });
+        const e: FrameworkError = { kind: "authority-unavailable", scope: "s", agentClientId: "a", cause };
+        expect(isFrameworkError(e)).toBe(true);
+        expect(asFrameworkError(viaWire(e))).toEqual(e);
+      }),
+    );
+  });
+});
+
+describe("callerSafeAuthorityUnavailable — the caller-safe view, by omission (#73)", () => {
+  it("drops exactly a federation rejection's aadsts and keeps every other field of every cause as it is", () => {
+    fc.assert(
+      fc.property(errorArb, (e) => {
+        const safe = callerSafeAuthorityUnavailable(e);
+        const expected = e.cause.kind === "federation-rejected" ? { ...e, cause: { kind: e.cause.kind, reason: e.cause.reason } } : e;
+        expect<unknown>(safe).toEqual(expected);
+        expect(Object.hasOwn(safe.cause, "aadsts")).toBe(false);
+        // Idempotent: the view of a view is itself.
+        expect<unknown>(callerSafeAuthorityUnavailable(safe)).toEqual(safe);
+      }),
+    );
+  });
+
+  it("drops aadsts from every cause, whatever its kind: a code smuggled onto a cause that never carries one never reaches a caller", () => {
+    fc.assert(
+      fc.property(errorArb, aadstsArb, (e, code) => {
+        const smuggled = { ...e, cause: Object.assign({}, e.cause, { aadsts: code }) } as AuthorityUnavailableError;
+        for (const source of [e, smuggled]) {
+          const safe = callerSafeAuthorityUnavailable(source);
+          expect({ kind: source.cause.kind, carriesCode: Object.hasOwn(safe.cause, "aadsts") }).toEqual({ kind: source.cause.kind, carriesCode: false });
+        }
+      }),
+    );
+  });
+
+  it("omits by key, never by rebuild: a field it does not name rides along", () => {
+    const withExtra = { ...federationRejectedCause("issuer", parseAadstsCode(700211)), note: "kept" };
+    expect<unknown>(omitAadsts(withExtra)).toEqual({ kind: "federation-rejected", reason: "issuer", note: "kept" });
+  });
+});
+
+/**
+ * Compile-time pins, never called (`void` keeps them used; each
+ * `@ts-expect-error` fails the build, TS2578, once its line compiles):
+ *   - the caller-safe federation cause has no aadsts key;
+ *   - a caller-safe value is a proof: neither a full error nor its cause, nor
+ *     a literal of a cause that never carried a code, is caller-safe; only
+ *     callerSafeAuthorityUnavailable mints one, and what it mints is still an
+ *     error a host can format;
+ *   - a federation-rejected cause is minted only by federationRejectedCause,
+ *     so an own `aadsts: undefined` cannot be written (nor any literal).
+ */
+const causePins = (e: AuthorityUnavailableError, code: AadstsCode): void => {
+  type SafeFederation = Extract<CallerSafeAuthorityUnavailableCause, { readonly kind: "federation-rejected" }>;
+  const noCode: "aadsts" extends keyof SafeFederation ? false : true = true;
+  // @ts-expect-error a full error's cause, code and all, is not caller-safe: only callerSafeAuthorityUnavailable mints one
+  const leakedCause: CallerSafeAuthorityUnavailableCause = e.cause;
+  // @ts-expect-error a full error is not a caller-safe one
+  const leakedError: CallerSafeAuthorityUnavailable = e;
+  // @ts-expect-error even a cause that never carries a code is caller-safe only through the builder
+  const literal: CallerSafeAuthorityUnavailableCause = { kind: "reauthorization-required", reason: "refused" };
+  const safe: CallerSafeAuthorityUnavailable = callerSafeAuthorityUnavailable(e);
+  const stillAnError: AuthorityUnavailableError = safe;
+  // @ts-expect-error an own `aadsts: undefined` cannot be written: the cause is minted only by federationRejectedCause
+  const ownUndefined: AuthorityUnavailableCause = { kind: "federation-rejected", reason: "audience", aadsts: undefined };
+  // @ts-expect-error nor a literal with a code
+  const literalWithCode: AuthorityUnavailableCause = { kind: "federation-rejected", reason: "audience", aadsts: code };
+  void [noCode, leakedCause, leakedError, literal, stillAnError, ownUndefined, literalWithCode];
+};
+void causePins;

@@ -31,11 +31,11 @@ import {
   planReauthorization,
   requirementsOf,
   type PresentationVerifier,
-  type Unbranded,
 } from "../domain/run-authority.js";
 import type {
   AdmitRunAuthorityFn,
   AdmittedRun,
+  AdmittedRunFields,
   AuthorityLegs,
   BrokeringNow,
   EntraJwks,
@@ -46,8 +46,12 @@ import { verifyEntraUserToken } from "./entra-user-token-verifier.js";
 /** How long one admission waits for the tenant's signing keys before answering an outage. */
 const SIGNING_KEYS_TIMEOUT_MS = 5_000;
 
-/** The one builder: the brand records that pass 1 (and pass 2, for a delegated plan) admitted `plan` for this run. */
-const admittedRunOf = (run: Unbranded<AdmittedRun>): AdmittedRun => run as AdmittedRun;
+/**
+ * The one builder: the brand records that pass 1 (and pass 2, for a delegated
+ * plan) admitted `plan` for this run. AdmittedRun is distributive over its
+ * plan, so the one run built here is the arm its plan's kind names.
+ */
+const admittedRunOf = (run: AdmittedRunFields): AdmittedRun => run as AdmittedRun;
 
 /** The verify-delegated step's signature check through the tenant's signing keys, bounded by the timeout. */
 const signingKeyVerifier =

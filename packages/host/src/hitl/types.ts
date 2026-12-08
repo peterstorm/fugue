@@ -20,7 +20,8 @@ import type {
   EpochMs,
   ExecutesAs,
   RealmSubject,
-  RunAuthority,
+  RecordedRun,
+  RecordedRunFields,
 } from "../domain/run-authority-contract.js";
 import type { NoticedReauthorizationStatus, ReauthorizationView } from "../domain/delegated-custody-contract.js";
 import type { RunStatus } from "./run-status.js";
@@ -41,16 +42,24 @@ export const tryRunTimestampMs = (value: unknown): Result<RunTimestampMs, string
  * resume, independent of any queue backend's job retention. `authority` is the
  * bare `RunAuthority` admission (and, for a delegated run, establishment)
  * decided at run start (AD-9, IN-6): every slice runs under it, bound to the
- * record's own `runId` where it is used (`boundAuthorityOf`), and checked
+ * record's own `runId` where it is used (`boundFromRecord`), and checked
  * against the host as it is now before any node runs (AD-12).
+ *
+ * A RunRecord is a record a run store read: it carries CT-1's RecordedRun
+ * brand, minted only in `adapters/run-record-codec.ts`, the codec both run
+ * stores read through (#73), so the record binder never pairs a run id with an
+ * authority from a hand-built literal. What a caller writes is a
+ * RunRecordFields (QueuedRunRecord at create).
  */
-export interface RunRecord {
-  readonly runId: RunId;
-  readonly dagId: DagId;
-  /** Immutable resource owner captured from the registered DAG at acceptance. */
-  readonly ownerTeam: Team;
+export type RunRecord = RunRecordFields & RecordedRun;
+
+/**
+ * A run record's fields, unbranded: what a store is handed to write, never
+ * what it hands back. Its identity and authority (runId, dagId, ownerTeam,
+ * authority) are CT-1's RecordedRunFields, declared once there.
+ */
+export interface RunRecordFields extends RecordedRunFields {
   readonly input: unknown;
-  readonly authority: RunAuthority;
   readonly status: RunStatus;
   /** Serialized `{state, context}` checkpoint (framework `toJson`). */
   readonly checkpoint: string;
@@ -63,11 +72,14 @@ export interface RunRecord {
   readonly updatedAtMs: RunTimestampMs;
 }
 
-/** Lifecycle/auth projection that remains readable without execution checkpoint bytes or approvals. */
-export type RunMetadata = Omit<RunRecord, "checkpoint" | "approvals">;
+/** Lifecycle/auth projection that remains readable without execution checkpoint bytes or approvals; a store's read, branded like RunRecord. */
+export type RunMetadata = RunMetadataFields & RecordedRun;
 
-/** The only lifecycle state accepted by `RunStorePort.create`: a fresh run, which has consumed no decision. */
-export type QueuedRunRecord = Omit<RunRecord, "status" | "approvals"> & {
+/** RunMetadata's fields, unbranded: what a store encodes when it writes the metadata. */
+export type RunMetadataFields = Omit<RunRecordFields, "checkpoint" | "approvals">;
+
+/** The only lifecycle state accepted by `RunStorePort.create`: a fresh run, which has consumed no decision. Unbranded: the store reads it back. */
+export type QueuedRunRecord = Omit<RunRecordFields, "status" | "approvals"> & {
   readonly status: Extract<RunStatus, { readonly kind: "queued" }>;
 };
 

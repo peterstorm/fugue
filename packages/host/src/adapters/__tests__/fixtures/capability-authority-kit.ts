@@ -1,10 +1,10 @@
 /**
  * The capability authority tests' shared fixtures: one catalog, the access the
  * real admission module builds over it (classifyCapabilities, then accessOf),
- * the bound runs of each brokered kind (boundAuthorityOf), the custody window
+ * the bound runs of each brokered kind (boundAs), the custody window
  * and the branded Entra identity. The unit and the property suites differ only
  * in how they drive the authority, so a change to the catalog's parse,
- * accessOf, boundAuthorityOf or the identity's brand is made here once.
+ * accessOf, boundAs or the identity's brand is made here once.
  */
 
 import { nodeId, type Result, type RunId } from "@fuguejs/framework";
@@ -15,7 +15,7 @@ import { openDelegationWindow } from "../../../domain/delegated-custody.js";
 import { parseCustodySeconds } from "../../../domain/__tests__/fixtures/custody-seconds.js";
 import { durationOfMs, epochMsOf } from "../../../domain/duration.js";
 import { redactSecret } from "../../../domain/redacted-secret.js";
-import { boundAuthorityOf } from "../../../domain/bound-authority.js";
+import { boundAs } from "../../../domain/__tests__/fixtures/admitted-run.js";
 import { accessOf } from "../../../domain/run-authority.js";
 import type {
   AdmittedCapability,
@@ -99,15 +99,18 @@ export const initiatorOf = (sub: string, oid: string): Initiator => ({
 });
 
 export const agentRun = (runId: RunId, agent: AgentClientId, names: readonly string[]): BoundAuthority<BrokeredRunAuthority> =>
-  boundAuthorityOf<BrokeredRunAuthority>({ runId, authority: { kind: "agent", agentClientId: agent, access: appAccessFor(names) } });
+  boundAs<BrokeredRunAuthority>(runId, { kind: "agent", agentClientId: agent, access: appAccessFor(names) });
 
 export const userAppRun = (runId: RunId, agent: AgentClientId, initiator: Initiator, names: readonly string[]): BoundAuthority<BrokeredRunAuthority> =>
-  boundAuthorityOf<BrokeredRunAuthority>({ runId, authority: { kind: "user-app", agentClientId: agent, initiator, access: appAccessFor(names) } });
+  boundAs<BrokeredRunAuthority>(runId, { kind: "user-app", agentClientId: agent, initiator, access: appAccessFor(names) });
 
 export const delegatedRun = (runId: RunId, agent: AgentClientId, initiator: Initiator, names: readonly string[]): BoundAuthority<BrokeredRunAuthority> =>
-  boundAuthorityOf<BrokeredRunAuthority>({
-    runId,
-    authority: { kind: "user-delegated", agentClientId: agent, initiator, access: delegatingAccessFor(names), delegation: WINDOW },
+  boundAs<BrokeredRunAuthority>(runId, {
+    kind: "user-delegated",
+    agentClientId: agent,
+    initiator,
+    access: delegatingAccessFor(names),
+    delegation: WINDOW,
   });
 
 /** The key a Brand adds to its base type. */

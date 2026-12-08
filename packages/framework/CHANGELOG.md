@@ -30,9 +30,67 @@ pre-1.0, so a minor bump may carry breaking changes.
   is a fault in the DAG's own data flow (bad upstream data, a schema mismatch
   between nodes), which the framework also raises for its own server-side
   faults, so it cannot be read as the caller's fault.
+- **AADSTS code on a federation rejection.** The `authority-unavailable` cause
+  `federation-rejected` may carry the identity provider's error code
+  (`AadstsCode`, digits only, never its description), so a run's persisted
+  failure tells the operator which federation check Entra failed. A consumer
+  that reads the cause compiles and behaves as before. `AadstsCode` is a
+  positive safe integer built only by `parseAadstsCode`; the persisted schema
+  reads it through the same rule and refuses a fractional, non-positive,
+  unsafe or textual code. `formatFrameworkError` names it
+  (`… rejected the federation (audience, AADSTS700212)`). The host keeps it
+  out of the HTTP answer (#73, ADR-0114).
+- **`FederationRejectedCause` and `federationRejectedCause`.** The
+  federation-rejected cause is a branded type with two variants, with a code
+  or with no `aadsts` key at all, built only by
+  `federationRejectedCause(reason, aadsts?)`, which writes the key exactly
+  when there is a code. An own `aadsts: undefined`, which `isFrameworkError`'s
+  exact own-data comparison refuses, cannot be written; the persisted schema
+  rebuilds the cause through the builder, so `asFrameworkError` recovers such
+  a record without the key (#73, ADR-0114).
+- **The caller-safe view of an identity failure.** `CallerSafeAuthorityUnavailable`
+  is `AuthorityUnavailableError` with `aadsts` omitted from its cause
+  (`CallerSafeAuthorityUnavailableCause`), derived by omission, so a field
+  added to a cause later reaches a caller unless it is omitted too. Its cause is branded, so the view is a proof:
+  `callerSafeAuthorityUnavailable` is its one builder, idempotent, and a full
+  error or its cause is not assignable to it. The builder omits the code from
+  every cause, whatever its kind, so a code smuggled onto a cause that never
+  carries one is dropped too, and every other field is kept. The omission
+  and the code's wire schema stay internal: read a code through
+  `parseAadstsCode` and a caller's view through
+  `callerSafeAuthorityUnavailable`. A caller-safe failure is still
+  an `AuthorityUnavailableError`. A host renders what a caller reads from this
+  view; the persisted failure keeps the code (#73, ADR-0114).
+- **`REAUTHORIZATION_REASONS`.** The one runtime list of every reason a
+  `reauthorization-required` cause can carry, checked complete against the
+  cause at compile time, so a reason added to the cause does not compile
+  until it is listed. Enumerate the reasons from it rather than writing them
+  out (#73, ADR-0114).
+- **`CUSTODY_REAUTHORIZATION_REASONS` and `FEDERATION_REJECTION_REASONS`.**
+  The one runtime list of the custody reasons a `reauthorization-required`
+  cause can carry (every reason but Entra's `refused`, the one that may carry
+  a claims challenge) and of every reason a `federation-rejected` cause can
+  carry. Each is complete by construction: the cause reads its reason type
+  off the list, and the persisted schema parses against it. Enumerate the
+  custody reasons from the first rather than filtering `refused` out of
+  `REAUTHORIZATION_REASONS` (#73, ADR-0114).
 
 ### Changed
 
+- **Breaking (source):** `reauthorization-required` has a fourth reason,
+  `custody-unopenable`: the run's custody record is present but cannot be
+  opened (sealed under a key the keyring no longer holds, or bytes that fail
+  authentication under the run's binding). It was reported as
+  `custody-absent` before. A consumer that matches the reason exhaustively
+  (a `ts-pattern` `.exhaustive()`, a `satisfies` table, a `switch` with a
+  `never` default) no longer compiles until it handles it; it never carries a
+  claims challenge, and it is re-authorized exactly as `custody-absent` is.
+  A record persisted with it does not parse under an older framework (#73,
+  ADR-0114).
+- **Breaking (source):** a `federation-rejected` cause is a
+  `FederationRejectedCause`, so an object literal of one no longer compiles:
+  build it with `federationRejectedCause(reason, aadsts?)`. Nothing changes on
+  the wire (#73, ADR-0114).
 - **Host:** a run that ends in `request-rejected` answers HTTP 422 with the DAG
   author's message alone (no node name) and `details: {field}`. It never counts
   against the circuit breaker and carries no `Retry-After`. `validation` still

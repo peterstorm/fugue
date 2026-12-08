@@ -1,0 +1,18 @@
+{
+  "kind": "regex",
+  "name": "contract-brand-single-minter-capability-gate",
+  "description": "#73: the gate brands CT-2 declares are minted only in packages/host/src/domain/capability-gate.ts, each by one module-private cast: ResourceAudience in audienceAs, which only the per-resource audience rows call (a table typed by resource, so the compiler checks each row answers its own resource's audience; audienceOfResource looks the row up with no cast), and GatedCapability in gatedOf, which brands the GatedPairing<R> gateAdmitted builds per resource: a match on the admitted capability's resource narrows it to R and asks audienceOfResource for that R, so the compiler checks that the pairing holds a ResourceAudience<R>, and the brand adds only that the gate passed. A cast elsewhere would pair a capability with another resource's audience; this rule refuses a cast to either outside their owner file and the tests. Every cast form is refused: `as X` (which also catches `as unknown as X`), the angle-bracket `<X>x`, and, for a brand built on the contract's Brand, the literal `as Brand<..., \"X\">`. The linter reads one line at a time, so a cast split across lines is held by review. (the contract-brand-single-minter-* family, generated from scripts/contract-brand-families.ts by `bun run generate:brand-rules` and table-tested by scripts/__tests__/contract-brand-rules.test.ts).",
+  "extensions": [
+    ".ts",
+    ".tsx"
+  ],
+  "pattern": "\\bas\\s+(?:ResourceAudience|GatedCapability)\\b|(?<![\\w$])<\\s*(?:ResourceAudience|GatedCapability)\\s*>\\s*[\\w$(\\[{<]|(?:\\bas\\s+|(?<![\\w$])<\\s*)Brand<.*[\\\"'](?:ResourceAudience|GatedCapability)[\\\"']",
+  "flags": "",
+  "excludePatterns": [
+    "packages/host/src/domain/capability-gate.ts",
+    ".test.ts",
+    "__tests__/"
+  ],
+  "fixHint": "Gate the admitted capability with gateAdmitted(capability, assigned, dynamicsOrgHost) from domain/capability-gate.ts and take its `gated`; read a resource's audience with audienceOfResource(resource, dynamicsOrgHost).",
+  "enabled": true
+}

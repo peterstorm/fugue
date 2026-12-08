@@ -8,7 +8,7 @@
  * never reaches the stored bytes (FR-017 encrypted at rest, FR-022, AS-038).
  */
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import * as fc from "fast-check";
 import type { RunId } from "@fuguejs/framework";
 import { createCustodyCipher } from "../custody-cipher.js";
@@ -16,7 +16,7 @@ import { custodyKeyOf, encodeCustody, establishmentOf, readCustody, revocationOf
 import { epochMsOf } from "../../domain/duration.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
 import type { CustodyBinding, HeldRead, SealedRefreshCredential } from "../../domain/delegated-custody-contract.js";
-import type { EpochMs } from "../../domain/run-authority-contract.js";
+import type { CustodyKeyring, EpochMs } from "../../domain/run-authority-contract.js";
 import { CUSTODY_BINDING_FIELDS, custodyBindingFrom, heldOf, tenantOf, type CustodyBindingFields } from "./fixtures/custody-binding.js";
 import { custodyKeyringOf, custodyKeyringWith, freshCustodyKey } from "./fixtures/custody-keyring.js";
 
@@ -34,6 +34,37 @@ const opened = async (
 ): Promise<string | "unopenable"> => {
   const result = await cipher.open(binding, sealed);
   return result.ok ? revealSecret(result.value) : result.error;
+};
+
+/**
+ * `keyring` behind a view that counts each read of key bytes: the active key,
+ * and a retired lookup that finds its kid. A test-side forge of the brand (the
+ * keyring itself is frozen), so a row can see when the cipher reads a key.
+ */
+const countingKeyReads = (keyring: CustodyKeyring): { readonly keyring: CustodyKeyring; readonly reads: () => number } => {
+  let reads = 0;
+  // Widened, not cast: the cipher looks a stored kid up as a plain string.
+  const held: ReadonlyMap<string, Uint8Array<ArrayBuffer>> = keyring.retired;
+  const retiredGet = (kid: string): Uint8Array<ArrayBuffer> | undefined => {
+    const key = held.get(kid);
+    if (key !== undefined) reads++;
+    return key;
+  };
+  const retired = new Proxy(keyring.retired, {
+    get: (target, property) => {
+      if (property === "get") return retiredGet;
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const active = {
+    kid: keyring.active.kid,
+    get key(): Uint8Array<ArrayBuffer> {
+      reads++;
+      return keyring.active.key;
+    },
+  };
+  return { keyring: { active, retired } as CustodyKeyring, reads: () => reads };
 };
 
 /** Flips one bit of one decoded byte and re-encodes, so the result stays canonical base64url. */
@@ -237,6 +268,62 @@ describe("custody cipher: kid rotation", () => {
     const dropped = createCustodyCipher(custodyKeyringWith("k2", { k2 }));
     expect(await opened(dropped, binding, before.credential)).toBe("unopenable");
     expect(await opened(dropped, binding, after.credential)).toBe("after-rotation");
+  });
+});
+
+describe("custody cipher: each kid's key is imported once, when first used", () => {
+  it("imports nothing at creation; two opens under the same retired kid, concurrent or not, import it once; two seals import the active key once", async () => {
+    const k1 = freshCustodyKey();
+    const k2 = freshCustodyKey();
+    const binding = custodyBindingFrom();
+    const before = await createCustodyCipher(custodyKeyringWith("k1", { k1 })).seal(binding, redactSecret(SECRET));
+    const importKey = spyOn(crypto.subtle, "importKey");
+    try {
+      const rotated = createCustodyCipher(custodyKeyringWith("k2", { k1, k2 }));
+      expect(importKey).toHaveBeenCalledTimes(0);
+      expect(await Promise.all([opened(rotated, binding, before.credential), opened(rotated, binding, before.credential)])).toEqual([SECRET, SECRET]);
+      expect(await opened(rotated, binding, before.credential)).toBe(SECRET);
+      expect(importKey).toHaveBeenCalledTimes(1);
+      const after = await rotated.seal(binding, redactSecret("after-rotation"));
+      await rotated.seal(binding, redactSecret("again"));
+      expect(await opened(rotated, binding, after.credential)).toBe("after-rotation");
+      expect(importKey).toHaveBeenCalledTimes(2);
+      // A kid the keyring does not hold is refused before any import.
+      expect(await opened(rotated, binding, { ...before.credential, kid: "k9" })).toBe("unopenable");
+      expect(importKey).toHaveBeenCalledTimes(2);
+    } finally {
+      importKey.mockRestore();
+    }
+  });
+
+  it("does not keep a failed import: the open it failed rejects, and the next open under that kid imports again and opens", async () => {
+    const keyring = custodyKeyringOf();
+    const binding = custodyBindingFrom();
+    const { credential } = await createCustodyCipher(keyring).seal(binding, redactSecret(SECRET));
+    const cipher = createCustodyCipher(keyring);
+    const importKey = spyOn(crypto.subtle, "importKey").mockImplementationOnce(() => Promise.reject(new Error("import failed")));
+    try {
+      await expect(cipher.open(binding, credential)).rejects.toThrow("import failed");
+      expect(await opened(cipher, binding, credential)).toBe(SECRET);
+      expect(importKey).toHaveBeenCalledTimes(2);
+    } finally {
+      importKey.mockRestore();
+    }
+  });
+
+  it("reads a kid's key bytes only on a miss: once per kid however many seals and opens, and never for a kid it does not hold", async () => {
+    const k1 = freshCustodyKey();
+    const binding = custodyBindingFrom();
+    const before = await createCustodyCipher(custodyKeyringWith("k1", { k1 })).seal(binding, redactSecret(SECRET));
+    const counted = countingKeyReads(custodyKeyringWith("k2", { k1, k2: freshCustodyKey() }));
+    const cipher = createCustodyCipher(counted.keyring);
+    for (let i = 0; i < 3; i++) expect(await opened(cipher, binding, before.credential)).toBe(SECRET);
+    expect(counted.reads()).toBe(1);
+    await cipher.seal(binding, redactSecret("one"));
+    await cipher.seal(binding, redactSecret("two"));
+    expect(counted.reads()).toBe(2);
+    expect(await opened(cipher, binding, { ...before.credential, kid: "k9" })).toBe("unopenable");
+    expect(counted.reads()).toBe(2);
   });
 });
 

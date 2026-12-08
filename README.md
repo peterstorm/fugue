@@ -139,6 +139,7 @@ bun install --frozen-lockfile  # Install the locked workspace graph
 bun run verify                 # Canonical contributor gate (exact Bun + disposable Redis required)
 bun run infra:up               # Optional development infrastructure: Redis + MLflow (requires podman)
 bun run hitl:smoke             # Focused end-to-end HITL smoke; not a substitute for verify
+bun run generate:brand-rules   # Regenerate the contract-brand lint rules from scripts/contract-brand-families.ts
 ```
 
 `bun run verify` does not start or stop a contributor's Redis server, and it does not include the independent production-base-image Oracle smoke. The prerequisites and both proof surfaces are documented in [CONTRIBUTING.md](CONTRIBUTING.md).

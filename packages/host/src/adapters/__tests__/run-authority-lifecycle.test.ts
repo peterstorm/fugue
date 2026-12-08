@@ -59,11 +59,11 @@ import type { AgentClientId } from "../../domain/auth.js";
 import type { EstablishmentFault } from "../../domain/capability-authority-contract.js";
 import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import type { HitlRunEnding, ReestablishDelegationDeps, RunAuthorityLifecycleDeps } from "../../domain/delegated-custody-contract.js";
-import { openDelegationWindow } from "../../domain/delegated-custody.js";
 import { addDuration, durationOfMs, epochMsOf } from "../../domain/duration.js";
 import { httpStatusFor, type HostError } from "../../domain/host-error.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
-import { boundAuthorityOf } from "../../domain/bound-authority.js";
+import { boundFromEstablishment } from "../../domain/bound-authority.js";
+import { boundAs, expectDelegatedBound } from "../../domain/__tests__/fixtures/admitted-run.js";
 import { originOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
 import type {
   AdmittedRun,
@@ -125,7 +125,7 @@ const planFor = (kind: Kind): RunAuthorityPlan => (kind === "user-delegated" ? p
 const admitted = (kind: Kind, id: string = kind): AdmittedRun => admittedRunOf(planFor(kind), runId(id));
 
 const recordOf = (kind: Exclude<Kind, "user-delegated">, id: string = kind): BoundAuthority =>
-  boundAuthorityOf({ runId: runId(id), authority: decided[kind] });
+  boundAs(runId(id), decided[kind]);
 
 // ── Fakes for every dependency ───────────────────────────────────────────────
 
@@ -171,6 +171,8 @@ const fakes = (script: Script = {}) => {
   const clockReads: EpochMs[] = [];
   const custody = new Map<RunId, string>();
   const established: RunId[] = [];
+  /** Each bound establish answered, the very object, so a test can follow it to forRun. */
+  const establishedBounds: BoundAuthority<UserDelegatedAuthority>[] = [];
   const reestablished: { readonly bound: BoundAuthority<UserDelegatedAuthority>; readonly grant: VerifiedDelegationGrant }[] = [];
   const deleted: RunId[] = [];
   const handles: { readonly bound: BoundAuthority; readonly minting: RunMintingAuthority }[] = [];
@@ -190,10 +192,10 @@ const fakes = (script: Script = {}) => {
       established.push(run.runId);
       if (script.establishThrows !== undefined) throw script.establishThrows;
       if (script.establishFault !== undefined) return err(script.establishFault);
-      const { agentClientId, initiator, access } = run.plan;
-      const delegation = openDelegationWindow(now(), window, MAX);
       custody.set(run.runId, "held");
-      return ok(boundAuthorityOf({ runId: run.runId, authority: { kind: "user-delegated", agentClientId, initiator, access, delegation } }));
+      const bound = boundFromEstablishment(run, now(), window, MAX);
+      establishedBounds.push(bound);
+      return ok(bound);
     },
     reestablish: async (bound, presented) => {
       reestablished.push({ bound, grant: presented });
@@ -225,6 +227,7 @@ const fakes = (script: Script = {}) => {
     custody,
     clockReads,
     established,
+    establishedBounds,
     reestablished,
     deleted,
     handles,
@@ -254,8 +257,10 @@ const delegatedRecord = async (world: ReturnType<typeof fakes>, id = "recorded")
     captured = bound;
     return ok(undefined);
   });
-  if (!result.ok || captured === undefined || captured.authority.kind !== "user-delegated") throw new Error("expected a recorded delegated run");
-  return boundAuthorityOf({ runId: captured.runId, authority: captured.authority });
+  const bound = captured;
+  if (!result.ok || bound === undefined) throw new Error("expected a recorded run");
+  expectDelegatedBound(bound);
+  return bound;
 };
 
 const firstOf = <T>(items: readonly T[]): T => {
@@ -304,6 +309,34 @@ describe("withEstablishedAuthority", () => {
     expect(run.kind).toBe("brokered");
     expect(run.authority).toBe(handle.bound.authority);
     expect(run.kind === "brokered" ? run.minting : undefined).toBe(handle.minting);
+  });
+
+  test("forRun receives the very bound establishment produced, with the run's own id", async () => {
+    const world = fakes();
+    await world.lifecycle.withEstablishedAuthority(admitted("user-delegated"), SPAN, recordingBody().body);
+
+    const handle = firstOf(world.handles);
+    expect(handle.bound).toBe(firstOf(world.establishedBounds));
+    expect(handle.bound.runId).toBe(runId("user-delegated"));
+  });
+
+  test.each(["user-app", "agent"] as const)("forRun receives the bound admission produced for a %s run: the admitted plan itself, under the run's own id", async (kind) => {
+    const world = fakes();
+    const run = admitted(kind);
+    await world.lifecycle.withEstablishedAuthority(run, SPAN, recordingBody().body);
+
+    const handle = firstOf(world.handles);
+    expect<unknown>(handle.bound.authority).toBe(run.plan);
+    expect(handle.bound.runId).toBe(runId(kind));
+  });
+
+  test("a HITL slice's forRun receives the very bound establishForRecord persisted", async () => {
+    const world = fakes();
+    const bound = await delegatedRecord(world);
+    await world.lifecycle.withRecordedAuthority(bound, [SITES], async () => undefined);
+
+    expect(firstOf(world.handles).bound).toBe(bound);
+    expect(bound).toBe(firstOf(world.establishedBounds));
   });
 
   test("an unbrokered bracket builds no handle", async () => {

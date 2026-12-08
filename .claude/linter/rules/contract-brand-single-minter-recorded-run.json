@@ -1,0 +1,18 @@
+{
+  "kind": "regex",
+  "name": "contract-brand-single-minter-recorded-run",
+  "description": "#73: RecordedRun (CT-1) is minted only in packages/host/src/hitl/adapters/run-record-codec.ts, the pure run record codec both run stores import, by its module-private parseRecordedMeta, the run metadata schema's parse of the store's own encoding of a record. hitl's RunRecord and RunMetadata carry the brand, so a cast to any of the three would hand the record binder (boundFromRecord) and delegatedBoundOf a run id and authority no store read; this rule refuses a cast to RecordedRun, RunRecord or RunMetadata outside the owner file and the tests. A store is handed RunRecordFields (QueuedRunRecord at create) to write, never a branded record. Every cast form is refused: `as X` (which also catches `as unknown as X`), the angle-bracket `<X>x`, and, for a brand built on the contract's Brand, the literal `as Brand<..., \"X\">`. The linter reads one line at a time, so a cast split across lines is held by review. (the contract-brand-single-minter-* family, generated from scripts/contract-brand-families.ts by `bun run generate:brand-rules` and table-tested by scripts/__tests__/contract-brand-rules.test.ts).",
+  "extensions": [
+    ".ts",
+    ".tsx"
+  ],
+  "pattern": "\\bas\\s+(?:RecordedRun|RunRecord|RunMetadata)\\b|(?<![\\w$])<\\s*(?:RecordedRun|RunRecord|RunMetadata)\\s*>\\s*[\\w$(\\[{<]|(?:\\bas\\s+|(?<![\\w$])<\\s*)Brand<.*[\\\"'](?:RecordedRun)[\\\"']",
+  "flags": "",
+  "excludePatterns": [
+    "packages/host/src/hitl/adapters/run-record-codec.ts",
+    ".test.ts",
+    "__tests__/"
+  ],
+  "fixHint": "Read the record through the run store (RunStorePort.get / getMetadata) and bind it with boundFromRecord or delegatedBoundOf; build what a store writes as RunRecordFields or QueuedRunRecord. Tests: recordedAs in domain/__tests__/fixtures/admitted-run.ts.",
+  "enabled": true
+}

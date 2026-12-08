@@ -75,6 +75,21 @@ describe("the parked runs the host serves", () => {
   test("a closed window reads as closed, with its deadline", () => {
     expect<unknown>(reauthorizationOf(body("runStatus", "closed"))).toEqual({ ok: true, value: { kind: "window-closed", until: 1_900_000_600_000 } });
   });
+
+  test("a run parked on a custody record the host could not open reads as open, naming custody-unopenable, and re-authorizes as any other", () => {
+    expect<unknown>(reauthorizationOf(body("runStatus", "openCustodyUnopenable"))).toEqual({
+      ok: true,
+      value: {
+        kind: "open",
+        presentation: PRESENTATION,
+        endpoint: "/runs/parked-fugue-agent-files/delegation",
+        until: 1_900_000_600_000,
+        nodeId: "read",
+        capability: "msgraph:files.read",
+        reason: "custody-unopenable",
+      },
+    });
+  });
 });
 
 describe("a step-up the host asks for (ADR-0111)", () => {

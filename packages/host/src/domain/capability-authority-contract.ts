@@ -13,16 +13,20 @@
  * `BrokeredNamespaces`.
  *
  * A branded type is minted only by the builder its owning module exports, so
- * holding one is a proof of how it was built:
+ * holding one is a proof of how it was built (for the gate's two brands the
+ * contract-brand-single-minter-capability-gate lint rule refuses any other
+ * cast, #73):
  *
  *   - federated-assertion.ts   FederatedAssertion (inspectFederatedAssertion: both grants
  *                              and the Entra-exchange audience proven before any Entra egress)
- *   - token-endpoint-error.ts  AadstsCode, TransientStatus (classifyTokenEndpointError, the only
- *                              reading of an error response)
+ *   - token-endpoint-error.ts  TransientStatus (classifyTokenEndpointError, the only reading
+ *                              of an error response), and the AadstsCode it reads through the
+ *                              framework's one builder, parseAadstsCode (#73)
  *   - entra-token-endpoint.ts  AcquiredCredential, ExpiresInSec (the only reading of a 2xx
  *                              Entra response)
- *   - capability-gate.ts       ResourceAudience, GatedCapability (gateAdmitted: the audience is
- *                              derived from the admitted capability, never paired by a caller)
+ *   - capability-gate.ts       ResourceAudience (audienceOfResource) and GatedCapability
+ *                              (gateAdmitted: a match on the admitted capability's resource
+ *                              builds that resource's own GatedPairing, compiler-checked)
  *   - run-authority-wiring.ts  EntraIdentityRef (the EntraIdentityResolver it builds from
  *                              mintLegsOf: dark → unconfigured, wired → the directory's identity),
  *                              AuditPort (from its input's audit channel, never its logger)
@@ -43,15 +47,25 @@
  * again by `parseClaimsChallenge`, never its text.
  */
 
-import type { ClaimsChallenge, FrameworkError, Result, Tracer } from "@fuguejs/framework";
+import type {
+  AadstsCode,
+  AuthorityUnavailableCause,
+  ClaimsChallenge,
+  FederationRejectedCause,
+  FrameworkError,
+  Result,
+  Tracer,
+} from "@fuguejs/framework";
 import type { LogPort } from "../ports.js";
 import type { AgentClientId } from "./auth.js";
+import type { DynamicsOrgHost } from "./dynamics-org-host.js";
 import type {
   AdmittedCapability,
   BoundAuthority,
   Brand,
   BrokeredNamespaces,
   BrokeredRunAuthority,
+  CapabilityResource,
   DelegatedPermissions,
   DelegationLegKey,
   DelegationNotEstablishedReason,
@@ -107,25 +121,45 @@ export type EntraIdentityResolver = (
   agent: AgentClientId,
 ) => Result<EntraIdentityRef, Extract<AppAcquisitionFault, { readonly kind: "unconfigured"; readonly why: "absent" }>>;
 
-/**
- * The downstream resource a credential is narrowed to: `https://graph.microsoft.com`
- * or the configured Dataverse host. Built only by gateAdmitted from the
- * admitted capability's resource. An app credential is requested at Entra as
- * `<resource>/.default`; a delegated one as `<resource>/<permission>` for each
- * of its DelegatedRequest's permissions (ADR-0106).
- */
-export type ResourceAudience = Brand<string, "ResourceAudience">;
+/** The resource an audience was derived for: a phantom key, never present at run time. */
+declare const __audienceResource: unique symbol;
 
 /**
- * An admitted capability with the one audience gateAdmitted derived from its
- * resource. Built only by gateAdmitted, so no value pairs one capability with
- * another's audience: a credential can never be narrowed to the wrong
- * resource, and the access cells key and request by this one value.
+ * The downstream resource a credential is narrowed to: `https://graph.microsoft.com`
+ * or the configured Dataverse host. Built only by audienceOfResource, which
+ * gateAdmitted calls with the admitted capability's resource. An app credential is requested at Entra as
+ * `<resource>/.default`; a delegated one as `<resource>/<permission>` for each
+ * of its DelegatedRequest's permissions (ADR-0106).
+ *
+ * Distributive over the resource `R` it was derived for (#73), which it
+ * carries by type, so an audience of one resource is not one of another.
  */
-export type GatedCapability = Brand<
-  { readonly capability: AdmittedCapability; readonly audience: ResourceAudience },
-  "GatedCapability"
->;
+export type ResourceAudience<R extends CapabilityResource = CapabilityResource> = R extends CapabilityResource
+  ? Brand<string, "ResourceAudience"> & { readonly [__audienceResource]: R }
+  : never;
+
+/**
+ * An admitted capability of resource `R` with an audience of that same
+ * resource, distributive over it (#73): a value pairing one capability with
+ * another resource's audience does not compile. What GatedCapability brands,
+ * and what the gate builds per resource before branding it.
+ */
+export type GatedPairing<R extends CapabilityResource = CapabilityResource> = R extends CapabilityResource
+  ? { readonly capability: AdmittedCapability & { readonly resource: R }; readonly audience: ResourceAudience<R> }
+  : never;
+
+/**
+ * An admitted capability the gate let through, with the one audience derived
+ * from its own resource: a branded GatedPairing, so a spread that replaces the
+ * audience of a branded one with another resource's does not compile either.
+ * Built only in capability-gate.ts, by gateAdmitted, which matches the
+ * capability's resource and builds that resource's own pairing, so the
+ * compiler checks it; the brand adds only that the gate passed. The access
+ * cells key and request by this one value.
+ */
+export type GatedCapability<R extends CapabilityResource = CapabilityResource> = R extends CapabilityResource
+  ? Brand<GatedPairing<R>, "GatedCapability">
+  : never;
 
 /**
  * What a delegated grant (on-behalf-of or refresh) asks Entra for: the audience
@@ -167,15 +201,27 @@ export type FederatedAssertion = Brand<
 /** The hop an acquisition failed to reach. */
 export type Hop = "realm" | "entra" | "custody-store";
 
-/** Why a delegated credential needs its initiator again (LC-1). */
-export type ReauthorizationReason = "refused" | "custody-expired" | "custody-absent";
+/**
+ * Why a delegated credential needs its initiator again (LC-1): Entra refused
+ * the grant (`refused`), or the run's custody is past its expiry
+ * (`custody-expired`), absent (`custody-absent`), or present but unopenable
+ * (`custody-unopenable`: sealed under a key the keyring no longer holds, or
+ * bytes that fail authentication under the run's binding; #73, ADR-0114). Each
+ * is the initiator's to answer by re-authorizing.
+ *
+ * Derived from the framework's `reauthorization-required` cause, the one owner
+ * of the set: every reason here reaches that cause through frameworkErrorOf,
+ * so the two cannot drift, and a reason the framework adds reaches every
+ * exhaustive match on this type as a compile error.
+ */
+export type ReauthorizationReason = Extract<AuthorityUnavailableCause, { readonly kind: "reauthorization-required" }>["reason"];
 
 /**
  * A re-authorization reason with what it may carry, distributive over `R`:
  * Entra's refusal of a delegated grant may carry the claims challenge the
  * initiator's next token must satisfy (ADR-0111: a Conditional Access step-up,
- * or a continuous-access-evaluation revocation); a custody expiry or absence
- * never does, by type. The acquisition fault, the parked status and the
+ * or a continuous-access-evaluation revocation); a custody reason never does,
+ * by type. The acquisition fault, the parked status and the
  * framework cause all carry this one shape.
  */
 export type ReauthorizationNeed<R extends ReauthorizationReason = ReauthorizationReason> = R extends "refused"
@@ -214,11 +260,19 @@ export type IdentityLegKey = KeycloakLegKey | EntraLegKey | DelegationLegKey;
  */
 export type ConfigKey = IdentityLegKey | "offline_access" | "delegated-permission-consent";
 
-/** Which part of the federated assertion Entra did not match. */
-export type FederationRejectionReason = "issuer" | "subject" | "audience" | "unknown";
+/**
+ * Which part of the federated assertion Entra did not match. Derived from the
+ * framework's `federation-rejected` cause, the one owner of the set (its
+ * runtime list is FEDERATION_REJECTION_REASONS, #73), as ReauthorizationReason is.
+ */
+export type FederationRejectionReason = FederationRejectedCause["reason"];
 
-/** An Entra AADSTS error code, copied from the response's error codes; never the description. */
-export type AadstsCode = Brand<number, "AadstsCode">;
+/**
+ * An Entra AADSTS error code, copied from the response's error codes; never
+ * the description. The framework's brand (#73), so the code a fault carries is
+ * the one its `federation-rejected` cause persists.
+ */
+export type { AadstsCode } from "@fuguejs/framework";
 
 /**
  * The one acquisition-fault family. `H` is the set of hops a path can fail to
@@ -234,7 +288,7 @@ export type AadstsCode = Brand<number, "AadstsCode">;
  *   - federation-rejected: Entra refused the federated assertion (AADSTS 70021,
  *     700211, 700212, 700213), a settled answer distinct from `unreachable`.
  *   - reauthorization-required: Entra refused a delegated grant, or custody is
- *     expired or absent; never answered by falling back to `app` (FR-010). A
+ *     expired, absent or unopenable; never answered by falling back to `app` (FR-010). A
  *     refusal may carry Entra's claims challenge (ReauthorizationNeed,
  *     ADR-0111); a custody reason never does.
  *   - unreachable: 429, 5xx, a timeout or a network failure, after exactly one
@@ -490,6 +544,9 @@ export type AuditPort = Brand<LogPort, "AuditPort">;
  *
  *   - assignedScopes: the realm-side assignment (AGENT_CLIENT_SCOPES) gateAdmitted
  *     reads; an unassigned scope is refused before any egress (FR-013).
+ *   - dynamicsOrgHost: the DYNAMICS_ORG_HOST config parsed at boot (#73), from
+ *     which gateAdmitted builds a `dynamics` audience; absent, such a capability
+ *     is refused dynamics-org-host-unset (FR-042).
  *   - logger: diagnostics only; no audit record is written to it.
  *   - audit: the wiring's audit channel; every mint, reuse and refusal is one
  *     structured record (brokerAuditPayload) carrying run, node, agent client,
@@ -500,7 +557,7 @@ export type CapabilityAuthorityDeps = {
   readonly identityOf: EntraIdentityResolver;
   readonly brokered: BrokeredNamespaces;
   readonly assignedScopes: (agent: AgentClientId) => ReadonlySet<string>;
-  readonly dynamicsOrgHost?: string;
+  readonly dynamicsOrgHost?: DynamicsOrgHost;
   readonly mint: RealmAssertionMint;
   readonly entra: EntraAgentAuthority;
   readonly custodyCellOf: RunCustodyCellOf;

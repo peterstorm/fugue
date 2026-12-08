@@ -13,14 +13,17 @@ import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
 import { audienceOfResource, gateAdmitted } from "../capability-gate.js";
 import { CAPABILITY_CATALOG, admittedCapabilityOf } from "../capability-catalog.js";
-import { parsedCatalog } from "./fixtures.js";
+import { orgHostOf, parsedCatalog } from "./fixtures.js";
 import { admitted } from "./fixtures/capabilities.js";
+import type { DynamicsOrgHost } from "../dynamics-org-host.js";
 import type { AdmittedCapability, CapabilityResource } from "../run-authority-contract.js";
+import type { GatedCapability, GatedPairing, ResourceAudience } from "../capability-authority-contract.js";
+import type { Accepts, Equals, Pins, Refuses } from "./fixtures/type-pins.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
 const CODE_CATALOG = parsedCatalog(CAPABILITY_CATALOG);
-const DYN_HOST = "org.crm4.dynamics.com";
+const DYN_HOST = orgHostOf("org.crm4.dynamics.com");
 
 /** `name` admitted as the code catalog states it; a name outside the code catalog is a fixture defect. */
 const admittedFromCode = (name: string): AdmittedCapability => {
@@ -49,7 +52,7 @@ const assignedArb = fc
   .array(fc.oneof(fc.constantFrom(...KEY_POOL), fc.string()), { maxLength: 6 })
   .map((names): ReadonlySet<string> => new Set(names));
 
-const orgHostArb = fc.option(fc.domain(), { nil: undefined });
+const orgHostArb: fc.Arbitrary<DynamicsOrgHost | undefined> = fc.option(fc.domain().map(orgHostOf), { nil: undefined });
 
 const admittedArb: fc.Arbitrary<AdmittedCapability> = fc
   .tuple(fc.constantFrom(...KEY_POOL), fc.constantFrom<CapabilityResource>("graph", "dynamics"))
@@ -157,30 +160,49 @@ describe("gateAdmitted — examples", () => {
 
 describe("audienceOfResource", () => {
   it("narrows graph to Microsoft Graph, whatever the org host", () => {
-    expect(audienceOfResource("graph", undefined)).toBe("https://graph.microsoft.com");
-    expect(audienceOfResource("graph", DYN_HOST)).toBe("https://graph.microsoft.com");
+    expect<string | undefined>(audienceOfResource("graph", undefined)).toBe("https://graph.microsoft.com");
+    expect<string | undefined>(audienceOfResource("graph", DYN_HOST)).toBe("https://graph.microsoft.com");
   });
 
   it("narrows dynamics to the configured Dataverse host, and has no audience without one (FR-042)", () => {
-    expect(audienceOfResource("dynamics", DYN_HOST)).toBe(`https://${DYN_HOST}`);
+    expect<string | undefined>(audienceOfResource("dynamics", DYN_HOST)).toBe(`https://${DYN_HOST}`);
     expect(audienceOfResource("dynamics", undefined)).toBeUndefined();
   });
-
-  it("a blank org host is no host: no audience, never the bare https:// (FR-042)", () => {
-    for (const blank of ["", " ", "\t\n"]) expect(audienceOfResource("dynamics", blank)).toBeUndefined();
-  });
 });
 
-describe("gateAdmitted — a blank Dynamics org host", () => {
-  it("refuses dynamics-org-host-unset and brands no ResourceAudience, while graph stays gated", () => {
-    for (const blank of ["", " ", "\t\n"]) {
-      const dynamics = admittedFromCode("dynamics:read");
-      expect(gateAdmitted(dynamics, new Set(["dynamics:read"]), blank)).toEqual({
-        kind: "refused",
-        capability: dynamics,
-        reason: "dynamics-org-host-unset",
-      });
-      expect(gateAdmitted(admittedFromCode("msgraph:sites.read"), new Set(["msgraph:sites.read"]), blank).kind).toBe("gated");
-    }
-  });
-});
+type GraphCapability = AdmittedCapability & { readonly resource: "graph" };
+
+/** A branded graph-gated capability whose audience a spread replaced with `A`. */
+type SpreadWithAudience<A> = Omit<GatedCapability<"graph">, "audience"> & { readonly audience: A };
+
+/**
+ * Compile-time pins (#73). ResourceAudience and GatedCapability have one minter
+ * each: only audienceOfResource brands an audience and only the gate a gated
+ * capability; a cast elsewhere is refused by the
+ * contract-brand-single-minter-capability-gate lint rule, and these refuse the
+ * forgeries that need no cast. The gate builds a GatedPairing per resource
+ * before branding it, so the pairing pins guard the very type its production
+ * path is checked against. Each refusal has an accepted twin, so none is vacuous.
+ */
+export type GateBrandPins = Pins<
+  [
+    Refuses<ResourceAudience, string>,
+    Refuses<ResourceAudience, "https://graph.microsoft.com">,
+    Equals<ReturnType<typeof audienceOfResource<"graph">>, ResourceAudience<"graph">>,
+    Equals<ReturnType<typeof audienceOfResource<"dynamics">>, ResourceAudience<"dynamics"> | undefined>,
+    Refuses<GatedCapability, GatedPairing>,
+    Refuses<GatedPairing<"graph">, { readonly capability: GraphCapability; readonly audience: ResourceAudience<"dynamics"> }>,
+    Accepts<GatedPairing<"graph">, { readonly capability: GraphCapability; readonly audience: ResourceAudience<"graph"> }>,
+    Refuses<GatedCapability, SpreadWithAudience<ResourceAudience<"dynamics">>>,
+    Accepts<GatedCapability, SpreadWithAudience<ResourceAudience<"graph">>>,
+  ]
+>;
+
+/** Compile-time pins: the gate reads only a parsed org host, so a blank or padded raw string cannot reach it (#73). */
+export type ParsedHostPins = Pins<
+  [
+    Refuses<Parameters<typeof audienceOfResource>[1], "">,
+    Refuses<Parameters<typeof gateAdmitted>[2], " org.crm4.dynamics.com">,
+    Accepts<Parameters<typeof gateAdmitted>[2], DynamicsOrgHost>,
+  ]
+>;

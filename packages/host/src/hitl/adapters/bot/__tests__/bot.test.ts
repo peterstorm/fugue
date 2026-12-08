@@ -23,6 +23,7 @@ import type { BotResponse } from "../messages-handler.js";
 import { isTrustedBotServiceUrl } from "../trusted-host.js";
 import { markTeam } from "../../../../domain/auth.js";
 import { unbrokeredAccessOf } from "../../../../domain/run-authority.js";
+import { recordedAs } from "../../../../domain/__tests__/fixtures/admitted-run.js";
 import { epochMsOf } from "../../../../domain/duration.js";
 import type { RedisPort } from "../../../../ports.js";
 import { createMemoryRedis } from "../../../../adapters/__tests__/fixtures/memory-redis.js";
@@ -195,17 +196,18 @@ const timestamp = (value: number): RunTimestampMs => {
   return parsed.value;
 };
 
-const suspendedRecord = (overrides: Partial<RunMetadata> = {}): RunMetadata => ({
-  runId: "run-1" as RunId,
-  dagId: "lead-desk" as DagId,
-  ownerTeam: markTeam("sales"),
-  input: {},
-  authority: { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) },
-  status: { kind: "suspended", nodeId: "review" as NodeId, prompt: nonEmptyString("ok?") },
-  createdAtMs: timestamp(1),
-  updatedAtMs: timestamp(1),
-  ...overrides,
-});
+const suspendedRecord = (overrides: Partial<RunMetadata> = {}): RunMetadata =>
+  recordedAs({
+    runId: "run-1" as RunId,
+    dagId: "lead-desk" as DagId,
+    ownerTeam: markTeam("sales"),
+    input: {},
+    authority: { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) },
+    status: { kind: "suspended", nodeId: "review" as NodeId, prompt: nonEmptyString("ok?") },
+    createdAtMs: timestamp(1),
+    updatedAtMs: timestamp(1),
+    ...overrides,
+  });
 
 /**
  * The service's view of a run: through its one issuer, `runViewOf`. The runs

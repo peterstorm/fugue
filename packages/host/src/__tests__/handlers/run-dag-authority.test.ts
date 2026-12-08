@@ -24,7 +24,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { z } from "zod";
-import { dagId, err, frameworkError, gitSha, mapIndex, nodeId, ok } from "@fuguejs/framework";
+import { dagId, err, frameworkError, gitSha, mapIndex, nodeId, ok, REAUTHORIZATION_REASONS } from "@fuguejs/framework";
 import type { AuthorityUnavailableCause, FrameworkError, RunId } from "@fuguejs/framework";
 import { CA_CLAIMS } from "../../domain/__tests__/fixtures/claims-challenge.js";
 import { markTeam, type AuthIdentity } from "../../domain/auth.js";
@@ -91,7 +91,6 @@ const slotsHeld = (state: ConcurrencyState) => ({ global: state.global.current, 
 
 const MINT_SCOPE = "msgraph:sites.read";
 const MINT_AGENT = "agent-authority";
-const REAUTHORIZATION_REASONS = ["refused", "custody-absent", "custody-expired"] as const;
 
 /** A mint-path failure for MINT_SCOPE under MINT_AGENT, for `cause`. */
 const authorityUnavailableOf = (cause: AuthorityUnavailableCause): FrameworkError =>

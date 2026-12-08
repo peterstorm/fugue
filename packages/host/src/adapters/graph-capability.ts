@@ -36,6 +36,7 @@ import { z } from "zod";
 import type { Result, FrameworkError } from "@fuguejs/framework";
 import { ok, err } from "@fuguejs/framework";
 import type { CatalogScope } from "../domain/capability-catalog.js";
+import type { DynamicsOrgHost } from "../domain/dynamics-org-host.js";
 import type {
   CatalogHandles,
   DownstreamScope,
@@ -287,7 +288,8 @@ export const buildSitesReadHandle = (token: string, http: GraphHttp): SitesReadH
 /**
  * Build the `read`-only handle for `dynamics:read`, over the acquired token, targeting
  * the configured per-org Dataverse host (FR-042). `orgHost` is the bare host
- * (`DYNAMICS_ORG_HOST`, e.g. org.crm4.dynamics.com); the Dataverse Web API base
+ * config parsed at boot (`DYNAMICS_ORG_HOST`, e.g. org.crm4.dynamics.com, a
+ * DynamicsOrgHost, so never blank or schemed); the Dataverse Web API base
  * is `https://<orgHost>/api/data/v9.2`. The caller (the capability authority)
  * only ever reaches this for a `dynamics:read` scope AFTER the scope gate (`gateAdmitted`)
  * resolved a non-undefined audience, so `orgHost` is always present here — an
@@ -296,7 +298,7 @@ export const buildSitesReadHandle = (token: string, http: GraphHttp): SitesReadH
 export const buildDynamicsReadHandle = (
   token: string,
   http: GraphHttp,
-  orgHost: string,
+  orgHost: DynamicsOrgHost,
 ): DynamicsReadHandle => ({
   read: async (query: DynamicsQuery): Promise<Result<DynamicsResult, FrameworkError>> => {
     // Per-org Dataverse Web API base (FR-042): `https://<DYNAMICS_ORG_HOST>/api/data/v9.2`.
@@ -355,9 +357,10 @@ export const buildDynamicsReadHandle = (
  * uniform arity keeps the compile-pinned record sound while letting the one
  * per-org-targeted builder receive its host.
  *
- * `dynamicsOrgHost` is `string | undefined`: the msgraph builders ignore it, and
- * the dynamics builder FAILS CLOSED (throws an internal-invariant error) on
- * `undefined` rather than synthesising `https:///api/data/v9.2`. The capability
+ * `dynamicsOrgHost` is the boot-parsed `DynamicsOrgHost | undefined` (#73), so
+ * it is never blank: the msgraph builders ignore it, and the dynamics builder
+ * FAILS CLOSED (throws an internal-invariant error) on `undefined` rather than
+ * synthesising `https:///api/data/v9.2`. The capability
  * authority only reaches the dynamics builder AFTER the scope gate (`gateAdmitted`) resolved a non-undefined
  * audience (so the host is present), so the throw is defence-in-depth against a
  * future wiring regression — never the normal path.
@@ -366,14 +369,14 @@ const HANDLE_BUILDERS: {
   readonly [K in CatalogScope]: (
     token: string,
     http: GraphHttp,
-    dynamicsOrgHost: string | undefined,
+    dynamicsOrgHost: DynamicsOrgHost | undefined,
   ) => CatalogHandles[K];
 } = {
   "msgraph:mail.send": (token, http) => buildMailSendHandle(token, http),
   "msgraph:sites.read": (token, http) => buildSitesReadHandle(token, http),
   "dynamics:read": (token, http, orgHost) => {
-    if (orgHost === undefined || orgHost === "") {
-      // Fail closed: never build a Dataverse handle against an empty host (which
+    if (orgHost === undefined) {
+      // Fail closed: never build a Dataverse handle without a host (which
       // would produce `https:///api/data/v9.2`). The scope gate (`gateAdmitted`)
       // already refuses this with zero egress; reaching here means that gate
       // was bypassed — refuse loudly rather than emit a malformed URL.
@@ -391,16 +394,16 @@ const HANDLE_BUILDERS: {
  *
  * `dynamicsOrgHost` is the configured per-org Dataverse host (FR-042), consumed
  * ONLY by the `dynamics:read` builder (the msgraph builders ignore it). It is a
- * REQUIRED `string | undefined` parameter — no empty-string default that could
+ * REQUIRED `DynamicsOrgHost | undefined` parameter — no default that could
  * silently produce `https:///api/data/v9.2`. The capability authority only
  * reaches the dynamics builder after the scope gate (`gateAdmitted`) resolved a non-undefined audience (so the host
- * is present); an `undefined`/empty host fails closed inside `HANDLE_BUILDERS`.
+ * is present); an `undefined` host fails closed inside `HANDLE_BUILDERS`.
  */
 export const buildGraphHandle = <S extends DownstreamScope>(
   scope: S,
   token: string,
   http: GraphHttp,
-  dynamicsOrgHost: string | undefined,
+  dynamicsOrgHost: DynamicsOrgHost | undefined,
 ): HandleForScope<S> => {
   // The key cast is tautological: the parser is the scope ADT's only
   // constructor, and it builds a scope only from a code-catalog key, so

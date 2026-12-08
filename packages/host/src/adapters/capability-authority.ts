@@ -65,7 +65,7 @@ import {
   type ScopedCapabilityHandle,
   type ScopedNonLlmCapability,
 } from "@fuguejs/framework";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 // Keeps the registry augmentation and its compile-time soundness assertion (C6)
 // in this module's graph: they make the handle record's cast below sound.
 import "../domain/capability-registry.js";
@@ -83,9 +83,9 @@ import type {
   RunCustodyCell,
 } from "../domain/capability-authority-contract.js";
 import { gateAdmitted, type GateRefusalReason } from "../domain/capability-gate.js";
+import type { DynamicsOrgHost } from "../domain/dynamics-org-host.js";
 import { servingScopeOf, type DownstreamScope, type OperationNarrowedHandle } from "../domain/capability-scope.js";
 import { revealSecret } from "../domain/redacted-secret.js";
-import { boundAuthorityOf } from "../domain/bound-authority.js";
 import { originOf, routeRequirement } from "../domain/run-authority.js";
 import type {
   AdmittedCapability,
@@ -123,7 +123,7 @@ type IdentityFault = Extract<IdentityResolution, { readonly ok: false }>["error"
 /** What decides an admitted requirement before any egress: the agent's assignment, the org host and its identity resolution. */
 export type MintFacts = {
   readonly assigned: ReadonlySet<string>;
-  readonly dynamicsOrgHost: string | undefined;
+  readonly dynamicsOrgHost: DynamicsOrgHost | undefined;
   readonly identity: IdentityResolution;
 };
 
@@ -145,7 +145,7 @@ export type AdmittedDecision =
  * audience still derives only from the capability's resource. None when the
  * capability has no audience at all (a Dynamics resource with no org host).
  */
-const wouldBeGated = (capability: AdmittedCapability, dynamicsOrgHost: string | undefined): GatedCapability | undefined => {
+const wouldBeGated = (capability: AdmittedCapability, dynamicsOrgHost: DynamicsOrgHost | undefined): GatedCapability | undefined => {
   const decision = gateAdmitted(capability, new Set([capability.name]), dynamicsOrgHost);
   return decision.kind === "gated" ? decision.gated : undefined;
 };
@@ -177,15 +177,43 @@ export const decideAdmitted = (capability: AdmittedCapability, facts: MintFacts)
 type Access = Result<TokenAcquisition<AuthorityMode>, AcquisitionFault>;
 type AccessCell = TokenCell<AuthorityMode, AcquisitionFault>;
 type Acquisition = () => Promise<Result<FreshToken<AuthorityMode>, AcquisitionFault>>;
+/** A requirement's audit fields but their authority mode, which only the path it acquires on supplies. */
+export type RequirementFields = Omit<FederationAuditFields, "authority">;
+
+/**
+ * One requirement's attempt on a path: its audit fields, their authority the
+ * path's own mode, and the acquisition under exactly those fields. Building
+ * one performs no egress; only an acquisition builds one.
+ */
+export type PathAttempt<M extends AuthorityMode> = {
+  readonly fields: FederationAuditFields<M>;
+  readonly acquire: () => Promise<Access>;
+};
+
 /**
  * One path's acquisition of the credential for an audited subject, under the
- * agent's own identity, together with the authority mode it acquires under.
- * The path is the one source of the mode its requirement's audit records name,
- * so no record can name one mode while its credential came from the other.
+ * agent's own identity. The path is the one source of the mode its
+ * requirement's audit records name (#73): it builds each attempt's fields and
+ * its acquisition from its own `M`, and the acquisition takes no fields, so no
+ * record can name one mode while its credential came from the other.
  */
-type AcquisitionPath<M extends AuthorityMode = AuthorityMode> = {
-  readonly mode: M;
-  readonly acquire: (fields: FederationAuditFields) => Promise<Access>;
+export type AcquisitionPath<M extends AuthorityMode> = {
+  /** The requirement's audit fields stamped with the path's mode: all a refusal records, with no acquisition reachable. */
+  readonly fieldsFor: (requirement: RequirementFields) => FederationAuditFields<M>;
+  /** The requirement's attempt: fieldsFor's fields and the acquisition under exactly those fields. */
+  readonly attemptFor: (requirement: RequirementFields) => PathAttempt<M>;
+};
+
+/** The path acquiring under mode `mode`: attemptFor composes fieldsFor, so both read the one mode. */
+const pathOn = <M extends AuthorityMode>(mode: M, acquire: (fields: FederationAuditFields<M>) => Promise<Access>): AcquisitionPath<M> => {
+  const fieldsFor = (requirement: RequirementFields): FederationAuditFields<M> => ({ ...requirement, authority: mode });
+  return {
+    fieldsFor,
+    attemptFor: (requirement) => {
+      const fields = fieldsFor(requirement);
+      return { fields, acquire: () => acquire(fields) };
+    },
+  };
 };
 
 /** The hop a broken port contract is reported at: where the path's egress starts. */
@@ -217,7 +245,7 @@ const accessCell = (deps: CapabilityAuthorityDeps, mode: AuthorityMode): AccessC
  * never the message, so no credential a message carries can leak (FR-022).
  */
 const guarded =
-  (deps: CapabilityAuthorityDeps, mode: AuthorityMode, fields: FederationAuditFields, acquisition: Acquisition): Acquisition =>
+  (deps: CapabilityAuthorityDeps, fields: FederationAuditFields, acquisition: Acquisition): Acquisition =>
   async () => {
     try {
       return await acquisition();
@@ -228,10 +256,10 @@ const guarded =
         scope: fields.capability.capability.name,
         agentClientId: fields.agentClientId,
         entraIdentity: fields.entraIdentity,
-        authority: mode,
+        authority: fields.authority,
         cause: thrownNameOf(thrown),
       });
-      return err(unreachableAt(mode));
+      return err(unreachableAt(fields.authority));
     }
   };
 
@@ -243,19 +271,18 @@ const freshOf = (credential: AcquiredCredential, mode: AuthorityMode): FreshToke
 });
 
 /** The app path: the bound agent's realm assertion for exactly this capability, then its Entra identity's own credential. */
-const appPath = (deps: CapabilityAuthorityDeps, cell: AccessCell): AcquisitionPath<"app"> => ({
-  mode: "app",
-  acquire: (fields) =>
+const appPath = (deps: CapabilityAuthorityDeps, cell: AccessCell): AcquisitionPath<"app"> =>
+  pathOn("app", (fields) =>
     cell.obtain(
       cacheKeyOf({ mode: "app", identity: fields.entraIdentity, capability: fields.capability }),
-      guarded(deps, "app", fields, async () => {
+      guarded(deps, fields, async () => {
         const credential = await federatedGrant(deps.mint, fields.agentClientId, fields.capability, NEVER_ABORTED, (assertion, audience, signal) =>
           deps.entra.acquireApp(fields.entraIdentity, assertion, audience, signal),
         );
         return credential.ok ? ok(freshOf(credential.value, "app")) : credential;
       }),
     ),
-});
+  );
 
 /**
  * The delegated path of one admitted capability: the run's custody cell
@@ -270,17 +297,16 @@ const delegatedPath = (
   custody: RunCustodyCell,
   oid: EntraObjectId,
   permissions: DelegatedPermissions,
-): AcquisitionPath<"delegated"> => ({
-  mode: "delegated",
-  acquire: (fields) =>
+): AcquisitionPath<"delegated"> =>
+  pathOn("delegated", (fields) =>
     cell.obtain(
       cacheKeyOf({ mode: "delegated", identity: fields.entraIdentity, oid, capability: fields.capability }),
-      guarded(deps, "delegated", fields, async () => {
+      guarded(deps, fields, async () => {
         const credential = await custody.redeem({ identity: fields.entraIdentity, gated: fields.capability, permissions }, NEVER_ABORTED);
         return credential.ok ? ok(freshOf(credential.value, "delegated")) : credential;
       }),
     ),
-});
+  );
 
 // ── Routing: the run's access only (AD-2) ────────────────────────────────────
 
@@ -295,11 +321,16 @@ type Routed =
   | { readonly kind: "not-admitted"; readonly route: RefusedNotAdmittedRoute }
   | Admitted;
 
-/** An admitted requirement and the path it acquires on; its authority mode is that path's, never a field of its own. */
+/**
+ * An admitted requirement and the path it acquires on, of either mode. Its
+ * authority mode is that path's, never a field of its own: the dispatch asks
+ * the path for a refusal's fields or an acquisition's attempt, both built
+ * under the path's own mode, so the dispatch needs no mode and no continuation.
+ */
 type Admitted = {
   readonly kind: "admitted";
   readonly capability: AdmittedCapability;
-  readonly path: AcquisitionPath;
+  readonly path: AcquisitionPath<AuthorityMode>;
 };
 
 /** A run's routing: each requirement name to what its access makes of it. */
@@ -340,12 +371,12 @@ const delegatingRouting = (boot: Boot, bound: BoundAuthority<UserDelegatedAuthor
     );
 };
 
-const routingOf = (boot: Boot, bound: BoundAuthority<BrokeredRunAuthority>): Routing => {
-  const { authority } = bound;
-  return authority.kind === "user-delegated"
-    ? delegatingRouting(boot, boundAuthorityOf({ runId: bound.runId, authority }))
-    : appRouting(boot, authority.access);
-};
+/** BoundAuthority is distributive over its authority: matching the kind narrows the run's own bound, never a re-paired one. */
+const routingOf = (boot: Boot, bound: BoundAuthority<BrokeredRunAuthority>): Routing =>
+  match<BoundAuthority<BrokeredRunAuthority>, Routing>(bound)
+    .with({ authority: { kind: "user-delegated" } }, (delegated) => delegatingRouting(boot, delegated))
+    .with({ authority: { kind: P.union("agent", "user-app") } }, ({ authority }) => appRouting(boot, authority.access))
+    .exhaustive();
 
 // ── One run ──────────────────────────────────────────────────────────────────
 
@@ -389,24 +420,23 @@ const notAdmitted = (run: Run, nodeId: NodeId, route: RefusedNotAdmittedRoute): 
   return err(frameworkErrorOf({ kind: "not-admitted", route }, run.agent));
 };
 
-const federationFields = (run: Run, nodeId: NodeId, mode: AuthorityMode, subject: FederationSubject): FederationAuditFields => ({
+/** A requirement's audit fields but their mode, which the path it acquires on adds. */
+const requirementFields = (run: Run, nodeId: NodeId, subject: FederationSubject): RequirementFields => ({
   runId: run.runId,
   nodeId,
   capability: subject.gated,
   agentClientId: run.agent,
   entraIdentity: subject.identity,
-  authority: mode,
   origin: run.origin,
 });
 
 const acquireHandle = async (
   run: Run,
-  fields: FederationAuditFields,
-  path: AcquisitionPath,
+  { fields, acquire }: PathAttempt<AuthorityMode>,
   served: { readonly requirement: Capability; readonly scope: DownstreamScope },
 ): Promise<Step> => {
   const { deps, audit } = run.boot;
-  const access = await path.acquire(fields);
+  const access = await acquire();
   if (!access.ok) {
     await audit.failedAcquisition(fields, access.error);
     return err(frameworkErrorOf({ kind: "acquisition-failed", capability: fields.capability.capability, fault: access.error }, run.agent));
@@ -427,7 +457,7 @@ const mintAdmitted = (run: Run, nodeId: NodeId, requirement: Capability, admitte
   });
   return match<AdmittedDecision, Step | Promise<Step>>(decision)
     .with({ kind: "audited-refusal" }, async ({ reason, subject }) => {
-      await audit.refusal(federationFields(run, nodeId, admitted.path.mode, subject), reason);
+      await audit.refusal(admitted.path.fieldsFor(requirementFields(run, nodeId, subject)), reason);
       return policyRefusal(scope, run.agent);
     })
     .with({ kind: "unaudited-refusal" }, ({ reason }) => {
@@ -439,7 +469,7 @@ const mintAdmitted = (run: Run, nodeId: NodeId, requirement: Capability, admitte
       return err(frameworkErrorOf({ kind: "acquisition-failed", capability: admitted.capability, fault }, run.agent));
     })
     .with({ kind: "acquire" }, ({ subject, scope: served }) =>
-      acquireHandle(run, federationFields(run, nodeId, admitted.path.mode, subject), admitted.path, { requirement, scope: served }),
+      acquireHandle(run, admitted.path.attemptFor(requirementFields(run, nodeId, subject)), { requirement, scope: served }),
     )
     .exhaustive();
 };

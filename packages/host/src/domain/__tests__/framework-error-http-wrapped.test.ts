@@ -10,8 +10,16 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { authorityChangedError, type AuthorityUnavailableCause, type FrameworkError } from "@fuguejs/framework";
-import { classifyFrameworkError } from "../framework-error-http.js";
+import {
+  authorityChangedError,
+  callerSafeAuthorityUnavailable,
+  federationRejectedCause,
+  type AuthorityUnavailableCause,
+  type AuthorityUnavailableError,
+  type FrameworkError,
+} from "@fuguejs/framework";
+import { callerAnswerOfAuthorityUnavailable, classifyFrameworkError, type FrameworkErrorDetails } from "../framework-error-http.js";
+import type { Accepts, Pins, Refuses } from "./fixtures/type-pins.js";
 
 /** The identity failure for `cause`; an authority-changed failure is built through its one construction. */
 const failure = (cause: AuthorityUnavailableCause): FrameworkError =>
@@ -31,7 +39,7 @@ const exhausted = (error: FrameworkError, lastError: string = JSON.stringify(err
 const STATUS_BY_CAUSE: ReadonlyArray<readonly [AuthorityUnavailableCause, number]> = [
   [{ kind: "federation-grant-missing", grants: ["entra-exchange"] }, 403],
   [{ kind: "authority-unconfigured", missing: ["ENTRA_TENANT_ID"] }, 503],
-  [{ kind: "federation-rejected", reason: "audience" }, 502],
+  [federationRejectedCause("audience"), 502],
   [{ kind: "reauthorization-required", reason: "refused" }, 401],
   [{ kind: "capability-not-admitted" }, 403],
   [{ kind: "authority-changed", changes: [{ capability: "msgraph:mail.send", change: "mode-changed" }] }, 409],
@@ -59,3 +67,33 @@ describe("retry-exhausted rooted in authority-unavailable", () => {
     expect(c).toEqual({ status: 403, countsAsCircuitFailure: false, disclosure: "curated" });
   });
 });
+
+/** An identity failure's details as a host would write them over `E`'s scope, agent client and cause. */
+type DetailsOver<E extends AuthorityUnavailableError> = { scope: E["scope"]; agentClientId: E["agentClientId"]; cause: E["cause"] };
+
+/**
+ * Compile-time pins (#73): an identity failure's details take only the
+ * framework's caller-safe cause, a proof minted by
+ * callerSafeAuthorityUnavailable alone, so a full error's cause, its AADSTS
+ * code and all, cannot be written into a caller's answer, while the
+ * builder's answer can.
+ */
+export type DetailsPins = Pins<
+  [
+    Refuses<FrameworkErrorDetails, DetailsOver<AuthorityUnavailableError>>,
+    Accepts<FrameworkErrorDetails, DetailsOver<ReturnType<typeof callerSafeAuthorityUnavailable>>>,
+  ]
+>;
+
+/**
+ * Compile-time pins (#73): the one renderer of an identity failure's caller
+ * body, line and details both, takes the caller-safe view and refuses the
+ * full error, so discloseFrameworkError reaches a body only through
+ * callerSafeAuthorityUnavailable.
+ */
+export type CallerBodyPins = Pins<
+  [
+    Refuses<Parameters<typeof callerAnswerOfAuthorityUnavailable>[0], AuthorityUnavailableError>,
+    Accepts<Parameters<typeof callerAnswerOfAuthorityUnavailable>[0], ReturnType<typeof callerSafeAuthorityUnavailable>>,
+  ]
+>;

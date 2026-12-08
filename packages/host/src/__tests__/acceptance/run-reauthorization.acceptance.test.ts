@@ -27,6 +27,7 @@
  *   Entra refuses the refresh             | awaiting-reauthorization{read, sites.read, | 202; one new on-behalf-of; custody
  *   (invalid_grant)                       | refused}, one notice to the owner team     | re-established, expiry min(t + max,
  *   custody key deleted while suspended   | … {custody-absent}, zero Entra redeems     | deadline); resumes at read, send not
+ *   custody kid retired while suspended   | … {custody-unopenable}, zero Entra redeems |   (re-authorized as custody-absent is)
  *   custody expired (MAX 3600, +3601 s)   | … {custody-expired}, zero custody reads    | re-run; completes; deadline unchanged
  *
  * Unsupported (refused with a typed error, audited once, run left awaiting,
@@ -83,7 +84,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { match } from "ts-pattern";
-import { DAG_INPUT, defineDag } from "@fuguejs/framework";
+import { DAG_INPUT, defineDag, REAUTHORIZATION_REASONS } from "@fuguejs/framework";
 import type { RegisteredDag } from "../../domain/registry.js";
 import type { ReauthorizeRunRefusal } from "../../domain/delegated-custody-contract.js";
 import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../../domain/duration.js";
@@ -184,14 +185,8 @@ beforeAll(async () => {
 
 // ── Wire shapes, parsed (never cast) ─────────────────────────────────────────
 
-/** The served park reasons: exactly the park causes, so a cause added to ParkCause fails to compile here until the view's schema accepts it. */
-const PARK_REASONS = {
-  refused: "refused",
-  "custody-absent": "custody-absent",
-  "custody-expired": "custody-expired",
-} as const satisfies { readonly [K in ParkCause]: K };
-const reasonSchema = z.enum(PARK_REASONS);
-type ParkReason = ParkCause;
+/** The served park reasons: exactly the park causes, read from the framework's one list (checked complete against the cause at compile time). */
+const reasonSchema = z.enum(REAUTHORIZATION_REASONS);
 
 const viewCore = { nodeId: z.string(), capability: z.string(), reason: reasonSchema, until: z.number().int() } as const;
 // An open window on a refusal that named a claims challenge (ADR-0111) names it; a closed one never does.
@@ -377,10 +372,11 @@ const reauthorizationAudits = (world: World, runId: string) =>
 const CUSTODY_EXPIRED_MAX_SEC = 3600;
 
 /** The shared lever for a park cause on `runId`: custody-expired moves the controlled clock past the custody cap the world was booted with. */
-const leverFor = (reason: ParkReason, runId: string, clockControl: ClockAt | undefined): ParkLever =>
+const leverFor = (reason: ParkCause, runId: string, clockControl: ClockAt | undefined): ParkLever =>
   match(reason)
     .with("refused", (): ParkLever => ({ cause: "refused" }))
     .with("custody-absent", (): ParkLever => ({ cause: "custody-absent", of: { runId } }))
+    .with("custody-unopenable", (): ParkLever => ({ cause: "custody-unopenable", of: { runId } }))
     .with("custody-expired", (): ParkLever => {
       if (clockControl === undefined) throw new Error("custody-expired needs the controlled clock");
       return { cause: "custody-expired", clock: clockControl.clock };
@@ -388,7 +384,7 @@ const leverFor = (reason: ParkReason, runId: string, clockControl: ClockAt | und
     .exhaustive();
 
 /** Start, suspend at the gate, cause the park, approve, and wait for awaiting-reauthorization. */
-const parkRun = async (world: World, reason: ParkReason, clockControl?: ClockAt): Promise<string> => {
+const parkRun = async (world: World, reason: ParkCause, clockControl?: ClockAt): Promise<string> => {
   const runId = await world.start();
   await awaitStatus(world, runId, "suspended");
   const disarm = await induceParkCause(world, leverFor(reason, runId, clockControl));
@@ -440,22 +436,27 @@ const ISO_OR_DIGITS = (until: number): readonly string[] => [String(until), new 
  * + 1 s: 1). The parked delegated node never acquires one.
  */
 type ParkCauseRow = {
-  readonly reason: ParkReason;
+  readonly reason: ParkCause;
   readonly env?: Readonly<Record<string, string>>;
   readonly maxSec: number;
   readonly appIssuedAfterApproval: 0 | 1;
 };
 
-const PARK_CAUSES: readonly ParkCauseRow[] = [
-  { reason: "refused", maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
-  { reason: "custody-absent", maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
-  {
-    reason: "custody-expired",
+/** One row per re-authorization reason: a reason added to the framework's set fails to compile here until it has a row. */
+const PARK_CAUSE_ROWS: { readonly [R in ParkCause]: Omit<ParkCauseRow, "reason"> } = {
+  refused: { maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
+  "custody-absent": { maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
+  // #73: a present record its keyring cannot open parks custody-unopenable, never custody-absent,
+  // and the initiator re-authorizes it exactly as an absent one (the re-authorization rows below).
+  "custody-unopenable": { maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
+  "custody-expired": {
     env: { DELEGATED_CUSTODY_MAX_SEC: String(CUSTODY_EXPIRED_MAX_SEC) },
     maxSec: CUSTODY_EXPIRED_MAX_SEC,
     appIssuedAfterApproval: CUSTODY_EXPIRED_MAX_SEC + 1 > ENTRA_EXPIRES_IN_SEC ? 1 : 0,
   },
-];
+};
+
+const PARK_CAUSES: readonly ParkCauseRow[] = REAUTHORIZATION_REASONS.map((reason) => ({ reason, ...PARK_CAUSE_ROWS[reason] }));
 
 describe("CT-3 park", () => {
   for (const cause of PARK_CAUSES) {
@@ -504,7 +505,7 @@ describe("CT-3 park", () => {
         expect(world.issued.get(sendBearers[0] ?? "")).toMatchObject({ kind: "entra-app-access-token", client: AGENT_ENTRA_ID });
         const appIssued = issuedOfKind(world, "entra-app-access-token").slice(appBefore);
         expect(appIssued.map((t) => t.value)).toEqual(sendBearers.slice(0, cause.appIssuedAfterApproval));
-        if (cause.reason === "custody-absent") expect(refreshRequests(world).length).toBe(refreshesBefore);
+        if (cause.reason === "custody-absent" || cause.reason === "custody-unopenable") expect(refreshRequests(world).length).toBe(refreshesBefore);
         if (cause.reason === "custody-expired") {
           expect(custodyReads(world, runId).length).toBe(readsBefore);
           expect(refreshRequests(world).length).toBe(refreshesBefore);

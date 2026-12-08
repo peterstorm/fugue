@@ -67,6 +67,8 @@ import type { MicroUsd } from "./spend.js";
 import { microUsd, unpricedModels } from "./spend.js";
 import type { TokenUsage } from "./token-usage.js";
 import { safeDiagnosticRender, safeErrorMessage } from "./safe-error.js";
+import { aadstsCodeSchema, omitAadsts } from "./aadsts-code.js";
+import type { AadstsCode, WithoutAadsts } from "./aadsts-code.js";
 import { claimsChallengeSchema } from "./claims-challenge.js";
 import type { ClaimsChallenge } from "./claims-challenge.js";
 
@@ -76,10 +78,24 @@ export type MissingCapability = {
   readonly capability: Capability;
 };
 
-// The closed vocabularies of `AuthorityUnavailableCause`, each written once and
-// read by both the type and its persisted parser.
-const FEDERATION_REJECTION_REASONS = ["issuer", "subject", "audience", "unknown"] as const;
-const CUSTODY_REAUTHORIZATION_REASONS = ["custody-expired", "custody-absent"] as const;
+/**
+ * Every reason a `federation-rejected` cause can carry, the one runtime list
+ * of them (#73): the federated assertion's issuer, subject or audience, or
+ * unknown. Complete by construction: the cause's reason type is read off this
+ * list, so a reason exists only by being listed here.
+ */
+export const FEDERATION_REJECTION_REASONS = ["issuer", "subject", "audience", "unknown"] as const;
+
+/**
+ * Every custody reason a `reauthorization-required` cause can carry, the one
+ * runtime list of them (#73): the reasons REAUTHORIZATION_REASONS holds beside
+ * Entra's `refused`, which alone may carry a claims challenge. Complete by
+ * construction: the cause's custody variant reads its reason type off this list.
+ */
+export const CUSTODY_REAUTHORIZATION_REASONS = ["custody-expired", "custody-absent", "custody-unopenable"] as const;
+
+// The closed vocabulary of an authority-changed capability's change, written
+// once and read by both the type and its persisted parser.
 const AUTHORITY_CHANGE_KINDS = ["mode-changed", "removed", "newly-brokered", "resource-changed", "permissions-changed"] as const;
 
 /** One admitted capability whose authority the host no longer matches (AD-12). */
@@ -96,6 +112,28 @@ type AuthorityChangedCause = {
   readonly changes: NonEmptyArray<AuthorityChangedCapability>;
 };
 
+type FederationRejectionReason = (typeof FEDERATION_REJECTION_REASONS)[number];
+
+declare const __federationRejectedCauseBrand: unique symbol;
+
+/**
+ * A federation rejection, in one of two variants: with Entra's AADSTS code, or
+ * with no `aadsts` key at all. Never an own `aadsts: undefined` (#73):
+ * `isFrameworkError` compares own data exactly, so such a cause would not be
+ * canonical. Without exactOptionalPropertyTypes no literal type can refuse an
+ * own `undefined` (a union member that lacks the key admits it), so the cause
+ * is branded and minted only by `federationRejectedCause`, which writes the key
+ * exactly when there is a code; a literal does not compile.
+ */
+export type FederationRejectedCause = (
+  | { readonly kind: "federation-rejected"; readonly reason: FederationRejectionReason }
+  | { readonly kind: "federation-rejected"; readonly reason: FederationRejectionReason; readonly aadsts: AadstsCode }
+) & { readonly [__federationRejectedCauseBrand]: void };
+
+/** The one builder of a `federation-rejected` cause: an own `aadsts` key exactly when there is a code. Pure. */
+export const federationRejectedCause = (reason: FederationRejectionReason, aadsts?: AadstsCode): FederationRejectedCause =>
+  (aadsts === undefined ? { kind: "federation-rejected", reason } : { kind: "federation-rejected", reason, aadsts }) as FederationRejectedCause;
+
 /**
  * Why an agent's authority for a scope is unavailable (AD-8). Every cause is a
  * settled answer or a configuration state; a transient realm or Entra failure
@@ -109,11 +147,14 @@ type AuthorityChangedCause = {
  *   - `authority-unconfigured`: the named configuration keys are absent or were
  *     rejected (a dark Entra leg, missing admin consent).
  *   - `federation-rejected`: the identity provider refused the federated
- *     assertion's issuer, subject or audience.
+ *     assertion's issuer, subject or audience. It may carry the identity
+ *     provider's AADSTS code (#73), the operator's to read: a host decides
+ *     whether its caller sees it. Build it with `federationRejectedCause`.
  *   - `reauthorization-required`: the delegated authority must be re-granted
- *     by the initiator (refused refresh, custody expired or absent). A refusal
- *     may carry the claims the initiator's next token must carry; custody
- *     expiry or absence never does.
+ *     by the initiator (refused refresh; custody expired, absent, or present
+ *     but unopenable, e.g. sealed under a retired key). A refusal may carry
+ *     the claims the initiator's next token must carry; a custody reason never
+ *     does.
  *   - `capability-not-admitted`: a brokered capability the run was not
  *     admitted for.
  *   - `authority-changed`: the host's authority for admitted capabilities
@@ -122,11 +163,31 @@ type AuthorityChangedCause = {
 export type AuthorityUnavailableCause =
   | { readonly kind: "federation-grant-missing"; readonly grants: NonEmptyArray<string> }
   | { readonly kind: "authority-unconfigured"; readonly missing: NonEmptyArray<string> }
-  | { readonly kind: "federation-rejected"; readonly reason: (typeof FEDERATION_REJECTION_REASONS)[number] }
+  | FederationRejectedCause
   | { readonly kind: "reauthorization-required"; readonly reason: "refused"; readonly claims?: ClaimsChallenge }
   | { readonly kind: "reauthorization-required"; readonly reason: (typeof CUSTODY_REAUTHORIZATION_REASONS)[number] }
   | { readonly kind: "capability-not-admitted" }
   | AuthorityChangedCause;
+
+/** A `reauthorization-required` cause's reason, read off the cause union. */
+type ReauthorizationRequiredReason = Extract<AuthorityUnavailableCause, { readonly kind: "reauthorization-required" }>["reason"];
+
+/**
+ * Every reason a `reauthorization-required` cause can carry, the one runtime
+ * list of them (#73): Entra's refusal, then the custody reasons. Checked
+ * against the cause union both ways at compile time: `satisfies` refuses an
+ * entry that is not a reason, and the completeness pin below refuses a
+ * reason the list lacks, so a reason added to the cause fails to compile
+ * here until it is listed. Tests and consumers enumerate the reasons from
+ * this, never from a hand-written list.
+ */
+export const REAUTHORIZATION_REASONS = ["refused", ...CUSTODY_REAUTHORIZATION_REASONS] as const satisfies readonly ReauthorizationRequiredReason[];
+
+/** Compile-time completeness pin: `true` only when every cause reason is listed in REAUTHORIZATION_REASONS. */
+const reauthorizationReasonsListed: [Exclude<ReauthorizationRequiredReason, (typeof REAUTHORIZATION_REASONS)[number]>] extends [never]
+  ? true
+  : never = true;
+void reauthorizationReasonsListed;
 
 /**
  * The scope of an `authority-changed` failure: its first change's capability.
@@ -155,6 +216,45 @@ export type AuthorityUnavailableError =
       readonly scope: AuthorityChangedScope;
       readonly cause: AuthorityChangedCause;
     });
+
+declare const __callerSafeBrand: unique symbol;
+
+/**
+ * Cause `C` as a caller may read it, the one definition of a caller-safe cause:
+ * without Entra's AADSTS code (the operator's, #73), every other field as it
+ * is, and branded as the caller-safe view's own. Derived by omission, so a
+ * field added to a cause reaches the caller unless it is omitted here. The
+ * brand makes it a proof: only callerSafeAuthorityUnavailable mints it, so a
+ * full cause, code and all, is not one, however it is spelled.
+ */
+type CallerSafe<C> = WithoutAadsts<C> & { readonly [__callerSafeBrand]: void };
+
+/** Any cause as a caller may read it. */
+export type CallerSafeAuthorityUnavailableCause = CallerSafe<AuthorityUnavailableCause>;
+
+/**
+ * An `authority-unavailable` failure as a caller may read it: each variant
+ * with its cause caller-safe (so `scope` stays correlated with its cause),
+ * every other field as it is.
+ */
+export type CallerSafeAuthorityUnavailable = AuthorityUnavailableError extends infer E
+  ? E extends { readonly cause: infer C }
+    ? Omit<E, "cause"> & { readonly cause: CallerSafe<C> }
+    : never
+  : never;
+
+/**
+ * The one builder of CallerSafeAuthorityUnavailable, and so of every
+ * caller-safe cause: every cause through omitAadsts, whatever its kind (a
+ * no-op where there is no key), so what the type claims of every cause holds
+ * of every value, a code smuggled onto a cause that never carries one
+ * included. Every other field is kept. Idempotent. A host answering a caller
+ * reads this; the operator surfaces (the persisted failure, a log line, an
+ * audit record) keep the code. The one cast mints the brand over exactly that
+ * omission.
+ */
+export const callerSafeAuthorityUnavailable = (e: AuthorityUnavailableError): CallerSafeAuthorityUnavailable =>
+  ({ ...e, cause: omitAadsts(e.cause) }) as CallerSafeAuthorityUnavailable;
 
 /**
  * The one construction of an `authority-changed` failure: `scope` is derived
@@ -770,7 +870,12 @@ const persistedReauthorizationRequiredSchema = z.discriminatedUnion("reason", [
 const persistedAuthorityUnavailableCauseSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("federation-grant-missing"), grants: persistedNamesSchema }),
   z.object({ kind: z.literal("authority-unconfigured"), missing: persistedNamesSchema }),
-  z.object({ kind: z.literal("federation-rejected"), reason: z.enum(FEDERATION_REJECTION_REASONS) }),
+  // An AADSTS code is parsed again (`aadstsCodeSchema`): only a positive safe
+  // integer survives recovery. The cause is rebuilt through its one builder, so
+  // a record with no code recovers with no `aadsts` key, never an own undefined.
+  z
+    .object({ kind: z.literal("federation-rejected"), reason: z.enum(FEDERATION_REJECTION_REASONS), aadsts: aadstsCodeSchema.optional() })
+    .transform(({ reason, aadsts }) => federationRejectedCause(reason, aadsts)),
   persistedReauthorizationRequiredSchema,
   z.object({ kind: z.literal("capability-not-admitted") }),
   z.object({
@@ -1344,7 +1449,8 @@ const formatAuthorityUnavailableCause = (cause: AuthorityUnavailableCause): stri
   match(cause)
     .with({ kind: "federation-grant-missing" }, (c) => `the realm assertion lacks federation grants [${c.grants.join(", ")}]`)
     .with({ kind: "authority-unconfigured" }, (c) => `the authority is not configured (missing [${c.missing.join(", ")}])`)
-    .with({ kind: "federation-rejected" }, (c) => `the identity provider rejected the federation (${c.reason})`)
+    .with({ kind: "federation-rejected" }, (c) =>
+      `the identity provider rejected the federation (${c.reason}${"aadsts" in c ? `, AADSTS${c.aadsts}` : ""})`)
     .with({ kind: "reauthorization-required" }, (c) => `the initiator must re-authorize the delegation (${c.reason})`)
     .with({ kind: "capability-not-admitted" }, () => "the capability was not admitted to this run's authority")
     .with({ kind: "authority-changed" }, (c) =>

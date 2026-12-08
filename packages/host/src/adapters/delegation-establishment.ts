@@ -11,15 +11,16 @@
  * permissions at its audience (ADR-0106). Then ONE clock read `t`, after the exchange,
  * so a slow exchange never shortens the run's window (IN-3):
  *
- *   - establishDelegation: the run deadline is set here, once, by the INV-8
- *     owner's openDelegationWindow(t, window, max); the refresh credential is
+ *   - establishDelegation: the run deadline is set here, once, by
+ *     boundFromEstablishment(admitted, t, window, max), which opens it through
+ *     the INV-8 owner's openDelegationWindow; the refresh credential is
  *     sealed under custodyBindingOf(bound) and the LC-1 establish guard runs
  *     before the one `put`. A window closed before custody could be written is
  *     window-closed (IN-19), with nothing written. No compensation: every Err,
  *     a failed or ambiguous put included, returns to the lifecycle, which
  *     releases.
  *   - reestablishDelegation: the re-established authority is built only by
- *     renewedAuthority (the deadline kept, a fresh custody expiry); custody is
+ *     boundFromRenewal (the deadline kept, a fresh custody expiry); custody is
  *     sealed under its binding, the current state is read and the LC-1
  *     reestablish guard decides, then parseReestablished pairs the two, refusing
  *     a held sealed under any other binding. Nothing is written: the fenced
@@ -50,19 +51,16 @@ import type { EstablishDelegationDeps, EstablishDelegationFn, ReestablishDelegat
 import {
   custodyBindingOf,
   establishFaultOf,
-  openDelegationWindow,
   parseReestablished,
-  renewedAuthority,
   transitionCustody,
 } from "../domain/delegated-custody.js";
-import { boundAuthorityOf } from "../domain/bound-authority.js";
+import { boundFromEstablishment, boundFromRenewal } from "../domain/bound-authority.js";
 import type { HostError } from "../domain/host-error.js";
 import type {
   AdmittedCapability,
   DelegatedPermissions,
   DelegatingAccess,
   RedactedSecret,
-  UserDelegatedAuthority,
   VerifiedDelegationGrant,
 } from "../domain/run-authority-contract.js";
 import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
@@ -174,15 +172,12 @@ const exchangeOnBehalfOf = async (
 export const establishDelegation =
   (logger: LogPort): EstablishDelegationFn =>
   async (deps, admitted, window) => {
-    const { agentClientId, initiator, access, grant } = admitted.plan;
+    const { agentClientId, access, grant } = admitted.plan;
     const refresh = await exchangeOnBehalfOf(deps, logger, admitted.runId, agentClientId, access, grant);
     if (!refresh.ok) return refresh;
     const t = deps.now();
     const { maxSec } = deps.leg.delegation;
-    const bound = boundAuthorityOf<UserDelegatedAuthority>({
-      runId: admitted.runId,
-      authority: { kind: "user-delegated", agentClientId, initiator, access, delegation: openDelegationWindow(t, window, maxSec) },
-    });
+    const bound = boundFromEstablishment(admitted, t, window, maxSec);
     const sealed = await deps.cipher.seal(custodyBindingOf(bound), refresh.value);
     const held = transitionCustody({ kind: "absent" }, { kind: "establish", sealed, nowMs: t, cap: maxSec });
     if (!held.ok) return err(establishFaultOf(held.error));
@@ -199,7 +194,7 @@ export const reestablishDelegation =
     if (!refresh.ok) return refresh;
     const t = deps.now();
     const { maxSec } = deps.leg.delegation;
-    const renewed = renewedAuthority(bound, t, maxSec);
+    const renewed = boundFromRenewal(bound, t, maxSec);
     const sealed = await deps.cipher.seal(custodyBindingOf(renewed), refresh.value);
     const state = await deps.custody.get(sealed.binding);
     if (!state.ok) return err(custodyStoreUnreachableOf(logger, "reestablish", bound.runId, state.error));

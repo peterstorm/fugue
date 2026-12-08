@@ -1,0 +1,18 @@
+{
+  "kind": "regex",
+  "name": "contract-brand-single-minter-custody-keyring",
+  "description": "#73: CustodyKeyring and CustodyKid (CT-1) are minted only in packages/host/src/domain/custody-keyring.ts, by parseCustodyKeyring, which proves every key 32 bytes and the active kid one of them, carries the active key beside its kid, and mints a CustodyKid for each kid it holds. A cast elsewhere would skip that proof; this rule refuses a cast to either outside its owner file and the tests. A stored record's kid stays a plain string, which keyOf looks up. Every cast form is refused: `as X` (which also catches `as unknown as X`), the angle-bracket `<X>x`, and, for a brand built on the contract's Brand, the literal `as Brand<..., \"X\">`. The linter reads one line at a time, so a cast split across lines is held by review. (the contract-brand-single-minter-* family, generated from scripts/contract-brand-families.ts by `bun run generate:brand-rules` and table-tested by scripts/__tests__/contract-brand-rules.test.ts).",
+  "extensions": [
+    ".ts",
+    ".tsx"
+  ],
+  "pattern": "\\bas\\s+(?:CustodyKeyring|CustodyKid)\\b|(?<![\\w$])<\\s*(?:CustodyKeyring|CustodyKid)\\s*>\\s*[\\w$(\\[{<]|(?:\\bas\\s+|(?<![\\w$])<\\s*)Brand<.*[\\\"'](?:CustodyKeyring|CustodyKid)[\\\"']",
+  "flags": "",
+  "excludePatterns": [
+    "packages/host/src/domain/custody-keyring.ts",
+    ".test.ts",
+    "__tests__/"
+  ],
+  "fixHint": "Parse the keyring with parseCustodyKeyring({ active, keys }) from domain/custody-keyring.ts (tests: adapters/__tests__/fixtures/custody-keyring.ts).",
+  "enabled": true
+}

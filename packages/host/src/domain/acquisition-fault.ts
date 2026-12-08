@@ -20,12 +20,14 @@
  *
  * Nothing here carries free text: an infra-unreachable message is rendered
  * from the hop, the status digits and fixed words only (FR-022, INV-3). The
- * one identity-provider value either projection carries is a refusal's claims
- * challenge, already parsed (ADR-0111): onto the framework cause
- * `reauthorization-required{refused}` and onto `delegation-not-established{refused}`.
+ * identity-provider values the projections carry are already parsed: a
+ * refusal's claims challenge (ADR-0111), onto the framework cause
+ * `reauthorization-required{refused}` and onto `delegation-not-established{refused}`;
+ * and a federation rejection's AADSTS code (#73), onto the framework cause
+ * `federation-rejected`, for the operator (the HTTP answer drops it, ADR-0112).
  */
 
-import { claimsField, type AuthorityUnavailableCause } from "@fuguejs/framework";
+import { claimsField, federationRejectedCause, type AuthorityUnavailableCause } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import type { AgentClientId } from "./auth.js";
 import type {
@@ -96,14 +98,14 @@ export const reauthorizationNeedOf = (need: ReauthorizationNeed): Reauthorizatio
   match(need)
     .returnType<ReauthorizationNeed>()
     .with({ reason: "refused" }, ({ reason, claims }) => ({ reason, ...claimsField(claims) }))
-    .with({ reason: "custody-expired" }, { reason: "custody-absent" }, ({ reason }) => ({ reason }))
+    .with({ reason: "custody-expired" }, { reason: "custody-absent" }, { reason: "custody-unopenable" }, ({ reason }) => ({ reason }))
     .exhaustive();
 
 const settledCauseOf = (fault: SettledFault): SettledCause =>
   match(fault)
     .with({ kind: "grant-missing" }, ({ grants }): SettledCause => ({ kind: "federation-grant-missing", grants: scopeTokensOf(grants) }))
     .with({ kind: "unconfigured" }, ({ keys }): SettledCause => ({ kind: "authority-unconfigured", missing: keys }))
-    .with({ kind: "federation-rejected" }, ({ reason }): SettledCause => ({ kind: "federation-rejected", reason }))
+    .with({ kind: "federation-rejected" }, ({ reason, aadsts }): SettledCause => federationRejectedCause(reason, aadsts))
     .with({ kind: "reauthorization-required" }, (fault): SettledCause => ({ kind: "reauthorization-required", ...reauthorizationNeedOf(fault) }))
     .exhaustive();
 

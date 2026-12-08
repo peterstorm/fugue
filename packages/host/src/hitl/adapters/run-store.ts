@@ -6,6 +6,10 @@
  * context}` checkpoint. The queue backend is only a wake-up trigger, so a run
  * survives queue retention and resumes from here.
  *
+ * Both stores encode and read run metadata through one pure codec,
+ * run-record-codec.ts, the one minter of CT-1's RecordedRun (and so of
+ * RunRecord and RunMetadata); this file holds no cast to any of the three.
+ *
  * Redis key layout (checkpoint split from metadata so per-transition checkpoint
  * writes never race the status writes), tenant-prefixed (AD-4 / FR-013 / SC-001):
  *   fugue:<tenant>:hitl:run:<runId>   →  JSON RunMetadata (record minus checkpoint)
@@ -25,25 +29,21 @@
  *   making a flat, cross-tenant HITL key unrepresentable.
  */
 
-import { serializeLossless } from "./lossless-json.js";
 import { isJsonObject } from "../json-object.js";
-import { DecidedAtMsSchema, NodeIdSchema, approvalChannelShapes, brandedId } from "./persisted-approval.js";
-import { z } from "zod";
+import { DecidedAtMsSchema, NodeIdSchema, approvalChannelShapes } from "./persisted-approval.js";
 import {
-  asNonEmptyString,
-  claimsChallengeSchema,
-  ok,
-  err,
-  PersistedFrameworkErrorSchema,
-  safeErrorMessage,
-  tryRunId,
-  tryDagId,
-  fromJson,
-} from "@fuguejs/framework";
-import type { HumanAction, NonEmptyString, Result, RunId } from "@fuguejs/framework";
+  encodeReadable,
+  parseRunCreationIntent,
+  parseStoredMeta,
+  serializeRunCreationIntent,
+  serializeRunMeta,
+  type StoredMetaFault,
+} from "./run-record-codec.js";
+import { z } from "zod";
+import { ok, err, safeErrorMessage, tryRunId, fromJson } from "@fuguejs/framework";
+import type { HumanAction, Result, RunId } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
 import { internalInvariantViolated } from "../../domain/host-error.js";
-import { markTeam } from "../../domain/auth.js";
 import { createReauthorizationCommit } from "../../adapters/delegated-custody-store-redis.js";
 import type {
   ReauthorizationCommitFault,
@@ -51,7 +51,7 @@ import type {
   RecordVersion,
   Reestablished,
 } from "../../domain/delegated-custody-contract.js";
-import { custodyTtlSecOf, parseDelegationWindow, parseRecordTtlSeconds, planReauthorizedRecord } from "../../domain/delegated-custody.js";
+import { custodyTtlSecOf, parseRecordTtlSeconds, planReauthorizedRecord } from "../../domain/delegated-custody.js";
 import { encodeCustody } from "../../domain/port/delegated-custody-store.js";
 import type { ReauthorizedRecordRefusal } from "../../domain/delegated-custody.js";
 import { match } from "ts-pattern";
@@ -75,130 +75,14 @@ import type {
   CheckpointEnvelope,
   QueuedRunRecord,
   RunMetadata,
+  RunMetadataFields,
   RunRecord,
   RunTimestampMs,
 } from "../types.js";
 import { epochMsOf } from "../../domain/duration.js";
-import { delegatedBoundOf, parseRunAccess, parseRunAuthority, serializeRunAuthority } from "../../domain/run-authority.js";
-import type { RunAuthorityWire } from "../../domain/run-authority.js";
-import type { RunAuthority } from "../../domain/run-authority-contract.js";
-import { isDeepStrictEqual } from "node:util";
+import { delegatedBoundOf } from "../../domain/run-authority.js";
 import { describeRunStatusRefusal, isTerminalRunStatus, transitionRunStatus } from "../run-status.js";
-import type { RunStatus, RunStatusRefusal, WorkerStatusUpdate } from "../run-status.js";
-import type { ReauthorizationReason } from "../../domain/capability-authority-contract.js";
-
-// ── Persisted-shape validators (parse-don't-validate across the Redis boundary) ─
-//
-// The metadata half of a run is read back off the wire and then drives status
-// projections and exhaustive `match`es on resume. Like the `tryRunId`/`tryNodeId`
-// smart constructors guarding the HTTP/bot read paths, it must be PARSED, not
-// `as`-cast: a value that parses as JSON but is structurally wrong (unknown
-// status/authority `kind`, missing field) is rejected rather than flowing in to
-// drive an exhaustive match off corrupt data. A `failed` status parses the
-// complete current `FrameworkError` shape: missing required fields are rejected,
-// while loose objects preserve additive fields across rolling upgrades.
-//
-// Branded ids are refined through the SAME smart constructors the HTTP/bot
-// ingress paths use (`tryRunId`/`tryNodeId`/`tryDagId`), not a bare
-// `z.string()`: a hand-edited Redis value carrying a `nodeId` with a space (or
-// any char outside `ID_PATTERN`) is rejected here rather than flowing in as a
-// branded `NodeId` its own regex would reject — closing the last gap between
-// "parses" and "is a valid branded id".
-
-/**
- * Which part of a stored authority refused (IN-30): a field or an invariant,
- * never a value. `parseRunAuthority` answers one `authority-corrupt` for every
- * rejection; this names where, so a delegation window breaking INV-8 (custody
- * expiry past the run deadline) reads apart from a malformed principal.
- */
-const corruptAuthorityPartOf = (raw: unknown): string => {
-  if (!isJsonObject(raw)) return "authority: not an object";
-  if (!parseRunAccess(raw.access).ok) return "authority.access: malformed admitted access";
-  if (raw.kind === "user-delegated" && !parseDelegationWindow(raw.delegation).ok) {
-    return "authority.delegation: malformed window, or custody expiry past the run deadline";
-  }
-  return "authority: kind, agent client, initiator, or an access kind the authority kind cannot hold";
-};
-
-/**
- * A run's stored authority, through its one parser (`parseRunAuthority`, IN-40):
- * every record no admission could build is refused, its issue naming the part
- * that failed and never a value (IN-30).
- */
-const StoredAuthoritySchema: z.ZodType<RunAuthority> = z.unknown().transform((raw, context) => {
-  const authority = parseRunAuthority(raw);
-  if (authority.ok) return authority.value;
-  context.addIssue({ code: "custom", message: `authority-corrupt at ${corruptAuthorityPartOf(raw)}` });
-  return z.NEVER;
-});
-
-const NonEmptyStringSchema: z.ZodType<NonEmptyString> = z.string().transform((value, context) => {
-  const parsed = asNonEmptyString(value);
-  if (parsed !== undefined) return parsed;
-  context.addIssue({ code: "custom", message: "prompt must be non-empty" });
-  return z.NEVER;
-});
-
-/** Every custody re-authorization reason, keyed by itself: the mapped type makes the list exhaustive. */
-const CUSTODY_REAUTHORIZATION_REASONS: { readonly [R in Exclude<ReauthorizationReason, "refused">]: R } = {
-  "custody-expired": "custody-expired",
-  "custody-absent": "custody-absent",
-};
-
-const parkedAt = { kind: z.literal("awaiting-reauthorization"), nodeId: NodeIdSchema, capability: z.string() } as const;
-
-/**
- * A parked status, by reason: a refusal may carry its claims challenge, parsed
- * again on every read (`claimsChallengeSchema`, ADR-0111), so a stored value
- * the parser refuses makes the record corrupt, never a challenge presented; a
- * custody reason never carries one, so one stored with a `claims` key is
- * corrupt.
- */
-const AwaitingReauthorizationSchema = z.discriminatedUnion("reason", [
-  z.object({ ...parkedAt, reason: z.literal("refused"), claims: claimsChallengeSchema.optional() }),
-  z.object({ ...parkedAt, reason: z.enum(CUSTODY_REAUTHORIZATION_REASONS), claims: z.never().optional() }),
-]);
-
-/** LC-2's statuses as persisted (`run-status.ts`); an unknown kind or reason is corrupt. */
-const RunStatusSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("queued") }),
-  z.object({ kind: z.literal("running") }),
-  z.object({
-    kind: z.literal("suspended"),
-    nodeId: NodeIdSchema,
-    prompt: NonEmptyStringSchema,
-  }),
-  AwaitingReauthorizationSchema,
-  z.object({ kind: z.literal("reauthorized"), nodeId: NodeIdSchema }),
-  z.object({ kind: z.literal("completed"), output: z.unknown() }),
-  z.object({ kind: z.literal("failed"), error: PersistedFrameworkErrorSchema }),
-]) satisfies z.ZodType<RunStatus>;
-
-const RunTimestampMsSchema: z.ZodType<RunTimestampMs> = z.unknown().transform((value, context) => {
-  const parsed = tryRunTimestampMs(value);
-  if (parsed.ok) return parsed.value;
-  context.addIssue({ code: "custom", message: parsed.error });
-  return z.NEVER;
-});
-
-const RunMetaSchema = z.object({
-  runId: brandedId(tryRunId),
-  dagId: brandedId(tryDagId),
-  ownerTeam: z.string().transform(markTeam),
-  input: z.unknown(),
-  authority: StoredAuthoritySchema,
-  status: RunStatusSchema,
-  createdAtMs: RunTimestampMsSchema,
-  updatedAtMs: RunTimestampMsSchema,
-});
-
-const RunCreationIntentSchema = z.object({
-  kind: z.enum(["run-creation-preparation", "run-creation-intent"]),
-  metadata: RunMetaSchema,
-  checkpoint: z.string(),
-});
-
-type RunCreationIntent = z.output<typeof RunCreationIntentSchema>;
+import type { RunStatusRefusal, WorkerStatusUpdate } from "../run-status.js";
 
 // ── Approvals as persisted (AD-9, FR-028) ────────────────────────────────────
 //
@@ -230,8 +114,13 @@ const CheckpointEnvelopeSchema: z.ZodType<CheckpointEnvelope> = z.strictObject({
 /** A run's checkpoint before any slice wrote one: its creation intent's checkpoint, with no decision consumed yet. */
 const envelopeOfCreation = (checkpoint: string): CheckpointEnvelope => ({ checkpoint, approvals: [] });
 
+const parseCheckpointEnvelope = (raw: unknown): Result<CheckpointEnvelope, string> => {
+  const parsed = CheckpointEnvelopeSchema.safeParse(raw);
+  return parsed.success ? ok(parsed.data) : err(parsed.error.message);
+};
+
 const serializeCheckpointEnvelope = (envelope: CheckpointEnvelope): Result<string, HostError> =>
-  encodeReadable(envelope, envelope, CheckpointEnvelopeSchema, {
+  encodeReadable(envelope, envelope, parseCheckpointEnvelope, {
     operation: "serializeCheckpointEnvelope",
     root: "checkpoint",
     subject: "checkpoint envelope",
@@ -249,16 +138,8 @@ const lifecycleUpdateRefused = (runId: RunId, refusal: RunStatusRefusal): Result
 const runAlreadyExists = (runId: RunId): Result<never, HostError> =>
   err({ kind: "internal-invariant-violated", message: `run '${runId}' already exists`, context: {} });
 
-const metadataOf = (record: RunRecord): RunMetadata => ({
-  runId: record.runId,
-  dagId: record.dagId,
-  ownerTeam: record.ownerTeam,
-  input: record.input,
-  authority: record.authority,
-  status: record.status,
-  createdAtMs: record.createdAtMs,
-  updatedAtMs: record.updatedAtMs,
-});
+/** A record's metadata: the record without its checkpoint and approvals. */
+const metadataOf = ({ checkpoint: _checkpoint, approvals: _approvals, ...metadata }: RunRecord): RunMetadata => metadata;
 
 const leaseLost = (lease: RunLease): Result<never, HostError> =>
   err({ kind: "run-lease-lost", runId: lease.runId });
@@ -332,20 +213,9 @@ type PersistedStatusVerdict =
   | { readonly kind: "corrupt"; readonly parseError: string };
 
 const parsePersistedStatus = (raw: string): PersistedStatusVerdict => {
-  try {
-    const parsed = RunMetaSchema.safeParse(fromJson(raw));
-    if (!parsed.success) {
-      return { kind: "corrupt", parseError: parsed.error.message };
-    }
-    return isTerminalRunStatus(parsed.data.status)
-      ? { kind: "terminal" }
-      : { kind: "live" };
-  } catch (e) {
-    return {
-      kind: "corrupt",
-      parseError: safeErrorMessage(e),
-    };
-  }
+  const parsed = parseStoredMeta(raw);
+  if (!parsed.ok) return { kind: "corrupt", parseError: parsed.error.error };
+  return isTerminalRunStatus(parsed.value.status) ? { kind: "terminal" } : { kind: "live" };
 };
 
 /**
@@ -433,7 +303,12 @@ export const createInMemoryRunStore = (
       if (runs.has(record.runId)) {
         return runAlreadyExists(record.runId);
       }
-      runs.set(record.runId, { ...record, approvals: [] }); // a fresh run has consumed no decision
+      // The Redis store's encoding (its refusals first), then its read of the metadata bytes.
+      const encoded = encodeRunCreation(record);
+      if (!encoded.ok) return encoded;
+      const metadata = readStoredMeta(record.runId, encoded.value.meta, undefined);
+      if (!metadata.ok) return metadata;
+      runs.set(record.runId, { ...metadata.value, checkpoint: record.checkpoint, approvals: [] }); // a fresh run has consumed no decision
       active.add(record.runId); // a fresh run is non-terminal — join the index
       return ok({ kind: "created" });
     },
@@ -463,6 +338,19 @@ const inMemoryKey = (runId: RunId): string => `memory:hitl:run:${runId}`;
 /** The bytes the in-memory store reads a record's metadata as: the Redis store's encoding. */
 const inMemoryBytesOf = (record: RunRecord): Result<string, HostError> => serializeRunMeta(metadataOf(record));
 
+/**
+ * `record` with its metadata replaced by `fields` as the Redis store would
+ * write and then read them: encoded (refused when it would not read back),
+ * then parsed by readStoredMeta. Every in-memory metadata write after
+ * create goes through it, so the record held is always a parse's value.
+ */
+const withStoredMetadata = (record: RunRecord, fields: RunMetadataFields): Result<RunRecord, HostError> => {
+  const encoded = serializeRunMeta(fields);
+  if (!encoded.ok) return encoded;
+  const metadata = readStoredMeta(record.runId, encoded.value, undefined);
+  return metadata.ok ? ok({ ...record, ...metadata.value }) : metadata;
+};
+
 /** The run's metadata with the serialized bytes it was read as (absent: undefined). */
 const readInMemoryRunVersioned = (
   { runs }: InMemoryRunStoreState,
@@ -478,10 +366,10 @@ const readInMemoryRunVersioned = (
  * markReauthorized in memory: the Redis store's plan (planMarkReauthorized,
  * at one clock read), then its commit in one synchronous step, so nothing
  * interleaves between guard and writes: the record must still read as the
- * version's bytes (else not-current, nothing written; a record the store
- * cannot encode is the encoder's Err, as over Redis), then the planned
- * metadata replaces the record's (its checkpoint and approvals kept) and the
- * re-established custody is committed with the TTL the Redis commit sets.
+ * version's bytes (else not-current, nothing written), then the planned
+ * metadata, encoded and parsed back (withStoredMetadata), replaces the
+ * record's (its checkpoint and approvals kept) and the re-established custody
+ * is committed with the TTL the Redis commit sets.
  */
 const markInMemoryReauthorized = async (
   { runs, custody, now }: InMemoryRunStoreState,
@@ -492,7 +380,7 @@ const markInMemoryReauthorized = async (
   if (version.key !== inMemoryKey(runId)) {
     return err(internalInvariantViolated("a re-authorization version names another key than the run's", { runId }));
   }
-  const current = parseStoredMeta(runId, version.raw, undefined);
+  const current = readStoredMeta(runId, version.raw, undefined);
   if (!current.ok) return current;
   const at = readRunTimestamp(now);
   if (!at.ok) return at;
@@ -501,13 +389,15 @@ const markInMemoryReauthorized = async (
   if (planned.value.kind === "answered") return ok(planned.value.answer);
   const stored = runs.get(runId);
   if (stored === undefined) return ok("not-current");
-  // A record the store cannot encode is a defect, an Err as the Redis store
-  // answers it, never folded into a lost race.
+  // Every record held was written through the encoding, so it encodes again;
+  // were one not to, that is a defect, an Err, never folded into a lost race.
   const storedBytes = inMemoryBytesOf(stored);
   if (!storedBytes.ok) return storedBytes;
   if (storedBytes.value !== version.raw) return ok("not-current");
+  const marked = withStoredMetadata(stored, planned.value.metadata);
+  if (!marked.ok) return marked;
   const { held } = reestablished;
-  runs.set(runId, { ...stored, ...planned.value.metadata });
+  runs.set(runId, marked.value);
   custody.set(runId, { value: encodeCustody(held), expiresInSec: custodyTtlSecOf(held.sealed.binding.expiresAtMs, epochMsOf(at.value)) });
   return ok("marked");
 };
@@ -589,7 +479,9 @@ const setInMemoryStatus = async (
   if (!transition.ok) return lifecycleUpdateRefused(lease.runId, transition.error);
   const updatedAtMs = readRunTimestamp(now);
   if (!updatedAtMs.ok) return updatedAtMs;
-  runs.set(lease.runId, { ...r, status: transition.value, updatedAtMs: updatedAtMs.value });
+  const updated = withStoredMetadata(r, { ...metadataOf(r), status: transition.value, updatedAtMs: updatedAtMs.value });
+  if (!updated.ok) return updated;
+  runs.set(lease.runId, updated.value);
   if (isTerminalRunStatus(transition.value)) active.delete(lease.runId); // settled → leave the index
   return ok(undefined);
 };
@@ -619,47 +511,6 @@ interface RedisRunStoreConfig {
   /** Fresh unguessable execution-generation token. */
   readonly newExecutionToken?: () => string;
 }
-
-/** Run metadata as the store writes it: the authority in its stored form (`serializeRunAuthority`, IN-40). */
-type StoredRunMeta = Omit<RunMetadata, "authority"> & { readonly authority: RunAuthorityWire };
-
-const storedMetaOf = (meta: RunMetadata): StoredRunMeta => ({ ...meta, authority: serializeRunAuthority(meta.authority) });
-
-type EncodeSubject = { readonly operation: string; readonly root: string; readonly subject: string };
-
-/**
- * Encode `stored` losslessly, then prove the store's own reader parses it back
- * to exactly `written`: a record the store would refuse or alter on read (an
- * authority `parseRunAuthority` rejects, say) is never written.
- */
-const encodeReadable = <S, W>(stored: S, written: W, reader: z.ZodType<W>, subject: EncodeSubject): Result<string, HostError> => {
-  const encoded = serializeLossless(stored, subject);
-  if (!encoded.ok) return encoded;
-  const read = reader.safeParse(fromJson(encoded.value));
-  return read.success && isDeepStrictEqual(read.data, written)
-    ? encoded
-    : err({ kind: "internal-invariant-violated", message: `${subject.subject} does not read back as written`, context: {} });
-};
-
-const serializeRunMeta = (meta: RunMetadata): Result<string, HostError> =>
-  encodeReadable(storedMetaOf(meta), meta, RunMetaSchema, {
-    operation: "serializeRunMeta",
-    root: "metadata",
-    subject: "run metadata",
-  });
-
-const serializeRunCreationIntent = (
-  kind: RunCreationIntent["kind"],
-  metadata: RunMetadata,
-  checkpoint: string,
-): Result<string, HostError> => {
-  const intent: RunCreationIntent = { kind, metadata, checkpoint };
-  return encodeReadable({ kind, metadata: storedMetaOf(metadata), checkpoint }, intent, RunCreationIntentSchema, {
-    operation: "serializeRunCreationIntent",
-    root: "intent",
-    subject: "run creation intent",
-  });
-};
 
 interface EncodedRunCreation {
   /** The metadata record (the publication point). */
@@ -728,17 +579,17 @@ const decodeStoredCheckpoint = (
     logWithoutThrowing(logger, "error", "hitl: corrupt stored checkpoint envelope", { runId, error: envelope.error.message });
     return corruptStored(runId, "checkpoint");
   }
-  const intent = RunCreationIntentSchema.safeParse(decoded);
-  if (!intent.success) {
+  const intent = parseRunCreationIntent(decoded);
+  if (!intent.ok) {
     logWithoutThrowing(logger, "error", "hitl: corrupt stored run creation intent", {
       runId,
-      error: intent.error.message,
+      error: intent.error,
     });
     return corruptStored(runId, "HITL run creation intent");
   }
-  const envelope = envelopeOfCreation(intent.data.checkpoint);
-  return intent.data.kind === "run-creation-intent"
-    ? ok({ kind: "recoverable-intent", envelope, metadata: intent.data.metadata })
+  const envelope = envelopeOfCreation(intent.value.checkpoint);
+  return intent.value.kind === "run-creation-intent"
+    ? ok({ kind: "recoverable-intent", envelope, metadata: intent.value.metadata })
     : ok({ kind: "prepared-create", envelope });
 };
 
@@ -929,30 +780,21 @@ const readMeta = async (
     if (!decoded.ok) return decoded;
     return ok(decoded.value.kind === "recoverable-intent" ? decoded.value.metadata : null);
   }
-  return parseStoredMeta(runId, res.value, logger);
+  return readStoredMeta(runId, res.value, logger);
 };
 
-/** The run metadata key's bytes, parsed whole: anything malformed or of another shape is corrupt, logged once. */
-const parseStoredMeta = (runId: RunId, stored: string, logger: LogPort | undefined): Result<RunMetadata, HostError> => {
-  let raw: unknown;
-  try {
-    raw = fromJson(stored);
-  } catch (e) {
-    logWithoutThrowing(logger, "error", "hitl: corrupt run metadata in store (malformed or non-canonical serialization)", {
-      runId,
-      error: safeErrorMessage(e),
-    });
-    return corruptStored(runId, "run metadata");
-  }
-  const parsed = RunMetaSchema.safeParse(raw);
-  if (!parsed.success) {
-    logWithoutThrowing(logger, "error", "hitl: corrupt run metadata in store (invalid shape)", {
-      runId,
-      error: parsed.error.message,
-    });
-    return corruptStored(runId, "run metadata");
-  }
-  return ok(parsed.data);
+/** What the log says of each stage the codec's parseStoredMeta refuses at. */
+const STORED_META_FAULT_LOG: { readonly [K in StoredMetaFault["kind"]]: string } = {
+  unreadable: "hitl: corrupt run metadata in store (malformed or non-canonical serialization)",
+  "invalid-shape": "hitl: corrupt run metadata in store (invalid shape)",
+};
+
+/** The run metadata key's bytes, through the codec's parseStoredMeta: anything it refuses is corrupt, logged once. */
+const readStoredMeta = (runId: RunId, stored: string, logger: LogPort | undefined): Result<RunMetadata, HostError> => {
+  const parsed = parseStoredMeta(stored);
+  if (parsed.ok) return parsed;
+  logWithoutThrowing(logger, "error", STORED_META_FAULT_LOG[parsed.error.kind], { runId, error: parsed.error.error });
+  return corruptStored(runId, "run metadata");
 };
 
 const pruneActiveMember = async (
@@ -1210,7 +1052,7 @@ const getRedisRunVersioned = async (
   const raw = await redis.get(key);
   if (!raw.ok) return raw;
   if (raw.value === null) return ok(undefined);
-  const record = parseStoredMeta(runId, raw.value, logger);
+  const record = readStoredMeta(runId, raw.value, logger);
   return record.ok ? ok({ record: record.value, version: recordVersionOf(runId, key, raw.value) }) : record;
 };
 
@@ -1227,7 +1069,7 @@ const markRedisReauthorized = async (
   if (version.key !== runKey(deps.tenant, version.runId)) {
     return err(internalInvariantViolated("a re-authorization version names another key than the run's", { runId: version.runId }));
   }
-  const current = parseStoredMeta(version.runId, version.raw, deps.logger);
+  const current = readStoredMeta(version.runId, version.raw, deps.logger);
   if (!current.ok) return current;
   const at = readRunTimestamp(deps.now);
   if (!at.ok) return at;

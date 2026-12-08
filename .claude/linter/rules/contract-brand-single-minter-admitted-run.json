@@ -1,0 +1,18 @@
+{
+  "kind": "regex",
+  "name": "contract-brand-single-minter-admitted-run",
+  "description": "#73: AdmittedRun (CT-1) is minted only in packages/host/src/adapters/run-authority-admission.ts, by admittedRunOf after both admission passes. AdmittedRun is distributive over its plan, so a holder narrows it by matching the plan, never by a cast; this rule refuses a cast to AdmittedRun outside its owner file and the tests. Every cast form is refused: `as X` (which also catches `as unknown as X`), the angle-bracket `<X>x`, and, for a brand built on the contract's Brand, the literal `as Brand<..., \"X\">`. The linter reads one line at a time, so a cast split across lines is held by review. (the contract-brand-single-minter-* family, generated from scripts/contract-brand-families.ts by `bun run generate:brand-rules` and table-tested by scripts/__tests__/contract-brand-rules.test.ts).",
+  "extensions": [
+    ".ts",
+    ".tsx"
+  ],
+  "pattern": "\\bas\\s+(?:AdmittedRun)\\b|(?<![\\w$])<\\s*(?:AdmittedRun)\\s*>\\s*[\\w$(\\[{<]|(?:\\bas\\s+|(?<![\\w$])<\\s*)Brand<.*[\\\"'](?:AdmittedRun)[\\\"']",
+  "flags": "",
+  "excludePatterns": [
+    "packages/host/src/adapters/run-authority-admission.ts",
+    ".test.ts",
+    "__tests__/"
+  ],
+  "fixHint": "Take the AdmittedRun admitRunAuthority answered; narrow it with a ts-pattern match on its plan's kind (bindAdmission's shape).",
+  "enabled": true
+}

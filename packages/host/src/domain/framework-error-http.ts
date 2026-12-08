@@ -85,8 +85,8 @@
 
 import { match, P } from "ts-pattern";
 import { z } from "zod";
-import { formatFrameworkError } from "@fuguejs/framework";
-import type { AuthorityUnavailableCause, AuthorityUnavailableError, FrameworkError, NonEmptyString } from "@fuguejs/framework";
+import { callerSafeAuthorityUnavailable, formatFrameworkError } from "@fuguejs/framework";
+import type { AuthorityUnavailableCause, CallerSafeAuthorityUnavailable, FrameworkError, NonEmptyString } from "@fuguejs/framework";
 import type { HostError } from "./host-error.js";
 import { GENERIC_SERVER_FAULT_MESSAGE, httpStatusFor, retryAfterSecondsFor } from "./host-error.js";
 
@@ -375,7 +375,7 @@ export const classifyFrameworkError = (error: FrameworkError): FrameworkErrorCla
  * reasons (INV-3), so no credential material rides along.
  */
 export type FrameworkErrorDetails =
-  | Pick<AuthorityUnavailableError, "scope" | "agentClientId" | "cause">
+  | Pick<CallerSafeAuthorityUnavailable, "scope" | "agentClientId" | "cause">
   | { readonly field: NonEmptyString };
 
 /**
@@ -406,6 +406,19 @@ export type FrameworkErrorDisclosure =
 type CuratedAnswer = Pick<Extract<FrameworkErrorDisclosure, { readonly kind: "client-safe" }>, "message" | "details">;
 
 /**
+ * An identity failure's caller-facing line and details (#73), rendered from
+ * the framework's caller-safe view alone. It takes only a
+ * CallerSafeAuthorityUnavailable, which callerSafeAuthorityUnavailable alone
+ * mints, so a full error, its AADSTS code and all, does not compile here: a
+ * federation rejection's code is the operator's to read (502, the broker
+ * audit, the persisted failure), never the caller's.
+ */
+export const callerAnswerOfAuthorityUnavailable = (caller: CallerSafeAuthorityUnavailable): CuratedAnswer => ({
+  message: formatFrameworkError(caller),
+  details: { scope: caller.scope, agentClientId: caller.agentClientId, cause: caller.cause },
+});
+
+/**
  * The caller-facing line and details of a `curated` error. A structural
  * wrapper speaks through what decided it: a fan through its primary child
  * (its secondaries are operator context, and one may be a redacted fault), a
@@ -421,10 +434,8 @@ const curatedAnswerOf = (error: FrameworkError): CuratedAnswer =>
     .with({ kind: "retry-exhausted" }, (e) => ({
       message: `the run gave up after ${e.attempts} attempts (${e.rootErrorKind})`,
     }))
-    .with({ kind: "authority-unavailable" }, (e) => ({
-      message: formatFrameworkError(e),
-      details: { scope: e.scope, agentClientId: e.agentClientId, cause: e.cause },
-    }))
+    // Rendered only from the framework's caller-safe view (#73).
+    .with({ kind: "authority-unavailable" }, (e) => callerAnswerOfAuthorityUnavailable(callerSafeAuthorityUnavailable(e)))
     .with({ kind: "request-rejected" }, (e) => ({ message: e.message, details: { field: e.field } }))
     // Settled refusals: their line names the scope, agent or resource, and a
     // `downstream-denied` reason is caller-facing by contract (ADR-0059's

@@ -29,12 +29,12 @@ import { brokeredNamespacesOf } from "../../domain/capability-catalog.js";
 import type { AuditPort, CapabilityAuthorityDeps, EntraIdentityRef, RunCustodyCellOf } from "../../domain/capability-authority-contract.js";
 import type { DynamicsReadHandle, SitesReadHandle, MailSendHandle } from "../../domain/capability-scope.js";
 import { custodyBindingOf, transitionCustody } from "../../domain/delegated-custody.js";
+import { expectDelegatedBound } from "../../domain/__tests__/fixtures/admitted-run.js";
 import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-seconds.js";
 import { epochMsOf } from "../../domain/duration.js";
 import { custodyKeyOf, establishmentOf, readCustody } from "../../domain/port/delegated-custody-store.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
-import { boundAuthorityOf } from "../../domain/bound-authority.js";
-import type { BoundAuthority, BrokeredRunAuthority, UserDelegatedAuthority } from "../../domain/run-authority-contract.js";
+import type { BoundAuthority, BrokeredRunAuthority } from "../../domain/run-authority-contract.js";
 import type { TenantId } from "../../domain/tenant-id.js";
 import type { LogPort } from "../../ports.js";
 import {
@@ -54,6 +54,7 @@ import {
   userAppRun,
 } from "./fixtures/capability-authority-kit.js";
 import { custodyKeyringOf } from "./fixtures/custody-keyring.js";
+import { orgHostOf } from "../../domain/__tests__/fixtures.js";
 import { realmAssertionFor } from "./fixtures/token-request.js";
 
 const ROUTED_TENANT = "tenant-a" as TenantId;
@@ -86,7 +87,7 @@ const portsOf = (s: fc.Scheduler, counts: { mint: number; app: number }): Omit<C
   identityOf: (agent) => ok(identityFor(agent)),
   brokered: brokeredNamespacesOf(CATALOG),
   assignedScopes: () => new Set(Object.keys(MODE_OF)),
-  dynamicsOrgHost: "acme.crm4.dynamics.com",
+  dynamicsOrgHost: orgHostOf("acme.crm4.dynamics.com"),
   mint: {
     mintFederationAssertion: (_agent, capability) => {
       counts.mint += 1;
@@ -177,9 +178,8 @@ describe("capability authority under scheduled interleavings", () => {
     await fc.assert(
       fc.asyncProperty(fc.scheduler(), fc.array(fc.constantFrom(...DELEGATED), { minLength: 1, maxLength: 8 }), async (s, capabilities) => {
         const bound = boundOf({ agent: AGENTS[0]!, kind: "user-delegated", user: USERS[0]! }, 0);
-        if (bound.authority.kind !== "user-delegated") throw new Error("fixture: expected a user-delegated run");
-        const delegatedBound = boundAuthorityOf<UserDelegatedAuthority>({ runId: bound.runId, authority: bound.authority });
-        const binding = custodyBindingOf(delegatedBound);
+        expectDelegatedBound(bound);
+        const binding = custodyBindingOf(bound);
         const sealed = await cipher.seal(binding, redactSecret(REFRESH));
         const held = unwrap(transitionCustody({ kind: "absent" }, { kind: "establish", sealed, nowMs: epochMsOf(T0), cap: unwrap(parseCustodySeconds(3600, 604_800)) }));
         const write = unwrap(establishmentOf(ROUTED_TENANT, held, epochMsOf(T0)));
@@ -235,7 +235,7 @@ describe("capability authority under scheduled interleavings", () => {
 
 const DECISION_NAMES = [MAIL_SEND, SITES_READ, DYNAMICS_READ, CALENDAR_READ] as const;
 const DARK_LEG = { kind: "unconfigured", why: "absent", keys: ["ENTRA_TENANT_ID"] } as const;
-const ORG_HOST = "acme.crm4.dynamics.com";
+const ORG_HOST = orgHostOf("acme.crm4.dynamics.com");
 
 /** The oracle's audience: Graph for a graph key, the org host for Dynamics, none for Dynamics without one. */
 const audienceOf = (name: string, host: string | undefined): string | undefined =>

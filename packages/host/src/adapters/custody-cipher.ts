@@ -18,8 +18,9 @@
 
 import { err, ok } from "@fuguejs/framework";
 import { base64url } from "../domain/base64url.js";
+import { keyOf } from "../domain/custody-keyring.js";
 import { custodyAadOf } from "../domain/delegated-custody.js";
-import type { CustodyBinding, CustodyCipher, SealedFor } from "../domain/delegated-custody-contract.js";
+import type { CustodyBinding, CustodyCipher, SealedFor, SealedRefreshCredential } from "../domain/delegated-custody-contract.js";
 import { redactSecret, revealSecret } from "../domain/redacted-secret.js";
 import type { CustodyKeyring } from "../domain/run-authority-contract.js";
 
@@ -62,35 +63,54 @@ const decryptOrUndefined = async (
   }
 };
 
+/** An AES-GCM key over a keyring's raw bytes: every key the keyring hands out is already a fresh copy, so it is imported as is. */
+const aesKeyOf = (raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> =>
+  crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+
 export const createCustodyCipher = (keyring: CustodyKeyring): CustodyCipher => {
-  const keys: ReadonlyMap<string, Promise<CryptoKey>> = new Map(
-    [...keyring.keys].map(([kid, raw]) => [
-      kid,
-      crypto.subtle.importKey("raw", new Uint8Array(raw), { name: "AES-GCM" }, false, ["encrypt", "decrypt"]),
-    ]),
-  );
-  const activeKey = keys.get(keyring.active);
-  // Unreachable for a parsed keyring: parseCustodyKeyring (domain/custody-keyring.ts)
-  // proves the active kid is one of the keys and freezes the keyring so it stays one.
-  // CT-1 declares CustodyKeyring without that proof in its type, so the lookup is still
-  // typed as able to miss; a hand-forged keyring is the only way to reach this.
-  if (activeKey === undefined) {
-    throw new Error(`createCustodyCipher: the active kid "${keyring.active}" is not in the keyring`);
-  }
+  /**
+   * Each kid's imported key, imported when the kid is first used and shared by
+   * every later seal or open under it, concurrent ones included (the pending
+   * import is what is held). Only kids the keyring holds are imported, so the
+   * cache never outgrows the keyring. A failed import is not kept: the next
+   * use imports again.
+   */
+  const imported = new Map<string, Promise<CryptoKey>>();
+
+  /**
+   * `kid`'s imported key, its bytes read through the keyring's one lookup
+   * (keyOf) on a miss only. A kid the keyring does not hold imports nothing and
+   * answers undefined.
+   */
+  const importedKeyOf = (kid: string): Promise<CryptoKey> | undefined => {
+    const held = imported.get(kid);
+    if (held !== undefined) return held;
+    const raw = keyOf(keyring, kid);
+    if (raw === undefined) return undefined;
+    const key = aesKeyOf(raw);
+    imported.set(kid, key);
+    key.catch(() => imported.delete(kid));
+    return key;
+  };
 
   return {
     seal: async (binding, plaintext) => {
       const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-      const ciphertext = await crypto.subtle.encrypt(gcm(iv, binding), await activeKey, encoder.encode(revealSecret(plaintext)));
-      const credential = { kid: keyring.active, iv: base64url(iv), ciphertext: base64url(new Uint8Array(ciphertext)) };
+      // The keyring carries its active kid with that kid's key (CT-1, #73), so this lookup never misses.
+      const key = importedKeyOf(keyring.active.kid);
+      if (key === undefined) throw new Error("custody cipher: the keyring's active kid has no key (a CustodyKeyring defect)");
+      const ciphertext = await crypto.subtle.encrypt(gcm(iv, binding), await key, encoder.encode(revealSecret(plaintext)));
+      const credential: SealedRefreshCredential = { kid: keyring.active.kid, iv: base64url(iv), ciphertext: base64url(new Uint8Array(ciphertext)) };
       return { binding, credential } as SealedFor;
     },
 
     open: async (binding, sealed) => {
-      const key = keys.get(sealed.kid);
       const iv = decodeBase64url(sealed.iv);
       const ciphertext = decodeBase64url(sealed.ciphertext);
-      if (key === undefined || iv?.length !== IV_BYTES || ciphertext === undefined) return err("unopenable");
+      if (iv?.length !== IV_BYTES || ciphertext === undefined) return err("unopenable");
+      // The record's own kid, active or retired; a kid the keyring does not hold is refused before any import.
+      const key = importedKeyOf(sealed.kid);
+      if (key === undefined) return err("unopenable");
       const plaintext = await decryptOrUndefined(gcm(iv, binding), await key, ciphertext);
       return plaintext === undefined ? err("unopenable") : ok(redactSecret(decoder.decode(plaintext)));
     },

@@ -53,6 +53,7 @@ import {
   FRAMEWORK_ERROR_KINDS,
   usageOfError,
   FrameworkAugmentedError,
+  federationRejectedCause,
   type FrameworkError,
   type PartialTokenUsage,
   type Retriability,
@@ -598,7 +599,7 @@ describe("retriabilityOf — single source of truth for the retry fast-fail fork
     [{ kind: "infra-unreachable", operation: "mint", hop: "cc", message: "down" }, "retriable"],
     // A settled authority answer (AD-8): replay re-derives the same refusal.
     // Every cause is pinned in authority-unavailable-error.test.ts.
-    [{ kind: "authority-unavailable", scope: "graph:mail.send", agentClientId: "agent-x", cause: { kind: "federation-rejected", reason: "issuer" } }, "non-retriable"],
+    [{ kind: "authority-unavailable", scope: "graph:mail.send", agentClientId: "agent-x", cause: federationRejectedCause("issuer") }, "non-retriable"],
     // Both map-width refusals are functions of the SAME upstream output a retry
     // would re-read, so a retry reproduces the verdict exactly; labelling them
     // retriable would burn the node's whole budget re-deriving one answer.

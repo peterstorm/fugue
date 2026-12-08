@@ -81,7 +81,7 @@
 import { describe, expect, test } from "bun:test";
 import { decodeJwt } from "jose";
 import { z } from "zod";
-import { DAG_INPUT, defineDag, nodeId as makeNodeId } from "@fuguejs/framework";
+import { DAG_INPUT, defineDag, nodeId as makeNodeId, REAUTHORIZATION_REASONS } from "@fuguejs/framework";
 import type { RegisteredDag } from "../../domain/registry.js";
 import { toJson } from "@fuguejs/framework";
 import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../../domain/duration.js";
@@ -614,7 +614,6 @@ describe("CT-3 sync delegated refusals", () => {
    * `later`'s delegated acquisition, through the shared park-cause lever.
    */
   type SyncRefusalRow = {
-    readonly reason: ParkCause;
     readonly env?: Readonly<Record<string, string>>;
     readonly lever: (clock: ClockControl) => ParkLever;
     readonly pulled: "before-start" | "at-first";
@@ -622,18 +621,20 @@ describe("CT-3 sync delegated refusals", () => {
 
   const CUSTODY_MAX_SEC = 60;
 
-  const rows: readonly SyncRefusalRow[] = [
-    { reason: "refused", lever: () => ({ cause: "refused" }), pulled: "before-start" },
-    { reason: "custody-absent", lever: () => ({ cause: "custody-absent", of: "every-run" }), pulled: "at-first" },
-    {
-      reason: "custody-expired",
+  /** One row per re-authorization reason: a reason added to the framework's set fails to compile here until it has a row. */
+  const rows: { readonly [R in ParkCause]: SyncRefusalRow } = {
+    refused: { lever: () => ({ cause: "refused" }), pulled: "before-start" },
+    "custody-absent": { lever: () => ({ cause: "custody-absent", of: "every-run" }), pulled: "at-first" },
+    "custody-unopenable": { lever: () => ({ cause: "custody-unopenable", of: "every-run" }), pulled: "at-first" },
+    "custody-expired": {
       env: { DELEGATED_CUSTODY_MAX_SEC: String(CUSTODY_MAX_SEC) },
       lever: (clock) => ({ cause: "custody-expired", clock }),
       pulled: "at-first",
     },
-  ];
+  };
 
-  for (const row of rows) {
+  for (const reason of REAUTHORIZATION_REASONS) {
+    const row = { reason, ...rows[reason] };
     test(
       `FR-017: a sync delegated run whose ${row.reason === "refused" ? "refresh Entra refuses" : `custody is ${row.reason.replace("custody-", "")}`} fails 401 authority-unavailable{reauthorization-required{${row.reason}}}, never suspends, no app fallback`,
       async () => {

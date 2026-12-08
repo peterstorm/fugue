@@ -1,7 +1,7 @@
 # ADR-0097: Run-bound authority replaces the process-global subject-token side channel
 
 ## Status
-Accepted (2026-12-02). Partially supersedes [ADR-0053](0053-per-invocation-capability-axis.md) and [ADR-0054](0054-capability-broker-port-passthrough.md): the host broker they describe is replaced by the run-bound broker below.
+Accepted (2026-12-02). Partially supersedes [ADR-0053](0053-per-invocation-capability-axis.md) and [ADR-0054](0054-capability-broker-port-passthrough.md): the host broker they describe is replaced by the run-bound broker below. Amended by [ADR-0114](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md) (2026-12-08, #73): one binder per source, `BoundAuthority` distributive, held by lint.
 
 ## Context
 
@@ -77,12 +77,46 @@ lifecycle.**
   is `unbrokered | agent | user-app | user-delegated`, each brokered variant
   carrying the agent client, the initiator where there is one, and its admitted
   `access`. No variant holds a run id or an audience. The branded
-  `BoundAuthority` pairs it with the run id, built only by `bindAdmission`,
-  delegation establishment, `boundAuthorityOf` (from a record's own `runId`) and
-  `renewedAuthority`.
+  `BoundAuthority` pairs it with the run id, built only by the four binders in
+  `packages/host/src/domain/bound-authority.ts`: `boundFromAdmission`,
+  `boundFromEstablishment`, `boundFromRenewal` and `boundFromRecord`, the
+  record binder taking the `RecordedRun` brand that only the run record codec
+  mints (amended below).
 - **Sources.** The sync route takes it from admission; a HITL slice takes it
   from `RunRecord.authority` (`packages/host/src/hitl/types.ts`) through
-  `boundAuthorityOf(record)`.
+  `boundFromRecord(record)`.
+  - *Amended 2026-12-08 (#73):* these bullets first named one binder,
+    boundAuthorityOf, which took any `{ runId, authority }`.
+    `packages/host/src/domain/bound-authority.ts` now has one binder per
+    source, each taking that source's own proof of the pairing:
+    `boundFromAdmission` (a decided `AdmittedRun`), `boundFromEstablishment`
+    (a pending `AdmittedRun`, establishment's clock read, the run's span and
+    the leg's custody cap; it opens the window itself), `boundFromRenewal`
+    (the bound it renews, and renews its own window at the renewal instant)
+    and `boundFromRecord` (a `RecordedRun`: a run record as a run store
+    parsed it). `RecordedRun` is a brand minted only by `parseRecordedMeta`
+    in `packages/host/src/hitl/adapters/run-record-codec.ts`, the pure run
+    record codec both run stores import. It is the run metadata schema's
+    parse of the store's own encoding of a record, which every record on
+    either run store, Redis or in-memory, comes from; the codec reads the
+    record's authority through `parseRunAuthority`
+    (`packages/host/src/domain/run-authority.ts`). What the brand proves is
+    stated once, in its type doc
+    ([run-authority-contract.ts](../../packages/host/src/domain/run-authority-contract.ts)).
+    `RunRecord` and `RunMetadata` carry it, and what a caller
+    hands a store to write is the unbranded `RunRecordFields`. Neither a loose
+    pair nor a structural literal of every record field compiles as a record.
+    `BoundAuthority` is distributive over its authority, so a holder narrows it
+    with a ts-pattern match on `authority.kind` and keeps the very pair;
+    nothing re-pairs a run id. Lint refuses a cast to `BoundAuthority`, and to
+    `RecordedRun`, `RunRecord` or `RunMetadata`, outside each brand's owner
+    and the tests; ADR-0114's
+    [rule table](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md#what-moved-from-convention-into-type-or-lint)
+    names the rules, and its generator table their owners. The limit
+    the types cannot close: a holder of a branded record can spread it and
+    replace a field, and the spread keeps the brand; the brands stop a pair
+    being assembled from loose parts, not a branded one being edited on
+    purpose.
 - **The broker.** `createCapabilityAuthority`
   (`packages/host/src/adapters/capability-authority.ts`) is boot-scoped and
   exposes only `forRun(bound: BoundAuthority<BrokeredRunAuthority>)`, which

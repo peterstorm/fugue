@@ -142,7 +142,7 @@ describe("capability catalog properties", () => {
         expect(catalog.size).toBe(Object.keys(raw).length);
         for (const [name, definition] of Object.entries(raw)) {
           const scope = catalog.get(name);
-          expect(scope?.name).toBe(name);
+          expect<string | undefined>(scope?.name).toBe(name);
           expect(scope && authorityOf(scope)).toBe(definition.authority);
           expect(scope && resourceOf(scope)).toBe(definition.resource);
         }

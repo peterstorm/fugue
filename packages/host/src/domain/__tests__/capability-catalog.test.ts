@@ -136,10 +136,10 @@ describe("parseCapabilityCatalog", () => {
     });
     const calendar = catalog.get("msgraph:calendar.read");
     const accounts = catalog.get("crm:accounts.read");
-    expect(calendar?.name).toBe("msgraph:calendar.read");
+    expect<string | undefined>(calendar?.name).toBe("msgraph:calendar.read");
     expect(calendar && authorityOf(calendar)).toBe("delegated");
     expect(calendar && resourceOf(calendar)).toBe("graph");
-    expect(accounts?.name).toBe("crm:accounts.read");
+    expect<string | undefined>(accounts?.name).toBe("crm:accounts.read");
     expect(accounts && authorityOf(accounts)).toBe("app");
     expect(accounts && resourceOf(accounts)).toBe("dynamics");
   });
@@ -801,7 +801,7 @@ describe("admittedCapabilityOf", () => {
   it("carries the scope's name and resource, never its mode", () => {
     const catalog = parsedCatalog({ "crm:read": { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] } });
     const admitted = admittedCapabilityOf(catalog.get("crm:read")!);
-    expect(Object.entries(admitted)).toEqual([
+    expect<readonly (readonly [string, string])[]>(Object.entries(admitted)).toEqual([
       ["name", "crm:read"],
       ["resource", "dynamics"],
     ]);

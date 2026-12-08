@@ -49,11 +49,13 @@ import type {
   EntraIdentityRef,
   FederatedAssertion,
   GatedCapability,
+  ReauthorizationReason,
   RunCustodyCell,
   TransientStatus,
 } from "../../domain/capability-authority-contract.js";
 import { delegableOf, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { gateAdmitted } from "../../domain/capability-gate.js";
+import { orgHostOf } from "../../domain/__tests__/fixtures.js";
 import {
   beginRedeem,
   custodyBindingOf,
@@ -100,7 +102,7 @@ const SENTINELS: readonly string[] = [REFRESH, ACCESS, ASSERTION];
 
 const CAP = unwrap(parseCustodySeconds(3600, 604_800));
 
-/** The run's bound authority as establishDelegation returns it (boundAuthorityOf): custody expires an hour after T0, the run a day after. */
+/** The run's bound authority as establishDelegation returns it (boundFromEstablishment): custody expires an hour after T0, the run a day after. */
 const boundOf = (id = "run-0001"): BoundAuthority<UserDelegatedAuthority> =>
   custodyBoundOf({ id, agent: AGENT, delegation: openDelegationWindow(epochMsOf(T0), durationOfMs(24 * HOUR_MS), CAP) });
 
@@ -112,7 +114,7 @@ const IDENTITY: EntraIdentityRef = entraIdentityOf("11111111-1111-4111-8111-1111
 const gatedOf = (name: string): GatedCapability => {
   const permissions = delegableOf(name)?.standard ?? ["Mail.Read"];
   const catalog = unwrap(parseCapabilityCatalog({ [name]: { authority: "delegated", resource: "graph", permissions } }));
-  const decision = gateAdmitted(admittedCapabilityIn(catalog, name), new Set([name]), "org.crm4.dynamics.com");
+  const decision = gateAdmitted(admittedCapabilityIn(catalog, name), new Set([name]), orgHostOf("org.crm4.dynamics.com"));
   if (decision.kind !== "gated") throw new Error(`fixture: '${name}' did not gate`);
   return decision.gated;
 };
@@ -134,7 +136,7 @@ const FEDERATION_REJECTED: DelegatedGrantFault = { kind: "federation-rejected", 
 const REALM_UNREACHABLE: AppAcquisitionFault = { kind: "unreachable", hop: "realm", cause: { kind: "timeout" } };
 const GRANT_MISSING: AppAcquisitionFault = { kind: "grant-missing", grants: [{ kind: "entra-exchange" }] };
 
-const reauthorizationRequired = (reason: "refused" | "custody-expired" | "custody-absent"): AcquisitionFault => ({
+const reauthorizationRequired = (reason: ReauthorizationReason): AcquisitionFault => ({
   kind: "reauthorization-required",
   reason,
 });
@@ -502,10 +504,10 @@ describe("run custody cell: no credential can be redeemed", () => {
     expect(world.logs).toEqual([{ level: "warn", msg: "custody-read-failed", data: { runId: world.binding.runId, error: "redis-unavailable" } }]);
   });
 
-  it("unopenable custody (its kid dropped from the keyring): custody-absent, logged with run id and kid only", async () => {
+  it("unopenable custody (its kid dropped from the keyring): custody-unopenable (#73), logged with run id and kid only", async () => {
     const world = await createWorld({ cellKid: "k2" });
     const result = await redeemOnce(world);
-    expect(result).toEqual(err(reauthorizationRequired("custody-absent")));
+    expect(result).toEqual(err(reauthorizationRequired("custody-unopenable")));
     expect(world.effects).toEqual(["get", "open"]);
     expect(world.logs).toEqual([{ level: "warn", msg: "custody-unopenable", data: { runId: world.binding.runId, kid: "k1" } }]);
     expectNoCredentialMaterial(world, result);

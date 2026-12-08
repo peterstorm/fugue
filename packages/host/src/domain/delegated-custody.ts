@@ -11,8 +11,10 @@
  *     ≤ now + cap, so `put` and the fenced commit can take nothing expired or
  *     over-cap. No rotation (D1): no redeem step writes a credential.
  *   - INV-8: the run deadline is fixed by openDelegationWindow at establishment;
- *     renewDelegationWindow, renewedAuthority and planReauthorizedRecord keep it,
- *     and every custody expiry is custodyExpiryFor(now, max, deadline).
+ *     renewDelegationWindow and planReauthorizedRecord keep it, and every
+ *     custody expiry is custodyExpiryFor(now, max, deadline). The binders of a
+ *     delegated authority (bound-authority.ts's boundFromEstablishment and
+ *     boundFromRenewal) take no window: each derives its own through these.
  *   - The window rule (reauthorizationOpen): a run can be re-authorized while a
  *     whole second of its deadline remains.
  */
@@ -20,46 +22,44 @@
 import { err, ok, type Result } from "@fuguejs/framework";
 import { match, P } from "ts-pattern";
 import { z } from "zod";
-import type { AcquisitionFault, ReauthorizationReason } from "./capability-authority-contract.js";
+import type { AcquisitionFault, EstablishmentFault, ReauthorizationReason } from "./capability-authority-contract.js";
 import type {
-  BeginRedeemFn,
   CustodyBinding,
-  CustodyBindingOfFn,
   CustodyEvent,
-  CustodyExpiryForFn,
   CustodyLogEvent,
-  CustodySecondsToMsFn,
   CustodyState,
   CustodySuccessor,
   CustodyTransitionFault,
-  CustodyTtlSecOfFn,
-  DecideRedeemStepFn,
-  EstablishFaultOfFn,
+  DelegatedGrantRefusal,
   HeldFor,
-  OpenDelegationWindowFn,
-  ParseDelegationWindowFn,
   ReauthorizationCommitFault,
-  ReauthorizationOpenFn,
-  ReauthorizationReasonOfFn,
   ReauthorizedRecord,
   RecordVersion,
   RedeemAwaiting,
-  RedeemResult,
-  RedeemStep,
+  RedeemAwaitingOf,
+  RedeemBegun,
+  RedeemContext,
+  RedeemContextOf,
+  RedeemFaulted,
+  RedeemGranted,
+  RedeemOutcomeOf,
+  RedeemProgress,
+  RedeemProgressKind,
+  RedeemSuccessorAt,
+  RedeemSuccessorOf,
+  RedeemSuccessorTable,
   Reestablished,
-  RenewDelegationWindowFn,
-  RenewedAuthorityFn,
   RevokedCustody,
   SuccessorOf,
-  TransitionCustodyFn,
+  UnheldCustody,
 } from "./delegated-custody-contract.js";
-import { boundAuthorityOf } from "./bound-authority.js";
 import { addDuration, durationOfSeconds, epochMsOf, MS_PER_SECOND } from "./duration.js";
 import type {
   BoundAuthority,
   Brand,
   CustodySeconds,
   DelegationWindow,
+  DurationMs,
   EpochMs,
   IdentityConfigFault,
   UserDelegatedAuthority,
@@ -122,13 +122,13 @@ export const custodySecondsOf = (
   return maxSec > runTtlSec ? err({ kind: "custody-max-exceeds-run-ttl", maxSec, runTtlSec }) : ok(maxSec as CustodySeconds);
 };
 
-export const custodySecondsToMs: CustodySecondsToMsFn = (seconds) => durationOfSeconds(seconds);
+export const custodySecondsToMs = (seconds: CustodySeconds): DurationMs => durationOfSeconds(seconds);
 
 /**
  * ⌊(expiresAtMs − nowMs) / 1000⌋: Redis TTLs are whole seconds, so a record
  * stored with this TTL never outlives expiresAtMs.
  */
-export const custodyTtlSecOf: CustodyTtlSecOfFn = (expiresAtMs, nowMs) => Math.floor((expiresAtMs - nowMs) / MS_PER_SECOND);
+export const custodyTtlSecOf = (expiresAtMs: EpochMs, nowMs: EpochMs): number => Math.floor((expiresAtMs - nowMs) / MS_PER_SECOND);
 
 /** The latest instant custody taken at `nowMs` may reach under `max`: now + max. */
 const capEndOf = (nowMs: EpochMs, max: CustodySeconds): EpochMs => addDuration(nowMs, custodySecondsToMs(max));
@@ -144,13 +144,16 @@ const windowOf = (runDeadlineMs: EpochMs, custodyExpiresAtMs: EpochMs): Delegati
   ({ runDeadlineMs, custodyExpiresAtMs: epochMsOf(Math.min(custodyExpiresAtMs, runDeadlineMs)) }) as DelegationWindow;
 
 /** The one custody-expiry rule: min(now + max, the run deadline), the expiry windowOf builds. */
-export const custodyExpiryFor: CustodyExpiryForFn = (now, max, runDeadline) => windowOf(runDeadline, capEndOf(now, max)).custodyExpiresAtMs;
+export const custodyExpiryFor = (now: EpochMs, max: CustodySeconds, runDeadline: EpochMs): EpochMs =>
+  windowOf(runDeadline, capEndOf(now, max)).custodyExpiresAtMs;
 
-/** Establishment: the run deadline is set here, once, and never again. */
-export const openDelegationWindow: OpenDelegationWindowFn = (t, window, max) => windowOf(addDuration(t, window), capEndOf(t, max));
+/** Establishment: the run deadline is t + window, set here, once, and never again; the custody expiry is custodyExpiryFor(t, max, deadline). */
+export const openDelegationWindow = (t: EpochMs, window: DurationMs, max: CustodySeconds): DelegationWindow =>
+  windowOf(addDuration(t, window), capEndOf(t, max));
 
 /** Re-authorization: the deadline is copied, only the custody expiry is re-derived from `nowMs`. */
-export const renewDelegationWindow: RenewDelegationWindowFn = (w, nowMs, max) => windowOf(w.runDeadlineMs, capEndOf(nowMs, max));
+export const renewDelegationWindow = (w: DelegationWindow, nowMs: EpochMs, max: CustodySeconds): DelegationWindow =>
+  windowOf(w.runDeadlineMs, capEndOf(nowMs, max));
 
 /** zod 4's number() refuses NaN and ±Infinity, so both fields are finite instants. */
 const delegationWindowSchema = z
@@ -158,7 +161,7 @@ const delegationWindowSchema = z
   .refine((w) => w.custodyExpiresAtMs <= w.runDeadlineMs);
 
 /** The run-store boundary: a persisted window whose expiry is past its deadline is corrupt, refused here, never clamped. */
-export const parseDelegationWindow: ParseDelegationWindowFn = (raw) => {
+export const parseDelegationWindow = (raw: unknown): Result<DelegationWindow, "authority-corrupt"> => {
   const parsed = delegationWindowSchema.safeParse(raw);
   return parsed.success
     ? ok(windowOf(epochMsOf(parsed.data.runDeadlineMs), epochMsOf(parsed.data.custodyExpiresAtMs)))
@@ -166,18 +169,12 @@ export const parseDelegationWindow: ParseDelegationWindowFn = (raw) => {
 };
 
 /** THE window rule: open while a whole second of the run deadline remains. */
-export const reauthorizationOpen: ReauthorizationOpenFn = (w, nowMs) => custodyTtlSecOf(w.runDeadlineMs, nowMs) >= 1;
-
-/** The only builder of a re-established authority: every field kept but the renewed window. */
-export const renewedAuthority: RenewedAuthorityFn = (bound, nowMs, max) =>
-  boundAuthorityOf({
-    runId: bound.runId,
-    authority: { ...bound.authority, delegation: renewDelegationWindow(bound.authority.delegation, nowMs, max) },
-  });
+export const reauthorizationOpen = (w: DelegationWindow, nowMs: EpochMs): boolean => custodyTtlSecOf(w.runDeadlineMs, nowMs) >= 1;
 
 // ── The custody binding and its AAD ──────────────────────────────────────────
 
-export const custodyBindingOf: CustodyBindingOfFn = (bound) =>
+/** The AAD and the store key: {runId, agentClientId, initiator.entra, delegation.custodyExpiresAtMs}. */
+export const custodyBindingOf = (bound: BoundAuthority<UserDelegatedAuthority>): CustodyBinding =>
   ({
     runId: bound.runId,
     agentClientId: bound.authority.agentClientId,
@@ -227,18 +224,20 @@ const transitionOf = (state: CustodyState, event: CustodyEvent): Result<CustodyS
  * for establish and reestablish, which is SuccessorOf<E>; the compiler cannot
  * follow a conditional type through a match, so the one cast is here.
  */
-export const transitionCustody: TransitionCustodyFn = <E extends CustodyEvent>(state: CustodyState, event: E) =>
+export const transitionCustody = <E extends CustodyEvent>(state: CustodyState, event: E): Result<SuccessorOf<E>, CustodyTransitionFault> =>
   transitionOf(state, event) as Result<SuccessorOf<E>, CustodyTransitionFault>;
 
-/** IN-19: the window closed before custody could be written; the other guard faults are defects. */
-export const establishFaultOf: EstablishFaultOfFn = (fault) =>
+/** IN-19: the window closed before custody could be written (past-expiry → window-closed); the other guard faults are custody-defect{fault}. */
+export const establishFaultOf = (
+  fault: CustodyTransitionFault,
+): Extract<EstablishmentFault, { readonly kind: "window-closed" | "custody-defect" }> =>
   match(fault)
     .with({ kind: "past-expiry" }, () => ({ kind: "window-closed" }) as const)
     .with({ kind: "cap-exceeded" }, { kind: "undeclared" }, ({ kind }) => ({ kind: "custody-defect", fault: kind }) as const)
     .exhaustive();
 
-/** Why a run whose custody cannot be opened needs its initiator again. */
-export const reauthorizationReasonOf: ReauthorizationReasonOfFn = (state, binding, nowMs) =>
+/** Why a run whose custody cannot be opened needs its initiator again: absent → custody-absent, or custody-expired once the binding expiry passed; revoked → refused. */
+export const reauthorizationReasonOf = (state: UnheldCustody, binding: CustodyBinding, nowMs: EpochMs): ReauthorizationReason =>
   match(state)
     .with({ kind: "revoked" }, () => "refused" as const)
     .with({ kind: "absent" }, () => (nowMs >= binding.expiresAtMs ? "custody-expired" : "custody-absent"))
@@ -246,69 +245,132 @@ export const reauthorizationReasonOf: ReauthorizationReasonOfFn = (state, bindin
 
 // ── The redeem protocol ──────────────────────────────────────────────────────
 
-const NO_LOG: readonly CustodyLogEvent[] = [];
+/** The empty log every finish without diagnostics shares: frozen, so no holder can append to another's. */
+const NO_LOG: readonly CustodyLogEvent[] = Object.freeze([]);
 
-const finish = (result: RedeemResult, log: readonly CustodyLogEvent[] = NO_LOG): RedeemStep => ({ kind: "finish", result, log });
-const faulted = (fault: AcquisitionFault, log?: readonly CustodyLogEvent[]): RedeemStep => finish({ kind: "fault", fault }, log);
+/** The one grant every granting redeem answers: frozen through its result, as NO_LOG is. */
+const GRANTED: RedeemGranted = Object.freeze({ kind: "finish", result: Object.freeze({ kind: "grant" }), log: NO_LOG });
+
+const faulted = (fault: AcquisitionFault, log: readonly CustodyLogEvent[] = NO_LOG): RedeemFaulted => ({
+  kind: "finish",
+  result: { kind: "fault", fault },
+  log,
+});
+
 /**
  * A re-authorization the custody state decides, with no Entra answer to carry:
  * an expired, absent or unopenable custody, or one Entra refused at an earlier
  * redeem. Custody stores no claims challenge, so a revoked custody read later
- * names none; the redeem Entra refused carries it (afterRevoke).
+ * names none; the redeem Entra refused carries it (the revoke row).
  */
-const reauthorizationRequired = (reason: ReauthorizationReason, log?: readonly CustodyLogEvent[]): RedeemStep =>
+const reauthorizationRequired = (reason: ReauthorizationReason, log?: readonly CustodyLogEvent[]): RedeemFaulted =>
   faulted({ kind: "reauthorization-required", reason }, log);
 
 /** Past the binding expiry nothing is read; otherwise the one next effect is the store read. */
-export const beginRedeem: BeginRedeemFn = (context) =>
+export const beginRedeem = (context: RedeemContext): RedeemBegun =>
   context.nowMs >= context.binding.expiresAtMs
     ? reauthorizationRequired("custody-expired")
     : { kind: "perform", context, progress: { kind: "read" } };
 
-type AwaitingOf<K extends RedeemAwaiting["progress"]["kind"]> = Extract<RedeemAwaiting, { readonly progress: { readonly kind: K } }>;
+/** Progress `P` performed, its outcome the one of kind `O`: what the table's entry at (P, O) decides over. */
+type AwaitingAt<P extends RedeemProgressKind, O> = {
+  readonly context: RedeemContextOf[P];
+  readonly progress: Extract<RedeemProgress, { readonly kind: P }>;
+  readonly outcome: Extract<RedeemOutcomeOf[P], { readonly kind: O }>;
+};
 
-const afterRead = ({ context, outcome }: AwaitingOf<"read">): RedeemStep =>
-  match(outcome)
-    .with({ kind: "store-failed" }, ({ cause }) => faulted({ kind: "unreachable", hop: "custody-store", cause }))
-    .with({ kind: "absent" }, { kind: "revoked" }, (unheld) => reauthorizationRequired(reauthorizationReasonOf(unheld, context.binding, context.nowMs)))
-    .with({ kind: "held" }, (held): RedeemStep => ({ kind: "perform", context: { nowMs: context.nowMs }, progress: { kind: "open", held } }))
-    .exhaustive();
+/**
+ * One rule per entry of RedeemSuccessorTable, keyed by the table itself and
+ * each typed by its own entry. Total and exact: every key is required, and
+ * REDEEM_RULES is an object literal under this annotation, so a missing
+ * (progress, outcome) pair fails to compile there and an extra one fails its
+ * excess-property check. A rule naming another successor does not compile.
+ */
+type RedeemRules = {
+  readonly [P in RedeemProgressKind]: {
+    readonly [O in keyof RedeemSuccessorTable[P]]: (awaiting: AwaitingAt<P, O>) => RedeemSuccessorTable[P][O];
+  };
+};
 
-const afterOpen = ({ context, progress: { held }, outcome }: AwaitingOf<"open">): RedeemStep =>
-  match(outcome)
-    .with({ kind: "unopenable" }, () =>
-      reauthorizationRequired("custody-absent", [{ kind: "custody-unopenable", runId: held.binding.runId, kid: held.sealed.kid }]),
-    )
-    .with({ kind: "opened" }, (): RedeemStep => ({ kind: "perform", context, progress: { kind: "redeem", held } }))
-    .exhaustive();
-
-const afterRedeem = ({ context, progress: { held }, outcome }: AwaitingOf<"redeem">): RedeemStep =>
-  match(outcome)
-    .with({ kind: "redeemed" }, () => finish({ kind: "grant" }))
-    .with(
-      { kind: "redeem-failed", fault: { kind: "reauthorization-required", reason: "refused" } },
-      ({ fault }): RedeemStep => ({ kind: "perform", context, progress: { kind: "revoke", read: held, refusal: fault } }),
-    )
-    .with({ kind: "redeem-failed" }, ({ fault }) => faulted(fault))
-    .exhaustive();
+/** absent and revoked read alike: the reason the custody state names. */
+const unheld = ({ context, outcome }: { readonly context: RedeemContext; readonly outcome: UnheldCustody }): RedeemFaulted =>
+  reauthorizationRequired(reauthorizationReasonOf(outcome, context.binding, context.nowMs));
 
 /** Whatever the revoke answered, the redeem finishes with Entra's own refusal: its claims challenge is never dropped (ADR-0111). */
-const afterRevoke = ({ progress: { read, refusal }, outcome }: AwaitingOf<"revoke">): RedeemStep =>
-  match(outcome)
-    .with({ kind: "revoked" }, { kind: "not-current" }, { kind: "skipped-aborted" }, () => faulted(refusal))
-    .with({ kind: "store-failed" }, ({ error }) =>
-      faulted(refusal, [{ kind: "custody-revocation-write-failed", runId: read.binding.runId, error }]),
-    )
-    .exhaustive();
+const refused = ({ progress: { refusal } }: { readonly progress: { readonly refusal: DelegatedGrantRefusal } }): RedeemFaulted =>
+  faulted(refusal);
 
-/** The outcome table: over the progress, then over that progress's own outcomes. */
-export const decideRedeemStep: DecideRedeemStepFn = (awaiting) =>
-  match(awaiting)
-    .with({ progress: { kind: "read" } }, afterRead)
-    .with({ progress: { kind: "open" } }, afterOpen)
-    .with({ progress: { kind: "redeem" } }, afterRedeem)
-    .with({ progress: { kind: "revoke" } }, afterRevoke)
+const REDEEM_RULES: RedeemRules = {
+  read: {
+    "store-failed": ({ outcome: { cause } }) => faulted({ kind: "unreachable", hop: "custody-store", cause }),
+    absent: unheld,
+    revoked: unheld,
+    held: ({ context, outcome }) => ({ kind: "perform", context: { nowMs: context.nowMs }, progress: { kind: "open", held: outcome } }),
+  },
+  open: {
+    unopenable: ({ progress: { held } }) =>
+      // #73: the reason says what happened (a record is here, it cannot be opened); the log adds the kid it names, for the operator.
+      reauthorizationRequired("custody-unopenable", [{ kind: "custody-unopenable", runId: held.binding.runId, kid: held.sealed.kid }]),
+    opened: ({ context, progress: { held } }) => ({ kind: "perform", context, progress: { kind: "redeem", held } }),
+  },
+  redeem: {
+    redeemed: () => GRANTED,
+    "redeem-failed": ({ context, progress: { held }, outcome: { fault } }) =>
+      match(fault)
+        .returnType<RedeemSuccessorAt<"redeem", "redeem-failed">>()
+        .with({ kind: "reauthorization-required", reason: "refused" }, (refusal) => ({
+          kind: "perform",
+          context,
+          progress: { kind: "revoke", read: held, refusal },
+        }))
+        .otherwise((other) => faulted(other)),
+  },
+  revoke: {
+    revoked: refused,
+    "not-current": refused,
+    "skipped-aborted": refused,
+    "store-failed": ({ progress: { read, refusal }, outcome: { error } }) =>
+      faulted(refusal, [{ kind: "custody-revocation-write-failed", runId: read.binding.runId, error }]),
+  },
+};
+
+/** Row `P` as one function: any of P's own outcomes in, one of row P's entries out. */
+type RedeemRow<P extends RedeemProgressKind> = (awaiting: RedeemAwaitingOf<P>) => RedeemSuccessorAt<P, RedeemAwaitingOf<P>["outcome"]["kind"]>;
+
+/**
+ * Row `P` of REDEEM_RULES, its rule looked up by the awaiting's outcome: the
+ * one cast is on the outcome index, and RedeemRules proves each row total and
+ * exact while RedeemAwaitingOf<P> carries only P's own outcomes, so the lookup
+ * cannot miss. The cast is there because the compiler cannot correlate an
+ * outcome kind with its rule (a correlated union).
+ */
+const rowOf =
+  <P extends RedeemProgressKind>(rules: RedeemRules[P]): RedeemRow<P> =>
+  (awaiting) =>
+    (rules as unknown as Readonly<Record<RedeemAwaiting["outcome"]["kind"], RedeemRow<P>>>)[awaiting.outcome.kind](awaiting);
+
+const READ_ROW = rowOf<"read">(REDEEM_RULES.read);
+const OPEN_ROW = rowOf<"open">(REDEEM_RULES.open);
+const REDEEM_ROW = rowOf<"redeem">(REDEEM_RULES.redeem);
+const REVOKE_ROW = rowOf<"revoke">(REDEEM_RULES.revoke);
+
+/**
+ * The outcome table: the row at the awaiting's progress, matched exhaustively,
+ * then the rule at its outcome, so the answer is exactly RedeemSuccessorTable's
+ * entry for them. The overload states that per awaiting (RedeemSuccessorOf);
+ * the implementation answers the union of the rows' entries, which the
+ * compiler cannot narrow by a generic awaiting, as transitionCustody cannot
+ * for LC-1.
+ */
+export function decideRedeemStep<A extends RedeemAwaiting>(awaiting: A): RedeemSuccessorOf<A>;
+export function decideRedeemStep(awaiting: RedeemAwaiting): RedeemSuccessorOf<RedeemAwaiting> {
+  return match(awaiting)
+    .with({ progress: { kind: "read" } }, READ_ROW)
+    .with({ progress: { kind: "open" } }, OPEN_ROW)
+    .with({ progress: { kind: "redeem" } }, REDEEM_ROW)
+    .with({ progress: { kind: "revoke" } }, REVOKE_ROW)
     .exhaustive();
+}
 
 // ── Re-authorization: the Reestablished and the record rules of the fenced commit (IN-23) ──
 
@@ -326,7 +388,7 @@ const sealedUnder = (held: HeldFor, binding: CustodyBinding): boolean =>
 /**
  * The only Reestablished builder: a re-established authority and its
  * guard-checked custody, when that custody is sealed under the authority's own
- * binding. reestablishDelegation calls it over renewedAuthority's bound and
+ * binding. reestablishDelegation calls it over boundFromRenewal's bound and
  * transitionCustody's reestablish successor; nothing is written either way.
  */
 export const parseReestablished = (

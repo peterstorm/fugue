@@ -1,7 +1,7 @@
 # ADR-0099: Two-pass run-start admission: a pure static pass, verification only on demand, a pure completion pass
 
 ## Status
-Accepted (2026-12-02)
+Accepted (2026-12-02). Amended by [ADR-0114](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md) (2026-12-08, #73): `AdmittedRun` is distributive over its plan and has one minter, held by lint.
 
 ## Context
 
@@ -65,6 +65,16 @@ against an audience from exactly one source (INV-5).
 for a `verify-delegated` step, then pass 2 (pure, claims and binding), composed
 once into a branded `AdmittedRun` before the HITL fork and `acquire`.**
 
+*Amended 2026-12-08 (#73):* `AdmittedRun` is distributive over its plan, so a
+ts-pattern match on `plan.kind` narrows the branded run itself, with no cast:
+`bindAdmission` hands a pending run on as an `AdmittedRun<PendingPlan>` and
+binds a decided one with `boundFromAdmission`. The
+contract-brand-single-minter-admitted-run rule
+(`.claude/linter/rules/contract-brand-single-minter-admitted-run.json`) refuses
+`as AdmittedRun` outside `run-authority-admission.ts` and the tests;
+ADR-0114's [rule table](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md#what-moved-from-convention-into-type-or-lint)
+lists the rest of the family.
+
 - **Pass 1:** `planRunAuthority` in
   `packages/host/src/domain/run-authority.ts`. It reads the requirements from
   `requirementsOf`, built on the `runtimeNodeInventory` that
@@ -115,7 +125,8 @@ once into a branded `AdmittedRun` before the HITL fork and `acquire`.**
   outranks every pass-2 refusal, so splitting the work keeps the one order.
 - **Composition:** `createRunAuthorityAdmission` in
   `packages/host/src/adapters/run-authority-admission.ts` is the only builder
-  of `AdmittedRun`, which carries the run id, DAG, owner team and plan. A
+  of `AdmittedRun`, which carries the run id, DAG, owner team and plan (held
+  by lint since 2026-12-08, #73: see the amendment above). A
   signing-key outage (transport failure, timeout, a key set that is not 200)
   rejects as an outage and is never a refusal of the user's token.
 - **Call site:** `packages/host/src/http/handlers/run-dag.ts` calls

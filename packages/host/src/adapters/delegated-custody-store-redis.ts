@@ -25,10 +25,14 @@
  * port's Err, never a custody state.
  *
  * createReauthorizationCommit (AD-13, INV-7): the one writer of a run record
- * and its custody together. Its decision is the pure
- * decideReauthorizationCommit, which reads only its arguments: the three
- * refusals below, or the write plan the adapter executes and whose Redis
- * answer it maps. One setAllIfValues guarded on the record bytes
+ * and its custody together. Its decision is the port's pure
+ * decideReauthorizationCommit (domain/port/delegated-custody-store.ts), which
+ * takes exactly what it reads (the record, and of the Reestablished only the
+ * bound's run id and the held custody): the three refusals below, or the
+ * write plan this adapter executes and whose Redis answer it maps. The commit
+ * itself takes the whole Reestablished, the proof that its custody is sealed
+ * under the re-established authority's own binding, and hands it to the
+ * decision as it stands. One setAllIfValues guarded on the record bytes
  * the run store read (never a re-encoding) writes the re-authorized record at
  * its TTL and the re-established custody at custodyTtlSecOf(binding expiry,
  * nowMs), or nothing (`not-current`: a concurrent presentation won, or the
@@ -39,20 +43,18 @@
  * `store-failed`.
  */
 
-import { err, ok, safeErrorMessage, type Result } from "@fuguejs/framework";
-import type {
-  CreateReauthorizationCommitFn,
-  DelegatedCustodyStore,
-  ReauthorizationCommitFault,
-  ReauthorizedRecord,
-  Reestablished,
-} from "../domain/delegated-custody-contract.js";
-import { custodyTtlSecOf } from "../domain/delegated-custody.js";
+import { err, ok, safeErrorMessage } from "@fuguejs/framework";
+import type { CreateReauthorizationCommitFn, DelegatedCustodyStore } from "../domain/delegated-custody-contract.js";
 import { internalInvariantViolated } from "../domain/host-error.js";
-import { custodyKeyOf, encodeCustody, establishmentOf, readCustody, revocationOf } from "../domain/port/delegated-custody-store.js";
-import type { EpochMs } from "../domain/run-authority-contract.js";
+import {
+  custodyKeyOf,
+  decideReauthorizationCommit,
+  establishmentOf,
+  readCustody,
+  revocationOf,
+} from "../domain/port/delegated-custody-store.js";
 import type { TenantId } from "../domain/tenant-id.js";
-import type { HitlRedisPort, RedisGuardedWrite, RedisValueGuard } from "../ports.js";
+import type { HitlRedisPort } from "../ports.js";
 
 /** The four commands the store performs. */
 type CustodyRedis = Pick<HitlRedisPort, "get" | "setNx" | "setIfValue" | "del">;
@@ -88,44 +90,6 @@ export const createRedisDelegatedCustodyStore = (redis: CustodyRedis, tenant: Te
     return deleted.ok ? ok(undefined) : deleted;
   },
 });
-
-/** The commit's one guarded write, as setAllIfValues takes it: the record bytes read, then the record and the custody. */
-export type ReauthorizationCommitWrite = {
-  readonly guards: readonly [RedisValueGuard, ...RedisValueGuard[]];
-  readonly writes: readonly [RedisGuardedWrite, ...RedisGuardedWrite[]];
-};
-
-/** Why the commit writes nothing before asking Redis anything: every ReauthorizationCommitFault but store-failed. */
-export type ReauthorizationCommitRefusal = Exclude<ReauthorizationCommitFault, { readonly kind: "store-failed" }>;
-
-/**
- * The commit's decision (pure): a held or a bound of another run than the
- * record's is run-mismatch; under one second of custody left at `nowMs` is
- * window-closed (IN-13); custody outliving the record is
- * custody-outlives-record. Otherwise the one write: guarded on the record
- * bytes read (never a re-encoding), the re-authorized record at its TTL, then
- * the re-established custody at custodyTtlSecOf(binding expiry, nowMs).
- */
-export const decideReauthorizationCommit = (
-  tenant: TenantId,
-  record: ReauthorizedRecord,
-  reestablished: Reestablished,
-  nowMs: EpochMs,
-): Result<ReauthorizationCommitWrite, ReauthorizationCommitRefusal> => {
-  const { runId, key, raw } = record.version;
-  const { binding } = reestablished.held.sealed;
-  if (reestablished.bound.runId !== runId || binding.runId !== runId) return err({ kind: "invariant-violated", check: "run-mismatch" });
-  const custodyTtlSec = custodyTtlSecOf(binding.expiresAtMs, nowMs);
-  if (custodyTtlSec < 1) return err({ kind: "window-closed" });
-  if (custodyTtlSec > record.ttlSec) return err({ kind: "invariant-violated", check: "custody-outlives-record" });
-  return ok({
-    guards: [{ key, expectedValue: raw }],
-    writes: [
-      { key, value: record.value, opts: { expiresInSec: record.ttlSec } },
-      { key: custodyKeyOf(tenant, runId), value: encodeCustody(reestablished.held), opts: { expiresInSec: custodyTtlSec } },
-    ],
-  });
-};
 
 export const createReauthorizationCommit: CreateReauthorizationCommitFn = (redis, tenant) => async (record, reestablished, nowMs) => {
   const decided = decideReauthorizationCommit(tenant, record, reestablished, nowMs);

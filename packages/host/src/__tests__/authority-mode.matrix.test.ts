@@ -43,11 +43,12 @@ import { openDelegationWindow } from "../domain/delegated-custody.js";
 import { parseCustodySeconds } from "../domain/__tests__/fixtures/custody-seconds.js";
 import { durationOfMs, epochMsOf } from "../domain/duration.js";
 import { redactSecret } from "../domain/redacted-secret.js";
-import { boundAuthorityOf } from "../domain/bound-authority.js";
+import { boundAs } from "../domain/__tests__/fixtures/admitted-run.js";
 import { accessOf, checkAdmittedAuthority, planRunAuthority, routeRequirement } from "../domain/run-authority.js";
 import { manifestAuthorityOf } from "../domain/manifest-authority.js";
 import type { LogPort } from "../ports.js";
 import { createCapturingAuditSink } from "./acceptance/support/identity-fakes.js";
+import { orgHostOf } from "../domain/__tests__/fixtures.js";
 import {
   BUILT_IN_BROKERED_NAMESPACES,
   CAPABILITY_CATALOG,
@@ -642,11 +643,11 @@ const credential = (): AcquiredCredential => ({ accessToken: redactSecret("crede
 const admittedRun = (raw: RawCatalog, names: readonly string[]): BoundAuthority<BrokeredRunAuthority> => {
   const access = admittedAccess(raw, names);
   const initiator = { realmSub: USER.sub, entra: USER.entra };
-  if (access.kind === "app") return boundAuthorityOf<BrokeredRunAuthority>({ runId: runId("r"), authority: { kind: "user-app", agentClientId: AGENT, initiator, access } });
+  if (access.kind === "app") return boundAs<BrokeredRunAuthority>(runId("r"), { kind: "user-app", agentClientId: AGENT, initiator, access });
   const cap = parseCustodySeconds(60, 60);
   if (!cap.ok) throw new Error(`fixture custody cap refused: ${JSON.stringify(cap.error)}`);
   const delegation = openDelegationWindow(epochMsOf(0), durationOfMs(60_000), cap.value);
-  return boundAuthorityOf<BrokeredRunAuthority>({ runId: runId("r"), authority: { kind: "user-delegated", agentClientId: AGENT, initiator, access, delegation } });
+  return boundAs<BrokeredRunAuthority>(runId("r"), { kind: "user-delegated", agentClientId: AGENT, initiator, access, delegation });
 };
 
 describe("INV-2 sibling: the mint path acquires under the mode the owner answered at admission", () => {
@@ -662,7 +663,7 @@ describe("INV-2 sibling: the mint path acquires under the mode the owner answere
           identityOf: () => ok(ENTRA_IDENTITY),
           brokered: brokeredNamespacesOf(catalog),
           assignedScopes: () => new Set(names),
-          dynamicsOrgHost: "acme.crm4.dynamics.com",
+          dynamicsOrgHost: orgHostOf("acme.crm4.dynamics.com"),
           mint: { mintFederationAssertion: async (_a, capability) => ok({ token: redactSecret("assertion"), capability } as FederatedAssertion) },
           entra: {
             acquireApp: async (_i, assertion) => (paths.set(assertion.capability.name, "app"), ok(credential())),

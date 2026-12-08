@@ -88,17 +88,20 @@ export type FederationRunOrigin =
  * capability authority): the agent's realm assertion federated into its own
  * Entra identity. The record's `scope` is the gated capability's catalog name,
  * so it names exactly the capability the credential was (or would have been)
- * narrowed to, never a free string.
+ * narrowed to, never a free string. `M` is the authority mode of the path the
+ * record was made on (#73): the capability authority's AcquisitionPath<M>
+ * builds each attempt's FederationAuditFields<M> itself, so a delegated
+ * path's record cannot name `app`. The emitter reads any mode.
  */
-export type FederationAuditFields = {
+export type FederationAuditFields<M extends AuthorityMode = AuthorityMode> = {
   readonly runId: RunId;
   readonly nodeId: NodeId;
   readonly capability: GatedCapability;
   readonly agentClientId: AgentClientId;
   /** The agent's own Entra identity the credential is (or would have been) issued to. */
   readonly entraIdentity: EntraIdentityRef;
-  /** The capability's authority mode. */
-  readonly authority: AuthorityMode;
+  /** The capability's authority mode: the acquisition path's own. */
+  readonly authority: M;
   readonly origin: FederationRunOrigin;
 };
 

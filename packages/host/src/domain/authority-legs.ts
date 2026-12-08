@@ -30,6 +30,7 @@
  */
 
 import { err, ok, type Result } from "@fuguejs/framework";
+import { match } from "ts-pattern";
 import { agentClientIdForDag, parseAgentClientId, type AgentClientId } from "./auth.js";
 import type { HostConfig } from "./config.js";
 import type { CapabilityName } from "./capability-catalog.js";
@@ -51,9 +52,11 @@ import type {
   EntraTenantId,
   IdentityConfigFault,
   KeycloakLeg,
+  KeycloakLegKey,
   MintLegs,
   NonEmptyArray,
   NonEmptyReadonlySet,
+  UnwiredKeycloakLeg,
 } from "./run-authority-contract.js";
 
 /** The parsed configuration the legs are planned from. */
@@ -133,25 +136,33 @@ type Planned<T> = Result<T, NonEmptyArray<IdentityConfigFault>>;
 // ── The Keycloak leg ─────────────────────────────────────────────────────────
 
 /**
- * Wired iff credentials are present and a token endpoint resolves. With no
- * explicit KEYCLOAK_TOKEN_URL and no realm issuer (an unbrokered host) there is
- * no endpoint, so the leg stays unwired.
- *
- * KeycloakLeg's unwired variant can name only KEYCLOAK_AGENT_CLIENT_CREDENTIALS
- * (KeycloakLegKey, CT-1), so the unbrokered no-endpoint state names that key
- * even when it is set. That state never reaches an operator: a brokered host
- * always has a realm issuer, so its endpoint resolves and its leg is unwired
- * only for absent credentials; an unbrokered host mints nothing, and host.ts
- * warns it with unbrokeredIdentityWarning, never unwiredLegsWarning.
+ * Wired iff credentials are present and a token endpoint resolves; unwired
+ * stating which of the two is absent (#73), at least one by type. With no
+ * explicit KEYCLOAK_TOKEN_URL and no realm issuer (an unbrokered host) there
+ * is no endpoint.
  */
 const planKeycloakLeg = (config: LegConfig, realmIssuer: string | undefined): KeycloakLeg => {
+  const credentials = config.KEYCLOAK_AGENT_CLIENT_CREDENTIALS;
   const tokenUrl =
     config.KEYCLOAK_TOKEN_URL ??
     (realmIssuer === undefined ? undefined : `${realmIssuer.replace(/\/$/, "")}/protocol/openid-connect/token`);
-  return Object.keys(config.KEYCLOAK_AGENT_CLIENT_CREDENTIALS).length === 0 || tokenUrl === undefined
-    ? { kind: "unwired", missing: "KEYCLOAK_AGENT_CLIENT_CREDENTIALS" }
-    : { kind: "wired", tokenUrl, credentials: config.KEYCLOAK_AGENT_CLIENT_CREDENTIALS };
+  if (Object.keys(credentials).length === 0) return { kind: "unwired", credentials: "absent", endpoint: tokenUrl === undefined ? "absent" : "set" };
+  if (tokenUrl === undefined) return { kind: "unwired", credentials: "set", endpoint: "absent" };
+  return { kind: "wired", tokenUrl, credentials };
 };
+
+/**
+ * The one derivation of the keys that would wire an unwired Keycloak leg: each
+ * absent key, the credentials first, so every key named is one to set and none
+ * is named twice. mintLegsOf and the boot warning both list these.
+ */
+export const keycloakMissingOf = (leg: UnwiredKeycloakLeg): NonEmptyArray<KeycloakLegKey> =>
+  match(leg)
+    .returnType<NonEmptyArray<KeycloakLegKey>>()
+    .with({ credentials: "absent", endpoint: "absent" }, () => ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS", "KEYCLOAK_TOKEN_URL"])
+    .with({ credentials: "absent", endpoint: "set" }, () => ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS"])
+    .with({ credentials: "set", endpoint: "absent" }, () => ["KEYCLOAK_TOKEN_URL"])
+    .exhaustive();
 
 // ── The configured Entra leg ─────────────────────────────────────────────────
 
@@ -430,7 +441,8 @@ export const delegatedOverridesFault = (
 export const mintLegsOf = (legs: AuthorityLegs): MintLegs => {
   const { keycloak, entra } = legs;
   if (keycloak.kind === "unwired") {
-    return { kind: "dark", missing: [keycloak.missing, ...(entra.kind === "dark" ? entra.missing : [])] };
+    const [first, ...rest] = keycloakMissingOf(keycloak);
+    return { kind: "dark", missing: [first, ...rest, ...(entra.kind === "dark" ? entra.missing : [])] };
   }
   if (entra.kind === "dark") return { kind: "dark", missing: entra.missing };
   return { kind: "wired", keycloak, entra };
@@ -465,13 +477,13 @@ export const unbrokeredIdentityWarning = (config: Pick<HostConfig, UnbrokeredIgn
  * The ONE boot warning naming every dark leg by the keys that would wire it
  * (and a dark Entra leg's ignored keys), or `undefined` when every leg,
  * delegation included, is wired (NFR-020). Keys only, never a value (NFR-014).
- * A brokered host's only: there an unwired Keycloak leg means absent
- * credentials (planKeycloakLeg), so the key it names is the one to set.
+ * Each leg names exactly its absent keys (keycloakMissingOf, #73), so every
+ * key it names is one to set.
  */
 export const unwiredLegsWarning = (legs: AuthorityLegs): string | undefined => {
   const { keycloak, entra } = legs;
   const dark = [
-    ...(keycloak.kind === "unwired" ? [`Keycloak token endpoint (set ${keycloak.missing})`] : []),
+    ...(keycloak.kind === "unwired" ? [`Keycloak agent mint (set ${keycloakMissingOf(keycloak).join(", ")})`] : []),
     ...(entra.kind === "dark"
       ? [
           `Entra agent identity (set ${entra.missing.join(", ")}` +

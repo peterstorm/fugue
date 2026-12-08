@@ -1,17 +1,18 @@
 /**
- * Tests for the Dynamics org host grammar (domain/dynamics-org-host.ts) and the
- * two readers that depend on it: config's DYNAMICS_ORG_HOST parse refuses a
- * value that is not a bare host name at boot, and the capability gate reads a
- * configured string that is not one as unset, so no audience is ever built
- * from a padded, schemed or pathed value (FR-042).
+ * Tests for the Dynamics org host grammar (domain/dynamics-org-host.ts) and its
+ * one reader: config's DYNAMICS_ORG_HOST parse refuses a value that is not a
+ * bare host name at boot. The contracts carry the parsed DynamicsOrgHost from
+ * there (#73), so no audience is ever built from a padded, schemed or pathed
+ * value (FR-042): capability-gate.test.ts pins that a raw string cannot reach
+ * the gate.
  */
 
 import { describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
-import { audienceOfResource, gateAdmitted } from "../capability-gate.js";
+import { audienceOfResource } from "../capability-gate.js";
 import { parseHostConfig } from "../config.js";
-import { dynamicsOrgHostOf, parseDynamicsOrgHost } from "../dynamics-org-host.js";
-import { admitted } from "./fixtures/capabilities.js";
+import { parseDynamicsOrgHost } from "../dynamics-org-host.js";
+import { orgHostOf } from "./fixtures.js";
 
 const HOST = "org.crm4.dynamics.com";
 
@@ -64,34 +65,11 @@ describe("parseDynamicsOrgHost", () => {
       }),
     );
   });
-});
 
-describe("dynamicsOrgHostOf", () => {
-  it("reads unset, and any value that is not a host name, as no host", () => {
-    expect(dynamicsOrgHostOf(undefined)).toBeUndefined();
-    for (const raw of NOT_HOSTS) expect(dynamicsOrgHostOf(raw)).toBeUndefined();
-  });
-
-  it("reads a host name as itself", () => {
-    expect<string | undefined>(dynamicsOrgHostOf(HOST)).toBe(HOST);
-  });
-});
-
-describe("the gate over a configured string that is not a host name", () => {
-  it.each(NOT_HOSTS)("%p builds no dynamics audience: never a padded or schemed https:// value", (raw) => {
-    expect(audienceOfResource("dynamics", raw)).toBeUndefined();
-    const dynamics = admitted("dynamics:read", "app", "dynamics");
-    expect(gateAdmitted(dynamics, new Set(["dynamics:read"]), raw)).toEqual({
-      kind: "refused",
-      capability: dynamics,
-      reason: "dynamics-org-host-unset",
-    });
-  });
-
-  it("a host name yields exactly https://<host>", () => {
+  it("a parsed host's dynamics audience is exactly https://<host>", () => {
     fc.assert(
-      fc.property(fc.domain(), (host) => {
-        expect(audienceOfResource("dynamics", host)).toBe(`https://${host}`);
+      fc.property(fc.domain(), (raw) => {
+        expect<string | undefined>(audienceOfResource("dynamics", orgHostOf(raw))).toBe(`https://${raw}`);
       }),
     );
   });

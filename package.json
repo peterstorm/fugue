@@ -9,7 +9,7 @@
   "scripts": {
     "verify": "bash scripts/verify.sh",
     "check:verification-prerequisites": "bun scripts/verify-prerequisites.ts",
-    "lint": "env -u PI_CODING_AGENT bun node_modules/@peterstorm/loom/scripts/lint-project.ts",
+    "lint": "bun scripts/lint.ts",
     "typecheck": "bun run --parallel --filter '*' typecheck && bun run typecheck:scripts",
     "typecheck:scripts": "bun ./node_modules/typescript/bin/tsc --noEmit -p tsconfig.scripts.json",
     "test": "bun run --parallel --filter '*' test",
@@ -17,6 +17,7 @@
     "check:docs": "bun scripts/check-doc-links.ts",
     "check:identity-docs": "bun scripts/check-identity-docs.ts",
     "check:service-exposure": "bun scripts/check-service-exposure.ts",
+    "generate:brand-rules": "bun scripts/generate-contract-brand-rules.ts",
     "infra:up": "bash scripts/infra-up.sh",
     "infra:down": "bash scripts/infra-down.sh",
     "eval": "podman-compose -f infra/compose.yaml --profile eval up --build eval",

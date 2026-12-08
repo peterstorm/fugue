@@ -27,9 +27,11 @@ import { describe, expect, it } from "bun:test";
 import {
   dagId,
   err,
+  federationRejectedCause,
   type Capability,
   nodeId,
   ok,
+  parseAadstsCode,
   runId as runIdOf,
   type FrameworkError,
   type InvocationOrigin,
@@ -37,7 +39,10 @@ import {
   type RunId,
   type ScopedCapabilityHandle,
 } from "@fuguejs/framework";
-import { createCapabilityAuthority } from "../capability-authority.js";
+import type { FederationAuditFields } from "../broker-audit.js";
+import { createCapabilityAuthority, type AcquisitionPath } from "../capability-authority.js";
+import type { Equals, Pins, Refuses } from "../../domain/__tests__/fixtures/type-pins.js";
+import { discloseFrameworkError } from "../../domain/framework-error-http.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import { brokeredNamespacesOf } from "../../domain/capability-catalog.js";
 import type {
@@ -53,7 +58,7 @@ import type {
 import type { DynamicsReadHandle, MailSendHandle, SitesReadHandle } from "../../domain/capability-scope.js";
 import { epochMsOf } from "../../domain/duration.js";
 import { originOf } from "../../domain/run-authority.js";
-import type { AdmittedCapability, BoundAuthority, BrokeredRunAuthority } from "../../domain/run-authority-contract.js";
+import type { AdmittedCapability, AuthorityMode, BoundAuthority, BrokeredRunAuthority } from "../../domain/run-authority-contract.js";
 import {
   CALENDAR_READ,
   CATALOG,
@@ -70,6 +75,7 @@ import {
   userAppRun as kitUserAppRun,
 } from "./fixtures/capability-authority-kit.js";
 import { realmAssertionFor } from "./fixtures/token-request.js";
+import { orgHostOf } from "../../domain/__tests__/fixtures.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -175,7 +181,7 @@ const createWorld = (options: { readonly dynamicsOrgHost?: string } = { dynamics
     },
     brokered: brokeredNamespacesOf(CATALOG),
     assignedScopes: (agent) => new Set(ASSIGNED.get(agent) ?? []),
-    ...(options.dynamicsOrgHost !== undefined ? { dynamicsOrgHost: options.dynamicsOrgHost } : {}),
+    ...(options.dynamicsOrgHost !== undefined ? { dynamicsOrgHost: orgHostOf(options.dynamicsOrgHost) } : {}),
     mint: {
       mintFederationAssertion: async (agent, capability) => {
         calls.mint.push({ agent, capability: capability.name });
@@ -396,12 +402,25 @@ describe("the app path", () => {
       kind: "authority-unavailable",
       scope: MAIL_SEND,
       agentClientId: AGENT,
-      cause: { kind: "federation-rejected", reason: "subject" },
+      cause: federationRejectedCause("subject"),
     });
     w.script.mint = () => err({ kind: "grant-missing", grants: [{ kind: "entra-exchange" }] });
     const failed = expectFailure(await mint("send", [MAIL_SEND]));
     expect(failed).toMatchObject({ kind: "authority-unavailable", cause: { kind: "federation-grant-missing", grants: ["entra-exchange"] } });
     expect(w.calls.app).toHaveLength(1);
+  });
+
+  it("AS-005, #73: Entra's federation rejection with AADSTS 700212 reaches the node's cause with its code, and the caller's answer omits the code", async () => {
+    const w = createWorld();
+    const code = parseAadstsCode(700212);
+    if (code === undefined) throw new Error("fixture: 700212 is an AADSTS code");
+    w.script.app = () => err({ kind: "federation-rejected", reason: "audience", aadsts: code });
+    const failure = expectFailure(await openRun(w, agentRun(AGENT, [MAIL_SEND])).mint("send", [MAIL_SEND]));
+    if (failure.kind !== "authority-unavailable") throw new Error(`expected authority-unavailable, got ${failure.kind}`);
+    expect(failure.cause).toEqual(federationRejectedCause("audience", code));
+    const disclosed = discloseFrameworkError(failure);
+    expect(disclosed).toMatchObject({ kind: "client-safe", status: 502, details: { cause: { kind: "federation-rejected", reason: "audience" } } });
+    expect(JSON.stringify(disclosed)).not.toContain("700212");
   });
 
   it("a port that throws across its boundary is infra-unreachable at the path's entry hop, logged once naming the run, node, capability, Entra identity and the thrown value's name but never its message, and never cached", async () => {
@@ -747,3 +766,29 @@ describe("one custody cell per user-delegated forRun", () => {
     expect(w.calls.cells).toEqual([bound.runId, second.runId]);
   });
 });
+
+// ── The audit record's authority is its path's mode (#73) ────────────────────
+
+type AttemptOf<M extends AuthorityMode> = ReturnType<AcquisitionPath<M>["attemptFor"]>;
+
+/**
+ * Compile-time pins (the compiler is the assertion): a path builds each
+ * attempt's audit fields under its own mode and the attempt's acquisition
+ * takes no fields, so a delegated path's record cannot name `app`, an app
+ * path's cannot name `delegated`, and neither path passes for the other. A
+ * refusal reads `fieldsFor`, which answers the mode-stamped fields alone: no
+ * acquisition is reachable from it.
+ */
+export type AuditModePins = Pins<
+  [
+    Equals<ReturnType<AcquisitionPath<"delegated">["fieldsFor"]>, FederationAuditFields<"delegated">>,
+    Equals<ReturnType<AcquisitionPath<"app">["fieldsFor"]>, FederationAuditFields<"app">>,
+    Equals<AttemptOf<"delegated">["fields"]["authority"], "delegated">,
+    Equals<AttemptOf<"app">["fields"]["authority"], "app">,
+    Equals<Parameters<AttemptOf<"delegated">["acquire"]>, []>,
+    Equals<Parameters<AttemptOf<"app">["acquire"]>, []>,
+    Refuses<FederationAuditFields<"delegated">["authority"], "app">,
+    Refuses<AcquisitionPath<"delegated">, AcquisitionPath<"app">>,
+    Refuses<AcquisitionPath<"app">, AcquisitionPath<"delegated">>,
+  ]
+>;
