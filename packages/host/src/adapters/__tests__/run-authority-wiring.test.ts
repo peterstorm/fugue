@@ -34,8 +34,8 @@ import { durationOfMs, durationOfSeconds, epochMsOf } from "../../domain/duratio
 import { jwksUriFor } from "../../domain/entra-user-token.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
 import type { RegisteredDag } from "../../domain/registry.js";
-import { boundAuthorityOf } from "../../domain/bound-authority.js";
-import { requirementsOf } from "../../domain/run-authority.js";
+import { boundFromEstablishment } from "../../domain/bound-authority.js";
+import { bindAdmission, requirementsOf } from "../../domain/run-authority.js";
 import type {
   AdmittedRun,
   BoundAuthority,
@@ -585,8 +585,9 @@ describe("composeRunAuthorityWiring: IN-21, the boot BrokeringNow", () => {
       // The planner: an unbrokered plan exactly when the wiring is unbrokered.
       const admitted = await admit(w, "app", TEAM);
       expect(admitted.plan.kind).toBe(combination.issuer ? "agent" : "unbrokered");
-      if (admitted.plan.kind === "user-delegated-pending") throw new Error("a team run is never pending");
-      const bound = boundAuthorityOf({ runId: admitted.runId, authority: admitted.plan });
+      const binding = bindAdmission(admitted);
+      if (binding.kind === "pending") throw new Error("a team run is never pending");
+      const { bound } = binding;
       const requirements = requirementsOf(DAGS.app.dag);
 
       // The lifecycle's drift check: the admitted access matches its BrokeringNow, so the slice runs.
@@ -649,15 +650,12 @@ describe("composeRunAuthorityWiring: delegatedAudience (INV-5) and verifyReautho
     for (const model of ["agent-id", "app-registration"] as const) {
       const w = worldOf(envOf(model));
       const admitted = await admit(w, "delegated", USER, AUDIENCE_OF[model]);
-      if (admitted.plan.kind !== "user-delegated-pending") throw new Error(`expected a pending plan, got ${admitted.plan.kind}`);
+      const binding = bindAdmission(admitted);
+      if (binding.kind !== "pending") throw new Error(`expected a pending plan, got ${admitted.plan.kind}`);
       const { entra } = wiringOf(w).legs;
       if (entra.kind !== "wired" || entra.delegation.kind !== "wired") throw new Error("expected a delegating leg");
-      const { agentClientId, initiator, access } = admitted.plan;
       const delegation = openDelegationWindow(epochMsOf(Date.now()), durationOfSeconds(600), entra.delegation.maxSec);
-      const bound: BoundAuthority<UserDelegatedAuthority> = boundAuthorityOf({
-        runId: admitted.runId,
-        authority: { kind: "user-delegated", agentClientId, initiator, access, delegation },
-      });
+      const bound: BoundAuthority<UserDelegatedAuthority> = boundFromEstablishment(binding.admitted, delegation);
       const fresh = await userTokenFor(AUDIENCE_OF[model]);
       const grant = unwrap(await wiringOf(w).verifyReauthorization(bound, USER, { kind: "present", token: redactSecret(fresh) }), "re-authorization");
       expect(grant.token).toEqual(redactSecret(fresh));

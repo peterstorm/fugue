@@ -69,7 +69,7 @@ import { parseCustodySeconds } from "../domain/__tests__/fixtures/custody-second
 import { durationOfSeconds, epochMsOf } from "../domain/duration.js";
 import { issuerFor } from "../domain/entra-user-token.js";
 import { redactSecret } from "../domain/redacted-secret.js";
-import { boundAuthorityOf } from "../domain/bound-authority.js";
+import { boundAs } from "../domain/__tests__/fixtures/admitted-run.js";
 import { admitDelegatedPresentation, planReauthorization, planRunAuthority } from "../domain/run-authority.js";
 import type {
   AgentMapping,
@@ -475,7 +475,7 @@ describe("INV-5 sibling: run-start admission verifies against the owner's audien
         if (!pending.ok) throw new Error(`expected a pending plan: ${JSON.stringify(pending.error)}`);
         const { agentClientId, initiator, access } = pending.value;
         const delegation = openDelegationWindow(NOW, durationOfSeconds(600), custodyMax);
-        const bound = boundAuthorityOf({ runId: runId("parked-run"), authority: { kind: "user-delegated", agentClientId, initiator, access, delegation } });
+        const bound = boundAs(runId("parked-run"), { kind: "user-delegated", agentClientId, initiator, access, delegation });
 
         const again = planReauthorization(bound, USER, { kind: "present", token: redactSecret("again") }, legs, NOW);
         expect(again.ok && again.value.step.expect).toEqual(step.expect);

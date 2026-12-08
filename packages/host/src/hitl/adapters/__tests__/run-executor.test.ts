@@ -33,6 +33,7 @@ import {
   createMapNode,
   nonEmptyString,
   authorityChangedError,
+  runId,
 } from "@fuguejs/framework";
 import { compileDagToMachine, persistDagContext } from "@fuguejs/framework/advanced";
 import type {
@@ -69,7 +70,7 @@ import { durationOfSeconds, epochMsOf } from "../../../domain/duration.js";
 import { openDelegationWindow } from "../../../domain/delegated-custody.js";
 import { parseCustodySeconds } from "../../../domain/__tests__/fixtures/custody-seconds.js";
 import { delegatedAccessOf } from "../../__tests__/fixtures/delegated-access.js";
-import { boundAuthorityOf } from "../../../domain/bound-authority.js";
+import { boundAs } from "../../../domain/__tests__/fixtures/admitted-run.js";
 import { accessOf, originOf, unbrokeredAccessOf } from "../../../domain/run-authority.js";
 import { createRunAuthorityLifecycle } from "../../../adapters/run-authority-lifecycle.js";
 import type { RunExecutionJob } from "../../ports.js";
@@ -183,7 +184,7 @@ const silentLog = { info: () => {}, warn: () => {}, error: () => {} };
 const UNBROKERED: RunAuthority = { kind: "unbrokered", principal: { kind: "agent" }, access: unbrokeredAccessOf([]) };
 
 /** The recorded authority of run-1, bound to its record's run id. */
-const boundOf = (authority: RunAuthority = UNBROKERED): BoundAuthority => boundAuthorityOf({ runId: "run-1" as never, authority });
+const boundOf = (authority: RunAuthority = UNBROKERED): BoundAuthority => boundAs(runId("run-1"), authority);
 
 const EXEC_AGENT = "fugue-agent-exec" as AgentClientId;
 const USERS_READ = "msgraph:users.read";

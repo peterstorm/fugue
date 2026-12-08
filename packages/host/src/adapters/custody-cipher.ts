@@ -62,27 +62,20 @@ const decryptOrUndefined = async (
   }
 };
 
+/** An AES-GCM key over a keyring's raw bytes; a copy, since WebCrypto takes an ArrayBuffer-backed view. */
+const aesKeyOf = (raw: Uint8Array): Promise<CryptoKey> =>
+  crypto.subtle.importKey("raw", new Uint8Array(raw), { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+
 export const createCustodyCipher = (keyring: CustodyKeyring): CustodyCipher => {
-  const keys: ReadonlyMap<string, Promise<CryptoKey>> = new Map(
-    [...keyring.keys].map(([kid, raw]) => [
-      kid,
-      crypto.subtle.importKey("raw", new Uint8Array(raw), { name: "AES-GCM" }, false, ["encrypt", "decrypt"]),
-    ]),
-  );
-  const activeKey = keys.get(keyring.active);
-  // Unreachable for a parsed keyring: parseCustodyKeyring (domain/custody-keyring.ts)
-  // proves the active kid is one of the keys and freezes the keyring so it stays one.
-  // CT-1 declares CustodyKeyring without that proof in its type, so the lookup is still
-  // typed as able to miss; a hand-forged keyring is the only way to reach this.
-  if (activeKey === undefined) {
-    throw new Error(`createCustodyCipher: the active kid "${keyring.active}" is not in the keyring`);
-  }
+  const keys: ReadonlyMap<string, Promise<CryptoKey>> = new Map([...keyring.keys].map(([kid, raw]) => [kid, aesKeyOf(raw)]));
+  // The keyring carries its active kid with that kid's key (CT-1, #73): sealing needs no lookup that could miss.
+  const activeKey = aesKeyOf(keyring.active.key);
 
   return {
     seal: async (binding, plaintext) => {
       const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
       const ciphertext = await crypto.subtle.encrypt(gcm(iv, binding), await activeKey, encoder.encode(revealSecret(plaintext)));
-      const credential = { kid: keyring.active, iv: base64url(iv), ciphertext: base64url(new Uint8Array(ciphertext)) };
+      const credential = { kid: keyring.active.kid, iv: base64url(iv), ciphertext: base64url(new Uint8Array(ciphertext)) };
       return { binding, credential } as SealedFor;
     },
 

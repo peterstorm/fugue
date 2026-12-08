@@ -55,14 +55,13 @@ import {
   renewedAuthority,
   transitionCustody,
 } from "../domain/delegated-custody.js";
-import { boundAuthorityOf } from "../domain/bound-authority.js";
+import { boundFromEstablishment } from "../domain/bound-authority.js";
 import type { HostError } from "../domain/host-error.js";
 import type {
   AdmittedCapability,
   DelegatedPermissions,
   DelegatingAccess,
   RedactedSecret,
-  UserDelegatedAuthority,
   VerifiedDelegationGrant,
 } from "../domain/run-authority-contract.js";
 import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
@@ -174,15 +173,12 @@ const exchangeOnBehalfOf = async (
 export const establishDelegation =
   (logger: LogPort): EstablishDelegationFn =>
   async (deps, admitted, window) => {
-    const { agentClientId, initiator, access, grant } = admitted.plan;
+    const { agentClientId, access, grant } = admitted.plan;
     const refresh = await exchangeOnBehalfOf(deps, logger, admitted.runId, agentClientId, access, grant);
     if (!refresh.ok) return refresh;
     const t = deps.now();
     const { maxSec } = deps.leg.delegation;
-    const bound = boundAuthorityOf<UserDelegatedAuthority>({
-      runId: admitted.runId,
-      authority: { kind: "user-delegated", agentClientId, initiator, access, delegation: openDelegationWindow(t, window, maxSec) },
-    });
+    const bound = boundFromEstablishment(admitted, openDelegationWindow(t, window, maxSec));
     const sealed = await deps.cipher.seal(custodyBindingOf(bound), refresh.value);
     const held = transitionCustody({ kind: "absent" }, { kind: "establish", sealed, nowMs: t, cap: maxSec });
     if (!held.ok) return err(establishFaultOf(held.error));

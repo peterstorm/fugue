@@ -1,0 +1,11 @@
+{
+  "kind": "regex",
+  "name": "contract-brand-single-minter-catalog",
+  "description": "#73: the catalog brands CT-1 declares (CapabilityScope, CapabilityCatalog, AdmittedCapability, DelegatedPermissions, BrokeredNamespaces) are minted only in packages/host/src/domain/capability-catalog.ts, each by one module-private cast (scopeOf, catalogOf, admittedCapabilityFrom, parseDelegatedPermissions, brokeredNamespacesOf). TypeScript compiles `x as Brand` wherever x has the unbranded shape, so moving or exporting the brand cannot stop a second minter: this rule refuses an `as` cast to any of the five outside its owner file and the tests. One rule per owner file, so a brand is excluded only in its own owner (the contract-brand-single-minter-* family).",
+  "extensions": [".ts", ".tsx"],
+  "pattern": "\\bas\\s+(?:CapabilityScope|CapabilityCatalog|AdmittedCapability|DelegatedPermissions|BrokeredNamespaces)\\b",
+  "flags": "",
+  "excludePatterns": ["packages/host/src/domain/capability-catalog.ts", ".test.ts", "__tests__/"],
+  "fixHint": "Build the value through capability-catalog.ts: parseCapabilityCatalog / loadCapabilityCatalog for a catalog and its scopes, admittedCapabilityOf(scope) or admittedCapabilityFrom(name, resource) for an AdmittedCapability, parseDelegatedPermissions for permissions, brokeredNamespacesOf(catalog) for the namespaces.",
+  "enabled": true
+}

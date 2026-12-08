@@ -65,6 +65,14 @@ against an audience from exactly one source (INV-5).
 for a `verify-delegated` step, then pass 2 (pure, claims and binding), composed
 once into a branded `AdmittedRun` before the HITL fork and `acquire`.**
 
+*Amended 2026-12-08 (#73):* `AdmittedRun` is distributive over its plan, so a
+ts-pattern match on `plan.kind` narrows the branded run itself, with no cast:
+`bindAdmission` hands a pending run on as an `AdmittedRun<PendingPlan>` and
+binds a decided one with `boundFromAdmission`. The
+contract-brand-single-minter-admitted-run rule
+(`.claude/linter/rules/contract-brand-single-minter-admitted-run.json`) refuses
+`as AdmittedRun` outside `run-authority-admission.ts` and the tests.
+
 - **Pass 1:** `planRunAuthority` in
   `packages/host/src/domain/run-authority.ts`. It reads the requirements from
   `requirementsOf`, built on the `runtimeNodeInventory` that
@@ -115,7 +123,8 @@ once into a branded `AdmittedRun` before the HITL fork and `acquire`.**
   outranks every pass-2 refusal, so splitting the work keeps the one order.
 - **Composition:** `createRunAuthorityAdmission` in
   `packages/host/src/adapters/run-authority-admission.ts` is the only builder
-  of `AdmittedRun`, which carries the run id, DAG, owner team and plan. A
+  of `AdmittedRun`, which carries the run id, DAG, owner team and plan (held
+  by lint since 2026-12-08, #73: see the amendment above). A
   signing-key outage (transport failure, timeout, a key set that is not 200)
   rejects as an outage and is never a refusal of the user's token.
 - **Call site:** `packages/host/src/http/handlers/run-dag.ts` calls

@@ -78,11 +78,27 @@ lifecycle.**
   carrying the agent client, the initiator where there is one, and its admitted
   `access`. No variant holds a run id or an audience. The branded
   `BoundAuthority` pairs it with the run id, built only by `bindAdmission`,
-  delegation establishment, `boundAuthorityOf` (from a record's own `runId`) and
+  delegation establishment, `boundFromRecord` (from a record's own `runId`) and
   `renewedAuthority`.
 - **Sources.** The sync route takes it from admission; a HITL slice takes it
   from `RunRecord.authority` (`packages/host/src/hitl/types.ts`) through
-  `boundAuthorityOf(record)`.
+  `boundFromRecord(record)`.
+  - *Amended 2026-12-08 (#73):* these bullets first named one binder,
+    boundAuthorityOf, which took any `{ runId, authority }`.
+    `packages/host/src/domain/bound-authority.ts` now has one binder per
+    source, each taking that source's own proof of the pairing:
+    `boundFromAdmission` (a decided `AdmittedRun`), `boundFromEstablishment`
+    (a pending `AdmittedRun` and its window), `boundFromRenewal` (the bound it
+    renews) and `boundFromRecord` (a `RecordedRun`: run id, DAG, owner team
+    and authority, the persisted record's shape). A loose pair no longer
+    compiles as a record. `BoundAuthority` is distributive over its authority,
+    so a holder narrows it with a ts-pattern match on `authority.kind` and
+    keeps the very pair; nothing re-pairs a run id. The
+    contract-brand-single-minter-bound-authority rule
+    (`.claude/linter/rules/contract-brand-single-minter-bound-authority.json`)
+    refuses `as BoundAuthority` outside `bound-authority.ts` and the tests. The
+    limit the types cannot close: a `RunId` carries nothing of its run, so the
+    record binder trusts the record the run store parsed.
 - **The broker.** `createCapabilityAuthority`
   (`packages/host/src/adapters/capability-authority.ts`) is boot-scoped and
   exposes only `forRun(bound: BoundAuthority<BrokeredRunAuthority>)`, which

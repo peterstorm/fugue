@@ -38,6 +38,7 @@
  * through that one handle, and an unbrokered run mints nothing.
  */
 
+import { isMatching } from "ts-pattern";
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { z } from "zod";
@@ -78,7 +79,7 @@ import type { EstablishmentFault } from "../domain/capability-authority-contract
 import { parseCapabilityCatalog } from "../domain/capability-catalog.js";
 import { openDelegationWindow } from "../domain/delegated-custody.js";
 import { durationOfSeconds, epochMsOf } from "../domain/duration.js";
-import { boundAuthorityOf } from "../domain/bound-authority.js";
+import { boundAs } from "../domain/__tests__/fixtures/admitted-run.js";
 import { originOf, unbrokeredAccessOf } from "../domain/run-authority.js";
 import type {
   AuthorizedRun,
@@ -228,7 +229,7 @@ const isBrokered = (kind: RunKind): boolean => kind !== "unbrokered";
 const recordedBound = (kind: Exclude<RunKind, "user-delegated">, id: string): BoundAuthority => {
   const plan = planOf(kind);
   if (plan.kind === "user-delegated-pending") throw new Error("decided plan expected");
-  return boundAuthorityOf({ runId: runId(id), authority: plan });
+  return boundAs(runId(id), plan);
 };
 
 /** Record the party's delegated run under `id` through establishForRecord: the bound its persist was handed. */
@@ -384,8 +385,8 @@ describe("INV-6 owner rows: no handle outside a bracket", () => {
     expect(await recorded.lifecycle.establishForRecord(admittedRun("agent", "record-ok"), WINDOW, async () => ok("written"))).toEqual(ok("written"));
 
     const bound = await recordedDelegatedBound(recorded.lifecycle, "record-delegated");
-    if (bound.authority.kind !== "user-delegated") throw new Error("not a delegated record");
-    const reauthorized = await recorded.lifecycle.reauthorize(boundAuthorityOf({ runId: bound.runId, authority: bound.authority }), DELEGATED_PLAN.grant);
+    if (!isMatching({ authority: { kind: "user-delegated" } } as const, bound)) throw new Error("not a delegated record");
+    const reauthorized = await recorded.lifecycle.reauthorize(bound, DELEGATED_PLAN.grant);
     expect(reauthorized.ok ? reauthorized.value.bound.runId : reauthorized).toBe(bound.runId);
 
     const refused = ownerWith({ establishRefused: true });

@@ -63,7 +63,9 @@ import { openDelegationWindow } from "../../domain/delegated-custody.js";
 import { addDuration, durationOfMs, epochMsOf } from "../../domain/duration.js";
 import { httpStatusFor, type HostError } from "../../domain/host-error.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
-import { boundAuthorityOf } from "../../domain/bound-authority.js";
+import { isMatching } from "ts-pattern";
+import { boundFromEstablishment } from "../../domain/bound-authority.js";
+import { boundAs } from "../../domain/__tests__/fixtures/admitted-run.js";
 import { originOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
 import type {
   AdmittedRun,
@@ -125,7 +127,7 @@ const planFor = (kind: Kind): RunAuthorityPlan => (kind === "user-delegated" ? p
 const admitted = (kind: Kind, id: string = kind): AdmittedRun => admittedRunOf(planFor(kind), runId(id));
 
 const recordOf = (kind: Exclude<Kind, "user-delegated">, id: string = kind): BoundAuthority =>
-  boundAuthorityOf({ runId: runId(id), authority: decided[kind] });
+  boundAs(runId(id), decided[kind]);
 
 // ── Fakes for every dependency ───────────────────────────────────────────────
 
@@ -190,10 +192,8 @@ const fakes = (script: Script = {}) => {
       established.push(run.runId);
       if (script.establishThrows !== undefined) throw script.establishThrows;
       if (script.establishFault !== undefined) return err(script.establishFault);
-      const { agentClientId, initiator, access } = run.plan;
-      const delegation = openDelegationWindow(now(), window, MAX);
       custody.set(run.runId, "held");
-      return ok(boundAuthorityOf({ runId: run.runId, authority: { kind: "user-delegated", agentClientId, initiator, access, delegation } }));
+      return ok(boundFromEstablishment(run, openDelegationWindow(now(), window, MAX)));
     },
     reestablish: async (bound, presented) => {
       reestablished.push({ bound, grant: presented });
@@ -254,8 +254,9 @@ const delegatedRecord = async (world: ReturnType<typeof fakes>, id = "recorded")
     captured = bound;
     return ok(undefined);
   });
-  if (!result.ok || captured === undefined || captured.authority.kind !== "user-delegated") throw new Error("expected a recorded delegated run");
-  return boundAuthorityOf({ runId: captured.runId, authority: captured.authority });
+  const bound = captured;
+  if (!result.ok || bound === undefined || !isMatching({ authority: { kind: "user-delegated" } } as const, bound)) throw new Error("expected a recorded delegated run");
+  return bound;
 };
 
 const firstOf = <T>(items: readonly T[]): T => {

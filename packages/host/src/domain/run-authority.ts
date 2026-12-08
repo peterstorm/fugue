@@ -49,13 +49,14 @@
  * mint leg is the mint path's authority-unconfigured, so none is read here.
  */
 
-import { err, ok, runtimeNodeInventory, type DagDef, type DagId, type Result, type RunId } from "@fuguejs/framework";
-import { match } from "ts-pattern";
+import { err, ok, runtimeNodeInventory, type DagDef, type DagId, type Result } from "@fuguejs/framework";
+import { match, P } from "ts-pattern";
 import { z } from "zod";
 import { agentClientIdForDag, parseAgentClientId, type AgentClientId, type AgentClientMap } from "./auth.js";
 import { delegatedAudienceFor, delegationOf } from "./authority-legs.js";
-import { boundAuthorityOf } from "./bound-authority.js";
+import { boundFromAdmission, boundFromRecord } from "./bound-authority.js";
 import {
+  admittedCapabilityFrom,
   admittedCapabilityOf,
   classifyCapabilities,
   classifyCapability,
@@ -114,6 +115,7 @@ import type {
   PlanRunAuthorityFn,
   PresentationRefusal,
   RawCapabilityRequirement,
+  RecordedRun,
   RedactedSecret,
   RequirementRef,
   RequirementRoute,
@@ -285,7 +287,7 @@ const notBrokeredNames = (
   requirements: readonly RawCapabilityRequirement[],
   brokered: readonly CapabilityRequirement[],
 ): ReadonlySet<string> => {
-  const scoped = new Set(brokered.map(({ scope }) => scope.name));
+  const scoped: ReadonlySet<string> = new Set(brokered.map(({ scope }) => scope.name));
   return new Set(requirements.map(({ capability }) => capability).filter((name) => !scoped.has(name)));
 };
 
@@ -541,22 +543,25 @@ export type AdmissionBinding =
   | { readonly kind: "bound"; readonly bound: BoundAuthority<Exclude<RunAuthority, { readonly kind: "user-delegated" }>> }
   | { readonly kind: "pending"; readonly admitted: AdmittedRun<PendingPlan> };
 
-/** The lifecycle's one split of an admitted run. */
-export const bindAdmission = (admitted: AdmittedRun): AdmissionBinding => {
-  const { plan, runId } = admitted;
-  // The plan just read as pending is the admitted run's own plan: the narrowing the brand cannot carry.
-  if (plan.kind === "user-delegated-pending") return { kind: "pending", admitted: admitted as AdmittedRun<PendingPlan> };
-  return { kind: "bound", bound: boundAuthorityOf({ runId, authority: plan }) };
-};
+/**
+ * The lifecycle's one split of an admitted run. AdmittedRun is distributive
+ * over its plan, so matching the plan's kind narrows the admitted run itself:
+ * no cast, and the pending arm is the very run admission built.
+ */
+export const bindAdmission = (admitted: AdmittedRun): AdmissionBinding =>
+  match<AdmittedRun, AdmissionBinding>(admitted)
+    .with({ plan: { kind: "user-delegated-pending" } }, (pending) => ({ kind: "pending", admitted: pending }))
+    .with({ plan: { kind: P.union("unbrokered", "agent", "user-app") } }, (decided) => ({ kind: "bound", bound: boundFromAdmission(decided) }))
+    .exhaustive();
 
-/** An awaiting record's one narrowing: Err is a corrupt record, never a cast. */
-export const delegatedBoundOf = (record: {
-  readonly runId: RunId;
-  readonly authority: RunAuthority;
-}): Result<BoundAuthority<UserDelegatedAuthority>, { readonly kind: "record-not-delegated" }> => {
-  const { runId, authority } = record;
-  return authority.kind === "user-delegated" ? ok(boundAuthorityOf({ runId, authority })) : err({ kind: "record-not-delegated" });
-};
+type DelegatedRecordBound = Result<BoundAuthority<UserDelegatedAuthority>, { readonly kind: "record-not-delegated" }>;
+
+/** An awaiting record's one narrowing: Err is a corrupt record, never a cast. The bound is the record's own pair, narrowed. */
+export const delegatedBoundOf = (record: RecordedRun): DelegatedRecordBound =>
+  match<BoundAuthority, DelegatedRecordBound>(boundFromRecord(record))
+    .with({ authority: { kind: "user-delegated" } }, (delegated) => ok(delegated))
+    .with({ authority: { kind: P.union("unbrokered", "agent", "user-app") } }, () => err({ kind: "record-not-delegated" }))
+    .exhaustive();
 
 // ── Execution views ──────────────────────────────────────────────────────────
 
@@ -716,17 +721,15 @@ export const serializeRunAccess = (access: AdmittedAccess): RunAccessWire => {
 };
 
 /**
- * The parser's builder of AdmittedCapability, beside admittedCapabilityOf: a
- * name in the catalog's own grammar (parseCapabilityName, the parser every
- * catalog key passes) and a resource it read, so the brand means the same on
- * both paths. Undefined for a name outside the grammar.
+ * A persisted capability through the catalog's one AdmittedCapability builder
+ * (admittedCapabilityFrom), its name read back through the catalog grammar
+ * (parseCapabilityName, the parser every catalog key passes), so the brand
+ * means the same as on admission's path. Undefined for a name outside the
+ * grammar.
  */
 const admittedFromWire = ({ name, resource }: CapabilityWire): AdmittedCapability | undefined => {
   const parsed = parseCapabilityName(name);
-  if (!parsed.ok) return undefined;
-  // AdmittedCapability's name is a plain string; widen the CapabilityName brand so the one brand cast is AdmittedCapability's.
-  const admittedName: string = parsed.value;
-  return { name: admittedName, resource } as AdmittedCapability;
+  return parsed.ok ? admittedCapabilityFrom(parsed.value, resource) : undefined;
 };
 
 /**

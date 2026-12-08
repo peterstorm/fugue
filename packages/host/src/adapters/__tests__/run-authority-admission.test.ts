@@ -26,8 +26,8 @@ import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { jwksUriFor } from "../../domain/entra-user-token.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
 import type { RegisteredDag } from "../../domain/registry.js";
-import { boundAuthorityOf } from "../../domain/bound-authority.js";
-import { planRunAuthority, requirementsOf } from "../../domain/run-authority.js";
+import { boundFromEstablishment } from "../../domain/bound-authority.js";
+import { bindAdmission, planRunAuthority, requirementsOf } from "../../domain/run-authority.js";
 import type {
   AdmissionRefusal,
   AdmissionStep,
@@ -394,13 +394,12 @@ describe("createReauthorizationVerifier: planReauthorization, then the run-start
   /** A parked user-delegated run of the delegated DAG, admitted through the composition, for the recorded initiator. */
   const parkedRun = async (a: Admission): Promise<BoundAuthority<UserDelegatedAuthority>> => {
     const admitted = unwrap(await a.admit(USER, DAGS.delegated, present(await userToken()), nextRunId()), "admission");
-    const { plan } = admitted;
+    const binding = bindAdmission(admitted);
     const { entra: leg } = a.legs;
-    if (plan.kind !== "user-delegated-pending") throw new Error(`expected a pending plan, got ${plan.kind}`);
+    if (binding.kind !== "pending") throw new Error(`expected a pending plan, got ${admitted.plan.kind}`);
     if (leg.kind !== "wired" || leg.delegation.kind !== "wired") throw new Error("expected a delegating leg");
     const delegation = openDelegationWindow(epochMsOf(Date.now()), durationOfSeconds(600), leg.delegation.maxSec);
-    const { agentClientId, initiator, access } = plan;
-    return boundAuthorityOf({ runId: admitted.runId, authority: { kind: "user-delegated", agentClientId, initiator, access, delegation } });
+    return boundFromEstablishment(binding.admitted, delegation);
   };
 
   test("AD-13: a static refusal fetches no key: another principal, then a missing token naming the run's audience", async () => {

@@ -158,7 +158,7 @@ describe("HostConfig — DELEGATED_CUSTODY_KEYS keyring shape (every key 32 byte
     const result = parsedWith({ DELEGATED_CUSTODY_KEYS: JSON.stringify({ active: "k2", keys: { k1: KEY_32, k2: KEY_32 } }) });
     if (!result.ok) throw new Error(JSON.stringify(result.error));
     const keyring = result.value.DELEGATED_CUSTODY_KEYS;
-    expect(keyring?.active).toBe("k2");
+    expect(keyring?.active.kid).toBe("k2");
     expect([...(keyring?.keys.keys() ?? [])]).toEqual(["k1", "k2"]);
     expect(keyring?.keys.get("k1")).toEqual(new Uint8Array(32).fill(5));
   });

@@ -1,0 +1,11 @@
+{
+  "kind": "regex",
+  "name": "contract-brand-single-minter-custody-keyring",
+  "description": "#73: CustodyKeyring (CT-1) is minted only in packages/host/src/domain/custody-keyring.ts, by parseCustodyKeyring, which proves every key 32 bytes and the active kid one of them and carries the active key beside its kid. A cast elsewhere would skip that proof; this rule refuses `as CustodyKeyring` outside its owner file and the tests (the contract-brand-single-minter-* family).",
+  "extensions": [".ts", ".tsx"],
+  "pattern": "\\bas\\s+CustodyKeyring\\b",
+  "flags": "",
+  "excludePatterns": ["packages/host/src/domain/custody-keyring.ts", ".test.ts", "__tests__/"],
+  "fixHint": "Parse the keyring with parseCustodyKeyring({ active, keys }) from domain/custody-keyring.ts (tests: adapters/__tests__/fixtures/custody-keyring.ts).",
+  "enabled": true
+}

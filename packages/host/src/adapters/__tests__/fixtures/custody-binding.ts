@@ -4,7 +4,7 @@
  * or the guard those builders enforce:
  *
  *   - a CustodyBinding: custodyBindingOf over a user-delegated BoundAuthority
- *     (boundAuthorityOf), its access built by admission over the kit's catalog
+ *     (boundAs), its access built by admission over the kit's catalog
  *     and its window by parseDelegationWindow with both instants at the
  *     binding's expiry;
  *   - a HeldFor: transitionCustody's establish successor (LC-1's guard) for a
@@ -17,7 +17,7 @@
 
 import type { RunId } from "@fuguejs/framework";
 import type { AgentClientId } from "../../../domain/auth.js";
-import { boundAuthorityOf } from "../../../domain/bound-authority.js";
+import { boundAs } from "../../../domain/__tests__/fixtures/admitted-run.js";
 import type { CustodyBinding, HeldFor, SealedFor } from "../../../domain/delegated-custody-contract.js";
 import { custodyBindingOf, parseDelegationWindow, transitionCustody } from "../../../domain/delegated-custody.js";
 import { parseCustodySeconds } from "../../../domain/__tests__/fixtures/custody-seconds.js";
@@ -47,15 +47,12 @@ export const CUSTODY_BINDING_FIELDS: CustodyBindingFields = {
 export const custodyBindingFrom = (fields: Partial<CustodyBindingFields> = {}): CustodyBinding => {
   const { run, agentClientId, oid, tid, expiresAtMs } = { ...CUSTODY_BINDING_FIELDS, ...fields };
   return custodyBindingOf(
-    boundAuthorityOf<UserDelegatedAuthority>({
-      runId: run as RunId,
-      authority: {
-        kind: "user-delegated",
-        agentClientId: agentClientId as AgentClientId,
-        initiator: { realmSub: "custody-fixture-user" as RealmSubject, entra: { oid: oid as EntraObjectId, tid: tid as EntraTenantId } },
-        access: delegatingAccessFor([SITES_READ]),
-        delegation: unwrap(parseDelegationWindow({ runDeadlineMs: expiresAtMs, custodyExpiresAtMs: expiresAtMs }), "delegation window"),
-      },
+    boundAs<UserDelegatedAuthority>(run as RunId, {
+      kind: "user-delegated",
+      agentClientId: agentClientId as AgentClientId,
+      initiator: { realmSub: "custody-fixture-user" as RealmSubject, entra: { oid: oid as EntraObjectId, tid: tid as EntraTenantId } },
+      access: delegatingAccessFor([SITES_READ]),
+      delegation: unwrap(parseDelegationWindow({ runDeadlineMs: expiresAtMs, custodyExpiresAtMs: expiresAtMs }), "delegation window"),
     }),
   );
 };

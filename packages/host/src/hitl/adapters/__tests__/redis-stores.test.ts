@@ -3,6 +3,7 @@
 // the re-authorization commit (getRunVersioned, markReauthorized) included.
 
 import { describe, it, expect } from "bun:test";
+import { custodyKeyringOf } from "../../../adapters/__tests__/fixtures/custody-keyring.js";
 import { nonEmptyString, ok, err } from "@fuguejs/framework";
 import type { Result, RunId, NodeId, DagId } from "@fuguejs/framework";
 import type { HitlRedisPort, LogPort } from "../../../ports.js";
@@ -16,7 +17,6 @@ import { approvalRecordOf } from "../../decision.js";
 import { epochMsOf } from "../../../domain/duration.js";
 import type {
   BoundAuthority,
-  CustodyKeyring,
   EntraObjectId,
   EntraTenantId,
   RealmSubject,
@@ -470,8 +470,7 @@ describe("RedisRunStore — getRunVersioned and markReauthorized: the run store'
   const RECORD_TTL_SEC = 604_800;
   const runKeyOf = (runId: string) => `fugue:${TENANT}:hitl:run:${runId}`;
   const custodyKeyOfRun = (runId: string) => `fugue:${TENANT}:authority:custody:${runId}`;
-  const keyring = { active: "k1", keys: new Map([["k1", crypto.getRandomValues(new Uint8Array(32))]]) } as unknown as CustodyKeyring;
-  const cipher = createCustodyCipher(keyring);
+  const cipher = createCustodyCipher(custodyKeyringOf());
   const MAX = (() => {
     const parsed = parseCustodySeconds(300, RECORD_TTL_SEC);
     if (!parsed.ok) throw new Error("custody max fixture");
