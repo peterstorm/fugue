@@ -15,7 +15,7 @@
  *     step's expectation accepts. Only the signature check, the shell's, is
  *     stood in for.
  *   - BoundAuthority<UserDelegatedAuthority> and CustodyBinding:
- *     boundAuthorityOf over a parsed DelegationWindow, then custodyBindingOf.
+ *     boundAs over a parsed DelegationWindow, then custodyBindingOf.
  */
 
 import { dagId as dagIdOf, nodeId, type Result, type RunId } from "@fuguejs/framework";
@@ -31,7 +31,7 @@ import { parseEntraClientId, parseEntraObjectId, parseEntraTenantId } from "../.
 import { issuerFor } from "../../domain/entra-user-token.js";
 import { parseRealmSubject } from "../../domain/jwt-validation.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
-import { boundAuthorityOf } from "../../domain/bound-authority.js";
+import { boundAs } from "../../domain/__tests__/fixtures/admitted-run.js";
 import { accessOf, admitDelegatedPresentation, planRunAuthority, type Unbranded } from "../../domain/run-authority.js";
 import type {
   AppAccess,
@@ -212,7 +212,7 @@ export type DelegatedRunSpec = {
 };
 
 export const userDelegatedBound = ({ runId, agent, initiator, access, delegation }: DelegatedRunSpec): BoundAuthority<UserDelegatedAuthority> =>
-  boundAuthorityOf({ runId, authority: { kind: "user-delegated", agentClientId: agent, initiator, access, delegation } });
+  boundAs(runId, { kind: "user-delegated", agentClientId: agent, initiator, access, delegation });
 
 /** The one capability a fixture binding's run is delegated, when a row needs none of its own. */
 const SITES_READ: RawCapabilityRequirement = { nodeId: nodeId("read-sites"), capability: "msgraph:sites.read" };

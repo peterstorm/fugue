@@ -5,7 +5,7 @@
  * (HeldRead, BoundAuthority).
  *
  * Each value goes through its production builder where one is pure and
- * reachable (readCustody for a HeldRead, boundAuthorityOf for a
+ * reachable (readCustody for a HeldRead, boundAs for a
  * BoundAuthority, accessOf for its access, the Entra and agent-client
  * parsers for every id). Where the builder is out of reach (custodyBindingOf
  * needs a bound authority, CustodyCipher.seal is async crypto) or would refuse
@@ -18,7 +18,7 @@
 import { nodeId, runId as runIdOf, type RunId } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import type { AgentClientId } from "../../auth.js";
-import { boundAuthorityOf } from "../../bound-authority.js";
+import { boundAs } from "./admitted-run.js";
 import type {
   CustodyBinding,
   HeldFor,
@@ -151,7 +151,7 @@ const DELEGATING_ACCESS: DelegatingAccess = (() => {
 })();
 
 /**
- * A BoundAuthority as establishDelegation builds one, through boundAuthorityOf:
+ * A BoundAuthority as establishDelegation builds one, through boundAs:
  * run `id` (run-1), agent `agent` (agent-a), person `person` (1), and the
  * window the caller opened with the real openDelegationWindow.
  */
@@ -161,13 +161,10 @@ export const boundOf = (args: {
   readonly person?: number;
   readonly delegation: DelegationWindow;
 }): BoundAuthority<UserDelegatedAuthority> =>
-  boundAuthorityOf({
-    runId: runIdOf(args.id ?? "run-1"),
-    authority: {
-      kind: "user-delegated",
-      agentClientId: agentClientIdOf(args.agent ?? "agent-a"),
-      initiator: { realmSub: realmSubjectOf("realm-user-1"), entra: principalOf(args.person ?? 1) },
-      access: DELEGATING_ACCESS,
-      delegation: args.delegation,
-    },
+  boundAs(runIdOf(args.id ?? "run-1"), {
+    kind: "user-delegated",
+    agentClientId: agentClientIdOf(args.agent ?? "agent-a"),
+    initiator: { realmSub: realmSubjectOf("realm-user-1"), entra: principalOf(args.person ?? 1) },
+    access: DELEGATING_ACCESS,
+    delegation: args.delegation,
   });

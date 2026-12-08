@@ -18,6 +18,7 @@
  *   the refusal has a federation subject
  */
 
+import { isMatching } from "ts-pattern";
 import { describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
 import { dagId, nodeId, ok, runId as runIdOf, type Capability, type ScopedCapabilityHandle } from "@fuguejs/framework";
@@ -33,8 +34,7 @@ import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-sec
 import { epochMsOf } from "../../domain/duration.js";
 import { custodyKeyOf, establishmentOf, readCustody } from "../../domain/port/delegated-custody-store.js";
 import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
-import { boundAuthorityOf } from "../../domain/bound-authority.js";
-import type { BoundAuthority, BrokeredRunAuthority, UserDelegatedAuthority } from "../../domain/run-authority-contract.js";
+import type { BoundAuthority, BrokeredRunAuthority } from "../../domain/run-authority-contract.js";
 import type { TenantId } from "../../domain/tenant-id.js";
 import type { LogPort } from "../../ports.js";
 import {
@@ -177,9 +177,8 @@ describe("capability authority under scheduled interleavings", () => {
     await fc.assert(
       fc.asyncProperty(fc.scheduler(), fc.array(fc.constantFrom(...DELEGATED), { minLength: 1, maxLength: 8 }), async (s, capabilities) => {
         const bound = boundOf({ agent: AGENTS[0]!, kind: "user-delegated", user: USERS[0]! }, 0);
-        if (bound.authority.kind !== "user-delegated") throw new Error("fixture: expected a user-delegated run");
-        const delegatedBound = boundAuthorityOf<UserDelegatedAuthority>({ runId: bound.runId, authority: bound.authority });
-        const binding = custodyBindingOf(delegatedBound);
+        if (!isMatching({ authority: { kind: "user-delegated" } } as const, bound)) throw new Error("fixture: expected a user-delegated run");
+        const binding = custodyBindingOf(bound);
         const sealed = await cipher.seal(binding, redactSecret(REFRESH));
         const held = unwrap(transitionCustody({ kind: "absent" }, { kind: "establish", sealed, nowMs: epochMsOf(T0), cap: unwrap(parseCustodySeconds(3600, 604_800)) }));
         const write = unwrap(establishmentOf(ROUTED_TENANT, held, epochMsOf(T0)));

@@ -684,7 +684,8 @@ values refuse the boot naming their key. Secrets are never logged.
 | HITL | `HITL_RUN_TTL_SEC` (default 604800), `HITL_APPROVER_TEAMS`, `HITL_TEAM_CHANNELS`, `BOT_APP_ID`, `BOT_APP_PASSWORD` |
 
 Each leg is wired only when its own keys are present
-(`planAuthorityLegs`). Minting is wired only when both the realm mint leg and
+(`planAuthorityLegs`). A Keycloak leg missing keys names exactly those keys:
+credentials with no token endpoint name `KEYCLOAK_TOKEN_URL` alone (#73). Minting is wired only when both the realm mint leg and
 the Entra leg are wired. If either is dark, both stay dark, and no realm
 request is made for an Entra leg that cannot use it.
 

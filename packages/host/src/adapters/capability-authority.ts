@@ -65,7 +65,7 @@ import {
   type ScopedCapabilityHandle,
   type ScopedNonLlmCapability,
 } from "@fuguejs/framework";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 // Keeps the registry augmentation and its compile-time soundness assertion (C6)
 // in this module's graph: they make the handle record's cast below sound.
 import "../domain/capability-registry.js";
@@ -85,7 +85,6 @@ import type {
 import { gateAdmitted, type GateRefusalReason } from "../domain/capability-gate.js";
 import { servingScopeOf, type DownstreamScope, type OperationNarrowedHandle } from "../domain/capability-scope.js";
 import { revealSecret } from "../domain/redacted-secret.js";
-import { boundAuthorityOf } from "../domain/bound-authority.js";
 import { originOf, routeRequirement } from "../domain/run-authority.js";
 import type {
   AdmittedCapability,
@@ -340,12 +339,12 @@ const delegatingRouting = (boot: Boot, bound: BoundAuthority<UserDelegatedAuthor
     );
 };
 
-const routingOf = (boot: Boot, bound: BoundAuthority<BrokeredRunAuthority>): Routing => {
-  const { authority } = bound;
-  return authority.kind === "user-delegated"
-    ? delegatingRouting(boot, boundAuthorityOf({ runId: bound.runId, authority }))
-    : appRouting(boot, authority.access);
-};
+/** BoundAuthority is distributive over its authority: matching the kind narrows the run's own bound, never a re-paired one. */
+const routingOf = (boot: Boot, bound: BoundAuthority<BrokeredRunAuthority>): Routing =>
+  match<BoundAuthority<BrokeredRunAuthority>, Routing>(bound)
+    .with({ authority: { kind: "user-delegated" } }, (delegated) => delegatingRouting(boot, delegated))
+    .with({ authority: { kind: P.union("agent", "user-app") } }, ({ authority }) => appRouting(boot, authority.access))
+    .exhaustive();
 
 // ── One run ──────────────────────────────────────────────────────────────────
 

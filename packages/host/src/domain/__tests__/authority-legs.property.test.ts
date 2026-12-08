@@ -305,7 +305,7 @@ describe("mintLegsOf — the dark-leg rule", () => {
         if (!planned.ok) return;
         const legs = planned.value;
         const mint = mintLegsOf(legs);
-        const keycloakMissing = legs.keycloak.kind === "unwired" ? [legs.keycloak.missing] : [];
+        const keycloakMissing = legs.keycloak.kind === "unwired" ? [...legs.keycloak.missing] : [];
         const entraMissing = legs.entra.kind === "dark" ? [...legs.entra.missing] : [];
         expect(legs.keycloak.kind === "wired").toBe(s.keycloak);
         if (s.keycloak && configured(s)) {
@@ -316,6 +316,69 @@ describe("mintLegsOf — the dark-leg rule", () => {
         }
       }),
       RUNS,
+    );
+  });
+});
+
+describe("the Keycloak leg — an unwired leg names exactly the keys that are absent (#73)", () => {
+  /** One combination of what wires the leg: the credentials, an explicit token URL, and a realm issuer to derive one from. */
+  type KeycloakCase = { readonly credentials: boolean; readonly tokenUrl: boolean; readonly issuer: boolean };
+  const keycloakCaseArb: fc.Arbitrary<KeycloakCase> = fc.record({ credentials: fc.boolean(), tokenUrl: fc.boolean(), issuer: fc.boolean() });
+
+  const keycloakEnvOf = (c: KeycloakCase): Record<string, string | undefined> => ({
+    KEYCLOAK_AGENT_CLIENT_CREDENTIALS: c.credentials ? CREDS : undefined,
+    KEYCLOAK_TOKEN_URL: c.tokenUrl ? "https://kc.internal/token" : undefined,
+  });
+  const keycloakLegOf = (c: KeycloakCase) =>
+    unwrap(planAuthorityLegs(hostConfigOf(keycloakEnvOf(c)), c.issuer ? ISSUER : undefined)).keycloak;
+  /** The case with every named key set: what an operator does on reading the warning. */
+  const withKeysSet = (c: KeycloakCase, keys: readonly string[]): KeycloakCase => ({
+    ...c,
+    credentials: c.credentials || keys.includes("KEYCLOAK_AGENT_CLIENT_CREDENTIALS"),
+    tokenUrl: c.tokenUrl || keys.includes("KEYCLOAK_TOKEN_URL"),
+  });
+
+  it("wired iff the credentials are set and a token endpoint resolves (explicit, or derived from the realm issuer)", () => {
+    fc.assert(
+      fc.property(keycloakCaseArb, (c) => {
+        expect(keycloakLegOf(c).kind === "wired").toBe(c.credentials && (c.tokenUrl || c.issuer));
+      }),
+    );
+  });
+
+  it("an unwired leg never names a key that is set, and setting the keys it names wires it", () => {
+    fc.assert(
+      fc.property(keycloakCaseArb, (c) => {
+        const leg = keycloakLegOf(c);
+        if (leg.kind === "wired") return;
+        const set = Object.entries(keycloakEnvOf(c)).flatMap(([key, value]) => (value === undefined ? [] : [key]));
+        for (const key of leg.missing) expect(set).not.toContain(key);
+        expect(new Set(leg.missing).size).toBe(leg.missing.length);
+        expect(keycloakLegOf(withKeysSet(c, leg.missing)).kind).toBe("wired");
+      }),
+    );
+  });
+
+  it("set credentials are never named missing: their absence alone names KEYCLOAK_AGENT_CLIENT_CREDENTIALS", () => {
+    fc.assert(
+      fc.property(keycloakCaseArb, (c) => {
+        const leg = keycloakLegOf(c);
+        const named = leg.kind === "unwired" && leg.missing.includes("KEYCLOAK_AGENT_CLIENT_CREDENTIALS");
+        expect(named).toBe(!c.credentials);
+      }),
+    );
+  });
+
+  it("mintLegsOf's dark answer leads with exactly the Keycloak leg's missing keys", () => {
+    fc.assert(
+      fc.property(keycloakCaseArb, (c) => {
+        const legs = unwrap(planAuthorityLegs(hostConfigOf(keycloakEnvOf(c)), c.issuer ? ISSUER : undefined));
+        const mint = mintLegsOf(legs);
+        if (mint.kind !== "dark") throw new Error("the Entra leg is dark here, so minting is dark");
+        const keycloak = legs.keycloak.kind === "unwired" ? legs.keycloak.missing : [];
+        expect(mint.missing.slice(0, keycloak.length)).toEqual([...keycloak]);
+        expect(mint.missing.slice(keycloak.length)).toEqual(["ENTRA_TENANT_ID", "ENTRA_AGENT_IDENTITIES"]);
+      }),
     );
   });
 });

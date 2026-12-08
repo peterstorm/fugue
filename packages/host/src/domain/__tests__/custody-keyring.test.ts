@@ -23,7 +23,8 @@ const keyringOf = (active: string, keys: Readonly<Record<string, string>>): Cust
 describe("parseCustodyKeyring — the keyring grammar", () => {
   it("parses the active kid and every kid's decoded key, in the order the keys are listed", () => {
     const keyring = keyringOf("k2", { k1: KEY_32, k2: Buffer.alloc(32, 9).toString("base64") });
-    expect(keyring.active).toBe("k2");
+    expect(keyring.active.kid).toBe("k2");
+    expect(keyring.active.key).toEqual(new Uint8Array(32).fill(9));
     expect([...keyring.keys.keys()]).toEqual(["k1", "k2"]);
     expect(keyring.keys.get("k1")).toEqual(new Uint8Array(32).fill(5));
     expect(keyring.keys.get("k2")).toEqual(new Uint8Array(32).fill(9));
@@ -78,14 +79,32 @@ describe("parseCustodyKeyring — immutable after the parse", () => {
     expect(keyring.keys.get("k1")).toEqual(new Uint8Array(32).fill(5));
   });
 
-  it("keeps the active kid: the keyring and its key map are frozen, so rewriting the active kid or the map fails", () => {
+  it("keeps the active kid: the keyring, its active pair and its key map are frozen, so rewriting the active kid or the map fails", () => {
     const keyring = keyringOf("k1", { k1: KEY_32, k2: KEY_32 });
     expect(Object.isFrozen(keyring)).toBe(true);
+    expect(Object.isFrozen(keyring.active)).toBe(true);
     expect(Object.isFrozen(keyring.keys)).toBe(true);
-    expect(Reflect.set(keyring, "active", "k2")).toBe(false);
+    expect(Reflect.set(keyring, "active", { kid: "k2", key: new Uint8Array(32) })).toBe(false);
+    expect(Reflect.set(keyring.active, "kid", "k2")).toBe(false);
     expect(Reflect.set(keyring, "keys", new Map())).toBe(false);
-    expect(keyring.active).toBe("k1");
+    expect(keyring.active.kid).toBe("k1");
     expect([...keyring.keys.keys()]).toEqual(["k1", "k2"]);
+  });
+
+  it("#73: carries the active kid's own key, read as a copy, so no holder can overwrite the key it seals under", () => {
+    const keyring = keyringOf("k2", { k1: KEY_32, k2: Buffer.alloc(32, 9).toString("base64") });
+    expect<Uint8Array | undefined>(keyring.active.key).toEqual(keyring.keys.get("k2"));
+    keyring.active.key.fill(0);
+    expect(Reflect.set(keyring.active, "key", new Uint8Array(32))).toBe(false);
+    expect(keyring.active.key).toEqual(new Uint8Array(32).fill(9));
+    expect(keyring.active.key).not.toBe(keyring.active.key);
+  });
+
+  it("#73: a keyring is built only by the parse; the pre-#73 forged shape, an active kid with no key, does not compile", () => {
+    const keys: ReadonlyMap<string, Uint8Array> = new Map([["k1", new Uint8Array(32)]]);
+    // @ts-expect-error an active kid alone is not an active key: CustodyKeyring carries { kid, key }
+    const forged = { active: "k1", keys } as CustodyKeyring;
+    expect(forged.keys.size).toBe(1);
   });
 
   it("answers the ReadonlyMap reads: size, has, and the entries' kids", () => {

@@ -100,7 +100,7 @@ const SENTINELS: readonly string[] = [REFRESH, ACCESS, ASSERTION];
 
 const CAP = unwrap(parseCustodySeconds(3600, 604_800));
 
-/** The run's bound authority as establishDelegation returns it (boundAuthorityOf): custody expires an hour after T0, the run a day after. */
+/** The run's bound authority as establishDelegation returns it (boundFromEstablishment): custody expires an hour after T0, the run a day after. */
 const boundOf = (id = "run-0001"): BoundAuthority<UserDelegatedAuthority> =>
   custodyBoundOf({ id, agent: AGENT, delegation: openDelegationWindow(epochMsOf(T0), durationOfMs(24 * HOUR_MS), CAP) });
 

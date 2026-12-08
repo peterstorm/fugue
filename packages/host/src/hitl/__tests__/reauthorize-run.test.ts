@@ -48,7 +48,6 @@ import { redactSecret, revealSecret } from "../../domain/redacted-secret.js";
 import { accessOf, originOf, serializeRunAuthority, unbrokeredAccessOf } from "../../domain/run-authority.js";
 import type {
   AdmittedRun,
-  CustodyKeyring,
   DelegatingEntraLeg,
   EntraClientId,
   EntraLeg,
@@ -67,6 +66,7 @@ import { createRunLeaseAuthority } from "../ports.js";
 import type { RunExecOutcome, RunExecutionRequest, RunLease } from "../ports.js";
 import { createHitlRunService } from "../service.js";
 import type { RunNotification } from "../types.js";
+import { custodyKeyringOf } from "../../adapters/__tests__/fixtures/custody-keyring.js";
 import { createMemoryRedis } from "../../adapters/__tests__/fixtures/memory-redis.js";
 import { admittedOf } from "../../domain/__tests__/fixtures/admitted-run.js";
 import { CA_CLAIMS } from "../../domain/__tests__/fixtures/claims-challenge.js";
@@ -117,7 +117,7 @@ const leg: DelegatingEntraLeg = {
     maxSec: unwrap(parseCustodySeconds(RUN_TTL_SEC, RUN_TTL_SEC)),
     scope: "access_as_user",
     clients: new Set(),
-    keys: { active: "kr", keys: new Map([["kr", crypto.getRandomValues(new Uint8Array(32))]]) } as unknown as CustodyKeyring,
+    keys: custodyKeyringOf("kr"),
   },
 } as unknown as DelegatingEntraLeg;
 

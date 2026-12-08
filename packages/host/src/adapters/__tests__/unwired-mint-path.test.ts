@@ -18,6 +18,8 @@ import { grantCarrying } from "./fixtures/delegation-deployment.js";
 import { liveSignal } from "./fixtures/scripted-transport.js";
 import { ADMITTED_MAIL_SEND, DELEGATED_GRAPH, GRAPH, REALM_ASSERTION } from "./fixtures/token-request.js";
 import type { AgentClientId } from "../../domain/auth.js";
+import { mintLegsOf, planAuthorityLegs } from "../../domain/authority-legs.js";
+import { hostConfigOf, unwrap } from "../../domain/__tests__/fixtures.js";
 import type { IdentityLegKey } from "../../domain/capability-authority-contract.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
 import type { NonEmptyArray } from "../../domain/run-authority-contract.js";
@@ -41,6 +43,7 @@ const absent = (keys: readonly IdentityLegKey[]) => ({ ok: false, error: { kind:
 
 const LEG_KEYS: NonEmptyArray<IdentityLegKey> = [
   "KEYCLOAK_AGENT_CLIENT_CREDENTIALS",
+  "KEYCLOAK_TOKEN_URL",
   "ENTRA_TENANT_ID",
   "ENTRA_AGENT_IDENTITIES",
   "DELEGATED_CUSTODY_KEYS",
@@ -67,6 +70,15 @@ describe("createUnwiredMintPath — a dark mint leg fails every operation closed
         const answers = await answersOf(createUnwiredMintPath(missing));
         for (const answer of answers) expect(answer).toEqual(absent(missing));
       }),
+    );
+  });
+
+  it("#73: credentials with no token endpoint answer every operation naming KEYCLOAK_TOKEN_URL, never the credentials that are set", async () => {
+    const legs = unwrap(planAuthorityLegs(hostConfigOf({ KEYCLOAK_AGENT_CLIENT_CREDENTIALS: JSON.stringify({ [AGENT]: { clientId: "kc", clientSecret: "s" } }) }), undefined));
+    const mint = mintLegsOf(legs);
+    if (mint.kind !== "dark") throw new Error("expected a dark mint decision");
+    expect(await answersOf(createUnwiredMintPath(mint.missing))).toEqual(
+      Array(5).fill(absent(["KEYCLOAK_TOKEN_URL", "ENTRA_TENANT_ID", "ENTRA_AGENT_IDENTITIES"])),
     );
   });
 

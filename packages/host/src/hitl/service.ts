@@ -86,7 +86,7 @@ import type {
   RunAuthorityIdentity,
   UserDelegatedAuthority,
 } from "../domain/run-authority-contract.js";
-import { boundAuthorityOf } from "../domain/bound-authority.js";
+import { boundFromRecord } from "../domain/bound-authority.js";
 import { delegatedBoundOf } from "../domain/run-authority.js";
 import { epochMsOf } from "../domain/duration.js";
 import type { LogPort } from "../ports.js";
@@ -668,7 +668,7 @@ const executeRun = async (
     runId,
     dagId: record.dagId,
     input: record.input,
-    authority: boundAuthorityOf(record),
+    authority: boundFromRecord(record),
     signal: lease.signal,
     job,
     onHumanReview,

@@ -53,7 +53,7 @@ import type {
   SuccessorOf,
   TransitionCustodyFn,
 } from "./delegated-custody-contract.js";
-import { boundAuthorityOf } from "./bound-authority.js";
+import { boundFromRenewal } from "./bound-authority.js";
 import { addDuration, durationOfSeconds, epochMsOf, MS_PER_SECOND } from "./duration.js";
 import type {
   BoundAuthority,
@@ -170,10 +170,7 @@ export const reauthorizationOpen: ReauthorizationOpenFn = (w, nowMs) => custodyT
 
 /** The only builder of a re-established authority: every field kept but the renewed window. */
 export const renewedAuthority: RenewedAuthorityFn = (bound, nowMs, max) =>
-  boundAuthorityOf({
-    runId: bound.runId,
-    authority: { ...bound.authority, delegation: renewDelegationWindow(bound.authority.delegation, nowMs, max) },
-  });
+  boundFromRenewal(bound, renewDelegationWindow(bound.authority.delegation, nowMs, max));
 
 // ── The custody binding and its AAD ──────────────────────────────────────────
 

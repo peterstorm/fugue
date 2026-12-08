@@ -41,7 +41,7 @@ export const tryRunTimestampMs = (value: unknown): Result<RunTimestampMs, string
  * resume, independent of any queue backend's job retention. `authority` is the
  * bare `RunAuthority` admission (and, for a delegated run, establishment)
  * decided at run start (AD-9, IN-6): every slice runs under it, bound to the
- * record's own `runId` where it is used (`boundAuthorityOf`), and checked
+ * record's own `runId` where it is used (`boundFromRecord`), and checked
  * against the host as it is now before any node runs (AD-12).
  */
 export interface RunRecord {

@@ -45,7 +45,6 @@ import type {
   EstablishmentRefusal,
   RunAuthority,
 } from "../domain/run-authority-contract.js";
-import { boundAuthorityOf } from "../domain/bound-authority.js";
 import { bindAdmission, checkAdmittedAuthority, type Unbranded } from "../domain/run-authority.js";
 
 /**
@@ -57,19 +56,17 @@ const brandAuthorizedRun = (run: Unbranded<AuthorizedRun>): AuthorizedRun => run
 
 /**
  * AuthorizedRun's one constructor (INV-6): forRun exactly once iff the authority
- * is brokered. The narrowed authority is re-bound, so forRun takes a
- * BoundAuthority<BrokeredRunAuthority> with no cast.
+ * is brokered. BoundAuthority is distributive over its authority, so matching
+ * the authority's kind narrows the bound itself: forRun takes the very
+ * BoundAuthority<BrokeredRunAuthority> the bracket held, with no cast and no
+ * re-pairing of its run id.
  */
-const authorizedRunOf = (capabilityAuthority: CapabilityAuthority, { runId, authority }: BoundAuthority): AuthorizedRun =>
-  match(authority)
+const authorizedRunOf = (capabilityAuthority: CapabilityAuthority, bound: BoundAuthority): AuthorizedRun =>
+  match(bound)
     .returnType<AuthorizedRun>()
-    .with({ kind: "unbrokered" }, (unbrokered) => brandAuthorizedRun({ kind: "unbrokered", authority: unbrokered }))
-    .with({ kind: P.union("agent", "user-app", "user-delegated") }, (brokered) =>
-      brandAuthorizedRun({
-        kind: "brokered",
-        authority: brokered,
-        minting: capabilityAuthority.forRun(boundAuthorityOf({ runId, authority: brokered })),
-      }),
+    .with({ authority: { kind: "unbrokered" } }, ({ authority }) => brandAuthorizedRun({ kind: "unbrokered", authority }))
+    .with({ authority: { kind: P.union("agent", "user-app", "user-delegated") } }, (brokered) =>
+      brandAuthorizedRun({ kind: "brokered", authority: brokered.authority, minting: capabilityAuthority.forRun(brokered) }),
     )
     .exhaustive();
 

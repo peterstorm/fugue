@@ -136,10 +136,10 @@ describe("parseCapabilityCatalog", () => {
     });
     const calendar = catalog.get("msgraph:calendar.read");
     const accounts = catalog.get("crm:accounts.read");
-    expect(calendar?.name).toBe("msgraph:calendar.read");
+    expect<string | undefined>(calendar?.name).toBe("msgraph:calendar.read");
     expect(calendar && authorityOf(calendar)).toBe("delegated");
     expect(calendar && resourceOf(calendar)).toBe("graph");
-    expect(accounts?.name).toBe("crm:accounts.read");
+    expect<string | undefined>(accounts?.name).toBe("crm:accounts.read");
     expect(accounts && authorityOf(accounts)).toBe("app");
     expect(accounts && resourceOf(accounts)).toBe("dynamics");
   });
