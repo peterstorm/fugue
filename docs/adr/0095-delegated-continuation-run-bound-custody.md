@@ -113,7 +113,10 @@ by one lifecycle owner at every run ending.**
   `parseDelegationWindow` refuses a stored expiry past the deadline.
 - **Redeem.** The stateless custody cell (`packages/host/src/adapters/run-custody-cell.ts`) runs
   the effects named by the pure `beginRedeem`/`decideRedeemStep` table through
-  the agent identity, with no `app` fallback. If the expiry has passed, the
+  the agent identity, with no `app` fallback. The table is a type, CT-3's
+  `RedeemSuccessorTable`, and `decideRedeemStep` returns exactly its entry, so
+  the cell handles each successor by type (amended 2026-12-08, #73; see the
+  amendment below). If the expiry has passed, the
   result is `reauthorization-required{custody-expired}` with zero reads. A
   missing record and an unopenable one (dropped kid, tampered ciphertext, AAD
   mismatch) both answer `custody-absent`; the cipher's `unopenable` carries no
@@ -133,7 +136,10 @@ by one lifecycle owner at every run ending.**
 - **Re-authorization** (AD-13, [ADR 0096](0096-durable-park-on-caller-classified-node-failure.md)): a parked HITL run re-establishes
   custody through the lifecycle's `reauthorize`. The re-authorized record and
   its custody are written in one commit fenced on the record's bytes
-  (`createReauthorizationCommit`).
+  (`createReauthorizationCommit`). The commit takes the whole `Reestablished`
+  as its proof; its pure decision, `decideReauthorizationCommit`, takes only
+  what it reads of it, the bound's run id and the held custody (amended
+  2026-12-08, #73; see the amendment below).
 
 ## Consequences
 
@@ -165,3 +171,34 @@ by one lifecycle owner at every run ending.**
   passed. A record whose kid was dropped cannot be opened and needs
   re-authorization; only the `custody-unopenable` warn log tells it apart
   from a missing record.
+
+## Amendment (2026-12-08): the successor table is a type, and pure decisions take what they read
+
+A contract revision of CT-3 (`packages/host/src/domain/delegated-custody-contract.ts`,
+[#73](https://github.com/peterstorm/fugue/issues/73)). Behaviour is unchanged.
+
+- **The redeem successor table is a type.** `RedeemSuccessorTable` names, for
+  each progress and each of its own outcomes, the step that follows: for
+  example, open with `opened` → perform `redeem`, and redeem with `redeemed` →
+  finish with a grant. A row that misses an outcome, or names a kind its
+  progress never reports, fails to compile. `decideRedeemStep` returns the
+  entry for its input (`RedeemSuccessorOf`), and each of its rules is typed by
+  its own entry. The custody cell used to match each successor again at run
+  time with ts-pattern's `run()`, so a change to the table surfaced as a
+  thrown NonExhaustiveError. It now follows a single successor with no
+  match and matches two with `.exhaustive()`, so a changed entry fails to
+  compile in the cell. Compile-time pins in
+  `packages/host/src/domain/__tests__/decide-redeem-step.property.test.ts`
+  check that no other successor compiles.
+- **The commit decision takes what it reads.** `decideReauthorizationCommit`
+  takes a `ReestablishedCustody`: the bound's run id and the held custody.
+  A `Reestablished` already has that shape, so `createReauthorizationCommit`
+  still takes the whole `Reestablished` as its proof and passes it unchanged.
+  The commit's tests no longer forge a `Reestablished` to reach the
+  decision's refusals: the shell's rows build one through
+  `parseReestablished`, and the decision's rows pass plain values.
+- **CT-3 declares no pure function signatures.** The per-function `…Fn`
+  types for the pure functions of `delegated-custody.ts` and
+  `custody-release.ts` are deleted. Each function now declares its own
+  signature. CT-3 keeps the port, operation and factory signatures of the
+  shell.

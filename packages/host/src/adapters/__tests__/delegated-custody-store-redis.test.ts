@@ -33,13 +33,19 @@ import { afterAll, describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
 import { err, ok, runId } from "@fuguejs/framework";
 import { createCustodyCipher } from "../custody-cipher.js";
-import { createReauthorizationCommit, createRedisDelegatedCustodyStore, decideReauthorizationCommit } from "../delegated-custody-store-redis.js";
+import {
+  createReauthorizationCommit,
+  createRedisDelegatedCustodyStore,
+  decideReauthorizationCommit,
+  type ReestablishedCustody,
+} from "../delegated-custody-store-redis.js";
 import { createRedisConnectivity, requireHitlRedisPort } from "../redis-connectivity.js";
-import { custodyBindingFrom, heldOf, HITL_RUN_TTL_SEC, tenantOf } from "./fixtures/custody-binding.js";
+import { unwrap } from "./fixtures/capability-authority-kit.js";
+import { custodyBindingFrom, custodyBoundFrom, heldOf, HITL_RUN_TTL_SEC, tenantOf } from "./fixtures/custody-binding.js";
 import { custodyKeyringOf } from "./fixtures/custody-keyring.js";
 import { createMemoryRedis, type MemoryRedis } from "./fixtures/memory-redis.js";
 import type { CustodyBinding, DelegatedCustodyStore, HeldFor, HeldRead, ReauthorizedRecord, Reestablished } from "../../domain/delegated-custody-contract.js";
-import { custodyTtlSecOf } from "../../domain/delegated-custody.js";
+import { custodyBindingOf, custodyTtlSecOf, parseReestablished } from "../../domain/delegated-custody.js";
 import { epochMsOf } from "../../domain/duration.js";
 import type { HostError } from "../../domain/host-error.js";
 import { custodyKeyOf, encodeCustody } from "../../domain/port/delegated-custody-store.js";
@@ -362,19 +368,24 @@ const runRecordKeyOf = (tenant: TenantId, run: string): string => `fugue:${tenan
 type Transaction = { readonly guards: readonly RedisValueGuard[]; readonly writes: readonly Pick<RedisGuardedWrite, "key" | "opts">[] };
 
 /**
- * Test-only forgeries, kept deliberately: the commit is the layer below the
- * run store's planner (planReauthorizedRecord) and reestablishDelegation, and
- * re-checks what they guarantee, so its refusal rows need the values those
- * builders refuse to make (another run's held, custody outliving the record).
- * The commit reads only the bound's run id, the held, and the record's
- * version, value and TTL.
+ * The Reestablished of run `run` whose custody expires at `expiresAtMs`, held
+ * from `nowMs`, through its one builder (parseReestablished) over a bound
+ * authority and its guard-checked custody sealed under that authority's own
+ * binding.
  */
-const reestablishedFor = async (run: string, expiresAtMs: number, nowMs: EpochMs, boundRun = run): Promise<Reestablished> => {
-  const held = await heldUnder(bindingOf(run, expiresAtMs), nowMs);
-  return { bound: { runId: runId(boundRun), authority: {} }, held } as unknown as Reestablished;
+const reestablishedFor = async (run: string, expiresAtMs: number, nowMs: EpochMs): Promise<Reestablished> => {
+  const bound = custodyBoundFrom({ run, expiresAtMs });
+  return unwrap(parseReestablished(bound, await heldUnder(custodyBindingOf(bound), nowMs)), "parseReestablished");
 };
 
-/** Test-only (see reestablishedFor): the re-authorized record replacing the bytes `raw` with `value`. */
+/**
+ * Test-only forgery, kept deliberately: the re-authorized record replacing the
+ * bytes `raw` with `value`. The commit is the layer below the run store's
+ * planner (planReauthorizedRecord), the record's one builder, and re-checks
+ * what it guarantees, so its refusal rows need a record that builder refuses
+ * to make (custody outliving the record). The commit reads only the record's
+ * version, value and TTL.
+ */
 const recordFor = (tenant: TenantId, run: string, raw: string, ttlSec = RECORD_TTL_SEC, value = `${raw}+reauthorized`): ReauthorizedRecord =>
   ({ version: { runId: runId(run), key: runRecordKeyOf(tenant, run), raw }, value, ttlSec }) as unknown as ReauthorizedRecord;
 
@@ -461,17 +472,16 @@ describe("createReauthorizationCommit: one setAllIfValues guarded on the record 
   });
 
   it("a Reestablished of another run than the record is run-mismatch, asking nothing of Redis", async () => {
+    // A bound and a held of two runs are never one Reestablished (parseReestablished refuses them);
+    // the decision's own rows below cover each half of the run check.
     const tenant = tenantOf("mismatch-tenant");
     const world = commitWorld(tenant);
     world.memory.seed(runRecordKeyOf(tenant, "mine"), "awaiting", RECORD_TTL_SEC);
-    for (const reestablished of [
-      await reestablishedFor("theirs", START + 600_000, world.clock.now()),
-      await reestablishedFor("mine", START + 600_000, world.clock.now(), "theirs"),
-    ]) {
-      expect(await world.commit(recordFor(tenant, "mine", "awaiting"), reestablished, world.clock.now())).toEqual(
-        err({ kind: "invariant-violated", check: "run-mismatch" }),
-      );
-    }
+    const theirs = await reestablishedFor("theirs", START + 600_000, world.clock.now());
+
+    expect(await world.commit(recordFor(tenant, "mine", "awaiting"), theirs, world.clock.now())).toEqual(
+      err({ kind: "invariant-violated", check: "run-mismatch" }),
+    );
     expect(world.transactions).toEqual([]);
   });
 
@@ -512,11 +522,15 @@ describe("decideReauthorizationCommit: the commit's three refusals and its one w
   const tenant = tenantOf("decide-tenant");
   const NOW = epochMsOf(START);
 
-  /** A Reestablished (forged as reestablishedFor's are) whose held was established an hour before its expiry, so any expiry relative to NOW is representable. */
-  const reestablishedAt = async (heldRun: string, boundRun: string, expiresAtMs: number): Promise<Reestablished> => {
-    const held = heldOf(await cipher.seal(bindingOf(heldRun, expiresAtMs), redactSecret(SECRET)));
-    return { bound: { runId: runId(boundRun), authority: {} }, held } as unknown as Reestablished;
-  };
+  /**
+   * What the decision reads of a Reestablished: a bound and a held of the runs named, the held established an hour
+   * before its expiry so any expiry relative to NOW is representable. The two runs may differ, which no Reestablished
+   * carries, so each half of the run check is reached.
+   */
+  const reestablishedAt = async (heldRun: string, boundRun: string, expiresAtMs: number): Promise<ReestablishedCustody> => ({
+    bound: { runId: runId(boundRun) },
+    held: heldOf(await cipher.seal(bindingOf(heldRun, expiresAtMs), redactSecret(SECRET))),
+  });
 
   const runsArb = fc.constantFrom(
     { held: "mine", bound: "mine" },
@@ -562,6 +576,18 @@ describe("decideReauthorizationCommit: the commit's three refusals and its one w
       ),
       { numRuns: 120 },
     );
+  });
+
+  it("the decision takes only what it reads, and the commit still takes the Reestablished proof", async () => {
+    const reestablished = await reestablishedFor("mine", START + 600_000, NOW);
+    const custody: ReestablishedCustody = { bound: { runId: runId("mine") }, held: reestablished.held };
+    const record = recordFor(tenant, "mine", "awaiting");
+    // A Reestablished is a ReestablishedCustody as it stands: the commit hands its proof to the decision unchanged.
+    expect(decideReauthorizationCommit(tenant, record, reestablished, NOW)).toEqual(decideReauthorizationCommit(tenant, record, custody, NOW));
+    const commit = createReauthorizationCommit(createMemoryRedis({ now: () => NOW }).port, tenant);
+    // @ts-expect-error — the commit writes custody only with the proof that it is sealed under the re-established authority's own binding.
+    const unproven: Promise<unknown> = commit(record, custody, NOW);
+    expect(await unproven).toEqual(ok("not-current"));
   });
 });
 

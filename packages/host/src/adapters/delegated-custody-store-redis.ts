@@ -26,9 +26,13 @@
  *
  * createReauthorizationCommit (AD-13, INV-7): the one writer of a run record
  * and its custody together. Its decision is the pure
- * decideReauthorizationCommit, which reads only its arguments: the three
- * refusals below, or the write plan the adapter executes and whose Redis
- * answer it maps. One setAllIfValues guarded on the record bytes
+ * decideReauthorizationCommit, which takes exactly what it reads (the record,
+ * and of the Reestablished only the bound's run id and the held custody): the
+ * three refusals below, or the write plan the adapter executes and whose Redis
+ * answer it maps. The commit itself takes the whole Reestablished, the proof
+ * that its custody is sealed under the re-established authority's own
+ * binding, and hands it to the decision as it stands. One setAllIfValues
+ * guarded on the record bytes
  * the run store read (never a re-encoding) writes the re-authorized record at
  * its TTL and the re-established custody at custodyTtlSecOf(binding expiry,
  * nowMs), or nothing (`not-current`: a concurrent presentation won, or the
@@ -39,13 +43,13 @@
  * `store-failed`.
  */
 
-import { err, ok, safeErrorMessage, type Result } from "@fuguejs/framework";
+import { err, ok, safeErrorMessage, type Result, type RunId } from "@fuguejs/framework";
 import type {
   CreateReauthorizationCommitFn,
   DelegatedCustodyStore,
+  HeldFor,
   ReauthorizationCommitFault,
   ReauthorizedRecord,
-  Reestablished,
 } from "../domain/delegated-custody-contract.js";
 import { custodyTtlSecOf } from "../domain/delegated-custody.js";
 import { internalInvariantViolated } from "../domain/host-error.js";
@@ -99,6 +103,17 @@ export type ReauthorizationCommitWrite = {
 export type ReauthorizationCommitRefusal = Exclude<ReauthorizationCommitFault, { readonly kind: "store-failed" }>;
 
 /**
+ * What the commit's decision reads of a Reestablished: the re-established
+ * authority's run id and its guard-checked custody, nothing else. A
+ * Reestablished is one as it stands, so the commit hands its proof over
+ * unchanged.
+ */
+export type ReestablishedCustody = {
+  readonly bound: { readonly runId: RunId };
+  readonly held: HeldFor;
+};
+
+/**
  * The commit's decision (pure): a held or a bound of another run than the
  * record's is run-mismatch; under one second of custody left at `nowMs` is
  * window-closed (IN-13); custody outliving the record is
@@ -109,12 +124,12 @@ export type ReauthorizationCommitRefusal = Exclude<ReauthorizationCommitFault, {
 export const decideReauthorizationCommit = (
   tenant: TenantId,
   record: ReauthorizedRecord,
-  reestablished: Reestablished,
+  { bound, held }: ReestablishedCustody,
   nowMs: EpochMs,
 ): Result<ReauthorizationCommitWrite, ReauthorizationCommitRefusal> => {
   const { runId, key, raw } = record.version;
-  const { binding } = reestablished.held.sealed;
-  if (reestablished.bound.runId !== runId || binding.runId !== runId) return err({ kind: "invariant-violated", check: "run-mismatch" });
+  const { binding } = held.sealed;
+  if (bound.runId !== runId || binding.runId !== runId) return err({ kind: "invariant-violated", check: "run-mismatch" });
   const custodyTtlSec = custodyTtlSecOf(binding.expiresAtMs, nowMs);
   if (custodyTtlSec < 1) return err({ kind: "window-closed" });
   if (custodyTtlSec > record.ttlSec) return err({ kind: "invariant-violated", check: "custody-outlives-record" });
@@ -122,7 +137,7 @@ export const decideReauthorizationCommit = (
     guards: [{ key, expectedValue: raw }],
     writes: [
       { key, value: record.value, opts: { expiresInSec: record.ttlSec } },
-      { key: custodyKeyOf(tenant, runId), value: encodeCustody(reestablished.held), opts: { expiresInSec: custodyTtlSec } },
+      { key: custodyKeyOf(tenant, runId), value: encodeCustody(held), opts: { expiresInSec: custodyTtlSec } },
     ],
   });
 };

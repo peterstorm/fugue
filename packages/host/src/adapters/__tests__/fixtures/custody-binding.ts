@@ -3,10 +3,10 @@
  * through its production builder, so a fixture cannot drift from the shape
  * or the guard those builders enforce:
  *
- *   - a CustodyBinding: custodyBindingOf over a user-delegated BoundAuthority
- *     (boundAs), its access built by admission over the kit's catalog
- *     and its window by parseDelegationWindow with both instants at the
- *     binding's expiry;
+ *   - a user-delegated BoundAuthority (boundAs), its access built by
+ *     admission over the kit's catalog and its window by parseDelegationWindow
+ *     with both instants at the binding's expiry;
+ *   - a CustodyBinding: custodyBindingOf over that BoundAuthority;
  *   - a HeldFor: transitionCustody's establish successor (LC-1's guard) for a
  *     credential already sealed under its binding;
  *   - a TenantId: the tenant-id parser.
@@ -22,7 +22,14 @@ import type { CustodyBinding, HeldFor, SealedFor } from "../../../domain/delegat
 import { custodyBindingOf, parseDelegationWindow, transitionCustody } from "../../../domain/delegated-custody.js";
 import { parseCustodySeconds } from "../../../domain/__tests__/fixtures/custody-seconds.js";
 import { epochMsOf } from "../../../domain/duration.js";
-import type { EntraObjectId, EntraTenantId, EpochMs, RealmSubject, UserDelegatedAuthority } from "../../../domain/run-authority-contract.js";
+import type {
+  BoundAuthority,
+  EntraObjectId,
+  EntraTenantId,
+  EpochMs,
+  RealmSubject,
+  UserDelegatedAuthority,
+} from "../../../domain/run-authority-contract.js";
 import { tenantId, type TenantId } from "../../../domain/tenant-id.js";
 import { delegatingAccessFor, SITES_READ, unwrap } from "./capability-authority-kit.js";
 
@@ -43,19 +50,20 @@ export const CUSTODY_BINDING_FIELDS: CustodyBindingFields = {
   expiresAtMs: 1_800_000_000_000,
 };
 
-/** custodyBindingOf over a delegated run bound with `fields` (CUSTODY_BINDING_FIELDS where omitted). */
-export const custodyBindingFrom = (fields: Partial<CustodyBindingFields> = {}): CustodyBinding => {
+/** A delegated run's authority bound with `fields` (CUSTODY_BINDING_FIELDS where omitted), its custody expiry and run deadline both `expiresAtMs`. */
+export const custodyBoundFrom = (fields: Partial<CustodyBindingFields> = {}): BoundAuthority<UserDelegatedAuthority> => {
   const { run, agentClientId, oid, tid, expiresAtMs } = { ...CUSTODY_BINDING_FIELDS, ...fields };
-  return custodyBindingOf(
-    boundAs<UserDelegatedAuthority>(run as RunId, {
-      kind: "user-delegated",
-      agentClientId: agentClientId as AgentClientId,
-      initiator: { realmSub: "custody-fixture-user" as RealmSubject, entra: { oid: oid as EntraObjectId, tid: tid as EntraTenantId } },
-      access: delegatingAccessFor([SITES_READ]),
-      delegation: unwrap(parseDelegationWindow({ runDeadlineMs: expiresAtMs, custodyExpiresAtMs: expiresAtMs }), "delegation window"),
-    }),
-  );
+  return boundAs<UserDelegatedAuthority>(run as RunId, {
+    kind: "user-delegated",
+    agentClientId: agentClientId as AgentClientId,
+    initiator: { realmSub: "custody-fixture-user" as RealmSubject, entra: { oid: oid as EntraObjectId, tid: tid as EntraTenantId } },
+    access: delegatingAccessFor([SITES_READ]),
+    delegation: unwrap(parseDelegationWindow({ runDeadlineMs: expiresAtMs, custodyExpiresAtMs: expiresAtMs }), "delegation window"),
+  });
 };
+
+/** custodyBindingOf over custodyBoundFrom(fields). */
+export const custodyBindingFrom = (fields: Partial<CustodyBindingFields> = {}): CustodyBinding => custodyBindingOf(custodyBoundFrom(fields));
 
 /** The five fields of `binding`, to vary one of them. */
 export const custodyBindingFieldsOf = (binding: CustodyBinding): CustodyBindingFields => ({

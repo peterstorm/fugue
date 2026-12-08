@@ -10,9 +10,9 @@
  */
 
 import { match } from "ts-pattern";
-import type { CustodyReleaseCause, ReleaseCauseOfFn } from "./delegated-custody-contract.js";
+import type { CustodyReleaseCause, RunBracketEnding } from "./delegated-custody-contract.js";
 
-export const releaseCauseOf: ReleaseCauseOfFn = (ending) =>
+export const releaseCauseOf = (ending: RunBracketEnding): CustodyReleaseCause =>
   match(ending)
     .returnType<CustodyReleaseCause>()
     .with({ kind: "sync-settled" }, ({ ending: { outcome } }) => ({ kind: "sync-ended", outcome }))
