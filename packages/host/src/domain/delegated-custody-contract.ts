@@ -2,11 +2,14 @@
  * CT-3 — Run authority continuity across suspension: the custody, redeem,
  * re-authorization and run-authority-lifecycle types.
  *
- * Declarations only: types, sealed unions and function signatures, no runtime
- * value. Every type here is declared once, in this file. The modules that build
- * or read these values import them from here and never redeclare them. What
- * run start already needs of this contract is declared in CT-1 and imported
- * here, never redeclared: `SyncRunEnding`, `AuthorizedRun`, `SyncRunBracket`
+ * Declarations only: types, sealed unions, the redeem protocol's successor
+ * table, and the signatures of the shell's ports, operations and factories; no
+ * runtime value. A pure function's signature is declared on the function, in
+ * the module that owns it (delegated-custody.ts, custody-release.ts), never
+ * twice. Every type here is declared once, in this file. The modules that
+ * build or read these values import them from here and never redeclare them.
+ * What run start already needs of this contract is declared in CT-1 and never
+ * redeclared here: `SyncRunEnding`, `AuthorizedRun`, `SyncRunBracket`
  * (RunAuthorityLifecycle extends it), `CustodySeconds` and `DelegationWindow`.
  * The acquisition-fault vocabulary is CT-2's.
  *
@@ -41,7 +44,6 @@ import type {
   AcquisitionFault,
   CapabilityAuthority,
   DelegatedGrantFault,
-  DelegatedRedeem,
   EntraAgentAuthority,
   EntraIdentityResolver,
   EstablishmentFault,
@@ -65,7 +67,6 @@ import type {
   DelegatedHeader,
   DelegatedScope,
   DelegatingEntraLeg,
-  DelegationWindow,
   DurationMs,
   EntraClientId,
   EntraPrincipal,
@@ -300,9 +301,90 @@ export type CustodyLogEvent =
 /** How a redeem ends: the cell returns its access credential on `grant`. */
 export type RedeemResult = { readonly kind: "grant" } | { readonly kind: "fault"; readonly fault: AcquisitionFault };
 
-export type RedeemStep =
-  | ({ readonly kind: "perform" } & RedeemPerform)
-  | { readonly kind: "finish"; readonly result: RedeemResult; readonly log: readonly CustodyLogEvent[] };
+/** A redeem's end: its result, and the custody diagnostics the cell emits with it. */
+type RedeemFinish<R extends RedeemResult> = { readonly kind: "finish"; readonly result: R; readonly log: readonly CustodyLogEvent[] };
+
+/** The redeem ends granted: the cell answers with the access credential it was granted. */
+export type RedeemGranted = RedeemFinish<Extract<RedeemResult, { readonly kind: "grant" }>>;
+
+/** The redeem ends with a fault. */
+export type RedeemFaulted = RedeemFinish<Extract<RedeemResult, { readonly kind: "fault" }>>;
+
+/** The cell performs progress `P` next, under exactly that progress's context. */
+export type RedeemPerformStep<P extends RedeemProgress["kind"]> = { readonly kind: "perform" } & Extract<
+  RedeemPerform,
+  { readonly progress: { readonly kind: P } }
+>;
+
+export type RedeemStep = RedeemPerformStep<RedeemProgress["kind"]> | RedeemFinish<RedeemResult>;
+
+/** beginRedeem's two rows: past the binding expiry the redeem ends custody-expired, with no effect; otherwise the store read. */
+export type RedeemBegun = RedeemPerformStep<"read"> | RedeemFaulted;
+
+/** The kinds of progress `P`'s own outcomes. */
+type RedeemOutcomeKind<P extends RedeemProgress["kind"]> = RedeemOutcomeOf[P]["kind"];
+
+/**
+ * The shape every successor table has: a row per progress, an entry per
+ * outcome of that progress and for no other kind, each entry a RedeemStep. A
+ * row missing an outcome, or naming a kind its progress never reports, fails
+ * to compile here.
+ */
+type SuccessorTable<
+  T extends {
+    readonly [P in RedeemProgress["kind"]]: { readonly [O in RedeemOutcomeKind<P>]: RedeemStep } & {
+      readonly [X in Exclude<keyof T[P], RedeemOutcomeKind<P>>]: never;
+    };
+  },
+> = T;
+
+/**
+ * The redeem protocol's successor table: for each progress and each of its
+ * own outcomes, the step that follows. decideRedeemStep returns exactly the
+ * entry its input names (RedeemSuccessorOf), so the custody cell handles each
+ * successor by its type: a changed entry fails to compile where the cell
+ * handles it, never as a runtime surprise.
+ *
+ *   - read:   store-failed → unreachable{custody-store}; absent → custody-absent,
+ *             or custody-expired once the binding expiry passed; revoked →
+ *             refused; held → open that HeldRead
+ *   - open:   unopenable → custody-absent, logged custody-unopenable; opened →
+ *             redeem
+ *   - redeem: redeemed → grant; redeem-failed → revoke when Entra refused,
+ *             otherwise that fault unchanged
+ *   - revoke: every outcome → Entra's own refusal; a failed write is logged
+ *             custody-revocation-write-failed
+ */
+export type RedeemSuccessorTable = SuccessorTable<{
+  readonly read: {
+    readonly "store-failed": RedeemFaulted;
+    readonly absent: RedeemFaulted;
+    readonly revoked: RedeemFaulted;
+    readonly held: RedeemPerformStep<"open">;
+  };
+  readonly open: {
+    readonly unopenable: RedeemFaulted;
+    readonly opened: RedeemPerformStep<"redeem">;
+  };
+  readonly redeem: {
+    readonly redeemed: RedeemGranted;
+    readonly "redeem-failed": RedeemPerformStep<"revoke"> | RedeemFaulted;
+  };
+  readonly revoke: {
+    readonly revoked: RedeemFaulted;
+    readonly "not-current": RedeemFaulted;
+    readonly "store-failed": RedeemFaulted;
+    readonly "skipped-aborted": RedeemFaulted;
+  };
+}>;
+
+/** The table's entry at progress `P` and outcome kind `O`; the union of the entries when `O` names several. */
+export type RedeemSuccessorAt<P extends RedeemProgress["kind"], O> = O extends keyof RedeemSuccessorTable[P] ? RedeemSuccessorTable[P][O] : never;
+
+/** What decideRedeemStep returns for `A`: the entry at A's progress and outcome. */
+export type RedeemSuccessorOf<A extends RedeemAwaiting> = A extends RedeemAwaiting
+  ? RedeemSuccessorAt<A["progress"]["kind"], A["outcome"]["kind"]>
+  : never;
 
 /** The custody cell's dependencies; it holds only get and revoke, and no state. */
 export type RunCustodyCellDeps = {
@@ -588,51 +670,11 @@ export type DelegationReauthorizationOutcome =
   | { readonly outcome: "refused"; readonly refusal: ReauthorizeRunRefusal | { readonly kind: "run-not-awaiting-reauthorization" } }
   | { readonly outcome: "expired" };
 
-// ── Function signatures (each bound to its module by the plan's export bindings) ──
-
-// delegated-custody.ts — pure.
-
-/** Establishment only: runDeadlineMs = addDuration(t, window), custodyExpiresAtMs = custodyExpiryFor(t, max, runDeadlineMs). */
-export type OpenDelegationWindowFn = (t: EpochMs, window: DurationMs, max: CustodySeconds) => DelegationWindow;
-/** Keeps w.runDeadlineMs by construction; custodyExpiresAtMs = custodyExpiryFor(nowMs, max, w.runDeadlineMs). */
-export type RenewDelegationWindowFn = (w: DelegationWindow, nowMs: EpochMs, max: CustodySeconds) => DelegationWindow;
-/** The run-store boundary: expiry ≤ deadline, both finite instants, else Err. */
-export type ParseDelegationWindowFn = (raw: unknown) => Result<DelegationWindow, "authority-corrupt">;
-/** LC-1's reducer: exactly the declared pairs; every other pair is `undeclared`. */
-export type TransitionCustodyFn = <E extends CustodyEvent>(
-  state: CustodyState,
-  event: E,
-) => Result<SuccessorOf<E>, CustodyTransitionFault>;
-/** IN-19: past-expiry → window-closed; cap-exceeded | undeclared → custody-defect{fault}. */
-export type EstablishFaultOfFn = (
-  fault: CustodyTransitionFault,
-) => Extract<EstablishmentFault, { readonly kind: "window-closed" | "custody-defect" }>;
-/** The two begin rows: past the binding expiry → finish custody-expired (zero reads); otherwise perform read. */
-export type BeginRedeemFn = (context: RedeemContext) => RedeemStep;
-/** The outcome table, `.exhaustive()` over progress.kind and then over that progress's outcomes. */
-export type DecideRedeemStepFn = (awaiting: RedeemAwaiting) => RedeemStep;
-/** The AAD and the store key: {runId, agentClientId, initiator.entra, delegation.custodyExpiresAtMs}. */
-export type CustodyBindingOfFn = (bound: BoundAuthority<UserDelegatedAuthority>) => CustodyBinding;
-/** ⌊(expiresAtMs − nowMs) / 1000⌋: the record never outlives the binding expiry. */
-export type CustodyTtlSecOfFn = (expiresAtMs: EpochMs, nowMs: EpochMs) => number;
-
-// Unbound (no acceptance stub), declared for their owners in delegated-custody.ts:
-/** custodyTtlSecOf(w.runDeadlineMs, nowMs) ≥ 1: THE window rule. */
-export type ReauthorizationOpenFn = (w: DelegationWindow, nowMs: EpochMs) => boolean;
-/** min(addDuration(now, custodySecondsToMs(max)), runDeadline). */
-export type CustodyExpiryForFn = (now: EpochMs, max: CustodySeconds, runDeadline: EpochMs) => EpochMs;
-/** INV-8 owner: every field kept but delegation = renewDelegationWindow(delegation, nowMs, max). */
-export type RenewedAuthorityFn = (
-  bound: BoundAuthority<UserDelegatedAuthority>,
-  nowMs: EpochMs,
-  max: CustodySeconds,
-) => BoundAuthority<UserDelegatedAuthority>;
-/** absent → custody-absent, or custody-expired once the binding expiry passed; revoked → refused. */
-export type ReauthorizationReasonOfFn = (state: UnheldCustody, binding: CustodyBinding, nowMs: EpochMs) => ReauthorizationReason;
-export type CustodySecondsToMsFn = (seconds: CustodySeconds) => DurationMs;
-
-// custody-release.ts — pure, `.exhaustive()`; sync-rejected → sync-ended{failed}.
-export type ReleaseCauseOfFn = (ending: RunBracketEnding) => CustodyReleaseCause;
+// ── Shell signatures: the establishment, the lifecycle and the custody cell ──
+//
+// A pure function's signature is its own module's (delegated-custody.ts,
+// custody-release.ts), declared on the function itself; only the shell's
+// operations and factories are declared here.
 
 // adapters/delegation-establishment.ts
 /**
@@ -664,5 +706,3 @@ export type CreateRunAuthorityLifecycleFn = (deps: RunAuthorityLifecycleDeps) =>
 
 // adapters/run-custody-cell.ts (unbound): created only inside forRun, once per user-delegated run.
 export type CreateRunCustodyCellFn = (deps: RunCustodyCellDeps, bound: BoundAuthority<UserDelegatedAuthority>) => RunCustodyCell;
-/** The cell's one operation, as CT-2's RunCustodyCell declares it. */
-export type RunCustodyRedeem = (request: DelegatedRedeem, signal: AbortSignal) => ReturnType<RunCustodyCell["redeem"]>;

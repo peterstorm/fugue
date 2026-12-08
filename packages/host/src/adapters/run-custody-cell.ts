@@ -25,12 +25,13 @@
  * performed next, as a parameter, and the redeem hands the access credential
  * it was granted to the grant that finishes the redeem. A redeem step without
  * an opened credential, or a grant without a redeemed one, therefore cannot be
- * written. Each effect matches only the successors decideRedeemStep's table
- * gives its outcome; the matches end in ts-pattern's `run()`, which throws its
- * own NonExhaustiveError if the protocol ever named another successor. No
- * credential reaches a step, a log or a fault (FR-022). Custody is written
- * once (D1), so concurrent redeems need no serialization: each reads the same
- * record and presents the same refresh credential.
+ * written. decideRedeemStep returns exactly the successor CT-3's
+ * RedeemSuccessorTable names for the outcome it is given, so each effect
+ * handles that successor by its type: a single successor is followed with no
+ * match, two are matched `.exhaustive()`, and a changed table entry fails to
+ * compile here. No credential reaches a step, a log or a fault (FR-022).
+ * Custody is written once (D1), so concurrent redeems need no serialization:
+ * each reads the same record and presents the same refresh credential.
  */
 
 import { err, ok, type Result } from "@fuguejs/framework";
@@ -41,10 +42,10 @@ import { beginRedeem, custodyBindingOf, decideRedeemStep } from "../domain/deleg
 import type {
   CreateRunCustodyCellFn,
   CustodyLogEvent,
+  RedeemFaulted,
+  RedeemGranted,
   RedeemOutcomeOf,
-  RedeemPerform,
-  RedeemProgress,
-  RedeemStep,
+  RedeemPerformStep,
   RunCustodyCellDeps,
 } from "../domain/delegated-custody-contract.js";
 import type { RedactedSecret } from "../domain/run-authority-contract.js";
@@ -54,16 +55,6 @@ type Redeemed = Result<AcquiredCredential, AcquisitionFault>;
 
 /** One redeem in flight: the cell's dependencies, the request it answers and the signal that bounds it. */
 type Redemption = { readonly deps: RunCustodyCellDeps; readonly request: DelegatedRedeem; readonly signal: AbortSignal };
-
-type PerformOf<K extends RedeemProgress["kind"]> = Extract<RedeemPerform, { readonly progress: { readonly kind: K } }>;
-
-type Finish = Extract<RedeemStep, { readonly kind: "finish" }>;
-
-type FaultFinish = Finish & { readonly result: { readonly kind: "fault" } };
-
-const performs = <K extends RedeemProgress["kind"]>(kind: K) => ({ kind: "perform", progress: { kind } }) as const;
-const GRANTED = { kind: "finish", result: { kind: "grant" } } as const;
-const FAULTED = { kind: "finish", result: { kind: "fault" } } as const;
 
 /** A store read that did not answer: the closed cause it becomes, never the store's own error text. */
 const STORE_UNREACHABLE: UnreachableCause = { kind: "network" };
@@ -78,61 +69,52 @@ const logCustodyEvent =
       .exhaustive();
 
 /** Ends the redeem: emits the decision's custody log, then answers. */
-const finish = ({ deps }: Redemption, { log }: Finish, answer: Redeemed): Redeemed => {
+const finish = ({ deps }: Redemption, { log }: RedeemGranted | RedeemFaulted, answer: Redeemed): Redeemed => {
   log.forEach(logCustodyEvent(deps.logger));
   return answer;
 };
 
 const faulted =
   (redemption: Redemption) =>
-  (step: FaultFinish): Redeemed =>
+  (step: RedeemFaulted): Redeemed =>
     finish(redemption, step, err(step.result.fault));
 
-/** A step whose outcome the table answers only with a fault. */
-const faultedOnly = (redemption: Redemption, step: RedeemStep): Redeemed => match(step).with(FAULTED, faulted(redemption)).run();
-
-const revoke = async (redemption: Redemption, { context, progress }: PerformOf<"revoke">): Promise<Redeemed> => {
+const revoke = async (redemption: Redemption, { context, progress }: RedeemPerformStep<"revoke">): Promise<Redeemed> => {
   if (redemption.signal.aborted) {
-    return faultedOnly(redemption, decideRedeemStep({ context, progress, outcome: { kind: "skipped-aborted" } }));
+    return faulted(redemption)(decideRedeemStep({ context, progress, outcome: { kind: "skipped-aborted" } }));
   }
   const revoked = await redemption.deps.custody.revoke(progress.read, context.nowMs);
   const outcome: RedeemOutcomeOf["revoke"] = revoked.ok ? { kind: revoked.value } : { kind: "store-failed", error: revoked.error.kind };
-  return faultedOnly(redemption, decideRedeemStep({ context, progress, outcome }));
+  return faulted(redemption)(decideRedeemStep({ context, progress, outcome }));
 };
 
-const redeem = async (redemption: Redemption, { context, progress }: PerformOf<"redeem">, refresh: RedactedSecret): Promise<Redeemed> => {
+const redeem = async (redemption: Redemption, { context, progress }: RedeemPerformStep<"redeem">, refresh: RedactedSecret): Promise<Redeemed> => {
   const { deps, request, signal } = redemption;
   const granted = await federatedGrant(deps.mint, progress.held.binding.agentClientId, request.gated, signal, (assertion, audience, bounded) =>
     deps.entra.redeemDelegation(request.identity, assertion, refresh, { audience, permissions: request.permissions }, bounded),
   );
-  if (granted.ok) {
-    return match(decideRedeemStep({ context, progress, outcome: { kind: "redeemed" } }))
-      .with(GRANTED, (step) => finish(redemption, step, ok(granted.value)))
-      .run();
-  }
+  if (granted.ok) return finish(redemption, decideRedeemStep({ context, progress, outcome: { kind: "redeemed" } }), ok(granted.value));
   return match(decideRedeemStep({ context, progress, outcome: { kind: "redeem-failed", fault: granted.error } }))
-    .with(performs("revoke"), (step) => revoke(redemption, step))
-    .with(FAULTED, faulted(redemption))
-    .run();
+    .with({ kind: "perform" }, (step) => revoke(redemption, step))
+    .with({ kind: "finish" }, faulted(redemption))
+    .exhaustive();
 };
 
-const open = async (redemption: Redemption, { context, progress }: PerformOf<"open">): Promise<Redeemed> => {
+const open = async (redemption: Redemption, { context, progress }: RedeemPerformStep<"open">): Promise<Redeemed> => {
   const opened = await redemption.deps.cipher.open(progress.held.binding, progress.held.sealed);
-  if (!opened.ok) return faultedOnly(redemption, decideRedeemStep({ context, progress, outcome: { kind: "unopenable" } }));
-  return match(decideRedeemStep({ context, progress, outcome: { kind: "opened" } }))
-    .with(performs("redeem"), (step) => redeem(redemption, step, opened.value))
-    .run();
+  if (!opened.ok) return faulted(redemption)(decideRedeemStep({ context, progress, outcome: { kind: "unopenable" } }));
+  return redeem(redemption, decideRedeemStep({ context, progress, outcome: { kind: "opened" } }), opened.value);
 };
 
-const read = async (redemption: Redemption, { context, progress }: PerformOf<"read">): Promise<Redeemed> => {
+const read = async (redemption: Redemption, { context, progress }: RedeemPerformStep<"read">): Promise<Redeemed> => {
   const { deps } = redemption;
   const got = await deps.custody.get(context.binding);
   if (!got.ok) deps.logger.warn("custody-read-failed", { runId: context.binding.runId, error: got.error.kind });
   const outcome: RedeemOutcomeOf["read"] = got.ok ? got.value : { kind: "store-failed", cause: STORE_UNREACHABLE };
   return match(decideRedeemStep({ context, progress, outcome }))
-    .with(performs("open"), (step) => open(redemption, step))
-    .with(FAULTED, faulted(redemption))
-    .run();
+    .with({ kind: "perform" }, (step) => open(redemption, step))
+    .with({ kind: "finish" }, faulted(redemption))
+    .exhaustive();
 };
 
 export const createRunCustodyCell: CreateRunCustodyCellFn = (deps, bound) => {
@@ -141,9 +123,9 @@ export const createRunCustodyCell: CreateRunCustodyCellFn = (deps, bound) => {
     redeem: async (request, signal) => {
       const redemption: Redemption = { deps, request, signal };
       return match(beginRedeem({ binding, nowMs: deps.now() }))
-        .with(performs("read"), (step) => read(redemption, step))
-        .with(FAULTED, faulted(redemption))
-        .run();
+        .with({ kind: "perform" }, (step) => read(redemption, step))
+        .with({ kind: "finish" }, faulted(redemption))
+        .exhaustive();
     },
   };
 };

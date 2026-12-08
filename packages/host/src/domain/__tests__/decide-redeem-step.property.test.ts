@@ -16,6 +16,8 @@
  * - held → open → redeem → redeemed is the only granting path
  * - no step ever writes a credential: the only write a step can name is the revoke
  * - an outcome of another progress does not compile (@ts-expect-error)
+ * - decideRedeemStep's answer is typed as RedeemSuccessorTable's entry for its
+ *   progress and outcome, and no other successor compiles (@ts-expect-error)
  */
 
 import { describe, expect, test } from "bun:test";
@@ -32,12 +34,17 @@ import type {
   DelegatedGrantRefusal,
   HeldRead,
   RedeemAwaiting,
+  RedeemBegun,
   RedeemContext,
+  RedeemFaulted,
+  RedeemGranted,
   RedeemOutcomeOf,
   RedeemPerform,
+  RedeemPerformStep,
   RedeemProgress,
   RedeemResult,
   RedeemStep,
+  RedeemSuccessorAt,
 } from "../delegated-custody-contract.js";
 import { beginRedeem, decideRedeemStep } from "../delegated-custody.js";
 import { epochMsOf } from "../duration.js";
@@ -132,7 +139,7 @@ const finishOf = (step: RedeemStep): Extract<RedeemStep, { kind: "finish" }> => 
   return step;
 };
 
-const reauthorizationRequired = (reason: ReauthorizationReason): RedeemResult => ({
+const reauthorizationRequired = (reason: ReauthorizationReason): Extract<RedeemResult, { kind: "fault" }> => ({
   kind: "fault",
   fault: { kind: "reauthorization-required", reason },
 });
@@ -480,5 +487,45 @@ describe("RedeemAwaiting pairs a progress with its own outcomes only", () => {
     const _openWithRevokeOutcome: RedeemAwaiting = { context: { nowMs: NOW }, progress: { kind: "open", held: HELD }, outcome: { kind: "revoked" } };
     const outcome: RedeemOutcomeOf["open"] = { kind: "unopenable" };
     expect([_readWithOpenOutcome, _revokeWithRedeemOutcome, _openWithRevokeOutcome, outcome]).toHaveLength(4);
+  });
+});
+
+// ── Compile-time: decideRedeemStep returns exactly RedeemSuccessorTable's entry ──
+
+describe("RedeemSuccessorTable: decideRedeemStep's answer is the entry its progress and outcome name", () => {
+  const opened = { context: { nowMs: NOW }, progress: { kind: "open", held: HELD }, outcome: { kind: "opened" } } as const;
+  const redeemed = { context: { nowMs: NOW }, progress: { kind: "redeem", held: HELD }, outcome: { kind: "redeemed" } } as const;
+  const refused = { context: { nowMs: NOW }, progress: { kind: "redeem", held: HELD }, outcome: { kind: "redeem-failed", fault: REFUSED } } as const;
+  const revoked = { context: { nowMs: NOW }, progress: { kind: "revoke", read: HELD, refusal: REFUSED }, outcome: { kind: "revoked" } } as const;
+
+  test("each entry is its own type: held → open, opened → redeem, redeemed → grant, a revoke → a fault", () => {
+    const heldNext: RedeemPerformStep<"open"> = decideRedeemStep({ context: CONTEXT, progress: { kind: "read" }, outcome: HELD });
+    const openedNext: RedeemPerformStep<"redeem"> = decideRedeemStep(opened);
+    const redeemedNext: RedeemGranted = decideRedeemStep(redeemed);
+    const revokedNext: RedeemFaulted = decideRedeemStep(revoked);
+    const begun: RedeemBegun = beginRedeem(CONTEXT);
+    const entry: RedeemSuccessorAt<"redeem", "redeem-failed"> = decideRedeemStep(refused);
+    expect([heldNext.progress.kind, openedNext.progress.kind, redeemedNext.result.kind, revokedNext.result.kind, begun.kind, entry.kind]).toEqual([
+      "open",
+      "redeem",
+      "grant",
+      "fault",
+      "perform",
+      "perform",
+    ]);
+  });
+
+  test("a successor the table does not name for that outcome does not compile", () => {
+    // @ts-expect-error — an opened custody is redeemed next: the open row's `opened` entry is never a finish.
+    const _openedFinishes: RedeemFaulted = decideRedeemStep(opened);
+    // @ts-expect-error — redeemed grants: the redeem row's `redeemed` entry is never a fault.
+    const _redeemedFaults: RedeemFaulted = decideRedeemStep(redeemed);
+    // @ts-expect-error — every revoke outcome finishes: the revoke row names no perform.
+    const _revokedPerforms: RedeemPerformStep<"revoke"> = decideRedeemStep(revoked);
+    // @ts-expect-error — a failed redeem revokes only when Entra refused, so its entry may also be a fault.
+    const _failedAlwaysRevokes: RedeemPerformStep<"revoke"> = decideRedeemStep(refused);
+    // @ts-expect-error — the redeem row has no `opened` entry.
+    const _noSuchEntry: RedeemSuccessorAt<"redeem", "opened"> = decideRedeemStep(opened);
+    expect([_openedFinishes, _redeemedFaults, _revokedPerforms, _failedAlwaysRevokes, _noSuchEntry]).toHaveLength(5);
   });
 });
