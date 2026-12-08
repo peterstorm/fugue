@@ -2,7 +2,7 @@
 
 **Spec:** `.claude/specs/2026-11-24-agent-identity-redesign/spec.md` (US3, US4, US6, US7; AS-014 to AS-019, AS-030; FR-030 to FR-035, FR-041). **Plan:** `.claude/plans/2026-11-24-agent-identity-redesign.md` (Phase 6, Cross-Repo Realm Work).
 **Decisions:** ADR 0093 per-agent Entra identity (supersedes ADR 0055), ADR 0094 per-capability authority mode with no user exchange (partially supersedes ADR 0056 and ADR 0058), ADR 0095 delegated continuation through run-bound custody (docs/adr/0093-per-agent-entra-identity.md, docs/adr/0094-per-capability-authority-mode-no-user-exchange.md, docs/adr/0095-delegated-continuation-run-bound-custody.md).
-**Owner of every live step:** the operator. Live-tenant provisioning and verification are out of the build's scope (OOS-001); this runbook is how the operator does them.
+**Owner of every live step:** the operator. Live-tenant provisioning and verification are out of the build's scope (OOS-001); this runbook is how the operator does them. [§1.1](#11-ownership-and-re-verification) names the owner of each part and when the live checks are re-run.
 **Evidence:** every live result goes into the evidence template, [`identity-live-verification-evidence.md`](identity-live-verification-evidence.md). Nothing in this file is a record of a live result.
 
 > **What this runbook is not.** It is not the Azure Bot and HITL Teams approval
@@ -31,12 +31,34 @@ Status is split into four separate columns (FR-042): what the code does, what a 
 | Host: per-agent identity, Entra Agent ID model (`ENTRA_IDENTITY_MODEL=agent-id`) | Yes, with tests | No deployment declares it yet | No | No: PENDING-LIVE-VERIFICATION, see [evidence template §2 to §8](identity-live-verification-evidence.md) |
 | Host: per-agent identity, fallback model (`ENTRA_IDENTITY_MODEL=app-registration`) | Yes, with tests | No deployment declares it yet | No | No: PENDING-LIVE-VERIFICATION, see [evidence template §2 to §8](identity-live-verification-evidence.md) |
 | Host: `app` authority, agent-origin and user-origin runs | Yes, with tests | No | No | No: PENDING-LIVE-VERIFICATION, see [evidence template §9](identity-live-verification-evidence.md) |
-| Host: `delegated` authority, custody, re-authorization | Yes, with tests (no production capability declares `delegated` yet, OOS-004) | No | No | No: PENDING-LIVE-VERIFICATION, see [evidence template §4 and §10](identity-live-verification-evidence.md) |
-| Realm: R1 to R6 (`entra_oid`/`entra_tid`, no token exchange on agents, exact scope checks, no stored broker tokens, idempotent re-apply, predictable subject) | Not in this repository: cross-repo work in the realm config-as-code package, outside this task graph. Update this column from the realm repo's acceptance results ([§6.2](#62-apply)), never from this repository | No | No | No: PENDING-LIVE-VERIFICATION, see [evidence template §5](identity-live-verification-evidence.md) |
+| Host: `delegated` authority, custody, re-authorization | Yes, with tests. The code catalog declares every built-in capability `app`; a deployment marks one `delegated` with `CAPABILITY_AUTHORITY` (ADR-0108) | No | No | No: PENDING-LIVE-VERIFICATION, see [evidence template §4 and §10](identity-live-verification-evidence.md) |
+| Realm: R1 to R6 (`entra_oid`/`entra_tid`, no token exchange on agents, exact scope checks, no stored broker tokens, idempotent re-apply, predictable subject) and the rest of the [§6.1](#61-interface-contract-with-the-host) contract, checked by R-1 to R-8 | Not in this repository: cross-repo work in the realm config-as-code package, outside this task graph. Update this column from the realm repo's acceptance results ([§6.2](#62-apply)), never from this repository | No | No | No: PENDING-LIVE-VERIFICATION, see [evidence template §5](identity-live-verification-evidence.md) |
 | Entra: blueprint, agent identities or per-agent app registrations | Not code (this runbook) | n/a | Not provisioned | No: PENDING-LIVE-VERIFICATION, see [evidence template §6](identity-live-verification-evidence.md) |
 | Exchange RBAC for Applications, `Sites.Selected` grants, Dataverse application users | Not code (this runbook) | n/a | Not provisioned | No: PENDING-LIVE-VERIFICATION, see [evidence template §8](identity-live-verification-evidence.md) |
 
 The automated suite proves the host side with injected transports, including the host-added latency budgets (AS-035, AS-036). It proves nothing about a tenant. Federation matching, sign-in records, resource controls and live latency are observed only by the operator.
+
+### 1.1 Ownership and re-verification
+
+Fill in an owner for each part, by role, and keep the slots current. A part with an empty slot has nobody re-verifying it.
+
+| Part | What it covers | Owner (role) | Contact or rota |
+|---|---|---|---|
+| Realm package | The `fugue-platform` realm's side of the [§6.1](#61-interface-contract-with-the-host) contract in the realm repository's config-as-code package (keycloakConfigAsCode), its apply ([§6.2](#62-apply)) and the checks R-1 to R-8 ([§6.3](#63-operator-checks)) | ________ | ________ |
+| Entra provisioning | Blueprints, agent identities or per-agent apps, federated credentials, resource grants and delegated onboarding ([§8](#8-provision-under-the-entra-agent-id-model) to [§11](#11-delegated-mode-setup)) | ________ | ________ |
+| Host identity configuration | The identity keys and secrets of [§12](#12-host-configuration-and-boot-checks), the custody keyring included, and their rotation ([§16](#16-rotation)) | ________ | ________ |
+| Evidence | The filled evidence record, and this runbook's [§1](#1-status) and [§3](#3-identity-model-selection-record) | ________ | ________ |
+
+Re-run the live verification ([§13](#13-live-verification)) into a new filled copy of the evidence template:
+
+- after any change to the realm (a realm package apply, an agent or frontend client's scopes or mappers, a signing-key rotation), to Entra (a blueprint, agent identity or app, federated credential, resource grant or consent), or to the host's identity keys;
+- and on a fixed cadence the operator records below, because Entra Agent ID is a Microsoft preview ([§7](#7-the-agent-id-tenant-spike)): its request shapes and what Exchange and SharePoint accept from an agent identity have already differed from what its documentation implies ([§7.2](#72-app-path-items-decide-the-model)).
+
+```
+Re-verification cadence:   every ________          recorded by (role): ________
+Last full §13 run (UTC):   ________                evidence record: ________
+Next due (UTC):            ________
+```
 
 ---
 
@@ -79,7 +101,7 @@ Recorded by / date:               __________
 
 **Current record: no model selected.** The spike has not been run against the target tenant, so no deployment may set `ENTRA_IDENTITY_MODEL` from this runbook until the record above is filled in.
 
-A rehearsal ran on 2026-12-04 in a throwaway developer tenant with a throwaway Keycloak realm (the live e2e kit, [`examples/live-e2e`](../../examples/live-e2e/README.md)). S1, S2, S3, S5 (Dataverse half), S6 and S7 passed, and D8 (a) to (c) passed under Agent ID; S4 and the SharePoint half of S5 were not run (no Exchange or SharePoint licence), and D8 (d) was not measured. It proves the request shapes and the host's Agent ID path, not the target tenant: record nothing from it in the evidence template.
+A rehearsal ran on 2026-12-04 in a throwaway developer tenant with a throwaway Keycloak realm (the live e2e kit, [`examples/live-e2e`](../../examples/live-e2e/README.md)). S1, S2, S3, S5 (Dataverse half), S6 and S7 passed, and D8 (a) to (c) passed under Agent ID. S4 and the SharePoint half of S5 were not run that day (no Exchange or SharePoint licence); they ran on 2026-12-06 on a Microsoft 365 trial ([§7.2](#72-app-path-items-decide-the-model)): under Agent ID, Exchange and SharePoint refused the agent identity's app-only token (401), so both failed; under the fallback both passed; and the delegated reads and sends passed under both models. D8 (d) was not measured. It proves the request shapes and the host's Agent ID path, not the target tenant: record nothing from it in the evidence template.
 
 ---
 
@@ -188,7 +210,7 @@ Entra matches a federated credential's `issuer`, `subject` and `audience` exactl
 
 The order is fixed. The host rejects realm user JWTs without the `entra_oid` and `entra_tid` claims with 401 `unauthorized`, naming the missing claims, so the realm must emit them before the redesigned host serves users.
 
-1. **Realm first** ([§6](#6-realm-fugue-platform-interface-contract-and-operator-checks)). Apply R1 to R6 to `fugue-platform`, run checks R-1 to R-6, purge stored broker tokens, and sign every user out so the next login imports `entra_oid` and `entra_tid`.
+1. **Realm first** ([§6](#6-realm-fugue-platform-interface-contract-and-operator-checks)). Apply the realm's side of the [§6.1](#61-interface-contract-with-the-host) contract to `fugue-platform`, and run checks R-1 to R-8 ([§6.3](#63-operator-checks)). Purge stored broker tokens, and sign every user out so the next login imports `entra_oid` and `entra_tid`.
 2. **Agent ID tenant spike** ([§7](#7-the-agent-id-tenant-spike)). Fill in the selection record in [§3](#3-identity-model-selection-record).
 3. **Entra provisioning** under the selected model ([§8](#8-provision-under-the-entra-agent-id-model) or [§9](#9-provision-under-the-fallback-model)), then resource authorization ([§10](#10-resource-authorization-both-models)). If any capability is delegated, also do delegated setup ([§11](#11-delegated-mode-setup)).
 4. **Host** with the new configuration ([§12](#12-host-configuration-and-boot-checks)). Remove `ENTRA_CLIENT_ID` in the same change.
@@ -200,7 +222,7 @@ Rolling back reverses this order ([§17](#17-rollback)): the host goes back befo
 
 ## 6. Realm (`fugue-platform`): interface contract and operator checks
 
-The realm changes (R1 to R6) are delivered by the Keycloak config-as-code package in the realm repository (keycloakConfigAsCode). They are specified in `.claude/specs/2026-11-24-agent-identity-redesign/cross-repo-realm.md` and are outside the Fugue task graph. Fugue codes against the contract below and tests it with fakes. This section records the contract, how to apply it, and the operator checks that prove each realm requirement.
+The realm changes (R1 to R6, and alongside them the full-scope pin and the `teams` mapper of ADR 0062) are delivered by the Keycloak config-as-code package in the realm repository (keycloakConfigAsCode). They are specified in `.claude/specs/2026-11-24-agent-identity-redesign/cross-repo-realm.md` and are outside the Fugue task graph. Fugue codes against the contract below and tests it with fakes. This section records the contract, how to apply it, and the operator checks that prove each realm requirement.
 
 ### 6.1 Interface contract with the host
 
@@ -212,6 +234,8 @@ The realm changes (R1 to R6) are delivered by the Keycloak config-as-code packag
 | Agent clients | `standard.token.exchange.enabled=false`, client_credentials only | FR-031, AS-016 |
 | `entra-exchange` placement | assigned only to agent clients; never a realm default or default-optional scope, never on a frontend client | FR-032, AS-017 |
 | Broker tokens | `azuread` IdP `storeToken=false`, read-token role disabled; other realms untouched | FR-035 |
+| Full scope | `fullScopeAllowed=false` on every agent and frontend client, so a token carries only the roles its client's scopes map | the realm package's full-scope pin, applied alongside R1 to R6; check R-7 |
+| `teams` claim, frontend clients | one multivalued realm-role mapper, claim `teams`, access token only (`id.token.claim=false`), on the frontend clients' client scope; the realm-role namespace holds team roles only | the realm package's `teams` mapper (ADR 0062), applied alongside R1 to R6; check R-8 |
 | Re-apply | idempotent; a malformed pre-existing client, scope or mapper is reconciled or rejected by name, never skipped | FR-034, AS-018 |
 | Predictable subject (opt-in, P3) | `predictableServiceAccountSubject=true` makes each agent's `sub` equal `service-account-<clientId>` | FR-033, AS-019 |
 
@@ -220,7 +244,7 @@ The realm changes (R1 to R6) are delivered by the Keycloak config-as-code packag
 ### 6.2 Apply
 
 ```sh
-cd <keycloakConfigAsCode checkout>                          # the realm repo, at the commit carrying R1 to R6
+cd <keycloakConfigAsCode checkout>                          # the realm repo, at the commit carrying the §6.1 contract
 mvn -pl java-configuration test                              # jqwik checks + golden export (realm repo acceptance)
 ./scripts/run-configuration.sh <onr|opr> fugue-platform      # applies ONLY fugue-platform; toolbox and 2ndbrands untouched
 ```
@@ -288,6 +312,29 @@ curl -s -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
 
 Pass: `storeToken: false` and `addReadTokenRoleOnCreate: false`, and the purge below leaves zero stored tokens.
 
+**R-7, no full scope on agent and frontend clients (the realm package's full-scope pin).** A client with full scope allowed puts every realm role of its user or service account into its tokens, whatever its client scopes grant.
+
+```sh
+curl -s -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+  "https://<kc-host>/admin/realms/fugue-platform/clients?first=0&max=500" \
+  | jq '.[] | {clientId, fullScopeAllowed}'    # read every agent client (fugue-agent-*) and every Fugue frontend client
+jwtpay "$(mint fugue-agent-mail "${AGENT_MAIL_SECRET}" msgraph:mail.send)" | jq '{realm_access, resource_access}'
+```
+
+Pass: every agent client and every Fugue frontend client shows `fullScopeAllowed: false`. Negative control: the agent assertion carries no realm or client role claim (realm_access and resource_access both `null`), and a team member's frontend token still carries their team (R-8): with full scope off, the realm-role mapper emits only the roles mapped into the frontend client's scope, so the team roles must be mapped there.
+
+**R-8, `teams` claim shape (the realm package's `teams` mapper; ADR 0062, ADR 0063).** The host reads `teams` from the realm user access token as a JSON array of team names. It refuses a token whose `teams` is not an array of strings (401), and reads an absent claim as no team at all.
+
+```sh
+R="https://<kc-host>/admin/realms/fugue-platform"; H="Authorization: Bearer ${KC_ADMIN_TOKEN}"
+curl -s -H "$H" "$R/client-scopes" \
+  | jq '.[] | {scope: .name, mapper: (.protocolMappers // [])[] | select(.config["claim.name"] == "teams")} | {scope, type: .mapper.protocolMapper, config: (.mapper.config | {multivalued, "access.token.claim", "id.token.claim", "jsonType.label"})}'
+jwtpay "$USER_ACCESS_TOKEN" | jq '.teams'    # a team member, signed in as in R-1
+jwtpay "$USER_ID_TOKEN" | jq '.teams'        # the same sign-in's ID token
+```
+
+Pass: exactly one `teams` mapper, on the frontend clients' client scope (ADR 0062: an `oidc-usermodel-realm-role-mapper`), with `multivalued: "true"`, `access.token.claim: "true"`, `id.token.claim: "false"` and `jsonType.label: "String"`; the team member's access token carries `teams` as an array naming their team, even when they are in one team only. Negative control: the ID token carries no `teams` (`null`), and an agent client's client_credentials token carries no `teams`.
+
 ### 6.4 Broker-token purge (FR-035)
 
 Turning storeToken off stops new writes. It does not delete tokens stored before the change, and nothing in Fugue reads them: their Graph audience makes them unusable for on-behalf-of. Delete them for the `fugue-platform` realm only. The `toolbox` realm brokers the same Entra app and is not touched.
@@ -345,7 +392,7 @@ Run these only if the deployment will serve a `delegated` capability. Run them u
 
 | Item | Procedure | Pass | Fail, and what the host does |
 |---|---|---|---|
-| **D8 (a)** On-behalf-of with `offline_access` returns a refresh credential | On-behalf-of as the agent identity (T1) or the agent's app (realm assertion): `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`, `assertion=<user token>`, `requested_token_use=on_behalf_of`, `scope=https://graph.microsoft.com/.default offline_access` | 200 whose body has both `access_token` and `refresh_token` (record key presence only, never values) | no `refresh_token`. The host refuses establishment with `run-authority-refused{delegation-not-established{unconfigured}}`, naming `offline_access`, with zero custody writes. Keep the delegation leg dark. |
+| **D8 (a)** On-behalf-of with `offline_access` returns a refresh credential | On-behalf-of as the agent identity (T1) or the agent's app (realm assertion): `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`, `assertion=<user token>`, `requested_token_use=on_behalf_of`, `scope=<resource>/<permission> offline_access` with the capability's catalog permissions, never `<resource>/.default` (ADR 0106; for example `scope=https://graph.microsoft.com/Sites.Read.All offline_access`) | 200 whose body has both `access_token` and `refresh_token` (record key presence only, never values) | no `refresh_token`. The host refuses establishment with `run-authority-refused{delegation-not-established{unconfigured}}`, naming `offline_access`, with zero custody writes. Keep the delegation leg dark. |
 | **D8 (b)** Admin consent of inheritable delegated permissions lets the child identity do on-behalf-of | Under Agent ID, grant tenant-wide admin consent of the blueprint's inheritable delegated permissions, then run (a) as the agent identity. Under the fallback, grant admin consent of the delegated permissions on the agent's app. | the on-behalf-of in (a) returns 2xx | `AADSTS82014` (a child agent identity cannot take interactive consent) or `AADSTS65001`. The host classifies both as `unconfigured` (`delegated-permission-consent`) and establishment refuses with 503. Under Agent ID, re-run D8 under the fallback; if it passes there and delegation is required, select the fallback. |
 | **D8 (c)** v2 user tokens | Set `api.requestedAccessTokenVersion = 2` on the blueprint (or the agent's app), obtain a user token for its scope, then decode it | `ver: "2.0"`, `iss: https://login.microsoftonline.com/<tenant-id>/v2.0`, `aud: <blueprint-id>` (or the agent's app id) | v1 tokens. The host refuses every presentation with `delegated-token-invalid{version}`. Under Agent ID, if the blueprint does not honour the setting, apply the same rule as (b). |
 | **D8 (d)** Does Conditional Access sign-in frequency refuse refresh before the custody cap? | With the tenant's Conditional Access policies in force for the spike user, redeem the refresh credential from (a) (`grant_type=refresh_token`) at intervals (1 h, 4 h, 24 h, then daily) up to the effective custody cap: `DELEGATED_CUSTODY_MAX_SEC` if set, otherwise min(7 days, `HITL_RUN_TTL_SEC`) ([§12](#12-host-configuration-and-boot-checks)). Record the effective cap in seconds. | record the first refused interval, or "not refused within the cap" | this is a measurement, not a gate. A refusal (`invalid_grant`, `interaction_required`) parks a HITL run `awaiting-reauthorization{refused}`, so the observed interval tells the operator how often re-authorization ([§14](#14-re-authorization-procedure)) will happen in this tenant |

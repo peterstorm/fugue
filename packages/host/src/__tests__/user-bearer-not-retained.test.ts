@@ -13,10 +13,16 @@
  *     the context under it, and `createDagExecutor` mints every node through
  *     it, nothing the broker is handed holding the bearer
  *
- * The framework seams stay token-free too: `InvocationOrigin` and
- * `ScopedCapabilityHandle` have no slot a bearer could ride in. That is a
- * fact about their types, so it is pinned at compile time (the all-tests
- * typecheck), not asserted on values a row just built.
+ * At the framework seams, `InvocationOrigin` has no field beyond `kind`, `sub`
+ * and `agentClientId`, and `ScopedCapabilityHandle` no key but capability
+ * names, so no extra slot exists for a token. That is pinned at compile time
+ * (the all-tests typecheck). That no string field holds the bearer is asserted
+ * on values below: no string reachable in what a row built contains the bearer
+ * or its payload segment. `stringsContaining` (fixtures/secret-walk.ts)
+ * defines reachable: every property, Map entry and Set member; functions are
+ * opaque, and any other object fails the row instead of passing unseen. Its
+ * positive controls (secret-walk.test.ts) show it finds a copy wherever one
+ * can sit.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -36,9 +42,12 @@ import { fakeRedis, makeConfig } from "./fixtures/host-boot-fakes.js";
 import { mappedHostInfra, mappedTestTenant, registeredMapDag } from "./fixtures/mapped-host.js";
 import { DARK_ENTRA_LEG } from "./fixtures/delegation-fixtures.js";
 import { admittedOf, handlesThrough, lifecycleFake } from "./fixtures/run-authority-fakes.js";
+import { stringsContaining } from "./fixtures/secret-walk.js";
 
+/** The bearer's payload segment: a copy of it alone (a decoded or re-encoded token) still carries the user's claims. */
+const PAYLOAD_SEGMENT = "eyJzdWIiOiJ1c2VyLWZyMDA0In0";
 /** A JWT-shaped bearer: three base64url segments. The fake verifier decides, never real crypto. */
-const BEARER = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyLWZyMDA0In0.ZnIwMDQtc2lnbmF0dXJl";
+const BEARER = `eyJhbGciOiJSUzI1NiJ9.${PAYLOAD_SEGMENT}.ZnIwMDQtc2lnbmF0dXJl`;
 const ISSUER = "https://kc.example.com/realms/fugue-platform";
 const AUDIENCE = "fugue-host";
 const NOW_SECONDS = 1_700_000_000;
@@ -78,13 +87,12 @@ const authenticatedUser = async (): Promise<AuthIdentity> => {
   return identity.value;
 };
 
-/** Every string reachable through own enumerable properties; functions are opaque. */
-const stringsIn = (value: unknown, seen: Set<unknown> = new Set()): readonly string[] => {
-  if (typeof value === "string") return [value];
-  if (value === null || typeof value !== "object" || seen.has(value)) return [];
-  seen.add(value);
-  return Object.values(value).flatMap((child) => stringsIn(child, seen));
-};
+/**
+ * Every string reachable in `value` that holds the bearer or its payload
+ * segment: a decoded or re-encoded copy of the payload alone still carries the
+ * user's claims.
+ */
+const bearerCopiesIn = (value: unknown): readonly string[] => stringsContaining(value, [BEARER, PAYLOAD_SEGMENT]);
 
 const chainDag = defineDag({
   id: DAG_ID,
@@ -100,13 +108,13 @@ const chainDag = defineDag({
 });
 
 describe("FR-004: authentication retains no user bearer token", () => {
-  it("authenticateIdentity's user identity carries the initiator sub and azp, and no copy of the bearer", async () => {
+  it("authenticateIdentity's user identity carries the initiator sub and azp, and no string in it holds the bearer", async () => {
     const identity = await authenticatedUser();
 
     expect(identity.kind).toBe("user");
     expect(Object.keys(identity).sort()).toEqual(["azp", "canRunDag", "entra", "kind", "sub"]);
     expect(identity).toMatchObject({ sub: "user-fr004", azp: "fugue-frontend", entra: { oid: ENTRA_OID, tid: ENTRA_TID } });
-    expect(stringsIn(identity)).not.toContain(BEARER);
+    expect(bearerCopiesIn(identity)).toEqual([]);
   });
 });
 
@@ -138,7 +146,8 @@ const plannedAuthority = (identity: AuthIdentity, agentClientId: AgentClientId):
 
 /**
  * The run-authority lifecycle whose capability authority hands each brokered
- * run one handle (minting-handle.matrix.test.ts's owner): a broker recording
+ * run one handle, built with the same `lifecycleFake` fixture as
+ * minting-handle.matrix.test.ts: a broker recording
  * every mint, under originOf the bound authority. A decided plan is never
  * established, so establish and reestablish are never reached.
  */
@@ -174,20 +183,21 @@ describe("FR-004: a user-origin sync run binds no bearer token", () => {
     });
     if (!answered.ok) throw new Error(`the bracket refused: ${JSON.stringify(answered.error)}`);
     const { context, run, result } = answered.value;
+    const mintingOrigin = run.kind === "brokered" ? run.minting.origin : undefined;
 
     const attribution: InvocationOrigin = { kind: "user", sub: "user-fr004", agentClientId: AGENT_CLIENT };
     expect(originOf(plan)).toEqual(attribution);
     expect(context.authority).toBe(plan);
     expect(Object.keys(context)).not.toContain("origin");
-    expect(run.kind === "brokered" ? run.minting.origin : undefined).toEqual(attribution);
+    expect(mintingOrigin).toEqual(attribution);
     expect(result).toEqual(ok(4));
     expect(mints.map((inv) => String(inv.nodeId)).sort()).toEqual(["first", "second"]);
     for (const inv of mints) {
       expect(inv.origin).toEqual(attribution);
       expect(inv.runId).toBe(rid);
-      expect(stringsIn(inv)).not.toContain(BEARER);
+      expect(bearerCopiesIn(inv)).toEqual([]);
     }
-    expect(stringsIn([plan, run.authority, run.kind === "brokered" ? run.minting.origin : undefined])).not.toContain(BEARER);
+    expect(bearerCopiesIn([plan, run.authority, mintingOrigin])).toEqual([]);
   });
 });
 
@@ -200,10 +210,13 @@ type Exact<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ?
 export const AGENT_ORIGIN_KEYS: Exact<keyof Extract<InvocationOrigin, { readonly kind: "agent" }>, "kind" | "agentClientId"> = true;
 /** A user origin adds only the initiator's sub. */
 export const USER_ORIGIN_KEYS: Exact<keyof Extract<InvocationOrigin, { readonly kind: "user" }>, "kind" | "sub" | "agentClientId"> = true;
-/** Every non-kind origin field is a plain string: no slot holds a token object. */
+/**
+ * Every non-kind origin field is a plain string, so none holds a token object.
+ * That no string field holds the bearer is asserted on values above.
+ */
 export const ORIGIN_FIELDS_ARE_STRINGS: Exact<
   Extract<InvocationOrigin, { readonly kind: "user" }>["sub" | "agentClientId"] | Extract<InvocationOrigin, { readonly kind: "agent" }>["agentClientId"],
   string
 > = true;
-/** A scoped handle is keyed by capability names alone: no subject-token or other non-capability key. */
+/** A scoped handle is keyed by capability names alone: no bearer or other non-capability key. */
 export const HANDLE_KEYS: Exact<keyof ScopedCapabilityHandle, Capability> = true;

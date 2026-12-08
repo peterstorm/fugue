@@ -1,7 +1,7 @@
 # ADR-0105: A resume slice fails closed when the admitted authority drifted from the boot catalog
 
 ## Status
-Accepted (2026-12-02)
+Accepted (2026-12-02). Amended by [ADR-0106](0106-a-delegated-capability-requests-exactly-the-permissions-its-catalog-entry-names.md): drift gains `permissions-changed`.
 
 ## Context
 

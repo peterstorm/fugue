@@ -4,7 +4,9 @@
 >
 > The chain this spike set out to verify ran a user's realm token through a
 > realm-side token exchange and on to Entra. The agent identity redesign
-> ([peterstorm/fugue#42](https://github.com/peterstorm/fugue/issues/42); spec
+> (issue [#71](https://github.com/peterstorm/fugue/issues/71), PR
+> [#72](https://github.com/peterstorm/fugue/pull/72); raised by
+> [#42](https://github.com/peterstorm/fugue/issues/42); spec
 > `.claude/specs/2026-11-24-agent-identity-redesign/spec.md`) removed that
 > chain. These replace it:
 >
@@ -31,7 +33,7 @@ meant to prove that one broker invocation could compose these hops on Keycloak
 
 | Hypothesis | Claim under test |
 |---|---|
-| H1 | Standard Token Exchange V2 of the user's realm access token, performed by the agent's client, keeps `sub` = the user and sets `azp` = the agent |
+| H1 | Standard Token Exchange V2 (since deleted, ADR 0094) of the user's realm access token, performed by the agent's client, keeps `sub` = the user and sets `azp` = the agent |
 | H2 | A token carrying the `entra-exchange` client scope has exactly `aud: api://AzureADTokenExchange` |
 | H3 | The exchanged token can be carried forward to the Entra-audienced assertion in the same broker run |
 | H4 | Entra's federated identity credential on `fugue-agents` matches that assertion and returns an **app-only** Graph token |

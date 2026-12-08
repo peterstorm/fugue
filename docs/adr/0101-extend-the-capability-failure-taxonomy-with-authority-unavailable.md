@@ -1,7 +1,7 @@
 # ADR-0101: Extend the capability failure taxonomy with `authority-unavailable`
 
 ## Status
-Accepted (2026-12-02). Amends [ADR-0059](0059-capability-failure-taxonomy.md): Entra token-endpoint refusals and dark identity legs are no longer `downstream-denied` or `infra-unreachable`.
+Accepted (2026-12-02). Amends [ADR-0059](0059-capability-failure-taxonomy.md): Entra token-endpoint refusals and dark identity legs are no longer `downstream-denied` or `infra-unreachable`. Amended by [ADR-0111](0111-a-conditional-access-claims-challenge-reaches-the-client-parsed-and-bounded.md): `reauthorization-required{refused}` carries Entra's parsed claims challenge, one bounded exception to INV-3's codes-only rule.
 
 ## Context
 

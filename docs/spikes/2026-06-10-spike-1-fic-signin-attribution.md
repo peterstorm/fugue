@@ -1,4 +1,19 @@
-# Spike 1 — FIC sign-in attribution
+# Spike 1 — FIC sign-in attribution — SUPERSEDED
+
+> **Status: SUPERSEDED by the agent identity redesign (2026-12-02); pointers to later functional tests added 2026-12-07.**
+>
+> Written against the single `fugue-agents` app
+> ([ADR 0055](../adr/0055-one-entra-app-per-trust-boundary.md), superseded by
+> [ADR 0093](../adr/0093-per-agent-entra-identity.md)). The agent identity
+> redesign (issue #71, PR #72; raised by #42) gives every agent its own Entra
+> identity, so the question this spike asked is answered elsewhere:
+>
+> - [Runbook §10.5 — sign-in attribution](../runbooks/entra-fugue-agents-provisioning.md#105-sign-in-attribution) says what an
+>   operator reads in the sign-in logs for each step.
+> - The kit's functional run on a test tenant (row S6 of the
+>   [live-e2e README](../../examples/live-e2e/README.md), 2026-12-04) recorded step-1 sign-ins under the
+>   blueprint with `federatedCredentialId`, and step-2 sign-ins under the agent
+>   identity. That is a functional test, not deployment evidence.
 
 > **Date:** 2026-06-10 · **Spec anchors:** FR-601, SC-014, US7 ·
 > **Gates:** Phase 5 Entra bridge (wave 4) — FIC wiring **variant A vs B** decision.
@@ -127,7 +142,11 @@ credential id, or by the inbound `sub`/`iss` — or is only the app/SP recorded?
 
 ## Outcome
 
-**`PENDING-LIVE-VERIFICATION`**
+**Not run against this design.** Live checks belong to the operator: the
+[Entra provisioning runbook](../runbooks/entra-fugue-agents-provisioning.md) and its
+[evidence template](../runbooks/identity-live-verification-evidence.md).
+
+The 2026-06-10 note that follows is kept as history.
 
 Not observed. This environment has **no Entra tenant admin access** (no `az`
 CLI, no tenant/app/FIC credentials; the only Azure secret present is an

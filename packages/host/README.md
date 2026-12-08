@@ -95,7 +95,7 @@ The auth layer still adds value in this model:
 │  │  • GitSync (Bun.spawn → git)    • ModuleLoader (import())   │  │
 │  │  • TokenStore (Redis)           • NodeContextFactory         │  │
 │  │  • HITL run store + worker      • Capability broker          │  │
-│  │    (durable suspend/resume)       (Keycloak token exchange,  │  │
+│  │    (durable suspend/resume)       (per-agent Entra identity, │  │
 │  │  • Teams approval transport       JWT validation, metering)  │  │
 │  └──────────────────────────────────────────────────────────────┘  │
 │                              │                                      │
@@ -407,9 +407,11 @@ Only needed when a DAG uses human-review gates or identity-scoped capabilities. 
 | `BOT_APP_ID` | — | Bot Framework app id (enables in-Teams button approvals; takes precedence over the webhook) |
 | `BOT_APP_PASSWORD` | — | Bot Framework app secret |
 | `BOT_TOKEN_URL` | — | Bot Framework token endpoint override |
-| `REALM_JWT_ISSUER` | — | OIDC issuer for end-user (realm) JWT validation |
+| `REALM_JWT_ISSUER` | — | OIDC issuer for end-user (realm) JWT validation; setting it also makes the host *brokered* (ADR 0097) |
 | `REALM_JWT_AUDIENCE` | `fugue-host` | Expected audience for realm JWTs |
 | `AGENT_CLIENT_SCOPES` | — | Fail-closed scope policy for brokered capability tokens |
+
+A brokered host also reads `AGENT_CLIENT_MAP`, `KEYCLOAK_AGENT_CLIENT_CREDENTIALS`, `KEYCLOAK_TOKEN_URL`, the `ENTRA_*` and `DELEGATED_*` keys, `CAPABILITY_AUTHORITY` and `DYNAMICS_ORG_HOST`: see [`docs/auth.md`](docs/auth.md#identity-configuration).
 
 ---
 
@@ -453,7 +455,7 @@ The host authenticates bearer tokens across three identity tiers:
 |------|--------|---------|
 | **Admin** | `ADMIN_TOKEN` env var | Platform ops: provisioning, monitoring, debugging |
 | **Team** | Generated via `POST /admin/teams` | Application credential: what the team's services use |
-| **User (OIDC)** | Realm JWT (`REALM_JWT_ISSUER` / `REALM_JWT_AUDIENCE`) | End-user identity for identity-scoped capability brokering; verifier-gated and fail-closed (a JWT is rejected unless the realm verifier is configured) |
+| **User (OIDC)** | Realm JWT (`REALM_JWT_ISSUER` / `REALM_JWT_AUDIENCE`) | The run's human initiator: recorded for attribution only on an `app` capability, and the user Entra authorizes through the agent identity on a `delegated` one; verifier-gated and fail-closed (a JWT is rejected unless the realm verifier is configured) |
 
 See [`docs/auth.md`](docs/auth.md) for the full three-tier model and the capability-broker flow.
 

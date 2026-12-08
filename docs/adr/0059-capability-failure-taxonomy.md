@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Amended by [ADR 0101 — extend the capability failure taxonomy with `authority-unavailable`](0101-extend-the-capability-failure-taxonomy-with-authority-unavailable.md) (2026-12-02).
+Accepted. Amended by [ADR 0101 — extend the capability failure taxonomy with `authority-unavailable`](0101-extend-the-capability-failure-taxonomy-with-authority-unavailable.md) (2026-12-02), and by [ADR 0112](0112-a-runs-failure-tells-its-caller-only-what-its-class-allows.md) (2026-12-07): a Graph refusal's `reason`.
 
 > **Successor pointer.** The decision below is the historical record. Its wording is unchanged, with two edits only: identifiers which no longer exist in the code (deleted files and functions) lost their code formatting, so they no longer read as live references, and the 2026-06-12 amendment's hop mapping writes every historical hop name as a quoted value literal, as the hop field held it. ADR 0101 amends it:
 >

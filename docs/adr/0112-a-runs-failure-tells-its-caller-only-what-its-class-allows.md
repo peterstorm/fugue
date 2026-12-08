@@ -1,7 +1,7 @@
 # ADR-0112: A run's failure tells its caller only what its class allows; a DAG rejects a request with `request-rejected`
 
 ## Status
-Accepted (2026-12-07). Closes issue #59 items 1 and 2, and records items 3 and 4 and the issue's dev-posture notes as operator documentation. Amends [ADR-0059](0059-capability-failure-taxonomy.md) (a Graph refusal's `reason`, recorded in its 2026-12-07 amendment) and refines the framework-error HTTP mapping of the host (the second layer of [ADR-0036](0036-layered-error-handling.md)'s layered error handling, `packages/host/src/domain/framework-error-http.ts`). Leaves the HTTP mapping of [ADR-0101](0101-extend-the-capability-failure-taxonomy-with-authority-unavailable.md)'s `authority-unavailable` causes unchanged.
+Accepted (2026-12-07). Closes issue #59 items 1 and 2, and records items 3 and 4 and the issue's dev-posture notes as operator documentation. Amends [ADR-0059](0059-capability-failure-taxonomy.md) (a Graph refusal's `reason`, recorded in its 2026-12-07 amendment) and refines the framework-error HTTP mapping of the host (the second layer of [ADR-0036](0036-layered-error-handling.md)'s layered error handling, `packages/host/src/domain/framework-error-http.ts`). Its token-store paragraph is superseded by [ADR-0113](0113-the-team-token-store-keys-its-digests-under-a-host-keyring.md). Leaves the HTTP mapping of [ADR-0101](0101-extend-the-capability-failure-taxonomy-with-authority-unavailable.md)'s `authority-unavailable` causes unchanged.
 
 ## Context
 

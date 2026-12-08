@@ -18,8 +18,15 @@ Decision records: ADRs 0093 (per-agent Entra identity), 0094 (per-capability
 authority mode, no user token exchange), 0095 (delegated continuation and
 run-bound custody), 0096 (the framework park seam), 0097 (run-bound
 authority), 0098 (realm assertion mint with the `entra-exchange` scope), 0099
-(two-pass run-start admission), 0100 (the delegated user token contract) and
-0105 (resume-time authority drift). The ADRs live in the monorepo's
+(two-pass run-start admission), 0100 (the delegated user token contract), 0105
+(resume-time authority drift), 0106 (a delegated capability requests exactly the
+permissions its catalog entry names), 0107 (unattended runs act under `app`
+authority; delegation is never standing), 0108 (a deployment sets a
+capability's authority mode with `CAPABILITY_AUTHORITY`), 0109 (one command
+onboards a delegating agent in Entra), 0110 (a browser starts a delegated run
+with the user's Entra token, acquired silently), 0111 (a Conditional Access
+claims challenge reaches the client, parsed and bounded) and 0113 (the team
+token store keys its digests under a host keyring). The ADRs live in the monorepo's
 `docs/adr/` directory, which is not shipped with this package. The inbound
 identities are described in [`auth.md`](./auth.md).
 
@@ -61,7 +68,7 @@ Placeholders: `<kc-host>` is the realm host, `<tid>` the `ENTRA_TENANT_ID`, and
 
 | Id | Token | Issuer | Subject | Authorized party | Audience | Holder | Verifier |
 |---|---|---|---|---|---|---|---|
-| TK-0 | Team token (`fug_…`) or `ADMIN_TOKEN`: opaque, not a JWT | The host: `POST /admin/teams` mints team tokens. `ADMIN_TOKEN` comes from the environment | None. It resolves to `{team, label}`, or to `admin` | None | This host only: the hash lives in this tenant's Redis keyspace | The calling service. The host stores only the SHA-256 hash | Host auth middleware: constant-time compare for admin, SHA-256 lookup for team |
+| TK-0 | Team token (`fug_…`) or `ADMIN_TOKEN`: opaque, not a JWT | The host: `POST /admin/teams` mints team tokens. `ADMIN_TOKEN` comes from the environment | None. It resolves to `{team, label}`, or to `admin` | None | This host only: the digest lives in this tenant's Redis keyspace | The calling service. The host stores only a digest: an HMAC under the host keyring (`FUGUE_TOKEN_STORE_KEYS`, ADR 0113), or SHA-256 on a host without one | Host auth middleware: constant-time compare for admin, digest lookup for team |
 | TK-1 | Realm user JWT | `REALM_JWT_ISSUER` (`https://<kc-host>/realms/fugue-platform`) | The realm user (`sub`, recorded as `realmSub`). It also carries `entra_oid`, `entra_tid` (required) and `teams` | The frontend or BFF client that obtained it (`azp`) | Must contain `REALM_JWT_AUDIENCE` (default `fugue-host`) | The caller. The host reads it for one request, keeps only `sub`, `entra_oid` and `entra_tid` as the run's initiator, and drops the token | The host: `createRealmJwtVerifier` checks the signature against the realm JWKS (`REALM_JWKS_URL`, or `<issuer>/protocol/openid-connect/certs`), then `validateRealmJwtClaims` and `authorizeUserRun` run |
 | TK-2 | Realm agent assertion, minted by `client_credentials` with `scope="entra-exchange <capability>"` and no `audience` parameter | `REALM_JWT_ISSUER` | The agent client's service-account subject, assigned by the realm (or derivable from the client id with the realm package's predictable-subject option) | The agent client id `<agent>` | Must contain `api://AzureADTokenExchange` (stamped by the `entra-exchange` scope). `scope` must contain `entra-exchange` and the capability | The host, in memory, for one acquisition. A fresh assertion is minted per cache miss, per establishment and per redeem. It is never cached or persisted | The host first runs `inspectFederatedAssertion`, a check of the grants before any Entra egress, not a trust decision. Entra then verifies the signature and matches a federated credential on (issuer, subject, audience): on the blueprint (`agent-id`) or on the agent's own app (`app-registration`) |
 | TK-3 | T1: the blueprint-exchange token (`agent-id` model only) | The Entra tenant `<tid>` | Assigned by Entra for the agent identity named in `fmi_path`. Record the observed value in the live-verification evidence | The agent's own blueprint (its `ENTRA_AGENT_BLUEPRINTS` entry) | The token-exchange audience (requested as `api://AzureADTokenExchange/.default`) | The host, in memory, for exactly the one grant it was exchanged for. It is never cached | The Entra token endpoint, when the agent identity presents it as `client_assertion` |
@@ -69,7 +76,7 @@ Placeholders: `<kc-host>` is the realm host, `<tid>` the `ENTRA_TENANT_ID`, and
 | TK-5 | Entra user token, presented in `X-Fugue-Delegated-Authorization: Bearer …` | `https://login.microsoftonline.com/<tid>/v2.0` (`ver` must be `2.0`) | The human. The binding reads `oid` and `tid`, never the pairwise `sub` | One of `DELEGATED_CLIENT_APPS` (`azp`) | `delegatedAudienceFor`: the agent's own blueprint client id (`agent-id`) or the agent's own app id (`app-registration`). `scp` must contain `DELEGATED_SCOPE` | The caller. The host holds it as a `RedactedSecret` through admission and the one on-behalf-of exchange, then drops it. It is never persisted | The host: `verifyEntraUserToken` checks RS256 against the tenant's keys. `validateEntraUserTokenClaims` then checks, in order: malformed, version, issuer, tenant, audience, client, expired, not-yet-valid, not-delegated, scope (60 s skew). `bindDelegatedPrincipal` requires `oid` and `tid` equal to TK-1's `entra_oid` and `entra_tid`. Entra then validates it as the on-behalf-of `assertion` |
 | TK-6 | On-behalf-of access token (establishment) | The Entra tenant `<tid>`, in the resource's token version | The human (`oid`) | The agent identity or agent app | The resource of the first delegated capability the gate passes | The host drops it on receipt. Establishment keeps only TK-7 | None: it is never presented |
 | TK-7 | Refresh credential (from on-behalf-of with `offline_access`) | The Entra tenant `<tid>` | The human, bound by Entra to the user and the client | The agent identity or agent app. Only that client, with its own client assertion, can redeem it | Entra's token endpoint (an opaque credential: no readable claims) | Redis custody, sealed under the active kid of `DELEGATED_CUSTODY_KEYS`. The AAD is (run id, agent client, `oid`, `tid`, custody expiry). Written once at establishment, and replaced only by a re-authorization's fenced commit, or by the revoked marker (no ciphertext) after Entra refuses a redeem. The TTL is the custody expiry, at most `DELEGATED_CUSTODY_MAX_SEC` and never past the run deadline. Deleted at every terminal state. Plaintext exists only inside the cipher and the redeem request body | The Entra token endpoint, at every redeem. Entra evaluates the account state, revoked sign-in sessions and Conditional Access on each refresh |
-| TK-8 | Delegated access token (redeemed from TK-7) | The Entra tenant `<tid>`, in the resource's token version | The human (`oid`) | The agent identity or agent app | The capability's own resource (`<resource>/.default`) | The run-scoped delegated access cell, keyed (Entra identity, `delegated`, `oid`, capability), in memory. It dies with the run, and is revealed only into the narrowed handle's closure. A refresh credential in the redeem answer is never read | The resource. It authorizes the human through the agent identity: the delegated permissions granted to the agent, limited to what the user may access |
+| TK-8 | Delegated access token (redeemed from TK-7) | The Entra tenant `<tid>`, in the resource's token version | The human (`oid`) | The agent identity or agent app | The capability's own resource, requested as `<resource>/<permission>` for each admitted permission, never `<resource>/.default` (ADR 0106) | The run-scoped delegated access cell, keyed (Entra identity, `delegated`, `oid`, capability), in memory. It dies with the run, and is revealed only into the narrowed handle's closure. A refresh credential in the redeem answer is never read | The resource. It authorizes the human through the agent identity: the delegated permissions granted to the agent, limited to what the user may access |
 
 The values Entra stamps into T1 and into resource tokens (exact `sub` formats,
 the v1 or v2 issuer a resource receives) come from Entra, not from this code.
@@ -103,7 +110,7 @@ sequenceDiagram
     participant R as Graph or Dataverse
   end
   C->>H: A1 POST /dags/{id}/run with Bearer TK-0 (team token)
-  H->>H: hash lookup, canAccessDag, planRunAuthority gives agent{agentClientId, app access}
+  H->>H: digest lookup, canAccessDag, planRunAuthority gives agent{agentClientId, app access}
   N->>N: routeRequirement gives app, gateAdmitted checks AGENT_CLIENT_SCOPES, identityOf resolves the Entra identity
   N->>K: A2 client_credentials as the agent client, scope "entra-exchange {capability}"
   K-->>N: TK-2 realm agent assertion
@@ -314,6 +321,14 @@ window never extends the run deadline. On success the run resumes at the
 parked node. If another presentation committed first, the answer is 409
 `run-not-awaiting-reauthorization`.
 
+When Entra refuses C9 with a Conditional Access claims challenge, the parked
+run's open awaiting block names `claims`: the claims the fresh TK-5 must carry,
+parsed and bounded by `parseClaimsChallenge`, never Entra's text (ADR 0111). A
+re-authorization whose repeated C5 is refused with a challenge answers 403
+`delegation-not-established{refused}` naming `claims`, and the run stays parked.
+The client requests TK-5 with those claims, so Entra prompts only for the
+missing step.
+
 | Hop | Boundary | Token | Issuer | Subject | Authorized party | Audience | Holder | Verifier |
 |---|---|---|---|---|---|---|---|---|
 | C1 | TB-1 | TK-1 realm user JWT | Realm | The human (`sub`, `entra_oid`, `entra_tid`) | Frontend or BFF client | `REALM_JWT_AUDIENCE` | Caller, host for one request | Host |
@@ -344,12 +359,17 @@ authenticates the click at TB-1. It never reaches a capability hop.
 
 | Chain | Implemented | Configured | Deployed | Live-verified |
 |---|---|---|---|---|
-| Agent | Yes, in this package (`capability-authority.ts`, `realm-assertion-mint-http.ts`, `entra-agent-id-authority.ts`, `entra-app-registration-authority.ts`; decided by `capability-authority.acceptance.test.ts`) | When `REALM_JWT_ISSUER`, `KEYCLOAK_AGENT_CLIENT_CREDENTIALS`, `AGENT_CLIENT_MAP`, `AGENT_CLIENT_SCOPES`, `ENTRA_TENANT_ID`, `ENTRA_IDENTITY_MODEL`, `ENTRA_AGENT_IDENTITIES` (and `ENTRA_AGENT_BLUEPRINTS` under `agent-id`) are set. A missing leg stays dark and fail-closed, with one boot warning | No evidence recorded | No evidence recorded |
-| `app` user-origin | Yes (`src/domain/run-authority.ts`, `realm-jwt-verifier.ts`, plus the agent chain; decided by `user-run-attribution.acceptance.test.ts`) | As the agent chain | No evidence recorded | No evidence recorded |
-| `delegated` user-origin | Yes (`entra-user-token-verifier.ts`, `delegation-establishment.ts`, `run-custody-cell.ts`, `custody-cipher.ts`, `delegated-custody-store-redis.ts`; decided by `run-authority-admission.acceptance.test.ts`, `delegated-continuation.acceptance.test.ts` and `run-reauthorization.acceptance.test.ts`). The built-in catalog declares no `delegated` capability, so a deployment supplies one through a data catalog (`HostDeps.capabilityCatalog`) | As the agent chain, plus `DELEGATED_CUSTODY_KEYS`, `DELEGATED_CLIENT_APPS`, `DELEGATED_SCOPE` (`DELEGATED_CUSTODY_MAX_SEC` optional) | No evidence recorded | No evidence recorded |
+| Agent | Yes, in this package (`capability-authority.ts`, `realm-assertion-mint-http.ts`, `entra-agent-id-authority.ts`, `entra-app-registration-authority.ts`; decided by `capability-authority.acceptance.test.ts`) | When `REALM_JWT_ISSUER`, `KEYCLOAK_AGENT_CLIENT_CREDENTIALS`, `AGENT_CLIENT_MAP`, `AGENT_CLIENT_SCOPES`, `ENTRA_TENANT_ID`, `ENTRA_IDENTITY_MODEL`, `ENTRA_AGENT_IDENTITIES` (and `ENTRA_AGENT_BLUEPRINTS` under `agent-id`) are set. A missing leg stays dark and fail-closed, with one boot warning | No evidence recorded | No: test-tenant functional run only, of its hops A2 to A5, which the `app` user-origin chain shares (see the note below) |
+| `app` user-origin | Yes (`src/domain/run-authority.ts`, `realm-jwt-verifier.ts`, plus the agent chain; decided by `user-run-attribution.acceptance.test.ts`) | As the agent chain | No evidence recorded | No: test-tenant functional run only (see the note below) |
+| `delegated` user-origin | Yes (`entra-user-token-verifier.ts`, `delegation-establishment.ts`, `run-custody-cell.ts`, `custody-cipher.ts`, `delegated-custody-store-redis.ts`; decided by `run-authority-admission.acceptance.test.ts`, `delegated-continuation.acceptance.test.ts` and `run-reauthorization.acceptance.test.ts`). The code catalog declares every built-in capability `app`; a deployment marks one `delegated` with `CAPABILITY_AUTHORITY` (ADR 0108), or an embedder passes a data catalog (`HostDeps.capabilityCatalog`) | As the agent chain, plus `DELEGATED_CUSTODY_KEYS`, `DELEGATED_CLIENT_APPS`, `DELEGATED_SCOPE` (`DELEGATED_CUSTODY_MAX_SEC` optional), and `CAPABILITY_AUTHORITY` marking the capability `delegated` | No evidence recorded | No: test-tenant functional run only, with `examples/delegated-frontend` too, re-authorization of a parked run included (see the note below) |
 
-The automated suite proves these chains with injected transports. Live-tenant
-verification, including the T1 and resource-token claim values flagged above,
-is the operator's job. The procedure and the evidence template are in the
+The automated suite proves these chains with injected transports. A
+Live-verified cell that reads "test-tenant functional run only" means the kit
+in `examples/live-e2e`, and any other kit the cell names
+(`examples/delegated-frontend`), ran that chain over the wire against a
+throwaway realm and a test tenant, with the results in each kit's README. That is a functional test of the code, not live verification
+of a deployment, and no evidence record exists for it. Live verification against the
+target tenant and realm, including the T1 and resource-token claim values
+flagged above, is the operator's job. The procedure and the evidence template are in the
 monorepo's runbooks: docs/runbooks/entra-fugue-agents-provisioning.md and
 docs/runbooks/identity-live-verification-evidence.md.

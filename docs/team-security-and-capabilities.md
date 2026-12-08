@@ -1,7 +1,8 @@
 # Fugue Team Security & Capabilities — Single Source of Truth
 
 **Status:** living reference (canonical). Reconciled with the code on
-2026-12-02, after the agent identity redesign (ADRs 0093 to 0105).
+2026-12-07, after the agent identity redesign and the #80 follow-ups (ADRs 0093
+to 0113).
 **Scope:** how teams and tenants are isolated, how hosts and DAGs are secured
 inbound, and how DAG nodes reach downstream systems (Microsoft Graph, Dynamics)
 with per-node authority through the `fugue-platform` realm and Entra.
@@ -9,8 +10,10 @@ with per-node authority through the `fugue-platform` realm and Entra.
 > **How to read this doc.** Sections 1 to 8 describe the system as the code
 > implements it today. Every status claim is split into four axes:
 > Implemented, Configured, Deployed and Live-verified ([§3](#3-status-matrix)).
-> No path is described as live: no deployment or live-tenant evidence is
-> recorded in this repository. [§9](#9-decision-history-and-the-replaced-2026-06-design)
+> No path is described as live: no deployment evidence is recorded in this
+> repository. The kit in `examples/live-e2e` has exercised the chains on a test
+> tenant (results in its README); that is a functional test, not live
+> verification of a deployment. [§9](#9-decision-history-and-the-replaced-2026-06-design)
 > keeps the 2026-06 design that the redesign replaced, clearly marked as
 > history.
 >
@@ -200,8 +203,15 @@ Four separate axes, for every leg:
   keys are absent or partial stays **dark and fail-closed**, named in one boot
   warning. It is never silently live.
 - **Deployed** and **Live-verified**: claims about a running environment and
-  an operator's evidence. This repository records neither for any row. The
-  operator records them in the
+  an operator's evidence. This repository records neither for any row: every
+  Deployed cell reads "No evidence recorded", and every Live-verified cell
+  reads either that or "No: test-tenant functional run only". A
+  Live-verified cell that reads "No: test-tenant functional run only" means the
+  row's path was exercised on a test tenant only, with the kit in
+  `examples/live-e2e` unless the cell names another (the browser check in
+  `examples/delegated-frontend`), and the kit's README holds the results. That
+  is a functional test of the code, never entered as evidence, so no evidence
+  record exists for it. The operator records them in the
   [live-verification evidence template](runbooks/identity-live-verification-evidence.md), following the
   [provisioning runbook](runbooks/entra-fugue-agents-provisioning.md).
   A row moves to live-verified only when that evidence exists (ADR 0103).
@@ -210,20 +220,20 @@ Four separate axes, for every leg:
 |---|---|---|---|---|
 | Admin token | Yes (`packages/host/src/http/middleware/auth.ts`; `packages/host/src/__tests__/middleware/auth.test.ts`) | Required: `ADMIN_TOKEN` | No evidence recorded | No evidence recorded |
 | Team tokens (`fug_`) and `canAccessDag` | Yes (`packages/host/src/domain/auth.ts`, `packages/host/src/adapters/token-store.ts`) | Always on; provisioned by `POST /admin/teams` | No evidence recorded | No evidence recorded |
-| Realm user JWT (JWKS signature, claims incl. `entra_oid`/`entra_tid`, `teams` authorization) | Yes (`packages/host/src/adapters/realm-jwt-verifier.ts`, `packages/host/src/domain/jwt-validation.ts`) | On when `REALM_JWT_ISSUER` is set (`REALM_JWT_AUDIENCE` defaults to `fugue-host`, `REALM_JWKS_URL` optional). Unset: JWT-shaped tokens get 401 | No evidence recorded | No evidence recorded |
-| Capability catalog with a required authority mode | Yes (`packages/host/src/domain/capability-catalog.ts`; `packages/host/src/__tests__/boot-capability-catalog.test.ts`, `packages/host/src/__tests__/authority-mode.matrix.test.ts`) | Always on. The code catalog declares `app` for every built-in capability. A data catalog (`HostDeps.capabilityCatalog`) is parsed at boot, and one without a valid mode refuses the boot | No evidence recorded | No evidence recorded |
+| Realm user JWT (JWKS signature, claims incl. `entra_oid`/`entra_tid`, `teams` authorization) | Yes (`packages/host/src/adapters/realm-jwt-verifier.ts`, `packages/host/src/domain/jwt-validation.ts`) | On when `REALM_JWT_ISSUER` is set (`REALM_JWT_AUDIENCE` defaults to `fugue-host`, `REALM_JWKS_URL` optional). Unset: JWT-shaped tokens get 401 | No evidence recorded | No: test-tenant functional run only (see above) |
+| Capability catalog with a required authority mode | Yes (`packages/host/src/domain/capability-catalog.ts`; `packages/host/src/__tests__/boot-capability-catalog.test.ts`, `packages/host/src/__tests__/authority-mode.matrix.test.ts`) | Always on. The code catalog declares `app` for every built-in capability. A data catalog (`HostDeps.capabilityCatalog`) is parsed at boot, and one without a valid mode refuses the boot. `CAPABILITY_AUTHORITY` overrides a built-in's mode and permissions at boot (ADR 0108) | No evidence recorded | No evidence recorded |
 | Run-start admission (two passes, before the HITL fork or a concurrency slot) | Yes (`packages/host/src/domain/run-authority.ts`, `packages/host/src/adapters/run-authority-admission.ts`; `packages/host/src/__tests__/acceptance/run-authority-admission.acceptance.test.ts`) | On for a brokered host (`REALM_JWT_ISSUER` set); `AGENT_CLIENT_MAP` maps each DAG to its agent client | No evidence recorded | No evidence recorded |
-| Realm federation assertion mint (`client_credentials`, `scope="entra-exchange <capability>"`) | Yes (`packages/host/src/adapters/realm-assertion-mint-http.ts`, `packages/host/src/domain/federated-assertion.ts`) | `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` and a token endpoint (`KEYCLOAK_TOKEN_URL`, or derived from `REALM_JWT_ISSUER`) | No evidence recorded | No evidence recorded |
+| Realm federation assertion mint (`client_credentials`, `scope="entra-exchange <capability>"`) | Yes (`packages/host/src/adapters/realm-assertion-mint-http.ts`, `packages/host/src/domain/federated-assertion.ts`) | `KEYCLOAK_AGENT_CLIENT_CREDENTIALS` and a token endpoint (`KEYCLOAK_TOKEN_URL`, or derived from `REALM_JWT_ISSUER`) | No evidence recorded | No: test-tenant functional run only (see above) |
 | Scope gate before any egress | Yes (`packages/host/src/domain/capability-gate.ts`, `packages/host/src/adapters/capability-authority.ts`; `packages/host/src/__tests__/acceptance/capability-authority.acceptance.test.ts`) | `AGENT_CLIENT_SCOPES`. Unset is an empty policy: everything is refused | No evidence recorded | No evidence recorded |
-| Entra agent identity, `agent-id` model (blueprint, then agent identity through T1) | Yes (`packages/host/src/adapters/entra-agent-id-authority.ts`, `packages/host/src/adapters/entra-token-endpoint.ts`) | `ENTRA_TENANT_ID`, `ENTRA_AGENT_IDENTITIES`, `ENTRA_IDENTITY_MODEL=agent-id`, `ENTRA_AGENT_BLUEPRINTS`. A configured but inconsistent leg (a shared blueprint included) refuses the boot (`packages/host/src/__tests__/boot-identity-refusal.test.ts`) | No evidence recorded | No evidence recorded |
-| Entra agent identity, `app-registration` model (one app per agent client) | Yes (`packages/host/src/adapters/entra-app-registration-authority.ts`) | `ENTRA_TENANT_ID`, `ENTRA_AGENT_IDENTITIES`, `ENTRA_IDENTITY_MODEL=app-registration` | No evidence recorded | No evidence recorded |
-| `app` mode on user-origin runs (initiator attribution, no user token held) | Yes (`packages/host/src/adapters/broker-audit.ts`; `packages/host/src/__tests__/acceptance/user-run-attribution.acceptance.test.ts`) | As the mint and Entra legs | No evidence recorded | No evidence recorded |
-| `delegated` mode: Entra user token verification and binding | Yes (`packages/host/src/domain/entra-user-token.ts`, `packages/host/src/adapters/entra-user-token-verifier.ts`; `packages/host/src/__tests__/delegated-audience.matrix.test.ts`) | The Entra leg plus `DELEGATED_CUSTODY_KEYS`, `DELEGATED_CLIENT_APPS`, `DELEGATED_SCOPE`, and a catalog entry declaring `delegated` (the built-in catalog has none) | No evidence recorded | No evidence recorded |
-| Delegated establishment and custody (on-behalf-of, AES-256-GCM sealed refresh credential in Redis) | Yes (`packages/host/src/adapters/delegation-establishment.ts`, `packages/host/src/adapters/custody-cipher.ts`, `packages/host/src/adapters/delegated-custody-store-redis.ts`, `packages/host/src/adapters/run-custody-cell.ts`; `packages/host/src/__tests__/acceptance/delegated-continuation.acceptance.test.ts`, `packages/host/src/__tests__/custody-release.matrix.test.ts`) | As the delegated mode; cap `DELEGATED_CUSTODY_MAX_SEC` (default min(604800, `HITL_RUN_TTL_SEC`)) | No evidence recorded | No evidence recorded |
-| Re-authorization of a parked HITL run (`POST /runs/:runId/delegation`) | Yes (`packages/host/src/hitl/service.ts`, `packages/host/src/http/handlers/runs.ts`; `packages/host/src/__tests__/acceptance/run-reauthorization.acceptance.test.ts`) | As the delegated mode, plus HITL | No evidence recorded | No evidence recorded |
+| Entra agent identity, `agent-id` model (blueprint, then agent identity through T1) | Yes (`packages/host/src/adapters/entra-agent-id-authority.ts`, `packages/host/src/adapters/entra-token-endpoint.ts`) | `ENTRA_TENANT_ID`, `ENTRA_AGENT_IDENTITIES`, `ENTRA_IDENTITY_MODEL=agent-id`, `ENTRA_AGENT_BLUEPRINTS`. A configured but inconsistent leg (a shared blueprint included) refuses the boot (`packages/host/src/__tests__/boot-identity-refusal.test.ts`) | No evidence recorded | No: test-tenant functional run only (see above) |
+| Entra agent identity, `app-registration` model (one app per agent client) | Yes (`packages/host/src/adapters/entra-app-registration-authority.ts`) | `ENTRA_TENANT_ID`, `ENTRA_AGENT_IDENTITIES`, `ENTRA_IDENTITY_MODEL=app-registration` | No evidence recorded | No: test-tenant functional run only (see above) |
+| `app` mode on user-origin runs (initiator attribution, no user token held) | Yes (`packages/host/src/adapters/broker-audit.ts`; `packages/host/src/__tests__/acceptance/user-run-attribution.acceptance.test.ts`) | As the mint and Entra legs | No evidence recorded | No: test-tenant functional run only (see above) |
+| `delegated` mode: Entra user token verification and binding | Yes (`packages/host/src/domain/entra-user-token.ts`, `packages/host/src/adapters/entra-user-token-verifier.ts`; `packages/host/src/__tests__/delegated-audience.matrix.test.ts`) | The Entra leg plus `DELEGATED_CUSTODY_KEYS`, `DELEGATED_CLIENT_APPS`, `DELEGATED_SCOPE`, and a capability marked `delegated`: by `CAPABILITY_AUTHORITY` (ADR 0108) or a data catalog | No evidence recorded | No: test-tenant functional run only (see above) |
+| Delegated establishment and custody (on-behalf-of, AES-256-GCM sealed refresh credential in Redis) | Yes (`packages/host/src/adapters/delegation-establishment.ts`, `packages/host/src/adapters/custody-cipher.ts`, `packages/host/src/adapters/delegated-custody-store-redis.ts`, `packages/host/src/adapters/run-custody-cell.ts`; `packages/host/src/__tests__/acceptance/delegated-continuation.acceptance.test.ts`, `packages/host/src/__tests__/custody-release.matrix.test.ts`) | As the delegated mode; cap `DELEGATED_CUSTODY_MAX_SEC` (default min(604800, `HITL_RUN_TTL_SEC`)) | No evidence recorded | No: test-tenant functional run only (see above) |
+| Re-authorization of a parked HITL run (`POST /runs/:runId/delegation`) | Yes (`packages/host/src/hitl/service.ts`, `packages/host/src/http/handlers/runs.ts`; `packages/host/src/__tests__/acceptance/run-reauthorization.acceptance.test.ts`) | As the delegated mode, plus HITL | No evidence recorded | No: test-tenant functional run only, with the browser check in `examples/delegated-frontend` (see above) |
 | Resume-time authority drift check | Yes (`checkAdmittedAuthority` in `packages/host/src/domain/run-authority.ts`; `packages/host/src/__tests__/acceptance/authority-drift.acceptance.test.ts`) | Always on for brokered HITL runs | No evidence recorded | No evidence recorded |
 | HITL approval recorded with its approver, every attempt audited | Yes (`packages/host/src/hitl/decision.ts`, `packages/host/src/hitl/adapters/decision-store.ts`; `packages/host/src/__tests__/acceptance/hitl-decision-record.acceptance.test.ts`) | On with HITL; Teams approvers through `HITL_APPROVER_TEAMS` | No evidence recorded | No evidence recorded |
-| Resource containment (`Sites.Selected`, RBAC for Applications in Exchange, Dataverse application user) | Not code: Entra and resource configuration, per agent identity | The provisioning runbook | No evidence recorded | No evidence recorded |
+| Resource containment (`Sites.Selected`, RBAC for Applications in Exchange, Dataverse application user) | Not code: Entra and resource configuration, per agent identity | The provisioning runbook | No evidence recorded | No: test-tenant functional run only; under Agent ID, Exchange and SharePoint refused the agent identity's app-only token (see above) |
 | Realm prerequisites (`entra_oid`/`entra_tid` claims, `entra-exchange` optional scope only on agent clients, no standard token exchange on agent clients) | Not in this repository (the realm config-as-code package) | Realm configuration, deployed before the host | No evidence recorded | No evidence recorded |
 
 **What "brokered" means.** Setting `REALM_JWT_ISSUER` makes the host
@@ -713,6 +723,17 @@ request is made for an Entra leg that cannot use it.
   links (`scripts/check-identity-docs.ts`; it does not compare them with the
   code) · **0104** identity ports in
   `packages/host/src/domain/port/` · **0105** resume-time authority drift
+- **0106** a delegated capability requests exactly its catalog permissions,
+  never `<resource>/.default` · **0107** unattended runs act under `app`
+  authority, and delegation is never standing · **0108** `CAPABILITY_AUTHORITY`
+  sets a capability's authority mode by configuration, never its existence
+- **0109** one command (`fugue-onboard-agent`) makes Entra match the host's
+  delegation configuration · **0110** a browser starts a delegated run with the
+  user's Entra token, acquired silently (`@fuguejs/delegation-client`) ·
+  **0111** a Conditional Access claims challenge reaches the client, parsed and
+  bounded
+- **0112** a run's failure tells its caller only what its class allows ·
+  **0113** the team token store keys its digests under a host keyring
 
 ### What the 2026-06 design was, and why it was replaced (history)
 
@@ -726,8 +747,9 @@ feat/keycloak-entra-wiring) had:
 - **Agent-origin runs**: the agent's realm `client_credentials` token
   presented to Entra as the client assertion. That token lacked the
   `api://AzureADTokenExchange` audience, so the exchange could not succeed.
-- **User-origin runs**: a Keycloak standard token exchange of the user's realm
-  JWT, keeping `sub` = the human, then that token presented to Entra. Entra
+- **User-origin runs**: a Keycloak standard token exchange (since deleted) of
+  the user's realm JWT, keeping `sub` = the human, then that token presented to
+  Entra. Entra
   federated credentials are pinned to agent subjects, so a human-subject
   assertion could not match (issue #42). The final Entra token was app-only
   anyway: Graph authorized the shared app, not the human. A process-local
@@ -749,16 +771,18 @@ their adapters are deleted from the code, with no shims.
 ### Spikes
 
 The four 2026-06 spikes (`docs/spikes/2026-06-10-spike-*.md`) were written
-against the replaced design. Spike #4 (identity chaining) is superseded by the
-redesign; see its banner. No spike has a recorded live pass. The live checks
+against the replaced design. All four are superseded by the redesign; each
+banner says where its question is now answered. No spike has a recorded live
+pass. The live checks
 the current design needs, including the Agent ID tenant spike and the delegated
 items (refresh credential returned with `offline_access`, consent inheritance
 through the blueprint, v2 user tokens, Conditional Access sign-in frequency),
 are in the [provisioning runbook](runbooks/entra-fugue-agents-provisioning.md),
 with results recorded in its
 [evidence template](runbooks/identity-live-verification-evidence.md). The
-Agent ID spike and the delegated items were run live against a test tenant
-with the kit in `examples/live-e2e` (results in its README).
+Agent ID spike and the delegated items were run against a test tenant with the
+kit in `examples/live-e2e` (results in its README): a functional test, not
+live verification of a deployment.
 
 ---
 
