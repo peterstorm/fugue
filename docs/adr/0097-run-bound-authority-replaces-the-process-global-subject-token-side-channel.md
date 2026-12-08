@@ -80,8 +80,8 @@ lifecycle.**
   `BoundAuthority` pairs it with the run id, built only by the four binders in
   `packages/host/src/domain/bound-authority.ts`: `boundFromAdmission`,
   `boundFromEstablishment`, `boundFromRenewal` and `boundFromRecord`, the
-  record binder taking the `RecordedRun` brand that only the run store mints
-  (amended below).
+  record binder taking the `RecordedRun` brand that only the run record codec
+  mints (amended below).
 - **Sources.** The sync route takes it from admission; a HITL slice takes it
   from `RunRecord.authority` (`packages/host/src/hitl/types.ts`) through
   `boundFromRecord(record)`.
@@ -95,10 +95,13 @@ lifecycle.**
     (the bound it renews, and renews its own window at the renewal instant)
     and `boundFromRecord` (a `RecordedRun`: a run record as a run store
     parsed it). `RecordedRun` is a brand minted only by `parseRecordedMeta`
-    in `packages/host/src/hitl/adapters/run-store.ts`, the run metadata
-    schema's parse of the store's own encoding of a record, which every
-    record on either run store, Redis or in-memory, comes from; what it
-    proves is stated once, in its type doc
+    in `packages/host/src/hitl/adapters/run-record-codec.ts`, the pure run
+    record codec both run stores import. It is the run metadata schema's
+    parse of the store's own encoding of a record, which every record on
+    either run store, Redis or in-memory, comes from; the codec reads the
+    record's authority through `parseRunAuthority`
+    (`packages/host/src/domain/run-authority.ts`). What the brand proves is
+    stated once, in its type doc
     ([run-authority-contract.ts](../../packages/host/src/domain/run-authority-contract.ts)).
     `RunRecord` and `RunMetadata` carry it, and what a caller
     hands a store to write is the unbranded `RunRecordFields`. Neither a loose
@@ -109,7 +112,7 @@ lifecycle.**
     `RecordedRun`, `RunRecord` or `RunMetadata`, outside each brand's owner
     and the tests; ADR-0114's
     [rule table](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md#what-moved-from-convention-into-type-or-lint)
-    names the rules and owners. The limit
+    names the rules, and its generator table their owners. The limit
     the types cannot close: a holder of a branded record can spread it and
     replace a field, and the spread keeps the brand; the brands stop a pair
     being assembled from loose parts, not a branded one being edited on

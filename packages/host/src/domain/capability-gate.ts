@@ -20,8 +20,9 @@
  * contracts carry the parsed value, so the gate builds `https://<host>` from
  * it and re-reads nothing.
  *
- * The module mints both of CT-2's gate brands, each once: ResourceAudience in
- * audienceOfResource and GatedCapability in the module-private gatedOf. The
+ * The module mints both of CT-2's gate brands, each by one module-private cast:
+ * ResourceAudience in audienceAs, called only by the per-resource audience
+ * rows that audienceOfResource looks up, and GatedCapability in gatedOf. The
  * contract-brand-single-minter-capability-gate lint rule refuses a cast to
  * either anywhere else.
  *
@@ -36,20 +37,40 @@ import type { DynamicsOrgHost } from "./dynamics-org-host.js";
 /** Why the gate refused a brokered capability; each is one audit refusal reason. */
 export type GateRefusalReason = "scope-not-assigned" | "dynamics-org-host-unset";
 
-/** A resource's audience: always there for `graph`, absent for `dynamics` with no host configured. */
-type AudienceOf<R extends CapabilityResource> = ResourceAudience<R> | (R extends "dynamics" ? undefined : never);
+/**
+ * What each resource's audience is: `graph` always an audience of its own,
+ * `dynamics` its own audience or `undefined` with no host configured.
+ */
+type AudienceOf = {
+  readonly graph: ResourceAudience<"graph">;
+  readonly dynamics: ResourceAudience<"dynamics"> | undefined;
+};
+
+/**
+ * The one ResourceAudience cast: `url` branded as the audience of the resource
+ * `R` its caller names. Module-private; only the rows below call it, each
+ * with its own resource, which the row's type checks.
+ */
+const audienceAs = <R extends CapabilityResource>(url: string): ResourceAudience<R> => url as ResourceAudience<R>;
+
+/**
+ * One row per resource, each typed by that resource, so the compiler checks
+ * every row: a `graph` row cannot answer `undefined` or a `dynamics` audience.
+ */
+const AUDIENCE_ROWS: { readonly [R in CapabilityResource]: (dynamicsOrgHost: DynamicsOrgHost | undefined) => AudienceOf[R] } = {
+  graph: () => audienceAs<"graph">("https://graph.microsoft.com"),
+  dynamics: (dynamicsOrgHost) => (dynamicsOrgHost === undefined ? undefined : audienceAs<"dynamics">(`https://${dynamicsOrgHost}`)),
+};
 
 /**
  * The downstream audience a resource's credential is narrowed to: Microsoft
  * Graph, or the configured per-org Dataverse host (FR-042). `undefined` for a
  * `dynamics` resource with no host configured, never a placeholder. The only
- * ResourceAudience builder.
+ * exported ResourceAudience builder: a lookup of the resource's own row, with
+ * no cast, so its answer is that row's checked type.
  */
-export const audienceOfResource = <R extends CapabilityResource>(resource: R, dynamicsOrgHost: DynamicsOrgHost | undefined): AudienceOf<R> =>
-  match<CapabilityResource, string | undefined>(resource)
-    .with("graph", () => "https://graph.microsoft.com")
-    .with("dynamics", () => (dynamicsOrgHost === undefined ? undefined : `https://${dynamicsOrgHost}`))
-    .exhaustive() as AudienceOf<R>;
+export const audienceOfResource = <R extends CapabilityResource>(resource: R, dynamicsOrgHost: DynamicsOrgHost | undefined): AudienceOf[R] =>
+  AUDIENCE_ROWS[resource](dynamicsOrgHost);
 
 /**
  * The one GatedCapability minter. It brands a pairing its caller built for one

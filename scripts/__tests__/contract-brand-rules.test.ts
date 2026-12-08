@@ -5,11 +5,11 @@
 //   - every committed rule file of the family is its row's rendering, byte for
 //     byte, and every row has its file, so a hand edit fails here;
 //   - each row's owner exists and names its brands;
-//   - through the linter's public entry, the command `bun run lint` runs
-//     (node_modules/@peterstorm/loom/scripts/lint-project.ts), each committed
-//     rule file is copied into a throwaway project beside fixture files at the
-//     paths the rules name, and that project is linted once. The test reads the
-//     CLI's JSON verdict and imports nothing of the engine. Per brand:
+//   - through the project's one lint entry, scripts/lint.ts (what `bun run
+//     lint` runs, which resolves the linter), each committed rule file is
+//     copied into a throwaway project beside fixture files at the paths the
+//     rules name, and that project is linted once. The test reads the CLI's
+//     JSON verdict and imports nothing of the engine. Per brand:
 //       - every cast form is refused in a production file that is not the
 //         owner: `as X`, `as unknown as X`, `<X>x`, `<X>(x)`, and, for a label,
 //         the literal `as Brand<…, "X">` / `<Brand<…, "X">>x`;
@@ -38,7 +38,8 @@ import {
 
 const ROOT = resolve(import.meta.dir, "../..");
 const PROJECT_RULES = join(ROOT, RULES_DIR);
-const LINT_CLI = join(ROOT, "node_modules/@peterstorm/loom/scripts/lint-project.ts");
+/** The project's one lint entry: `bun run lint` runs it too. */
+const LINT_ENTRY = join(ROOT, "scripts/lint.ts");
 
 /** One rule of the family: its table row and its rule's name. */
 type FamilyRule = BrandFamily & { readonly name: string };
@@ -101,7 +102,7 @@ const parseVerdict = (stdout: string): Verdict => {
 const PROJECT = mkdtempSync(join(tmpdir(), "contract-brand-rules-"));
 afterAll(() => rmSync(PROJECT, { recursive: true, force: true }));
 
-/** The family's committed rule files, verbatim, as the project's rules; the corpus at every fixture path; then `lint-project --json` over those paths. */
+/** The family's committed rule files, verbatim, as the project's rules; the corpus at every fixture path; then the lint entry, `--json`, over those paths. */
 const lintFixtureProject = (): { readonly exitCode: number | null; readonly verdict: Verdict; readonly stderr: string } => {
   mkdirSync(join(PROJECT, RULES_DIR), { recursive: true });
   for (const family of FAMILY) copyFileSync(join(PROJECT_RULES, ruleFileNameOf(family)), join(PROJECT, RULES_DIR, ruleFileNameOf(family)));
@@ -109,8 +110,7 @@ const lintFixtureProject = (): { readonly exitCode: number | null; readonly verd
     mkdirSync(dirname(join(PROJECT, path)), { recursive: true });
     writeFileSync(join(PROJECT, path), `${CORPUS.join("\n")}\n`);
   }
-  const { PI_CODING_AGENT: _pi, ...env } = process.env;
-  const run = Bun.spawnSync(["bun", LINT_CLI, "--tier=immediate", "--json", "--no-baseline-check", ...FIXTURE_PATHS], { cwd: PROJECT, env });
+  const run = Bun.spawnSync(["bun", LINT_ENTRY, "--tier=immediate", "--json", "--no-baseline-check", ...FIXTURE_PATHS], { cwd: PROJECT });
   return { exitCode: run.exitCode, verdict: parseVerdict(run.stdout.toString()), stderr: run.stderr.toString() };
 };
 

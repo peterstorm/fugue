@@ -20,7 +20,7 @@ import { err, ok } from "@fuguejs/framework";
 import { base64url } from "../domain/base64url.js";
 import { keyOf } from "../domain/custody-keyring.js";
 import { custodyAadOf } from "../domain/delegated-custody.js";
-import type { CustodyBinding, CustodyCipher, SealedFor } from "../domain/delegated-custody-contract.js";
+import type { CustodyBinding, CustodyCipher, SealedFor, SealedRefreshCredential } from "../domain/delegated-custody-contract.js";
 import { redactSecret, revealSecret } from "../domain/redacted-secret.js";
 import type { CustodyKeyring } from "../domain/run-authority-contract.js";
 
@@ -78,30 +78,29 @@ export const createCustodyCipher = (keyring: CustodyKeyring): CustodyCipher => {
   const imported = new Map<string, Promise<CryptoKey>>();
 
   /**
-   * `kid`'s imported key. Its bytes are read (`read`) only on a miss; a read
-   * that finds none (a kid the keyring does not hold) imports nothing and
-   * answers undefined, which only a read that can miss can do.
+   * `kid`'s imported key, its bytes read through the keyring's one lookup
+   * (keyOf) on a miss only. A kid the keyring does not hold imports nothing and
+   * answers undefined.
    */
-  function importedKeyOf(kid: string, read: () => Uint8Array<ArrayBuffer>): Promise<CryptoKey>;
-  function importedKeyOf(kid: string, read: () => Uint8Array<ArrayBuffer> | undefined): Promise<CryptoKey> | undefined;
-  function importedKeyOf(kid: string, read: () => Uint8Array<ArrayBuffer> | undefined): Promise<CryptoKey> | undefined {
+  const importedKeyOf = (kid: string): Promise<CryptoKey> | undefined => {
     const held = imported.get(kid);
     if (held !== undefined) return held;
-    const raw = read();
+    const raw = keyOf(keyring, kid);
     if (raw === undefined) return undefined;
     const key = aesKeyOf(raw);
     imported.set(kid, key);
     key.catch(() => imported.delete(kid));
     return key;
-  }
+  };
 
   return {
     seal: async (binding, plaintext) => {
       const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-      // The keyring carries its active kid with that kid's key (CT-1, #73): sealing needs no lookup that could miss.
-      const key = await importedKeyOf(keyring.active.kid, () => keyring.active.key);
-      const ciphertext = await crypto.subtle.encrypt(gcm(iv, binding), key, encoder.encode(revealSecret(plaintext)));
-      const credential = { kid: keyring.active.kid, iv: base64url(iv), ciphertext: base64url(new Uint8Array(ciphertext)) };
+      // The keyring carries its active kid with that kid's key (CT-1, #73), so this lookup never misses.
+      const key = importedKeyOf(keyring.active.kid);
+      if (key === undefined) throw new Error("custody cipher: the keyring's active kid has no key (a CustodyKeyring defect)");
+      const ciphertext = await crypto.subtle.encrypt(gcm(iv, binding), await key, encoder.encode(revealSecret(plaintext)));
+      const credential: SealedRefreshCredential = { kid: keyring.active.kid, iv: base64url(iv), ciphertext: base64url(new Uint8Array(ciphertext)) };
       return { binding, credential } as SealedFor;
     },
 
@@ -109,8 +108,8 @@ export const createCustodyCipher = (keyring: CustodyKeyring): CustodyCipher => {
       const iv = decodeBase64url(sealed.iv);
       const ciphertext = decodeBase64url(sealed.ciphertext);
       if (iv?.length !== IV_BYTES || ciphertext === undefined) return err("unopenable");
-      // The record's own kid, active or retired, through the keyring's one lookup, on a miss only.
-      const key = importedKeyOf(sealed.kid, () => keyOf(keyring, sealed.kid));
+      // The record's own kid, active or retired; a kid the keyring does not hold is refused before any import.
+      const key = importedKeyOf(sealed.kid);
       if (key === undefined) return err("unopenable");
       const plaintext = await decryptOrUndefined(gcm(iv, binding), await key, ciphertext);
       return plaintext === undefined ? err("unopenable") : ok(redactSecret(decoder.decode(plaintext)));

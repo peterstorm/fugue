@@ -78,9 +78,6 @@ export type MissingCapability = {
   readonly capability: Capability;
 };
 
-// The closed vocabularies of `AuthorityUnavailableCause`, each written once and
-// read by both the type and its persisted parser.
-
 /**
  * Every reason a `federation-rejected` cause can carry, the one runtime list
  * of them (#73): the federated assertion's issuer, subject or audience, or
@@ -96,6 +93,9 @@ export const FEDERATION_REJECTION_REASONS = ["issuer", "subject", "audience", "u
  * construction: the cause's custody variant reads its reason type off this list.
  */
 export const CUSTODY_REAUTHORIZATION_REASONS = ["custody-expired", "custody-absent", "custody-unopenable"] as const;
+
+// The closed vocabulary of an authority-changed capability's change, written
+// once and read by both the type and its persisted parser.
 const AUTHORITY_CHANGE_KINDS = ["mode-changed", "removed", "newly-brokered", "resource-changed", "permissions-changed"] as const;
 
 /** One admitted capability whose authority the host no longer matches (AD-12). */

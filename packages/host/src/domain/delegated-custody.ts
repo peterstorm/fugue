@@ -36,6 +36,7 @@ import type {
   ReauthorizedRecord,
   RecordVersion,
   RedeemAwaiting,
+  RedeemAwaitingOf,
   RedeemBegun,
   RedeemContext,
   RedeemContextOf,
@@ -333,16 +334,13 @@ const REDEEM_RULES: RedeemRules = {
   },
 };
 
-/** A performed progress `P` with any of its own outcomes: what row `P` decides over. */
-type RowAwaiting<P extends RedeemProgressKind> = Extract<RedeemAwaiting, { readonly progress: { readonly kind: P } }>;
-
 /** Row `P` as one function: any of P's own outcomes in, one of row P's entries out. */
-type RedeemRow<P extends RedeemProgressKind> = (awaiting: RowAwaiting<P>) => RedeemSuccessorAt<P, RowAwaiting<P>["outcome"]["kind"]>;
+type RedeemRow<P extends RedeemProgressKind> = (awaiting: RedeemAwaitingOf<P>) => RedeemSuccessorAt<P, RedeemAwaitingOf<P>["outcome"]["kind"]>;
 
 /**
  * Row `P` of REDEEM_RULES, its rule looked up by the awaiting's outcome: the
  * one cast is on the outcome index, and RedeemRules proves each row total and
- * exact while RowAwaiting<P> carries only P's own outcomes, so the lookup
+ * exact while RedeemAwaitingOf<P> carries only P's own outcomes, so the lookup
  * cannot miss. The cast is there because the compiler cannot correlate an
  * outcome kind with its rule (a correlated union).
  */

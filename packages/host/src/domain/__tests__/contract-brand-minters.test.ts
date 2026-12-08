@@ -15,7 +15,8 @@
  *     DelegationWindow: each derives its own, so no other run's window binds.
  *   - AdmittedRun / BoundAuthority are distributive, so a match narrows the
  *     branded value itself with no cast.
- *   - KeycloakLeg: unwired names a non-empty list of exactly its own keys.
+ *   - KeycloakLeg: unwired states each of its two keys absent or set, at
+ *     least one absent, so no key is named twice or named while set.
  *
  * The `@ts-expect-error` pins sit in never-called functions: this file is in
  * the host typecheck, so a pin that starts compiling fails the build.
@@ -184,17 +185,18 @@ const boundAuthorityPins = (
 };
 void boundAuthorityPins;
 
-// ── KeycloakLeg: unwired names exactly its own absent keys ───────────────────
+// ── KeycloakLeg: unwired states each key, at least one absent ────────────────
 
 const keycloakLegPins = (): void => {
-  const both: KeycloakLeg = { kind: "unwired", missing: ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS", "KEYCLOAK_TOKEN_URL"] };
-  const endpoint: KeycloakLeg = { kind: "unwired", missing: ["KEYCLOAK_TOKEN_URL"] };
-  // @ts-expect-error an unwired leg names at least one absent key
-  const none: KeycloakLeg = { kind: "unwired", missing: [] };
-  // @ts-expect-error the missing keys are a list, not one key
-  const single: KeycloakLeg = { kind: "unwired", missing: "KEYCLOAK_TOKEN_URL" };
-  // @ts-expect-error only the leg's own keys: the issuer is the brokering's, not the leg's
-  const foreign: KeycloakLeg = { kind: "unwired", missing: ["KEYCLOAK_ISSUER"] };
-  void [both, endpoint, none, single, foreign];
+  const both: KeycloakLeg = { kind: "unwired", credentials: "absent", endpoint: "absent" };
+  const credentials: KeycloakLeg = { kind: "unwired", credentials: "absent", endpoint: "set" };
+  const endpoint: KeycloakLeg = { kind: "unwired", credentials: "set", endpoint: "absent" };
+  // @ts-expect-error an unwired leg has at least one key absent: both set is a wired leg
+  const none: KeycloakLeg = { kind: "unwired", credentials: "set", endpoint: "set" };
+  // @ts-expect-error each key's state is stated: an unwired leg omitting one is not representable
+  const partial: KeycloakLeg = { kind: "unwired", credentials: "absent" };
+  // @ts-expect-error a key's state is absent or set, never a list of names that could repeat or name a set key
+  const listed: KeycloakLeg = { kind: "unwired", missing: ["KEYCLOAK_TOKEN_URL", "KEYCLOAK_TOKEN_URL"] };
+  void [both, credentials, endpoint, none, partial, listed];
 };
 void keycloakLegPins;

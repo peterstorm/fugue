@@ -90,7 +90,7 @@ export const BRAND_FAMILIES: readonly BrandFamily[] = [
     brands: ["ResourceAudience", "GatedCapability"],
     labels: ["ResourceAudience", "GatedCapability"],
     summary:
-      "the gate brands CT-2 declares are minted only in packages/host/src/domain/capability-gate.ts, each by one cast: ResourceAudience in audienceOfResource (the audience derived from the resource and the boot-parsed DynamicsOrgHost) and GatedCapability in the module-private gatedOf, which brands the GatedPairing<R> gateAdmitted builds per resource: a match on the admitted capability's resource narrows it to R and asks audienceOfResource for that R, so the compiler checks that the pairing holds a ResourceAudience<R>, and the brand adds only that the gate passed. A cast elsewhere would pair a capability with another resource's audience; this rule refuses a cast to either outside their owner file and the tests.",
+      "the gate brands CT-2 declares are minted only in packages/host/src/domain/capability-gate.ts, each by one module-private cast: ResourceAudience in audienceAs, which only the per-resource audience rows call (a table typed by resource, so the compiler checks each row answers its own resource's audience; audienceOfResource looks the row up with no cast), and GatedCapability in gatedOf, which brands the GatedPairing<R> gateAdmitted builds per resource: a match on the admitted capability's resource narrows it to R and asks audienceOfResource for that R, so the compiler checks that the pairing holds a ResourceAudience<R>, and the brand adds only that the gate passed. A cast elsewhere would pair a capability with another resource's audience; this rule refuses a cast to either outside their owner file and the tests.",
     fixHint:
       "Gate the admitted capability with gateAdmitted(capability, assigned, dynamicsOrgHost) from domain/capability-gate.ts and take its `gated`; read a resource's audience with audienceOfResource(resource, dynamicsOrgHost).",
   }),
@@ -107,10 +107,10 @@ export const BRAND_FAMILIES: readonly BrandFamily[] = [
   familyOf({
     key: "custody-keyring",
     owner: "packages/host/src/domain/custody-keyring.ts",
-    brands: ["CustodyKeyring"],
-    labels: ["CustodyKeyring"],
+    brands: ["CustodyKeyring", "CustodyKid"],
+    labels: ["CustodyKeyring", "CustodyKid"],
     summary:
-      "CustodyKeyring (CT-1) is minted only in packages/host/src/domain/custody-keyring.ts, by parseCustodyKeyring, which proves every key 32 bytes and the active kid one of them and carries the active key beside its kid. A cast elsewhere would skip that proof; this rule refuses a cast to CustodyKeyring outside its owner file and the tests.",
+      "CustodyKeyring and CustodyKid (CT-1) are minted only in packages/host/src/domain/custody-keyring.ts, by parseCustodyKeyring, which proves every key 32 bytes and the active kid one of them, carries the active key beside its kid, and mints a CustodyKid for each kid it holds. A cast elsewhere would skip that proof; this rule refuses a cast to either outside its owner file and the tests. A stored record's kid stays a plain string, which keyOf looks up.",
     fixHint: "Parse the keyring with parseCustodyKeyring({ active, keys }) from domain/custody-keyring.ts (tests: adapters/__tests__/fixtures/custody-keyring.ts).",
   }),
   familyOf({
@@ -124,11 +124,11 @@ export const BRAND_FAMILIES: readonly BrandFamily[] = [
   }),
   familyOf({
     key: "recorded-run",
-    owner: "packages/host/src/hitl/adapters/run-store.ts",
+    owner: "packages/host/src/hitl/adapters/run-record-codec.ts",
     brands: ["RecordedRun", "RunRecord", "RunMetadata"],
     labels: ["RecordedRun"],
     summary:
-      "RecordedRun (CT-1) is minted only in packages/host/src/hitl/adapters/run-store.ts, by the module-private parseRecordedMeta, the run metadata schema's parse of the store's own encoding of a record, on both run stores. hitl's RunRecord and RunMetadata carry the brand, so a cast to any of the three would hand the record binder (boundFromRecord) and delegatedBoundOf a run id and authority no store read; this rule refuses a cast to RecordedRun, RunRecord or RunMetadata outside the owner file and the tests. A store is handed RunRecordFields (QueuedRunRecord at create) to write, never a branded record.",
+      "RecordedRun (CT-1) is minted only in packages/host/src/hitl/adapters/run-record-codec.ts, the pure run record codec both run stores import, by its module-private parseRecordedMeta, the run metadata schema's parse of the store's own encoding of a record. hitl's RunRecord and RunMetadata carry the brand, so a cast to any of the three would hand the record binder (boundFromRecord) and delegatedBoundOf a run id and authority no store read; this rule refuses a cast to RecordedRun, RunRecord or RunMetadata outside the owner file and the tests. A store is handed RunRecordFields (QueuedRunRecord at create) to write, never a branded record.",
     fixHint:
       "Read the record through the run store (RunStorePort.get / getMetadata) and bind it with boundFromRecord or delegatedBoundOf; build what a store writes as RunRecordFields or QueuedRunRecord. Tests: recordedAs in domain/__tests__/fixtures/admitted-run.ts.",
   }),

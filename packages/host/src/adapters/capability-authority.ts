@@ -183,7 +183,7 @@ export type RequirementFields = Omit<FederationAuditFields, "authority">;
 /**
  * One requirement's attempt on a path: its audit fields, their authority the
  * path's own mode, and the acquisition under exactly those fields. Building
- * one performs no egress; a refusal audits its fields without acquiring.
+ * one performs no egress; only an acquisition builds one.
  */
 export type PathAttempt<M extends AuthorityMode> = {
   readonly fields: FederationAuditFields<M>;
@@ -198,17 +198,22 @@ export type PathAttempt<M extends AuthorityMode> = {
  * record can name one mode while its credential came from the other.
  */
 export type AcquisitionPath<M extends AuthorityMode> = {
+  /** The requirement's audit fields stamped with the path's mode: all a refusal records, with no acquisition reachable. */
+  readonly fieldsFor: (requirement: RequirementFields) => FederationAuditFields<M>;
+  /** The requirement's attempt: fieldsFor's fields and the acquisition under exactly those fields. */
   readonly attemptFor: (requirement: RequirementFields) => PathAttempt<M>;
 };
 
-/** An attempt under mode `mode`: the fields name it, and the acquisition runs under those fields. */
-const attemptOn = <M extends AuthorityMode>(
-  mode: M,
-  requirement: RequirementFields,
-  acquire: (fields: FederationAuditFields<M>) => Promise<Access>,
-): PathAttempt<M> => {
-  const fields: FederationAuditFields<M> = { ...requirement, authority: mode };
-  return { fields, acquire: () => acquire(fields) };
+/** The path acquiring under mode `mode`: attemptFor composes fieldsFor, so both read the one mode. */
+const pathOn = <M extends AuthorityMode>(mode: M, acquire: (fields: FederationAuditFields<M>) => Promise<Access>): AcquisitionPath<M> => {
+  const fieldsFor = (requirement: RequirementFields): FederationAuditFields<M> => ({ ...requirement, authority: mode });
+  return {
+    fieldsFor,
+    attemptFor: (requirement) => {
+      const fields = fieldsFor(requirement);
+      return { fields, acquire: () => acquire(fields) };
+    },
+  };
 };
 
 /** The hop a broken port contract is reported at: where the path's egress starts. */
@@ -266,20 +271,18 @@ const freshOf = (credential: AcquiredCredential, mode: AuthorityMode): FreshToke
 });
 
 /** The app path: the bound agent's realm assertion for exactly this capability, then its Entra identity's own credential. */
-const appPath = (deps: CapabilityAuthorityDeps, cell: AccessCell): AcquisitionPath<"app"> => ({
-  attemptFor: (requirement) =>
-    attemptOn("app", requirement, (fields) =>
-      cell.obtain(
-        cacheKeyOf({ mode: "app", identity: fields.entraIdentity, capability: fields.capability }),
-        guarded(deps, fields, async () => {
-          const credential = await federatedGrant(deps.mint, fields.agentClientId, fields.capability, NEVER_ABORTED, (assertion, audience, signal) =>
-            deps.entra.acquireApp(fields.entraIdentity, assertion, audience, signal),
-          );
-          return credential.ok ? ok(freshOf(credential.value, "app")) : credential;
-        }),
-      ),
+const appPath = (deps: CapabilityAuthorityDeps, cell: AccessCell): AcquisitionPath<"app"> =>
+  pathOn("app", (fields) =>
+    cell.obtain(
+      cacheKeyOf({ mode: "app", identity: fields.entraIdentity, capability: fields.capability }),
+      guarded(deps, fields, async () => {
+        const credential = await federatedGrant(deps.mint, fields.agentClientId, fields.capability, NEVER_ABORTED, (assertion, audience, signal) =>
+          deps.entra.acquireApp(fields.entraIdentity, assertion, audience, signal),
+        );
+        return credential.ok ? ok(freshOf(credential.value, "app")) : credential;
+      }),
     ),
-});
+  );
 
 /**
  * The delegated path of one admitted capability: the run's custody cell
@@ -294,18 +297,16 @@ const delegatedPath = (
   custody: RunCustodyCell,
   oid: EntraObjectId,
   permissions: DelegatedPermissions,
-): AcquisitionPath<"delegated"> => ({
-  attemptFor: (requirement) =>
-    attemptOn("delegated", requirement, (fields) =>
-      cell.obtain(
-        cacheKeyOf({ mode: "delegated", identity: fields.entraIdentity, oid, capability: fields.capability }),
-        guarded(deps, fields, async () => {
-          const credential = await custody.redeem({ identity: fields.entraIdentity, gated: fields.capability, permissions }, NEVER_ABORTED);
-          return credential.ok ? ok(freshOf(credential.value, "delegated")) : credential;
-        }),
-      ),
+): AcquisitionPath<"delegated"> =>
+  pathOn("delegated", (fields) =>
+    cell.obtain(
+      cacheKeyOf({ mode: "delegated", identity: fields.entraIdentity, oid, capability: fields.capability }),
+      guarded(deps, fields, async () => {
+        const credential = await custody.redeem({ identity: fields.entraIdentity, gated: fields.capability, permissions }, NEVER_ABORTED);
+        return credential.ok ? ok(freshOf(credential.value, "delegated")) : credential;
+      }),
     ),
-});
+  );
 
 // ── Routing: the run's access only (AD-2) ────────────────────────────────────
 
@@ -323,8 +324,8 @@ type Routed =
 /**
  * An admitted requirement and the path it acquires on, of either mode. Its
  * authority mode is that path's, never a field of its own: the dispatch asks
- * the path for an attempt, whose fields the path builds under its own mode,
- * so the dispatch needs no mode and no continuation.
+ * the path for a refusal's fields or an acquisition's attempt, both built
+ * under the path's own mode, so the dispatch needs no mode and no continuation.
  */
 type Admitted = {
   readonly kind: "admitted";
@@ -456,7 +457,7 @@ const mintAdmitted = (run: Run, nodeId: NodeId, requirement: Capability, admitte
   });
   return match<AdmittedDecision, Step | Promise<Step>>(decision)
     .with({ kind: "audited-refusal" }, async ({ reason, subject }) => {
-      await audit.refusal(admitted.path.attemptFor(requirementFields(run, nodeId, subject)).fields, reason);
+      await audit.refusal(admitted.path.fieldsFor(requirementFields(run, nodeId, subject)), reason);
       return policyRefusal(scope, run.agent);
     })
     .with({ kind: "unaudited-refusal" }, ({ reason }) => {

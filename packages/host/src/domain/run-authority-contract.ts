@@ -16,7 +16,7 @@
  *   - capability-catalog.ts  CapabilityScope, CapabilityCatalog, DelegatedPermissions, BrokeredNamespaces,
  *                            AdmittedCapability (one module-private minter each)
  *   - delegated-scope.ts     DelegatedScope (parseDelegatedScope, which loadConfig calls)
- *   - custody-keyring.ts     CustodyKeyring (parseCustodyKeyring, which loadConfig calls)
+ *   - custody-keyring.ts     CustodyKeyring, CustodyKid (parseCustodyKeyring, which loadConfig calls)
  *   - delegated-custody.ts   CustodySeconds, DelegationWindow (INV-8)
  *   - entra-user-token.ts    VerifiedEntraClaims (validateEntraUserTokenClaims), issuerFor
  *   - run-authority.ts       RunAccess, UnbrokeredAccess, DelegatedTokenExpectation, VerifiedDelegationGrant,
@@ -25,11 +25,11 @@
  *                            renewal, the persisted record)
  *   - run-authority-admission.ts  AdmittedRun (admitRunAuthority)
  *   - run-authority-lifecycle.ts  AuthorizedRun (authorizedRunOf)
- *   - hitl/adapters/run-store.ts  RecordedRun (a run store's parse of its encoding of a record)
+ *   - hitl/adapters/run-record-codec.ts  RecordedRun (the run record codec's parse of a store's encoding of a record)
  *
  * TypeScript compiles `x as Brand` wherever `x` has the unbranded shape, so
  * declaring a brand here cannot by itself keep it to one minter. For the
- * catalog brands, BoundAuthority, AdmittedRun, RecordedRun and CustodyKeyring
+ * catalog brands, BoundAuthority, AdmittedRun, RecordedRun, CustodyKeyring and CustodyKid
  * the contract-brand-single-minter lint rules refuse that cast (`as Brand`,
  * `<Brand>x`, `as Brand<…, "Label">`) outside the owner file and the tests
  * (#73); the list above is otherwise held by review.
@@ -266,6 +266,12 @@ export type DelegatedScope = Brand<string, "DelegatedScope">;
 /** 0 < seconds ≤ HITL_RUN_TTL_SEC; built only by custodySecondsOf. */
 export type CustodySeconds = Brand<number, "CustodySeconds">;
 /**
+ * A key id a CustodyKeyring holds: minted only by parseCustodyKeyring, for the
+ * active kid and each retired one. A kid read from a stored record is a plain
+ * string until keyOf finds it in the keyring.
+ */
+export type CustodyKid = Brand<string, "CustodyKid">;
+/**
  * DELEGATED_CUSTODY_KEYS parsed: every key 32 bytes. `active` is the kid every
  * new record is sealed under together with that kid's key, one value, so a
  * sealer never looks the active kid up and no keyring without an active key is
@@ -273,13 +279,15 @@ export type CustodySeconds = Brand<number, "CustodySeconds">;
  * opened under, and never the active one, so the active key is held once and
  * no second copy of it can diverge. custody-keyring.ts's keyOf is the one
  * lookup of a kid's key across both. Every key read (`active.key`, a retired
- * key, keyOf's answer) is a fresh copy. Built only by parseCustodyKeyring,
- * which freezes it.
+ * key, keyOf's answer) is a fresh copy, and no key is an enumerable property:
+ * JSON, a spread, Object.assign or structuredClone of the keyring copies its
+ * kids and never its key bytes. Built only by parseCustodyKeyring, which
+ * freezes it.
  */
 export type CustodyKeyring = Brand<
   {
-    readonly active: { readonly kid: string; readonly key: Uint8Array<ArrayBuffer> };
-    readonly retired: ReadonlyMap<string, Uint8Array<ArrayBuffer>>;
+    readonly active: { readonly kid: CustodyKid; readonly key: Uint8Array<ArrayBuffer> };
+    readonly retired: ReadonlyMap<CustodyKid, Uint8Array<ArrayBuffer>>;
   },
   "CustodyKeyring"
 >;
@@ -350,9 +358,12 @@ export type DelegatingEntraLeg = Extract<EntraLeg, { readonly kind: "wired" }> &
 };
 
 /**
- * Wired with both its credentials and its token endpoint; unwired naming
- * exactly the keys that are absent, at least one and never a set key (#73):
- * set credentials with no endpoint name KEYCLOAK_TOKEN_URL alone.
+ * Wired with both its credentials and its token endpoint; unwired stating,
+ * per key, whether its credentials and its endpoint are set (#73). The three
+ * unwired variants are exactly the legal combinations, at least one absent:
+ * an unwired leg with both set, or one naming a key twice or a set key as
+ * missing, is not representable. authority-legs.ts's keycloakMissingOf is
+ * the one derivation of the keys to set, in KeycloakLegKey order.
  */
 export type KeycloakLeg =
   | {
@@ -360,7 +371,11 @@ export type KeycloakLeg =
       readonly tokenUrl: string;
       readonly credentials: Readonly<Record<string, KeycloakClientCredentialConfig>>;
     }
-  | { readonly kind: "unwired"; readonly missing: NonEmptyArray<KeycloakLegKey> };
+  | { readonly kind: "unwired"; readonly credentials: "absent"; readonly endpoint: "absent" }
+  | { readonly kind: "unwired"; readonly credentials: "absent"; readonly endpoint: "set" }
+  | { readonly kind: "unwired"; readonly credentials: "set"; readonly endpoint: "absent" };
+
+export type UnwiredKeycloakLeg = Extract<KeycloakLeg, { readonly kind: "unwired" }>;
 
 export type AuthorityLegs = { readonly keycloak: KeycloakLeg; readonly entra: EntraLeg };
 
@@ -583,8 +598,9 @@ export type BoundAuthority<A extends RunAuthority = RunAuthority> = A extends Ru
 /**
  * A persisted run record as a run store parsed it: its identity and the
  * authority admission (and establishment) recorded for it. Minted only by
- * hitl/adapters/run-store.ts, so a structural `{ runId, dagId, ownerTeam,
- * authority }` literal is not one (#73).
+ * hitl/adapters/run-record-codec.ts, the codec both run stores read through,
+ * so a structural `{ runId, dagId, ownerTeam, authority }` literal is not one
+ * (#73).
  *
  * This doc is the one statement of what the brand proves, and it proves the
  * same on every run store: the record is parseRecordedMeta's parse of the
@@ -599,9 +615,9 @@ export type BoundAuthority<A extends RunAuthority = RunAuthority> = A extends Ru
 export type RecordedRun<A extends RunAuthority = RunAuthority> = Brand<RecordedRunFields<A>, "RecordedRun">;
 
 /**
- * A RecordedRun's fields without its brand: what its one minter (run-store.ts's
- * parseRecordedMeta) brands, and the one declaration of these fields hitl's
- * RunRecordFields extends.
+ * A RecordedRun's fields without its brand: what its one minter
+ * (run-record-codec.ts's parseRecordedMeta) brands, and the one declaration of
+ * these fields hitl's RunRecordFields extends.
  */
 export type RecordedRunFields<A extends RunAuthority = RunAuthority> = {
   readonly runId: RunId;

@@ -187,7 +187,6 @@ beforeAll(async () => {
 
 /** The served park reasons: exactly the park causes, read from the framework's one list (checked complete against the cause at compile time). */
 const reasonSchema = z.enum(REAUTHORIZATION_REASONS);
-type ParkReason = ParkCause;
 
 const viewCore = { nodeId: z.string(), capability: z.string(), reason: reasonSchema, until: z.number().int() } as const;
 // An open window on a refusal that named a claims challenge (ADR-0111) names it; a closed one never does.
@@ -373,7 +372,7 @@ const reauthorizationAudits = (world: World, runId: string) =>
 const CUSTODY_EXPIRED_MAX_SEC = 3600;
 
 /** The shared lever for a park cause on `runId`: custody-expired moves the controlled clock past the custody cap the world was booted with. */
-const leverFor = (reason: ParkReason, runId: string, clockControl: ClockAt | undefined): ParkLever =>
+const leverFor = (reason: ParkCause, runId: string, clockControl: ClockAt | undefined): ParkLever =>
   match(reason)
     .with("refused", (): ParkLever => ({ cause: "refused" }))
     .with("custody-absent", (): ParkLever => ({ cause: "custody-absent", of: { runId } }))
@@ -385,7 +384,7 @@ const leverFor = (reason: ParkReason, runId: string, clockControl: ClockAt | und
     .exhaustive();
 
 /** Start, suspend at the gate, cause the park, approve, and wait for awaiting-reauthorization. */
-const parkRun = async (world: World, reason: ParkReason, clockControl?: ClockAt): Promise<string> => {
+const parkRun = async (world: World, reason: ParkCause, clockControl?: ClockAt): Promise<string> => {
   const runId = await world.start();
   await awaitStatus(world, runId, "suspended");
   const disarm = await induceParkCause(world, leverFor(reason, runId, clockControl));
@@ -437,14 +436,14 @@ const ISO_OR_DIGITS = (until: number): readonly string[] => [String(until), new 
  * + 1 s: 1). The parked delegated node never acquires one.
  */
 type ParkCauseRow = {
-  readonly reason: ParkReason;
+  readonly reason: ParkCause;
   readonly env?: Readonly<Record<string, string>>;
   readonly maxSec: number;
   readonly appIssuedAfterApproval: 0 | 1;
 };
 
 /** One row per re-authorization reason: a reason added to the framework's set fails to compile here until it has a row. */
-const PARK_CAUSE_ROWS: { readonly [R in ParkReason]: Omit<ParkCauseRow, "reason"> } = {
+const PARK_CAUSE_ROWS: { readonly [R in ParkCause]: Omit<ParkCauseRow, "reason"> } = {
   refused: { maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
   "custody-absent": { maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
   // #73: a present record its keyring cannot open parks custody-unopenable, never custody-absent,

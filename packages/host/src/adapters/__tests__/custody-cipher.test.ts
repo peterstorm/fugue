@@ -43,8 +43,10 @@ const opened = async (
  */
 const countingKeyReads = (keyring: CustodyKeyring): { readonly keyring: CustodyKeyring; readonly reads: () => number } => {
   let reads = 0;
+  // Widened, not cast: the cipher looks a stored kid up as a plain string.
+  const held: ReadonlyMap<string, Uint8Array<ArrayBuffer>> = keyring.retired;
   const retiredGet = (kid: string): Uint8Array<ArrayBuffer> | undefined => {
-    const key = keyring.retired.get(kid);
+    const key = held.get(kid);
     if (key !== undefined) reads++;
     return key;
   };

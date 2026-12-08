@@ -23,13 +23,16 @@ const KEY_32_NINES = Buffer.alloc(32, 9).toString("base64");
 const keyringOf = (active: string, keys: Readonly<Record<string, string>>): CustodyKeyring =>
   unwrap(parseCustodyKeyring({ active, keys }));
 
+/** The retired keys read by any kid, as a row names one: widened, not cast, since a kid the keyring lacks finds nothing. */
+const retiredOf = (keyring: CustodyKeyring): ReadonlyMap<string, Uint8Array> => keyring.retired;
+
 describe("parseCustodyKeyring — the keyring grammar", () => {
   it("parses the active kid with its key, and every other kid as retired, in the order the keys are listed", () => {
     const keyring = keyringOf("k2", { k1: KEY_32, k2: KEY_32_NINES, k3: KEY_32 });
-    expect(keyring.active.kid).toBe("k2");
+    expect<string>(keyring.active.kid).toBe("k2");
     expect(keyring.active.key).toEqual(new Uint8Array(32).fill(9));
-    expect([...keyring.retired.keys()]).toEqual(["k1", "k3"]);
-    expect(keyring.retired.get("k1")).toEqual(new Uint8Array(32).fill(5));
+    expect<readonly string[]>([...keyring.retired.keys()]).toEqual(["k1", "k3"]);
+    expect(retiredOf(keyring).get("k1")).toEqual(new Uint8Array(32).fill(5));
   });
 
   it("round trip: any 32 bytes, base64-encoded, parse back to exactly those bytes", () => {
@@ -90,8 +93,8 @@ describe("keyOf — the active key and every retired key, and nothing else", () 
     fc.assert(
       fc.property(keyringArb, ({ entries, active }) => {
         const keyring = keyringFrom({ entries, active });
-        expect(keyring.retired.has(active)).toBe(false);
-        expect([...keyring.retired.keys()].sort()).toEqual(entries.map(([kid]) => kid).filter((kid) => kid !== active).sort());
+        expect(retiredOf(keyring).has(active)).toBe(false);
+        expect<readonly string[]>([...keyring.retired.keys()].sort()).toEqual(entries.map(([kid]) => kid).filter((kid) => kid !== active).sort());
       }),
     );
   });
@@ -118,17 +121,17 @@ describe("parseCustodyKeyring — immutable after the parse", () => {
     expect(() => asWritable(keyring).set("k1", new Uint8Array(32))).toThrow();
     expect(() => asWritable(keyring).delete("k1")).toThrow();
     expect(() => asWritable(keyring).clear()).toThrow();
-    expect([...keyring.retired.keys()]).toEqual(["k1"]);
+    expect<readonly string[]>([...keyring.retired.keys()]).toEqual(["k1"]);
     expect(keyOf(keyring, "k1")).toEqual(new Uint8Array(32).fill(5));
   });
 
   it("hands out copies: overwriting the bytes a read of the retired keys returned leaves the keyring's key unchanged", () => {
     const keyring = keyringOf("k2", { k1: KEY_32, k2: KEY_32_NINES });
-    keyring.retired.get("k1")?.fill(0);
+    retiredOf(keyring).get("k1")?.fill(0);
     for (const [, key] of keyring.retired) key.fill(0);
     for (const key of keyring.retired.values()) key.fill(0);
     keyring.retired.forEach((key) => key.fill(0));
-    expect(keyring.retired.get("k1")).toEqual(new Uint8Array(32).fill(5));
+    expect(retiredOf(keyring).get("k1")).toEqual(new Uint8Array(32).fill(5));
   });
 
   it("keeps the active kid: the keyring, its active pair and its retired map are frozen, so rewriting the active kid or the map fails", () => {
@@ -139,8 +142,8 @@ describe("parseCustodyKeyring — immutable after the parse", () => {
     expect(Reflect.set(keyring, "active", { kid: "k2", key: new Uint8Array(32) })).toBe(false);
     expect(Reflect.set(keyring.active, "kid", "k2")).toBe(false);
     expect(Reflect.set(keyring, "retired", new Map())).toBe(false);
-    expect(keyring.active.kid).toBe("k1");
-    expect([...keyring.retired.keys()]).toEqual(["k2"]);
+    expect<string>(keyring.active.kid).toBe("k1");
+    expect<readonly string[]>([...keyring.retired.keys()]).toEqual(["k2"]);
   });
 
   it("#73: carries the active kid's own key, read as a fresh copy, so no holder can overwrite the key it seals under", () => {
@@ -149,6 +152,19 @@ describe("parseCustodyKeyring — immutable after the parse", () => {
     expect(Reflect.set(keyring.active, "key", new Uint8Array(32))).toBe(false);
     expect(keyring.active.key).toEqual(new Uint8Array(32).fill(9));
     expect(keyring.active.key).not.toBe(keyring.active.key);
+  });
+
+  it("hides every key from enumeration: JSON, spread, Object.assign and structuredClone of the keyring copy kids, never key bytes", () => {
+    const keyring = keyringOf("k2", { k1: KEY_32, k2: KEY_32_NINES });
+    expect(JSON.stringify(keyring)).toBe('{"active":{"kid":"k2"},"retired":{}}');
+    expect(Object.keys({ ...keyring.active })).toEqual(["kid"]);
+    expect(Object.keys(Object.assign({}, keyring.active))).toEqual(["kid"]);
+    expect(Object.keys({ ...keyring.retired })).toEqual([]);
+    const cloned = structuredClone(keyring);
+    expect(Object.keys(cloned.active)).toEqual(["kid"]);
+    expect(Object.keys(cloned.retired)).toEqual([]);
+    // The key is still read on request, as a fresh copy.
+    expect(keyring.active.key).toEqual(new Uint8Array(32).fill(9));
   });
 
   it("#73: a keyring is built only by the parse; neither the pre-#73 shape nor one holding the active key twice compiles", () => {
@@ -163,9 +179,9 @@ describe("parseCustodyKeyring — immutable after the parse", () => {
   it("answers the ReadonlyMap reads over the retired kids: size, has, and the entries' kids", () => {
     const keyring = keyringOf("k3", { k1: KEY_32, k2: KEY_32, k3: KEY_32 });
     expect(keyring.retired.size).toBe(2);
-    expect(keyring.retired.has("k2")).toBe(true);
-    expect(keyring.retired.has("k3")).toBe(false);
-    expect(keyring.retired.get("k9")).toBeUndefined();
-    expect([...keyring.retired.entries()].map(([kid]) => kid)).toEqual(["k1", "k2"]);
+    expect(retiredOf(keyring).has("k2")).toBe(true);
+    expect(retiredOf(keyring).has("k3")).toBe(false);
+    expect(retiredOf(keyring).get("k9")).toBeUndefined();
+    expect<readonly string[]>([...keyring.retired.entries()].map(([kid]) => kid)).toEqual(["k1", "k2"]);
   });
 });

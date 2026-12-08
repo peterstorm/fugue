@@ -27,8 +27,8 @@
  * an opened credential, or a grant without a redeemed one, therefore cannot be
  * written. decideRedeemStep returns exactly the successor CT-3's
  * RedeemSuccessorTable names for the outcome it is given, so each effect
- * handles that successor by its type: a single successor is followed with no
- * match, two are matched `.exhaustive()`, and a changed table entry fails to
+ * handles that successor by its type: a single successor is followed directly,
+ * a progress-or-fault one through `advance`, and a changed table entry fails to
  * compile here. No credential reaches a step, a log or a fault (FR-022).
  * Custody is written once (D1), so concurrent redeems need no serialization:
  * each reads the same record and presents the same refresh credential.
@@ -46,6 +46,7 @@ import type {
   RedeemGranted,
   RedeemOutcomeOf,
   RedeemPerformStep,
+  RedeemProgressKind,
   RunCustodyCellDeps,
 } from "../domain/delegated-custody-contract.js";
 import type { RedactedSecret } from "../domain/run-authority-contract.js";
@@ -76,6 +77,17 @@ const finish = ({ deps }: Redemption, { log }: RedeemGranted | RedeemFaulted, an
 
 const faulted = (redemption: Redemption, step: RedeemFaulted): Redeemed => finish(redemption, step, err(step.result.fault));
 
+/**
+ * Follows a decision whose successor is either progress `P` or a fault: `next`
+ * performs `P`, a fault ends the redeem. The successor's type is the table's
+ * entry, so a changed entry fails to compile at the call.
+ */
+const advance = async <P extends RedeemProgressKind>(
+  redemption: Redemption,
+  step: RedeemPerformStep<P> | RedeemFaulted,
+  next: (redemption: Redemption, step: RedeemPerformStep<P>) => Promise<Redeemed>,
+): Promise<Redeemed> => (step.kind === "perform" ? next(redemption, step) : faulted(redemption, step));
+
 const revoke = async (redemption: Redemption, { context, progress }: RedeemPerformStep<"revoke">): Promise<Redeemed> => {
   if (redemption.signal.aborted) {
     return faulted(redemption, decideRedeemStep({ context, progress, outcome: { kind: "skipped-aborted" } }));
@@ -91,10 +103,7 @@ const redeem = async (redemption: Redemption, { context, progress }: RedeemPerfo
     deps.entra.redeemDelegation(request.identity, assertion, refresh, { audience, permissions: request.permissions }, bounded),
   );
   if (granted.ok) return finish(redemption, decideRedeemStep({ context, progress, outcome: { kind: "redeemed" } }), ok(granted.value));
-  return match(decideRedeemStep({ context, progress, outcome: { kind: "redeem-failed", fault: granted.error } }))
-    .with({ kind: "perform" }, (step) => revoke(redemption, step))
-    .with({ kind: "finish" }, (step) => faulted(redemption, step))
-    .exhaustive();
+  return advance(redemption, decideRedeemStep({ context, progress, outcome: { kind: "redeem-failed", fault: granted.error } }), revoke);
 };
 
 const open = async (redemption: Redemption, { context, progress }: RedeemPerformStep<"open">): Promise<Redeemed> => {
@@ -108,21 +117,12 @@ const read = async (redemption: Redemption, { context, progress }: RedeemPerform
   const got = await deps.custody.get(context.binding);
   if (!got.ok) deps.logger.warn("custody-read-failed", { runId: context.binding.runId, error: got.error.kind });
   const outcome: RedeemOutcomeOf["read"] = got.ok ? got.value : { kind: "store-failed", cause: STORE_UNREACHABLE };
-  return match(decideRedeemStep({ context, progress, outcome }))
-    .with({ kind: "perform" }, (step) => open(redemption, step))
-    .with({ kind: "finish" }, (step) => faulted(redemption, step))
-    .exhaustive();
+  return advance(redemption, decideRedeemStep({ context, progress, outcome }), open);
 };
 
 export const createRunCustodyCell: CreateRunCustodyCellFn = (deps, bound) => {
   const binding = custodyBindingOf(bound);
   return {
-    redeem: async (request, signal) => {
-      const redemption: Redemption = { deps, request, signal };
-      return match(beginRedeem({ binding, nowMs: deps.now() }))
-        .with({ kind: "perform" }, (step) => read(redemption, step))
-        .with({ kind: "finish" }, (step) => faulted(redemption, step))
-        .exhaustive();
-    },
+    redeem: (request, signal) => advance({ deps, request, signal }, beginRedeem({ binding, nowMs: deps.now() }), read),
   };
 };

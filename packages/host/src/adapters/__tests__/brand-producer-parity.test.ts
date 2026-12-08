@@ -10,7 +10,7 @@
  *     one, and a pending one whose user token the real Entra verifier checked
  *     against an in-process signing key;
  *   - boundAs ↔ each of bound-authority.ts's four binders;
- *   - recordedAs ↔ run-store.ts's parseRecordedMeta, through a real read of
+ *   - recordedAs ↔ run-record-codec.ts's parseRecordedMeta, through a real read of
  *     each store (the in-memory double, and the Redis store over the HITL
  *     suites' in-memory HitlRedisPort), for every authority kind.
  *
@@ -57,7 +57,7 @@ import type {
 import { tenantId } from "../../domain/tenant-id.js";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore, createRedisRunStore } from "../../hitl/adapters/run-store.js";
 import { createInMemoryHitlRedis } from "../../hitl/adapters/__tests__/fixtures/in-memory-hitl-redis.js";
-import { createRunLeaseAuthority } from "../../hitl/ports.js";
+import { createRunLeaseAuthority, type RunLease, type RunStorePort } from "../../hitl/ports.js";
 import { tryRunTimestampMs, type QueuedRunRecord, type RunMetadataFields } from "../../hitl/types.js";
 import { createEntraJwks } from "../entra-user-token-verifier.js";
 import { createRunAuthorityAdmission } from "../run-authority-admission.js";
@@ -273,6 +273,35 @@ const queuedOf = (runId: RunId, authority: RunAuthority): QueuedRunRecord => ({
 /** The metadata a queued record is written as: the record without its checkpoint. */
 const metadataFieldsOf = ({ checkpoint: _checkpoint, ...fields }: QueuedRunRecord): RunMetadataFields => fields;
 
+/** A run store, and how its caller takes the lease a queue worker would hold on a run. */
+type StoreWorld = { readonly store: RunStorePort; readonly acquire: (runId: RunId) => Promise<RunLease> };
+
+const PARITY_TENANT = unwrap(tenantId("tenant-parity"));
+const REDIS_LEASES = createRunLeaseAuthority();
+const LEASE_OWNER = "parity-owner";
+
+/** The Redis store over a fresh in-memory HitlRedisPort; a lease is the queue worker's lock (run-queue.ts's lockKey) and its issued fence. */
+const redisStore = (): StoreWorld => {
+  const { redis } = createInMemoryHitlRedis();
+  return {
+    store: createRedisRunStore(redis, PARITY_TENANT, { ttlSec: 3600 }, REDIS_LEASES.verifier),
+    acquire: async (runId) => {
+      const locked = unwrap(await redis.setNx(`fugue:${PARITY_TENANT}:hitl:lock:${runId}`, LEASE_OWNER, { expiresInSec: 60 }));
+      if (!locked) throw new Error(`fixture: the lock on ${runId} is already held`);
+      return REDIS_LEASES.issuer.issue(runId, LEASE_OWNER, new AbortController().signal);
+    },
+  };
+};
+
+/** The in-memory double with its own lease authority. */
+const inMemoryStore = (): StoreWorld => {
+  const leases = createInMemoryRunLeaseAuthority();
+  return { store: createInMemoryRunStore(leases), acquire: async (runId) => leases.acquire(runId) };
+};
+
+/** Both run stores, keyed by name: every case of the one parse runs on each. */
+const STORES: { readonly [K in "in-memory" | "redis"]: () => StoreWorld } = { "in-memory": inMemoryStore, redis: redisStore };
+
 /**
  * Every authority kind a record can hold, keyed by the kind: the mapped type
  * makes the cases exhaustive. A decided plan is the run's authority; a
@@ -285,7 +314,7 @@ const AUTHORITIES: { readonly [K in RunAuthority["kind"]]: () => Promise<RunAuth
   "user-delegated": async () => ESTABLISHED.authority,
 };
 
-describe("recordedAs builds what run-store.ts's parseRecordedMeta mints at each store's read (#73)", () => {
+describe("recordedAs builds what run-record-codec.ts's parseRecordedMeta mints at each store's read (#73)", () => {
   for (const [kind, authorityOf] of Object.entries(AUTHORITIES)) {
     it(`the in-memory double, the ${kind} record: getMetadata and get equal recordedAs over the same fields`, async () => {
       const store = createInMemoryRunStore(createInMemoryRunLeaseAuthority());
@@ -302,8 +331,7 @@ describe("recordedAs builds what run-store.ts's parseRecordedMeta mints at each 
     });
 
     it(`the Redis store, the ${kind} record parsed from the stored bytes: getMetadata equals recordedAs over the same fields`, async () => {
-      const { redis } = createInMemoryHitlRedis();
-      const store = createRedisRunStore(redis, unwrap(tenantId("tenant-parity")), { ttlSec: 3600 }, createRunLeaseAuthority().verifier);
+      const { store } = redisStore();
       const authority = await authorityOf();
       expect<string>(authority.kind).toBe(kind);
       const queued = queuedOf(RUN, authority);
@@ -322,9 +350,6 @@ describe("recordedAs builds what run-store.ts's parseRecordedMeta mints at each 
 /** The Err both stores answer a record their reader would refuse or alter. */
 const NOT_READ_BACK: Result<never, HostError> = err({ kind: "internal-invariant-violated", message: "run metadata does not read back as written", context: {} });
 
-const redisStore = () =>
-  createRedisRunStore(createInMemoryHitlRedis().redis, unwrap(tenantId("tenant-parity")), { ttlSec: 3600 }, createRunLeaseAuthority().verifier);
-
 /** Records the run metadata schema refuses or alters: each the caller's, never a store's. */
 const REFUSED: readonly (readonly [string, QueuedRunRecord])[] = [
   ["a field the reader strips", { ...queuedOf(RUN, UNBROKERED_AUTHORITY), smuggled: "the reader drops this" } as QueuedRunRecord],
@@ -338,22 +363,29 @@ describe("both run stores mint RecordedRun through the one parse of the stored e
   for (const [label, refused] of REFUSED) {
     it(`create of a record carrying ${label}: the in-memory double answers the Redis store's Err and holds nothing`, async () => {
       const store = createInMemoryRunStore(createInMemoryRunLeaseAuthority());
-      expect(await redisStore().create(refused)).toEqual(NOT_READ_BACK);
+      expect(await redisStore().store.create(refused)).toEqual(NOT_READ_BACK);
       expect(await store.create(refused)).toEqual(NOT_READ_BACK);
       expect(unwrap(await store.get(RUN))).toBeNull();
     });
   }
 
-  it("setStatus to a status the reader refuses (a gate node id outside the id alphabet): the in-memory double refuses it, the record unchanged", async () => {
-    const leases = createInMemoryRunLeaseAuthority();
-    const store = createInMemoryRunStore(leases);
-    unwrap(await store.create(queuedOf(RUN, UNBROKERED_AUTHORITY)));
-    const lease = leases.acquire(RUN);
-    unwrap(await store.setStatus(lease, { kind: "running" }));
-
+  it("setStatus to a status the reader refuses (a gate node id outside the id alphabet): both stores answer the same Err, each record unchanged", async () => {
     const suspended = { kind: "suspended", nodeId: "not a node id" as NodeId, prompt: nonEmptyString("Approve?") } as const;
-    expect(await store.setStatus(lease, suspended)).toEqual(NOT_READ_BACK);
-    expect(unwrap(await store.get(RUN))?.status).toEqual({ kind: "running" });
+    const refusals = await Promise.all(
+      Object.values(STORES).map(async (worldOf) => {
+        const { store, acquire } = worldOf();
+        unwrap(await store.create(queuedOf(RUN, UNBROKERED_AUTHORITY)));
+        const lease = await acquire(RUN);
+        unwrap(await store.setStatus(lease, { kind: "running" }));
+        const before = unwrap(await store.get(RUN));
+        expect(before?.status).toEqual({ kind: "running" });
+
+        const refused = await store.setStatus(lease, suspended);
+        expect<unknown>(unwrap(await store.get(RUN))).toStrictEqual(before);
+        return refused;
+      }),
+    );
+    expect(refusals).toEqual([NOT_READ_BACK, NOT_READ_BACK]);
   });
 
   it("the in-memory record is the parse's value, not the caller's object: its input reads back equal and unshared", async () => {

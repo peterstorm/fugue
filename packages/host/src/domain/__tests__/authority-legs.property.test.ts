@@ -28,7 +28,7 @@
 import { describe, it, expect } from "bun:test";
 import * as fc from "fast-check";
 import { parseOnboardingConfig, type HostConfig } from "../config.js";
-import { delegationOf, mintLegsOf, planAuthorityLegs, planEntraDirectory } from "../authority-legs.js";
+import { delegationOf, keycloakMissingOf, mintLegsOf, planAuthorityLegs, planEntraDirectory } from "../authority-legs.js";
 import type { IdentityConfigFault } from "../run-authority-contract.js";
 import { hostConfigOf, unwrap } from "./fixtures.js";
 
@@ -305,7 +305,7 @@ describe("mintLegsOf — the dark-leg rule", () => {
         if (!planned.ok) return;
         const legs = planned.value;
         const mint = mintLegsOf(legs);
-        const keycloakMissing = legs.keycloak.kind === "unwired" ? [...legs.keycloak.missing] : [];
+        const keycloakMissing = legs.keycloak.kind === "unwired" ? [...keycloakMissingOf(legs.keycloak)] : [];
         const entraMissing = legs.entra.kind === "dark" ? [...legs.entra.missing] : [];
         expect(legs.keycloak.kind === "wired").toBe(s.keycloak);
         if (s.keycloak && configured(s)) {
@@ -320,7 +320,7 @@ describe("mintLegsOf — the dark-leg rule", () => {
   });
 });
 
-describe("the Keycloak leg — an unwired leg names exactly the keys that are absent (#73)", () => {
+describe("the Keycloak leg — an unwired leg states each key, and names exactly the keys that are absent (#73)", () => {
   /** One combination of what wires the leg: the credentials, an explicit token URL, and a realm issuer to derive one from. */
   type KeycloakCase = { readonly credentials: boolean; readonly tokenUrl: boolean; readonly issuer: boolean };
   const keycloakCaseArb: fc.Arbitrary<KeycloakCase> = fc.record({ credentials: fc.boolean(), tokenUrl: fc.boolean(), issuer: fc.boolean() });
@@ -346,15 +346,27 @@ describe("the Keycloak leg — an unwired leg names exactly the keys that are ab
     );
   });
 
-  it("an unwired leg never names a key that is set, and setting the keys it names wires it", () => {
+  it("an unwired leg states each key as the case has it: the credentials as given, the endpoint set iff explicit or derived", () => {
     fc.assert(
       fc.property(keycloakCaseArb, (c) => {
         const leg = keycloakLegOf(c);
         if (leg.kind === "wired") return;
+        expect(leg.credentials).toBe(c.credentials ? "set" : "absent");
+        expect(leg.endpoint).toBe(c.tokenUrl || c.issuer ? "set" : "absent");
+      }),
+    );
+  });
+
+  it("keycloakMissingOf never names a key that is set nor one twice, and setting the keys it names wires the leg", () => {
+    fc.assert(
+      fc.property(keycloakCaseArb, (c) => {
+        const leg = keycloakLegOf(c);
+        if (leg.kind === "wired") return;
+        const missing = keycloakMissingOf(leg);
         const set = Object.entries(keycloakEnvOf(c)).flatMap(([key, value]) => (value === undefined ? [] : [key]));
-        for (const key of leg.missing) expect(set).not.toContain(key);
-        expect(new Set(leg.missing).size).toBe(leg.missing.length);
-        expect(keycloakLegOf(withKeysSet(c, leg.missing)).kind).toBe("wired");
+        for (const key of missing) expect(set).not.toContain(key);
+        expect(new Set(missing).size).toBe(missing.length);
+        expect(keycloakLegOf(withKeysSet(c, missing)).kind).toBe("wired");
       }),
     );
   });
@@ -363,7 +375,7 @@ describe("the Keycloak leg — an unwired leg names exactly the keys that are ab
     fc.assert(
       fc.property(keycloakCaseArb, (c) => {
         const leg = keycloakLegOf(c);
-        const named = leg.kind === "unwired" && leg.missing.includes("KEYCLOAK_AGENT_CLIENT_CREDENTIALS");
+        const named = leg.kind === "unwired" && keycloakMissingOf(leg).includes("KEYCLOAK_AGENT_CLIENT_CREDENTIALS");
         expect(named).toBe(!c.credentials);
       }),
     );
@@ -375,7 +387,7 @@ describe("the Keycloak leg — an unwired leg names exactly the keys that are ab
         const legs = unwrap(planAuthorityLegs(hostConfigOf(keycloakEnvOf(c)), c.issuer ? ISSUER : undefined));
         const mint = mintLegsOf(legs);
         if (mint.kind !== "dark") throw new Error("the Entra leg is dark here, so minting is dark");
-        const keycloak = legs.keycloak.kind === "unwired" ? legs.keycloak.missing : [];
+        const keycloak = legs.keycloak.kind === "unwired" ? keycloakMissingOf(legs.keycloak) : [];
         expect(mint.missing.slice(0, keycloak.length)).toEqual([...keycloak]);
         expect(mint.missing.slice(keycloak.length)).toEqual(["ENTRA_TENANT_ID", "ENTRA_AGENT_IDENTITIES"]);
       }),

@@ -16,6 +16,7 @@ import {
   delegatedAudienceFor,
   delegatedOverridesFault,
   delegationOf,
+  keycloakMissingOf,
   mintLegsOf,
   planAuthorityLegs,
   unbrokeredIdentityWarning,
@@ -93,8 +94,10 @@ const wiredEntra = (leg: EntraLeg): Extract<EntraLeg, { kind: "wired" }> => {
 // ── The Keycloak leg ─────────────────────────────────────────────────────────
 
 describe("planAuthorityLegs — the Keycloak leg is wired only by its own credentials and a token endpoint", () => {
-  it("no credentials → unwired, naming the key that would wire it", () => {
-    expect(legsOf({}).keycloak).toEqual({ kind: "unwired", missing: ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS"] });
+  it("no credentials → unwired with the credentials absent and the endpoint set, naming the key that would wire it", () => {
+    const leg = legsOf({}).keycloak;
+    expect(leg).toEqual({ kind: "unwired", credentials: "absent", endpoint: "set" });
+    expect(leg.kind === "unwired" && keycloakMissingOf(leg)).toEqual(["KEYCLOAK_AGENT_CLIENT_CREDENTIALS"]);
   });
 
   it("credentials present → wired with the token URL derived from the issuer (a trailing slash dropped)", () => {
@@ -112,11 +115,14 @@ describe("planAuthorityLegs — the Keycloak leg is wired only by its own creden
 
   it("credentials, but no issuer and no explicit token URL → unwired naming the token URL alone, never the credentials it holds", () => {
     const legs = unwrap(planAuthorityLegs(configOf({ KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS }), undefined));
-    expect(legs.keycloak).toEqual({ kind: "unwired", missing: ["KEYCLOAK_TOKEN_URL"] });
+    expect(legs.keycloak).toEqual({ kind: "unwired", credentials: "set", endpoint: "absent" });
+    expect(legs.keycloak.kind === "unwired" && keycloakMissingOf(legs.keycloak)).toEqual(["KEYCLOAK_TOKEN_URL"]);
   });
 
   it("neither credentials nor an endpoint → unwired naming both keys, the credentials first", () => {
-    expect(issuerlessLegsOf({}).keycloak).toEqual({ kind: "unwired", missing: ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS", "KEYCLOAK_TOKEN_URL"] });
+    const leg = issuerlessLegsOf({}).keycloak;
+    expect(leg).toEqual({ kind: "unwired", credentials: "absent", endpoint: "absent" });
+    expect(leg.kind === "unwired" && keycloakMissingOf(leg)).toEqual(["KEYCLOAK_AGENT_CLIENT_CREDENTIALS", "KEYCLOAK_TOKEN_URL"]);
   });
 
   it("no issuer but an explicit token URL → wired against that URL", () => {
@@ -244,7 +250,7 @@ describe("planAuthorityLegs — a configured, consistent Entra leg is wired with
       legsOf({ ...AGENT_ID_ENV, ...DELEGATION_ENV, DELEGATED_CLIENT_APPS: `${CLIENT_APP},${MAIL_ENTRA}` }).entra,
     ).delegation;
     if (delegation.kind !== "wired") throw new Error("expected a wired delegation leg");
-    expect(delegation.keys.active.kid).toBe("k1");
+    expect<string>(delegation.keys.active.kid).toBe("k1");
     expect(delegation.keys.active.key).toEqual(new Uint8Array(32).fill(7));
     expect(delegation.keys.retired.size).toBe(0);
     expect<ReadonlySet<EntraClientId>>(delegation.clients).toEqual(new Set([CLIENT_APP, MAIL_ENTRA].map(entraClient)));

@@ -46,9 +46,10 @@ export const tryRunTimestampMs = (value: unknown): Result<RunTimestampMs, string
  * against the host as it is now before any node runs (AD-12).
  *
  * A RunRecord is a record a run store read: it carries CT-1's RecordedRun
- * brand, minted only in `adapters/run-store.ts` (#73), so the record binder
- * never pairs a run id with an authority from a hand-built literal. What a
- * caller writes is a RunRecordFields (QueuedRunRecord at create).
+ * brand, minted only in `adapters/run-record-codec.ts`, the codec both run
+ * stores read through (#73), so the record binder never pairs a run id with an
+ * authority from a hand-built literal. What a caller writes is a
+ * RunRecordFields (QueuedRunRecord at create).
  */
 export type RunRecord = RunRecordFields & RecordedRun;
 

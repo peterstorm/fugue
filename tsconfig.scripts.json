@@ -16,6 +16,7 @@
     "scripts/check-service-exposure.ts",
     "scripts/contract-brand-families.ts",
     "scripts/generate-contract-brand-rules.ts",
+    "scripts/lint.ts",
     "scripts/verify-prerequisites.ts",
     "scripts/__tests__/**/*.ts"
   ]

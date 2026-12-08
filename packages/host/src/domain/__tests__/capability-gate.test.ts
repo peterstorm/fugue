@@ -18,7 +18,7 @@ import { admitted } from "./fixtures/capabilities.js";
 import type { DynamicsOrgHost } from "../dynamics-org-host.js";
 import type { AdmittedCapability, CapabilityResource } from "../run-authority-contract.js";
 import type { GatedCapability, GatedPairing, ResourceAudience } from "../capability-authority-contract.js";
-import type { Accepts, Pins, Refuses } from "./fixtures/type-pins.js";
+import type { Accepts, Equals, Pins, Refuses } from "./fixtures/type-pins.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -188,6 +188,8 @@ export type GateBrandPins = Pins<
   [
     Refuses<ResourceAudience, string>,
     Refuses<ResourceAudience, "https://graph.microsoft.com">,
+    Equals<ReturnType<typeof audienceOfResource<"graph">>, ResourceAudience<"graph">>,
+    Equals<ReturnType<typeof audienceOfResource<"dynamics">>, ResourceAudience<"dynamics"> | undefined>,
     Refuses<GatedCapability, GatedPairing>,
     Refuses<GatedPairing<"graph">, { readonly capability: GraphCapability; readonly audience: ResourceAudience<"dynamics"> }>,
     Accepts<GatedPairing<"graph">, { readonly capability: GraphCapability; readonly audience: ResourceAudience<"graph"> }>,

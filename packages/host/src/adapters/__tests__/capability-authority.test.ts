@@ -775,10 +775,14 @@ type AttemptOf<M extends AuthorityMode> = ReturnType<AcquisitionPath<M>["attempt
  * Compile-time pins (the compiler is the assertion): a path builds each
  * attempt's audit fields under its own mode and the attempt's acquisition
  * takes no fields, so a delegated path's record cannot name `app`, an app
- * path's cannot name `delegated`, and neither path passes for the other.
+ * path's cannot name `delegated`, and neither path passes for the other. A
+ * refusal reads `fieldsFor`, which answers the mode-stamped fields alone: no
+ * acquisition is reachable from it.
  */
 export type AuditModePins = Pins<
   [
+    Equals<ReturnType<AcquisitionPath<"delegated">["fieldsFor"]>, FederationAuditFields<"delegated">>,
+    Equals<ReturnType<AcquisitionPath<"app">["fieldsFor"]>, FederationAuditFields<"app">>,
     Equals<AttemptOf<"delegated">["fields"]["authority"], "delegated">,
     Equals<AttemptOf<"app">["fields"]["authority"], "app">,
     Equals<Parameters<AttemptOf<"delegated">["acquire"]>, []>,

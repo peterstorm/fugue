@@ -44,9 +44,11 @@ const answersOf = async (path: MintPath): Promise<Readonly<Record<Operation, unk
 
 const absent = (keys: readonly IdentityLegKey[]) => ({ ok: false, error: { kind: "unconfigured", why: "absent", keys } });
 
-/** Each operation's expected answer, by name: the one fault naming exactly `keys`. */
-const eachAbsent = (keys: readonly IdentityLegKey[]): Readonly<Record<Operation, unknown>> =>
-  Object.fromEntries(OPERATIONS.map((operation) => [operation, absent(keys)])) as Record<Operation, unknown>;
+/** Each operation's expected answer, by name: the one fault naming exactly `keys`. A literal, so the record type checks every operation is answered. */
+const eachAbsent = (keys: readonly IdentityLegKey[]): Readonly<Record<Operation, unknown>> => {
+  const fault = absent(keys);
+  return { mintFederationAssertion: fault, acquireApp: fault, establishDelegation: fault, redeemDelegation: fault, identityOf: fault };
+};
 
 const LEG_KEYS: NonEmptyArray<IdentityLegKey> = [
   "KEYCLOAK_AGENT_CLIENT_CREDENTIALS",

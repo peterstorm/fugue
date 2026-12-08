@@ -297,6 +297,12 @@ export type RedeemAwaiting = {
   };
 }[RedeemProgressKind];
 
+/** A progress to perform of kind `P`, with exactly its own context. */
+export type RedeemPerformOf<P extends RedeemProgressKind> = Extract<RedeemPerform, { readonly progress: { readonly kind: P } }>;
+
+/** A performed progress of kind `P`, with any of its own outcomes: what row `P` of the successor table decides over. */
+export type RedeemAwaitingOf<P extends RedeemProgressKind> = Extract<RedeemAwaiting, { readonly progress: { readonly kind: P } }>;
+
 /** The custody diagnostics a redeem emits: run id, key id and error kind only, never a credential. */
 export type CustodyLogEvent =
   | { readonly kind: "custody-unopenable"; readonly runId: RunId; readonly kid: string }
@@ -315,10 +321,7 @@ export type RedeemGranted = RedeemFinish<Extract<RedeemResult, { readonly kind: 
 export type RedeemFaulted = RedeemFinish<Extract<RedeemResult, { readonly kind: "fault" }>>;
 
 /** The cell performs progress `P` next, under exactly that progress's context. */
-export type RedeemPerformStep<P extends RedeemProgressKind> = { readonly kind: "perform" } & Extract<
-  RedeemPerform,
-  { readonly progress: { readonly kind: P } }
->;
+export type RedeemPerformStep<P extends RedeemProgressKind> = { readonly kind: "perform" } & RedeemPerformOf<P>;
 
 export type RedeemStep = RedeemPerformStep<RedeemProgressKind> | RedeemFinish<RedeemResult>;
 

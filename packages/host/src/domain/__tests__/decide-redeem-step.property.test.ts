@@ -41,6 +41,7 @@ import type {
   RedeemGranted,
   RedeemOutcomeOf,
   RedeemPerform,
+  RedeemPerformOf,
   RedeemPerformStep,
   RedeemProgress,
   RedeemProgressKind,
@@ -483,7 +484,7 @@ const EVERY_PAIR: { readonly [P in RedeemProgressKind]: { readonly [O in RedeemO
 };
 
 /** One performed step of each progress, under that progress's own context. */
-const PERFORMED: { readonly [P in RedeemProgressKind]: Extract<RedeemPerform, { readonly progress: { readonly kind: P } }> } = {
+const PERFORMED: { readonly [P in RedeemProgressKind]: RedeemPerformOf<P> } = {
   read: { context: CONTEXT, progress: { kind: "read" } },
   open: { context: { nowMs: NOW }, progress: { kind: "open", held: HELD } },
   redeem: { context: { nowMs: NOW }, progress: { kind: "redeem", held: HELD } },

@@ -30,6 +30,7 @@
  */
 
 import { err, ok, type Result } from "@fuguejs/framework";
+import { match } from "ts-pattern";
 import { agentClientIdForDag, parseAgentClientId, type AgentClientId } from "./auth.js";
 import type { HostConfig } from "./config.js";
 import type { CapabilityName } from "./capability-catalog.js";
@@ -51,9 +52,11 @@ import type {
   EntraTenantId,
   IdentityConfigFault,
   KeycloakLeg,
+  KeycloakLegKey,
   MintLegs,
   NonEmptyArray,
   NonEmptyReadonlySet,
+  UnwiredKeycloakLeg,
 } from "./run-authority-contract.js";
 
 /** The parsed configuration the legs are planned from. */
@@ -134,24 +137,32 @@ type Planned<T> = Result<T, NonEmptyArray<IdentityConfigFault>>;
 
 /**
  * Wired iff credentials are present and a token endpoint resolves; unwired
- * naming exactly the keys that are absent (#73), each through `present`, so a
- * set key is never named. With no explicit KEYCLOAK_TOKEN_URL and no realm
- * issuer (an unbrokered host) there is no endpoint: that names
- * KEYCLOAK_TOKEN_URL, the credentials too only when they are absent as well.
+ * stating which of the two is absent (#73), at least one by type. With no
+ * explicit KEYCLOAK_TOKEN_URL and no realm issuer (an unbrokered host) there
+ * is no endpoint.
  */
 const planKeycloakLeg = (config: LegConfig, realmIssuer: string | undefined): KeycloakLeg => {
   const credentials = config.KEYCLOAK_AGENT_CLIENT_CREDENTIALS;
   const tokenUrl =
     config.KEYCLOAK_TOKEN_URL ??
     (realmIssuer === undefined ? undefined : `${realmIssuer.replace(/\/$/, "")}/protocol/openid-connect/token`);
-  const presence = both(
-    present("KEYCLOAK_AGENT_CLIENT_CREDENTIALS", Object.keys(credentials).length === 0 ? undefined : credentials),
-    present("KEYCLOAK_TOKEN_URL", tokenUrl),
-  );
-  if (!presence.ok) return { kind: "unwired", missing: presence.error };
-  const [wiredCredentials, wiredTokenUrl] = presence.value;
-  return { kind: "wired", tokenUrl: wiredTokenUrl, credentials: wiredCredentials };
+  if (Object.keys(credentials).length === 0) return { kind: "unwired", credentials: "absent", endpoint: tokenUrl === undefined ? "absent" : "set" };
+  if (tokenUrl === undefined) return { kind: "unwired", credentials: "set", endpoint: "absent" };
+  return { kind: "wired", tokenUrl, credentials };
 };
+
+/**
+ * The one derivation of the keys that would wire an unwired Keycloak leg: each
+ * absent key, the credentials first, so every key named is one to set and none
+ * is named twice. mintLegsOf and the boot warning both list these.
+ */
+export const keycloakMissingOf = (leg: UnwiredKeycloakLeg): NonEmptyArray<KeycloakLegKey> =>
+  match(leg)
+    .returnType<NonEmptyArray<KeycloakLegKey>>()
+    .with({ credentials: "absent", endpoint: "absent" }, () => ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS", "KEYCLOAK_TOKEN_URL"])
+    .with({ credentials: "absent", endpoint: "set" }, () => ["KEYCLOAK_AGENT_CLIENT_CREDENTIALS"])
+    .with({ credentials: "set", endpoint: "absent" }, () => ["KEYCLOAK_TOKEN_URL"])
+    .exhaustive();
 
 // ── The configured Entra leg ─────────────────────────────────────────────────
 
@@ -430,7 +441,7 @@ export const delegatedOverridesFault = (
 export const mintLegsOf = (legs: AuthorityLegs): MintLegs => {
   const { keycloak, entra } = legs;
   if (keycloak.kind === "unwired") {
-    const [first, ...rest] = keycloak.missing;
+    const [first, ...rest] = keycloakMissingOf(keycloak);
     return { kind: "dark", missing: [first, ...rest, ...(entra.kind === "dark" ? entra.missing : [])] };
   }
   if (entra.kind === "dark") return { kind: "dark", missing: entra.missing };
@@ -466,13 +477,13 @@ export const unbrokeredIdentityWarning = (config: Pick<HostConfig, UnbrokeredIgn
  * The ONE boot warning naming every dark leg by the keys that would wire it
  * (and a dark Entra leg's ignored keys), or `undefined` when every leg,
  * delegation included, is wired (NFR-020). Keys only, never a value (NFR-014).
- * Each leg names exactly its absent keys (planKeycloakLeg, #73), so every key
- * it names is one to set.
+ * Each leg names exactly its absent keys (keycloakMissingOf, #73), so every
+ * key it names is one to set.
  */
 export const unwiredLegsWarning = (legs: AuthorityLegs): string | undefined => {
   const { keycloak, entra } = legs;
   const dark = [
-    ...(keycloak.kind === "unwired" ? [`Keycloak agent mint (set ${keycloak.missing.join(", ")})`] : []),
+    ...(keycloak.kind === "unwired" ? [`Keycloak agent mint (set ${keycloakMissingOf(keycloak).join(", ")})`] : []),
     ...(entra.kind === "dark"
       ? [
           `Entra agent identity (set ${entra.missing.join(", ")}` +

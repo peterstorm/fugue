@@ -158,10 +158,12 @@ describe("HostConfig — DELEGATED_CUSTODY_KEYS keyring shape (every key 32 byte
     const result = parsedWith({ DELEGATED_CUSTODY_KEYS: JSON.stringify({ active: "k2", keys: { k1: KEY_32, k2: KEY_32 } }) });
     if (!result.ok) throw new Error(JSON.stringify(result.error));
     const keyring = result.value.DELEGATED_CUSTODY_KEYS;
-    expect(keyring?.active.kid).toBe("k2");
+    // Widened, not cast: the retired keys read by a literal kid.
+    const retired: ReadonlyMap<string, Uint8Array> | undefined = keyring?.retired;
+    expect<string | undefined>(keyring?.active.kid).toBe("k2");
     expect(keyring?.active.key).toEqual(new Uint8Array(32).fill(5));
-    expect([...(keyring?.retired.keys() ?? [])]).toEqual(["k1"]);
-    expect(keyring?.retired.get("k1")).toEqual(new Uint8Array(32).fill(5));
+    expect([...(retired?.keys() ?? [])]).toEqual(["k1"]);
+    expect(retired?.get("k1")).toEqual(new Uint8Array(32).fill(5));
   });
 
   it("unset loads as undefined", () => {

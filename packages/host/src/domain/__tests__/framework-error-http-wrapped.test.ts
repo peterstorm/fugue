@@ -18,7 +18,7 @@ import {
   type AuthorityUnavailableError,
   type FrameworkError,
 } from "@fuguejs/framework";
-import { classifyFrameworkError, type FrameworkErrorDetails } from "../framework-error-http.js";
+import { callerAnswerOfAuthorityUnavailable, classifyFrameworkError, type FrameworkErrorDetails } from "../framework-error-http.js";
 import type { Accepts, Pins, Refuses } from "./fixtures/type-pins.js";
 
 /** The identity failure for `cause`; an authority-changed failure is built through its one construction. */
@@ -82,5 +82,18 @@ export type DetailsPins = Pins<
   [
     Refuses<FrameworkErrorDetails, DetailsOver<AuthorityUnavailableError>>,
     Accepts<FrameworkErrorDetails, DetailsOver<ReturnType<typeof callerSafeAuthorityUnavailable>>>,
+  ]
+>;
+
+/**
+ * Compile-time pins (#73): the one renderer of an identity failure's caller
+ * body, line and details both, takes the caller-safe view and refuses the
+ * full error, so discloseFrameworkError reaches a body only through
+ * callerSafeAuthorityUnavailable.
+ */
+export type CallerBodyPins = Pins<
+  [
+    Refuses<Parameters<typeof callerAnswerOfAuthorityUnavailable>[0], AuthorityUnavailableError>,
+    Accepts<Parameters<typeof callerAnswerOfAuthorityUnavailable>[0], ReturnType<typeof callerSafeAuthorityUnavailable>>,
   ]
 >;
