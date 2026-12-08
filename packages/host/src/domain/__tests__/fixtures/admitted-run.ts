@@ -84,9 +84,10 @@ export function expectDelegatedBound(bound: BoundAuthority): asserts bound is Bo
 
 /**
  * `fields` as a run store's read of a record: the test-side RecordedRun
- * producer, the twin of run-store.ts's module-private recordedOf. A row that
- * needs the record binder (boundFromRecord) or delegatedBoundOf without a store
- * read names it here; a structural literal is refused at the type (#73).
+ * producer, the twin of run-store.ts's module-private parseRecordedMeta. A
+ * row that needs the record binder (boundFromRecord) or delegatedBoundOf
+ * without a store read names it here; a structural literal is refused at the
+ * type (#73).
  */
 export const recordedAs = <R extends RecordedRunFields>(fields: R): RecordedRun<R["authority"]> & R =>
   fields as RecordedRun<R["authority"]> & R;

@@ -140,7 +140,8 @@ by one lifecycle owner at every run ending.**
   custody through the lifecycle's `reauthorize`. The re-authorized record and
   its custody are written in one commit fenced on the record's bytes
   (`createReauthorizationCommit`). The commit takes the whole `Reestablished`
-  as its proof; its pure decision, `decideReauthorizationCommit`, takes only
+  as its proof; its pure decision, `decideReauthorizationCommit`
+  (`packages/host/src/domain/port/delegated-custody-store.ts`), takes only
   what it reads of it, the bound's run id and the held custody (amended
   2026-12-08, #73; see the amendment below).
 
@@ -203,8 +204,12 @@ A contract revision of CT-3 (`packages/host/src/domain/delegated-custody-contrac
   check that no other successor compiles.
 - **The commit decision takes what it reads.** `decideReauthorizationCommit`
   takes a `ReestablishedCustody`: the bound's run id and the held custody.
-  A `Reestablished` already has that shape, so `createReauthorizationCommit`
-  still takes the whole `Reestablished` as its proof and passes it unchanged.
+  Both live in the DelegatedCustodyStore port's shared module,
+  `packages/host/src/domain/port/delegated-custody-store.ts`, and
+  `ReestablishedCustody` is derived from CT-3's `Reestablished` (its
+  `bound`'s `runId` and its `held`), so a `Reestablished` is one as it
+  stands: `createReauthorizationCommit` still takes the whole
+  `Reestablished` as its proof and passes it unchanged.
   The commit's tests no longer forge a `Reestablished` to reach the
   decision's refusals: the shell's rows build one through
   `parseReestablished`, and the decision's rows pass plain values.

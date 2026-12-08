@@ -32,6 +32,7 @@ import { z } from "zod";
 import {
   asNonEmptyString,
   claimsChallengeSchema,
+  CUSTODY_REAUTHORIZATION_REASONS,
   ok,
   err,
   PersistedFrameworkErrorSchema,
@@ -86,7 +87,6 @@ import type { RecordedRun, RunAuthority } from "../../domain/run-authority-contr
 import { isDeepStrictEqual } from "node:util";
 import { describeRunStatusRefusal, isTerminalRunStatus, transitionRunStatus } from "../run-status.js";
 import type { RunStatus, RunStatusRefusal, WorkerStatusUpdate } from "../run-status.js";
-import type { ReauthorizationReason } from "../../domain/capability-authority-contract.js";
 
 // ── Persisted-shape validators (parse-don't-validate across the Redis boundary) ─
 //
@@ -140,21 +140,14 @@ const NonEmptyStringSchema: z.ZodType<NonEmptyString> = z.string().transform((va
   return z.NEVER;
 });
 
-/** Every custody re-authorization reason, keyed by itself: the mapped type makes the list exhaustive. */
-const CUSTODY_REAUTHORIZATION_REASONS: { readonly [R in Exclude<ReauthorizationReason, "refused">]: R } = {
-  "custody-expired": "custody-expired",
-  "custody-absent": "custody-absent",
-  "custody-unopenable": "custody-unopenable",
-};
-
 const parkedAt = { kind: z.literal("awaiting-reauthorization"), nodeId: NodeIdSchema, capability: z.string() } as const;
 
 /**
  * A parked status, by reason: a refusal may carry its claims challenge, parsed
  * again on every read (`claimsChallengeSchema`, ADR-0111), so a stored value
  * the parser refuses makes the record corrupt, never a challenge presented; a
- * custody reason never carries one, so one stored with a `claims` key is
- * corrupt.
+ * custody reason (the framework's one list of them, checked complete against
+ * the cause) never carries one, so one stored with a `claims` key is corrupt.
  */
 const AwaitingReauthorizationSchema = z.discriminatedUnion("reason", [
   z.object({ ...parkedAt, reason: z.literal("refused"), claims: claimsChallengeSchema.optional() }),
@@ -194,13 +187,34 @@ const RunMetaSchema = z.object({
   updatedAtMs: RunTimestampMsSchema,
 });
 
-const RunCreationIntentSchema = z.object({
+/**
+ * THE one minter of CT-1's RecordedRun brand (#73); what the brand proves is
+ * RecordedRun's doc (run-authority-contract.ts). Every RecordedRun a run store
+ * holds is this parse's value: each store's read, the recoverable creation
+ * intent's metadata, and the readback that proves a write's encoding (so the
+ * in-memory store's records too).
+ */
+const parseRecordedMeta = (raw: unknown): Result<RunMetadata, string> => {
+  const parsed = RunMetaSchema.safeParse(raw);
+  return parsed.success ? ok(parsed.data as RecordedRun & typeof parsed.data) : err(parsed.error.message);
+};
+
+/** A creation intent's frame: its metadata is left to parseRecordedMeta. */
+const RunCreationIntentFrameSchema = z.object({
   kind: z.enum(["run-creation-preparation", "run-creation-intent"]),
-  metadata: RunMetaSchema,
+  metadata: z.unknown(),
   checkpoint: z.string(),
 });
 
-type RunCreationIntent = z.output<typeof RunCreationIntentSchema>;
+type RunCreationIntent = Omit<z.output<typeof RunCreationIntentFrameSchema>, "metadata"> & { readonly metadata: RunMetadata };
+
+/** A stored creation intent, parsed: its frame, then its metadata through parseRecordedMeta. */
+const parseRunCreationIntent = (raw: unknown): Result<RunCreationIntent, string> => {
+  const frame = RunCreationIntentFrameSchema.safeParse(raw);
+  if (!frame.success) return err(frame.error.message);
+  const metadata = parseRecordedMeta(frame.data.metadata);
+  return metadata.ok ? ok({ ...frame.data, metadata: metadata.value }) : metadata;
+};
 
 // ── Approvals as persisted (AD-9, FR-028) ────────────────────────────────────
 //
@@ -232,8 +246,13 @@ const CheckpointEnvelopeSchema: z.ZodType<CheckpointEnvelope> = z.strictObject({
 /** A run's checkpoint before any slice wrote one: its creation intent's checkpoint, with no decision consumed yet. */
 const envelopeOfCreation = (checkpoint: string): CheckpointEnvelope => ({ checkpoint, approvals: [] });
 
+const parseCheckpointEnvelope = (raw: unknown): Result<CheckpointEnvelope, string> => {
+  const parsed = CheckpointEnvelopeSchema.safeParse(raw);
+  return parsed.success ? ok(parsed.data) : err(parsed.error.message);
+};
+
 const serializeCheckpointEnvelope = (envelope: CheckpointEnvelope): Result<string, HostError> =>
-  encodeReadable(envelope, envelope, CheckpointEnvelopeSchema, {
+  encodeReadable(envelope, envelope, parseCheckpointEnvelope, {
     operation: "serializeCheckpointEnvelope",
     root: "checkpoint",
     subject: "checkpoint envelope",
@@ -250,15 +269,6 @@ const lifecycleUpdateRefused = (runId: RunId, refusal: RunStatusRefusal): Result
 /** A create for a run id that is already published: nothing written. */
 const runAlreadyExists = (runId: RunId): Result<never, HostError> =>
   err({ kind: "internal-invariant-violated", message: `run '${runId}' already exists`, context: {} });
-
-/**
- * THE one minter of CT-1's RecordedRun brand (#73); what the brand proves is
- * RecordedRun's doc (run-authority-contract.ts). Its only callers hand it
- * RunMetaSchema's output: parseStoredMeta, which every store's write goes
- * through, and a recoverable creation intent's metadata, which the same
- * schema parsed.
- */
-const recordedOf = <R extends RunMetadataFields>(fields: R): RecordedRun & R => fields as RecordedRun & R;
 
 /** A record's metadata: the record without its checkpoint and approvals. */
 const metadataOf = ({ checkpoint: _checkpoint, approvals: _approvals, ...metadata }: RunRecord): RunMetadata => metadata;
@@ -336,11 +346,11 @@ type PersistedStatusVerdict =
 
 const parsePersistedStatus = (raw: string): PersistedStatusVerdict => {
   try {
-    const parsed = RunMetaSchema.safeParse(fromJson(raw));
-    if (!parsed.success) {
-      return { kind: "corrupt", parseError: parsed.error.message };
+    const parsed = parseRecordedMeta(fromJson(raw));
+    if (!parsed.ok) {
+      return { kind: "corrupt", parseError: parsed.error };
     }
-    return isTerminalRunStatus(parsed.data.status)
+    return isTerminalRunStatus(parsed.value.status)
       ? { kind: "terminal" }
       : { kind: "live" };
   } catch (e) {
@@ -657,17 +667,22 @@ type EncodeSubject = { readonly operation: string; readonly root: string; readon
  * to exactly `written`: a record the store would refuse or alter on read (an
  * authority `parseRunAuthority` rejects, say) is never written.
  */
-const encodeReadable = <S, W>(stored: S, written: W, reader: z.ZodType<W>, subject: EncodeSubject): Result<string, HostError> => {
+const encodeReadable = <S, W>(
+  stored: S,
+  written: W,
+  reader: (raw: unknown) => Result<W, string>,
+  subject: EncodeSubject,
+): Result<string, HostError> => {
   const encoded = serializeLossless(stored, subject);
   if (!encoded.ok) return encoded;
-  const read = reader.safeParse(fromJson(encoded.value));
-  return read.success && isDeepStrictEqual(read.data, written)
+  const read = reader(fromJson(encoded.value));
+  return read.ok && isDeepStrictEqual(read.value, written)
     ? encoded
     : err({ kind: "internal-invariant-violated", message: `${subject.subject} does not read back as written`, context: {} });
 };
 
 const serializeRunMeta = (meta: RunMetadataFields): Result<string, HostError> =>
-  encodeReadable(storedMetaOf(meta), meta, RunMetaSchema, {
+  encodeReadable(storedMetaOf(meta), meta, parseRecordedMeta, {
     operation: "serializeRunMeta",
     root: "metadata",
     subject: "run metadata",
@@ -678,8 +693,8 @@ const serializeRunCreationIntent = (
   metadata: RunMetadataFields,
   checkpoint: string,
 ): Result<string, HostError> => {
-  const intent: RunCreationIntent = { kind, metadata, checkpoint };
-  return encodeReadable({ kind, metadata: storedMetaOf(metadata), checkpoint }, intent, RunCreationIntentSchema, {
+  const intent: Omit<RunCreationIntent, "metadata"> & { readonly metadata: RunMetadataFields } = { kind, metadata, checkpoint };
+  return encodeReadable({ kind, metadata: storedMetaOf(metadata), checkpoint }, intent, parseRunCreationIntent, {
     operation: "serializeRunCreationIntent",
     root: "intent",
     subject: "run creation intent",
@@ -753,17 +768,17 @@ const decodeStoredCheckpoint = (
     logWithoutThrowing(logger, "error", "hitl: corrupt stored checkpoint envelope", { runId, error: envelope.error.message });
     return corruptStored(runId, "checkpoint");
   }
-  const intent = RunCreationIntentSchema.safeParse(decoded);
-  if (!intent.success) {
+  const intent = parseRunCreationIntent(decoded);
+  if (!intent.ok) {
     logWithoutThrowing(logger, "error", "hitl: corrupt stored run creation intent", {
       runId,
-      error: intent.error.message,
+      error: intent.error,
     });
     return corruptStored(runId, "HITL run creation intent");
   }
-  const envelope = envelopeOfCreation(intent.data.checkpoint);
-  return intent.data.kind === "run-creation-intent"
-    ? ok({ kind: "recoverable-intent", envelope, metadata: recordedOf(intent.data.metadata) })
+  const envelope = envelopeOfCreation(intent.value.checkpoint);
+  return intent.value.kind === "run-creation-intent"
+    ? ok({ kind: "recoverable-intent", envelope, metadata: intent.value.metadata })
     : ok({ kind: "prepared-create", envelope });
 };
 
@@ -969,15 +984,10 @@ const parseStoredMeta = (runId: RunId, stored: string, logger: LogPort | undefin
     });
     return corruptStored(runId, "run metadata");
   }
-  const parsed = RunMetaSchema.safeParse(raw);
-  if (!parsed.success) {
-    logWithoutThrowing(logger, "error", "hitl: corrupt run metadata in store (invalid shape)", {
-      runId,
-      error: parsed.error.message,
-    });
-    return corruptStored(runId, "run metadata");
-  }
-  return ok(recordedOf(parsed.data));
+  const parsed = parseRecordedMeta(raw);
+  if (parsed.ok) return parsed;
+  logWithoutThrowing(logger, "error", "hitl: corrupt run metadata in store (invalid shape)", { runId, error: parsed.error });
+  return corruptStored(runId, "run metadata");
 };
 
 const pruneActiveMember = async (

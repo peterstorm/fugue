@@ -6,11 +6,17 @@
  * hand it, never a looser one.
  *
  *   - admittedWith (its brandAdmitted cast) ↔ createRunAuthorityAdmission's
- *     admittedRunOf, through a real admission of every decided plan kind;
+ *     admittedRunOf, through a real admission of every plan kind: each decided
+ *     one, and a pending one whose user token the real Entra verifier checked
+ *     against an in-process signing key;
  *   - boundAs ↔ each of bound-authority.ts's four binders;
- *   - recordedAs ↔ run-store.ts's recordedOf, through a real read of each
- *     store (the in-memory double, and the Redis store over the HITL suites'
- *     in-memory HitlRedisPort).
+ *   - recordedAs ↔ run-store.ts's parseRecordedMeta, through a real read of
+ *     each store (the in-memory double, and the Redis store over the HITL
+ *     suites' in-memory HitlRedisPort), for every authority kind.
+ *
+ * The plan kinds and the authority kinds are each a table keyed by the kind
+ * (ADMISSIONS, AUTHORITIES), so a kind the contract adds fails to compile here
+ * until it has its parity case.
  *
  * And both run stores mint RecordedRun the one way its doc states: a record
  * their shared encoding would refuse is refused by each with the same Err, and
@@ -21,32 +27,42 @@
  */
 
 import { describe, expect, it } from "bun:test";
+import { SignJWT, exportJWK, generateKeyPair } from "jose";
+import { match, P } from "ts-pattern";
 import { dagId as dagIdOf, err, nonEmptyString, runId as runIdOf, type NodeId, type Result, type RunId } from "@fuguejs/framework";
 import type { HostError } from "../../domain/host-error.js";
 import { admittedWith, boundAs, recordedAs, UNBROKERED_AUTHORITY } from "../../domain/__tests__/fixtures/admitted-run.js";
 import { canonicalTeam, parseAgentClientId } from "../../domain/auth.js";
+import { brokeringOf, planAuthorityLegs } from "../../domain/authority-legs.js";
 import { boundFromAdmission, boundFromEstablishment, boundFromRecord, boundFromRenewal } from "../../domain/bound-authority.js";
+import { parseHostConfig } from "../../domain/config.js";
 import { openDelegationWindow, renewDelegationWindow } from "../../domain/delegated-custody.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { parseEntraObjectId, parseEntraTenantId } from "../../domain/entra-guid.js";
+import { jwksUriFor } from "../../domain/entra-user-token.js";
+import { redactSecret } from "../../domain/redacted-secret.js";
 import type { RegisteredDag } from "../../domain/registry.js";
 import { parseRealmSubject } from "../../domain/jwt-validation.js";
 import type {
   AdmittedRun,
+  BoundAuthority,
   BrokeringNow,
   DecidedPlan,
   EntraJwks,
+  JwksTransport,
   RunAuthority,
   RunAuthorityIdentity,
+  RunAuthorityPlan,
 } from "../../domain/run-authority-contract.js";
 import { tenantId } from "../../domain/tenant-id.js";
 import { createInMemoryRunLeaseAuthority, createInMemoryRunStore, createRedisRunStore } from "../../hitl/adapters/run-store.js";
 import { createInMemoryHitlRedis } from "../../hitl/adapters/__tests__/fixtures/in-memory-hitl-redis.js";
 import { createRunLeaseAuthority } from "../../hitl/ports.js";
 import { tryRunTimestampMs, type QueuedRunRecord, type RunMetadataFields } from "../../hitl/types.js";
+import { createEntraJwks } from "../entra-user-token-verifier.js";
 import { createRunAuthorityAdmission } from "../run-authority-admission.js";
 import { admittedCapabilityIn, CATALOG, MAIL_SEND, SITES_READ, T0, TENANT, unwrap } from "./fixtures/capability-authority-kit.js";
-import { brokeringOver, delegationDeploymentOf, pendingPlanOf } from "./fixtures/delegation-deployment.js";
+import { BARE_HOST_ENV, brokeringOver, delegationDeploymentOf, pendingPlanOf } from "./fixtures/delegation-deployment.js";
 
 const RUN = runIdOf("parity-run");
 const AGENT = "fugue-agent-mail";
@@ -72,17 +88,91 @@ const USER: RunAuthorityIdentity = {
   entra: { oid: unwrap(parseEntraObjectId(USER_OID)), tid: unwrap(parseEntraTenantId(TENANT)) },
 };
 
-/** Every decided plan kind, each with the host and caller production admits it for. */
-const DECIDED: readonly { readonly kind: DecidedPlan["kind"]; readonly brokering: BrokeringNow; readonly identity: RunAuthorityIdentity }[] = [
-  { kind: "unbrokered", brokering: { kind: "unbrokered" }, identity: { kind: "admin" } },
-  { kind: "agent", brokering: brokeringOver(CATALOG), identity: { kind: "admin" } },
-  { kind: "user-app", brokering: brokeringOver(CATALOG), identity: USER },
-];
-
-/** The production admission: pass 1 (no presented token, so no pass 2) and admittedRunOf. */
-const admitted = async (brokering: BrokeringNow, identity: RunAuthorityIdentity): Promise<AdmittedRun> => {
+/** A decided admission: pass 1 (no presented token, so no pass 2) and admittedRunOf. */
+const admittedDecided = async (brokering: BrokeringNow, identity: RunAuthorityIdentity): Promise<AdmittedRun> => {
   const admit = createRunAuthorityAdmission({ brokering, agentClientMap: { [REGISTERED.id]: AGENT }, jwks: NO_SIGNING_KEYS, now: () => NOW });
   return unwrap(await admit(identity, REGISTERED, { kind: "absent" }, RUN));
+};
+
+// ── A pending admission: both passes, the user token verified against Entra's keys ──
+
+const ISSUER = "https://realm.unit.test/realms/fugue";
+const BLUEPRINT = "b1e2c3d4-5f60-4718-a9b0-c1d2e3f4a5b6";
+const CLIENT_APP = "c0ffee00-1234-4abc-8def-0123456789ab";
+const SCOPE = "access_agent";
+const KID = "entra-key-parity";
+
+/** REGISTERED's DAG id and team, its one node requiring the delegated SITES_READ: what a user token is presented for. */
+const DELEGATING = {
+  id: REGISTERED.id,
+  team: REGISTERED.team,
+  dag: { id: REGISTERED.id, nodes: [{ id: "read", kind: "fetch", requires: [SITES_READ] }], edges: [] },
+} as unknown as RegisteredDag;
+
+/** A brokered agent-id deployment with its delegation leg wired, through the production config parser. */
+const DELEGATING_ENV = {
+  ...BARE_HOST_ENV,
+  REALM_JWT_ISSUER: ISSUER,
+  KEYCLOAK_AGENT_CLIENT_CREDENTIALS: JSON.stringify({ [AGENT]: { clientId: AGENT, clientSecret: "agent-secret" } }),
+  AGENT_CLIENT_MAP: JSON.stringify({ [REGISTERED.id]: AGENT }),
+  ENTRA_TENANT_ID: TENANT,
+  ENTRA_IDENTITY_MODEL: "agent-id",
+  ENTRA_AGENT_BLUEPRINTS: JSON.stringify({ [AGENT]: BLUEPRINT }),
+  ENTRA_AGENT_IDENTITIES: JSON.stringify({ [AGENT]: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d" }),
+  DELEGATED_CUSTODY_KEYS: JSON.stringify({ active: "k1", keys: { k1: Buffer.from(new Uint8Array(32).fill(7)).toString("base64") } }),
+  DELEGATED_CLIENT_APPS: CLIENT_APP,
+  DELEGATED_SCOPE: SCOPE,
+};
+
+/** Entra's signing key for the tenant: an in-process RS256 pair, the public half published under KID. */
+const ENTRA_KEY = (async () => {
+  const { publicKey, privateKey } = await generateKeyPair("RS256", { extractable: true });
+  return { jwk: { ...(await exportJWK(publicKey)), kid: KID, alg: "RS256", use: "sig" }, key: privateKey };
+})();
+
+/** A user token Entra would issue for the deployment's blueprint, carrying the delegated scope. */
+const userToken = async (): Promise<string> => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  return new SignJWT({
+    iss: `https://login.microsoftonline.com/${TENANT}/v2.0`,
+    tid: TENANT,
+    aud: BLUEPRINT,
+    azp: CLIENT_APP,
+    oid: USER_OID,
+    scp: `User.Read ${SCOPE}`,
+    ver: "2.0",
+    nbf: nowSec - 30,
+    exp: nowSec + 3600,
+  })
+    .setProtectedHeader({ alg: "RS256", typ: "JWT", kid: KID })
+    .sign((await ENTRA_KEY).key);
+};
+
+/** The production admission of a user-delegated run: pass 1 plans it, the real verifier checks the token, pass 2 decides it pending. */
+const admittedPending = async (): Promise<AdmittedRun> => {
+  const config = unwrap(parseHostConfig(DELEGATING_ENV), "host config");
+  const legs = unwrap(planAuthorityLegs(config, config.REALM_JWT_ISSUER), "legs");
+  const { jwk } = await ENTRA_KEY;
+  const transport: JwksTransport = async (url) => (url === jwksUriFor(TENANT) ? { status: 200, json: { keys: [jwk] } } : { status: 404, json: {} });
+  const admit = createRunAuthorityAdmission({
+    brokering: brokeringOf(config.REALM_JWT_ISSUER, legs, CATALOG),
+    agentClientMap: config.AGENT_CLIENT_MAP,
+    jwks: createEntraJwks(transport),
+    now: () => epochMsOf(Date.now()),
+  });
+  return unwrap(await admit(USER, DELEGATING, { kind: "present", token: redactSecret(await userToken()) }, RUN));
+};
+
+/**
+ * Every plan kind with the admission production builds it by, keyed by the
+ * kind: the mapped type makes the cases exhaustive, so a plan kind the
+ * contract adds fails to compile here until it has its parity case.
+ */
+const ADMISSIONS: { readonly [K in RunAuthorityPlan["kind"]]: () => Promise<AdmittedRun> } = {
+  unbrokered: () => admittedDecided({ kind: "unbrokered" }, { kind: "admin" }),
+  agent: () => admittedDecided(brokeringOver(CATALOG), { kind: "admin" }),
+  "user-app": () => admittedDecided(brokeringOver(CATALOG), USER),
+  "user-delegated-pending": admittedPending,
 };
 
 /** A decided admission's plan: a pending one is the test's defect here. */
@@ -119,23 +209,43 @@ const ESTABLISHED = boundFromEstablishment(admittedWith(REGISTERED, RUN, PENDING
 // ── admittedWith ↔ admittedRunOf ─────────────────────────────────────────────
 
 describe("admittedWith builds what createRunAuthorityAdmission's admittedRunOf builds (#73)", () => {
-  for (const { kind, brokering, identity } of DECIDED) {
+  for (const [kind, admit] of Object.entries(ADMISSIONS)) {
     it(`the ${kind} admission: the same run id, DAG, owning team and plan give an equal AdmittedRun`, async () => {
-      const run = await admitted(brokering, identity);
-      expect(run.plan.kind).toBe(kind);
-      expect<unknown>(admittedWith({ id: REGISTERED.id, team: REGISTERED.team }, RUN, run.plan)).toStrictEqual(run);
+      const run = await admit();
+      expect<string>(run.plan.kind).toBe(kind);
+      expect<unknown>(admittedWith(REGISTERED, RUN, run.plan)).toStrictEqual(run);
     });
   }
 });
 
 // ── boundAs ↔ the four binders ───────────────────────────────────────────────
 
+/**
+ * What boundAs builds for an admitted run, beside what its production binder
+ * builds: boundFromEstablishment for a pending plan (the window opened at NOW),
+ * boundFromAdmission for every decided one. Matched exhaustively on the plan.
+ */
+const boundPairOf = (run: AdmittedRun): readonly [BoundAuthority, BoundAuthority] =>
+  match(run)
+    .with({ plan: { kind: "user-delegated-pending" } }, (pending): readonly [BoundAuthority, BoundAuthority] => {
+      const { agentClientId, initiator, access } = pending.plan;
+      const delegation = openDelegationWindow(NOW, RUN_SPAN, CUSTODY_MAX);
+      return [
+        boundAs(pending.runId, { kind: "user-delegated", agentClientId, initiator, access, delegation }),
+        boundFromEstablishment(pending, NOW, RUN_SPAN, CUSTODY_MAX),
+      ];
+    })
+    .with({ plan: { kind: P.union("unbrokered", "agent", "user-app") } }, (decided): readonly [BoundAuthority, BoundAuthority] => [
+      boundAs(decided.runId, decided.plan),
+      boundFromAdmission(decided),
+    ])
+    .exhaustive();
+
 describe("boundAs builds what each bound-authority.ts binder builds (#73)", () => {
-  for (const { kind, brokering, identity } of DECIDED) {
-    it(`boundFromAdmission over a real admission of the ${kind} plan`, async () => {
-      const run = await admitted(brokering, identity);
-      const plan = decidedOf(run);
-      expect<unknown>(boundAs(run.runId, plan)).toStrictEqual(boundFromAdmission(admittedWith(REGISTERED, run.runId, plan)));
+  for (const [kind, admit] of Object.entries(ADMISSIONS)) {
+    it(`the binder of a real ${kind} admission`, async () => {
+      const [produced, bound] = boundPairOf(await admit());
+      expect<unknown>(produced).toStrictEqual(bound);
     });
   }
 
@@ -146,7 +256,7 @@ describe("boundAs builds what each bound-authority.ts binder builds (#73)", () =
   });
 });
 
-// ── recordedAs ↔ recordedOf, through each store's read ───────────────────────
+// ── recordedAs ↔ parseRecordedMeta, through each store's read ────────────────
 
 const queuedOf = (runId: RunId, authority: RunAuthority): QueuedRunRecord => ({
   runId,
@@ -163,15 +273,24 @@ const queuedOf = (runId: RunId, authority: RunAuthority): QueuedRunRecord => ({
 /** The metadata a queued record is written as: the record without its checkpoint. */
 const metadataFieldsOf = ({ checkpoint: _checkpoint, ...fields }: QueuedRunRecord): RunMetadataFields => fields;
 
-const AUTHORITIES: readonly (readonly [string, RunAuthority])[] = [
-  ["unbrokered", UNBROKERED_AUTHORITY],
-  ["user-delegated", ESTABLISHED.authority],
-];
+/**
+ * Every authority kind a record can hold, keyed by the kind: the mapped type
+ * makes the cases exhaustive. A decided plan is the run's authority; a
+ * user-delegated one is a pending plan established.
+ */
+const AUTHORITIES: { readonly [K in RunAuthority["kind"]]: () => Promise<RunAuthority> } = {
+  unbrokered: async () => UNBROKERED_AUTHORITY,
+  agent: async () => decidedOf(await ADMISSIONS.agent()),
+  "user-app": async () => decidedOf(await ADMISSIONS["user-app"]()),
+  "user-delegated": async () => ESTABLISHED.authority,
+};
 
-describe("recordedAs builds what run-store.ts's recordedOf mints at each store's read (#73)", () => {
-  for (const [kind, authority] of AUTHORITIES) {
+describe("recordedAs builds what run-store.ts's parseRecordedMeta mints at each store's read (#73)", () => {
+  for (const [kind, authorityOf] of Object.entries(AUTHORITIES)) {
     it(`the in-memory double, the ${kind} record: getMetadata and get equal recordedAs over the same fields`, async () => {
       const store = createInMemoryRunStore(createInMemoryRunLeaseAuthority());
+      const authority = await authorityOf();
+      expect<string>(authority.kind).toBe(kind);
       const queued = queuedOf(RUN, authority);
       unwrap(await store.create(queued));
       const metadata = unwrap(await store.getMetadata(RUN));
@@ -185,6 +304,8 @@ describe("recordedAs builds what run-store.ts's recordedOf mints at each store's
     it(`the Redis store, the ${kind} record parsed from the stored bytes: getMetadata equals recordedAs over the same fields`, async () => {
       const { redis } = createInMemoryHitlRedis();
       const store = createRedisRunStore(redis, unwrap(tenantId("tenant-parity")), { ttlSec: 3600 }, createRunLeaseAuthority().verifier);
+      const authority = await authorityOf();
+      expect<string>(authority.kind).toBe(kind);
       const queued = queuedOf(RUN, authority);
       unwrap(await store.create(queued));
       const metadata = unwrap(await store.getMetadata(RUN));

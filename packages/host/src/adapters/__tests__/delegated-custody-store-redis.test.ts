@@ -33,12 +33,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
 import { err, ok, runId } from "@fuguejs/framework";
 import { createCustodyCipher } from "../custody-cipher.js";
-import {
-  createReauthorizationCommit,
-  createRedisDelegatedCustodyStore,
-  decideReauthorizationCommit,
-  type ReestablishedCustody,
-} from "../delegated-custody-store-redis.js";
+import { createReauthorizationCommit, createRedisDelegatedCustodyStore } from "../delegated-custody-store-redis.js";
 import { createRedisConnectivity, requireHitlRedisPort } from "../redis-connectivity.js";
 import { unwrap } from "./fixtures/capability-authority-kit.js";
 import { custodyBindingFrom, custodyBoundFrom, heldOf, HITL_RUN_TTL_SEC, tenantOf } from "./fixtures/custody-binding.js";
@@ -48,7 +43,12 @@ import type { CustodyBinding, DelegatedCustodyStore, HeldFor, HeldRead, Reauthor
 import { custodyBindingOf, custodyTtlSecOf, parseReestablished } from "../../domain/delegated-custody.js";
 import { epochMsOf } from "../../domain/duration.js";
 import type { HostError } from "../../domain/host-error.js";
-import { custodyKeyOf, encodeCustody } from "../../domain/port/delegated-custody-store.js";
+import {
+  custodyKeyOf,
+  decideReauthorizationCommit,
+  encodeCustody,
+  type ReestablishedCustody,
+} from "../../domain/port/delegated-custody-store.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
 import type { EpochMs } from "../../domain/run-authority-contract.js";
 import type { TenantId } from "../../domain/tenant-id.js";

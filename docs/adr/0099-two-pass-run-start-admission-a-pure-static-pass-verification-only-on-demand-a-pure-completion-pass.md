@@ -71,7 +71,9 @@ ts-pattern match on `plan.kind` narrows the branded run itself, with no cast:
 binds a decided one with `boundFromAdmission`. The
 contract-brand-single-minter-admitted-run rule
 (`.claude/linter/rules/contract-brand-single-minter-admitted-run.json`) refuses
-`as AdmittedRun` outside `run-authority-admission.ts` and the tests.
+`as AdmittedRun` outside `run-authority-admission.ts` and the tests;
+ADR-0114's [rule table](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md#what-moved-from-convention-into-type-or-lint)
+lists the rest of the family.
 
 - **Pass 1:** `planRunAuthority` in
   `packages/host/src/domain/run-authority.ts`. It reads the requirements from

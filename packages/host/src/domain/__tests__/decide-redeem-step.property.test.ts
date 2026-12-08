@@ -85,37 +85,31 @@ const OTHER_GRANT_FAULTS: readonly DelegatedGrantFault[] = [
 ];
 const REVOKE_WRITE_ERRORS: readonly HostError["kind"][] = ["redis-unavailable", "internal-invariant-violated"];
 
-/** Every outcome each progress can report, as the cell would. */
-const outcomesOf = (progress: RedeemProgress, binding: CustodyBinding): readonly RedeemAwaiting["outcome"][] => {
-  switch (progress.kind) {
-    case "read":
-      return [
-        { kind: "absent" },
-        { kind: "revoked", reason: "refused" },
-        heldReadOf(binding),
-        ...CAUSES.map((cause) => ({ kind: "store-failed", cause }) as const),
-      ];
-    case "open":
-      return [{ kind: "opened" }, { kind: "unopenable" }];
-    case "redeem":
-      return [
-        { kind: "redeemed" },
-        ...REFUSALS.map((fault) => ({ kind: "redeem-failed", fault }) as const),
-        ...OTHER_GRANT_FAULTS.map((fault) => ({ kind: "redeem-failed", fault }) as const),
-      ];
-    case "revoke":
-      return [
-        { kind: "revoked" },
-        { kind: "not-current" },
-        { kind: "skipped-aborted" },
-        ...REVOKE_WRITE_ERRORS.map((error) => ({ kind: "store-failed", error }) as const),
-      ];
-    default: {
-      const unreachable: never = progress;
-      return unreachable;
-    }
-  }
+/** Every outcome each progress can report, as the cell would, keyed by progress: the mapped type makes it total. */
+const OUTCOMES_OF: { readonly [P in RedeemProgressKind]: (binding: CustodyBinding) => readonly RedeemOutcomeOf[P][] } = {
+  read: (binding) => [
+    { kind: "absent" },
+    { kind: "revoked", reason: "refused" },
+    heldReadOf(binding),
+    ...CAUSES.map((cause) => ({ kind: "store-failed", cause }) as const),
+  ],
+  open: () => [{ kind: "opened" }, { kind: "unopenable" }],
+  redeem: () => [
+    { kind: "redeemed" },
+    ...REFUSALS.map((fault) => ({ kind: "redeem-failed", fault }) as const),
+    ...OTHER_GRANT_FAULTS.map((fault) => ({ kind: "redeem-failed", fault }) as const),
+  ],
+  revoke: () => [
+    { kind: "revoked" },
+    { kind: "not-current" },
+    { kind: "skipped-aborted" },
+    ...REVOKE_WRITE_ERRORS.map((error) => ({ kind: "store-failed", error }) as const),
+  ],
 };
+
+/** Every outcome `progress` can report, as the cell would. */
+const outcomesOf = (progress: RedeemProgress, binding: CustodyBinding): readonly RedeemAwaiting["outcome"][] =>
+  OUTCOMES_OF[progress.kind](binding);
 
 /** The awaiting value for a performed step: the step's own context and progress, plus one of its outcomes. */
 const awaitingOf = (perform: RedeemPerform, outcome: RedeemAwaiting["outcome"]): RedeemAwaiting =>
@@ -496,18 +490,29 @@ const PERFORMED: { readonly [P in RedeemProgressKind]: Extract<RedeemPerform, { 
   revoke: { context: { nowMs: NOW }, progress: { kind: "revoke", read: HELD, refusal: REFUSED } },
 };
 
+/** Every progress kind, keyed by itself: the mapped type makes the list exhaustive. */
+const PROGRESS_KINDS: { readonly [P in RedeemProgressKind]: P } = { read: "read", open: "open", redeem: "redeem", revoke: "revoke" };
+
+/** An outcome's kind as its own type: a property read on a generic outcome would widen it to every progress's kinds. */
+const kindOf = <O extends { readonly kind: string }>(outcome: O): O["kind"] => outcome.kind;
+
+/**
+ * Row `progress` walked: each of its outcomes answered by decideRedeemStep, the
+ * step's kind one its EVERY_PAIR entry names. Generic in the progress, so the
+ * entry is indexed by that progress's own outcome kinds, with no widening.
+ * Answers the pairs it reached.
+ */
+const walkRow = <P extends RedeemProgressKind>(progress: P): readonly string[] =>
+  OUTCOMES_OF[progress](BINDING).map((outcome) => {
+    const kinds: readonly RedeemStep["kind"][] = EVERY_PAIR[progress][kindOf(outcome)];
+    const step = decideRedeemStep(awaitingOf(PERFORMED[progress], outcome));
+    expect(kinds).toContain(step.kind);
+    return `${progress}/${outcome.kind}`;
+  });
+
 describe("decideRedeemStep: every (progress, outcome) pair", () => {
   test("each pair the contract declares is reached, and answers a step of a kind its entry names", () => {
-    const reached = new Set<string>();
-    for (const [progress, perform] of Object.entries(PERFORMED)) {
-      for (const outcome of outcomesOf(perform.progress, BINDING)) {
-        const pair = `${progress}/${outcome.kind}`;
-        const kinds: readonly string[] = (EVERY_PAIR as Readonly<Record<string, Readonly<Record<string, readonly string[]>>>>)[progress]?.[outcome.kind] ?? [];
-        const step = decideRedeemStep(awaitingOf(perform, outcome));
-        expect({ pair, kind: kinds.includes(step.kind) ? step.kind : `${step.kind}, not in ${kinds.join("|")}` }).toEqual({ pair, kind: step.kind });
-        reached.add(pair);
-      }
-    }
+    const reached = new Set(Object.values(PROGRESS_KINDS).flatMap(walkRow));
     const declared = Object.entries(EVERY_PAIR).flatMap(([progress, row]) => Object.keys(row).map((outcome) => `${progress}/${outcome}`));
     expect([...reached].sort()).toEqual(declared.sort());
   });

@@ -278,8 +278,8 @@ export type CustodySeconds = Brand<number, "CustodySeconds">;
  */
 export type CustodyKeyring = Brand<
   {
-    readonly active: { readonly kid: string; readonly key: Uint8Array };
-    readonly retired: ReadonlyMap<string, Uint8Array>;
+    readonly active: { readonly kid: string; readonly key: Uint8Array<ArrayBuffer> };
+    readonly retired: ReadonlyMap<string, Uint8Array<ArrayBuffer>>;
   },
   "CustodyKeyring"
 >;
@@ -571,10 +571,10 @@ export type AdmittedRunFields<P extends RunAuthorityPlan = RunAuthorityPlan> = {
  * That a run id is that run's own is proved by the brand each binder takes
  * (AdmittedRun, minted by admission; BoundAuthority, minted by a binder;
  * RecordedRun, minted by a run store's parse), not by the id itself, since a
- * RunId carries nothing of the run. The
- * limit no type closes: a holder of a branded value can spread it and replace
- * a field (`{ ...record, runId }`), and the spread keeps the brand; the brands
- * stop a pair being made from loose parts, not one being edited on purpose.
+ * RunId carries nothing of the run. The limit no type closes: a holder of a
+ * branded value can spread it and replace a field (`{ ...record, runId }`),
+ * and the spread keeps the brand; the brands stop a pair being made from loose
+ * parts, not one being edited on purpose.
  */
 export type BoundAuthority<A extends RunAuthority = RunAuthority> = A extends RunAuthority
   ? Brand<{ readonly runId: RunId; readonly authority: A }, "BoundAuthority">
@@ -587,8 +587,8 @@ export type BoundAuthority<A extends RunAuthority = RunAuthority> = A extends Ru
  * authority }` literal is not one (#73).
  *
  * This doc is the one statement of what the brand proves, and it proves the
- * same on every run store: the record is RunMetaSchema's parse of the store's
- * own encoding of it. The Redis store parses the bytes at rest; the in-memory
+ * same on every run store: the record is parseRecordedMeta's parse of the
+ * store's own encoding of it. The Redis store parses the bytes at rest; the in-memory
  * double encodes every write the same way and holds only that encoding parsed
  * back. So its authority passed parseRunAuthority, and a record the encoding
  * would refuse or alter is never one.
@@ -600,7 +600,7 @@ export type RecordedRun<A extends RunAuthority = RunAuthority> = Brand<RecordedR
 
 /**
  * A RecordedRun's fields without its brand: what its one minter (run-store.ts's
- * recordedOf) casts, and the one declaration of these fields hitl's
+ * parseRecordedMeta) brands, and the one declaration of these fields hitl's
  * RunRecordFields extends.
  */
 export type RecordedRunFields<A extends RunAuthority = RunAuthority> = {

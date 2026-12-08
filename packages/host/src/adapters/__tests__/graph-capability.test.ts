@@ -30,6 +30,7 @@ import {
 import { parseScope, type MailSendHandle, type SitesReadHandle, type DynamicsReadHandle } from "../../domain/capability-scope.js";
 import { classifyFrameworkError } from "../../domain/framework-error-http.js";
 import { orgHostOf } from "../../domain/__tests__/fixtures.js";
+import type { Equals, Pins, Refuses } from "../../domain/__tests__/fixtures/type-pins.js";
 import * as fc from "fast-check";
 
 /** Configured per-org Dynamics/Dataverse host (FR-042) — the handle targets
@@ -51,21 +52,15 @@ const recordingHttp = (response: GraphResponse | (() => never)) => {
 
 // ── SC-007: only the named operation is reachable (type-level + runtime) ──────
 
-type _Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
-type _Expect<T extends true> = T;
-// A graph-capability handle's static type exposes EXACTLY its operation method.
-type _MailExact = _Expect<_Equal<keyof MailSendHandle, "sendMail">>;
-type _SitesExact = _Expect<_Equal<keyof SitesReadHandle, "readSite">>;
-type _DynExact = _Expect<_Equal<keyof DynamicsReadHandle, "read">>;
-const _mailOk: _MailExact = true;
-const _sitesOk: _SitesExact = true;
-const _dynOk: _DynExact = true;
+/** Compile-time pins: a graph-capability handle's static type exposes exactly its operation method. */
+export type HandleKeyPins = Pins<
+  [Equals<keyof MailSendHandle, "sendMail">, Equals<keyof SitesReadHandle, "readSite">, Equals<keyof DynamicsReadHandle, "read">]
+>;
+
+/** Compile-time pin: a blank host is no DynamicsOrgHost (#73), so it cannot reach the builder at all. */
+export type ParsedHostPins = Pins<[Refuses<Parameters<typeof buildGraphHandle>[3], "">]>;
 
 describe("graph-capability — SC-007: only the operation is reachable, no raw client/token", () => {
-  it("type-level: each handle's key set is exactly its operation", () => {
-    expect(_mailOk && _sitesOk && _dynOk).toBe(true);
-  });
-
   it("runtime: built handles expose only the operation own-key (no client/token/apiKey)", () => {
     const { http } = recordingHttp({ status: 202, json: {} });
     const mail = buildMailSendHandle("app-only-tok", http) as unknown as Record<string, unknown>;
@@ -455,11 +450,3 @@ describe("graph-capability — buildGraphHandle selects the handle per parsed sc
     expect(() => buildGraphHandle(parsed, "tok", http, undefined)).toThrow(/DYNAMICS_ORG_HOST/);
   });
 });
-
-/** Compile-time pin, never called: a blank host is no DynamicsOrgHost (#73), so it cannot reach the builder at all. */
-const parsedHostPin = (): void => {
-  // @ts-expect-error a raw string is no DynamicsOrgHost: only parseDynamicsOrgHost (via config) builds one
-  const blank: Parameters<typeof buildGraphHandle>[3] = "";
-  void blank;
-};
-void parsedHostPin;

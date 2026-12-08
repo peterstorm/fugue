@@ -25,8 +25,8 @@
  *   - entra-token-endpoint.ts  AcquiredCredential, ExpiresInSec (the only reading of a 2xx
  *                              Entra response)
  *   - capability-gate.ts       ResourceAudience (audienceOfResource) and GatedCapability
- *                              (gatedOf, through gateAdmitted: the audience is derived from
- *                              the admitted capability's own resource, never passed in)
+ *                              (gateAdmitted: a match on the admitted capability's resource
+ *                              builds that resource's own GatedPairing, compiler-checked)
  *   - run-authority-wiring.ts  EntraIdentityRef (the EntraIdentityResolver it builds from
  *                              mintLegsOf: dark → unconfigured, wired → the directory's identity),
  *                              AuditPort (from its input's audit channel, never its logger)
@@ -47,7 +47,15 @@
  * again by `parseClaimsChallenge`, never its text.
  */
 
-import type { AadstsCode, AuthorityUnavailableCause, ClaimsChallenge, FrameworkError, Result, Tracer } from "@fuguejs/framework";
+import type {
+  AadstsCode,
+  AuthorityUnavailableCause,
+  ClaimsChallenge,
+  FederationRejectedCause,
+  FrameworkError,
+  Result,
+  Tracer,
+} from "@fuguejs/framework";
 import type { LogPort } from "../ports.js";
 import type { AgentClientId } from "./auth.js";
 import type { DynamicsOrgHost } from "./dynamics-org-host.js";
@@ -131,20 +139,26 @@ export type ResourceAudience<R extends CapabilityResource = CapabilityResource> 
   : never;
 
 /**
- * An admitted capability with the one audience derived from its own resource,
- * distributive over that resource (#73): a capability of resource `R` travels
- * only with a `ResourceAudience<R>`, so a value pairing one capability with
- * another resource's audience does not compile, a spread that replaces the
- * audience of a branded one included. Built only by capability-gate.ts's
- * module-private gatedOf, which takes the capability alone and derives the
- * audience through audienceOfResource, through gateAdmitted; the access cells
- * key and request by this one value.
+ * An admitted capability of resource `R` with an audience of that same
+ * resource, distributive over it (#73): a value pairing one capability with
+ * another resource's audience does not compile. What GatedCapability brands,
+ * and what the gate builds per resource before branding it.
+ */
+export type GatedPairing<R extends CapabilityResource = CapabilityResource> = R extends CapabilityResource
+  ? { readonly capability: AdmittedCapability & { readonly resource: R }; readonly audience: ResourceAudience<R> }
+  : never;
+
+/**
+ * An admitted capability the gate let through, with the one audience derived
+ * from its own resource: a branded GatedPairing, so a spread that replaces the
+ * audience of a branded one with another resource's does not compile either.
+ * Built only in capability-gate.ts, by gateAdmitted, which matches the
+ * capability's resource and builds that resource's own pairing, so the
+ * compiler checks it; the brand adds only that the gate passed. The access
+ * cells key and request by this one value.
  */
 export type GatedCapability<R extends CapabilityResource = CapabilityResource> = R extends CapabilityResource
-  ? Brand<
-      { readonly capability: AdmittedCapability & { readonly resource: R }; readonly audience: ResourceAudience<R> },
-      "GatedCapability"
-    >
+  ? Brand<GatedPairing<R>, "GatedCapability">
   : never;
 
 /**
@@ -246,8 +260,12 @@ export type IdentityLegKey = KeycloakLegKey | EntraLegKey | DelegationLegKey;
  */
 export type ConfigKey = IdentityLegKey | "offline_access" | "delegated-permission-consent";
 
-/** Which part of the federated assertion Entra did not match. */
-export type FederationRejectionReason = "issuer" | "subject" | "audience" | "unknown";
+/**
+ * Which part of the federated assertion Entra did not match. Derived from the
+ * framework's `federation-rejected` cause, the one owner of the set (its
+ * runtime list is FEDERATION_REJECTION_REASONS, #73), as ReauthorizationReason is.
+ */
+export type FederationRejectionReason = FederationRejectedCause["reason"];
 
 /**
  * An Entra AADSTS error code, copied from the response's error codes; never

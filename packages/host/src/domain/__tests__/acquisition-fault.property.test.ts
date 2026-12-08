@@ -26,7 +26,14 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { formatFrameworkError, isFrameworkError, parseAadstsCode, REAUTHORIZATION_REASONS } from "@fuguejs/framework";
+import {
+  CUSTODY_REAUTHORIZATION_REASONS,
+  FEDERATION_REJECTION_REASONS,
+  formatFrameworkError,
+  isFrameworkError,
+  parseAadstsCode,
+  REAUTHORIZATION_REASONS,
+} from "@fuguejs/framework";
 import { admitted } from "./fixtures/capabilities.js";
 import { CA_CLAIMS, claimsChallengeArb } from "./fixtures/claims-challenge.js";
 import { frameworkErrorOf, reauthorizationNeedOf, runAuthorityRefusalOf } from "../acquisition-fault.js";
@@ -103,7 +110,7 @@ const configKey: fc.Arbitrary<ConfigKey> = fc.oneof(
   identityLegKey,
   fc.constantFrom<ConfigKey>("offline_access", "delegated-permission-consent"),
 );
-const rejectionReason = fc.constantFrom<FederationRejectionReason>("issuer", "subject", "audience", "unknown");
+const rejectionReason: fc.Arbitrary<FederationRejectionReason> = fc.constantFrom(...FEDERATION_REJECTION_REASONS);
 const transientStatus = fc
   .oneof(fc.constant(429), fc.integer({ min: 500, max: 599 }))
   .map((status) => status as TransientStatus);
@@ -366,7 +373,7 @@ describe("frameworkErrorOf — properties", () => {
 
 describe("reauthorizationNeedOf — the one projection onto ReauthorizationNeed (ADR-0111)", () => {
   const custodyNeedArb: fc.Arbitrary<ReauthorizationNeed> = fc
-    .constantFrom(...REAUTHORIZATION_REASONS.filter((r): r is Exclude<ReauthorizationReason, "refused"> => r !== "refused"))
+    .constantFrom(...CUSTODY_REAUTHORIZATION_REASONS)
     .map((reason): ReauthorizationNeed => ({ reason }));
   const needArb: fc.Arbitrary<ReauthorizationNeed> = fc.oneof(
     fc.constant<ReauthorizationNeed>({ reason: "refused" }),

@@ -340,15 +340,11 @@ type RowAwaiting<P extends RedeemProgressKind> = Extract<RedeemAwaiting, { reado
 type RedeemRow<P extends RedeemProgressKind> = (awaiting: RowAwaiting<P>) => RedeemSuccessorAt<P, RowAwaiting<P>["outcome"]["kind"]>;
 
 /**
- * Row `P` of REDEEM_RULES, its rule looked up by the awaiting's outcome. The
- * one cast, on the outcome index alone: RedeemRules checks the row total and
- * exact, each rule typed by its own entry, and a RowAwaiting<P> carries only
- * P's own outcomes, so the lookup always lands on the rule for that outcome.
- * The compiler cannot correlate the outcome's kind with the one rule that
- * takes it (a correlated union), and widens a generic row's outcome kind to
- * every progress's, so the row is viewed as one function per outcome kind, keyed by
- * every kind; a RowAwaiting<P> only ever names one of P's own. The progress
- * needs no cast: decideRedeemStep matches it.
+ * Row `P` of REDEEM_RULES, its rule looked up by the awaiting's outcome: the
+ * one cast is on the outcome index, and RedeemRules proves each row total and
+ * exact while RowAwaiting<P> carries only P's own outcomes, so the lookup
+ * cannot miss. The cast is there because the compiler cannot correlate an
+ * outcome kind with its rule (a correlated union).
  */
 const rowOf =
   <P extends RedeemProgressKind>(rules: RedeemRules[P]): RedeemRow<P> =>

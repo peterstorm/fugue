@@ -38,7 +38,7 @@ export type CustodyKeyringShape = { readonly active: string; readonly keys: Read
  * carried with its key; every other kid retired. Names kids, never key material.
  */
 export const parseCustodyKeyring = (shape: CustodyKeyringShape): Result<CustodyKeyring, string> => {
-  const keys = new Map<string, Uint8Array>();
+  const keys = new Map<string, Uint8Array<ArrayBuffer>>();
   const bad: string[] = [];
   for (const [kid, encoded] of Object.entries(shape.keys)) {
     const key = decodeCanonicalBase64Key(encoded, CUSTODY_KEY_BYTES);
@@ -51,7 +51,7 @@ export const parseCustodyKeyring = (shape: CustodyKeyringShape): Result<CustodyK
   if (activeKey === undefined) return err(`DELEGATED_CUSTODY_KEYS active kid '${shape.active}' is not one of its keys`);
   const active: CustodyKeyring["active"] = Object.freeze({
     kid: shape.active,
-    get key(): Uint8Array {
+    get key(): Uint8Array<ArrayBuffer> {
       return copyKeyBytes(activeKey);
     },
   });
@@ -61,5 +61,5 @@ export const parseCustodyKeyring = (shape: CustodyKeyringShape): Result<CustodyK
 };
 
 /** The one lookup of a kid's key: the active key for the active kid, else that retired kid's; a fresh copy either way, undefined for any other kid. */
-export const keyOf = (keyring: CustodyKeyring, kid: string): Uint8Array | undefined =>
+export const keyOf = (keyring: CustodyKeyring, kid: string): Uint8Array<ArrayBuffer> | undefined =>
   kid === keyring.active.kid ? keyring.active.key : keyring.retired.get(kid);

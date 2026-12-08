@@ -35,9 +35,9 @@ pre-1.0, so a minor bump may carry breaking changes.
   (`AadstsCode`, digits only, never its description), so a run's persisted
   failure tells the operator which federation check Entra failed. A consumer
   that reads the cause compiles and behaves as before. `AadstsCode` is a
-  positive safe integer built only by `parseAadstsCode`; `aadstsCodeSchema`
-  reads it on the wire and the persisted schema refuses a fractional,
-  non-positive, unsafe or textual code. `formatFrameworkError` names it
+  positive safe integer built only by `parseAadstsCode`; the persisted schema
+  reads it through the same rule and refuses a fractional, non-positive,
+  unsafe or textual code. `formatFrameworkError` names it
   (`… rejected the federation (audience, AADSTS700212)`). The host keeps it
   out of the HTTP answer (#73, ADR-0114).
 - **`FederationRejectedCause` and `federationRejectedCause`.** The
@@ -50,14 +50,15 @@ pre-1.0, so a minor bump may carry breaking changes.
   a record without the key (#73, ADR-0114).
 - **The caller-safe view of an identity failure.** `CallerSafeAuthorityUnavailable`
   is `AuthorityUnavailableError` with `aadsts` omitted from its cause
-  (`CallerSafeAuthorityUnavailableCause`), derived by omission
-  (`WithoutAadsts<T>`), so a field added to a cause later reaches a caller
-  unless it is omitted too. Its cause is branded, so the view is a proof:
+  (`CallerSafeAuthorityUnavailableCause`), derived by omission, so a field
+  added to a cause later reaches a caller unless it is omitted too. Its cause is branded, so the view is a proof:
   `callerSafeAuthorityUnavailable` is its one builder, idempotent, and a full
   error or its cause is not assignable to it. The builder omits the code from
   every cause, whatever its kind, so a code smuggled onto a cause that never
-  carries one is dropped too. `omitAadsts` takes any value with a `kind`,
-  drops its code and keeps every other field. A caller-safe failure is still
+  carries one is dropped too, and every other field is kept. The omission
+  and the code's wire schema stay internal: read a code through
+  `parseAadstsCode` and a caller's view through
+  `callerSafeAuthorityUnavailable`. A caller-safe failure is still
   an `AuthorityUnavailableError`. A host renders what a caller reads from this
   view; the persisted failure keeps the code (#73, ADR-0114).
 - **`REAUTHORIZATION_REASONS`.** The one runtime list of every reason a
@@ -65,6 +66,14 @@ pre-1.0, so a minor bump may carry breaking changes.
   cause at compile time, so a reason added to the cause does not compile
   until it is listed. Enumerate the reasons from it rather than writing them
   out (#73, ADR-0114).
+- **`CUSTODY_REAUTHORIZATION_REASONS` and `FEDERATION_REJECTION_REASONS`.**
+  The one runtime list of the custody reasons a `reauthorization-required`
+  cause can carry (every reason but Entra's `refused`, the one that may carry
+  a claims challenge) and of every reason a `federation-rejected` cause can
+  carry. Each is complete by construction: the cause reads its reason type
+  off the list, and the persisted schema parses against it. Enumerate the
+  custody reasons from the first rather than filtering `refused` out of
+  `REAUTHORIZATION_REASONS` (#73, ADR-0114).
 
 ### Changed
 

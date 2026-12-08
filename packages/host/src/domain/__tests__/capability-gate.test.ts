@@ -17,7 +17,8 @@ import { orgHostOf, parsedCatalog } from "./fixtures.js";
 import { admitted } from "./fixtures/capabilities.js";
 import type { DynamicsOrgHost } from "../dynamics-org-host.js";
 import type { AdmittedCapability, CapabilityResource } from "../run-authority-contract.js";
-import type { GatedCapability } from "../capability-authority-contract.js";
+import type { GatedCapability, GatedPairing, ResourceAudience } from "../capability-authority-contract.js";
+import type { Accepts, Pins, Refuses } from "./fixtures/type-pins.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -169,35 +170,37 @@ describe("audienceOfResource", () => {
   });
 });
 
-/**
- * ResourceAudience and GatedCapability have one minter each (#73): only
- * audienceOfResource brands an audience and only gateAdmitted a gated
- * capability. A cast elsewhere is refused by the
- * contract-brand-single-minter-capability-gate lint rule; these pins refuse the
- * forgeries that need no cast. The function is never called: it fails the
- * build if a pin starts compiling.
- */
-const gateBrandPins = (capability: AdmittedCapability, gated: GatedCapability, host: DynamicsOrgHost): void => {
-  // @ts-expect-error a string is not a ResourceAudience: only audienceOfResource builds one
-  const audience: NonNullable<ReturnType<typeof audienceOfResource>> = "https://graph.microsoft.com";
-  const decision = gateAdmitted(capability, new Set([capability.name]), undefined);
-  if (decision.kind !== "gated") return;
-  // @ts-expect-error an object literal is not a GatedCapability: only gateAdmitted pairs a capability with its audience
-  const forged: typeof decision.gated = { capability, audience: decision.gated.audience };
-  const dynamics = audienceOfResource("dynamics", host);
-  if (dynamics === undefined) return;
-  // @ts-expect-error a gated capability's audience is its own resource's: spreading a Dataverse audience into one that may be Graph's does not compile
-  const crossed: GatedCapability = { ...gated, audience: dynamics };
-  void [audience, forged, crossed];
-};
-void gateBrandPins;
+type GraphCapability = AdmittedCapability & { readonly resource: "graph" };
 
-/** Compile-time pins, never called: the gate reads only a parsed org host, so a blank or padded raw string cannot reach it (#73). */
-const parsedHostPins = (): void => {
-  // @ts-expect-error a raw string is no DynamicsOrgHost: only parseDynamicsOrgHost (via config) builds one
-  const blank: Parameters<typeof audienceOfResource>[1] = "";
-  // @ts-expect-error a raw string is no DynamicsOrgHost: only parseDynamicsOrgHost (via config) builds one
-  const padded: Parameters<typeof gateAdmitted>[2] = " org.crm4.dynamics.com";
-  void [blank, padded];
-};
-void parsedHostPins;
+/** A branded graph-gated capability whose audience a spread replaced with `A`. */
+type SpreadWithAudience<A> = Omit<GatedCapability<"graph">, "audience"> & { readonly audience: A };
+
+/**
+ * Compile-time pins (#73). ResourceAudience and GatedCapability have one minter
+ * each: only audienceOfResource brands an audience and only the gate a gated
+ * capability; a cast elsewhere is refused by the
+ * contract-brand-single-minter-capability-gate lint rule, and these refuse the
+ * forgeries that need no cast. The gate builds a GatedPairing per resource
+ * before branding it, so the pairing pins guard the very type its production
+ * path is checked against. Each refusal has an accepted twin, so none is vacuous.
+ */
+export type GateBrandPins = Pins<
+  [
+    Refuses<ResourceAudience, string>,
+    Refuses<ResourceAudience, "https://graph.microsoft.com">,
+    Refuses<GatedCapability, GatedPairing>,
+    Refuses<GatedPairing<"graph">, { readonly capability: GraphCapability; readonly audience: ResourceAudience<"dynamics"> }>,
+    Accepts<GatedPairing<"graph">, { readonly capability: GraphCapability; readonly audience: ResourceAudience<"graph"> }>,
+    Refuses<GatedCapability, SpreadWithAudience<ResourceAudience<"dynamics">>>,
+    Accepts<GatedCapability, SpreadWithAudience<ResourceAudience<"graph">>>,
+  ]
+>;
+
+/** Compile-time pins: the gate reads only a parsed org host, so a blank or padded raw string cannot reach it (#73). */
+export type ParsedHostPins = Pins<
+  [
+    Refuses<Parameters<typeof audienceOfResource>[1], "">,
+    Refuses<Parameters<typeof gateAdmitted>[2], " org.crm4.dynamics.com">,
+    Accepts<Parameters<typeof gateAdmitted>[2], DynamicsOrgHost>,
+  ]
+>;

@@ -177,17 +177,38 @@ export const decideAdmitted = (capability: AdmittedCapability, facts: MintFacts)
 type Access = Result<TokenAcquisition<AuthorityMode>, AcquisitionFault>;
 type AccessCell = TokenCell<AuthorityMode, AcquisitionFault>;
 type Acquisition = () => Promise<Result<FreshToken<AuthorityMode>, AcquisitionFault>>;
+/** A requirement's audit fields but their authority mode, which only the path it acquires on supplies. */
+export type RequirementFields = Omit<FederationAuditFields, "authority">;
+
+/**
+ * One requirement's attempt on a path: its audit fields, their authority the
+ * path's own mode, and the acquisition under exactly those fields. Building
+ * one performs no egress; a refusal audits its fields without acquiring.
+ */
+export type PathAttempt<M extends AuthorityMode> = {
+  readonly fields: FederationAuditFields<M>;
+  readonly acquire: () => Promise<Access>;
+};
+
 /**
  * One path's acquisition of the credential for an audited subject, under the
- * agent's own identity, together with the authority mode it acquires under.
- * The path is the one source of the mode its requirement's audit records name,
- * and it takes only audit fields of that mode (#73), so no record can name one
- * mode while its credential came from the other: a delegated path cannot be
- * handed a record naming `app`, by type.
+ * agent's own identity. The path is the one source of the mode its
+ * requirement's audit records name (#73): it builds each attempt's fields and
+ * its acquisition from its own `M`, and the acquisition takes no fields, so no
+ * record can name one mode while its credential came from the other.
  */
 export type AcquisitionPath<M extends AuthorityMode> = {
-  readonly mode: M;
-  readonly acquire: (fields: FederationAuditFields<M>) => Promise<Access>;
+  readonly attemptFor: (requirement: RequirementFields) => PathAttempt<M>;
+};
+
+/** An attempt under mode `mode`: the fields name it, and the acquisition runs under those fields. */
+const attemptOn = <M extends AuthorityMode>(
+  mode: M,
+  requirement: RequirementFields,
+  acquire: (fields: FederationAuditFields<M>) => Promise<Access>,
+): PathAttempt<M> => {
+  const fields: FederationAuditFields<M> = { ...requirement, authority: mode };
+  return { fields, acquire: () => acquire(fields) };
 };
 
 /** The hop a broken port contract is reported at: where the path's egress starts. */
@@ -246,16 +267,17 @@ const freshOf = (credential: AcquiredCredential, mode: AuthorityMode): FreshToke
 
 /** The app path: the bound agent's realm assertion for exactly this capability, then its Entra identity's own credential. */
 const appPath = (deps: CapabilityAuthorityDeps, cell: AccessCell): AcquisitionPath<"app"> => ({
-  mode: "app",
-  acquire: (fields) =>
-    cell.obtain(
-      cacheKeyOf({ mode: "app", identity: fields.entraIdentity, capability: fields.capability }),
-      guarded(deps, fields, async () => {
-        const credential = await federatedGrant(deps.mint, fields.agentClientId, fields.capability, NEVER_ABORTED, (assertion, audience, signal) =>
-          deps.entra.acquireApp(fields.entraIdentity, assertion, audience, signal),
-        );
-        return credential.ok ? ok(freshOf(credential.value, "app")) : credential;
-      }),
+  attemptFor: (requirement) =>
+    attemptOn("app", requirement, (fields) =>
+      cell.obtain(
+        cacheKeyOf({ mode: "app", identity: fields.entraIdentity, capability: fields.capability }),
+        guarded(deps, fields, async () => {
+          const credential = await federatedGrant(deps.mint, fields.agentClientId, fields.capability, NEVER_ABORTED, (assertion, audience, signal) =>
+            deps.entra.acquireApp(fields.entraIdentity, assertion, audience, signal),
+          );
+          return credential.ok ? ok(freshOf(credential.value, "app")) : credential;
+        }),
+      ),
     ),
 });
 
@@ -273,14 +295,15 @@ const delegatedPath = (
   oid: EntraObjectId,
   permissions: DelegatedPermissions,
 ): AcquisitionPath<"delegated"> => ({
-  mode: "delegated",
-  acquire: (fields) =>
-    cell.obtain(
-      cacheKeyOf({ mode: "delegated", identity: fields.entraIdentity, oid, capability: fields.capability }),
-      guarded(deps, fields, async () => {
-        const credential = await custody.redeem({ identity: fields.entraIdentity, gated: fields.capability, permissions }, NEVER_ABORTED);
-        return credential.ok ? ok(freshOf(credential.value, "delegated")) : credential;
-      }),
+  attemptFor: (requirement) =>
+    attemptOn("delegated", requirement, (fields) =>
+      cell.obtain(
+        cacheKeyOf({ mode: "delegated", identity: fields.entraIdentity, oid, capability: fields.capability }),
+        guarded(deps, fields, async () => {
+          const credential = await custody.redeem({ identity: fields.entraIdentity, gated: fields.capability, permissions }, NEVER_ABORTED);
+          return credential.ok ? ok(freshOf(credential.value, "delegated")) : credential;
+        }),
+      ),
     ),
 });
 
@@ -298,16 +321,15 @@ type Routed =
   | Admitted;
 
 /**
- * An admitted requirement and the path it acquires on. Its authority mode is
- * that path's, never a field of its own, and the path is reached only through
- * `onPath`, whose `use` is generic in the mode: inside it the path and the
- * audit fields built from it share one `M`, so every caller handles both
- * modes with one body and none can hand a path another mode's fields.
+ * An admitted requirement and the path it acquires on, of either mode. Its
+ * authority mode is that path's, never a field of its own: the dispatch asks
+ * the path for an attempt, whose fields the path builds under its own mode,
+ * so the dispatch needs no mode and no continuation.
  */
 type Admitted = {
   readonly kind: "admitted";
   readonly capability: AdmittedCapability;
-  readonly onPath: <R>(use: <M extends AuthorityMode>(path: AcquisitionPath<M>) => R) => R;
+  readonly path: AcquisitionPath<AuthorityMode>;
 };
 
 /** A run's routing: each requirement name to what its access makes of it. */
@@ -326,7 +348,7 @@ const routedOf = <R extends AdmittedRoute>(route: R | PassThroughRoute | Refused
 const admittedOf = <M extends AuthorityMode>(route: Extract<AdmittedRoute, { readonly kind: M }>, path: AcquisitionPath<M>): Admitted => ({
   kind: "admitted",
   capability: route.capability,
-  onPath: (use) => use(path),
+  path,
 });
 
 /** The boot-scoped half every run shares. */
@@ -397,30 +419,23 @@ const notAdmitted = (run: Run, nodeId: NodeId, route: RefusedNotAdmittedRoute): 
   return err(frameworkErrorOf({ kind: "not-admitted", route }, run.agent));
 };
 
-/** A requirement's audit fields, their authority the mode of the path it acquires on. */
-const federationFields = <M extends AuthorityMode>(
-  run: Run,
-  nodeId: NodeId,
-  path: AcquisitionPath<M>,
-  subject: FederationSubject,
-): FederationAuditFields<M> => ({
+/** A requirement's audit fields but their mode, which the path it acquires on adds. */
+const requirementFields = (run: Run, nodeId: NodeId, subject: FederationSubject): RequirementFields => ({
   runId: run.runId,
   nodeId,
   capability: subject.gated,
   agentClientId: run.agent,
   entraIdentity: subject.identity,
-  authority: path.mode,
   origin: run.origin,
 });
 
-const acquireHandle = async <M extends AuthorityMode>(
+const acquireHandle = async (
   run: Run,
-  fields: FederationAuditFields<M>,
-  path: AcquisitionPath<M>,
+  { fields, acquire }: PathAttempt<AuthorityMode>,
   served: { readonly requirement: Capability; readonly scope: DownstreamScope },
 ): Promise<Step> => {
   const { deps, audit } = run.boot;
-  const access = await path.acquire(fields);
+  const access = await acquire();
   if (!access.ok) {
     await audit.failedAcquisition(fields, access.error);
     return err(frameworkErrorOf({ kind: "acquisition-failed", capability: fields.capability.capability, fault: access.error }, run.agent));
@@ -441,7 +456,7 @@ const mintAdmitted = (run: Run, nodeId: NodeId, requirement: Capability, admitte
   });
   return match<AdmittedDecision, Step | Promise<Step>>(decision)
     .with({ kind: "audited-refusal" }, async ({ reason, subject }) => {
-      await admitted.onPath((path) => audit.refusal(federationFields(run, nodeId, path, subject), reason));
+      await audit.refusal(admitted.path.attemptFor(requirementFields(run, nodeId, subject)).fields, reason);
       return policyRefusal(scope, run.agent);
     })
     .with({ kind: "unaudited-refusal" }, ({ reason }) => {
@@ -453,7 +468,7 @@ const mintAdmitted = (run: Run, nodeId: NodeId, requirement: Capability, admitte
       return err(frameworkErrorOf({ kind: "acquisition-failed", capability: admitted.capability, fault }, run.agent));
     })
     .with({ kind: "acquire" }, ({ subject, scope: served }) =>
-      admitted.onPath((path) => acquireHandle(run, federationFields(run, nodeId, path, subject), path, { requirement, scope: served })),
+      acquireHandle(run, admitted.path.attemptFor(requirementFields(run, nodeId, subject)), { requirement, scope: served }),
     )
     .exhaustive();
 };

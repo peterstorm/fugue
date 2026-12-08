@@ -63,9 +63,9 @@ const decryptOrUndefined = async (
   }
 };
 
-/** An AES-GCM key over a keyring's raw bytes; a copy, since WebCrypto takes an ArrayBuffer-backed view. */
-const aesKeyOf = (raw: Uint8Array): Promise<CryptoKey> =>
-  crypto.subtle.importKey("raw", new Uint8Array(raw), { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+/** An AES-GCM key over a keyring's raw bytes: every key the keyring hands out is already a fresh copy, so it is imported as is. */
+const aesKeyOf = (raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> =>
+  crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
 
 export const createCustodyCipher = (keyring: CustodyKeyring): CustodyCipher => {
   /**
@@ -76,32 +76,43 @@ export const createCustodyCipher = (keyring: CustodyKeyring): CustodyCipher => {
    * use imports again.
    */
   const imported = new Map<string, Promise<CryptoKey>>();
-  const importedKeyOf = (kid: string, raw: Uint8Array): Promise<CryptoKey> => {
+
+  /**
+   * `kid`'s imported key. Its bytes are read (`read`) only on a miss; a read
+   * that finds none (a kid the keyring does not hold) imports nothing and
+   * answers undefined, which only a read that can miss can do.
+   */
+  function importedKeyOf(kid: string, read: () => Uint8Array<ArrayBuffer>): Promise<CryptoKey>;
+  function importedKeyOf(kid: string, read: () => Uint8Array<ArrayBuffer> | undefined): Promise<CryptoKey> | undefined;
+  function importedKeyOf(kid: string, read: () => Uint8Array<ArrayBuffer> | undefined): Promise<CryptoKey> | undefined {
     const held = imported.get(kid);
     if (held !== undefined) return held;
+    const raw = read();
+    if (raw === undefined) return undefined;
     const key = aesKeyOf(raw);
     imported.set(kid, key);
     key.catch(() => imported.delete(kid));
     return key;
-  };
+  }
 
   return {
     seal: async (binding, plaintext) => {
       const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
       // The keyring carries its active kid with that kid's key (CT-1, #73): sealing needs no lookup that could miss.
-      const key = await importedKeyOf(keyring.active.kid, keyring.active.key);
+      const key = await importedKeyOf(keyring.active.kid, () => keyring.active.key);
       const ciphertext = await crypto.subtle.encrypt(gcm(iv, binding), key, encoder.encode(revealSecret(plaintext)));
       const credential = { kid: keyring.active.kid, iv: base64url(iv), ciphertext: base64url(new Uint8Array(ciphertext)) };
       return { binding, credential } as SealedFor;
     },
 
     open: async (binding, sealed) => {
-      // The record's own kid, active or retired, through the keyring's one lookup.
-      const raw = keyOf(keyring, sealed.kid);
       const iv = decodeBase64url(sealed.iv);
       const ciphertext = decodeBase64url(sealed.ciphertext);
-      if (raw === undefined || iv?.length !== IV_BYTES || ciphertext === undefined) return err("unopenable");
-      const plaintext = await decryptOrUndefined(gcm(iv, binding), await importedKeyOf(sealed.kid, raw), ciphertext);
+      if (iv?.length !== IV_BYTES || ciphertext === undefined) return err("unopenable");
+      // The record's own kid, active or retired, through the keyring's one lookup, on a miss only.
+      const key = importedKeyOf(sealed.kid, () => keyOf(keyring, sealed.kid));
+      if (key === undefined) return err("unopenable");
+      const plaintext = await decryptOrUndefined(gcm(iv, binding), await key, ciphertext);
       return plaintext === undefined ? err("unopenable") : ok(redactSecret(decoder.decode(plaintext)));
     },
   };

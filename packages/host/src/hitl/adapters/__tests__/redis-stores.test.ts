@@ -4,7 +4,7 @@
 
 import { describe, it, expect } from "bun:test";
 import { custodyKeyringOf } from "../../../adapters/__tests__/fixtures/custody-keyring.js";
-import { nonEmptyString, ok, err, REAUTHORIZATION_REASONS } from "@fuguejs/framework";
+import { CUSTODY_REAUTHORIZATION_REASONS, nonEmptyString, ok, err, REAUTHORIZATION_REASONS } from "@fuguejs/framework";
 import type { Result, RunId, NodeId, DagId } from "@fuguejs/framework";
 import type { HitlRedisPort, LogPort } from "../../../ports.js";
 import type { HostError } from "../../../domain/host-error.js";
@@ -24,7 +24,6 @@ import type {
   UserDelegatedAuthority,
 } from "../../../domain/run-authority-contract.js";
 import type { AgentClientId } from "../../../domain/auth.js";
-import type { ReauthorizationReason } from "../../../domain/capability-authority-contract.js";
 import type { Reestablished } from "../../../domain/delegated-custody-contract.js";
 import { encodeCustody } from "../../../domain/port/delegated-custody-store.js";
 import {
@@ -325,9 +324,7 @@ describe("LC-2 re-authorization states — both run stores", () => {
       { ...AWAITING, reason: "refused", claims: `${CA_CLAIMS_TEXT}${" ".repeat(CLAIMS_CHALLENGE_MAX_LENGTH)}` },
       { ...AWAITING, reason: "refused", claims: 42 },
       { ...AWAITING, reason: "refused", claims: null },
-      ...REAUTHORIZATION_REASONS
-        .filter((r): r is Exclude<ReauthorizationReason, "refused"> => r !== "refused")
-        .map((reason) => ({ ...AWAITING, reason, claims: CA_CLAIMS })),
+      ...CUSTODY_REAUTHORIZATION_REASONS.map((reason) => ({ ...AWAITING, reason, claims: CA_CLAIMS })),
     ];
     for (const status of corrupt) {
       const { redis, seed } = seedableRedis();

@@ -31,6 +31,7 @@ import {
   type Capability,
   nodeId,
   ok,
+  parseAadstsCode,
   runId as runIdOf,
   type FrameworkError,
   type InvocationOrigin,
@@ -40,6 +41,8 @@ import {
 } from "@fuguejs/framework";
 import type { FederationAuditFields } from "../broker-audit.js";
 import { createCapabilityAuthority, type AcquisitionPath } from "../capability-authority.js";
+import type { Equals, Pins, Refuses } from "../../domain/__tests__/fixtures/type-pins.js";
+import { discloseFrameworkError } from "../../domain/framework-error-http.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import { brokeredNamespacesOf } from "../../domain/capability-catalog.js";
 import type {
@@ -55,7 +58,7 @@ import type {
 import type { DynamicsReadHandle, MailSendHandle, SitesReadHandle } from "../../domain/capability-scope.js";
 import { epochMsOf } from "../../domain/duration.js";
 import { originOf } from "../../domain/run-authority.js";
-import type { AdmittedCapability, BoundAuthority, BrokeredRunAuthority } from "../../domain/run-authority-contract.js";
+import type { AdmittedCapability, AuthorityMode, BoundAuthority, BrokeredRunAuthority } from "../../domain/run-authority-contract.js";
 import {
   CALENDAR_READ,
   CATALOG,
@@ -407,6 +410,19 @@ describe("the app path", () => {
     expect(w.calls.app).toHaveLength(1);
   });
 
+  it("AS-005, #73: Entra's federation rejection with AADSTS 700212 reaches the node's cause with its code, and the caller's answer omits the code", async () => {
+    const w = createWorld();
+    const code = parseAadstsCode(700212);
+    if (code === undefined) throw new Error("fixture: 700212 is an AADSTS code");
+    w.script.app = () => err({ kind: "federation-rejected", reason: "audience", aadsts: code });
+    const failure = expectFailure(await openRun(w, agentRun(AGENT, [MAIL_SEND])).mint("send", [MAIL_SEND]));
+    if (failure.kind !== "authority-unavailable") throw new Error(`expected authority-unavailable, got ${failure.kind}`);
+    expect(failure.cause).toEqual(federationRejectedCause("audience", code));
+    const disclosed = discloseFrameworkError(failure);
+    expect(disclosed).toMatchObject({ kind: "client-safe", status: 502, details: { cause: { kind: "federation-rejected", reason: "audience" } } });
+    expect(JSON.stringify(disclosed)).not.toContain("700212");
+  });
+
   it("a port that throws across its boundary is infra-unreachable at the path's entry hop, logged once naming the run, node, capability, Entra identity and the thrown value's name but never its message, and never cached", async () => {
     const w = createWorld();
     const bound = agentRun(AGENT, [MAIL_SEND]);
@@ -753,22 +769,22 @@ describe("one custody cell per user-delegated forRun", () => {
 
 // ── The audit record's authority is its path's mode (#73) ────────────────────
 
-/** Whether a function type accepts an argument of type `A`, decided by the compiler. */
-type Accepts<F extends (arg: never) => unknown, A> = [A] extends [Parameters<F>[0]] ? true : false;
+type AttemptOf<M extends AuthorityMode> = ReturnType<AcquisitionPath<M>["attemptFor"]>;
 
 /**
- * Compile-time pins, never called (the compiler is the assertion; `void` keeps
- * them used, as capability-gate.test.ts's gateBrandPins does): an acquisition
- * path takes only audit fields of its own mode, so a delegated path cannot
- * record authority: app, and an app path cannot record delegated.
+ * Compile-time pins (the compiler is the assertion): a path builds each
+ * attempt's audit fields under its own mode and the attempt's acquisition
+ * takes no fields, so a delegated path's record cannot name `app`, an app
+ * path's cannot name `delegated`, and neither path passes for the other.
  */
-const auditModePins = (): void => {
-  const delegatedTakesApp: Accepts<AcquisitionPath<"delegated">["acquire"], FederationAuditFields<"app">> = false;
-  const delegatedTakesDelegated: Accepts<AcquisitionPath<"delegated">["acquire"], FederationAuditFields<"delegated">> = true;
-  const appTakesDelegated: Accepts<AcquisitionPath<"app">["acquire"], FederationAuditFields<"delegated">> = false;
-  const appTakesEither: Accepts<AcquisitionPath<"app">["acquire"], FederationAuditFields> = false;
-  // @ts-expect-error a delegated path's audit record names its own mode, never "app"
-  const appOnDelegated: FederationAuditFields<"delegated">["authority"] = "app";
-  void [delegatedTakesApp, delegatedTakesDelegated, appTakesDelegated, appTakesEither, appOnDelegated];
-};
-void auditModePins;
+export type AuditModePins = Pins<
+  [
+    Equals<AttemptOf<"delegated">["fields"]["authority"], "delegated">,
+    Equals<AttemptOf<"app">["fields"]["authority"], "app">,
+    Equals<Parameters<AttemptOf<"delegated">["acquire"]>, []>,
+    Equals<Parameters<AttemptOf<"app">["acquire"]>, []>,
+    Refuses<FederationAuditFields<"delegated">["authority"], "app">,
+    Refuses<AcquisitionPath<"delegated">, AcquisitionPath<"app">>,
+    Refuses<AcquisitionPath<"app">, AcquisitionPath<"delegated">>,
+  ]
+>;

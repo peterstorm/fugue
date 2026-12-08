@@ -90,8 +90,8 @@ export type FederationRunOrigin =
  * so it names exactly the capability the credential was (or would have been)
  * narrowed to, never a free string. `M` is the authority mode of the path the
  * record was made on (#73): the capability authority's AcquisitionPath<M>
- * takes only FederationAuditFields<M>, so a delegated path's record cannot
- * name `app`. The emitter reads any mode.
+ * builds each attempt's FederationAuditFields<M> itself, so a delegated
+ * path's record cannot name `app`. The emitter reads any mode.
  */
 export type FederationAuditFields<M extends AuthorityMode = AuthorityMode> = {
   readonly runId: RunId;

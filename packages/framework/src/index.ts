@@ -128,9 +128,16 @@ export { makeNodeContext, consoleLogger, noopTracer, noopObserver, createPassthr
 // deciding a run's authority before execution reads the same node set.
 export { runtimeNodeInventory } from "./shared/runtime-node-inventory.js";
 // The authority-unavailable vocabulary (AD-8), the one construction of its
-// authority-changed failure, and the one runtime list of re-authorization
-// reasons (#73).
-export { authorityChangedError, callerSafeAuthorityUnavailable, federationRejectedCause, REAUTHORIZATION_REASONS } from "./types/errors.js";
+// authority-changed failure, and the one runtime list of each closed reason
+// set, each checked complete against the cause (#73).
+export {
+  authorityChangedError,
+  callerSafeAuthorityUnavailable,
+  CUSTODY_REAUTHORIZATION_REASONS,
+  FEDERATION_REJECTION_REASONS,
+  federationRejectedCause,
+  REAUTHORIZATION_REASONS,
+} from "./types/errors.js";
 export type {
   AuthorityChangedCapability,
   AuthorityUnavailableCause,
@@ -143,8 +150,11 @@ export type {
 export { CLAIMS_CHALLENGE_MAX_LENGTH, claimsChallengeSchema, claimsField, parseClaimsChallenge } from "./types/claims-challenge.js";
 export type { ClaimsChallenge } from "./types/claims-challenge.js";
 // The AADSTS code a federation rejection may carry, for the operator (#73).
-export { aadstsCodeSchema, omitAadsts, parseAadstsCode } from "./types/aadsts-code.js";
-export type { AadstsCode, WithoutAadsts } from "./types/aadsts-code.js";
+// Its wire schema and the omission behind the caller-safe view stay internal:
+// a consumer reads a code through parseAadstsCode and a caller's view through
+// callerSafeAuthorityUnavailable.
+export { parseAadstsCode } from "./types/aadsts-code.js";
+export type { AadstsCode } from "./types/aadsts-code.js";
 // Built-in capability catalogue — runtime values consumed by `fugue capabilities`
 // and any tooling that needs the authoritative built-in set + its metadata.
 export { BUILTIN_CAPABILITY_KEYS, BUILTIN_CAPABILITY_INFO } from "./types/node.js";

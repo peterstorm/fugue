@@ -12,6 +12,7 @@ import * as fc from "fast-check";
 import { audienceOfResource } from "../capability-gate.js";
 import { parseHostConfig } from "../config.js";
 import { parseDynamicsOrgHost } from "../dynamics-org-host.js";
+import { orgHostOf } from "./fixtures.js";
 
 const HOST = "org.crm4.dynamics.com";
 
@@ -68,9 +69,7 @@ describe("parseDynamicsOrgHost", () => {
   it("a parsed host's dynamics audience is exactly https://<host>", () => {
     fc.assert(
       fc.property(fc.domain(), (raw) => {
-        const parsed = parseDynamicsOrgHost(raw);
-        if (!parsed.ok) throw new Error("fc.domain() yields host names");
-        expect<string | undefined>(audienceOfResource("dynamics", parsed.value)).toBe(`https://${raw}`);
+        expect<string | undefined>(audienceOfResource("dynamics", orgHostOf(raw))).toBe(`https://${raw}`);
       }),
     );
   });

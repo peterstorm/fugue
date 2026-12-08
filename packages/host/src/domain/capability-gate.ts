@@ -4,8 +4,10 @@
  * `gateAdmitted` (the mint path's gate) reads the verdict from the admitted
  * capability's name and resource, the agent client's assigned scopes and the
  * configured Dynamics org host, with no I/O and no audit. It classifies
- * nothing: its AdmittedCapability already carries the name and the resource,
- * and the audience is derived from that resource, never passed in (gatedOf).
+ * nothing: its AdmittedCapability already carries the name and the resource.
+ * It matches that resource and builds that resource's own GatedPairing, so the
+ * compiler checks that a capability travels only with its own resource's
+ * audience; no caller passes an audience in.
  *
  * The verdict's order is load-bearing:
  *   1. `scope-not-assigned` — the agent client was never assigned the scope
@@ -28,11 +30,14 @@
 
 import { match } from "ts-pattern";
 import type { AdmittedCapability, CapabilityResource } from "./run-authority-contract.js";
-import type { GatedCapability, ResourceAudience } from "./capability-authority-contract.js";
+import type { GatedCapability, GatedPairing, ResourceAudience } from "./capability-authority-contract.js";
 import type { DynamicsOrgHost } from "./dynamics-org-host.js";
 
 /** Why the gate refused a brokered capability; each is one audit refusal reason. */
 export type GateRefusalReason = "scope-not-assigned" | "dynamics-org-host-unset";
+
+/** A resource's audience: always there for `graph`, absent for `dynamics` with no host configured. */
+type AudienceOf<R extends CapabilityResource> = ResourceAudience<R> | (R extends "dynamics" ? undefined : never);
 
 /**
  * The downstream audience a resource's credential is narrowed to: Microsoft
@@ -40,31 +45,18 @@ export type GateRefusalReason = "scope-not-assigned" | "dynamics-org-host-unset"
  * `dynamics` resource with no host configured, never a placeholder. The only
  * ResourceAudience builder.
  */
-export const audienceOfResource = <R extends CapabilityResource>(
-  resource: R,
-  dynamicsOrgHost: DynamicsOrgHost | undefined,
-): ResourceAudience<R> | undefined => {
-  const url = match<CapabilityResource>(resource)
-    .returnType<string | undefined>()
+export const audienceOfResource = <R extends CapabilityResource>(resource: R, dynamicsOrgHost: DynamicsOrgHost | undefined): AudienceOf<R> =>
+  match<CapabilityResource, string | undefined>(resource)
     .with("graph", () => "https://graph.microsoft.com")
     .with("dynamics", () => (dynamicsOrgHost === undefined ? undefined : `https://${dynamicsOrgHost}`))
-    .exhaustive();
-  return url === undefined ? undefined : (url as ResourceAudience<R>);
-};
+    .exhaustive() as AudienceOf<R>;
 
 /**
- * The one GatedCapability builder: the admitted capability with the audience
- * audienceOfResource derives from its own resource, or `undefined` when that
- * resource has none. It takes no audience, so none can be paired with a
- * capability by a caller; the type carries the pairing (GatedCapability<R>).
+ * The one GatedCapability minter. It brands a pairing its caller built for one
+ * named resource `R`, so the compiler has already checked that the audience is
+ * that resource's; the cast adds only that the gate passed.
  */
-const gatedOf = <R extends CapabilityResource>(
-  capability: AdmittedCapability & { readonly resource: R },
-  dynamicsOrgHost: DynamicsOrgHost | undefined,
-): GatedCapability<R> | undefined => {
-  const audience = audienceOfResource(capability.resource, dynamicsOrgHost);
-  return audience === undefined ? undefined : ({ capability, audience } as GatedCapability<R>);
-};
+const gatedOf = <R extends CapabilityResource>(pairing: GatedPairing<R>): GatedCapability<R> => pairing as GatedCapability<R>;
 
 /** The mint path's verdict for one admitted capability. */
 export type AdmittedGateDecision =
@@ -72,9 +64,8 @@ export type AdmittedGateDecision =
   | { readonly kind: "gated"; readonly gated: GatedCapability };
 
 /**
- * Gate one admitted capability: refuse it with zero egress, or answer the
- * GatedCapability gatedOf builds, narrowed to the audience its resource
- * names. Pure and total.
+ * Gate one admitted capability: refuse it with zero egress, or answer it
+ * gated at its own resource's audience. Pure and total.
  */
 export const gateAdmitted = (
   capability: AdmittedCapability,
@@ -82,6 +73,16 @@ export const gateAdmitted = (
   dynamicsOrgHost: DynamicsOrgHost | undefined,
 ): AdmittedGateDecision => {
   if (!assigned.has(capability.name)) return { kind: "refused", capability, reason: "scope-not-assigned" };
-  const gated = gatedOf(capability, dynamicsOrgHost);
-  return gated === undefined ? { kind: "refused", capability, reason: "dynamics-org-host-unset" } : { kind: "gated", gated };
+  return match<AdmittedCapability, AdmittedGateDecision>(capability)
+    .with({ resource: "graph" }, (graph) => ({
+      kind: "gated",
+      gated: gatedOf<"graph">({ capability: graph, audience: audienceOfResource(graph.resource, dynamicsOrgHost) }),
+    }))
+    .with({ resource: "dynamics" }, (dynamics) => {
+      const audience = audienceOfResource(dynamics.resource, dynamicsOrgHost);
+      return audience === undefined
+        ? { kind: "refused", capability, reason: "dynamics-org-host-unset" }
+        : { kind: "gated", gated: gatedOf<"dynamics">({ capability: dynamics, audience }) };
+    })
+    .exhaustive();
 };

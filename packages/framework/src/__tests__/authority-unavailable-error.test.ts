@@ -22,8 +22,9 @@ import {
   asFrameworkError,
   authorityChangedError,
   callerSafeAuthorityUnavailable,
+  CUSTODY_REAUTHORIZATION_REASONS,
+  FEDERATION_REJECTION_REASONS,
   federationRejectedCause,
-  omitAadsts,
   formatFrameworkError,
   isFrameworkError,
   isFrameworkErrorKind,
@@ -40,6 +41,7 @@ import {
   type CallerSafeAuthorityUnavailableCause,
   type FrameworkError,
 } from "../index.js";
+import { omitAadsts } from "../types/aadsts-code.js";
 import { FRAMEWORK_ERROR_KINDS, messageOf, retriabilityOf } from "../types/errors.js";
 
 // ---------------------------------------------------------------------------
@@ -79,7 +81,7 @@ const aadstsArb: fc.Arbitrary<AadstsCode> = fc
 
 /** federationRejectedCause's arguments: every reason, with a code or none. */
 const federationArgsArb = fc.record({
-  reason: fc.constantFrom("issuer", "subject", "audience", "unknown"),
+  reason: fc.constantFrom(...FEDERATION_REJECTION_REASONS),
   aadsts: fc.option(aadstsArb, { nil: undefined }),
 });
 
@@ -366,7 +368,7 @@ describe("authority-unavailable: a refusal's claims challenge (ADR-0111)", () =>
   });
 
   it("never survives on custody expiry, absence or an unopenable record: the cause strips it", () => {
-    for (const reason of REAUTHORIZATION_REASONS.filter((r) => r !== "refused")) {
+    for (const reason of CUSTODY_REAUTHORIZATION_REASONS) {
       const smuggled = { kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "reauthorization-required", reason, claims: challenge } };
       expect(isFrameworkError(smuggled)).toBe(false);
       expect(asFrameworkError(smuggled)).toEqual({ kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "reauthorization-required", reason } } as FrameworkError);
@@ -446,8 +448,8 @@ describe("callerSafeAuthorityUnavailable — the caller-safe view, by omission (
 });
 
 /**
- * Compile-time pins, never called (`void` keeps them used, as
- * capability-gate.test.ts's gateBrandPins does):
+ * Compile-time pins, never called (`void` keeps them used; each
+ * `@ts-expect-error` fails the build, TS2578, once its line compiles):
  *   - the caller-safe federation cause has no aadsts key;
  *   - a caller-safe value is a proof: neither a full error nor its cause, nor
  *     a literal of a cause that never carried a code, is caller-safe; only

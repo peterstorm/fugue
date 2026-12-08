@@ -1,37 +1,4 @@
-/**
- * The one minter of the BoundAuthority brand (IN-6): an authority paired with
- * its own run's id. There is one binder per place a pair comes from, and each
- * takes that source's own proof of the pairing, never a loose
- * `{ runId, authority }`, and never a delegation window built elsewhere:
- *
- *   - boundFromAdmission      a decided admission: the AdmittedRun's own run id
- *                             and its own plan, which is the authority;
- *   - boundFromEstablishment  a pending admission established: the AdmittedRun's
- *                             run id, its plan's agent, initiator and access,
- *                             and the window it opens itself at establishment's
- *                             clock read;
- *   - boundFromRenewal        a re-establishment: the bound it renews, every
- *                             field kept but the window, which it renews itself
- *                             from the bound's own;
- *   - boundFromRecord         a RecordedRun: a run record as a run store parsed
- *                             it, its own run id and authority.
- *
- * Neither window binder accepts a DelegationWindow (#73): each derives its
- * window through the INV-8 owner (delegated-custody.ts) from what only it
- * holds, so a window opened for another run cannot be bound to this one.
- *
- * All four end in `bind`, the module's one cast; the
- * contract-brand-single-minter-bound-authority lint rule refuses a
- * BoundAuthority cast anywhere else outside the tests (#73). A bound is narrowed
- * by matching `{ authority: { kind } }` (BoundAuthority is distributive), which
- * keeps the very pair it held, so no binder exists for narrowing. What proves
- * a run id is the run's own, and the limit no type closes, is the
- * BoundAuthority type's doc (run-authority-contract.ts).
- *
- * Above delegated-custody.ts, whose window rules it derives through, and below
- * run-authority.ts; delegated-custody.ts imports nothing from here, so neither
- * edge closes a cycle.
- */
+/** What the brand proves, and its one limit (a spread can edit a field), is on the BoundAuthority type in run-authority-contract.ts. */
 
 import type { RunId } from "@fuguejs/framework";
 import { openDelegationWindow, renewDelegationWindow } from "./delegated-custody.js";

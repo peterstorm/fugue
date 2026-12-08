@@ -1,7 +1,7 @@
 {
   "kind": "regex",
   "name": "contract-brand-single-minter-dynamics-org-host",
-  "description": "#73: DynamicsOrgHost is minted only in packages/host/src/domain/dynamics-org-host.ts, by parseDynamicsOrgHost, which proves a bare DNS host name (RFC 1123) so a dynamics capability's audience is exactly https://<host>. A cast elsewhere would skip that grammar; this rule refuses a cast to DynamicsOrgHost outside its owner file and the tests. Every cast form is refused: `as X` (which also catches `as unknown as X`), the angle-bracket `<X>x`, and, for a brand built on the contract's Brand, the literal `as Brand<..., \"X\">`. The linter reads one line at a time, so a cast split across lines is held by review. (the contract-brand-single-minter-* family, table-tested by scripts/__tests__/contract-brand-rules.test.ts).",
+  "description": "#73: DynamicsOrgHost is minted only in packages/host/src/domain/dynamics-org-host.ts, by parseDynamicsOrgHost, which proves a bare DNS host name (RFC 1123) so a dynamics capability's audience is exactly https://<host>. A cast elsewhere would skip that grammar; this rule refuses a cast to DynamicsOrgHost outside its owner file and the tests. Every cast form is refused: `as X` (which also catches `as unknown as X`), the angle-bracket `<X>x`, and, for a brand built on the contract's Brand, the literal `as Brand<..., \"X\">`. The linter reads one line at a time, so a cast split across lines is held by review. (the contract-brand-single-minter-* family, generated from scripts/contract-brand-families.ts by `bun run generate:brand-rules` and table-tested by scripts/__tests__/contract-brand-rules.test.ts).",
   "extensions": [
     ".ts",
     ".tsx"

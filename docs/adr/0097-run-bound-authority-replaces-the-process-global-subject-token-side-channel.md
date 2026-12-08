@@ -94,25 +94,22 @@ lifecycle.**
     the leg's custody cap; it opens the window itself), `boundFromRenewal`
     (the bound it renews, and renews its own window at the renewal instant)
     and `boundFromRecord` (a `RecordedRun`: a run record as a run store
-    parsed it, on both stores RunMetaSchema's parse of the store's own
-    encoding of the record). `RecordedRun` is a brand minted only in
-    `packages/host/src/hitl/adapters/run-store.ts`; what it proves is stated
-    once, in its type doc
+    parsed it). `RecordedRun` is a brand minted only by `parseRecordedMeta`
+    in `packages/host/src/hitl/adapters/run-store.ts`, the run metadata
+    schema's parse of the store's own encoding of a record, which every
+    record on either run store, Redis or in-memory, comes from; what it
+    proves is stated once, in its type doc
     ([run-authority-contract.ts](../../packages/host/src/domain/run-authority-contract.ts)).
     `RunRecord` and `RunMetadata` carry it, and what a caller
     hands a store to write is the unbranded `RunRecordFields`. Neither a loose
     pair nor a structural literal of every record field compiles as a record.
     `BoundAuthority` is distributive over its authority, so a holder narrows it
     with a ts-pattern match on `authority.kind` and keeps the very pair;
-    nothing re-pairs a run id. Two rules hold the two halves: the
-    contract-brand-single-minter-recorded-run rule
-    (`.claude/linter/rules/contract-brand-single-minter-recorded-run.json`)
-    refuses a cast to `RecordedRun`, `RunRecord` or `RunMetadata` outside
-    run-store.ts and the tests, and `BoundAuthority` has its own rule,
-    contract-brand-single-minter-bound-authority
-    (`.claude/linter/rules/contract-brand-single-minter-bound-authority.json`),
-    owned by bound-authority.ts. [ADR-0114](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md)'s
-    rule table lists every rule of the family with its brands and owner. The limit
+    nothing re-pairs a run id. Lint refuses a cast to `BoundAuthority`, and to
+    `RecordedRun`, `RunRecord` or `RunMetadata`, outside each brand's owner
+    and the tests; ADR-0114's
+    [rule table](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md#what-moved-from-convention-into-type-or-lint)
+    names the rules and owners. The limit
     the types cannot close: a holder of a branded record can spread it and
     replace a field, and the spread keeps the brand; the brands stop a pair
     being assembled from loose parts, not a branded one being edited on

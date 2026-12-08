@@ -185,14 +185,8 @@ beforeAll(async () => {
 
 // ── Wire shapes, parsed (never cast) ─────────────────────────────────────────
 
-/** The served park reasons: exactly the park causes, so a cause added to ParkCause fails to compile here until the view's schema accepts it. */
-const PARK_REASONS = {
-  refused: "refused",
-  "custody-absent": "custody-absent",
-  "custody-unopenable": "custody-unopenable",
-  "custody-expired": "custody-expired",
-} as const satisfies { readonly [K in ParkCause]: K };
-const reasonSchema = z.enum(PARK_REASONS);
+/** The served park reasons: exactly the park causes, read from the framework's one list (checked complete against the cause at compile time). */
+const reasonSchema = z.enum(REAUTHORIZATION_REASONS);
 type ParkReason = ParkCause;
 
 const viewCore = { nodeId: z.string(), capability: z.string(), reason: reasonSchema, until: z.number().int() } as const;

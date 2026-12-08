@@ -33,6 +33,7 @@ import {
   createMapNode,
   nonEmptyString,
   authorityChangedError,
+  CUSTODY_REAUTHORIZATION_REASONS,
   federationRejectedCause,
   REAUTHORIZATION_REASONS,
   runId,
@@ -67,7 +68,6 @@ import type {
   RunAuthority,
 } from "../../../domain/run-authority-contract.js";
 import type { AgentClientId } from "../../../domain/auth.js";
-import type { ReauthorizationReason } from "../../../domain/capability-authority-contract.js";
 import { classifyCapabilities, parseCapabilityCatalog } from "../../../domain/capability-catalog.js";
 import { durationOfSeconds, epochMsOf } from "../../../domain/duration.js";
 import { openDelegationWindow } from "../../../domain/delegated-custody.js";
@@ -670,7 +670,7 @@ describe("createRunExecutor — the park seam: a node needing re-authorization p
   });
 
   it("ADR-0111: a custody reason never parks with a claims key", () => {
-    for (const reason of REAUTHORIZATION_REASONS.filter((r): r is Exclude<ReauthorizationReason, "refused"> => r !== "refused")) {
+    for (const reason of CUSTODY_REAUTHORIZATION_REASONS) {
       const parked = toSettledOutcome({
         kind: "parked",
         nodeId: nodeId("only"),

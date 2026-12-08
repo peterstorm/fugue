@@ -80,8 +80,22 @@ export type MissingCapability = {
 
 // The closed vocabularies of `AuthorityUnavailableCause`, each written once and
 // read by both the type and its persisted parser.
-const FEDERATION_REJECTION_REASONS = ["issuer", "subject", "audience", "unknown"] as const;
-const CUSTODY_REAUTHORIZATION_REASONS = ["custody-expired", "custody-absent", "custody-unopenable"] as const;
+
+/**
+ * Every reason a `federation-rejected` cause can carry, the one runtime list
+ * of them (#73): the federated assertion's issuer, subject or audience, or
+ * unknown. Complete by construction: the cause's reason type is read off this
+ * list, so a reason exists only by being listed here.
+ */
+export const FEDERATION_REJECTION_REASONS = ["issuer", "subject", "audience", "unknown"] as const;
+
+/**
+ * Every custody reason a `reauthorization-required` cause can carry, the one
+ * runtime list of them (#73): the reasons REAUTHORIZATION_REASONS holds beside
+ * Entra's `refused`, which alone may carry a claims challenge. Complete by
+ * construction: the cause's custody variant reads its reason type off this list.
+ */
+export const CUSTODY_REAUTHORIZATION_REASONS = ["custody-expired", "custody-absent", "custody-unopenable"] as const;
 const AUTHORITY_CHANGE_KINDS = ["mode-changed", "removed", "newly-brokered", "resource-changed", "permissions-changed"] as const;
 
 /** One admitted capability whose authority the host no longer matches (AD-12). */
