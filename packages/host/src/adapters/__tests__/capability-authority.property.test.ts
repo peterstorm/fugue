@@ -18,7 +18,6 @@
  *   the refusal has a federation subject
  */
 
-import { isMatching } from "ts-pattern";
 import { describe, expect, it } from "bun:test";
 import * as fc from "fast-check";
 import { dagId, nodeId, ok, runId as runIdOf, type Capability, type ScopedCapabilityHandle } from "@fuguejs/framework";
@@ -30,6 +29,7 @@ import { brokeredNamespacesOf } from "../../domain/capability-catalog.js";
 import type { AuditPort, CapabilityAuthorityDeps, EntraIdentityRef, RunCustodyCellOf } from "../../domain/capability-authority-contract.js";
 import type { DynamicsReadHandle, SitesReadHandle, MailSendHandle } from "../../domain/capability-scope.js";
 import { custodyBindingOf, transitionCustody } from "../../domain/delegated-custody.js";
+import { expectDelegatedBound } from "../../domain/__tests__/fixtures/admitted-run.js";
 import { parseCustodySeconds } from "../../domain/__tests__/fixtures/custody-seconds.js";
 import { epochMsOf } from "../../domain/duration.js";
 import { custodyKeyOf, establishmentOf, readCustody } from "../../domain/port/delegated-custody-store.js";
@@ -178,7 +178,7 @@ describe("capability authority under scheduled interleavings", () => {
     await fc.assert(
       fc.asyncProperty(fc.scheduler(), fc.array(fc.constantFrom(...DELEGATED), { minLength: 1, maxLength: 8 }), async (s, capabilities) => {
         const bound = boundOf({ agent: AGENTS[0]!, kind: "user-delegated", user: USERS[0]! }, 0);
-        if (!isMatching({ authority: { kind: "user-delegated" } } as const, bound)) throw new Error("fixture: expected a user-delegated run");
+        expectDelegatedBound(bound);
         const binding = custodyBindingOf(bound);
         const sealed = await cipher.seal(binding, redactSecret(REFRESH));
         const held = unwrap(transitionCustody({ kind: "absent" }, { kind: "establish", sealed, nowMs: epochMsOf(T0), cap: unwrap(parseCustodySeconds(3600, 604_800)) }));

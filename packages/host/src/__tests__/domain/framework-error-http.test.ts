@@ -7,7 +7,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import { aadstsField, authorityChangedError, frameworkError, parseAadstsCode, type AuthorityUnavailableCause, type FrameworkError } from "@fuguejs/framework";
+import { authorityChangedError, federationRejectedCause, frameworkError, parseAadstsCode, type AuthorityUnavailableCause, type FrameworkError } from "@fuguejs/framework";
 import { classifyFrameworkError, discloseFrameworkError } from "../../domain/framework-error-http.js";
 
 describe("classifyFrameworkError", () => {
@@ -215,7 +215,8 @@ describe("classifyFrameworkError", () => {
   // breaker and none invites a retry with Retry-After.
   describe("authority-unavailable (AD-8)", () => {
     // An authority-changed failure's scope is derived from its first change, so
-    // it is built through its one construction; every other cause is a literal.
+    // it is built through its one construction, and a federation rejection's
+    // cause through federationRejectedCause; every other cause is a literal.
     const failure = (cause: AuthorityUnavailableCause): FrameworkError =>
       cause.kind === "authority-changed"
         ? authorityChangedError("agent-x", cause.changes)
@@ -223,7 +224,7 @@ describe("classifyFrameworkError", () => {
     const statusByCause: ReadonlyArray<readonly [AuthorityUnavailableCause, number]> = [
       [{ kind: "federation-grant-missing", grants: ["entra-exchange"] }, 403],
       [{ kind: "authority-unconfigured", missing: ["ENTRA_TENANT_ID"] }, 503],
-      [{ kind: "federation-rejected", reason: "audience" }, 502],
+      [federationRejectedCause("audience"), 502],
       [{ kind: "reauthorization-required", reason: "refused" }, 401],
       [{ kind: "reauthorization-required", reason: "custody-expired" }, 401],
       [{ kind: "reauthorization-required", reason: "custody-absent" }, 401],
@@ -243,7 +244,7 @@ describe("classifyFrameworkError", () => {
     }
 
     it("#73, ADR-0112: a federation rejection's AADSTS code is the operator's, never the caller's: the 502 body names the reason alone", () => {
-      const rejected = failure({ kind: "federation-rejected", reason: "audience", ...aadstsField(parseAadstsCode(700212)) });
+      const rejected = failure(federationRejectedCause("audience", parseAadstsCode(700212)));
       const answer = discloseFrameworkError(rejected);
       expect(answer).toEqual({
         kind: "client-safe",
@@ -266,14 +267,14 @@ describe("classifyFrameworkError", () => {
       const statuses = [
         classifyFrameworkError(failure({ kind: "federation-grant-missing", grants: ["graph:mail.send"] })).status,
         classifyFrameworkError(failure({ kind: "authority-unconfigured", missing: ["ENTRA_AGENT_IDENTITIES"] })).status,
-        classifyFrameworkError(failure({ kind: "federation-rejected", reason: "unknown" })).status,
+        classifyFrameworkError(failure(federationRejectedCause("unknown"))).status,
         classifyFrameworkError(failure({ kind: "reauthorization-required", reason: "refused" })).status,
       ];
       expect(new Set(statuses).size).toBe(statuses.length);
       // A federation rejection is not a transient outage: never the 503 of
       // infra-unreachable, never a breaker trip.
       const outage = classifyFrameworkError({ kind: "infra-unreachable", operation: "federation", hop: "entra", message: "down" });
-      expect(classifyFrameworkError(failure({ kind: "federation-rejected", reason: "issuer" }))).not.toEqual(outage);
+      expect(classifyFrameworkError(failure(federationRejectedCause("issuer")))).not.toEqual(outage);
     });
 
     it("a fan whose primary child failed authority-unavailable takes that child's class", () => {

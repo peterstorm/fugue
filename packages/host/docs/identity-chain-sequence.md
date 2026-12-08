@@ -302,10 +302,12 @@ sequenceDiagram
   end
 ```
 
-A HITL run that meets `reauthorization-required` (for one of the four
-reasons `ReauthorizationReason` in CT-2 names: `refused`, `custody-expired`,
-`custody-absent` or `custody-unopenable`) parks at that node in
-`awaiting-reauthorization`. The owner
+A HITL run that meets `reauthorization-required` (Entra refused C9 above, or
+C7 found no custody the cell can redeem; its reason is a
+`ReauthorizationReason`, whose set is listed in its doc comment in
+[CT-2](../src/domain/capability-authority-contract.ts) and in the monorepo's
+CONTEXT.md Re-authorization entry)
+parks at that node in `awaiting-reauthorization`. The owner
 team is notified, and `GET /runs/:runId` shows what to present and until when.
 A synchronous run fails with the typed re-authorization-required error (HTTP
 401). Custody is deleted at every terminal state. A run evicted while awaiting

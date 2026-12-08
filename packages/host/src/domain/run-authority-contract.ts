@@ -199,9 +199,10 @@ export type BrokeredNamespaces = Brand<ReadonlySet<string>, "BrokeredNamespaces"
  * One capability a run admitted, with the resource it was admitted against.
  * Built only by capability-catalog.ts's admittedCapabilityFrom, from a name in
  * the catalog grammar: admission calls it through admittedCapabilityOf(scope),
- * the run store's access parse with the name it read back.
+ * the run store's access parse with the name it read back. The name keeps its
+ * CapabilityName brand, so a holder reads a parsed name, never a bare string.
  */
-export type AdmittedCapability = Brand<{ readonly name: string; readonly resource: CapabilityResource }, "AdmittedCapability">;
+export type AdmittedCapability = Brand<{ readonly name: CapabilityName; readonly resource: CapabilityResource }, "AdmittedCapability">;
 
 // ── Requirements ─────────────────────────────────────────────────────────────
 
@@ -267,15 +268,18 @@ export type CustodySeconds = Brand<number, "CustodySeconds">;
 /**
  * DELEGATED_CUSTODY_KEYS parsed: every key 32 bytes. `active` is the kid every
  * new record is sealed under together with that kid's key, one value, so a
- * sealer never looks the active kid up in `keys` and no keyring without an
- * active key is representable (#73); `keys` holds every kid a record may be
- * opened under, the active one included. Built only by parseCustodyKeyring,
- * which freezes it and proves the active kid is one of `keys`.
+ * sealer never looks the active kid up and no keyring without an active key is
+ * representable (#73). `retired` holds every other kid a record may still be
+ * opened under, and never the active one, so the active key is held once and
+ * no second copy of it can diverge. custody-keyring.ts's keyOf is the one
+ * lookup of a kid's key across both. Every key read (`active.key`, a retired
+ * key, keyOf's answer) is a fresh copy. Built only by parseCustodyKeyring,
+ * which freezes it.
  */
 export type CustodyKeyring = Brand<
   {
     readonly active: { readonly kid: string; readonly key: Uint8Array };
-    readonly keys: ReadonlyMap<string, Uint8Array>;
+    readonly retired: ReadonlyMap<string, Uint8Array>;
   },
   "CustodyKeyring"
 >;
@@ -565,8 +569,9 @@ export type AdmittedRunFields<P extends RunAuthorityPlan = RunAuthorityPlan> = {
  * nothing re-pairs a run id to narrow it.
  *
  * That a run id is that run's own is proved by the brand each binder takes
- * (AdmittedRun, minted by admission; RecordedRun, minted by the run store's
- * read), not by the id itself, since a RunId carries nothing of the run. The
+ * (AdmittedRun, minted by admission; BoundAuthority, minted by a binder;
+ * RecordedRun, minted by the run store's read), not by the id itself, since a
+ * RunId carries nothing of the run. The
  * limit no type closes: a holder of a branded value can spread it and replace
  * a field (`{ ...record, runId }`), and the spread keeps the brand; the brands
  * stop a pair being made from loose parts, not one being edited on purpose.
@@ -576,20 +581,28 @@ export type BoundAuthority<A extends RunAuthority = RunAuthority> = A extends Ru
   : never;
 
 /**
- * A persisted run record as the run store read it: its identity and the
+ * A persisted run record as a run store holds it: its identity and the
  * authority admission (and establishment) recorded for it. Minted only by
- * hitl/adapters/run-store.ts, where a store reads a record (the Redis store
- * at its parse of the stored bytes, the in-memory store at the record it
- * holds), so a structural `{ runId, dagId, ownerTeam, authority }` literal is
- * not one (#73). hitl's RunRecord and RunMetadata carry this brand; the domain
- * cannot name them (hitl sits above it), so the record binder names this.
+ * hitl/adapters/run-store.ts, so a structural `{ runId, dagId, ownerTeam,
+ * authority }` literal is not one (#73). What the brand proves is the store's:
+ * over Redis, that the record was parsed from the stored bytes; in the
+ * in-memory double, only that the store holds it (create mints it from the
+ * caller's record as given). It is a proof of provenance, not a parse-level
+ * guarantee on every store. hitl's RunRecord and RunMetadata carry this brand;
+ * the domain cannot name them (hitl sits above it), so the record binder names
+ * this.
  */
 export type RecordedRun<A extends RunAuthority = RunAuthority> = Brand<RecordedRunFields<A>, "RecordedRun">;
 
-/** A RecordedRun's fields without its brand: what its one minter (run-store.ts's recordedOf) casts. */
+/**
+ * A RecordedRun's fields without its brand: what its one minter (run-store.ts's
+ * recordedOf) casts, and the one declaration of these fields hitl's
+ * RunRecordFields extends.
+ */
 export type RecordedRunFields<A extends RunAuthority = RunAuthority> = {
   readonly runId: RunId;
   readonly dagId: DagId;
+  /** Immutable resource owner captured from the registered DAG at acceptance. */
   readonly ownerTeam: Team;
   readonly authority: A;
 };

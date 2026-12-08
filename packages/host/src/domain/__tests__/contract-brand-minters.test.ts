@@ -9,8 +9,10 @@
  *     takes only a CapabilityName.
  *   - BoundAuthority: each binder takes its own source's proof of the pairing;
  *     the record binder (and delegatedBoundOf) takes a RecordedRun, which only
- *     the run store's read mints, never a structural literal of a record's
- *     fields, and the admission binders take an AdmittedRun of the right plan.
+ *     a run store mints (Redis at its parse of the stored bytes, the in-memory
+ *     double at create and metadataOf), never a structural literal of a
+ *     record's fields, and the admission binders take an AdmittedRun of the
+ *     right plan.
  *   - AdmittedRun / BoundAuthority are distributive, so a match narrows the
  *     branded value itself with no cast.
  *   - KeycloakLeg: unwired names a non-empty list of exactly its own keys.
@@ -32,9 +34,11 @@ import {
   parseCapabilityCatalog,
   parseCapabilityName,
   resourceOf,
+  type CapabilityName,
 } from "../capability-catalog.js";
 import { accessOf, bindAdmission, delegatedBoundOf, parseRunAuthority, serializeRunAuthority } from "../run-authority.js";
 import type {
+  AdmittedCapability,
   AdmittedRun,
   BoundAuthority,
   CapabilityScope,
@@ -46,7 +50,7 @@ import type {
   RunAuthorityPlan,
   UserDelegatedAuthority,
 } from "../run-authority-contract.js";
-import { admittedWith, boundAs, recordedAs, UNBROKERED_AUTHORITY } from "./fixtures/admitted-run.js";
+import { admittedWith, boundAs, expectDelegatedBound, recordedAs, UNBROKERED_AUTHORITY } from "./fixtures/admitted-run.js";
 
 const unwrap = <T>(result: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }): T => {
   if (!result.ok) throw new Error(`fixture: ${JSON.stringify(result.error)}`);
@@ -99,11 +103,14 @@ describe("AdmittedCapability: admittedCapabilityFrom is the only builder (#73)",
   });
 });
 
-const admittedCapabilityPins = (): void => {
+const admittedCapabilityPins = (admitted: AdmittedCapability): void => {
   // @ts-expect-error a bare string is not a CapabilityName: the builder takes only a parsed name
   admittedCapabilityFrom("msgraph:mail.send", "graph");
   // @ts-expect-error the resource is the catalog's closed set, nothing else
   admittedCapabilityFrom(unwrap(parseCapabilityName("msgraph:mail.send")), "sharepoint");
+  // An admitted capability's name is the parsed name it was built from, never widened to a string.
+  const name: CapabilityName = admitted.name;
+  void name;
 };
 void admittedCapabilityPins;
 
@@ -130,7 +137,7 @@ describe("BoundAuthority: each binder pairs a run id only with its own source's 
 
   it("a distributive BoundAuthority narrows by matching its authority's kind, keeping the very pair it held", () => {
     const bound = boundAs<RunAuthority>(RUN, UNBROKERED_AUTHORITY);
-    expect(isMatching({ authority: { kind: "user-delegated" } } as const, bound)).toBe(false);
+    expect(() => expectDelegatedBound(bound)).toThrow("expected a user-delegated run, got unbrokered");
     expect(isMatching({ authority: { kind: "unbrokered" } } as const, bound)).toBe(true);
   });
 });
@@ -143,7 +150,7 @@ const boundAuthorityPins = (admitted: AdmittedRun, pending: AdmittedRun<PendingP
   boundFromRecord(fields);
   // @ts-expect-error delegatedBoundOf takes the same proof: a structural record is refused
   delegatedBoundOf(fields);
-  // @ts-expect-error an object literal is not a RecordedRun: only the run store's read mints one
+  // @ts-expect-error an object literal is not a RecordedRun: only a run store mints one
   const recorded: RecordedRun = fields;
   // @ts-expect-error an AdmittedRun carries a plan, not a recorded authority
   boundFromRecord(admitted);

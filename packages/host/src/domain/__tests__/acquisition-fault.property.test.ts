@@ -26,7 +26,7 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { aadstsField, formatFrameworkError, parseAadstsCode } from "@fuguejs/framework";
+import { formatFrameworkError, isFrameworkError, parseAadstsCode } from "@fuguejs/framework";
 import { admitted } from "./fixtures/capabilities.js";
 import { CA_CLAIMS, claimsChallengeArb } from "./fixtures/claims-challenge.js";
 import { frameworkErrorOf, reauthorizationNeedOf, runAuthorityRefusalOf } from "../acquisition-fault.js";
@@ -55,6 +55,7 @@ import type { AdmittedCapability, DelegationNotEstablishedReason, NonEmptyArray 
 const delegatedCapability = (name: string): AdmittedCapability => admitted(name, "delegated");
 
 const AGENT = "agent-SENTINEL-client" as AgentClientId;
+const AADSTS_700212 = parseAadstsCode(700212);
 const MAIL_SEND = delegatedCapability("msgraph:mail.send");
 const SITES_READ = delegatedCapability("msgraph:sites.read");
 
@@ -123,7 +124,7 @@ const faultOver = <H extends Hop, R extends ReauthorizationReason>(
     nonEmpty(configKey).map((keys): AcquisitionFault => ({ kind: "unconfigured", why: "rejected", keys })),
     fc
       .record({ reason: rejectionReason, aadsts: fc.option(fc.integer({ min: 1, max: 9_999_999 }).map(parseAadstsCode), { nil: undefined }) })
-      .map(({ reason, aadsts }): AcquisitionFault => ({ kind: "federation-rejected", reason, ...aadstsField(aadsts) })),
+      .map(({ reason, aadsts }): AcquisitionFault => ({ kind: "federation-rejected", reason, ...(aadsts === undefined ? {} : { aadsts }) })),
     fc
       .record({ hop: fc.constantFrom<Hop>(...hops), cause: causeArb })
       .map(({ hop, cause }): AcquisitionFault => ({ kind: "unreachable", hop, cause })),
@@ -215,7 +216,7 @@ describe("frameworkErrorOf — the projection table, row by row", () => {
 
   test("federation-rejected → federation-rejected{reason, aadsts}: Entra's code rides onto the framework cause (#73)", () => {
     expect<unknown>(
-      frameworkErrorOf(failed({ kind: "federation-rejected", reason: "audience", ...aadstsField(parseAadstsCode(700212)) }), AGENT),
+      frameworkErrorOf(failed({ kind: "federation-rejected", reason: "audience", aadsts: AADSTS_700212 }), AGENT),
     ).toEqual({
       kind: "authority-unavailable",
       scope: "msgraph:mail.send",
@@ -224,9 +225,15 @@ describe("frameworkErrorOf — the projection table, row by row", () => {
     });
   });
 
-  test("federation-rejected with no code → federation-rejected{reason}, no own aadsts key", () => {
-    const projected = frameworkErrorOf(failed({ kind: "federation-rejected", reason: "unknown" }), AGENT);
-    expect(projected.kind === "authority-unavailable" ? Object.keys(projected.cause).sort() : []).toEqual(["kind", "reason"]);
+  test("federation-rejected with no code → federation-rejected{reason}, no own aadsts key, even from a fault holding an own undefined", () => {
+    for (const fault of [
+      { kind: "federation-rejected", reason: "unknown" },
+      { kind: "federation-rejected", reason: "unknown", aadsts: undefined },
+    ] as const) {
+      const projected = frameworkErrorOf(failed(fault), AGENT);
+      expect(projected.kind === "authority-unavailable" ? Object.keys(projected.cause).sort() : []).toEqual(["kind", "reason"]);
+      expect(isFrameworkError(projected)).toBe(true);
+    }
   });
 
   test("reauthorization-required → reauthorization-required{reason}, for every reason (custody-unopenable included, #73)", () => {

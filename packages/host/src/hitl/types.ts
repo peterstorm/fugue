@@ -21,7 +21,7 @@ import type {
   ExecutesAs,
   RealmSubject,
   RecordedRun,
-  RunAuthority,
+  RecordedRunFields,
 } from "../domain/run-authority-contract.js";
 import type { NoticedReauthorizationStatus, ReauthorizationView } from "../domain/delegated-custody-contract.js";
 import type { RunStatus } from "./run-status.js";
@@ -52,14 +52,13 @@ export const tryRunTimestampMs = (value: unknown): Result<RunTimestampMs, string
  */
 export type RunRecord = RunRecordFields & RecordedRun;
 
-/** A run record's fields, unbranded: what a store is handed to write, never what it hands back. */
-export interface RunRecordFields {
-  readonly runId: RunId;
-  readonly dagId: DagId;
-  /** Immutable resource owner captured from the registered DAG at acceptance. */
-  readonly ownerTeam: Team;
+/**
+ * A run record's fields, unbranded: what a store is handed to write, never
+ * what it hands back. Its identity and authority (runId, dagId, ownerTeam,
+ * authority) are CT-1's RecordedRunFields, declared once there.
+ */
+export interface RunRecordFields extends RecordedRunFields {
   readonly input: unknown;
-  readonly authority: RunAuthority;
   readonly status: RunStatus;
   /** Serialized `{state, context}` checkpoint (framework `toJson`). */
   readonly checkpoint: string;

@@ -38,7 +38,6 @@
  * through that one handle, and an unbrokered run mints nothing.
  */
 
-import { isMatching } from "ts-pattern";
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { z } from "zod";
@@ -79,7 +78,7 @@ import type { EstablishmentFault } from "../domain/capability-authority-contract
 import { parseCapabilityCatalog } from "../domain/capability-catalog.js";
 import { openDelegationWindow } from "../domain/delegated-custody.js";
 import { durationOfSeconds, epochMsOf } from "../domain/duration.js";
-import { boundAs } from "../domain/__tests__/fixtures/admitted-run.js";
+import { boundAs, expectDelegatedBound } from "../domain/__tests__/fixtures/admitted-run.js";
 import { originOf, unbrokeredAccessOf } from "../domain/run-authority.js";
 import type {
   AuthorizedRun,
@@ -385,7 +384,7 @@ describe("INV-6 owner rows: no handle outside a bracket", () => {
     expect(await recorded.lifecycle.establishForRecord(admittedRun("agent", "record-ok"), WINDOW, async () => ok("written"))).toEqual(ok("written"));
 
     const bound = await recordedDelegatedBound(recorded.lifecycle, "record-delegated");
-    if (!isMatching({ authority: { kind: "user-delegated" } } as const, bound)) throw new Error("not a delegated record");
+    expectDelegatedBound(bound);
     const reauthorized = await recorded.lifecycle.reauthorize(bound, DELEGATED_PLAN.grant);
     expect(reauthorized.ok ? reauthorized.value.bound.runId : reauthorized).toBe(bound.runId);
 

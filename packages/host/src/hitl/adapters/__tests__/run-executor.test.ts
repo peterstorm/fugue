@@ -33,6 +33,7 @@ import {
   createMapNode,
   nonEmptyString,
   authorityChangedError,
+  federationRejectedCause,
   runId,
 } from "@fuguejs/framework";
 import { compileDagToMachine, persistDagContext } from "@fuguejs/framework/advanced";
@@ -615,7 +616,7 @@ const NEVER_PARKED: readonly { readonly name: string; readonly error: FrameworkE
   { name: "an application validation failure", error: { kind: "validation", nodeId: nodeId("only"), message: "bad draft" } },
   {
     name: "an app run's federation refusal (AS-007, AS-008)",
-    error: { kind: "authority-unavailable", scope: "msgraph:mail.send", agentClientId: "fugue-agent-exec", cause: { kind: "federation-rejected", reason: "audience" } },
+    error: { kind: "authority-unavailable", scope: "msgraph:mail.send", agentClientId: "fugue-agent-exec", cause: federationRejectedCause("audience") },
   },
   {
     name: "an unconfigured authority",

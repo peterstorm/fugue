@@ -92,6 +92,12 @@ const FAMILY: readonly Row[] = [
   },
   { slug: "dynamics-org-host", owner: "packages/host/src/domain/dynamics-org-host.ts", brands: ["DynamicsOrgHost"], labels: ["DynamicsOrgHost"] },
   { slug: "aadsts-code", owner: "packages/framework/src/types/aadsts-code.ts", brands: ["AadstsCode"], labels: [] },
+  {
+    slug: "authority-cause",
+    owner: "packages/framework/src/types/errors.ts",
+    brands: ["FederationRejectedCause", "CallerSafeAuthorityUnavailable", "CallerSafeAuthorityUnavailableCause"],
+    labels: [],
+  },
 ];
 
 /** A production file no rule of the family owns, in each package a brand lives in. */

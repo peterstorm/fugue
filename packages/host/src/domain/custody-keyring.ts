@@ -8,15 +8,16 @@
  *
  * The active kid travels with its key (`active: { kid, key }`, #73), so a
  * keyring without an active key is not representable and the custody cipher
- * seals under `active.key` with no lookup that could miss. The parse also
- * proves the active kid is one of `keys`, so a record sealed now opens later.
+ * seals under `active.key` with no lookup that could miss. Every other kid is
+ * `retired`, never the active one, so the active key is held once; keyOf is
+ * the one lookup across both, so a record sealed now opens later.
  *
- * The brand's invariant (every key 32 bytes, the active kid one of them) holds
+ * The brand's invariant (every key 32 bytes, the active key held once) holds
  * for the keyring's whole life, not only at the parse: the keyring and its
- * active pair are frozen, the active key is read as a copy, and its keys are a
- * copying view (frozen-collections.ts's copyingMapOf: a typed array cannot be
- * frozen, so the view owns its bytes and hands out copies), so no holder can
- * add, replace or drop a kid or overwrite a key.
+ * active pair are frozen, the active key is read as a fresh copy, and the
+ * retired keys are a copying view (frozen-collections.ts's copyingMapOf: a
+ * typed array cannot be frozen, so the view owns its bytes and hands out
+ * copies), so no holder can add, replace or drop a kid or overwrite a key.
  */
 
 import { err, ok } from "@fuguejs/framework";
@@ -34,7 +35,7 @@ export type CustodyKeyringShape = { readonly active: string; readonly keys: Read
 
 /**
  * The only CustodyKeyring builder: every key 32 bytes and `active` one of them,
- * carried with its key. Names kids, never key material.
+ * carried with its key; every other kid retired. Names kids, never key material.
  */
 export const parseCustodyKeyring = (shape: CustodyKeyringShape): Result<CustodyKeyring, string> => {
   const keys = new Map<string, Uint8Array>();
@@ -54,6 +55,11 @@ export const parseCustodyKeyring = (shape: CustodyKeyringShape): Result<CustodyK
       return copyKeyBytes(activeKey);
     },
   });
-  const keyring: Unbranded<CustodyKeyring> = Object.freeze({ active, keys: copyingMapOf(keys, copyKeyBytes) });
+  const retired = new Map([...keys].filter(([kid]) => kid !== shape.active));
+  const keyring: Unbranded<CustodyKeyring> = Object.freeze({ active, retired: copyingMapOf(retired, copyKeyBytes) });
   return ok(keyring as CustodyKeyring);
 };
+
+/** The one lookup of a kid's key: the active key for the active kid, else that retired kid's; a fresh copy either way, undefined for any other kid. */
+export const keyOf = (keyring: CustodyKeyring, kid: string): Uint8Array | undefined =>
+  kid === keyring.active.kid ? keyring.active.key : keyring.retired.get(kid);

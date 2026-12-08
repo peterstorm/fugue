@@ -10,10 +10,13 @@
  * Each producer is a brand cast, the twin of its production minter's one line,
  * and none goes through production code: a test that needs a branded value
  * without the path that mints it names that here, not by calling a binder
- * with a pair it assembled.
+ * with a pair it assembled. adapters/__tests__/brand-producer-parity.test.ts
+ * pins each to its twin: given the same inputs, the value a real admission,
+ * binder or run-store read builds.
  */
 
 import type { RunId } from "@fuguejs/framework";
+import { isMatching } from "ts-pattern";
 import type { RegisteredDag } from "../../registry.js";
 import { unbrokeredAccessOf } from "../../run-authority.js";
 import type {
@@ -24,6 +27,7 @@ import type {
   RecordedRunFields,
   RunAuthority,
   RunAuthorityPlan,
+  UserDelegatedAuthority,
 } from "../../run-authority-contract.js";
 
 /** The run authority of an admin's run on an unbrokered host: the agent principal and access to nothing brokered. */
@@ -65,6 +69,18 @@ const brandAdmitted = <P extends RunAuthorityPlan>(run: AdmittedRunFields<P>): A
  */
 export const boundAs = <A extends RunAuthority>(runId: RunId, authority: A): BoundAuthority<A> =>
   ({ runId, authority }) as BoundAuthority<A>;
+
+/**
+ * Asserts `bound` is a user-delegated run's, narrowing it with no cast (the
+ * distributive BoundAuthority is matched on its authority's kind), and throws
+ * naming the kind it holds otherwise: the one check a row makes before handing
+ * a bound to a delegated-only port (custodyBindingOf, reauthorize).
+ */
+export function expectDelegatedBound(bound: BoundAuthority): asserts bound is BoundAuthority<UserDelegatedAuthority> {
+  if (!isMatching({ authority: { kind: "user-delegated" } } as const, bound)) {
+    throw new Error(`fixture: expected a user-delegated run, got ${bound.authority.kind}`);
+  }
+}
 
 /**
  * `fields` as a run store's read of a record: the test-side RecordedRun

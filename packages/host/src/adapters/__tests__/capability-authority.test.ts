@@ -27,6 +27,7 @@ import { describe, expect, it } from "bun:test";
 import {
   dagId,
   err,
+  federationRejectedCause,
   type Capability,
   nodeId,
   ok,
@@ -398,7 +399,7 @@ describe("the app path", () => {
       kind: "authority-unavailable",
       scope: MAIL_SEND,
       agentClientId: AGENT,
-      cause: { kind: "federation-rejected", reason: "subject" },
+      cause: federationRejectedCause("subject"),
     });
     w.script.mint = () => err({ kind: "grant-missing", grants: [{ kind: "entra-exchange" }] });
     const failed = expectFailure(await mint("send", [MAIL_SEND]));

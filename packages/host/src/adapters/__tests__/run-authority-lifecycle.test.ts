@@ -63,9 +63,8 @@ import { openDelegationWindow } from "../../domain/delegated-custody.js";
 import { addDuration, durationOfMs, epochMsOf } from "../../domain/duration.js";
 import { httpStatusFor, type HostError } from "../../domain/host-error.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
-import { isMatching } from "ts-pattern";
 import { boundFromEstablishment } from "../../domain/bound-authority.js";
-import { boundAs } from "../../domain/__tests__/fixtures/admitted-run.js";
+import { boundAs, expectDelegatedBound } from "../../domain/__tests__/fixtures/admitted-run.js";
 import { originOf, unbrokeredAccessOf } from "../../domain/run-authority.js";
 import type {
   AdmittedRun,
@@ -255,7 +254,8 @@ const delegatedRecord = async (world: ReturnType<typeof fakes>, id = "recorded")
     return ok(undefined);
   });
   const bound = captured;
-  if (!result.ok || bound === undefined || !isMatching({ authority: { kind: "user-delegated" } } as const, bound)) throw new Error("expected a recorded delegated run");
+  if (!result.ok || bound === undefined) throw new Error("expected a recorded run");
+  expectDelegatedBound(bound);
   return bound;
 };
 

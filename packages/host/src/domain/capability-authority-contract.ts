@@ -47,7 +47,7 @@
  * again by `parseClaimsChallenge`, never its text.
  */
 
-import type { AadstsCode, ClaimsChallenge, FrameworkError, Result, Tracer } from "@fuguejs/framework";
+import type { AadstsCode, AuthorityUnavailableCause, ClaimsChallenge, FrameworkError, Result, Tracer } from "@fuguejs/framework";
 import type { LogPort } from "../ports.js";
 import type { AgentClientId } from "./auth.js";
 import type { DynamicsOrgHost } from "./dynamics-org-host.js";
@@ -174,12 +174,18 @@ export type Hop = "realm" | "entra" | "custody-store";
 
 /**
  * Why a delegated credential needs its initiator again (LC-1): Entra refused
- * the grant, or the run's custody is past its expiry, absent, or present but
- * unopenable (sealed under a key the keyring no longer holds, or bytes that
- * fail authentication under the run's binding; #73, ADR-0114). Each is the
- * initiator's to answer by re-authorizing.
+ * the grant (`refused`), or the run's custody is past its expiry
+ * (`custody-expired`), absent (`custody-absent`), or present but unopenable
+ * (`custody-unopenable`: sealed under a key the keyring no longer holds, or
+ * bytes that fail authentication under the run's binding; #73, ADR-0114). Each
+ * is the initiator's to answer by re-authorizing.
+ *
+ * Derived from the framework's `reauthorization-required` cause, the one owner
+ * of the set: every reason here reaches that cause through frameworkErrorOf,
+ * so the two cannot drift, and a reason the framework adds reaches every
+ * exhaustive match on this type as a compile error.
  */
-export type ReauthorizationReason = "refused" | "custody-expired" | "custody-absent" | "custody-unopenable";
+export type ReauthorizationReason = Extract<AuthorityUnavailableCause, { readonly kind: "reauthorization-required" }>["reason"];
 
 /**
  * A re-authorization reason with what it may carry, distributive over `R`:

@@ -41,8 +41,10 @@ import type {
   RedeemGranted,
   RedeemOutcomeOf,
   RedeemProgress,
+  RedeemProgressKind,
   RedeemSuccessorAt,
   RedeemSuccessorOf,
+  RedeemSuccessorTable,
   Reestablished,
   RevokedCustody,
   SuccessorOf,
@@ -274,19 +276,23 @@ export const beginRedeem = (context: RedeemContext): RedeemBegun =>
     ? reauthorizationRequired("custody-expired")
     : { kind: "perform", context, progress: { kind: "read" } };
 
-type RedeemProgressKind = RedeemProgress["kind"];
-
 /** Progress `P` performed, its outcome the one of kind `O`: what the table's entry at (P, O) decides over. */
-type AwaitingAt<P extends RedeemProgressKind, O extends RedeemOutcomeOf[P]["kind"]> = {
+type AwaitingAt<P extends RedeemProgressKind, O> = {
   readonly context: RedeemContextOf[P];
   readonly progress: Extract<RedeemProgress, { readonly kind: P }>;
   readonly outcome: Extract<RedeemOutcomeOf[P], { readonly kind: O }>;
 };
 
-/** One rule per entry of RedeemSuccessorTable, each typed by its own entry: a rule naming another successor does not compile. */
+/**
+ * One rule per entry of RedeemSuccessorTable, keyed by the table itself and
+ * each typed by its own entry. Total and exact: every key is required, and
+ * REDEEM_RULES is an object literal under this annotation, so a missing
+ * (progress, outcome) pair fails to compile there and an extra one fails its
+ * excess-property check. A rule naming another successor does not compile.
+ */
 type RedeemRules = {
   readonly [P in RedeemProgressKind]: {
-    readonly [O in RedeemOutcomeOf[P]["kind"]]: (awaiting: AwaitingAt<P, O>) => RedeemSuccessorAt<P, O>;
+    readonly [O in keyof RedeemSuccessorTable[P]]: (awaiting: AwaitingAt<P, O>) => RedeemSuccessorTable[P][O];
   };
 };
 
@@ -332,29 +338,26 @@ const REDEEM_RULES: RedeemRules = {
   },
 };
 
+/** REDEEM_RULES as decideRedeemStep looks a rule up: by any progress kind and any outcome kind, answering its awaiting's own entry. */
+type RedeemDispatch = {
+  readonly [P in RedeemProgressKind]: {
+    readonly [O in RedeemAwaiting["outcome"]["kind"]]: <A extends RedeemAwaiting>(awaiting: A) => RedeemSuccessorOf<A>;
+  };
+};
+
 /**
- * The outcome table: the rule at the awaiting's progress and outcome, so the
- * answer is exactly RedeemSuccessorTable's entry for them. Each rule is
- * checked against its own entry in REDEEM_RULES, and `.exhaustive()` checks
- * that every (progress, outcome) pair is dispatched; the compiler cannot carry
- * a generic awaiting's pair through the match, so the one cast is here, as
- * transitionCustody's is.
+ * The one cast. RedeemRules checks REDEEM_RULES total and exact against the
+ * table, each rule typed by its own entry; a RedeemAwaiting pairs a progress
+ * only with its own outcomes, so every lookup decideRedeemStep makes lands on a
+ * rule REDEEM_RULES names, whose answer is that entry (RedeemSuccessorOf). The
+ * compiler cannot carry a generic awaiting's pair into the indexed lookup, so
+ * the view widens the row keys here, as transitionCustody's cast does for LC-1.
  */
+const REDEEM_DISPATCH = REDEEM_RULES as unknown as RedeemDispatch;
+
+/** The outcome table: the rule at the awaiting's progress and outcome, so the answer is exactly RedeemSuccessorTable's entry for them. */
 export const decideRedeemStep = <A extends RedeemAwaiting>(awaiting: A): RedeemSuccessorOf<A> =>
-  match<RedeemAwaiting, RedeemSuccessorOf<RedeemAwaiting>>(awaiting)
-    .with({ progress: { kind: "read" }, outcome: { kind: "store-failed" } }, REDEEM_RULES.read["store-failed"])
-    .with({ progress: { kind: "read" }, outcome: { kind: "absent" } }, REDEEM_RULES.read.absent)
-    .with({ progress: { kind: "read" }, outcome: { kind: "revoked" } }, REDEEM_RULES.read.revoked)
-    .with({ progress: { kind: "read" }, outcome: { kind: "held" } }, REDEEM_RULES.read.held)
-    .with({ progress: { kind: "open" }, outcome: { kind: "unopenable" } }, REDEEM_RULES.open.unopenable)
-    .with({ progress: { kind: "open" }, outcome: { kind: "opened" } }, REDEEM_RULES.open.opened)
-    .with({ progress: { kind: "redeem" }, outcome: { kind: "redeemed" } }, REDEEM_RULES.redeem.redeemed)
-    .with({ progress: { kind: "redeem" }, outcome: { kind: "redeem-failed" } }, REDEEM_RULES.redeem["redeem-failed"])
-    .with({ progress: { kind: "revoke" }, outcome: { kind: "revoked" } }, REDEEM_RULES.revoke.revoked)
-    .with({ progress: { kind: "revoke" }, outcome: { kind: "not-current" } }, REDEEM_RULES.revoke["not-current"])
-    .with({ progress: { kind: "revoke" }, outcome: { kind: "skipped-aborted" } }, REDEEM_RULES.revoke["skipped-aborted"])
-    .with({ progress: { kind: "revoke" }, outcome: { kind: "store-failed" } }, REDEEM_RULES.revoke["store-failed"])
-    .exhaustive() as RedeemSuccessorOf<A>;
+  REDEEM_DISPATCH[awaiting.progress.kind][awaiting.outcome.kind](awaiting);
 
 // ── Re-authorization: the Reestablished and the record rules of the fenced commit (IN-23) ──
 

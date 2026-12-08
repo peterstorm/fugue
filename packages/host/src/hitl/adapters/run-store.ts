@@ -252,13 +252,21 @@ const runAlreadyExists = (runId: RunId): Result<never, HostError> =>
   err({ kind: "internal-invariant-violated", message: `run '${runId}' already exists`, context: {} });
 
 /**
- * THE one minter of CT-1's RecordedRun brand (#73): a record this module read.
- * The Redis store mints at its parse of the stored bytes (parseStoredMeta, and
- * a recoverable creation intent's metadata, which the same schema parsed); the
- * in-memory store at create, for the record it then holds and hands back. No
- * other module pairs a run id with an authority as a record: the
+ * THE one minter of CT-1's RecordedRun brand (#73): a record one of this
+ * module's stores holds. What the brand proves differs by store:
+ *
+ *   - Redis: the record was parsed from the stored bytes, through RunMetaSchema
+ *     (parseStoredMeta, and a recoverable creation intent's metadata, which the
+ *     same schema parsed).
+ *   - In-memory double: the store holds the record, nothing more. create mints
+ *     it from the caller's QueuedRunRecord as given, and metadataOf re-mints
+ *     the projection of a record the store holds; neither is a parse.
+ *
+ * So the brand proves where a record came from (a run store, never a caller's
+ * literal), not that it passed a parse on every store. No other module pairs
+ * a run id with an authority as a record: the
  * contract-brand-single-minter-recorded-run lint rule refuses the cast
- * elsewhere, so the record binder (boundFromRecord) takes only a store's read.
+ * elsewhere, so the record binder (boundFromRecord) takes only a store's record.
  */
 const recordedOf = <R extends RunMetadataFields>(fields: R): RecordedRun & R => fields as RecordedRun & R;
 

@@ -245,7 +245,8 @@ describe("planAuthorityLegs — a configured, consistent Entra leg is wired with
     ).delegation;
     if (delegation.kind !== "wired") throw new Error("expected a wired delegation leg");
     expect(delegation.keys.active.kid).toBe("k1");
-    expect(delegation.keys.keys.get("k1")).toEqual(new Uint8Array(32).fill(7));
+    expect(delegation.keys.active.key).toEqual(new Uint8Array(32).fill(7));
+    expect(delegation.keys.retired.size).toBe(0);
     expect<ReadonlySet<EntraClientId>>(delegation.clients).toEqual(new Set([CLIENT_APP, MAIL_ENTRA].map(entraClient)));
     expect(delegation.scope).toBe(unwrap(parseDelegatedScope("access_agent")));
     expect<number>(delegation.maxSec).toBe(604_800);

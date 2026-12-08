@@ -801,7 +801,7 @@ describe("admittedCapabilityOf", () => {
   it("carries the scope's name and resource, never its mode", () => {
     const catalog = parsedCatalog({ "crm:read": { authority: "delegated", resource: "dynamics", permissions: ["user_impersonation"] } });
     const admitted = admittedCapabilityOf(catalog.get("crm:read")!);
-    expect(Object.entries(admitted)).toEqual([
+    expect<readonly (readonly [string, string])[]>(Object.entries(admitted)).toEqual([
       ["name", "crm:read"],
       ["resource", "dynamics"],
     ]);

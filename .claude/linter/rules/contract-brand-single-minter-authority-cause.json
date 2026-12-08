@@ -1,0 +1,18 @@
+{
+  "kind": "regex",
+  "name": "contract-brand-single-minter-authority-cause",
+  "description": "#73: the authority-unavailable cause's two brands are minted only in packages/framework/src/types/errors.ts. FederationRejectedCause is minted by federationRejectedCause, which writes an own aadsts key exactly when there is a code (never an own aadsts: undefined, which isFrameworkError's exact own-data comparison would refuse); CallerSafeAuthorityUnavailable and CallerSafeAuthorityUnavailableCause are minted by callerSafeAuthorityUnavailable, which omits Entra's AADSTS code, so a caller-safe value is a proof that the code was dropped. A cast elsewhere would forge either proof; this rule refuses a cast to any of the three outside the owner file and the tests. The brands are module-private unique symbols, not the host contract's Brand, so they have no Brand literal form. Every cast form is refused: `as X` (which also catches `as unknown as X`) and the angle-bracket `<X>x`. The linter reads one line at a time, so a cast split across lines is held by review. (the contract-brand-single-minter-* family, table-tested by scripts/__tests__/contract-brand-rules.test.ts).",
+  "extensions": [
+    ".ts",
+    ".tsx"
+  ],
+  "pattern": "\\bas\\s+(?:FederationRejectedCause|CallerSafeAuthorityUnavailableCause|CallerSafeAuthorityUnavailable)\\b|(?<![\\w$])<\\s*(?:FederationRejectedCause|CallerSafeAuthorityUnavailableCause|CallerSafeAuthorityUnavailable)\\s*>\\s*[\\w$(\\[{<]",
+  "flags": "",
+  "excludePatterns": [
+    "packages/framework/src/types/errors.ts",
+    ".test.ts",
+    "__tests__/"
+  ],
+  "fixHint": "Build a federation rejection's cause with federationRejectedCause(reason, aadsts?), and a caller's view of an authority-unavailable failure with callerSafeAuthorityUnavailable(error), both from @fuguejs/framework.",
+  "enabled": true
+}

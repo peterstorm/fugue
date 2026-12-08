@@ -486,11 +486,8 @@ export const resourceOf = (scope: CapabilityScope): CapabilityResource => scope.
  * name it read through parseCapabilityName, so the brand means the same on
  * both paths. Frozen.
  */
-export const admittedCapabilityFrom = (name: CapabilityName, resource: CapabilityResource): AdmittedCapability => {
-  // AdmittedCapability's name is a plain string: the CapabilityName brand is widened, so the one brand cast is AdmittedCapability's.
-  const admitted: { readonly name: string; readonly resource: CapabilityResource } = { name, resource };
-  return Object.freeze(admitted) as AdmittedCapability;
-};
+export const admittedCapabilityFrom = (name: CapabilityName, resource: CapabilityResource): AdmittedCapability =>
+  Object.freeze({ name, resource }) as AdmittedCapability;
 
 /** The capability a run admits for a scope: its name and resource, never its mode. */
 export const admittedCapabilityOf = (scope: CapabilityScope): AdmittedCapability =>

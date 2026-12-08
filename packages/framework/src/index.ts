@@ -129,19 +129,20 @@ export { makeNodeContext, consoleLogger, noopTracer, noopObserver, createPassthr
 export { runtimeNodeInventory } from "./shared/runtime-node-inventory.js";
 // The authority-unavailable vocabulary (AD-8) and the one construction of its
 // authority-changed failure.
-export { authorityChangedError, callerSafeAuthorityUnavailable } from "./types/errors.js";
+export { authorityChangedError, callerSafeAuthorityUnavailable, federationRejectedCause } from "./types/errors.js";
 export type {
   AuthorityChangedCapability,
   AuthorityUnavailableCause,
   AuthorityUnavailableError,
   CallerSafeAuthorityUnavailable,
   CallerSafeAuthorityUnavailableCause,
+  FederationRejectedCause,
 } from "./types/errors.js";
 // The claims challenge a refused delegated grant may carry (ADR-0111).
 export { CLAIMS_CHALLENGE_MAX_LENGTH, claimsChallengeSchema, claimsField, parseClaimsChallenge } from "./types/claims-challenge.js";
 export type { ClaimsChallenge } from "./types/claims-challenge.js";
 // The AADSTS code a federation rejection may carry, for the operator (#73).
-export { aadstsCodeSchema, aadstsField, omitAadsts, parseAadstsCode } from "./types/aadsts-code.js";
+export { aadstsCodeSchema, omitAadsts, parseAadstsCode } from "./types/aadsts-code.js";
 export type { AadstsCode, WithoutAadsts } from "./types/aadsts-code.js";
 // Built-in capability catalogue — runtime values consumed by `fugue capabilities`
 // and any tooling that needs the authoritative built-in set + its metadata.

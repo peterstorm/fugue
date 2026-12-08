@@ -444,11 +444,13 @@ const stepUnder = (raw: RawCatalog, brokered: boolean, model: Model, requirement
   );
 };
 
+/** The authority a pass-1 step ends up holding: a decided plan as it is, a verify step verified and established. */
+const authorityOfStep = (step: AdmissionStep): RunAuthority =>
+  step.kind === "decided" ? step.plan : delegatedAuthorityOf(verified(step));
+
 /** The authority a run admitted with `requirements` (every name admissible under `raw`) ends up holding. */
-const admitUnder = (raw: RawCatalog, brokered: boolean, model: Model, requirements: readonly RawCapabilityRequirement[], who: "agent" | "user"): RunAuthority => {
-  const step = stepUnder(raw, brokered, model, requirements, who);
-  return step.kind === "decided" ? step.plan : delegatedAuthorityOf(verified(step));
-};
+const admitUnder = (raw: RawCatalog, brokered: boolean, model: Model, requirements: readonly RawCapabilityRequirement[], who: "agent" | "user"): RunAuthority =>
+  authorityOfStep(stepUnder(raw, brokered, model, requirements, who));
 
 type Admitted = {
   readonly raw: RawCatalog;
@@ -471,8 +473,7 @@ const admittedArb: fc.Arbitrary<Admitted> = fc
     const pool = [...Object.keys(raw), ...PASS_POOL];
     const requirements = requirementsFrom(picks.map((p) => pool[p % pool.length]!));
     const step = stepUnder(raw, brokered, model, requirements, who);
-    const authority = step.kind === "decided" ? step.plan : delegatedAuthorityOf(verified(step));
-    return { raw, requirements, brokered, model, step, authority };
+    return { raw, requirements, brokered, model, step, authority: authorityOfStep(step) };
   });
 
 /** A pending plan as pass 2 admits one: through the real planner and a verified presentation, grant and all. */
@@ -519,7 +520,7 @@ describe("planRunAuthority (pass 1)", () => {
         expect(accessView(access)).toEqual(expectedAccessView(s.raw, s.requirements));
         if (access.kind === "unbrokered") throw new Error("a brokered host admitted unbrokered access");
         for (const [name, entry] of [...access.app, ...(access.kind === "delegating" ? access.delegated : [])]) {
-          expect(entry.capability.name).toBe(name);
+          expect<string>(entry.capability.name).toBe(name);
           expect(entry.capability.resource).toBe(s.raw[name]!.resource);
           expect(entry.mode).toBe(s.raw[name]!.authority);
         }

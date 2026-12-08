@@ -234,6 +234,9 @@ export type RedeemProgress =
    */
   | { readonly kind: "revoke"; readonly read: HeldRead; readonly refusal: DelegatedGrantRefusal };
 
+/** The redeem protocol's progress kinds: the one name every per-progress table is keyed by. */
+export type RedeemProgressKind = RedeemProgress["kind"];
+
 /** Entra's refusal of a delegated grant: `reauthorization-required{refused}`, with any claims challenge it named. */
 export type DelegatedGrantRefusal = Extract<DelegatedGrantFault, { readonly kind: "reauthorization-required" }>;
 
@@ -274,11 +277,11 @@ export type RedeemOutcomeOf = {
  * back in the RedeemAwaiting of the same kind.
  */
 export type RedeemPerform = {
-  readonly [P in RedeemProgress["kind"]]: {
+  readonly [P in RedeemProgressKind]: {
     readonly context: RedeemContextOf[P];
     readonly progress: Extract<RedeemProgress, { readonly kind: P }>;
   };
-}[RedeemProgress["kind"]];
+}[RedeemProgressKind];
 
 /**
  * A performed progress with exactly its own context and its own outcome:
@@ -287,12 +290,12 @@ export type RedeemPerform = {
  * `read` and the HeldRead's own for every later progress.
  */
 export type RedeemAwaiting = {
-  readonly [P in RedeemProgress["kind"]]: {
+  readonly [P in RedeemProgressKind]: {
     readonly context: RedeemContextOf[P];
     readonly progress: Extract<RedeemProgress, { readonly kind: P }>;
     readonly outcome: RedeemOutcomeOf[P];
   };
-}[RedeemProgress["kind"]];
+}[RedeemProgressKind];
 
 /** The custody diagnostics a redeem emits: run id, key id and error kind only, never a credential. */
 export type CustodyLogEvent =
@@ -312,18 +315,18 @@ export type RedeemGranted = RedeemFinish<Extract<RedeemResult, { readonly kind: 
 export type RedeemFaulted = RedeemFinish<Extract<RedeemResult, { readonly kind: "fault" }>>;
 
 /** The cell performs progress `P` next, under exactly that progress's context. */
-export type RedeemPerformStep<P extends RedeemProgress["kind"]> = { readonly kind: "perform" } & Extract<
+export type RedeemPerformStep<P extends RedeemProgressKind> = { readonly kind: "perform" } & Extract<
   RedeemPerform,
   { readonly progress: { readonly kind: P } }
 >;
 
-export type RedeemStep = RedeemPerformStep<RedeemProgress["kind"]> | RedeemFinish<RedeemResult>;
+export type RedeemStep = RedeemPerformStep<RedeemProgressKind> | RedeemFinish<RedeemResult>;
 
 /** beginRedeem's two rows: past the binding expiry the redeem ends custody-expired, with no effect; otherwise the store read. */
 export type RedeemBegun = RedeemPerformStep<"read"> | RedeemFaulted;
 
 /** The kinds of progress `P`'s own outcomes. */
-type RedeemOutcomeKind<P extends RedeemProgress["kind"]> = RedeemOutcomeOf[P]["kind"];
+type RedeemOutcomeKind<P extends RedeemProgressKind> = RedeemOutcomeOf[P]["kind"];
 
 /**
  * The shape every successor table has: a row per progress, an entry per
@@ -333,7 +336,7 @@ type RedeemOutcomeKind<P extends RedeemProgress["kind"]> = RedeemOutcomeOf[P]["k
  */
 type SuccessorTable<
   T extends {
-    readonly [P in RedeemProgress["kind"]]: { readonly [O in RedeemOutcomeKind<P>]: RedeemStep } & {
+    readonly [P in RedeemProgressKind]: { readonly [O in RedeemOutcomeKind<P>]: RedeemStep } & {
       readonly [X in Exclude<keyof T[P], RedeemOutcomeKind<P>>]: never;
     };
   },
@@ -380,7 +383,7 @@ export type RedeemSuccessorTable = SuccessorTable<{
 }>;
 
 /** The table's entry at progress `P` and outcome kind `O`; the union of the entries when `O` names several. */
-export type RedeemSuccessorAt<P extends RedeemProgress["kind"], O> = O extends keyof RedeemSuccessorTable[P] ? RedeemSuccessorTable[P][O] : never;
+export type RedeemSuccessorAt<P extends RedeemProgressKind, O> = O extends keyof RedeemSuccessorTable[P] ? RedeemSuccessorTable[P][O] : never;
 
 /** What decideRedeemStep returns for `A`: the entry at A's progress and outcome. */
 export type RedeemSuccessorOf<A extends RedeemAwaiting> = A extends RedeemAwaiting

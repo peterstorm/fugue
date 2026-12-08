@@ -18,16 +18,9 @@
  * contract-brand-single-minter-bound-authority lint rule refuses a
  * BoundAuthority cast anywhere else outside the tests (#73). A bound is narrowed
  * by matching `{ authority: { kind } }` (BoundAuthority is distributive), which
- * keeps the very pair it held, so no binder exists for narrowing.
- *
- * That the run id is the run's own rests on the brand each binder takes, since
- * a RunId carries nothing of its run: the AdmittedRun admission minted, the
- * BoundAuthority a binder minted, or the RecordedRun only the run store's read
- * mints (hitl/adapters/run-store.ts). None of them is a structural literal.
- * The limit the types cannot close: a holder of a branded value can spread it
- * and replace a field (`{ ...record, runId }`), and the spread keeps the
- * brand. The brands stop a pair being assembled from loose parts, not a
- * branded one being edited on purpose.
+ * keeps the very pair it held, so no binder exists for narrowing. What proves
+ * a run id is the run's own, and the limit no type closes, is the
+ * BoundAuthority type's doc (run-authority-contract.ts).
  *
  * A leaf module, below both run-authority.ts and delegated-custody.ts: the
  * former imports the latter, so the binders cannot live in either without an

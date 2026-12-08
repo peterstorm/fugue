@@ -10,8 +10,15 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { authorityChangedError, type AuthorityUnavailableCause, type FrameworkError } from "@fuguejs/framework";
-import { classifyFrameworkError } from "../framework-error-http.js";
+import {
+  authorityChangedError,
+  callerSafeAuthorityUnavailable,
+  federationRejectedCause,
+  type AuthorityUnavailableCause,
+  type AuthorityUnavailableError,
+  type FrameworkError,
+} from "@fuguejs/framework";
+import { classifyFrameworkError, type FrameworkErrorDetails } from "../framework-error-http.js";
 
 /** The identity failure for `cause`; an authority-changed failure is built through its one construction. */
 const failure = (cause: AuthorityUnavailableCause): FrameworkError =>
@@ -31,7 +38,7 @@ const exhausted = (error: FrameworkError, lastError: string = JSON.stringify(err
 const STATUS_BY_CAUSE: ReadonlyArray<readonly [AuthorityUnavailableCause, number]> = [
   [{ kind: "federation-grant-missing", grants: ["entra-exchange"] }, 403],
   [{ kind: "authority-unconfigured", missing: ["ENTRA_TENANT_ID"] }, 503],
-  [{ kind: "federation-rejected", reason: "audience" }, 502],
+  [federationRejectedCause("audience"), 502],
   [{ kind: "reauthorization-required", reason: "refused" }, 401],
   [{ kind: "capability-not-admitted" }, 403],
   [{ kind: "authority-changed", changes: [{ capability: "msgraph:mail.send", change: "mode-changed" }] }, 409],
@@ -59,3 +66,18 @@ describe("retry-exhausted rooted in authority-unavailable", () => {
     expect(c).toEqual({ status: 403, countsAsCircuitFailure: false, disclosure: "curated" });
   });
 });
+
+/**
+ * Compile-time pins, never called (#73): an identity failure's details take
+ * only the framework's caller-safe cause, a proof minted by
+ * callerSafeAuthorityUnavailable alone, so a full error's cause, its AADSTS
+ * code and all, cannot be written into a caller's answer.
+ */
+const detailsPins = (e: AuthorityUnavailableError): void => {
+  // @ts-expect-error a full error's cause is not caller-safe: the details require the framework's caller-safe view
+  const leaked: FrameworkErrorDetails = { scope: e.scope, agentClientId: e.agentClientId, cause: e.cause };
+  const caller = callerSafeAuthorityUnavailable(e);
+  const safe: FrameworkErrorDetails = { scope: caller.scope, agentClientId: caller.agentClientId, cause: caller.cause };
+  void [leaked, safe];
+};
+void detailsPins;

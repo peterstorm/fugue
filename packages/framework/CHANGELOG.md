@@ -31,24 +31,33 @@ pre-1.0, so a minor bump may carry breaking changes.
   between nodes), which the framework also raises for its own server-side
   faults, so it cannot be read as the caller's fault.
 - **AADSTS code on a federation rejection.** The `authority-unavailable` cause
-  `federation-rejected` may carry `aadsts?: AadstsCode`, the identity
-  provider's error code (digits only, never its description), so a run's
-  persisted failure tells the operator which federation check Entra failed.
-  The field is optional: a consumer that reads the cause compiles and behaves
-  as before. `AadstsCode` is a positive safe integer built only by
-  `parseAadstsCode`; `aadstsCodeSchema` reads it on the wire and the persisted
-  schema refuses a fractional, non-positive, unsafe or textual code;
-  `aadstsField` spreads it in as an own key or none. `formatFrameworkError`
-  names it (`… rejected the federation (audience, AADSTS700212)`). The host
-  keeps it out of the HTTP answer (#73, ADR-0114).
+  `federation-rejected` may carry the identity provider's error code
+  (`AadstsCode`, digits only, never its description), so a run's persisted
+  failure tells the operator which federation check Entra failed. A consumer
+  that reads the cause compiles and behaves as before. `AadstsCode` is a
+  positive safe integer built only by `parseAadstsCode`; `aadstsCodeSchema`
+  reads it on the wire and the persisted schema refuses a fractional,
+  non-positive, unsafe or textual code. `formatFrameworkError` names it
+  (`… rejected the federation (audience, AADSTS700212)`). The host keeps it
+  out of the HTTP answer (#73, ADR-0114).
+- **`FederationRejectedCause` and `federationRejectedCause`.** The
+  federation-rejected cause is a branded type with two variants, with a code
+  or with no `aadsts` key at all, built only by
+  `federationRejectedCause(reason, aadsts?)`, which writes the key exactly
+  when there is a code. An own `aadsts: undefined`, which `isFrameworkError`'s
+  exact own-data comparison refuses, cannot be written; the persisted schema
+  rebuilds the cause through the builder, so `asFrameworkError` recovers such
+  a record without the key (#73, ADR-0114).
 - **The caller-safe view of an identity failure.** `CallerSafeAuthorityUnavailable`
   is `AuthorityUnavailableError` with `aadsts` omitted from the
   federation-rejected cause (`CallerSafeAuthorityUnavailableCause`), derived
   by omission (`WithoutAadsts<T>`), so a field added to a cause later reaches
-  a caller unless it is omitted too. `callerSafeAuthorityUnavailable` is its
-  one builder, idempotent, and `omitAadsts` drops the code and keeps every
-  other field. A host renders what a caller reads from this view; the
-  persisted failure keeps the code (#73, ADR-0114).
+  a caller unless it is omitted too. Its cause is branded, so the view is a
+  proof: `callerSafeAuthorityUnavailable` is its one builder, idempotent, and
+  a full error or its cause is not assignable to it. `omitAadsts` drops the
+  code and keeps every other field. A caller-safe failure is still an
+  `AuthorityUnavailableError`. A host renders what a caller reads from this
+  view; the persisted failure keeps the code (#73, ADR-0114).
 
 ### Changed
 
@@ -62,6 +71,11 @@ pre-1.0, so a minor bump may carry breaking changes.
   claims challenge, and it is re-authorized exactly as `custody-absent` is.
   A record persisted with it does not parse under an older framework (#73,
   ADR-0114).
+- **Breaking (source):** a `federation-rejected` cause is a
+  `FederationRejectedCause`, so an object literal of one no longer compiles:
+  build it with `federationRejectedCause(reason, aadsts?)`. `omitAadsts` now
+  constrains its argument to a value with a `kind`. Nothing changes on the
+  wire (#73, ADR-0114).
 
 - **Host:** a run that ends in `request-rejected` answers HTTP 422 with the DAG
   author's message alone (no node name) and `details: {field}`. It never counts

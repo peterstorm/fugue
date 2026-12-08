@@ -30,7 +30,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
-import { DAG_INPUT, aadstsField, createTransformNode, defineDag, err, frameworkError, ok, parseAadstsCode, withHumanReview } from "@fuguejs/framework";
+import { DAG_INPUT, createTransformNode, defineDag, err, federationRejectedCause, frameworkError, ok, parseAadstsCode, withHumanReview } from "@fuguejs/framework";
 import type { FrameworkError } from "@fuguejs/framework";
 import { GENERIC_SERVER_FAULT_MESSAGE } from "../../domain/host-error.js";
 import type { RegisteredDag } from "../../domain/registry.js";
@@ -73,7 +73,7 @@ const FEDERATION_REJECTED: FrameworkError = {
   kind: "authority-unavailable",
   scope: "msgraph:sites.read",
   agentClientId: "fugue-agent-issue59",
-  cause: { kind: "federation-rejected", reason: "audience", ...aadstsField(parseAadstsCode(AADSTS)) },
+  cause: federationRejectedCause("audience", parseAadstsCode(AADSTS)),
 };
 
 /** A node of the framework's own transform factory that fails with `error`. */

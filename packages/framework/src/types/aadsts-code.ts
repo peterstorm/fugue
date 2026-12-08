@@ -9,7 +9,9 @@
 // Only the number is ever kept, never the error description. A code is a
 // positive safe integer; anything else is no code. `parseAadstsCode` is the one
 // builder, and the persisted schema reads through it, so a fractional,
-// non-positive, unsafe or textual value never survives recovery.
+// non-positive, unsafe or textual value never survives recovery. The cause
+// that carries it is built by errors.ts's federationRejectedCause, which writes
+// the key exactly when there is a code.
 
 import { z } from "zod";
 
@@ -30,14 +32,6 @@ export const aadstsCodeSchema: z.ZodType<AadstsCode, number> = z.number().transf
   return z.NEVER;
 });
 
-/**
- * A federation rejection's code as an own `aadsts` key, or no key at all.
- * `isFrameworkError` compares an error's own data exactly, so a cause with no
- * code must never hold an own `aadsts: undefined`: spread this in instead.
- */
-export const aadstsField = (aadsts: AadstsCode | undefined): { readonly aadsts?: AadstsCode } =>
-  aadsts === undefined ? {} : { aadsts };
-
 /** `T` with its `aadsts` key omitted, distributive over a union: what a caller may read of a value that carries Entra's code. */
 export type WithoutAadsts<T> = T extends unknown ? Omit<T, "aadsts"> : never;
 
@@ -46,6 +40,8 @@ export type WithoutAadsts<T> = T extends unknown ? Omit<T, "aadsts"> : never;
  * never by rebuilding it: a field added beside the code later rides along
  * unless it is omitted here too, a decision made in one place, never a silent
  * drop. The one omission of the code (the framework's caller-safe view,
- * callerSafeAuthorityUnavailable, applies it).
+ * callerSafeAuthorityUnavailable, applies it). `kind` keeps the constraint
+ * from being a weak type, so a variant with no code at all is accepted.
  */
-export const omitAadsts = <T extends { readonly aadsts?: AadstsCode }>({ aadsts: _omitted, ...rest }: T): Omit<T, "aadsts"> => rest;
+export const omitAadsts = <T extends { readonly kind: string; readonly aadsts?: AadstsCode }>({ aadsts: _omitted, ...rest }: T): Omit<T, "aadsts"> =>
+  rest;

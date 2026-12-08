@@ -98,6 +98,28 @@ type AuthorityChangedCause = {
   readonly changes: NonEmptyArray<AuthorityChangedCapability>;
 };
 
+type FederationRejectionReason = (typeof FEDERATION_REJECTION_REASONS)[number];
+
+declare const __federationRejectedCauseBrand: unique symbol;
+
+/**
+ * A federation rejection, in one of two variants: with Entra's AADSTS code, or
+ * with no `aadsts` key at all. Never an own `aadsts: undefined` (#73):
+ * `isFrameworkError` compares own data exactly, so such a cause would not be
+ * canonical. Without exactOptionalPropertyTypes no literal type can refuse an
+ * own `undefined` (a union member that lacks the key admits it), so the cause
+ * is branded and minted only by `federationRejectedCause`, which writes the key
+ * exactly when there is a code; a literal does not compile.
+ */
+export type FederationRejectedCause = (
+  | { readonly kind: "federation-rejected"; readonly reason: FederationRejectionReason }
+  | { readonly kind: "federation-rejected"; readonly reason: FederationRejectionReason; readonly aadsts: AadstsCode }
+) & { readonly [__federationRejectedCauseBrand]: void };
+
+/** The one builder of a `federation-rejected` cause: an own `aadsts` key exactly when there is a code. Pure. */
+export const federationRejectedCause = (reason: FederationRejectionReason, aadsts?: AadstsCode): FederationRejectedCause =>
+  (aadsts === undefined ? { kind: "federation-rejected", reason } : { kind: "federation-rejected", reason, aadsts }) as FederationRejectedCause;
+
 /**
  * Why an agent's authority for a scope is unavailable (AD-8). Every cause is a
  * settled answer or a configuration state; a transient realm or Entra failure
@@ -113,7 +135,7 @@ type AuthorityChangedCause = {
  *   - `federation-rejected`: the identity provider refused the federated
  *     assertion's issuer, subject or audience. It may carry the identity
  *     provider's AADSTS code (#73), the operator's to read: a host decides
- *     whether its caller sees it.
+ *     whether its caller sees it. Build it with `federationRejectedCause`.
  *   - `reauthorization-required`: the delegated authority must be re-granted
  *     by the initiator (refused refresh; custody expired, absent, or present
  *     but unopenable, e.g. sealed under a retired key). A refusal may carry
@@ -127,7 +149,7 @@ type AuthorityChangedCause = {
 export type AuthorityUnavailableCause =
   | { readonly kind: "federation-grant-missing"; readonly grants: NonEmptyArray<string> }
   | { readonly kind: "authority-unconfigured"; readonly missing: NonEmptyArray<string> }
-  | { readonly kind: "federation-rejected"; readonly reason: (typeof FEDERATION_REJECTION_REASONS)[number]; readonly aadsts?: AadstsCode }
+  | FederationRejectedCause
   | { readonly kind: "reauthorization-required"; readonly reason: "refused"; readonly claims?: ClaimsChallenge }
   | { readonly kind: "reauthorization-required"; readonly reason: (typeof CUSTODY_REAUTHORIZATION_REASONS)[number] }
   | { readonly kind: "capability-not-admitted" }
@@ -161,27 +183,41 @@ export type AuthorityUnavailableError =
       readonly cause: AuthorityChangedCause;
     });
 
+declare const __callerSafeBrand: unique symbol;
+
 /**
- * A cause as a caller may read it: a federation rejection without its AADSTS
- * code (the operator's, #73), every other cause as it is. Derived by omission,
- * so a field added to a cause reaches the caller unless it is omitted here.
+ * Cause `C` as a caller may read it, the one definition of a caller-safe cause:
+ * without Entra's AADSTS code (the operator's, #73), every other field as it
+ * is, and branded as the caller-safe view's own. Derived by omission, so a
+ * field added to a cause reaches the caller unless it is omitted here. The
+ * brand makes it a proof: only callerSafeAuthorityUnavailable mints it, so a
+ * full cause, code and all, is not one, however it is spelled.
  */
-export type CallerSafeAuthorityUnavailableCause = WithoutAadsts<AuthorityUnavailableCause>;
+type CallerSafe<C> = WithoutAadsts<C> & { readonly [__callerSafeBrand]: void };
 
-/** Each AuthorityUnavailableError variant with its cause caller-safe. */
-type CallerSafeOf<E> = E extends { readonly cause: infer C } ? Omit<E, "cause"> & { readonly cause: WithoutAadsts<C> } : never;
-
-/** An `authority-unavailable` failure as a caller may read it: its cause caller-safe, every other field as it is. */
-export type CallerSafeAuthorityUnavailable = CallerSafeOf<AuthorityUnavailableError>;
+/** Any cause as a caller may read it. */
+export type CallerSafeAuthorityUnavailableCause = CallerSafe<AuthorityUnavailableCause>;
 
 /**
- * The one builder of CallerSafeAuthorityUnavailable: a federation rejection's
- * cause through omitAadsts, every other failure unchanged. Idempotent. A host
- * answering a caller reads this; the operator surfaces (the persisted failure,
- * a log line, an audit record) keep the code.
+ * An `authority-unavailable` failure as a caller may read it: each variant
+ * with its cause caller-safe (so `scope` stays correlated with its cause),
+ * every other field as it is.
+ */
+export type CallerSafeAuthorityUnavailable = AuthorityUnavailableError extends infer E
+  ? E extends { readonly cause: infer C }
+    ? Omit<E, "cause"> & { readonly cause: CallerSafe<C> }
+    : never
+  : never;
+
+/**
+ * The one builder of CallerSafeAuthorityUnavailable, and so of every
+ * caller-safe cause: a federation rejection's cause through omitAadsts, every
+ * other failure unchanged. Idempotent. A host answering a caller reads this;
+ * the operator surfaces (the persisted failure, a log line, an audit record)
+ * keep the code. The one cast mints the brand over exactly that omission.
  */
 export const callerSafeAuthorityUnavailable = (e: AuthorityUnavailableError): CallerSafeAuthorityUnavailable =>
-  e.cause.kind === "federation-rejected" ? { ...e, cause: omitAadsts(e.cause) } : e;
+  (e.cause.kind === "federation-rejected" ? { ...e, cause: omitAadsts(e.cause) } : e) as CallerSafeAuthorityUnavailable;
 
 /**
  * The one construction of an `authority-changed` failure: `scope` is derived
@@ -797,8 +833,12 @@ const persistedReauthorizationRequiredSchema = z.discriminatedUnion("reason", [
 const persistedAuthorityUnavailableCauseSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("federation-grant-missing"), grants: persistedNamesSchema }),
   z.object({ kind: z.literal("authority-unconfigured"), missing: persistedNamesSchema }),
-  // An AADSTS code is parsed again (`aadstsCodeSchema`): only a positive safe integer survives recovery.
-  z.object({ kind: z.literal("federation-rejected"), reason: z.enum(FEDERATION_REJECTION_REASONS), aadsts: aadstsCodeSchema.optional() }),
+  // An AADSTS code is parsed again (`aadstsCodeSchema`): only a positive safe
+  // integer survives recovery. The cause is rebuilt through its one builder, so
+  // a record with no code recovers with no `aadsts` key, never an own undefined.
+  z
+    .object({ kind: z.literal("federation-rejected"), reason: z.enum(FEDERATION_REJECTION_REASONS), aadsts: aadstsCodeSchema.optional() })
+    .transform(({ reason, aadsts }) => federationRejectedCause(reason, aadsts)),
   persistedReauthorizationRequiredSchema,
   z.object({ kind: z.literal("capability-not-admitted") }),
   z.object({
@@ -1373,7 +1413,7 @@ const formatAuthorityUnavailableCause = (cause: AuthorityUnavailableCause): stri
     .with({ kind: "federation-grant-missing" }, (c) => `the realm assertion lacks federation grants [${c.grants.join(", ")}]`)
     .with({ kind: "authority-unconfigured" }, (c) => `the authority is not configured (missing [${c.missing.join(", ")}])`)
     .with({ kind: "federation-rejected" }, (c) =>
-      `the identity provider rejected the federation (${c.reason}${c.aadsts === undefined ? "" : `, AADSTS${c.aadsts}`})`)
+      `the identity provider rejected the federation (${c.reason}${"aadsts" in c ? `, AADSTS${c.aadsts}` : ""})`)
     .with({ kind: "reauthorization-required" }, (c) => `the initiator must re-authorize the delegation (${c.reason})`)
     .with({ kind: "capability-not-admitted" }, () => "the capability was not admitted to this run's authority")
     .with({ kind: "authority-changed" }, (c) =>

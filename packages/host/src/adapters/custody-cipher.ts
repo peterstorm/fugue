@@ -18,6 +18,7 @@
 
 import { err, ok } from "@fuguejs/framework";
 import { base64url } from "../domain/base64url.js";
+import { keyOf } from "../domain/custody-keyring.js";
 import { custodyAadOf } from "../domain/delegated-custody.js";
 import type { CustodyBinding, CustodyCipher, SealedFor } from "../domain/delegated-custody-contract.js";
 import { redactSecret, revealSecret } from "../domain/redacted-secret.js";
@@ -67,7 +68,6 @@ const aesKeyOf = (raw: Uint8Array): Promise<CryptoKey> =>
   crypto.subtle.importKey("raw", new Uint8Array(raw), { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
 
 export const createCustodyCipher = (keyring: CustodyKeyring): CustodyCipher => {
-  const keys: ReadonlyMap<string, Promise<CryptoKey>> = new Map([...keyring.keys].map(([kid, raw]) => [kid, aesKeyOf(raw)]));
   // The keyring carries its active kid with that kid's key (CT-1, #73): sealing needs no lookup that could miss.
   const activeKey = aesKeyOf(keyring.active.key);
 
@@ -80,11 +80,12 @@ export const createCustodyCipher = (keyring: CustodyKeyring): CustodyCipher => {
     },
 
     open: async (binding, sealed) => {
-      const key = keys.get(sealed.kid);
+      // The record's own kid, active or retired, through the keyring's one lookup.
+      const raw = keyOf(keyring, sealed.kid);
       const iv = decodeBase64url(sealed.iv);
       const ciphertext = decodeBase64url(sealed.ciphertext);
-      if (key === undefined || iv?.length !== IV_BYTES || ciphertext === undefined) return err("unopenable");
-      const plaintext = await decryptOrUndefined(gcm(iv, binding), await key, ciphertext);
+      if (raw === undefined || iv?.length !== IV_BYTES || ciphertext === undefined) return err("unopenable");
+      const plaintext = await decryptOrUndefined(gcm(iv, binding), await aesKeyOf(raw), ciphertext);
       return plaintext === undefined ? err("unopenable") : ok(redactSecret(decoder.decode(plaintext)));
     },
   };

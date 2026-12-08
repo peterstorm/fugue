@@ -27,7 +27,7 @@
  * `federation-rejected`, for the operator (the HTTP answer drops it, ADR-0112).
  */
 
-import { aadstsField, claimsField, type AuthorityUnavailableCause } from "@fuguejs/framework";
+import { claimsField, federationRejectedCause, type AuthorityUnavailableCause } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import type { AgentClientId } from "./auth.js";
 import type {
@@ -105,7 +105,7 @@ const settledCauseOf = (fault: SettledFault): SettledCause =>
   match(fault)
     .with({ kind: "grant-missing" }, ({ grants }): SettledCause => ({ kind: "federation-grant-missing", grants: scopeTokensOf(grants) }))
     .with({ kind: "unconfigured" }, ({ keys }): SettledCause => ({ kind: "authority-unconfigured", missing: keys }))
-    .with({ kind: "federation-rejected" }, ({ reason, aadsts }): SettledCause => ({ kind: "federation-rejected", reason, ...aadstsField(aadsts) }))
+    .with({ kind: "federation-rejected" }, ({ reason, aadsts }): SettledCause => federationRejectedCause(reason, aadsts))
     .with({ kind: "reauthorization-required" }, (fault): SettledCause => ({ kind: "reauthorization-required", ...reauthorizationNeedOf(fault) }))
     .exhaustive();
 

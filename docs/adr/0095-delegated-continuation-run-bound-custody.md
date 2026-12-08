@@ -185,8 +185,13 @@ A contract revision of CT-3 (`packages/host/src/domain/delegated-custody-contrac
   example, open with `opened` → perform `redeem`, and redeem with `redeemed` →
   finish with a grant. A row that misses an outcome, or names a kind its
   progress never reports, fails to compile. `decideRedeemStep` returns the
-  entry for its input (`RedeemSuccessorOf`), and each of its rules is typed by
-  its own entry. The custody cell used to match each successor again at run
+  entry for its input (`RedeemSuccessorOf`). It dispatches through
+  `REDEEM_RULES`, whose type (`RedeemRules`) is a total, exact mapped type
+  over `RedeemSuccessorTable`, each rule typed by its own entry, so a missing
+  or extra rule fails to compile at the rules object. Dispatch is one lookup,
+  by progress kind and outcome kind, through one documented cast (the
+  compiler cannot carry a generic awaiting's pair into the indexed lookup);
+  the 12 match arms it replaced are gone. The custody cell used to match each successor again at run
   time with ts-pattern's `run()`, so a change to the table surfaced as a
   thrown NonExhaustiveError. It now follows a single successor with no
   match and matches two with `.exhaustive()`, so a changed entry fails to
@@ -210,10 +215,11 @@ A contract revision of CT-3 (`packages/host/src/domain/delegated-custody-contrac
 
 A contract revision of CT-2 and CT-3 ([ADR-0114](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md), [#73](https://github.com/peterstorm/fugue/issues/73)). It changes behaviour.
 
-- **`custody-unopenable` is its own reason.** `ReauthorizationReason`
-  (`packages/host/src/domain/capability-authority-contract.ts`) and the
-  framework's custody reasons (`packages/framework/src/types/errors.ts`) name
-  it. The open rule (`REDEEM_RULES.open.unopenable` in
+- **`custody-unopenable` is its own reason.** The framework's custody reasons
+  (`packages/framework/src/types/errors.ts`) name it, and the host's
+  `ReauthorizationReason`
+  (`packages/host/src/domain/capability-authority-contract.ts`), derived from
+  the framework cause, follows. The open rule (`REDEEM_RULES.open.unopenable` in
   `packages/host/src/domain/delegated-custody.ts`) answers it for a record
   that is present and cannot be opened. A missing record still answers
   `custody-absent`. The run store persists the new reason, and `GET

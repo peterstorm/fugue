@@ -503,7 +503,7 @@ extended by ADR 0101). The identity-specific kind is
 | `federation-grant-missing` | The realm did not grant `entra-exchange` or the capability (names the grant) |
 | `authority-unconfigured` | A dark leg, or a configuration fault the realm or Entra reports (e.g. the realm rejecting the agent's client credentials, missing admin consent of the delegated permissions) |
 | `federation-rejected` | Entra refused the assertion: an issuer, subject or audience mismatch, or no federated credential matched it (AADSTS 70021, a missing federated credential). The refusal audit record and the cause itself carry the AADSTS code behind the rejection as `aadsts` (digits only); the HTTP answer omits it |
-| `reauthorization-required` | Delegated custody is refused, absent, expired or unopenable (§6.3) |
+| `reauthorization-required` | The delegated credential needs its initiator again, for a `ReauthorizationReason` (§6.3) |
 | `capability-not-admitted` | The node requires a capability the run was not admitted with |
 | `authority-changed` | A resume slice found the admitted authority drifted from the catalog (ADR 0105) |
 
@@ -623,12 +623,10 @@ redeem, and there is never an `app` fallback. Entra evaluates each refresh:
 - A password change or reset is not a cut-off for this credential (ADR 0095).
 
 A refused refresh marks the custody revoked and drops the ciphertext. Custody
-that is absent, expired, or present but unopenable (its kid left the keyring,
-or its bytes fail authentication) gives the same answer,
-`authority-unavailable{reauthorization-required}`, its reason naming which:
-`custody-absent`, `custody-expired` or `custody-unopenable`. With Entra's
-`refused`, these are the four reasons `ReauthorizationReason` in CT-2 names,
-the set's one owner.
+the cell cannot redeem gives the same answer,
+`authority-unavailable{reauthorization-required}`. Either way the cause's
+reason is a `ReauthorizationReason` (CT-2), naming which; the set is listed in
+[CONTEXT.md](../CONTEXT.md)'s Re-authorization entry.
 
 ### 6.4 Park and re-authorization
 

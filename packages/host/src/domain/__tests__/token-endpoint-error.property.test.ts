@@ -609,7 +609,7 @@ describe("classifyTokenEndpointError — totality and closure", () => {
     fc.assert(
       fc.property(anyResponse(anyFailure), (response) => {
         const fault = classify(response);
-        const requestedNames =
+        const requestedNames: readonly string[] =
           "app" in response && response.app.hop === "realm"
             ? response.app.requested.flatMap((grant) => (grant.kind === "capability" ? [grant.capability.name] : []))
             : [];

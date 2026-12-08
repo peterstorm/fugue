@@ -22,3 +22,25 @@ The PR's frozen diff (about 356k UTF-16 units) exceeds a reviewer's read budget,
 | docs architecture-tech-lead-1, -2 | Each reference doc states the current reason set once and names `ReauthorizationReason` (CT-2) as owner; dated history notes removed from living docs. CONTEXT.md and ADR-0102 describe `RecordedRun` as the store-minted brand. ADR-0114 records all of it. |
 
 Validation: `bun run verify` 0 (host 5927 pass, framework 4631 pass, scripts 566 pass, lint clean).
+
+## Round 2
+
+- Review runs: `rf73-r2-{ct13,ct2,docs}`. Engine counts: 0 surviving critical; ct13 9 advisory, docs 2 advisory, all accepted (`rf73-r2-{ct13,docs}-policy`).
+- `rf73-r2-ct2` ended `terminal-blocked`: its pr-test-analyzer failed read coverage on both attempts, and a standalone run cannot be restarted. The partition's five other reviewers reported five advisories; all were accepted and fixed here by hand, and round 3 re-reviews the ct2 partition in full.
+
+| Finding | Fix |
+|---|---|
+| ct13 type-design-analyzer-1 | `AdmittedCapability.name` is a `CapabilityName` (red pin first). |
+| ct13 type-design-analyzer-2 | `RecordedRun` documents what it proves per store: parsed bytes on Redis, held by the in-memory double. |
+| ct13 type-design-analyzer-3 | `CustodyKeyring` is `{ active: { kid, key }, retired }`; `keyOf` is the one lookup; property tests. |
+| ct13 architecture-tech-lead-1 | `REDEEM_RULES` is a total, exact mapped type over `RedeemSuccessorTable`; one lookup replaces 12 match arms (a removed or extra rule fails to compile, shown both ways). |
+| ct13 architecture-tech-lead-2 | `RunRecordFields extends RecordedRunFields`. |
+| ct13 architecture-tech-lead-3 | `brand-producer-parity.test.ts` pins each test-side brand producer to its production binder (11 tests, negative control shown). |
+| ct13 code-simplifier-1..3 | `authorityOfStep`; the bound-authority header points at the type doc; one `RedeemProgressKind`. |
+| ct2 (blocked run) type-design-analyzer-1 | The caller-safe cause and error are branded, minted only by `callerSafeAuthorityUnavailable`; `FrameworkErrorDetails` requires the brand; lint rule and table row. |
+| ct2 (blocked run) type-design-analyzer-2 | `FederationRejectedCause` is a branded two-variant union built only by `federationRejectedCause`; an own `aadsts: undefined` is refused (red first). |
+| ct2 (blocked run) architecture-tech-lead-1 | The host's `ReauthorizationReason` derives from the framework cause. |
+| ct2 (blocked run) code-simplifier-1, -2 | One caller-safe definition; `expectDelegatedBound` at four sites. |
+| docs comment-analyzer-1, architecture-tech-lead-1 | ADR-0097 names the recorded-run rule's brands; the full reason list lives only in CT-2 and CONTEXT.md. |
+
+Validation: `bun run verify` 0 (host 5941, framework 4632, lint clean).
