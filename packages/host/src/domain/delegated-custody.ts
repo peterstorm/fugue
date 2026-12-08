@@ -307,7 +307,8 @@ const REDEEM_RULES: RedeemRules = {
   },
   open: {
     unopenable: ({ progress: { held } }) =>
-      reauthorizationRequired("custody-absent", [{ kind: "custody-unopenable", runId: held.binding.runId, kid: held.sealed.kid }]),
+      // #73: the reason says what happened (a record is here, it cannot be opened); the log adds the kid it names, for the operator.
+      reauthorizationRequired("custody-unopenable", [{ kind: "custody-unopenable", runId: held.binding.runId, kid: held.sealed.kid }]),
     opened: ({ context, progress: { held } }) => ({ kind: "perform", context, progress: { kind: "redeem", held } }),
   },
   redeem: {

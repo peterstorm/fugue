@@ -16,6 +16,7 @@ import type { AgentClientId } from "../../domain/auth.js";
 import type { EntraIdentityRef, GatedCapability } from "../../domain/capability-authority-contract.js";
 import { admittedCapabilityOf, parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import { gateAdmitted } from "../../domain/capability-gate.js";
+import { orgHostOf } from "../../domain/__tests__/fixtures.js";
 import { classifyTokenEndpointError } from "../../domain/token-endpoint-error.js";
 import type {
   AuthorityMode,
@@ -90,7 +91,7 @@ const gated = (name: string, resource: CapabilityResource): GatedCapability => {
   const catalog = parseCapabilityCatalog({ [name]: { authority: "app", resource } });
   const scope = catalog.ok ? catalog.value.get(name) : undefined;
   if (scope === undefined) throw new Error(`fixture: '${name}' is not a catalog name`);
-  const decision = gateAdmitted(admittedCapabilityOf(scope), new Set([name]), "org.crm4.dynamics.com");
+  const decision = gateAdmitted(admittedCapabilityOf(scope), new Set([name]), orgHostOf("org.crm4.dynamics.com"));
   if (decision.kind !== "gated") throw new Error(`fixture: '${name}' did not gate`);
   return decision.gated;
 };

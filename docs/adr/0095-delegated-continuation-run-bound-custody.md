@@ -1,7 +1,7 @@
 # ADR-0095: Delegated authority is established eagerly at admission and continued through write-once, Redis-held custody
 
 ## Status
-Accepted (2026-12-02). Amended by [ADR-0106](0106-a-delegated-capability-requests-exactly-the-permissions-its-catalog-entry-names.md): on-behalf-of and refresh request the capability's permissions, never `<resource>/.default`.
+Accepted (2026-12-02). Amended by [ADR-0106](0106-a-delegated-capability-requests-exactly-the-permissions-its-catalog-entry-names.md): on-behalf-of and refresh request the capability's permissions, never `<resource>/.default`. Amended by [ADR-0114](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md) (2026-12-08, #73): the successor table is a type, and an unopenable custody record answers `custody-unopenable`.
 
 ## Context
 
@@ -118,15 +118,18 @@ by one lifecycle owner at every run ending.**
   the cell handles each successor by type (amended 2026-12-08, #73; see the
   amendment below). If the expiry has passed, the
   result is `reauthorization-required{custody-expired}` with zero reads. A
-  missing record and an unopenable one (dropped kid, tampered ciphertext, AAD
-  mismatch) both answer `custody-absent`; the cipher's `unopenable` carries no
-  detail, by design. For operators the table tells them apart: an unopenable
-  record emits a `custody-unopenable` event with the run id and the record's
-  kid, which the cell logs at warn level through `LogPort`; a missing record
-  logs nothing. That log is the only distinction: the persisted outcome (the
-  sync run's failure, a HITL run's `awaiting-reauthorization{reason}`) is
-  `custody-absent` for both. An Entra refusal moves the record to `revoked` and
-  the result is `refused`.
+  missing record answers `custody-absent`. An unopenable one (dropped kid,
+  tampered ciphertext, AAD mismatch) answers `custody-unopenable` (amended
+  2026-12-08, #73, [ADR-0114](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md);
+  it first answered `custody-absent` too, and only the log told them apart).
+  The cipher's `unopenable` carries no detail, by design. An unopenable record
+  also emits a `custody-unopenable` event with the run id and the record's
+  kid, which the cell logs at warn level through `LogPort`, so the operator
+  can tell a retired key from tampering; a missing record logs nothing. The
+  persisted outcome (the sync run's failure, a HITL run's
+  `awaiting-reauthorization{reason}`) names the reason. Re-authorization
+  treats both alike: it replaces custody without opening the old record. An
+  Entra refusal moves the record to `revoked` and the result is `refused`.
 - **Revocation is Entra's, per refresh (D3).** A disabled account, Conditional
   Access (sign-in frequency included) and Graph revokeSignInSessions refuse a
   refresh. A password change or reset does not revoke a confidential-client
@@ -169,8 +172,8 @@ by one lifecycle owner at every run ending.**
   establishment and redeem as `unreachable{custody-store}`.
 - Key rotation keeps each retired kid in the keyring until the custody max has
   passed. A record whose kid was dropped cannot be opened and needs
-  re-authorization; only the `custody-unopenable` warn log tells it apart
-  from a missing record.
+  re-authorization; it answers `custody-unopenable`, and the warn log names
+  its kid (amended 2026-12-08, #73).
 
 ## Amendment (2026-12-08): the successor table is a type, and pure decisions take what they read
 
@@ -202,3 +205,24 @@ A contract revision of CT-3 (`packages/host/src/domain/delegated-custody-contrac
   `custody-release.ts` are deleted. Each function now declares its own
   signature. CT-3 keeps the port, operation and factory signatures of the
   shell.
+
+## Amendment (2026-12-08): an unopenable custody record says so
+
+A contract revision of CT-2 and CT-3 ([ADR-0114](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md), [#73](https://github.com/peterstorm/fugue/issues/73)). It changes behaviour.
+
+- **`custody-unopenable` is its own reason.** `ReauthorizationReason`
+  (`packages/host/src/domain/capability-authority-contract.ts`) and the
+  framework's custody reasons (`packages/framework/src/types/errors.ts`) name
+  it. The open rule (`REDEEM_RULES.open.unopenable` in
+  `packages/host/src/domain/delegated-custody.ts`) answers it for a record
+  that is present and cannot be opened. A missing record still answers
+  `custody-absent`. The run store persists the new reason, and `GET
+  /runs/:runId`, the owner-team notice and the sync 401 body all carry it.
+- **The warn log stays.** It names the record's kid, which the reason does
+  not.
+- **Re-authorization is unchanged.** `reestablishDelegation` replaces custody
+  from any state without opening the old record, so a run parked
+  `custody-unopenable` re-authorizes exactly as one parked `custody-absent`
+  (AS-041 in `run-reauthorization.acceptance.test.ts` runs both).
+- **Roll forward only.** An older host cannot read a run parked with the new
+  reason: ADR-0114's rollout section says exactly what it does.

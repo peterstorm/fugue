@@ -27,6 +27,7 @@
  *   Entra refuses the refresh             | awaiting-reauthorization{read, sites.read, | 202; one new on-behalf-of; custody
  *   (invalid_grant)                       | refused}, one notice to the owner team     | re-established, expiry min(t + max,
  *   custody key deleted while suspended   | … {custody-absent}, zero Entra redeems     | deadline); resumes at read, send not
+ *   custody kid retired while suspended   | … {custody-unopenable}, zero Entra redeems |   (re-authorized as custody-absent is)
  *   custody expired (MAX 3600, +3601 s)   | … {custody-expired}, zero custody reads    | re-run; completes; deadline unchanged
  *
  * Unsupported (refused with a typed error, audited once, run left awaiting,
@@ -188,6 +189,7 @@ beforeAll(async () => {
 const PARK_REASONS = {
   refused: "refused",
   "custody-absent": "custody-absent",
+  "custody-unopenable": "custody-unopenable",
   "custody-expired": "custody-expired",
 } as const satisfies { readonly [K in ParkCause]: K };
 const reasonSchema = z.enum(PARK_REASONS);
@@ -381,6 +383,7 @@ const leverFor = (reason: ParkReason, runId: string, clockControl: ClockAt | und
   match(reason)
     .with("refused", (): ParkLever => ({ cause: "refused" }))
     .with("custody-absent", (): ParkLever => ({ cause: "custody-absent", of: { runId } }))
+    .with("custody-unopenable", (): ParkLever => ({ cause: "custody-unopenable", of: { runId } }))
     .with("custody-expired", (): ParkLever => {
       if (clockControl === undefined) throw new Error("custody-expired needs the controlled clock");
       return { cause: "custody-expired", clock: clockControl.clock };
@@ -449,6 +452,9 @@ type ParkCauseRow = {
 const PARK_CAUSES: readonly ParkCauseRow[] = [
   { reason: "refused", maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
   { reason: "custody-absent", maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
+  // #73: a present record its keyring cannot open parks custody-unopenable, never custody-absent,
+  // and the initiator re-authorizes it exactly as an absent one (the re-authorization rows below).
+  { reason: "custody-unopenable", maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
   {
     reason: "custody-expired",
     env: { DELEGATED_CUSTODY_MAX_SEC: String(CUSTODY_EXPIRED_MAX_SEC) },
@@ -504,7 +510,7 @@ describe("CT-3 park", () => {
         expect(world.issued.get(sendBearers[0] ?? "")).toMatchObject({ kind: "entra-app-access-token", client: AGENT_ENTRA_ID });
         const appIssued = issuedOfKind(world, "entra-app-access-token").slice(appBefore);
         expect(appIssued.map((t) => t.value)).toEqual(sendBearers.slice(0, cause.appIssuedAfterApproval));
-        if (cause.reason === "custody-absent") expect(refreshRequests(world).length).toBe(refreshesBefore);
+        if (cause.reason === "custody-absent" || cause.reason === "custody-unopenable") expect(refreshRequests(world).length).toBe(refreshesBefore);
         if (cause.reason === "custody-expired") {
           expect(custodyReads(world, runId).length).toBe(readsBefore);
           expect(refreshRequests(world).length).toBe(refreshesBefore);

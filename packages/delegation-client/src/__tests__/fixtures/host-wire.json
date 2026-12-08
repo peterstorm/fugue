@@ -366,6 +366,26 @@
         }
       }
     },
+    "openCustodyUnopenable": {
+      "ok": true,
+      "data": {
+        "runId": "parked-fugue-agent-files",
+        "dagId": "files-dag",
+        "status": "awaiting-reauthorization",
+        "reauthorization": {
+          "nodeId": "read",
+          "capability": "msgraph:files.read",
+          "reason": "custody-unopenable",
+          "until": 1900000600000,
+          "window": "open",
+          "audience": "b1b1b1b1-0000-4000-8000-000000000001",
+          "tenant": "3f6c1a52-8d4e-4b7a-9c21-5e0d7f8a9b10",
+          "scope": "access_agent",
+          "header": "X-Fugue-Delegated-Authorization",
+          "endpoint": "/runs/parked-fugue-agent-files/delegation"
+        }
+      }
+    },
     "openAgentUnmapped": {
       "ok": true,
       "data": {

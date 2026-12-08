@@ -26,14 +26,13 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { formatFrameworkError } from "@fuguejs/framework";
+import { aadstsField, formatFrameworkError, parseAadstsCode } from "@fuguejs/framework";
 import { admitted } from "./fixtures/capabilities.js";
 import { CA_CLAIMS, claimsChallengeArb } from "./fixtures/claims-challenge.js";
 import { frameworkErrorOf, reauthorizationNeedOf, runAuthorityRefusalOf } from "../acquisition-fault.js";
 import type { AgentClientId } from "../auth.js";
 import { httpStatusFor } from "../host-error.js";
 import type {
-  AadstsCode,
   AcquisitionFault,
   AppAcquisitionFault,
   ConfigKey,
@@ -123,12 +122,8 @@ const faultOver = <H extends Hop, R extends ReauthorizationReason>(
     nonEmpty(identityLegKey).map((keys): AcquisitionFault => ({ kind: "unconfigured", why: "absent", keys })),
     nonEmpty(configKey).map((keys): AcquisitionFault => ({ kind: "unconfigured", why: "rejected", keys })),
     fc
-      .record({ reason: rejectionReason, aadsts: fc.option(fc.nat(), { nil: undefined }) })
-      .map(({ reason, aadsts }): AcquisitionFault =>
-        aadsts === undefined
-          ? { kind: "federation-rejected", reason }
-          : { kind: "federation-rejected", reason, aadsts: aadsts as AadstsCode },
-      ),
+      .record({ reason: rejectionReason, aadsts: fc.option(fc.integer({ min: 1, max: 9_999_999 }).map(parseAadstsCode), { nil: undefined }) })
+      .map(({ reason, aadsts }): AcquisitionFault => ({ kind: "federation-rejected", reason, ...aadstsField(aadsts) })),
     fc
       .record({ hop: fc.constantFrom<Hop>(...hops), cause: causeArb })
       .map(({ hop, cause }): AcquisitionFault => ({ kind: "unreachable", hop, cause })),
@@ -154,7 +149,7 @@ const claimsNamedBy = (fault: AcquisitionFault | EstablishmentFault) =>
 
 const appFault = faultOver(["realm", "entra"], []) as fc.Arbitrary<AppAcquisitionFault>;
 const delegatedFault = faultOver(["realm", "entra"], ["refused"]) as fc.Arbitrary<DelegatedGrantFault>;
-const anyAcquisitionFault = faultOver(["realm", "entra", "custody-store"], ["refused", "custody-expired", "custody-absent"]);
+const anyAcquisitionFault = faultOver(["realm", "entra", "custody-store"], ["refused", "custody-expired", "custody-absent", "custody-unopenable"]);
 
 const mintPathFault: fc.Arbitrary<MintPathFault> = fc.oneof(
   fc
@@ -218,19 +213,24 @@ describe("frameworkErrorOf — the projection table, row by row", () => {
     });
   });
 
-  test("federation-rejected → federation-rejected{reason}; the AADSTS code stays out of the framework error", () => {
+  test("federation-rejected → federation-rejected{reason, aadsts}: Entra's code rides onto the framework cause (#73)", () => {
     expect<unknown>(
-      frameworkErrorOf(failed({ kind: "federation-rejected", reason: "audience", aadsts: 700212 as AadstsCode }), AGENT),
+      frameworkErrorOf(failed({ kind: "federation-rejected", reason: "audience", ...aadstsField(parseAadstsCode(700212)) }), AGENT),
     ).toEqual({
       kind: "authority-unavailable",
       scope: "msgraph:mail.send",
       agentClientId: AGENT,
-      cause: { kind: "federation-rejected", reason: "audience" },
+      cause: { kind: "federation-rejected", reason: "audience", aadsts: 700212 },
     });
   });
 
-  test("reauthorization-required → reauthorization-required{reason}, for every reason", () => {
-    for (const reason of ["refused", "custody-expired", "custody-absent"] as const) {
+  test("federation-rejected with no code → federation-rejected{reason}, no own aadsts key", () => {
+    const projected = frameworkErrorOf(failed({ kind: "federation-rejected", reason: "unknown" }), AGENT);
+    expect(projected.kind === "authority-unavailable" ? Object.keys(projected.cause).sort() : []).toEqual(["kind", "reason"]);
+  });
+
+  test("reauthorization-required → reauthorization-required{reason}, for every reason (custody-unopenable included, #73)", () => {
+    for (const reason of ["refused", "custody-expired", "custody-absent", "custody-unopenable"] as const) {
       expect<unknown>(frameworkErrorOf(failed({ kind: "reauthorization-required", reason }), AGENT)).toEqual({
         kind: "authority-unavailable",
         scope: "msgraph:mail.send",
@@ -358,7 +358,7 @@ describe("frameworkErrorOf — properties", () => {
 // ── reauthorizationNeedOf ────────────────────────────────────────────────────
 
 describe("reauthorizationNeedOf — the one projection onto ReauthorizationNeed (ADR-0111)", () => {
-  const custodyNeedArb = fc.constantFrom<ReauthorizationNeed>({ reason: "custody-expired" }, { reason: "custody-absent" });
+  const custodyNeedArb = fc.constantFrom<ReauthorizationNeed>({ reason: "custody-expired" }, { reason: "custody-absent" }, { reason: "custody-unopenable" });
   const needArb: fc.Arbitrary<ReauthorizationNeed> = fc.oneof(
     fc.constant<ReauthorizationNeed>({ reason: "refused" }),
     claimsChallengeArb.map((claims): ReauthorizationNeed => ({ reason: "refused", claims })),

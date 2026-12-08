@@ -134,6 +134,9 @@ export type { AuthorityChangedCapability, AuthorityUnavailableCause, AuthorityUn
 // The claims challenge a refused delegated grant may carry (ADR-0111).
 export { CLAIMS_CHALLENGE_MAX_LENGTH, claimsChallengeSchema, claimsField, parseClaimsChallenge } from "./types/claims-challenge.js";
 export type { ClaimsChallenge } from "./types/claims-challenge.js";
+// The AADSTS code a federation rejection may carry, for the operator (#73).
+export { aadstsCodeSchema, aadstsField, parseAadstsCode } from "./types/aadsts-code.js";
+export type { AadstsCode } from "./types/aadsts-code.js";
 // Built-in capability catalogue — runtime values consumed by `fugue capabilities`
 // and any tooling that needs the authoritative built-in set + its metadata.
 export { BUILTIN_CAPABILITY_KEYS, BUILTIN_CAPABILITY_INFO } from "./types/node.js";

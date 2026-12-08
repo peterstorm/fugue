@@ -1,0 +1,11 @@
+{
+  "kind": "regex",
+  "name": "contract-brand-single-minter-capability-gate",
+  "description": "#73: the gate brands CT-2 declares are minted only in packages/host/src/domain/capability-gate.ts, each by one cast: ResourceAudience in audienceOfResource (the audience derived from the capability's own resource and the boot-parsed DynamicsOrgHost) and GatedCapability in gateAdmitted (the admitted capability paired with that audience). A cast elsewhere would pair a capability with another resource's audience; this rule refuses `as ResourceAudience` and `as GatedCapability` outside their owner file and the tests (the contract-brand-single-minter-* family).",
+  "extensions": [".ts", ".tsx"],
+  "pattern": "\\bas\\s+(?:ResourceAudience|GatedCapability)\\b",
+  "flags": "",
+  "excludePatterns": ["packages/host/src/domain/capability-gate.ts", ".test.ts", "__tests__/"],
+  "fixHint": "Gate the admitted capability with gateAdmitted(capability, assigned, dynamicsOrgHost) from domain/capability-gate.ts and take its `gated`; read a resource's audience with audienceOfResource(resource, dynamicsOrgHost).",
+  "enabled": true
+}

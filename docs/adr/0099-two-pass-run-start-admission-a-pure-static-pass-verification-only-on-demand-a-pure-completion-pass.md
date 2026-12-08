@@ -1,7 +1,7 @@
 # ADR-0099: Two-pass run-start admission: a pure static pass, verification only on demand, a pure completion pass
 
 ## Status
-Accepted (2026-12-02)
+Accepted (2026-12-02). Amended by [ADR-0114](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md) (2026-12-08, #73): `AdmittedRun` is distributive over its plan and has one minter, held by lint.
 
 ## Context
 

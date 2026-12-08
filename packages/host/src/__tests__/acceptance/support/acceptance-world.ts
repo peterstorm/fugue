@@ -186,6 +186,25 @@ export const NO_LLM_METER = (): never => {
 export const CUSTODY_KEYSPACE = `fugue:${TENANT_ID}:authority:custody:`;
 export const custodyKeyOf = (runId: string): string => `${CUSTODY_KEYSPACE}${runId}`;
 
+/** The key id retireCustodyKid stamps on a record: one no keyring of a world holds. */
+export const RETIRED_CUSTODY_KID = "retired-kid";
+
+const heldRecordSchema = z.object({ kind: z.literal("held"), sealed: z.object({ kid: z.string() }).passthrough() }).passthrough();
+
+/**
+ * The held custody record at `key`, its sealed credential's kid replaced by
+ * RETIRED_CUSTODY_KID with its TTL kept: a record that is present and reads as
+ * held, but that the keyring cannot open (as after its key was retired).
+ */
+export const retireCustodyKid = async (storage: Pick<InMemoryRedis, "redis" | "ttlSecOf">, key: string): Promise<void> => {
+  const stored = unwrap(await storage.redis.get(key), "custody read");
+  if (stored === null) throw new Error(`retiring a custody kid needs a held custody record at ${key}`);
+  const held = heldRecordSchema.parse(JSON.parse(stored));
+  const retired = JSON.stringify({ ...held, sealed: { ...held.sealed, kid: RETIRED_CUSTODY_KID } });
+  const ttl = storage.ttlSecOf(key);
+  unwrap(await storage.redis.set(key, retired, ttl === undefined ? undefined : { expiresInSec: ttl }), "custody rewrite");
+};
+
 /** A world that records every request its Entra token endpoint received. */
 type EntraRequests = { readonly calls: { readonly entra: readonly CapturedFormPost[] } };
 

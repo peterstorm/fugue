@@ -1,7 +1,7 @@
 # ADR-0102: Approval is recorded with its decision in one write and lends no authority
 
 ## Status
-Accepted (2026-12-02)
+Accepted (2026-12-02). Amended by [ADR-0114](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md) (2026-12-08, #73): the persisted record binds its authority through `boundFromRecord`, held by lint.
 
 ## Context
 

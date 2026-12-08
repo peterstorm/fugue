@@ -625,6 +625,7 @@ describe("CT-3 sync delegated refusals", () => {
   const rows: readonly SyncRefusalRow[] = [
     { reason: "refused", lever: () => ({ cause: "refused" }), pulled: "before-start" },
     { reason: "custody-absent", lever: () => ({ cause: "custody-absent", of: "every-run" }), pulled: "at-first" },
+    { reason: "custody-unopenable", lever: () => ({ cause: "custody-unopenable", of: "every-run" }), pulled: "at-first" },
     {
       reason: "custody-expired",
       env: { DELEGATED_CUSTODY_MAX_SEC: String(CUSTODY_MAX_SEC) },

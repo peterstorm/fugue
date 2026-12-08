@@ -406,6 +406,18 @@ export type FrameworkErrorDisclosure =
 type CuratedAnswer = Pick<Extract<FrameworkErrorDisclosure, { readonly kind: "client-safe" }>, "message" | "details">;
 
 /**
+ * An identity failure as its caller reads it: a federation rejection's AADSTS
+ * code is dropped (#73). The rejection is the operator's to fix (502), the
+ * caller can act on no Entra code, and the operator reads it in the broker
+ * audit record and the run's persisted failure; the caller reads the closed
+ * reason alone. Every other cause is caller-facing as it is.
+ */
+const callerViewOf = (e: AuthorityUnavailableError): AuthorityUnavailableError =>
+  e.cause.kind === "federation-rejected"
+    ? { kind: e.kind, scope: e.scope, agentClientId: e.agentClientId, cause: { kind: e.cause.kind, reason: e.cause.reason } }
+    : e;
+
+/**
  * The caller-facing line and details of a `curated` error. A structural
  * wrapper speaks through what decided it: a fan through its primary child
  * (its secondaries are operator context, and one may be a redacted fault), a
@@ -421,10 +433,10 @@ const curatedAnswerOf = (error: FrameworkError): CuratedAnswer =>
     .with({ kind: "retry-exhausted" }, (e) => ({
       message: `the run gave up after ${e.attempts} attempts (${e.rootErrorKind})`,
     }))
-    .with({ kind: "authority-unavailable" }, (e) => ({
-      message: formatFrameworkError(e),
-      details: { scope: e.scope, agentClientId: e.agentClientId, cause: e.cause },
-    }))
+    .with({ kind: "authority-unavailable" }, (e) => {
+      const caller = callerViewOf(e);
+      return { message: formatFrameworkError(caller), details: { scope: caller.scope, agentClientId: caller.agentClientId, cause: caller.cause } };
+    })
     .with({ kind: "request-rejected" }, (e) => ({ message: e.message, details: { field: e.field } }))
     // Settled refusals: their line names the scope, agent or resource, and a
     // `downstream-denied` reason is caller-facing by contract (ADR-0059's

@@ -48,6 +48,7 @@ import { accessOf, checkAdmittedAuthority, planRunAuthority, routeRequirement } 
 import { manifestAuthorityOf } from "../domain/manifest-authority.js";
 import type { LogPort } from "../ports.js";
 import { createCapturingAuditSink } from "./acceptance/support/identity-fakes.js";
+import { orgHostOf } from "../domain/__tests__/fixtures.js";
 import {
   BUILT_IN_BROKERED_NAMESPACES,
   CAPABILITY_CATALOG,
@@ -662,7 +663,7 @@ describe("INV-2 sibling: the mint path acquires under the mode the owner answere
           identityOf: () => ok(ENTRA_IDENTITY),
           brokered: brokeredNamespacesOf(catalog),
           assignedScopes: () => new Set(names),
-          dynamicsOrgHost: "acme.crm4.dynamics.com",
+          dynamicsOrgHost: orgHostOf("acme.crm4.dynamics.com"),
           mint: { mintFederationAssertion: async (_a, capability) => ok({ token: redactSecret("assertion"), capability } as FederatedAssertion) },
           entra: {
             acquireApp: async (_i, assertion) => (paths.set(assertion.capability.name, "app"), ok(credential())),

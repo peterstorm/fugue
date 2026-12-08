@@ -255,7 +255,7 @@ describe("park seam — parkOn holds for every failed node", () => {
     expect(outcome).toEqual({ kind: "parked", nodeId: N("s1"), error });
     if (outcome.kind === "parked") {
       // Narrowed by the guard: the cause reads without a re-test or a cast.
-      const reason: "refused" | "custody-expired" | "custody-absent" = outcome.error.cause.reason;
+      const reason: "refused" | "custody-expired" | "custody-absent" | "custody-unopenable" = outcome.error.cause.reason;
       expect(reason).toBe("refused");
     }
     expect(runs.get("join")).toBeUndefined();

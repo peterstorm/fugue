@@ -669,7 +669,7 @@ Update the [§1](#1-status) status rows to Live-verified only after the matching
 
 A delegated run needs its initiator's delegated authority. The run never falls back to `app` authority.
 
-- When Entra refuses the refresh credential (`refused`: a disabled account, revoked sessions, or Conditional Access including sign-in frequency), or when custody has expired (`custody-expired`) or is gone (`custody-absent`, which includes custody sealed under a key no longer in the keyring), a **HITL** run parks `awaiting-reauthorization` at that node and keeps its custody slot while its window is open.
+- When Entra refuses the refresh credential (`refused`: a disabled account, revoked sessions, or Conditional Access including sign-in frequency), or when custody has expired (`custody-expired`), is gone (`custody-absent`), or is present but cannot be opened (`custody-unopenable`: sealed under a key no longer in the keyring, or failing authentication; amended 2026-12-08, #73, it was reported as `custody-absent` before), a **HITL** run parks `awaiting-reauthorization` at that node and keeps its custody slot while its window is open.
 - A **sync** run cannot park. It fails with 401 `reauthorization-required`, and the caller starts a new run.
 - A **run start** whose first on-behalf-of exchange Conditional Access refuses answers 403 `delegation-not-established{refused}` with `claims` in `details.refusal`, and stores nothing. `@fuguejs/delegation-client`'s `startRun` asks for one fresh token carrying them and starts again (ADR-0111).
 
@@ -707,7 +707,7 @@ Entra evaluates every refresh. A password change or reset does NOT revoke the de
 | Disable the user | `PATCH https://graph.microsoft.com/v1.0/users/<oid>` with `{"accountEnabled": false}` | Entra refuses the next refresh. A HITL run parks `awaiting-reauthorization{refused}`, a sync run fails 401, and custody is marked revoked and its ciphertext dropped. |
 | Revoke the user's sessions | `POST https://graph.microsoft.com/v1.0/users/<oid>/revokeSignInSessions` | the same as above, at the next refresh |
 | End the run | reject it at its HITL gate (`POST /runs/<runId>/approve` with `{"decision":"reject"}`), or let a parked run reach its deadline | the run ends, and custody is deleted at teardown |
-| Deployment-wide emergency | add a new custody key, make it `active`, and drop every old kid (§16.5) | no existing custody opens (`custody-absent`). Every delegated run needs re-authorization or fails. New runs are unaffected. |
+| Deployment-wide emergency | add a new custody key, make it `active`, and drop every old kid (§16.5) | no existing custody opens (`custody-unopenable`, amended 2026-12-08, #73; the warn log names each record's kid). Every delegated run needs re-authorization or fails. New runs are unaffected. |
 
 An access credential already issued stays valid until it expires (about an hour). The run's in-memory delegated cell is scoped to that run.
 

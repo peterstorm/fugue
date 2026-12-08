@@ -231,12 +231,12 @@ describe("decideRedeemStep: the read rows", () => {
 describe("decideRedeemStep: the open rows", () => {
   const open = { context: { nowMs: NOW }, progress: { kind: "open", held: HELD } } as const;
 
-  test("unopenable → custody-absent, logged custody-unopenable with the run id and kid only", () => {
+  test("unopenable → custody-unopenable (#73: a present record that cannot be opened says so, never custody-absent), logged with the run id and kid only", () => {
     const held = heldReadOf(BINDING, "kid-7");
     const step = decideRedeemStep({ ...open, progress: { kind: "open", held }, outcome: { kind: "unopenable" } });
     expect(step).toEqual({
       kind: "finish",
-      result: reauthorizationRequired("custody-absent"),
+      result: reauthorizationRequired("custody-unopenable"),
       log: [{ kind: "custody-unopenable", runId: BINDING.runId, kid: "kid-7" }],
     });
     expect(JSON.stringify(step)).not.toContain(held.sealed.ciphertext);

@@ -12,14 +12,17 @@
  *   1. `scope-not-assigned` — the agent client was never assigned the scope
  *      (SC-006 / FR-303 / FR-013). Checked before any cache read or egress.
  *   2. `dynamics-org-host-unset` — a `dynamics` resource with no configured
- *      `DYNAMICS_ORG_HOST` (unset, or not a host name) has no audience
- *      (FR-042). Checked AFTER the assignment, so an unassigned scope is
- *      always reported as such.
+ *      `DYNAMICS_ORG_HOST` has no audience (FR-042). Checked AFTER the
+ *      assignment, so an unassigned scope is always reported as such.
  *
- * The host arrives as the contracts' plain string (CapabilityAuthorityDeps',
- * EstablishmentGate's `dynamicsOrgHost`), so the gate reads it back through
- * its one parser (`dynamicsOrgHostOf`, dynamics-org-host.ts) before building
- * an audience from it.
+ * The host arrives as the DynamicsOrgHost config parsed at boot (#73): the
+ * contracts carry the parsed value, so the gate builds `https://<host>` from
+ * it and re-reads nothing.
+ *
+ * The module mints both of CT-2's gate brands, each once: ResourceAudience in
+ * audienceOfResource and GatedCapability in gateAdmitted. The
+ * contract-brand-single-minter-capability-gate lint rule refuses a cast to
+ * either anywhere else.
  *
  * @satisfies SC-006 FR-303 FR-042 FR-013
  */
@@ -27,29 +30,28 @@
 import { match } from "ts-pattern";
 import type { AdmittedCapability, CapabilityResource } from "./run-authority-contract.js";
 import type { GatedCapability, ResourceAudience } from "./capability-authority-contract.js";
-import { dynamicsOrgHostOf } from "./dynamics-org-host.js";
+import type { DynamicsOrgHost } from "./dynamics-org-host.js";
 
 /** Why the gate refused a brokered capability; each is one audit refusal reason. */
 export type GateRefusalReason = "scope-not-assigned" | "dynamics-org-host-unset";
 
 /**
  * The downstream audience a resource's credential is narrowed to: Microsoft
- * Graph, or the configured per-org Dataverse host (FR-042), built from the
- * parsed host only. `undefined` for a `dynamics` resource with no host
- * configured (unset, blank or not a host name), never a placeholder or a
- * malformed audience.
+ * Graph, or the configured per-org Dataverse host (FR-042). `undefined` for a
+ * `dynamics` resource with no host configured, never a placeholder. The only
+ * ResourceAudience builder.
  */
 export const audienceOfResource = (
   resource: CapabilityResource,
-  dynamicsOrgHost: string | undefined,
-): string | undefined =>
-  match(resource)
+  dynamicsOrgHost: DynamicsOrgHost | undefined,
+): ResourceAudience | undefined => {
+  const url = match(resource)
+    .returnType<string | undefined>()
     .with("graph", () => "https://graph.microsoft.com")
-    .with("dynamics", () => {
-      const host = dynamicsOrgHostOf(dynamicsOrgHost);
-      return host === undefined ? undefined : `https://${host}`;
-    })
+    .with("dynamics", () => (dynamicsOrgHost === undefined ? undefined : `https://${dynamicsOrgHost}`))
     .exhaustive();
+  return url === undefined ? undefined : (url as ResourceAudience);
+};
 
 /** The mint path's verdict for one admitted capability. */
 export type AdmittedGateDecision =
@@ -59,15 +61,15 @@ export type AdmittedGateDecision =
 /**
  * Gate one admitted capability: refuse it with zero egress, or build the
  * GatedCapability narrowed to the audience its resource names. The only
- * builder of GatedCapability and ResourceAudience. Pure and total.
+ * GatedCapability builder. Pure and total.
  */
 export const gateAdmitted = (
   capability: AdmittedCapability,
   assigned: ReadonlySet<string>,
-  dynamicsOrgHost: string | undefined,
+  dynamicsOrgHost: DynamicsOrgHost | undefined,
 ): AdmittedGateDecision => {
   if (!assigned.has(capability.name)) return { kind: "refused", capability, reason: "scope-not-assigned" };
   const audience = audienceOfResource(capability.resource, dynamicsOrgHost);
   if (audience === undefined) return { kind: "refused", capability, reason: "dynamics-org-host-unset" };
-  return { kind: "gated", gated: { capability, audience: audience as ResourceAudience } as GatedCapability };
+  return { kind: "gated", gated: { capability, audience } as GatedCapability };
 };

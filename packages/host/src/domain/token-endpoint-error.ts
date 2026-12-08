@@ -31,9 +31,10 @@
  * `unreachable` (IN-2), and the client_credentials overload has no
  * re-authorization row at all, by type. Only codes are copied, never response
  * text: `TokenEndpointFailure` carries none, and the classifier mints the
- * `TransientStatus` and `AadstsCode` it copies (FR-022). An `errorCodes` entry
- * that is no positive safe integer is no AADSTS code: no row reads it and no
- * fault carries it. The failure's claims challenge, already parsed by the
+ * `TransientStatus` it copies and reads each `AadstsCode` through the
+ * framework's parseAadstsCode (FR-022). An `errorCodes` entry that is no
+ * positive safe integer is no AADSTS code: no row reads it and no fault
+ * carries it. The failure's claims challenge, already parsed by the
  * adapter (ADR-0111), is copied onto the two reauthorization-required{refused}
  * rows only (`claims?` above, `consent_required` among them), the one answer a
  * client can meet by asking the user for a token carrying it. The federation
@@ -42,7 +43,7 @@
  * every client_credentials row drop it.
  */
 
-import { claimsField } from "@fuguejs/framework";
+import { claimsField, parseAadstsCode } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import type {
   AadstsCode,
@@ -95,9 +96,12 @@ const FEDERATION_REJECTIONS: ReadonlyMap<number, FederationRejectionReason> = ne
 /** Missing admin consent of the blueprint's delegated permissions (D8 b). */
 const CONSENT_CODES: ReadonlySet<number> = new Set([65001, 82014]);
 
-/** The one AadstsCode builder: the response's entries that are positive safe integers, in order; every other entry is no code. */
+/** The response's entries that parseAadstsCode reads as codes, in order; every other entry is no code. */
 const aadstsCodesOf = (failure: StatusFailure): readonly AadstsCode[] =>
-  failure.errorCodes.filter((code) => Number.isSafeInteger(code) && code > 0).map((code) => code as AadstsCode);
+  failure.errorCodes.flatMap((entry) => {
+    const code = parseAadstsCode(entry);
+    return code === undefined ? [] : [code];
+  });
 
 /** The federation code rows: the first federation code in the response, with its reason. */
 const federationRejectionOf = (codes: readonly AadstsCode[]): FederationRejected | undefined => {

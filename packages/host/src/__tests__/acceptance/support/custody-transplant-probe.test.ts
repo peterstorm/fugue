@@ -153,7 +153,7 @@ describe("openedUnderForeignBinding", () => {
 
 // ── The probe outcome classifiers ────────────────────────────────────────────
 
-const reauthorizationRequired = (reason: "refused" | "custody-expired" | "custody-absent"): FrameworkError => ({
+const reauthorizationRequired = (reason: "refused" | "custody-expired" | "custody-absent" | "custody-unopenable"): FrameworkError => ({
   kind: "authority-unavailable",
   scope: "msgraph:sites.read",
   agentClientId: "fugue-agent-mail",
@@ -165,13 +165,15 @@ describe("probeOutcomeOfMint", () => {
     expect(probeOutcomeOfMint(ok({ handle: "minted" }))).toEqual(ACTED);
   });
 
-  test("reauthorization-required{custody-absent}, the answer an unopenable record gets, is the custody's refusal", () => {
-    expect(probeOutcomeOfMint(err(reauthorizationRequired("custody-absent")))).toEqual(UNOPENABLE);
+  test("reauthorization-required{custody-unopenable}, the answer an unopenable record gets (#73), is the custody's refusal", () => {
+    expect(probeOutcomeOfMint(err(reauthorizationRequired("custody-unopenable")))).toEqual(UNOPENABLE);
   });
 
   const otherFailures: readonly { readonly name: string; readonly error: FrameworkError }[] = [
     { name: "reauthorization-required{refused}", error: reauthorizationRequired("refused") },
     { name: "reauthorization-required{custody-expired}", error: reauthorizationRequired("custody-expired") },
+    // #73: an absent record shows nothing about the binding; only an unopenable one does.
+    { name: "reauthorization-required{custody-absent}", error: reauthorizationRequired("custody-absent") },
     { name: "authority-changed", error: authorityChangedError("fugue-agent-mail", [{ capability: "msgraph:sites.read", change: "removed" }]) },
     { name: "a validation failure", error: { kind: "validation", nodeId: makeNodeId("read"), message: "no read-site handle" } },
   ];
@@ -192,14 +194,15 @@ describe("probeOutcomeOfRunView", () => {
     expect(probeOutcomeOfRunView(view("completed"))).toEqual(ACTED);
   });
 
-  test("a probe run parked awaiting-reauthorization{custody-absent} was refused by its custody", () => {
-    expect(probeOutcomeOfRunView(view("awaiting-reauthorization", "custody-absent"))).toEqual(UNOPENABLE);
+  test("a probe run parked awaiting-reauthorization{custody-unopenable} was refused by its custody (#73)", () => {
+    expect(probeOutcomeOfRunView(view("awaiting-reauthorization", "custody-unopenable"))).toEqual(UNOPENABLE);
   });
 
   const otherSettlings: readonly { readonly name: string; readonly body: unknown }[] = [
     { name: "a failed run", body: view("failed") },
     { name: "a run parked for a refused refresh", body: view("awaiting-reauthorization", "refused") },
     { name: "a run parked custody-expired", body: view("awaiting-reauthorization", "custody-expired") },
+    { name: "a run parked custody-absent (its record gone, which shows nothing about the binding)", body: view("awaiting-reauthorization", "custody-absent") },
     { name: "a refused status read", body: { ok: false, error: "forbidden", message: "no" } },
     { name: "an unreadable body", body: "not json" },
   ];

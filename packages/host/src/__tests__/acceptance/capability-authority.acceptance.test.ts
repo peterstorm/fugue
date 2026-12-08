@@ -144,7 +144,9 @@ import {
   identityDeploymentOf,
   nowSec,
   onBehalfOfExchanges,
+  RETIRED_CUSTODY_KID,
   refreshRequests,
+  retireCustodyKid,
   signEntraUserToken,
 } from "./support/acceptance-world.js";
 import type { AcceptanceSigners, BrokerAuditRecord, EntraIdentityModel as Model } from "./support/acceptance-world.js";
@@ -946,7 +948,7 @@ const CUSTODY_CAP_SEC = 3600;
 const expectReauthorizationWithoutEgress = async (
   w: World,
   run: OpenRun,
-  reason: "custody-expired" | "custody-absent",
+  reason: "custody-expired" | "custody-absent" | "custody-unopenable",
 ): Promise<void> => {
   const appTokensBefore = issuedOfKind(w, "entra-app-access-token").length;
   for (const [node, capability] of [
@@ -1233,6 +1235,23 @@ for (const model of MODELS) {
     );
 
     test(
+      `FR-010, #73: with the custody record present but sealed under a retired kid every delegated acquisition fails reauthorization-required{custody-unopenable}, never custody-absent, with zero egress and no app fallback (${model})`,
+      async () => {
+        const w = await wiredWorld(model);
+        await inRun(w, { dag: "mailDelegated", identity: userIdentity(USER), delegatedFor: USER }, async (run) => {
+          await retireCustodyKid(w.storage, custodyKeyOf(run.runId));
+          expect(custodyAtRest(w, run.runId)).toHaveLength(1);
+          await expectReauthorizationWithoutEgress(w, run, "custody-unopenable");
+          // The log names the record's kid for the operator; the reason already names what happened.
+          expect(w.logger.lines.filter((e) => e.msg === "custody-unopenable")).toEqual(
+            Array.from({ length: 3 }, () => expect.objectContaining({ level: "warn", data: { runId: run.runId, kid: RETIRED_CUSTODY_KID } })),
+          );
+        });
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    test(
       `FR-010: an app-access run has no delegated path: a delegated capability fails capability-not-admitted with zero egress, never an app credential (${model})`,
       async () => {
         const w = await wiredWorld(model);
@@ -1446,13 +1465,14 @@ for (const model of MODELS) {
               : undefined;
           await inRun(w, { dag: "mailApp", identity: TEAM_IDENTITY }, async (run) => {
             const failed = expectFailure(await run.mint("send", [MAIL_SEND]));
+            // #73: the failure itself keeps Entra's code, digits only, so the run's persisted failure tells the operator which rejection it was.
             expect(failed).toEqual({
               kind: "authority-unavailable",
               scope: MAIL_SEND,
               agentClientId: AGENT_CLIENT,
-              cause: { kind: "federation-rejected", reason: refusal.reason },
+              cause: { kind: "federation-rejected", reason: refusal.reason, aadsts: refusal.code },
             });
-            // The audit trail keeps Entra's code, digits only: an operator can tell which rejection it was.
+            // So does the audit trail.
             const records = brokerAuditRecords(w, run.runId);
             expect(records).toHaveLength(1);
             expect(records[0]).toMatchObject({ result: "refusal", reason: "mint-failed:federation-rejected", aadsts: refusal.code });
@@ -1485,7 +1505,7 @@ for (const model of MODELS) {
         const rejected = await failureIn(rejectedWorld);
         const transient = await failureIn(transientWorld);
         expect(rejected.kind).toBe("authority-unavailable");
-        expect(authorityCause(rejected)).toEqual({ kind: "federation-rejected", reason: "subject" });
+        expect(authorityCause(rejected)).toEqual({ kind: "federation-rejected", reason: "subject", aadsts: 700213 });
         expect(transient.kind).toBe("infra-unreachable");
       },
       TEST_TIMEOUT_MS,

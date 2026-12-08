@@ -7,7 +7,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import { authorityChangedError, frameworkError, type AuthorityUnavailableCause, type FrameworkError } from "@fuguejs/framework";
+import { aadstsField, authorityChangedError, frameworkError, parseAadstsCode, type AuthorityUnavailableCause, type FrameworkError } from "@fuguejs/framework";
 import { classifyFrameworkError, discloseFrameworkError } from "../../domain/framework-error-http.js";
 
 describe("classifyFrameworkError", () => {
@@ -227,6 +227,7 @@ describe("classifyFrameworkError", () => {
       [{ kind: "reauthorization-required", reason: "refused" }, 401],
       [{ kind: "reauthorization-required", reason: "custody-expired" }, 401],
       [{ kind: "reauthorization-required", reason: "custody-absent" }, 401],
+      [{ kind: "reauthorization-required", reason: "custody-unopenable" }, 401],
       [{ kind: "capability-not-admitted" }, 403],
       [{ kind: "authority-changed", changes: [{ capability: "graph:mail.send", change: "mode-changed" }] }, 409],
     ];
@@ -240,6 +241,26 @@ describe("classifyFrameworkError", () => {
         expect(c.retryAfterSeconds).toBeUndefined();
       });
     }
+
+    it("#73, ADR-0112: a federation rejection's AADSTS code is the operator's, never the caller's: the 502 body names the reason alone", () => {
+      const rejected = failure({ kind: "federation-rejected", reason: "audience", ...aadstsField(parseAadstsCode(700212)) });
+      const answer = discloseFrameworkError(rejected);
+      expect(answer).toEqual({
+        kind: "client-safe",
+        status: 502,
+        message: "authority unavailable for scope 'graph:mail.send' (agent client 'agent-x'): the identity provider rejected the federation (audience)",
+        details: { scope: "graph:mail.send", agentClientId: "agent-x", cause: { kind: "federation-rejected", reason: "audience" } },
+      });
+      expect(JSON.stringify(answer)).not.toContain("700212");
+      // A fan whose primary child was so rejected answers the same, never the code.
+      const fanned = discloseFrameworkError({
+        kind: "fan-child-failed",
+        nodeId: "map" as never,
+        primary: { index: 0 as never, error: rejected },
+        causes: { kind: "secondaries", secondary: [{ index: 1 as never, error: { kind: "transient", nodeId: "c" as never, message: "x" } }] },
+      });
+      expect(fanned).toEqual(answer);
+    });
 
     it("distinguishes policy refusal, missing configuration, federation mismatch and re-authorization by status (FR-015)", () => {
       const statuses = [

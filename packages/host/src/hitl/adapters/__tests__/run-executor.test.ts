@@ -629,7 +629,7 @@ const NEVER_PARKED: readonly { readonly name: string; readonly error: FrameworkE
 
 describe("createRunExecutor — the park seam: a node needing re-authorization parks the run", () => {
   it("isReauthorizationRequired holds for every re-authorization reason", () => {
-    for (const reason of ["refused", "custody-absent", "custody-expired"] as const) {
+    for (const reason of ["refused", "custody-absent", "custody-unopenable", "custody-expired"] as const) {
       expect(isReauthorizationRequired({ ...REAUTHORIZATION, cause: { kind: "reauthorization-required", reason } })).toBe(true);
     }
   });
@@ -667,7 +667,7 @@ describe("createRunExecutor — the park seam: a node needing re-authorization p
   });
 
   it("ADR-0111: a custody reason never parks with a claims key", () => {
-    for (const reason of ["custody-absent", "custody-expired"] as const) {
+    for (const reason of ["custody-absent", "custody-unopenable", "custody-expired"] as const) {
       const parked = toSettledOutcome({
         kind: "parked",
         nodeId: nodeId("only"),

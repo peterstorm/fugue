@@ -52,7 +52,7 @@ const declared = (from: Kind, to: UpdateKind): boolean => LC2[to].includes(from)
 
 // ── Generators: only valid statuses, built through the production constructors ──
 
-const reasonArb = fc.constantFrom<ReauthorizationReason>("refused", "custody-expired", "custody-absent");
+const reasonArb = fc.constantFrom<ReauthorizationReason>("refused", "custody-expired", "custody-absent", "custody-unopenable");
 const frameworkErrorArb: fc.Arbitrary<FrameworkError> = fc.oneof(
   fc.string().map((reason): FrameworkError => ({ kind: "aborted", reason })),
   fc.tuple(nodeIdArb, fc.string()).map(([id, message]): FrameworkError => ({

@@ -1,7 +1,7 @@
 # ADR-0097: Run-bound authority replaces the process-global subject-token side channel
 
 ## Status
-Accepted (2026-12-02). Partially supersedes [ADR-0053](0053-per-invocation-capability-axis.md) and [ADR-0054](0054-capability-broker-port-passthrough.md): the host broker they describe is replaced by the run-bound broker below.
+Accepted (2026-12-02). Partially supersedes [ADR-0053](0053-per-invocation-capability-axis.md) and [ADR-0054](0054-capability-broker-port-passthrough.md): the host broker they describe is replaced by the run-bound broker below. Amended by [ADR-0114](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md) (2026-12-08, #73): one binder per source, `BoundAuthority` distributive, held by lint.
 
 ## Context
 

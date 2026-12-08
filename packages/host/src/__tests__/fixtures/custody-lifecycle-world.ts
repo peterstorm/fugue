@@ -42,6 +42,7 @@ import type {
   RunAuthorityLifecycle,
 } from "../../domain/delegated-custody-contract.js";
 import { epochMsOf } from "../../domain/duration.js";
+import { orgHostOf } from "../../domain/__tests__/fixtures.js";
 import type { HostError } from "../../domain/host-error.js";
 import type { RegisteredDag } from "../../domain/registry.js";
 import { delegatedBoundOf } from "../../domain/run-authority.js";
@@ -218,7 +219,7 @@ export const delegationExchangeOf = (spec: {
   cipher: createCustodyCipher(spec.leg.delegation.keys),
   leg: spec.leg,
   now: spec.now,
-  ...(spec.dynamicsOrgHost === undefined ? {} : { dynamicsOrgHost: spec.dynamicsOrgHost }),
+  ...(spec.dynamicsOrgHost === undefined ? {} : { dynamicsOrgHost: orgHostOf(spec.dynamicsOrgHost) }),
 });
 
 // ── The world ────────────────────────────────────────────────────────────────

@@ -13,16 +13,20 @@
  * `BrokeredNamespaces`.
  *
  * A branded type is minted only by the builder its owning module exports, so
- * holding one is a proof of how it was built:
+ * holding one is a proof of how it was built (for the gate's two brands the
+ * contract-brand-single-minter-capability-gate lint rule refuses any other
+ * cast, #73):
  *
  *   - federated-assertion.ts   FederatedAssertion (inspectFederatedAssertion: both grants
  *                              and the Entra-exchange audience proven before any Entra egress)
- *   - token-endpoint-error.ts  AadstsCode, TransientStatus (classifyTokenEndpointError, the only
- *                              reading of an error response)
+ *   - token-endpoint-error.ts  TransientStatus (classifyTokenEndpointError, the only reading
+ *                              of an error response), and the AadstsCode it reads through the
+ *                              framework's one builder, parseAadstsCode (#73)
  *   - entra-token-endpoint.ts  AcquiredCredential, ExpiresInSec (the only reading of a 2xx
  *                              Entra response)
- *   - capability-gate.ts       ResourceAudience, GatedCapability (gateAdmitted: the audience is
- *                              derived from the admitted capability, never paired by a caller)
+ *   - capability-gate.ts       ResourceAudience (audienceOfResource) and GatedCapability
+ *                              (gateAdmitted: the audience is derived from the admitted
+ *                              capability, never paired by a caller)
  *   - run-authority-wiring.ts  EntraIdentityRef (the EntraIdentityResolver it builds from
  *                              mintLegsOf: dark → unconfigured, wired → the directory's identity),
  *                              AuditPort (from its input's audit channel, never its logger)
@@ -43,9 +47,10 @@
  * again by `parseClaimsChallenge`, never its text.
  */
 
-import type { ClaimsChallenge, FrameworkError, Result, Tracer } from "@fuguejs/framework";
+import type { AadstsCode, ClaimsChallenge, FrameworkError, Result, Tracer } from "@fuguejs/framework";
 import type { LogPort } from "../ports.js";
 import type { AgentClientId } from "./auth.js";
+import type { DynamicsOrgHost } from "./dynamics-org-host.js";
 import type {
   AdmittedCapability,
   BoundAuthority,
@@ -109,8 +114,8 @@ export type EntraIdentityResolver = (
 
 /**
  * The downstream resource a credential is narrowed to: `https://graph.microsoft.com`
- * or the configured Dataverse host. Built only by gateAdmitted from the
- * admitted capability's resource. An app credential is requested at Entra as
+ * or the configured Dataverse host. Built only by audienceOfResource, which
+ * gateAdmitted calls with the admitted capability's resource. An app credential is requested at Entra as
  * `<resource>/.default`; a delegated one as `<resource>/<permission>` for each
  * of its DelegatedRequest's permissions (ADR-0106).
  */
@@ -167,15 +172,21 @@ export type FederatedAssertion = Brand<
 /** The hop an acquisition failed to reach. */
 export type Hop = "realm" | "entra" | "custody-store";
 
-/** Why a delegated credential needs its initiator again (LC-1). */
-export type ReauthorizationReason = "refused" | "custody-expired" | "custody-absent";
+/**
+ * Why a delegated credential needs its initiator again (LC-1): Entra refused
+ * the grant, or the run's custody is past its expiry, absent, or present but
+ * unopenable (sealed under a key the keyring no longer holds, or bytes that
+ * fail authentication under the run's binding; #73, ADR-0114). Each is the
+ * initiator's to answer by re-authorizing.
+ */
+export type ReauthorizationReason = "refused" | "custody-expired" | "custody-absent" | "custody-unopenable";
 
 /**
  * A re-authorization reason with what it may carry, distributive over `R`:
  * Entra's refusal of a delegated grant may carry the claims challenge the
  * initiator's next token must satisfy (ADR-0111: a Conditional Access step-up,
- * or a continuous-access-evaluation revocation); a custody expiry or absence
- * never does, by type. The acquisition fault, the parked status and the
+ * or a continuous-access-evaluation revocation); a custody reason never does,
+ * by type. The acquisition fault, the parked status and the
  * framework cause all carry this one shape.
  */
 export type ReauthorizationNeed<R extends ReauthorizationReason = ReauthorizationReason> = R extends "refused"
@@ -217,8 +228,12 @@ export type ConfigKey = IdentityLegKey | "offline_access" | "delegated-permissio
 /** Which part of the federated assertion Entra did not match. */
 export type FederationRejectionReason = "issuer" | "subject" | "audience" | "unknown";
 
-/** An Entra AADSTS error code, copied from the response's error codes; never the description. */
-export type AadstsCode = Brand<number, "AadstsCode">;
+/**
+ * An Entra AADSTS error code, copied from the response's error codes; never
+ * the description. The framework's brand (#73), so the code a fault carries is
+ * the one its `federation-rejected` cause persists.
+ */
+export type { AadstsCode } from "@fuguejs/framework";
 
 /**
  * The one acquisition-fault family. `H` is the set of hops a path can fail to
@@ -234,7 +249,7 @@ export type AadstsCode = Brand<number, "AadstsCode">;
  *   - federation-rejected: Entra refused the federated assertion (AADSTS 70021,
  *     700211, 700212, 700213), a settled answer distinct from `unreachable`.
  *   - reauthorization-required: Entra refused a delegated grant, or custody is
- *     expired or absent; never answered by falling back to `app` (FR-010). A
+ *     expired, absent or unopenable; never answered by falling back to `app` (FR-010). A
  *     refusal may carry Entra's claims challenge (ReauthorizationNeed,
  *     ADR-0111); a custody reason never does.
  *   - unreachable: 429, 5xx, a timeout or a network failure, after exactly one
@@ -490,6 +505,9 @@ export type AuditPort = Brand<LogPort, "AuditPort">;
  *
  *   - assignedScopes: the realm-side assignment (AGENT_CLIENT_SCOPES) gateAdmitted
  *     reads; an unassigned scope is refused before any egress (FR-013).
+ *   - dynamicsOrgHost: the DYNAMICS_ORG_HOST config parsed at boot (#73), from
+ *     which gateAdmitted builds a `dynamics` audience; absent, such a capability
+ *     is refused dynamics-org-host-unset (FR-042).
  *   - logger: diagnostics only; no audit record is written to it.
  *   - audit: the wiring's audit channel; every mint, reuse and refusal is one
  *     structured record (brokerAuditPayload) carrying run, node, agent client,
@@ -500,7 +518,7 @@ export type CapabilityAuthorityDeps = {
   readonly identityOf: EntraIdentityResolver;
   readonly brokered: BrokeredNamespaces;
   readonly assignedScopes: (agent: AgentClientId) => ReadonlySet<string>;
-  readonly dynamicsOrgHost?: string;
+  readonly dynamicsOrgHost?: DynamicsOrgHost;
   readonly mint: RealmAssertionMint;
   readonly entra: EntraAgentAuthority;
   readonly custodyCellOf: RunCustodyCellOf;

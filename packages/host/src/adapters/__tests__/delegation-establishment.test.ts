@@ -82,6 +82,7 @@ import { admittedRunOf, delegationDeploymentOf, pendingPlanOf, verifiedGrantOf }
 import { createMemoryRedis } from "./fixtures/memory-redis.js";
 import { collectLogs } from "./fixtures/log-capture.js";
 import { permissionsOf, realmAssertionFor } from "./fixtures/token-request.js";
+import { orgHostOf } from "../../domain/__tests__/fixtures.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -242,7 +243,7 @@ const makeWorld = (opts: WorldOptions = {}) => {
       expect(agent).toBe(AGENT);
       return new Set(opts.assigned ?? [SITES_READ.name, MAIL_SEND.name, DYNAMICS_READ.name]);
     },
-    ...(opts.dynamicsOrgHost !== undefined ? { dynamicsOrgHost: opts.dynamicsOrgHost } : {}),
+    ...(opts.dynamicsOrgHost !== undefined ? { dynamicsOrgHost: orgHostOf(opts.dynamicsOrgHost) } : {}),
     mint,
     entra,
     cipher,

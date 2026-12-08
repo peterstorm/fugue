@@ -91,7 +91,7 @@ const slotsHeld = (state: ConcurrencyState) => ({ global: state.global.current, 
 
 const MINT_SCOPE = "msgraph:sites.read";
 const MINT_AGENT = "agent-authority";
-const REAUTHORIZATION_REASONS = ["refused", "custody-absent", "custody-expired"] as const;
+const REAUTHORIZATION_REASONS = ["refused", "custody-absent", "custody-unopenable", "custody-expired"] as const;
 
 /** A mint-path failure for MINT_SCOPE under MINT_AGENT, for `cause`. */
 const authorityUnavailableOf = (cause: AuthorityUnavailableCause): FrameworkError =>

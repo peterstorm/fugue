@@ -54,6 +54,7 @@ import {
   userAppRun,
 } from "./fixtures/capability-authority-kit.js";
 import { custodyKeyringOf } from "./fixtures/custody-keyring.js";
+import { orgHostOf } from "../../domain/__tests__/fixtures.js";
 import { realmAssertionFor } from "./fixtures/token-request.js";
 
 const ROUTED_TENANT = "tenant-a" as TenantId;
@@ -86,7 +87,7 @@ const portsOf = (s: fc.Scheduler, counts: { mint: number; app: number }): Omit<C
   identityOf: (agent) => ok(identityFor(agent)),
   brokered: brokeredNamespacesOf(CATALOG),
   assignedScopes: () => new Set(Object.keys(MODE_OF)),
-  dynamicsOrgHost: "acme.crm4.dynamics.com",
+  dynamicsOrgHost: orgHostOf("acme.crm4.dynamics.com"),
   mint: {
     mintFederationAssertion: (_agent, capability) => {
       counts.mint += 1;
@@ -234,7 +235,7 @@ describe("capability authority under scheduled interleavings", () => {
 
 const DECISION_NAMES = [MAIL_SEND, SITES_READ, DYNAMICS_READ, CALENDAR_READ] as const;
 const DARK_LEG = { kind: "unconfigured", why: "absent", keys: ["ENTRA_TENANT_ID"] } as const;
-const ORG_HOST = "acme.crm4.dynamics.com";
+const ORG_HOST = orgHostOf("acme.crm4.dynamics.com");
 
 /** The oracle's audience: Graph for a graph key, the org host for Dynamics, none for Dynamics without one. */
 const audienceOf = (name: string, host: string | undefined): string | undefined =>

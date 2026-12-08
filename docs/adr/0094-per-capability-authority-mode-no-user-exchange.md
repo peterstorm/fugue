@@ -1,7 +1,7 @@
 # ADR-0094: Authority mode is part of the capability definition, in one catalog with no default
 
 ## Status
-Accepted (2026-12-02). Partially supersedes [ADR-0056](0056-fic-variant-a-per-agent-client.md) and [ADR-0058](0058-two-path-inbound-host-auth.md). Amended by [ADR-0108](0108-a-deployment-sets-a-capabilitys-authority-mode-by-configuration-never-its-existence.md): a deployment can mark a built-in capability `delegated` with `CAPABILITY_AUTHORITY`, without a data catalog.
+Accepted (2026-12-02). Partially supersedes [ADR-0056](0056-fic-variant-a-per-agent-client.md) and [ADR-0058](0058-two-path-inbound-host-auth.md). Amended by [ADR-0108](0108-a-deployment-sets-a-capabilitys-authority-mode-by-configuration-never-its-existence.md): a deployment can mark a built-in capability `delegated` with `CAPABILITY_AUTHORITY`, without a data catalog. Amended by [ADR-0114](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md) (2026-12-08, #73): the catalog brands have one minter each, held by lint.
 
 ## Context
 

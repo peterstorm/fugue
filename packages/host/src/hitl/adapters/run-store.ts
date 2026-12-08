@@ -143,6 +143,7 @@ const NonEmptyStringSchema: z.ZodType<NonEmptyString> = z.string().transform((va
 const CUSTODY_REAUTHORIZATION_REASONS: { readonly [R in Exclude<ReauthorizationReason, "refused">]: R } = {
   "custody-expired": "custody-expired",
   "custody-absent": "custody-absent",
+  "custody-unopenable": "custody-unopenable",
 };
 
 const parkedAt = { kind: z.literal("awaiting-reauthorization"), nodeId: NodeIdSchema, capability: z.string() } as const;

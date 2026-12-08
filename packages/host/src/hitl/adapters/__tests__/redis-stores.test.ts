@@ -290,6 +290,7 @@ describe("LC-2 re-authorization states — both run stores", () => {
       { ...AWAITING, reason: "refused" },
       { ...AWAITING, reason: "custody-expired" },
       { ...AWAITING, reason: "custody-absent" },
+      { ...AWAITING, reason: "custody-unopenable" },
       REAUTHORIZED,
     ];
     for (const status of statuses) {
@@ -327,6 +328,7 @@ describe("LC-2 re-authorization states — both run stores", () => {
       { ...AWAITING, reason: "refused", claims: null },
       { ...AWAITING, reason: "custody-expired", claims: CA_CLAIMS },
       { ...AWAITING, reason: "custody-absent", claims: CA_CLAIMS },
+      { ...AWAITING, reason: "custody-unopenable", claims: CA_CLAIMS },
     ];
     for (const status of corrupt) {
       const { redis, seed } = seedableRedis();

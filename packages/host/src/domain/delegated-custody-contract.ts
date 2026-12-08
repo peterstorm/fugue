@@ -53,6 +53,7 @@ import type {
   RunCustodyCell,
   UnreachableCause,
 } from "./capability-authority-contract.js";
+import type { DynamicsOrgHost } from "./dynamics-org-host.js";
 import type { HostError } from "./host-error.js";
 import type {
   AdmittedRun,
@@ -348,8 +349,8 @@ type SuccessorTable<
  *   - read:   store-failed → unreachable{custody-store}; absent → custody-absent,
  *             or custody-expired once the binding expiry passed; revoked →
  *             refused; held → open that HeldRead
- *   - open:   unopenable → custody-absent, logged custody-unopenable; opened →
- *             redeem
+ *   - open:   unopenable → custody-unopenable (#73), logged custody-unopenable
+ *             with the record's kid; opened → redeem
  *   - redeem: redeemed → grant; redeem-failed → revoke when Entra refused,
  *             otherwise that fault unchanged
  *   - revoke: every outcome → Entra's own refusal; a failed write is logged
@@ -551,12 +552,13 @@ export type RunAuthorityLifecycleDeps = {
  * wiring's resolver) and the realm-side scope assignment and Dataverse host
  * gateAdmitted reads, since the first on-behalf-of exchange is requested for a
  * GatedCapability's audience, which only gateAdmitted builds. The same inputs
- * CapabilityAuthorityDeps takes, so the two paths gate alike.
+ * CapabilityAuthorityDeps takes, so the two paths gate alike. The host is the
+ * DynamicsOrgHost config parsed at boot (#73), never a string read again.
  */
 type EstablishmentGate = {
   readonly identityOf: EntraIdentityResolver;
   readonly assignedScopes: (agent: AgentClientId) => ReadonlySet<string>;
-  readonly dynamicsOrgHost?: string;
+  readonly dynamicsOrgHost?: DynamicsOrgHost;
 };
 
 export type EstablishDelegationDeps = EstablishmentGate & {

@@ -29,11 +29,12 @@ import {
 } from "../graph-capability.js";
 import { parseScope, type MailSendHandle, type SitesReadHandle, type DynamicsReadHandle } from "../../domain/capability-scope.js";
 import { classifyFrameworkError } from "../../domain/framework-error-http.js";
+import { orgHostOf } from "../../domain/__tests__/fixtures.js";
 import * as fc from "fast-check";
 
 /** Configured per-org Dynamics/Dataverse host (FR-042) — the handle targets
  *  `https://<DYN_HOST>/api/data/v9.2`, never a hardcoded placeholder. */
-const DYN_HOST = "org.crm4.dynamics.com";
+const DYN_HOST = orgHostOf("org.crm4.dynamics.com");
 
 /** A call-recording fake transport returning a scripted response per call. */
 const recordingHttp = (response: GraphResponse | (() => never)) => {
@@ -422,7 +423,7 @@ describe("graph-capability — buildGraphHandle selects the handle per parsed sc
     ] as const) {
       const parsed = parseScope(name);
       if (parsed === undefined) throw new Error(`parse failed for ${name}`);
-      const handle = buildGraphHandle(parsed, "tok", http, "org.crm4.dynamics.com") as unknown as Record<string, unknown>;
+      const handle = buildGraphHandle(parsed, "tok", http, DYN_HOST) as unknown as Record<string, unknown>;
       expect(Object.keys(handle)).toEqual([op]);
       // The dispatch is exhaustive — exercise the value to keep ts-pattern honest.
       match(parsed)
@@ -452,6 +453,9 @@ describe("graph-capability — buildGraphHandle selects the handle per parsed sc
     if (parsed === undefined) throw new Error("parse failed for dynamics:read");
     // An UNSET host must not silently synthesise an empty-host Dataverse URL.
     expect(() => buildGraphHandle(parsed, "tok", http, undefined)).toThrow(/DYNAMICS_ORG_HOST/);
-    expect(() => buildGraphHandle(parsed, "tok", http, "")).toThrow(/DYNAMICS_ORG_HOST/);
+    // A blank host is no DynamicsOrgHost (#73): it cannot reach the builder at all.
+    // @ts-expect-error a raw string is no DynamicsOrgHost: only parseDynamicsOrgHost (via config) builds one
+    const blank: Parameters<typeof buildGraphHandle>[3] = "";
+    expect<unknown>(blank).toBe("");
   });
 });

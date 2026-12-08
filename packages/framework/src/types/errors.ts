@@ -67,6 +67,8 @@ import type { MicroUsd } from "./spend.js";
 import { microUsd, unpricedModels } from "./spend.js";
 import type { TokenUsage } from "./token-usage.js";
 import { safeDiagnosticRender, safeErrorMessage } from "./safe-error.js";
+import { aadstsCodeSchema } from "./aadsts-code.js";
+import type { AadstsCode } from "./aadsts-code.js";
 import { claimsChallengeSchema } from "./claims-challenge.js";
 import type { ClaimsChallenge } from "./claims-challenge.js";
 
@@ -79,7 +81,7 @@ export type MissingCapability = {
 // The closed vocabularies of `AuthorityUnavailableCause`, each written once and
 // read by both the type and its persisted parser.
 const FEDERATION_REJECTION_REASONS = ["issuer", "subject", "audience", "unknown"] as const;
-const CUSTODY_REAUTHORIZATION_REASONS = ["custody-expired", "custody-absent"] as const;
+const CUSTODY_REAUTHORIZATION_REASONS = ["custody-expired", "custody-absent", "custody-unopenable"] as const;
 const AUTHORITY_CHANGE_KINDS = ["mode-changed", "removed", "newly-brokered", "resource-changed", "permissions-changed"] as const;
 
 /** One admitted capability whose authority the host no longer matches (AD-12). */
@@ -109,11 +111,14 @@ type AuthorityChangedCause = {
  *   - `authority-unconfigured`: the named configuration keys are absent or were
  *     rejected (a dark Entra leg, missing admin consent).
  *   - `federation-rejected`: the identity provider refused the federated
- *     assertion's issuer, subject or audience.
+ *     assertion's issuer, subject or audience. It may carry the identity
+ *     provider's AADSTS code (#73), the operator's to read: a host decides
+ *     whether its caller sees it.
  *   - `reauthorization-required`: the delegated authority must be re-granted
- *     by the initiator (refused refresh, custody expired or absent). A refusal
- *     may carry the claims the initiator's next token must carry; custody
- *     expiry or absence never does.
+ *     by the initiator (refused refresh; custody expired, absent, or present
+ *     but unopenable, e.g. sealed under a retired key). A refusal may carry
+ *     the claims the initiator's next token must carry; a custody reason never
+ *     does.
  *   - `capability-not-admitted`: a brokered capability the run was not
  *     admitted for.
  *   - `authority-changed`: the host's authority for admitted capabilities
@@ -122,7 +127,7 @@ type AuthorityChangedCause = {
 export type AuthorityUnavailableCause =
   | { readonly kind: "federation-grant-missing"; readonly grants: NonEmptyArray<string> }
   | { readonly kind: "authority-unconfigured"; readonly missing: NonEmptyArray<string> }
-  | { readonly kind: "federation-rejected"; readonly reason: (typeof FEDERATION_REJECTION_REASONS)[number] }
+  | { readonly kind: "federation-rejected"; readonly reason: (typeof FEDERATION_REJECTION_REASONS)[number]; readonly aadsts?: AadstsCode }
   | { readonly kind: "reauthorization-required"; readonly reason: "refused"; readonly claims?: ClaimsChallenge }
   | { readonly kind: "reauthorization-required"; readonly reason: (typeof CUSTODY_REAUTHORIZATION_REASONS)[number] }
   | { readonly kind: "capability-not-admitted" }
@@ -770,7 +775,8 @@ const persistedReauthorizationRequiredSchema = z.discriminatedUnion("reason", [
 const persistedAuthorityUnavailableCauseSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("federation-grant-missing"), grants: persistedNamesSchema }),
   z.object({ kind: z.literal("authority-unconfigured"), missing: persistedNamesSchema }),
-  z.object({ kind: z.literal("federation-rejected"), reason: z.enum(FEDERATION_REJECTION_REASONS) }),
+  // An AADSTS code is parsed again (`aadstsCodeSchema`): only a positive safe integer survives recovery.
+  z.object({ kind: z.literal("federation-rejected"), reason: z.enum(FEDERATION_REJECTION_REASONS), aadsts: aadstsCodeSchema.optional() }),
   persistedReauthorizationRequiredSchema,
   z.object({ kind: z.literal("capability-not-admitted") }),
   z.object({
@@ -1344,7 +1350,8 @@ const formatAuthorityUnavailableCause = (cause: AuthorityUnavailableCause): stri
   match(cause)
     .with({ kind: "federation-grant-missing" }, (c) => `the realm assertion lacks federation grants [${c.grants.join(", ")}]`)
     .with({ kind: "authority-unconfigured" }, (c) => `the authority is not configured (missing [${c.missing.join(", ")}])`)
-    .with({ kind: "federation-rejected" }, (c) => `the identity provider rejected the federation (${c.reason})`)
+    .with({ kind: "federation-rejected" }, (c) =>
+      `the identity provider rejected the federation (${c.reason}${c.aadsts === undefined ? "" : `, AADSTS${c.aadsts}`})`)
     .with({ kind: "reauthorization-required" }, (c) => `the initiator must re-authorize the delegation (${c.reason})`)
     .with({ kind: "capability-not-admitted" }, () => "the capability was not admitted to this run's authority")
     .with({ kind: "authority-changed" }, (c) =>

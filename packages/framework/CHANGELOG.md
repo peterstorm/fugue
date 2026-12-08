@@ -30,8 +30,30 @@ pre-1.0, so a minor bump may carry breaking changes.
   is a fault in the DAG's own data flow (bad upstream data, a schema mismatch
   between nodes), which the framework also raises for its own server-side
   faults, so it cannot be read as the caller's fault.
+- **AADSTS code on a federation rejection.** The `authority-unavailable` cause
+  `federation-rejected` may carry `aadsts?: AadstsCode`, the identity
+  provider's error code (digits only, never its description), so a run's
+  persisted failure tells the operator which federation check Entra failed.
+  The field is optional: a consumer that reads the cause compiles and behaves
+  as before. `AadstsCode` is a positive safe integer built only by
+  `parseAadstsCode`; `aadstsCodeSchema` reads it on the wire and the persisted
+  schema refuses a fractional, non-positive, unsafe or textual code;
+  `aadstsField` spreads it in as an own key or none. `formatFrameworkError`
+  names it (`… rejected the federation (audience, AADSTS700212)`). The host
+  keeps it out of the HTTP answer (#73, ADR-0114).
 
 ### Changed
+
+- **Breaking (source):** `reauthorization-required` has a fourth reason,
+  `custody-unopenable`: the run's custody record is present but cannot be
+  opened (sealed under a key the keyring no longer holds, or bytes that fail
+  authentication under the run's binding). It was reported as
+  `custody-absent` before. A consumer that matches the reason exhaustively
+  (a `ts-pattern` `.exhaustive()`, a `satisfies` table, a `switch` with a
+  `never` default) no longer compiles until it handles it; it never carries a
+  claims challenge, and it is re-authorized exactly as `custody-absent` is.
+  A record persisted with it does not parse under an older framework (#73,
+  ADR-0114).
 
 - **Host:** a run that ends in `request-rejected` answers HTTP 422 with the DAG
   author's message alone (no node name) and `details: {field}`. It never counts

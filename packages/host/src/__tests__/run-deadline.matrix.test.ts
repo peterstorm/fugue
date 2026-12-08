@@ -562,7 +562,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
   const TENANT_ID = PARTY.tenant;
   const runKey = `fugue:${TENANT_ID}:hitl:run:run-1`;
   const lockKey = `fugue:${TENANT_ID}:hitl:lock:run-1`;
-  const reasonArb = fc.constantFrom<ReauthorizationReason>("refused", "custody-expired", "custody-absent");
+  const reasonArb = fc.constantFrom<ReauthorizationReason>("refused", "custody-expired", "custody-absent", "custody-unopenable");
   /** The run's record in the Redis run store over an in-memory HitlRedisPort, written under one held lease. */
   const runStoreOver = async (now: () => number, authority: RunAuthority = UNBROKERED_AUTHORITY) => {
     const memory = createInMemoryRedis();

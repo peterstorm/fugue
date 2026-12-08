@@ -426,7 +426,10 @@ In short, for one `app` capability on a cache miss:
 2. **Gate** (`gateAdmitted`): the capability must be in the agent client's
    `AGENT_CLIENT_SCOPES` entry, and a Dynamics capability needs
    `DYNAMICS_ORG_HOST`. A refusal is `policy-refusal` with zero egress and one
-   audit record.
+   audit record. The gate reads the org host as parsed at boot and derives the
+   resource audience from the admitted capability; it is the only minter of a
+   gated capability and its audience, held by lint (since 2026-12-08, #73,
+   ADR 0114).
 3. **Identity** (`identityOf`): the agent's Entra identity. A dark Entra leg is
    `authority-unavailable{authority-unconfigured}`, zero egress.
 4. **Realm mint**: `client_credentials` as the agent's own realm client, with
@@ -500,8 +503,8 @@ extended by ADR 0101). The identity-specific kind is
 |---|---|
 | `federation-grant-missing` | The realm did not grant `entra-exchange` or the capability (names the grant) |
 | `authority-unconfigured` | A dark leg, or a configuration fault the realm or Entra reports (e.g. the realm rejecting the agent's client credentials, missing admin consent of the delegated permissions) |
-| `federation-rejected` | Entra refused the assertion: an issuer, subject or audience mismatch, or no federated credential matched it (AADSTS 70021, a missing federated credential). The refusal audit record carries the AADSTS code behind the rejection as `aadsts` (digits only) |
-| `reauthorization-required` | Delegated custody is refused, absent or expired (§6.3) |
+| `federation-rejected` | Entra refused the assertion: an issuer, subject or audience mismatch, or no federated credential matched it (AADSTS 70021, a missing federated credential). The refusal audit record and, since 2026-12-08 (#73, ADR 0114), the cause itself carry the AADSTS code behind the rejection as `aadsts` (digits only); the HTTP answer omits it |
+| `reauthorization-required` | Delegated custody is refused, absent, expired or unopenable (§6.3) |
 | `capability-not-admitted` | The node requires a capability the run was not admitted with |
 | `authority-changed` | A resume slice found the admitted authority drifted from the catalog (ADR 0105) |
 
@@ -621,8 +624,11 @@ redeem, and there is never an `app` fallback. Entra evaluates each refresh:
 - A password change or reset is not a cut-off for this credential (ADR 0095).
 
 A refused refresh marks the custody revoked and drops the ciphertext. Custody
-that is absent or expired gives the same answer:
-`authority-unavailable{reauthorization-required}`.
+that is absent, expired, or present but unopenable (its kid left the keyring,
+or its bytes fail authentication) gives the same answer,
+`authority-unavailable{reauthorization-required}`, its reason naming which:
+`custody-absent`, `custody-expired` or `custody-unopenable` (since 2026-12-08,
+#73, ADR 0114).
 
 ### 6.4 Park and re-authorization
 

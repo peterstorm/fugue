@@ -37,7 +37,8 @@ import {
   type RunId,
   type ScopedCapabilityHandle,
 } from "@fuguejs/framework";
-import { createCapabilityAuthority } from "../capability-authority.js";
+import type { FederationAuditFields } from "../broker-audit.js";
+import { createCapabilityAuthority, type AcquisitionPath } from "../capability-authority.js";
 import type { AgentClientId } from "../../domain/auth.js";
 import { brokeredNamespacesOf } from "../../domain/capability-catalog.js";
 import type {
@@ -70,6 +71,7 @@ import {
   userAppRun as kitUserAppRun,
 } from "./fixtures/capability-authority-kit.js";
 import { realmAssertionFor } from "./fixtures/token-request.js";
+import { orgHostOf } from "../../domain/__tests__/fixtures.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -175,7 +177,7 @@ const createWorld = (options: { readonly dynamicsOrgHost?: string } = { dynamics
     },
     brokered: brokeredNamespacesOf(CATALOG),
     assignedScopes: (agent) => new Set(ASSIGNED.get(agent) ?? []),
-    ...(options.dynamicsOrgHost !== undefined ? { dynamicsOrgHost: options.dynamicsOrgHost } : {}),
+    ...(options.dynamicsOrgHost !== undefined ? { dynamicsOrgHost: orgHostOf(options.dynamicsOrgHost) } : {}),
     mint: {
       mintFederationAssertion: async (agent, capability) => {
         calls.mint.push({ agent, capability: capability.name });
@@ -745,5 +747,28 @@ describe("one custody cell per user-delegated forRun", () => {
     const second = delegatedRun(AGENT, USER, [SITES_READ]);
     openRun(w, second);
     expect(w.calls.cells).toEqual([bound.runId, second.runId]);
+  });
+});
+
+// ── The audit record's authority is its path's mode (#73) ────────────────────
+
+/** Whether a function type accepts an argument of type `A`, decided by the compiler. */
+type Accepts<F extends (arg: never) => unknown, A> = [A] extends [Parameters<F>[0]] ? true : false;
+
+describe("an acquisition path takes only audit fields of its own mode (#73)", () => {
+  it("a delegated path cannot record authority: app, and an app path cannot record delegated", () => {
+    const delegatedTakesApp: Accepts<AcquisitionPath<"delegated">["acquire"], FederationAuditFields<"app">> = false;
+    const delegatedTakesDelegated: Accepts<AcquisitionPath<"delegated">["acquire"], FederationAuditFields<"delegated">> = true;
+    const appTakesDelegated: Accepts<AcquisitionPath<"app">["acquire"], FederationAuditFields<"delegated">> = false;
+    const appTakesEither: Accepts<AcquisitionPath<"app">["acquire"], FederationAuditFields> = false;
+    // @ts-expect-error a delegated path's audit record names its own mode, never "app"
+    const appOnDelegated: FederationAuditFields<"delegated">["authority"] = "app";
+    expect<readonly unknown[]>([delegatedTakesApp, delegatedTakesDelegated, appTakesDelegated, appTakesEither, appOnDelegated]).toEqual([
+      false,
+      true,
+      false,
+      false,
+      "app",
+    ]);
   });
 });

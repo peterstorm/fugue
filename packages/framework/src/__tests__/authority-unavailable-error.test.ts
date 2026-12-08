@@ -19,13 +19,16 @@
 import { describe, expect, it } from "bun:test";
 import fc from "fast-check";
 import {
+  aadstsField,
   asFrameworkError,
   authorityChangedError,
   formatFrameworkError,
   isFrameworkError,
   isFrameworkErrorKind,
+  parseAadstsCode,
   parseClaimsChallenge,
   PersistedFrameworkErrorSchema,
+  type AadstsCode,
   type ClaimsChallenge,
   type AuthorityChangedCapability,
   type AuthorityUnavailableCause,
@@ -64,16 +67,21 @@ const claimsArb: fc.Arbitrary<ClaimsChallenge> = fc
   )
   .map((text) => parseClaimsChallenge(text) as ClaimsChallenge);
 
+/** AADSTS codes as Entra reports them, through the one parser: positive safe integers. */
+const aadstsArb: fc.Arbitrary<AadstsCode> = fc
+  .integer({ min: 1, max: Number.MAX_SAFE_INTEGER })
+  .map((code) => parseAadstsCode(code) as AadstsCode);
+
 const causeArb: fc.Arbitrary<AuthorityUnavailableCause> = fc.oneof(
   namesArb.map((grants) => ({ kind: "federation-grant-missing" as const, grants })),
   namesArb.map((missing) => ({ kind: "authority-unconfigured" as const, missing })),
   fc
-    .constantFrom("issuer", "subject", "audience", "unknown")
-    .map((reason) => ({ kind: "federation-rejected" as const, reason })),
+    .record({ reason: fc.constantFrom("issuer", "subject", "audience", "unknown"), aadsts: fc.option(aadstsArb, { nil: undefined }) })
+    .map(({ reason, aadsts }) => ({ kind: "federation-rejected" as const, reason, ...aadstsField(aadsts) })),
   fc.constant({ kind: "reauthorization-required" as const, reason: "refused" as const }),
   claimsArb.map((claims) => ({ kind: "reauthorization-required" as const, reason: "refused" as const, claims })),
   fc
-    .constantFrom("custody-expired", "custody-absent")
+    .constantFrom("custody-expired", "custody-absent", "custody-unopenable")
     .map((reason) => ({ kind: "reauthorization-required" as const, reason })),
   fc.constant({ kind: "capability-not-admitted" as const }),
   changesArb.map((changes) => ({ kind: "authority-changed" as const, changes })),
@@ -153,6 +161,38 @@ describe("authority-unavailable: persisted wire schema", () => {
     );
   });
 
+  it("a federation rejection keeps Entra's AADSTS code through the persisted schema, and its formatted line names it (#73)", () => {
+    const wire: unknown = {
+      kind: "authority-unavailable",
+      scope: "msgraph:sites.read",
+      agentClientId: "agent-a",
+      cause: { kind: "federation-rejected", reason: "audience", aadsts: 700212 },
+    };
+    expect<unknown>(PersistedFrameworkErrorSchema.parse(wire)).toEqual(wire);
+    const recovered = asFrameworkError(wire);
+    expect<unknown>(recovered).toEqual(wire);
+    if (recovered === undefined) throw new Error("the rejection recovers");
+    expect(formatFrameworkError(recovered)).toContain("the identity provider rejected the federation (audience, AADSTS700212)");
+    // With no code: no own key at all, and the line as it was.
+    const bare = { kind: "federation-rejected" as const, reason: "audience" as const, ...aadstsField(undefined) };
+    expect(Object.keys(bare)).toEqual(["kind", "reason"]);
+    expect(formatFrameworkError({ kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: bare })).toContain(
+      "the identity provider rejected the federation (audience)",
+    );
+  });
+
+  it("a custody record that could not be opened persists as custody-unopenable, never as custody-absent (#73)", () => {
+    const unopenable: FrameworkError = {
+      kind: "authority-unavailable",
+      scope: "msgraph:sites.read",
+      agentClientId: "agent-a",
+      cause: { kind: "reauthorization-required", reason: "custody-unopenable" },
+    };
+    expect(asFrameworkError(viaWire(unopenable))).toEqual(unopenable);
+    expect(isFrameworkError(unopenable)).toBe(true);
+    expect(formatFrameworkError(unopenable)).toContain("re-authorize the delegation (custody-unopenable)");
+  });
+
   /**
    * A wire record in the `authority-unavailable` envelope with `cause`, so a
    * row shows only its defect. `overrides` replaces or (as `undefined`) drops
@@ -169,6 +209,11 @@ describe("authority-unavailable: persisted wire schema", () => {
   const refused: ReadonlyArray<readonly [string, unknown]> = [
     ["an unknown cause kind", record({ kind: "made-up" })],
     ["a federation-rejected reason outside the closed set", record({ kind: "federation-rejected", reason: "expired" })],
+    ["a fractional AADSTS code", record({ kind: "federation-rejected", reason: "audience", aadsts: 700212.5 })],
+    ["a zero AADSTS code", record({ kind: "federation-rejected", reason: "audience", aadsts: 0 })],
+    ["a negative AADSTS code", record({ kind: "federation-rejected", reason: "audience", aadsts: -700212 })],
+    ["an AADSTS code past the safe integers", record({ kind: "federation-rejected", reason: "audience", aadsts: 2 ** 53 })],
+    ["an AADSTS code written as text", record({ kind: "federation-rejected", reason: "audience", aadsts: "700212" })],
     ["a reauthorization-required reason outside the closed set", record({ kind: "reauthorization-required", reason: "timeout" })],
     ["an authority-changed cause with no change", record({ kind: "authority-changed", changes: [] })],
     ["an authority-changed change outside the closed set", record({ kind: "authority-changed", changes: [{ capability: "s", change: "renamed" }] })],
@@ -300,8 +345,8 @@ describe("authority-unavailable: a refusal's claims challenge (ADR-0111)", () =>
     }
   });
 
-  it("never survives on custody expiry or absence: the cause strips it", () => {
-    for (const reason of ["custody-expired", "custody-absent"]) {
+  it("never survives on custody expiry, absence or an unopenable record: the cause strips it", () => {
+    for (const reason of ["custody-expired", "custody-absent", "custody-unopenable"]) {
       const smuggled = { kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "reauthorization-required", reason, claims: challenge } };
       expect(isFrameworkError(smuggled)).toBe(false);
       expect(asFrameworkError(smuggled)).toEqual({ kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "reauthorization-required", reason } } as FrameworkError);
@@ -312,5 +357,28 @@ describe("authority-unavailable: a refusal's claims challenge (ADR-0111)", () =>
     const text = formatFrameworkError(refused(challenge) as FrameworkError);
     expect(text).toContain("re-authorize the delegation (refused)");
     expect(text).not.toContain("acrs");
+  });
+});
+
+describe("parseAadstsCode — the one AadstsCode builder (#73)", () => {
+  it("a positive safe integer is a code, and parses to itself", () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 1, max: Number.MAX_SAFE_INTEGER }), (code) => {
+        const parsed = parseAadstsCode(code);
+        expect<number | undefined>(parsed).toBe(code);
+        expect(parsed === undefined ? undefined : parseAadstsCode(parsed)).toBe(parsed);
+      }),
+    );
+  });
+
+  it("anything else is no code", () => {
+    for (const notACode of [0, -1, 700212.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53]) {
+      expect(parseAadstsCode(notACode)).toBeUndefined();
+    }
+  });
+
+  it("aadstsField is an own aadsts key exactly when there is a code", () => {
+    expect(Object.hasOwn(aadstsField(undefined), "aadsts")).toBe(false);
+    expect<unknown>(aadstsField(parseAadstsCode(70021))).toEqual({ aadsts: 70021 });
   });
 });

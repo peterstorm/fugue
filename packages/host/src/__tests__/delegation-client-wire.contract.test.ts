@@ -180,6 +180,8 @@ const servedWire = async () => {
     runStatus: {
       open: await parkedRunBody(FILES_AGENT, wiring, T),
       openSteppedUp: await parkedRunBody(FILES_AGENT, wiring, T, { ...PARKED, claims: CA_CLAIMS }),
+      // #73: a run whose custody record was present but could not be opened says so.
+      openCustodyUnopenable: await parkedRunBody(FILES_AGENT, wiring, T, { ...PARKED, reason: "custody-unopenable" }),
       openAgentUnmapped: await parkedRunBody(REMOVED_AGENT, wiring, T),
       openDelegationUnconfigured: await parkedRunBody(FILES_AGENT, wiringOf(DARK_ENV), T),
       closed: await parkedRunBody(FILES_AGENT, wiring, DEADLINE),
