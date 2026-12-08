@@ -17,6 +17,7 @@ import { orgHostOf, parsedCatalog } from "./fixtures.js";
 import { admitted } from "./fixtures/capabilities.js";
 import type { DynamicsOrgHost } from "../dynamics-org-host.js";
 import type { AdmittedCapability, CapabilityResource } from "../run-authority-contract.js";
+import type { GatedCapability } from "../capability-authority-contract.js";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -176,14 +177,18 @@ describe("audienceOfResource", () => {
  * forgeries that need no cast. The function is never called: it fails the
  * build if a pin starts compiling.
  */
-const gateBrandPins = (capability: AdmittedCapability): void => {
+const gateBrandPins = (capability: AdmittedCapability, gated: GatedCapability, host: DynamicsOrgHost): void => {
   // @ts-expect-error a string is not a ResourceAudience: only audienceOfResource builds one
   const audience: NonNullable<ReturnType<typeof audienceOfResource>> = "https://graph.microsoft.com";
   const decision = gateAdmitted(capability, new Set([capability.name]), undefined);
   if (decision.kind !== "gated") return;
   // @ts-expect-error an object literal is not a GatedCapability: only gateAdmitted pairs a capability with its audience
   const forged: typeof decision.gated = { capability, audience: decision.gated.audience };
-  void [audience, forged];
+  const dynamics = audienceOfResource("dynamics", host);
+  if (dynamics === undefined) return;
+  // @ts-expect-error a gated capability's audience is its own resource's: spreading a Dataverse audience into one that may be Graph's does not compile
+  const crossed: GatedCapability = { ...gated, audience: dynamics };
+  void [audience, forged, crossed];
 };
 void gateBrandPins;
 

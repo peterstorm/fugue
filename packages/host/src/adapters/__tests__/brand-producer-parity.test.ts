@@ -12,16 +12,21 @@
  *     store (the in-memory double, and the Redis store over the HITL suites'
  *     in-memory HitlRedisPort).
  *
+ * And both run stores mint RecordedRun the one way its doc states: a record
+ * their shared encoding would refuse is refused by each with the same Err, and
+ * the in-memory record is the parse's value, never the caller's object.
+ *
  * It sits in adapters/ because the admission and the run store are the
  * production paths, and adapters/ is the layer that may import both.
  */
 
 import { describe, expect, it } from "bun:test";
-import { dagId as dagIdOf, runId as runIdOf, type RunId } from "@fuguejs/framework";
+import { dagId as dagIdOf, err, nonEmptyString, runId as runIdOf, type NodeId, type Result, type RunId } from "@fuguejs/framework";
+import type { HostError } from "../../domain/host-error.js";
 import { admittedWith, boundAs, recordedAs, UNBROKERED_AUTHORITY } from "../../domain/__tests__/fixtures/admitted-run.js";
 import { canonicalTeam, parseAgentClientId } from "../../domain/auth.js";
 import { boundFromAdmission, boundFromEstablishment, boundFromRecord, boundFromRenewal } from "../../domain/bound-authority.js";
-import { openDelegationWindow } from "../../domain/delegated-custody.js";
+import { openDelegationWindow, renewDelegationWindow } from "../../domain/delegated-custody.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { parseEntraObjectId, parseEntraTenantId } from "../../domain/entra-guid.js";
 import type { RegisteredDag } from "../../domain/registry.js";
@@ -103,10 +108,13 @@ const PENDING = pendingPlanOf(DEPLOYMENT, {
   nowMs: NOW,
 });
 const CUSTODY_MAX = DEPLOYMENT.leg.delegation.maxSec;
-const WINDOW = openDelegationWindow(NOW, durationOfSeconds(600), CUSTODY_MAX);
-const RENEWED = openDelegationWindow(epochMsOf(T0 + 60_000), durationOfSeconds(540), CUSTODY_MAX);
-/** The pending plan established under WINDOW by its production binder. */
-const ESTABLISHED = boundFromEstablishment(admittedWith(REGISTERED, RUN, PENDING), WINDOW);
+const RUN_SPAN = durationOfSeconds(600);
+const RENEWED_AT = epochMsOf(T0 + 60_000);
+/** The window establishment opens at NOW, and that window renewed a minute later, by the INV-8 owner. */
+const WINDOW = openDelegationWindow(NOW, RUN_SPAN, CUSTODY_MAX);
+const RENEWED = renewDelegationWindow(WINDOW, RENEWED_AT, CUSTODY_MAX);
+/** The pending plan established at NOW by its production binder, which opens WINDOW itself. */
+const ESTABLISHED = boundFromEstablishment(admittedWith(REGISTERED, RUN, PENDING), NOW, RUN_SPAN, CUSTODY_MAX);
 
 // ── admittedWith ↔ admittedRunOf ─────────────────────────────────────────────
 
@@ -134,7 +142,7 @@ describe("boundAs builds what each bound-authority.ts binder builds (#73)", () =
   it("boundFromEstablishment and boundFromRenewal over a pending plan both admission passes built", () => {
     const { agentClientId, initiator, access } = PENDING;
     expect<unknown>(boundAs(RUN, { kind: "user-delegated", agentClientId, initiator, access, delegation: WINDOW })).toStrictEqual(ESTABLISHED);
-    expect<unknown>(boundAs(RUN, { ...ESTABLISHED.authority, delegation: RENEWED })).toStrictEqual(boundFromRenewal(ESTABLISHED, RENEWED));
+    expect<unknown>(boundAs(RUN, { ...ESTABLISHED.authority, delegation: RENEWED })).toStrictEqual(boundFromRenewal(ESTABLISHED, RENEWED_AT, CUSTODY_MAX));
   });
 });
 
@@ -186,4 +194,53 @@ describe("recordedAs builds what run-store.ts's recordedOf mints at each store's
       expect<unknown>(boundAs(metadata.runId, metadata.authority)).toStrictEqual(boundFromRecord(metadata));
     });
   }
+});
+
+// ── One parse mints RecordedRun on both stores ───────────────────────────────
+
+/** The Err both stores answer a record their reader would refuse or alter. */
+const NOT_READ_BACK: Result<never, HostError> = err({ kind: "internal-invariant-violated", message: "run metadata does not read back as written", context: {} });
+
+const redisStore = () =>
+  createRedisRunStore(createInMemoryHitlRedis().redis, unwrap(tenantId("tenant-parity")), { ttlSec: 3600 }, createRunLeaseAuthority().verifier);
+
+/** Records the run metadata schema refuses or alters: each the caller's, never a store's. */
+const REFUSED: readonly (readonly [string, QueuedRunRecord])[] = [
+  ["a field the reader strips", { ...queuedOf(RUN, UNBROKERED_AUTHORITY), smuggled: "the reader drops this" } as QueuedRunRecord],
+  [
+    "a delegation window whose custody outlives the run deadline (INV-8)",
+    queuedOf(RUN, { ...ESTABLISHED.authority, delegation: { ...WINDOW, custodyExpiresAtMs: epochMsOf(WINDOW.runDeadlineMs + 1) } }),
+  ],
+];
+
+describe("both run stores mint RecordedRun through the one parse of the stored encoding (#73)", () => {
+  for (const [label, refused] of REFUSED) {
+    it(`create of a record carrying ${label}: the in-memory double answers the Redis store's Err and holds nothing`, async () => {
+      const store = createInMemoryRunStore(createInMemoryRunLeaseAuthority());
+      expect(await redisStore().create(refused)).toEqual(NOT_READ_BACK);
+      expect(await store.create(refused)).toEqual(NOT_READ_BACK);
+      expect(unwrap(await store.get(RUN))).toBeNull();
+    });
+  }
+
+  it("setStatus to a status the reader refuses (a gate node id outside the id alphabet): the in-memory double refuses it, the record unchanged", async () => {
+    const leases = createInMemoryRunLeaseAuthority();
+    const store = createInMemoryRunStore(leases);
+    unwrap(await store.create(queuedOf(RUN, UNBROKERED_AUTHORITY)));
+    const lease = leases.acquire(RUN);
+    unwrap(await store.setStatus(lease, { kind: "running" }));
+
+    const suspended = { kind: "suspended", nodeId: "not a node id" as NodeId, prompt: nonEmptyString("Approve?") } as const;
+    expect(await store.setStatus(lease, suspended)).toEqual(NOT_READ_BACK);
+    expect(unwrap(await store.get(RUN))?.status).toEqual({ kind: "running" });
+  });
+
+  it("the in-memory record is the parse's value, not the caller's object: its input reads back equal and unshared", async () => {
+    const store = createInMemoryRunStore(createInMemoryRunLeaseAuthority());
+    const queued = queuedOf(RUN, UNBROKERED_AUTHORITY);
+    unwrap(await store.create(queued));
+    const metadata = unwrap(await store.getMetadata(RUN));
+    expect(metadata?.input).toEqual(queued.input);
+    expect(metadata?.input).not.toBe(queued.input);
+  });
 });

@@ -30,6 +30,7 @@ import {
   parseAadstsCode,
   parseClaimsChallenge,
   PersistedFrameworkErrorSchema,
+  REAUTHORIZATION_REASONS,
   type AadstsCode,
   type ClaimsChallenge,
   type AuthorityChangedCapability,
@@ -86,11 +87,9 @@ const causeArb: fc.Arbitrary<AuthorityUnavailableCause> = fc.oneof(
   namesArb.map((grants) => ({ kind: "federation-grant-missing" as const, grants })),
   namesArb.map((missing) => ({ kind: "authority-unconfigured" as const, missing })),
   federationArgsArb.map(({ reason, aadsts }) => federationRejectedCause(reason, aadsts)),
-  fc.constant({ kind: "reauthorization-required" as const, reason: "refused" as const }),
+  // Every reason, from the one runtime list; a refusal may also carry claims.
+  fc.constantFrom(...REAUTHORIZATION_REASONS).map((reason) => ({ kind: "reauthorization-required" as const, reason })),
   claimsArb.map((claims) => ({ kind: "reauthorization-required" as const, reason: "refused" as const, claims })),
-  fc
-    .constantFrom("custody-expired", "custody-absent", "custody-unopenable")
-    .map((reason) => ({ kind: "reauthorization-required" as const, reason })),
   fc.constant({ kind: "capability-not-admitted" as const }),
   changesArb.map((changes) => ({ kind: "authority-changed" as const, changes })),
 );
@@ -367,7 +366,7 @@ describe("authority-unavailable: a refusal's claims challenge (ADR-0111)", () =>
   });
 
   it("never survives on custody expiry, absence or an unopenable record: the cause strips it", () => {
-    for (const reason of ["custody-expired", "custody-absent", "custody-unopenable"]) {
+    for (const reason of REAUTHORIZATION_REASONS.filter((r) => r !== "refused")) {
       const smuggled = { kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "reauthorization-required", reason, claims: challenge } };
       expect(isFrameworkError(smuggled)).toBe(false);
       expect(asFrameworkError(smuggled)).toEqual({ kind: "authority-unavailable", scope: "s", agentClientId: "a", cause: { kind: "reauthorization-required", reason } } as FrameworkError);
@@ -424,6 +423,18 @@ describe("callerSafeAuthorityUnavailable — the caller-safe view, by omission (
         expect(Object.hasOwn(safe.cause, "aadsts")).toBe(false);
         // Idempotent: the view of a view is itself.
         expect<unknown>(callerSafeAuthorityUnavailable(safe)).toEqual(safe);
+      }),
+    );
+  });
+
+  it("drops aadsts from every cause, whatever its kind: a code smuggled onto a cause that never carries one never reaches a caller", () => {
+    fc.assert(
+      fc.property(errorArb, aadstsArb, (e, code) => {
+        const smuggled = { ...e, cause: Object.assign({}, e.cause, { aadsts: code }) } as AuthorityUnavailableError;
+        for (const source of [e, smuggled]) {
+          const safe = callerSafeAuthorityUnavailable(source);
+          expect({ kind: source.cause.kind, carriesCode: Object.hasOwn(safe.cause, "aadsts") }).toEqual({ kind: source.cause.kind, carriesCode: false });
+        }
       }),
     );
   });

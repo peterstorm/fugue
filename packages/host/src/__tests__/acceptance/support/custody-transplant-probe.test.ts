@@ -10,6 +10,7 @@
 import { describe, expect, test } from "bun:test";
 import { authorityChangedError, err, nodeId as makeNodeId, ok } from "@fuguejs/framework";
 import type { FrameworkError } from "@fuguejs/framework";
+import type { ReauthorizationReason } from "../../../domain/capability-authority-contract.js";
 import { openedUnderForeignBinding, probeOutcomeOfMint, probeOutcomeOfRunView, transplantOpenCheck } from "./custody-transplant-probe.js";
 import type { ProbeActOutcome, TransplantProbeWorld } from "./custody-transplant-probe.js";
 import type { CustodyRecordAtRest, SealedRefreshCredentialAtRest } from "./credential-sentinel.js";
@@ -153,7 +154,7 @@ describe("openedUnderForeignBinding", () => {
 
 // ── The probe outcome classifiers ────────────────────────────────────────────
 
-const reauthorizationRequired = (reason: "refused" | "custody-expired" | "custody-absent" | "custody-unopenable"): FrameworkError => ({
+const reauthorizationRequired = (reason: ReauthorizationReason): FrameworkError => ({
   kind: "authority-unavailable",
   scope: "msgraph:sites.read",
   agentClientId: "fugue-agent-mail",

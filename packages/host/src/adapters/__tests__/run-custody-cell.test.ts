@@ -49,6 +49,7 @@ import type {
   EntraIdentityRef,
   FederatedAssertion,
   GatedCapability,
+  ReauthorizationReason,
   RunCustodyCell,
   TransientStatus,
 } from "../../domain/capability-authority-contract.js";
@@ -135,7 +136,7 @@ const FEDERATION_REJECTED: DelegatedGrantFault = { kind: "federation-rejected", 
 const REALM_UNREACHABLE: AppAcquisitionFault = { kind: "unreachable", hop: "realm", cause: { kind: "timeout" } };
 const GRANT_MISSING: AppAcquisitionFault = { kind: "grant-missing", grants: [{ kind: "entra-exchange" }] };
 
-const reauthorizationRequired = (reason: "refused" | "custody-expired" | "custody-absent" | "custody-unopenable"): AcquisitionFault => ({
+const reauthorizationRequired = (reason: ReauthorizationReason): AcquisitionFault => ({
   kind: "reauthorization-required",
   reason,
 });

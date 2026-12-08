@@ -38,7 +38,7 @@ On the host, each acquisition adapter had its own fault type, mapped where used,
 - `federation-grant-missing{grants}`
 - `authority-unconfigured{missing}`
 - `federation-rejected{reason: issuer | subject | audience | unknown, aadsts?}` (`aadsts` amended 2026-12-08, #73: the AADSTS code, for the operator)
-- `reauthorization-required{reason: refused | custody-expired | custody-absent | custody-unopenable}` (`custody-unopenable` amended 2026-12-08, #73)
+- `reauthorization-required{reason}`, `reason` a `ReauthorizationReason` (CT-2, `packages/host/src/domain/capability-authority-contract.ts`, derived from this cause; the set is written out in [CONTEXT.md](../../CONTEXT.md)'s Re-authorization entry, and the framework lists it at run time as `REAUTHORIZATION_REASONS`) (`custody-unopenable` added 2026-12-08, #73)
 - `capability-not-admitted`
 - `authority-changed{changes}`: a `NonEmptyArray` of `{capability, change}`, `change` being `mode-changed`, `removed`, `newly-brokered` or `resource-changed{from, to}`; `scope` is the first change's capability (built by `authorityChangedError`)
 
@@ -95,7 +95,7 @@ Every hop and grant has an explicit default row (IN-2). The Entra adapter, not t
 
 A contract revision of CT-2 and the framework cause ([ADR-0114](0114-the-identity-contracts-hold-their-brands-vocabularies-and-inputs-by-type-and-lint.md), [#73](https://github.com/peterstorm/fugue/issues/73)). It changes behaviour.
 
-- **`custody-unopenable`.** `reauthorization-required` gains a fourth reason:
+- **`custody-unopenable`.** `reauthorization-required` gains a reason:
   a custody record that is present but cannot be opened. It answered
   `custody-absent` before (ADR-0095's amendment). It is a 401 like the
   others, never carries a claims challenge, and parks a HITL run like them.

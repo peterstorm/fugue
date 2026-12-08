@@ -8,7 +8,7 @@
  * never reaches the stored bytes (FR-017 encrypted at rest, FR-022, AS-038).
  */
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import * as fc from "fast-check";
 import type { RunId } from "@fuguejs/framework";
 import { createCustodyCipher } from "../custody-cipher.js";
@@ -237,6 +237,32 @@ describe("custody cipher: kid rotation", () => {
     const dropped = createCustodyCipher(custodyKeyringWith("k2", { k2 }));
     expect(await opened(dropped, binding, before.credential)).toBe("unopenable");
     expect(await opened(dropped, binding, after.credential)).toBe("after-rotation");
+  });
+});
+
+describe("custody cipher: each kid's key is imported once, when first used", () => {
+  it("imports nothing at creation; two opens under the same retired kid, concurrent or not, import it once; two seals import the active key once", async () => {
+    const k1 = freshCustodyKey();
+    const k2 = freshCustodyKey();
+    const binding = custodyBindingFrom();
+    const before = await createCustodyCipher(custodyKeyringWith("k1", { k1 })).seal(binding, redactSecret(SECRET));
+    const importKey = spyOn(crypto.subtle, "importKey");
+    try {
+      const rotated = createCustodyCipher(custodyKeyringWith("k2", { k1, k2 }));
+      expect(importKey).toHaveBeenCalledTimes(0);
+      expect(await Promise.all([opened(rotated, binding, before.credential), opened(rotated, binding, before.credential)])).toEqual([SECRET, SECRET]);
+      expect(await opened(rotated, binding, before.credential)).toBe(SECRET);
+      expect(importKey).toHaveBeenCalledTimes(1);
+      const after = await rotated.seal(binding, redactSecret("after-rotation"));
+      await rotated.seal(binding, redactSecret("again"));
+      expect(await opened(rotated, binding, after.credential)).toBe("after-rotation");
+      expect(importKey).toHaveBeenCalledTimes(2);
+      // A kid the keyring does not hold is refused before any import.
+      expect(await opened(rotated, binding, { ...before.credential, kid: "k9" })).toBe("unopenable");
+      expect(importKey).toHaveBeenCalledTimes(2);
+    } finally {
+      importKey.mockRestore();
+    }
   });
 });
 

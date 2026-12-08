@@ -9,10 +9,10 @@
  *     takes only a CapabilityName.
  *   - BoundAuthority: each binder takes its own source's proof of the pairing;
  *     the record binder (and delegatedBoundOf) takes a RecordedRun, which only
- *     a run store mints (Redis at its parse of the stored bytes, the in-memory
- *     double at create and metadataOf), never a structural literal of a
- *     record's fields, and the admission binders take an AdmittedRun of the
- *     right plan.
+ *     a run store's parse mints (RecordedRun's doc), never a structural
+ *     literal of a record's fields, and the admission binders take an
+ *     AdmittedRun of the right plan. Neither window binder takes a
+ *     DelegationWindow: each derives its own, so no other run's window binds.
  *   - AdmittedRun / BoundAuthority are distributive, so a match narrows the
  *     branded value itself with no cast.
  *   - KeycloakLeg: unwired names a non-empty list of exactly its own keys.
@@ -25,7 +25,7 @@ import { describe, expect, it } from "bun:test";
 import { dagId, nodeId, runId } from "@fuguejs/framework";
 import { isMatching, match, P } from "ts-pattern";
 import { markTeam, parseAgentClientId } from "../auth.js";
-import { boundFromAdmission, boundFromEstablishment, boundFromRecord } from "../bound-authority.js";
+import { boundFromAdmission, boundFromEstablishment, boundFromRecord, boundFromRenewal } from "../bound-authority.js";
 import {
   CAPABILITY_CATALOG,
   admittedCapabilityFrom,
@@ -36,6 +36,7 @@ import {
   resourceOf,
   type CapabilityName,
 } from "../capability-catalog.js";
+import { durationOfSeconds, epochMsOf } from "../duration.js";
 import { accessOf, bindAdmission, delegatedBoundOf, parseRunAuthority, serializeRunAuthority } from "../run-authority.js";
 import type {
   AdmittedCapability,
@@ -43,6 +44,7 @@ import type {
   BoundAuthority,
   CapabilityScope,
   DecidedPlan,
+  DelegationWindow,
   KeycloakLeg,
   PendingPlan,
   RecordedRun,
@@ -50,12 +52,9 @@ import type {
   RunAuthorityPlan,
   UserDelegatedAuthority,
 } from "../run-authority-contract.js";
+import { unwrap } from "./fixtures.js";
 import { admittedWith, boundAs, expectDelegatedBound, recordedAs, UNBROKERED_AUTHORITY } from "./fixtures/admitted-run.js";
-
-const unwrap = <T>(result: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }): T => {
-  if (!result.ok) throw new Error(`fixture: ${JSON.stringify(result.error)}`);
-  return result.value;
-};
+import { parseCustodySeconds } from "./fixtures/custody-seconds.js";
 
 const CATALOG = unwrap(parseCapabilityCatalog(CAPABILITY_CATALOG));
 const scopeOf = (name: string): CapabilityScope => {
@@ -67,6 +66,10 @@ const scopeOf = (name: string): CapabilityScope => {
 const RUN = runId("brand-run");
 const AGENT = unwrap(parseAgentClientId("agent-a"));
 const REGISTERED = { id: dagId("brand-dag"), team: markTeam("brand-team") };
+/** Establishment's inputs: its clock read, the run's span and the leg's custody cap. */
+const NOW = epochMsOf(1_900_000_000_000);
+const SPAN = durationOfSeconds(600);
+const MAX = unwrap(parseCustodySeconds(300, 3600));
 
 // ── CapabilityCatalog: one minter ────────────────────────────────────────────
 
@@ -128,7 +131,7 @@ describe("BoundAuthority: each binder pairs a run id only with its own source's 
   it("a distributive AdmittedRun narrows by matching its plan's kind, with no cast, to the binder that plan needs", () => {
     const admitted = admittedWith<RunAuthorityPlan>(REGISTERED, RUN, UNBROKERED_AUTHORITY);
     const kind = match<AdmittedRun, string>(admitted)
-      .with({ plan: { kind: "user-delegated-pending" } }, (pending) => boundFromEstablishment(pending, {} as never).authority.kind)
+      .with({ plan: { kind: "user-delegated-pending" } }, (pending) => boundFromEstablishment(pending, NOW, SPAN, MAX).authority.kind)
       .with({ plan: { kind: P.union("unbrokered", "agent", "user-app") } }, (decided) => boundFromAdmission(decided).authority.kind)
       .exhaustive();
     expect(kind).toBe("unbrokered");
@@ -142,7 +145,14 @@ describe("BoundAuthority: each binder pairs a run id only with its own source's 
   });
 });
 
-const boundAuthorityPins = (admitted: AdmittedRun, pending: AdmittedRun<PendingPlan>, decided: AdmittedRun<DecidedPlan>, bound: BoundAuthority): void => {
+const boundAuthorityPins = (
+  admitted: AdmittedRun,
+  pending: AdmittedRun<PendingPlan>,
+  decided: AdmittedRun<DecidedPlan>,
+  bound: BoundAuthority,
+  delegatedBound: BoundAuthority<UserDelegatedAuthority>,
+  window: DelegationWindow,
+): void => {
   const fields = { runId: RUN, dagId: REGISTERED.id, ownerTeam: REGISTERED.team, authority: UNBROKERED_AUTHORITY };
   // @ts-expect-error a loose { runId, authority } is not a persisted run: the record binder takes the store's read
   boundFromRecord({ runId: RUN, authority: UNBROKERED_AUTHORITY });
@@ -161,7 +171,11 @@ const boundAuthorityPins = (admitted: AdmittedRun, pending: AdmittedRun<PendingP
   // @ts-expect-error an AdmittedRun of any plan is not a decided one until it is matched
   boundFromAdmission(admitted);
   // @ts-expect-error a decided admission is never established
-  boundFromEstablishment(decided, {} as never);
+  boundFromEstablishment(decided, NOW, SPAN, MAX);
+  // @ts-expect-error establishment opens its own window: one opened elsewhere, for any run, is not taken
+  boundFromEstablishment(pending, window);
+  // @ts-expect-error renewal renews the bound's own window: one renewed elsewhere, for any run, is not taken
+  boundFromRenewal(delegatedBound, window);
   // @ts-expect-error a bound of any authority is not a delegated one until it is matched
   const delegated: BoundAuthority<UserDelegatedAuthority> = bound;
   // @ts-expect-error an object literal is not a BoundAuthority: only the binders brand one

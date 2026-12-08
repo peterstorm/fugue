@@ -74,18 +74,15 @@ const finish = ({ deps }: Redemption, { log }: RedeemGranted | RedeemFaulted, an
   return answer;
 };
 
-const faulted =
-  (redemption: Redemption) =>
-  (step: RedeemFaulted): Redeemed =>
-    finish(redemption, step, err(step.result.fault));
+const faulted = (redemption: Redemption, step: RedeemFaulted): Redeemed => finish(redemption, step, err(step.result.fault));
 
 const revoke = async (redemption: Redemption, { context, progress }: RedeemPerformStep<"revoke">): Promise<Redeemed> => {
   if (redemption.signal.aborted) {
-    return faulted(redemption)(decideRedeemStep({ context, progress, outcome: { kind: "skipped-aborted" } }));
+    return faulted(redemption, decideRedeemStep({ context, progress, outcome: { kind: "skipped-aborted" } }));
   }
   const revoked = await redemption.deps.custody.revoke(progress.read, context.nowMs);
   const outcome: RedeemOutcomeOf["revoke"] = revoked.ok ? { kind: revoked.value } : { kind: "store-failed", error: revoked.error.kind };
-  return faulted(redemption)(decideRedeemStep({ context, progress, outcome }));
+  return faulted(redemption, decideRedeemStep({ context, progress, outcome }));
 };
 
 const redeem = async (redemption: Redemption, { context, progress }: RedeemPerformStep<"redeem">, refresh: RedactedSecret): Promise<Redeemed> => {
@@ -96,13 +93,13 @@ const redeem = async (redemption: Redemption, { context, progress }: RedeemPerfo
   if (granted.ok) return finish(redemption, decideRedeemStep({ context, progress, outcome: { kind: "redeemed" } }), ok(granted.value));
   return match(decideRedeemStep({ context, progress, outcome: { kind: "redeem-failed", fault: granted.error } }))
     .with({ kind: "perform" }, (step) => revoke(redemption, step))
-    .with({ kind: "finish" }, faulted(redemption))
+    .with({ kind: "finish" }, (step) => faulted(redemption, step))
     .exhaustive();
 };
 
 const open = async (redemption: Redemption, { context, progress }: RedeemPerformStep<"open">): Promise<Redeemed> => {
   const opened = await redemption.deps.cipher.open(progress.held.binding, progress.held.sealed);
-  if (!opened.ok) return faulted(redemption)(decideRedeemStep({ context, progress, outcome: { kind: "unopenable" } }));
+  if (!opened.ok) return faulted(redemption, decideRedeemStep({ context, progress, outcome: { kind: "unopenable" } }));
   return redeem(redemption, decideRedeemStep({ context, progress, outcome: { kind: "opened" } }), opened.value);
 };
 
@@ -113,7 +110,7 @@ const read = async (redemption: Redemption, { context, progress }: RedeemPerform
   const outcome: RedeemOutcomeOf["read"] = got.ok ? got.value : { kind: "store-failed", cause: STORE_UNREACHABLE };
   return match(decideRedeemStep({ context, progress, outcome }))
     .with({ kind: "perform" }, (step) => open(redemption, step))
-    .with({ kind: "finish" }, faulted(redemption))
+    .with({ kind: "finish" }, (step) => faulted(redemption, step))
     .exhaustive();
 };
 
@@ -124,7 +121,7 @@ export const createRunCustodyCell: CreateRunCustodyCellFn = (deps, bound) => {
       const redemption: Redemption = { deps, request, signal };
       return match(beginRedeem({ binding, nowMs: deps.now() }))
         .with({ kind: "perform" }, (step) => read(redemption, step))
-        .with({ kind: "finish" }, faulted(redemption))
+        .with({ kind: "finish" }, (step) => faulted(redemption, step))
         .exhaustive();
     },
   };

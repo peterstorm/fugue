@@ -252,35 +252,16 @@ const runAlreadyExists = (runId: RunId): Result<never, HostError> =>
   err({ kind: "internal-invariant-violated", message: `run '${runId}' already exists`, context: {} });
 
 /**
- * THE one minter of CT-1's RecordedRun brand (#73): a record one of this
- * module's stores holds. What the brand proves differs by store:
- *
- *   - Redis: the record was parsed from the stored bytes, through RunMetaSchema
- *     (parseStoredMeta, and a recoverable creation intent's metadata, which the
- *     same schema parsed).
- *   - In-memory double: the store holds the record, nothing more. create mints
- *     it from the caller's QueuedRunRecord as given, and metadataOf re-mints
- *     the projection of a record the store holds; neither is a parse.
- *
- * So the brand proves where a record came from (a run store, never a caller's
- * literal), not that it passed a parse on every store. No other module pairs
- * a run id with an authority as a record: the
- * contract-brand-single-minter-recorded-run lint rule refuses the cast
- * elsewhere, so the record binder (boundFromRecord) takes only a store's record.
+ * THE one minter of CT-1's RecordedRun brand (#73); what the brand proves is
+ * RecordedRun's doc (run-authority-contract.ts). Its only callers hand it
+ * RunMetaSchema's output: parseStoredMeta, which every store's write goes
+ * through, and a recoverable creation intent's metadata, which the same
+ * schema parsed.
  */
 const recordedOf = <R extends RunMetadataFields>(fields: R): RecordedRun & R => fields as RecordedRun & R;
 
-const metadataOf = (record: RunRecord): RunMetadata =>
-  recordedOf({
-    runId: record.runId,
-    dagId: record.dagId,
-    ownerTeam: record.ownerTeam,
-    input: record.input,
-    authority: record.authority,
-    status: record.status,
-    createdAtMs: record.createdAtMs,
-    updatedAtMs: record.updatedAtMs,
-  });
+/** A record's metadata: the record without its checkpoint and approvals. */
+const metadataOf = ({ checkpoint: _checkpoint, approvals: _approvals, ...metadata }: RunRecord): RunMetadata => metadata;
 
 const leaseLost = (lease: RunLease): Result<never, HostError> =>
   err({ kind: "run-lease-lost", runId: lease.runId });
@@ -455,7 +436,12 @@ export const createInMemoryRunStore = (
       if (runs.has(record.runId)) {
         return runAlreadyExists(record.runId);
       }
-      runs.set(record.runId, recordedOf({ ...record, approvals: [] })); // a fresh run has consumed no decision
+      // The Redis store's encoding (its refusals first), then its read of the metadata bytes.
+      const encoded = encodeRunCreation(record);
+      if (!encoded.ok) return encoded;
+      const metadata = parseStoredMeta(record.runId, encoded.value.meta, undefined);
+      if (!metadata.ok) return metadata;
+      runs.set(record.runId, { ...metadata.value, checkpoint: record.checkpoint, approvals: [] }); // a fresh run has consumed no decision
       active.add(record.runId); // a fresh run is non-terminal — join the index
       return ok({ kind: "created" });
     },
@@ -485,6 +471,19 @@ const inMemoryKey = (runId: RunId): string => `memory:hitl:run:${runId}`;
 /** The bytes the in-memory store reads a record's metadata as: the Redis store's encoding. */
 const inMemoryBytesOf = (record: RunRecord): Result<string, HostError> => serializeRunMeta(metadataOf(record));
 
+/**
+ * `record` with its metadata replaced by `fields` as the Redis store would
+ * write and then read them: encoded (refused when it would not read back),
+ * then parsed by parseStoredMeta. Every in-memory metadata write after
+ * create goes through it, so the record held is always a parse's value.
+ */
+const withStoredMetadata = (record: RunRecord, fields: RunMetadataFields): Result<RunRecord, HostError> => {
+  const encoded = serializeRunMeta(fields);
+  if (!encoded.ok) return encoded;
+  const metadata = parseStoredMeta(record.runId, encoded.value, undefined);
+  return metadata.ok ? ok({ ...record, ...metadata.value }) : metadata;
+};
+
 /** The run's metadata with the serialized bytes it was read as (absent: undefined). */
 const readInMemoryRunVersioned = (
   { runs }: InMemoryRunStoreState,
@@ -500,10 +499,10 @@ const readInMemoryRunVersioned = (
  * markReauthorized in memory: the Redis store's plan (planMarkReauthorized,
  * at one clock read), then its commit in one synchronous step, so nothing
  * interleaves between guard and writes: the record must still read as the
- * version's bytes (else not-current, nothing written; a record the store
- * cannot encode is the encoder's Err, as over Redis), then the planned
- * metadata replaces the record's (its checkpoint and approvals kept) and the
- * re-established custody is committed with the TTL the Redis commit sets.
+ * version's bytes (else not-current, nothing written), then the planned
+ * metadata, encoded and parsed back (withStoredMetadata), replaces the
+ * record's (its checkpoint and approvals kept) and the re-established custody
+ * is committed with the TTL the Redis commit sets.
  */
 const markInMemoryReauthorized = async (
   { runs, custody, now }: InMemoryRunStoreState,
@@ -523,13 +522,15 @@ const markInMemoryReauthorized = async (
   if (planned.value.kind === "answered") return ok(planned.value.answer);
   const stored = runs.get(runId);
   if (stored === undefined) return ok("not-current");
-  // A record the store cannot encode is a defect, an Err as the Redis store
-  // answers it, never folded into a lost race.
+  // Every record held was written through the encoding, so it encodes again;
+  // were one not to, that is a defect, an Err, never folded into a lost race.
   const storedBytes = inMemoryBytesOf(stored);
   if (!storedBytes.ok) return storedBytes;
   if (storedBytes.value !== version.raw) return ok("not-current");
+  const marked = withStoredMetadata(stored, planned.value.metadata);
+  if (!marked.ok) return marked;
   const { held } = reestablished;
-  runs.set(runId, { ...stored, ...planned.value.metadata });
+  runs.set(runId, marked.value);
   custody.set(runId, { value: encodeCustody(held), expiresInSec: custodyTtlSecOf(held.sealed.binding.expiresAtMs, epochMsOf(at.value)) });
   return ok("marked");
 };
@@ -611,7 +612,9 @@ const setInMemoryStatus = async (
   if (!transition.ok) return lifecycleUpdateRefused(lease.runId, transition.error);
   const updatedAtMs = readRunTimestamp(now);
   if (!updatedAtMs.ok) return updatedAtMs;
-  runs.set(lease.runId, { ...r, status: transition.value, updatedAtMs: updatedAtMs.value });
+  const updated = withStoredMetadata(r, { ...metadataOf(r), status: transition.value, updatedAtMs: updatedAtMs.value });
+  if (!updated.ok) return updated;
+  runs.set(lease.runId, updated.value);
   if (isTerminalRunStatus(transition.value)) active.delete(lease.runId); // settled → leave the index
   return ok(undefined);
 };

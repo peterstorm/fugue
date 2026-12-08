@@ -34,7 +34,7 @@ import type { JobLike, TraceEvent } from "../state-machine/types.js";
 import type { DagPhase, DagEvent, DagMachineContextPersisted } from "../dag-runtime/types.js";
 import type { DagDef, EdgeDefRawInput } from "../types/dag.js";
 import type { NodeDef, NodeContext } from "../types/node.js";
-import type { FrameworkError, AuthorityUnavailableError } from "../types/errors.js";
+import type { FrameworkError, AuthorityUnavailableError, REAUTHORIZATION_REASONS } from "../types/errors.js";
 import type { RunId } from "../types/ids.js";
 import { DAG_INPUT } from "../types/ids.js";
 import { ok, err, type Result } from "../types/result.js";
@@ -255,7 +255,7 @@ describe("park seam — parkOn holds for every failed node", () => {
     expect(outcome).toEqual({ kind: "parked", nodeId: N("s1"), error });
     if (outcome.kind === "parked") {
       // Narrowed by the guard: the cause reads without a re-test or a cast.
-      const reason: "refused" | "custody-expired" | "custody-absent" | "custody-unopenable" = outcome.error.cause.reason;
+      const reason: (typeof REAUTHORIZATION_REASONS)[number] = outcome.error.cause.reason;
       expect(reason).toBe("refused");
     }
     expect(runs.get("join")).toBeUndefined();

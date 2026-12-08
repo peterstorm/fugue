@@ -34,6 +34,7 @@ import {
   nonEmptyString,
   authorityChangedError,
   federationRejectedCause,
+  REAUTHORIZATION_REASONS,
   runId,
 } from "@fuguejs/framework";
 import { compileDagToMachine, persistDagContext } from "@fuguejs/framework/advanced";
@@ -66,6 +67,7 @@ import type {
   RunAuthority,
 } from "../../../domain/run-authority-contract.js";
 import type { AgentClientId } from "../../../domain/auth.js";
+import type { ReauthorizationReason } from "../../../domain/capability-authority-contract.js";
 import { classifyCapabilities, parseCapabilityCatalog } from "../../../domain/capability-catalog.js";
 import { durationOfSeconds, epochMsOf } from "../../../domain/duration.js";
 import { openDelegationWindow } from "../../../domain/delegated-custody.js";
@@ -630,7 +632,7 @@ const NEVER_PARKED: readonly { readonly name: string; readonly error: FrameworkE
 
 describe("createRunExecutor — the park seam: a node needing re-authorization parks the run", () => {
   it("isReauthorizationRequired holds for every re-authorization reason", () => {
-    for (const reason of ["refused", "custody-absent", "custody-unopenable", "custody-expired"] as const) {
+    for (const reason of REAUTHORIZATION_REASONS) {
       expect(isReauthorizationRequired({ ...REAUTHORIZATION, cause: { kind: "reauthorization-required", reason } })).toBe(true);
     }
   });
@@ -668,7 +670,7 @@ describe("createRunExecutor — the park seam: a node needing re-authorization p
   });
 
   it("ADR-0111: a custody reason never parks with a claims key", () => {
-    for (const reason of ["custody-absent", "custody-unopenable", "custody-expired"] as const) {
+    for (const reason of REAUTHORIZATION_REASONS.filter((r): r is Exclude<ReauthorizationReason, "refused"> => r !== "refused")) {
       const parked = toSettledOutcome({
         kind: "parked",
         nodeId: nodeId("only"),

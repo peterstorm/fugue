@@ -7,8 +7,8 @@
  *
  *   - establishment: `openDelegationWindow` sets deadline = t + window and
  *     custody expiry = `custodyExpiryFor(t, max, deadline)`, the one expiry rule
- *   - re-authorization: `renewDelegationWindow` and `renewedAuthority` (the only
- *     builder of a re-established authority) keep the deadline through any
+ *   - re-authorization: `renewDelegationWindow` and `boundFromRenewal` (the only
+ *     builder of a re-established authority, renewing the bound's own window) keep the deadline through any
  *     sequence of re-authorizations and bound every custody expiry by it and by
  *     now + custodySecondsToMs(max); the reestablish guard and
  *     `reauthorizationOpen` agree on when the window is open
@@ -59,10 +59,9 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { dagId as dagIdOf, nodeId as nodeIdOf, ok, runId as runIdOf, type Result } from "@fuguejs/framework";
+import { dagId as dagIdOf, nodeId as nodeIdOf, ok, REAUTHORIZATION_REASONS, runId as runIdOf, type Result } from "@fuguejs/framework";
 import { establishDelegation, reestablishDelegation } from "../adapters/delegation-establishment.js";
 import { markTeam } from "../domain/auth.js";
-import type { ReauthorizationReason } from "../domain/capability-authority-contract.js";
 import { parseCapabilityCatalog } from "../domain/capability-catalog.js";
 import type { CustodyBinding, RecordVersion } from "../domain/delegated-custody-contract.js";
 import {
@@ -79,10 +78,10 @@ import {
   reauthorizationOpen,
   reauthorizationReasonOf,
   renewDelegationWindow,
-  renewedAuthority,
   transitionCustody,
   type RecordTtlSeconds,
 } from "../domain/delegated-custody.js";
+import { boundFromRenewal } from "../domain/bound-authority.js";
 import { parseCustodySeconds } from "../domain/__tests__/fixtures/custody-seconds.js";
 import { addDuration, durationOfMs, epochMsOf } from "../domain/duration.js";
 import type {
@@ -196,7 +195,7 @@ describe("INV-8 owner: establishment fixes the deadline", () => {
         // A renewal at or past where now + max meets the deadline: the deadline, never later.
         const at = epochMsOf(Math.max(t + later, deadline - max * 1000));
         expect<number>(renewDelegationWindow(w, at, max).custodyExpiresAtMs).toBe(deadline);
-        expect<number>(renewedAuthority(boundOf(w), at, max).authority.delegation.custodyExpiresAtMs).toBe(deadline);
+        expect<number>(boundFromRenewal(boundOf(w), at, max).authority.delegation.custodyExpiresAtMs).toBe(deadline);
       }),
     );
   });
@@ -213,7 +212,7 @@ describe("INV-8 owner: establishment fixes the deadline", () => {
 });
 
 describe("INV-8 owner: re-authorization never moves the deadline", () => {
-  test("renewDelegationWindow and renewedAuthority keep the deadline across any sequence of re-authorizations", () => {
+  test("renewDelegationWindow and boundFromRenewal keep the deadline across any sequence of re-authorizations", () => {
     fc.assert(
       fc.property(establishmentArb, reauthorizationsArb, (e, steps) => {
         const deadline = epochMsOf(e.t + e.windowMs);
@@ -224,7 +223,7 @@ describe("INV-8 owner: re-authorization never moves the deadline", () => {
           now += elapsed;
           const at = epochMsOf(now);
           window = renewDelegationWindow(window, at, max);
-          bound = renewedAuthority(bound, at, max);
+          bound = boundFromRenewal(bound, at, max);
           expectBounded(window, at, max, deadline);
           expectBounded(bound.authority.delegation, at, max, deadline);
           expect(bound.authority.delegation).toEqual(window);
@@ -238,7 +237,7 @@ describe("INV-8 owner: re-authorization never moves the deadline", () => {
     fc.assert(
       fc.property(establishmentArb, fc.integer({ min: 0, max: 3 * RUN_TTL_SEC * 1000 }), capArb, (e, elapsed, max) => {
         const at = epochMsOf(e.t + elapsed);
-        const renewed = renewedAuthority(boundOf(establish(e)), at, max);
+        const renewed = boundFromRenewal(boundOf(establish(e)), at, max);
         const ttl = custodyTtlSecOf(custodyBindingOf(renewed).expiresAtMs, at);
         expect(at + ttl * 1000).toBeLessThanOrEqual(e.t + e.windowMs);
       }),
@@ -249,7 +248,7 @@ describe("INV-8 owner: re-authorization never moves the deadline", () => {
     await fc.assert(
       fc.asyncProperty(establishmentArb, fc.integer({ min: 0, max: 3 * RUN_TTL_SEC * 1000 }), capArb, async (e, elapsed, max) => {
         const at = epochMsOf(e.t + elapsed);
-        const renewed = renewedAuthority(boundOf(establish(e)), at, max);
+        const renewed = boundFromRenewal(boundOf(establish(e)), at, max);
         const held = transitionCustody({ kind: "revoked", reason: "refused" }, { kind: "reestablish", sealed: await sealedFor(renewed), nowMs: at, cap: max });
         // The renewed expiry is min(at + max, deadline) and max ≥ 1 s, so the guard passes iff the window is open.
         expect(held.ok).toBe(reauthorizationOpen(renewed.authority.delegation, at));
@@ -262,7 +261,7 @@ describe("INV-8 owner: re-authorization never moves the deadline", () => {
     await fc.assert(
       fc.asyncProperty(establishmentArb, fc.integer({ min: 0, max: RUN_TTL_SEC * 1000 }), capArb, capArb, async (e, elapsed, sealedMax, guardMax) => {
         const at = epochMsOf(e.t + elapsed);
-        const renewed = renewedAuthority(boundOf(establish(e)), at, sealedMax);
+        const renewed = boundFromRenewal(boundOf(establish(e)), at, sealedMax);
         const expiry = renewed.authority.delegation.custodyExpiresAtMs;
         const held = transitionCustody({ kind: "absent" }, { kind: "reestablish", sealed: await sealedFor(renewed), nowMs: at, cap: guardMax });
         if (custodyTtlSecOf(expiry, at) < 1) expect(held).toEqual({ ok: false, error: { kind: "past-expiry" } });
@@ -325,7 +324,7 @@ describe("INV-8 owner: no redeem outlives the custody expiry the deadline bounds
   test("from the renewed custody expiry on, a redeem reads nothing and an absent custody reads custody-expired", () => {
     fc.assert(
       fc.property(establishmentArb, fc.integer({ min: 0, max: 3 * RUN_TTL_SEC * 1000 }), capArb, fc.integer({ min: -3000, max: 3000 }), (e, elapsed, max, offset) => {
-        const renewed = renewedAuthority(boundOf(establish(e)), epochMsOf(e.t + elapsed), max);
+        const renewed = boundFromRenewal(boundOf(establish(e)), epochMsOf(e.t + elapsed), max);
         const binding = custodyBindingOf(renewed);
         const at = epochMsOf(Math.max(0, binding.expiresAtMs + offset));
         const expired = at >= binding.expiresAtMs;
@@ -371,7 +370,7 @@ describe("INV-8 owner: the run-store boundary", () => {
         async (e, elapsed, max, shift) => {
           const recorded = boundOf(establish(e));
           const at = epochMsOf(e.t + elapsed);
-          const renewed = renewedAuthority(recorded, at, max);
+          const renewed = boundFromRenewal(recorded, at, max);
           const moved =
             shift === 0
               ? renewed
@@ -424,7 +423,7 @@ describe("INV-8 owner: the run-store boundary", () => {
 
     test("a Reestablished of another run, by its bound alone or by its sealed binding alone: run-mismatch", async () => {
       const at = epochMsOf(T + 1000);
-      const renewed = renewedAuthority(recorded, at, capOf(3600));
+      const renewed = boundFromRenewal(recorded, at, capOf(3600));
       const otherRun = boundOf(renewed.authority.delegation, "run-2");
       const mismatch = { ok: false, error: { kind: "invariant-violated", check: "run-mismatch" } } as const;
       expect(planReauthorizedRecord(recordOf(), await reestablishedOf(otherRun, renewed), at)).toEqual(mismatch);
@@ -437,7 +436,7 @@ describe("INV-8 owner: the run-store boundary", () => {
       await fc.assert(
         fc.asyncProperty(fc.integer({ min: 1, max: 3_600_000 }), fc.boolean(), capArb, async (shift, later, max) => {
           const at = epochMsOf(T + 1000);
-          const renewed = renewedAuthority(recorded, at, max);
+          const renewed = boundFromRenewal(recorded, at, max);
           const binding = custodyBindingOf(renewed);
           const mismatch = { ok: false, error: { kind: "custody-binding-mismatch" } } as const;
           /** parseReestablished over the re-established authority, its custody sealed under `b`. */
@@ -467,7 +466,7 @@ describe("INV-8 owner: the run-store boundary", () => {
       await fc.assert(
         fc.asyncProperty(fc.integer({ min: 0, max: 5000 }), capArb, async (late, max) => {
           const at = epochMsOf(T + 1000);
-          const renewed = renewedAuthority(recorded, at, max);
+          const renewed = boundFromRenewal(recorded, at, max);
           const commitAt = epochMsOf(renewed.authority.delegation.custodyExpiresAtMs - 1000 + late);
           const planned = planReauthorizedRecord(recordOf(), await reestablishedOf(renewed), commitAt);
           if (late === 0) expect(planned.ok).toBe(true);
@@ -480,7 +479,7 @@ describe("INV-8 owner: the run-store boundary", () => {
       await fc.assert(
         fc.asyncProperty(capArb, fc.integer({ min: -3, max: 3 }), async (max, delta) => {
           const at = epochMsOf(T + 1000);
-          const renewed = renewedAuthority(recorded, at, max);
+          const renewed = boundFromRenewal(recorded, at, max);
           const custodyTtl = custodyTtlSecOf(renewed.authority.delegation.custodyExpiresAtMs, at);
           // A record TTL is whole seconds > 0 (parseRecordTtlSeconds), so the smallest record is one second.
           const recordTtl = Math.max(1, custodyTtl + delta);
@@ -562,7 +561,7 @@ describe("INV-8 sibling: the run store's LC-2 statuses carry no deadline, so no 
   const TENANT_ID = PARTY.tenant;
   const runKey = `fugue:${TENANT_ID}:hitl:run:run-1`;
   const lockKey = `fugue:${TENANT_ID}:hitl:lock:run-1`;
-  const reasonArb = fc.constantFrom<ReauthorizationReason>("refused", "custody-expired", "custody-absent", "custody-unopenable");
+  const reasonArb = fc.constantFrom(...REAUTHORIZATION_REASONS);
   /** The run's record in the Redis run store over an in-memory HitlRedisPort, written under one held lease. */
   const runStoreOver = async (now: () => number, authority: RunAuthority = UNBROKERED_AUTHORITY) => {
     const memory = createInMemoryRedis();

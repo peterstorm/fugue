@@ -25,7 +25,7 @@
  *                            renewal, the persisted record)
  *   - run-authority-admission.ts  AdmittedRun (admitRunAuthority)
  *   - run-authority-lifecycle.ts  AuthorizedRun (authorizedRunOf)
- *   - hitl/adapters/run-store.ts  RecordedRun (a run store's read of a record)
+ *   - hitl/adapters/run-store.ts  RecordedRun (a run store's parse of its encoding of a record)
  *
  * TypeScript compiles `x as Brand` wherever `x` has the unbranded shape, so
  * declaring a brand here cannot by itself keep it to one minter. For the
@@ -570,7 +570,7 @@ export type AdmittedRunFields<P extends RunAuthorityPlan = RunAuthorityPlan> = {
  *
  * That a run id is that run's own is proved by the brand each binder takes
  * (AdmittedRun, minted by admission; BoundAuthority, minted by a binder;
- * RecordedRun, minted by the run store's read), not by the id itself, since a
+ * RecordedRun, minted by a run store's parse), not by the id itself, since a
  * RunId carries nothing of the run. The
  * limit no type closes: a holder of a branded value can spread it and replace
  * a field (`{ ...record, runId }`), and the spread keeps the brand; the brands
@@ -581,16 +581,20 @@ export type BoundAuthority<A extends RunAuthority = RunAuthority> = A extends Ru
   : never;
 
 /**
- * A persisted run record as a run store holds it: its identity and the
+ * A persisted run record as a run store parsed it: its identity and the
  * authority admission (and establishment) recorded for it. Minted only by
  * hitl/adapters/run-store.ts, so a structural `{ runId, dagId, ownerTeam,
- * authority }` literal is not one (#73). What the brand proves is the store's:
- * over Redis, that the record was parsed from the stored bytes; in the
- * in-memory double, only that the store holds it (create mints it from the
- * caller's record as given). It is a proof of provenance, not a parse-level
- * guarantee on every store. hitl's RunRecord and RunMetadata carry this brand;
- * the domain cannot name them (hitl sits above it), so the record binder names
- * this.
+ * authority }` literal is not one (#73).
+ *
+ * This doc is the one statement of what the brand proves, and it proves the
+ * same on every run store: the record is RunMetaSchema's parse of the store's
+ * own encoding of it. The Redis store parses the bytes at rest; the in-memory
+ * double encodes every write the same way and holds only that encoding parsed
+ * back. So its authority passed parseRunAuthority, and a record the encoding
+ * would refuse or alter is never one.
+ *
+ * hitl's RunRecord and RunMetadata carry this brand; the domain cannot name
+ * them (hitl sits above it), so the record binder names this.
  */
 export type RecordedRun<A extends RunAuthority = RunAuthority> = Brand<RecordedRunFields<A>, "RecordedRun">;
 

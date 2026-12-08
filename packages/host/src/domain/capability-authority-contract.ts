@@ -25,8 +25,8 @@
  *   - entra-token-endpoint.ts  AcquiredCredential, ExpiresInSec (the only reading of a 2xx
  *                              Entra response)
  *   - capability-gate.ts       ResourceAudience (audienceOfResource) and GatedCapability
- *                              (gateAdmitted: the audience is derived from the admitted
- *                              capability, never paired by a caller)
+ *                              (gatedOf, through gateAdmitted: the audience is derived from
+ *                              the admitted capability's own resource, never passed in)
  *   - run-authority-wiring.ts  EntraIdentityRef (the EntraIdentityResolver it builds from
  *                              mintLegsOf: dark → unconfigured, wired → the directory's identity),
  *                              AuditPort (from its input's audit channel, never its logger)
@@ -57,6 +57,7 @@ import type {
   Brand,
   BrokeredNamespaces,
   BrokeredRunAuthority,
+  CapabilityResource,
   DelegatedPermissions,
   DelegationLegKey,
   DelegationNotEstablishedReason,
@@ -112,25 +113,39 @@ export type EntraIdentityResolver = (
   agent: AgentClientId,
 ) => Result<EntraIdentityRef, Extract<AppAcquisitionFault, { readonly kind: "unconfigured"; readonly why: "absent" }>>;
 
+/** The resource an audience was derived for: a phantom key, never present at run time. */
+declare const __audienceResource: unique symbol;
+
 /**
  * The downstream resource a credential is narrowed to: `https://graph.microsoft.com`
  * or the configured Dataverse host. Built only by audienceOfResource, which
  * gateAdmitted calls with the admitted capability's resource. An app credential is requested at Entra as
  * `<resource>/.default`; a delegated one as `<resource>/<permission>` for each
  * of its DelegatedRequest's permissions (ADR-0106).
+ *
+ * Distributive over the resource `R` it was derived for (#73), which it
+ * carries by type, so an audience of one resource is not one of another.
  */
-export type ResourceAudience = Brand<string, "ResourceAudience">;
+export type ResourceAudience<R extends CapabilityResource = CapabilityResource> = R extends CapabilityResource
+  ? Brand<string, "ResourceAudience"> & { readonly [__audienceResource]: R }
+  : never;
 
 /**
- * An admitted capability with the one audience gateAdmitted derived from its
- * resource. Built only by gateAdmitted, so no value pairs one capability with
- * another's audience: a credential can never be narrowed to the wrong
- * resource, and the access cells key and request by this one value.
+ * An admitted capability with the one audience derived from its own resource,
+ * distributive over that resource (#73): a capability of resource `R` travels
+ * only with a `ResourceAudience<R>`, so a value pairing one capability with
+ * another resource's audience does not compile, a spread that replaces the
+ * audience of a branded one included. Built only by capability-gate.ts's
+ * module-private gatedOf, which takes the capability alone and derives the
+ * audience through audienceOfResource, through gateAdmitted; the access cells
+ * key and request by this one value.
  */
-export type GatedCapability = Brand<
-  { readonly capability: AdmittedCapability; readonly audience: ResourceAudience },
-  "GatedCapability"
->;
+export type GatedCapability<R extends CapabilityResource = CapabilityResource> = R extends CapabilityResource
+  ? Brand<
+      { readonly capability: AdmittedCapability & { readonly resource: R }; readonly audience: ResourceAudience<R> },
+      "GatedCapability"
+    >
+  : never;
 
 /**
  * What a delegated grant (on-behalf-of or refresh) asks Entra for: the audience

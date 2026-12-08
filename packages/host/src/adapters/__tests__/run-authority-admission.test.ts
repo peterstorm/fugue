@@ -20,7 +20,6 @@ import type { Result, RunId } from "@fuguejs/framework";
 import { canonicalTeam, type AgentClientId } from "../../domain/auth.js";
 import { brokeringOf, planAuthorityLegs } from "../../domain/authority-legs.js";
 import { parseHostConfig } from "../../domain/config.js";
-import { openDelegationWindow } from "../../domain/delegated-custody.js";
 import type { VerifyReauthorizationFn } from "../../domain/delegated-custody-contract.js";
 import { durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { jwksUriFor } from "../../domain/entra-user-token.js";
@@ -398,8 +397,7 @@ describe("createReauthorizationVerifier: planReauthorization, then the run-start
     const { entra: leg } = a.legs;
     if (binding.kind !== "pending") throw new Error(`expected a pending plan, got ${admitted.plan.kind}`);
     if (leg.kind !== "wired" || leg.delegation.kind !== "wired") throw new Error("expected a delegating leg");
-    const delegation = openDelegationWindow(epochMsOf(Date.now()), durationOfSeconds(600), leg.delegation.maxSec);
-    return boundFromEstablishment(binding.admitted, delegation);
+    return boundFromEstablishment(binding.admitted, epochMsOf(Date.now()), durationOfSeconds(600), leg.delegation.maxSec);
   };
 
   test("AD-13: a static refusal fetches no key: another principal, then a missing token naming the run's audience", async () => {

@@ -11,8 +11,10 @@
  *     ≤ now + cap, so `put` and the fenced commit can take nothing expired or
  *     over-cap. No rotation (D1): no redeem step writes a credential.
  *   - INV-8: the run deadline is fixed by openDelegationWindow at establishment;
- *     renewDelegationWindow, renewedAuthority and planReauthorizedRecord keep it,
- *     and every custody expiry is custodyExpiryFor(now, max, deadline).
+ *     renewDelegationWindow and planReauthorizedRecord keep it, and every
+ *     custody expiry is custodyExpiryFor(now, max, deadline). The binders of a
+ *     delegated authority (bound-authority.ts's boundFromEstablishment and
+ *     boundFromRenewal) take no window: each derives its own through these.
  *   - The window rule (reauthorizationOpen): a run can be re-authorized while a
  *     whole second of its deadline remains.
  */
@@ -50,7 +52,6 @@ import type {
   SuccessorOf,
   UnheldCustody,
 } from "./delegated-custody-contract.js";
-import { boundFromRenewal } from "./bound-authority.js";
 import { addDuration, durationOfSeconds, epochMsOf, MS_PER_SECOND } from "./duration.js";
 import type {
   BoundAuthority,
@@ -169,14 +170,6 @@ export const parseDelegationWindow = (raw: unknown): Result<DelegationWindow, "a
 /** THE window rule: open while a whole second of the run deadline remains. */
 export const reauthorizationOpen = (w: DelegationWindow, nowMs: EpochMs): boolean => custodyTtlSecOf(w.runDeadlineMs, nowMs) >= 1;
 
-/** The only builder of a re-established authority (INV-8): every field kept but the renewed window. */
-export const renewedAuthority = (
-  bound: BoundAuthority<UserDelegatedAuthority>,
-  nowMs: EpochMs,
-  max: CustodySeconds,
-): BoundAuthority<UserDelegatedAuthority> =>
-  boundFromRenewal(bound, renewDelegationWindow(bound.authority.delegation, nowMs, max));
-
 // ── The custody binding and its AAD ──────────────────────────────────────────
 
 /** The AAD and the store key: {runId, agentClientId, initiator.entra, delegation.custodyExpiresAtMs}. */
@@ -251,9 +244,11 @@ export const reauthorizationReasonOf = (state: UnheldCustody, binding: CustodyBi
 
 // ── The redeem protocol ──────────────────────────────────────────────────────
 
-const NO_LOG: readonly CustodyLogEvent[] = [];
+/** The empty log every finish without diagnostics shares: frozen, so no holder can append to another's. */
+const NO_LOG: readonly CustodyLogEvent[] = Object.freeze([]);
 
-const GRANTED: RedeemGranted = { kind: "finish", result: { kind: "grant" }, log: NO_LOG };
+/** The one grant every granting redeem answers: frozen through its result, as NO_LOG is. */
+const GRANTED: RedeemGranted = Object.freeze({ kind: "finish", result: Object.freeze({ kind: "grant" }), log: NO_LOG });
 
 const faulted = (fault: AcquisitionFault, log: readonly CustodyLogEvent[] = NO_LOG): RedeemFaulted => ({
   kind: "finish",
@@ -338,26 +333,50 @@ const REDEEM_RULES: RedeemRules = {
   },
 };
 
-/** REDEEM_RULES as decideRedeemStep looks a rule up: by any progress kind and any outcome kind, answering its awaiting's own entry. */
-type RedeemDispatch = {
-  readonly [P in RedeemProgressKind]: {
-    readonly [O in RedeemAwaiting["outcome"]["kind"]]: <A extends RedeemAwaiting>(awaiting: A) => RedeemSuccessorOf<A>;
-  };
-};
+/** A performed progress `P` with any of its own outcomes: what row `P` decides over. */
+type RowAwaiting<P extends RedeemProgressKind> = Extract<RedeemAwaiting, { readonly progress: { readonly kind: P } }>;
+
+/** Row `P` as one function: any of P's own outcomes in, one of row P's entries out. */
+type RedeemRow<P extends RedeemProgressKind> = (awaiting: RowAwaiting<P>) => RedeemSuccessorAt<P, RowAwaiting<P>["outcome"]["kind"]>;
 
 /**
- * The one cast. RedeemRules checks REDEEM_RULES total and exact against the
- * table, each rule typed by its own entry; a RedeemAwaiting pairs a progress
- * only with its own outcomes, so every lookup decideRedeemStep makes lands on a
- * rule REDEEM_RULES names, whose answer is that entry (RedeemSuccessorOf). The
- * compiler cannot carry a generic awaiting's pair into the indexed lookup, so
- * the view widens the row keys here, as transitionCustody's cast does for LC-1.
+ * Row `P` of REDEEM_RULES, its rule looked up by the awaiting's outcome. The
+ * one cast, on the outcome index alone: RedeemRules checks the row total and
+ * exact, each rule typed by its own entry, and a RowAwaiting<P> carries only
+ * P's own outcomes, so the lookup always lands on the rule for that outcome.
+ * The compiler cannot correlate the outcome's kind with the one rule that
+ * takes it (a correlated union), and widens a generic row's outcome kind to
+ * every progress's, so the row is viewed as one function per outcome kind, keyed by
+ * every kind; a RowAwaiting<P> only ever names one of P's own. The progress
+ * needs no cast: decideRedeemStep matches it.
  */
-const REDEEM_DISPATCH = REDEEM_RULES as unknown as RedeemDispatch;
+const rowOf =
+  <P extends RedeemProgressKind>(rules: RedeemRules[P]): RedeemRow<P> =>
+  (awaiting) =>
+    (rules as unknown as Readonly<Record<RedeemAwaiting["outcome"]["kind"], RedeemRow<P>>>)[awaiting.outcome.kind](awaiting);
 
-/** The outcome table: the rule at the awaiting's progress and outcome, so the answer is exactly RedeemSuccessorTable's entry for them. */
-export const decideRedeemStep = <A extends RedeemAwaiting>(awaiting: A): RedeemSuccessorOf<A> =>
-  REDEEM_DISPATCH[awaiting.progress.kind][awaiting.outcome.kind](awaiting);
+const READ_ROW = rowOf<"read">(REDEEM_RULES.read);
+const OPEN_ROW = rowOf<"open">(REDEEM_RULES.open);
+const REDEEM_ROW = rowOf<"redeem">(REDEEM_RULES.redeem);
+const REVOKE_ROW = rowOf<"revoke">(REDEEM_RULES.revoke);
+
+/**
+ * The outcome table: the row at the awaiting's progress, matched exhaustively,
+ * then the rule at its outcome, so the answer is exactly RedeemSuccessorTable's
+ * entry for them. The overload states that per awaiting (RedeemSuccessorOf);
+ * the implementation answers the union of the rows' entries, which the
+ * compiler cannot narrow by a generic awaiting, as transitionCustody cannot
+ * for LC-1.
+ */
+export function decideRedeemStep<A extends RedeemAwaiting>(awaiting: A): RedeemSuccessorOf<A>;
+export function decideRedeemStep(awaiting: RedeemAwaiting): RedeemSuccessorOf<RedeemAwaiting> {
+  return match(awaiting)
+    .with({ progress: { kind: "read" } }, READ_ROW)
+    .with({ progress: { kind: "open" } }, OPEN_ROW)
+    .with({ progress: { kind: "redeem" } }, REDEEM_ROW)
+    .with({ progress: { kind: "revoke" } }, REVOKE_ROW)
+    .exhaustive();
+}
 
 // ── Re-authorization: the Reestablished and the record rules of the fenced commit (IN-23) ──
 
@@ -375,7 +394,7 @@ const sealedUnder = (held: HeldFor, binding: CustodyBinding): boolean =>
 /**
  * The only Reestablished builder: a re-established authority and its
  * guard-checked custody, when that custody is sealed under the authority's own
- * binding. reestablishDelegation calls it over renewedAuthority's bound and
+ * binding. reestablishDelegation calls it over boundFromRenewal's bound and
  * transitionCustody's reestablish successor; nothing is written either way.
  */
 export const parseReestablished = (

@@ -31,6 +31,7 @@ import type {
 } from "../capability-authority-contract.js";
 import type {
   CustodyBinding,
+  CustodyLogEvent,
   DelegatedGrantRefusal,
   HeldRead,
   RedeemAwaiting,
@@ -42,6 +43,7 @@ import type {
   RedeemPerform,
   RedeemPerformStep,
   RedeemProgress,
+  RedeemProgressKind,
   RedeemResult,
   RedeemStep,
   RedeemSuccessorAt,
@@ -468,6 +470,61 @@ describe("every redeem path", () => {
       expect(rendered).not.toContain(HELD.sealed.iv);
       expect(rendered).not.toContain(HELD.version.raw);
     }
+  });
+});
+
+// ── Every (progress, outcome) pair, walked at run time ───────────────────────
+
+/**
+ * The protocol's pairs, each with the step kinds its entry may answer. An
+ * object literal under this annotation must name every outcome of every
+ * progress, and only those, so the walk below cannot skip a pair the
+ * contract adds.
+ */
+const EVERY_PAIR: { readonly [P in RedeemProgressKind]: { readonly [O in RedeemOutcomeOf[P]["kind"]]: readonly RedeemStep["kind"][] } } = {
+  read: { "store-failed": ["finish"], absent: ["finish"], revoked: ["finish"], held: ["perform"] },
+  open: { unopenable: ["finish"], opened: ["perform"] },
+  redeem: { redeemed: ["finish"], "redeem-failed": ["perform", "finish"] },
+  revoke: { revoked: ["finish"], "not-current": ["finish"], "store-failed": ["finish"], "skipped-aborted": ["finish"] },
+};
+
+/** One performed step of each progress, under that progress's own context. */
+const PERFORMED: { readonly [P in RedeemProgressKind]: Extract<RedeemPerform, { readonly progress: { readonly kind: P } }> } = {
+  read: { context: CONTEXT, progress: { kind: "read" } },
+  open: { context: { nowMs: NOW }, progress: { kind: "open", held: HELD } },
+  redeem: { context: { nowMs: NOW }, progress: { kind: "redeem", held: HELD } },
+  revoke: { context: { nowMs: NOW }, progress: { kind: "revoke", read: HELD, refusal: REFUSED } },
+};
+
+describe("decideRedeemStep: every (progress, outcome) pair", () => {
+  test("each pair the contract declares is reached, and answers a step of a kind its entry names", () => {
+    const reached = new Set<string>();
+    for (const [progress, perform] of Object.entries(PERFORMED)) {
+      for (const outcome of outcomesOf(perform.progress, BINDING)) {
+        const pair = `${progress}/${outcome.kind}`;
+        const kinds: readonly string[] = (EVERY_PAIR as Readonly<Record<string, Readonly<Record<string, readonly string[]>>>>)[progress]?.[outcome.kind] ?? [];
+        const step = decideRedeemStep(awaitingOf(perform, outcome));
+        expect({ pair, kind: kinds.includes(step.kind) ? step.kind : `${step.kind}, not in ${kinds.join("|")}` }).toEqual({ pair, kind: step.kind });
+        reached.add(pair);
+      }
+    }
+    const declared = Object.entries(EVERY_PAIR).flatMap(([progress, row]) => Object.keys(row).map((outcome) => `${progress}/${outcome}`));
+    expect([...reached].sort()).toEqual(declared.sort());
+  });
+});
+
+// ── The shared answers are frozen ────────────────────────────────────────────
+
+describe("the redeem protocol's shared answers", () => {
+  test("the one grant and the one empty log every finish without diagnostics shares are frozen, so no holder can change another's", () => {
+    const granted = decideRedeemStep({ ...PERFORMED.redeem, outcome: { kind: "redeemed" } });
+    const absent = finishOf(decideRedeemStep({ ...PERFORMED.read, outcome: { kind: "absent" } }));
+    const expired = finishOf(beginRedeem({ binding: BINDING, nowMs: BINDING.expiresAtMs }));
+    expect(decideRedeemStep({ ...PERFORMED.redeem, outcome: { kind: "redeemed" } })).toBe(granted);
+    for (const shared of [granted, granted.result, granted.log, absent.log, expired.log]) expect(Object.isFrozen(shared)).toBe(true);
+    expect(absent.log).toBe(granted.log);
+    expect(() => (granted.log as CustodyLogEvent[]).push({ kind: "custody-unopenable", runId: BINDING.runId, kid: "k" })).toThrow();
+    expect(granted.log).toEqual([]);
   });
 });
 

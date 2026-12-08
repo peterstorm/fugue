@@ -13,6 +13,6 @@
     ".test.ts",
     "__tests__/"
   ],
-  "fixHint": "Bind through bound-authority.ts by where the pair comes from: boundFromAdmission(admitted) for a decided admission, boundFromEstablishment(admitted, window) and boundFromRenewal(bound, window) for delegation, boundFromRecord(record) for a run record the run store read. Narrow a bound you hold with a ts-pattern match on its authority, never by re-pairing.",
+  "fixHint": "Bind through bound-authority.ts by where the pair comes from: boundFromAdmission(admitted) for a decided admission, boundFromEstablishment(admitted, t, window, maxSec) and boundFromRenewal(bound, t, maxSec) for delegation, each opening or renewing the window itself, boundFromRecord(record) for a run record the run store read. Narrow a bound you hold with a ts-pattern match on its authority, never by re-pairing.",
   "enabled": true
 }

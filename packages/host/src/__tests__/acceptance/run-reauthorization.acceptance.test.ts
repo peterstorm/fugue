@@ -84,7 +84,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { match } from "ts-pattern";
-import { DAG_INPUT, defineDag } from "@fuguejs/framework";
+import { DAG_INPUT, defineDag, REAUTHORIZATION_REASONS } from "@fuguejs/framework";
 import type { RegisteredDag } from "../../domain/registry.js";
 import type { ReauthorizeRunRefusal } from "../../domain/delegated-custody-contract.js";
 import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../../domain/duration.js";
@@ -449,19 +449,21 @@ type ParkCauseRow = {
   readonly appIssuedAfterApproval: 0 | 1;
 };
 
-const PARK_CAUSES: readonly ParkCauseRow[] = [
-  { reason: "refused", maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
-  { reason: "custody-absent", maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
+/** One row per re-authorization reason: a reason added to the framework's set fails to compile here until it has a row. */
+const PARK_CAUSE_ROWS: { readonly [R in ParkReason]: Omit<ParkCauseRow, "reason"> } = {
+  refused: { maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
+  "custody-absent": { maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
   // #73: a present record its keyring cannot open parks custody-unopenable, never custody-absent,
   // and the initiator re-authorizes it exactly as an absent one (the re-authorization rows below).
-  { reason: "custody-unopenable", maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
-  {
-    reason: "custody-expired",
+  "custody-unopenable": { maxSec: RUN_TTL_SEC, appIssuedAfterApproval: 0 },
+  "custody-expired": {
     env: { DELEGATED_CUSTODY_MAX_SEC: String(CUSTODY_EXPIRED_MAX_SEC) },
     maxSec: CUSTODY_EXPIRED_MAX_SEC,
     appIssuedAfterApproval: CUSTODY_EXPIRED_MAX_SEC + 1 > ENTRA_EXPIRES_IN_SEC ? 1 : 0,
   },
-];
+};
+
+const PARK_CAUSES: readonly ParkCauseRow[] = REAUTHORIZATION_REASONS.map((reason) => ({ reason, ...PARK_CAUSE_ROWS[reason] }));
 
 describe("CT-3 park", () => {
   for (const cause of PARK_CAUSES) {

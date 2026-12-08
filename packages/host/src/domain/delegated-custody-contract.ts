@@ -406,7 +406,7 @@ export type RunCustodyCellDeps = {
  * A re-established authority and its guard-checked custody, NOTHING written.
  * Built only by parseReestablished (delegated-custody.ts), which refuses a held
  * not sealed under custodyBindingOf(bound); reestablishDelegation calls it with
- * bound = renewedAuthority(old, t, max).
+ * bound = boundFromRenewal(old, t, max).
  */
 export type Reestablished = Brand<
   { readonly bound: BoundAuthority<UserDelegatedAuthority>; readonly held: HeldFor },
@@ -683,8 +683,9 @@ export type DelegationReauthorizationOutcome =
 
 // adapters/delegation-establishment.ts
 /**
- * Mint → on-behalf-of; ONE clock read t; delegation = openDelegationWindow(t,
- * window, leg.delegation.maxSec); sealed = cipher.seal(custodyBindingOf(bound),
+ * Mint → on-behalf-of; ONE clock read t; bound = boundFromEstablishment(admitted,
+ * t, window, leg.delegation.maxSec), whose window is openDelegationWindow over
+ * those three; sealed = cipher.seal(custodyBindingOf(bound),
  * refresh); transitionCustody(absent, establish{sealed, t, cap}): Err →
  * establishFaultOf, no put; Ok(held) → put(held, t).
  */
@@ -694,7 +695,7 @@ export type EstablishDelegationFn = (
   window: DurationMs,
 ) => Promise<Result<BoundAuthority<UserDelegatedAuthority>, EstablishmentFault>>;
 /**
- * Mint → fresh on-behalf-of; t; bound' = renewedAuthority(bound, t, maxSec);
+ * Mint → fresh on-behalf-of; t; bound' = boundFromRenewal(bound, t, maxSec);
  * sealed under custodyBindingOf(bound'); get → transitionCustody(state,
  * reestablish{sealed, t, cap}): Err → establishFaultOf; Ok(held) →
  * parseReestablished(bound', held): a held under another binding is a

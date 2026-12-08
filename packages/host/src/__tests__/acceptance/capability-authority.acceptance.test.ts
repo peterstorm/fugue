@@ -73,6 +73,7 @@ import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../../d
 import { parseHostConfig } from "../../domain/config.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
 import type { RegisteredDag } from "../../domain/registry.js";
+import type { ReauthorizationReason } from "../../domain/capability-authority-contract.js";
 import type { DynamicsReadHandle, MailSendHandle, SitesReadHandle } from "../../domain/capability-scope.js";
 import type {
   AuthorizedRun,
@@ -948,7 +949,7 @@ const CUSTODY_CAP_SEC = 3600;
 const expectReauthorizationWithoutEgress = async (
   w: World,
   run: OpenRun,
-  reason: "custody-expired" | "custody-absent" | "custody-unopenable",
+  reason: Exclude<ReauthorizationReason, "refused">,
 ): Promise<void> => {
   const appTokensBefore = issuedOfKind(w, "entra-app-access-token").length;
   for (const [node, capability] of [

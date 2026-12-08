@@ -4,7 +4,7 @@
 
 import { describe, it, expect } from "bun:test";
 import { custodyKeyringOf } from "../../../adapters/__tests__/fixtures/custody-keyring.js";
-import { nonEmptyString, ok, err } from "@fuguejs/framework";
+import { nonEmptyString, ok, err, REAUTHORIZATION_REASONS } from "@fuguejs/framework";
 import type { Result, RunId, NodeId, DagId } from "@fuguejs/framework";
 import type { HitlRedisPort, LogPort } from "../../../ports.js";
 import type { HostError } from "../../../domain/host-error.js";
@@ -24,6 +24,7 @@ import type {
   UserDelegatedAuthority,
 } from "../../../domain/run-authority-contract.js";
 import type { AgentClientId } from "../../../domain/auth.js";
+import type { ReauthorizationReason } from "../../../domain/capability-authority-contract.js";
 import type { Reestablished } from "../../../domain/delegated-custody-contract.js";
 import { encodeCustody } from "../../../domain/port/delegated-custody-store.js";
 import {
@@ -32,9 +33,9 @@ import {
   openDelegationWindow,
   parseDelegationWindow,
   parseReestablished,
-  renewedAuthority,
   transitionCustody,
 } from "../../../domain/delegated-custody.js";
+import { boundFromRenewal } from "../../../domain/bound-authority.js";
 import { parseCustodySeconds } from "../../../domain/__tests__/fixtures/custody-seconds.js";
 import { recordedAs } from "../../../domain/__tests__/fixtures/admitted-run.js";
 import { durationOfSeconds } from "../../../domain/duration.js";
@@ -288,10 +289,7 @@ describe("LC-2 re-authorization states — both run stores", () => {
 
   it("RedisRunStore: every re-authorization reason, and a reauthorized status, parse back as written", async () => {
     const statuses: readonly RunStatusUpdate[] = [
-      { ...AWAITING, reason: "refused" },
-      { ...AWAITING, reason: "custody-expired" },
-      { ...AWAITING, reason: "custody-absent" },
-      { ...AWAITING, reason: "custody-unopenable" },
+      ...REAUTHORIZATION_REASONS.map((reason): RunStatusUpdate => ({ ...AWAITING, reason })),
       REAUTHORIZED,
     ];
     for (const status of statuses) {
@@ -327,9 +325,9 @@ describe("LC-2 re-authorization states — both run stores", () => {
       { ...AWAITING, reason: "refused", claims: `${CA_CLAIMS_TEXT}${" ".repeat(CLAIMS_CHALLENGE_MAX_LENGTH)}` },
       { ...AWAITING, reason: "refused", claims: 42 },
       { ...AWAITING, reason: "refused", claims: null },
-      { ...AWAITING, reason: "custody-expired", claims: CA_CLAIMS },
-      { ...AWAITING, reason: "custody-absent", claims: CA_CLAIMS },
-      { ...AWAITING, reason: "custody-unopenable", claims: CA_CLAIMS },
+      ...REAUTHORIZATION_REASONS
+        .filter((r): r is Exclude<ReauthorizationReason, "refused"> => r !== "refused")
+        .map((reason) => ({ ...AWAITING, reason, claims: CA_CLAIMS })),
     ];
     for (const status of corrupt) {
       const { redis, seed } = seedableRedis();
@@ -490,7 +488,7 @@ describe("RedisRunStore — getRunVersioned and markReauthorized: the run store'
 
   /** Test-only: what reestablishDelegation hands the commit, for `bound` re-authorized at `nowMs`. */
   const reestablishedAt = async (bound: BoundAuthority<UserDelegatedAuthority>, nowMs: number): Promise<Reestablished> => {
-    const renewed = renewedAuthority(bound, epochMsOf(nowMs), MAX);
+    const renewed = boundFromRenewal(bound, epochMsOf(nowMs), MAX);
     const sealed = await cipher.seal(custodyBindingOf(renewed), redactSecret("sentinel-reestablished-refresh"));
     const held = transitionCustody({ kind: "absent" }, { kind: "reestablish", sealed, nowMs: epochMsOf(nowMs), cap: MAX });
     if (!held.ok) throw new Error(`reestablish refused: ${held.error.kind}`);
@@ -681,27 +679,19 @@ describe("RedisRunStore — getRunVersioned and markReauthorized: the run store'
     expect(unwrap(await run.store.getMetadata("run-1" as RunId))?.status).toEqual({ kind: "running" });
   });
 
-  it("the in-memory run store: a stored record it cannot encode is its encoder's Err, as over Redis, never not-current; nothing written", async () => {
-    // The version is read from a sibling store holding the same parked run;
-    // this store's record carries an input no encoding can hold (a bigint).
-    const sibling = await parkedInMemory();
-    const { version } = await sibling.versioned();
-    const leases = createInMemoryRunLeaseAuthority();
-    const store = createInMemoryRunStore(leases, () => ESTABLISHED_AT);
-    unwrap(await store.create(record({ authority: sibling.bound.authority, input: { unencodable: 1n } })));
-    const lease = leases.acquire("run-1" as RunId, "worker");
-    unwrap(await store.setStatus(lease, { kind: "running" }));
-    unwrap(await store.setStatus(lease, AWAITING));
+  it("the in-memory run store never holds a record it cannot encode (a bigint input): create answers the Redis store's encoder Err, so no version of it can reach markReauthorized", async () => {
+    const store = createInMemoryRunStore(createInMemoryRunLeaseAuthority(), () => ESTABLISHED_AT);
+    const unencodable = record({ authority: delegatedAuthority(), input: { unencodable: 1n } });
 
-    const answered = await store.markReauthorized(version, await reestablishedAt(sibling.bound, ESTABLISHED_AT + 60_000));
+    const refused = await store.create(unencodable);
 
-    expect(answered.ok ? undefined : answered.error).toEqual({
+    expect(refused).toEqual(await createRedisRunStore(fakeRedis(), TENANT, { ttlSec: RECORD_TTL_SEC }).create(unencodable));
+    expect(refused.ok ? undefined : refused.error).toEqual({
       kind: "internal-invariant-violated",
       message: expect.stringContaining("run metadata is not losslessly serializable"),
       context: {},
     });
-    expect(unwrap(await store.getMetadata("run-1" as RunId))?.status).toEqual(AWAITING);
-    expect(store._custody.size).toBe(0);
+    expect(await store.getRunVersioned("run-1" as RunId)).toEqual(ok(undefined));
   });
 
   it("the in-memory run store honours the same commit: the record marked reauthorized under the re-established authority, its deadline kept, and its custody committed with it", async () => {

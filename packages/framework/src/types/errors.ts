@@ -155,6 +155,26 @@ export type AuthorityUnavailableCause =
   | { readonly kind: "capability-not-admitted" }
   | AuthorityChangedCause;
 
+/** A `reauthorization-required` cause's reason, read off the cause union. */
+type ReauthorizationRequiredReason = Extract<AuthorityUnavailableCause, { readonly kind: "reauthorization-required" }>["reason"];
+
+/**
+ * Every reason a `reauthorization-required` cause can carry, the one runtime
+ * list of them (#73): Entra's refusal, then the custody reasons. Checked
+ * against the cause union both ways at compile time: `satisfies` refuses an
+ * entry that is not a reason, and the completeness pin below refuses a
+ * reason the list lacks, so a reason added to the cause fails to compile
+ * here until it is listed. Tests and consumers enumerate the reasons from
+ * this, never from a hand-written list.
+ */
+export const REAUTHORIZATION_REASONS = ["refused", ...CUSTODY_REAUTHORIZATION_REASONS] as const satisfies readonly ReauthorizationRequiredReason[];
+
+/** Compile-time completeness pin: `true` only when every cause reason is listed in REAUTHORIZATION_REASONS. */
+const reauthorizationReasonsListed: [Exclude<ReauthorizationRequiredReason, (typeof REAUTHORIZATION_REASONS)[number]>] extends [never]
+  ? true
+  : never = true;
+void reauthorizationReasonsListed;
+
 /**
  * The scope of an `authority-changed` failure: its first change's capability.
  * Minted only by `authorityChangedError`, so a scope that disagrees with the
@@ -211,13 +231,16 @@ export type CallerSafeAuthorityUnavailable = AuthorityUnavailableError extends i
 
 /**
  * The one builder of CallerSafeAuthorityUnavailable, and so of every
- * caller-safe cause: a federation rejection's cause through omitAadsts, every
- * other failure unchanged. Idempotent. A host answering a caller reads this;
- * the operator surfaces (the persisted failure, a log line, an audit record)
- * keep the code. The one cast mints the brand over exactly that omission.
+ * caller-safe cause: every cause through omitAadsts, whatever its kind (a
+ * no-op where there is no key), so what the type claims of every cause holds
+ * of every value, a code smuggled onto a cause that never carries one
+ * included. Every other field is kept. Idempotent. A host answering a caller
+ * reads this; the operator surfaces (the persisted failure, a log line, an
+ * audit record) keep the code. The one cast mints the brand over exactly that
+ * omission.
  */
 export const callerSafeAuthorityUnavailable = (e: AuthorityUnavailableError): CallerSafeAuthorityUnavailable =>
-  (e.cause.kind === "federation-rejected" ? { ...e, cause: omitAadsts(e.cause) } : e) as CallerSafeAuthorityUnavailable;
+  ({ ...e, cause: omitAadsts(e.cause) }) as CallerSafeAuthorityUnavailable;
 
 /**
  * The one construction of an `authority-changed` failure: `scope` is derived

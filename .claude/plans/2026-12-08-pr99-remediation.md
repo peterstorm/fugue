@@ -44,3 +44,24 @@ Validation: `bun run verify` 0 (host 5927 pass, framework 4631 pass, scripts 566
 | docs comment-analyzer-1, architecture-tech-lead-1 | ADR-0097 names the recorded-run rule's brands; the full reason list lives only in CT-2 and CONTEXT.md. |
 
 Validation: `bun run verify` 0 (host 5941, framework 4632, lint clean).
+
+## Round 3
+
+- Review runs: `rf73-r3-{ct1,ct3,ct2,docs}` (repartitioned: CT-1, CT-3, CT-2, docs). 0 surviving critical in every run. Advisories, all accepted: ct1 10, ct2 5, docs 7 (`rf73-r3-{ct1,ct2,docs}-policy`).
+- `rf73-r3-ct3` ended `terminal-blocked`: its pr-test-analyzer failed read coverage on both attempts. Its four finished reviewers' five advisories were accepted and fixed by hand; round 4 re-reviews the partition.
+
+| Finding | Fix |
+|---|---|
+| ct1 type-design-analyzer-1, architecture-tech-lead-1 | The in-memory run store encodes every write and holds `parseStoredMeta`'s parse, as Redis does; `RecordedRun` means the same on both stores (4 red parity tests first). |
+| ct1 type-design-analyzer-2 | `boundFromEstablishment` takes the clock read, span and cap and opens the window; `boundFromRenewal(bound, nowMs, max)` renews the bound's own; a `DelegationWindow` argument does not compile. |
+| ct1 architecture-tech-lead-2, -3 | The rule test reads owner and brands from each rule file and lints through `lint-project.ts --json`; the scripts allow-list entry for engine internals is gone. |
+| ct1 pr-test-analyzer-1, -2 | Both-keys warning text asserted; `forRun` receives the identical bound (`toBe`, red shown). |
+| ct1 code-simplifier-1..3 | Shared `unwrap`; `recordedOf` points at the type doc; no magic answer count. |
+| ct3 (blocked run) type-design, architecture-tech-lead | `decideRedeemStep` matches on progress and calls a typed row (one documented outcome-index cast); every pair walked at runtime; `GRANTED`/`NO_LOG` frozen; the cipher imports each kid's key once, lazily. |
+| ct3 (blocked run) code-simplifier | `faulted(redemption, step)`. |
+| ct2 type-design-analyzer-1 | `GatedCapability<R>` pairs a capability with its own resource's audience; private `gatedOf` derives it. |
+| ct2 architecture-tech-lead-1 | `callerSafeAuthorityUnavailable` omits `aadsts` from every cause (property red first). |
+| ct2 architecture-tech-lead-2, code-simplifier-1, -2 | The framework exports `REAUTHORIZATION_REASONS`, checked complete at compile time; tests read it. |
+| docs comment-analyzer-1..5, architecture-tech-lead-1, -2 | CONTEXT row rewritten; reason list in one living doc; CHANGELOG fixed; ADR-0114 cites PR #99; RecordedRun owned by its type doc. |
+
+Validation: `bun run verify` 0 (host 5953, framework 4633, scripts 571, lint clean).

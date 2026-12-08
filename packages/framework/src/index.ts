@@ -127,9 +127,10 @@ export { makeNodeContext, consoleLogger, noopTracer, noopObserver, createPassthr
 // children) the runtime preflight claims capabilities over. Public so a host
 // deciding a run's authority before execution reads the same node set.
 export { runtimeNodeInventory } from "./shared/runtime-node-inventory.js";
-// The authority-unavailable vocabulary (AD-8) and the one construction of its
-// authority-changed failure.
-export { authorityChangedError, callerSafeAuthorityUnavailable, federationRejectedCause } from "./types/errors.js";
+// The authority-unavailable vocabulary (AD-8), the one construction of its
+// authority-changed failure, and the one runtime list of re-authorization
+// reasons (#73).
+export { authorityChangedError, callerSafeAuthorityUnavailable, federationRejectedCause, REAUTHORIZATION_REASONS } from "./types/errors.js";
 export type {
   AuthorityChangedCapability,
   AuthorityUnavailableCause,

@@ -1193,23 +1193,32 @@ describe("bindAdmission, the binders and delegatedBoundOf", () => {
     );
   });
 
-  test("boundFromEstablishment binds the pending plan's agent, initiator and access under the opened window, and leaves the grant behind", () => {
+  test("boundFromEstablishment binds the pending plan's agent, initiator and access under the window it opens from its own inputs, and leaves the grant behind", () => {
     fc.assert(
       fc.property(pendingArb, fc.integer({ min: 1, max: 86_400 }), (pending, runSec) => {
-        const bound = boundFromEstablishment(admittedWith(REGISTERED, RUN, pending), windowOf(runSec));
+        const bound = boundFromEstablishment(admittedWith(REGISTERED, RUN, pending), T0, durationOfSeconds(runSec), CUSTODY_MAX);
         expect<object>(bound).toEqual({ runId: RUN, authority: delegatedAuthorityOf(pending, runSec) });
+        // INV-8, read off the inputs: the deadline is T0 plus the span, the custody expiry the leg's cap from T0, never past it.
+        const { runDeadlineMs, custodyExpiresAtMs } = bound.authority.delegation;
+        expect(runDeadlineMs).toBe(epochMsOf(T0 + runSec * 1000));
+        expect(custodyExpiresAtMs).toBe(epochMsOf(Math.min(T0 + CUSTODY_MAX * 1000, runDeadlineMs)));
         expect(Object.keys(bound).sort()).toEqual(["authority", "runId"]);
         expect(Object.keys(bound.authority).sort()).toEqual(["access", "agentClientId", "delegation", "initiator", "kind"]);
       }),
     );
   });
 
-  test("boundFromRenewal keeps the run id and every authority field, replacing only the window", () => {
+  test("boundFromRenewal keeps the run id, every authority field and the deadline, re-deriving only the custody expiry from the renewal instant", () => {
     fc.assert(
-      fc.property(pendingArb, fc.integer({ min: 1, max: 86_400 }), fc.integer({ min: 1, max: 86_400 }), (pending, runSec, renewedSec) => {
-        const bound = boundFromEstablishment(admittedWith(REGISTERED, RUN, pending), windowOf(runSec));
-        const renewed = boundFromRenewal(bound, windowOf(renewedSec));
-        expect<object>(renewed).toEqual({ runId: bound.runId, authority: { ...bound.authority, delegation: windowOf(renewedSec) } });
+      fc.property(pendingArb, fc.integer({ min: 1, max: 86_400 }), fc.integer({ min: 0, max: 86_400_000 }), (pending, runSec, elapsedMs) => {
+        const bound = boundFromEstablishment(admittedWith(REGISTERED, RUN, pending), T0, durationOfSeconds(runSec), CUSTODY_MAX);
+        const nowMs = epochMsOf(T0 + elapsedMs);
+        const renewed = boundFromRenewal(bound, nowMs, CUSTODY_MAX);
+        const { runDeadlineMs } = bound.authority.delegation;
+        expect<object>(renewed).toEqual({
+          runId: bound.runId,
+          authority: { ...bound.authority, delegation: { runDeadlineMs, custodyExpiresAtMs: Math.min(nowMs + CUSTODY_MAX * 1000, runDeadlineMs) } },
+        });
         const { delegation: _was, ...kept } = bound.authority;
         const { delegation: _now, ...still } = renewed.authority;
         expect(still).toEqual(kept);

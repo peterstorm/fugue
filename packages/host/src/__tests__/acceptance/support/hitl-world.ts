@@ -81,6 +81,7 @@ import { KEYED_TOKEN_POSTURE } from "../../fixtures/team-token.js";
 import { durationOfSeconds, epochMsOf } from "../../../domain/duration.js";
 import { custodySecondsOf } from "../../../domain/delegated-custody.js";
 import type { HitlRedisPort, LogPort, RedisPort, SharedInfra } from "../../../ports.js";
+import type { ReauthorizationReason } from "../../../domain/capability-authority-contract.js";
 import type { CapabilityCatalog, EpochMs, IdentityTransports } from "../../../domain/run-authority-contract.js";
 import type { RunContinuityWiring } from "../../../domain/delegated-custody-contract.js";
 import {
@@ -385,7 +386,7 @@ const siteAndMailAnswer = (req: GraphRequest): GraphResponse =>
 // ── Park causes: what makes the delegated credential unavailable after resume ──
 
 /** AS-034, FR-017: the four causes a run's delegated credential is unavailable when a node next needs it (custody-unopenable since #73). */
-export type ParkCause = "refused" | "custody-absent" | "custody-unopenable" | "custody-expired";
+export type ParkCause = ReauthorizationReason;
 
 /**
  * The lever inducing one park cause on a world's own fake edges. refused:

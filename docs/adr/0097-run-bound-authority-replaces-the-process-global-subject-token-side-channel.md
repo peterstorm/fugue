@@ -90,15 +90,16 @@ lifecycle.**
     `packages/host/src/domain/bound-authority.ts` now has one binder per
     source, each taking that source's own proof of the pairing:
     `boundFromAdmission` (a decided `AdmittedRun`), `boundFromEstablishment`
-    (a pending `AdmittedRun` and its window), `boundFromRenewal` (the bound it
-    renews) and `boundFromRecord` (a `RecordedRun`: a run record as a run
-    store holds it). `RecordedRun` is a brand minted only in
-    `packages/host/src/hitl/adapters/run-store.ts`, and what it proves is that
-    store's. Over Redis, the record was parsed from the stored bytes. In the
-    in-memory double, the store merely holds it: the brand is minted at
-    `create` and in `metadataOf`, neither of which parses. So it proves a
-    record came from a run store, never a caller's literal, not that every
-    store parsed it. `RunRecord` and `RunMetadata` carry it, and what a caller
+    (a pending `AdmittedRun`, establishment's clock read, the run's span and
+    the leg's custody cap; it opens the window itself), `boundFromRenewal`
+    (the bound it renews, and renews its own window at the renewal instant)
+    and `boundFromRecord` (a `RecordedRun`: a run record as a run store
+    parsed it, on both stores RunMetaSchema's parse of the store's own
+    encoding of the record). `RecordedRun` is a brand minted only in
+    `packages/host/src/hitl/adapters/run-store.ts`; what it proves is stated
+    once, in its type doc
+    ([run-authority-contract.ts](../../packages/host/src/domain/run-authority-contract.ts)).
+    `RunRecord` and `RunMetadata` carry it, and what a caller
     hands a store to write is the unbranded `RunRecordFields`. Neither a loose
     pair nor a structural literal of every record field compiles as a record.
     `BoundAuthority` is distributive over its authority, so a holder narrows it

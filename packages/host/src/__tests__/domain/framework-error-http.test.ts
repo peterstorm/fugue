@@ -7,7 +7,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import { authorityChangedError, federationRejectedCause, frameworkError, parseAadstsCode, type AuthorityUnavailableCause, type FrameworkError } from "@fuguejs/framework";
+import { authorityChangedError, federationRejectedCause, frameworkError, parseAadstsCode, REAUTHORIZATION_REASONS, type AuthorityUnavailableCause, type FrameworkError } from "@fuguejs/framework";
 import { classifyFrameworkError, discloseFrameworkError } from "../../domain/framework-error-http.js";
 
 describe("classifyFrameworkError", () => {
@@ -225,10 +225,7 @@ describe("classifyFrameworkError", () => {
       [{ kind: "federation-grant-missing", grants: ["entra-exchange"] }, 403],
       [{ kind: "authority-unconfigured", missing: ["ENTRA_TENANT_ID"] }, 503],
       [federationRejectedCause("audience"), 502],
-      [{ kind: "reauthorization-required", reason: "refused" }, 401],
-      [{ kind: "reauthorization-required", reason: "custody-expired" }, 401],
-      [{ kind: "reauthorization-required", reason: "custody-absent" }, 401],
-      [{ kind: "reauthorization-required", reason: "custody-unopenable" }, 401],
+      ...REAUTHORIZATION_REASONS.map((reason): readonly [AuthorityUnavailableCause, number] => [{ kind: "reauthorization-required", reason }, 401]),
       [{ kind: "capability-not-admitted" }, 403],
       [{ kind: "authority-changed", changes: [{ capability: "graph:mail.send", change: "mode-changed" }] }, 409],
     ];

@@ -68,13 +68,29 @@ const aesKeyOf = (raw: Uint8Array): Promise<CryptoKey> =>
   crypto.subtle.importKey("raw", new Uint8Array(raw), { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
 
 export const createCustodyCipher = (keyring: CustodyKeyring): CustodyCipher => {
-  // The keyring carries its active kid with that kid's key (CT-1, #73): sealing needs no lookup that could miss.
-  const activeKey = aesKeyOf(keyring.active.key);
+  /**
+   * Each kid's imported key, imported when the kid is first used and shared by
+   * every later seal or open under it, concurrent ones included (the pending
+   * import is what is held). Only kids the keyring holds are imported, so the
+   * cache never outgrows the keyring. A failed import is not kept: the next
+   * use imports again.
+   */
+  const imported = new Map<string, Promise<CryptoKey>>();
+  const importedKeyOf = (kid: string, raw: Uint8Array): Promise<CryptoKey> => {
+    const held = imported.get(kid);
+    if (held !== undefined) return held;
+    const key = aesKeyOf(raw);
+    imported.set(kid, key);
+    key.catch(() => imported.delete(kid));
+    return key;
+  };
 
   return {
     seal: async (binding, plaintext) => {
       const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-      const ciphertext = await crypto.subtle.encrypt(gcm(iv, binding), await activeKey, encoder.encode(revealSecret(plaintext)));
+      // The keyring carries its active kid with that kid's key (CT-1, #73): sealing needs no lookup that could miss.
+      const key = await importedKeyOf(keyring.active.kid, keyring.active.key);
+      const ciphertext = await crypto.subtle.encrypt(gcm(iv, binding), key, encoder.encode(revealSecret(plaintext)));
       const credential = { kid: keyring.active.kid, iv: base64url(iv), ciphertext: base64url(new Uint8Array(ciphertext)) };
       return { binding, credential } as SealedFor;
     },
@@ -85,7 +101,7 @@ export const createCustodyCipher = (keyring: CustodyKeyring): CustodyCipher => {
       const iv = decodeBase64url(sealed.iv);
       const ciphertext = decodeBase64url(sealed.ciphertext);
       if (raw === undefined || iv?.length !== IV_BYTES || ciphertext === undefined) return err("unopenable");
-      const plaintext = await decryptOrUndefined(gcm(iv, binding), await aesKeyOf(raw), ciphertext);
+      const plaintext = await decryptOrUndefined(gcm(iv, binding), await importedKeyOf(sealed.kid, raw), ciphertext);
       return plaintext === undefined ? err("unopenable") : ok(redactSecret(decoder.decode(plaintext)));
     },
   };

@@ -49,15 +49,22 @@ pre-1.0, so a minor bump may carry breaking changes.
   rebuilds the cause through the builder, so `asFrameworkError` recovers such
   a record without the key (#73, ADR-0114).
 - **The caller-safe view of an identity failure.** `CallerSafeAuthorityUnavailable`
-  is `AuthorityUnavailableError` with `aadsts` omitted from the
-  federation-rejected cause (`CallerSafeAuthorityUnavailableCause`), derived
-  by omission (`WithoutAadsts<T>`), so a field added to a cause later reaches
-  a caller unless it is omitted too. Its cause is branded, so the view is a
-  proof: `callerSafeAuthorityUnavailable` is its one builder, idempotent, and
-  a full error or its cause is not assignable to it. `omitAadsts` drops the
-  code and keeps every other field. A caller-safe failure is still an
-  `AuthorityUnavailableError`. A host renders what a caller reads from this
+  is `AuthorityUnavailableError` with `aadsts` omitted from its cause
+  (`CallerSafeAuthorityUnavailableCause`), derived by omission
+  (`WithoutAadsts<T>`), so a field added to a cause later reaches a caller
+  unless it is omitted too. Its cause is branded, so the view is a proof:
+  `callerSafeAuthorityUnavailable` is its one builder, idempotent, and a full
+  error or its cause is not assignable to it. The builder omits the code from
+  every cause, whatever its kind, so a code smuggled onto a cause that never
+  carries one is dropped too. `omitAadsts` takes any value with a `kind`,
+  drops its code and keeps every other field. A caller-safe failure is still
+  an `AuthorityUnavailableError`. A host renders what a caller reads from this
   view; the persisted failure keeps the code (#73, ADR-0114).
+- **`REAUTHORIZATION_REASONS`.** The one runtime list of every reason a
+  `reauthorization-required` cause can carry, checked complete against the
+  cause at compile time, so a reason added to the cause does not compile
+  until it is listed. Enumerate the reasons from it rather than writing them
+  out (#73, ADR-0114).
 
 ### Changed
 
@@ -73,10 +80,8 @@ pre-1.0, so a minor bump may carry breaking changes.
   ADR-0114).
 - **Breaking (source):** a `federation-rejected` cause is a
   `FederationRejectedCause`, so an object literal of one no longer compiles:
-  build it with `federationRejectedCause(reason, aadsts?)`. `omitAadsts` now
-  constrains its argument to a value with a `kind`. Nothing changes on the
-  wire (#73, ADR-0114).
-
+  build it with `federationRejectedCause(reason, aadsts?)`. Nothing changes on
+  the wire (#73, ADR-0114).
 - **Host:** a run that ends in `request-rejected` answers HTTP 422 with the DAG
   author's message alone (no node name) and `details: {field}`. It never counts
   against the circuit breaker and carries no `Retry-After`. `validation` still

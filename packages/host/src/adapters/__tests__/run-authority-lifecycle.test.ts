@@ -59,7 +59,6 @@ import type { AgentClientId } from "../../domain/auth.js";
 import type { EstablishmentFault } from "../../domain/capability-authority-contract.js";
 import { parseCapabilityCatalog } from "../../domain/capability-catalog.js";
 import type { HitlRunEnding, ReestablishDelegationDeps, RunAuthorityLifecycleDeps } from "../../domain/delegated-custody-contract.js";
-import { openDelegationWindow } from "../../domain/delegated-custody.js";
 import { addDuration, durationOfMs, epochMsOf } from "../../domain/duration.js";
 import { httpStatusFor, type HostError } from "../../domain/host-error.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
@@ -172,6 +171,8 @@ const fakes = (script: Script = {}) => {
   const clockReads: EpochMs[] = [];
   const custody = new Map<RunId, string>();
   const established: RunId[] = [];
+  /** Each bound establish answered, the very object, so a test can follow it to forRun. */
+  const establishedBounds: BoundAuthority<UserDelegatedAuthority>[] = [];
   const reestablished: { readonly bound: BoundAuthority<UserDelegatedAuthority>; readonly grant: VerifiedDelegationGrant }[] = [];
   const deleted: RunId[] = [];
   const handles: { readonly bound: BoundAuthority; readonly minting: RunMintingAuthority }[] = [];
@@ -192,7 +193,9 @@ const fakes = (script: Script = {}) => {
       if (script.establishThrows !== undefined) throw script.establishThrows;
       if (script.establishFault !== undefined) return err(script.establishFault);
       custody.set(run.runId, "held");
-      return ok(boundFromEstablishment(run, openDelegationWindow(now(), window, MAX)));
+      const bound = boundFromEstablishment(run, now(), window, MAX);
+      establishedBounds.push(bound);
+      return ok(bound);
     },
     reestablish: async (bound, presented) => {
       reestablished.push({ bound, grant: presented });
@@ -224,6 +227,7 @@ const fakes = (script: Script = {}) => {
     custody,
     clockReads,
     established,
+    establishedBounds,
     reestablished,
     deleted,
     handles,
@@ -305,6 +309,34 @@ describe("withEstablishedAuthority", () => {
     expect(run.kind).toBe("brokered");
     expect(run.authority).toBe(handle.bound.authority);
     expect(run.kind === "brokered" ? run.minting : undefined).toBe(handle.minting);
+  });
+
+  test("forRun receives the very bound establishment produced, with the run's own id", async () => {
+    const world = fakes();
+    await world.lifecycle.withEstablishedAuthority(admitted("user-delegated"), SPAN, recordingBody().body);
+
+    const handle = firstOf(world.handles);
+    expect(handle.bound).toBe(firstOf(world.establishedBounds));
+    expect(handle.bound.runId).toBe(runId("user-delegated"));
+  });
+
+  test.each(["user-app", "agent"] as const)("forRun receives the bound admission produced for a %s run: the admitted plan itself, under the run's own id", async (kind) => {
+    const world = fakes();
+    const run = admitted(kind);
+    await world.lifecycle.withEstablishedAuthority(run, SPAN, recordingBody().body);
+
+    const handle = firstOf(world.handles);
+    expect<unknown>(handle.bound.authority).toBe(run.plan);
+    expect(handle.bound.runId).toBe(runId(kind));
+  });
+
+  test("a HITL slice's forRun receives the very bound establishForRecord persisted", async () => {
+    const world = fakes();
+    const bound = await delegatedRecord(world);
+    await world.lifecycle.withRecordedAuthority(bound, [SITES], async () => undefined);
+
+    expect(firstOf(world.handles).bound).toBe(bound);
+    expect(bound).toBe(firstOf(world.establishedBounds));
   });
 
   test("an unbrokered bracket builds no handle", async () => {

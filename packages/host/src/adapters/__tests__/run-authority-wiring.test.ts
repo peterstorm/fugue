@@ -29,7 +29,6 @@ import { canonicalTeam, type AgentClientId } from "../../domain/auth.js";
 import { brokeringOf, planAuthorityLegs, unwiredLegsWarning } from "../../domain/authority-legs.js";
 import { parseCapabilityCatalog, uncataloguedAssignmentsOf } from "../../domain/capability-catalog.js";
 import { parseHostConfig } from "../../domain/config.js";
-import { openDelegationWindow } from "../../domain/delegated-custody.js";
 import { durationOfMs, durationOfSeconds, epochMsOf } from "../../domain/duration.js";
 import { jwksUriFor } from "../../domain/entra-user-token.js";
 import { redactSecret } from "../../domain/redacted-secret.js";
@@ -654,8 +653,12 @@ describe("composeRunAuthorityWiring: delegatedAudience (INV-5) and verifyReautho
       if (binding.kind !== "pending") throw new Error(`expected a pending plan, got ${admitted.plan.kind}`);
       const { entra } = wiringOf(w).legs;
       if (entra.kind !== "wired" || entra.delegation.kind !== "wired") throw new Error("expected a delegating leg");
-      const delegation = openDelegationWindow(epochMsOf(Date.now()), durationOfSeconds(600), entra.delegation.maxSec);
-      const bound: BoundAuthority<UserDelegatedAuthority> = boundFromEstablishment(binding.admitted, delegation);
+      const bound: BoundAuthority<UserDelegatedAuthority> = boundFromEstablishment(
+        binding.admitted,
+        epochMsOf(Date.now()),
+        durationOfSeconds(600),
+        entra.delegation.maxSec,
+      );
       const fresh = await userTokenFor(AUDIENCE_OF[model]);
       const grant = unwrap(await wiringOf(w).verifyReauthorization(bound, USER, { kind: "present", token: redactSecret(fresh) }), "re-authorization");
       expect(grant.token).toEqual(redactSecret(fresh));

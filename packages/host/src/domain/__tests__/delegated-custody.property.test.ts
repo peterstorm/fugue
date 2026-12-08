@@ -17,7 +17,7 @@
  * - custodyExpiryFor ≤ both bounds; under the default HITL_RUN_TTL_SEC it lands
  *   604800000 ms after now
  * - parseCustodySeconds' and parseRecordTtlSeconds' bounds; the binding, its canonical AAD; the window
- *   builders and the run-store parse; renewedAuthority; parseReestablished (Ok
+ *   builders and the run-store parse; boundFromRenewal; parseReestablished (Ok
  *   iff the held is sealed under custodyBindingOf(bound)); planReauthorizedRecord
  */
 
@@ -49,10 +49,10 @@ import {
   reauthorizationOpen,
   reauthorizationReasonOf,
   renewDelegationWindow,
-  renewedAuthority,
   transitionCustody,
 } from "../delegated-custody.js";
 import { parseCustodySeconds } from "./fixtures/custody-seconds.js";
+import { boundFromRenewal } from "../bound-authority.js";
 import { addDuration, durationOfMs, durationOfSeconds, epochMsOf } from "../duration.js";
 import type { BoundAuthority, CustodySeconds, UserDelegatedAuthority } from "../run-authority-contract.js";
 import { unwrap } from "./fixtures.js";
@@ -600,15 +600,15 @@ describe("custodyBindingOf and custodyAadOf", () => {
   });
 });
 
-// ── renewedAuthority and planReauthorizedRecord (INV-8 owner) ────────────────
+// ── boundFromRenewal and planReauthorizedRecord (INV-8 owner) ────────────────
 
-describe("renewedAuthority", () => {
+describe("boundFromRenewal", () => {
   test("keeps every field but the custody expiry, which is custodyExpiryFor(now, max, deadline)", () => {
     fc.assert(
       fc.property(establishmentArb, fc.integer({ min: 0, max: 40 * 24 * 3_600_000 }), capArb, ({ t, windowMs, capSec }, later, max) => {
         const bound = boundOf({ delegation: openDelegationWindow(epochMsOf(t), durationOfMs(windowMs), capOf(capSec)) });
         const now = epochMsOf(t + later);
-        const renewed = renewedAuthority(bound, now, max);
+        const renewed = boundFromRenewal(bound, now, max);
         expect(renewed).toEqual({
           ...bound,
           authority: {
@@ -635,11 +635,11 @@ describe("parseReestablished: the only Reestablished builder", () => {
       }),
     );
 
-  /** A re-established authority: renewedAuthority over an established one, `later` ms on. */
+  /** A re-established authority: boundFromRenewal over an established one, `later` ms on. */
   const renewedArb = fc
     .tuple(establishmentArb, fc.integer({ min: 0, max: 40 * 24 * 3_600_000 }), capArb, fc.integer({ min: 1, max: 1000 }))
     .map(([{ t, windowMs, capSec }, later, max, person]) =>
-      renewedAuthority(
+      boundFromRenewal(
         boundOf({ person, delegation: openDelegationWindow(epochMsOf(t), durationOfMs(windowMs), capOf(capSec)) }),
         epochMsOf(t + later),
         max,
@@ -682,7 +682,7 @@ describe("parseReestablished: the only Reestablished builder", () => {
 
   test("an authority renewed after the custody was sealed is refused: the held is the earlier binding's", () => {
     const established = boundOf({ delegation: openDelegationWindow(epochMsOf(1_900_000_000_000), durationOfSeconds(86_400), capOf(3600)) });
-    const renewed = renewedAuthority(established, epochMsOf(1_900_000_060_000), capOf(3600));
+    const renewed = boundFromRenewal(established, epochMsOf(1_900_000_060_000), capOf(3600));
     expect(parseReestablished(renewed, heldUnder(custodyBindingOf(established)))).toEqual({
       ok: false,
       error: { kind: "custody-binding-mismatch" },
@@ -701,7 +701,7 @@ describe("planReauthorizedRecord (IN-23)", () => {
     ({ runId: runIdOf(id), key: `fugue:t:run:${id}`, raw: '{"status":"awaiting-reauthorization"}' }) as RecordVersion;
 
   /**
-   * Stands in for reestablishDelegation's Reestablished: renewedAuthority's
+   * Stands in for reestablishDelegation's Reestablished: boundFromRenewal's
    * bound, with custody sealed under the given binding: its own unless a test
    * names another (which parseReestablished itself would refuse).
    */
@@ -719,7 +719,7 @@ describe("planReauthorizedRecord (IN-23)", () => {
     fc.assert(
       fc.property(fc.integer({ min: 0, max: RECORD_TTL_SEC * 1000 - 1000 }), capArb, (later, max) => {
         const now = epochMsOf(T + later);
-        const renewed = renewedAuthority(recordBound, now, max);
+        const renewed = boundFromRenewal(recordBound, now, max);
         const planned = planReauthorizedRecord(recordOf(), reestablishedUnder(renewed), now);
         if (custodyTtlSecOf(renewed.authority.delegation.custodyExpiresAtMs, now) < 1) {
           expect(planned).toEqual({ ok: false, error: { kind: "window-closed" } });
@@ -748,7 +748,7 @@ describe("planReauthorizedRecord (IN-23)", () => {
 
   test("refuses a Reestablished of another run, by its bound or by its sealed binding: run-mismatch", () => {
     const now = epochMsOf(T + 1000);
-    const renewed = renewedAuthority(recordBound, now, capOf(3600));
+    const renewed = boundFromRenewal(recordBound, now, capOf(3600));
     const runMismatch = { ok: false, error: { kind: "invariant-violated", check: "run-mismatch" } } as const;
     expect(planReauthorizedRecord(recordOf({ version: versionOf("run-2") }), reestablishedUnder(renewed), now)).toEqual(runMismatch);
     expect(
@@ -758,7 +758,7 @@ describe("planReauthorizedRecord (IN-23)", () => {
 
   test("refuses custody that would outlive the record: custody-outlives-record", () => {
     const now = epochMsOf(T + 1000);
-    const renewed = renewedAuthority(recordBound, now, capOf(3600));
+    const renewed = boundFromRenewal(recordBound, now, capOf(3600));
     const custodyTtl = custodyTtlSecOf(renewed.authority.delegation.custodyExpiresAtMs, now);
     expect(planReauthorizedRecord(recordOf({ ttlSec: custodyTtl }), reestablishedUnder(renewed), now).ok).toBe(true);
     expect(planReauthorizedRecord(recordOf({ ttlSec: custodyTtl - 1 }), reestablishedUnder(renewed), now)).toEqual({
@@ -769,7 +769,7 @@ describe("planReauthorizedRecord (IN-23)", () => {
 
   test("refuses custody with under one second of TTL left at the plan's instant: window-closed", () => {
     const at = epochMsOf(T + 1000);
-    const renewed = renewedAuthority(recordBound, at, capOf(3600));
+    const renewed = boundFromRenewal(recordBound, at, capOf(3600));
     const late = epochMsOf(renewed.authority.delegation.custodyExpiresAtMs - 999);
     expect(planReauthorizedRecord(recordOf(), reestablishedUnder(renewed), late)).toEqual({ ok: false, error: { kind: "window-closed" } });
     const justInTime = epochMsOf(renewed.authority.delegation.custodyExpiresAtMs - 1000);
@@ -778,7 +778,7 @@ describe("planReauthorizedRecord (IN-23)", () => {
 
   test("encodes the re-established authority, never the record's old one", () => {
     const now = epochMsOf(T + 60_000);
-    const renewed = renewedAuthority(recordBound, now, capOf(3600));
+    const renewed = boundFromRenewal(recordBound, now, capOf(3600));
     const seen: UserDelegatedAuthority[] = [];
     const planned = planReauthorizedRecord(
       { ...recordOf(), encodeWith: (authority) => (seen.push(authority), "encoded") },

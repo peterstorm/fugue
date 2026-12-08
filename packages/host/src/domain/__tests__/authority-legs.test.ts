@@ -577,6 +577,12 @@ describe("unwiredLegsWarning — one warning naming every dark leg by its keys, 
     expect(warning).not.toContain("sekret-value");
   });
 
+  it("neither credentials nor an endpoint → names both Keycloak keys to set, the credentials first, and no value", () => {
+    const warning = unwiredLegsWarning(issuerlessLegsOf({}));
+    expect(warning).toContain("Keycloak agent mint (set KEYCLOAK_AGENT_CLIENT_CREDENTIALS, KEYCLOAK_TOKEN_URL)");
+    for (const value of ["sekret-value", "kc-client", ISSUER, TENANT, KEY_MATERIAL, CLIENT_APP]) expect(warning).not.toContain(value);
+  });
+
   it("a partial Entra leg → names the missing presence key and the ignored keys, never their values", () => {
     const warning = unwiredLegsWarning(
       legsOf({ KEYCLOAK_AGENT_CLIENT_CREDENTIALS: CREDS, ENTRA_TENANT_ID: TENANT, ENTRA_IDENTITY_MODEL: "agent-id", ...DELEGATION_ENV }),

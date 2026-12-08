@@ -26,7 +26,7 @@
 
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { formatFrameworkError, isFrameworkError, parseAadstsCode } from "@fuguejs/framework";
+import { formatFrameworkError, isFrameworkError, parseAadstsCode, REAUTHORIZATION_REASONS } from "@fuguejs/framework";
 import { admitted } from "./fixtures/capabilities.js";
 import { CA_CLAIMS, claimsChallengeArb } from "./fixtures/claims-challenge.js";
 import { frameworkErrorOf, reauthorizationNeedOf, runAuthorityRefusalOf } from "../acquisition-fault.js";
@@ -150,7 +150,7 @@ const claimsNamedBy = (fault: AcquisitionFault | EstablishmentFault) =>
 
 const appFault = faultOver(["realm", "entra"], []) as fc.Arbitrary<AppAcquisitionFault>;
 const delegatedFault = faultOver(["realm", "entra"], ["refused"]) as fc.Arbitrary<DelegatedGrantFault>;
-const anyAcquisitionFault = faultOver(["realm", "entra", "custody-store"], ["refused", "custody-expired", "custody-absent", "custody-unopenable"]);
+const anyAcquisitionFault = faultOver(["realm", "entra", "custody-store"], REAUTHORIZATION_REASONS);
 
 const mintPathFault: fc.Arbitrary<MintPathFault> = fc.oneof(
   fc
@@ -237,7 +237,7 @@ describe("frameworkErrorOf — the projection table, row by row", () => {
   });
 
   test("reauthorization-required → reauthorization-required{reason}, for every reason (custody-unopenable included, #73)", () => {
-    for (const reason of ["refused", "custody-expired", "custody-absent", "custody-unopenable"] as const) {
+    for (const reason of REAUTHORIZATION_REASONS) {
       expect<unknown>(frameworkErrorOf(failed({ kind: "reauthorization-required", reason }), AGENT)).toEqual({
         kind: "authority-unavailable",
         scope: "msgraph:mail.send",
@@ -365,7 +365,9 @@ describe("frameworkErrorOf — properties", () => {
 // ── reauthorizationNeedOf ────────────────────────────────────────────────────
 
 describe("reauthorizationNeedOf — the one projection onto ReauthorizationNeed (ADR-0111)", () => {
-  const custodyNeedArb = fc.constantFrom<ReauthorizationNeed>({ reason: "custody-expired" }, { reason: "custody-absent" }, { reason: "custody-unopenable" });
+  const custodyNeedArb: fc.Arbitrary<ReauthorizationNeed> = fc
+    .constantFrom(...REAUTHORIZATION_REASONS.filter((r): r is Exclude<ReauthorizationReason, "refused"> => r !== "refused"))
+    .map((reason): ReauthorizationNeed => ({ reason }));
   const needArb: fc.Arbitrary<ReauthorizationNeed> = fc.oneof(
     fc.constant<ReauthorizationNeed>({ reason: "refused" }),
     claimsChallengeArb.map((claims): ReauthorizationNeed => ({ reason: "refused", claims })),

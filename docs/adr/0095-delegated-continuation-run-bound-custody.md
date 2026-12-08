@@ -188,10 +188,13 @@ A contract revision of CT-3 (`packages/host/src/domain/delegated-custody-contrac
   entry for its input (`RedeemSuccessorOf`). It dispatches through
   `REDEEM_RULES`, whose type (`RedeemRules`) is a total, exact mapped type
   over `RedeemSuccessorTable`, each rule typed by its own entry, so a missing
-  or extra rule fails to compile at the rules object. Dispatch is one lookup,
-  by progress kind and outcome kind, through one documented cast (the
-  compiler cannot carry a generic awaiting's pair into the indexed lookup);
-  the 12 match arms it replaced are gone. The custody cell used to match each successor again at run
+  or extra rule fails to compile at the rules object. Dispatch matches the
+  progress exhaustively and calls that progress's row, a function typed over
+  its own outcomes and answering only its row's entries; the row looks its
+  rule up by the outcome's kind through one documented cast, on the outcome
+  index alone (the compiler cannot correlate an outcome's kind with the one
+  rule that takes it). The progress needs no cast, and the 12 match arms the
+  rules replaced are gone. The custody cell used to match each successor again at run
   time with ts-pattern's `run()`, so a change to the table surfaced as a
   thrown NonExhaustiveError. It now follows a single successor with no
   match and matches two with `.exhaustive()`, so a changed entry fails to
