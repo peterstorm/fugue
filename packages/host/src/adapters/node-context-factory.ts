@@ -56,7 +56,7 @@ import type { HydratedSpend } from "./run-spend-authority.js";
 import { ceilingsOf } from "../domain/llm-budget.js";
 import { createRedisSpendLedger, spendLedgerRedis } from "./spend-ledger-redis.js";
 import { asCheckpointerRedisPort, createNamespacedCheckpointer } from "./redis-checkpointer.js";
-import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
+import { logWithoutThrowing } from "../diagnostic-logging.js";
 
 
 // ── Types ──────────────────────────────────────────────────────────────────

@@ -5,17 +5,24 @@
  *
  * It also pairs a run's framework-error disclosure with its operator line
  * (#59), so every surface that answers a failed run redacts and logs alike.
+ *
+ * It sits at the package root, beside `ports.ts`, because every shell uses it:
+ * adapters, HTTP, the supervisor, the HITL subsystem and `host.ts`. Nothing in
+ * it belongs to one of them (#96). Its lint boundary keeps it a leaf over the
+ * domain and the framework, and the rule in
+ * `.claude/linter/rules/host-diagnostic-fallback-single-binding.json` keeps it
+ * the only shell module that binds the domain rule.
  */
 
 import type { FrameworkError } from "@fuguejs/framework";
-import { discloseFrameworkError, type FrameworkErrorDisclosure } from "../domain/framework-error-http.js";
+import { discloseFrameworkError, type FrameworkErrorDisclosure } from "./domain/framework-error-http.js";
 import {
   logWithoutThrowingTo,
   type DiagnosticFallback,
   type DiagnosticLogger,
-} from "../domain/diagnostic-logging.js";
+} from "./domain/diagnostic-logging.js";
 
-export type { DiagnosticLogger } from "../domain/diagnostic-logging.js";
+export type { DiagnosticLogger } from "./domain/diagnostic-logging.js";
 
 /** Emit a host diagnostic without allowing logger failure to replace the modeled outcome. */
 export const logWithoutThrowing = (

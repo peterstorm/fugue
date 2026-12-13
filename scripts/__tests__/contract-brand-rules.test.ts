@@ -22,10 +22,9 @@
 // review, as each description says. The real tree is checked by its one gate,
 // `bun run lint`.
 
-import { afterAll, describe, expect, it } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { describe, expect, it } from "bun:test";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
   BRAND_FAMILIES,
   FAMILY_PREFIX,
@@ -35,11 +34,10 @@ import {
   ruleNameOf,
   type BrandFamily,
 } from "../contract-brand-families.ts";
+import { lintFixtureProject } from "./support/lint-fixture-project.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const PROJECT_RULES = join(ROOT, RULES_DIR);
-/** The project's one lint entry: `bun run lint` runs it too. */
-const LINT_ENTRY = join(ROOT, "scripts/lint.ts");
 
 /** One rule of the family: its table row and its rule's name. */
 type FamilyRule = BrandFamily & { readonly name: string };
@@ -88,33 +86,12 @@ const CORPUS: readonly string[] = [...new Set(FAMILY.flatMap((rule) => [...refus
 const LINE_OF: ReadonlyMap<string, number> = new Map(CORPUS.map((line, i) => [line, i + 1]));
 const FIXTURE_PATHS: readonly string[] = [...new Set([...FORGERS, ...EXCLUDED_ELSEWHERE, ...FAMILY.map(({ owner }) => owner)])];
 
-type Violation = { readonly file: string; readonly line: number; readonly rule: string; readonly text: string };
-type Verdict = { readonly violations: readonly Violation[]; readonly errorCount: number };
-
-const parseVerdict = (stdout: string): Verdict => {
-  const raw: unknown = JSON.parse(stdout);
-  if (typeof raw !== "object" || raw === null || !("violations" in raw) || !("errorCount" in raw)) throw new Error(`not a lint verdict: ${stdout}`);
-  const { violations, errorCount } = raw;
-  if (!Array.isArray(violations) || typeof errorCount !== "number") throw new Error(`not a lint verdict: ${stdout}`);
-  return { violations: violations as readonly Violation[], errorCount };
-};
-
-const PROJECT = mkdtempSync(join(tmpdir(), "contract-brand-rules-"));
-afterAll(() => rmSync(PROJECT, { recursive: true, force: true }));
-
-/** The family's committed rule files, verbatim, as the project's rules; the corpus at every fixture path; then the lint entry, `--json`, over those paths. */
-const lintFixtureProject = (): { readonly exitCode: number | null; readonly verdict: Verdict; readonly stderr: string } => {
-  mkdirSync(join(PROJECT, RULES_DIR), { recursive: true });
-  for (const family of FAMILY) copyFileSync(join(PROJECT_RULES, ruleFileNameOf(family)), join(PROJECT, RULES_DIR, ruleFileNameOf(family)));
-  for (const path of FIXTURE_PATHS) {
-    mkdirSync(dirname(join(PROJECT, path)), { recursive: true });
-    writeFileSync(join(PROJECT, path), `${CORPUS.join("\n")}\n`);
-  }
-  const run = Bun.spawnSync(["bun", LINT_ENTRY, "--tier=immediate", "--json", "--no-baseline-check", ...FIXTURE_PATHS], { cwd: PROJECT });
-  return { exitCode: run.exitCode, verdict: parseVerdict(run.stdout.toString()), stderr: run.stderr.toString() };
-};
-
-const LINTED = lintFixtureProject();
+/** The family's committed rule files as the project's rules, and the corpus at every fixture path. */
+const LINTED = lintFixtureProject(
+  "contract-brand-rules",
+  FAMILY.map(ruleFileNameOf),
+  new Map(FIXTURE_PATHS.map((path) => [path, `${CORPUS.join("\n")}\n`])),
+);
 const REFUSALS: ReadonlySet<string> = new Set(LINTED.verdict.violations.map(({ rule, file, line }) => `${rule} ${file}:${line}`));
 
 /** Whether the CLI refused `line` in the fixture at `path` under `rule`. */

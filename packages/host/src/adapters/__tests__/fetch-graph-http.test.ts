@@ -16,7 +16,7 @@
 import { describe, it, expect } from "bun:test";
 import { createFetchGraphHttp, type GraphFetchLike } from "../fetch-graph-http.js";
 import { buildMailSendHandle, type GraphHttp } from "../graph-capability.js";
-import type { DiagnosticLogger } from "../../hitl/diagnostic-logging.js";
+import type { DiagnosticLogger } from "../../diagnostic-logging.js";
 import { collectLogs } from "./fixtures/log-capture.js";
 
 /** A logger nobody reads, for the rows that are not about the operator line. */

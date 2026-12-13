@@ -1,0 +1,22 @@
+{
+  "kind": "regex",
+  "name": "host-diagnostic-fallback-single-binding",
+  "description": "The host's log-without-throwing rule (`logWithoutThrowingTo`, packages/host/src/domain/diagnostic-logging.ts) is pure and takes its fallback channel as a parameter. Exactly one shell module binds it to stderr: packages/host/src/diagnostic-logging.ts, at the package root because every shell uses it (#96). Every other module calls that binding's `logWithoutThrowing`. This rule refuses any unquoted mention of `logWithoutThrowingTo` (an import, an aliased import, a call) outside the rule's owner, the binding and packages/host/src/domain/capability-manager.ts. capability-manager is in the functional core, which may not import a shell module, so it binds the rule for the capability lifecycle itself (its module doc says so). A mention inside backticks is prose and is not refused. Tests are excluded so they may exercise the rule directly.",
+  "extensions": [
+    ".ts",
+    ".tsx",
+    ".mts",
+    ".cts"
+  ],
+  "pattern": "(?<![`\\w])logWithoutThrowingTo\\b(?!`)",
+  "flags": "",
+  "excludePatterns": [
+    "packages/host/src/domain/diagnostic-logging.ts",
+    "packages/host/src/diagnostic-logging.ts",
+    "packages/host/src/domain/capability-manager.ts",
+    "__tests__/",
+    ".test.ts"
+  ],
+  "fixHint": "Import `logWithoutThrowing` (or `discloseAndLogFrameworkError`) from packages/host/src/diagnostic-logging.ts, the host's one diagnostic shell binding. Do not bind the domain rule to a fallback channel again in another module, and never in hitl/ (#96).",
+  "enabled": true
+}

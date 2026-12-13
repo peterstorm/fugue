@@ -34,7 +34,7 @@ import { createRunExecutionFenceAuthority, createRunLeaseAuthority } from "../po
 import type { RunExecutionJob, RunStorePort } from "../ports.js";
 import { parseTeamsActivityId } from "../types.js";
 import type { ApprovalRecord, CheckpointEnvelope, HitlDecision, RunRecord } from "../types.js";
-import { logWithoutThrowing } from "../diagnostic-logging.js";
+import { logWithoutThrowing } from "../../diagnostic-logging.js";
 import { createDeliveredDecisions, makeRunStoreJobLike } from "../run-store-job.js";
 import type { DeliveredDecisions, RunStoreJob } from "../run-store-job.js";
 import { approvalRecordOf } from "../decision.js";

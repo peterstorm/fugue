@@ -67,7 +67,7 @@ import { unbrokeredIdentityWarning, unwiredLegsWarning } from "./domain/authorit
 import { createRouter } from "./http/router.js";
 import type { RouterDeps } from "./http/router.js";
 import type { QueueBackend, WorkerHandle } from "@fuguejs/framework";
-import { logWithoutThrowing } from "./hitl/diagnostic-logging.js";
+import { logWithoutThrowing } from "./diagnostic-logging.js";
 import type { HitlRunService } from "./hitl/service.js";
 import { createWebhookNotifier, fetchWebhookHttp } from "./hitl/adapters/webhook-notifier.js";
 import type { HumanReviewNotifierPort } from "./hitl/ports.js";

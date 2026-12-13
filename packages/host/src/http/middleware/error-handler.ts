@@ -18,7 +18,7 @@ import {
 } from "../../domain/host-error.js";
 import { errorResponse } from "../response.js";
 import { runAuthorityRefusalDetailsOf, runAuthorityRefusedResponse } from "../run-authority-refused-response.js";
-import { logWithoutThrowing } from "../../hitl/diagnostic-logging.js";
+import { logWithoutThrowing } from "../../diagnostic-logging.js";
 
 /**
  * Logger interface for the error handler — injected to avoid coupling to a specific logger.

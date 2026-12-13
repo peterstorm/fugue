@@ -55,7 +55,7 @@ import type { AuthorityChange, AuthorityChanged } from "../../domain/run-authori
 import { mintingAuthorityOf } from "../../adapters/run-authority-lifecycle.js";
 import type { TenantId } from "../../domain/tenant.js";
 import type { RunExecutorPort, RunExecOutcome, RunExecutionRequest, RunExecutionJob } from "../ports.js";
-import { logWithoutThrowing } from "../diagnostic-logging.js";
+import { logWithoutThrowing } from "../../diagnostic-logging.js";
 import { settleBeforeDeadline } from "../../domain/settle-before-deadline.js";
 import type { DeadlineDiagnostics } from "../../domain/settle-before-deadline.js";
 

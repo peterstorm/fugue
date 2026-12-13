@@ -130,7 +130,7 @@ import {
 } from "./decision.js";
 import { approverDisplayOf } from "./approval-display.js";
 import type { AttemptResolution } from "./decision.js";
-import { discloseAndLogFrameworkError, logWithoutThrowing } from "./diagnostic-logging.js";
+import { discloseAndLogFrameworkError, logWithoutThrowing } from "../diagnostic-logging.js";
 
 /**
  * What the service needs of the run-authority owner (AD-13, INV-4 sibling),

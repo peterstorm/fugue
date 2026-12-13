@@ -77,7 +77,7 @@ import type {
 } from "../../domain/run-authority-contract.js";
 import type { HitlRunService } from "../../hitl/service.js";
 import { settleBeforeDeadline, type DeadlineDiagnostics } from "../../domain/settle-before-deadline.js";
-import { discloseAndLogFrameworkError, logWithoutThrowing } from "../../hitl/diagnostic-logging.js";
+import { discloseAndLogFrameworkError, logWithoutThrowing } from "../../diagnostic-logging.js";
 import type { LogPort } from "../../ports.js";
 import { DELEGATED_AUTHORIZATION_HEADER, parseDelegatedTokenHeader } from "../delegated-token-header.js";
 

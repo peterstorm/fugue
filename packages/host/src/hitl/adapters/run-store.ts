@@ -58,7 +58,7 @@ import { match } from "ts-pattern";
 import type { TenantId } from "../../domain/tenant.js";
 import type { HitlRedisPort, LogPort } from "../../ports.js";
 import { createRunExecutionFenceAuthority, createRunLeaseAuthority } from "../ports.js";
-import { logWithoutThrowing } from "../diagnostic-logging.js";
+import { logWithoutThrowing } from "../../diagnostic-logging.js";
 import type {
   ReauthorizationMark,
   RunCreationOutcome,

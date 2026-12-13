@@ -21,7 +21,7 @@ import { tenantId } from "../../domain/tenant.js";
 import type { TenantId } from "../../domain/tenant.js";
 import type { HitlRedisPort, LogPort } from "../../ports.js";
 import type { RunLease, RunLeaseIssuer, RunQueuePort } from "../ports.js";
-import { logWithoutThrowing } from "../diagnostic-logging.js";
+import { logWithoutThrowing } from "../../diagnostic-logging.js";
 
 /** Trigger envelope binds the wakeup to its tenant as well as its durable run id. */
 type RunTrigger = { readonly state: RunId; readonly context: { readonly tenant: TenantId } };

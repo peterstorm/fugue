@@ -32,7 +32,7 @@ import type { LogPort, TokenStorePort } from "../ports.js";
 import { match } from "ts-pattern";
 import { err, safeErrorMessage, safeErrorStack } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
-import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
+import { logWithoutThrowing } from "../diagnostic-logging.js";
 
 /** The listener whose prefix a diagnostic carries: the Hono middleware or the supervisor's listener. */
 export type AuthListener = "auth-middleware" | "supervisor";

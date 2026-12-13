@@ -43,7 +43,7 @@ import {
 } from "@fuguejs/framework";
 import type { LogPort, SpendLedgerPort } from "../ports.js";
 import { formatHostError } from "../domain/host-error.js";
-import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
+import { logWithoutThrowing } from "../diagnostic-logging.js";
 import {
   accumulate,
   admitCandidate,

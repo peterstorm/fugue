@@ -23,7 +23,7 @@ import { discloseHostError } from "../domain/host-error.js";
 import type { DiagnosticFallback, DiagnosticLogger } from "../domain/diagnostic-logging.js";
 import type { RunAuthorityRefusal, RunAuthorityRefusalDetails } from "../domain/run-authority-contract.js";
 import { runAuthorityRefusalStatus } from "../domain/run-authority-refusal.js";
-import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
+import { logWithoutThrowing } from "../diagnostic-logging.js";
 import { errorResponse } from "./response.js";
 
 /** The operator line a refusal at a server status leaves (IN-28). */

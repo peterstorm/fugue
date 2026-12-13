@@ -74,7 +74,7 @@ import type {
   VerifiedDelegationGrant,
 } from "../domain/run-authority-contract.js";
 import { classifyTokenEndpointError } from "../domain/token-endpoint-error.js";
-import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
+import { logWithoutThrowing } from "../diagnostic-logging.js";
 import type { LogPort } from "../ports.js";
 import { askTokenEndpoint, type TokenEndpointAnswer, type Unanswered } from "./token-endpoint-call.js";
 

@@ -16,7 +16,7 @@
  *
  * It lives in `domain/` and takes `writeFallback` as a REQUIRED parameter so it
  * performs no I/O of its own: the functional core may use it (the capability
- * lifecycle does) without importing a shell module. `hitl/diagnostic-logging.ts`
+ * lifecycle does) without importing a shell module. `src/diagnostic-logging.ts`
  * is the shell binding that supplies stderr as that channel.
  */
 
