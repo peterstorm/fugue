@@ -49,7 +49,7 @@ import { isOAuthErrorCode } from "../domain/oauth-error-code.js";
 import type { RealmAssertionMint } from "../domain/port/realm-assertion-mint.js";
 import type { AdmittedCapability, NonEmptyArray, TokenEndpointTransport } from "../domain/run-authority-contract.js";
 import { classifyTokenEndpointError } from "../domain/token-endpoint-error.js";
-import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
+import { logWithoutThrowing } from "../diagnostic-logging.js";
 import type { LogPort } from "../ports.js";
 import type { AgentClientCredentials, KeycloakClientCredential } from "./agent-client-credentials.js";
 import { askTokenEndpoint, type Unanswered } from "./token-endpoint-call.js";

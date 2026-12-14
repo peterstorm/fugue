@@ -159,7 +159,7 @@ const stepUpRefusalBody = async (): Promise<unknown> => {
   });
   if (fault.kind !== "reauthorization-required") throw new Error(`the step-up classified as ${fault.kind}`);
   const app = new Hono();
-  app.post("/dags/:id/run", (c) => runAuthorityRefusedResponse(c, runAuthorityRefusalOf(fault), { dagId: FILES_DAG }, undefined));
+  app.post("/dags/:id/run", (c) => runAuthorityRefusedResponse(c, runAuthorityRefusalOf(fault), { dagId: dagId(FILES_DAG) }, undefined));
   const res = await app.request(`/dags/${FILES_DAG}/run`, { method: "POST" });
   if (res.status !== 403) throw new Error(`the step-up refusal answered ${res.status}`);
   return res.json();

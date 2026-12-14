@@ -22,7 +22,7 @@ import type {
   RedisValueGuard,
 } from "../ports.js";
 import type { HostError } from "../domain/host-error.js";
-import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
+import { logWithoutThrowing } from "../diagnostic-logging.js";
 import { ok, err, safeErrorMessage } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
 // Type-only — erased at compile time, so importing this module loads NO ioredis

@@ -47,7 +47,7 @@ import { cleanEnvRecord } from "./spawn-port.js";
 import { dlopen, FFIType, ptr } from "bun:ffi";
 import { readdirSync } from "node:fs";
 import { match } from "ts-pattern";
-import { logWithoutThrowing } from "../../hitl/diagnostic-logging.js";
+import { logWithoutThrowing } from "../../diagnostic-logging.js";
 import type { LogPort } from "../../ports.js";
 import type { InitProcessPort } from "./thin-init.js";
 import {

@@ -37,7 +37,7 @@
 import type { GraphHttp, GraphRequest, GraphResponse } from "./graph-capability.js";
 import { isGraphSuccess, readGraphError } from "./graph-capability.js";
 import { parseJsonObject } from "./parse-json-object.js";
-import { logWithoutThrowing, type DiagnosticLogger } from "../hitl/diagnostic-logging.js";
+import { logWithoutThrowing, type DiagnosticLogger } from "../diagnostic-logging.js";
 
 /** The minimal `fetch` surface the Graph transport uses — injected for network-free tests. */
 export type GraphFetchLike = (

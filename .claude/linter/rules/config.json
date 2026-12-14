@@ -311,12 +311,13 @@
     },
     {
       "module": "packages/host/src/http/",
-      "description": "The HTTP shell: Hono routes, handlers and middleware. Orchestrates the domain, the ports and the HITL service; the admin tenants handler alone reads the supervisor registry, lifecycle port and audit port. Never an adapter, the sync loop, the lifecycle shell or the top-level host wiring: adapters are injected at the wiring site.",
+      "description": "The HTTP shell: Hono routes, handlers and middleware. Orchestrates the domain, the ports and the HITL service, and logs through the host diagnostic binding; the admin tenants handler alone reads the supervisor registry, lifecycle port and audit port. Never an adapter, the sync loop, the lifecycle shell or the top-level host wiring: adapters are injected at the wiring site.",
       "allow": [
         "./",
         "packages/host/src/http/",
         "packages/host/src/domain/",
         "packages/host/src/ports",
+        "packages/host/src/diagnostic-logging",
         "packages/host/src/hitl/",
         "@fuguejs/framework",
         "hono",
@@ -381,12 +382,13 @@
     },
     {
       "module": "packages/host/src/adapters/",
-      "description": "The host's infrastructure adapters (Redis, git, Graph, Keycloak, spend authority, run executor). Implements domain-owned ports; reads the domain, the ports, the HITL subsystem and the entrypoint wiring. Two per-file grants cover the only shell edges: the Redis bundle's supervisor port types and the Oracle capability's SyncLogger type. Never the HTTP shell, the lifecycle shell or the top-level wiring.",
+      "description": "The host's infrastructure adapters (Redis, git, Graph, Keycloak, spend authority, run executor). Implements domain-owned ports; reads the domain, the ports, the host diagnostic binding, the HITL subsystem and the entrypoint wiring. Two per-file grants cover the only shell edges: the Redis bundle's supervisor port types and the Oracle capability's SyncLogger type. Never the HTTP shell, the lifecycle shell or the top-level wiring.",
       "allow": [
         "./",
         "packages/host/src/adapters/",
         "packages/host/src/domain/",
         "packages/host/src/ports",
+        "packages/host/src/diagnostic-logging",
         "packages/host/src/hitl/",
         "packages/host/src/entrypoint-wiring",
         "@fuguejs/framework",
@@ -432,6 +434,27 @@
           "reason": "builds the SyncLogger stub the Oracle capability takes"
         }
       }
+    },
+    {
+      "module": "packages/host/src/diagnostic-logging",
+      "description": "The host diagnostic shell binding (#96). It supplies stderr as the fallback channel of the domain rule (domain/diagnostic-logging.ts) and pairs a run's framework-error disclosure with its operator line. Adapters, HTTP, the supervisor, the HITL subsystem and host.ts all import it, so it imports no shell itself: it is a leaf over the domain and the framework. Placed before the package-root rule because boundaries match first by order.",
+      "allow": [
+        "packages/host/src/domain/",
+        "@fuguejs/framework"
+      ],
+      "deny": [
+        "packages/host/src/adapters/",
+        "packages/host/src/http/",
+        "packages/host/src/sync/",
+        "packages/host/src/lifecycle/",
+        "packages/host/src/supervisor/",
+        "packages/host/src/hitl/",
+        "packages/host/src/host",
+        "packages/host/src/main",
+        "hono",
+        "ioredis",
+        "bullmq"
+      ]
     },
     {
       "module": "packages/host/",

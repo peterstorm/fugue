@@ -77,7 +77,7 @@ import type { HostError } from "../domain/host-error.js";
 import { formatHostError } from "../domain/host-error.js";
 import type { TenantId } from "../domain/cache-keys.js";
 import { buildCheckpointMetaKey, buildCheckpointNodesKey } from "../domain/cache-keys.js";
-import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
+import { logWithoutThrowing } from "../diagnostic-logging.js";
 
 /**
  * The `RedisPort` subset this adapter needs, with the two hash primitives

@@ -44,7 +44,7 @@ import { gitSha, safeErrorMessage } from "@fuguejs/framework";
 import type { HostError } from "../domain/host-error.js";
 import { discloseHostError, retryAfterSecondsFor, GENERIC_SERVER_FAULT_MESSAGE } from "../domain/host-error.js";
 import { withNoStore } from "../http/middleware/no-store.js";
-import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
+import { logWithoutThrowing } from "../diagnostic-logging.js";
 import type { AuthIdentity } from "../domain/auth.js";
 import { authenticateIdentity } from "../http/authenticate-identity.js";
 import type { AuthDeps } from "../http/authenticate-identity.js";

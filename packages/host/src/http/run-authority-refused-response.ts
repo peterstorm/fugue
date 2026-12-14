@@ -1,9 +1,9 @@
 /**
  * THE rendering of a refused run authority (`run-authority-refused{refusal}`)
  * on every HTTP surface: POST /dags/:id/run (admission, HITL start and the
- * sync bracket's establishment), POST /runs/:runId/delegation, and the
- * error-handler middleware for a thrown one. One place decides the three
- * things the answer is made of:
+ * sync bracket's establishment), POST /runs/:runId/delegation, the run routes'
+ * refused re-authorization (runs.ts), and the error-handler middleware for a
+ * thrown one. One place decides the three things the answer is made of:
  *
  *   - its status: CT-1's refusal table, through `discloseHostError`, the one
  *     disclosure authority (a refusal is `curated`: it names only checks, keys,
@@ -17,13 +17,14 @@
  *     claim or token: the refusal carries none.
  */
 
+import type { DagId, RunId } from "@fuguejs/framework";
 import type { Context } from "hono";
 import type { HostError } from "../domain/host-error.js";
 import { discloseHostError } from "../domain/host-error.js";
-import type { DiagnosticFallback, DiagnosticLogger } from "../domain/diagnostic-logging.js";
+import type { DiagnosticLogger } from "../domain/diagnostic-logging.js";
 import type { RunAuthorityRefusal, RunAuthorityRefusalDetails } from "../domain/run-authority-contract.js";
 import { runAuthorityRefusalStatus } from "../domain/run-authority-refusal.js";
-import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
+import { logWithoutThrowing } from "../diagnostic-logging.js";
 import { errorResponse } from "./response.js";
 
 /** The operator line a refusal at a server status leaves (IN-28). */
@@ -39,7 +40,7 @@ export const isServerStatusRefusal = (refusal: RunAuthorityRefusal): boolean => 
 export const runAuthorityRefusalDetailsOf = (refusal: RunAuthorityRefusal): RunAuthorityRefusalDetails => ({ refusal });
 
 /** The correlation ids a refusal's answer and operator line carry, when the surface knows them. */
-export type RefusalCorrelation = { readonly dagId?: string; readonly runId?: string };
+export type RefusalCorrelation = { readonly dagId?: DagId; readonly runId?: RunId };
 
 /**
  * Answer a refused run authority: the table's status, the curated message,
@@ -51,7 +52,6 @@ export const runAuthorityRefusedResponse = (
   refusal: RunAuthorityRefusal,
   correlation: RefusalCorrelation,
   logger: DiagnosticLogger | undefined,
-  writeFallback?: DiagnosticFallback,
 ): Response => {
   const error: HostError = { kind: "run-authority-refused", refusal };
   const { status, message } = discloseHostError(error);
@@ -67,7 +67,6 @@ export const runAuthorityRefusedResponse = (
         status,
         ...correlation,
       },
-      writeFallback,
     );
   }
   return errorResponse(c, status, error.kind, message, { details: runAuthorityRefusalDetailsOf(refusal), ...correlation });

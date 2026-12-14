@@ -38,7 +38,7 @@ import type { LogPort } from "../ports.js";
 import type { ActingPrincipal } from "./types.js";
 import type { DeliveredDecisions } from "./run-store-job.js";
 import { approverDisplayOf } from "./approval-display.js";
-import { logWithoutThrowing } from "./diagnostic-logging.js";
+import { logWithoutThrowing } from "../diagnostic-logging.js";
 
 interface OnHumanReviewDeps {
   readonly decisions: DecisionStorePort;

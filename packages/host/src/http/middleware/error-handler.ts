@@ -18,7 +18,7 @@ import {
 } from "../../domain/host-error.js";
 import { errorResponse } from "../response.js";
 import { runAuthorityRefusalDetailsOf, runAuthorityRefusedResponse } from "../run-authority-refused-response.js";
-import { logWithoutThrowing } from "../../hitl/diagnostic-logging.js";
+import { logWithoutThrowing } from "../../diagnostic-logging.js";
 
 /**
  * Logger interface for the error handler — injected to avoid coupling to a specific logger.
@@ -27,19 +27,17 @@ export interface ErrorHandlerLogger {
   readonly error: (msg: string, data?: Record<string, unknown>) => void;
 }
 
-export type ErrorHandlerFallback = (diagnostic: string) => unknown;
-
 /**
  * Diagnostics are secondary: neither logger nor stderr may replace the response.
- * THE encoding of that rule is `logWithoutThrowing`; this only pins the level,
- * since every diagnostic this middleware emits is an error.
+ * THE encoding of that rule is `logWithoutThrowing`, which owns the fallback
+ * channel; this only pins the level, since every diagnostic this middleware
+ * emits is an error.
  */
 const logErrorWithoutThrowing = (
   logger: ErrorHandlerLogger,
   message: string,
   data: Record<string, unknown>,
-  writeFallback: ErrorHandlerFallback,
-): void => logWithoutThrowing(logger, "error", message, data, writeFallback);
+): void => logWithoutThrowing(logger, "error", message, data);
 
 type JsonSafeTree =
   | null
@@ -174,18 +172,16 @@ const headersFor = (error: HostError): Record<string, string> | undefined => {
  */
 const respondWithHostError = (
   logger: ErrorHandlerLogger,
-  writeFallback: ErrorHandlerFallback,
   c: Context,
   hostErr: HostError,
 ): Response =>
   hostErr.kind === "run-authority-refused"
-    ? runAuthorityRefusedResponse(c, hostErr.refusal, {}, logger, writeFallback)
-    : respondWithDisclosure(logger, writeFallback, c, hostErr);
+    ? runAuthorityRefusedResponse(c, hostErr.refusal, {}, logger)
+    : respondWithDisclosure(logger, c, hostErr);
 
 /** Every other HostError: its disclosure's message, with details and correlation ids, a server fault logged. */
 const respondWithDisclosure = (
   logger: ErrorHandlerLogger,
-  writeFallback: ErrorHandlerFallback,
   c: Context,
   hostErr: HostError,
 ): Response =>
@@ -197,7 +193,7 @@ const respondWithDisclosure = (
         detail: disclosure.detail,
         ...("context" in hostErr ? { context: hostErr.context } : {}),
         ...correlationFor(hostErr),
-      }, writeFallback);
+      });
       return errorResponse(c, disclosure.status, hostErr.kind, disclosure.message, {
         // No `details` — the 5xx body must not echo internal state. Headers (e.g.
         // Retry-After for worker-unavailable 503) are still safe to advertise.
@@ -251,18 +247,17 @@ const readFrameworkErrorKind = (error: Error): FrameworkErrorKind | undefined =>
  */
 export const createErrorHandler = (
   logger: ErrorHandlerLogger,
-  writeFallback: ErrorHandlerFallback = (diagnostic) => process.stderr.write(diagnostic),
 ) => (thrown: unknown, c: Context): Response => {
   const directHostError = parseHostError(thrown);
   if (directHostError !== undefined) {
-    return respondWithHostError(logger, writeFallback, c, directHostError);
+    return respondWithHostError(logger, c, directHostError);
   }
 
   const thrownError = asError(thrown);
   const causeValue = thrownError === undefined ? undefined : readErrorField(thrownError, "cause");
   const causeHostError = parseHostError(causeValue);
   if (causeHostError !== undefined) {
-    return respondWithHostError(logger, writeFallback, c, causeHostError);
+    return respondWithHostError(logger, c, causeHostError);
   }
 
   const frameworkErrorKind = thrownError === undefined
@@ -273,7 +268,7 @@ export const createErrorHandler = (
       kind: frameworkErrorKind,
       error: readErrorField(thrownError, "message"),
       stack: readErrorField(thrownError, "stack"),
-    }, writeFallback);
+    });
     return errorResponse(
       c,
       500,
@@ -288,6 +283,6 @@ export const createErrorHandler = (
     stack: thrownError === undefined ? undefined : readErrorField(thrownError, "stack"),
     causeMessage: causeValue === undefined ? undefined : safeErrorMessage(causeValue),
     causeStack: causeError === undefined ? undefined : readErrorField(causeError, "stack"),
-  }, writeFallback);
+  });
   return errorResponse(c, 500, "internal-error", "An unexpected error occurred");
 };

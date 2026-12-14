@@ -2,13 +2,11 @@
  * Tests for error-handler middleware — all 4 dispatch paths.
  */
 
-import { describe, it, expect } from "bun:test";
+import { describe, it, expect, spyOn } from "bun:test";
 import { Hono } from "hono";
 import { createErrorHandler } from "../../http/middleware/error-handler.js";
-import type {
-  ErrorHandlerFallback,
-  ErrorHandlerLogger,
-} from "../../http/middleware/error-handler.js";
+import type { ErrorHandlerLogger } from "../../http/middleware/error-handler.js";
+import { withStderrCaptured } from "../fixtures/stderr-capture.js";
 import {
   fsPurgeFailed,
   internalInvariantViolated,
@@ -43,10 +41,9 @@ const createTestLogger = () => {
 const createApp = (
   logger: ErrorHandlerLogger,
   throwFn: () => never,
-  writeFallback?: ErrorHandlerFallback,
 ) => {
   const app = new Hono();
-  app.onError(createErrorHandler(logger, writeFallback));
+  app.onError(createErrorHandler(logger));
   app.get("/throw", () => { throwFn(); });
   return app;
 };
@@ -969,39 +966,35 @@ describe("error-handler middleware", () => {
       ] as const;
 
       for (const testCase of cases) {
-        const app = createApp(throwingLogger, () => { throw testCase.thrown; }, () => {});
-        const res = await app.request("/throw");
+        const app = createApp(throwingLogger, () => { throw testCase.thrown; });
+        const { result: res } = await withStderrCaptured(() => app.request("/throw"));
         expect(res.status).toBe(500);
         expect(await res.json()).toMatchObject({ error: testCase.expectedError });
       }
     });
 
     it("attempts a separately guarded safe fallback when the logger throws", async () => {
-      const fallback: string[] = [];
-      const app = createApp(
-        throwingLogger,
-        () => { throw new Error("generic secret"); },
-        (diagnostic) => { fallback.push(diagnostic); },
-      );
+      const app = createApp(throwingLogger, () => { throw new Error("generic secret"); });
 
-      const res = await app.request("/throw");
+      const { result: res, writes } = await withStderrCaptured(() => app.request("/throw"));
       expect(res.status).toBe(500);
       expect(await res.json()).toMatchObject({ error: "internal-error" });
-      expect(fallback).toHaveLength(1);
-      expect(fallback[0]).toContain("host diagnostic fallback");
-      expect(fallback[0]).toContain("logger unavailable");
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toContain("host diagnostic fallback");
+      expect(writes[0]).toContain("logger unavailable");
     });
 
     it("keeps the selected response authoritative when logger and fallback both throw", async () => {
-      const app = createApp(
-        throwingLogger,
-        () => { throw new Error("generic secret"); },
-        () => { throw new Error("stderr unavailable"); },
-      );
+      const app = createApp(throwingLogger, () => { throw new Error("generic secret"); });
+      const write = spyOn(process.stderr, "write").mockImplementation(() => { throw new Error("stderr unavailable"); });
 
-      const res = await app.request("/throw");
-      expect(res.status).toBe(500);
-      expect(await res.json()).toMatchObject({ error: "internal-error" });
+      try {
+        const res = await app.request("/throw");
+        expect(res.status).toBe(500);
+        expect(await res.json()).toMatchObject({ error: "internal-error" });
+      } finally {
+        write.mockRestore();
+      }
     });
   });
 

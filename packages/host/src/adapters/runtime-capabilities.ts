@@ -29,7 +29,7 @@ import {
 } from "../entrypoint-wiring.js";
 import { createLocalGitAdapter, createBunGitAdapter } from "./git-sync.js";
 import { createModuleLoader } from "./module-loader.js";
-import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
+import { logWithoutThrowing } from "../diagnostic-logging.js";
 
 /**
  * Build the capability array for a host.

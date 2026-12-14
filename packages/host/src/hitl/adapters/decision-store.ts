@@ -36,7 +36,7 @@ import type { TenantId } from "../../domain/tenant.js";
 import type { HitlRedisPort, LogPort } from "../../ports.js";
 import type { DecisionStorePort, PendingReview } from "../ports.js";
 import type { DecidedAction, HitlDecision, ResolvePendingResult } from "../types.js";
-import { logWithoutThrowing } from "../diagnostic-logging.js";
+import { logWithoutThrowing } from "../../diagnostic-logging.js";
 import { serializeLossless } from "./lossless-json.js";
 import { DecidedAtMsSchema, NodeIdSchema, approvalChannelShapes } from "./persisted-approval.js";
 

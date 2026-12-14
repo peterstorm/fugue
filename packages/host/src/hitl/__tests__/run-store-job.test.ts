@@ -34,7 +34,6 @@ import { createRunExecutionFenceAuthority, createRunLeaseAuthority } from "../po
 import type { RunExecutionJob, RunStorePort } from "../ports.js";
 import { parseTeamsActivityId } from "../types.js";
 import type { ApprovalRecord, CheckpointEnvelope, HitlDecision, RunRecord } from "../types.js";
-import { logWithoutThrowing } from "../diagnostic-logging.js";
 import { createDeliveredDecisions, makeRunStoreJobLike } from "../run-store-job.js";
 import type { DeliveredDecisions, RunStoreJob } from "../run-store-job.js";
 import { approvalRecordOf } from "../decision.js";
@@ -559,34 +558,5 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
 
     expect(results.map((r) => !r.ok && r.error.kind)).toEqual(["internal-invariant-violated", "internal-invariant-violated"]);
     expect(envelopes).toEqual([]);
-  });
-});
-
-describe("logWithoutThrowing", () => {
-  it("uses an independent fallback when the configured logger throws", () => {
-    const diagnostics: string[] = [];
-
-    logWithoutThrowing(
-      { info() {}, warn() {}, error() { throw new Error("logger transport failed"); } },
-      "error",
-      "checkpoint failed",
-      { runId: RUN },
-      (diagnostic) => diagnostics.push(diagnostic),
-    );
-
-    expect(diagnostics).toHaveLength(1);
-    expect(diagnostics[0]).toContain("[host diagnostic fallback] error checkpoint failed");
-    expect(diagnostics[0]).toContain("runId=run-1");
-    expect(diagnostics[0]).toContain("loggerError=logger transport failed");
-  });
-
-  it("never replaces the modeled outcome when the fallback also throws", () => {
-    expect(() => logWithoutThrowing(
-      { info() {}, warn() { throw new Error("logger failed"); }, error() {} },
-      "warn",
-      "cleanup failed",
-      {},
-      () => { throw new Error("stderr failed"); },
-    )).not.toThrow();
   });
 });

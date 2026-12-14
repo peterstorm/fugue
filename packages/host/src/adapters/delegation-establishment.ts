@@ -63,7 +63,7 @@ import type {
   RedactedSecret,
   VerifiedDelegationGrant,
 } from "../domain/run-authority-contract.js";
-import { logWithoutThrowing } from "../hitl/diagnostic-logging.js";
+import { logWithoutThrowing } from "../diagnostic-logging.js";
 import type { LogPort } from "../ports.js";
 import { federatedGrant, NEVER_ABORTED } from "./federated-grant.js";
 
