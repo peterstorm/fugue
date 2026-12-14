@@ -22,8 +22,14 @@ const RULE = "host-diagnostic-fallback-single-binding";
 type Line = { readonly text: string; readonly refused: boolean };
 type Fixture = { readonly path: string; readonly lines: readonly Line[] };
 
-const refused = (text: string): Line => ({ text, refused: true });
-const allowed = (text: string): Line => ({ text, refused: false });
+/** A fixture text is one physical line: a verdict binds to it by written line number. */
+const fixtureLine = (text: string, refused: boolean): Line => {
+  if (text.includes("\n")) throw new Error(`a fixture text must be one line: ${JSON.stringify(text)}`);
+  return { text, refused };
+};
+
+const refused = (text: string): Line => fixtureLine(text, true);
+const allowed = (text: string): Line => fixtureLine(text, false);
 
 /** `import <clause> from "<specifier>";`, assembled at run time. */
 const importLine = (clause: string, specifier: string): string => ["import", clause, "from", `${JSON.stringify(specifier)};`].join(" ");
@@ -36,12 +42,14 @@ const BINDINGS: readonly string[] = [
   importLine("{ logWithoutThrowingTo as bind }", "../domain/diagnostic-logging.js"),
   "  logWithoutThrowingTo,",
   `export const f = (): void => logWithoutThrowingTo(undefined, "info", "m", {}, () => 0);`,
+  `export const g = (): void => rule.logWithoutThrowingTo(undefined, "info", "m", {});`,
 ];
 
 /** Prose and look-alikes: none is a binding. */
 const LOOK_ALIKES: readonly string[] = [
   "// `logWithoutThrowingTo` is the domain rule; this module calls the binding.",
-  `export const g = (): void => logWithoutThrowing(undefined, "info", "m", {});`,
+  `export const h = (): void => logWithoutThrowing(undefined, "info", "m", {});`,
+  importLine("* as rule", "../domain/diagnostic-logging.js"),
   "export const logWithoutThrowingToStderr = 1;",
   "export const myLogWithoutThrowingTo = 1;",
 ];
@@ -51,10 +59,12 @@ const bindingFixtureAt = (path: string, bindingsRefused: boolean): Fixture => ({
   lines: [...BINDINGS.map((text) => ({ text, refused: bindingsRefused })), ...LOOK_ALIKES.map(allowed)],
 });
 
-/** The regression #96 closed, and an ordinary shell module. */
-const RULE_REFUSERS: readonly Fixture[] = ["packages/host/src/hitl/diagnostic-logging.ts", "packages/host/src/adapters/forger.ts"].map((path) =>
-  bindingFixtureAt(path, true),
-);
+/** The regression #96 closed, and an ordinary shell and domain module. */
+const RULE_REFUSERS: readonly Fixture[] = [
+  "packages/host/src/hitl/diagnostic-logging.ts",
+  "packages/host/src/adapters/forger.ts",
+  "packages/host/src/domain/forger.ts",
+].map((path) => bindingFixtureAt(path, true));
 /** The rule's owner, the capability lifecycle and two tests. */
 const RULE_EXEMPT: readonly Fixture[] = [
   "packages/host/src/domain/diagnostic-logging.ts",
@@ -120,6 +130,10 @@ describe("the host diagnostic binding's lint guards (#96)", () => {
 
     it("refuses nothing in the rule's owner, the capability lifecycle or a test", () => {
       for (const fixture of RULE_EXEMPT) expect({ path: fixture.path, lines: verdictsOf(fixture, isRule) }).toEqual(fixture);
+    });
+
+    it("exempts the binding itself, the one shell module allowed to supply the fallback channel", () => {
+      expect(LINTED.verdict.violations.filter((v) => v.file === BINDING.path && v.rule === RULE)).toEqual([]);
     });
   });
 

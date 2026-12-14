@@ -20,7 +20,7 @@
 import type { Context } from "hono";
 import type { HostError } from "../domain/host-error.js";
 import { discloseHostError } from "../domain/host-error.js";
-import type { DiagnosticFallback, DiagnosticLogger } from "../domain/diagnostic-logging.js";
+import type { DiagnosticLogger } from "../domain/diagnostic-logging.js";
 import type { RunAuthorityRefusal, RunAuthorityRefusalDetails } from "../domain/run-authority-contract.js";
 import { runAuthorityRefusalStatus } from "../domain/run-authority-refusal.js";
 import { logWithoutThrowing } from "../diagnostic-logging.js";
@@ -51,7 +51,6 @@ export const runAuthorityRefusedResponse = (
   refusal: RunAuthorityRefusal,
   correlation: RefusalCorrelation,
   logger: DiagnosticLogger | undefined,
-  writeFallback?: DiagnosticFallback,
 ): Response => {
   const error: HostError = { kind: "run-authority-refused", refusal };
   const { status, message } = discloseHostError(error);
@@ -67,7 +66,6 @@ export const runAuthorityRefusedResponse = (
         status,
         ...correlation,
       },
-      writeFallback,
     );
   }
   return errorResponse(c, status, error.kind, message, { details: runAuthorityRefusalDetailsOf(refusal), ...correlation });

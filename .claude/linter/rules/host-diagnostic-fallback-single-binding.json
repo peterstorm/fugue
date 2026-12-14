@@ -1,7 +1,7 @@
 {
   "kind": "regex",
   "name": "host-diagnostic-fallback-single-binding",
-  "description": "The host's log-without-throwing rule (`logWithoutThrowingTo`, packages/host/src/domain/diagnostic-logging.ts) is pure and takes its fallback channel as a parameter. Exactly one shell module binds it to stderr: packages/host/src/diagnostic-logging.ts, at the package root because every shell uses it (#96). Every other module calls that binding's `logWithoutThrowing`. This rule refuses any unquoted mention of `logWithoutThrowingTo` (an import, an aliased import, a call) outside the rule's owner, the binding and packages/host/src/domain/capability-manager.ts. capability-manager is in the functional core, which may not import a shell module, so it binds the rule for the capability lifecycle itself (its module doc says so). A mention inside backticks is prose and is not refused. Tests are excluded so they may exercise the rule directly.",
+  "description": "The host's log-without-throwing rule (`logWithoutThrowingTo`, packages/host/src/domain/diagnostic-logging.ts) is pure and takes its fallback channel as a parameter. packages/host/src/diagnostic-logging.ts, at the package root, is the one shell binding: it supplies stderr and exports `logWithoutThrowing` and `discloseAndLogFrameworkError`, and the adapters, HTTP shell, supervisor, HITL subsystem and host.ts import it (the sync loop and the process-lifecycle shell cannot: their import boundaries do not admit it). This rule refuses any unquoted mention of `logWithoutThrowingTo` (an import, an aliased or namespace import, a call) outside that binding, the rule's owner and packages/host/src/domain/capability-manager.ts. capability-manager is in the functional core, which may not import a shell module, so the doc above its `logLifecycleWithoutThrowing` records that it binds the rule for the capability lifecycle itself. A mention immediately wrapped in backticks (`logWithoutThrowingTo`) is prose and is not refused. Tests are excluded so they may exercise the rule directly.",
   "extensions": [
     ".ts",
     ".tsx",
@@ -17,6 +17,6 @@
     "__tests__/",
     ".test.ts"
   ],
-  "fixHint": "Import `logWithoutThrowing` (or `discloseAndLogFrameworkError`) from packages/host/src/diagnostic-logging.ts, the host's one diagnostic shell binding. Do not bind the domain rule to a fallback channel again in another module, and never in hitl/ (#96).",
+  "fixHint": "Import `logWithoutThrowing` (or `discloseAndLogFrameworkError`) from packages/host/src/diagnostic-logging.ts, the host's one diagnostic shell binding: it already supplies stderr, so pass no channel. Never bind the domain rule again in hitl/ (#96); packages/host/src/domain/capability-manager.ts is the deliberate exception, because the functional core cannot import a shell module and binds the rule for the capability lifecycle.",
   "enabled": true
 }

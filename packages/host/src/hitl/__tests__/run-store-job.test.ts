@@ -10,7 +10,7 @@
 //      than `as`-cast into a bad `DagPhase` that would later blow up the
 //      exhaustive transition with a NonExhaustiveError.
 
-import { describe, it, expect } from "bun:test";
+import { describe, it, expect, spyOn } from "bun:test";
 import {
   ok,
   err,
@@ -563,30 +563,44 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
 });
 
 describe("logWithoutThrowing", () => {
-  it("uses an independent fallback when the configured logger throws", () => {
-    const diagnostics: string[] = [];
+  /** The diagnostics that reached stderr while `act` ran, one entry per write. */
+  const stderrWritesDuring = (act: () => void): readonly string[] => {
+    const write = spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      act();
+      return write.mock.calls.map(([chunk]) => String(chunk).replace(/\n$/, ""));
+    } finally {
+      write.mockRestore();
+    }
+  };
 
-    logWithoutThrowing(
-      { info() {}, warn() {}, error() { throw new Error("logger transport failed"); } },
-      "error",
-      "checkpoint failed",
-      { runId: RUN },
-      (diagnostic) => diagnostics.push(diagnostic),
+  it("uses the binding's stderr fallback when the configured logger throws", () => {
+    const writes = stderrWritesDuring(() =>
+      logWithoutThrowing(
+        { info() {}, warn() {}, error() { throw new Error("logger transport failed"); } },
+        "error",
+        "checkpoint failed",
+        { runId: RUN },
+      ),
     );
 
-    expect(diagnostics).toHaveLength(1);
-    expect(diagnostics[0]).toContain("[host diagnostic fallback] error checkpoint failed");
-    expect(diagnostics[0]).toContain("runId=run-1");
-    expect(diagnostics[0]).toContain("loggerError=logger transport failed");
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toContain("[host diagnostic fallback] error checkpoint failed");
+    expect(writes[0]).toContain("runId=run-1");
+    expect(writes[0]).toContain("loggerError=logger transport failed");
   });
 
   it("never replaces the modeled outcome when the fallback also throws", () => {
-    expect(() => logWithoutThrowing(
-      { info() {}, warn() { throw new Error("logger failed"); }, error() {} },
-      "warn",
-      "cleanup failed",
-      {},
-      () => { throw new Error("stderr failed"); },
-    )).not.toThrow();
+    const write = spyOn(process.stderr, "write").mockImplementation(() => { throw new Error("stderr failed"); });
+    try {
+      expect(() => logWithoutThrowing(
+        { info() {}, warn() { throw new Error("logger failed"); }, error() {} },
+        "warn",
+        "cleanup failed",
+        {},
+      )).not.toThrow();
+    } finally {
+      write.mockRestore();
+    }
   });
 });

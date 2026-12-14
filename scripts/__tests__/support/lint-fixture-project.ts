@@ -18,12 +18,20 @@ export type Violation = { readonly file: string; readonly line: number; readonly
 export type Verdict = { readonly violations: readonly Violation[]; readonly errorCount: number };
 export type LintRun = { readonly exitCode: number | null; readonly verdict: Verdict; readonly stderr: string };
 
+const isRecord = (raw: unknown): raw is Record<string, unknown> => typeof raw === "object" && raw !== null;
+
+/** One wire violation, decoded: anything else is a broken verdict, never an empty one. */
+const violationOf = (raw: unknown): Violation => {
+  if (!isRecord(raw) || typeof raw.file !== "string" || typeof raw.line !== "number" || !Number.isInteger(raw.line) || typeof raw.rule !== "string" || typeof raw.text !== "string") {
+    throw new Error(`not a lint violation: ${JSON.stringify(raw)}`);
+  }
+  return { file: raw.file, line: raw.line, rule: raw.rule, text: raw.text };
+};
+
 const parseVerdict = (stdout: string): Verdict => {
   const raw: unknown = JSON.parse(stdout);
-  if (typeof raw !== "object" || raw === null || !("violations" in raw) || !("errorCount" in raw)) throw new Error(`not a lint verdict: ${stdout}`);
-  const { violations, errorCount } = raw;
-  if (!Array.isArray(violations) || typeof errorCount !== "number") throw new Error(`not a lint verdict: ${stdout}`);
-  return { violations: violations as readonly Violation[], errorCount };
+  if (!isRecord(raw) || !Array.isArray(raw.violations) || typeof raw.errorCount !== "number") throw new Error(`not a lint verdict: ${stdout}`);
+  return { violations: raw.violations.map(violationOf), errorCount: raw.errorCount };
 };
 
 /**
