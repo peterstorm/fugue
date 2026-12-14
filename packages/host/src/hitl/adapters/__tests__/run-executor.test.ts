@@ -31,6 +31,8 @@ import {
   fanConcurrencyCap,
   createFetchNode,
   createMapNode,
+  frameworkError,
+  mapIndex,
   nonEmptyString,
   authorityChangedError,
   CUSTODY_REAUTHORIZATION_REASONS,
@@ -49,6 +51,9 @@ import type {
   FrameworkError,
   CapabilityBroker,
   AuthorityChangedCapability,
+  FanFailureCauses,
+  FanRefusal,
+  IndexedError,
 } from "@fuguejs/framework";
 import type { RedisPort, SharedInfra } from "../../../ports.js";
 import { createMemoryRedis } from "../../../adapters/__tests__/fixtures/memory-redis.js";
@@ -613,6 +618,30 @@ const REAUTHORIZATION: ReauthorizationRequiredError = {
   cause: { kind: "reauthorization-required", reason: "custody-absent" },
 };
 
+/** A budget-refused map fan: the one cause a resume's re-authorization can never clear, so it must not park. */
+const REFUSAL: FanRefusal = {
+  axis: "calls",
+  ceiling: { kind: "calls", limit: 10 },
+  perChildEstimate: 2,
+  estimatorApplied: "largest-seen",
+  effectiveConcurrency: 2,
+  completed: 3,
+  remaining: 4,
+  lowerBound: false,
+  hint: "redeploy the DAG with a larger budget",
+  scopePath: [],
+};
+
+/** An indexed re-authorization failure as a map fan's drain reports it. */
+const indexedReauthorization = (index: number, error: ReauthorizationRequiredError = REAUTHORIZATION): IndexedError<ReauthorizationRequiredError> =>
+  ({ index: mapIndex(index), error });
+
+/** A fan summary built through the framework's one sanctioned constructor, so its ordering invariant holds. */
+const fanSummary = (
+  primary: IndexedError<FrameworkError>,
+  causes: FanFailureCauses<FrameworkError>,
+): FrameworkError => frameworkError.fanChildFailed(nodeId("fan"), primary, causes);
+
 /** Failures that settle the run as they always did: application failures and every other authority cause. */
 const NEVER_PARKED: readonly { readonly name: string; readonly error: FrameworkError }[] = [
   { name: "an application validation failure", error: { kind: "validation", nodeId: nodeId("only"), message: "bad draft" } },
@@ -650,6 +679,112 @@ describe("createRunExecutor — the park seam: a node needing re-authorization p
       capability: "dynamics:accounts.read",
       reason: "custody-absent",
     });
+  });
+
+  it("#77: a fan summary whose every cause needs re-authorization parks, and one with any other cause never does", () => {
+    const allReauthorization = fanSummary(indexedReauthorization(1), {
+      kind: "secondaries",
+      secondary: [indexedReauthorization(3)],
+    });
+    expect(isReauthorizationRequired(allReauthorization)).toBe(true);
+
+    const notAllReauthorization: readonly {
+      readonly name: string;
+      readonly error: FrameworkError;
+    }[] = [
+      {
+        name: "a secondary application failure",
+        error: fanSummary(indexedReauthorization(1), {
+          kind: "secondaries",
+          secondary: [{ index: mapIndex(3), error: { kind: "validation", nodeId: nodeId("fan"), message: "bad row" } }],
+        }),
+      },
+      {
+        name: "a budget refusal alongside the failures",
+        error: fanSummary(indexedReauthorization(1), {
+          kind: "secondaries-and-refusal",
+          secondary: [indexedReauthorization(3)],
+          refusal: REFUSAL,
+        }),
+      },
+      {
+        name: "only a budget refusal",
+        error: fanSummary(indexedReauthorization(1), { kind: "refusal", refusal: REFUSAL }),
+      },
+      {
+        name: "a primary application failure",
+        error: fanSummary(
+          { index: mapIndex(1), error: { kind: "validation", nodeId: nodeId("fan"), message: "bad row" } },
+          { kind: "secondaries", secondary: [indexedReauthorization(3)] },
+        ),
+      },
+    ];
+    for (const { name, error } of notAllReauthorization) {
+      expect(isReauthorizationRequired(error), name).toBe(false);
+    }
+  });
+
+  it("#77: toSettledOutcome reads a parked fan summary's capability, reason and claims from its primary", () => {
+    const primary: ReauthorizationRequiredError = {
+      ...REAUTHORIZATION,
+      cause: { kind: "reauthorization-required", reason: "refused", claims: CA_CLAIMS },
+    };
+    const summary = fanSummary(indexedReauthorization(1, primary), {
+      kind: "secondaries",
+      secondary: [indexedReauthorization(3)],
+    });
+    if (!isReauthorizationRequired(summary)) throw new Error("expected an all-reauthorization summary");
+
+    expect(toSettledOutcome({ kind: "parked", nodeId: nodeId("fan"), error: summary })).toEqual({
+      kind: "awaiting-reauthorization",
+      nodeId: nodeId("fan"),
+      capability: "dynamics:accounts.read",
+      reason: "refused",
+      claims: CA_CLAIMS,
+    });
+  });
+
+  it("#77: a map whose children need re-authorization parks at the map node, and the resume re-runs only the failed indices", async () => {
+    let refuse = true;
+    const runs: number[] = [];
+    const child = defineDag({
+      id: "child",
+      nodes: {
+        work: createFetchNode({
+          id: "work", inputSchema: z.number(), outputSchema: z.number(),
+          fetch: async (n) => {
+            runs.push(n);
+            return refuse && (n === 2 || n === 4) ? err(REAUTHORIZATION) : ok(n * 2);
+          },
+        }),
+      },
+      edges: [{ from: DAG_INPUT, to: "work" }],
+      outputNodeId: "work",
+    });
+    const fan = createMapNode({
+      id: "fan", inputSchema: z.object({ items: z.array(z.number()) }), outputSchema: z.array(z.number()),
+      widthFrom: "items", maxWidth: 8, child, childOutputSchema: z.number(), reduce: (values) => ok([...values]),
+      childConcurrency: 4,
+    });
+    const dag = defineDag({ id: "exec-dag", nodes: { fan }, edges: [{ from: DAG_INPUT, to: "fan" }], outputNodeId: "fan" });
+    const reg = registered(dag);
+    const exec = makeExecutor({
+      sharedInfra: { ...sharedInfra(), redis: checkpointingRedis() },
+      getRegisteredDag: () => reg,
+      agentClientMap: { "exec-dag": "fugue-agent-exec" },
+    });
+    const input = { items: [1, 2, 3, 4] };
+    const job = await seedJobLike(dag, input);
+
+    expect(await exec.run(runReq(dag, job, input))).toEqual(
+      ok({ kind: "awaiting-reauthorization", nodeId: nodeId("fan"), capability: "dynamics:accounts.read", reason: "custody-absent" }),
+    );
+    expect(JSON.parse(job.persistedCheckpoint()).state.kind).toBe("parked");
+
+    refuse = false;
+    expect(await exec.run(runReq(dag, job, input))).toEqual(ok({ kind: "completed", output: [2, 4, 6, 8] }));
+    // The first slice ran every index; the resume ran only the unacknowledged ones.
+    expect([...runs].sort((a, b) => a - b)).toEqual([1, 2, 2, 3, 4, 4]);
   });
 
   it("ADR-0111: a refused cause naming a claims challenge parks with that challenge; one naming none parks with no claims key", () => {
