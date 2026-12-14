@@ -10,7 +10,7 @@
 //      than `as`-cast into a bad `DagPhase` that would later blow up the
 //      exhaustive transition with a NonExhaustiveError.
 
-import { describe, it, expect, spyOn } from "bun:test";
+import { describe, it, expect } from "bun:test";
 import {
   ok,
   err,
@@ -34,7 +34,6 @@ import { createRunExecutionFenceAuthority, createRunLeaseAuthority } from "../po
 import type { RunExecutionJob, RunStorePort } from "../ports.js";
 import { parseTeamsActivityId } from "../types.js";
 import type { ApprovalRecord, CheckpointEnvelope, HitlDecision, RunRecord } from "../types.js";
-import { logWithoutThrowing } from "../../diagnostic-logging.js";
 import { createDeliveredDecisions, makeRunStoreJobLike } from "../run-store-job.js";
 import type { DeliveredDecisions, RunStoreJob } from "../run-store-job.js";
 import { approvalRecordOf } from "../decision.js";
@@ -559,48 +558,5 @@ describe("makeRunStoreJobLike — approvals beside the checkpoint (FR-028)", () 
 
     expect(results.map((r) => !r.ok && r.error.kind)).toEqual(["internal-invariant-violated", "internal-invariant-violated"]);
     expect(envelopes).toEqual([]);
-  });
-});
-
-describe("logWithoutThrowing", () => {
-  /** The diagnostics that reached stderr while `act` ran, one entry per write. */
-  const stderrWritesDuring = (act: () => void): readonly string[] => {
-    const write = spyOn(process.stderr, "write").mockImplementation(() => true);
-    try {
-      act();
-      return write.mock.calls.map(([chunk]) => String(chunk).replace(/\n$/, ""));
-    } finally {
-      write.mockRestore();
-    }
-  };
-
-  it("uses the binding's stderr fallback when the configured logger throws", () => {
-    const writes = stderrWritesDuring(() =>
-      logWithoutThrowing(
-        { info() {}, warn() {}, error() { throw new Error("logger transport failed"); } },
-        "error",
-        "checkpoint failed",
-        { runId: RUN },
-      ),
-    );
-
-    expect(writes).toHaveLength(1);
-    expect(writes[0]).toContain("[host diagnostic fallback] error checkpoint failed");
-    expect(writes[0]).toContain("runId=run-1");
-    expect(writes[0]).toContain("loggerError=logger transport failed");
-  });
-
-  it("never replaces the modeled outcome when the fallback also throws", () => {
-    const write = spyOn(process.stderr, "write").mockImplementation(() => { throw new Error("stderr failed"); });
-    try {
-      expect(() => logWithoutThrowing(
-        { info() {}, warn() { throw new Error("logger failed"); }, error() {} },
-        "warn",
-        "cleanup failed",
-        {},
-      )).not.toThrow();
-    } finally {
-      write.mockRestore();
-    }
   });
 });

@@ -54,10 +54,10 @@ const LOOK_ALIKES: readonly string[] = [
   "export const myLogWithoutThrowingTo = 1;",
 ];
 
-const bindingFixtureAt = (path: string, bindingsRefused: boolean): Fixture => ({
-  path,
-  lines: [...BINDINGS.map((text) => ({ text, refused: bindingsRefused })), ...LOOK_ALIKES.map(allowed)],
-});
+const bindingFixtureAt = (path: string, bindingsRefused: boolean): Fixture => {
+  const bindingLine = bindingsRefused ? refused : allowed;
+  return { path, lines: [...BINDINGS.map((text) => bindingLine(text)), ...LOOK_ALIKES.map(allowed)] };
+};
 
 /** The regression #96 closed, and an ordinary shell and domain module. */
 const RULE_REFUSERS: readonly Fixture[] = [
@@ -99,9 +99,14 @@ const IMPORTERS: readonly Fixture[] = [
   { path: "packages/host/src/adapters/importer.ts", lines: [allowed(importLine("{ logWithoutThrowing }", "../diagnostic-logging.js"))] },
 ];
 
+/** The functional core may not import the shell binding: its allow list does not name it. */
+const BOUNDARY_REFUSERS: readonly Fixture[] = [
+  { path: "packages/host/src/domain/importer.ts", lines: [refused(importLine("{ logWithoutThrowing }", "../diagnostic-logging.js"))] },
+];
+
 // ── One lint, then each fixture's verdict line by line ───────────────────────
 
-const FIXTURES: readonly Fixture[] = [...RULE_REFUSERS, ...RULE_EXEMPT, BINDING, ...IMPORTERS];
+const FIXTURES: readonly Fixture[] = [...RULE_REFUSERS, ...RULE_EXEMPT, BINDING, ...IMPORTERS, ...BOUNDARY_REFUSERS];
 
 const LINTED = lintFixtureProject(
   "host-diagnostic-binding-rules",
@@ -124,7 +129,7 @@ describe("the host diagnostic binding's lint guards (#96)", () => {
   });
 
   describe(RULE, () => {
-    it("refuses every binding of the domain rule in hitl/ and in any other shell module, and no look-alike", () => {
+    it("refuses every binding of the domain rule in hitl/, in any other shell module and in the functional core, and no look-alike", () => {
       for (const fixture of RULE_REFUSERS) expect({ path: fixture.path, lines: verdictsOf(fixture, isRule) }).toEqual(fixture);
     });
 
@@ -144,6 +149,10 @@ describe("the host diagnostic binding's lint guards (#96)", () => {
 
     it("lets the HTTP shell and the adapters import the binding, with nothing refused", () => {
       for (const fixture of IMPORTERS) expect({ path: fixture.path, lines: verdictsOf(fixture, anyRule) }).toEqual(fixture);
+    });
+
+    it("refuses the functional core the shell binding, which its allow list does not name", () => {
+      for (const fixture of BOUNDARY_REFUSERS) expect({ path: fixture.path, lines: verdictsOf(fixture, anyRule) }).toEqual(fixture);
     });
   });
 });

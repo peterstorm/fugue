@@ -13,7 +13,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { Hono } from "hono";
-import { err, nodeId, ok, runId as mkRunId } from "@fuguejs/framework";
+import { err, nodeId, ok, dagId as mkDagId, runId as mkRunId } from "@fuguejs/framework";
 import type { RunId } from "@fuguejs/framework";
 import type { HostEnv } from "../../http/env.js";
 import { createReauthorizeRunHandler } from "../../http/handlers/runs.js";
@@ -64,7 +64,7 @@ describe("isServerStatusRefusal: the one 500 threshold", () => {
 describe("runAuthorityRefusedResponse", () => {
   const render = async (refusal: RunAuthorityRefusal, logger: LogPort) => {
     const app = new Hono();
-    app.get("/", (c) => runAuthorityRefusedResponse(c, refusal, { dagId: "files", runId: RUN_ID }, logger));
+    app.get("/", (c) => runAuthorityRefusedResponse(c, refusal, { dagId: mkDagId("files"), runId: RUN_ID }, logger));
     const res = await app.request("/");
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };

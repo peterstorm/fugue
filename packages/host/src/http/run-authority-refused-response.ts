@@ -1,9 +1,9 @@
 /**
  * THE rendering of a refused run authority (`run-authority-refused{refusal}`)
  * on every HTTP surface: POST /dags/:id/run (admission, HITL start and the
- * sync bracket's establishment), POST /runs/:runId/delegation, and the
- * error-handler middleware for a thrown one. One place decides the three
- * things the answer is made of:
+ * sync bracket's establishment), POST /runs/:runId/delegation, the run routes'
+ * refused re-authorization (runs.ts), and the error-handler middleware for a
+ * thrown one. One place decides the three things the answer is made of:
  *
  *   - its status: CT-1's refusal table, through `discloseHostError`, the one
  *     disclosure authority (a refusal is `curated`: it names only checks, keys,
@@ -17,6 +17,7 @@
  *     claim or token: the refusal carries none.
  */
 
+import type { DagId, RunId } from "@fuguejs/framework";
 import type { Context } from "hono";
 import type { HostError } from "../domain/host-error.js";
 import { discloseHostError } from "../domain/host-error.js";
@@ -39,7 +40,7 @@ export const isServerStatusRefusal = (refusal: RunAuthorityRefusal): boolean => 
 export const runAuthorityRefusalDetailsOf = (refusal: RunAuthorityRefusal): RunAuthorityRefusalDetails => ({ refusal });
 
 /** The correlation ids a refusal's answer and operator line carry, when the surface knows them. */
-export type RefusalCorrelation = { readonly dagId?: string; readonly runId?: string };
+export type RefusalCorrelation = { readonly dagId?: DagId; readonly runId?: RunId };
 
 /**
  * Answer a refused run authority: the table's status, the curated message,

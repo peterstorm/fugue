@@ -35,7 +35,8 @@ export type DiagnosticLogger = {
   readonly error?: (msg: string, data?: Record<string, unknown>) => void;
 };
 
-export type DiagnosticFallback = (diagnostic: string) => unknown;
+/** The channel `logWithoutThrowingTo` writes to when the configured logger throws. */
+type DiagnosticFallback = (diagnostic: string) => unknown;
 
 /** Render diagnostic data to a flat string, tolerating a hostile value. */
 export const renderDiagnosticData = (data: Record<string, unknown>): string => {
