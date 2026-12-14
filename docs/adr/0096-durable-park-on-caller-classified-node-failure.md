@@ -1,7 +1,7 @@
 # ADR-0096: Re-authorization parks the run at the node through a vendor-neutral framework seam
 
 ## Status
-Accepted (2026-12-02)
+Accepted (2026-12-02). Amended 2026-12-14 (#77): a mapped child's parkable failure parks the root at the map node, and a fan summary is parkable only when every cause is — see the Amendment below.
 
 ## Context
 A `user-delegated` HITL run continues on its initiator's behalf through run-bound custody ([ADR-0095](0095-delegated-continuation-run-bound-custody.md)). When Entra refuses a redeem, or custody is absent or expired while the run is live, the mint fails `authority-unavailable{reauthorization-required}` ([ADR-0101](0101-extend-the-capability-failure-taxonomy-with-authority-unavailable.md)). The initiator can fix that by presenting fresh consent, so the run should wait for them at the failing node. It should not fail and start over, which re-executes and re-bills completed siblings (FR-017, FR-027, AS-034, AS-041).
@@ -55,3 +55,17 @@ Host:
 - A parked run holds its checkpoint and its custody until it is re-authorized or reconciliation expires it past the run deadline. The framework does not bound how long a park lasts; the caller does.
 - Whether a run parks depends on a caller predicate. A predicate that changes between park and resume makes the outcome an invariant violation rather than a park. Only the re-check at the outcome boundary catches this.
 - A synchronous or mapped-child run with `parkOn` still fails, as does `runResumableDagJob` without a durable `jobLike`. The seam pays off only on the durable `runResumableDagJob` path.
+
+## Amendment — a mapped child's parkable failure parks at the map node (2026-12-14, #77)
+
+**Status:** Accepted. Refines the Framework "entries that cannot pause" bullet and the final Negative bullet above; the decision itself is unchanged.
+
+A mapped child never pauses and never parks: it runs with no root options, so it has no park predicate and no durable job on which a pause could be surfaced ([ADR-0086](0086-root-owned-mapped-child-execution.md)). But the failure it returns is the map node's failure, and the map node is an ordinary root wave node. The root therefore applies `parkOn` to the map node's error exactly as it applies it to any other node:
+
+- **One child failed.** The fan returns that child's error bare (FR-004 identity, AD-6). The root's guard sees it; when the failure is non-retriable and the guard holds, the root parks at the map node with the child's error. The child itself does not enter `parked`.
+- **Several causes.** The fan returns `fan-child-failed{primary, causes}` (ADR-0090, AD-6 precedence). The guard sees that summary. It is parkable only when every cause it carries is parkable and no refusal is attached, for the same reason a wave parks only when every failure is: a resume must never re-run a cause the remedy cannot clear. The host guard (`isReauthorizationRequired`) implements that rule: it accepts a summary only when `causes.kind === "secondaries"` and the primary and every secondary are `authority-unavailable{cause: reauthorization-required}`. A summary carrying a budget refusal is not parkable — re-authorization does not raise the ceiling, and the resume would refuse again. The host's park type therefore widens to the bare error or that refined summary, and `toSettledOutcome` reads `scope` and `cause` from the summary's primary.
+- **Resume.** A park does not advance `freshnessExecutionEpoch`. The resumed map node is the same execution generation, so the fan replays every completion already saved at `dag@<mapNodeId>@<index>@<executionEpoch>` and dispatches only the indices without one. Siblings of the map node that completed in the parked wave are carried in `ctx.outputs` and are skipped; the park spends none of the map node's retry budget (the unchanged rule above).
+- **Attribution.** The parked node is the map node. A bare child failure keeps its child-node attribution in its fields and its `node-error` event; a summary carries every child index and error in `primary`/`causes`. No new field is added to `ParkedOutcome`.
+- **Limit, recorded not fixed.** A failed child invocation restarts at its child DAG's first node. A mapped child owns no durable checkpoint, and the framework reads no per-node child outputs — those are the write-only `CheckpointWriter` records with no reader ([#68](https://github.com/peterstorm/fugue/issues/68)). Child-level resumption is #68's territory. [#74](https://github.com/peterstorm/fugue/issues/74) owns any refinement of the `parked` error type.
+
+This amendment changes the reading of the "entries that cannot pause — ... a mapped child ..." bullet only: a mapped child entry still fails closed if it is asked to pause. It does not alter the rejected options above.

@@ -31,6 +31,8 @@ import type {
   FrameworkError,
   JobLike,
   FanConcurrencyCap,
+  IndexedError,
+  FanFailureCauses,
   RunOptions,
   DagPhase,
   DagMachineContextPersisted,
@@ -236,7 +238,7 @@ const openSliceFence = (leaseSignal: AbortSignal): SliceFence => {
 };
 
 /**
- * The one failure a HITL run parks on (AD-13): an agent's delegated
+ * The bare failure a HITL run parks on (AD-13): an agent's delegated
  * credential needs its initiator's re-authorization (Entra refused it, or its
  * custody expired or is absent). `scope` is the capability that needed it.
  */
@@ -248,12 +250,40 @@ export type ReauthorizationRequiredError = {
 };
 
 /**
- * The slice's park guard: only `authority-unavailable{reauthorization-required}`
- * parks. Every other failure, an application failure or another authority
- * cause included, settles the run as it always did (AS-007, AS-008).
+ * A `fan-child-failed` summary whose every cause is a re-authorization
+ * requirement and which carries no budget refusal (ADR-0096 amendment, #77).
+ * A map node is one wave node; a resume must not re-run a cause the remedy
+ * cannot clear, so the summary parks only under the all-causes rule.
  */
-export const isReauthorizationRequired: ParkOn<ReauthorizationRequiredError> = (error): error is ReauthorizationRequiredError =>
+export type FanReauthorizationFailure = Extract<FrameworkError, { readonly kind: "fan-child-failed" }> & Readonly<{
+  readonly primary: IndexedError<ReauthorizationRequiredError>;
+  readonly causes: Extract<FanFailureCauses<ReauthorizationRequiredError>, { readonly kind: "secondaries" }>;
+}>;
+
+/** What a HITL slice parks on: the bare failure, or an all-reauthorization fan summary. */
+export type ParkableReauthorizationFailure = ReauthorizationRequiredError | FanReauthorizationFailure;
+
+const isBareReauthorizationRequired = (error: FrameworkError): error is ReauthorizationRequiredError =>
   error.kind === "authority-unavailable" && error.cause.kind === "reauthorization-required";
+
+/** The all-causes rule: every cause is re-authorization-required; a refusal is never parkable. */
+const isEveryCauseReauthorizationRequired = (error: FrameworkError): error is FanReauthorizationFailure =>
+  error.kind === "fan-child-failed" &&
+  error.causes.kind === "secondaries" &&
+  isBareReauthorizationRequired(error.primary.error) &&
+  error.causes.secondary.every((secondary) => isBareReauthorizationRequired(secondary.error));
+
+/**
+ * The slice's park guard: a bare `authority-unavailable{reauthorization-required}`
+ * parks, and a `fan-child-failed` summary parks only when every cause is that
+ * failure and no refusal is attached. Every other failure, an application
+ * failure or another authority cause included, settles the run as it always
+ * did (AS-007, AS-008).
+ */
+export const isReauthorizationRequired: ParkOn<ParkableReauthorizationFailure> = (
+  error,
+): error is ParkableReauthorizationFailure =>
+  isBareReauthorizationRequired(error) || isEveryCauseReauthorizationRequired(error);
 
 /**
  * The kernel options of one slice; human-gate hooks stay behind the fence,
@@ -268,7 +298,7 @@ export const sliceRunOptions = (
   job: SliceJob,
   fence: SliceFence,
   minting: RunOptions["minting"],
-): RunOptions<ReauthorizationRequiredError> => ({
+): RunOptions<ParkableReauthorizationFailure> => ({
   jobLike: job,
   parkOn: isReauthorizationRequired,
   // Operator fan cap (FR-030, FR-034): one host-wide value, branded by the
@@ -339,7 +369,7 @@ const authorityChangedOutcome = (deps: RunExecutorDeps, req: RunExecutionRequest
 
 /** What one slice settled as: the kernel's outcome, or the drift check's refusal before any node ran. */
 type SliceSettlement =
-  | { readonly kind: "ran"; readonly outcome: WorkerJobOutcome<unknown, ReauthorizationRequiredError> }
+  | { readonly kind: "ran"; readonly outcome: WorkerJobOutcome<unknown, ParkableReauthorizationFailure> }
   | { readonly kind: "authority-changed"; readonly changed: AuthorityChanged };
 
 /**
@@ -361,7 +391,7 @@ const executeSlice = async (
       resumableRunTtlSec: deps.runRetentionTtlSec,
     });
     markExecuting();
-    return runResumableDagJob<unknown, unknown, ReauthorizationRequiredError>(
+    return runResumableDagJob<unknown, unknown, ParkableReauthorizationFailure>(
       registered.dag,
       req.input,
       ctx,
@@ -416,9 +446,12 @@ const sliceTimedOut = (
  * the initiator's re-authorization (`isReauthorizationRequired`, the slice's
  * `parkOn`): it settles `awaiting-reauthorization` at that node, naming the
  * capability (the failure's scope) and why (AD-13), with a refusal's claims
- * challenge (ADR-0111). Exported so a unit test pins every arm.
+ * challenge (ADR-0111). A parked fan summary is one map node's error: the
+ * settle reads the primary's capability and reason, so the caller sees the
+ * lowest-index cause and every other cause stays in the persisted summary
+ * (ADR-0096 amendment, #77). Exported so a unit test pins every arm.
  */
-export const toSettledOutcome = (outcome: WorkerJobOutcome<unknown, ReauthorizationRequiredError>): RunExecOutcome =>
+export const toSettledOutcome = (outcome: WorkerJobOutcome<unknown, ParkableReauthorizationFailure>): RunExecOutcome =>
   match(outcome)
     .returnType<RunExecOutcome>()
     .with({ kind: "completed" }, ({ output }) => ({ kind: "completed", output }))
@@ -429,12 +462,15 @@ export const toSettledOutcome = (outcome: WorkerJobOutcome<unknown, Reauthorizat
       }
       return { kind: "suspended", nodeId, prompt };
     })
-    .with({ kind: "parked" }, ({ nodeId, error }) => ({
-      kind: "awaiting-reauthorization",
-      nodeId,
-      capability: error.scope,
-      ...reauthorizationNeedOf(error.cause),
-    }))
+    .with({ kind: "parked" }, ({ nodeId, error }) => {
+      const cause = error.kind === "authority-unavailable" ? error : error.primary.error;
+      return {
+        kind: "awaiting-reauthorization",
+        nodeId,
+        capability: cause.scope,
+        ...reauthorizationNeedOf(cause.cause),
+      };
+    })
     .exhaustive();
 
 /**

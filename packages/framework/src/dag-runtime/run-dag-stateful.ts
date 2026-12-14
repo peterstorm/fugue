@@ -876,8 +876,14 @@ const runDagStatefulResolving = async <I, O, P extends FrameworkError, T>(
     // This is the BASE context, never the parent's scoped minted overlay.
     const childCtx = Object.freeze({ ...validatedCtx, dagId: child.id,
       eventTimestamp: () => new Date(resources.now()) });
-    // A child gets no root options, so no park predicate: it never parks. It
-    // cannot pause either way, so it resolves a pause as a synchronous run does.
+    // A child gets no root options, so no park predicate: it never parks
+    // itself. It cannot pause either way, so it resolves a pause as a
+    // synchronous run does. A child failing for a cause the ROOT's `parkOn`
+    // holds (a re-authorization requirement, say) therefore reaches the map
+    // node as an ordinary error; the root guard classifies it at the wave and
+    // parks the root THERE, at the map node (ADR-0096 amendment, #77). On
+    // resume the acknowledged children of the same execution epoch replay, so
+    // only unacknowledged indices re-run.
     const outcome = await runPreparedDag<unknown, unknown, FrameworkError, never>({
       effectiveDag: child, validatedCtx: childCtx, minting,
       // Only the root owns the shared run-ID observer buffer, including errors.
