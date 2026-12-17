@@ -61,13 +61,13 @@ Start with these to understand the runtime as it stands today:
 | [0041](0041-separate-dags-repository.md) | Separate DAGs repository | Accepted |
 | [0042](0042-config-via-zod-env-yaml.md) | Config via Zod env/YAML | Accepted |
 | [0043](0043-otel-tracing-for-host-operations.md) | OTel tracing for host operations | Accepted |
-| [0044](0044-thin-factories-bootstrap-composition.md) | Thin vendor exporter factories with bootstrap composition | Accepted |
+| [0044](0044-thin-factories-bootstrap-composition.md) | Thin vendor exporter factories with bootstrap composition | Superseded (app removed) |
 | [0045](0045-composite-span-exporter-fault-isolation.md) | `CompositeSpanExporter` fault-isolation policy | Accepted |
 | [0046](0046-init-tracing-accepts-exporter-list.md) | `initTracing` accepts a `SpanExporter` or non-empty exporter list | Accepted |
 | [0047](0047-azure-foundry-sdks-hard-dependencies.md) | Azure / Foundry SDKs as hard dependencies | Accepted |
 | [0048](0048-domain-events-via-applicationinsights-sdk.md) | Domain events and metrics via the Application Insights SDK | Accepted |
-| [0049](0049-foundry-native-eval-path-selectable.md) | Foundry-native evaluation path, selectable at run time | Accepted |
-| [0050](0050-backend-selection-in-app-config.md) | Observability backend selection in the app config layer | Accepted |
+| [0049](0049-foundry-native-eval-path-selectable.md) | Foundry-native evaluation path, selectable at run time | Retired (app removed) |
+| [0050](0050-backend-selection-in-app-config.md) | Observability backend selection in the app config layer | Superseded (app removed) |
 | [0051](0051-extensible-capability-registry.md) | Extensible capability registry | Accepted |
 | [0052](0052-document-source-capability.md) | Document-source capability (generic file reads, MS Graph adapter) | Accepted |
 | [0053](0053-per-invocation-capability-axis.md) | Per-invocation capability axis (`mintFor`) | Accepted (amends 0051). Partially superseded by [0097](0097-run-bound-authority-replaces-the-process-global-subject-token-side-channel.md) (the host broker is run-bound and never reads `inv.origin`; no user token exchange per [0094](0094-per-capability-authority-mode-no-user-exchange.md)). The per-invocation authority axis stands |

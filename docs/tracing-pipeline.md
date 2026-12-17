@@ -110,7 +110,7 @@ The `TailSamplingProcessor` implements trace-level sampling:
 
 This enables decisions based on the complete trace outcome (errors, retries, cost) rather than head-based sampling.
 
-Currently configured as `anyOf(errorOnly(), hadRetry(), ratio(0.1))` — traces with errors or retries always flush; the rest are tail-sampled at `TRACE_SAMPLE_RATIO` (default `0.1`).
+The policy is the caller's choice. A typical one is `anyOf(errorOnly(), hadRetry(), ratio(0.1))`: traces with errors or retries always flush, and the rest are sampled at 10%.
 
 ## Key Files
 
@@ -156,7 +156,7 @@ The OTLP path (`POST /v1/traces`) goes through log_spans() which extracts cost f
 
 ## Multi-Backend Trace Export (MLflow + Azure AI Foundry)
 
-The trace pipeline is **fan-out capable**: the same persisted spans can be delivered to one trace backend (exclusive) or to two simultaneously (dual export, for migration/comparison). Backend selection is configuration-driven — no code changes (FR-001/FR-002). MLflow remains the default; Foundry is opt-in.
+The trace pipeline is **fan-out capable**: the same persisted spans can be delivered to one trace backend (exclusive) or to two simultaneously (dual export, for migration/comparison). Which backends receive the spans is decided by the exporter list handed to `initTracing` (see [Composing the backends](#composing-the-backends)).
 
 ```
 TailSamplingProcessor  ─── flush ──▶  normalizeExporter(config.exporter)
@@ -207,20 +207,15 @@ Because the `[1]`-unwrap removes any composite wrapper for single-backend config
 
 All export — single, dual, and the domain-events/metrics layer — happens during the **post-run tail-sampling flush**, off the DAG run's critical path (FR-028, SC-004). A slow or failing backend adds no measurable latency to run completion: the run has already returned by the time the flush fans out, and the composite's settle deadline bounds any hang.
 
-### App composition (design)
+### Composing the backends
 
-At the application layer the wiring composes from the configuration resolver (`resolveObservabilityBackends`) outward:
+The framework provides the exporters, `initTracing` and the domain-event observers; it does not choose backends. An embedding application builds the exporter list (an MLflow exporter, an Azure Monitor exporter, or both), passes it to `initTracing` together with one `PersistencePolicy`, and, when Foundry is a backend, wraps `AiFoundryObserver` in a `BufferedObserver` that shares **that same policy instance**, so a discarded trace produces no orphaned domain events (FR-021, SC-010). Without Foundry the observer is `NoopObserver`.
 
-1. The resolver maps the parsed `Config` to a `ResolvedObservability` value (trace backends, and — only when Foundry is enabled — the resolved auth). It fails closed with a typed error on contradictory config.
-2. The host builds the **ordered exporter list** from the resolved trace backends — an MLflow exporter for `mlflow`, an Azure Monitor exporter for `foundry` — and passes it to the widened `initTracing` (single → as-is; `[1]` → bare; `[N]` → composite).
-3. When Foundry is enabled, an `AiFoundryObserver` over an Application Insights-backed `FoundryTelemetrySink` is wrapped in a `BufferedObserver` that **shares the same `PersistencePolicy` instance** bound to the tail-sampler, so domain events are gated by the same decision as spans (FR-021, SC-010 — a discarded trace produces no orphaned domain events). This replaces the default `NoopObserver`.
-4. The default path (no Foundry) is a single MLflow exporter plus the `NoopObserver` — identical to today.
-
-See [observability-backends.md](./observability-backends.md) for the full selection matrix, auth, and the domain-events/metrics layer.
+The host does not do this composition yet: it runs with `noopTracer` and no observer. See [observability-backends.md](./observability-backends.md) for the steps, auth, and the domain-events/metrics layer.
 
 ## Limitations
 
 - **ReadableSpan.attributes mutation**: We mutate the attributes object after the SDK's validation. This works because JS doesn't enforce immutability, but could break if a future OTel SDK version freezes the object.
 - **Trace ID quotes**: MLflow's from_otel_proto() double-encodes the trace ID attribute, resulting in `"tr-..."` (with embedded quotes) in the database. This is cosmetic and doesn't affect UI functionality.
 - **Cache hits have no cost**: If an LLM response is served from Redis cache, no cost/token attributes are recorded for that span (correct — no LLM call was made).
-- **Foundry connection string still required under Entra ID**: even with `AZURE_AUTH_MODE=entra-id`, an Application Insights connection string must be supplied — the Azure Monitor SDK needs it to locate the ingestion endpoint. Project-endpoint auto-discovery of the connection string is out of scope this iteration (FR-024).
+- **Foundry connection string still required under Entra ID**: even when a `TokenCredential` governs auth, an Application Insights connection string must be supplied — the Azure Monitor SDK needs it to locate the ingestion endpoint. Project-endpoint auto-discovery of the connection string is out of scope this iteration (FR-024).

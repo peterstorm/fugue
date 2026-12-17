@@ -2,7 +2,7 @@
 // Service-exposure check (#69): every service the repository tells someone to
 // start listens on loopback only.
 //
-// A development Redis, MLflow or Ollama has no authentication, so a published
+// A development Redis or MLflow has no authentication, so a published
 // port on all interfaces hands it to the whole network: a Redis there is a
 // remote `CONFIG SET` away from code execution. Docker and podman publish a
 // bare `HOST:CONTAINER` on 0.0.0.0, and a bare `redis-server` binds every

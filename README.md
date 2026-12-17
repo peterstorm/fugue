@@ -4,7 +4,7 @@ DAG-shaped, durable runtime for LLM-bearing workflows. Typed orchestration of mu
 
 ## Packages
 
-The nine public packages version in lockstep (currently **0.5.1**) and publish under the `@fuguejs/*` scope. The repository also contains three private example/application workspaces; root verification delegates to all 12 workspace scripts.
+The nine public packages version in lockstep (currently **0.5.1**) and publish under the `@fuguejs/*` scope. The repository also contains four private example workspaces (`packages/examples` and the three under `examples/`); root verification delegates to every workspace's scripts.
 
 | Package | Name | Description |
 |---------|------|-------------|
@@ -19,7 +19,6 @@ The nine public packages version in lockstep (currently **0.5.1**) and publish u
 | [`packages/http-auth`](packages/http-auth/) | `@fuguejs/http-auth` | OAuth client-credentials HTTP capability with token reuse and credential-safe errors |
 | [`packages/xlsx`](packages/xlsx/) | `@fuguejs/xlsx` | Workbook parsing (`.xlsx` → typed rows) |
 | [`packages/examples`](packages/examples/) | `@fuguejs/examples` | Ten golden, lint-clean example DAGs (`01`–`10`) |
-| [`apps/customer-summary`](apps/customer-summary/) | `@fuguejs/customer-summary` | Example DAG app — CRM summarization pipeline with a Python eval harness |
 | [`examples/hitl-smoke`](examples/hitl-smoke/) | `@fuguejs/hitl-smoke` | End-to-end human-in-the-loop suspend/approve/resume smoke test |
 | [`examples/delegated-frontend`](examples/delegated-frontend/) | `@fuguejs/delegated-frontend` | Reference browser app for delegated runs (keycloak-js, MSAL, the delegation client) with its live Playwright check |
 
@@ -35,7 +34,7 @@ bun install --frozen-lockfile
 bun run verify
 ```
 
-This delegates to all 12 workspace `typecheck` and `test` scripts, including the framework's separate published-CLI compiler tier, and also checks the root verification scripts and shipped-doc links. See [CONTRIBUTING.md](CONTRIBUTING.md) for safe Redis setup, focused commands, exact-image Oracle proof, and release dry runs.
+This delegates to every workspace's `typecheck` and `test` scripts, including the framework's separate published-CLI compiler tier, and also checks the root verification scripts and shipped-doc links. See [CONTRIBUTING.md](CONTRIBUTING.md) for safe Redis setup, focused commands, exact-image Oracle proof, and release dry runs.
 
 ### Scaffold a DAG with the CLI
 
@@ -50,23 +49,13 @@ bunx fugue capabilities                               # list built-in capabiliti
 
 See **[Writing LLM DAGs](packages/framework/docs/llm-dag-authoring.md)** for the full authoring guide.
 
-### Run the host locally with the example DAG
+### Run the host locally with an example DAG
 
 ```bash
-# Start Redis (required for the host), reachable from this machine only
-redis-server --bind 127.0.0.1 --protected-mode yes --daemonize yes
-
-DAGS_LOCAL_PATH=$(pwd)/apps/customer-summary \
-DAGS_REPO_URL=https://unused.git \
-REDIS_URL=redis://localhost:6379 \
-ADMIN_TOKEN=$(openssl rand -base64 32) \
-LLM_PROVIDER=azure \
-AZURE_OPENAI_ENDPOINT=https://your-resource.openai.azure.com \
-AZURE_OPENAI_API_KEY=your-key \
-AZURE_OPENAI_DEPLOYMENT=gpt-4o-mini \
-AZURE_OPENAI_API_VERSION=2025-04-01-preview \
-bun run packages/host/src/main.ts
+bun run hitl:smoke
 ```
+
+This starts (or reuses) a loopback Redis, boots the host with [`examples/hitl-smoke`](examples/hitl-smoke/) as its local DAG repository, and drives one run through suspend, approval and resume. It needs no LLM or Azure credentials. To boot the host against your own DAG repository instead, set `DAGS_LOCAL_PATH` to it; [`examples/hitl-smoke/run.sh`](examples/hitl-smoke/run.sh) shows the full environment the host needs.
 
 A production container image is at [`packages/host/Dockerfile`](packages/host/Dockerfile) — see the [Deployment Guide](packages/host/docs/deployment.md).
 
@@ -90,7 +79,6 @@ A production container image is at [`packages/host/Dockerfile`](packages/host/Do
 - **[ADR Index](docs/adr/README.md)** — the numbered Architecture Decision Records
 - **[Features](docs/features.md)** — the feature surface, end to end
 - **[Observability Backends](docs/observability-backends.md)** / **[Tracing Pipeline](docs/tracing-pipeline.md)** — MLflow + Azure AI Foundry
-- **[Eval Pipeline](docs/eval-pipeline.md)** — the customer-summary evaluation harness
 - **[Requirements](docs/requirements.md)** — requirement traceability (FR/NFR/SC)
 - **[Contributing](CONTRIBUTING.md)** — exact-runtime verification, disposable Redis setup, CI/image parity, and release procedure
 

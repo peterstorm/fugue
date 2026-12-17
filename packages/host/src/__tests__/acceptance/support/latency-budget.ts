@@ -4,7 +4,7 @@
  * Every transport is an instantly-resolving fake, so each measured millisecond
  * is host-added. 50 discarded warm-up iterations absorb JIT, the first signing-key
  * fetch (which NFR-003 excludes) and key import; then 500 samples are timed with
- * `performance.now()` around `run` alone, any per-sample `prepare` (a fresh
+ * `performance.now` around `run` alone, any per-sample `prepare` (a fresh
  * wiring for a cold sample) staying outside the timed region. The p95 is the
  * nearest-rank percentile, printed for the live-verification evidence template.
  *
@@ -57,7 +57,7 @@ export type LatencyMeasurementSpec<P> = {
   readonly run: (prepared: P) => Promise<void>;
   readonly warmUps?: number;
   readonly samples?: number;
-  /** The monotonic clock the timed region reads, in milliseconds; `performance.now()` unless given. */
+  /** The monotonic clock the timed region reads, in milliseconds; `performance.now` unless given. */
   readonly now?: () => number;
 };
 

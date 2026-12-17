@@ -33,7 +33,7 @@ The monorepo is private — published to no external registry, consumed by no ex
 
 Changes:
 - `packages/framework/package.json` → `name: "@fuguejs/framework"`
-- `apps/customer-summary/package.json` → `name: "@fuguejs/customer-summary"`
+- apps/customer-summary/package.json → `name: "@fuguejs/customer-summary"`
 - Root `package.json` → `name: "fugue"`
 - All `.ts` files: `@ai-summary/framework` → `@fuguejs/framework`
 - `tsconfig.json` path mappings updated

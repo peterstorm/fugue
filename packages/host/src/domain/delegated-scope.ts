@@ -2,7 +2,7 @@
  * The delegated scope (DELEGATED_SCOPE, D4): the grammar of the one OAuth scope
  * a delegated user token must carry (`scp`), and the only DelegatedScope
  * builder. Pure, a leaf beside the other identity-key parsers
- * (`entra-guid.ts`, `custody-keyring.ts`): `loadConfig` reads the env value and
+ * (`entra-guid.ts`, `custody-keyring.ts`): `parseHostConfig` reads the env value and
  * hands it here, as it hands an Entra id to `entra-guid.ts`.
  */
 

@@ -3,7 +3,7 @@
  * the custody cipher (`adapters/custody-cipher.ts`) seals and opens under, and
  * the only CustodyKeyring builder and the only CustodyKid mint. Pure.
  *
- * `loadConfig` reads the env value's JSON shape and hands it here, as it hands
+ * `parseHostConfig` reads the env value's JSON shape and hands it here, as it hands
  * an Entra id to `entra-guid.ts`. A diagnostic names kids, never key material.
  *
  * The active kid travels with its key (`active: { kid, key }`, #73), so a

@@ -15,7 +15,6 @@
   ],
   "requireGovernance": [
     "packages/",
-    "apps/",
     "examples/",
     "scripts/"
   ],
@@ -677,31 +676,6 @@
       ]
     },
     {
-      "module": "apps/customer-summary/",
-      "description": "The customer-summary deployable: composes the public framework surface and the host contract with its own SDK and telemetry deps; never reaches into another workspace's source.",
-      "allow": [
-        "./",
-        "../",
-        "apps/customer-summary/",
-        "@fuguejs/framework",
-        "@fuguejs/host/contract",
-        "@fuguejs/host",
-        "zod",
-        "ts-pattern",
-        "node:",
-        "bun:test",
-        "@anthropic-ai/sdk",
-        "@azure/identity",
-        "applicationinsights",
-        "@opentelemetry/api",
-        "hono",
-        "ioredis"
-      ],
-      "deny": [
-        "packages/"
-      ]
-    },
-    {
       "module": "examples/hitl-smoke/",
       "description": "The human-in-the-loop smoke example: public framework surface and the host registration contract only.",
       "allow": [
@@ -774,7 +748,6 @@
         "@opentelemetry/api"
       ],
       "deny": [
-        "apps/",
         "examples/"
       ]
     }
@@ -970,10 +943,6 @@
         "reason": "source comments name the code beside them"
       },
       {
-        "path": "apps/",
-        "reason": "source comments name the code beside them"
-      },
-      {
         "path": "examples/",
         "reason": "source comments and the example README name the code beside them"
       },
@@ -1018,42 +987,14 @@
           "computer_20241022",
           "content_filter",
           "max_output_tokens",
-          "claude-opus-4-8"
+          "claude-opus-4-8",
+          "claude-sonnet-4-5"
         ],
         "reason": "LLM provider wire values and model ids (Anthropic stop reasons and tool types, OpenAI incomplete reasons, Claude model ids), defined by the vendor APIs"
       },
       {
         "names": [
-          "faithfulness",
-          "answer_correctness",
-          "score_grounding",
-          "SCORER_NAMES",
-          "DETERMINISTIC_SCORER_NAMES",
-          "EVAL_WORKERS",
-          "MLFLOW_EXPERIMENT_NAME",
-          "AggregateResult",
-          "EvalResult",
-          "build_eval_data",
-          "compute_aggregate",
-          "compute_aggregate_foundry",
-          "compute_parity",
-          "format_parity_table",
-          "format_results_table",
-          "parity_within_tolerance",
-          "parse_cases",
-          "run_evaluation_foundry",
-          "predictions",
-          "reference_summary"
-        ],
-        "reason": "identifiers of the Python eval sidecar (apps/customer-summary/eval/*.py): scorer names, functions, result types and its env vars; the lint's source corpus does not read Python"
-      },
-      {
-        "names": [
           "azure-ai-evaluation",
-          "GroundednessEvaluator",
-          "RelevanceEvaluator",
-          "SimilarityEvaluator",
-          "scheduled_scorers",
           "SpanType.TOOL",
           "experimental_telemetry",
           "customEvents",
@@ -1061,14 +1002,15 @@
           "AzureMonitorMetricExporter",
           "MeterProvider",
           "PeriodicExportingMetricReader",
-          "TracerProvider",
-          "useAzureMonitor",
           "MlflowSpanExporter",
           "otlp-transformer",
           "kvlist_value",
-          "span_metrics"
+          "span_metrics",
+          "applicationinsights",
+          "TelemetryClient",
+          "DefaultAzureCredential"
         ],
-        "reason": "Azure AI Evaluation, MLflow, Vercel AI SDK, Azure Monitor and OpenTelemetry SDK names (packages, evaluator classes, exporters, Application Insights tables, OTLP proto fields), defined by those third-party SDKs and backends"
+        "reason": "Azure AI Evaluation, MLflow, Vercel AI SDK, Azure Monitor, Application Insights, Azure Identity and OpenTelemetry SDK names (packages, clients, credentials, evaluator classes, exporters, Application Insights tables, OTLP proto fields), defined by those third-party SDKs and backends"
       },
       {
         "names": [
@@ -1228,7 +1170,8 @@
           "binaryData",
           "information_schema",
           "Idempotency-Key",
-          "acorn"
+          "acorn",
+          "performance.now"
         ],
         "reason": "JavaScript, TypeScript, Node/Bun and POSIX built-ins, compiler flags, bun:test matchers and third-party library names the comments and ADRs cite; defined by the platform and those libraries"
       },
@@ -1290,7 +1233,8 @@
           "fetch-deals",
           "evilKey",
           "n1",
-          "foundryy"
+          "foundryy",
+          "fetch-customer"
         ],
         "reason": "illustrative example values in docs and comments (sample team names, node and run ids, map keys, an invalid CLI value), chosen for the example rather than spelled by the source"
       },

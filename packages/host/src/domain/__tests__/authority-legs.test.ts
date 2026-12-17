@@ -4,7 +4,7 @@
  * into every named fault (AD-3, AS-013, AS-033, FR-019, NFR-020).
  *
  * Every config here comes through the production parser (`parseHostConfig`),
- * so a leg is planned from exactly what `loadConfig` hands the host.
+ * so a leg is planned from exactly what it hands the host.
  */
 
 import { describe, it, expect } from "bun:test";
