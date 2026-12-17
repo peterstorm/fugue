@@ -3,6 +3,8 @@
 ## Status
 Accepted — Implemented
 
+> **Amendment (2026-12-17):** The only adapter of the FoundryTelemetrySink port, and the run-summary bridge, lived in the customer-summary app, which was removed on 2026-12-17. The port, AiFoundryObserver and the pure mapping remain in the framework; an embedding application supplies the adapter (see [observability-backends.md](../observability-backends.md)).
+
 ## Date
 2026-05-31
 
@@ -49,7 +51,7 @@ metrics API, additional OTel spans, or the Application Insights Node SDK directl
      "no orphaned domain events" invariant; abuses spans to carry what are semantically events
      and metrics
 
-3. **Application Insights Node SDK directly** (`TelemetryClient.trackEvent` / `trackMetric`)
+3. **Application Insights Node SDK directly** (TelemetryClient.trackEvent / `trackMetric`)
    - Pros: `customEvents` + `customMetrics` are precisely what the Foundry monitoring view
      queries; `trackEvent` carries arbitrary typed properties (run id, dag id, node id, reason,
      chosen/pruned targets) and `trackMetric` supports pre-aggregated values with dimensions — a
@@ -72,7 +74,7 @@ Architecture:
   (`trackEvent` / `trackMetric` / `flush`), never on `applicationinsights` directly.
 - **`FoundryTelemetrySink`** is the port (exported from the observer package). The
   `applicationinsights`-backed implementation is an **app-layer adapter**
-  (`apps/customer-summary/src/foundry-sink.ts`), keeping the SDK dependency out of the framework.
+  (apps/customer-summary/src/foundry-sink.ts), keeping the SDK dependency out of the framework.
 - **`foundry-event-mapping.ts`** (`mapEventToFoundry` / `mapRunSummaryToFoundry`) is a **pure**
   mapping from framework domain events to sink payloads, using exhaustive `ts-pattern` matching
   so a new event variant fails to compile rather than being silently dropped.
@@ -80,7 +82,7 @@ Architecture:
   *same* `PersistencePolicy` instance used for trace export, handed over via the tracing handle.
   A trace the policy discards therefore produces no domain events — one decision, both channels
   (FR-021).
-- **Composition:** wired in `apps/customer-summary/src/observability-composition.ts`, alongside
+- **Composition:** wired in apps/customer-summary/src/observability-composition.ts, alongside
   the trace pipeline, reusing the shared connection string from the config surface (ADR-0050)
   and the shared `PersistencePolicy` instance.
 - **Never throws:** `AiFoundryObserver` swallows-and-logs any sink failure. Observability is
@@ -91,7 +93,7 @@ This is an app-wiring decision, not a framework limitation. The pure
 `mapRunSummaryToFoundry` mapper in the framework **is capable** of emitting `totalCost` in the
 run-summary event's `measurements` (and a corresponding metric) *when the caller supplies*
 `RunSummary.totalCostUsd`; it simply omits cost when that input is `undefined`. The shipped app
-wiring (`FoundryRunSummaryObserver` in `apps/customer-summary/src/observability-composition.ts`)
+wiring (FoundryRunSummaryObserver in apps/customer-summary/src/observability-composition.ts)
 deliberately supplies only `cacheHitCount` and leaves `totalCostUsd` undefined — because LLM
 cost is **span-resident**, measured on the OTel span channel (`ai.llm.cost_usd`,
 `gen_ai.usage.*`) by the `TailSamplingProcessor`, not on observer events. So in the **shipped

@@ -1,3 +1,0 @@
-mlflow>=3.6
-anthropic
-requests

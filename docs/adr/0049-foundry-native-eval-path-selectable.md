@@ -1,7 +1,7 @@
 # ADR-0049: Foundry-Native Evaluation Path, Selectable at Run Time
 
 ## Status
-Accepted — Implemented
+Retired — the Python eval harness, both of its scoring paths and the parity check lived in the customer-summary app, which was removed on 2026-12-17. Retained for historical context.
 
 ## Date
 2026-05-31
@@ -59,7 +59,7 @@ parity-checking are wired so the backends cannot drift on case selection or aggr
    - Pros: The pure logic — case parsing, eval-data assembly, aggregate computation, and
      results-table formatting — is written once and shared by both backends. Only the scoring
      call and the result-shape adapter differ. Because both backends consume the identical
-     list of `EvalResult` cases and the identical aggregation, they cannot diverge on *what*
+     list of EvalResult cases and the identical aggregation, they cannot diverge on *what*
      is scored or *how* scores are aggregated — only on the scoring itself, which is exactly
      what the parity check is meant to compare. MLflow stays byte-for-byte unchanged because
      the MLflow branch is the pre-existing code path, untouched.
@@ -75,23 +75,23 @@ the same cases and reusing the same functional core and judge credentials.**
 
 Selection and dispatch:
 
-- The backend is read from the `EVAL_BACKEND` environment variable (default `mlflow`) and
+- The backend is read from the EVAL_BACKEND environment variable (default `mlflow`) and
   may be overridden by the `--backend` CLI flag; **the CLI flag wins** over the environment.
 - The allowed set is fixed as `mlflow | foundry | both`
   (`ALLOWED_BACKENDS = ("mlflow", "foundry", "both")`). The selector is validated against
-  this set **before any dispatch**. An unknown value — including an `EVAL_BACKEND` typo such
+  this set **before any dispatch**. An unknown value — including an EVAL_BACKEND typo such
   as `foundryy` that bypasses argparse's `choices` because it arrives as the flag's default —
   **fails loud** with a clear error and a non-zero exit. There is no silent fallback to
   MLflow on an unrecognized value.
 
 Shared functional core vs. divergent seam:
 
-- Shared (pure, written once): case parsing (`parse_cases`), eval-data assembly
-  (`build_eval_data`), and results-table formatting (`format_results_table`).
+- Shared (pure, written once): case parsing (parse_cases), eval-data assembly
+  (build_eval_data), and results-table formatting (format_results_table).
 - Shared *semantics*, per-backend implementation: aggregate computation produces the same
-  `AggregateResult`, applies the same ≥4.0 threshold, and is fail-closed on missing scorers —
-  but is written once per backend (`compute_aggregate` for MLflow, `compute_aggregate_foundry`
-  in `foundry_eval.py`) because the two SDKs emit different metric-key shapes
+  AggregateResult, applies the same ≥4.0 threshold, and is fail-closed on missing scorers —
+  but is written once per backend (compute_aggregate for MLflow, compute_aggregate_foundry
+  in foundry_eval.py) because the two SDKs emit different metric-key shapes
   (`<name>/score/mean` vs. `<name>.<name>`). The divergence is a key-shape adapter, not a
   difference in scoring policy.
 - Divergent (the only difference in *behavior* between backends): the scoring call and the
@@ -102,17 +102,17 @@ Shared functional core vs. divergent seam:
 
 Files:
 
-- `apps/customer-summary/eval/run.py` — selector, validation, and dispatch
+- apps/customer-summary/eval/run.py — selector, validation, and dispatch
   (including the `both` mode below).
-- `apps/customer-summary/eval/foundry_eval.py` — run_evaluation_foundry() and the
+- apps/customer-summary/eval/foundry_eval.py — run_evaluation_foundry() and the
   result-shape adapter over `azure-ai-evaluation`.
-- `apps/customer-summary/eval/parity.py` — `compute_parity`, `parity_within_tolerance`,
-  and `format_parity_table`, with `PARITY_TOLERANCE = 0.5`.
+- apps/customer-summary/eval/parity.py — compute_parity, parity_within_tolerance,
+  and format_parity_table, with `PARITY_TOLERANCE = 0.5`.
 
 As-built additions beyond the original plan (making parity enforceable end-to-end):
 
 - **A third `--backend=both` mode.** Beyond `mlflow` and `foundry`, `both` runs *both*
-  backends over the same cases, computes per-scorer deltas (`compute_parity`), prints a
+  backends over the same cases, computes per-scorer deltas (compute_parity), prints a
   parity table, and decides a verdict via `parity_within_tolerance(deltas, tol=0.5)`. This is
   what turns the ±0.5 tolerance from a unit-tested function into an enforced, end-to-end
   property: a single command actually exercises both scorers against the same input and
@@ -132,9 +132,9 @@ As-built additions beyond the original plan (making parity enforceable end-to-en
 Invariants:
 
 - Both backends score the identical `list[EvalResult]` (the same cases) and run through
-  equivalent aggregation semantics (same `AggregateResult`, same ≥4.0 threshold, same
-  fail-closed-on-missing-scorer policy) — the per-backend `compute_aggregate` /
-  `compute_aggregate_foundry` differ only in the SDK metric-key shape they parse, never in
+  equivalent aggregation semantics (same AggregateResult, same ≥4.0 threshold, same
+  fail-closed-on-missing-scorer policy) — the per-backend compute_aggregate /
+  compute_aggregate_foundry differ only in the SDK metric-key shape they parse, never in
   scoring policy or case selection.
 - The MLflow path is the pre-existing code path, unmodified.
 - An unrecognized backend value never reaches dispatch; it fails loud first.
@@ -149,7 +149,7 @@ Invariants:
   written once; only the scoring call differs, which is precisely the quantity the parity
   check is designed to compare.
 - The evaluation backend is selectable at run time with zero code changes, per environment,
-  via `EVAL_BACKEND` (with `--backend` taking precedence).
+  via EVAL_BACKEND (with `--backend` taking precedence).
 - The judge model and credentials are reused as-is — no new credential provisioning for the
   Foundry path.
 - Parity is enforced end-to-end, not merely unit-tested: `--backend=both` runs both scorers

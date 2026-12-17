@@ -33,7 +33,6 @@ COPY packages/adapter-oracle/package.json packages/adapter-oracle/package.json
 COPY packages/http-auth/package.json packages/http-auth/package.json
 COPY packages/xlsx/package.json packages/xlsx/package.json
 COPY packages/examples/package.json packages/examples/package.json
-COPY apps/customer-summary/package.json apps/customer-summary/package.json
 COPY examples/hitl-smoke/package.json examples/hitl-smoke/package.json
 
 # Install dependencies with frozen lockfile for reproducibility

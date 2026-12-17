@@ -174,8 +174,8 @@ boundary.
 
 ## 3. Path A — Legacy fast path (no state machine)
 
-This is what runs for the simple summarize-a-customer DAG with no retries and
-no human review (e.g. the current `apps/customer-summary` HTTP handler).
+This is what runs for a simple DAG with no retries and no human review,
+called directly from an HTTP handler.
 
 ### Loop
 Historically this loop lived in runDagInner in the old executor module.
@@ -212,9 +212,9 @@ output against the *current* `outputSchema` (catches schema evolution since
 the snapshot was taken) and skips execution.
 
 Note that the framework receives the checkpoint as a plain `Map` — it has
-no idea where the entries came from. The customer-summary HTTP handler is
-the one that reads `chkpt:{runId}` from Redis via `RedisCheckpointer`,
-materializes it into a `Map`, and hands it to `runDag`. Redis is the
+no idea where the entries came from. The caller is the one that reads
+`chkpt:{runId}` from Redis via `RedisCheckpointer`, materializes it into a
+`Map`, and hands it to `runDag`. Redis is the
 storage for the resume hint; the executor only sees the in-memory `Map`.
 
 ### Failure
@@ -227,9 +227,8 @@ The framework is Redis-agnostic: `executor.ts` only ever calls
 `Checkpointer` interface — there is no `import 'ioredis'` anywhere in the
 fast-path executor. Whether Redis is involved is entirely up to the caller.
 
-The customer-summary app *does* wire Redis: it instantiates
-`RedisCheckpointer` (see §5.5) in `apps/customer-summary/src/server.ts` and
-passes it as `ctx.cache`. So at runtime, every successful node write hits
+An app that wires Redis instantiates `RedisCheckpointer` (see §5.5) and
+passes it as `ctx.cache`. Then at runtime every successful node write hits
 `HSET chkpt:{runId}`, and a process restart can reload that hash and pass
 it back to `runDag` as `opts.resume`. If a different app passed an
 in-memory `Map` adapter or omitted `ctx.cache` entirely, the same fast-path
@@ -1050,11 +1049,11 @@ Used by the **legacy fast path** for crash-resume. Two key families per run:
 on every `saveNode` call so meta + nodes always expire together.
 
 Reads use `HGETALL` to load every completed node in a single round-trip,
-plus a `GET` for meta. The handler in `apps/customer-summary/src/server.ts`
-applies these guards before resuming:
+plus a `GET` for meta. A caller that resumes from it should apply these
+guards first:
 
-- `meta.subject !== customer_id` → 404 (IDOR protection — prevents resuming
-  another customer's run with a guessed `runId`).
+- `meta.subject` differs from the caller's subject → 404 (IDOR protection —
+  prevents resuming someone else's run with a guessed `runId`).
 - `meta.dagFingerprint !== dagFingerprint(currentDag)` → 409 (DAG shape has
   changed since the snapshot; cached outputs may not satisfy evolved
   schemas).
@@ -1118,7 +1117,7 @@ because the boundary is sealed by these adapters.
   transitions are computed locally; Redis is only the *checkpoint sink* and
   *event log sink* (via `JobLike`) plus the *queue substrate* (via BullMQ).
 - Tracing does not go through Redis. Spans are emitted via OTel to whatever
-  exporter is configured (MLflow in the customer-summary app).
+  exporter is configured (see [tracing-pipeline.md](tracing-pipeline.md)).
 - The framework does **not** store the `Machine` definition in Redis.
   Workers must boot with the same compiled DAG; ADR-3 calls out that
   topology change requires producer-side handling, not server-side

@@ -3,6 +3,8 @@
 ## Status
 Accepted — Implemented
 
+> **Amendment (2026-12-17):** The customer-summary example app was removed on 2026-12-17, taking the app-layer applicationinsights and @azure/identity dependencies and the Python azure-ai-evaluation sidecar with it. The framework's hard dependencies on @azure/monitor-opentelemetry-exporter and @azure/identity, and the invariant below, are unchanged.
+
 ## Date
 2026-05-31
 
@@ -35,8 +37,8 @@ The forces in tension:
 
 Specifically:
 - `@azure/monitor-opentelemetry-exporter` and `@azure/identity` are hard `dependencies` of the **framework** package (`packages/framework/package.json`). They are imported by the Azure Monitor exporter factory, which the framework owns.
-- `applicationinsights` (and `@azure/identity`, for `DefaultAzureCredential`) is a hard `dependency` of the **app** package (`apps/customer-summary/package.json`). It backs the domain-event / metric sink that is composed at the app layer.
-- The Python `azure-ai-evaluation` package is a hard dependency in the eval sidecar's `requirements.txt` (`apps/customer-summary/eval/requirements.txt`).
+- `applicationinsights` (and `@azure/identity`, for `DefaultAzureCredential`) is a hard `dependency` of the **app** package (apps/customer-summary/package.json). It backs the domain-event / metric sink that is composed at the app layer.
+- The Python `azure-ai-evaluation` package is a hard dependency in the eval sidecar's requirements.txt (apps/customer-summary/eval/requirements.txt).
 
 **Placement nuance (as-built).** "Hard dependency" is unconditional, but each dependency lives in the package where its `import` actually occurs, not in a single catch-all location. The framework's domain-event observer depends only on a vendor-neutral `FoundryTelemetrySink` port — it has no compile-time knowledge of Application Insights. The `applicationinsights`-backed implementation of that port is composed at the app layer, so the `applicationinsights` import — and therefore the dependency — belongs to the app. Conversely, the Azure Monitor span exporter factory lives in the framework, so its Azure SDKs are framework dependencies. This keeps the framework vendor-neutral at its port boundary (see ADR-0048) while still satisfying the "always installed" guarantee everywhere an import resolves.
 

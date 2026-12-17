@@ -1,7 +1,7 @@
 # ADR-0044: Thin Vendor Exporter Factories with Bootstrap Composition
 
 ## Status
-Accepted — Implemented
+Superseded — the customer-summary example app was removed on 2026-12-17, and with it the bootstrap this ADR shaped. The thin vendor exporter factories it describes remain in the framework. Retained for historical context.
 
 ## Date
 2026-05-31
@@ -107,9 +107,9 @@ Concrete shape of the decision:
   composite via the existing `SpanExporter` interface; the framework still sees only "a span
   exporter" (see ADR-0046 for the precise widening and its invariants).
 - **Application-owned composition.** The customer-summary application composes the active backend set
-  in its bootstrap. `apps/customer-summary/src/observability-composition.ts` reads the
+  in its bootstrap. apps/customer-summary/src/observability-composition.ts reads the
   application's validated configuration (Zod-over-env-and-YAML, see ADR-0042), selects which
-  factories to invoke, and builds the exporter *list*; `apps/customer-summary/src/bootstrap.ts`
+  factories to invoke, and builds the exporter *list*; apps/customer-summary/src/bootstrap.ts
   passes that list to the widened `initTracing`, which wraps it in a `CompositeSpanExporter` only
   when two or more backends are selected (a single-element list unwraps to the bare exporter — see
   ADR-0046). Neither app file constructs a `CompositeSpanExporter` itself; the wrapping is owned by

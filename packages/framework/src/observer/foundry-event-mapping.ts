@@ -25,8 +25,8 @@
 //     status) plus the run-latency metric.
 //     This is the seam the BufferedObserver replay path can use directly.
 //   * `mapRunSummaryToFoundry(summary, runEnd)` — the FULL FR-019 emission.
-//     The app-layer run-summary bridge computes a `RunSummary` and calls
-//     this so the summary event carries duration, status, nodeCount,
+//     An application-layer run-summary bridge computes a `RunSummary` and
+//     calls this so the summary event carries duration, status, nodeCount,
 //     retryCount, plus cacheHitCount/totalCost when available, and
 //     pre-aggregated cost/run-latency metrics dimensioned by dagId.
 //
@@ -186,8 +186,8 @@ const finiteMeasurements = (
  * silently falling into the not-a-cache-hit branch.
  *
  * This is the SINGLE definition of the rule. Both the per-event cache-hit metric
- * (below) and the app-layer run-summary `cacheHitCount` consume it, so the two
- * cannot drift when the set of cache-hit reasons changes.
+ * (below) and an application-layer run-summary `cacheHitCount` consume it, so
+ * the two cannot drift when the set of cache-hit reasons changes.
  */
 export const isCacheHit = (event: NodeSkippedEvent): boolean =>
   match(event.reason)
@@ -328,7 +328,7 @@ export interface RunSummaryExtras {
  * for dagId/identity) → the complete FR-019 run-summary event plus
  * pre-aggregated cost/token/run-latency metrics dimensioned by dagId (FR-020).
  *
- * This is the entry point the app-layer run-summary bridge uses so that
+ * This is the entry point an application-layer run-summary bridge uses so that
  * completed runs produce a summary event carrying run duration, status, node
  * count, and retry count. Cache-hit count and total cost are included when the
  * bridge/summary can supply them (SC-008).

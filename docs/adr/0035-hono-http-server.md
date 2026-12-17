@@ -9,7 +9,7 @@
 
 The host exposes an HTTP API for DAG execution (`POST /dags/:id/run`), registry inspection (`GET /dags`), and health/readiness probes (`GET /health`, `GET /readiness`). An HTTP framework is needed to handle routing, middleware composition (error handling, concurrency guards), request parsing, and response building.
 
-The monorepo already uses Hono in `apps/customer-summary` for its HTTP layer. The team has operational experience with it. The host's HTTP needs are straightforward: typed routes, middleware pipeline, JSON request/response, no SSR or static file serving.
+The monorepo already uses Hono in apps/customer-summary for its HTTP layer. The team has operational experience with it. The host's HTTP needs are straightforward: typed routes, middleware pipeline, JSON request/response, no SSR or static file serving.
 
 The runtime is Bun, which has its own native HTTP server (`Bun.serve`). The question is whether to use Bun's raw server directly, adopt the existing Hono dependency, or bring in a different framework.
 
@@ -17,7 +17,7 @@ The runtime is Bun, which has its own native HTTP server (`Bun.serve`). The ques
 
 1. **Hono (chosen)**
    - Pros:
-     - Already in use in the monorepo (`apps/customer-summary`). Team familiarity, proven patterns.
+     - Already in use in the monorepo (apps/customer-summary). Team familiarity, proven patterns.
      - TypeScript-native with excellent type inference for route parameters and middleware context.
      - Lightweight (~14KB). No bloat for features we don't need.
      - First-class Bun support — uses `Bun.serve` under the hood for maximum performance.
@@ -59,7 +59,7 @@ The runtime is Bun, which has its own native HTTP server (`Bun.serve`). The ques
 
 ## Decision
 
-**Use Hono for the HTTP layer, consistent with the existing `apps/customer-summary` application.**
+**Use Hono for the HTTP layer, consistent with the existing apps/customer-summary application.**
 
 Concrete design:
 
@@ -76,7 +76,7 @@ Concrete design:
 
 **Positive:**
 
-- Consistency across the monorepo. Same HTTP patterns in `apps/customer-summary` and `packages/host`. Contributors move between them without learning a new framework.
+- Consistency across the monorepo. Same HTTP patterns in apps/customer-summary and `packages/host`. Contributors move between them without learning a new framework.
 - Minimal bundle impact. Hono is ~14KB — negligible in a server-side package.
 - Excellent TypeScript DX: route parameters are inferred, middleware can extend the context type, response types are checked.
 - Hono's middleware model maps cleanly to our layered error handling (ADR 0036) and concurrency guard patterns.
