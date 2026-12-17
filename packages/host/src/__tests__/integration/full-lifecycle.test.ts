@@ -13,7 +13,7 @@
 
 import { describe, test, expect, afterEach } from "bun:test";
 import { createInMemorySpendLedger } from "../../adapters/spend-ledger-memory.js";
-import { ok, err, noopTracer, gitSha, createFetchNode, defineDagFromArray, DAG_INPUT } from "@fuguejs/framework";
+import { ok, err, noopTracer, noopObserver, gitSha, createFetchNode, defineDagFromArray, DAG_INPUT } from "@fuguejs/framework";
 import type { DagId, DagDef } from "@fuguejs/framework";
 import { z } from "zod";
 import type { GitPort } from "../../ports.js";
@@ -166,6 +166,7 @@ const createFakeSharedInfra = (
   llmPricingModel: { kind: "request" },
   redis,
   tracer: noopTracer,
+  observer: noopObserver,
   contentFilter: null,
   prompts: null,
   logger: { info: () => {}, warn: () => {}, error: () => {} },

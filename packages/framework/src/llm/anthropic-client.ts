@@ -6,6 +6,7 @@ import { ok, err } from "../types/result.js";
 import type { Result } from "../types/result.js";
 import type { FrameworkError } from "../types/errors.js";
 import type {
+  GenAiProvider,
   LlmClient,
   LlmRequest,
   LlmResponse,
@@ -204,6 +205,7 @@ const isAnthropicAbort = (e: unknown): boolean =>
   e instanceof APIUserAbortError;
 
 export class AnthropicLlmClient implements LlmClient {
+  readonly provider: GenAiProvider = "anthropic";
   private readonly requestTimeoutMs: number;
 
   constructor(private readonly anthropic: AnthropicSdkLike, opts?: { requestTimeoutMs?: number }) {
@@ -255,7 +257,7 @@ export class AnthropicLlmClient implements LlmClient {
 
       const response = await withLlmSpan(
         req.tracer ?? null,
-        { provider: "anthropic", model: req.model, operation: "chat" },
+        { provider: this.provider, model: req.model, operation: "chat" },
         async () => {
           const r = await this.anthropic.messages.create(params, { signal: t.signal });
           setLlmUsageAttributes(anthropicUsage(r.usage));
@@ -361,7 +363,7 @@ export class AnthropicLlmClient implements LlmClient {
         try {
           response = await withLlmSpan(
             ctx.tracer ?? null,
-            { provider: "anthropic", model: req.model, operation: "chat" },
+            { provider: this.provider, model: req.model, operation: "chat" },
             async () => {
               setLlmRequestAttributes({ maxTokens: ANTHROPIC_MAX_TOKENS });
               const r = await this.anthropic.messages.create(

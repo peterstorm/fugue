@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { dagId, gitSha, noopTracer, ok, tokensOnly } from "@fuguejs/framework";
+import { dagId, gitSha, noopTracer, noopObserver, ok, tokensOnly } from "@fuguejs/framework";
 import type { DagDef, LlmClient } from "@fuguejs/framework";
 import type { RegisteredDag } from "../../domain/registry.js";
 import type { RedisPort, SharedInfra } from "../../ports.js";
@@ -20,7 +20,7 @@ export const mappedHostInfra = (redis: RedisPort, llm: LlmClient = {
   sendWithTools: async (req) => ok({ output: req.schema.parse(7), rawText: "7", ...tokensOnly(10, 5) }),
 }): SharedInfra => ({
   redis, llm, llmPricingModel: { kind: "request" },
-  spendLedger: createInMemorySpendLedger(), tracer: noopTracer,
+  spendLedger: createInMemorySpendLedger(), tracer: noopTracer, observer: noopObserver,
   contentFilter: null, prompts: null,
   logger: { info: () => {}, warn: () => {}, error: () => {} }, capabilities: [],
 });

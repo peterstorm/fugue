@@ -12,7 +12,7 @@
  * fetch helper covers Bun's UDS `fetch` option.
  */
 
-import { ok, err, noopTracer, gitSha } from "@fuguejs/framework";
+import { ok, err, noopTracer, noopObserver, gitSha } from "@fuguejs/framework";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GitPort, ModuleLoaderPort, BulkLoadResult, SharedInfra, RedisPort } from "../../ports.js";
@@ -124,6 +124,7 @@ export const fakeInfra = (redis: RedisPort): SharedInfra => ({
   redis,
   spendLedger: createInMemorySpendLedger(),
   tracer: noopTracer,
+  observer: noopObserver,
   contentFilter: null,
   prompts: null,
   logger: { info: () => {}, warn: () => {}, error: () => {} },

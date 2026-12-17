@@ -7,12 +7,17 @@ import {
   createHostLlmClient,
   createJsonConsoleLogger,
   disconnectRedisClients,
+  frameworkLoggerOver,
   hostLlmPricingModel,
+  observabilityResource,
   planHostLlm,
   redisOperationFailure,
   redisUrlRedactions,
   warnIfRedisUnauthenticated,
+  withObservability,
 } from "../entrypoint-wiring.js";
+import type { ObservabilitySeams } from "../adapters/observability.js";
+import type { ObservabilityPlan, SampleRatio } from "../domain/observability-plan.js";
 import { createFetchNode, DAG_INPUT, dagId, defineDagFromArray, gitSha, nodeId, ok, tokensOnly } from "@fuguejs/framework";
 import type { CapabilityBroker, DagId, LlmClient, ScopedCapabilityHandle } from "@fuguejs/framework";
 import { z } from "zod";
@@ -576,5 +581,99 @@ describe("the sync route meters a broker-minted LLM against the run's spend budg
     const run = await meteredRun(2);
     expect(run.status).toBe(200);
     expect(run.providerCalls()).toBe(2);
+  });
+});
+
+describe("observability entry wiring", () => {
+  const recording = () => {
+    const lines: Array<{ level: string; message: string; data?: Record<string, unknown> }> = [];
+    const logger = {
+      info: (message: string, data?: Record<string, unknown>) => lines.push({ level: "info", message, ...(data ? { data } : {}) }),
+      warn: (message: string, data?: Record<string, unknown>) => lines.push({ level: "warn", message, ...(data ? { data } : {}) }),
+      error: (message: string, data?: Record<string, unknown>) => lines.push({ level: "error", message, ...(data ? { data } : {}) }),
+    };
+    return { logger, lines };
+  };
+
+  it("routes framework diagnostics to the host log at their level, an error as its message", () => {
+    const { logger, lines } = recording();
+    const framework = frameworkLoggerOver(logger);
+
+    framework.debug("dropped");
+    framework.warn("export failed", new Error("socket closed"));
+    framework.error("plain");
+
+    expect(lines).toEqual([
+      { level: "warn", message: "export failed", data: { detail: ["socket closed"] } },
+      { level: "error", message: "plain" },
+    ]);
+  });
+
+  it("names the host on every span, and a worker by its tenant", () => {
+    expect(observabilityResource()).toEqual({ serviceName: "fugue-host" });
+    expect(observabilityResource("lead" as never)).toEqual({
+      serviceName: "fugue-host",
+      attributes: { "service.namespace": "lead", "fugue.tenant": "lead" },
+    });
+  });
+
+  it("the parsed config carries its plan: with no backend selected the host serves untraced", async () => {
+    const { logger } = recording();
+    const config = makeConfig();
+    expect(config.observability.kind).toBe("off");
+
+    let backends: readonly string[] | undefined;
+    await withObservability(config, logger, observabilityResource(), async (observability) => {
+      backends = observability.backends;
+    });
+    expect(backends).toEqual([]);
+  });
+
+  /** An MLflow plan over a fake pipeline whose shutdown is counted. */
+  const tracedRun = () => {
+    const drains: string[] = [];
+    const plan: ObservabilityPlan = {
+      kind: "exporting",
+      targets: [{ kind: "mlflow", trackingUri: "http://localhost:5000" as never, experimentId: "0" as never }],
+      sampleRatio: 1 as SampleRatio,
+      content: "redacted",
+      ignored: [],
+    };
+    const seams: Partial<ObservabilitySeams> = {
+      initTracing: async (tracing) =>
+        ({ policy: tracing.policy, flush: async () => {}, shutdown: async () => { drains.push("tracing"); }, exporterFailures: () => null }) as never,
+      mlflowExporter: () => ({ export: (_s: unknown, cb: (r: { code: number }) => void) => cb({ code: 0 }), shutdown: async () => {} }) as never,
+    };
+    return { drains, config: { observability: plan }, seams };
+  };
+
+  it("drains observability once when serving throws, and rethrows the failure", async () => {
+    const { logger } = recording();
+    const { drains, config, seams } = tracedRun();
+    const boom = new Error("boot failed");
+
+    await expect(withObservability(config, logger, observabilityResource(), async () => { throw boom; }, seams)).rejects.toBe(boom);
+    expect(drains).toEqual(["tracing"]);
+  });
+
+  it("a serve that already drained on its own exit path and then throws is not drained twice", async () => {
+    const { logger } = recording();
+    const { drains, config, seams } = tracedRun();
+
+    await expect(
+      withObservability(config, logger, observabilityResource(), async (observability) => {
+        await observability.shutdown();
+        throw new Error("after the shutdown hook");
+      }, seams),
+    ).rejects.toThrow("after the shutdown hook");
+    expect(drains).toEqual(["tracing"]);
+  });
+
+  it("serving normally leaves observability running for the shutdown hook", async () => {
+    const { logger } = recording();
+    const { drains, config, seams } = tracedRun();
+
+    await withObservability(config, logger, observabilityResource(), async () => {}, seams);
+    expect(drains).toEqual([]);
   });
 });

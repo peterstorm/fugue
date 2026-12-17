@@ -34,6 +34,7 @@ import {
   EVENT_NODE_OUTPUT,
   NODE_KIND_TO_SPAN_TYPE,
   SPAN_TYPE_CHAIN,
+  nodeSpanName,
 } from "../tracing/semantic-conventions.js";
 import { bestEffort, bestEffortLog } from "./best-effort.js";
 import type { SideEffectProfile } from "../types/side-effects.js";
@@ -309,7 +310,7 @@ export const withTracedNodeSpan = async (
   let callbackResult: Promise<TracedNodeOutcome> | undefined;
   try {
     return await fwTracer().startActiveSpan(
-      `node:${nodeId}`,
+      nodeSpanName(nodeId),
       { attributes: attrs },
       (span) => {
         callbackResult = executeNode(span);

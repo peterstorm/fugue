@@ -9,6 +9,8 @@
  *   thinking-presence boolean. These keep the framework-owned `ai.*` prefix.
  */
 
+import type { GenAiProvider } from "../types/llm.js";
+
 // --- Framework-owned span attributes (not covered by OTel GenAI semconv) ---
 
 export const AI_NODE_ID = "ai.node.id";
@@ -46,6 +48,18 @@ export const AI_HUMAN_CONFIDENCE_SOURCE = "ai.human.confidence_source_at_interve
 // Names mirror the OTel `@opentelemetry/semantic-conventions/incubating` exports.
 
 export const GEN_AI_SYSTEM = "gen_ai.system";
+/** Who serves the call (`anthropic`, `openai`, `azure.ai.openai`): the name newer GenAI conventions use for `gen_ai.system`. */
+export const GEN_AI_PROVIDER_NAME = "gen_ai.provider.name";
+/**
+ * The agent a span acts for. On the run span both are the DAG id: Azure AI
+ * Foundry lists a trace in its Traces view by the root span's
+ * `gen_ai.operation.name = invoke_agent` and `gen_ai.agent.id`, matched to
+ * the agent registered under that id.
+ */
+export const GEN_AI_AGENT_ID = "gen_ai.agent.id";
+export const GEN_AI_AGENT_NAME = "gen_ai.agent.name";
+/** `gen_ai.operation.name` of a span that runs an agent end to end: a DAG run. */
+export const GEN_AI_OPERATION_INVOKE_AGENT = "invoke_agent";
 export const GEN_AI_OPERATION_NAME = "gen_ai.operation.name";
 export const GEN_AI_REQUEST_MODEL = "gen_ai.request.model";
 export const GEN_AI_REQUEST_TEMPERATURE = "gen_ai.request.temperature";
@@ -82,6 +96,31 @@ export const GEN_AI_TOOL_CALL_ARGUMENTS = "gen_ai.tool.call.arguments";
 export const GEN_AI_TOOL_CALL_RESULT = "gen_ai.tool.call.result";
 export const ERROR_TYPE = "error.type";
 
+/**
+ * The `gen_ai.system` value for a `gen_ai.provider.name`: the same name, but
+ * Azure OpenAI is `az.ai.openai` under the older convention readers still use.
+ */
+export const genAiSystemOf = (provider: GenAiProviderName): string =>
+  provider === "azure.ai.openai" ? "az.ai.openai" : provider;
+
+/**
+ * A provider name as a span carries it: one of the framework's
+ * {@link GenAiProvider}s, or a test double's own name. Literal checking and
+ * completion stay for the real ones.
+ */
+export type GenAiProviderName = GenAiProvider | (string & {});
+
+/**
+ * The GenAI attributes naming who served an LLM call — the one encoding both
+ * span writers use. A known provider sets `gen_ai.provider.name` and the
+ * matching `gen_ai.system`; an unknown one (a client that declares none) only
+ * `gen_ai.system = unknown`.
+ */
+export const genAiProviderAttributes = (provider: GenAiProviderName | undefined): Readonly<Record<string, string>> =>
+  provider === undefined
+    ? { [GEN_AI_SYSTEM]: "unknown" }
+    : { [GEN_AI_PROVIDER_NAME]: provider, [GEN_AI_SYSTEM]: genAiSystemOf(provider) };
+
 // --- Span Event Names ---
 
 export const EVENT_NODE_INPUT = "ai.node.input";
@@ -94,6 +133,20 @@ export const EVENT_LLM_COST = "ai.llm.cost";
 export const EVENT_GEN_AI_SYSTEM_MESSAGE = "gen_ai.system.message";
 export const EVENT_GEN_AI_USER_MESSAGE = "gen_ai.user.message";
 export const EVENT_GEN_AI_ASSISTANT_MESSAGE = "gen_ai.assistant.message";
+
+// --- Span Names ---
+
+const NODE_SPAN_PREFIX = "node:";
+
+/** The span of one node attempt: `node:<nodeId>`, opened once per `node-start`, so a repeat is a retry. */
+export const nodeSpanName = (nodeId: string): string => `${NODE_SPAN_PREFIX}${nodeId}`;
+
+/** The node id a span name carries, or `null` when the span is not a node attempt's. */
+export const nodeIdOfSpanName = (name: string): string | null => {
+  if (!name.startsWith(NODE_SPAN_PREFIX)) return null;
+  const nodeId = name.slice(NODE_SPAN_PREFIX.length);
+  return nodeId === "" ? null : nodeId;
+};
 
 // --- Span Type Values ---
 

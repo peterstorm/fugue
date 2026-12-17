@@ -37,6 +37,9 @@
             pkgs.redis
             # hitl:smoke mints a throwaway certificate for its local review-card receiver.
             pkgs.openssl
+            # observability:smoke queries Application Insights as your `az login`;
+            # also the CLI for finding the Foundry resources and their settings.
+            pkgs.azure-cli
           ];
         };
       });

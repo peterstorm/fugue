@@ -690,6 +690,7 @@ export const createNodeContextForDag = async (
     runId,
     dagId,
     tracer: shared.tracer,
+    observer: shared.observer,
     llm,
     budget: authority.budget,
     cache,

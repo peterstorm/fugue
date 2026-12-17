@@ -40,8 +40,11 @@ export {
 } from "./semantic-conventions.js";
 
 // OTel pipeline setup
-export type { TracingConfig, TracingHandle } from "./init.js";
-export { initTracing, normalizeExporter } from "./init.js";
+export type { TracingConfig, TracingHandle, TracingResource } from "./init.js";
+export { initTracing, normalizeExporter, otelResourceOf, tracingResourceAttributes } from "./init.js";
+
+// The OpenTelemetry adapter of the `Tracer` port (`ctx.tracer.withSpan`)
+export { otelTracer } from "./otel-tracer.js";
 
 // Re-export the OTel `SpanExporter` contract so consumers (e.g. the app
 // composition layer) can name the exporter type WITHOUT a direct

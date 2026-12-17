@@ -28,6 +28,7 @@ import type { Result } from "@fuguejs/framework";
 import type { HostError } from "./host-error.js";
 import type { TenantId } from "./tenant.js";
 import { LlmBudgetDeclarationSchema } from "./llm-budget.js";
+import { FOUNDRY_AUTH_MODES, TRACE_CONTENT_MODES, observabilityPlanOf, type ObservabilityPlan } from "./observability-plan.js";
 import { parseEntraClientId, parseEntraTenantId } from "./entra-guid.js";
 import { parseCapabilityName, type AssignedScopes, type AuthorityOverridesSource, type CapabilityName } from "./capability-catalog.js";
 import { parseCustodyKeyring } from "./custody-keyring.js";
@@ -605,8 +606,6 @@ const HostConfigFieldsSchema = z.object({
         ? undefined
         : valueOrIssue(mapErr(parseDynamicsOrgHost(raw), () => "must be the bare Dynamics org host name (e.g. org.crm4.dynamics.com)"), ctx),
     ),
-  /** OpenTelemetry OTLP exporter endpoint */
-  OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional(),
   // ── Human-in-the-loop (ADR-0060) ───────────────────────────────────────
   /**
    * Microsoft Teams Incoming Webhook (Workflows) URL for human-review
@@ -710,10 +709,50 @@ const HostConfigFieldsSchema = z.object({
     "HITL_TEAM_CHANNELS must be valid JSON",
     "HITL_TEAM_CHANNELS must be a JSON object of aadGroupId → non-empty fugue team id",
   ),
-  /** MLflow tracking server URI */
+  /**
+   * Where traces and domain events go: a comma-separated list of `mlflow`
+   * and/or `foundry`. Unset → tracing off. Both → every span goes to each
+   * backend. Decided, with the settings below, by `observabilityPlanOf`
+   * (domain/observability-plan.ts); an incomplete selection refuses the boot.
+   */
+  OBSERVABILITY_TRACE_BACKENDS: z.string().optional(),
+  /** MLflow tracking server URI (http/https); required when `mlflow` is selected. */
   MLFLOW_TRACKING_URI: z.string().optional(),
-  /** MLflow experiment ID */
+  /** MLflow experiment ID; defaults to `0`, MLflow's default experiment. */
   MLFLOW_EXPERIMENT_ID: z.string().optional(),
+  /**
+   * Application Insights connection string of the resource Azure AI Foundry's
+   * Tracing tab reads. Required when `foundry` is selected, under both
+   * AZURE_AUTH_MODE values. SECRET — never logged.
+   */
+  APPLICATIONINSIGHTS_CONNECTION_STRING: z.string().optional(),
+  /**
+   * How the host authenticates to Application Insights: `connection-string`
+   * (the default) or `entra-id` (DefaultAzureCredential; the identity needs
+   * Monitoring Metrics Publisher on the resource).
+   */
+  AZURE_AUTH_MODE: z.enum(FOUNDRY_AUTH_MODES).default("connection-string"),
+  /**
+   * Share of successful, retry-free traces kept, 0–1. Traces with an error or a
+   * retry are always kept. Defaults to 1: every trace. A blank value (say,
+   * `TRACE_SAMPLE_RATIO=` from an unset template variable) is unset, not 0:
+   * coercing it would silently drop every successful trace.
+   */
+  TRACE_SAMPLE_RATIO: z.preprocess(
+    (raw) => (typeof raw === "string" && raw.trim() === "" ? undefined : raw),
+    z.coerce.number().min(0).max(1).default(1),
+  ),
+  /**
+   * NOT a host setting (removed by ADR-0115): the OpenTelemetry SDK ignores it
+   * when span processors are given, as the host's are. Read only so a leftover
+   * value is reported as ignored instead of promising an OTLP export nothing does.
+   */
+  OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional(),
+  /**
+   * What spans may carry of prompts, outputs and node data: `redacted` (the
+   * default — nothing), `pii-scrubbed` (the built-in scrubber) or `full`.
+   */
+  TRACE_CONTENT: z.enum(TRACE_CONTENT_MODES).default("redacted"),
   /** Number of failures before circuit breaker opens */
   CIRCUIT_BREAKER_THRESHOLD: z.coerce.number().int().min(1).default(5),
   /** Time window for circuit breaker failure counting (ms) */
@@ -1323,6 +1362,12 @@ export const tokenDigestPostureOf = (
     ? UNKEYED_POSTURE
     : { kind: "keyed", keyring: c.FUGUE_TOKEN_STORE_KEYS, legacyRead: c.FUGUE_TOKEN_STORE_LEGACY_READ };
 
+/** Every reason the observability settings cannot be planned (domain/observability-plan.ts). */
+export const observabilityIssues = (c: HostConfigFields): readonly ConfigIssue[] => {
+  const plan = observabilityPlanOf(c);
+  return plan.ok ? [] : plan.error;
+};
+
 /**
  * Every cross-field check, in the order their issues are reported. The Entra
  * identity keys have none here: a partial Entra leg is dark with a warning, not
@@ -1331,6 +1376,7 @@ export const tokenDigestPostureOf = (
  */
 const HOST_CONFIG_CHECKS: readonly ((c: HostConfigFields) => readonly ConfigIssue[])[] = [
   llmProviderIssues,
+  observabilityIssues,
   documentsAdapterIssues,
   secretBearingEndpointIssues,
   cdratorCapabilityIssues,
@@ -1385,14 +1431,18 @@ type HostLlmConfig =
       readonly AZURE_OPENAI_MODEL: string;
     };
 
-/** Parsed host configuration with provider-specific LLM requirements encoded. */
-export type HostConfig = ParsedHostConfig & HostLlmConfig;
+/**
+ * Parsed host configuration with provider-specific LLM requirements encoded,
+ * carrying its Observability Plan: decided once, at the parse, so the shell
+ * that starts observability takes the plan and has no refusal of its own.
+ */
+export type HostConfig = ParsedHostConfig & HostLlmConfig & Readonly<{ observability: ObservabilityPlan }>;
 
 /** A provider credential that is actually present: declared, and not blank. */
 const isSupplied = (value: string | undefined): value is string =>
   value !== undefined && value.length > 0;
 
-const withLlmPostcondition = (config: ParsedHostConfig): HostConfig | undefined => {
+const withLlmPostcondition = (config: ParsedHostConfig): (ParsedHostConfig & HostLlmConfig) | undefined => {
   if (config.LLM_PROVIDER === "anthropic") {
     return isSupplied(config.ANTHROPIC_API_KEY)
       ? { ...config, LLM_PROVIDER: "anthropic", ANTHROPIC_API_KEY: config.ANTHROPIC_API_KEY }
@@ -1467,21 +1517,29 @@ export type FugueYaml = z.infer<typeof FugueYamlSchema>;
  */
 export const parseHostConfig = (env: Record<string, string | undefined>): Result<HostConfig, HostError> => {
   const result = HostConfigSchema.safeParse(env);
-  if (result.success) {
-    const config = withLlmPostcondition(result.data);
-    return config === undefined
-      ? err({
-          kind: "config-invalid",
-          message: "LLM provider configuration did not satisfy its parsed postcondition",
-        })
-      : ok(config);
+  if (!result.success) return err({ kind: "config-invalid", message: issuesMessage(result.error) });
+  const config = withLlmPostcondition(result.data);
+  if (config === undefined) {
+    return err({
+      kind: "config-invalid",
+      message: "LLM provider configuration did not satisfy its parsed postcondition",
+    });
   }
-  return err({ kind: "config-invalid", message: issuesMessage(result.error) });
+  // `observabilityIssues` has already refused an unplannable selection; this
+  // refusal only keeps the parse total.
+  const plan = observabilityPlanOf(config);
+  return plan.ok
+    ? ok({ ...config, observability: plan.value })
+    : err({ kind: "config-invalid", message: keyedMessage(plan.error.map((i) => ({ key: i.field, message: i.message }))) });
 };
 
-/** Every issue of a refused config parse, each at its key, in one line. No issue echoes a value. */
+/** Issues as one line, each at its key — the one rendering every config refusal uses. No issue echoes a value. */
+const keyedMessage = (issues: readonly { readonly key: string; readonly message: string }[]): string =>
+  issues.map((i) => `${i.key}: ${i.message}`).join("; ");
+
+/** Every issue of a refused config parse, each at its key, in one line. */
 const issuesMessage = (error: z.ZodError): string =>
-  error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+  keyedMessage(error.issues.map((i) => ({ key: i.path.join("."), message: i.message })));
 
 // ---------------------------------------------------------------------------
 // Agent onboarding config (ADR-0109)

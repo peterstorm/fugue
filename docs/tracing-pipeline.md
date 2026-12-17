@@ -9,7 +9,7 @@
 
 The framework exports traces via the **OpenTelemetry Protocol (OTLP)**. Span attributes follow the **OTel GenAI semantic conventions** (`gen_ai.*`) wherever the spec covers what we're emitting, with a small framework-owned `ai.*` namespace for things the spec doesn't address (cost, DAG/run/node identity, guardrail outcomes). See ADR 0023.
 
-The default exporter targets MLflow's OTLP endpoint (`POST /v1/traces`); any other GenAI-aware OTLP backend (Phoenix, Langfuse, Honeycomb, Tempo) works by swapping the exporter in bootstrap — the framework emits standard names. Two or more backends can be selected simultaneously (FR-002): the same spans fan out to every exporter via `CompositeSpanExporter` with per-child fault isolation.
+The default exporter targets MLflow's OTLP endpoint (`POST /v1/traces`); any other GenAI-aware OTLP backend (Phoenix, Langfuse, Honeycomb, Tempo) works because the framework emits standard names: an application embedding the framework passes that backend's exporter to `initTracing` itself, and the host would gain it as a further backend target (ADR-0115; today the host selects MLflow and Foundry). Two or more backends can be selected simultaneously (FR-002): the same spans fan out to every exporter via `CompositeSpanExporter` with per-child fault isolation.
 
 No `@mlflow/core` dependency — uses pure `@opentelemetry/api` and `@opentelemetry/sdk-node`.
 
@@ -209,9 +209,9 @@ All export — single, dual, and the domain-events/metrics layer — happens dur
 
 ### Composing the backends
 
-The framework provides the exporters, `initTracing` and the domain-event observers; it does not choose backends. An embedding application builds the exporter list (an MLflow exporter, an Azure Monitor exporter, or both), passes it to `initTracing` together with one `PersistencePolicy`, and, when Foundry is a backend, wraps `AiFoundryObserver` in a `BufferedObserver` that shares **that same policy instance**, so a discarded trace produces no orphaned domain events (FR-021, SC-010). Without Foundry the observer is `NoopObserver`.
+The framework provides the exporters, `initTracing` (with a `resource` naming the service) and the domain-event observers; it does not choose backends. The host does, from `OBSERVABILITY_TRACE_BACKENDS` (`packages/host/src/adapters/observability.ts`): it builds the exporter list, passes it to `initTracing` with one `PersistencePolicy`, and, when Foundry is a backend, reports runs to a `FoundryRunSummaryObserver` inside a `BufferedObserver` that shares **that same policy instance**, so a discarded trace produces no orphaned domain events (FR-021, SC-010). Without Foundry the observer is `NoopObserver`; with tracing off the tracer is `noopTracer`. See [observability-backends.md](./observability-backends.md) for the settings, auth, and the domain-events/metrics layer.
 
-The host does not do this composition yet: it runs with `noopTracer` and no observer. See [observability-backends.md](./observability-backends.md) for the steps, auth, and the domain-events/metrics layer.
+`TracingHandle.shutdown()` also releases the process-global OTel registrations `NodeSDK.start()` made, so a later `initTracing` in the same process takes effect instead of feeding a shut-down provider.
 
 ## Limitations
 

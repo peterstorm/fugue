@@ -47,7 +47,7 @@ Parsed from `process.env` at startup. Key fields:
 - `PORT` — HTTP listen port (default: 3000)
 - `MAX_GLOBAL_CONCURRENCY` / `DEFAULT_DAG_CONCURRENCY` — capacity limits
 - `LLM_PROVIDER` + API keys — LLM client configuration
-- `OTEL_EXPORTER_OTLP_ENDPOINT` — observability
+- OTEL_EXPORTER_OTLP_ENDPOINT — observability (removed 2026-12-17 by [ADR-0115](0115-the-host-composes-its-observability-backends-from-configuration.md): the OpenTelemetry SDK ignored it once span processors were given explicitly; trace backends are now selected by `OBSERVABILITY_TRACE_BACKENDS`)
 - `CIRCUIT_BREAKER_THRESHOLD` / `CIRCUIT_BREAKER_WINDOW_MS` — breaker config
 
 All optional fields have sensible defaults. Zod's `.coerce` handles string→number parsing. Validation failure at startup prints each invalid field with its constraint and exits non-zero.

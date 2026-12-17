@@ -150,6 +150,8 @@ export const runLlmCallPipeline = async <O>(
     ...(cacheWriteTtl ? { cacheWriteTtl } : {}),
     thinking: llmResponse.thinking,
     contentFilter: ctx.contentFilter,
+    // Both LLM nodes call `ctx.llm`, so it is the client that served this call.
+    ...(ctx.llm?.provider === undefined ? {} : { provider: ctx.llm.provider }),
   });
 
   // 4b. A declared cache policy that neither wrote nor read an entry did

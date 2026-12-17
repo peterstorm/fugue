@@ -423,6 +423,8 @@ export const runScopedLlmFacade = (
 
   facade.sendStructured = bind("sendStructured");
   facade.sendWithTools = bind("sendWithTools");
+  // The provider is data, not an operation: forwarded so LLM spans can name it.
+  if (metered.provider !== undefined) facade.provider = metered.provider;
   for (const [alias, operation] of Object.entries(aliases)) {
     if (alias === "sendStructured" || alias === "sendWithTools") {
       throw new Error(`runScopedOperations cannot replace standard operation '${alias}'`);

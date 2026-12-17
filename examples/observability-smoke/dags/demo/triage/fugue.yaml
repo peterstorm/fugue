@@ -1,0 +1,4 @@
+# Per-DAG deployment config the host reads alongside dag.ts. The admin token the
+# smoke uses can run any team's DAGs.
+team: demo
+owner: smoke

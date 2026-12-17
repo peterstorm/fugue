@@ -15,6 +15,7 @@ import type {
   LlmClient,
   LlmPricingModel,
   Tracer,
+  Observer,
   PromptAccess,
   RunId,
   Spend,
@@ -382,7 +383,14 @@ export type SharedInfra = {
    * merely because Redis exposes ledger primitives.
    */
   readonly spendLedger: SpendLedgerPort;
+  /** The run tracer: OpenTelemetry-backed when tracing is on, a no-op otherwise. */
   readonly tracer: Tracer;
+  /**
+   * The domain-event observer every run reports to: the Foundry run-summary
+   * observer when Foundry is a trace backend, a `NoopObserver` otherwise.
+   */
+  readonly observer: Observer;
+  /** What spans may carry of prompts, outputs and node data; `null` redacts it. */
   readonly contentFilter: ContentFilter | null;
   readonly prompts: PromptAccess | null;
   readonly logger: LogPort;

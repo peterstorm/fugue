@@ -10,10 +10,40 @@
  * single/[1]/[N] normalization rules.
  */
 import type { SpanExporter } from "@opentelemetry/sdk-trace-base";
+import { context, propagation, trace } from "@opentelemetry/api";
 import { NodeSDK } from "@opentelemetry/sdk-node";
+import { resourceFromAttributes, type Resource } from "@opentelemetry/resources";
 import { TailSamplingProcessor } from "../observer/tail-sampling-processor.js";
 import type { PersistencePolicy } from "../observer/policy.js";
 import { CompositeSpanExporter, type ChildFailureCount } from "./composite-exporter.js";
+import type { NonEmptyString } from "../types/non-empty-string.js";
+
+/**
+ * Who emits the spans: the OTel resource every exported span carries. Backends
+ * group by it — Application Insights shows `service.name` as the role name in
+ * Foundry and the application map, MLflow keeps it on each trace — so separate
+ * processes (a host, each tenant worker) stay distinguishable.
+ */
+export interface TracingResource {
+  /** `service.name`. Non-empty: an anonymous service is the OTel default. */
+  readonly serviceName: NonEmptyString;
+  /** Further resource attributes, e.g. `service.instance.id` or a tenant. Never `service.name`: that is {@link serviceName}. */
+  readonly attributes?: Readonly<Record<string, string>> & { readonly "service.name"?: never };
+}
+
+/** The resource attributes `resource` stands for; `service.name` cannot be overridden by `attributes`. */
+export const tracingResourceAttributes = (resource: TracingResource): Readonly<Record<string, string>> => ({
+  ...resource.attributes,
+  "service.name": resource.serviceName,
+});
+
+/**
+ * `resource` as an OpenTelemetry `Resource`, for any other OTel pipeline in the
+ * process that should name the same service — e.g. the Application Insights
+ * client a host's domain-event sink uses — so spans, events and metrics agree.
+ */
+export const otelResourceOf = (resource: TracingResource): Resource =>
+  resourceFromAttributes(tracingResourceAttributes(resource));
 
 export interface TracingConfig {
   /**
@@ -38,6 +68,11 @@ export interface TracingConfig {
   readonly exporter: SpanExporter | readonly [SpanExporter, ...SpanExporter[]];
   /** Persistence policy for tail-based sampling */
   readonly policy: PersistencePolicy;
+  /**
+   * The resource the spans carry. Absent → the OTel SDK's detected default
+   * (`unknown_service:<runtime>` unless `OTEL_SERVICE_NAME` is set).
+   */
+  readonly resource?: TracingResource;
 }
 
 /** Narrowing guard for the array arm of the exporter union. */
@@ -93,7 +128,10 @@ export interface TracingHandle {
   readonly policy: PersistencePolicy;
   /** Flush all pending traces */
   readonly flush: () => Promise<void>;
-  /** Shut down the tracing pipeline */
+  /**
+   * Shut down the tracing pipeline and release its process-global OTel
+   * registrations, so a later `initTracing` in this process takes effect.
+   */
   readonly shutdown: () => Promise<void>;
   /**
    * Cumulative per-child export-failure counts when MORE THAN ONE trace backend
@@ -112,6 +150,27 @@ export interface TracingHandle {
   readonly exporterFailures: () => ReadonlyArray<ChildFailureCount> | null;
 }
 
+/**
+ * Release the process-global registrations `NodeSDK.start()` made (tracer
+ * provider, context manager, propagator). `NodeSDK.shutdown()` stops the
+ * pipeline but leaves them registered, and the OTel API refuses a second
+ * registration, so without this a later `initTracing` in the same process
+ * would leave every span going to the shut-down provider — silently lost.
+ */
+const releaseGlobals = (): void => {
+  trace.disable();
+  context.disable();
+  propagation.disable();
+};
+
+/**
+ * The pipeline that holds the process-global registrations. Only the handle
+ * that is still the active one releases them on shutdown, so shutting down an
+ * old handle again (or after a newer pipeline started) cannot disable the live
+ * pipeline's provider and lose its spans.
+ */
+let activePipeline: symbol | null = null;
+
 export async function initTracing(config: TracingConfig): Promise<TracingHandle> {
   // Normalize at the boundary (imperative shell): single → as-is, [1] →
   // unwrapped, [N] → Composite, [] → throw. Everything downstream sees one
@@ -122,14 +181,36 @@ export async function initTracing(config: TracingConfig): Promise<TracingHandle>
   const composite = exporter instanceof CompositeSpanExporter ? exporter : null;
   const tailProcessor = new TailSamplingProcessor(exporter, config.policy);
 
-  const sdk = new NodeSDK({ spanProcessors: [tailProcessor] });
+  const sdk = new NodeSDK({
+    spanProcessors: [tailProcessor],
+    ...(config.resource !== undefined
+      ? { resource: otelResourceOf(config.resource) }
+      : {}),
+  });
   sdk.start();
+  const pipeline = Symbol("tracing-pipeline");
+  activePipeline = pipeline;
+  let stopped: Promise<void> | undefined;
 
   return {
     processor: tailProcessor,
     policy: config.policy,
     flush: async () => tailProcessor.forceFlush(),
-    shutdown: async () => sdk.shutdown(),
+    // Runs once; a repeat awaits the first. The globals are released even when
+    // the SDK's shutdown rejects (say, a final export fails), since a
+    // registration left behind would capture the next initTracing's spans into
+    // this dead provider, but only while this handle is still the active one.
+    shutdown: () =>
+      (stopped ??= (async () => {
+        try {
+          await sdk.shutdown();
+        } finally {
+          if (activePipeline === pipeline) {
+            releaseGlobals();
+            activePipeline = null;
+          }
+        }
+      })()),
     exporterFailures: () => (composite ? composite.childFailureCounts : null),
   };
 }

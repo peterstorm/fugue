@@ -257,9 +257,13 @@ All configuration is via environment variables, validated at startup with Zod. T
 | `DEFAULT_CHECKPOINT_TTL_MS` | `86400000` | Default checkpoint TTL (24 hr) |
 | `DOCUMENTS_ADAPTER` | — | Documents capability adapter (`fs`) |
 | `DOCUMENTS_FS_ROOT` | — | Root dir for fs documents (required when adapter=fs) |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | — | OpenTelemetry exporter endpoint |
-| `MLFLOW_TRACKING_URI` | — | MLflow tracking server URI |
-| `MLFLOW_EXPERIMENT_ID` | — | MLflow experiment ID |
+| `OBSERVABILITY_TRACE_BACKENDS` | — | Trace backends: `mlflow`, `foundry`, or both. Unset → tracing off. See [Observability Backends](../../docs/observability-backends.md) |
+| `MLFLOW_TRACKING_URI` | — | MLflow server (http/https); required when `mlflow` is selected |
+| `MLFLOW_EXPERIMENT_ID` | `0` | MLflow experiment |
+| `APPLICATIONINSIGHTS_CONNECTION_STRING` | — | Application Insights resource Foundry reads; required when `foundry` is selected (both auth modes). Secret |
+| `AZURE_AUTH_MODE` | `connection-string` | `connection-string` or `entra-id` (`DefaultAzureCredential`) |
+| `TRACE_SAMPLE_RATIO` | `1` | Share of ok, retry-free runs kept; errors and retries always kept |
+| `TRACE_CONTENT` | `redacted` | Prompt/output/node data on spans: `redacted`, `pii-scrubbed`, `full` |
 
 ### Map fan child concurrency and budget projection
 

@@ -16,9 +16,10 @@
  */
 
 import type { CapabilityHandle } from "@fuguejs/framework";
-import { createHttpCapability, systemClock, noopTracer } from "@fuguejs/framework";
+import { createHttpCapability, systemClock } from "@fuguejs/framework";
 import type { HostConfig } from "../domain/config.js";
 import type { LogPort, SharedInfra } from "../ports.js";
+import type { ObservabilityRuntime } from "./observability.js";
 import { createInMemorySpendLedger } from "./spend-ledger-memory.js";
 import { buildDocumentsCapability, describeDocumentsAdapter } from "./documents-capability.js";
 import { buildCdratorCapability } from "./cdrator-capability.js";
@@ -101,11 +102,15 @@ export const buildRuntimeCapabilities = async (
  * Git selection is by DAGS_LOCAL_PATH: a local path means the DAGs are already
  * on disk (the worker's per-tenant mount, or a dev checkout) and must NOT be
  * cloned; otherwise the remote adapter fetches them.
+ *
+ * `observability` is the started observability runtime (`startObservability`):
+ * its tracer, observer and content filter reach every run's context.
  */
 export const buildRuntimeDeps = async (
   config: HostConfig,
   redis: SharedInfra["redis"],
   logger: LogPort,
+  observability: Pick<ObservabilityRuntime, "tracer" | "observer" | "contentFilter">,
   logContext: Record<string, unknown> = {},
 ): Promise<{
   readonly sharedInfra: SharedInfra;
@@ -122,8 +127,9 @@ export const buildRuntimeDeps = async (
     // namespaced Redis ledger whenever its primitives are available and uses
     // this process-only backend only on a loud downgrade.
     spendLedger: createInMemorySpendLedger(),
-    tracer: noopTracer,
-    contentFilter: null,
+    tracer: observability.tracer,
+    observer: observability.observer,
+    contentFilter: observability.contentFilter,
     prompts: null,
     logger,
     capabilities,

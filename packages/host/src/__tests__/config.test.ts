@@ -605,7 +605,6 @@ describe("HostConfigSchema", () => {
       AZURE_OPENAI_API_KEY: "key",
       AZURE_OPENAI_DEPLOYMENT: "team-chat-production",
       AZURE_OPENAI_MODEL: "gpt-4o-mini",
-      OTEL_EXPORTER_OTLP_ENDPOINT: "http://localhost:4317",
       MLFLOW_TRACKING_URI: "http://localhost:5000",
       MLFLOW_EXPERIMENT_ID: "123",
     });

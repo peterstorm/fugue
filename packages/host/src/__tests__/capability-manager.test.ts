@@ -560,6 +560,18 @@ describe("capability-manager", () => {
       }
     });
 
+    it("forwards the metered client's provider, so LLM spans can name who served the call", () => {
+      const metered = {
+        provider: "azure.ai.openai",
+        sendStructured: async () => ok({}) as never,
+        sendWithTools: async () => ok({}) as never,
+      } as unknown as LlmClient;
+      expect(runScopedLlmFacade(metered, {}).provider).toBe("azure.ai.openai");
+
+      const anonymous = { sendStructured: metered.sendStructured, sendWithTools: metered.sendWithTools } as LlmClient;
+      expect("provider" in runScopedLlmFacade(anonymous, {})).toBe(false);
+    });
+
     it("refuses an alias naming an operation that does not exist", () => {
       const metered = {
         sendStructured: async () => ok({}) as never,

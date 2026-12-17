@@ -1680,3 +1680,18 @@ describe("metered-llm: request parameter validation", () => {
     );
   });
 });
+
+describe("createMeteredLlm — provider", () => {
+  it("keeps the inner client's provider visible, and adds none when the inner client has none", () => {
+    const { logger } = collectLogs();
+    const inner = {
+      provider: "azure.ai.openai",
+      sendStructured: async () => { throw new Error("not called"); },
+      sendWithTools: async () => { throw new Error("not called"); },
+    } as unknown as LlmClient;
+    expect(createMeteredLlm(inner, { logger }).provider).toBe("azure.ai.openai");
+
+    const anonymous = { sendStructured: inner.sendStructured, sendWithTools: inner.sendWithTools } as LlmClient;
+    expect("provider" in createMeteredLlm(anonymous, { logger })).toBe(false);
+  });
+});
