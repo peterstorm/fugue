@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from "bun:test";
-import { context, SpanStatusCode, type Tracer as OtelTracer } from "@opentelemetry/api";
+import { context, SpanStatusCode, type Span, type Tracer as OtelTracer } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { createOtelTracer, otelTracer } from "./otel-tracer.js";
@@ -10,6 +10,18 @@ import { AI_SPAN_TYPE } from "./semantic-conventions.js";
 const exporter = new InMemorySpanExporter();
 const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
 const contextManager = new AsyncLocalStorageContextManager();
+
+/** A tracer whose spans are real but have one method sabotaged by `patch`. */
+const tracerWhoseSpans = (patch: (span: Span) => void): OtelTracer => {
+  const real = provider.getTracer("otel-tracer-test");
+  return {
+    startSpan: (...args: Parameters<OtelTracer["startSpan"]>) => {
+      const span = real.startSpan(...args);
+      patch(span);
+      return span;
+    },
+  } as unknown as OtelTracer;
+};
 
 beforeAll(() => {
   context.setGlobalContextManager(contextManager.enable());
@@ -72,15 +84,7 @@ describe("otelTracer.withSpan", () => {
   });
 
   it("runs fn exactly once when the opened span cannot be ended", async () => {
-    const real = provider.getTracer("otel-tracer-test");
-    const endless = {
-      startSpan: (...args: Parameters<OtelTracer["startSpan"]>) => {
-        const span = real.startSpan(...args);
-        span.end = () => { throw new Error("end failed"); };
-        return span;
-      },
-    } as unknown as OtelTracer;
-    setFrameworkTracer(endless);
+    setFrameworkTracer(tracerWhoseSpans((span) => { span.end = () => { throw new Error("end failed"); }; }));
     let calls = 0;
 
     const value = await otelTracer.withSpan("unendable", "tool", async () => { calls++; return 7; });
@@ -90,15 +94,8 @@ describe("otelTracer.withSpan", () => {
   });
 
   it("runs fn exactly once, untraced, and ends the span when the span cannot be activated", async () => {
-    const real = provider.getTracer("otel-tracer-test");
     let ended = 0;
-    setFrameworkTracer({
-      startSpan: (...args: Parameters<OtelTracer["startSpan"]>) => {
-        const span = real.startSpan(...args);
-        span.end = () => { ended++; };
-        return span;
-      },
-    } as unknown as OtelTracer);
+    setFrameworkTracer(tracerWhoseSpans((span) => { span.end = () => { ended++; }; }));
     const original = context.with.bind(context);
     context.with = (() => { throw new Error("context manager down"); }) as typeof context.with;
     let calls = 0;
@@ -113,15 +110,7 @@ describe("otelTracer.withSpan", () => {
   });
 
   it("rethrows the original error when recording it on the span fails", async () => {
-    const real = provider.getTracer("otel-tracer-test");
-    const unrecordable = {
-      startSpan: (...args: Parameters<OtelTracer["startSpan"]>) => {
-        const span = real.startSpan(...args);
-        span.recordException = () => { throw new Error("recording failed"); };
-        return span;
-      },
-    } as unknown as OtelTracer;
-    setFrameworkTracer(unrecordable);
+    setFrameworkTracer(tracerWhoseSpans((span) => { span.recordException = () => { throw new Error("recording failed"); }; }));
     const original = new Error("the real failure");
     let calls = 0;
 
@@ -129,6 +118,9 @@ describe("otelTracer.withSpan", () => {
       otelTracer.withSpan("unrecordable", "tool", async () => { calls++; throw original; }),
     ).rejects.toBe(original);
     expect(calls).toBe(1);
+    // The span still says ERROR although its exception could not be recorded.
+    const [span] = exporter.getFinishedSpans();
+    expect(span!.status.code).toBe(SpanStatusCode.ERROR);
   });
 });
 
@@ -158,14 +150,7 @@ describe("otelTracer diagnostics", () => {
 
   it("a span that cannot be ended is a debug line, not a warning", async () => {
     const lines = recordingLogger();
-    const real = provider.getTracer("otel-tracer-test");
-    setFrameworkTracer({
-      startSpan: (...args: Parameters<OtelTracer["startSpan"]>) => {
-        const span = real.startSpan(...args);
-        span.end = () => { throw new Error("end failed"); };
-        return span;
-      },
-    } as unknown as OtelTracer);
+    setFrameworkTracer(tracerWhoseSpans((span) => { span.end = () => { throw new Error("end failed"); }; }));
 
     await createOtelTracer().withSpan("unendable", "tool", async () => undefined);
 

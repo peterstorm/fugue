@@ -9,6 +9,8 @@
  *   thinking-presence boolean. These keep the framework-owned `ai.*` prefix.
  */
 
+import type { GenAiProvider } from "../types/llm.js";
+
 // --- Framework-owned span attributes (not covered by OTel GenAI semconv) ---
 
 export const AI_NODE_ID = "ai.node.id";
@@ -98,8 +100,26 @@ export const ERROR_TYPE = "error.type";
  * The `gen_ai.system` value for a `gen_ai.provider.name`: the same name, but
  * Azure OpenAI is `az.ai.openai` under the older convention readers still use.
  */
-export const genAiSystemOf = (provider: string): string =>
+export const genAiSystemOf = (provider: GenAiProviderName): string =>
   provider === "azure.ai.openai" ? "az.ai.openai" : provider;
+
+/**
+ * A provider name as a span carries it: one of the framework's
+ * {@link GenAiProvider}s, or a test double's own name. Literal checking and
+ * completion stay for the real ones.
+ */
+export type GenAiProviderName = GenAiProvider | (string & {});
+
+/**
+ * The GenAI attributes naming who served an LLM call — the one encoding both
+ * span writers use. A known provider sets `gen_ai.provider.name` and the
+ * matching `gen_ai.system`; an unknown one (a client that declares none) only
+ * `gen_ai.system = unknown`.
+ */
+export const genAiProviderAttributes = (provider: GenAiProviderName | undefined): Readonly<Record<string, string>> =>
+  provider === undefined
+    ? { [GEN_AI_SYSTEM]: "unknown" }
+    : { [GEN_AI_PROVIDER_NAME]: provider, [GEN_AI_SYSTEM]: genAiSystemOf(provider) };
 
 // --- Span Event Names ---
 
@@ -122,8 +142,11 @@ const NODE_SPAN_PREFIX = "node:";
 export const nodeSpanName = (nodeId: string): string => `${NODE_SPAN_PREFIX}${nodeId}`;
 
 /** The node id a span name carries, or `null` when the span is not a node attempt's. */
-export const nodeIdOfSpanName = (name: string): string | null =>
-  name.startsWith(NODE_SPAN_PREFIX) ? name.slice(NODE_SPAN_PREFIX.length) : null;
+export const nodeIdOfSpanName = (name: string): string | null => {
+  if (!name.startsWith(NODE_SPAN_PREFIX)) return null;
+  const nodeId = name.slice(NODE_SPAN_PREFIX.length);
+  return nodeId === "" ? null : nodeId;
+};
 
 // --- Span Type Values ---
 

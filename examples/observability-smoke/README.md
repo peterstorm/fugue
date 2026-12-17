@@ -30,11 +30,11 @@ Application Insights ingestion takes one to a few minutes, so each backend's che
 |------|-----------|
 | Boot | the host with `OBSERVABILITY_TRACE_BACKENDS=mlflow,foundry` and `TRACE_CONTENT=pii-scrubbed`; it must log `Tracing on` naming every requested backend (a backend the host dropped fails the smoke, and the host log is printed) |
 | Run | `POST /dags/observability-triage/run`: `classify` calls the model (an LLM span with `gen_ai.*` usage and `ai.llm.cost_usd`), `route` is a plain transform |
-| Drain | SIGTERM: the host flushes the tracing pipeline, then the Application Insights client; a failed drain step fails the smoke |
-| MLflow | `POST /api/3.0/mlflow/traces/search` finds the trace whose root previews the run's `ai.run.id` |
-| Foundry | one KQL query over `dependencies`, `customEvents` and `customMetrics` must show the root and `node:classify` spans, `fugue.run.summary`, `fugue.run.latency_ms`, and no role name but `fugue-host` |
+| Drain | SIGTERM: the host flushes the tracing pipeline, then the Application Insights client; a failed drain step, a host that died before the signal, or an exit status other than 0 or 143 fails the smoke (with the host log) |
+| MLflow | `POST /api/3.0/mlflow/traces/search` finds the trace whose root previews the run's `ai.run.id`; it counts only once it is in state `OK` and carries the LLM call's token usage |
+| Foundry | one KQL query over `dependencies`, `customEvents` and `customMetrics` must show the root and `node:classify` spans, `fugue.run.summary`, `fugue.run.latency_ms`, and no role name but `fugue-host`. Spans and events are scoped to this run; the metric is scoped to the DAG (fugue's metrics carry `dagId`, no run id), so on a shared resource another run of the same DAG can satisfy it |
 
-MLflow is started from `infra/compose.yaml` when it is not already up, and stopped again on exit only if this run started it. Redis: whatever already answers on `REDIS_PORT` (default 6390, chosen to stay clear of the usual 6379) is reused; otherwise a throwaway container is started and stopped on exit. Check one backend with `OBSERVABILITY_TRACE_BACKENDS=foundry` (or `mlflow`); an unknown, blank or repeated entry is refused.
+MLflow is started from `infra/compose.yaml` when it is not already up, and stopped again on exit only if this run started it. Redis: whatever already answers on `REDIS_PORT` (default 6390, chosen to stay clear of the usual 6379) is reused; otherwise a throwaway container is started and stopped on exit. Check one backend with `OBSERVABILITY_TRACE_BACKENDS=foundry` (or `mlflow`); an unknown, blank or repeated entry is refused. `run.sh` reads the list through `bun smoke.ts backends`, the same parser `verify` uses.
 
 ## Files
 
@@ -43,7 +43,7 @@ dags/demo/triage/dag.ts         classify[llm] → route[transform]
 dags/demo/triage/fugue.yaml     team: demo
 dags/demo/triage/prompts/       the triage prompt
 run.sh                          boot, run, drain, verify; cleans up what it started
-smoke.ts                        the driver (run | verify); I/O only, the one place that prints errors and exits
-smoke-logic.ts                  parsing, the "arrived complete?" decisions, the poll loop (clock injected)
+smoke.ts                        the driver (run | verify | backends); I/O only, the one place that prints errors and exits
+smoke-logic.ts                  parsing (verify's settings included), the "arrived complete?" decisions, the poll loop (clock injected)
 smoke-logic.test.ts             their tests — no host, no network, a fake clock
 ```

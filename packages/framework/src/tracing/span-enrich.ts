@@ -16,10 +16,8 @@ import {
   AI_LLM_COST_PRICED,
   AI_LLM_COST_USD,
   AI_LLM_HAS_THINKING,
-  GEN_AI_PROVIDER_NAME,
   GEN_AI_REQUEST_MODEL,
-  GEN_AI_SYSTEM,
-  genAiSystemOf,
+  genAiProviderAttributes,
   AI_PROMPT_CACHE_EFFECTIVE,
   AI_PROMPT_CACHE_POLICY,
   GEN_AI_USAGE_CACHE_READ_TOKENS,
@@ -66,8 +64,7 @@ type CostBreakdown = ReturnType<typeof costBreakdownUsd>;
 // ai.llm.cost_usd for cost (not covered by the spec).
 const setRequestAttributes = (span: Span, opts: EnrichLlmSpanOpts, costUsd: number): void => {
   span.setAttribute(GEN_AI_REQUEST_MODEL, opts.model);
-  span.setAttribute(GEN_AI_SYSTEM, opts.provider === undefined ? "unknown" : genAiSystemOf(opts.provider));
-  if (opts.provider !== undefined) span.setAttribute(GEN_AI_PROVIDER_NAME, opts.provider);
+  span.setAttributes(genAiProviderAttributes(opts.provider));
   span.setAttribute(GEN_AI_USAGE_INPUT_TOKENS, opts.usage.tokensIn);
   span.setAttribute(GEN_AI_USAGE_OUTPUT_TOKENS, opts.usage.tokensOut);
   span.setAttribute(GEN_AI_USAGE_CACHE_WRITE_TOKENS, opts.usage.cacheWriteTokens);

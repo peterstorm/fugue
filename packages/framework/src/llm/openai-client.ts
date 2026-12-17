@@ -219,29 +219,30 @@ export interface OpenAILlmClientOpts {
  * require a `PRICE_TABLE` entry in `llm/cost.ts` for cost attribution to fire.
  */
 export class OpenAILlmClient implements LlmClient {
-  /** `azure.ai.openai` for an Azure deployment (an `apiVersion` selects Azure's URL and auth), else `openai`. */
+  /** `azure.ai.openai` for an Azure deployment, else `openai` — read from {@link deployment}, as the request is. */
   readonly provider: GenAiProvider;
   private readonly requestTimeoutMs: number;
   private readonly baseUrl: string;
   private readonly apiKey: string;
-  private readonly apiVersion: string | undefined;
+  /** Azure or OpenAI, decided once: the request's URL and auth and the span's provider both read it. */
+  private readonly deployment: { readonly kind: "azure"; readonly apiVersion: string } | { readonly kind: "openai" };
   private readonly modelOverride: string | undefined;
 
   constructor(opts: OpenAILlmClientOpts) {
     this.requestTimeoutMs = opts.requestTimeoutMs ?? 120_000;
     this.baseUrl = opts.baseUrl;
     this.apiKey = opts.apiKey;
-    this.apiVersion = opts.apiVersion;
+    this.deployment = opts.apiVersion ? { kind: "azure", apiVersion: opts.apiVersion } : { kind: "openai" };
     this.modelOverride = opts.modelOverride;
-    this.provider = opts.apiVersion ? "azure.ai.openai" : "openai";
+    this.provider = this.deployment.kind === "azure" ? "azure.ai.openai" : "openai";
   }
 
   private buildRequestConfig(): { url: string; headers: Record<string, string> } {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     let url: string;
-    if (this.apiVersion) {
+    if (this.deployment.kind === "azure") {
       const base = this.baseUrl.replace(/\/openai(\/deployments\/[^/]+)?$/, "");
-      url = `${base}/openai/responses?api-version=${this.apiVersion}`;
+      url = `${base}/openai/responses?api-version=${this.deployment.apiVersion}`;
       headers["api-key"] = this.apiKey;
     } else {
       url = `${this.baseUrl}/responses`;

@@ -29,15 +29,23 @@ import {
   type ObservabilitySeams,
 } from "../observability.js";
 import type { AppInsightsConnection } from "../app-insights-sink.js";
-import type { ObservabilityPlan, SampleRatio, TraceTarget } from "../../domain/observability-plan.js";
+import type {
+  AppInsightsConnectionString,
+  ObservabilityPlan,
+  SampleRatio,
+  TrackingUri,
+  TraceTarget,
+} from "../../domain/observability-plan.js";
 import type { LogPort } from "../../ports.js";
 
 const CONNECTION_STRING = "InstrumentationKey=secret-ikey-0000;IngestionEndpoint=https://example.test/";
 const nes = nonEmptyString;
 const RESOURCE = { serviceName: nes("fugue-host") };
 
-const MLFLOW: TraceTarget = { kind: "mlflow", trackingUri: nes("http://localhost:5000"), experimentId: nes("0") };
-const FOUNDRY: TraceTarget = { kind: "foundry", connectionString: nes(CONNECTION_STRING), auth: "connection-string" };
+// The plan mints these brands after checking them; a hand-built test plan asserts them.
+const CONNECTION = nes(CONNECTION_STRING) as AppInsightsConnectionString;
+const MLFLOW: TraceTarget = { kind: "mlflow", trackingUri: nes("http://localhost:5000") as TrackingUri, experimentId: nes("0") };
+const FOUNDRY: TraceTarget = { kind: "foundry", connectionString: CONNECTION, auth: "connection-string" };
 
 const exporting = (targets: readonly [TraceTarget, ...TraceTarget[]], sampleRatio = 1): ObservabilityPlan => ({
   kind: "exporting",
@@ -99,10 +107,11 @@ const isExporterList = (exporter: TracingConfig["exporter"]): exporter is readon
 const exportersOf = (config: TracingConfig): string[] =>
   (isExporterList(config.exporter) ? [...config.exporter] : [config.exporter]).map(tagOf);
 
-const runOf = (runId: string, status: "ok" | "error"): readonly ObserverEvent[] =>
+/** One run's events: node `n` attempted `attempts` times (more than once is a retry). */
+const runOf = (runId: string, status: "ok" | "error", attempts = 1): readonly ObserverEvent[] =>
   [
     { type: "run-start", runId, dagId: "d", timestamp: new Date() },
-    { type: "node-start", runId, dagId: "d", nodeId: "n", kind: "llm", timestamp: new Date() },
+    ...Array.from({ length: attempts }, () => ({ type: "node-start", runId, dagId: "d", nodeId: "n", kind: "llm", timestamp: new Date() })),
     { type: "run-end", runId, dagId: "d", status, duration: 5, timestamp: new Date() },
   ] as unknown as readonly ObserverEvent[];
 
@@ -171,52 +180,38 @@ describe("startObservability — exporting", () => {
     const recorded = recordingSink();
     const { seams, configs } = fakeSeams(recorded.sink);
     const runtime = await startObservability(exporting([FOUNDRY], 0), RESOURCE, recordingLogger().logger, seams);
-    const retried = [
-      { type: "run-start", runId: "run-retry", dagId: "d", timestamp: new Date() },
-      { type: "node-start", runId: "run-retry", dagId: "d", nodeId: "n", kind: "llm", timestamp: new Date() },
-      { type: "node-start", runId: "run-retry", dagId: "d", nodeId: "n", kind: "llm", timestamp: new Date() },
-      { type: "run-end", runId: "run-retry", dagId: "d", status: "ok", duration: 5, timestamp: new Date() },
-    ] as unknown as readonly ObserverEvent[];
-
-    for (const event of retried) runtime.observer.observe(event);
+    for (const event of runOf("run-retry", "ok", 2)) runtime.observer.observe(event);
     expect(recorded.events).toContain(FOUNDRY_EVENT_RUN_SUMMARY);
     expect(configs[0]!.policy.shouldFlush({ runId: "run-retry", status: "ok", totalDuration: 5, nodeCount: 1, retryCount: 1, freshnessViolationCount: 0, humanInterventionCount: 0, routeDecisionCount: 0 })).toBe(true);
     await runtime.shutdown();
   });
 
-  it("an entra-id Foundry target builds ONE credential, shared by its exporter and its sink", async () => {
+  /** Start one Foundry target under `auth`, counting credentials built and recording the connections handed out. */
+  const credentialProbe = async (auth: "entra-id" | "connection-string") => {
     const recorded = recordingSink();
     const { seams } = fakeSeams(recorded.sink);
     const credential = { getToken: async () => null } as unknown as TokenCredential;
     let built = 0;
     const seen: AppInsightsConnection[] = [];
-    await startObservability(
-      exporting([{ kind: "foundry", connectionString: nes(CONNECTION_STRING), auth: "entra-id" }]),
-      RESOURCE,
-      recordingLogger().logger,
-      {
-        ...seams,
-        credential: () => { built++; return credential; },
-        foundryExporter: (connection) => { seen.push(connection); return fakeExporter("foundry"); },
-        foundrySink: (connection) => { seen.push(connection); return recorded.sink; },
-      },
-    );
+    await startObservability(exporting([{ kind: "foundry", connectionString: CONNECTION, auth }]), RESOURCE, recordingLogger().logger, {
+      ...seams,
+      credential: () => { built++; return credential; },
+      foundryExporter: (connection) => { seen.push(connection); return fakeExporter("foundry"); },
+      foundrySink: (connection) => { seen.push(connection); return recorded.sink; },
+    });
+    return { built, seen, credential };
+  };
+
+  it("an entra-id Foundry target builds ONE credential, shared by its exporter and its sink", async () => {
+    const { built, seen, credential } = await credentialProbe("entra-id");
     expect(built).toBe(1);
-    expect(seen.map((c) => c.credential)).toEqual([credential, credential]);
+    expect(seen.map((c) => (c.auth === "entra-id" ? c.credential : undefined))).toEqual([credential, credential]);
   });
 
   it("a connection-string Foundry target builds no credential", async () => {
-    const recorded = recordingSink();
-    const { seams } = fakeSeams(recorded.sink);
-    let built = 0;
-    const seen: AppInsightsConnection[] = [];
-    await startObservability(exporting([FOUNDRY]), RESOURCE, recordingLogger().logger, {
-      ...seams,
-      credential: () => { built++; return {} as TokenCredential; },
-      foundrySink: (connection) => { seen.push(connection); return recorded.sink; },
-    });
+    const { built, seen } = await credentialProbe("connection-string");
     expect(built).toBe(0);
-    expect(seen[0]!.credential).toBeUndefined();
+    expect(seen.map((c) => c.auth)).toEqual(["connection-string", "connection-string"]);
   });
 
   it("says it is on with the message the observability smoke reads, naming the backends", async () => {

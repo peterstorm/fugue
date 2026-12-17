@@ -2,8 +2,8 @@
  * Observability Plan — the pure config → decision core of where the host sends
  * its traces and domain events.
  *
- * Tracing is OFF unless OBSERVABILITY_TRACE_BACKENDS names a backend, so a host
- * that sets nothing behaves as it always has. The list is comma-separated,
+ * Tracing is OFF unless OBSERVABILITY_TRACE_BACKENDS names a backend: the host
+ * then runs with the no-op tracer and observer. The list is comma-separated,
  * order-preserving, and takes `mlflow`, `foundry`, or both: with both, every
  * span goes to each backend (the framework fans out with per-backend fault
  * isolation), so MLflow keeps working alongside Azure AI Foundry.
@@ -16,9 +16,11 @@
  *     InstrumentationKey. It is required under AZURE_AUTH_MODE=entra-id too:
  *     the credential governs auth, the connection string still names the
  *     ingestion endpoint.
- * A backend's setting present while that backend is not selected is not an
- * error, but the plan lists it so the shell can warn that it is ignored; so is
- * OTEL_EXPORTER_OTLP_ENDPOINT, which is no host setting at all (ADR-0115).
+ * A backend's setting (MLFLOW_TRACKING_URI, MLFLOW_EXPERIMENT_ID,
+ * APPLICATIONINSIGHTS_CONNECTION_STRING) present while that backend is not
+ * selected is not an error, but the plan lists it so the shell can warn that
+ * it is ignored; so is OTEL_EXPORTER_OTLP_ENDPOINT, which is no host setting at
+ * all (ADR-0115). AZURE_AUTH_MODE has a default, so its presence is not known.
  * Values are stored trimmed: what was checked is what reaches the exporter.
  *
  * TRACE_SAMPLE_RATIO is the share of successful, retry-free traces kept (traces
@@ -69,10 +71,18 @@ export type SampleRatio = number & { readonly [sampleRatioBrand]: "SampleRatio" 
 export const TRACE_BACKENDS = ["mlflow", "foundry"] as const;
 export type TraceBackend = (typeof TRACE_BACKENDS)[number];
 
+declare const trackingUriBrand: unique symbol;
+/** An MLflow tracking URI checked to be http(s), minted only by {@link observabilityPlanOf}. */
+export type TrackingUri = NonEmptyString & { readonly [trackingUriBrand]: "TrackingUri" };
+
+declare const connectionStringBrand: unique symbol;
+/** An Application Insights connection string checked to carry an InstrumentationKey, minted only by {@link observabilityPlanOf}. SECRET. */
+export type AppInsightsConnectionString = NonEmptyString & { readonly [connectionStringBrand]: "AppInsightsConnectionString" };
+
 /** One place spans go, complete with what it needs to connect. */
 export type TraceTarget =
-  | Readonly<{ kind: "mlflow"; trackingUri: NonEmptyString; experimentId: NonEmptyString }>
-  | Readonly<{ kind: "foundry"; connectionString: NonEmptyString; auth: FoundryAuthMode }>;
+  | Readonly<{ kind: "mlflow"; trackingUri: TrackingUri; experimentId: NonEmptyString }>
+  | Readonly<{ kind: "foundry"; connectionString: AppInsightsConnectionString; auth: FoundryAuthMode }>;
 
 /**
  * A setting present but without effect, and why: its backend is not selected,
@@ -166,7 +176,11 @@ const mlflowTarget = (s: ObservabilitySettings): TargetResult => {
   if (!isHttpUrl(uri)) {
     return err({ field: "MLFLOW_TRACKING_URI", message: "MLFLOW_TRACKING_URI must be an http(s) URL" });
   }
-  return ok({ kind: "mlflow", trackingUri: uri, experimentId: nonBlank(s.MLFLOW_EXPERIMENT_ID) ?? DEFAULT_EXPERIMENT_ID });
+  return ok({
+    kind: "mlflow",
+    trackingUri: uri as TrackingUri,
+    experimentId: nonBlank(s.MLFLOW_EXPERIMENT_ID) ?? DEFAULT_EXPERIMENT_ID,
+  });
 };
 
 const foundryTarget = (s: ObservabilitySettings): TargetResult => {
@@ -185,7 +199,7 @@ const foundryTarget = (s: ObservabilitySettings): TargetResult => {
       message: "APPLICATIONINSIGHTS_CONNECTION_STRING has no InstrumentationKey; copy it whole from the resource's Overview page",
     });
   }
-  return ok({ kind: "foundry", connectionString, auth: s.AZURE_AUTH_MODE });
+  return ok({ kind: "foundry", connectionString: connectionString as AppInsightsConnectionString, auth: s.AZURE_AUTH_MODE });
 };
 
 const targetOf = (backend: TraceBackend, s: ObservabilitySettings): TargetResult =>
@@ -196,6 +210,7 @@ const unselected = (setting: ObservabilitySetting): IgnoredSetting => ({ setting
 /** The settings present without effect: a backend's settings while it is not selected, and the retired OTLP endpoint. */
 const ignoredSettings = (s: ObservabilitySettings, selected: readonly TraceBackend[]): readonly IgnoredSetting[] => [
   ...(!selected.includes("mlflow") && nonBlank(s.MLFLOW_TRACKING_URI) !== undefined ? [unselected("MLFLOW_TRACKING_URI")] : []),
+  ...(!selected.includes("mlflow") && nonBlank(s.MLFLOW_EXPERIMENT_ID) !== undefined ? [unselected("MLFLOW_EXPERIMENT_ID")] : []),
   ...(!selected.includes("foundry") && nonBlank(s.APPLICATIONINSIGHTS_CONNECTION_STRING) !== undefined
     ? [unselected("APPLICATIONINSIGHTS_CONNECTION_STRING")]
     : []),
@@ -216,8 +231,7 @@ export const observabilityPlanOf = (
   const selected = parseTraceBackends(s.OBSERVABILITY_TRACE_BACKENDS);
   if (!selected.ok) return selected;
   const ignored = ignoredSettings(s, selected.value);
-  const [firstBackend, ...restBackends] = selected.value;
-  if (firstBackend === undefined) return ok({ kind: "off", ignored });
+  if (selected.value.length === 0) return ok({ kind: "off", ignored });
 
   const ratio = s.TRACE_SAMPLE_RATIO;
   const ratioIssues: ObservabilityIssue[] =
@@ -227,7 +241,7 @@ export const observabilityPlanOf = (
 
   const targets: TraceTarget[] = [];
   const issues: ObservabilityIssue[] = [];
-  for (const backend of [firstBackend, ...restBackends]) {
+  for (const backend of selected.value) {
     const target = targetOf(backend, s);
     if (target.ok) targets.push(target.value);
     else issues.push(target.error);
@@ -235,9 +249,12 @@ export const observabilityPlanOf = (
   issues.push(...ratioIssues);
   const [firstIssue, ...moreIssues] = issues;
   if (firstIssue !== undefined) return err([firstIssue, ...moreIssues]);
-  // No issue means every selected backend, and there is at least one, became a target.
+  // No issue means every selected backend, and there is at least one, became a
+  // target. Were that ever broken, refusing beats quietly turning tracing off.
   const [firstTarget, ...moreTargets] = targets;
-  if (firstTarget === undefined) return ok({ kind: "off", ignored });
+  if (firstTarget === undefined) {
+    return err([{ field: BACKENDS_FIELD, message: "no backend could be planned from OBSERVABILITY_TRACE_BACKENDS (an internal fault)" }]);
+  }
 
   return ok({
     kind: "exporting",

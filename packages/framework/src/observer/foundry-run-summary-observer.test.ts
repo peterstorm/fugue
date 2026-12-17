@@ -37,7 +37,8 @@ const recordingSink = () => {
     trackMetric: (m) => { metrics.push(m); },
     flush: async () => { flushes++; },
   };
-  return { sink, events, metrics, get flushes() { return flushes; } };
+  const summaries = () => events.filter((e) => e.name === FOUNDRY_EVENT_RUN_SUMMARY);
+  return { sink, events, metrics, summaries, get flushes() { return flushes; } };
 };
 
 // ObserverEvent builders (branded ids are plain strings at runtime).
@@ -264,8 +265,7 @@ describe("FoundryRunSummaryObserver — orphan-buffer eviction", () => {
     obs.observe(runEnd("rActive", "d1", "ok", 10));
     const summaries = events.filter((e) => e.name === FOUNDRY_EVENT_RUN_SUMMARY);
     expect(summaries).toHaveLength(1);
-    const summary = summaries[0] as { measurements?: { nodeCount?: number } };
-    expect(summary.measurements?.nodeCount).toBe(3);
+    expect(summaries[0]!.measurements!.nodeCount).toBe(3);
   });
 
   test("an already-open buffer absorbs events even when the clock misbehaves", () => {
@@ -292,8 +292,7 @@ describe("FoundryRunSummaryObserver — orphan-buffer eviction", () => {
     obs.observe(runEnd("rHostile", "d1", "ok", 10));
     const summaries = events.filter((e) => e.name === FOUNDRY_EVENT_RUN_SUMMARY);
     expect(summaries).toHaveLength(1);
-    const summary = summaries[0] as { measurements?: { nodeCount?: number } };
-    expect(summary.measurements?.nodeCount).toBe(3);
+    expect(summaries[0]!.measurements!.nodeCount).toBe(3);
   });
 
   test("a run that emits run-end on time is never touched by the sweep", () => {
@@ -359,5 +358,42 @@ describe("FoundryRunSummaryObserver — orphan-buffer eviction", () => {
     expect(() => obs.observe(nodeStart("rHostile", "d1", "n1"))).not.toThrow();
     expect(() => obs.evictStale()).not.toThrow();
     expect(obs.droppedEvents).toBe(1);
+  });
+});
+
+describe("FoundryRunSummaryObserver — configuration and lifecycle", () => {
+  test("refuses a lifetime or sweep interval that would silently disable eviction", () => {
+    const { sink } = recordingSink();
+    for (const ttlMs of [Number.NaN, -1, 0, Number.POSITIVE_INFINITY]) {
+      expect(() => new FoundryRunSummaryObserver(sink, { ttlMs, sweepIntervalMs: 0 })).toThrow(RangeError);
+    }
+    for (const sweepIntervalMs of [Number.NaN, -5]) {
+      expect(() => new FoundryRunSummaryObserver(sink, { sweepIntervalMs })).toThrow(RangeError);
+    }
+  });
+
+  test("the background sweep evicts an orphaned run by itself, and stops after close()", async () => {
+    const { sink } = recordingSink();
+    let t = 0;
+    const obs = new FoundryRunSummaryObserver(sink, { ttlMs: 5, sweepIntervalMs: 5, now: () => t });
+    obs.observe(nodeStart("rOrphan", "d1", "n1"));
+    t = 100;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(obs.evicted).toBe(1);
+
+    obs.close();
+    obs.observe(nodeStart("rLater", "d1", "n1"));
+    t = 200;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(obs.evicted).toBe(1);
+  });
+
+  test("a run-end with no buffered events warns that its summary undercounts", () => {
+    const { warns } = recordingFrameworkLogger();
+    const { sink, summaries } = recordingSink();
+    const obs = new FoundryRunSummaryObserver(sink, { sweepIntervalMs: 0 });
+    obs.observe(runEnd("rLost", "d1", "ok", 3));
+    expect(summaries()).toHaveLength(1);
+    expect(warns.some((w) => w.msg.includes("run-end for runId 'rLost' with no buffered events"))).toBe(true);
   });
 });

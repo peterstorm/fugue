@@ -126,6 +126,11 @@ describe("observabilityPlanOf — exporting", () => {
     expect(plan.ok && plan.value.ignored).toEqual([{ setting: "MLFLOW_TRACKING_URI", reason: "backend-not-selected" }]);
   });
 
+  it("reports MLFLOW_EXPERIMENT_ID too when mlflow is not selected", () => {
+    const plan = observabilityPlanOf(settings({ MLFLOW_EXPERIMENT_ID: "7" }));
+    expect(plan.ok && plan.value.ignored).toEqual([{ setting: "MLFLOW_EXPERIMENT_ID", reason: "backend-not-selected" }]);
+  });
+
   it("stores what it checked: padded values reach the target trimmed", () => {
     const plan = observabilityPlanOf(
       settings({

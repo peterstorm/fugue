@@ -10,9 +10,7 @@ import {
   GEN_AI_REQUEST_TOP_P,
   GEN_AI_RESPONSE_FINISH_REASONS,
   GEN_AI_RESPONSE_ID,
-  GEN_AI_PROVIDER_NAME,
   GEN_AI_RESPONSE_MODEL,
-  GEN_AI_SYSTEM,
   GEN_AI_TOOL_CALL_ARGUMENTS,
   GEN_AI_TOOL_CALL_ID,
   GEN_AI_TOOL_CALL_RESULT,
@@ -22,13 +20,14 @@ import {
   GEN_AI_USAGE_CACHE_WRITE_TOKENS,
   GEN_AI_USAGE_INPUT_TOKENS,
   GEN_AI_USAGE_OUTPUT_TOKENS,
-  genAiSystemOf,
+  genAiProviderAttributes,
+  type GenAiProviderName,
 } from "../tracing/semantic-conventions.js";
 import type { TokenUsage } from "../types/token-usage.js";
 
 export interface LlmSpanMeta {
   /** A client's `GenAiProvider`, or a test double's own name. */
-  readonly provider: string;
+  readonly provider: GenAiProviderName;
   readonly model: string;
   readonly operation: "chat" | "completion" | "embedding";
 }
@@ -45,8 +44,7 @@ const setLlmAttributes = (meta: LlmSpanMeta): void => {
   const span = trace.getActiveSpan();
   if (!span) return;
   span.setAttribute(GEN_AI_OPERATION_NAME, meta.operation);
-  span.setAttribute(GEN_AI_PROVIDER_NAME, meta.provider);
-  span.setAttribute(GEN_AI_SYSTEM, genAiSystemOf(meta.provider));
+  span.setAttributes(genAiProviderAttributes(meta.provider));
   span.setAttribute(GEN_AI_REQUEST_MODEL, meta.model);
 };
 

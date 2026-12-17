@@ -103,17 +103,25 @@ describe("observabilityPlanOf — properties", () => {
     const secret = fc.stringMatching(/^[A-Za-z0-9]{12,40}$/).map((s) => `secret${s}`);
     fc.assert(
       fc.property(secret, secret, (uriSecret, connectionSecret) => {
-        const config = parseHostConfig({
+        // A valid selection, so both target refusals (bad URI, no InstrumentationKey) are reached.
+        const targets = parseHostConfig({
           ...HOST_ENV,
-          OBSERVABILITY_TRACE_BACKENDS: `mlflow,foundry,${uriSecret}`,
+          OBSERVABILITY_TRACE_BACKENDS: "mlflow,foundry",
           MLFLOW_TRACKING_URI: `ftp://${uriSecret}`,
           APPLICATIONINSIGHTS_CONNECTION_STRING: `IngestionEndpoint=https://${connectionSecret}.test/`,
         });
-        expect(config.ok).toBe(false);
-        if (config.ok) return;
-        const message = "message" in config.error ? String(config.error.message) : "";
-        expect(message).not.toContain(uriSecret);
-        expect(message).not.toContain(connectionSecret);
+        // An unknown entry carrying a secret, refused before any target is looked at.
+        const entry = parseHostConfig({ ...HOST_ENV, OBSERVABILITY_TRACE_BACKENDS: `mlflow,${uriSecret}` });
+        for (const config of [targets, entry]) {
+          expect(config.ok).toBe(false);
+          if (config.ok) return;
+          const message = "message" in config.error ? String(config.error.message) : "";
+          expect(message).not.toContain(uriSecret);
+          expect(message).not.toContain(connectionSecret);
+        }
+        const targetMessage = !targets.ok && "message" in targets.error ? String(targets.error.message) : "";
+        expect(targetMessage).toContain("MLFLOW_TRACKING_URI");
+        expect(targetMessage).toContain("APPLICATIONINSIGHTS_CONNECTION_STRING");
       }),
     );
   });

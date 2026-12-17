@@ -10,7 +10,7 @@ import type { ObserverEvent, RunEndEvent } from "../types/events.js";
 import { AiFoundryObserver, forwardEmission, type FoundryTelemetrySink } from "./ai-foundry-observer.js";
 import { computeRunSummary } from "./buffered.js";
 import { isCacheHit, mapRunSummaryToFoundry, type RunSummaryExtras } from "./foundry-event-mapping.js";
-import { fwLogger } from "../logger.js";
+import { logFrameworkWithoutThrowing } from "../logger.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 
 /** Tuning for {@link FoundryRunSummaryObserver}'s orphan-buffer sweep. */
@@ -36,15 +36,16 @@ interface RunSummaryBuffer {
 const SUMMARY_TTL_MS = 60 * 60 * 1000; // 1h
 const SUMMARY_SWEEP_MS = 5 * 60 * 1000; // 5min
 
-const logFrameworkWithoutThrowing = (
-  level: "warn" | "error",
-  message: string,
-): void => {
-  try {
-    fwLogger()[level](message);
-  } catch {
-    // Diagnostics cannot turn a guarded observability seam into a throw path.
+/**
+ * A buffer lifetime must be a positive finite duration and a sweep interval a
+ * finite one (0 = no timer): a NaN or negative value would silently disable
+ * eviction and leave orphaned runs in memory.
+ */
+const requireDuration = (name: string, value: number, allowZero: boolean): number => {
+  if (!Number.isFinite(value) || value < 0 || (!allowZero && value === 0)) {
+    throw new RangeError(`FoundryRunSummaryObserver ${name} must be a ${allowZero ? "non-negative" : "positive"} finite number of ms; got ${String(value)}`);
   }
+  return value;
 };
 
 /**
@@ -80,9 +81,9 @@ export class FoundryRunSummaryObserver implements Observer {
     opts?: FoundryRunSummaryObserverOpts,
   ) {
     this.inner = new AiFoundryObserver(sink);
-    this.ttlMs = opts?.ttlMs ?? SUMMARY_TTL_MS;
+    this.ttlMs = requireDuration("ttlMs", opts?.ttlMs ?? SUMMARY_TTL_MS, false);
     this.now = opts?.now ?? Date.now;
-    const sweepMs = opts?.sweepIntervalMs ?? SUMMARY_SWEEP_MS;
+    const sweepMs = requireDuration("sweepIntervalMs", opts?.sweepIntervalMs ?? SUMMARY_SWEEP_MS, true);
     if (sweepMs > 0) {
       this.sweepHandle = setInterval(() => this.evictStale(), sweepMs);
       // Don't keep the event loop alive purely to sweep an idle observer.
@@ -198,6 +199,14 @@ export class FoundryRunSummaryObserver implements Observer {
     const entry = this.buffered.get(runEnd.runId);
     const events = entry?.events ?? [];
     this.buffered.delete(runEnd.runId);
+    if (entry === undefined) {
+      // Every run reports run-start first, so no buffer means its events were
+      // evicted or never stamped: the summary below undercounts, and says so here.
+      logFrameworkWithoutThrowing(
+        "warn",
+        `[FoundryRunSummaryObserver] run-end for runId '${runEnd.runId}' with no buffered events (evicted or never opened); its run summary counts no nodes, retries or cache hits`,
+      );
+    }
 
     const summary = computeRunSummary(events, runEnd);
     // Cache-hit rule is the framework's single `isCacheHit` definition (exhaustive

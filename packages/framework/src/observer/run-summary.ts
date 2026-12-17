@@ -10,6 +10,13 @@ export interface RunSummary {
   readonly runId: string;
   readonly status: "ok" | "error";
   readonly totalDuration: number;
+  /**
+   * Nodes the run touched — NOT the same on both channels: the event side
+   * counts every node with an event (attempted, skipped on a checkpoint, or
+   * refused before it started), the span side only attempted nodes (each
+   * `node:<id>` span). A policy that must decide alike for a run's spans and
+   * events reads `status` and `retryCount`, which agree by construction.
+   */
   readonly nodeCount: number;
   readonly retryCount: number;
   /**

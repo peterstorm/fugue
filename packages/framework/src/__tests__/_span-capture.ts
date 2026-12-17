@@ -35,6 +35,10 @@ export const captureEnrichment = (
       attributes[k] = v;
       return span;
     },
+    setAttributes: (attrs: Record<string, unknown>) => {
+      Object.assign(attributes, attrs);
+      return span;
+    },
     addEvent: (name: string, attrs: Record<string, unknown>) => {
       events.push({ name, attrs });
       return span;

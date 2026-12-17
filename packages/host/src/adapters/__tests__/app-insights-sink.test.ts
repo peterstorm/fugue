@@ -76,7 +76,7 @@ describe("createAppInsightsClient — one isolated client, configured before use
 
   test("entra-id: the isolated client gets the connection's credential", () => {
     const r = recordingNewClient();
-    createAppInsightsClient({ connectionString: nonEmptyString("InstrumentationKey=entra"), credential: CREDENTIAL }, RESOURCE, r);
+    createAppInsightsClient({ auth: "entra-id", connectionString: nonEmptyString("InstrumentationKey=entra"), credential: CREDENTIAL }, RESOURCE, r);
     expect(r.calls).toHaveLength(1);
     expect(r.calls[0]!.connectionString).toBe("InstrumentationKey=entra");
     expect(r.calls[0]!.options.useGlobalProviders).toBe(false);
@@ -85,14 +85,14 @@ describe("createAppInsightsClient — one isolated client, configured before use
 
   test("connection-string: the isolated client gets no credential", () => {
     const r = recordingNewClient();
-    createAppInsightsClient({ connectionString: nonEmptyString("InstrumentationKey=conn"), credential: undefined }, RESOURCE, r);
+    createAppInsightsClient({ auth: "connection-string", connectionString: nonEmptyString("InstrumentationKey=conn") }, RESOURCE, r);
     expect(r.calls[0]!.options.useGlobalProviders).toBe(false);
     expect(r.calls[0]!.options.credential).toBeUndefined();
   });
 
   test("the client names the service as the spans do, tenant included", () => {
     const r = recordingNewClient();
-    createAppInsightsClient({ connectionString: nonEmptyString("InstrumentationKey=x"), credential: undefined }, RESOURCE, r);
+    createAppInsightsClient({ auth: "connection-string", connectionString: nonEmptyString("InstrumentationKey=x") }, RESOURCE, r);
     expect(r.calls[0]!.options.resource.attributes).toEqual({ "service.name": "fugue-host", "fugue.tenant": "lead" });
   });
 });
@@ -123,11 +123,32 @@ describe("configureShimClient — where the shim reads its options", () => {
   });
 });
 
+describe("the real applicationinsights client — the fields the shim reads", () => {
+  // Contract with the vendor SDK: its TelemetryClient must still expose a
+  // writable `config` whose credential and resource fields its lazy
+  // initialize() reads. Constructing it makes no network call; only a track
+  // call would, and none is made here.
+  test("the default seam writes the credential and the service name where the shim reads them", () => {
+    const client = createAppInsightsClient(
+      {
+        auth: "entra-id",
+        connectionString: nonEmptyString("InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://example.invalid/"),
+        credential: CREDENTIAL,
+      },
+      RESOURCE,
+    );
+    const config = (client as unknown as { config: ShimClientConfig }).config;
+    expect(config.aadTokenCredential).toBe(CREDENTIAL);
+    const resource = config.azureMonitorOpenTelemetryOptions?.["resource"] as { attributes: Record<string, unknown> } | undefined;
+    expect(resource?.attributes["service.name"]).toBe("fugue-host");
+  });
+});
+
 describe("createAppInsightsSink — production composer", () => {
   test("a sink over the isolated client built for the connection", () => {
     const events: Array<{ name: string }> = [];
     const connectionStrings: string[] = [];
-    const sink = createAppInsightsSink({ connectionString: nonEmptyString("InstrumentationKey=compose"), credential: undefined }, RESOURCE, {
+    const sink = createAppInsightsSink({ auth: "connection-string", connectionString: nonEmptyString("InstrumentationKey=compose") }, RESOURCE, {
       newClient: (connectionString) => {
         connectionStrings.push(connectionString);
         return { trackEvent: (e) => { events.push({ name: e.name }); }, trackMetric: () => {}, flush: () => {} };

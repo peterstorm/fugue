@@ -25,13 +25,13 @@ import {
   BufferedObserver,
   FoundryRunSummaryObserver,
   IDENTITY_FILTER,
-  NoopObserver,
   anyOf,
   createAzureMonitorExporter,
   createMlflowExporter,
   errorOnly,
   hadRetry,
   initTracing,
+  noopObserver,
   noopTracer,
   otelTracer,
   piiScrubber,
@@ -90,9 +90,12 @@ const defaultSeams: ObservabilitySeams = {
   initTracing,
   mlflowExporter: (target) => createMlflowExporter({ url: target.trackingUri, experimentId: target.experimentId }),
   credential: () => new DefaultAzureCredential(),
-  foundryExporter: ({ connectionString, credential }) =>
+  foundryExporter: (connection) =>
     createAzureMonitorExporter({
-      auth: credential === undefined ? { connectionString } : { connectionString, credential },
+      auth:
+        connection.auth === "entra-id"
+          ? { connectionString: connection.connectionString, credential: connection.credential }
+          : { connectionString: connection.connectionString },
     }),
   foundrySink: (connection, resource) => createAppInsightsSink(connection, resource),
 };
@@ -107,7 +110,7 @@ export const contentFilterOf = (content: TraceContent): ContentFilter | null =>
 
 const UNTRACED: ObservabilityRuntime = {
   tracer: noopTracer,
-  observer: new NoopObserver(),
+  observer: noopObserver,
   contentFilter: null,
   backends: [],
   shutdown: async () => {},
@@ -131,10 +134,10 @@ const buildTarget = (
         // Exporter and sink together or neither: a Foundry leg without its
         // events (or events without spans) would be half a backend. One
         // credential serves both, so the leg holds one Entra token cache.
-        const connection: AppInsightsConnection = {
-          connectionString: t.connectionString,
-          credential: t.auth === "entra-id" ? seams.credential() : undefined,
-        };
+        const connection: AppInsightsConnection =
+          t.auth === "entra-id"
+            ? { auth: "entra-id", connectionString: t.connectionString, credential: seams.credential() }
+            : { auth: "connection-string", connectionString: t.connectionString };
         const exporter = seams.foundryExporter(connection);
         return { backend: "foundry", exporter, sink: seams.foundrySink(connection, resource) };
       })
@@ -160,7 +163,7 @@ const step = async (logger: LogPort, what: string, effect: () => void | Promise<
 /** The domain-event layer: the observer every run reports to, and how to drain it. */
 type EventLayer = Readonly<{ observer: Observer; drain: (logger: LogPort) => Promise<void> }>;
 
-const NO_EVENTS: EventLayer = { observer: new NoopObserver(), drain: async () => {} };
+const NO_EVENTS: EventLayer = { observer: noopObserver, drain: async () => {} };
 
 /**
  * Foundry's event layer: the run-summary observer over `sink`, inside a
@@ -173,7 +176,8 @@ const foundryEvents = (sink: FoundryTelemetrySink, policy: PersistencePolicy): E
   return {
     observer: buffered,
     drain: async (logger) => {
-      // Two steps: a throwing close must not leave the other's sweep timer running.
+      // Each close and the flush is its own step: a throwing close must not
+      // leave the other observer's sweep timer running, nor skip the flush.
       await step(logger, "buffered observer close", () => buffered.close());
       await step(logger, "run-summary observer close", () => summaries.close());
       await step(logger, "Application Insights flush", () => sink.flush());

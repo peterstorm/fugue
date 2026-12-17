@@ -80,12 +80,15 @@ export const foundrySinkOver = (client: AppInsightsClient): FoundryTelemetrySink
   },
 });
 
-/** Where the sink sends, and, under entra-id, the credential it authenticates with. */
-export type AppInsightsConnection = Readonly<{
-  connectionString: NonEmptyString;
-  /** Present exactly under entra-id; the observability shell builds one per Foundry target. */
-  credential: TokenCredential | undefined;
-}>;
+/**
+ * Where the sink sends and how it authenticates: the connection string alone,
+ * or, under entra-id, with the credential the observability shell builds once
+ * per Foundry target. A credential cannot be present without entra-id, nor
+ * missing under it.
+ */
+export type AppInsightsConnection =
+  | Readonly<{ auth: "connection-string"; connectionString: NonEmptyString }>
+  | Readonly<{ auth: "entra-id"; connectionString: NonEmptyString; credential: TokenCredential }>;
 
 /** Everything the isolated client is configured with before its first use. */
 export type AppInsightsClientOptions = Readonly<{
@@ -144,7 +147,7 @@ export const createAppInsightsClient = (
   (seams.newClient ?? newShimClient)(connection.connectionString, {
     useGlobalProviders: false,
     resource: otelResourceOf(resource),
-    credential: connection.credential,
+    credential: connection.auth === "entra-id" ? connection.credential : undefined,
   });
 
 /** Build the production sink for a Foundry connection. */

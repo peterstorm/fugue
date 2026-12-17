@@ -1530,12 +1530,16 @@ export const parseHostConfig = (env: Record<string, string | undefined>): Result
   const plan = observabilityPlanOf(config);
   return plan.ok
     ? ok({ ...config, observability: plan.value })
-    : err({ kind: "config-invalid", message: plan.error.map((i) => `${i.field}: ${i.message}`).join("; ") });
+    : err({ kind: "config-invalid", message: keyedMessage(plan.error.map((i) => ({ key: i.field, message: i.message }))) });
 };
 
-/** Every issue of a refused config parse, each at its key, in one line. No issue echoes a value. */
+/** Issues as one line, each at its key — the one rendering every config refusal uses. No issue echoes a value. */
+const keyedMessage = (issues: readonly { readonly key: string; readonly message: string }[]): string =>
+  issues.map((i) => `${i.key}: ${i.message}`).join("; ");
+
+/** Every issue of a refused config parse, each at its key, in one line. */
 const issuesMessage = (error: z.ZodError): string =>
-  error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+  keyedMessage(error.issues.map((i) => ({ key: i.path.join("."), message: i.message })));
 
 // ---------------------------------------------------------------------------
 // Agent onboarding config (ADR-0109)

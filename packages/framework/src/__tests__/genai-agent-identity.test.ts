@@ -25,10 +25,41 @@ import { tokensOnly } from "../types/token-usage.js";
 import { captureEnrichment } from "./_span-capture.js";
 import { OpenAILlmClient } from "../llm/openai-client.js";
 import { AnthropicLlmClient, type AnthropicSdkLike } from "../llm/anthropic-client.js";
+import { context, trace, type Span } from "@opentelemetry/api";
+import { withLlmSpan } from "../llm/spans.js";
+import { runLlmCallPipeline } from "../nodes/llm-pipeline.js";
+import { createEvalJudgeNode } from "../nodes/eval-judge.js";
+import { nodeIdOfSpanName } from "../tracing/semantic-conventions.js";
+import { dagId, nodeId, runId } from "../types/ids.js";
+import { ok } from "../types/result.js";
+import { z } from "zod";
+import type { LlmClient } from "../types/llm.js";
+
+/** Run `fn` with a recording span active and return the attributes set on it. */
+const attributesSetDuring = async (fn: () => Promise<unknown>): Promise<Record<string, unknown>> => {
+  const attributes: Record<string, unknown> = {};
+  const span = {
+    setAttribute: (k: string, v: unknown) => { attributes[k] = v; return span; },
+    setAttributes: (attrs: Record<string, unknown>) => { Object.assign(attributes, attrs); return span; },
+    addEvent: () => span,
+    setStatus: () => span,
+    end: () => {},
+    isRecording: () => true,
+  } as unknown as Span;
+  await context.with(trace.setSpan(context.active(), span), fn);
+  return attributes;
+};
+
+/** An LLM client answering every structured call with `output`, declaring `provider`. */
+const answeringClient = (output: unknown, provider?: LlmClient["provider"]): LlmClient => ({
+  ...(provider === undefined ? {} : { provider }),
+  sendStructured: async () => ok({ output, rawText: JSON.stringify(output), ...tokensOnly(5, 1) }) as never,
+  sendWithTools: async () => ok({ output, rawText: JSON.stringify(output), ...tokensOnly(5, 1) }) as never,
+});
 
 describe("the run span is a GenAI agent invocation of the DAG", () => {
   it("carries invoke_agent and the DAG id as agent id and name, beside the framework's own attributes", () => {
-    expect(runSpanAttributes("observability-triage", "run-1")).toMatchObject({
+    expect(runSpanAttributes(dagId("observability-triage"), runId("run-1"))).toMatchObject({
       [GEN_AI_OPERATION_NAME]: "invoke_agent",
       [GEN_AI_AGENT_ID]: "observability-triage",
       [GEN_AI_AGENT_NAME]: "observability-triage",
@@ -90,6 +121,51 @@ describe("an LLM span names its provider", () => {
   it("maps only Azure OpenAI to a different legacy system name", () => {
     expect(genAiSystemOf("azure.ai.openai")).toBe("az.ai.openai");
     expect(genAiSystemOf("openai")).toBe("openai");
+  });
+});
+
+describe("the provider reaches every LLM span", () => {
+  it("withLlmSpan stamps the client's provider: Azure OpenAI as azure.ai.openai / az.ai.openai", async () => {
+    const attributes = await attributesSetDuring(() =>
+      withLlmSpan(null, { provider: "azure.ai.openai", model: "gpt-4o-mini", operation: "chat" }, async () => undefined));
+    expect(attributes[GEN_AI_PROVIDER_NAME]).toBe("azure.ai.openai");
+    expect(attributes[GEN_AI_SYSTEM]).toBe("az.ai.openai");
+  });
+
+  it("an LLM node's span names the provider of ctx.llm, or unknown when the client declares none", async () => {
+    const schema = z.object({ ok: z.boolean() });
+    const run = (client: LlmClient) =>
+      attributesSetDuring(() =>
+        runLlmCallPipeline(
+          { nodeId: nodeId("classify"), model: "gpt-4o-mini", outputSchema: schema, prompts: { system: "s", user: "u" }, cacheKey: "k" },
+          () => client.sendStructured({ system: "s", user: "u", model: "gpt-4o-mini", schema, nodeId: nodeId("classify") }),
+          makeNodeContext({ runId: "r", dagId: "d", llm: client }),
+        ));
+    const azure = await run(answeringClient({ ok: true }, "azure.ai.openai"));
+    expect(azure[GEN_AI_PROVIDER_NAME]).toBe("azure.ai.openai");
+    expect(azure[GEN_AI_SYSTEM]).toBe("az.ai.openai");
+
+    const anonymous = await run(answeringClient({ ok: true }));
+    expect(anonymous[GEN_AI_SYSTEM]).toBe("unknown");
+    expect(GEN_AI_PROVIDER_NAME in anonymous).toBe(false);
+  });
+
+  it("an eval judge's span names the judging client's provider", async () => {
+    const verdict = { score: 1, criteria_scores: [{ name: "accuracy", score: 1 }], failed_criteria: [], reason: "fine" };
+    const judge = createEvalJudgeNode({ id: "judge", criteria: ["accuracy"] });
+    const client = answeringClient(verdict, "anthropic");
+    const attributes = await attributesSetDuring(() =>
+      judge.run({ q: 1 }, { a: 1 }, makeNodeContext({ runId: "r", dagId: "d", llm: client })));
+    expect(attributes[GEN_AI_PROVIDER_NAME]).toBe("anthropic");
+    expect(attributes[GEN_AI_SYSTEM]).toBe("anthropic");
+  });
+});
+
+describe("a node attempt's span name", () => {
+  it("names its node; the bare prefix and other names name none", () => {
+    expect(nodeIdOfSpanName("node:classify")).toBe("classify");
+    expect(nodeIdOfSpanName("node:")).toBeNull();
+    expect(nodeIdOfSpanName("llm:chat")).toBeNull();
   });
 });
 

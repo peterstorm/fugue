@@ -21,29 +21,24 @@ import { context, trace, SpanStatusCode, type Span } from "@opentelemetry/api";
 import type { Tracer } from "../types/tracer.js";
 import { fwTracer } from "./global-tracer.js";
 import { AI_SPAN_TYPE } from "./semantic-conventions.js";
-import { fwLogger } from "../logger.js";
+import { logFrameworkWithoutThrowing } from "../logger.js";
 import { safeErrorMessage } from "../types/safe-error.js";
-
-const logWithoutThrowing = (level: "warn" | "debug", message: string): void => {
-  try {
-    fwLogger()[level](message);
-  } catch {
-    // A diagnostic cannot become a failure of the traced work.
-  }
-};
 
 const bestEffort = (operation: string, effect: () => void): void => {
   try {
     effect();
   } catch (error) {
-    logWithoutThrowing("debug", `[otelTracer] ${operation} failed: ${safeErrorMessage(error)}`);
+    logFrameworkWithoutThrowing("debug", `[otelTracer] ${operation} failed: ${safeErrorMessage(error)}`);
   }
 };
 
+// Two steps, status first: a span whose exception cannot be recorded must still say ERROR.
 const recordFailure = (span: Span, error: unknown): void => {
+  bestEffort("error status", () => {
+    span.setStatus({ code: SpanStatusCode.ERROR, message: safeErrorMessage(error) });
+  });
   bestEffort("exception recording", () => {
     span.recordException(error instanceof Error ? error : safeErrorMessage(error));
-    span.setStatus({ code: SpanStatusCode.ERROR, message: safeErrorMessage(error) });
   });
 };
 
@@ -57,7 +52,7 @@ type UntracedCause = "open" | "activate";
 export const createOtelTracer = (): Tracer => {
   const warned = new Set<UntracedCause>();
   const reportUntraced = (cause: UntracedCause, message: string): void => {
-    logWithoutThrowing(warned.has(cause) ? "debug" : "warn", message);
+    logFrameworkWithoutThrowing(warned.has(cause) ? "debug" : "warn", message);
     warned.add(cause);
   };
 

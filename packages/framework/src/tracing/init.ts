@@ -27,8 +27,8 @@ import type { NonEmptyString } from "../types/non-empty-string.js";
 export interface TracingResource {
   /** `service.name`. Non-empty: an anonymous service is the OTel default. */
   readonly serviceName: NonEmptyString;
-  /** Further resource attributes, e.g. `service.instance.id` or a tenant. */
-  readonly attributes?: Readonly<Record<string, string>>;
+  /** Further resource attributes, e.g. `service.instance.id` or a tenant. Never `service.name`: that is {@link serviceName}. */
+  readonly attributes?: Readonly<Record<string, string>> & { readonly "service.name"?: never };
 }
 
 /** The resource attributes `resource` stands for; `service.name` cannot be overridden by `attributes`. */
@@ -163,6 +163,14 @@ const releaseGlobals = (): void => {
   propagation.disable();
 };
 
+/**
+ * The pipeline that holds the process-global registrations. Only the handle
+ * that is still the active one releases them on shutdown, so shutting down an
+ * old handle again (or after a newer pipeline started) cannot disable the live
+ * pipeline's provider and lose its spans.
+ */
+let activePipeline: symbol | null = null;
+
 export async function initTracing(config: TracingConfig): Promise<TracingHandle> {
   // Normalize at the boundary (imperative shell): single → as-is, [1] →
   // unwrapped, [N] → Composite, [] → throw. Everything downstream sees one
@@ -180,21 +188,29 @@ export async function initTracing(config: TracingConfig): Promise<TracingHandle>
       : {}),
   });
   sdk.start();
+  const pipeline = Symbol("tracing-pipeline");
+  activePipeline = pipeline;
+  let stopped: Promise<void> | undefined;
 
   return {
     processor: tailProcessor,
     policy: config.policy,
     flush: async () => tailProcessor.forceFlush(),
-    shutdown: async () => {
-      // Released even when the SDK's shutdown rejects (say, a final export
-      // fails): a registration left behind would capture the next
-      // initTracing's spans into this dead provider.
-      try {
-        await sdk.shutdown();
-      } finally {
-        releaseGlobals();
-      }
-    },
+    // Runs once; a repeat awaits the first. The globals are released even when
+    // the SDK's shutdown rejects (say, a final export fails), since a
+    // registration left behind would capture the next initTracing's spans into
+    // this dead provider, but only while this handle is still the active one.
+    shutdown: () =>
+      (stopped ??= (async () => {
+        try {
+          await sdk.shutdown();
+        } finally {
+          if (activePipeline === pipeline) {
+            releaseGlobals();
+            activePipeline = null;
+          }
+        }
+      })()),
     exporterFailures: () => (composite ? composite.childFailureCounts : null),
   };
 }

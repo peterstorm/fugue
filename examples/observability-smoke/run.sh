@@ -24,7 +24,10 @@ export ADMIN_TOKEN="${ADMIN_TOKEN:-observability-smoke-admin-0123456789}"
 export OBSERVABILITY_TRACE_BACKENDS="${OBSERVABILITY_TRACE_BACKENDS:-mlflow,foundry}"
 export MLFLOW_TRACKING_URI="${MLFLOW_TRACKING_URI:-http://localhost:5000}"
 
-selected() { [[ ",${OBSERVABILITY_TRACE_BACKENDS// /}," == *",$1,"* ]]; }
+# The backend list as the smoke's TypeScript parser reads it (the same grammar
+# the host enforces): one source of truth instead of a bash re-tokenisation.
+BACKENDS="$(cd "$HERE" && bun smoke.ts backends)" || exit 1
+selected() { [[ " $BACKENDS " == *" $1 "* ]]; }
 
 : "${AZURE_OPENAI_ENDPOINT:?run under: with-secrets azure-foundry -- bun run observability:smoke}"
 if selected foundry; then
@@ -88,8 +91,10 @@ else
 fi
 
 # --- 3. Boot the host -----------------------------------------------------------
-echo "• Booting fugue host with trace backends [$OBSERVABILITY_TRACE_BACKENDS]…"
-( cd "$ROOT" && bun packages/host/src/main.ts ) >"$HOST_LOG" 2>&1 &
+echo "• Booting fugue host with trace backends [$BACKENDS]…"
+# `exec`, so HOST_PID is bun's own pid and the SIGTERM below reaches the host,
+# whichever bash runs this (an older bash keeps the subshell as a parent).
+( cd "$ROOT" && exec bun packages/host/src/main.ts ) >"$HOST_LOG" 2>&1 &
 HOST_PID=$!
 for _ in $(seq 1 60); do
   curl -fsS "$SMOKE_BASE_URL/health" >/dev/null 2>&1 && break
@@ -100,7 +105,7 @@ TRACING_LINE="$(grep '"Tracing on"' "$HOST_LOG" || true)"
 [[ -n "$TRACING_LINE" ]] || fail_with_host_log "The host did not turn tracing on"
 # A backend whose exporter could not be built is dropped with "Tracing on" still
 # logged for the rest; every requested backend must be among the live ones.
-for backend in ${OBSERVABILITY_TRACE_BACKENDS//,/ }; do
+for backend in $BACKENDS; do
   [[ "$TRACING_LINE" == *"\"$backend\""* ]] || fail_with_host_log "The host is not tracing to $backend"
 done
 
@@ -108,13 +113,18 @@ done
 SINCE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 RUN_ID="$(cd "$HERE" && bun smoke.ts run)" || fail_with_host_log "The run failed"
 echo "• Stopping the host (SIGTERM drains spans and events)…"
-kill -TERM "$HOST_PID"
-wait "$HOST_PID" || true
+kill -TERM "$HOST_PID" 2>/dev/null || fail_with_host_log "The host had already exited before the drain"
+HOST_STATUS=0
+wait "$HOST_PID" || HOST_STATUS=$?
 HOST_PID=""
+# 0 is a clean drain; 143 is 128 + SIGTERM. Anything else is a crash or a failed exit.
+if [[ "$HOST_STATUS" -ne 0 && "$HOST_STATUS" -ne 143 ]]; then
+  fail_with_host_log "The host exited with status $HOST_STATUS while draining"
+fi
 if grep -q "Observability shutdown" "$HOST_LOG"; then
   echo "✖ The observability drain reported a failure:"; grep "Observability shutdown" "$HOST_LOG"; exit 1
 fi
 
 # --- 5. Verify ------------------------------------------------------------------
 ( cd "$HERE" && bun smoke.ts verify "$RUN_ID" "$SINCE" ) || fail_with_host_log "Verification failed"
-echo "✅ Run $RUN_ID reached [$OBSERVABILITY_TRACE_BACKENDS]"
+echo "✅ Run $RUN_ID reached [$BACKENDS]"

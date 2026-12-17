@@ -3,20 +3,26 @@ import * as fc from "fast-check";
 import { ok, err, type Result } from "@fuguejs/framework";
 import {
   applicationIdOf,
+  backendsLine,
   expectationOf,
   findMlflowTrace,
   foundryMissing,
   foundryRunQuery,
+  mlflowProgress,
   parseBackends,
   parseJson,
   parseQueryId,
   parseRunId,
   parseRunResponse,
+  parseSince,
   parseTimeoutSeconds,
+  progressOf,
   renderSmokeError,
   summarizeFoundryRows,
   until,
+  verifySettingsOf,
   type Expectation,
+  type Progress,
   type RunId,
   type SmokeError,
 } from "./smoke-logic.js";
@@ -28,15 +34,14 @@ const okValueOf = <T>(result: Result<T, SmokeError>): T => {
 const errorKindOf = <T>(result: Result<T, SmokeError>): SmokeError["kind"] | "ok" => (result.ok ? "ok" : result.error.kind);
 
 const RUN: RunId = okValueOf(parseRunId("3adaebf3-0488-46f4-90ac-8723c74292c7"));
-const EXPECT: Expectation = okValueOf(
-  expectationOf({
-    dagId: "observability-triage",
-    llmNodeId: "classify",
-    role: "fugue-host",
-    event: "fugue.run.summary",
-    metric: "fugue.run.latency_ms",
-  }),
-);
+const RAW_EXPECTATION = {
+  dagId: "observability-triage",
+  llmNodeId: "classify",
+  role: "fugue-host",
+  event: "fugue.run.summary",
+  metric: "fugue.run.latency_ms",
+};
+const EXPECT: Expectation = okValueOf(expectationOf(RAW_EXPECTATION));
 
 describe("parseQueryId", () => {
   it("accepts every plain id of 1 to 128 characters", () => {
@@ -59,6 +64,18 @@ describe("parseQueryId", () => {
   });
 });
 
+describe("expectationOf", () => {
+  it("refuses a DAG id that could leave the metric arm's string literal", () => {
+    expect(errorKindOf(expectationOf({ ...RAW_EXPECTATION, dagId: 'a" or 1==1' }))).toBe("bad-id");
+    expect(errorKindOf(expectationOf({ ...RAW_EXPECTATION, llmNodeId: "a b" }))).toBe("bad-id");
+  });
+
+  it("refuses a blank role, and stores a padded one trimmed", () => {
+    expect(errorKindOf(expectationOf({ ...RAW_EXPECTATION, role: "  " }))).toBe("bad-role");
+    expect<unknown>(okValueOf(expectationOf({ ...RAW_EXPECTATION, role: " fugue-host " })).role).toBe("fugue-host");
+  });
+});
+
 describe("parseBackends", () => {
   it("reads one or both backends, trimmed, in the order given", () => {
     expect(parseBackends(" mlflow , foundry ")).toEqual(ok(["mlflow", "foundry"]));
@@ -70,6 +87,26 @@ describe("parseBackends", () => {
       expect(errorKindOf(parseBackends(raw))).toBe("bad-backends");
     }
   });
+
+  it("names every offending entry", () => {
+    expect(parseBackends(",otlp,otlp")).toEqual(
+      err({
+        kind: "bad-backends",
+        issues: ["entry 1 is blank", 'unknown backend "otlp" (expected mlflow or foundry)', 'unknown backend "otlp" (expected mlflow or foundry)'],
+      }),
+    );
+  });
+});
+
+describe("backendsLine (what run.sh reads)", () => {
+  it("prints the normalized backends, space-separated, in the order given", () => {
+    expect(backendsLine(" foundry ,mlflow")).toEqual(ok("foundry mlflow"));
+    expect(backendsLine("mlflow")).toEqual(ok("mlflow"));
+  });
+
+  it("refuses what the host would refuse, so run.sh never boots with a bad selection", () => {
+    expect(errorKindOf(backendsLine("mlflow,,foundry"))).toBe("bad-backends");
+  });
 });
 
 describe("parseTimeoutSeconds", () => {
@@ -78,10 +115,67 @@ describe("parseTimeoutSeconds", () => {
     expect(parseTimeoutSeconds(" 5 ")).toEqual(ok(5));
   });
 
-  it("refuses anything that would make a NaN or non-positive deadline", () => {
-    for (const raw of ["", "abc", "0", "-5", "1.5", "1e3", "Infinity"]) {
+  it("refuses anything that would make a NaN, non-positive or imprecise deadline", () => {
+    for (const raw of ["", "abc", "0", "-5", "1.5", "1e3", "Infinity", "9007199254740993"]) {
       expect(errorKindOf(parseTimeoutSeconds(raw))).toBe("bad-timeout");
     }
+  });
+});
+
+describe("parseSince", () => {
+  it("reads an ISO date", () => {
+    expect<unknown>(parseSince("2026-12-17T09:38:00Z")).toEqual(ok(new Date("2026-12-17T09:38:00Z")));
+  });
+
+  it("refuses a blank value and words, which would make datetime(NaN) in the query", () => {
+    expect(errorKindOf(parseSince(""))).toBe("bad-since");
+    expect(errorKindOf(parseSince("yesterday"))).toBe("bad-since");
+  });
+});
+
+describe("verifySettingsOf", () => {
+  const ENV = {
+    MLFLOW_TRACKING_URI: "http://localhost:5000/",
+    APPLICATIONINSIGHTS_CONNECTION_STRING: "InstrumentationKey=k;ApplicationId=a023c650",
+  };
+  const ARGS = [RUN, "2026-12-17T09:38:00Z"];
+
+  it("defaults to both backends, MLflow's default experiment and a 420 s budget; trims the tracking URI", () => {
+    expect<unknown>(verifySettingsOf(ENV, ARGS)).toEqual(
+      ok({
+        runId: RUN,
+        since: new Date("2026-12-17T09:38:00Z"),
+        budgetMs: 420_000,
+        targets: [
+          { kind: "mlflow", uri: "http://localhost:5000", experimentId: "0" },
+          { kind: "foundry", appId: "a023c650" },
+        ],
+      }),
+    );
+  });
+
+  it("checks only the selected backend, and needs only its settings", () => {
+    const settings = verifySettingsOf({ OBSERVABILITY_TRACE_BACKENDS: "mlflow", MLFLOW_TRACKING_URI: "http://m", MLFLOW_EXPERIMENT_ID: "7" }, ARGS);
+    expect<unknown>(okValueOf(settings).targets).toEqual([{ kind: "mlflow", uri: "http://m", experimentId: "7" }]);
+  });
+
+  it("refuses a selected backend without its setting, naming the variable", () => {
+    expect(verifySettingsOf({ OBSERVABILITY_TRACE_BACKENDS: "foundry" }, ARGS)).toEqual(
+      err({ kind: "missing-env", name: "APPLICATIONINSIGHTS_CONNECTION_STRING" }),
+    );
+    expect(verifySettingsOf({ OBSERVABILITY_TRACE_BACKENDS: "mlflow", MLFLOW_TRACKING_URI: " " }, ARGS)).toEqual(
+      err({ kind: "missing-env", name: "MLFLOW_TRACKING_URI" }),
+    );
+  });
+
+  it("makes a bad argument a usage error that keeps why", () => {
+    expect(verifySettingsOf(ENV, [])).toEqual(err({ kind: "usage", cause: { kind: "bad-id", raw: "" } }));
+    expect(verifySettingsOf(ENV, [RUN, "yesterday"])).toEqual(err({ kind: "usage", cause: { kind: "bad-since", raw: "yesterday" } }));
+  });
+
+  it("refuses a bad backend selection or timeout as itself", () => {
+    expect(errorKindOf(verifySettingsOf({ ...ENV, OBSERVABILITY_TRACE_BACKENDS: "" }, ARGS))).toBe("bad-backends");
+    expect(errorKindOf(verifySettingsOf({ ...ENV, SMOKE_VERIFY_TIMEOUT_S: "soon" }, ARGS))).toBe("bad-timeout");
   });
 });
 
@@ -124,6 +218,11 @@ describe("findMlflowTrace", () => {
     );
   });
 
+  it("does not match a trace whose preview only contains the run id as part of a longer id", () => {
+    const search = { traces: [trace("tr-0", `{"ai.run.id": "${RUN}-retry"}`), trace("tr-1", `{"ai.dag.id": "x${RUN}"}`)] };
+    expect(findMlflowTrace(search, RUN)).toEqual(ok({ kind: "absent" }));
+  });
+
   it("reports absent when no trace carries the run id, and an empty search as absent", () => {
     expect(findMlflowTrace({ traces: [trace("tr-0", '{"ai.run.id": "other-run"}')] }, RUN)).toEqual(ok({ kind: "absent" }));
     expect(findMlflowTrace({ next_page_token: null }, RUN)).toEqual(ok({ kind: "absent" }));
@@ -132,6 +231,20 @@ describe("findMlflowTrace", () => {
   it("refuses a trace without its id or state", () => {
     expect(errorKindOf(findMlflowTrace({ traces: [{ state: "OK" }] }, RUN))).toBe("bad-response");
     expect(errorKindOf(findMlflowTrace({ traces: [{ trace_id: "tr-1" }] }, RUN))).toBe("bad-response");
+  });
+});
+
+describe("mlflowProgress", () => {
+  const found = (state: string, tokenUsage: string | null) => ({ kind: "found" as const, traceId: "tr-1", state, tokenUsage });
+
+  it("is complete only for a finished trace with token usage", () => {
+    expect(mlflowProgress(found("OK", "{\"total_tokens\": 173}"))).toEqual({ kind: "complete" });
+  });
+
+  it("keeps waiting for an absent trace, one still in progress or failed, or one without usage", () => {
+    expect(mlflowProgress({ kind: "absent" })).toEqual({ kind: "missing", missing: ["the run's trace"] });
+    expect(mlflowProgress(found("IN_PROGRESS", "{}"))).toEqual({ kind: "missing", missing: ["the trace in state OK (it is IN_PROGRESS)"] });
+    expect(mlflowProgress(found("OK", null))).toEqual({ kind: "missing", missing: ["token usage on the trace"] });
   });
 });
 
@@ -154,10 +267,13 @@ describe("applicationIdOf", () => {
   });
 });
 
-describe("foundryRunQuery", () => {
-  const query = foundryRunQuery(RUN, EXPECT, new Date("2026-12-17T09:38:00Z"));
-  const [rootLet = "", ...rest] = query.split("\n");
-  const arms = rest.filter((line) => line.trimStart().startsWith("("));
+// These pin the query's structure; whether it is valid KQL that Application
+// Insights accepts is proved only by the live smoke run.
+describe("foundryRunQuery (structure; KQL validity is proved by the live smoke)", () => {
+  const query = foundryRunQuery(RUN, EXPECT.dagId, new Date("2026-12-17T09:38:00Z"));
+  const lines = query.split("\n");
+  const [rootLet = ""] = lines;
+  const arms = lines.filter((line) => line.trimStart().startsWith("("));
   const arm = (item: string) => arms.find((a) => a.includes(`item = "${item}"`)) ?? "";
 
   it("finds the run's root span by its run id and projects its operation id", () => {
@@ -173,8 +289,9 @@ describe("foundryRunQuery", () => {
     expect(arm("metric")).toContain(`customDimensions["dagId"]) == "${EXPECT.dagId}"`);
   });
 
-  it("bounds every table by the time the run started", () => {
+  it("bounds every table by the time the run started, and returns one row per distinct item", () => {
     expect(query.match(/datetime\(2026-12-17T09:38:00\.000Z\)/g)).toHaveLength(4);
+    expect(lines.at(-1)).toBe("| distinct item, name, cloud_RoleName");
   });
 });
 
@@ -214,7 +331,15 @@ describe("summarizeFoundryRows and foundryMissing", () => {
   });
 });
 
+describe("progressOf", () => {
+  it("is complete for nothing missing, else carries the non-empty list", () => {
+    expect(progressOf([])).toEqual({ kind: "complete" });
+    expect(progressOf(["a", "b"])).toEqual({ kind: "missing", missing: ["a", "b"] });
+  });
+});
+
 describe("until", () => {
+  const PLAN = { budgetMs: 60_000, intervalMs: 15_000 };
   const fakeClock = () => {
     let now = 0;
     const sleeps: number[] = [];
@@ -229,7 +354,9 @@ describe("until", () => {
       },
     };
   };
-  const probeOf = (answers: readonly Result<readonly string[], SmokeError>[]) => {
+  const missing = (...what: [string, ...string[]]): Result<Progress, SmokeError> => ok({ kind: "missing", missing: what });
+  const COMPLETE: Result<Progress, SmokeError> = ok({ kind: "complete" });
+  const probeOf = (answers: readonly Result<Progress, SmokeError>[]) => {
     let calls = 0;
     return {
       calls: () => calls,
@@ -237,26 +364,30 @@ describe("until", () => {
     };
   };
 
-  it("returns as soon as nothing is missing", async () => {
+  it("returns as soon as the check is complete, reporting each wait", async () => {
     const { clock, sleeps } = fakeClock();
-    const { probe, calls } = probeOf([ok(["trace"]), ok([])]);
-    expect(await until("x", 60_000, 15_000, clock, probe)).toEqual(ok(undefined));
+    const { probe, calls } = probeOf([missing("trace"), COMPLETE]);
+    const waits: (readonly string[])[] = [];
+    expect(await until("x", PLAN, clock, probe, (m) => waits.push(m))).toEqual(ok(undefined));
     expect(calls()).toBe(2);
     expect(sleeps).toEqual([15_000]);
+    expect(waits).toEqual([["trace"]]);
   });
 
   it("times out once its own budget is spent, naming what is still missing", async () => {
     const { clock } = fakeClock();
-    const { probe, calls } = probeOf([ok(["trace"])]);
-    expect(await until("MLflow", 30_000, 15_000, clock, probe)).toEqual(err({ kind: "timeout", what: "MLflow", missing: ["trace"] }));
+    const { probe, calls } = probeOf([missing("trace")]);
+    expect(await until("MLflow", { budgetMs: 30_000, intervalMs: 15_000 }, clock, probe)).toEqual(
+      err({ kind: "timeout", what: "MLflow", missing: ["trace"] }),
+    );
     expect(calls()).toBe(3);
   });
 
   it("stops at the first probe error: a malformed answer is not retried", async () => {
     const { clock, sleeps } = fakeClock();
     const failure: SmokeError = { kind: "bad-response", source: "mlflow", issues: ["traces: expected array"] };
-    const { probe, calls } = probeOf([err(failure), ok([])]);
-    expect(await until("x", 60_000, 15_000, clock, probe)).toEqual(err(failure));
+    const { probe, calls } = probeOf([err(failure), COMPLETE]);
+    expect(await until("x", PLAN, clock, probe)).toEqual(err(failure));
     expect(calls()).toBe(1);
     expect(sleeps).toEqual([]);
   });
@@ -265,5 +396,23 @@ describe("until", () => {
 describe("renderSmokeError", () => {
   it("never echoes more than a bounded preview of a raw value", () => {
     expect(renderSmokeError({ kind: "bad-id", raw: "x".repeat(500) }).length).toBeLessThan(80);
+  });
+
+  it("names the key detail of each kind", () => {
+    const cases: readonly (readonly [SmokeError, string])[] = [
+      [{ kind: "usage", cause: null }, "usage: bun smoke.ts"],
+      [{ kind: "usage", cause: { kind: "bad-since", raw: "x" } }, "<since-iso> is not a date"],
+      [{ kind: "missing-env", name: "MLFLOW_TRACKING_URI" }, "MLFLOW_TRACKING_URI is required"],
+      [{ kind: "bad-role", raw: " " }, "not a role name"],
+      [{ kind: "bad-backends", issues: ["entry 1 is blank"] }, "OBSERVABILITY_TRACE_BACKENDS: entry 1 is blank"],
+      [{ kind: "bad-timeout", raw: "soon" }, "SMOKE_VERIFY_TIMEOUT_S"],
+      [{ kind: "no-application-id" }, "ApplicationId"],
+      [{ kind: "http", what: "MLflow trace search", status: 503, preview: "down" }, "HTTP 503"],
+      [{ kind: "not-json", what: "az rest", preview: "<html>" }, "not JSON"],
+      [{ kind: "az-exit", code: 2, stderr: "login" }, "exited 2"],
+      [{ kind: "bad-response", source: "appinsights", issues: ["tables"] }, "unexpected Application Insights response"],
+      [{ kind: "timeout", what: "Foundry", missing: ["span node:classify"] }, "still missing after the timeout — span node:classify"],
+    ];
+    for (const [error, expected] of cases) expect(renderSmokeError(error)).toContain(expected);
   });
 });

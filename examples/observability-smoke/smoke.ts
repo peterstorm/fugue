@@ -6,40 +6,46 @@
  *   bun smoke.ts verify <runId> <since-iso>
  *                                    poll MLflow and Application Insights until that run's
  *                                    trace, events and metrics have all arrived, or time out
+ *   bun smoke.ts backends            print OBSERVABILITY_TRACE_BACKENDS normalized
+ *                                    (space-separated), or refuse it; run.sh reads this
  *
- * `run.sh` drives both around a host it boots. Env:
+ * `run.sh` drives these around a host it boots. Env:
  *   ADMIN_TOKEN                            (run) the host's admin bearer
  *   SMOKE_BASE_URL                         (run) default http://localhost:3311
- *   OBSERVABILITY_TRACE_BACKENDS           (verify) which backends to check; default mlflow,foundry
+ *   OBSERVABILITY_TRACE_BACKENDS           (verify, backends) which backends; default mlflow,foundry
  *   MLFLOW_TRACKING_URI, MLFLOW_EXPERIMENT_ID   (verify, mlflow)
  *   APPLICATIONINSIGHTS_CONNECTION_STRING  (verify, foundry) — the app is read from its ApplicationId;
  *                                          the query runs as your `az login`
  *   SMOKE_VERIFY_TIMEOUT_S                 (verify) each backend's budget, default 420: App Insights
  *                                          ingestion takes minutes
  *
- * Every step returns a Result; `main` is the one place that prints an error and exits.
+ * Every step returns a Result; the top-level `exitWith` is the one place that
+ * prints an error and exits (progress lines go to stderr as they happen).
  */
 
 import { err, ok, type Result } from "@fuguejs/framework";
+import { match } from "ts-pattern";
 import {
-  applicationIdOf,
+  backendsLine,
   expectationOf,
   findMlflowTrace,
   foundryMissing,
   foundryRunQuery,
-  parseBackends,
+  mlflowProgress,
   parseJson,
-  parseRunId,
   parseRunResponse,
-  parseTimeoutSeconds,
+  progressOf,
   renderSmokeError,
   summarizeFoundryRows,
   until,
+  verifySettingsOf,
   type AppId,
   type Expectation,
   type PollClock,
+  type Progress,
   type RunId,
   type SmokeError,
+  type VerifyTarget,
 } from "./smoke-logic.js";
 
 const EXPECTATION = expectationOf({
@@ -57,6 +63,8 @@ const CLOCK: PollClock = {
   now: () => Date.now(),
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
+
+type Probe = () => Promise<Result<Progress, SmokeError>>;
 
 const required = (name: string): Result<string, SmokeError> => {
   const value = process.env[name];
@@ -87,7 +95,7 @@ const run = async (expectation: Expectation): Promise<Result<void, SmokeError>> 
   return ok(undefined);
 };
 
-const mlflowProbe = (uri: string, experimentId: string, runId: RunId) => async (): Promise<Result<readonly string[], SmokeError>> => {
+const mlflowProbe = (uri: string, experimentId: string, runId: RunId): Probe => async () => {
   const response = await fetch(`${uri}/api/3.0/mlflow/traces/search`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -101,9 +109,11 @@ const mlflowProbe = (uri: string, experimentId: string, runId: RunId) => async (
   if (!body.ok) return body;
   const finding = findMlflowTrace(body.value, runId);
   if (!finding.ok) return finding;
-  if (finding.value.kind === "absent") return ok(["the run's trace"]);
-  console.error(`  MLflow trace ${finding.value.traceId} (${finding.value.state}), token usage ${finding.value.tokenUsage}`);
-  return ok([]);
+  const progress = mlflowProgress(finding.value);
+  if (progress.kind === "complete" && finding.value.kind === "found") {
+    console.error(`  MLflow trace ${finding.value.traceId} (${finding.value.state}), token usage ${finding.value.tokenUsage}`);
+  }
+  return ok(progress);
 };
 
 const appInsightsQuery = async (appId: AppId, query: string): Promise<Result<unknown, SmokeError>> => {
@@ -120,62 +130,55 @@ const appInsightsQuery = async (appId: AppId, query: string): Promise<Result<unk
   return code === 0 ? parseJson("az rest (Application Insights query)", stdout) : err({ kind: "az-exit", code, stderr: stderr.trim().slice(0, 400) });
 };
 
-const foundryProbe =
-  (appId: AppId, runId: RunId, expectation: Expectation, since: Date) => async (): Promise<Result<readonly string[], SmokeError>> => {
-    const rows = await appInsightsQuery(appId, foundryRunQuery(runId, expectation, since));
-    if (!rows.ok) return rows;
-    const finding = summarizeFoundryRows(rows.value);
-    if (!finding.ok) return finding;
-    const missing = foundryMissing(finding.value, expectation);
-    if (missing.length === 0) {
-      const { spans, events, metrics } = finding.value;
-      console.error(`  Foundry spans [${spans.join(", ")}], events [${events.join(", ")}], metrics [${metrics.join(", ")}]`);
-    }
-    return ok(missing);
-  };
+const foundryProbe = (appId: AppId, runId: RunId, expectation: Expectation, since: Date): Probe => async () => {
+  const rows = await appInsightsQuery(appId, foundryRunQuery(runId, expectation.dagId, since));
+  if (!rows.ok) return rows;
+  const finding = summarizeFoundryRows(rows.value);
+  if (!finding.ok) return finding;
+  const progress = progressOf(foundryMissing(finding.value, expectation));
+  if (progress.kind === "complete") {
+    const { spans, events, metrics } = finding.value;
+    console.error(`  Foundry spans [${spans.join(", ")}], events [${events.join(", ")}], metrics [${metrics.join(", ")}]`);
+  }
+  return ok(progress);
+};
 
-const poll = async (
-  what: string,
-  budgetMs: number,
-  probe: () => Promise<Result<readonly string[], SmokeError>>,
-): Promise<Result<void, SmokeError>> => {
-  const done = await until(what, budgetMs, POLL_INTERVAL_MS, CLOCK, probe, (missing) =>
+const poll = async (what: string, budgetMs: number, probe: Probe): Promise<Result<void, SmokeError>> => {
+  const done = await until(what, { budgetMs, intervalMs: POLL_INTERVAL_MS }, CLOCK, probe, (missing) =>
     console.error(`… ${what}: waiting for ${missing.join(", ")}`));
   if (done.ok) console.error(`✔ ${what}`);
   return done;
 };
 
-const verify = async (
-  expectation: Expectation,
-  rawRunId: string | undefined,
-  rawSince: string | undefined,
-): Promise<Result<void, SmokeError>> => {
-  const runId = parseRunId(rawRunId ?? "");
-  if (!runId.ok) return err({ kind: "usage", detail: renderSmokeError(runId.error) });
-  const since = new Date(rawSince ?? "");
-  if (Number.isNaN(since.getTime())) return err({ kind: "usage", detail: "<since-iso> is not a date" });
-  const backends = parseBackends(process.env.OBSERVABILITY_TRACE_BACKENDS ?? "mlflow,foundry");
-  if (!backends.ok) return backends;
-  const timeout = parseTimeoutSeconds(process.env.SMOKE_VERIFY_TIMEOUT_S ?? "420");
-  if (!timeout.ok) return timeout;
-  const budgetMs = timeout.value * 1000;
+/** The probe and its message for one parsed target. */
+const checkOf = (target: VerifyTarget, runId: RunId, since: Date, expectation: Expectation): { what: string; probe: Probe } =>
+  match(target)
+    .with({ kind: "mlflow" }, ({ uri, experimentId }) => ({
+      what: "MLflow has the run's trace",
+      probe: mlflowProbe(uri, experimentId, runId),
+    }))
+    .with({ kind: "foundry" }, ({ appId }) => ({
+      what: "Foundry has the run's spans, events and metrics under one role",
+      probe: foundryProbe(appId, runId, expectation, since),
+    }))
+    .exhaustive();
 
-  if (backends.value.includes("mlflow")) {
-    const uri = required("MLFLOW_TRACKING_URI");
-    if (!uri.ok) return uri;
-    const probe = mlflowProbe(uri.value.replace(/\/$/, ""), process.env.MLFLOW_EXPERIMENT_ID ?? "0", runId.value);
-    const done = await poll("MLflow has the run's trace", budgetMs, probe);
+const verify = async (expectation: Expectation, args: readonly string[]): Promise<Result<void, SmokeError>> => {
+  const settings = verifySettingsOf(process.env, args);
+  if (!settings.ok) return settings;
+  const { runId, since, budgetMs, targets } = settings.value;
+  for (const target of targets) {
+    const { what, probe } = checkOf(target, runId, since, expectation);
+    const done = await poll(what, budgetMs, probe);
     if (!done.ok) return done;
   }
-  if (backends.value.includes("foundry")) {
-    const connection = required("APPLICATIONINSIGHTS_CONNECTION_STRING");
-    if (!connection.ok) return connection;
-    const appId = applicationIdOf(connection.value);
-    if (!appId.ok) return appId;
-    const probe = foundryProbe(appId.value, runId.value, expectation, since);
-    const done = await poll("Foundry has the run's spans, events and metrics under one role", budgetMs, probe);
-    if (!done.ok) return done;
-  }
+  return ok(undefined);
+};
+
+const backends = (): Result<void, SmokeError> => {
+  const line = backendsLine(process.env.OBSERVABILITY_TRACE_BACKENDS ?? "mlflow,foundry");
+  if (!line.ok) return line;
+  console.log(line.value);
   return ok(undefined);
 };
 
@@ -183,8 +186,9 @@ const main = async (): Promise<Result<void, SmokeError>> => {
   if (!EXPECTATION.ok) return EXPECTATION;
   const [command, ...args] = process.argv.slice(2);
   if (command === "run") return run(EXPECTATION.value);
-  if (command === "verify") return verify(EXPECTATION.value, args[0], args[1]);
-  return err({ kind: "usage", detail: "" });
+  if (command === "verify") return verify(EXPECTATION.value, args);
+  if (command === "backends") return backends();
+  return err({ kind: "usage", cause: null });
 };
 
 function exitWith(message: string): never {

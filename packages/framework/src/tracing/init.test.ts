@@ -150,7 +150,8 @@ describe("tracing resource", () => {
     expect(
       tracingResourceAttributes({
         serviceName: nes("fugue-host"),
-        attributes: { "service.name": "impostor", "fugue.tenant": "lead" },
+        // The type forbids this key; the cast models an untyped caller the runtime still guards against.
+        attributes: { "service.name": "impostor", "fugue.tenant": "lead" } as unknown as Record<string, string>,
       }),
     ).toEqual({ "service.name": "fugue-host", "fugue.tenant": "lead" });
   });
@@ -181,23 +182,66 @@ describe("tracing resource", () => {
   });
 });
 
+/** An exporter that keeps every span it is handed. */
+const capturingExporter = (): { exporter: SpanExporter; exported: ReadableSpan[] } => {
+  const exported: ReadableSpan[] = [];
+  return {
+    exported,
+    exporter: {
+      export: (spans, cb) => { exported.push(...spans); cb({ code: ExportResultCode.SUCCESS }); },
+      shutdown: async () => {},
+    },
+  };
+};
+
 describe("initTracing lifecycle", () => {
   it("a pipeline started after another one shut down receives the spans", async () => {
     const first = await initTracing({ exporter: fakeExporter("first"), policy: alwaysOn() });
     await first.shutdown();
 
-    const exported: ReadableSpan[] = [];
-    const second = await initTracing({
-      exporter: {
-        export: (spans, cb) => { exported.push(...spans); cb({ code: ExportResultCode.SUCCESS }); },
-        shutdown: async () => {},
-      },
-      policy: alwaysOn(),
-    });
+    const { exporter: capturing, exported } = capturingExporter();
+    const second = await initTracing({ exporter: capturing, policy: alwaysOn() });
     try {
       trace.getTracer("lifecycle-test").startSpan("after-restart").end();
       await second.flush();
       expect(exported.map((s) => s.name)).toContain("after-restart");
+    } finally {
+      await second.shutdown();
+    }
+  });
+
+  it("a shutdown that rejects still releases the globals, so the next pipeline receives the spans", async () => {
+    const failing = await initTracing({
+      exporter: {
+        export: (_spans, cb) => cb({ code: ExportResultCode.SUCCESS }),
+        shutdown: async () => { throw new Error("final flush failed"); },
+      },
+      policy: alwaysOn(),
+    });
+    await expect(failing.shutdown()).rejects.toThrow();
+
+    const { exporter: capturing, exported } = capturingExporter();
+    const next = await initTracing({ exporter: capturing, policy: alwaysOn() });
+    try {
+      trace.getTracer("lifecycle-test").startSpan("after-failed-shutdown").end();
+      await next.flush();
+      expect(exported.map((s) => s.name)).toContain("after-failed-shutdown");
+    } finally {
+      await next.shutdown();
+    }
+  });
+
+  it("shutting an old handle down again leaves the newer pipeline's registrations alone", async () => {
+    const first = await initTracing({ exporter: fakeExporter("first"), policy: alwaysOn() });
+    await first.shutdown();
+
+    const { exporter: capturing, exported } = capturingExporter();
+    const second = await initTracing({ exporter: capturing, policy: alwaysOn() });
+    try {
+      await first.shutdown(); // a repeated drain from an old exit path
+      trace.getTracer("lifecycle-test").startSpan("still-live").end();
+      await second.flush();
+      expect(exported.map((s) => s.name)).toContain("still-live");
     } finally {
       await second.shutdown();
     }

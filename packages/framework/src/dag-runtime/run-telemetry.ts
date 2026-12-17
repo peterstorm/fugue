@@ -14,6 +14,7 @@ import { bestEffort, bestEffortLog } from "./best-effort.js";
 import { dispatchEvent } from "../observer/buffered.js";
 import type { NodeContext } from "../types/node.js";
 import type { DagDef } from "../types/dag.js";
+import type { DagId, RunId } from "../types/ids.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 import { type EvalJudgeResult, judgePassed } from "../nodes/eval-judge.js";
 import type { DagRunMeta } from "./node-span.js";
@@ -104,7 +105,7 @@ export const beginRunTelemetry = (
  * name = the DAG id): Azure AI Foundry lists a trace in its Traces view by
  * exactly these, matched to an agent registered under the DAG id.
  */
-export const runSpanAttributes = (dagId: string, runId: string): Record<string, string> => ({
+export const runSpanAttributes = (dagId: DagId, runId: RunId): Record<string, string> => ({
   [AI_SPAN_TYPE]: SPAN_TYPE_CHAIN,
   [AI_DAG_ID]: dagId,
   [AI_RUN_ID]: runId,
