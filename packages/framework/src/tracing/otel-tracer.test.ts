@@ -1,8 +1,9 @@
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from "bun:test";
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from "bun:test";
 import { context, SpanStatusCode, type Tracer as OtelTracer } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
-import { otelTracer } from "./otel-tracer.js";
+import { createOtelTracer, otelTracer } from "./otel-tracer.js";
+import { setFrameworkLogger, __resetFrameworkLogger } from "../logger.js";
 import { setFrameworkTracer, __resetFrameworkTracer } from "./global-tracer.js";
 import { AI_SPAN_TYPE } from "./semantic-conventions.js";
 
@@ -86,5 +87,88 @@ describe("otelTracer.withSpan", () => {
 
     expect(value).toBe(7);
     expect(calls).toBe(1);
+  });
+
+  it("runs fn exactly once, untraced, and ends the span when the span cannot be activated", async () => {
+    const real = provider.getTracer("otel-tracer-test");
+    let ended = 0;
+    setFrameworkTracer({
+      startSpan: (...args: Parameters<OtelTracer["startSpan"]>) => {
+        const span = real.startSpan(...args);
+        span.end = () => { ended++; };
+        return span;
+      },
+    } as unknown as OtelTracer);
+    const original = context.with.bind(context);
+    context.with = (() => { throw new Error("context manager down"); }) as typeof context.with;
+    let calls = 0;
+    try {
+      const value = await otelTracer.withSpan("unactivatable", "tool", async () => { calls++; return "ran"; });
+      expect(value).toBe("ran");
+    } finally {
+      context.with = original;
+    }
+    expect(calls).toBe(1);
+    expect(ended).toBe(1);
+  });
+
+  it("rethrows the original error when recording it on the span fails", async () => {
+    const real = provider.getTracer("otel-tracer-test");
+    const unrecordable = {
+      startSpan: (...args: Parameters<OtelTracer["startSpan"]>) => {
+        const span = real.startSpan(...args);
+        span.recordException = () => { throw new Error("recording failed"); };
+        return span;
+      },
+    } as unknown as OtelTracer;
+    setFrameworkTracer(unrecordable);
+    const original = new Error("the real failure");
+    let calls = 0;
+
+    await expect(
+      otelTracer.withSpan("unrecordable", "tool", async () => { calls++; throw original; }),
+    ).rejects.toBe(original);
+    expect(calls).toBe(1);
+  });
+});
+
+describe("otelTracer diagnostics", () => {
+  const recordingLogger = () => {
+    const lines: { level: string; message: string }[] = [];
+    const at = (level: string) => (message: string) => { lines.push({ level, message }); };
+    setFrameworkLogger({ debug: at("debug"), info: at("info"), warn: at("warn"), error: at("error") });
+    return lines;
+  };
+
+  afterEach(() => {
+    __resetFrameworkLogger();
+  });
+
+  it("warns the first time a span cannot be opened, then logs further losses at debug", async () => {
+    const lines = recordingLogger();
+    setFrameworkTracer({ startSpan: () => { throw new Error("tracer down"); } } as unknown as OtelTracer);
+    const tracer = createOtelTracer();
+
+    await tracer.withSpan("a", "tool", async () => undefined);
+    await tracer.withSpan("b", "tool", async () => undefined);
+
+    const untraced = lines.filter((l) => l.message.includes("could not be opened"));
+    expect(untraced.map((l) => l.level)).toEqual(["warn", "debug"]);
+  });
+
+  it("a span that cannot be ended is a debug line, not a warning", async () => {
+    const lines = recordingLogger();
+    const real = provider.getTracer("otel-tracer-test");
+    setFrameworkTracer({
+      startSpan: (...args: Parameters<OtelTracer["startSpan"]>) => {
+        const span = real.startSpan(...args);
+        span.end = () => { throw new Error("end failed"); };
+        return span;
+      },
+    } as unknown as OtelTracer);
+
+    await createOtelTracer().withSpan("unendable", "tool", async () => undefined);
+
+    expect(lines.filter((l) => l.message.includes("span.end")).map((l) => l.level)).toEqual(["debug"]);
   });
 });

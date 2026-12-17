@@ -14,7 +14,7 @@
  * global OpenTelemetry provider, so the sink never races the framework's own
  * tracing pipeline (`initTracing`) for the one process-global provider.
  *   - connection-string: the connection string governs auth.
- *   - entra-id: the same isolated client plus a `DefaultAzureCredential`
+ *   - entra-id: the same isolated client plus the target's credential,
  *     attached via `config.aadTokenCredential`; the connection string still
  *     names the ingestion endpoint.
  *
@@ -23,13 +23,14 @@
  * observability shell guards and logs it at shutdown.
  */
 import { TelemetryClient } from "applicationinsights";
-import { DefaultAzureCredential } from "@azure/identity";
 import type { TokenCredential } from "@azure/identity";
-import { otelResourceOf, type FoundryTelemetrySink, type FiniteNumber, type TracingResource } from "@fuguejs/framework";
-import type { TraceTarget } from "../domain/observability-plan.js";
-
-/** The planned Foundry target. */
-type FoundryTarget = Extract<TraceTarget, { kind: "foundry" }>;
+import {
+  otelResourceOf,
+  type FoundryTelemetrySink,
+  type FiniteNumber,
+  type NonEmptyString,
+  type TracingResource,
+} from "@fuguejs/framework";
 
 /** An OpenTelemetry resource, as the framework builds it. */
 type OtelResource = ReturnType<typeof otelResourceOf>;
@@ -43,7 +44,7 @@ type OtelResource = ReturnType<typeof otelResourceOf>;
  * Numeric channels are {@link FiniteNumber} (not bare `number`) so the
  * NaN/Infinity-unrepresentable invariant proven by `mapEventToFoundry` is
  * preserved through this last hop into the real client (the real
- * `TelemetryClient` accepts plain numbers; the cast in `defaultSeams.newClient`
+ * `TelemetryClient` accepts plain numbers; the cast in `newShimClient`
  * narrows it to this stricter view, and we only ever feed it finite values).
  */
 export interface AppInsightsClient {
@@ -79,103 +80,76 @@ export const foundrySinkOver = (client: AppInsightsClient): FoundryTelemetrySink
   },
 });
 
+/** Where the sink sends, and, under entra-id, the credential it authenticates with. */
+export type AppInsightsConnection = Readonly<{
+  connectionString: NonEmptyString;
+  /** Present exactly under entra-id; the observability shell builds one per Foundry target. */
+  credential: TokenCredential | undefined;
+}>;
+
+/** Everything the isolated client is configured with before its first use. */
+export type AppInsightsClientOptions = Readonly<{
+  /** Always false: no process-global provider, so the sink never races the tracing pipeline. */
+  useGlobalProviders: false;
+  /** Who this process is: the resource its spans carry, so events and metrics share the role. */
+  resource: OtelResource;
+  credential: TokenCredential | undefined;
+}>;
+
 /**
- * The mutable AAD-auth surface of the shim `TelemetryClient`. `applicationinsights@3.x`
- * exposes `client.config.aadTokenCredential`; the lazy `initialize()` reads it
- * via parseConfig() into the isolated client's Azure Monitor exporter
- * credential. Narrowed here so {@link applyCredential} can set it without the
- * whole `Config` surface, and so the cast lives in exactly one place.
+ * The writable configuration of the shim `TelemetryClient`
+ * (`applicationinsights@3.x`). Its lazy `initialize()` reads both fields via
+ * parseConfig(): `aadTokenCredential` becomes the Azure Monitor exporter's
+ * credential, and `azureMonitorOpenTelemetryOptions.resource` names the service
+ * (otherwise the SDK default, `unknown_service:<runtime>`).
  */
-interface AadConfigurableClient {
-  config: { aadTokenCredential?: TokenCredential };
+export interface ShimClientConfig {
+  aadTokenCredential?: TokenCredential;
+  azureMonitorOpenTelemetryOptions?: Record<string, unknown>;
 }
 
 /**
- * The resource surface of the shim `TelemetryClient`: its parseConfig() merges
- * `config.azureMonitorOpenTelemetryOptions` into the isolated client's options,
- * and its provider uses `options.resource` (else the SDK default,
- * `unknown_service:<runtime>`). Narrowed so {@link applyResource} sets only it.
+ * Configure a shim client from `options`. It must run before the client's first
+ * track call, which triggers the lazy `initialize()` that reads the config.
+ * Other Azure Monitor options already present are kept.
  */
-interface ResourceConfigurableClient {
-  config: { azureMonitorOpenTelemetryOptions?: Record<string, unknown> };
-}
-
-/**
- * Injectable seams for {@link createAppInsightsClient}. The defaults bind the
- * real `applicationinsights` surface; tests supply fakes so BOTH auth branches
- * are exercisable WITHOUT a live Azure pipeline or global Application Insights
- * init:
- *   - `credentialFactory` — defaults to `DefaultAzureCredential`.
- *   - `newClient` — constructs the (structurally typed) ISOLATED `TelemetryClient`.
- *     The `useGlobalProviders: false` isolation flag is ALWAYS passed (both auth
- *     modes), so a regression dropping it is observable in tests.
- *   - `applyCredential` — attaches the entra-id credential to the isolated
- *     client (`config.aadTokenCredential`). Tests fake it to assert the entra-id
- *     branch wires the credential without touching `applicationinsights`.
- *   - `applyResource` — names the service on the isolated client's events and
- *     metrics (`config.azureMonitorOpenTelemetryOptions.resource`), the same
- *     resource the spans carry, so Foundry shows one service, not two.
- */
-export interface AppInsightsClientSeams {
-  readonly credentialFactory: () => TokenCredential;
-  readonly newClient: (connectionString: string, options: { useGlobalProviders: boolean }) => AppInsightsClient;
-  readonly applyCredential: (client: AppInsightsClient, credential: TokenCredential) => void;
-  readonly applyResource: (client: AppInsightsClient, resource: OtelResource) => void;
-}
-
-const defaultSeams: AppInsightsClientSeams = {
-  credentialFactory: () => new DefaultAzureCredential(),
-  newClient: (connectionString, options) =>
-    new TelemetryClient(connectionString, options) as unknown as AppInsightsClient,
-  applyCredential: (client, credential) => {
-    // The single sanctioned cast to the real shim shape: an ISOLATED client
-    // (useGlobalProviders:false) still authenticates via AAD by setting
-    // config.aadTokenCredential, which the shim's lazy initialize()/parseConfig()
-    // forwards to the Azure Monitor exporter — no global useAzureMonitor distro.
-    (client as unknown as AadConfigurableClient).config.aadTokenCredential = credential;
-  },
-  applyResource: (client, resource) => {
-    // Set before the shim's lazy initialize() reads its options.
-    const config = (client as unknown as ResourceConfigurableClient).config;
-    config.azureMonitorOpenTelemetryOptions = { ...config.azureMonitorOpenTelemetryOptions, resource };
-  },
+export const configureShimClient = (config: ShimClientConfig, options: AppInsightsClientOptions): void => {
+  config.azureMonitorOpenTelemetryOptions = { ...config.azureMonitorOpenTelemetryOptions, resource: options.resource };
+  if (options.credential !== undefined) config.aadTokenCredential = options.credential;
 };
 
+/** The real isolated client: constructed, then configured before anything can use it. */
+const newShimClient = (connectionString: string, options: AppInsightsClientOptions): AppInsightsClient => {
+  const client = new TelemetryClient(connectionString, { useGlobalProviders: options.useGlobalProviders });
+  // The one cast to the shim's shape: its `config` is public but untyped for these fields.
+  configureShimClient((client as unknown as { config: ShimClientConfig }).config, options);
+  return client as unknown as AppInsightsClient;
+};
+
+/** The one effectful constructor, replaceable so tests need no `applicationinsights` and no live Azure. */
+export interface AppInsightsClientSeams {
+  readonly newClient: (connectionString: string, options: AppInsightsClientOptions) => AppInsightsClient;
+}
+
 /**
- * Construct the production Application Insights `TelemetryClient` for the
- * planned target's auth. This is the IMPERATIVE boundary (touches `applicationinsights`).
- * BOTH auth modes build an ISOLATED client (`useGlobalProviders: false`) so the
- * sink never registers a process-global OpenTelemetry provider — entra-id differs
- * ONLY by attaching the credential. Tests inject {@link AppInsightsClientSeams}
- * fakes to exercise both branches with no live Azure, and {@link foundrySinkOver}
- * bypasses it entirely with a fake client.
- *
- * @param target   the planned Foundry target: connection string and auth mode.
- * @param resource who this process is: the same resource its spans carry.
- * @param seams    injectable for tests; defaults bind the real surface.
+ * The isolated Application Insights client for `connection`, naming the
+ * service as `resource`. Both auth modes build the same isolated client
+ * (`useGlobalProviders: false`); entra-id differs only by the credential.
  */
 export const createAppInsightsClient = (
-  target: FoundryTarget,
+  connection: AppInsightsConnection,
   resource: TracingResource,
   seams: Partial<AppInsightsClientSeams> = {},
-): AppInsightsClient => {
-  const { credentialFactory, newClient, applyCredential, applyResource } = { ...defaultSeams, ...seams };
+): AppInsightsClient =>
+  (seams.newClient ?? newShimClient)(connection.connectionString, {
+    useGlobalProviders: false,
+    resource: otelResourceOf(resource),
+    credential: connection.credential,
+  });
 
-  // Isolated client for BOTH modes: manual track calls only, no global pipeline.
-  const client = newClient(target.connectionString, { useGlobalProviders: false });
-  applyResource(client, otelResourceOf(resource));
-
-  if (target.auth === "entra-id") {
-    // Entra ID: attach the credential to the isolated client (the connection
-    // string still carries the ingestion endpoint). No global distro needed.
-    applyCredential(client, credentialFactory());
-  }
-  return client;
-};
-
-/** Build the production sink for the planned Foundry target. */
+/** Build the production sink for a Foundry connection. */
 export const createAppInsightsSink = (
-  target: FoundryTarget,
+  connection: AppInsightsConnection,
   resource: TracingResource,
   seams?: Partial<AppInsightsClientSeams>,
-): FoundryTelemetrySink => foundrySinkOver(createAppInsightsClient(target, resource, seams));
+): FoundryTelemetrySink => foundrySinkOver(createAppInsightsClient(connection, resource, seams));

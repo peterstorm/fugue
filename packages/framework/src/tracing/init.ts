@@ -186,8 +186,14 @@ export async function initTracing(config: TracingConfig): Promise<TracingHandle>
     policy: config.policy,
     flush: async () => tailProcessor.forceFlush(),
     shutdown: async () => {
-      await sdk.shutdown();
-      releaseGlobals();
+      // Released even when the SDK's shutdown rejects (say, a final export
+      // fails): a registration left behind would capture the next
+      // initTracing's spans into this dead provider.
+      try {
+        await sdk.shutdown();
+      } finally {
+        releaseGlobals();
+      }
     },
     exporterFailures: () => (composite ? composite.childFailureCounts : null),
   };

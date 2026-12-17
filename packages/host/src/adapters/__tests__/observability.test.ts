@@ -9,7 +9,7 @@ import {
   FOUNDRY_EVENT_RUN_SUMMARY,
   IDENTITY_FILTER,
   NoopObserver,
-  asNonEmptyString,
+  nonEmptyString,
   noopTracer,
   otelTracer,
   piiScrubber,
@@ -20,12 +20,20 @@ import {
   type TracingConfig,
   type TracingHandle,
 } from "@fuguejs/framework";
-import { contentFilterOf, startObservability, type ObservabilitySeams } from "../observability.js";
+import type { TokenCredential } from "@azure/identity";
+import {
+  SHUTDOWN_STEP_FAILED_PREFIX,
+  TRACING_ON_MESSAGE,
+  contentFilterOf,
+  startObservability,
+  type ObservabilitySeams,
+} from "../observability.js";
+import type { AppInsightsConnection } from "../app-insights-sink.js";
 import type { ObservabilityPlan, SampleRatio, TraceTarget } from "../../domain/observability-plan.js";
 import type { LogPort } from "../../ports.js";
 
 const CONNECTION_STRING = "InstrumentationKey=secret-ikey-0000;IngestionEndpoint=https://example.test/";
-const nes = (s: string) => asNonEmptyString(s)!;
+const nes = nonEmptyString;
 const RESOURCE = { serviceName: nes("fugue-host") };
 
 const MLFLOW: TraceTarget = { kind: "mlflow", trackingUri: nes("http://localhost:5000"), experimentId: nes("0") };
@@ -79,6 +87,7 @@ const fakeSeams = (sink: FoundryTelemetrySink, order: string[] = []) => {
       } as unknown as TracingHandle;
     },
     mlflowExporter: () => fakeExporter("mlflow"),
+    credential: () => ({ getToken: async () => null }) as unknown as TokenCredential,
     foundryExporter: () => fakeExporter("foundry"),
     foundrySink: () => sink,
   };
@@ -111,10 +120,14 @@ describe("startObservability — off", () => {
     expect(lines.map((l) => l.level)).toEqual(["info"]);
   });
 
-  it("warns about settings whose backend is not selected", async () => {
+  it("warns about settings without effect, each with why", async () => {
     const { logger, lines } = recordingLogger();
-    await startObservability({ kind: "off", ignored: ["APPLICATIONINSIGHTS_CONNECTION_STRING"] }, RESOURCE, logger);
-    expect(lines.find((l) => l.level === "warn")?.data).toEqual({ ignored: ["APPLICATIONINSIGHTS_CONNECTION_STRING"] });
+    const ignored = [
+      { setting: "APPLICATIONINSIGHTS_CONNECTION_STRING", reason: "backend-not-selected" },
+      { setting: "OTEL_EXPORTER_OTLP_ENDPOINT", reason: "not-a-host-setting" },
+    ] as const;
+    await startObservability({ kind: "off", ignored }, RESOURCE, logger);
+    expect(lines.find((l) => l.level === "warn")?.data).toEqual({ ignored });
   });
 });
 
@@ -152,6 +165,66 @@ describe("startObservability — exporting", () => {
     for (const event of runOf("run-error", "error")) runtime.observer.observe(event);
     expect(recorded.events).toContain(FOUNDRY_EVENT_RUN_SUMMARY);
     await runtime.shutdown();
+  });
+
+  it("at ratio 0 a retried run is kept on both channels: its summary is emitted and its spans flush", async () => {
+    const recorded = recordingSink();
+    const { seams, configs } = fakeSeams(recorded.sink);
+    const runtime = await startObservability(exporting([FOUNDRY], 0), RESOURCE, recordingLogger().logger, seams);
+    const retried = [
+      { type: "run-start", runId: "run-retry", dagId: "d", timestamp: new Date() },
+      { type: "node-start", runId: "run-retry", dagId: "d", nodeId: "n", kind: "llm", timestamp: new Date() },
+      { type: "node-start", runId: "run-retry", dagId: "d", nodeId: "n", kind: "llm", timestamp: new Date() },
+      { type: "run-end", runId: "run-retry", dagId: "d", status: "ok", duration: 5, timestamp: new Date() },
+    ] as unknown as readonly ObserverEvent[];
+
+    for (const event of retried) runtime.observer.observe(event);
+    expect(recorded.events).toContain(FOUNDRY_EVENT_RUN_SUMMARY);
+    expect(configs[0]!.policy.shouldFlush({ runId: "run-retry", status: "ok", totalDuration: 5, nodeCount: 1, retryCount: 1, freshnessViolationCount: 0, humanInterventionCount: 0, routeDecisionCount: 0 })).toBe(true);
+    await runtime.shutdown();
+  });
+
+  it("an entra-id Foundry target builds ONE credential, shared by its exporter and its sink", async () => {
+    const recorded = recordingSink();
+    const { seams } = fakeSeams(recorded.sink);
+    const credential = { getToken: async () => null } as unknown as TokenCredential;
+    let built = 0;
+    const seen: AppInsightsConnection[] = [];
+    await startObservability(
+      exporting([{ kind: "foundry", connectionString: nes(CONNECTION_STRING), auth: "entra-id" }]),
+      RESOURCE,
+      recordingLogger().logger,
+      {
+        ...seams,
+        credential: () => { built++; return credential; },
+        foundryExporter: (connection) => { seen.push(connection); return fakeExporter("foundry"); },
+        foundrySink: (connection) => { seen.push(connection); return recorded.sink; },
+      },
+    );
+    expect(built).toBe(1);
+    expect(seen.map((c) => c.credential)).toEqual([credential, credential]);
+  });
+
+  it("a connection-string Foundry target builds no credential", async () => {
+    const recorded = recordingSink();
+    const { seams } = fakeSeams(recorded.sink);
+    let built = 0;
+    const seen: AppInsightsConnection[] = [];
+    await startObservability(exporting([FOUNDRY]), RESOURCE, recordingLogger().logger, {
+      ...seams,
+      credential: () => { built++; return {} as TokenCredential; },
+      foundrySink: (connection) => { seen.push(connection); return recorded.sink; },
+    });
+    expect(built).toBe(0);
+    expect(seen[0]!.credential).toBeUndefined();
+  });
+
+  it("says it is on with the message the observability smoke reads, naming the backends", async () => {
+    const { logger, lines } = recordingLogger();
+    const { seams } = fakeSeams(recordingSink().sink);
+    await startObservability(exporting([MLFLOW, FOUNDRY]), RESOURCE, logger, seams);
+    expect(TRACING_ON_MESSAGE).toBe("Tracing on");
+    expect(lines.find((l) => l.msg === TRACING_ON_MESSAGE)?.data?.backends).toEqual(["mlflow", "foundry"]);
   });
 
   it("maps the content mode onto the span content filter", () => {
@@ -241,6 +314,33 @@ describe("startObservability — shutdown", () => {
 
     await expect(runtime.shutdown()).resolves.toBeUndefined();
     expect(recorded.order).toEqual(["tracing.shutdown", "sink.flush"]);
-    expect(lines.some((l) => l.level === "warn" && l.msg.includes("trace flush"))).toBe(true);
+    expect(SHUTDOWN_STEP_FAILED_PREFIX).toBe("Observability shutdown:");
+    expect(lines.some((l) => l.level === "warn" && l.msg.startsWith(SHUTDOWN_STEP_FAILED_PREFIX) && l.msg.includes("trace flush"))).toBe(true);
+  });
+
+  it("a sink flush that throws is logged and shutdown still resolves", async () => {
+    const order: string[] = [];
+    const sink: FoundryTelemetrySink = {
+      trackEvent: () => {},
+      trackMetric: () => {},
+      flush: async () => { throw new Error("ingestion unreachable"); },
+    };
+    const { seams } = fakeSeams(sink, order);
+    const { logger, lines } = recordingLogger();
+    const runtime = await startObservability(exporting([FOUNDRY]), RESOURCE, logger, seams);
+
+    await expect(runtime.shutdown()).resolves.toBeUndefined();
+    expect(order).toEqual(["tracing.shutdown"]);
+    expect(lines.some((l) => l.level === "warn" && l.msg.includes("Application Insights flush"))).toBe(true);
+  });
+
+  it("drains once: a second shutdown awaits the first instead of draining again", async () => {
+    const recorded = recordingSink();
+    const { seams } = fakeSeams(recorded.sink, recorded.order);
+    const runtime = await startObservability(exporting([FOUNDRY]), RESOURCE, recordingLogger().logger, seams);
+
+    await Promise.all([runtime.shutdown(), runtime.shutdown()]);
+    await runtime.shutdown();
+    expect(recorded.order).toEqual(["tracing.shutdown", "sink.flush"]);
   });
 });

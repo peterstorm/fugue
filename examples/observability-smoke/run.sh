@@ -5,17 +5,17 @@
 #
 #   with-secrets azure-foundry -- bun run observability:smoke
 #
-# Needs: the Foundry env (APPLICATIONINSIGHTS_CONNECTION_STRING and
-# AZURE_OPENAI_*), `az login` for the Application Insights query, podman for
-# MLflow and Redis. OBSERVABILITY_TRACE_BACKENDS=foundry (or mlflow) checks one.
+# Needs: AZURE_OPENAI_* for the DAG's model call and podman for MLflow and
+# Redis; with foundry selected, also APPLICATIONINSIGHTS_CONNECTION_STRING and
+# `az login` for the Application Insights query.
+# OBSERVABILITY_TRACE_BACKENDS=foundry (or mlflow) checks one backend.
+#
+# The host's "Tracing on" and "Observability shutdown" log messages are part of
+# this script's contract; the host's tests pin both.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-
-: "${APPLICATIONINSIGHTS_CONNECTION_STRING:?run under: with-secrets azure-foundry -- bun run observability:smoke}"
-: "${AZURE_OPENAI_ENDPOINT:?run under: with-secrets azure-foundry -- bun run observability:smoke}"
-command -v az >/dev/null || { echo "✖ az is required (it is in the nix dev shell); then az login"; exit 1; }
 
 PORT="${PORT:-3311}"
 REDIS_PORT="${REDIS_PORT:-6390}"
@@ -23,6 +23,14 @@ export SMOKE_BASE_URL="http://localhost:${PORT}"
 export ADMIN_TOKEN="${ADMIN_TOKEN:-observability-smoke-admin-0123456789}"
 export OBSERVABILITY_TRACE_BACKENDS="${OBSERVABILITY_TRACE_BACKENDS:-mlflow,foundry}"
 export MLFLOW_TRACKING_URI="${MLFLOW_TRACKING_URI:-http://localhost:5000}"
+
+selected() { [[ ",${OBSERVABILITY_TRACE_BACKENDS// /}," == *",$1,"* ]]; }
+
+: "${AZURE_OPENAI_ENDPOINT:?run under: with-secrets azure-foundry -- bun run observability:smoke}"
+if selected foundry; then
+  : "${APPLICATIONINSIGHTS_CONNECTION_STRING:?foundry is selected: run under with-secrets azure-foundry -- bun run observability:smoke}"
+  command -v az >/dev/null || { echo "✖ az is required for the foundry check (it is in the nix dev shell); then az login"; exit 1; }
+fi
 
 # --- Host env -----------------------------------------------------------------
 export PORT
@@ -35,30 +43,43 @@ export TRACE_CONTENT="${TRACE_CONTENT:-pii-scrubbed}"
 SMOKE_TMP="$(mktemp -d)"
 HOST_LOG="$SMOKE_TMP/host.log"
 STARTED_REDIS=""
+STARTED_MLFLOW=""
 HOST_PID=""
 
 cleanup() {
   [[ -n "$HOST_PID" ]] && kill "$HOST_PID" 2>/dev/null || true
   [[ -n "$STARTED_REDIS" ]] && podman stop "$STARTED_REDIS" >/dev/null 2>&1 || true
+  [[ -n "$STARTED_MLFLOW" ]] && podman-compose -f "$ROOT/infra/compose.yaml" stop mlflow >/dev/null 2>&1 || true
   rm -rf "$SMOKE_TMP"
 }
 trap cleanup EXIT
 
+# Print the host's log, then fail: the log holds the cause, and cleanup removes it.
+fail_with_host_log() {
+  echo "✖ $1 — host log:"
+  cat "$HOST_LOG"
+  exit 1
+}
+
+mlflow_up() { curl -fsS "$MLFLOW_TRACKING_URI/health" >/dev/null 2>&1; }
+
 # --- 1. MLflow ----------------------------------------------------------------
-if [[ ",$OBSERVABILITY_TRACE_BACKENDS," == *",mlflow,"* ]]; then
-  if curl -fsS "$MLFLOW_TRACKING_URI/health" >/dev/null 2>&1; then
+if selected mlflow; then
+  if mlflow_up; then
     echo "• MLflow reachable at $MLFLOW_TRACKING_URI"
   else
-    echo "• Starting MLflow (infra/compose.yaml)…"
+    echo "• Starting MLflow (infra/compose.yaml); stopped again on exit…"
     podman-compose -f "$ROOT/infra/compose.yaml" up -d mlflow >/dev/null
-    for _ in $(seq 1 60); do curl -fsS "$MLFLOW_TRACKING_URI/health" >/dev/null 2>&1 && break; sleep 2; done
-    curl -fsS "$MLFLOW_TRACKING_URI/health" >/dev/null || { echo "✖ MLflow did not come up"; exit 1; }
+    STARTED_MLFLOW="yes"
+    for _ in $(seq 1 60); do mlflow_up && break; sleep 2; done
+    mlflow_up || { echo "✖ MLflow did not come up"; exit 1; }
   fi
 fi
 
-# --- 2. Redis (its own, never another project's) ------------------------------
+# --- 2. Redis: reuse whatever answers on REDIS_PORT, else a throwaway container
+# (REDIS_PORT defaults to 6390 to stay clear of the usual 6379).
 if (echo >"/dev/tcp/localhost/${REDIS_PORT}") 2>/dev/null; then
-  echo "• Redis already reachable on ${REDIS_PORT}"
+  echo "• Reusing the Redis already answering on ${REDIS_PORT}"
 else
   echo "• Starting throwaway Redis on ${REDIS_PORT} (podman)…"
   podman run --rm -d --name fugue-observability-redis -p "127.0.0.1:${REDIS_PORT}:6379" redis:7-alpine >/dev/null
@@ -72,14 +93,20 @@ echo "• Booting fugue host with trace backends [$OBSERVABILITY_TRACE_BACKENDS]
 HOST_PID=$!
 for _ in $(seq 1 60); do
   curl -fsS "$SMOKE_BASE_URL/health" >/dev/null 2>&1 && break
-  kill -0 "$HOST_PID" 2>/dev/null || { echo "✖ The host exited during boot:"; cat "$HOST_LOG"; exit 1; }
+  kill -0 "$HOST_PID" 2>/dev/null || fail_with_host_log "The host exited during boot"
   sleep 0.5
 done
-grep -q '"Tracing on"' "$HOST_LOG" || { echo "✖ The host did not turn tracing on:"; cat "$HOST_LOG"; exit 1; }
+TRACING_LINE="$(grep '"Tracing on"' "$HOST_LOG" || true)"
+[[ -n "$TRACING_LINE" ]] || fail_with_host_log "The host did not turn tracing on"
+# A backend whose exporter could not be built is dropped with "Tracing on" still
+# logged for the rest; every requested backend must be among the live ones.
+for backend in ${OBSERVABILITY_TRACE_BACKENDS//,/ }; do
+  [[ "$TRACING_LINE" == *"\"$backend\""* ]] || fail_with_host_log "The host is not tracing to $backend"
+done
 
 # --- 4. One run, then a draining shutdown ------------------------------------
 SINCE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-RUN_ID="$(cd "$HERE" && bun smoke.ts run)"
+RUN_ID="$(cd "$HERE" && bun smoke.ts run)" || fail_with_host_log "The run failed"
 echo "• Stopping the host (SIGTERM drains spans and events)…"
 kill -TERM "$HOST_PID"
 wait "$HOST_PID" || true
@@ -89,5 +116,5 @@ if grep -q "Observability shutdown" "$HOST_LOG"; then
 fi
 
 # --- 5. Verify ------------------------------------------------------------------
-( cd "$HERE" && bun smoke.ts verify "$RUN_ID" "$SINCE" )
+( cd "$HERE" && bun smoke.ts verify "$RUN_ID" "$SINCE" ) || fail_with_host_log "Verification failed"
 echo "✅ Run $RUN_ID reached [$OBSERVABILITY_TRACE_BACKENDS]"

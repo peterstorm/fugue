@@ -9,7 +9,7 @@
 
 The framework exports traces via the **OpenTelemetry Protocol (OTLP)**. Span attributes follow the **OTel GenAI semantic conventions** (`gen_ai.*`) wherever the spec covers what we're emitting, with a small framework-owned `ai.*` namespace for things the spec doesn't address (cost, DAG/run/node identity, guardrail outcomes). See ADR 0023.
 
-The default exporter targets MLflow's OTLP endpoint (`POST /v1/traces`); any other GenAI-aware OTLP backend (Phoenix, Langfuse, Honeycomb, Tempo) works by swapping the exporter in bootstrap — the framework emits standard names. Two or more backends can be selected simultaneously (FR-002): the same spans fan out to every exporter via `CompositeSpanExporter` with per-child fault isolation.
+The default exporter targets MLflow's OTLP endpoint (`POST /v1/traces`); any other GenAI-aware OTLP backend (Phoenix, Langfuse, Honeycomb, Tempo) works because the framework emits standard names: an application embedding the framework passes that backend's exporter to `initTracing` itself, and the host would gain it as a further backend target (ADR-0115; today the host selects MLflow and Foundry). Two or more backends can be selected simultaneously (FR-002): the same spans fan out to every exporter via `CompositeSpanExporter` with per-child fault isolation.
 
 No `@mlflow/core` dependency — uses pure `@opentelemetry/api` and `@opentelemetry/sdk-node`.
 

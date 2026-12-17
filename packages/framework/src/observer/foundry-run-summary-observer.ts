@@ -1,13 +1,7 @@
 /**
  * The run-summary bridge: an `Observer` that emits the FULL run summary to a
  * {@link FoundryTelemetrySink}, plus every per-event emission
- * {@link AiFoundryObserver} makes.
- *
- * The bare `run-end` event carries only duration and status. Node count, retry
- * count and cache-hit count need the run's earlier events, so this observer
- * buffers them per run and, at `run-end`, emits the summary computed from them
- * instead of the bare one. Vendor-neutral: it knows only the sink port.
- *
+ * {@link AiFoundryObserver} makes. Vendor-neutral: it knows only the sink port.
  * Wrap it in a `BufferedObserver` sharing the trace tail-sampler's
  * `PersistencePolicy` so a discarded trace produces no domain events.
  */
@@ -56,50 +50,27 @@ const logFrameworkWithoutThrowing = (
 /**
  * Emits the FULL FR-019 run summary (SC-008) on the domain-event channel.
  *
- * `BufferedObserver` replays a run's buffered events one-by-one to its inner
- * observer and then the `run-end`. The framework's `AiFoundryObserver` maps each
- * event via `mapEventToFoundry`, which for `run-end` emits only the BARE summary
- * (duration + status — the fields the bare event guarantees). To satisfy SC-008
- * (every completed run produces a summary carrying nodeCount / retryCount /
- * cacheHitCount on this domain-event channel) we bridge here:
+ * `AiFoundryObserver` maps a `run-end` to the BARE summary (duration and
+ * status, all the event carries). Node, retry and cache-hit counts need the
+ * run's earlier events, so:
  *
- *   - non-`run-end` events: forward to the wrapped `AiFoundryObserver`
- *     (route-decision, node-pruned, node-latency / cache-hit metrics) AND record
- *     them so the summary can be computed; and
- *   - `run-end`: compute `computeRunSummary(buffered, runEnd)` plus the
- *     cacheHitCount (count of `node-skipped reason=checkpoint` events, default 0)
- *     and emit the COMPLETE summary via `mapRunSummaryToFoundry`. We do NOT
- *     forward `run-end` to `AiFoundryObserver`, so the run-summary event is
- *     emitted exactly ONCE (the full one), never the bare one too.
+ *   - every other event is forwarded to the wrapped `AiFoundryObserver`
+ *     (route-decision, node-pruned, node-latency and cache-hit metrics) AND
+ *     recorded for the summary;
+ *   - `run-end` is NOT forwarded: the summary computed from the recorded events
+ *     is emitted instead, so each run has exactly one summary, the full one.
  *
- * Cost and token totals are span-only because observer events do not carry
- * them (`ai.llm.cost_usd` / `gen_ai.usage.*` live on OTel spans). This channel
- * therefore emits node/retry/cache summary metrics and intentionally omits
- * `totalCostUsd`; `mapRunSummaryToFoundry` drops the absent value.
- * `cacheHitCount` is knowable here and is always supplied so the SC-008
- * domain-event guarantee holds.
+ * Cost and tokens are span-only (`ai.llm.cost_usd`, `gen_ai.usage.*`): observer
+ * events do not carry them, so this summary omits `totalCostUsd`.
  *
- * This observer is fail-tolerant in the same spirit as `AiFoundryObserver`: it
- * is invoked inside `BufferedObserver`'s guarded replay loop, and it forwards
- * each emission independently through the sink (which the wrapped observer
- * already guards). A throw in summary mapping is contained per the buffered
- * replay's try/catch.
+ * Standalone it is memory-safe: a run whose `run-end` never arrives is evicted
+ * after `ttlMs` without activity, as `BufferedObserver` does.
  */
 export class FoundryRunSummaryObserver implements Observer {
   private readonly inner: AiFoundryObserver;
-  // Inner buffer keyed by runId. Per-run entries are normally bounded by their
-  // own terminal `run-end` (`emitRunSummary` → `this.buffered.delete`); the
-  // TTL sweep mirrors the framework `BufferedObserver`'s orphan-eviction
-  // discipline so a run that never emits `run-end` (crash, abandoned run)
-  // cannot leak its buffer — the class is memory-safe STANDALONE, not only
-  // under the production wrapper contract.
   private readonly buffered = new Map<string, RunSummaryBuffer>();
-  /** Buffers dropped because `run-end` never arrived within TTL. Useful for monitoring. */
-  evicted = 0;
-  /** Buffering events dropped because the clock was untrustworthy when the
-   * run buffer would have been opened (a hostile clock must not orphan a
-   * buffer that could never be evicted — BufferedObserver parity). */
-  droppedEvents = 0;
+  private evictedCount = 0;
+  private droppedEventCount = 0;
   private readonly ttlMs: number;
   private readonly sweepHandle: ReturnType<typeof setInterval> | null;
   private readonly now: () => number;
@@ -119,6 +90,21 @@ export class FoundryRunSummaryObserver implements Observer {
     } else {
       this.sweepHandle = null;
     }
+  }
+
+  /** Buffers dropped because `run-end` never arrived within TTL. */
+  get evicted(): number {
+    return this.evictedCount;
+  }
+
+  /**
+   * Events left out of their run's summary because the clock was untrustworthy
+   * when that run's buffer would have been opened (an unstampable buffer could
+   * never be evicted). They are still forwarded per event; only that run's
+   * summary counts are understated.
+   */
+  get droppedEvents(): number {
+    return this.droppedEventCount;
   }
 
   /** Stop the background sweep. Call when discarding the observer. */
@@ -151,7 +137,7 @@ export class FoundryRunSummaryObserver implements Observer {
     if (!Number.isFinite(nowMs)) {
       logFrameworkWithoutThrowing(
         "warn",
-        `[FoundryRunSummaryObserver] clock returned a non-finite stamp (${String(nowMs)}) — eviction disabled this cycle`,
+        `[FoundryRunSummaryObserver] clock returned a non-finite stamp (${nowMs}) — eviction disabled this cycle`,
       );
       return null;
     }
@@ -171,10 +157,10 @@ export class FoundryRunSummaryObserver implements Observer {
     for (const [runId, buf] of this.buffered) {
       if (buf.lastActivityAt < cutoff) {
         this.buffered.delete(runId);
-        this.evicted++;
+        this.evictedCount++;
         logFrameworkWithoutThrowing(
           "warn",
-          `[FoundryRunSummaryObserver] evicted stale run buffer for runId '${String(runId)}' — no events within ${this.ttlMs}ms and run-end never arrived`,
+          `[FoundryRunSummaryObserver] evicted stale run buffer for runId '${runId}' — no events within ${this.ttlMs}ms and run-end never arrived`,
         );
       }
     }
@@ -185,33 +171,26 @@ export class FoundryRunSummaryObserver implements Observer {
       this.emitRunSummary(event);
       return;
     }
-    // The open-buffer branch absorbs the event even when the clock
-    // misbehaves (BufferedObserver parity): the activity refresh is
-    // best-effort — a null stamp leaves lastActivityAt stale, but the sweep
-    // is disabled that cycle anyway (readClock gate), so no active run is
-    // evicted on stale data while the clock is broken. Events are dropped
-    // ONLY when a NEW buffer would have to be opened unstampable.
+    // An open buffer absorbs the event even when the clock misbehaves
+    // (BufferedObserver parity). The activity refresh is best-effort: a null
+    // stamp leaves lastActivityAt stale, and if the clock recovers before the
+    // next sweep, that sweep judges the run on the stale stamp and may evict a
+    // run that is still active (its summary then undercounts). Eviction is
+    // skipped only while the clock is still untrustworthy at sweep time.
     const existing = this.buffered.get(event.runId);
     const activity = this.readClock();
     if (existing !== undefined) {
       existing.events.push(event);
       if (activity !== null) existing.lastActivityAt = activity;
-      this.inner.observe(event);
-      return;
-    }
-    if (activity === null) {
-      this.droppedEvents++;
+    } else if (activity === null) {
+      this.droppedEventCount++;
       logFrameworkWithoutThrowing(
         "warn",
-        `[FoundryRunSummaryObserver] clock unavailable — run buffer not opened for runId '${String(event.runId)}'; event dropped (counted)`,
+        `[FoundryRunSummaryObserver] clock unavailable — run buffer not opened for runId '${event.runId}'; event left out of the run summary (counted in droppedEvents), still forwarded per event`,
       );
-      return this.inner.observe(event);
+    } else {
+      this.buffered.set(event.runId, { events: [event], lastActivityAt: activity });
     }
-    const opened: RunSummaryBuffer = {
-      events: [event],
-      lastActivityAt: activity,
-    };
-    this.buffered.set(event.runId, opened);
     this.inner.observe(event);
   }
 
@@ -235,11 +214,8 @@ export class FoundryRunSummaryObserver implements Observer {
       try {
         forwardEmission(this.sink, emission);
       } catch (err) {
-        // Fail-tolerant: a misbehaving sink must not break the run's tail. This
-        // run-summary path calls `this.sink` DIRECTLY (it never routes through
-        // AiFoundryObserver, which does its own logging), so the swallow MUST be
-        // logged here or the failure would be invisible. Mirror the framework
-        // observer's warn so a dropped run-summary emission is still observable.
+        // This path calls the sink directly, not through AiFoundryObserver's
+        // logging, so a swallowed failure is logged here or nowhere.
         logFrameworkWithoutThrowing(
           "warn",
           `[FoundryRunSummaryObserver] sink.${emission.kind === "event" ? "trackEvent" : "trackMetric"} threw for '${emission.name}' (run summary) — swallowed: ${safeErrorMessage(err)}`,

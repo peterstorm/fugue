@@ -1,13 +1,11 @@
 import {
   AnthropicLlmClient,
   OpenAILlmClient,
-  asNonEmptyString,
-  err,
   llmModelId,
-  ok,
+  nonEmptyString,
   safeErrorMessage,
 } from "@fuguejs/framework";
-import type { FrameworkLogger, LlmClient, LlmPricingModel, Result, TracingResource } from "@fuguejs/framework";
+import type { FrameworkLogger, LlmClient, LlmPricingModel, TracingResource } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import type { HostConfig } from "./domain/config.js";
 import type { HostError } from "./domain/host-error.js";
@@ -15,7 +13,6 @@ import { redisCredentialPosture, redisCredentialWarning } from "./domain/redis-c
 import type { LogPort } from "./ports.js";
 import type { ProcessSignalPort } from "./lifecycle/signals.js";
 import type { TenantId } from "./domain/tenant.js";
-import { observabilityPlanOf } from "./domain/observability-plan.js";
 import { startObservability, type ObservabilityRuntime, type ObservabilitySeams } from "./adapters/observability.js";
 
 export interface JsonLogSink {
@@ -135,9 +132,10 @@ const diagnosticData = (args: readonly unknown[]): Record<string, unknown> | und
   args.length === 0 ? undefined : { detail: args.map((arg) => (arg instanceof Error ? safeErrorMessage(arg) : arg)) };
 
 /**
- * The framework's diagnostics (export failures, swallowed observer faults,
- * tracer fallbacks) on the host's structured log instead of the console.
- * `debug` is dropped: the host log has no debug level.
+ * The framework's diagnostics (export failures, swallowed observer faults, a
+ * tracer running untraced) on the host's structured log instead of the console.
+ * `debug` is dropped: the host log has no debug level, so only what the
+ * framework reports at info or above reaches it.
  */
 export const frameworkLoggerOver = (logger: LogPort): FrameworkLogger => ({
   debug: () => {},
@@ -146,7 +144,7 @@ export const frameworkLoggerOver = (logger: LogPort): FrameworkLogger => ({
   error: (message, ...args) => logger.error(message, diagnosticData(args)),
 });
 
-const HOST_SERVICE_NAME = asNonEmptyString("fugue-host")!;
+const HOST_SERVICE_NAME = nonEmptyString("fugue-host");
 
 /**
  * Who this process is on every span. A tenant worker carries its tenant as
@@ -159,24 +157,25 @@ export const observabilityResource = (tenant?: TenantId): TracingResource =>
     : { serviceName: HOST_SERVICE_NAME, attributes: { "service.namespace": tenant, "fugue.tenant": tenant } };
 
 /**
- * Plan observability from the parsed config and start it. The config parse
- * already refuses an unplannable selection (`observabilityIssues`); the
- * refusal here keeps that true for a config built any other way.
+ * Run `serve` with observability started from the config's plan (parsed with
+ * the config, so nothing is left to refuse here), and drain it if `serve`
+ * throws. `serve` drains it on its own exit paths too (a failed boot, the
+ * shutdown hook); the runtime drains once however many paths ask.
  */
-export const startHostObservability = async (
-  config: HostConfig,
+export const withObservability = async (
+  config: Pick<HostConfig, "observability">,
   logger: LogPort,
   resource: TracingResource,
+  serve: (observability: ObservabilityRuntime) => Promise<void>,
   seams?: Partial<ObservabilitySeams>,
-): Promise<Result<ObservabilityRuntime, HostError>> => {
-  const plan = observabilityPlanOf(config);
-  if (!plan.ok) {
-    return err({
-      kind: "config-invalid",
-      message: plan.error.map((issue) => `${issue.field}: ${issue.message}`).join("; "),
-    });
+): Promise<void> => {
+  const observability = await startObservability(config.observability, resource, logger, seams);
+  try {
+    await serve(observability);
+  } catch (error) {
+    await observability.shutdown();
+    throw error;
   }
-  return ok(await startObservability(plan.value, resource, logger, seams));
 };
 
 /**

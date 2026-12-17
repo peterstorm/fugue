@@ -14,92 +14,99 @@
  *   MLFLOW_TRACKING_URI, MLFLOW_EXPERIMENT_ID   (verify, mlflow)
  *   APPLICATIONINSIGHTS_CONNECTION_STRING  (verify, foundry) — the app is read from its ApplicationId;
  *                                          the query runs as your `az login`
- *   SMOKE_VERIFY_TIMEOUT_S                 (verify) default 420: App Insights ingestion takes minutes
+ *   SMOKE_VERIFY_TIMEOUT_S                 (verify) each backend's budget, default 420: App Insights
+ *                                          ingestion takes minutes
+ *
+ * Every step returns a Result; `main` is the one place that prints an error and exits.
  */
 
+import { err, ok, type Result } from "@fuguejs/framework";
 import {
   applicationIdOf,
+  expectationOf,
   findMlflowTrace,
   foundryMissing,
   foundryRunQuery,
-  parseQueryId,
+  parseBackends,
+  parseJson,
+  parseRunId,
   parseRunResponse,
+  parseTimeoutSeconds,
+  renderSmokeError,
   summarizeFoundryRows,
-  type QueryId,
+  until,
+  type AppId,
+  type Expectation,
+  type PollClock,
+  type RunId,
+  type SmokeError,
 } from "./smoke-logic.js";
 
-const DAG_ID = "observability-triage";
-const ROLE = "fugue-host";
+const EXPECTATION = expectationOf({
+  dagId: "observability-triage",
+  llmNodeId: "classify",
+  role: "fugue-host",
+  event: "fugue.run.summary",
+  metric: "fugue.run.latency_ms",
+});
 const MESSAGE =
   "I was charged twice for my December invoice and need a refund today. You can reach me at jane@example.com.";
+const POLL_INTERVAL_MS = 15_000;
 
-const fail = (message: string): never => {
-  console.error(`✖ ${message}`);
-  process.exit(1);
+const CLOCK: PollClock = {
+  now: () => Date.now(),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 
-const required = (name: string): string => process.env[name] ?? fail(`${name} is required`);
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const required = (name: string): Result<string, SmokeError> => {
+  const value = process.env[name];
+  return value === undefined || value === "" ? err({ kind: "missing-env", name }) : ok(value);
+};
 
-const readJson = async (what: string, response: Response): Promise<unknown> => {
+const readJson = async (what: string, response: Response): Promise<Result<unknown, SmokeError>> => {
   const text = await response.text();
-  if (!response.ok) fail(`${what} → HTTP ${response.status}: ${text.slice(0, 300)}`);
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return parsed;
-  } catch {
-    return fail(`${what} → not JSON: ${text.slice(0, 200)}`);
-  }
+  return response.ok ? parseJson(what, text) : err({ kind: "http", what, status: response.status, preview: text.slice(0, 300) });
 };
 
-const run = async (): Promise<void> => {
+const run = async (expectation: Expectation): Promise<Result<void, SmokeError>> => {
+  const token = required("ADMIN_TOKEN");
+  if (!token.ok) return token;
   const base = process.env.SMOKE_BASE_URL ?? "http://localhost:3311";
-  const response = await fetch(`${base}/dags/${DAG_ID}/run`, {
+  const what = `POST /dags/${expectation.dagId}/run`;
+  const response = await fetch(`${base}/dags/${expectation.dagId}/run`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${required("ADMIN_TOKEN")}`, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${token.value}`, "Content-Type": "application/json" },
     body: JSON.stringify({ message: MESSAGE }),
   });
-  const parsed = parseRunResponse(await readJson(`POST /dags/${DAG_ID}/run`, response));
-  if (!parsed.ok) fail(parsed.error);
-  if (parsed.ok) {
-    console.error(`▶ Run ${parsed.value.runId} completed: ${JSON.stringify(parsed.value.output)}`);
-    console.log(parsed.value.runId);
-  }
+  const body = await readJson(what, response);
+  if (!body.ok) return body;
+  const parsed = parseRunResponse(body.value);
+  if (!parsed.ok) return parsed;
+  console.error(`▶ Run ${parsed.value.runId} completed: ${JSON.stringify(parsed.value.output)}`);
+  console.log(parsed.value.runId);
+  return ok(undefined);
 };
 
-/** Poll `probe` every 15s until it reports nothing missing or the deadline passes. */
-const until = async (what: string, deadline: number, probe: () => Promise<readonly string[]>): Promise<void> => {
-  for (;;) {
-    const missing = await probe();
-    if (missing.length === 0) {
-      console.error(`✔ ${what}`);
-      return;
-    }
-    if (Date.now() > deadline) fail(`${what}: still missing after the timeout — ${missing.join(", ")}`);
-    console.error(`… ${what}: waiting for ${missing.join(", ")}`);
-    await sleep(15_000);
-  }
-};
-
-const mlflowProbe = (runId: QueryId) => async (): Promise<readonly string[]> => {
-  const uri = required("MLFLOW_TRACKING_URI").replace(/\/$/, "");
+const mlflowProbe = (uri: string, experimentId: string, runId: RunId) => async (): Promise<Result<readonly string[], SmokeError>> => {
   const response = await fetch(`${uri}/api/3.0/mlflow/traces/search`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      locations: [{ type: "MLFLOW_EXPERIMENT", mlflow_experiment: { experiment_id: process.env.MLFLOW_EXPERIMENT_ID ?? "0" } }],
+      locations: [{ type: "MLFLOW_EXPERIMENT", mlflow_experiment: { experiment_id: experimentId } }],
       max_results: 50,
       order_by: ["timestamp_ms DESC"],
     }),
   });
-  const finding = findMlflowTrace(await readJson("MLflow trace search", response), runId);
-  if (!finding.ok) return fail(finding.error);
-  if (finding.value.kind === "absent") return ["the run's trace"];
+  const body = await readJson("MLflow trace search", response);
+  if (!body.ok) return body;
+  const finding = findMlflowTrace(body.value, runId);
+  if (!finding.ok) return finding;
+  if (finding.value.kind === "absent") return ok(["the run's trace"]);
   console.error(`  MLflow trace ${finding.value.traceId} (${finding.value.state}), token usage ${finding.value.tokenUsage}`);
-  return [];
+  return ok([]);
 };
 
-const appInsightsQuery = async (appId: QueryId, query: string): Promise<unknown> => {
+const appInsightsQuery = async (appId: AppId, query: string): Promise<Result<unknown, SmokeError>> => {
   const proc = Bun.spawn(
     [
       "az", "rest", "--method", "post",
@@ -110,41 +117,80 @@ const appInsightsQuery = async (appId: QueryId, query: string): Promise<unknown>
     { stdout: "pipe", stderr: "pipe" },
   );
   const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  if (code !== 0) return fail(`az rest (Application Insights query) exited ${code}: ${stderr.trim().slice(0, 400)}`);
-  const parsed: unknown = JSON.parse(stdout);
-  return parsed;
+  return code === 0 ? parseJson("az rest (Application Insights query)", stdout) : err({ kind: "az-exit", code, stderr: stderr.trim().slice(0, 400) });
 };
 
-const foundryProbe = (runId: QueryId, since: Date) => async (): Promise<readonly string[]> => {
-  const appId = applicationIdOf(required("APPLICATIONINSIGHTS_CONNECTION_STRING"));
-  if (!appId.ok) return fail(appId.error);
-  const dagId = parseQueryId(DAG_ID);
-  if (!dagId.ok) return fail(dagId.error);
-  const finding = summarizeFoundryRows(await appInsightsQuery(appId.value, foundryRunQuery(runId, dagId.value, since)));
-  if (!finding.ok) return fail(finding.error);
-  const missing = foundryMissing(finding.value, dagId.value, ROLE);
-  if (missing.length === 0) {
-    const { spans, events, metrics } = finding.value;
-    console.error(`  Foundry spans [${spans.join(", ")}], events [${events.join(", ")}], metrics [${metrics.join(", ")}]`);
-  }
-  return missing;
+const foundryProbe =
+  (appId: AppId, runId: RunId, expectation: Expectation, since: Date) => async (): Promise<Result<readonly string[], SmokeError>> => {
+    const rows = await appInsightsQuery(appId, foundryRunQuery(runId, expectation, since));
+    if (!rows.ok) return rows;
+    const finding = summarizeFoundryRows(rows.value);
+    if (!finding.ok) return finding;
+    const missing = foundryMissing(finding.value, expectation);
+    if (missing.length === 0) {
+      const { spans, events, metrics } = finding.value;
+      console.error(`  Foundry spans [${spans.join(", ")}], events [${events.join(", ")}], metrics [${metrics.join(", ")}]`);
+    }
+    return ok(missing);
+  };
+
+const poll = async (
+  what: string,
+  budgetMs: number,
+  probe: () => Promise<Result<readonly string[], SmokeError>>,
+): Promise<Result<void, SmokeError>> => {
+  const done = await until(what, budgetMs, POLL_INTERVAL_MS, CLOCK, probe, (missing) =>
+    console.error(`… ${what}: waiting for ${missing.join(", ")}`));
+  if (done.ok) console.error(`✔ ${what}`);
+  return done;
 };
 
-const verify = async (rawRunId: string | undefined, rawSince: string | undefined): Promise<void> => {
-  const runId = parseQueryId(rawRunId ?? "");
-  if (!runId.ok) return fail(`usage: bun smoke.ts verify <runId> <since-iso> (${runId.error})`);
+const verify = async (
+  expectation: Expectation,
+  rawRunId: string | undefined,
+  rawSince: string | undefined,
+): Promise<Result<void, SmokeError>> => {
+  const runId = parseRunId(rawRunId ?? "");
+  if (!runId.ok) return err({ kind: "usage", detail: renderSmokeError(runId.error) });
   const since = new Date(rawSince ?? "");
-  if (Number.isNaN(since.getTime())) return fail("usage: bun smoke.ts verify <runId> <since-iso>");
-  const backends = (process.env.OBSERVABILITY_TRACE_BACKENDS ?? "mlflow,foundry").split(",").map((b) => b.trim());
-  const deadline = Date.now() + Number(process.env.SMOKE_VERIFY_TIMEOUT_S ?? "420") * 1000;
+  if (Number.isNaN(since.getTime())) return err({ kind: "usage", detail: "<since-iso> is not a date" });
+  const backends = parseBackends(process.env.OBSERVABILITY_TRACE_BACKENDS ?? "mlflow,foundry");
+  if (!backends.ok) return backends;
+  const timeout = parseTimeoutSeconds(process.env.SMOKE_VERIFY_TIMEOUT_S ?? "420");
+  if (!timeout.ok) return timeout;
+  const budgetMs = timeout.value * 1000;
 
-  if (backends.includes("mlflow")) await until("MLflow has the run's trace", deadline, mlflowProbe(runId.value));
-  if (backends.includes("foundry")) {
-    await until("Foundry has the run's spans, events and metrics under one role", deadline, foundryProbe(runId.value, since));
+  if (backends.value.includes("mlflow")) {
+    const uri = required("MLFLOW_TRACKING_URI");
+    if (!uri.ok) return uri;
+    const probe = mlflowProbe(uri.value.replace(/\/$/, ""), process.env.MLFLOW_EXPERIMENT_ID ?? "0", runId.value);
+    const done = await poll("MLflow has the run's trace", budgetMs, probe);
+    if (!done.ok) return done;
   }
+  if (backends.value.includes("foundry")) {
+    const connection = required("APPLICATIONINSIGHTS_CONNECTION_STRING");
+    if (!connection.ok) return connection;
+    const appId = applicationIdOf(connection.value);
+    if (!appId.ok) return appId;
+    const probe = foundryProbe(appId.value, runId.value, expectation, since);
+    const done = await poll("Foundry has the run's spans, events and metrics under one role", budgetMs, probe);
+    if (!done.ok) return done;
+  }
+  return ok(undefined);
 };
 
-const [command, ...args] = process.argv.slice(2);
-if (command === "run") await run();
-else if (command === "verify") await verify(args[0], args[1]);
-else fail("usage: bun smoke.ts run | verify <runId> <since-iso>");
+const main = async (): Promise<Result<void, SmokeError>> => {
+  if (!EXPECTATION.ok) return EXPECTATION;
+  const [command, ...args] = process.argv.slice(2);
+  if (command === "run") return run(EXPECTATION.value);
+  if (command === "verify") return verify(EXPECTATION.value, args[0], args[1]);
+  return err({ kind: "usage", detail: "" });
+};
+
+function exitWith(message: string): never {
+  console.error(`✖ ${message}`);
+  process.exit(1);
+}
+
+const outcome = await main();
+if (!outcome.ok) exitWith(renderSmokeError(outcome.error));

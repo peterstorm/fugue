@@ -22,8 +22,8 @@ import {
   frameworkLoggerOver,
   observabilityResource,
   realProcessSignalPort,
-  startHostObservability,
   warnIfRedisUnauthenticated,
+  withObservability,
 } from "./entrypoint-wiring.js";
 import { setFrameworkLogger } from "@fuguejs/framework";
 import type { ObservabilityRuntime } from "./adapters/observability.js";
@@ -53,35 +53,11 @@ const connectRedisOrExit = async (config: HostConfig, logger: LogPort): Promise<
   return redisResult.value;
 };
 
-const startObservabilityOrExit = async (
-  config: HostConfig,
-  redis: RedisConnectivityBundle,
-  logger: LogPort,
-): Promise<ObservabilityRuntime> => {
-  const started = await startHostObservability(config, logger, observabilityResource());
-  if (!started.ok) {
-    logger.error(`Observability configuration error: ${formatHostError(started.error)}`);
-    await redis.disconnect();
-    process.exit(1);
-  }
-  return started.value;
-};
-
-const bootHost = async (
-  config: HostConfig,
-  redis: RedisConnectivityBundle,
-  logger: LogPort,
-): Promise<void> => {
-  // Tracing and domain events first, so every run the host serves carries
-  // them; drained on every exit path below.
-  const observability = await startObservabilityOrExit(config, redis, logger);
-  try {
-    await serveHost(config, redis, logger, observability);
-  } catch (e) {
-    await observability.shutdown();
-    throw e;
-  }
-};
+// Tracing and domain events first, so every run the host serves carries them;
+// drained on every exit path (`withObservability`, the shutdown hook, a failed boot).
+const bootHost = (config: HostConfig, redis: RedisConnectivityBundle, logger: LogPort): Promise<void> =>
+  withObservability(config, logger, observabilityResource(), (observability) =>
+    serveHost(config, redis, logger, observability));
 
 const serveHost = async (
   config: HostConfig,

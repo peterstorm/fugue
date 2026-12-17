@@ -20,7 +20,7 @@
  * at boot (`observabilityIssues`).
  */
 
-import { DefaultAzureCredential } from "@azure/identity";
+import { DefaultAzureCredential, type TokenCredential } from "@azure/identity";
 import {
   BufferedObserver,
   FoundryRunSummaryObserver,
@@ -49,10 +49,17 @@ import {
 import { match } from "ts-pattern";
 import type { LogPort } from "../ports.js";
 import type { ObservabilityPlan, TraceBackend, TraceContent, TraceTarget } from "../domain/observability-plan.js";
-import { createAppInsightsSink } from "./app-insights-sink.js";
+import { createAppInsightsSink, type AppInsightsConnection } from "./app-insights-sink.js";
 
 type MlflowTarget = Extract<TraceTarget, { kind: "mlflow" }>;
-type FoundryTarget = Extract<TraceTarget, { kind: "foundry" }>;
+
+/**
+ * The messages that say tracing came on and that a drain step failed. The
+ * observability smoke (`examples/observability-smoke/run.sh`) reads both from
+ * the host's log, so they are a contract, pinned by this module's tests.
+ */
+export const TRACING_ON_MESSAGE = "Tracing on";
+export const SHUTDOWN_STEP_FAILED_PREFIX = "Observability shutdown:";
 
 /** What the host wires into every run, and how to drain it. */
 export type ObservabilityRuntime = Readonly<{
@@ -61,7 +68,11 @@ export type ObservabilityRuntime = Readonly<{
   contentFilter: ContentFilter | null;
   /** The backends actually exporting — fewer than planned when one could not be built; `[]` when untraced. */
   backends: readonly TraceBackend[];
-  /** Flush and stop spans, then domain events. Never rejects; each failure is logged. */
+  /**
+   * Flush and stop spans, then domain events. Never rejects; each failure is
+   * logged. Runs once: a second call (an entrypoint's error path after its
+   * shutdown hook already drained) awaits the first.
+   */
   shutdown: () => Promise<void>;
 }>;
 
@@ -69,21 +80,21 @@ export type ObservabilityRuntime = Readonly<{
 export type ObservabilitySeams = Readonly<{
   initTracing: typeof initTracing;
   mlflowExporter: (target: MlflowTarget) => SpanExporter;
-  foundryExporter: (target: FoundryTarget) => SpanExporter;
-  foundrySink: (target: FoundryTarget, resource: TracingResource) => FoundryTelemetrySink;
+  /** The Entra credential of one Foundry target, shared by its exporter and its sink. */
+  credential: () => TokenCredential;
+  foundryExporter: (connection: AppInsightsConnection) => SpanExporter;
+  foundrySink: (connection: AppInsightsConnection, resource: TracingResource) => FoundryTelemetrySink;
 }>;
 
 const defaultSeams: ObservabilitySeams = {
   initTracing,
   mlflowExporter: (target) => createMlflowExporter({ url: target.trackingUri, experimentId: target.experimentId }),
-  foundryExporter: (target) =>
+  credential: () => new DefaultAzureCredential(),
+  foundryExporter: ({ connectionString, credential }) =>
     createAzureMonitorExporter({
-      auth:
-        target.auth === "entra-id"
-          ? { connectionString: target.connectionString, credential: new DefaultAzureCredential() }
-          : { connectionString: target.connectionString },
+      auth: credential === undefined ? { connectionString } : { connectionString, credential },
     }),
-  foundrySink: createAppInsightsSink,
+  foundrySink: (connection, resource) => createAppInsightsSink(connection, resource),
 };
 
 /** What span events may carry, as the framework's content filter (`null` redacts). */
@@ -102,8 +113,10 @@ const UNTRACED: ObservabilityRuntime = {
   shutdown: async () => {},
 };
 
-/** One target's built parts: its exporter and, for Foundry, its event sink. */
-type BuiltTarget = Readonly<{ backend: TraceBackend; exporter: SpanExporter; sink: FoundryTelemetrySink | null }>;
+/** One target's built parts: MLflow is an exporter; Foundry is an exporter and its event sink, together. */
+type BuiltTarget =
+  | Readonly<{ backend: "mlflow"; exporter: SpanExporter }>
+  | Readonly<{ backend: "foundry"; exporter: SpanExporter; sink: FoundryTelemetrySink }>;
 
 const buildTarget = (
   target: TraceTarget,
@@ -113,12 +126,17 @@ const buildTarget = (
 ): BuiltTarget | null => {
   try {
     return match(target)
-      .with({ kind: "mlflow" }, (t): BuiltTarget => ({ backend: "mlflow", exporter: seams.mlflowExporter(t), sink: null }))
+      .with({ kind: "mlflow" }, (t): BuiltTarget => ({ backend: "mlflow", exporter: seams.mlflowExporter(t) }))
       .with({ kind: "foundry" }, (t): BuiltTarget => {
         // Exporter and sink together or neither: a Foundry leg without its
-        // events (or events without spans) would be half a backend.
-        const exporter = seams.foundryExporter(t);
-        return { backend: "foundry", exporter, sink: seams.foundrySink(t, resource) };
+        // events (or events without spans) would be half a backend. One
+        // credential serves both, so the leg holds one Entra token cache.
+        const connection: AppInsightsConnection = {
+          connectionString: t.connectionString,
+          credential: t.auth === "entra-id" ? seams.credential() : undefined,
+        };
+        const exporter = seams.foundryExporter(connection);
+        return { backend: "foundry", exporter, sink: seams.foundrySink(connection, resource) };
       })
       .exhaustive();
   } catch (error) {
@@ -135,7 +153,7 @@ const step = async (logger: LogPort, what: string, effect: () => void | Promise<
   try {
     await effect();
   } catch (error) {
-    logger.warn(`Observability shutdown: ${what} failed`, { error: safeErrorMessage(error) });
+    logger.warn(`${SHUTDOWN_STEP_FAILED_PREFIX} ${what} failed`, { error: safeErrorMessage(error) });
   }
 };
 
@@ -155,10 +173,9 @@ const foundryEvents = (sink: FoundryTelemetrySink, policy: PersistencePolicy): E
   return {
     observer: buffered,
     drain: async (logger) => {
-      await step(logger, "domain-event observer close", () => {
-        buffered.close();
-        summaries.close();
-      });
+      // Two steps: a throwing close must not leave the other's sweep timer running.
+      await step(logger, "buffered observer close", () => buffered.close());
+      await step(logger, "run-summary observer close", () => summaries.close());
       await step(logger, "Application Insights flush", () => sink.flush());
     },
   };
@@ -166,10 +183,14 @@ const foundryEvents = (sink: FoundryTelemetrySink, policy: PersistencePolicy): E
 
 const warnIgnored = (plan: ObservabilityPlan, logger: LogPort): void => {
   if (plan.ignored.length > 0) {
-    logger.warn("Observability settings ignored: their backend is not in OBSERVABILITY_TRACE_BACKENDS", {
-      ignored: plan.ignored,
-    });
+    logger.warn("Observability settings ignored: set, but without effect", { ignored: plan.ignored });
   }
+};
+
+/** `effect` run at most once; every call after the first awaits the first. */
+const once = (effect: () => Promise<void>): (() => Promise<void>) => {
+  let running: Promise<void> | undefined;
+  return () => (running ??= effect());
 };
 
 /**
@@ -212,11 +233,11 @@ export const startObservability = async (
     return UNTRACED;
   }
 
-  const sink = built.find((b) => b.sink !== null)?.sink ?? null;
-  const events = sink === null ? NO_EVENTS : foundryEvents(sink, policy);
+  const foundry = built.find((b) => b.backend === "foundry");
+  const events = foundry === undefined ? NO_EVENTS : foundryEvents(foundry.sink, policy);
   const backends = built.map((b) => b.backend);
 
-  logger.info("Tracing on", {
+  logger.info(TRACING_ON_MESSAGE, {
     backends,
     sampleRatio: plan.sampleRatio,
     content: plan.content,
@@ -228,10 +249,10 @@ export const startObservability = async (
     observer: events.observer,
     contentFilter: contentFilterOf(plan.content),
     backends,
-    shutdown: async () => {
+    shutdown: once(async () => {
       // Spans first: the tail-sampler's final flush may still complete runs.
       await step(logger, "trace flush and shutdown", () => tracing.shutdown());
       await events.drain(logger);
-    },
+    }),
   };
 };

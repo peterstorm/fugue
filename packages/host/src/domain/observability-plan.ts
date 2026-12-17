@@ -17,7 +17,9 @@
  *     the credential governs auth, the connection string still names the
  *     ingestion endpoint.
  * A backend's setting present while that backend is not selected is not an
- * error, but the plan lists it so the shell can warn that it is ignored.
+ * error, but the plan lists it so the shell can warn that it is ignored; so is
+ * OTEL_EXPORTER_OTLP_ENDPOINT, which is no host setting at all (ADR-0115).
+ * Values are stored trimmed: what was checked is what reaches the exporter.
  *
  * TRACE_SAMPLE_RATIO is the share of successful, retry-free traces kept (traces
  * with an error or a retry are always kept). TRACE_CONTENT decides what span
@@ -28,7 +30,7 @@
  * the sink and the observer from the plan.
  */
 
-import { asNonEmptyString, err, ok, type NonEmptyString, type Result } from "@fuguejs/framework";
+import { asNonEmptyString, err, nonEmptyString, ok, type NonEmptyString, type Result } from "@fuguejs/framework";
 
 /** The host keys this plan reads. */
 export type ObservabilitySetting =
@@ -38,7 +40,8 @@ export type ObservabilitySetting =
   | "APPLICATIONINSIGHTS_CONNECTION_STRING"
   | "AZURE_AUTH_MODE"
   | "TRACE_SAMPLE_RATIO"
-  | "TRACE_CONTENT";
+  | "TRACE_CONTENT"
+  | "OTEL_EXPORTER_OTLP_ENDPOINT";
 
 export const FOUNDRY_AUTH_MODES = ["connection-string", "entra-id"] as const;
 export type FoundryAuthMode = (typeof FOUNDRY_AUTH_MODES)[number];
@@ -56,6 +59,7 @@ export type ObservabilitySettings = Readonly<{
   AZURE_AUTH_MODE: FoundryAuthMode;
   TRACE_SAMPLE_RATIO: number;
   TRACE_CONTENT: TraceContent;
+  OTEL_EXPORTER_OTLP_ENDPOINT?: string | undefined;
 }>;
 
 declare const sampleRatioBrand: unique symbol;
@@ -70,15 +74,24 @@ export type TraceTarget =
   | Readonly<{ kind: "mlflow"; trackingUri: NonEmptyString; experimentId: NonEmptyString }>
   | Readonly<{ kind: "foundry"; connectionString: NonEmptyString; auth: FoundryAuthMode }>;
 
+/**
+ * A setting present but without effect, and why: its backend is not selected,
+ * or it is no host setting at all.
+ */
+export type IgnoredSetting = Readonly<{
+  setting: ObservabilitySetting;
+  reason: "backend-not-selected" | "not-a-host-setting";
+}>;
+
 export type ObservabilityPlan =
-  | Readonly<{ kind: "off"; ignored: readonly ObservabilitySetting[] }>
+  | Readonly<{ kind: "off"; ignored: readonly IgnoredSetting[] }>
   | Readonly<{
       kind: "exporting";
       /** Non-empty, in the order OBSERVABILITY_TRACE_BACKENDS names them, one per backend. */
       targets: readonly [TraceTarget, ...TraceTarget[]];
       sampleRatio: SampleRatio;
       content: TraceContent;
-      ignored: readonly ObservabilitySetting[];
+      ignored: readonly IgnoredSetting[];
     }>;
 
 /** Why a plan cannot be made, at the key the operator must fix. Never echoes a value. */
@@ -90,6 +103,10 @@ const EXPECTED_BACKENDS = "expected a comma-separated list of mlflow and/or foun
 const isTraceBackend = (token: string): token is TraceBackend =>
   (TRACE_BACKENDS as readonly string[]).includes(token);
 
+/** A setting's trimmed value, or `undefined` when it is absent or blank. */
+const nonBlank = (raw: string | undefined): NonEmptyString | undefined =>
+  raw === undefined ? undefined : asNonEmptyString(raw.trim());
+
 /**
  * The backends OBSERVABILITY_TRACE_BACKENDS names, in order: `[]` when it is
  * absent or blank; refused when any entry is blank, unknown or repeated.
@@ -97,7 +114,7 @@ const isTraceBackend = (token: string): token is TraceBackend =>
 export const parseTraceBackends = (
   raw: string | undefined,
 ): Result<readonly TraceBackend[], readonly [ObservabilityIssue, ...ObservabilityIssue[]]> => {
-  if (raw === undefined || asNonEmptyString(raw) === undefined) return ok([]);
+  if (raw === undefined || nonBlank(raw) === undefined) return ok([]);
   const issues: ObservabilityIssue[] = [];
   const backends: TraceBackend[] = [];
   raw.split(",").forEach((entry, index) => {
@@ -135,27 +152,25 @@ const hasInstrumentationKey = (raw: string): boolean =>
 
 type TargetResult = Result<TraceTarget, ObservabilityIssue>;
 
+/** MLflow's default experiment. */
+const DEFAULT_EXPERIMENT_ID = nonEmptyString("0");
+
 const mlflowTarget = (s: ObservabilitySettings): TargetResult => {
-  const uri = s.MLFLOW_TRACKING_URI === undefined ? undefined : asNonEmptyString(s.MLFLOW_TRACKING_URI);
+  const uri = nonBlank(s.MLFLOW_TRACKING_URI);
   if (uri === undefined) {
     return err({
       field: "MLFLOW_TRACKING_URI",
       message: "OBSERVABILITY_TRACE_BACKENDS selects mlflow but MLFLOW_TRACKING_URI is not set",
     });
   }
-  if (!isHttpUrl(uri.trim())) {
+  if (!isHttpUrl(uri)) {
     return err({ field: "MLFLOW_TRACKING_URI", message: "MLFLOW_TRACKING_URI must be an http(s) URL" });
   }
-  const experiment = s.MLFLOW_EXPERIMENT_ID === undefined ? undefined : asNonEmptyString(s.MLFLOW_EXPERIMENT_ID);
-  return ok({ kind: "mlflow", trackingUri: uri, experimentId: experiment ?? DEFAULT_EXPERIMENT_ID });
+  return ok({ kind: "mlflow", trackingUri: uri, experimentId: nonBlank(s.MLFLOW_EXPERIMENT_ID) ?? DEFAULT_EXPERIMENT_ID });
 };
 
-/** MLflow's default experiment. */
-const DEFAULT_EXPERIMENT_ID = "0" as NonEmptyString;
-
 const foundryTarget = (s: ObservabilitySettings): TargetResult => {
-  const raw = s.APPLICATIONINSIGHTS_CONNECTION_STRING;
-  const connectionString = raw === undefined ? undefined : asNonEmptyString(raw);
+  const connectionString = nonBlank(s.APPLICATIONINSIGHTS_CONNECTION_STRING);
   if (connectionString === undefined) {
     return err({
       field: "APPLICATIONINSIGHTS_CONNECTION_STRING",
@@ -176,13 +191,16 @@ const foundryTarget = (s: ObservabilitySettings): TargetResult => {
 const targetOf = (backend: TraceBackend, s: ObservabilitySettings): TargetResult =>
   backend === "mlflow" ? mlflowTarget(s) : foundryTarget(s);
 
-const isSet = (value: string | undefined): boolean => value !== undefined && asNonEmptyString(value) !== undefined;
+const unselected = (setting: ObservabilitySetting): IgnoredSetting => ({ setting, reason: "backend-not-selected" });
 
-/** The backend-specific settings present although their backend is not selected. */
-const ignoredSettings = (s: ObservabilitySettings, selected: readonly TraceBackend[]): readonly ObservabilitySetting[] => [
-  ...(!selected.includes("mlflow") && isSet(s.MLFLOW_TRACKING_URI) ? (["MLFLOW_TRACKING_URI"] as const) : []),
-  ...(!selected.includes("foundry") && isSet(s.APPLICATIONINSIGHTS_CONNECTION_STRING)
-    ? (["APPLICATIONINSIGHTS_CONNECTION_STRING"] as const)
+/** The settings present without effect: a backend's settings while it is not selected, and the retired OTLP endpoint. */
+const ignoredSettings = (s: ObservabilitySettings, selected: readonly TraceBackend[]): readonly IgnoredSetting[] => [
+  ...(!selected.includes("mlflow") && nonBlank(s.MLFLOW_TRACKING_URI) !== undefined ? [unselected("MLFLOW_TRACKING_URI")] : []),
+  ...(!selected.includes("foundry") && nonBlank(s.APPLICATIONINSIGHTS_CONNECTION_STRING) !== undefined
+    ? [unselected("APPLICATIONINSIGHTS_CONNECTION_STRING")]
+    : []),
+  ...(nonBlank(s.OTEL_EXPORTER_OTLP_ENDPOINT) !== undefined
+    ? [{ setting: "OTEL_EXPORTER_OTLP_ENDPOINT", reason: "not-a-host-setting" } as const]
     : []),
 ];
 
@@ -207,16 +225,23 @@ export const observabilityPlanOf = (
       ? []
       : [{ field: "TRACE_SAMPLE_RATIO", message: "TRACE_SAMPLE_RATIO must be a number from 0 to 1" }];
 
-  const first = targetOf(firstBackend, s);
-  const rest = restBackends.map((backend) => targetOf(backend, s));
-  const issues = [...[first, ...rest].flatMap((r) => (r.ok ? [] : [r.error])), ...ratioIssues];
+  const targets: TraceTarget[] = [];
+  const issues: ObservabilityIssue[] = [];
+  for (const backend of [firstBackend, ...restBackends]) {
+    const target = targetOf(backend, s);
+    if (target.ok) targets.push(target.value);
+    else issues.push(target.error);
+  }
+  issues.push(...ratioIssues);
   const [firstIssue, ...moreIssues] = issues;
   if (firstIssue !== undefined) return err([firstIssue, ...moreIssues]);
-  if (!first.ok) return err([first.error]);
+  // No issue means every selected backend, and there is at least one, became a target.
+  const [firstTarget, ...moreTargets] = targets;
+  if (firstTarget === undefined) return ok({ kind: "off", ignored });
 
   return ok({
     kind: "exporting",
-    targets: [first.value, ...rest.flatMap((r) => (r.ok ? [r.value] : []))],
+    targets: [firstTarget, ...moreTargets],
     sampleRatio: ratio as SampleRatio,
     content: s.TRACE_CONTENT,
     ignored,

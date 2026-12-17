@@ -15,7 +15,7 @@ This document covers how to select backends, how Foundry authentication works, w
 | `MLFLOW_EXPERIMENT_ID` | `0` | MLflow experiment the traces go to |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | — | the Application Insights resource Foundry's Tracing tab reads. Required when `foundry` is selected, under both auth modes. Secret |
 | `AZURE_AUTH_MODE` | `connection-string` | `connection-string` or `entra-id` (see [Authentication](#authentication-foundry)) |
-| `TRACE_SAMPLE_RATIO` | `1` | share of successful, retry-free runs kept, 0–1. Runs with an error or a retry are always kept |
+| `TRACE_SAMPLE_RATIO` | `1` | share of successful, retry-free runs kept, 0–1. Runs with an error or a retry are always kept. Blank reads as unset (1), never as 0 |
 | `TRACE_CONTENT` | `redacted` | what spans may carry of prompts, outputs and node data: `redacted` (nothing), `pii-scrubbed` (the built-in scrubber), `full` |
 
 ```bash
@@ -31,7 +31,7 @@ APPLICATIONINSIGHTS_CONNECTION_STRING="InstrumentationKey=…;IngestionEndpoint=
 OBSERVABILITY_TRACE_BACKENDS=mlflow,foundry
 ```
 
-Unset, the host runs untraced, exactly as before this setting existed. The selection is parsed into an **Observability Plan** (`packages/host/src/domain/observability-plan.ts`) at boot, **fail-closed**: a blank, unknown or repeated backend, a selected backend without its settings, a tracking URI that is not http(s), or a connection string without an `InstrumentationKey` refuses the boot, naming each offending key and never its value. A backend's setting present while that backend is not selected (say, a connection string with only `mlflow`) is not an error, but the host logs a warning that it is ignored.
+Unset, the host runs untraced, exactly as before this setting existed. The selection is parsed into an **Observability Plan** (`packages/host/src/domain/observability-plan.ts`) at boot, **fail-closed**: a blank, unknown or repeated backend, a selected backend without its settings, a tracking URI that is not http(s), or a connection string without an `InstrumentationKey` refuses the boot, naming each offending key and never its value. A backend's setting present while that backend is not selected (say, a connection string with only `mlflow`) is not an error, but the host logs a warning that it is ignored; so does `OTEL_EXPORTER_OTLP_ENDPOINT`, which is no host setting (ADR-0115). Values are trimmed before they are checked, and the trimmed value is what the exporter gets. The parsed config carries the plan, so the shell that starts observability has nothing left to refuse.
 
 Tenant workers inherit the supervisor's environment, so one setting covers every tenant. Each process names itself on all of its telemetry as `service.name = fugue-host`; a tenant worker adds its tenant as `service.namespace` (and `fugue.tenant`), which Application Insights shows as the role name `<tenant>.fugue-host`.
 
@@ -68,7 +68,12 @@ The sink is an isolated Application Insights `TelemetryClient` (`useGlobalProvid
 
 ## Sampling: one decision per run
 
-One `PersistencePolicy` decides for both signals: `anyOf(errorOnly(), hadRetry(), ratio(TRACE_SAMPLE_RATIO))`. The trace tail-sampler and the `BufferedObserver` each evaluate it once per run, and `ratio` decides from a stable hash of the run id rather than a random draw, so both reach the same answer: a run's spans and its domain events are kept or dropped together (FR-021, SC-010).
+One `PersistencePolicy` decides for both signals: `anyOf(errorOnly(), hadRetry(), ratio(TRACE_SAMPLE_RATIO))`. The trace tail-sampler and the `BufferedObserver` each evaluate it once per run, over their own summary of it, so both summaries must agree on what the policy reads:
+
+- `ratio` decides from a stable hash of the run id rather than a random draw;
+- a retry is the same thing on both sides: a node attempted again, a repeated `node:<id>` span on one side and a repeated `node-start` on the other (`retriesAmong`). Several LLM calls inside one node are not retries.
+
+So a run's spans and its domain events are kept or dropped together (FR-021, SC-010); a property test generates runs and checks both summaries decide alike.
 
 ---
 
@@ -79,7 +84,7 @@ Foundry's Tracing tab reads from an **Application Insights** resource, so both t
 | `AZURE_AUTH_MODE` | Auth governed by | Connection string |
 |---|---|---|
 | `connection-string` (default) | the connection string itself | required |
-| `entra-id` | `DefaultAzureCredential` (managed identity, workload identity, environment, Azure CLI…) | **still required** |
+| `entra-id` | `DefaultAzureCredential` (managed identity, workload identity, environment, Azure CLI…), one per Foundry target, shared by its exporter and its sink | **still required** |
 
 **Supply the connection string in both modes.** The Azure Monitor SDK reads the ingestion endpoint from it; Entra ID governs *authentication*, not *endpoint discovery*. Under Entra ID the identity needs the **Monitoring Metrics Publisher** role on the Application Insights resource.
 
@@ -104,8 +109,8 @@ A failing or slow observability backend must not fail or delay a DAG run; export
 - **One backend never affects another.** `CompositeSpanExporter` returns `SUCCESS` if **any** child succeeds and `FAILED` only if **every** child fails; a dead backend is isolated, counted and rate-limit-logged (FR-026, SC-007).
 - **A hung backend cannot wedge the pipeline.** Each child's export is bounded by `EXPORT_SETTLE_TIMEOUT_MS` (30s).
 - **The domain-event observers never throw.**
-- **Shutdown drains, in order, and never rejects.** On SIGTERM the host flushes and stops the tracing pipeline, then closes the observers and flushes the Application Insights client; a failing step is logged and the next still runs.
-- **Diagnostics are structured.** The framework's warnings (export failures, swallowed observer faults) go to the host's JSON log.
+- **Shutdown drains, in order, once, and never rejects.** On SIGTERM the host flushes and stops the tracing pipeline, then closes the observers and flushes the Application Insights client; a failing step is logged and the next still runs. A second exit path asking for the drain awaits the first.
+- **Diagnostics are structured.** The framework's warnings (export failures, swallowed observer faults, a span lost because the tracer could not open or activate it) go to the host's JSON log; debug-level detail does not.
 
 For the exact policy and counters (`childFailureCounts`, rate-limited logging), see [tracing-pipeline.md](./tracing-pipeline.md#compositespanexporter-fan-out-and-fault-isolation).
 
@@ -118,4 +123,4 @@ An application that calls `runDag` itself composes the same pieces the host does
 1. Build the exporters: `createMlflowExporter({ url, experimentId })`, `createAzureMonitorExporter({ auth })`, or both.
 2. Build one `PersistencePolicy` and call `initTracing({ exporter: [...], policy, resource })`; `resource` names the service.
 3. For Foundry, build a `FoundryTelemetrySink` adapter (the framework never imports `applicationinsights`), and pass `new BufferedObserver(new FoundryRunSummaryObserver(sink), policy)` — **the same policy instance** — as the run's observer, `otelTracer` as its tracer.
-4. On shutdown: the tracing handle's `shutdown()`, then the observers' `close()`, then the sink's `flush()`.
+4. On shutdown: the tracing handle's `shutdown()` (it releases the OTel globals even if it rejects), then the observers' `close()`, then the sink's `flush()`.

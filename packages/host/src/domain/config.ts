@@ -28,7 +28,7 @@ import type { Result } from "@fuguejs/framework";
 import type { HostError } from "./host-error.js";
 import type { TenantId } from "./tenant.js";
 import { LlmBudgetDeclarationSchema } from "./llm-budget.js";
-import { FOUNDRY_AUTH_MODES, TRACE_CONTENT_MODES, observabilityPlanOf } from "./observability-plan.js";
+import { FOUNDRY_AUTH_MODES, TRACE_CONTENT_MODES, observabilityPlanOf, type ObservabilityPlan } from "./observability-plan.js";
 import { parseEntraClientId, parseEntraTenantId } from "./entra-guid.js";
 import { parseCapabilityName, type AssignedScopes, type AuthorityOverridesSource, type CapabilityName } from "./capability-catalog.js";
 import { parseCustodyKeyring } from "./custody-keyring.js";
@@ -734,9 +734,20 @@ const HostConfigFieldsSchema = z.object({
   AZURE_AUTH_MODE: z.enum(FOUNDRY_AUTH_MODES).default("connection-string"),
   /**
    * Share of successful, retry-free traces kept, 0–1. Traces with an error or a
-   * retry are always kept. Defaults to 1: every trace.
+   * retry are always kept. Defaults to 1: every trace. A blank value (say,
+   * `TRACE_SAMPLE_RATIO=` from an unset template variable) is unset, not 0:
+   * coercing it would silently drop every successful trace.
    */
-  TRACE_SAMPLE_RATIO: z.coerce.number().min(0).max(1).default(1),
+  TRACE_SAMPLE_RATIO: z.preprocess(
+    (raw) => (typeof raw === "string" && raw.trim() === "" ? undefined : raw),
+    z.coerce.number().min(0).max(1).default(1),
+  ),
+  /**
+   * NOT a host setting (removed by ADR-0115): the OpenTelemetry SDK ignores it
+   * when span processors are given, as the host's are. Read only so a leftover
+   * value is reported as ignored instead of promising an OTLP export nothing does.
+   */
+  OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional(),
   /**
    * What spans may carry of prompts, outputs and node data: `redacted` (the
    * default — nothing), `pii-scrubbed` (the built-in scrubber) or `full`.
@@ -1351,18 +1362,18 @@ export const tokenDigestPostureOf = (
     ? UNKEYED_POSTURE
     : { kind: "keyed", keyring: c.FUGUE_TOKEN_STORE_KEYS, legacyRead: c.FUGUE_TOKEN_STORE_LEGACY_READ };
 
-/**
- * Every cross-field check, in the order their issues are reported. The Entra
- * identity keys have none here: a partial Entra leg is dark with a warning, not
- * refused (AS-013, NFR-020); presence gating and the configured leg's
- * consistency belong to `planAuthorityLegs`.
- */
 /** Every reason the observability settings cannot be planned (domain/observability-plan.ts). */
 export const observabilityIssues = (c: HostConfigFields): readonly ConfigIssue[] => {
   const plan = observabilityPlanOf(c);
   return plan.ok ? [] : plan.error;
 };
 
+/**
+ * Every cross-field check, in the order their issues are reported. The Entra
+ * identity keys have none here: a partial Entra leg is dark with a warning, not
+ * refused (AS-013, NFR-020); presence gating and the configured leg's
+ * consistency belong to `planAuthorityLegs`.
+ */
 const HOST_CONFIG_CHECKS: readonly ((c: HostConfigFields) => readonly ConfigIssue[])[] = [
   llmProviderIssues,
   observabilityIssues,
@@ -1420,14 +1431,18 @@ type HostLlmConfig =
       readonly AZURE_OPENAI_MODEL: string;
     };
 
-/** Parsed host configuration with provider-specific LLM requirements encoded. */
-export type HostConfig = ParsedHostConfig & HostLlmConfig;
+/**
+ * Parsed host configuration with provider-specific LLM requirements encoded,
+ * carrying its Observability Plan: decided once, at the parse, so the shell
+ * that starts observability takes the plan and has no refusal of its own.
+ */
+export type HostConfig = ParsedHostConfig & HostLlmConfig & Readonly<{ observability: ObservabilityPlan }>;
 
 /** A provider credential that is actually present: declared, and not blank. */
 const isSupplied = (value: string | undefined): value is string =>
   value !== undefined && value.length > 0;
 
-const withLlmPostcondition = (config: ParsedHostConfig): HostConfig | undefined => {
+const withLlmPostcondition = (config: ParsedHostConfig): (ParsedHostConfig & HostLlmConfig) | undefined => {
   if (config.LLM_PROVIDER === "anthropic") {
     return isSupplied(config.ANTHROPIC_API_KEY)
       ? { ...config, LLM_PROVIDER: "anthropic", ANTHROPIC_API_KEY: config.ANTHROPIC_API_KEY }
@@ -1502,16 +1517,20 @@ export type FugueYaml = z.infer<typeof FugueYamlSchema>;
  */
 export const parseHostConfig = (env: Record<string, string | undefined>): Result<HostConfig, HostError> => {
   const result = HostConfigSchema.safeParse(env);
-  if (result.success) {
-    const config = withLlmPostcondition(result.data);
-    return config === undefined
-      ? err({
-          kind: "config-invalid",
-          message: "LLM provider configuration did not satisfy its parsed postcondition",
-        })
-      : ok(config);
+  if (!result.success) return err({ kind: "config-invalid", message: issuesMessage(result.error) });
+  const config = withLlmPostcondition(result.data);
+  if (config === undefined) {
+    return err({
+      kind: "config-invalid",
+      message: "LLM provider configuration did not satisfy its parsed postcondition",
+    });
   }
-  return err({ kind: "config-invalid", message: issuesMessage(result.error) });
+  // `observabilityIssues` has already refused an unplannable selection; this
+  // refusal only keeps the parse total.
+  const plan = observabilityPlanOf(config);
+  return plan.ok
+    ? ok({ ...config, observability: plan.value })
+    : err({ kind: "config-invalid", message: plan.error.map((i) => `${i.field}: ${i.message}`).join("; ") });
 };
 
 /** Every issue of a refused config parse, each at its key, in one line. No issue echoes a value. */

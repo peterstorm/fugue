@@ -89,8 +89,9 @@ describe("observabilityPlanOf — properties", () => {
           const plan = planOf(env);
           expect(plan.ok).toBe(true);
           if (!plan.ok) return;
-          expect(plan.value.ignored.includes("MLFLOW_TRACKING_URI")).toBe(withMlflowUri && !backends.includes("mlflow"));
-          expect(plan.value.ignored.includes("APPLICATIONINSIGHTS_CONNECTION_STRING")).toBe(
+          const ignored = plan.value.ignored.map((i) => i.setting);
+          expect(ignored.includes("MLFLOW_TRACKING_URI")).toBe(withMlflowUri && !backends.includes("mlflow"));
+          expect(ignored.includes("APPLICATIONINSIGHTS_CONNECTION_STRING")).toBe(
             withConnectionString && !backends.includes("foundry"),
           );
         },

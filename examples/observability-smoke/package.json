@@ -10,7 +10,8 @@
     "smoke": "bash run.sh"
   },
   "dependencies": {
-    "@fuguejs/framework": "workspace:*"
+    "@fuguejs/framework": "workspace:*",
+    "ts-pattern": "^5.9.0"
   },
   "devDependencies": {
     "@fuguejs/host": "workspace:*",

@@ -10,12 +10,14 @@ import {
   frameworkLoggerOver,
   hostLlmPricingModel,
   observabilityResource,
-  startHostObservability,
   planHostLlm,
   redisOperationFailure,
   redisUrlRedactions,
   warnIfRedisUnauthenticated,
+  withObservability,
 } from "../entrypoint-wiring.js";
+import type { ObservabilitySeams } from "../adapters/observability.js";
+import type { ObservabilityPlan, SampleRatio } from "../domain/observability-plan.js";
 import { createFetchNode, DAG_INPUT, dagId, defineDagFromArray, gitSha, nodeId, ok, tokensOnly } from "@fuguejs/framework";
 import type { CapabilityBroker, DagId, LlmClient, ScopedCapabilityHandle } from "@fuguejs/framework";
 import { z } from "zod";
@@ -615,21 +617,63 @@ describe("observability entry wiring", () => {
     });
   });
 
-  it("starts untraced when no backend is selected", async () => {
+  it("the parsed config carries its plan: with no backend selected the host serves untraced", async () => {
     const { logger } = recording();
-    const started = await startHostObservability(makeConfig(), logger, observabilityResource());
+    const config = makeConfig();
+    expect(config.observability.kind).toBe("off");
 
-    expect(started.ok && started.value.backends).toEqual([]);
+    let backends: readonly string[] | undefined;
+    await withObservability(config, logger, observabilityResource(), async (observability) => {
+      backends = observability.backends;
+    });
+    expect(backends).toEqual([]);
   });
 
-  it("refuses a config built around the parser that selects foundry without a connection string", async () => {
+  /** An MLflow plan over a fake pipeline whose shutdown is counted. */
+  const tracedRun = () => {
+    const drains: string[] = [];
+    const plan: ObservabilityPlan = {
+      kind: "exporting",
+      targets: [{ kind: "mlflow", trackingUri: "http://localhost:5000" as never, experimentId: "0" as never }],
+      sampleRatio: 1 as SampleRatio,
+      content: "redacted",
+      ignored: [],
+    };
+    const seams: Partial<ObservabilitySeams> = {
+      initTracing: async (tracing) =>
+        ({ policy: tracing.policy, flush: async () => {}, shutdown: async () => { drains.push("tracing"); }, exporterFailures: () => null }) as never,
+      mlflowExporter: () => ({ export: (_s: unknown, cb: (r: { code: number }) => void) => cb({ code: 0 }), shutdown: async () => {} }) as never,
+    };
+    return { drains, config: { observability: plan }, seams };
+  };
+
+  it("drains observability once when serving throws, and rethrows the failure", async () => {
     const { logger } = recording();
-    const config = { ...makeConfig(), OBSERVABILITY_TRACE_BACKENDS: "foundry" };
+    const { drains, config, seams } = tracedRun();
+    const boom = new Error("boot failed");
 
-    const started = await startHostObservability(config, logger, observabilityResource());
+    await expect(withObservability(config, logger, observabilityResource(), async () => { throw boom; }, seams)).rejects.toBe(boom);
+    expect(drains).toEqual(["tracing"]);
+  });
 
-    expect(started.ok).toBe(false);
-    if (started.ok) return;
-    expect(started.error.kind).toBe("config-invalid");
+  it("a serve that already drained on its own exit path and then throws is not drained twice", async () => {
+    const { logger } = recording();
+    const { drains, config, seams } = tracedRun();
+
+    await expect(
+      withObservability(config, logger, observabilityResource(), async (observability) => {
+        await observability.shutdown();
+        throw new Error("after the shutdown hook");
+      }, seams),
+    ).rejects.toThrow("after the shutdown hook");
+    expect(drains).toEqual(["tracing"]);
+  });
+
+  it("serving normally leaves observability running for the shutdown hook", async () => {
+    const { logger } = recording();
+    const { drains, config, seams } = tracedRun();
+
+    await withObservability(config, logger, observabilityResource(), async () => {}, seams);
+    expect(drains).toEqual([]);
   });
 });

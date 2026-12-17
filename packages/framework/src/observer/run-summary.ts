@@ -23,3 +23,18 @@ export interface RunSummary {
   readonly humanInterventionCount: number;
   readonly routeDecisionCount: number;
 }
+
+/**
+ * A run's retries: every attempt of a node beyond its first. The one
+ * definition both summary builders use — `computeRunSummary` feeds it each
+ * `node-start`'s node id, the `TailSamplingProcessor` each `node:<id>` span's
+ * (one span per attempt) — so the shared policy's `hadRetry()` reaches the same
+ * answer for a run's events and its spans.
+ */
+export const retriesAmong = (attemptedNodeIds: Iterable<string>): number => {
+  const attempts = new Map<string, number>();
+  for (const id of attemptedNodeIds) attempts.set(id, (attempts.get(id) ?? 0) + 1);
+  let retries = 0;
+  for (const count of attempts.values()) retries += count - 1;
+  return retries;
+};

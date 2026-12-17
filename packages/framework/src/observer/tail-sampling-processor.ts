@@ -13,8 +13,8 @@
 import type { Context } from "@opentelemetry/api";
 import type { ReadableSpan, Span, SpanProcessor, SpanExporter } from "@opentelemetry/sdk-trace-base";
 import type { PersistencePolicy } from "./policy.js";
-import type { RunSummary } from "./buffered.js";
-import { AI_LLM_COST_USD, AI_RUN_ID } from "../tracing/semantic-conventions.js";
+import { retriesAmong, type RunSummary } from "./run-summary.js";
+import { AI_LLM_COST_USD, AI_RUN_ID, nodeIdOfSpanName } from "../tracing/semantic-conventions.js";
 import { fwLogger } from "../logger.js";
 
 /** Maximum age (ms) for a trace buffer before it's evicted as orphaned. */
@@ -162,18 +162,21 @@ export class TailSamplingProcessor implements SpanProcessor {
     const traceId = rootSpan.spanContext().traceId;
     const isError = rootSpan.status.code === 2; // OTel ERROR
 
-    // Count retries: duplicate span names
-    const nameCount = new Map<string, number>();
+    // A node attempt is a `node:<id>` span; a repeat is a retry, counted the
+    // way the event side counts repeated node-starts (`retriesAmong`), so the
+    // shared policy keeps or drops a run's spans and events together. Other
+    // repeated names (several LLM calls in one node) are not retries.
+    const attempts: string[] = [];
     let totalCostUsd = 0;
     for (const span of buffer.spans) {
-      nameCount.set(span.name, (nameCount.get(span.name) ?? 0) + 1);
+      const nodeId = nodeIdOfSpanName(span.name);
+      if (nodeId !== null) attempts.push(nodeId);
       // Read cost from standard flat attribute set by enrichLlmSpan
       const cost = span.attributes[AI_LLM_COST_USD];
       if (typeof cost === "number") {
         totalCostUsd += cost;
       }
     }
-    const retryCount = [...nameCount.values()].filter((c) => c > 1).length;
 
     // Duration from root span
     const startMs = rootSpan.startTime[0] * 1000 + rootSpan.startTime[1] / 1e6;
@@ -190,8 +193,8 @@ export class TailSamplingProcessor implements SpanProcessor {
       runId,
       status: isError ? "error" : "ok",
       totalDuration: endMs - startMs,
-      nodeCount: buffer.spans.length,
-      retryCount,
+      nodeCount: new Set(attempts).size,
+      retryCount: retriesAmong(attempts),
       totalCostUsd,
       freshnessViolationCount: 0,
       humanInterventionCount: 0,

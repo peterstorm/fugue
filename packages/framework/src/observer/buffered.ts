@@ -8,7 +8,7 @@ import { safeDiagnosticRender, safeErrorMessage } from "../types/safe-error.js";
 export { dispatchEvent } from "./dispatch.js";
 
 export type { RunSummary } from "./run-summary.js";
-import type { RunSummary } from "./run-summary.js";
+import { retriesAmong, type RunSummary } from "./run-summary.js";
 
 export interface AggregateCounters {
   readonly runCount: number;
@@ -20,19 +20,16 @@ export function computeRunSummary(
   runEnd: RunEndEvent,
 ): RunSummary {
   const nodeIds = new Set<string>();
-  let retryCount = 0;
+  const attempts: string[] = [];
   let freshnessViolationCount = 0;
   let humanInterventionCount = 0;
   let routeDecisionCount = 0;
-
-  const startCounts = new Map<string, number>();
 
   for (const e of events) {
     match(e)
       .with({ type: "node-start" }, (ev) => {
         nodeIds.add(ev.nodeId);
-        const count = (startCounts.get(ev.nodeId) ?? 0) + 1;
-        startCounts.set(ev.nodeId, count);
+        attempts.push(ev.nodeId);
       })
       .with({ type: "node-end" }, (ev) => { nodeIds.add(ev.nodeId); })
       .with({ type: "node-error" }, (ev) => { nodeIds.add(ev.nodeId); })
@@ -43,16 +40,12 @@ export function computeRunSummary(
       .otherwise(() => { /* no-op for run-start, run-end, sub-span, node-pruned, witness-captured, write-attempted */ });
   }
 
-  for (const count of startCounts.values()) {
-    if (count > 1) retryCount += count - 1;
-  }
-
   return {
     runId: runEnd.runId,
     status: runEnd.status,
     totalDuration: runEnd.duration,
     nodeCount: nodeIds.size,
-    retryCount,
+    retryCount: retriesAmong(attempts),
     freshnessViolationCount,
     humanInterventionCount,
     routeDecisionCount,

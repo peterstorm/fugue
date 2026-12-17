@@ -95,6 +95,17 @@ export const EVENT_GEN_AI_SYSTEM_MESSAGE = "gen_ai.system.message";
 export const EVENT_GEN_AI_USER_MESSAGE = "gen_ai.user.message";
 export const EVENT_GEN_AI_ASSISTANT_MESSAGE = "gen_ai.assistant.message";
 
+// --- Span Names ---
+
+const NODE_SPAN_PREFIX = "node:";
+
+/** The span of one node attempt: `node:<nodeId>`, opened once per `node-start`, so a repeat is a retry. */
+export const nodeSpanName = (nodeId: string): string => `${NODE_SPAN_PREFIX}${nodeId}`;
+
+/** The node id a span name carries, or `null` when the span is not a node attempt's. */
+export const nodeIdOfSpanName = (name: string): string | null =>
+  name.startsWith(NODE_SPAN_PREFIX) ? name.slice(NODE_SPAN_PREFIX.length) : null;
+
 // --- Span Type Values ---
 
 export const SPAN_TYPE_CHAIN = "chain";

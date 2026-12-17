@@ -1,7 +1,11 @@
 import { describe, test, expect, afterEach } from "bun:test";
 import { FoundryRunSummaryObserver } from "./foundry-run-summary-observer.js";
 import type { FoundryTelemetrySink } from "./ai-foundry-observer.js";
-import { FOUNDRY_EVENT_RUN_SUMMARY, FOUNDRY_METRIC_RUN_LATENCY } from "./foundry-event-mapping.js";
+import {
+  FOUNDRY_EVENT_RUN_SUMMARY,
+  FOUNDRY_METRIC_NODE_CACHE_HIT,
+  FOUNDRY_METRIC_RUN_LATENCY,
+} from "./foundry-event-mapping.js";
 import type { ObserverEvent } from "../types/events.js";
 import { setFrameworkLogger, __resetFrameworkLogger, type FrameworkLogger } from "../logger.js";
 
@@ -77,6 +81,58 @@ describe("FoundryRunSummaryObserver — full FR-019 summary (SC-008)", () => {
     obs.observe(runEnd("rX", "dX", "error", 42));
     const summary = events.find((e) => e.name === FOUNDRY_EVENT_RUN_SUMMARY)!;
     expect(summary.properties).toMatchObject({ runId: "rX", dagId: "dX", status: "error" });
+  });
+
+  test("every non-run-end event reaches the per-event mapping, whether its buffer is new, open or unopenable", () => {
+    const { sink, metrics } = recordingSink();
+    let broken = false;
+    const obs = new FoundryRunSummaryObserver(sink, {
+      sweepIntervalMs: 0,
+      now: () => {
+        if (broken) throw new Error("clock boom");
+        return 1_000;
+      },
+    });
+    const cacheHits = () => metrics.filter((m) => m.name === FOUNDRY_METRIC_NODE_CACHE_HIT).length;
+
+    obs.observe(nodeSkippedCheckpoint("rNew", "d1", "n1")); // opens a buffer
+    expect(cacheHits()).toBe(1);
+    obs.observe(nodeSkippedCheckpoint("rNew", "d1", "n2")); // joins the open buffer
+    expect(cacheHits()).toBe(2);
+    broken = true;
+    obs.observe(nodeSkippedCheckpoint("rUnopenable", "d1", "n1")); // no buffer can be opened
+    expect(obs.droppedEvents).toBe(1);
+    expect(cacheHits()).toBe(3);
+  });
+
+  test("the summary omits cost, and only a checkpoint skip is a cache hit", () => {
+    const { sink, events } = recordingSink();
+    const obs = new FoundryRunSummaryObserver(sink, { sweepIntervalMs: 0 });
+    obs.observe(nodeSkippedCheckpoint("r1", "d1", "n1"));
+    obs.observe({ type: "node-skipped", runId: "r1", dagId: "d1", nodeId: "n2", reason: "already-completed", timestamp: new Date() } as unknown as ObserverEvent);
+    obs.observe(runEnd("r1", "d1", "ok", 5));
+
+    const m = events.find((e) => e.name === FOUNDRY_EVENT_RUN_SUMMARY)!.measurements!;
+    expect(m.cacheHitCount).toBe(1);
+    expect("totalCostUsd" in m).toBe(false);
+  });
+
+  test("interleaved runs keep separate buffers: each summary counts only its own run", () => {
+    const { sink, events } = recordingSink();
+    const obs = new FoundryRunSummaryObserver(sink, { sweepIntervalMs: 0 });
+    obs.observe(nodeStart("r1", "d1", "a"));
+    obs.observe(nodeStart("r2", "d1", "x"));
+    obs.observe(nodeStart("r1", "d1", "a")); // r1 retries a
+    obs.observe(nodeSkippedCheckpoint("r2", "d1", "y"));
+    obs.observe(nodeStart("r2", "d1", "z"));
+    obs.observe(runEnd("r1", "d1", "ok", 10));
+    obs.observe(nodeStart("r2", "d1", "w")); // r2 continues after r1 ended
+    obs.observe(runEnd("r2", "d1", "ok", 20));
+
+    const summaryOf = (runId: string) =>
+      events.find((e) => e.name === FOUNDRY_EVENT_RUN_SUMMARY && e.properties?.runId === runId)!.measurements!;
+    expect(summaryOf("r1")).toMatchObject({ nodeCount: 1, retryCount: 1, cacheHitCount: 0 });
+    expect(summaryOf("r2")).toMatchObject({ nodeCount: 4, retryCount: 0, cacheHitCount: 1 });
   });
 
   test("fail-tolerant: a throwing sink does not escape observe()", () => {

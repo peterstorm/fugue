@@ -55,7 +55,7 @@ import {
   frameworkLoggerOver,
   observabilityResource,
   realProcessSignalPort,
-  startHostObservability,
+  withObservability,
 } from "./entrypoint-wiring.js";
 import type { ObservabilityRuntime } from "./adapters/observability.js";
 import { bootOwningProcess } from "./lifecycle/signals.js";
@@ -247,28 +247,11 @@ const connectWorkerRedisOrExit = async (
   return redisResult.value;
 };
 
-const bootWorkerHost = async (
-  bootstrap: WorkerBootstrap,
-  redis: RedisConnectivityBundle,
-  logger: LogPort,
-): Promise<void> => {
-  const { tenant, config } = bootstrap;
-  // Tracing and domain events first, the same as the single-tenant entry, with
-  // this worker's tenant on every span; drained on every exit path below.
-  const started = await startHostObservability(config, logger, observabilityResource(tenant));
-  if (!started.ok) {
-    logger.error(`Observability configuration error: ${formatHostError(started.error)}`, { tenant });
-    await redis.disconnect();
-    process.exit(1);
-  }
-  const observability = started.value;
-  try {
-    await serveWorkerHost(bootstrap, redis, logger, observability);
-  } catch (e) {
-    await observability.shutdown();
-    throw e;
-  }
-};
+// Tracing and domain events first, the same as the single-tenant entry, with
+// this worker's tenant on every span; drained on every exit path.
+const bootWorkerHost = (bootstrap: WorkerBootstrap, redis: RedisConnectivityBundle, logger: LogPort): Promise<void> =>
+  withObservability(bootstrap.config, logger, observabilityResource(bootstrap.tenant), (observability) =>
+    serveWorkerHost(bootstrap, redis, logger, observability));
 
 const serveWorkerHost = async (
   bootstrap: WorkerBootstrap,

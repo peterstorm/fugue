@@ -44,8 +44,25 @@ describe("observabilityPlanOf — off", () => {
     );
     expect(plan).toEqual({
       ok: true,
-      value: { kind: "off", ignored: ["MLFLOW_TRACKING_URI", "APPLICATIONINSIGHTS_CONNECTION_STRING"] },
+      value: {
+        kind: "off",
+        ignored: [
+          { setting: "MLFLOW_TRACKING_URI", reason: "backend-not-selected" },
+          { setting: "APPLICATIONINSIGHTS_CONNECTION_STRING", reason: "backend-not-selected" },
+        ],
+      },
     });
+  });
+
+  it("reports a leftover OTEL_EXPORTER_OTLP_ENDPOINT as no host setting, tracing on or off", () => {
+    for (const OBSERVABILITY_TRACE_BACKENDS of [undefined, "mlflow"]) {
+      const plan = observabilityPlanOf(
+        settings({ OBSERVABILITY_TRACE_BACKENDS, MLFLOW_TRACKING_URI: "http://localhost:5000", OTEL_EXPORTER_OTLP_ENDPOINT: "http://collector:4318" }),
+      );
+      expect(plan.ok && plan.value.ignored.filter((i) => i.setting === "OTEL_EXPORTER_OTLP_ENDPOINT")).toEqual([
+        { setting: "OTEL_EXPORTER_OTLP_ENDPOINT", reason: "not-a-host-setting" },
+      ]);
+    }
   });
 });
 
@@ -106,7 +123,22 @@ describe("observabilityPlanOf — exporting", () => {
         MLFLOW_TRACKING_URI: "http://localhost:5000",
       }),
     );
-    expect(plan.ok && plan.value.ignored).toEqual(["MLFLOW_TRACKING_URI"]);
+    expect(plan.ok && plan.value.ignored).toEqual([{ setting: "MLFLOW_TRACKING_URI", reason: "backend-not-selected" }]);
+  });
+
+  it("stores what it checked: padded values reach the target trimmed", () => {
+    const plan = observabilityPlanOf(
+      settings({
+        OBSERVABILITY_TRACE_BACKENDS: "mlflow,foundry",
+        MLFLOW_TRACKING_URI: "  http://localhost:5000 ",
+        MLFLOW_EXPERIMENT_ID: " 7 ",
+        APPLICATIONINSIGHTS_CONNECTION_STRING: ` ${CONNECTION_STRING} `,
+      }),
+    );
+    expect<unknown>(plan.ok && plan.value.kind === "exporting" && plan.value.targets).toEqual([
+      { kind: "mlflow", trackingUri: "http://localhost:5000", experimentId: "7" },
+      { kind: "foundry", connectionString: CONNECTION_STRING, auth: "connection-string" },
+    ]);
   });
 });
 
@@ -198,8 +230,27 @@ describe("parseHostConfig — observability", () => {
     expect(config.ok).toBe(true);
   });
 
-  it("refuses a sample ratio outside 0–1 and an unknown content mode", () => {
+  it("refuses a sample ratio outside 0–1 or not a number, and an unknown content mode", () => {
     expect(parseHostConfig({ ...HOST_ENV, TRACE_SAMPLE_RATIO: "1.5" }).ok).toBe(false);
+    expect(parseHostConfig({ ...HOST_ENV, TRACE_SAMPLE_RATIO: "abc" }).ok).toBe(false);
     expect(parseHostConfig({ ...HOST_ENV, TRACE_CONTENT: "everything" }).ok).toBe(false);
+  });
+
+  it("reads a blank sample ratio as unset (every trace kept), never as 0", () => {
+    for (const blank of ["", "  "]) {
+      const config = parseHostConfig({ ...HOST_ENV, TRACE_SAMPLE_RATIO: blank });
+      expect(config.ok && config.value.TRACE_SAMPLE_RATIO).toBe(1);
+    }
+  });
+
+  it("carries the plan it decided, so nothing downstream decides again", () => {
+    const config = parseHostConfig({
+      ...HOST_ENV,
+      OBSERVABILITY_TRACE_BACKENDS: "mlflow",
+      MLFLOW_TRACKING_URI: "http://localhost:5000",
+    });
+    expect(config.ok && config.value.observability.kind).toBe("exporting");
+    const off = parseHostConfig(HOST_ENV);
+    expect(off.ok && off.value.observability).toEqual({ kind: "off", ignored: [] });
   });
 });
