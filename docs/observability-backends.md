@@ -64,6 +64,17 @@ When Foundry is selected, the host reports every run to a `FoundryRunSummaryObse
 
 The sink is an isolated Application Insights `TelemetryClient` (`useGlobalProviders: false`), so it never competes with the tracing pipeline for the process-global OTel provider. It is the only place the host imports `applicationinsights` (ADR-0047, ADR-0048).
 
+### Seeing runs in the Foundry portal
+
+Foundry's **Traces** view does not list every span in the resource: it lists GenAI agent invocations, matched to the agents registered in the project. So every fugue run is one:
+
+- the run span `run:<dagId>` carries `gen_ai.operation.name = invoke_agent`, and the DAG id as `gen_ai.agent.id` and `gen_ai.agent.name`;
+- an LLM node's span carries `gen_ai.operation.name = chat`, the model, token usage, cost, and who served it: `gen_ai.provider.name` (`anthropic`, `openai`, `azure.ai.openai`) with the older `gen_ai.system` beside it.
+
+To list a DAG's runs under an agent, register the DAG once as an external agent: in the project, **Build → Agents → New agent → Link external agent**, with the **name and OpenTelemetry ID both the DAG id** (letters, digits and hyphens, at most 63 characters). Foundry stores only the registration; it never calls the host. Its traces then appear on that agent's **Traces** tab (Reader or Monitoring Reader on the Application Insights resource is enough to view them).
+
+The domain events and metrics are not in Foundry's UI: query them in the Application Insights resource itself (Logs, Metrics), as above.
+
 ---
 
 ## Sampling: one decision per run

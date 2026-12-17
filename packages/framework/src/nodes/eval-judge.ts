@@ -235,6 +235,7 @@ interface JudgeSettings {
 // Enrich the active span with LLM details (guard against span errors).
 const enrichJudgeSpan = (
   ctx: NodeContext,
+  llm: LlmClient,
   judgeId: string,
   model: string,
   userMessage: string,
@@ -249,6 +250,7 @@ const enrichJudgeSpan = (
       usage: response,
       thinking: response.thinking,
       contentFilter: ctx.contentFilter,
+      ...(llm.provider === undefined ? {} : { provider: llm.provider }),
     });
   } catch (spanErr) {
     warnWithoutThrowing(
@@ -290,7 +292,7 @@ const evaluateWithJudge = async (
     return llmFailureResult(msg);
   }
 
-  enrichJudgeSpan(ctx, id, model, userMessage, result.value);
+  enrichJudgeSpan(ctx, llm, id, model, userMessage, result.value);
 
   // Validate response shape (defense-in-depth: some LlmClient impls skip schema validation)
   const parsed = EvalJudgeResponseSchema.safeParse(result.value.output);

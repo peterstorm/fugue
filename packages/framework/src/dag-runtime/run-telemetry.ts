@@ -23,6 +23,10 @@ import {
   AI_SPAN_TYPE,
   EVENT_NODE_INPUT,
   EVENT_NODE_OUTPUT,
+  GEN_AI_AGENT_ID,
+  GEN_AI_AGENT_NAME,
+  GEN_AI_OPERATION_INVOKE_AGENT,
+  GEN_AI_OPERATION_NAME,
   SPAN_TYPE_CHAIN,
 } from "../tracing/semantic-conventions.js";
 
@@ -95,9 +99,24 @@ export const beginRunTelemetry = (
 // ---------------------------------------------------------------------------
 
 /**
- * Open the per-run root span (`run:<dagId>`) with the standard semantic-
- * convention attributes and add the input event. Caller is responsible for
- * eventually closing the span (via `closeRootSpan`).
+ * The run span's attributes. Besides the framework's own, a run is a GenAI
+ * agent invocation with the DAG as the agent (`invoke_agent`, agent id and
+ * name = the DAG id): Azure AI Foundry lists a trace in its Traces view by
+ * exactly these, matched to an agent registered under the DAG id.
+ */
+export const runSpanAttributes = (dagId: string, runId: string): Record<string, string> => ({
+  [AI_SPAN_TYPE]: SPAN_TYPE_CHAIN,
+  [AI_DAG_ID]: dagId,
+  [AI_RUN_ID]: runId,
+  [GEN_AI_OPERATION_NAME]: GEN_AI_OPERATION_INVOKE_AGENT,
+  [GEN_AI_AGENT_ID]: dagId,
+  [GEN_AI_AGENT_NAME]: dagId,
+});
+
+/**
+ * Open the per-run root span (`run:<dagId>`) with {@link runSpanAttributes} and
+ * add the input event. Caller is responsible for eventually closing the span
+ * (via `closeRootSpan`).
  */
 export const startRunSpan = async <T>(
   dag: DagDef,
@@ -108,13 +127,7 @@ export const startRunSpan = async <T>(
   try {
     return await fwTracer().startActiveSpan(
       `run:${dag.id}`,
-      {
-        attributes: {
-          [AI_SPAN_TYPE]: SPAN_TYPE_CHAIN,
-          [AI_DAG_ID]: dag.id,
-          [AI_RUN_ID]: nodeCtx.runId,
-        },
-      },
+      { attributes: runSpanAttributes(dag.id, nodeCtx.runId) },
       (rootSpan: Span) => {
         bestEffortRootTelemetry("input event", () => {
           rootSpan.addEvent(EVENT_NODE_INPUT, {

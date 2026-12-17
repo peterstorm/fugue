@@ -106,7 +106,7 @@ const baseOpts = {
   model: "gpt-4o",
   system: "sys",
   user: "usr",
-  provider: "openai",
+  provider: "openai" as const,
   contentFilter: IDENTITY_FILTER,
 };
 

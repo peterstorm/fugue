@@ -331,6 +331,9 @@ export const createMeteredLlm = (
       : Promise.resolve(snapshot);
 
   return Object.freeze({
+    // Who serves the calls is the inner client's fact; the LLM nodes stamp it
+    // on their spans, so the decorator must not hide it.
+    ...(inner.provider === undefined ? {} : { provider: inner.provider }),
     sendStructured: <O>(
       req: LlmRequest<O>,
     ): Promise<Result<LlmResponse<O>, FrameworkError>> =>

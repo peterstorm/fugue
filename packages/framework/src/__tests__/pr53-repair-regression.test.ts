@@ -169,7 +169,7 @@ const baseOpts = {
   model: "gpt-test",
   system: "system prompt",
   user: "user prompt",
-  provider: "openai",
+  provider: "openai" as const,
   usage: tokensOnly(10, 5),
   thinking: "secret reasoning",
 };

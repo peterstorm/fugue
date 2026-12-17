@@ -5,6 +5,7 @@ import type { Result } from "../types/result.js";
 import type { FrameworkError } from "../types/errors.js";
 import type { NodeId } from "../types/ids.js";
 import type {
+  GenAiProvider,
   LlmClient,
   LlmRequest,
   LlmResponse,
@@ -218,6 +219,8 @@ export interface OpenAILlmClientOpts {
  * require a `PRICE_TABLE` entry in `llm/cost.ts` for cost attribution to fire.
  */
 export class OpenAILlmClient implements LlmClient {
+  /** `azure.ai.openai` for an Azure deployment (an `apiVersion` selects Azure's URL and auth), else `openai`. */
+  readonly provider: GenAiProvider;
   private readonly requestTimeoutMs: number;
   private readonly baseUrl: string;
   private readonly apiKey: string;
@@ -230,6 +233,7 @@ export class OpenAILlmClient implements LlmClient {
     this.apiKey = opts.apiKey;
     this.apiVersion = opts.apiVersion;
     this.modelOverride = opts.modelOverride;
+    this.provider = opts.apiVersion ? "azure.ai.openai" : "openai";
   }
 
   private buildRequestConfig(): { url: string; headers: Record<string, string> } {
@@ -352,7 +356,7 @@ export class OpenAILlmClient implements LlmClient {
 
       const httpResult = await withLlmSpan(
         req.tracer ?? null,
-        { provider: "openai", model: this.modelOverride ?? req.model, operation: "chat" },
+        { provider: this.provider, model: this.modelOverride ?? req.model, operation: "chat" },
         async () => {
           const r = await this.postResponses(body, req.signal);
           if (r.ok) recordResponseAttributes(r.value.document);
@@ -511,7 +515,7 @@ export class OpenAILlmClient implements LlmClient {
         try {
           httpResult = await withLlmSpan(
             ctx.tracer ?? null,
-            { provider: "openai", model: this.modelOverride ?? req.model, operation: "chat" },
+            { provider: this.provider, model: this.modelOverride ?? req.model, operation: "chat" },
             async () => {
               const r = await this.postResponses(body, req.signal ?? ctx.signal);
               if (r.ok) recordResponseAttributes(r.value.document);

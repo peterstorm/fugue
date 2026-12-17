@@ -46,6 +46,18 @@ export const AI_HUMAN_CONFIDENCE_SOURCE = "ai.human.confidence_source_at_interve
 // Names mirror the OTel `@opentelemetry/semantic-conventions/incubating` exports.
 
 export const GEN_AI_SYSTEM = "gen_ai.system";
+/** Who serves the call (`anthropic`, `openai`, `azure.ai.openai`): the name newer GenAI conventions use for `gen_ai.system`. */
+export const GEN_AI_PROVIDER_NAME = "gen_ai.provider.name";
+/**
+ * The agent a span acts for. On the run span both are the DAG id: Azure AI
+ * Foundry lists a trace in its Traces view by the root span's
+ * `gen_ai.operation.name = invoke_agent` and `gen_ai.agent.id`, matched to
+ * the agent registered under that id.
+ */
+export const GEN_AI_AGENT_ID = "gen_ai.agent.id";
+export const GEN_AI_AGENT_NAME = "gen_ai.agent.name";
+/** `gen_ai.operation.name` of a span that runs an agent end to end: a DAG run. */
+export const GEN_AI_OPERATION_INVOKE_AGENT = "invoke_agent";
 export const GEN_AI_OPERATION_NAME = "gen_ai.operation.name";
 export const GEN_AI_REQUEST_MODEL = "gen_ai.request.model";
 export const GEN_AI_REQUEST_TEMPERATURE = "gen_ai.request.temperature";
@@ -81,6 +93,13 @@ export const GEN_AI_TOOL_TYPE = "gen_ai.tool.type";
 export const GEN_AI_TOOL_CALL_ARGUMENTS = "gen_ai.tool.call.arguments";
 export const GEN_AI_TOOL_CALL_RESULT = "gen_ai.tool.call.result";
 export const ERROR_TYPE = "error.type";
+
+/**
+ * The `gen_ai.system` value for a `gen_ai.provider.name`: the same name, but
+ * Azure OpenAI is `az.ai.openai` under the older convention readers still use.
+ */
+export const genAiSystemOf = (provider: string): string =>
+  provider === "azure.ai.openai" ? "az.ai.openai" : provider;
 
 // --- Span Event Names ---
 

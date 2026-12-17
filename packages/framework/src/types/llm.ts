@@ -267,7 +267,19 @@ export interface SendWithToolsRequest<O> {
 // LlmClient — the seam every node-facing LLM call flows through
 // ---------------------------------------------------------------------------
 
+/**
+ * Who serves an LLM call, as the OpenTelemetry GenAI conventions name it
+ * (`gen_ai.provider.name`). Azure OpenAI is its own provider, not `openai`:
+ * a trace must say which endpoint was billed.
+ */
+export type GenAiProvider = "anthropic" | "openai" | "azure.ai.openai";
+
 export interface LlmClient {
+  /**
+   * Who serves this client's calls, stamped on its LLM spans. The framework's
+   * clients always declare it; a client that does not is traced as `unknown`.
+   */
+  readonly provider?: GenAiProvider;
   /**
    * Single-shot structured output request. Sends a system+user prompt to the
    * model and returns a schema-validated response. Retries (when wired through
