@@ -17,7 +17,16 @@ import { formatHostError } from "./domain/host-error.js";
 import { createHost } from "./host.js";
 import { createRedisConnectivity, disconnectRedisQuietly } from "./adapters/redis-connectivity.js";
 import { closeHitlQueueBackend, createHitlQueueBackend } from "./hitl/queue-backend.js";
-import { createJsonConsoleLogger, realProcessSignalPort, warnIfRedisUnauthenticated } from "./entrypoint-wiring.js";
+import {
+  createJsonConsoleLogger,
+  frameworkLoggerOver,
+  observabilityResource,
+  realProcessSignalPort,
+  startHostObservability,
+  warnIfRedisUnauthenticated,
+} from "./entrypoint-wiring.js";
+import { setFrameworkLogger } from "@fuguejs/framework";
+import type { ObservabilityRuntime } from "./adapters/observability.js";
 import { bootOwningProcess } from "./lifecycle/signals.js";
 import type { LogPort } from "./ports.js";
 import type { RedisConnectivityBundle } from "./adapters/redis-connectivity.js";
@@ -44,16 +53,47 @@ const connectRedisOrExit = async (config: HostConfig, logger: LogPort): Promise<
   return redisResult.value;
 };
 
+const startObservabilityOrExit = async (
+  config: HostConfig,
+  redis: RedisConnectivityBundle,
+  logger: LogPort,
+): Promise<ObservabilityRuntime> => {
+  const started = await startHostObservability(config, logger, observabilityResource());
+  if (!started.ok) {
+    logger.error(`Observability configuration error: ${formatHostError(started.error)}`);
+    await redis.disconnect();
+    process.exit(1);
+  }
+  return started.value;
+};
+
 const bootHost = async (
   config: HostConfig,
   redis: RedisConnectivityBundle,
   logger: LogPort,
 ): Promise<void> => {
+  // Tracing and domain events first, so every run the host serves carries
+  // them; drained on every exit path below.
+  const observability = await startObservabilityOrExit(config, redis, logger);
+  try {
+    await serveHost(config, redis, logger, observability);
+  } catch (e) {
+    await observability.shutdown();
+    throw e;
+  }
+};
+
+const serveHost = async (
+  config: HostConfig,
+  redis: RedisConnectivityBundle,
+  logger: LogPort,
+  observability: ObservabilityRuntime,
+): Promise<void> => {
   // Steps 1-5: the runtime every host presents to DAGs — built-in and
   // gated optional capabilities, shared infrastructure, git adapter and module
   // loader. Shared verbatim with `worker-main.ts` so the two topologies can
   // never disagree about which capabilities a DAG may declare.
-  const { sharedInfra, git, loader } = await buildRuntimeDeps(config, redis.redis, logger);
+  const { sharedInfra, git, loader } = await buildRuntimeDeps(config, redis.redis, logger, observability);
 
   // Step 6: Wire the optional HITL queue. The shared helper keeps the feature
   // gate, lazy BullMQ import, and ownership log identical in both entrypoints.
@@ -74,6 +114,7 @@ const bootHost = async (
         queueBackend,
         onShutdown: async () => {
           await closeHitlQueueBackend(queueBackend, logger);
+          await observability.shutdown();
           await redis.disconnect();
         },
       }),
@@ -82,6 +123,7 @@ const bootHost = async (
 
   if (!owned.ok) {
     logger.error(`Host failed to start: ${formatHostError(owned.error)}`);
+    await observability.shutdown();
     await redis.disconnect();
     process.exit(1);
   }
@@ -91,6 +133,7 @@ const bootHost = async (
 
 const main = async () => {
   const logger = createJsonConsoleLogger();
+  setFrameworkLogger(frameworkLoggerOver(logger));
 
   // Step 1: Parse config from environment
   const config = parseConfigOrExit(logger);

@@ -1,0 +1,6 @@
+Triage this customer support message.
+
+Message:
+{{message}}
+
+Choose the category (billing, technical, account or other), the urgency (low, medium or high), and write a one-sentence summary.

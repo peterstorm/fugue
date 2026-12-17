@@ -7,7 +7,10 @@ import {
   createHostLlmClient,
   createJsonConsoleLogger,
   disconnectRedisClients,
+  frameworkLoggerOver,
   hostLlmPricingModel,
+  observabilityResource,
+  startHostObservability,
   planHostLlm,
   redisOperationFailure,
   redisUrlRedactions,
@@ -576,5 +579,57 @@ describe("the sync route meters a broker-minted LLM against the run's spend budg
     const run = await meteredRun(2);
     expect(run.status).toBe(200);
     expect(run.providerCalls()).toBe(2);
+  });
+});
+
+describe("observability entry wiring", () => {
+  const recording = () => {
+    const lines: Array<{ level: string; message: string; data?: Record<string, unknown> }> = [];
+    const logger = {
+      info: (message: string, data?: Record<string, unknown>) => lines.push({ level: "info", message, ...(data ? { data } : {}) }),
+      warn: (message: string, data?: Record<string, unknown>) => lines.push({ level: "warn", message, ...(data ? { data } : {}) }),
+      error: (message: string, data?: Record<string, unknown>) => lines.push({ level: "error", message, ...(data ? { data } : {}) }),
+    };
+    return { logger, lines };
+  };
+
+  it("routes framework diagnostics to the host log at their level, an error as its message", () => {
+    const { logger, lines } = recording();
+    const framework = frameworkLoggerOver(logger);
+
+    framework.debug("dropped");
+    framework.warn("export failed", new Error("socket closed"));
+    framework.error("plain");
+
+    expect(lines).toEqual([
+      { level: "warn", message: "export failed", data: { detail: ["socket closed"] } },
+      { level: "error", message: "plain" },
+    ]);
+  });
+
+  it("names the host on every span, and a worker by its tenant", () => {
+    expect(observabilityResource()).toEqual({ serviceName: "fugue-host" });
+    expect(observabilityResource("lead" as never)).toEqual({
+      serviceName: "fugue-host",
+      attributes: { "service.namespace": "lead", "fugue.tenant": "lead" },
+    });
+  });
+
+  it("starts untraced when no backend is selected", async () => {
+    const { logger } = recording();
+    const started = await startHostObservability(makeConfig(), logger, observabilityResource());
+
+    expect(started.ok && started.value.backends).toEqual([]);
+  });
+
+  it("refuses a config built around the parser that selects foundry without a connection string", async () => {
+    const { logger } = recording();
+    const config = { ...makeConfig(), OBSERVABILITY_TRACE_BACKENDS: "foundry" };
+
+    const started = await startHostObservability(config, logger, observabilityResource());
+
+    expect(started.ok).toBe(false);
+    if (started.ok) return;
+    expect(started.error.kind).toBe("config-invalid");
   });
 });

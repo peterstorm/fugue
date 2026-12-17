@@ -1,7 +1,9 @@
 import { describe, it, expect } from "bun:test";
 import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
 import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
-import { normalizeExporter, initTracing } from "./init.js";
+import { trace } from "@opentelemetry/api";
+import { normalizeExporter, initTracing, tracingResourceAttributes } from "./init.js";
+import { asNonEmptyString, type NonEmptyString } from "../types/non-empty-string.js";
 import { CompositeSpanExporter } from "./composite-exporter.js";
 import { alwaysOn } from "../observer/policy.js";
 
@@ -138,5 +140,66 @@ describe("initTracing — lifecycle", () => {
     await expect(
       initTracing({ exporter: dynamicEmpty, policy: alwaysOn() }),
     ).rejects.toThrow(/empty exporter list/i);
+  });
+});
+
+const nes = (s: string): NonEmptyString => asNonEmptyString(s)!;
+
+describe("tracing resource", () => {
+  it("names the service, keeps further attributes, and service.name cannot be overridden by them", () => {
+    expect(
+      tracingResourceAttributes({
+        serviceName: nes("fugue-host"),
+        attributes: { "service.name": "impostor", "fugue.tenant": "lead" },
+      }),
+    ).toEqual({ "service.name": "fugue-host", "fugue.tenant": "lead" });
+  });
+
+  it("stamps every exported span with the configured resource", async () => {
+    const exported: ReadableSpan[] = [];
+    const capturing: SpanExporter = {
+      export: (spans, cb) => {
+        exported.push(...spans);
+        cb({ code: ExportResultCode.SUCCESS });
+      },
+      shutdown: async () => {},
+    };
+    const handle = await initTracing({
+      exporter: capturing,
+      policy: alwaysOn(),
+      resource: { serviceName: nes("fugue-host"), attributes: { "fugue.tenant": "lead" } },
+    });
+    try {
+      trace.getTracer("resource-test").startSpan("probe").end();
+      await handle.flush();
+      const probe = exported.find((s) => s.name === "probe");
+      expect(probe?.resource.attributes["service.name"]).toBe("fugue-host");
+      expect(probe?.resource.attributes["fugue.tenant"]).toBe("lead");
+    } finally {
+      await handle.shutdown();
+    }
+  });
+});
+
+describe("initTracing lifecycle", () => {
+  it("a pipeline started after another one shut down receives the spans", async () => {
+    const first = await initTracing({ exporter: fakeExporter("first"), policy: alwaysOn() });
+    await first.shutdown();
+
+    const exported: ReadableSpan[] = [];
+    const second = await initTracing({
+      exporter: {
+        export: (spans, cb) => { exported.push(...spans); cb({ code: ExportResultCode.SUCCESS }); },
+        shutdown: async () => {},
+      },
+      policy: alwaysOn(),
+    });
+    try {
+      trace.getTracer("lifecycle-test").startSpan("after-restart").end();
+      await second.flush();
+      expect(exported.map((s) => s.name)).toContain("after-restart");
+    } finally {
+      await second.shutdown();
+    }
   });
 });

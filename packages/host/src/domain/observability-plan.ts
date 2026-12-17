@@ -1,0 +1,224 @@
+/**
+ * Observability Plan — the pure config → decision core of where the host sends
+ * its traces and domain events.
+ *
+ * Tracing is OFF unless OBSERVABILITY_TRACE_BACKENDS names a backend, so a host
+ * that sets nothing behaves as it always has. The list is comma-separated,
+ * order-preserving, and takes `mlflow`, `foundry`, or both: with both, every
+ * span goes to each backend (the framework fans out with per-backend fault
+ * isolation), so MLflow keeps working alongside Azure AI Foundry.
+ *
+ * A selected backend must be complete, or the boot is refused naming every
+ * offending key (never its value):
+ *   - `mlflow`  ⟸ MLFLOW_TRACKING_URI, an http(s) URL; MLFLOW_EXPERIMENT_ID
+ *     defaults to `0`, MLflow's default experiment;
+ *   - `foundry` ⟸ APPLICATIONINSIGHTS_CONNECTION_STRING carrying an
+ *     InstrumentationKey. It is required under AZURE_AUTH_MODE=entra-id too:
+ *     the credential governs auth, the connection string still names the
+ *     ingestion endpoint.
+ * A backend's setting present while that backend is not selected is not an
+ * error, but the plan lists it so the shell can warn that it is ignored.
+ *
+ * TRACE_SAMPLE_RATIO is the share of successful, retry-free traces kept (traces
+ * with an error or a retry are always kept). TRACE_CONTENT decides what span
+ * events may carry of prompts, outputs and node data: `redacted` (the default,
+ * nothing), `pii-scrubbed` (the built-in scrubber), or `full`.
+ *
+ * This module only DECIDES; `adapters/observability.ts` builds the exporters,
+ * the sink and the observer from the plan.
+ */
+
+import { asNonEmptyString, err, ok, type NonEmptyString, type Result } from "@fuguejs/framework";
+
+/** The host keys this plan reads. */
+export type ObservabilitySetting =
+  | "OBSERVABILITY_TRACE_BACKENDS"
+  | "MLFLOW_TRACKING_URI"
+  | "MLFLOW_EXPERIMENT_ID"
+  | "APPLICATIONINSIGHTS_CONNECTION_STRING"
+  | "AZURE_AUTH_MODE"
+  | "TRACE_SAMPLE_RATIO"
+  | "TRACE_CONTENT";
+
+export const FOUNDRY_AUTH_MODES = ["connection-string", "entra-id"] as const;
+export type FoundryAuthMode = (typeof FOUNDRY_AUTH_MODES)[number];
+
+export const TRACE_CONTENT_MODES = ["redacted", "pii-scrubbed", "full"] as const;
+/** What span events may carry of prompts, outputs and node data. */
+export type TraceContent = (typeof TRACE_CONTENT_MODES)[number];
+
+/** The parsed host fields the plan is decided from. */
+export type ObservabilitySettings = Readonly<{
+  OBSERVABILITY_TRACE_BACKENDS?: string | undefined;
+  MLFLOW_TRACKING_URI?: string | undefined;
+  MLFLOW_EXPERIMENT_ID?: string | undefined;
+  APPLICATIONINSIGHTS_CONNECTION_STRING?: string | undefined;
+  AZURE_AUTH_MODE: FoundryAuthMode;
+  TRACE_SAMPLE_RATIO: number;
+  TRACE_CONTENT: TraceContent;
+}>;
+
+declare const sampleRatioBrand: unique symbol;
+/** A share in [0, 1], minted only by {@link observabilityPlanOf}. */
+export type SampleRatio = number & { readonly [sampleRatioBrand]: "SampleRatio" };
+
+export const TRACE_BACKENDS = ["mlflow", "foundry"] as const;
+export type TraceBackend = (typeof TRACE_BACKENDS)[number];
+
+/** One place spans go, complete with what it needs to connect. */
+export type TraceTarget =
+  | Readonly<{ kind: "mlflow"; trackingUri: NonEmptyString; experimentId: NonEmptyString }>
+  | Readonly<{ kind: "foundry"; connectionString: NonEmptyString; auth: FoundryAuthMode }>;
+
+export type ObservabilityPlan =
+  | Readonly<{ kind: "off"; ignored: readonly ObservabilitySetting[] }>
+  | Readonly<{
+      kind: "exporting";
+      /** Non-empty, in the order OBSERVABILITY_TRACE_BACKENDS names them, one per backend. */
+      targets: readonly [TraceTarget, ...TraceTarget[]];
+      sampleRatio: SampleRatio;
+      content: TraceContent;
+      ignored: readonly ObservabilitySetting[];
+    }>;
+
+/** Why a plan cannot be made, at the key the operator must fix. Never echoes a value. */
+export type ObservabilityIssue = Readonly<{ field: ObservabilitySetting; message: string }>;
+
+const BACKENDS_FIELD = "OBSERVABILITY_TRACE_BACKENDS";
+const EXPECTED_BACKENDS = "expected a comma-separated list of mlflow and/or foundry";
+
+const isTraceBackend = (token: string): token is TraceBackend =>
+  (TRACE_BACKENDS as readonly string[]).includes(token);
+
+/**
+ * The backends OBSERVABILITY_TRACE_BACKENDS names, in order: `[]` when it is
+ * absent or blank; refused when any entry is blank, unknown or repeated.
+ */
+export const parseTraceBackends = (
+  raw: string | undefined,
+): Result<readonly TraceBackend[], readonly [ObservabilityIssue, ...ObservabilityIssue[]]> => {
+  if (raw === undefined || asNonEmptyString(raw) === undefined) return ok([]);
+  const issues: ObservabilityIssue[] = [];
+  const backends: TraceBackend[] = [];
+  raw.split(",").forEach((entry, index) => {
+    const token = entry.trim();
+    const position = `entry ${index + 1}`;
+    if (token === "") {
+      issues.push({ field: BACKENDS_FIELD, message: `${BACKENDS_FIELD} ${position} is blank; ${EXPECTED_BACKENDS}` });
+    } else if (!isTraceBackend(token)) {
+      issues.push({ field: BACKENDS_FIELD, message: `${BACKENDS_FIELD} ${position} is not a trace backend; ${EXPECTED_BACKENDS}` });
+    } else if (backends.includes(token)) {
+      issues.push({ field: BACKENDS_FIELD, message: `${BACKENDS_FIELD} ${position} repeats ${token}; name each backend once` });
+    } else {
+      backends.push(token);
+    }
+  });
+  const [first, ...rest] = issues;
+  return first === undefined ? ok(backends) : err([first, ...rest]);
+};
+
+const isHttpUrl = (raw: string): boolean => {
+  try {
+    const { protocol } = new URL(raw);
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+};
+
+/** Whether `raw` names a non-empty InstrumentationKey, the one field every connection string needs. */
+const hasInstrumentationKey = (raw: string): boolean =>
+  raw.split(";").some((part) => {
+    const [key, ...value] = part.split("=");
+    return key?.trim().toLowerCase() === "instrumentationkey" && value.join("=").trim() !== "";
+  });
+
+type TargetResult = Result<TraceTarget, ObservabilityIssue>;
+
+const mlflowTarget = (s: ObservabilitySettings): TargetResult => {
+  const uri = s.MLFLOW_TRACKING_URI === undefined ? undefined : asNonEmptyString(s.MLFLOW_TRACKING_URI);
+  if (uri === undefined) {
+    return err({
+      field: "MLFLOW_TRACKING_URI",
+      message: "OBSERVABILITY_TRACE_BACKENDS selects mlflow but MLFLOW_TRACKING_URI is not set",
+    });
+  }
+  if (!isHttpUrl(uri.trim())) {
+    return err({ field: "MLFLOW_TRACKING_URI", message: "MLFLOW_TRACKING_URI must be an http(s) URL" });
+  }
+  const experiment = s.MLFLOW_EXPERIMENT_ID === undefined ? undefined : asNonEmptyString(s.MLFLOW_EXPERIMENT_ID);
+  return ok({ kind: "mlflow", trackingUri: uri, experimentId: experiment ?? DEFAULT_EXPERIMENT_ID });
+};
+
+/** MLflow's default experiment. */
+const DEFAULT_EXPERIMENT_ID = "0" as NonEmptyString;
+
+const foundryTarget = (s: ObservabilitySettings): TargetResult => {
+  const raw = s.APPLICATIONINSIGHTS_CONNECTION_STRING;
+  const connectionString = raw === undefined ? undefined : asNonEmptyString(raw);
+  if (connectionString === undefined) {
+    return err({
+      field: "APPLICATIONINSIGHTS_CONNECTION_STRING",
+      message:
+        "OBSERVABILITY_TRACE_BACKENDS selects foundry but APPLICATIONINSIGHTS_CONNECTION_STRING is not set " +
+        "(required under both AZURE_AUTH_MODE values: it names the ingestion endpoint)",
+    });
+  }
+  if (!hasInstrumentationKey(connectionString)) {
+    return err({
+      field: "APPLICATIONINSIGHTS_CONNECTION_STRING",
+      message: "APPLICATIONINSIGHTS_CONNECTION_STRING has no InstrumentationKey; copy it whole from the resource's Overview page",
+    });
+  }
+  return ok({ kind: "foundry", connectionString, auth: s.AZURE_AUTH_MODE });
+};
+
+const targetOf = (backend: TraceBackend, s: ObservabilitySettings): TargetResult =>
+  backend === "mlflow" ? mlflowTarget(s) : foundryTarget(s);
+
+const isSet = (value: string | undefined): boolean => value !== undefined && asNonEmptyString(value) !== undefined;
+
+/** The backend-specific settings present although their backend is not selected. */
+const ignoredSettings = (s: ObservabilitySettings, selected: readonly TraceBackend[]): readonly ObservabilitySetting[] => [
+  ...(!selected.includes("mlflow") && isSet(s.MLFLOW_TRACKING_URI) ? (["MLFLOW_TRACKING_URI"] as const) : []),
+  ...(!selected.includes("foundry") && isSet(s.APPLICATIONINSIGHTS_CONNECTION_STRING)
+    ? (["APPLICATIONINSIGHTS_CONNECTION_STRING"] as const)
+    : []),
+];
+
+/**
+ * Decide the plan, or every reason none can be made. Total and pure. The
+ * sample ratio and content mode arrive already parsed (`TRACE_SAMPLE_RATIO` is
+ * bounded by the schema); the ratio's bound is re-checked here so a hand-built
+ * settings object cannot mint an out-of-range {@link SampleRatio}.
+ */
+export const observabilityPlanOf = (
+  s: ObservabilitySettings,
+): Result<ObservabilityPlan, readonly [ObservabilityIssue, ...ObservabilityIssue[]]> => {
+  const selected = parseTraceBackends(s.OBSERVABILITY_TRACE_BACKENDS);
+  if (!selected.ok) return selected;
+  const ignored = ignoredSettings(s, selected.value);
+  const [firstBackend, ...restBackends] = selected.value;
+  if (firstBackend === undefined) return ok({ kind: "off", ignored });
+
+  const ratio = s.TRACE_SAMPLE_RATIO;
+  const ratioIssues: ObservabilityIssue[] =
+    Number.isFinite(ratio) && ratio >= 0 && ratio <= 1
+      ? []
+      : [{ field: "TRACE_SAMPLE_RATIO", message: "TRACE_SAMPLE_RATIO must be a number from 0 to 1" }];
+
+  const first = targetOf(firstBackend, s);
+  const rest = restBackends.map((backend) => targetOf(backend, s));
+  const issues = [...[first, ...rest].flatMap((r) => (r.ok ? [] : [r.error])), ...ratioIssues];
+  const [firstIssue, ...moreIssues] = issues;
+  if (firstIssue !== undefined) return err([firstIssue, ...moreIssues]);
+  if (!first.ok) return err([first.error]);
+
+  return ok({
+    kind: "exporting",
+    targets: [first.value, ...rest.flatMap((r) => (r.ok ? [r.value] : []))],
+    sampleRatio: ratio as SampleRatio,
+    content: s.TRACE_CONTENT,
+    ignored,
+  });
+};

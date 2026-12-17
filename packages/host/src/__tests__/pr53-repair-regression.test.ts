@@ -38,7 +38,7 @@ import {
   defineDag,
   dagId,
   gitSha,
-  noopTracer,
+  noopTracer, noopObserver,
   ok,
 } from "@fuguejs/framework";
 import type { DagDef, LlmPricingModel } from "@fuguejs/framework";
@@ -196,6 +196,7 @@ const sharedInfra = (redis: RedisPort): SharedInfra => ({
   redis,
   spendLedger: createInMemorySpendLedger(),
   tracer: noopTracer,
+  observer: noopObserver,
   contentFilter: null,
   prompts: null,
   logger: { info: () => {}, warn: () => {}, error: () => {} },

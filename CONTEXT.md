@@ -128,8 +128,11 @@ gates, freshness-aware state management, and production observability.
 | **Observer** | Single-method interface: `observe(event: ObserverEvent): void`. 16 event types via discriminated union. |
 | **ObserverEvent** | Union of: `run-start`, `node-start`, `node-end`, `node-skipped`, `node-error`, `sub-span`, `run-end`, `route-decided`, `node-pruned`, `witness-captured`, `write-attempted`, `freshness-violation`, `human-intervention`, `fan-start`, `fan-projection`, `fan-refused`. The three fan events are additive and outside the C=1 equivalence trace (ADR-0090). |
 | **BufferedObserver** | Accumulates per-run events, applies tail-sampling persistence policy, emits `RunSummary`. |
-| **PersistencePolicy** | Combinable predicates (`alwaysOn`, `errorOnly`, `ratio`, `hadRetry`, `anyOf`, `allOf`, `custom`) that decide whether a run's events are flushed to the exporter. |
-| **Tracer** | OTel trace interface. Carries infrastructure telemetry (latency, token costs) — separate from Observer domain events. |
+| **PersistencePolicy** | Combinable predicates (`alwaysOn`, `errorOnly`, `ratio`, `hadRetry`, `anyOf`, `allOf`, `custom`) that decide whether a run's events are flushed to the exporter. One instance is shared by the trace tail-sampler and the `BufferedObserver`, and `ratio` decides from a stable hash of the run id, so both keep or drop a run together. |
+| **Tracer** | The `withSpan` port a node context carries (`ctx.tracer`): `otelTracer` opens a real span on the framework's OTel tracer, `noopTracer` none. Carries infrastructure telemetry (latency, token costs) — separate from Observer domain events. |
+| **Trace Backend** | Where a host's spans go: `mlflow` or `foundry` (Azure AI Foundry, through Application Insights). Both may be selected at once; every span then goes to each. Foundry also receives the domain events and metrics. |
+| **Observability Plan** | `ObservabilityPlan` (`packages/host/src/domain/observability-plan.ts`): the host's observability settings decided — `off`, or `exporting` to a non-empty, ordered list of complete trace targets with a sample ratio and a content mode. An incomplete selection refuses the boot naming each key; a setting for an unselected backend is listed as ignored. Built by `startObservability` into the tracer, observer and content filter every run gets. |
+| **Trace Content** | What spans may carry of prompts, outputs and node data: `redacted` (the default — nothing), `pii-scrubbed` (the built-in scrubber) or `full`. |
 
 ### LLM Token Usage & Prompt Caching
 

@@ -3,7 +3,7 @@
 ## Status
 Accepted — Implemented
 
-> **Amendment (2026-12-17):** The only adapter of the FoundryTelemetrySink port, and the run-summary bridge, lived in the customer-summary app, which was removed on 2026-12-17. The port, AiFoundryObserver and the pure mapping remain in the framework; an embedding application supplies the adapter (see [observability-backends.md](../observability-backends.md)).
+> **Amendment (2026-12-17):** The only adapter of the FoundryTelemetrySink port, and the run-summary bridge, lived in the customer-summary app, which was removed on 2026-12-17. The port, AiFoundryObserver and the pure mapping remain in the framework, and the run-summary bridge moved there (FoundryRunSummaryObserver). The host supplies the adapter, its only applicationinsights import, and names the service on it so events and metrics share the spans' role ([ADR-0115](0115-the-host-composes-its-observability-backends-from-configuration.md)).
 
 ## Date
 2026-05-31

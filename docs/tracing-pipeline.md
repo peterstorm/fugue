@@ -209,9 +209,9 @@ All export — single, dual, and the domain-events/metrics layer — happens dur
 
 ### Composing the backends
 
-The framework provides the exporters, `initTracing` and the domain-event observers; it does not choose backends. An embedding application builds the exporter list (an MLflow exporter, an Azure Monitor exporter, or both), passes it to `initTracing` together with one `PersistencePolicy`, and, when Foundry is a backend, wraps `AiFoundryObserver` in a `BufferedObserver` that shares **that same policy instance**, so a discarded trace produces no orphaned domain events (FR-021, SC-010). Without Foundry the observer is `NoopObserver`.
+The framework provides the exporters, `initTracing` (with a `resource` naming the service) and the domain-event observers; it does not choose backends. The host does, from `OBSERVABILITY_TRACE_BACKENDS` (`packages/host/src/adapters/observability.ts`): it builds the exporter list, passes it to `initTracing` with one `PersistencePolicy`, and, when Foundry is a backend, reports runs to a `FoundryRunSummaryObserver` inside a `BufferedObserver` that shares **that same policy instance**, so a discarded trace produces no orphaned domain events (FR-021, SC-010). Without Foundry the observer is `NoopObserver`; with tracing off the tracer is `noopTracer`. See [observability-backends.md](./observability-backends.md) for the settings, auth, and the domain-events/metrics layer.
 
-The host does not do this composition yet: it runs with `noopTracer` and no observer. See [observability-backends.md](./observability-backends.md) for the steps, auth, and the domain-events/metrics layer.
+`TracingHandle.shutdown()` also releases the process-global OTel registrations `NodeSDK.start()` made, so a later `initTracing` in the same process takes effect instead of feeding a shut-down provider.
 
 ## Limitations
 

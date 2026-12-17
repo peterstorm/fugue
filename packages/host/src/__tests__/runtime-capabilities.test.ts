@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { ok } from "@fuguejs/framework";
+import { NoopObserver, ok, otelTracer, piiScrubber } from "@fuguejs/framework";
 import {
   buildRuntimeCapabilities,
   buildRuntimeDeps,
@@ -11,6 +11,7 @@ import { fakeRedis, makeConfig } from "./fixtures/host-boot-fakes.js";
 // re-extended by hand every time RedisPort grows a method.
 const { redis } = fakeRedis();
 const logger = { info: () => {}, warn: () => {}, error: () => {} };
+const observability = { tracer: otelTracer, observer: new NoopObserver(), contentFilter: piiScrubber };
 
 describe("runtime capability diagnostics", () => {
   it("keeps optional capability wiring successful when selection logging throws", async () => {
@@ -36,11 +37,14 @@ describe("runtime capability diagnostics", () => {
 describe("buildRuntimeDeps composition", () => {
   it("selects local Git behavior and assembles pricing, ledger, Redis, and capabilities", async () => {
     const config = makeConfig({ DAGS_LOCAL_PATH: "/tmp/local-dags" });
-    const built = await buildRuntimeDeps(config, redis, logger, { tenant: "acme" });
+    const built = await buildRuntimeDeps(config, redis, logger, observability, { tenant: "acme" });
 
     expect(await built.git.clone("not-a-url", "/not-created")).toEqual(ok(undefined));
     expect(await built.git.hasLockfileChanged("/ignored", "a", "b")).toEqual(ok(false));
     expect(built.sharedInfra.redis).toBe(redis);
+    expect(built.sharedInfra.tracer).toBe(observability.tracer);
+    expect(built.sharedInfra.observer).toBe(observability.observer);
+    expect(built.sharedInfra.contentFilter).toBe(observability.contentFilter);
     expect(built.sharedInfra.llmPricingModel).toEqual({ kind: "request" });
     expect(built.sharedInfra.spendLedger.metadata).toEqual({
       role: "redis-fallback",
@@ -58,6 +62,7 @@ describe("buildRuntimeDeps composition", () => {
       makeConfig({ DAGS_LOCAL_PATH: undefined }),
       redis,
       logger,
+      observability,
     );
     const pulled = await built.git.pull("/definitely/not/a/git/repository");
     expect(pulled.ok).toBe(false);

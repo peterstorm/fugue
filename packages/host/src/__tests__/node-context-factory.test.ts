@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInMemorySpendLedger } from "../adapters/spend-ledger-memory.js";
-import { fromJson, ok, err, dagId, runId as makeRunId, nodeId as makeNodeId, gitSha, noopTracer, createHttpCapability, systemClock, observedOf, usdToMicros, tokensOnly, NO_SPEND, mapIndex, freshnessExecutionEpoch } from "@fuguejs/framework";
+import { fromJson, ok, err, dagId, runId as makeRunId, nodeId as makeNodeId, gitSha, noopTracer, noopObserver, RecordingObserver, otelTracer, piiScrubber, createHttpCapability, systemClock, observedOf, usdToMicros, tokensOnly, NO_SPEND, mapIndex, freshnessExecutionEpoch } from "@fuguejs/framework";
 import type {
   Result,
   RunId,
@@ -186,6 +186,7 @@ const baseSharedInfra = (
   redis: createMockRedis().redis,
   spendLedger: createInMemorySpendLedger(),
   tracer: noopTracer,
+  observer: noopObserver,
   contentFilter: null,
   prompts: null,
   logger: { info: () => {}, warn: () => {}, error: () => {} },
@@ -2047,5 +2048,18 @@ describe("createNodeContextForDag — prompt precedence", () => {
     const prompts = await promptsOf(makeDag(), baseSharedInfra());
 
     expect(prompts.get("greet")).toBeNull();
+  });
+});
+
+describe("createNodeContextForDag — observability", () => {
+  it("hands every run the host's tracer, domain-event observer and content filter", async () => {
+    const observer = new RecordingObserver();
+    const shared: SharedInfra = { ...baseSharedInfra(), tracer: otelTracer, observer, contentFilter: piiScrubber };
+
+    const { ctx } = await createTestContext({ shared });
+
+    expect(ctx.tracer).toBe(otelTracer);
+    expect(ctx.observer).toBe(observer);
+    expect(ctx.contentFilter).toBe(piiScrubber);
   });
 });

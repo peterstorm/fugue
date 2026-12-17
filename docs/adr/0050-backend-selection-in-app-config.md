@@ -1,7 +1,7 @@
 # ADR-0050: Observability Backend Selection in the App Config Layer
 
 ## Status
-Superseded — the customer-summary example app was removed on 2026-12-17, and with it the config layer that selected the backends. No component selects trace backends from configuration until the host does. Retained for historical context.
+Superseded by [ADR-0115](0115-the-host-composes-its-observability-backends-from-configuration.md) — the customer-summary example app was removed on 2026-12-17, and with it the config layer that selected the backends; the host now selects them (`OBSERVABILITY_TRACE_BACKENDS`). Retained for historical context.
 
 ## Date
 2026-05-31

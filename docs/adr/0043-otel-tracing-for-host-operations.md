@@ -3,6 +3,8 @@
 ## Status
 Accepted — Not Yet Implemented (design decision for future sprint)
 
+> **Amendment (2026-12-17):** [ADR-0115](0115-the-host-composes-its-observability-backends-from-configuration.md) gives the host its trace pipeline: the framework's run, node and LLM spans now reach MLflow and/or Azure AI Foundry, selected by OBSERVABILITY_TRACE_BACKENDS rather than OTEL_EXPORTER_OTLP_ENDPOINT, which was removed. The host-level spans this ADR lists (host.request, host.concurrency.acquire, host.dag.run, the sync and import spans) are still not built.
+
 ## Date
 2026-05-20
 
@@ -49,7 +51,7 @@ host.request (HTTP handler)
               └── llm.call (framework)
 ```
 
-Configuration: `OTEL_EXPORTER_OTLP_ENDPOINT` env var. When unset, tracing is a no-op (no-op tracer provider). This allows development without a collector.
+Configuration: OTEL_EXPORTER_OTLP_ENDPOINT env var. When unset, tracing is a no-op (no-op tracer provider). This allows development without a collector.
 
 ## Consequences
 

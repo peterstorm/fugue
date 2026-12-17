@@ -1,78 +1,97 @@
 # Observability Backends
 
-Fugue emits two observability signals: execution **traces** (OpenTelemetry spans) and DAG **domain events and metrics** (`Observer` events). The framework ships the building blocks for sending both to MLflow, to Azure AI Foundry, or to both at once. Choosing the backends and wiring them together is the embedding application's job.
+Fugue emits two observability signals: execution **traces** (OpenTelemetry spans) and DAG **domain events and metrics** (`Observer` events). The host sends them to **MLflow**, to **Azure AI Foundry**, or to **both at once**, chosen by configuration.
 
-This document covers what those building blocks are, how Foundry authentication works, and how fan-out and fault isolation behave. For the trace pipeline internals see [tracing-pipeline.md](./tracing-pipeline.md).
-
-> **The host does not wire any of this yet.** `@fuguejs/host` builds its shared infrastructure with `noopTracer` and no observer, and its `MLFLOW_TRACKING_URI` / `MLFLOW_EXPERIMENT_ID` settings are parsed but not read. A DAG run on the host therefore exports no traces and no domain events. Until the host composes the pieces below, only an application that calls `runDag` itself can use them.
+This document covers how to select backends, how Foundry authentication works, what each backend receives, and how fan-out, sampling and fault isolation behave. For the trace pipeline internals see [tracing-pipeline.md](./tracing-pipeline.md). [`examples/observability-smoke`](../examples/observability-smoke/) proves a run reaches both backends end to end.
 
 ---
 
-## The building blocks
+## Selecting backends
 
-| Signal | Framework export | Backend |
+| Variable | Default | Meaning |
 |---|---|---|
-| Traces | `createMlflowExporter({ url, experimentId })` | MLflow's OTLP endpoint (`{url}/v1/traces`) |
-| Traces | `createAzureMonitorExporter({ auth })` | An Application Insights resource, which Foundry's Tracing tab reads |
-| Traces | `initTracing({ exporter, policy })` | Starts the OTel SDK with tail-based sampling; `exporter` is one exporter or a non-empty list of them |
-| Domain events + metrics | `AiFoundryObserver` over a `FoundryTelemetrySink` | Application Insights `customEvents` / `customMetrics` |
-| Domain events + metrics | `BufferedObserver(inner, policy)` | Gates the inner observer by the same persistence decision as the spans |
+| `OBSERVABILITY_TRACE_BACKENDS` | unset (tracing off) | comma-separated `mlflow`, `foundry`, or both, in any order |
+| `MLFLOW_TRACKING_URI` | — | MLflow server (http/https). Required when `mlflow` is selected |
+| `MLFLOW_EXPERIMENT_ID` | `0` | MLflow experiment the traces go to |
+| `APPLICATIONINSIGHTS_CONNECTION_STRING` | — | the Application Insights resource Foundry's Tracing tab reads. Required when `foundry` is selected, under both auth modes. Secret |
+| `AZURE_AUTH_MODE` | `connection-string` | `connection-string` or `entra-id` (see [Authentication](#authentication-foundry)) |
+| `TRACE_SAMPLE_RATIO` | `1` | share of successful, retry-free runs kept, 0–1. Runs with an error or a retry are always kept |
+| `TRACE_CONTENT` | `redacted` | what spans may carry of prompts, outputs and node data: `redacted` (nothing), `pii-scrubbed` (the built-in scrubber), `full` |
 
-`FoundryTelemetrySink` is a port (`trackEvent`, `trackMetric`, `flush`). The framework never imports `applicationinsights` (ADR-0047, ADR-0048); the application supplies the adapter, typically an isolated `TelemetryClient` from the `applicationinsights` package (`new TelemetryClient(connectionString, { useGlobalProviders: false })`, so it does not compete with `initTracing` for the process-global OTel provider).
+```bash
+# MLflow only
+OBSERVABILITY_TRACE_BACKENDS=mlflow
+MLFLOW_TRACKING_URI=http://mlflow:5000
 
-### Composing them
+# Foundry only
+OBSERVABILITY_TRACE_BACKENDS=foundry
+APPLICATIONINSIGHTS_CONNECTION_STRING="InstrumentationKey=…;IngestionEndpoint=https://….applicationinsights.azure.com/;…"
 
-1. Build the exporter list: an MLflow exporter, an Azure Monitor exporter, or both.
-2. Build one `PersistencePolicy`, for example `anyOf(errorOnly(), hadRetry(), ratio(0.1))`.
-3. Call `initTracing({ exporter: [...], policy })`.
-4. If Foundry is a backend, build the sink, wrap `new AiFoundryObserver(sink)` in `new BufferedObserver(inner, policy)` with **the same policy instance**, and hand that observer to the run. Otherwise use `NoopObserver`.
-5. On shutdown, `flush()` the tracing handle and the sink.
+# Both: every span goes to each backend; MLflow keeps working beside Foundry
+OBSERVABILITY_TRACE_BACKENDS=mlflow,foundry
+```
 
-Sharing the policy instance is what keeps the two signals coherent: a trace the tail-sampler discards produces no domain events either (FR-021, SC-010).
+Unset, the host runs untraced, exactly as before this setting existed. The selection is parsed into an **Observability Plan** (`packages/host/src/domain/observability-plan.ts`) at boot, **fail-closed**: a blank, unknown or repeated backend, a selected backend without its settings, a tracking URI that is not http(s), or a connection string without an `InstrumentationKey` refuses the boot, naming each offending key and never its value. A backend's setting present while that backend is not selected (say, a connection string with only `mlflow`) is not an error, but the host logs a warning that it is ignored.
+
+Tenant workers inherit the supervisor's environment, so one setting covers every tenant. Each process names itself on all of its telemetry as `service.name = fugue-host`; a tenant worker adds its tenant as `service.namespace` (and `fugue.tenant`), which Application Insights shows as the role name `<tenant>.fugue-host`.
 
 ---
 
-## Authentication (Foundry traces)
+## What each backend receives
 
-Foundry's Tracing tab reads from an **Application Insights** resource, so the trace exporter authenticates to Application Insights. `AzureMonitorAuth` is a union with two valid shapes:
-
-| Mode | `auth` | Auth governed by |
+| | MLflow | Foundry (Application Insights) |
 |---|---|---|
-| Connection string | `{ connectionString }` | the connection string itself |
-| Entra ID | `{ connectionString, credential }` | the `TokenCredential` (e.g. `DefaultAzureCredential`) |
+| Spans: run, node, LLM (`gen_ai.*` usage, `ai.llm.cost_usd`), capability, `ctx.tracer` | ✔ as MLflow traces | ✔ `dependencies` |
+| Domain events: `fugue.run.summary`, `fugue.route.decision`, `fugue.node.pruned` | — | ✔ `customEvents` |
+| Metrics: `fugue.run.latency_ms`, `fugue.node.latency_ms`, `fugue.node.cache_hit` | — | ✔ `customMetrics` |
 
-**Supply the connection string in both modes.** The Azure Monitor SDK reads the ingestion endpoint from it; Entra ID governs *authentication*, not *endpoint discovery*. Under Entra ID the identity needs the **Monitoring Metrics Publisher** role on the Application Insights resource.
-
-The empty-auth state (`{}`) and a blank connection string are compile errors: the union requires at least one field and `connectionString` is a `NonEmptyString`. The runtime guard exists only for config built from untyped input.
-
-The connection string is on the Application Insights resource's **Overview** page. Foundry's Tracing tab shows which resource a project is connected to.
-
----
-
-## Fan-out / Dual-Export Behavior
-
-Given two or more exporters, `initTracing` wraps them in a `CompositeSpanExporter` that fans out each export to every child concurrently. The **same span instances** go to every backend, so run, DAG and node identities agree across MLflow and Foundry (FR-011, SC-007).
-
-A one-element exporter list is unwrapped to the bare exporter, so selecting one backend adds no composite wrapper (SC-006). See [tracing-pipeline.md](./tracing-pipeline.md#normalizeexporter-and-the-1-unwrap-byte-for-byte-guarantee).
-
-Foundry reads the framework's vendor-neutral `gen_ai.*` and framework-owned `ai.*` span attributes (cost, node identity, DAG and run identity) **as they are**; nothing is translated (FR-008/FR-009). Content-capture / PII gating (`ContentFilter`) is applied upstream during span enrichment and applies to every backend equally (FR-012); the Foundry exporter never re-filters.
+Spans, events and metrics carry the same resource, so in Foundry they belong to one role.
 
 ### Domain events & metrics
 
-`AiFoundryObserver` maps each `ObserverEvent` with the pure `mapEventToFoundry` (`foundry-event-mapping.ts`) and writes the result to the sink. It **never throws**: a failing sink or mapping is logged and swallowed, so it cannot break a run.
+When Foundry is selected, the host reports every run to a `FoundryRunSummaryObserver` over an Application Insights sink, wrapped in a `BufferedObserver`. Per event, it emits what `AiFoundryObserver` maps (`mapEventToFoundry`, the pure functional core); at `run-end` it emits the **full** run summary, computed from the run's buffered events:
 
 | Emission | Trigger | Carries |
 |---|---|---|
-| `fugue.run.summary` (event) | run-end | run duration and status |
+| `fugue.run.summary` (event) | run-end | runId, dagId, status; measurements durationMs, nodeCount, retryCount, cacheHitCount |
 | `fugue.route.decision` (event) | route-decided | chosen and pruned targets, whether the default was taken |
 | `fugue.node.pruned` (event) | node-pruned | nodeId, reason |
 | `fugue.run.latency_ms` (metric) | run-end | dimensioned by `dagId` |
 | `fugue.node.latency_ms` (metric) | node-end | dimensioned by `dagId`, `nodeId` |
 | `fugue.node.cache_hit` (metric) | `node-skipped` with `reason=checkpoint` | dimensioned by `dagId`, `nodeId` |
 
-The bare `run-end` event carries only duration and status. A **full** run summary (node count, retry count, cache-hit count) needs the run's earlier events: an application builds it by buffering a run's events, calling `computeRunSummary(events, runEnd)` and emitting `mapRunSummaryToFoundry(summary, runEnd, { cacheHitCount })`, with `isCacheHit` as the cache-hit rule. Such a bridge must not also forward `run-end` to `AiFoundryObserver`, or the summary is emitted twice.
+**Cost and token usage are on the span channel, not the event channel**: observer events do not carry them; they reach Foundry as `ai.llm.cost_usd` and `gen_ai.usage.*` on LLM spans (see the [source-of-truth split](./tracing-pipeline.md#source-of-truth-split)). Only finite numbers are emitted, because Application Insights rejects `NaN` and `Infinity`.
 
-**Cost and token usage are on the span channel, not the event channel.** Observer events do not carry them; they reach Foundry as `ai.llm.cost_usd` and `gen_ai.usage.*` on LLM spans (see the [source-of-truth split](./tracing-pipeline.md#source-of-truth-split)). Only finite numbers are emitted, because Application Insights rejects `NaN` and `Infinity`.
+The sink is an isolated Application Insights `TelemetryClient` (`useGlobalProviders: false`), so it never competes with the tracing pipeline for the process-global OTel provider. It is the only place the host imports `applicationinsights` (ADR-0047, ADR-0048).
+
+---
+
+## Sampling: one decision per run
+
+One `PersistencePolicy` decides for both signals: `anyOf(errorOnly(), hadRetry(), ratio(TRACE_SAMPLE_RATIO))`. The trace tail-sampler and the `BufferedObserver` each evaluate it once per run, and `ratio` decides from a stable hash of the run id rather than a random draw, so both reach the same answer: a run's spans and its domain events are kept or dropped together (FR-021, SC-010).
+
+---
+
+## Authentication (Foundry)
+
+Foundry's Tracing tab reads from an **Application Insights** resource, so both the span exporter and the event sink authenticate to Application Insights.
+
+| `AZURE_AUTH_MODE` | Auth governed by | Connection string |
+|---|---|---|
+| `connection-string` (default) | the connection string itself | required |
+| `entra-id` | `DefaultAzureCredential` (managed identity, workload identity, environment, Azure CLI…) | **still required** |
+
+**Supply the connection string in both modes.** The Azure Monitor SDK reads the ingestion endpoint from it; Entra ID governs *authentication*, not *endpoint discovery*. Under Entra ID the identity needs the **Monitoring Metrics Publisher** role on the Application Insights resource.
+
+The connection string is on the Application Insights resource's **Overview** page; Foundry's Tracing tab shows which resource a project is connected to.
+
+---
+
+## Fan-out / Dual-Export Behavior
+
+With both backends selected, `initTracing` wraps their exporters in a `CompositeSpanExporter` that fans out each export to every child concurrently, handing the **same span instances** to each, so run, DAG and node identities agree across MLflow and Foundry (FR-011, SC-007). One backend adds no composite wrapper (SC-006); see [tracing-pipeline.md](./tracing-pipeline.md#normalizeexporter-and-the-1-unwrap-byte-for-byte-guarantee).
+
+Foundry reads the framework's vendor-neutral `gen_ai.*` and framework-owned `ai.*` span attributes as they are; nothing is translated (FR-008/FR-009). Content gating (`TRACE_CONTENT`) is applied upstream during span enrichment and applies to every backend equally (FR-012).
 
 ---
 
@@ -80,13 +99,23 @@ The bare `run-end` event carries only duration and status. A **full** run summar
 
 A failing or slow observability backend must not fail or delay a DAG run; export errors are logged, not propagated (FR-025, SC-009).
 
-- **Off the critical path.** Export (single, dual, and the domain-event layer behind `BufferedObserver`) happens during the post-run tail-sampling flush (FR-028, SC-004).
+- **At boot.** A backend whose exporter (or, for Foundry, sink) cannot be built is dropped with an error log and the others keep exporting; if none remains, or the pipeline cannot start, the host runs untraced and says so. Configuration mistakes are refused earlier, by the plan.
+- **Off the critical path.** Export happens during the post-run tail-sampling flush (FR-028, SC-004).
 - **One backend never affects another.** `CompositeSpanExporter` returns `SUCCESS` if **any** child succeeds and `FAILED` only if **every** child fails; a dead backend is isolated, counted and rate-limit-logged (FR-026, SC-007).
-- **A hung backend cannot wedge the pipeline.** Each child's export is bounded by `EXPORT_SETTLE_TIMEOUT_MS` (30s); a callback that never fires counts as that child's failure.
-- **Lifecycle never rejects.** `shutdown()` / `forceFlush()` fan out via `Promise.allSettled`; a partial failure is logged at `warn`, and a total outage is also logged once at `error`.
-- **The Foundry exporter logs but propagates** inner failures, so the OTel SDK's retry and backoff see the true outcome.
-- **The domain-event observer never throws.**
+- **A hung backend cannot wedge the pipeline.** Each child's export is bounded by `EXPORT_SETTLE_TIMEOUT_MS` (30s).
+- **The domain-event observers never throw.**
+- **Shutdown drains, in order, and never rejects.** On SIGTERM the host flushes and stops the tracing pipeline, then closes the observers and flushes the Application Insights client; a failing step is logged and the next still runs.
+- **Diagnostics are structured.** The framework's warnings (export failures, swallowed observer faults) go to the host's JSON log.
 
 For the exact policy and counters (`childFailureCounts`, rate-limited logging), see [tracing-pipeline.md](./tracing-pipeline.md#compositespanexporter-fan-out-and-fault-isolation).
 
-The Azure / Foundry SDKs the framework imports are hard dependencies, always installed (ADR-0047); an application that never builds a Foundry exporter never loads the Azure exporter SDK.
+---
+
+## Embedding the framework without the host
+
+An application that calls `runDag` itself composes the same pieces the host does (`packages/host/src/adapters/observability.ts` is the reference):
+
+1. Build the exporters: `createMlflowExporter({ url, experimentId })`, `createAzureMonitorExporter({ auth })`, or both.
+2. Build one `PersistencePolicy` and call `initTracing({ exporter: [...], policy, resource })`; `resource` names the service.
+3. For Foundry, build a `FoundryTelemetrySink` adapter (the framework never imports `applicationinsights`), and pass `new BufferedObserver(new FoundryRunSummaryObserver(sink), policy)` — **the same policy instance** — as the run's observer, `otelTracer` as its tracer.
+4. On shutdown: the tracing handle's `shutdown()`, then the observers' `close()`, then the sink's `flush()`.

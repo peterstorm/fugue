@@ -4,7 +4,7 @@ DAG-shaped, durable runtime for LLM-bearing workflows. Typed orchestration of mu
 
 ## Packages
 
-The nine public packages version in lockstep (currently **0.5.1**) and publish under the `@fuguejs/*` scope. The repository also contains four private example workspaces (`packages/examples` and the three under `examples/`); root verification delegates to every workspace's scripts.
+The nine public packages version in lockstep (currently **0.5.1**) and publish under the `@fuguejs/*` scope. The repository also contains five private example workspaces (`packages/examples` and the four under `examples/`); root verification delegates to every workspace's scripts.
 
 | Package | Name | Description |
 |---------|------|-------------|
@@ -20,6 +20,7 @@ The nine public packages version in lockstep (currently **0.5.1**) and publish u
 | [`packages/xlsx`](packages/xlsx/) | `@fuguejs/xlsx` | Workbook parsing (`.xlsx` → typed rows) |
 | [`packages/examples`](packages/examples/) | `@fuguejs/examples` | Ten golden, lint-clean example DAGs (`01`–`10`) |
 | [`examples/hitl-smoke`](examples/hitl-smoke/) | `@fuguejs/hitl-smoke` | End-to-end human-in-the-loop suspend/approve/resume smoke test |
+| [`examples/observability-smoke`](examples/observability-smoke/) | `@fuguejs/observability-smoke` | End-to-end check that a host run's traces, events and metrics reach MLflow and Azure AI Foundry |
 | [`examples/delegated-frontend`](examples/delegated-frontend/) | `@fuguejs/delegated-frontend` | Reference browser app for delegated runs (keycloak-js, MSAL, the delegation client) with its live Playwright check |
 
 ## Quick Start
@@ -78,7 +79,7 @@ A production container image is at [`packages/host/Dockerfile`](packages/host/Do
 - **[Team Security & Capabilities](docs/team-security-and-capabilities.md)** — single source of truth for team/tenant isolation, inbound host/DAG auth, and per-agent Entra capability minting (the system as implemented, its four-axis status matrix, and the replaced 2026-06 design as history)
 - **[ADR Index](docs/adr/README.md)** — the numbered Architecture Decision Records
 - **[Features](docs/features.md)** — the feature surface, end to end
-- **[Observability Backends](docs/observability-backends.md)** / **[Tracing Pipeline](docs/tracing-pipeline.md)** — MLflow + Azure AI Foundry
+- **[Observability Backends](docs/observability-backends.md)** / **[Tracing Pipeline](docs/tracing-pipeline.md)** — sending a host's traces, events and metrics to MLflow, Azure AI Foundry, or both
 - **[Requirements](docs/requirements.md)** — requirement traceability (FR/NFR/SC)
 - **[Contributing](CONTRIBUTING.md)** — exact-runtime verification, disposable Redis setup, CI/image parity, and release procedure
 

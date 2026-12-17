@@ -48,9 +48,16 @@ import {
 import { createRedisConnectivity, disconnectRedisQuietly } from "./adapters/redis-connectivity.js";
 import type { RedisAclCredential, RedisConnectivityBundle } from "./adapters/redis-connectivity.js";
 import { closeHitlQueueBackend, createHitlQueueBackend } from "./hitl/queue-backend.js";
-import { ok, err } from "@fuguejs/framework";
+import { ok, err, setFrameworkLogger } from "@fuguejs/framework";
 import type { Result } from "@fuguejs/framework";
-import { createJsonConsoleLogger, realProcessSignalPort } from "./entrypoint-wiring.js";
+import {
+  createJsonConsoleLogger,
+  frameworkLoggerOver,
+  observabilityResource,
+  realProcessSignalPort,
+  startHostObservability,
+} from "./entrypoint-wiring.js";
+import type { ObservabilityRuntime } from "./adapters/observability.js";
 import { bootOwningProcess } from "./lifecycle/signals.js";
 import type { LogPort } from "./ports.js";
 
@@ -245,11 +252,35 @@ const bootWorkerHost = async (
   redis: RedisConnectivityBundle,
   logger: LogPort,
 ): Promise<void> => {
+  const { tenant, config } = bootstrap;
+  // Tracing and domain events first, the same as the single-tenant entry, with
+  // this worker's tenant on every span; drained on every exit path below.
+  const started = await startHostObservability(config, logger, observabilityResource(tenant));
+  if (!started.ok) {
+    logger.error(`Observability configuration error: ${formatHostError(started.error)}`, { tenant });
+    await redis.disconnect();
+    process.exit(1);
+  }
+  const observability = started.value;
+  try {
+    await serveWorkerHost(bootstrap, redis, logger, observability);
+  } catch (e) {
+    await observability.shutdown();
+    throw e;
+  }
+};
+
+const serveWorkerHost = async (
+  bootstrap: WorkerBootstrap,
+  redis: RedisConnectivityBundle,
+  logger: LogPort,
+  observability: ObservabilityRuntime,
+): Promise<void> => {
   const { tenant, config, socketPath } = bootstrap;
   // The SAME runtime wiring as the single-tenant entry (`main.ts`) — see
   // `buildRuntimeDeps`. Log lines carry the tenant so capability selection is
   // attributable per worker.
-  const { sharedInfra, git, loader } = await buildRuntimeDeps(config, redis.redis, logger, { tenant });
+  const { sharedInfra, git, loader } = await buildRuntimeDeps(config, redis.redis, logger, observability, { tenant });
 
   const queueBackend = await createHitlQueueBackend(config, logger);
 
@@ -271,6 +302,7 @@ const bootWorkerHost = async (
         bind: { unix: socketPath },
         onShutdown: async () => {
           await closeHitlQueueBackend(queueBackend, logger);
+          await observability.shutdown();
           await redis.disconnect();
         },
       }),
@@ -279,6 +311,7 @@ const bootWorkerHost = async (
 
   if (!owned.ok) {
     logger.error(`Worker failed to start: ${formatHostError(owned.error)}`);
+    await observability.shutdown();
     await redis.disconnect();
     process.exit(1);
   }
@@ -288,6 +321,7 @@ const bootWorkerHost = async (
 
 const main = async () => {
   const logger = createJsonConsoleLogger();
+  setFrameworkLogger(frameworkLoggerOver(logger));
   const bootstrap = bootstrapOrExit(logger);
   const redis = await connectWorkerRedisOrExit(bootstrap.config, bootstrap.tenant, logger);
 

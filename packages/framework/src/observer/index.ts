@@ -22,10 +22,12 @@ export {
 export { TailSamplingProcessor } from "./tail-sampling-processor.js";
 
 // AI Foundry domain-event recording (FR-018/019/020). Pure mapping +
-// vendor-neutral observer over a FoundryTelemetrySink port. The
-// applicationinsights-backed sink is composed at the app layer.
+// vendor-neutral observers over a FoundryTelemetrySink port; the embedding
+// application (the host) supplies the applicationinsights-backed sink.
 export type { FoundryTelemetrySink } from "./ai-foundry-observer.js";
 export { AiFoundryObserver, forwardEmission } from "./ai-foundry-observer.js";
+export type { FoundryRunSummaryObserverOpts } from "./foundry-run-summary-observer.js";
+export { FoundryRunSummaryObserver } from "./foundry-run-summary-observer.js";
 export type { FoundryEmission, FiniteNumber, RunSummaryExtras } from "./foundry-event-mapping.js";
 export {
   mapEventToFoundry,

@@ -1,16 +1,22 @@
 import {
   AnthropicLlmClient,
   OpenAILlmClient,
+  asNonEmptyString,
+  err,
   llmModelId,
+  ok,
   safeErrorMessage,
 } from "@fuguejs/framework";
-import type { LlmClient, LlmPricingModel } from "@fuguejs/framework";
+import type { FrameworkLogger, LlmClient, LlmPricingModel, Result, TracingResource } from "@fuguejs/framework";
 import { match } from "ts-pattern";
 import type { HostConfig } from "./domain/config.js";
 import type { HostError } from "./domain/host-error.js";
 import { redisCredentialPosture, redisCredentialWarning } from "./domain/redis-credential-posture.js";
 import type { LogPort } from "./ports.js";
 import type { ProcessSignalPort } from "./lifecycle/signals.js";
+import type { TenantId } from "./domain/tenant.js";
+import { observabilityPlanOf } from "./domain/observability-plan.js";
+import { startObservability, type ObservabilityRuntime, type ObservabilitySeams } from "./adapters/observability.js";
 
 export interface JsonLogSink {
   readonly info: (line: string) => void;
@@ -123,6 +129,55 @@ export const createJsonConsoleLogger = (
   warn: (message, data) => sink.warn(renderLogLine("warn", message, data, now)),
   error: (message, data) => sink.error(renderLogLine("error", message, data, now)),
 });
+
+/** A framework diagnostic's extra arguments as log data; an error contributes only its safe message. */
+const diagnosticData = (args: readonly unknown[]): Record<string, unknown> | undefined =>
+  args.length === 0 ? undefined : { detail: args.map((arg) => (arg instanceof Error ? safeErrorMessage(arg) : arg)) };
+
+/**
+ * The framework's diagnostics (export failures, swallowed observer faults,
+ * tracer fallbacks) on the host's structured log instead of the console.
+ * `debug` is dropped: the host log has no debug level.
+ */
+export const frameworkLoggerOver = (logger: LogPort): FrameworkLogger => ({
+  debug: () => {},
+  info: (message, ...args) => logger.info(message, diagnosticData(args)),
+  warn: (message, ...args) => logger.warn(message, diagnosticData(args)),
+  error: (message, ...args) => logger.error(message, diagnosticData(args)),
+});
+
+const HOST_SERVICE_NAME = asNonEmptyString("fugue-host")!;
+
+/**
+ * Who this process is on every span. A tenant worker carries its tenant as
+ * `service.namespace` (Application Insights shows `<namespace>.<name>` as the
+ * role name), so each tenant is its own node in Foundry and the application map.
+ */
+export const observabilityResource = (tenant?: TenantId): TracingResource =>
+  tenant === undefined
+    ? { serviceName: HOST_SERVICE_NAME }
+    : { serviceName: HOST_SERVICE_NAME, attributes: { "service.namespace": tenant, "fugue.tenant": tenant } };
+
+/**
+ * Plan observability from the parsed config and start it. The config parse
+ * already refuses an unplannable selection (`observabilityIssues`); the
+ * refusal here keeps that true for a config built any other way.
+ */
+export const startHostObservability = async (
+  config: HostConfig,
+  logger: LogPort,
+  resource: TracingResource,
+  seams?: Partial<ObservabilitySeams>,
+): Promise<Result<ObservabilityRuntime, HostError>> => {
+  const plan = observabilityPlanOf(config);
+  if (!plan.ok) {
+    return err({
+      kind: "config-invalid",
+      message: plan.error.map((issue) => `${issue.field}: ${issue.message}`).join("; "),
+    });
+  }
+  return ok(await startObservability(plan.value, resource, logger, seams));
+};
 
 /**
  * The real process as a `ProcessSignalPort`: process-wide listeners and

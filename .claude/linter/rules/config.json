@@ -381,7 +381,7 @@
     },
     {
       "module": "packages/host/src/adapters/",
-      "description": "The host's infrastructure adapters (Redis, git, Graph, Keycloak, spend authority, run executor). Implements domain-owned ports; reads the domain, the ports, the host diagnostic binding, the HITL subsystem and the entrypoint wiring. Two per-file grants cover the only shell edges: the Redis bundle's supervisor port types and the Oracle capability's SyncLogger type. Never the HTTP shell, the lifecycle shell or the top-level wiring.",
+      "description": "The host's infrastructure adapters (Redis, git, Graph, Keycloak, spend authority, run executor, the MLflow and Application Insights observability backends). Implements domain-owned ports; reads the domain, the ports, the host diagnostic binding, the HITL subsystem and the entrypoint wiring. Two per-file grants cover the only shell edges: the Redis bundle's supervisor port types and the Oracle capability's SyncLogger type. Never the HTTP shell, the lifecycle shell or the top-level wiring.",
       "allow": [
         "./",
         "packages/host/src/adapters/",
@@ -396,6 +396,7 @@
         "@fuguejs/fs",
         "@fuguejs/oracle",
         "@azure/",
+        "applicationinsights",
         "jose",
         "ioredis",
         "zod",
@@ -687,6 +688,25 @@
         "zod",
         "node:",
         "bun:test"
+      ],
+      "deny": [
+        "packages/"
+      ]
+    },
+    {
+      "module": "examples/observability-smoke/",
+      "description": "The observability smoke example: a host DAG with one LLM call and the driver that checks its traces and domain events reached MLflow and Azure AI Foundry. Public framework surface and the host registration contract only.",
+      "allow": [
+        "./",
+        "examples/observability-smoke/",
+        "@fuguejs/framework",
+        "@fuguejs/host/contract",
+        "@fuguejs/host",
+        "zod",
+        "ts-pattern",
+        "node:",
+        "bun:test",
+        "fast-check"
       ],
       "deny": [
         "packages/"
@@ -997,8 +1017,6 @@
           "azure-ai-evaluation",
           "SpanType.TOOL",
           "experimental_telemetry",
-          "customEvents",
-          "customMetrics",
           "AzureMonitorMetricExporter",
           "MeterProvider",
           "PeriodicExportingMetricReader",
@@ -1006,11 +1024,9 @@
           "otlp-transformer",
           "kvlist_value",
           "span_metrics",
-          "applicationinsights",
-          "TelemetryClient",
-          "DefaultAzureCredential"
+          "OTEL_SERVICE_NAME"
         ],
-        "reason": "Azure AI Evaluation, MLflow, Vercel AI SDK, Azure Monitor, Application Insights, Azure Identity and OpenTelemetry SDK names (packages, clients, credentials, evaluator classes, exporters, Application Insights tables, OTLP proto fields), defined by those third-party SDKs and backends"
+        "reason": "Azure AI Evaluation, MLflow, Vercel AI SDK, Azure Monitor and OpenTelemetry SDK names (packages, environment variables, evaluator classes, exporters, Application Insights tables, OTLP proto fields), defined by those third-party SDKs and backends"
       },
       {
         "names": [
@@ -1171,7 +1187,8 @@
           "information_schema",
           "Idempotency-Key",
           "acorn",
-          "performance.now"
+          "performance.now",
+          "afterEach"
         ],
         "reason": "JavaScript, TypeScript, Node/Bun and POSIX built-ins, compiler flags, bun:test matchers and third-party library names the comments and ADRs cite; defined by the platform and those libraries"
       },

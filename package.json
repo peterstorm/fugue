@@ -20,6 +20,7 @@
     "infra:up": "bash scripts/infra-up.sh",
     "infra:down": "bash scripts/infra-down.sh",
     "hitl:smoke": "bash examples/hitl-smoke/run.sh",
+    "observability:smoke": "bash examples/observability-smoke/run.sh",
     "test:redis": "bash scripts/test-redis.sh"
   },
   "devDependencies": {
