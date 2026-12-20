@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeEach } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
 import type { ExportResult } from "@opentelemetry/core";
 import { MlflowOtlpExporter } from "../tracing/mlflow-otlp-exporter.js";
+import { __resetFrameworkLogger, setFrameworkLogger } from "../logger.js";
 import {
   AI_SPAN_TYPE,
   GEN_AI_REQUEST_MODEL,
@@ -338,6 +339,71 @@ describe("MlflowOtlpExporter", () => {
     });
     await idle.shutdown();
     await idle.forceFlush();
+  });
+
+  describe("lifecycle delegation to the inner exporter", () => {
+    const captureWarnings = (): string[] => {
+      const warnings: string[] = [];
+      setFrameworkLogger({
+        debug: () => {},
+        info: () => {},
+        warn: (message, ...args) => warnings.push([message, ...args.map(String)].join(" ")),
+        error: () => {},
+      });
+      return warnings;
+    };
+    afterEach(() => __resetFrameworkLogger());
+
+    it("an initialised inner exporter receives shutdown() and forceFlush()", async () => {
+      const calls = { shutdown: 0, forceFlush: 0 };
+      const live = new MlflowOtlpExporter({
+        url: "http://localhost:5000",
+        experimentId: "1",
+        createInner: async () => ({
+          export: (_spans: ReadableSpan[], cb: (result: ExportResult) => void) => cb({ code: 0 }),
+          shutdown: async () => { calls.shutdown++; },
+          forceFlush: async () => { calls.forceFlush++; },
+        }),
+      });
+      await collectExport(live, [fakeSpan()]);
+      await live.forceFlush();
+      await live.shutdown();
+      expect(calls).toEqual({ shutdown: 1, forceFlush: 1 });
+    });
+
+    it("shutdown() resolves and warns when a not-yet-permanent init rejects underneath it", async () => {
+      const warnings = captureWarnings();
+      const flaky = new MlflowOtlpExporter({
+        url: "http://localhost:5000",
+        experimentId: "1",
+        createInner: async () => { throw new Error("blip"); },
+      });
+      // Shut down while the first init attempt is still pending, so the lifecycle
+      // call awaits the rejecting promise rather than finding it already reset.
+      const exported = collectExport(flaky, [fakeSpan()]);
+      await flaky.shutdown();
+      await exported;
+      expect(flaky.failed).toBeNull();
+      expect(warnings.some((w) => w.includes("inner exporter unavailable during shutdown(): blip"))).toBe(true);
+    });
+
+    it.each(["shutdown", "forceFlush"] as const)("after permanent failure, %s() warns naming its own operation", async (operation) => {
+      const warnings = captureWarnings();
+      const failExporter = new MlflowOtlpExporter({
+        url: "http://localhost:5000",
+        experimentId: "1",
+        createInner: async () => { throw new Error("init blew up"); },
+      });
+      for (let attempt = 0; attempt < 3; attempt++) await collectExport(failExporter, [fakeSpan()]);
+      expect(failExporter.failed).toBeInstanceOf(Error);
+      warnings.length = 0;
+
+      await failExporter[operation]();
+
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(`${operation}() called but exporter failed permanently`);
+      expect(warnings[0]).toContain("init blew up");
+    });
   });
 
   describe("Phase 4 — human intervention tag promotion", () => {

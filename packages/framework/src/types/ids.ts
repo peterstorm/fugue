@@ -87,7 +87,6 @@ export const __brandNodeId = (s: string): NodeId => nodeId(s);
 /** @internal See `__brandRunId`. */
 export const __brandDagId = (s: string): DagId => dagId(s);
 
-
 /**
  * @internal Unchecked widening cast — bypasses `ID_PATTERN`. ONLY for profiled
  * hot deserialization/replay paths where id provenance is already guaranteed.
@@ -137,7 +136,6 @@ export const gitSha = (s: string): GitSha => {
 };
 
 /** Parse a string into a GitSha, returning a Result instead of throwing. */
-
 export const tryGitSha = (s: string): Result<GitSha, string> =>
   typeof s === "string" && s.length > 0
     ? ok(s as unknown as GitSha)

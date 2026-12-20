@@ -616,7 +616,7 @@ const checkFile = (srcDir: string, file: string): readonly Violation[] => {
   const relPath = relative(srcDir, file);
 
   const applicableRules = RULES.filter(
-    (rule) => inScope(relPath, rule.scope) && !(rule.scopeExcludes?.includes(relPath) ?? false),
+    (rule) => inScope(relPath, rule.scope) && !rule.scopeExcludes?.includes(relPath),
   );
 
   const source = readFileSync(file, "utf-8");

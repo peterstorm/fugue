@@ -150,7 +150,6 @@ export const isMissingPathError = (error: unknown): boolean =>
   isMissingPathProbe(probeErrorCode(error));
 
 /** Probe-accepting form of `isMissingPathError`. */
-
 export const isMissingPathProbe = (
   probe: ErrorCodeProbe,
 ): probe is { readonly kind: "code"; readonly code: "ENOENT" } =>
