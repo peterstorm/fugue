@@ -261,6 +261,32 @@ describe("startSyncLoop", () => {
     handle.stop();
   });
 
+  it("an unexpected throw is reported as an internal invariant violation, never as a git pull failure", async () => {
+    const reported: HostError[] = [];
+    const handle = startSyncLoop(
+      fakeGit({ currentSha: async () => ok(sha2) }),
+      fakeLoader(),
+      config,
+      noopLogger,
+      () => {},
+      () => { throw new Error("onComplete boom"); },
+      () => {},
+      (error) => { reported.push(error); },
+      sha1,
+    );
+
+    const result = await handle.triggerSync();
+    handle.stop();
+
+    const expected: HostError = {
+      kind: "internal-invariant-violated",
+      message: "Unexpected error in sync cycle: onComplete boom",
+      context: {},
+    };
+    expect(result).toEqual({ kind: "error", previousSha: sha1, syncError: expected });
+    expect(reported).toEqual([expected]);
+  });
+
   it("returns skipped when sync is already in progress", async () => {
     let resolve: (() => void) | undefined;
     const blockingGit = fakeGit({
