@@ -3,6 +3,7 @@ import type { Observer } from "./observer.js";
 import type { PersistencePolicy } from "./policy.js";
 import { fwLogger } from "../logger.js";
 import { attemptDispatchEvent } from "./dispatch.js";
+import { requireSweepDuration } from "./sweep-duration.js";
 import { match } from "ts-pattern";
 import { safeDiagnosticRender, safeErrorMessage } from "../types/safe-error.js";
 
@@ -58,9 +59,9 @@ interface RunBuffer {
 }
 
 interface BufferedObserverOpts {
-  /** Drop a run buffer if `run-end` never arrived within this many ms. Default 1h. */
+  /** Drop a run buffer if `run-end` never arrived within this many ms: positive and finite (else RangeError). Default 1h. */
   readonly ttlMs?: number;
-  /** Sweep interval for dropping stale buffers. Default 5min. */
+  /** Sweep interval for dropping stale buffers: finite, 0 = no timer (else RangeError). Default 5min. */
   readonly sweepIntervalMs?: number;
   /** Injectable clock; defaults to `Date.now`. */
   readonly now?: () => number;
@@ -108,10 +109,10 @@ export class BufferedObserver implements Observer, Disposable {
     private readonly policy: PersistencePolicy,
     opts?: BufferedObserverOpts,
   ) {
-    this.ttlMs = opts?.ttlMs ?? DEFAULT_TTL_MS;
+    this.ttlMs = requireSweepDuration("BufferedObserver", "ttlMs", opts?.ttlMs ?? DEFAULT_TTL_MS, false);
     this.now = opts?.now ?? Date.now;
     this.onReplayFailure = opts?.onReplayFailure ?? null;
-    const sweepMs = opts?.sweepIntervalMs ?? DEFAULT_SWEEP_MS;
+    const sweepMs = requireSweepDuration("BufferedObserver", "sweepIntervalMs", opts?.sweepIntervalMs ?? DEFAULT_SWEEP_MS, true);
     if (sweepMs > 0) {
       this.sweepHandle = setInterval(() => this.evictStale(), sweepMs);
       // Don't keep the event loop alive purely to sweep an idle observer.

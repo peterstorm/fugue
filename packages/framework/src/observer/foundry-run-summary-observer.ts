@@ -12,6 +12,7 @@ import { computeRunSummary } from "./buffered.js";
 import { isCacheHit, mapRunSummaryToFoundry, type RunSummaryExtras } from "./foundry-event-mapping.js";
 import { logFrameworkWithoutThrowing } from "../logger.js";
 import { safeErrorMessage } from "../types/safe-error.js";
+import { requireSweepDuration } from "./sweep-duration.js";
 
 /** Tuning for {@link FoundryRunSummaryObserver}'s orphan-buffer sweep. */
 export interface FoundryRunSummaryObserverOpts {
@@ -31,18 +32,6 @@ interface RunSummaryBuffer {
 
 const SUMMARY_TTL_MS = 60 * 60 * 1000; // 1h
 const SUMMARY_SWEEP_MS = 5 * 60 * 1000; // 5min
-
-/**
- * A buffer lifetime must be a positive finite duration and a sweep interval a
- * finite one (0 = no timer): a NaN or negative value would silently disable
- * eviction and leave orphaned runs in memory.
- */
-const requireDuration = (name: string, value: number, allowZero: boolean): number => {
-  if (!Number.isFinite(value) || value < 0 || (!allowZero && value === 0)) {
-    throw new RangeError(`FoundryRunSummaryObserver ${name} must be a ${allowZero ? "non-negative" : "positive"} finite number of ms; got ${String(value)}`);
-  }
-  return value;
-};
 
 /**
  * Emits the full FR-019 run summary (SC-008). Every other event is forwarded to
@@ -65,9 +54,9 @@ export class FoundryRunSummaryObserver implements Observer {
     opts?: FoundryRunSummaryObserverOpts,
   ) {
     this.inner = new AiFoundryObserver(sink);
-    this.ttlMs = requireDuration("ttlMs", opts?.ttlMs ?? SUMMARY_TTL_MS, false);
+    this.ttlMs = requireSweepDuration("FoundryRunSummaryObserver", "ttlMs", opts?.ttlMs ?? SUMMARY_TTL_MS, false);
     this.now = opts?.now ?? Date.now;
-    const sweepMs = requireDuration("sweepIntervalMs", opts?.sweepIntervalMs ?? SUMMARY_SWEEP_MS, true);
+    const sweepMs = requireSweepDuration("FoundryRunSummaryObserver", "sweepIntervalMs", opts?.sweepIntervalMs ?? SUMMARY_SWEEP_MS, true);
     if (sweepMs > 0) {
       this.sweepHandle = setInterval(() => this.evictStale(), sweepMs);
       // Don't keep the event loop alive purely to sweep an idle observer.
