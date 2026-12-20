@@ -10,6 +10,7 @@ import type { NodeId } from "../types/ids.js";
 import type { Confidence } from "../types/confidence.js";
 import { meetsConfidence } from "../types/confidence.js";
 import type { RouteEvidence } from "../types/events.js";
+import { safeErrorMessage } from "../types/safe-error.js";
 
 /**
  * Evaluate a predicate against a node's output with confidence gating. `threw`
@@ -29,7 +30,7 @@ export const evaluatePredicate = <T>(
   try {
     return { ...base, outcome: pred.check(output, confidence) ? "matched" : "not-matched" };
   } catch (e) {
-    return { ...base, outcome: "threw", message: e instanceof Error ? e.message : String(e) };
+    return { ...base, outcome: "threw", message: safeErrorMessage(e) };
   }
 };
 

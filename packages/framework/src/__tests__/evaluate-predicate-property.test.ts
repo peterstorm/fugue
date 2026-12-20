@@ -120,6 +120,18 @@ describe("evaluatePredicate — property tests", () => {
     );
   });
 
+  it("a check throwing an unprintable value still answers threw, never escapes", () => {
+    const unprintable: unknown[] = [
+      Object.create(null),
+      { toString: () => { throw new Error("toString exploded"); } },
+      Object.defineProperty(new Error("x"), "message", { get: () => { throw new Error("getter exploded"); } }),
+    ];
+    for (const thrown of unprintable) {
+      const result = evaluatePredicate({ label: "boom", version: 1, check: () => { throw thrown; } }, "val", null);
+      expect(result.outcome).toBe("threw");
+    }
+  });
+
   it("no minConfidence → check always runs regardless of confidence", () => {
     fc.assert(
       fc.property(arbConfidenceOrNull, (confidence) => {
