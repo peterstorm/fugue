@@ -6,9 +6,10 @@ import { DAG_INPUT } from "../types/ids.js";
 import { describe, expect, it } from "bun:test";
 import { z } from "zod";
 import { ok, err } from "../types/result.js";
+import type { FrameworkError } from "../types/errors.js";
 import type { NodeDef, NodeContext } from "../types/node.js";
 import { type NodeOverride, brandedOverride } from "./_node-override.js";
-import { runDagAsWorkerJob } from "../executor/run-dag.js";
+import { runDagAsWorkerJob, runResumableDagJob } from "../executor/run-dag.js";
 import { runDagStateful } from "../dag-runtime/run-dag-stateful.js";
 import { createInMemoryBackend } from "../queue/in-memory.js";
 import { defineDagFromArray } from "../executor/define-dag.js";
@@ -151,5 +152,52 @@ describe("runDagAsWorkerJob", () => {
     expect(failedCalls.length).toBe(0); // queue saw success — no retries
 
     await worker.close();
+  });
+});
+
+describe("worker entries rethrow with their own name and the failure detail", () => {
+  const crashingDag = () => defineDagFromArray({
+    id: "x",
+    nodes: [
+      mkNode("a", {
+        run: async () => err({ kind: "node-crash" as const, retriability: "non-retriable" as const, nodeId: "a" as NodeId, message: "boom" }),
+      }),
+    ],
+    edges: [{ from: DAG_INPUT, to: "a" }],
+    defaultRetryLimit: 0,
+  });
+
+  // The node returns a number where its schema wants a string: a non-crash failure.
+  const invalidOutputDag = () => defineDagFromArray({
+    id: "x",
+    nodes: [mkNode("a", { outputSchema: z.string(), run: async () => ok(42) })],
+    edges: [{ from: DAG_INPUT, to: "a" }],
+    defaultRetryLimit: 0,
+  });
+
+  const entries = [
+    ["runDagAsWorkerJob", (dag: ReturnType<typeof crashingDag>) => runDagAsWorkerJob(dag, null, mkCtx())],
+    ["runResumableDagJob", (dag: ReturnType<typeof crashingDag>) => runResumableDagJob(dag, null, mkCtx())],
+  ] as const;
+
+  const rejectionOf = async (run: Promise<unknown>): Promise<Error & { cause: FrameworkError }> => {
+    try {
+      await run;
+    } catch (caught) {
+      return caught as Error & { cause: FrameworkError };
+    }
+    throw new Error("expected the worker entry to reject");
+  };
+
+  it.each(entries)("%s: a node-crash reports its message", async (entry, run) => {
+    const rejection = await rejectionOf(run(crashingDag()));
+    expect(rejection.message).toBe(`${entry}: DAG 'x' failed: boom`);
+    expect(rejection.cause).toMatchObject({ kind: "node-crash", message: "boom" });
+  });
+
+  it.each(entries)("%s: a non-crash error reports its JSON", async (entry, run) => {
+    const rejection = await rejectionOf(run(invalidOutputDag()));
+    expect(rejection.cause.kind).not.toBe("node-crash");
+    expect(rejection.message).toBe(`${entry}: DAG 'x' failed: ${JSON.stringify(rejection.cause)}`);
   });
 });

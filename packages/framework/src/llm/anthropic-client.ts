@@ -200,23 +200,27 @@ const thinkingOf = (response: AnthropicResponse): string | undefined => {
 type TurnOutcome = Awaited<ReturnType<ToolLoopProvider["call"]>>;
 
 /**
- * Classify one tool-loop turn. `max_tokens` (truncated at the fixed cap) and
- * `refusal` reproduce on the identical request, so they are non-retriable. A
- * turn with neither tool_use nor text (pause_turn, …) names its stop_reason
- * instead of reaching the loop's context-free "no text content" arm; it stays
- * retriable. The turn's usage rides on every error arm (FR-001).
+ * `max_tokens` (truncated at the fixed cap) and `refusal` reproduce on the
+ * identical request, so a failure they cause is non-retriable; every other
+ * stop_reason is retriable.
+ */
+const isDeterministicStop = (response: AnthropicResponse): boolean =>
+  response.stop_reason === "max_tokens" || response.stop_reason === "refusal";
+
+/**
+ * Classify one tool-loop turn. A deterministic stop (`isDeterministicStop`)
+ * fails non-retriable with a message naming its stop_reason. A turn with
+ * neither tool_use nor text (pause_turn, …) names its stop_reason instead of
+ * reaching the loop's context-free "no text content" arm; it stays retriable.
+ * The turn's usage rides on every error arm (FR-001).
  */
 const toTurnOutcome = (response: AnthropicResponse, nodeId: NodeId): TurnOutcome => {
   const usage = anthropicUsage(response.usage);
-  const nonRetriable = (message: string): TurnOutcome =>
-    err({ kind: "node-crash", retriability: "non-retriable", nodeId, message, usage });
-  if (response.stop_reason === "max_tokens") {
-    return nonRetriable(
-      `Anthropic response truncated at the ${ANTHROPIC_MAX_TOKENS}-token cap (stop_reason: max_tokens)`,
-    );
-  }
-  if (response.stop_reason === "refusal") {
-    return nonRetriable(`Anthropic declined to generate a response (stop_reason: refusal)`);
+  if (isDeterministicStop(response)) {
+    const message = response.stop_reason === "max_tokens"
+      ? `Anthropic response truncated at the ${ANTHROPIC_MAX_TOKENS}-token cap (stop_reason: max_tokens)`
+      : `Anthropic declined to generate a response (stop_reason: refusal)`;
+    return err({ kind: "node-crash", retriability: "non-retriable", nodeId, message, usage });
   }
   const toolCalls = parseToolCalls(response);
   const textContent = toolCalls.length === 0 ? lastTextBlock(response) : undefined;
@@ -285,10 +289,7 @@ export class AnthropicLlmClient implements LlmClient {
         },
       );
 
-      // `max_tokens` (truncated at the fixed cap) and `refusal` reproduce on
-      // the identical request; every other stop_reason here is retriable.
-      const nonRetriable = response.stop_reason === "max_tokens" || response.stop_reason === "refusal";
-      const retriability = nonRetriable ? ("non-retriable" as const) : ("retriable" as const);
+      const retriability = isDeterministicStop(response) ? ("non-retriable" as const) : ("retriable" as const);
 
       // Usage rides on both error arms below (FR-001, FR-PC-006).
       const usage = anthropicUsage(response.usage);
