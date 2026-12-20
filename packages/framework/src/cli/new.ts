@@ -4,7 +4,7 @@
 //             [--llm] [--review] [--owner <owner>] [--dir <root>] [--force]
 //   fugue new --from <authored.json> [--owner <owner>] [--dir <root>] [--force]
 //
-// Shape mode renders the string builders in `new-templates.ts`. `--from` mode
+// Shape mode writes the output of the string builders in `new-templates.ts`. `--from` mode
 // parses an AuthoredDag file and proves it through the validation gauntlet
 // before writing. `--review` adds a human-review gate (ADR-0060), linear shape
 // only. Under `--force`, tool-owned artifacts a prior scaffold wrote (the
@@ -19,8 +19,9 @@
 //   * dag.authored.json — `--from` only: the source of truth for regenerating
 //                   `dag.ts` (the integrity hash never reads it)
 //
-// Every failure, author or environment, is returned as `{ ok: false, problems }`:
-// the bin prints stdout JSON, so nothing may escape as a raw throw.
+// Author errors and environment failures are returned as `{ ok: false, problems }`:
+// the bin prints stdout JSON, so they may not escape as a raw throw (a malformed
+// template is a framework bug and still throws).
 
 import { mkdir, readdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -359,7 +360,6 @@ export const runNew = async (options: NewOptions): Promise<NewResult> => {
     nextSteps: shapeNextSteps(relDir, scaffold.prompt !== undefined),
     advisories: [],
     warnings: [], // no gauntlet ran
-
   };
 };
 
