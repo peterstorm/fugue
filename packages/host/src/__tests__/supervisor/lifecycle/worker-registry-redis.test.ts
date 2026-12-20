@@ -269,6 +269,27 @@ describe("worker-registry: fail-closed on Redis error", () => {
     if (!r.ok) expect(r.error.kind).toBe("redis-unavailable");
   });
 
+  test.each<[string, RedisPort["get"]]>([
+    ["throws", async () => { throw new Error("ECONNRESET"); }],
+    ["reports unavailable", async () => err(redisUnavailable("get"))],
+  ])("reconcileReadopt fails closed if a per-key get %s mid-scan, pruning nothing", async (label, failingGet) => {
+    const fake = createInMemoryWorkerRedisFake();
+    await createWorkerRegistry(fake.redis, alwaysLive).put(rec("acme", 1));
+    const storedBefore = new Map(fake.store);
+    let deadCalls = 0;
+    const { logger, logs } = capturingLogPort();
+    const reg = createWorkerRegistry({ ...fake.redis, get: failingGet }, alwaysDead, { onRedisDead: () => { deadCalls++; } }, logger);
+
+    const r = await reg.reconcileReadopt();
+
+    expect(r).toEqual(err(redisUnavailable("worker-registry-reconcile")));
+    expect(deadCalls).toBe(1);
+    expect(fake.store).toEqual(storedBefore);
+    const threw = logs.filter(({ msg }) => msg.includes("Redis get threw during reconcile"));
+    expect(threw).toHaveLength(label === "throws" ? 1 : 0);
+    if (label === "throws") expect(threw[0]!.data).toMatchObject({ key: `${WORKER_KEY_PREFIX}acme`, error: "ECONNRESET" });
+  });
+
   test("a successful op fires onRedisAlive", async () => {
     const fake = createInMemoryWorkerRedisFake();
     let aliveCalls = 0;

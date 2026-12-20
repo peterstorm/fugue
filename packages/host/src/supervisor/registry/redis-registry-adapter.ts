@@ -62,6 +62,13 @@ interface TenantEvent {
   readonly tenant: TenantId;
 }
 
+/** The operation a purge-fenced transition names when it tells the caller to retry. */
+const RETRY_NOUN: Readonly<Record<TenantEvent["kind"], string>> = {
+  registered: "registration",
+  deregistered: "deregistration",
+  reconfigured: "reconfiguration",
+};
+
 const parseEvent = (raw: string): TenantEvent | undefined => {
   let obj: unknown;
   try {
@@ -311,7 +318,7 @@ export const createRedisTenantRegistry = (
     callHookWithoutThrowing(hooks.onRedisAlive);
   };
 
-/**
+  /**
    * A throw and a `!ok` both mean Redis is unreachable and fail closed the same
    * way, so a half-applied write can never look successful. Only a throw is logged.
    */
@@ -380,14 +387,13 @@ export const createRedisTenantRegistry = (
    */
   const commitTransition = (
     event: TenantEvent,
-    retryNoun: string,
     transition: () => Result<TenantRegistry, HostError>,
     op: string,
   ): Promise<Result<void, HostError>> =>
     serializeMutation(async () => {
       const id = event.tenant;
       if (activePurgeLeases.has(id)) {
-        return err(tenantConfigInvalid(`tenant '${id}' is being purged; ${retryNoun} must retry`));
+        return err(tenantConfigInvalid(`tenant '${id}' is being purged; ${RETRY_NOUN[event.kind]} must retry`));
       }
       const next = transition();
       if (!next.ok) return err(next.error);
@@ -418,7 +424,6 @@ export const createRedisTenantRegistry = (
     register: (cfg, now) =>
       commitTransition(
         { kind: "registered", tenant: cfg.id },
-        "registration",
         () => coreRegister(registry, cfg, now),
         "tenant-register",
       ),
@@ -426,7 +431,6 @@ export const createRedisTenantRegistry = (
     deregister: (id, now) =>
       commitTransition(
         { kind: "deregistered", tenant: id },
-        "deregistration",
         () => coreDeregister(registry, id, now),
         "tenant-deregister",
       ),
@@ -434,7 +438,6 @@ export const createRedisTenantRegistry = (
     reconfigure: (cfg, now) =>
       commitTransition(
         { kind: "reconfigured", tenant: cfg.id },
-        "reconfiguration",
         () => coreReconfigure(registry, cfg, now),
         "tenant-reconfigure",
       ),

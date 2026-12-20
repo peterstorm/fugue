@@ -1132,6 +1132,70 @@ describe("createWorkerLifecycle: beginDrain invariant rejection surfaces (T9 Fix
   });
 });
 
+// ── drainComplete invariant rejection: the drain still finishes ──────────────
+
+describe("createWorkerLifecycle: drainComplete invariant rejection still frees the tenant", () => {
+  // The real `drainComplete` cannot reject a draining state, so the injected
+  // rejection is a forced contract violation (as in the beginDrain block above).
+  // Logging it must not skip the slot release or the record removal, or the
+  // tenant would stay wedged behind a worker that has already exited.
+  const rejectingDrainComplete = { ...lifecycleAdt, drainComplete: () => err(signalErr) as never };
+
+  test("a draining spawned worker's exit logs the rejection, releases the slot and removes the record", async () => {
+    const fake = createInMemoryWorkerRedisFake();
+    const reg = createWorkerRegistry(fake.redis, async () => true);
+    const { spawn, proc, spawned } = makeSpawn();
+    const log = recordingLog();
+    const lc = createWorkerLifecycle({
+      spawn, proc, registry: reg, probe: async () => true,
+      tenants: tenantsView({ acme: { eagerPin: false } }),
+      clock: fixedClock().clock, config: baseConfig(), logger: log,
+      lifecycle: rejectingDrainComplete,
+    });
+    await lc.ensureWorker(tid("acme"));
+    expect((await lc.drain(tid("acme"))).ok).toBe(true);
+    expect(fake.store.has(`${WORKER_KEY_PREFIX}acme`)).toBe(true);
+
+    spawned[0]!.exit(0);
+    await flushMicrotasks();
+
+    const invariantLines = log.errors.filter((l) => l.msg === "[worker-lifecycle] drainComplete rejected on draining exit (invariant)");
+    expect(invariantLines).toHaveLength(1);
+    expect(invariantLines[0]!.ctx).toEqual({ tenant: tid("acme") });
+    expect(lc.liveWorkerCount()).toBe(0);
+    expect(fake.store.has(`${WORKER_KEY_PREFIX}acme`)).toBe(false);
+    expect(spawned.length).toBe(1);
+  });
+
+  test("a re-adopted draining worker's death logs the rejection, releases the slot and removes the record", async () => {
+    const fake = createInMemoryWorkerRedisFake();
+    const reg = createWorkerRegistry(fake.redis, async () => true);
+    const base = makeSpawn();
+    const proc: ProcManagePort = { signal: base.proc.signal, isAlive: async () => false };
+    seedRecord(fake, { tenant: tid("acme"), pid: 7, udsPath: "/run/fugue/acme.sock", startedAt: 0, health: "draining", eagerPin: false });
+    const log = recordingLog();
+    const lc = createWorkerLifecycle({
+      spawn: base.spawn, proc, registry: reg, probe: async () => true,
+      tenants: tenantsView({ acme: { eagerPin: false } }),
+      clock: fixedClock().clock, config: baseConfig(), logger: log,
+      lifecycle: rejectingDrainComplete,
+    });
+    await lc.reconcileReadopt();
+    expect(lc.liveWorkerCount()).toBe(1);
+
+    expect(await lc.livenessSweep()).toEqual([tid("acme")]);
+
+    const invariantLines = log.errors.filter(
+      (l) => l.msg === "[worker-lifecycle] drainComplete rejected on draining liveness-death (invariant)",
+    );
+    expect(invariantLines).toHaveLength(1);
+    expect(invariantLines[0]!.ctx).toEqual({ tenant: tid("acme") });
+    expect(lc.liveWorkerCount()).toBe(0);
+    expect(fake.store.has(`${WORKER_KEY_PREFIX}acme`)).toBe(false);
+    expect(base.spawned.length).toBe(0);
+  });
+});
+
 // ── persistRecord failure paths (registry write vs. worker lifetime) ──────────
 
 describe("createWorkerLifecycle: registry-write failures", () => {

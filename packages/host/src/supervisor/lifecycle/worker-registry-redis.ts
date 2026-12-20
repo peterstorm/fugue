@@ -133,12 +133,12 @@ export const createWorkerRegistry = (
   const mandatory = async <T>(
     op: string,
     threwMessage: string,
-    data: Record<string, unknown>,
-    call: () => Promise<Result<T, HostError>>,
+    run: () => Promise<Result<T, HostError>>,
+    data: Readonly<Record<string, unknown>> = {},
   ): Promise<Result<T, HostError>> => {
     let r: Result<T, HostError>;
     try {
-      r = await call();
+      r = await run();
     } catch (e) {
       warnWithoutThrowing(logger, threwMessage, { ...data, error: safeErrorMessage(e) });
       return err(dead(op));
@@ -151,8 +151,8 @@ export const createWorkerRegistry = (
       const r = await mandatory(
         "worker-registry-put",
         "[worker-registry] Redis set threw — treating as disconnected",
-        { tenant: record.tenant },
         () => redis.set(workerKey(record.tenant), serialize(record)),
+        { tenant: record.tenant },
       );
       if (!r.ok) return r;
       alive();
@@ -163,8 +163,8 @@ export const createWorkerRegistry = (
       const r = await mandatory(
         "worker-registry-get",
         "[worker-registry] Redis get threw — treating as disconnected",
-        { tenant },
         () => redis.get(workerKey(tenant)),
+        { tenant },
       );
       if (!r.ok) return r;
       alive();
@@ -203,8 +203,8 @@ export const createWorkerRegistry = (
       const r = await mandatory(
         "worker-registry-remove",
         "[worker-registry] Redis del threw — treating as disconnected",
-        { tenant },
         () => redis.del(workerKey(tenant)),
+        { tenant },
       );
       if (!r.ok) return r;
       alive();
@@ -222,7 +222,6 @@ export const createWorkerRegistry = (
         const scanR = await mandatory(
           "worker-registry-reconcile",
           "[worker-registry] Redis scan threw during reconcile — treating as disconnected",
-          {},
           () => redis.scan(pattern, cursor),
         );
         if (!scanR.ok) return scanR;
@@ -236,8 +235,8 @@ export const createWorkerRegistry = (
           const valR = await mandatory(
             "worker-registry-reconcile",
             "[worker-registry] Redis get threw during reconcile — treating as disconnected",
-            { key },
             () => redis.get(key),
+            { key },
           );
           if (!valR.ok) return valR;
           if (valR.value === null || valR.value === "") continue;
