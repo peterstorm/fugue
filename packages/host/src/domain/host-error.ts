@@ -59,6 +59,10 @@ export type HostError =
   | { readonly kind: "dag-concurrency-exceeded"; readonly dagId: DagId }
   | { readonly kind: "timeout"; readonly dagId: DagId; readonly runId: RunId; readonly timeoutMs: number }
   | { readonly kind: "redis-unavailable"; readonly operation: string }
+  // The realm JWT verifier (JWKS) could not judge a token: 503, never a 401
+  // implying a bad credential, and distinct from `redis-unavailable` so Redis
+  // alerting is not tripped by an identity-provider outage.
+  | { readonly kind: "auth-service-unavailable"; readonly operation: string }
   | {
       readonly kind: "spend-ledger-unavailable";
       readonly backend: "file";
@@ -132,6 +136,7 @@ export const HOST_ERROR_KINDS = Object.freeze({
   "dag-concurrency-exceeded": true,
   timeout: true,
   "redis-unavailable": true,
+  "auth-service-unavailable": true,
   "spend-ledger-unavailable": true,
   "bun-install-failed": true,
   "config-invalid": true,
@@ -586,6 +591,7 @@ const HOST_ERROR_PARSERS = Object.freeze({
   "dag-concurrency-exceeded": parseDagConcurrencyExceeded,
   timeout: parseTimeout,
   "redis-unavailable": operationOnly((operation) => ({ kind: "redis-unavailable", operation })),
+  "auth-service-unavailable": operationOnly((operation) => ({ kind: "auth-service-unavailable", operation })),
   "spend-ledger-unavailable": parseSpendLedgerUnavailable,
   "bun-install-failed": messageOnly((message) => ({ kind: "bun-install-failed", message })),
   "config-invalid": messageOnly((message) => ({ kind: "config-invalid", message })),
@@ -674,7 +680,7 @@ export const httpStatusFor = (error: HostError): number =>
     )
     .with({ kind: "timeout" }, () => 408)
     .with(
-      { kind: P.union("dag-disabled", "circuit-open", "redis-unavailable", "run-lease-lost", "worker-unavailable") },
+      { kind: P.union("dag-disabled", "circuit-open", "redis-unavailable", "auth-service-unavailable", "run-lease-lost", "worker-unavailable") },
       () => 503,
     )
     .with(
@@ -750,6 +756,7 @@ export const formatHostError = (error: HostError): string =>
     .with({ kind: "dag-concurrency-exceeded" }, (e) => `concurrency limit exceeded for DAG '${e.dagId}'`)
     .with({ kind: "timeout" }, (e) => `DAG '${e.dagId}' run '${e.runId}' timed out after ${e.timeoutMs}ms`)
     .with({ kind: "redis-unavailable" }, (e) => `Redis unavailable during '${e.operation}'`)
+    .with({ kind: "auth-service-unavailable" }, (e) => `authentication service unavailable during '${e.operation}'`)
     .with(
       { kind: "spend-ledger-unavailable" },
       (e) => `file spend ledger unavailable during '${e.operation}': ${e.message}`,
@@ -872,6 +879,7 @@ const RETRY_AFTER_POLICY = Object.freeze({
   "dag-concurrency-exceeded": 5,
   timeout: undefined,
   "redis-unavailable": undefined,
+  "auth-service-unavailable": undefined,
   "spend-ledger-unavailable": undefined,
   "bun-install-failed": undefined,
   "config-invalid": undefined,
@@ -947,6 +955,7 @@ export const SERVER_STATUS_DISCLOSURE = Object.freeze({
   "dag-concurrency-exceeded": "redacted",
   timeout: "redacted",
   "redis-unavailable": "redacted",
+  "auth-service-unavailable": "redacted",
   "spend-ledger-unavailable": "redacted",
   "bun-install-failed": "redacted",
   "config-invalid": "redacted",

@@ -42,7 +42,7 @@ import type { AdmissionDecision } from "../../supervisor/routing.js";
 import type { HostError } from "../../domain/host-error.js";
 import type { HostConfig } from "../../domain/config.js";
 import type { TokenStorePort, LogPort, RedisConnectivityPort } from "../../ports.js";
-import { formatHostError, retryAfterSeconds, tenantOverQuota, workerUnavailable } from "../../domain/host-error.js";
+import { formatHostError, httpStatusFor, retryAfterSeconds, tenantOverQuota, workerUnavailable } from "../../domain/host-error.js";
 import { markSignatureVerified, markTeam } from "../../domain/auth.js";
 import type { RealmJwtClaims, SignatureVerifiedClaims } from "../../domain/auth.js";
 import type { RealmJwtDeps } from "../../http/middleware/auth.js";
@@ -246,18 +246,19 @@ describe("authenticateIdentity — JWT user path (FR-306) + auth-infra failures"
     if (!r.ok) expect(r.error.kind).toBe("unauthorized");
   });
 
-  it("verifier THROWS (JWKS outage) → 503 (redis-unavailable), NOT 401", async () => {
+  // A verifier outage is no Redis fault: labelling it one would trip Redis alerting.
+  it("verifier THROWS (JWKS outage) → 503 auth-service-unavailable, NOT 401 and NOT redis-unavailable", async () => {
     const auth = authWith(realmJwtOf({ verify: async () => { throw new Error("jwks fetch failed"); } }));
     const r = await authenticateIdentity(auth, `Bearer ${JWT}`);
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error.kind).toBe("redis-unavailable");
+    expect(r).toEqual(err({ kind: "auth-service-unavailable", operation: "jwt-verify" }));
+    if (!r.ok) expect(httpStatusFor(r.error)).toBe(503);
   });
 
-  it("verifier UNAVAILABLE result → 503 (redis-unavailable), NOT 401", async () => {
+  it("verifier UNAVAILABLE result → 503 auth-service-unavailable, NOT 401 and NOT redis-unavailable", async () => {
     const auth = authWith(realmJwtOf({ verify: async () => err({ kind: "unavailable", reason: "jwks 503" }) }));
     const r = await authenticateIdentity(auth, `Bearer ${JWT}`);
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error.kind).toBe("redis-unavailable");
+    expect(r).toEqual(err({ kind: "auth-service-unavailable", operation: "jwt-verify" }));
+    if (!r.ok) expect(httpStatusFor(r.error)).toBe(503);
   });
 
   it("claim validation FAILS (wrong audience) → 401", async () => {
