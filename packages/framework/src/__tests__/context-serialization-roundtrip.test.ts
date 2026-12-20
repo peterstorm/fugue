@@ -14,7 +14,7 @@ import { toJson, fromJson } from "../state-machine/serialize.js";
 import { parsePersistedDagContext } from "../dag-runtime/persistence.js";
 import { N } from "./_id-helpers.js";
 import type { DagMachineContextPersisted } from "../dag-runtime/types.js";
-import type { NodeId } from "../types/ids.js";
+import { DAG_INPUT, type NodeId } from "../types/ids.js";
 import { freshnessExecutionEpoch, resourceName, witness } from "../types/witness.js";
 import { nonEmptyString } from "../types/non-empty-string.js";
 
@@ -323,5 +323,33 @@ describe("parsePersistedDagContext", () => {
     const parsed = parsePersistedDagContext(candidate);
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) expect(parsed.error).toContain("must match its map key");
+  });
+  it.each([
+    ["non-array context.waves", { waves: "not-an-array" }, "context.waves must be an array"],
+    ["a wave element that is not an array", { waves: [[CONTEXT_NODE], "wave"] }, "context.waves[1] must be an array"],
+    ["a blank node id inside a wave", { waves: [["   "]] }, "context.waves[0][0]"],
+    ["a non-record edge", { edges: ["edge"] }, "context.edges[0] must be a record"],
+    [
+      "an unknown edge kind",
+      { edges: [{ from: CONTEXT_NODE, to: CONTEXT_NODE, kind: "sideways" }] },
+      "context.edges[0].kind is invalid",
+    ],
+    [
+      "DAG_INPUT as the source of a conditional edge",
+      { edges: [{ from: DAG_INPUT, to: CONTEXT_NODE, kind: "conditional" }] },
+      "context.edges[0] may use DAG_INPUT only for an unconditional edge",
+    ],
+  ] as const)("rejects %s", (_label, override, expected) => {
+    const parsed = parsePersistedDagContext({ ...VALID_PERSISTED_CONTEXT, ...override });
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) expect(parsed.error).toContain(expected);
+  });
+
+  it("accepts DAG_INPUT as the source of an unconditional edge", () => {
+    const parsed = parsePersistedDagContext({
+      ...VALID_PERSISTED_CONTEXT,
+      edges: [{ from: DAG_INPUT, to: CONTEXT_NODE, kind: "unconditional" }],
+    });
+    expect(parsed.ok).toBe(true);
   });
 });

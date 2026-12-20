@@ -28,6 +28,16 @@ export type FreshnessEmissionOutcome =
   | { readonly kind: "complete"; readonly witnessed: ReadonlySet<NodeId> }
   | { readonly kind: "aborted"; readonly witnessed: ReadonlySet<NodeId>; readonly error: FrameworkError };
 
+const crash = (nodeId: NodeId, retriability: "retriable" | "non-retriable", message: string): FrameworkError =>
+  ({ kind: "node-crash", nodeId, retriability, message });
+
+/** An abort's log line (prefixed on write) and the node-error display text, named so they cannot swap. */
+type AbortReport = {
+  readonly level: "warn" | "error";
+  readonly log: string;
+  readonly display: string;
+  readonly error: FrameworkError;
+};
 
 export async function emitFreshnessWitnessEvents(
   ctx: PostWaveContext,
@@ -39,6 +49,11 @@ export async function emitFreshnessWitnessEvents(
   const priorOutputs = machineCtx.outputs;
   const witnessed = new Set<NodeId>();
   const emitNodeError = nodeErrorEmitter(ctx);
+  const abort = (nodeId: NodeId, { level, log, display, error }: AbortReport): Result<void, FrameworkError> => {
+    bestEffortLog(level, `[emitFreshnessWitnessEvents] ${log}`);
+    emitNodeError(nodeId, display, error);
+    return err(error);
+  };
 
   for (const nodeId of waveNodeIds) {
     // Only nodes that actually executed (and so performed I/O) owe witnesses.
@@ -48,18 +63,6 @@ export async function emitFreshnessWitnessEvents(
 
     const output = newOutputs.get(nodeId);
     const se = nodeDef.sideEffects;
-    const abort = (
-      level: "warn" | "error",
-      log: string,
-      display: string,
-      error: FrameworkError,
-    ): Result<void, FrameworkError> => {
-      bestEffortLog(level, `[emitFreshnessWitnessEvents] ${log}`);
-      emitNodeError(nodeId, display, error);
-      return err(error);
-    };
-    const crash = (retriability: "retriable" | "non-retriable", message: string): FrameworkError =>
-      ({ kind: "node-crash", nodeId, retriability, message });
 
     const branchResult = await match(se)
       .returnType<Promise<Result<void, FrameworkError>>>()
@@ -80,8 +83,12 @@ export async function emitFreshnessWitnessEvents(
           witnessAccumulator?.set(capturedWitness.resource, capturedWitness);
         } catch (e) {
           const msg = safeErrorMessage(e);
-          return abort("warn", `extractWitness failed for node '${nodeId}': ${msg}`,
-            `extractWitness failed: ${msg}`, crash("non-retriable", `extractWitness threw: ${msg}`));
+          return abort(nodeId, {
+            level: "warn",
+            log: `extractWitness failed for node '${nodeId}': ${msg}`,
+            display: `extractWitness failed: ${msg}`,
+            error: crash(nodeId, "non-retriable", `extractWitness threw: ${msg}`),
+          });
         }
         return ok(undefined);
       })
@@ -92,7 +99,7 @@ export async function emitFreshnessWitnessEvents(
         // it too; this is defense-in-depth for hand-built DAGs.
         if (!se.extractConditionedOn || !se.extractNewWitness) {
           const message = `writes node '${nodeId}' declares only one of extractConditionedOn/extractNewWitness — both are required for freshness tracking`;
-          return abort("error", message, message, crash("non-retriable", message));
+          return abort(nodeId, { level: "error", log: message, display: message, error: crash(nodeId, "non-retriable", message) });
         }
 
         const incoming = machineCtx.incomingByNode.get(nodeId) ?? { required: [], optional: [] };
@@ -115,8 +122,12 @@ export async function emitFreshnessWitnessEvents(
           newWitness = stampWitness(se.resource, se.extractNewWitness(output));
         } catch (e) {
           const msg = `extractConditionedOn/extractNewWitness failed for node '${nodeId}': ${safeErrorMessage(e)}`;
-          return abort("warn", msg, `freshness extractor failed: ${msg}`,
-            crash("non-retriable", `freshness extractor threw: ${msg}`));
+          return abort(nodeId, {
+            level: "warn",
+            log: msg,
+            display: `freshness extractor failed: ${msg}`,
+            error: crash(nodeId, "non-retriable", `freshness extractor threw: ${msg}`),
+          });
         }
 
         // Ask the acknowledgement question directly: conflict lookup cannot
@@ -130,8 +141,12 @@ export async function emitFreshnessWitnessEvents(
         const acknowledgement = await freshnessIndex.hasRecordedWrite(identity);
         if (!acknowledgement.ok) {
           const msg = formatFrameworkError(acknowledgement.error);
-          return abort("error", `freshnessIndex.hasRecordedWrite failed for node '${nodeId}': ${msg}`,
-            `freshness acknowledgement check failed: ${msg}`, crash("retriable", `freshness acknowledgement unavailable: ${msg}`));
+          return abort(nodeId, {
+            level: "error",
+            log: `freshnessIndex.hasRecordedWrite failed for node '${nodeId}': ${msg}`,
+            display: `freshness acknowledgement check failed: ${msg}`,
+            error: crash(nodeId, "retriable", `freshness acknowledgement unavailable: ${msg}`),
+          });
         }
         if (acknowledgement.value) return ok(undefined);
 
@@ -140,9 +155,12 @@ export async function emitFreshnessWitnessEvents(
         const conflictResult = await freshnessIndex.findConflict(conditionedOn, 0);
         if (!conflictResult.ok) {
           const msg = formatFrameworkError(conflictResult.error);
-          return abort("error",
-            `freshnessIndex.findConflict failed for node '${nodeId}', resource '${conditionedOn.resource}': ${msg}`,
-            `freshness conflict check failed: ${msg}`, crash("retriable", `freshness check unavailable: ${msg}`));
+          return abort(nodeId, {
+            level: "error",
+            log: `freshnessIndex.findConflict failed for node '${nodeId}', resource '${conditionedOn.resource}': ${msg}`,
+            display: `freshness conflict check failed: ${msg}`,
+            error: crash(nodeId, "retriable", `freshness check unavailable: ${msg}`),
+          });
         }
         const conflict = conflictResult.value;
         if (conflict !== null) {
@@ -173,8 +191,12 @@ export async function emitFreshnessWitnessEvents(
         const writeResult = await freshnessIndex.recordWrite(writeEvent);
         if (!writeResult.ok) {
           const msg = formatFrameworkError(writeResult.error);
-          return abort("error", `freshnessIndex.recordWrite failed for node '${nodeId}': ${msg}`,
-            `freshness recordWrite failed: ${msg}`, crash("retriable", `freshness recordWrite failed: ${msg}`));
+          return abort(nodeId, {
+            level: "error",
+            log: `freshnessIndex.recordWrite failed for node '${nodeId}': ${msg}`,
+            display: `freshness recordWrite failed: ${msg}`,
+            error: crash(nodeId, "retriable", `freshness recordWrite failed: ${msg}`),
+          });
         }
         return ok(undefined);
       })
