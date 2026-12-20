@@ -29,6 +29,26 @@ describe("logWithoutThrowing", () => {
     expect(writes[0]).toContain("loggerError=logger transport failed");
   });
 
+  it("still writes the fallback line when the diagnostic data itself is hostile", async () => {
+    // Enumerating this data throws, so the fallback renders the whole value
+    // instead of key=value pairs; the line must still reach stderr.
+    const hostile = { get runId(): string { throw new Error("hostile getter"); } };
+    const { result, writes } = await withStderrCaptured(() => {
+      logWithoutThrowing(
+        { info() {}, warn() {}, error() { throw new Error("logger transport failed"); } },
+        "error",
+        "checkpoint failed",
+        hostile,
+      );
+      return "modeled outcome";
+    });
+
+    expect(result).toBe("modeled outcome");
+    expect(writes).toEqual([
+      "[host diagnostic fallback] error checkpoint failed; [object Object]; loggerError=logger transport failed",
+    ]);
+  });
+
   it("never replaces the modeled outcome when the fallback also throws", () => {
     const write = spyOn(process.stderr, "write").mockImplementation(() => { throw new Error("stderr failed"); });
     try {
