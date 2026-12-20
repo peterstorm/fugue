@@ -21,6 +21,7 @@
  */
 
 import { isJsonObject } from "../json-object.js";
+import { runLeaseKey } from "./run-lease-key.js";
 import { DecidedAtMsSchema, NodeIdSchema, approvalChannelShapes } from "./persisted-approval.js";
 import {
   encodeReadable,
@@ -430,7 +431,6 @@ const setInMemoryStatus = async (
 
 const runKey = (tenant: TenantId, runId: RunId): string => `fugue:${tenant}:hitl:run:${runId}`;
 const ckptKey = (tenant: TenantId, runId: RunId): string => `fugue:${tenant}:hitl:ckpt:${runId}`;
-const leaseKey = (tenant: TenantId, runId: RunId): string => `fugue:${tenant}:hitl:lock:${runId}`;
 const executionKey = (tenant: TenantId, runId: RunId): string => `fugue:${tenant}:hitl:exec:${runId}`;
 /**
  * The active-run index SET (ADR-0074): non-terminal run ids, read via
@@ -583,7 +583,7 @@ const writeMeta = async (
   const encoded = serializeRunMeta(meta);
   if (!encoded.ok) return encoded;
   const res = await redis.setIfValue(
-    leaseKey(tenant, lease.runId),
+    runLeaseKey(tenant, lease.runId),
     ownerToken,
     runKey(tenant, lease.runId),
     encoded.value,
@@ -902,7 +902,7 @@ const beginRedisExecution = async (
   const token = readExecutionToken(newExecutionToken);
   if (!token.ok) return token;
   const armed = await redis.setIfValue(
-    leaseKey(tenant, lease.runId),
+    runLeaseKey(tenant, lease.runId),
     ownerToken,
     executionKey(tenant, lease.runId),
     token.value,
@@ -930,7 +930,7 @@ const saveRedisCheckpoint = async (
   // guarded on both fences (FR-028): a lost lease writes neither.
   const res = await redis.setAllIfValues(
     [
-      { key: leaseKey(tenant, lease.runId), expectedValue: ownerToken },
+      { key: runLeaseKey(tenant, lease.runId), expectedValue: ownerToken },
       { key: executionKey(tenant, lease.runId), expectedValue: executionToken },
     ],
     [{ key: ckptKey(tenant, lease.runId), value: encoded.value, opts: expiry }],

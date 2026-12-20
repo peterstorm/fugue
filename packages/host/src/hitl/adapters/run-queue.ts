@@ -17,6 +17,7 @@ import type { HitlRedisPort, LogPort } from "../../ports.js";
 import type { RunLease, RunLeaseIssuer, RunQueuePort } from "../ports.js";
 import { logWithoutThrowing } from "../../diagnostic-logging.js";
 import { isJsonObject } from "../json-object.js";
+import { runLeaseKey } from "./run-lease-key.js";
 
 type RunTrigger = { readonly state: RunId; readonly context: { readonly tenant: TenantId } };
 
@@ -89,8 +90,6 @@ interface RunQueueHandle {
   startWorker(processRun: ProcessRunFn, opts?: { concurrency?: number }): WorkerHandle;
 }
 
-const lockKey = (tenant: TenantId, runId: RunId): string => `fugue:${tenant}:hitl:lock:${runId}`;
-
 export const hitlQueueName = (tenant: TenantId, configured?: string): string => {
   const name = configured ?? `fugue-${tenant}-hitl-runs`;
   if (name.length === 0 || name.includes(":")) {
@@ -148,7 +147,7 @@ const DEFERRED: RunLockClaim = { kind: "deferred" };
  */
 const acquireRunLockOrDefer = async (ctx: WakeupContext, runId: RunId): Promise<RunLockClaim> => {
   const lockToken = ctx.newLockToken();
-  const acquired = await ctx.redis.setNx(lockKey(ctx.tenant, runId), lockToken, { expiresInSec: ctx.lockTtlSec });
+  const acquired = await ctx.redis.setNx(runLeaseKey(ctx.tenant, runId), lockToken, { expiresInSec: ctx.lockTtlSec });
   if (!acquired.ok) {
     // Throw so the queue retries this wakeup rather than acking and dropping it.
     throw new Error(`hitl: lock acquire failed for ${runId}: ${acquired.error.kind}`, { cause: acquired.error });
@@ -196,7 +195,7 @@ const startLeaseRenewal = (ctx: WakeupContext, runId: RunId, lockToken: string):
     renewalTail = renewalTail.then(async () => {
       if (renewalFailure !== undefined) return;
       try {
-        const renewed = await ctx.redis.compareAndExpire(lockKey(ctx.tenant, runId), lockToken, ctx.lockTtlSec);
+        const renewed = await ctx.redis.compareAndExpire(runLeaseKey(ctx.tenant, runId), lockToken, ctx.lockTtlSec);
         if (!renewed.ok) failLease(renewed.error);
         else if (!renewed.value) failLease("ownership-lost");
       } catch (error) {
@@ -214,7 +213,7 @@ const startLeaseRenewal = (ctx: WakeupContext, runId: RunId, lockToken: string):
 };
 
 const releaseRunLock = async (ctx: WakeupContext, runId: RunId, lockToken: string): Promise<void> => {
-  const released = await ctx.redis.compareAndDelete(lockKey(ctx.tenant, runId), lockToken);
+  const released = await ctx.redis.compareAndDelete(runLeaseKey(ctx.tenant, runId), lockToken);
   if (!released.ok) {
     logWithoutThrowing(ctx.logger, "warn", "hitl: failed to release owned lock", {
       runId,
