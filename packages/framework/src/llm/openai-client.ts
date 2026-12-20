@@ -283,6 +283,7 @@ export class OpenAILlmClient implements LlmClient {
     const t = createTimeoutSignal(this.requestTimeoutMs, signal);
 
     let httpRes: Response;
+    let text: string;
     try {
       httpRes = await fetch(url, {
         method: "POST",
@@ -290,6 +291,8 @@ export class OpenAILlmClient implements LlmClient {
         body: JSON.stringify(body),
         signal: t.signal,
       });
+      // Inside the timeout: a body that stalls after its headers is bounded too.
+      text = await httpRes.text();
     } catch (e) {
       // Timeout and caller cancellation both surface as AbortError; tag the
       // timeout (unless the caller also aborted) so it classifies as transient.
@@ -301,7 +304,6 @@ export class OpenAILlmClient implements LlmClient {
       t.cleanup();
     }
 
-    const text = await httpRes.text();
     if (!httpRes.ok) {
       return err({ kind: "http-status", status: httpRes.status, bodyText: text });
     }
