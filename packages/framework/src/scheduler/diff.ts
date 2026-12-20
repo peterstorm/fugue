@@ -39,8 +39,8 @@ function dependsOnEqual(
 ): boolean {
   if (a === b) return true;
   if (a === undefined || b === undefined) return false;
-  if (a.length !== b.length) return false;
-  // Order-insensitive: ["A","B"] and ["B","A"] express the same prerequisite set
+  // A prerequisite set: order and repeats carry no meaning.
+  const aSet = new Set(a);
   const bSet = new Set(b);
-  return a.every((id) => bSet.has(id));
+  return aSet.size === bSet.size && [...aSet].every((id) => bSet.has(id));
 }

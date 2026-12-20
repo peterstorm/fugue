@@ -91,6 +91,20 @@ describe("diffRegistry", () => {
     expect(diff.update.map((t) => t.id)).toEqual(["A"]);
   });
 
+  it("compares dependsOn as a prerequisite set: a duplicate hiding a changed prerequisite is an update", () => {
+    const changed = diffRegistry(reg(task("A", { dependsOn: ["A", "A"] })), reg(task("A", { dependsOn: ["A", "B"] })));
+    expect(changed.update.map((t) => t.id)).toEqual(["A"]);
+
+    const reversed = diffRegistry(reg(task("A", { dependsOn: ["A", "B"] })), reg(task("A", { dependsOn: ["A", "A"] })));
+    expect(reversed.update.map((t) => t.id)).toEqual(["A"]);
+  });
+
+  it("leaves a task unchanged when its dependsOn names the same prerequisites in another order or with a repeat", () => {
+    const reordered = diffRegistry(reg(task("A", { dependsOn: ["B", "C"] })), reg(task("A", { dependsOn: ["C", "B"] })));
+    const repeated = diffRegistry(reg(task("A", { dependsOn: ["B"] })), reg(task("A", { dependsOn: ["B", "B"] })));
+    expect([reordered.update, repeated.update]).toEqual([[], []]);
+  });
+
   it("treats adding dependsOn where none existed as an update", () => {
     const active = reg(task("A"));
     const desired = reg(task("A", { dependsOn: ["B"] }));
