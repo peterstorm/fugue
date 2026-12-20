@@ -256,4 +256,18 @@ describe("createMsGraphTokenProvider — secret hygiene & failure mapping", () =
     const get = createMsGraphTokenProvider({ ...baseConfig, fetchImpl });
     await expect(get()).rejects.toThrow(/no access_token/);
   });
+
+  test.each<[string, unknown]>([
+    ["zero", 0],
+    ["negative", -60],
+    ["NaN", Number.NaN],
+    ["string", "3600"],
+  ])("200 with a %s expires_in → malformed response, never a token that can never be cached", async (_label, expiresIn) => {
+    const fetchImpl: TokenFetch = async () => ({
+      status: 200,
+      json: async () => ({ access_token: "tok-1", expires_in: expiresIn }),
+    });
+    const get = createMsGraphTokenProvider({ ...baseConfig, fetchImpl });
+    await expect(get()).rejects.toThrow("MS Graph token endpoint login.microsoftonline.com returned a malformed expires_in");
+  });
 });
