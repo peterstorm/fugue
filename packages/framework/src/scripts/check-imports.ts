@@ -431,7 +431,7 @@ export const findUncheckedBrandImports = (
         .map((element) => element.propertyName?.text ?? element.name.text)
         .join(", "),
       reason:
-        "the __brand*Unchecked casts bypass all ID_PATTERN validation; only the whitelisted profiled deserialization modules (checkpoint/redis-checkpointer.ts, file/checkpointer-codec.ts) and the pinning test files may import them — trusted provenance must be boundary-enforced, never a naming convention",
+        `the __brand*Unchecked casts bypass all ID_PATTERN validation; only the whitelisted importers (${[...UNCHECKED_BRAND_WHITELIST].join(", ")}) may import them — trusted provenance must be boundary-enforced, never a naming convention`,
     });
   }
 

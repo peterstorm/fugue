@@ -67,6 +67,10 @@ describe("SC-006 gate integrity pins", () => {
       "file/sub/x.ts",
     );
     expect(deepSpelling).toHaveLength(1);
+    // The refusal names every sanctioned production importer, so it cannot drift from the gate.
+    for (const sanctioned of ["checkpoint/checkpointer.ts", "checkpoint/redis-checkpointer.ts", "file/checkpointer-codec.ts"]) {
+      expect(positives[0].reason).toContain(sanctioned);
+    }
 
     // Negative: whitelisted profiled deserialization / pinning test modules
     // are the exact sanctioned importers.
