@@ -14,6 +14,7 @@
 import { describe, expect, it } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
+import ts from "typescript";
 
 // Resolve from this test module: `bun test packages/framework` runs at repo root.
 const SRC = join(__dirname, "..");
@@ -38,7 +39,9 @@ const ALLOWED_CLUSTERS: readonly (readonly string[])[] = [
   // beside `NodeContext`. The entanglement runs through observer/events/
   // http-capability too, so this is one mutually-recursive cluster rather than
   // a misplaced type — and the registry is the declaration-merging seam five
-  // adapter packages augment (ADR-0051).
+  // adapter packages augment (ADR-0051). `llm.ts` is in it by design: its
+  // `LlmClient` is a registry field and takes `NodeContext` back, a type-only
+  // `node.ts <-> llm.ts` edge (ADR-0024).
   ["types/node.ts", "types/errors.ts", "types/observer.ts", "types/events.ts", "types/http-capability.ts", "types/llm.ts"],
   // `vocabulary.ts` applies `satisfies FieldSpec` AT the definition site on
   // purpose, so a FieldSpec change is flagged there rather than at a distant
@@ -49,6 +52,21 @@ const ALLOWED_CLUSTERS: readonly (readonly string[])[] = [
 /** A cycle is known when every module in it belongs to one allowed cluster. */
 const isKnown = (cycle: readonly string[]): boolean =>
   ALLOWED_CLUSTERS.some((cluster) => cycle.every((m) => cluster.includes(m)));
+
+/**
+ * The relative specifiers of a module's import and export-from declarations,
+ * type-only ones included, read from its syntax tree: comment text (a glob
+ * such as `llm/**` in a line comment, which a regex took for a block-comment
+ * opener) can neither add an edge nor hide one.
+ */
+function relativeImportsOf(file: string): string[] {
+  const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest);
+  return source.statements.flatMap((statement) => {
+    if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) return [];
+    const specifier = statement.moduleSpecifier;
+    return specifier !== undefined && ts.isStringLiteral(specifier) && specifier.text.startsWith(".") ? [specifier.text] : [];
+  });
+}
 
 function tsFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((entry) => {
@@ -64,11 +82,9 @@ describe("framework module graph", () => {
     const set = new Set(files);
     const graph = new Map<string, string[]>();
     for (const f of files) {
-      // Strip comments: an import specifier quoted inside prose is not an edge.
-      const src = readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
       const deps: string[] = [];
-      for (const m of src.matchAll(/from\s+["'](\.[^"']+)["']/g)) {
-        const base = normalize(join(dirname(f), m[1]!)).replace(/\.js$/, "");
+      for (const specifier of relativeImportsOf(f)) {
+        const base = normalize(join(dirname(f), specifier)).replace(/\.js$/, "");
         for (const cand of [`${base}.ts`, join(base, "index.ts")]) {
           if (set.has(cand)) { deps.push(cand); break; }
         }
