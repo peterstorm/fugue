@@ -58,7 +58,7 @@ export const loadResultToRegisteredDag = (
   const resolved = resolveDefaults(result.registration);
   // The DAG-ownership team boundary: canonicalised so `canAccessDag` `===`-matches
   // the registered team — a fugue.yaml `team: Foo` must not mismatch tenant foo.
-  const team = canonicalTeam(result.team && result.team.length > 0 ? result.team : extractTeam(result.modulePath));
+  const team = canonicalTeam(result.team || extractTeam(result.modulePath));
   const regConfig = result.registration.config;
 
   const effectiveTimeout = Math.min(

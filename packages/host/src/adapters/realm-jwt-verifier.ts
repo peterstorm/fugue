@@ -110,7 +110,7 @@ export const createRealmJwtVerifier = (config: RealmJwtVerifierConfig): VerifyRe
         clockTolerance: CLOCK_TOLERANCE,
       });
       // The brand attests the signature only; the pure validator re-parses every claim.
-      return ok(markSignatureVerified(payload as Record<string, unknown> as unknown as RealmJwtClaims));
+      return ok(markSignatureVerified(payload as unknown as RealmJwtClaims));
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
       return err({ kind: classifyRealmJoseError(e), reason } satisfies JwtVerifyError);

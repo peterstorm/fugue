@@ -223,6 +223,10 @@ export const createFakeHttpCapability = (
   return { name: "http", client };
 };
 
+/** A route value with a `body` key is a `FakeHttpRoute`; anything else is a raw body. */
+const isFakeHttpRoute = (route: unknown): route is FakeHttpRoute =>
+  typeof route === "object" && route !== null && "body" in route;
+
 function matchRoute<T>(
   method: string,
   url: string,
@@ -236,19 +240,17 @@ function matchRoute<T>(
     return err(makeTransientError(`No fake route matched: ${key}`));
   }
 
-  const isShapedRoute = typeof route === "object" && route !== null && "body" in route;
-
-  if (isShapedRoute) {
-    const { matchBody, status, body } = route as FakeHttpRoute;
+  if (isFakeHttpRoute(route)) {
+    const { matchBody, status } = route;
     if (matchBody && !matchBody(requestBody)) {
       return err(makeTransientError(`Fake route ${key}: request body did not match matchBody`));
     }
     if (status != null && (status < 200 || status >= 300)) {
-      return err(makeTransientError(`HTTP ${status}: ${String(body ?? "").slice(0, 500)}`, status));
+      return err(makeTransientError(`HTTP ${status}: ${String(route.body ?? "").slice(0, 500)}`, status));
     }
   }
 
-  const body = isShapedRoute ? (route as FakeHttpRoute).body : route;
+  const body = isFakeHttpRoute(route) ? route.body : route;
 
   const parsed = schema.safeParse(body);
   if (!parsed.success) {

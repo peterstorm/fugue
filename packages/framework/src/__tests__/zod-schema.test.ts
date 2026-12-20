@@ -1,6 +1,11 @@
 import { afterEach, describe, it, expect } from "bun:test";
 import { z } from "zod";
-import { zodToJsonSchema, objectSchemaKeys, objectSchemaRequiredKeys } from "../llm/zod-schema.js";
+import {
+  zodToJsonSchema,
+  objectSchemaKeys,
+  objectSchemaRequiredKeys,
+  withAdditionalPropertiesFalse,
+} from "../llm/zod-schema.js";
 import { __resetFrameworkLogger, setFrameworkLogger } from "../logger.js";
 
 afterEach(() => __resetFrameworkLogger());
@@ -93,5 +98,63 @@ describe("zodToJsonSchema — unrepresentable types (peterstorm/fugue#36, relate
     expect((result.properties as any).name).toEqual({ type: "string" });
     expect((result.properties as any).n).toEqual({ type: "number" });
     expect((result.properties as any).b).toEqual({ type: "boolean" });
+  });
+});
+
+/** Every `type: "object"` node reachable through the schema, with its path. */
+const objectNodes = (node: unknown, path = "$"): Array<{ path: string; node: Record<string, unknown> }> => {
+  if (node === null || typeof node !== "object") return [];
+  if (Array.isArray(node)) return node.flatMap((item, i) => objectNodes(item, `${path}[${i}]`));
+  const record = node as Record<string, unknown>;
+  const self = record.type === "object" ? [{ path, node: record }] : [];
+  return [...self, ...Object.entries(record).flatMap(([k, v]) => objectNodes(v, `${path}.${k}`))];
+};
+
+const leaf = (name: string) => ({ type: "object", properties: { [name]: { type: "string" } } });
+
+describe("withAdditionalPropertiesFalse (Azure strict structured output)", () => {
+  // One object reachable through each recursion arm.
+  const schema = {
+    type: "object",
+    properties: {
+      nested: leaf("viaProperties"),
+      list: { type: "array", items: leaf("viaItems") },
+      any: { anyOf: [leaf("viaAnyOf"), { type: "null" }] },
+      one: { oneOf: [leaf("viaOneOf")] },
+      all: { allOf: [leaf("viaAllOf")] },
+      ref: { $ref: "#/$defs/Def" },
+    },
+    $defs: { Def: leaf("viaDefs") },
+    definitions: { Legacy: leaf("viaDefinitions") },
+  };
+
+  it("closes every object reached through properties, items, anyOf/oneOf/allOf, $defs and definitions", () => {
+    const closed = withAdditionalPropertiesFalse(schema);
+    const objects = objectNodes(closed);
+    expect(objects).toHaveLength(8); // the root plus one per arm
+    for (const { path, node } of objects) {
+      expect({ path, additionalProperties: node.additionalProperties }).toEqual({ path, additionalProperties: false });
+    }
+  });
+
+  it("does not mutate its input", () => {
+    const before = JSON.stringify(schema);
+    withAdditionalPropertiesFalse(schema);
+    expect(JSON.stringify(schema)).toBe(before);
+    expect(objectNodes(schema).every(({ node }) => !("additionalProperties" in node))).toBe(true);
+  });
+
+  it("closes every object of a rendered Zod schema with nesting, arrays, unions and optionals", () => {
+    const zodSchema = z.object({
+      a: z.object({ b: z.string() }),
+      list: z.array(z.object({ c: z.number() })),
+      union: z.union([z.object({ d: z.string() }), z.object({ e: z.boolean() })]),
+      maybe: z.object({ f: z.string() }).optional(),
+    });
+    const objects = objectNodes(withAdditionalPropertiesFalse(zodToJsonSchema(zodSchema)));
+    expect(objects.length).toBeGreaterThanOrEqual(6);
+    for (const { path, node } of objects) {
+      expect({ path, additionalProperties: node.additionalProperties }).toEqual({ path, additionalProperties: false });
+    }
   });
 });

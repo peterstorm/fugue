@@ -267,6 +267,9 @@ describe("classifyHostError (breaker classification, AD-10)", () => {
     const c = classifyHostError(tenantUnknown());
     expect(c.status).toBe(404);
     expect(c.countsAsCircuitFailure).toBe(false);
+    // An unknown tenant is a settled answer: no Retry-After invites a retry.
+    expect(c.retryAfterSeconds).toBeUndefined();
+    expect("retryAfterSeconds" in c).toBe(false);
   });
 
   it("tenant-over-quota: 429 + Retry-After, NOT a circuit failure (settled limit)", () => {

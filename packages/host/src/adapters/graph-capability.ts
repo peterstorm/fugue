@@ -118,12 +118,6 @@ export const readGraphError = (status: number, json: unknown): GraphErrorReading
   };
 };
 
-/**
- * The denial/reach split. 400/401/403 are `downstream-denied`, and so is 404:
- * on a resource-scoped path (`/sites/<id>`, Sites.Selected) Graph answers 404
- * rather than 403 to avoid confirming a resource the caller may not enumerate.
- * 429/503 are a named throttle.
- */
 const graphUnreachable = (message: string): FrameworkError => ({
   kind: "infra-unreachable",
   operation: "downstream",
@@ -131,6 +125,12 @@ const graphUnreachable = (message: string): FrameworkError => ({
   message,
 });
 
+/**
+ * The denial/reach split. 400/401/403 are `downstream-denied`, and so is 404:
+ * on a resource-scoped path (`/sites/<id>`, Sites.Selected) Graph answers 404
+ * rather than 403 to avoid confirming a resource the caller may not enumerate.
+ * 429/503 are a named throttle.
+ */
 const mapGraphError = (
   resource: string,
   res: GraphResponse,

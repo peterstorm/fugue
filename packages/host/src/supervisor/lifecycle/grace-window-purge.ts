@@ -28,7 +28,6 @@ export const isGraceWindowElapsed = (
   now: number,
 ): boolean => now >= deregisteredAt + graceWindowMs;
 
-
 export const selectPurgeable = (
   registry: TenantRegistry,
   graceWindowMs: number,

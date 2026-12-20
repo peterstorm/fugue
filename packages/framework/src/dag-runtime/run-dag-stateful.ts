@@ -41,7 +41,7 @@ import { bestEffort, bestEffortLog } from "./best-effort.js";
 import type { CompiledDagMachine } from "./machine.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
 import { DEFAULT_FAN_CONCURRENCY_CAP, type FanConcurrencyCap } from "../types/fan-scheduling.js";
-import { hasExactOwnKeys, ownDescriptors } from "../types/own-data.js";
+import { hasExactOwnKeys, isObjectLike, ownDescriptors } from "../types/own-data.js";
 import { parkVerdict, type ParkOn } from "./park-verdict.js";
 
 export type { ParkOn } from "./park-verdict.js";
@@ -589,9 +589,6 @@ const handleTerminalState = <O, P extends FrameworkError, T>(
       async (s) => unexpectedNonTerminal(deps.rootSpan, deps.emitRunEnd, s.kind, s.nodeId),
     )
     .exhaustive();
-
-const isObjectLike = (value: unknown): value is object =>
-  (typeof value === "object" && value !== null) || typeof value === "function";
 
 /** Parse the kernel's attached terminal state without trusting any property access. */
 const frameworkErrorFromKernelCause = (error: unknown): FrameworkError | undefined => {

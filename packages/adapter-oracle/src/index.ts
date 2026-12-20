@@ -302,9 +302,10 @@ const HEALTH_CHECK_TIMEOUT_MS = 5_000;
  *
  * The prod OISTERTS database defaults to a Danish locale
  * (`NLS_NUMERIC_CHARACTERS = ',.'`), so price columns (e.g. `GET_PACKAGE_INFO`'s
- * `PACK_FEE_PRICE`) came back as `"74,25"` and a period-decimal parser rejected them. The separator is a locale artifact, so
- * the fix belongs at the adapter seam rather than in one caller's parser. Only
- * the leading (decimal) char matters; implicit conversion emits no group separators.
+ * `PACK_FEE_PRICE`) came back as `"74,25"` and a period-decimal parser
+ * rejected them. The separator is a locale artifact, so the fix belongs at the
+ * adapter seam rather than in one caller's parser. Only the leading (decimal)
+ * char matters; implicit conversion emits no group separators.
  */
 export const ORACLE_SESSION_NLS_SQL = "ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '. '";
 

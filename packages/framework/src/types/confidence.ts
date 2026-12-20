@@ -64,7 +64,6 @@ export function confidence(
   return ({ bucket, source, ...(raw !== undefined ? { raw } : {}) }) as Confidence;
 }
 
-
 const CONFIDENCE_SOURCES: readonly ConfidenceSource[] = [
   "self-reported-bucket",
   "self-reported-numeric",
@@ -108,7 +107,6 @@ export const CONFIDENCE_ORDER: Readonly<Record<ConfidenceBucket, number>> = {
 };
 
 /** True when `actual` meets or exceeds `required`. */
-
 export const meetsConfidence = (
   actual: ConfidenceBucket,
   required: ConfidenceBucket,

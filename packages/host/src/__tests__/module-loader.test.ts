@@ -172,6 +172,11 @@ beforeAll(() => {
   mkdirSync(join(TEST_DIR, "dags", "broken", "syntax-error"), { recursive: true });
   writeFileSync(join(TEST_DIR, "dags", "broken", "syntax-error", "dag.ts"), SYNTAX_ERROR_MODULE);
 
+  // A dependency's example dag.ts, as a baked image's node_modules/ may carry:
+  // discovery must not register it, so every count below stays at the real DAGs.
+  mkdirSync(join(TEST_DIR, "node_modules", "some-pkg"), { recursive: true });
+  writeFileSync(join(TEST_DIR, "node_modules", "some-pkg", "dag.ts"), VALID_DAG_MODULE);
+
   // fugue.yaml and hostile-import fixtures live under a SEPARATE root so
   // loadAll(TEST_DIR) counts are unaffected.
   if (existsSync(YAML_DIR)) rmSync(YAML_DIR, { recursive: true });
@@ -344,6 +349,17 @@ describe("Module Loader", () => {
         expect(result.value.some((p) => p.includes("broken/bad-export/dag.ts"))).toBe(true);
         // Depth-agnostic: a dag.ts nested under a domain folder is discovered.
         expect(result.value.some((p) => p.includes("business-sales/leads/lead-scoring/dag.ts"))).toBe(true);
+      }
+    });
+
+    it("excludes a dag.ts under node_modules/, leaving the real DAG count unchanged", async () => {
+      expect(existsSync(join(TEST_DIR, "node_modules", "some-pkg", "dag.ts"))).toBe(true);
+      const result = await discoverDagPaths(TEST_DIR);
+
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.value.filter((p) => p.includes("/node_modules/"))).toEqual([]);
+        expect(result.value).toHaveLength(6);
       }
     });
 

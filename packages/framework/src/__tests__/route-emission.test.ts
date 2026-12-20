@@ -225,6 +225,41 @@ describe("emitRoutingDecisions", () => {
     expect(result.earlyFailure!.error.kind).toBe("predicate-malformed");
   });
 
+  it("output failing its outputSchema → predicate-malformed earlyFailure before any predicate runs", () => {
+    const obs = new RecordingObserver();
+    let predicateCalls = 0;
+    const nodeDef = makeNodeDef({
+      outputSchema: {
+        safeParse: () => ({ success: false, error: { message: "expected a number" } }),
+      } as unknown as NodeDef<unknown, unknown>["outputSchema"],
+    });
+    const edges: EdgeDef[] = [
+      conditionalEdge("a", "yes", () => { predicateCalls += 1; return true; }),
+      defaultEdge("a", "no"),
+    ];
+    const ctx = makePostWaveCtx(
+      [N("a")],
+      new Map([[N("a"), nodeDef]]),
+      new Map([[N("a"), edges]]),
+      obs,
+    );
+
+    const result = emitRoutingDecisions(ctx, new Map([[N("a"), "not-a-number"]]));
+
+    expect(result.earlyFailure).toMatchObject({
+      type: "node-failed",
+      nodeId: N("a"),
+      error: {
+        kind: "predicate-malformed",
+        nodeId: N("a"),
+        message: expect.stringContaining("output schema validation failed before predicate evaluation"),
+      },
+    });
+    expect(predicateCalls).toBe(0);
+    expect(obs.events.some((e) => e.type === "route-decided")).toBe(false);
+    expect(obs.events.filter((e) => e.type === "node-error")).toHaveLength(1);
+  });
+
   it("multiple nodes in wave: routing only for nodes with conditional edges", () => {
     const obs = new RecordingObserver();
     const edges: EdgeDef[] = [

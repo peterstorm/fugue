@@ -134,6 +134,7 @@ type ComposeOutcome =
       readonly cause: "threw" | "unrepairable-errors";
       readonly problems: readonly string[];
       readonly rounds: ComposeRounds;
+      /** The draft in flight when proving failed (not proven). */
       readonly draft: AuthoredDag;
     }
   | {
@@ -143,6 +144,7 @@ type ComposeOutcome =
       readonly cause: "threw" | "rejected";
       readonly problems: readonly string[];
       readonly rounds: ComposeRounds;
+      /** The accepted draft; the user's work product. */
       readonly draft: AuthoredDag;
     };
 

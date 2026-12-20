@@ -36,8 +36,8 @@ export const serializeLossless = <T>(
     assertLosslessEvent(value, { operation: opts.operation, root: opts.root });
     const encoded = toJson(value);
     const decoded = fromJson(encoded);
-    // `undefined` marks a schema rejection; no legitimate record is undefined
-    // (every subject is an object).
+    // `undefined` marks a schema rejection (a failed safeParse has no data); no
+    // legitimate record is undefined (every subject is an object).
     const restored: unknown = opts.schema === undefined ? decoded : opts.schema.safeParse(decoded).data;
     if (restored === undefined || !isDeepStrictEqual(restored, value)) {
       throw new Error(`${opts.subject} failed losslessness round-trip verification`);

@@ -104,7 +104,7 @@ Understanding "how the DAG routes" requires parsing 448 lines that are 50% topol
    | `executor.ts` | ./conditional.js | `packages/framework/src/dag-runtime/routing.ts` (for `Decision` type only) |
    | the dag-runtime barrel (since deleted) | ./conditional.js | `packages/framework/src/dag-runtime/topology.ts` + `packages/framework/src/dag-runtime/routing.ts` |
 
-5. **Update barrel** (the dag-runtime barrel (since deleted)):
+5. **Update barrel** (the dag-runtime `index.ts`, since deleted — this step is historical):
    ```ts
    export { decideRoute, evaluatePredicate, type Decision } from "./routing.js";
    export { expandActive, outgoingOf, seedInitialActiveSet, topoSort } from "./topology.js";
@@ -251,7 +251,7 @@ A bug in human-review emission must be fixed in two places. The `retrying` and `
    emitRoutingDecisions(waveCtx: WaveContext, newOutputs: ReadonlyMap<NodeId, unknown>)
    ```
 
-4. **Remove from barrel:** `emitFreshnessWitnessEvents` and `emitRoutingDecisions` are not currently exported from the dag-runtime barrel (since deleted) — verify this stays true. They're module-internal (reachable via direct path for tests).
+4. **Remove from barrel:** `emitFreshnessWitnessEvents` and `emitRoutingDecisions` must not be exported from any public entry point (the dag-runtime barrel they were once kept out of is since deleted). They're module-internal (reachable via direct path for tests).
 
 5. **Construct WaveContext** at the top of `executeWave` and thread through.
 

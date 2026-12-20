@@ -6,6 +6,8 @@ import { DAG_INPUT, nodeId } from "../types/ids.js";
 import { validateDagShape, withRetryLimits } from "../executor/validate-dag.js";
 import { createTransformNode } from "../nodes/transform.js";
 import type { Capability } from "../types/node.js";
+import type { SideEffectProfile } from "../types/side-effects.js";
+import { resourceName, witness, witnessValue } from "../types/witness.js";
 
 const mkNode = (id: string) =>
   createTransformNode({
@@ -504,5 +506,43 @@ describe("validateDagShape", () => {
       edges: [{ from: DAG_INPUT, to: "A" }, { from: "A", to: "B" }],
     };
     expect(validateDagShape(dag).ok).toBe(true);
+  });
+});
+
+describe("validateDagShape — writes-node freshness extractors come in pairs", () => {
+  const RESOURCE = resourceName("postgres:orders");
+  const conditionedOn = () => witness("version", RESOURCE, "1");
+  const newWitness = () => witnessValue("version", "2");
+  // `SideEffectProfile` already makes a half-pair unrepresentable; the runtime
+  // check guards values that bypass the types (JS authors, forged objects), so
+  // the profile is handed over untyped.
+  const withSideEffects = (sideEffects: object) =>
+    validateDagShape({
+      id: "freshness",
+      nodes: { W: { ...mkNode("W"), sideEffects: sideEffects as SideEffectProfile } },
+      edges: [{ from: DAG_INPUT, to: "W" }],
+    });
+
+  it.each([
+    ["extractNewWitness", "extractConditionedOn", { extractNewWitness: newWitness }],
+    ["extractConditionedOn", "extractNewWitness", { extractConditionedOn: conditionedOn }],
+  ] as const)("refuses a writes node declaring only %s, naming the missing %s", (declared, absent, extractors) => {
+    const r = withSideEffects({ kind: "writes", resource: RESOURCE, ...extractors });
+    expect(r.ok).toBe(false);
+    if (r.ok || r.error.kind !== "validation") {
+      throw new Error(`expected a validation error, got ${r.ok ? "ok" : r.error.kind}`);
+    }
+    expect(r.error.nodeId).toBe(nodeId("W"));
+    expect(r.error.message).toBe(`Node 'W' declares ${declared} but is missing ${absent}`);
+  });
+
+  it("accepts a writes node declaring both extractors", () => {
+    const r = withSideEffects({
+      kind: "writes",
+      resource: RESOURCE,
+      extractConditionedOn: conditionedOn,
+      extractNewWitness: newWitness,
+    });
+    expect(r.ok).toBe(true);
   });
 });

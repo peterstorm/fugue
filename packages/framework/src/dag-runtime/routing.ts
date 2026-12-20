@@ -98,7 +98,8 @@ export const decideRoute = (
   if (threw?.outcome === "threw") {
     return malformed(`Predicate '${threw.predicateLabel}' threw an exception: ${threw.message}`);
   }
-  const matchedEdge = guarded.find((_, i) => predicateResults[i]!.outcome === "matched") ?? null;
+  const matchedIndex = predicateResults.findIndex((r) => r.outcome === "matched");
+  const matchedEdge = guarded[matchedIndex] ?? null;
 
   if (matchedEdge !== null) {
     const pruned = new Set<NodeId>();

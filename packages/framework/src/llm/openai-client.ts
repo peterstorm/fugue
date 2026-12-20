@@ -471,8 +471,10 @@ export class OpenAILlmClient implements LlmClient {
         }
         if (!httpResult.ok) return responsesFailureToError(httpResult.error, req.nodeId);
 
-        for (const item of httpResult.value.document.output ?? []) conversation.push(item);
-        return toTurnOutcome(httpResult.value, req.nodeId);
+        // Classify first: only a successful turn's output enters the transcript.
+        const outcome = toTurnOutcome(httpResult.value, req.nodeId);
+        if (outcome.ok) for (const item of httpResult.value.document.output ?? []) conversation.push(item);
+        return outcome;
       },
       appendToolResults: (results) => {
         for (const item of buildToolResultItems(results)) conversation.push(item);

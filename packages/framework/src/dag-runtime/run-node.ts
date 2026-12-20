@@ -158,53 +158,19 @@ const ownDataValue = (
     : err(`scoped binding '${String(key)}' must be an own data property`);
 };
 
-const parseScopedBinding = (
-  value: unknown,
-): Result<ScopedNonLlmCapability<unknown> | ScopedLlmCapability, string> => {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return err("scoped capability must be a tagged binding object");
-  }
-  try {
-    const kind = ownDataValue(value, "clientKind");
-    if (!kind.ok) return kind;
-    const client = ownDataValue(value, "client");
-    if (!client.ok || client.value == null) {
-      return err("scoped binding requires a non-null own client data property");
-    }
-    if (kind.value === "non-llm") {
-      return ok(Object.freeze({ clientKind: "non-llm", client: client.value }));
-    }
-    if (kind.value !== "llm") return err("scoped binding clientKind is invalid");
-
-    const pricingModel = parsePricingModel(ownDataValue(value, "pricingModel"));
-    if (!pricingModel.ok) return pricingModel;
-    const aliases = ownDataValue(value, "runScopedOperations");
-    if (!aliases.ok) return err("LLM binding requires an own runScopedOperations map");
-    const runScopedOperations = parseRunScopedOperations(aliases.value);
-    if (!runScopedOperations.ok) return runScopedOperations;
-
-    return ok(Object.freeze({
-      clientKind: "llm",
-      client: client.value as ScopedLlmCapability["client"],
-      pricingModel: pricingModel.value,
-      runScopedOperations: runScopedOperations.value,
-    }));
-  } catch (caught) {
-    return err(`scoped binding could not be inspected safely: ${safeErrorMessage(caught)}`);
-  }
-};
-
 const parsePricingModel = (
-  rawPricing: Result<unknown, string>,
+  binding: object,
 ): Result<ScopedLlmCapability["pricingModel"], string> => {
+  const rawPricing = ownDataValue(binding, "pricingModel");
   if (!rawPricing.ok || rawPricing.value === null || typeof rawPricing.value !== "object") {
     return err("LLM binding requires an own pricingModel data property");
   }
-  const pricingKind = ownDataValue(rawPricing.value, "kind");
+  const pricing = rawPricing.value;
+  const pricingKind = ownDataValue(pricing, "kind");
   if (!pricingKind.ok) return err("LLM pricingModel requires an own kind data property");
   if (pricingKind.value === "request") return ok({ kind: "request" });
   if (pricingKind.value !== "fixed") return err("LLM pricingModel is malformed");
-  const model = ownDataValue(rawPricing.value, "model");
+  const model = ownDataValue(pricing, "model");
   if (!model.ok) return err("fixed LLM pricingModel requires an own model data property");
   const parsedModel = tryLlmModelId(model.value);
   if (!parsedModel.ok) return err("fixed LLM pricingModel requires a non-empty model");
@@ -228,6 +194,42 @@ const parseRunScopedOperations = (
     runScopedOperations[alias] = operation;
   }
   return ok(Object.freeze(runScopedOperations));
+};
+
+const parseScopedBinding = (
+  value: unknown,
+): Result<ScopedNonLlmCapability<unknown> | ScopedLlmCapability, string> => {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return err("scoped capability must be a tagged binding object");
+  }
+  try {
+    const kind = ownDataValue(value, "clientKind");
+    if (!kind.ok) return kind;
+    const client = ownDataValue(value, "client");
+    if (!client.ok || client.value == null) {
+      return err("scoped binding requires a non-null own client data property");
+    }
+    if (kind.value === "non-llm") {
+      return ok(Object.freeze({ clientKind: "non-llm", client: client.value }));
+    }
+    if (kind.value !== "llm") return err("scoped binding clientKind is invalid");
+
+    const pricingModel = parsePricingModel(value);
+    if (!pricingModel.ok) return pricingModel;
+    const aliases = ownDataValue(value, "runScopedOperations");
+    if (!aliases.ok) return err("LLM binding requires an own runScopedOperations map");
+    const runScopedOperations = parseRunScopedOperations(aliases.value);
+    if (!runScopedOperations.ok) return runScopedOperations;
+
+    return ok(Object.freeze({
+      clientKind: "llm",
+      client: client.value as ScopedLlmCapability["client"],
+      pricingModel: pricingModel.value,
+      runScopedOperations: runScopedOperations.value,
+    }));
+  } catch (caught) {
+    return err(`scoped binding could not be inspected safely: ${safeErrorMessage(caught)}`);
+  }
 };
 
 const meterScopedLlmCapabilities = (

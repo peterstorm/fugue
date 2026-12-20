@@ -128,7 +128,7 @@ const EVENT_HANDLERS: ReadonlyMap<string, EventHandler> = new Map<string, EventH
   }],
 ]);
 
-/** Rate-limited: logs the first failure, then at every order-of-magnitude milestone (10, 100, …). */
+/** Rate-limited: logs the first failure, then every multiple of the current power of ten from 10 on (10, 20, …, 90, 100, 200, …). */
 const logParseFailure = (counter: { count: number }, field: string, traceId: string, err: unknown): void => {
   counter.count++;
   const c = counter.count;
@@ -242,8 +242,6 @@ const humanInterventionAttrs = (attrs: RawSpanAttrs): DerivedAttrs => {
   if (confSource) out["mlflow.human.confidence_source_at_intervention"] = confSource;
   return out;
 };
-
-const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 export class MlflowOtlpExporter implements SpanExporter {
   private innerPromise: Promise<SpanExporter> | null = null;
@@ -398,7 +396,7 @@ export class MlflowOtlpExporter implements SpanExporter {
     if (!this.innerPromise) return null;
     return this.innerPromise.catch((e) => {
       fwLogger().warn(
-        `[MlflowOtlpExporter] inner exporter unavailable during ${operation}(): ${errorMessage(e)}`,
+        `[MlflowOtlpExporter] inner exporter unavailable during ${operation}(): ${e instanceof Error ? e.message : String(e)}`,
       );
       return null;
     });

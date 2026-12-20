@@ -81,12 +81,16 @@ export const enrichHumanRespondedEvent = (
       event: { type: "human-responded", nodeId: event.nodeId, action: rerouteAction, rerouteActiveSet: result.activeSet },
     };
   }
-  const [crashNodeId, message] = result.kind === "invalid-target"
-    ? [event.nodeId, `reroute target '${result.targetNodeId}' not found in DAG waves`]
-    : [result.nodeId, `reroute active-set computation hit malformed predicate on node '${result.nodeId}': ${result.message}`];
+  // An unknown target is the reviewed node's fault; a throwing predicate is the upstream node's.
+  const blame: { readonly nodeId: NodeId; readonly message: string } = result.kind === "invalid-target"
+    ? { nodeId: event.nodeId, message: `reroute target '${result.targetNodeId}' not found in DAG waves` }
+    : {
+        nodeId: result.nodeId,
+        message: `reroute active-set computation hit malformed predicate on node '${result.nodeId}': ${result.message}`,
+      };
   return {
     kind: "err",
     nodeId: event.nodeId,
-    error: { kind: "node-crash", nodeId: crashNodeId, retriability: "non-retriable", message },
+    error: { kind: "node-crash", nodeId: blame.nodeId, retriability: "non-retriable", message: blame.message },
   };
 };

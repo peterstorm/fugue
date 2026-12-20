@@ -79,19 +79,15 @@ const executorCrash = (event: { error: string; retriable: boolean }, ctx: DagMac
   context: ctx,
 });
 
-const hookCrash = (gate: HumanGatePayload, error: FrameworkError, ctx: DagMachineContextPersisted): TransitionResult => {
-  const r = handleHookCrash(gate.nodeId, gate.output, gate.prompt, error, ctx, gate.pendingReviews, gate.wave);
-  return { state: r.state, context: r.context };
-};
+const hookCrash = (gate: HumanGatePayload, error: FrameworkError, ctx: DagMachineContextPersisted): TransitionResult =>
+  handleHookCrash(gate.nodeId, gate.output, gate.prompt, error, ctx, gate.pendingReviews, gate.wave);
 
 const humanResponded = (
   gate: Extract<DagPhase, { kind: "awaiting-human" }>,
   e: Extract<DagEvent, { type: "human-responded" }>,
   ctx: DagMachineContextPersisted,
-): TransitionResult => {
-  const r = handleHumanResponse(gate, e.action, ctx, "rerouteActiveSet" in e ? e.rerouteActiveSet : undefined);
-  return { state: r.state, context: r.context };
-};
+): TransitionResult =>
+  handleHumanResponse(gate, e.action, ctx, "rerouteActiveSet" in e ? e.rerouteActiveSet : undefined);
 
 /** The gate phases: `suspended` accepts the same events as `awaiting-human` on resume (ADR-0060). */
 const GATE_PHASES = ["awaiting-human", "suspended", "retrying-hook"] as const;
@@ -138,13 +134,11 @@ export const dagTransition = (
         mergeFreshnessProgress(ctx, e),
         e.confidenceValues,
       );
-      const r = handleWaveDone(e.wave, e.outputs, updatedCtx, e.routingDecisions);
-      return { state: r.state, context: r.context };
+      return handleWaveDone(e.wave, e.outputs, updatedCtx, e.routingDecisions);
     })
     .with([{ kind: P.union(...WAVE_PHASES) }, { type: "node-failed" }], ([p, e]) => {
       const updatedCtx = mergeFreshnessProgress(ctx, e);
-      const r = handleNodeFailed(p.wave, e.nodeId, e.error, updatedCtx, e.partialOutputs, e.coFailedNodeIds);
-      return { state: r.state, context: r.context };
+      return handleNodeFailed(p.wave, e.nodeId, e.error, updatedCtx, e.partialOutputs, e.coFailedNodeIds);
     })
     // AD-13: park at the node. Completed siblings are carried so a resume
     // does not re-run them; the retry budget is untouched (a park is not a retry).

@@ -2,8 +2,9 @@
 // Uses injected `now` clock + real short-delay timers for timer-based tests.
 
 import { describe, it, expect } from "bun:test";
-import { createCronScheduler } from "../scheduler/scheduler.js";
+import { computeBackoffMs, createCronScheduler } from "../scheduler/scheduler.js";
 import { markerFiredKey } from "../scheduler/scheduler.js";
+import { __resetFrameworkLogger, setFrameworkLogger } from "../logger.js";
 import type { TaskConfig, TaskRegistry } from "../scheduler/types.js";
 import type { MarkerStore } from "../queue/types.js";
 
@@ -647,4 +648,97 @@ describe("createCronScheduler — dependent markers.set(fired) failure does not 
       scheduler.stop();
     }
   });
+});
+
+/** Route framework warn/error lines into arrays for one test. */
+const captureFrameworkLog = (): { readonly warnings: string[]; readonly errors: string[] } => {
+  const warnings: string[] = [];
+  const errors: string[] = [];
+  setFrameworkLogger({
+    debug() {},
+    info() {},
+    warn(msg: string) { warnings.push(msg); },
+    error(msg: string) { errors.push(msg); },
+  });
+  return { warnings, errors };
+};
+
+/** Record every `setTimeout` delay while still scheduling the real timer. */
+const recordTimerDelays = (): { readonly delays: number[]; readonly restore: () => void } => {
+  const delays: number[] = [];
+  const original = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    delays.push(ms ?? 0);
+    return original(fn, ms);
+  }) as typeof setTimeout;
+  return { delays, restore: () => { globalThis.setTimeout = original; } };
+};
+
+describe("createCronScheduler — failure backoff", () => {
+  it("a clock that throws on the fire tick is logged and re-armed at the first backoff delay", async () => {
+    const { warnings, errors } = captureFrameworkLog();
+    const firstArm = makeNowSupplierForDelay(30);
+    let nowCalls = 0;
+    // Call 1 arms the first fire; call 2 is the fire tick inside onTimerFire.
+    const now = (): Date => {
+      nowCalls += 1;
+      if (nowCalls === 2) throw new Error("clock exploded");
+      return firstArm();
+    };
+    let enqueued = 0;
+    const scheduler = createCronScheduler(makeMarkerStore(), {
+      now,
+      enqueue: async () => { enqueued += 1; },
+    });
+    const timers = recordTimerDelays();
+
+    try {
+      scheduler.reconcile(makeRegistry([{ id: "A" }]));
+      await wait(80);
+
+      expect(errors.some((e) => e.includes("onTimerFire threw synchronously") && e.includes('"A"'))).toBe(true);
+      expect(enqueued).toBe(0);
+      expect(warnings).toContainEqual(
+        `[CronScheduler] backing off task "A" by ${computeBackoffMs(1)}ms (consecutive failures: 1)`,
+      );
+      expect(timers.delays).toContain(computeBackoffMs(1));
+    } finally {
+      timers.restore();
+      await scheduler.stop();
+      __resetFrameworkLogger();
+    }
+  }, 500);
+
+  it("a failure that settles after reconcile removed the task does not re-arm it", async () => {
+    const { warnings, errors } = captureFrameworkLog();
+    let rejectEnqueue: (e: Error) => void = () => {};
+    let enqueued = 0;
+    const scheduler = createCronScheduler(makeMarkerStore(), {
+      now: makeNowSupplierForDelay(30),
+      enqueue: () => {
+        enqueued += 1;
+        return new Promise<void>((_, reject) => { rejectEnqueue = reject; });
+      },
+    });
+    const timers = recordTimerDelays();
+
+    try {
+      scheduler.reconcile(makeRegistry([{ id: "A" }]));
+      await wait(80);
+      expect(enqueued).toBe(1);
+
+      scheduler.reconcile(new Map());
+      rejectEnqueue(new Error("enqueue failed after removal"));
+      await wait(20);
+
+      expect(errors.some((e) => e.includes("timer callback failed") && e.includes('"A"'))).toBe(true);
+      expect(warnings.some((w) => w.includes("backing off task"))).toBe(false);
+      expect(timers.delays).not.toContain(computeBackoffMs(1));
+      expect(enqueued).toBe(1);
+    } finally {
+      timers.restore();
+      await scheduler.stop();
+      __resetFrameworkLogger();
+    }
+  }, 500);
 });

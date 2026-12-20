@@ -90,14 +90,14 @@ SpanAttributeRegistry.set(spanId, {
 
 At export time the exporter wraps each `ReadableSpan` in a `Proxy` whose `attributes` getter merges the registry entry on top of the underlying primitive attributes — the original span object is never mutated. The `otlp-transformer` handles objects natively (emits `kvlist_value`), bypassing the SDK's validation.
 
-### Declarative translator tables
+### Declarative translator
 
 The MLflow translation logic in `mlflow-otlp-exporter.ts` is a set of attribute derivations plus one table:
 
 - Attribute derivations such as `modelAttrs` (`gen_ai.request.model → mlflow.llm.model`, with its provider).
 - `EVENT_HANDLERS` — events whose payloads merge into MLflow's object-valued attributes (`gen_ai.system.message → mlflow.spanInputs.system_prompt`, etc.).
 
-Adding a new vendor adapter (Langfuse, Phoenix) is a copy-paste-and-edit operation on these tables — no framework changes required.
+Adding a new vendor adapter (Langfuse, Phoenix) is a copy-paste-and-edit operation on the equivalent derivations and event-handler table — no framework changes required.
 
 ## Tail-Based Sampling
 

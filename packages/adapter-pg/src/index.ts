@@ -274,24 +274,17 @@ export const createFakePgCapability = (
   };
 
   const client: PgCapability = {
-    query: async <T,>(schema: z.ZodType<T>, sql: string, params?: unknown[]): Promise<Result<T[], FrameworkError>> => {
-      return validateRows(schema, matchRoute(sql, params)?.rows ?? [], "Fake row validation");
-    },
+    query: async <T,>(schema: z.ZodType<T>, sql: string, params?: unknown[]): Promise<Result<T[], FrameworkError>> =>
+      validateRows(schema, matchRoute(sql, params)?.rows ?? [], "Fake row validation"),
 
-    queryOne: async <T,>(schema: z.ZodType<T>, sql: string, params?: unknown[]): Promise<Result<T | null, FrameworkError>> => {
-      const route = matchRoute(sql, params);
-      return validateFirstRow(schema, route?.rows ?? [], "Fake row validation");
-    },
+    queryOne: async <T,>(schema: z.ZodType<T>, sql: string, params?: unknown[]): Promise<Result<T | null, FrameworkError>> =>
+      validateFirstRow(schema, matchRoute(sql, params)?.rows ?? [], "Fake row validation"),
 
-    execute: async (sql: string, params?: unknown[]): Promise<Result<{ rowCount: number }, FrameworkError>> => {
-      const route = matchRoute(sql, params);
-      return ok({ rowCount: route?.rowCount ?? 0 });
-    },
+    execute: async (sql: string, params?: unknown[]): Promise<Result<{ rowCount: number }, FrameworkError>> =>
+      ok({ rowCount: matchRoute(sql, params)?.rowCount ?? 0 }),
 
-    queryRaw: async (sql: string, params?: unknown[]): Promise<Result<unknown[], FrameworkError>> => {
-      const route = matchRoute(sql, params);
-      return ok(route?.rows ?? []);
-    },
+    queryRaw: async (sql: string, params?: unknown[]): Promise<Result<unknown[], FrameworkError>> =>
+      ok(matchRoute(sql, params)?.rows ?? []),
   };
 
   return { name: "db", client };

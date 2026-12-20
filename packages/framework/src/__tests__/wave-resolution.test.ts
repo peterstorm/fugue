@@ -190,6 +190,22 @@ describe("handleWaveDone — human review queue", () => {
     }
   });
 
+  it("fails with node-crash 'missing humanReview prompt' when a review node has no prompt", () => {
+    const ctx = mkCtx({
+      waves: [[N("a")]],
+      activeNodeIds: nodeSet(["a"]),
+      humanReviewNodeIds: new Set([N("a")]),
+      humanReviewPrompts: new Map(),
+      nodeById: nodeMap([["a", mkNodeDef("a", { humanReview: { prompt: "review a" } })]]),
+      dag: { id: D("test"), nodes: [], edges: [] } as unknown as DagDef,
+    });
+    const result = handleWaveDone(0, nodeMap([["a", "output-a"]]), ctx, new Map());
+    expect(result.state).toMatchObject({
+      kind: "failed",
+      error: { kind: "node-crash", nodeId: N("a"), message: expect.stringContaining("missing humanReview prompt") },
+    });
+    expect(result.context.outputs.get(N("a"))).toBe("output-a");
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -82,7 +82,7 @@ const parseNodeIdValue = (
 };
 
 const parseNodeIdArray = (value: unknown, path: string): Result<readonly NodeId[], string> =>
-  parseArray(value, path, (raw, itemPath) => parseNodeIdValue(raw, itemPath));
+  parseArray(value, path, parseNodeIdValue);
 
 const parseNodeIdSet = (
   value: unknown,

@@ -89,15 +89,17 @@ const emitAudit = async (
 };
 
 /**
- * POST (register) and PATCH (reconfigure) share one shape. Reconfigure takes
- * effect on the tenant's next worker spawn (AD-5) and fails closed
- * (`tenant-unknown`) for an unknown or deregistered tenant.
+ * POST (register) and PATCH (reconfigure) share one shape; the caller picks the
+ * registry write that matches the audited action. Reconfigure takes effect on
+ * the tenant's next worker spawn (AD-5) and fails closed (`tenant-unknown`) for
+ * an unknown or deregistered tenant.
  */
 const handleConfigWrite = async (
   deps: AdminTenantsDeps,
   actor: AuditActor,
   id: TenantId,
   action: "register" | "reconfigure",
+  write: RedisTenantRegistry["register"],
   body: unknown,
 ): Promise<Response> => {
   const cfgR = parseTenantConfigBody(id, body);
@@ -105,9 +107,7 @@ const handleConfigWrite = async (
     await emitAudit(deps, actor, id, action, "refused", "invalid config");
     return errorResp(cfgR.error);
   }
-  const result = action === "register"
-    ? await deps.registry.register(cfgR.value, deps.now())
-    : await deps.registry.reconfigure(cfgR.value, deps.now());
+  const result = await write(cfgR.value, deps.now());
   if (!result.ok) {
     await emitAudit(deps, actor, id, action, "refused", formatHostError(result.error));
     return errorResp(result.error);
@@ -253,7 +253,10 @@ export const handleAdminTenants = async (
   }
 
   return match(action)
-    .with("register", "reconfigure", (configAction) => handleConfigWrite(deps, actor, id, configAction, body))
+    .with("register", () => handleConfigWrite(deps, actor, id, "register", (cfg, now) => deps.registry.register(cfg, now), body))
+    .with("reconfigure", () =>
+      handleConfigWrite(deps, actor, id, "reconfigure", (cfg, now) => deps.registry.reconfigure(cfg, now), body),
+    )
     .with("deregister", () => handleDeregister(deps, actor, id))
     .exhaustive();
 };

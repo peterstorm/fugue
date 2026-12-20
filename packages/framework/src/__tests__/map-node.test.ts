@@ -668,24 +668,25 @@ describe("createMapNode — authored fan scheduling (F1 PR-D)", () => {
   });
 });
 
+/** A one-node outer DAG around a hand-built (possibly forged) map node, handed straight to the shape validator. */
+const defineWith = (node: unknown) =>
+  validateDagShape({
+    id: "outer",
+    nodes: { fan: node },
+    edges: [{ from: DAG_INPUT, to: "fan" }],
+    outputNodeId: "fan",
+  } as unknown as DagDefInput);
+
+/** The `validation` arm of a refused definition, or a thrown sentinel. */
+const validationOf = (parsed: ReturnType<typeof validateDagShape>) => {
+  if (!parsed.ok) {
+    if (parsed.error.kind !== "validation") throw new Error(`expected a validation error, got ${parsed.error.kind}`);
+    return parsed.error;
+  }
+  throw new Error("expected the DAG to be refused");
+};
+
 describe("validateDagShape — fan scheduling gate (F1 PR-D)", () => {
-  const defineWith = (node: unknown) =>
-    validateDagShape({
-      id: "outer",
-      nodes: { fan: node },
-      edges: [{ from: DAG_INPUT, to: "fan" }],
-      outputNodeId: "fan",
-    } as unknown as DagDefInput);
-
-  /** The `validation` arm of a refused definition, or a thrown sentinel. */
-  const validationOf = (parsed: ReturnType<typeof validateDagShape>) => {
-    if (!parsed.ok) {
-      if (parsed.error.kind !== "validation") throw new Error(`expected a validation error, got ${parsed.error.kind}`);
-      return parsed.error;
-    }
-    throw new Error("expected the DAG to be refused");
-  };
-
   it("refuses forged scheduling on a hand-built map node, naming the node and the value (AS-029)", () => {
     const valid = createMapNode(base);
     // Forged scheduling bypasses the types entirely — exactly what this gate
@@ -736,5 +737,46 @@ describe("validateDagShape — fan scheduling gate (F1 PR-D)", () => {
     expect(rejection.nodeId).toBe(nodeId("fan"));
     expect(rejection.message).toContain("map 'fan' scheduling must be an object");
     expect(rejection.message).toContain("got undefined");
+  });
+});
+
+describe("validateDagShape — the map node's fixed profile", () => {
+  // Each row forges ONE field of an otherwise valid map node, so each clause of
+  // the profile check is pinned on its own: weakening any single clause fails
+  // exactly its row. The two freshness extractors share a row because a writes
+  // node declaring only one is refused earlier, by the pairing check.
+  it.each([
+    ["sideEffects.kind 'reads'", (v: MapNodeDef) => ({ ...v, sideEffects: { ...v.sideEffects, kind: "reads" } })],
+    ["a resource other than the fan's", (v: MapNodeDef) => ({ ...v, sideEffects: { ...v.sideEffects, resource: "other:x" } })],
+    ["an idempotencyKey", (v: MapNodeDef) => ({ ...v, sideEffects: { ...v.sideEffects, idempotencyKey: () => "k" } })],
+    ["both freshness extractors", (v: MapNodeDef) => ({
+      ...v,
+      sideEffects: { ...v.sideEffects, extractConditionedOn: () => undefined, extractNewWitness: () => undefined },
+    })],
+    ["a confidence mode other than 'none'", (v: MapNodeDef) => ({ ...v, confidence: { mode: "self-report" } })],
+    ["an extra confidence key", (v: MapNodeDef) => ({ ...v, confidence: { mode: "none", extra: 1 } })],
+  ] as const)("refuses a map node forged with %s", (_label, forge) => {
+    const valid = createMapNode(base) as unknown as MapNodeDef;
+    const rejection = validationOf(defineWith(forge(valid)));
+    expect(rejection.nodeId).toBe(nodeId("fan"));
+    expect(rejection.message).toContain("fan completions");
+  });
+
+  it("refuses a map node forged with isSource true, even as a root whose inputSchema passes the source check", () => {
+    // A source must be a root accepting `undefined`; satisfy that check so the
+    // refusal can only come from the map profile.
+    const valid = createMapNode(base);
+    const rejection = validationOf(validateDagShape({
+      id: "outer",
+      nodes: { fan: { ...valid, isSource: true, inputSchema: z.void() } },
+      edges: [],
+      outputNodeId: "fan",
+    } as unknown as DagDefInput));
+    expect(rejection.nodeId).toBe(nodeId("fan"));
+    expect(rejection.message).toContain("fan completions");
+  });
+
+  it("accepts the unforged node, so every refused row is refused for its forged field alone", () => {
+    expect(defineWith(createMapNode(base)).ok).toBe(true);
   });
 });

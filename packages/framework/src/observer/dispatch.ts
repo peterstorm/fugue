@@ -1,6 +1,6 @@
 import type { Observer } from "./observer.js";
 import type { ObserverEvent } from "../types/events.js";
-import { fwLogger } from "../logger.js";
+import { logFrameworkWithoutThrowing } from "../logger.js";
 import { safeErrorMessage, safeErrorStack } from "../types/safe-error.js";
 
 /**
@@ -16,12 +16,7 @@ const logObserverFailureWithoutThrowing = (
   message: string,
   error: unknown,
 ): void => {
-  const diagnostic = safeErrorStack(error) ?? safeErrorMessage(error);
-  try {
-    fwLogger().error(message, diagnostic);
-  } catch {
-    // Observer failures remain isolated even when the diagnostic transport fails.
-  }
+  logFrameworkWithoutThrowing("error", message, safeErrorStack(error) ?? safeErrorMessage(error));
 };
 
 export type DispatchAttempt =

@@ -178,6 +178,7 @@ import {
   freshnessWriteIdentityOf,
   witness,
   resourceName,
+  type WriteAttemptedEvent,
 } from "../types/freshness.js";
 
 const fakeFindConflictRedis = (members: readonly string[]): {
@@ -237,6 +238,87 @@ describe("RedisFreshnessIndex recordWrite — atomic TTL contract", () => {
       ],
     });
     expect(index.consecutiveFailures).toBe(0);
+  });
+});
+
+describe("RedisFreshnessIndex recordWrite — NOSCRIPT fallback", () => {
+  type Call = { readonly method: string; readonly args: readonly unknown[] };
+
+  const writeEvent = (value: string): WriteAttemptedEvent => ({
+    type: "write-attempted",
+    runId: R("run-noscript"),
+    dagId: D("dag-noscript"),
+    nodeId: N("writer"),
+    executionEpoch: FE(),
+    conditionedOn: witness("version", resourceName("postgres:orders"), "41"),
+    newWitness: witness("version", resourceName("postgres:orders"), value),
+    succeededAtMs: 1234,
+    timestamp: new Date(1234),
+  });
+
+  // `evalsha` rejects with the given error on its first call only.
+  const fakeRedis = (evalshaFailure: Error): {
+    redis: ConstructorParameters<typeof RedisFreshnessIndex>[0];
+    calls: Call[];
+  } => {
+    const calls: Call[] = [];
+    let evalshaCalls = 0;
+    const redis = {
+      script: async (...args: unknown[]) => {
+        calls.push({ method: "script", args });
+        return "sha-1";
+      },
+      evalsha: async (...args: unknown[]) => {
+        calls.push({ method: "evalsha", args });
+        evalshaCalls += 1;
+        if (evalshaCalls === 1) throw evalshaFailure;
+        return 1;
+      },
+      eval: async (...args: unknown[]) => {
+        calls.push({ method: "eval", args });
+        return 1;
+      },
+    } as unknown as ConstructorParameters<typeof RedisFreshnessIndex>[0];
+    return { redis, calls };
+  };
+
+  it("falls back to inline EVAL with the evalsha arguments, then reloads the script", async () => {
+    const { redis, calls } = fakeRedis(new Error("NOSCRIPT No matching script. Please use EVAL."));
+    const index = new RedisFreshnessIndex(redis);
+
+    const first = await index.recordWrite(writeEvent("42"));
+
+    expect(first).toEqual({ ok: true, value: undefined });
+    expect(calls.map((c) => c.method)).toEqual(["script", "evalsha", "eval"]);
+    const loadedScript = calls[0]?.args[1];
+    const keyArgs = [
+      "fugue:freshness:postgres:orders",
+      "1234",
+      encode(R("run-noscript"), N("writer"), "version", "42"),
+      String(FRESHNESS_TTL_SECONDS),
+    ];
+    expect(calls[1]?.args).toEqual(["sha-1", 1, ...keyArgs]);
+    expect(calls[2]?.args).toEqual([loadedScript, 1, ...keyArgs]);
+
+    // The SHA was cleared, so the next write loads the script again.
+    const second = await index.recordWrite(writeEvent("43"));
+
+    expect(second).toEqual({ ok: true, value: undefined });
+    expect(calls.slice(3).map((c) => c.method)).toEqual(["script", "evalsha"]);
+    expect(index.consecutiveFailures).toBe(0);
+  });
+
+  it("surfaces a non-NOSCRIPT evalsha rejection as a failed write without calling eval", async () => {
+    const { redis, calls } = fakeRedis(new Error("READONLY You can't write against a read only replica."));
+    const index = new RedisFreshnessIndex(redis);
+
+    const result = await index.recordWrite(writeEvent("42"));
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toMatchObject({ kind: "cache-error", operation: "freshness:recordWrite" });
+    expect(calls.map((c) => c.method)).toEqual(["script", "evalsha"]);
+    expect(index.consecutiveFailures).toBe(1);
   });
 });
 

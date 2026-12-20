@@ -8,8 +8,8 @@ import type { Shape } from "./new-templates.js";
 import { SHAPE_HELPER_NAME, type Kebab, type KebabIdent } from "./identifiers.js";
 
 /**
- * Lint outcome. `errors` and `advisories` are always arrays, so consumers never
- * branch on cardinality or presence.
+ * Lint outcome. `advisories` is always an array, and `errors` is always an
+ * array on the failure arm, so consumers never branch on cardinality or presence.
  */
 export type LintResult =
   | {
@@ -24,16 +24,14 @@ export type LintResult =
       readonly advisories: readonly LintAdvisory[];
     };
 
-/** `satisfies` makes the helper catalogue exhaustive over `Shape`. */
-const SHAPE_HELPER = SHAPE_HELPER_NAME satisfies Record<Shape, string>;
-
-// `satisfies` cannot catch an extra key on a non-literal reference; this alias
-// resolves to `never` (a compile error) if `SHAPE_HELPER_NAME` names a non-shape.
+// The indexed access below cannot catch an extra key; this alias resolves to
+// `never` (a compile error) if `SHAPE_HELPER_NAME` names a non-shape.
 type _NoExtraShapes = Exclude<keyof typeof SHAPE_HELPER_NAME, Shape> extends never ? true : never;
 const _noExtraShapes: _NoExtraShapes = true;
 void _noExtraShapes;
 
-type ShapeHelper = (typeof SHAPE_HELPER)[Shape];
+// Indexing by `Shape` fails to compile if `SHAPE_HELPER_NAME` misses a shape.
+type ShapeHelper = (typeof SHAPE_HELPER_NAME)[Shape];
 
 /** Non-fatal lint hint: never sets `ok: false`. */
 export type LintAdvisory =
@@ -84,9 +82,10 @@ export type LintError =
     }
   | {
       /**
-       * A fan-in node's `z.object` input keys differ from its incoming node
-       * ids. The runtime keys the input by source id, so this would fail at
-       * runtime.
+       * A fan-in node (2+ incoming edges, or a conditional/default source)
+       * whose `z.object` input keys differ from its incoming node ids. The
+       * runtime keys that input by source id, so the mismatch would fail at
+       * runtime; lint catches it earlier.
        */
       readonly kind: "fan-in-key-mismatch";
       readonly nodeId: NodeId;

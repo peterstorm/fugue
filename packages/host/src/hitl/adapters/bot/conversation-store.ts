@@ -36,6 +36,7 @@ export const createInMemoryConversationStore = (): ConversationStorePort => {
 };
 
 const refKey = (tenant: TenantId): string => `fugue:${tenant}:hitl:bot:convref:default`;
+// Routing only (FR-041); the click path's `canAccessDag` is the authz gate.
 const teamRefKey = (tenant: TenantId, team: string): string => `fugue:${tenant}:hitl:bot:convref:team:${team}`;
 
 export const createRedisConversationStore = (
