@@ -873,6 +873,39 @@ describe("createRedisConversationStore", () => {
     if (!got.ok) expect(got.error.kind).toBe("internal-invariant-violated");
   });
 
+  it.each<[string, string, string]>([
+    ["non-JSON", "{not json", "hitl/bot: corrupt conversation reference (malformed JSON)"],
+    ["wrong-shape", '{"serviceUrl":""}', "hitl/bot: corrupt conversation reference (invalid shape)"],
+  ])("a %s stored reference is refused as corrupt, logged once with its reason, and its bytes never reach the caller", async (_label, stored, logged) => {
+    const errors: { readonly message: string; readonly data: Record<string, unknown> | undefined }[] = [];
+    const logger: LogPort = { info: () => {}, warn: () => {}, error: (message, data) => { errors.push({ message, data }); } };
+    const redis = createMemoryRedis();
+    redis.seed(REF_KEY, stored);
+    const store = createRedisConversationStore(redis.port, TENANT, logger);
+    const got = await store.getDefaultReference();
+    expect(got).toEqual(err({ kind: "internal-invariant-violated", message: "corrupt conversation reference", context: {} }));
+    expect(errors.map((e) => e.message)).toEqual([logged]);
+    expect(JSON.stringify(got)).not.toContain(stored);
+  });
+
+  it("a corrupt per-team reference is refused the same way", async () => {
+    const redis = createMemoryRedis();
+    redis.seed("fugue:tenant-a:hitl:bot:convref:team:sales", '{"conversationId":"19:x"}');
+    const got = await createRedisConversationStore(redis.port, TENANT).getTeamReference("sales");
+    expect(got).toEqual(err({ kind: "internal-invariant-violated", message: "corrupt conversation reference", context: {} }));
+  });
+
+  it("writes default and per-team references under the tenant prefix with no expiry", async () => {
+    const redis = createMemoryRedis();
+    const store = createRedisConversationStore(redis.port, TENANT);
+    await store.saveDefaultReference({ serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:abc" });
+    await store.saveTeamReference("sales", { serviceUrl: TRUSTED_SERVICE_URL, conversationId: "19:sales" });
+    const teamKey = "fugue:tenant-a:hitl:bot:convref:team:sales";
+    expect([...redis.keys()].sort()).toEqual([REF_KEY, teamKey].sort());
+    expect(redis.ttlSecOf(REF_KEY)).toBeUndefined();
+    expect(redis.ttlSecOf(teamKey)).toBeUndefined();
+  });
+
   it("propagates a Redis get failure", async () => {
     const broken: RedisPort = { ...createMemoryRedis().port, async get(): Promise<Result<string | null, HostError>> { return err({ kind: "redis-unavailable", operation: "GET" }); } };
     const store = createRedisConversationStore(broken, TENANT);

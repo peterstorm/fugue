@@ -82,6 +82,48 @@ describe("notificationContentOf — the output preview is cut at 4000 characters
   });
 });
 
+describe("notificationContentOf — the output preview never throws (FR-040)", () => {
+  // A throw here would escalate a parked run to a retriable node-failed.
+  const cyclic: Record<string, unknown> = { reply: "Hi" };
+  cyclic["self"] = cyclic;
+  // JSON.stringify yields undefined, then String() finds no toString to call.
+  const nullPrototype = Object.assign(Object.create(null) as object, { toJSON: () => undefined });
+  // JSON.stringify yields undefined for a function, then String() calls its toString.
+  const hostileToString = Object.assign(() => undefined, {
+    toString: () => {
+      throw new Error("hostile toString");
+    },
+  });
+
+  it.each<[string, unknown]>([
+    ["a cyclic output", cyclic],
+    ["a null-prototype output String() cannot coerce", nullPrototype],
+    ["an output whose toString throws", hostileToString],
+  ])("%s still renders a review body with a string preview", (_label, output) => {
+    expect(() => notificationContentOf(reviewNotificationOf({ output }))).not.toThrow();
+    expect(typeof previewOf(output)).toBe("string");
+  });
+
+  it("the fallback preview of a cyclic output carries no raw JSON (it is the safe message, not a partial stringify)", () => {
+    expect(previewOf(cyclic)).not.toContain('"reply"');
+  });
+});
+
+describe("notificationContentOf — a re-authorization notice's body (AD-13, FR-017)", () => {
+  it("says where the run parked, what to present to which endpoint, and until when", () => {
+    const { body } = notificationContentOf(notice);
+    const texts = body.map((block) => (block as { readonly text: string }).text);
+    expect(texts[0]).toBe("Re-authorization required");
+    expect(texts[1]).toBe("DAG `lead-desk` · node `read-sites` · run `run-77`");
+    expect(texts[2]).toBe("The run is parked: capability `msgraph:sites.read` needs its initiator's delegated credential (custody-expired).");
+    expect(texts[3]).toBe(
+      "The initiator presents a delegated token (delegation is not configured on this host) in the `X-Fugue-Delegated-Authorization` header to POST `/runs/run-77/delegation`.",
+    );
+    expect(texts[4]).toBe(`Until ${new Date(notice.view.until).toISOString()} (${notice.view.until} ms); past it the run fails.`);
+    expect(texts).not.toContain("Human review required");
+  });
+});
+
 describe("both transports send the shared content, adding only their controls", () => {
   it.each<[string, RunNotification]>([
     ["a review", review],
