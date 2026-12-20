@@ -184,6 +184,7 @@ export const parseNodeStateRecord = (
   }
   const parsedCompletedAt = parseCanonicalIsoDate(completedAt, "completedAt");
   if (!parsedCompletedAt.ok) return err(parsedCompletedAt.error);
+  // ID_PATTERN was verified above, so the validating brand cannot throw.
   return ok({ nodeId: __brandNodeId(nodeId), output, completedAt: parsedCompletedAt.value });
 };
 
@@ -406,12 +407,13 @@ export interface Checkpointer {
    * `SaveNodeOpts`). Implementers route it through `encodeStoredNodeKey`.
    */
   saveNode(runId: RunId, state: NodeState, opts?: SaveNodeOpts): Promise<Result<void, FrameworkError>>;
+  /**
+   * The failure kind for unstorable metadata differs per backend, pinned in
+   * each backend's tests: file `checkpoint-write-failed` (ADR-0080), in-memory
+   * `cache-error` `checkpoint:setMeta`, Redis `cache-error` `setMeta`.
+   */
   setMeta(runId: RunId, meta: RunMeta): Promise<Result<void, FrameworkError>>;
 }
-
-// `setMeta` failure kind for unstorable metadata differs per backend, pinned in
-// each backend's tests: file `checkpoint-write-failed` (ADR-0080), in-memory
-// `cache-error` `checkpoint:setMeta`, Redis `cache-error` `setMeta`.
 
 /**
  * In-memory storage record, exported so tests can seed a store through the

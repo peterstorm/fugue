@@ -23,7 +23,8 @@ const SRC = join(__dirname, "..");
  *
  * `node -> errors`: `errors.ts` needs `Capability`, which is DERIVED from
  * `CapabilityRegistry`, whose own fields are the capability client types
- * (`LlmClient`, …) declared alongside `NodeContext`. Moving the registry to a
+ * (`LlmClient`, …) declared alongside `NodeContext` (`LlmClient` lives in
+ * `types/llm.ts`, which imports `NodeContext` back). Moving the registry to a
  * leaf relocates the cycle rather than removing it, and the registry is the
  * declaration-merging seam five adapter packages augment (ADR-0051), so it is
  * the last thing to move casually.
@@ -35,7 +36,8 @@ const SRC = join(__dirname, "..");
 const ALLOWED_CLUSTERS: readonly (readonly string[])[] = [
   // The capability/error cluster. `errors.ts` needs `Capability`, DERIVED from
   // `CapabilityRegistry`, whose fields are the capability client types declared
-  // beside `NodeContext`. The entanglement runs through observer/events/
+  // beside `NodeContext` (`LlmClient` lives in `types/llm.ts`, which imports
+  // `NodeContext` back). The entanglement runs through observer/events/
   // http-capability too, so this is one mutually-recursive cluster rather than
   // a misplaced type — and the registry is the declaration-merging seam five
   // adapter packages augment (ADR-0051).
