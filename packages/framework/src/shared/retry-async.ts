@@ -1,8 +1,4 @@
 // retryAsync — generic async retry with linear backoff.
-//
-// Extracted from scheduler.ts to avoid hand-rolled retry loops.
-// The scheduler, resolveDependents, and any future retry-needing code
-// should use this instead of inlining attempt loops.
 
 import { fwLogger } from "../logger.js";
 
@@ -20,18 +16,13 @@ interface RetryOpts {
   readonly maxAttempts: number;
   /** Base delay in ms — multiplied by (attempt index) for linear backoff. */
   readonly baseDelayMs: number;
-  /** Human-readable label for log messages. */
+  /** Label for log messages. */
   readonly label: string;
 }
 
 /**
- * Retry an async operation with linear backoff. Returns the result on
- * success, or throws the last error after all attempts are exhausted.
- *
- * Delay between attempt `i` and `i+1` is `baseDelayMs * (i + 1)`.
- *
- * On exhaustion, the last `Error` is thrown as-is; a non-`Error` thrown value
- * is wrapped in an `Error` so callers always receive the documented shape.
+ * Retry with delay `baseDelayMs * (i + 1)` after attempt `i`. On exhaustion the
+ * last error is thrown, wrapped in an `Error` if it is not one.
  */
 export const retryAsync = async <T>(
   fn: () => Promise<T>,
@@ -52,8 +43,6 @@ export const retryAsync = async <T>(
       }
     }
   }
-  // Guarantee an Error instance propagates — callers can always access
-  // `.message` and `.stack` without type narrowing.
   throw lastError instanceof Error
     ? lastError
     : new Error(`[${opts.label}] exhausted ${opts.maxAttempts} attempts: ${String(lastError)}`);

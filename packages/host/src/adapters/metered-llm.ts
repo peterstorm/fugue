@@ -1,12 +1,8 @@
 /**
- * Narrow run-scoped `LlmClient` decorator.
- *
- * All mutable accounting, enforcement, logging, and ledger sequencing live in
- * the shared `RunSpendAuthority`; this module exposes only the two standard
- * provider operations and delegates both through that authority. It deliberately
- * does not proxy subtype methods: an augmented capability declares aliases in
- * `CapabilityHandle.runScopedOperations`, and the host binds them to this
- * metered surface so provider aliases cannot self-call behind the budget gate.
+ * Narrow run-scoped `LlmClient` decorator: the two standard operations, both
+ * through the shared `RunSpendAuthority`. It does not proxy subtype methods: an
+ * augmented capability declares aliases in `CapabilityHandle.runScopedOperations`
+ * and the host binds them here, so aliases cannot self-call behind the budget gate.
  */
 
 import { match } from "ts-pattern";
@@ -43,9 +39,7 @@ const requestBoundaryError = (message: string): FrameworkError => ({
   message: `LLM request boundary: ${message}`,
 });
 
-// The descriptor walk itself is `framework/src/types/own-data.ts` (shared with the framework's
-// spend/origin/binding boundaries). These wrap it in this module's wording and
-// error type — the mechanism is shared, the diagnostics stay local.
+// The descriptor walk is `framework/src/types/own-data.ts`; only the wording is local.
 const snapshotDataObject = (
   value: unknown,
   label: string,
@@ -84,11 +78,7 @@ const requiredData = (
     ? ok(source[key])
     : err(requestBoundaryError(`request.${String(key)} is required`));
 
-/**
- * `label` names the offending path so a tool schema rejection is not reported
- * as a top-level `request.schema` failure, and so callers can propagate the
- * specific reason (not an object / no safeParse / not inspectable) verbatim.
- */
+/** `label` names the offending path, so a tool schema rejection is not reported as `request.schema`. */
 const parseSchema = (
   value: unknown,
   label = "request.schema",
@@ -218,8 +208,7 @@ const snapshotRequest = <T extends LlmRequest<unknown> | SendWithToolsRequest<un
           source.temperature > 1)) {
       return err(requestBoundaryError("request.temperature must be finite and between 0 and 1"));
     }
-    if (source.tracer !== undefined && source.tracer !== null &&
-        (typeof source.tracer !== "object" || source.tracer === null)) {
+    if (source.tracer !== undefined && source.tracer !== null && typeof source.tracer !== "object") {
       return err(requestBoundaryError("request.tracer must be an object or null when present"));
     }
   } else {
@@ -308,13 +297,7 @@ export const createMeteredLlm = (
 ): LlmClient => {
   const boundPricingModel = snapshotPricingModel(pricingModel);
 
-  /**
-   * The one path from a caller's request to the inner client: snapshot first,
-   * then dispatch the SNAPSHOT through the authority. Both operations route
-   * here so neither can grow a way to reach `inner` without being metered, and
-   * so a failed snapshot always short-circuits to the typed `Err` rather than
-   * an unmetered call.
-   */
+  /** The one path to `inner`: the snapshot, never the caller's request, through the authority; a failed snapshot short-circuits. */
   const dispatch = <O, Req extends MeteredRequest<O>>(
     operation: MeteredLlmOperation,
     snapshot: Result<Req, FrameworkError>,
@@ -331,8 +314,7 @@ export const createMeteredLlm = (
       : Promise.resolve(snapshot);
 
   return Object.freeze({
-    // Who serves the calls is the inner client's fact; the LLM nodes stamp it
-    // on their spans, so the decorator must not hide it.
+    // LLM nodes stamp the provider on their spans; the decorator must not hide it.
     ...(inner.provider === undefined ? {} : { provider: inner.provider }),
     sendStructured: <O>(
       req: LlmRequest<O>,

@@ -194,11 +194,7 @@ const settledLlmResult = <O>(
       if (!rawText.ok || typeof rawText.value !== "string") {
         return malformed("successful response rawText must be an own string data property");
       }
-      // `thinking` is OPTIONAL, so the absent-vs-accessor distinction that
-      // `ownDataValue` collapses is load-bearing here: absent is valid, an
-      // accessor is malformed. `readOptionalOwnDataProperty` is the shared
-      // primitive for exactly that — this used to be a hand-rolled descriptor
-      // walk, the last un-migrated copy of the own-data defence.
+      // `thinking` is optional: absent is valid, an accessor is malformed.
       const thinkingRead = readOptionalOwnDataProperty(response, "thinking");
       if (thinkingRead.kind === "accessor") {
         return malformed("successful response thinking must be an own data property when present");
@@ -209,9 +205,7 @@ const settledLlmResult = <O>(
       }
       return {
         result: ok({
-          // LlmClient owns the one schema parse. Re-parsing its typed output
-          // here would apply Zod transforms twice (and can reject output types
-          // that intentionally differ from their input types).
+          // LlmClient owns the one schema parse; re-parsing would apply Zod transforms twice.
           output: output.value as O,
           rawText: rawText.value,
           ...(thinking !== undefined ? { thinking } : {}),

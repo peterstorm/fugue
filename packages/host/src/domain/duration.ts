@@ -1,5 +1,5 @@
 /**
- * The ONLY EpochMs and DurationMs builders and the only instant arithmetic of
+ * The only EpochMs and DurationMs builders and the only instant arithmetic of
  * the identity subsystem (CT-1). Pure: no clock is read here; a clock is a
  * `() => EpochMs` its caller builds with epochMsOf.
  *

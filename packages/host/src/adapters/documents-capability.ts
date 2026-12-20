@@ -1,36 +1,19 @@
 /**
- * buildDocumentsCapability — the SINGLE `documents` capability wiring shared
- * by BOTH host entries (the single-tenant `main.ts` and the multi-tenant
- * `worker-main.ts`), so the adapter selection can never drift between the
- * topologies (ADR-0052).
+ * The one `documents` capability wiring shared by `main.ts` and `worker-main.ts`,
+ * so adapter selection cannot drift between topologies (ADR-0052).
  *
- *   DOCUMENTS_ADAPTER unset     → undefined — the capability is NOT registered
- *                                 and a DAG declaring `requires: ["documents"]`
- *                                 fails the boot-time capability check (the
- *                                 stock zero-regression baseline — same gating
- *                                 as the oracle / authedHttp capabilities)
+ *   DOCUMENTS_ADAPTER unset     → undefined: not registered, and a DAG requiring
+ *                                 `documents` fails the boot-time capability check
  *   DOCUMENTS_ADAPTER=fs        → @fuguejs/fs rooted at DOCUMENTS_FS_ROOT
- *                                 (mounted volume / initContainer-staged files)
- *   DOCUMENTS_ADAPTER=ms-graph  → @fuguejs/ms-graph with app-only client
- *                                 credentials (MSGRAPH_TENANT_ID /
- *                                 MSGRAPH_CLIENT_ID / MSGRAPH_CLIENT_SECRET)
- *                                 via the v2.0 client-credentials token
- *                                 provider (ms-graph-token.ts: single-flight,
- *                                 cached with a 60 s refresh lead).
- *                                 Optional overrides: MSGRAPH_BASE_URL
- *                                 (sovereign cloud — the token scope derives
- *                                 from its origin when MSGRAPH_SCOPE is
- *                                 unset), MSGRAPH_TOKEN_URL, MSGRAPH_SCOPE,
- *                                 MSGRAPH_REQUEST_TIMEOUT_MS.
- *                                 MSGRAPH_RESOLVE_PATHS=true wraps the stock
- *                                 adapter in `createPathResolvingMsGraphAdapter`
+ *   DOCUMENTS_ADAPTER=ms-graph  → @fuguejs/ms-graph over app-only client
+ *                                 credentials (ms-graph-token.ts). MSGRAPH_BASE_URL
+ *                                 (sovereign cloud) also derives the token scope
+ *                                 when MSGRAPH_SCOPE is unset. MSGRAPH_RESOLVE_PATHS
+ *                                 opts into `createPathResolvingMsGraphAdapter`
  *                                 (peterstorm/fugue#36) for tenants whose Graph
- *                                 backend rejects the documented item-path URL
- *                                 forms tenant-wide.
+ *                                 backend rejects the item-path URL forms.
  *
- * Credentials come only from config; the client secret is NEVER logged — the
- * caller's log line carries the adapter name + base URL + resolve flag at
- * most (FR-041/SC-008, mirroring the oracle capability).
+ * The client secret is never logged (FR-041/SC-008).
  */
 
 import type { CapabilityHandle } from "@fuguejs/framework";
@@ -97,13 +80,9 @@ export const buildDocumentsCapability = async (
         : {}),
     };
 
-    // Dynamic import mirrors the @fuguejs/fs / ioredis pattern — the adapter
-    // package loads only when configured.
+    // Loaded only when configured.
     const { createMsGraphAdapter, createPathResolvingMsGraphAdapter } =
       await seams.loadMsGraphAdapters();
-    // Opt-in (default false): standard tenants keep the stock adapter's
-    // documented item-path URL shape; the path-resolving wrapper is for the
-    // tenant class in peterstorm/fugue#36.
     return config.MSGRAPH_RESOLVE_PATHS
       ? createPathResolvingMsGraphAdapter(adapterConfig)
       : createMsGraphAdapter(adapterConfig);
@@ -112,11 +91,7 @@ export const buildDocumentsCapability = async (
   return undefined;
 };
 
-/**
- * The boot log line for the wired `documents` capability — shared by both
- * entries so the wording (and what it reveals) can never drift. Carries the
- * adapter + non-secret config only: never credentials (FR-041/SC-008).
- */
+/** The boot log line for the wired `documents` capability: non-secret config only (FR-041/SC-008). */
 export const describeDocumentsAdapter = (config: HostConfig): string => {
   if (config.DOCUMENTS_ADAPTER === "fs") {
     return `@fuguejs/fs rooted at ${config.DOCUMENTS_FS_ROOT}`;

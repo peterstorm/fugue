@@ -1,12 +1,7 @@
 /**
  * Why a run's custody is released (CT-3, INV-4), derived from what the
- * run-authority lifecycle observed and never chosen by a caller. Pure and
- * total over RunBracketEnding:
- *
- *   - a settled sync run keeps its outcome; a rejected sync body releases as a
- *     sync run settled `failed`, so the two are one cause
- *   - an ended HITL run keeps its outcome
- *   - an abandoned establishment keeps its path and its step
+ * run-authority lifecycle observed, never chosen by a caller. A rejected sync
+ * body releases as a sync run settled `failed`.
  */
 
 import { match } from "ts-pattern";

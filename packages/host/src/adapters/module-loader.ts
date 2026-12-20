@@ -1,12 +1,9 @@
 /**
- * Module Loader — Dynamic import of DAG modules with validation.
+ * Discovers DAG modules, imports them with per-SHA cache-busting and validates
+ * each default export. Every failure is a `Result.err`; the loader never throws.
  *
- * Discovers DAG modules by glob pattern, imports them with cache-busting,
- * and validates each default export against DagRegistrationSchema.
- * All failures are captured as Result.err — loader never throws.
- *
- * @satisfies FR-004 — Validate each module against DagRegistration schema; invalid DAGs MUST NOT be registered
- * @satisfies NFR-010 — A failing DAG import MUST NOT affect other already-registered DAGs
+ * @satisfies FR-004 — invalid DAGs are not registered
+ * @satisfies NFR-010 — a failing DAG import does not affect other DAGs
  */
 
 import { readdir, readFile } from "node:fs/promises";
@@ -23,15 +20,9 @@ import type { LoadResult, LoadError, BulkLoadResult, ModuleLoaderPort } from "..
 /** Bun's native YAML parser (not yet in @types/bun) — typed minimally here. */
 const BunYAML = (Bun as unknown as { YAML?: { parse: (s: string) => unknown } }).YAML;
 
-// ── fugue.yaml (per-DAG deployment config) ─────────────────────────────────
-
 /**
- * Read and validate a sibling `fugue.yaml` from the DAG's directory.
- *
- * - Missing file → `ok(null)` — fugue.yaml is optional.
- * - Present but malformed/schema-invalid → `err` — the caller treats it as an
- *   isolated load failure (the DAG is skipped, others are unaffected; NFR-010),
- *   because silently ignoring deployment config would mask operator mistakes.
+ * The optional sibling `fugue.yaml`: missing → `ok(null)`; malformed → `err`,
+ * an isolated load failure, since ignoring deployment config would mask mistakes.
  */
 const loadFugueYaml = async (modulePath: string): Promise<Result<FugueYaml | null, HostError>> => {
   const yamlPath = join(dirname(modulePath), "fugue.yaml");
@@ -43,8 +34,7 @@ const loadFugueYaml = async (modulePath: string): Promise<Result<FugueYaml | nul
     if (probe.kind === "code" && probe.code === "ENOENT") return ok(null);
     return err({ kind: "config-invalid", message: `Cannot read ${yamlPath}: ${safeErrorMessage(e)}` });
   }
-  // Guard the native API at first use: if Bun.YAML is unavailable on this runtime, report
-  // THAT — not a misleading "malformed fugue.yaml" that blames the operator's file.
+  // Report a missing Bun.YAML as such, not as a malformed operator file.
   if (typeof BunYAML?.parse !== "function") {
     return err({ kind: "config-invalid", message: `Cannot parse ${yamlPath}: Bun.YAML API unavailable in this runtime` });
   }
@@ -56,11 +46,6 @@ const loadFugueYaml = async (modulePath: string): Promise<Result<FugueYaml | nul
   }
   return parseFugueYaml(parsed, yamlPath);
 };
-
-// (applyFugueYaml + missingEnvVars are pure domain logic — see domain/dag-registration.ts.)
-
-
-// ── Implementation ─────────────────────────────────────────────────────────
 
 /** Total stack extraction for import diagnostics; hostile accessors mean no stack. */
 const safeImportStack = (error: unknown): string | undefined => {
@@ -88,16 +73,7 @@ const reportPromptError = (
   }
 };
 
-/**
- * Load a single DAG module from the filesystem.
- *
- * - Uses `import(path + "?v=" + sha)` for cache-busting between versions
- * - Validates default export against DagRegistrationSchema
- * - Catches thrown errors during import (syntax, missing deps)
- * - Never throws — all failures returned as Result.err
- *
- * @satisfies FR-004, NFR-010
- */
+/** @satisfies FR-004, NFR-010 */
 export const loadDagModule = async (
   modulePath: string,
   sha: GitSha,
@@ -107,7 +83,7 @@ export const loadDagModule = async (
   let mod: unknown;
 
   try {
-    // Bun treats ?v=X as distinct module specifier → fresh evaluation per SHA
+    // Bun treats ?v=X as a distinct specifier: fresh evaluation per SHA.
     mod = await import(`${modulePath}?v=${sha}`);
   } catch (e) {
     return err({
@@ -142,7 +118,7 @@ export const loadDagModule = async (
     });
   }
 
-  // Load + merge sibling fugue.yaml (deployment config). Overrides dag.ts config.
+  // fugue.yaml overrides dag.ts config.
   const yamlResult = await loadFugueYaml(modulePath);
   if (!yamlResult.ok) {
     return yamlResult;
@@ -150,7 +126,6 @@ export const loadDagModule = async (
   const yaml = yamlResult.value;
   const registration = yaml ? applyFugueYaml(baseRegistration, yaml) : baseRegistration;
 
-  // Fail-closed env requirement check (fugue.yaml `env` declares required host env vars).
   if (yaml && yaml.env.length > 0) {
     const missing = missingEnvVars(yaml.env, env);
     if (missing.length > 0) {
@@ -163,19 +138,13 @@ export const loadDagModule = async (
     }
   }
 
-  // Load prompts from the sibling directory. Only an absent directory is optional;
-  // a discovered-but-unreadable asset fails this DAG load with its real cause.
   const promptErrorHandler = onPromptError ?? ((path: string, e: unknown) => {
-    // Fallback when no logger injected — prompt errors still surfaced, just via console
     console.warn(`[module-loader] Failed to read prompt file '${path}': ${safeErrorMessage(e)}`);
   });
   const promptsResult = await loadPromptsForModule(modulePath, promptErrorHandler);
   if (!promptsResult.ok) return promptsResult;
   const prompts = promptsResult.value;
 
-  // Opt-in prompt versioning: when prompts/registry.json exists, every prompt
-  // must match its registered hash. Fail-closed per DAG (NFR-010): an edited-
-  // without-bump prompt must not deploy.
   const registryResult = await validatePromptRegistry(modulePath, prompts, idResult.value);
   if (!registryResult.ok) {
     return registryResult;
@@ -192,16 +161,10 @@ export const loadDagModule = async (
 };
 
 /**
- * Validate the optional prompts/registry.json (prompt versioning, opt-in).
- *
- * Shape: `{ "<prompt-name>": { "version": "1.0.0", "hash": "<sha256/16>" } }` —
- * the same contract as the framework's `FilePromptRegistry`. When the file is
- * absent the check is skipped (prompts are still implicitly versioned by git).
- * When present, ALL of these fail the DAG load:
- * - malformed registry JSON / entry shape,
- * - a loaded prompt missing from the registry,
- * - a registry entry whose prompt file is missing,
- * - a hash mismatch (prompt edited without a version bump).
+ * Opt-in prompt versioning via prompts/registry.json, the framework
+ * `FilePromptRegistry` contract (`{ "<name>": { version, hash } }`). When present,
+ * any malformed entry, unregistered prompt, missing prompt file or hash mismatch
+ * fails the DAG load, so a prompt edited without a version bump cannot deploy.
  */
 const validatePromptRegistry = async (
   modulePath: string,
@@ -273,10 +236,9 @@ const validatePromptRegistry = async (
 };
 
 /**
- * Load all .txt files from a prompts/ directory colocated with the DAG module.
- * Returns `ok(emptyMap)` only when the directory is absent. Any other directory
- * or file read failure is a typed deployment error so a partial prompt set can
- * never register and later masquerade as `prompt-not-found`.
+ * The `.txt` files of the sibling prompts/ directory. Only an absent directory is
+ * `ok(empty)`; any read failure is an error, so a partial prompt set can never
+ * register and later masquerade as `prompt-not-found`.
  */
 export const loadPromptsForModule = async (
   modulePath: string,
@@ -317,43 +279,19 @@ export const loadPromptsForModule = async (
 };
 
 /**
- * Discover all DAG module paths in the given root directory.
- *
- * Convention: `dags/{team}/.../{dag-name}/dag.ts` — the FIRST folder under
- * dags/ is the team (see `extractTeam`); intermediate folders are free-form
- * intra-team grouping (e.g. dags/business-sales/leads/lead-scoring/dag.ts).
- * A `dag.ts` file marks a DAG root at ANY depth, so the glob is depth-agnostic
- * (`dags/**` + `dag.ts`) rather than the old fixed two-level team/dag glob.
- *
- * `dag.ts` therefore means "this is a DAG root" — do NOT name a non-DAG module
- * `dag.ts` (a node helper, a barrel) anywhere under dags/. Paths inside a
- * node_modules/ are excluded so a baked dependency's example `dag.ts` is never
- * mistaken for a deployed DAG.
- *
- * Returns absolute paths to each discovered dag.ts file.
- * Wraps all I/O in Result — never throws.
+ * Sorted absolute paths of every `dag.ts` at any depth under `dagsRoot`, which
+ * may be the repo root (`dags/{team}/.../{name}/dag.ts`, team = first folder,
+ * see `extractTeam`) or the dags root itself. Any file named `dag.ts` marks a
+ * DAG root. Paths inside node_modules/ are excluded: a baked image's dependency
+ * may ship its own example `dag.ts`.
  */
 export const discoverDagPaths = async (dagsRoot: string): Promise<Result<string[], HostError>> => {
   try {
-    const pathSet = new Set<string>();
-    // A baked image (DAGS_LOCAL_PATH) ships node_modules alongside dags/; a
-    // dependency may carry its own example dag.ts. Never register those.
-    const isDeployable = (file: string): boolean => !file.includes("/node_modules/");
-
-    // Any depth under dags/ — supports both dags/{team}/{dag} and deeper
-    // domain grouping like dags/{team}/{domain}/{dag}.
-    const primaryGlob = new Bun.Glob("dags/**/dag.ts");
-    for await (const file of primaryGlob.scan({ cwd: dagsRoot, absolute: true })) {
-      if (isDeployable(file)) pathSet.add(file);
+    const paths: string[] = [];
+    for await (const file of new Bun.Glob("**/dag.ts").scan({ cwd: dagsRoot, absolute: true })) {
+      if (!file.includes("/node_modules/")) paths.push(file);
     }
-
-    // Fallback glob for flat layouts (cwd is already the dags root) — dedup via Set.
-    const altGlob = new Bun.Glob("**/dag.ts");
-    for await (const file of altGlob.scan({ cwd: dagsRoot, absolute: true })) {
-      if (isDeployable(file)) pathSet.add(file);
-    }
-
-    return ok([...pathSet].sort());
+    return ok(paths.sort());
   } catch (e) {
     return err({
       kind: "discovery-failed",
@@ -363,11 +301,7 @@ export const discoverDagPaths = async (dagsRoot: string): Promise<Result<string[
   }
 };
 
-/**
- * Load all discovered DAG modules from a root directory.
- * Errors in individual DAGs do NOT affect others (NFR-010).
- * Discovery failures are surfaced as errors, never thrown.
- */
+/** Per-DAG failures are isolated (NFR-010). */
 export const loadAll = async (
   dagsRoot: string,
   sha: GitSha,
@@ -395,11 +329,7 @@ export const loadAll = async (
   return { loaded, errors };
 };
 
-/**
- * Create a ModuleLoaderPort using the real filesystem implementations.
- * Accepts an optional logger — when provided, prompt-file read errors route
- * through the structured LogPort instead of console.warn.
- */
+/** Without `logger`, prompt-file read errors go to console.warn. */
 export const createModuleLoader = (logger?: import("../ports.js").LogPort): ModuleLoaderPort => {
   const onPromptError: ((path: string, e: unknown) => void) | undefined = logger
     ? (path, e) => logger.warn("[module-loader] Failed to read prompt file", {

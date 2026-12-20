@@ -5,13 +5,10 @@
 // epoch, `ceilingsRaised` decides whether a budget-raising redeploy happened:
 //   - the run is now unbudgeted, or
 //   - a seeded axis is no longer limited, or
-//   - some seeded axis's limit went UP.
-// Anything else — equal limits, lowered limits, an extra axis added — keeps
-// the refusal STICKY: the fan refuses again before dispatching any child.
-// Ceilings cannot change without a redeploy, so "not raised" means "no
-// budget-raising redeploy", independent of the remainder or per-child cost.
-//
-// Functional core: pure, no I/O.
+//   - some seeded axis's limit went up.
+// Anything else (equal or lowered limits, an extra axis) keeps the refusal
+// sticky: the fan refuses again before dispatching any child. Ceilings change
+// only by redeploy, so this is independent of the remainder. Pure.
 
 import { match } from "ts-pattern";
 import type { Remaining } from "../../types/budget-capability.js";

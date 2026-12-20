@@ -1,9 +1,6 @@
 /**
- * Shared span enrichment for LLM calls.
- * Used by both the generic LLM node and the eval-judge node.
- *
- * Uses vendor-neutral OTel primitives: flat attributes + span events.
- * Backend-specific exporters (e.g., MLflow) transform these into their format.
+ * Shared span enrichment for LLM calls (the LLM and eval-judge nodes), using
+ * vendor-neutral flat attributes and span events; backend exporters translate.
  */
 import { trace, type Span } from "@opentelemetry/api";
 import { costBreakdownUsd, costRatesFor, isPricedModel } from "../llm/cost.js";
@@ -37,13 +34,8 @@ export interface EnrichLlmSpanOpts {
   readonly promptHash?: string;
   readonly system: string;
   readonly user: string;
-  /** The call's token consumption, including its provider-side cache split. */
   readonly usage: TokenUsage;
-  /**
-   * The declared cache policy's discriminant, when the call declared one. Drives
-   * `ai.prompt_cache.policy` and, with the usage, `ai.prompt_cache.effective` —
-   * the pair that makes a policy which quietly did nothing visible in a trace.
-   */
+  /** Drives `ai.prompt_cache.policy` and `ai.prompt_cache.effective`, which expose a policy that did nothing. */
   readonly cachePolicy?: ConversationCachePolicy["kind"];
   /** TTL of any cache entry this call wrote — sets the write premium in the cost. */
   readonly cacheWriteTtl?: CacheTtl;
@@ -51,17 +43,14 @@ export interface EnrichLlmSpanOpts {
   /** The client's provider (`LlmClient.provider`); absent → `gen_ai.system = unknown`, no provider name. */
   readonly provider?: GenAiProvider;
   /**
-   * Content filter applied to prompt/output/thinking before attaching to spans.
-   * When `null`/`undefined`, content is fully redacted. Use `piiScrubber` for
-   * regex-based PII removal or `IDENTITY_FILTER` for unfiltered content.
+   * Applied to prompt/thinking before attaching to spans; `null`/`undefined`
+   * fully redacts. Use `piiScrubber` or `IDENTITY_FILTER`.
    */
   readonly contentFilter?: ContentFilter | null;
 }
 
 type CostBreakdown = ReturnType<typeof costBreakdownUsd>;
 
-// Flat attributes — OTel GenAI semconv for model/provider/usage, framework-owned
-// ai.llm.cost_usd for cost (not covered by the spec).
 const setRequestAttributes = (span: Span, opts: EnrichLlmSpanOpts, costUsd: number): void => {
   span.setAttribute(GEN_AI_REQUEST_MODEL, opts.model);
   span.setAttributes(genAiProviderAttributes(opts.provider));
@@ -73,8 +62,7 @@ const setRequestAttributes = (span: Span, opts: EnrichLlmSpanOpts, costUsd: numb
   span.setAttribute(AI_LLM_COST_PRICED, isPricedModel(opts.model));
   if (opts.cachePolicy !== undefined) {
     span.setAttribute(AI_PROMPT_CACHE_POLICY, opts.cachePolicy);
-    // Only meaningful for a call that ASKED for caching: for `none` there is
-    // nothing to be effective or ineffective about.
+    // Only meaningful for a call that asked for caching.
     if (opts.cachePolicy !== "none") {
       span.setAttribute(AI_PROMPT_CACHE_EFFECTIVE, !isCacheInert(opts.usage));
     }
@@ -83,15 +71,9 @@ const setRequestAttributes = (span: Span, opts: EnrichLlmSpanOpts, costUsd: numb
 };
 
 /**
- * One encoding of the filter-or-redact rule the three GenAI message events
- * share: when a content filter is wired the (filtered) text is emitted under
- * `<field>`; when it is not, the text NEVER leaves the process and the event
- * carries `<field>_redacted` plus the original length instead.
- *
- * `field` varies (`content` for system/user, `reasoning_content` for the
- * assistant message) which is why this takes it as a parameter rather than
- * hardcoding `content` — three copies of the ternary is how the redaction
- * rule and the length disclosure drift apart on the field that gets missed.
+ * The filter-or-redact rule of the GenAI message events: filtered text under
+ * `<field>`, or — with no filter — the text never leaves the process and the
+ * event carries `<field>_redacted` plus the original length.
  */
 const contentAttrs = (
   filter: ContentFilter | null,
@@ -102,10 +84,7 @@ const contentAttrs = (
     ? { [field]: filter(text) }
     : { [`${field}_redacted`]: "true", [`${field}_chars`]: text.length };
 
-// OTel GenAI semconv: emit prompts as `gen_ai.system.message` and
-// `gen_ai.user.message` events. Content gated by content filter (PII).
-// The `prompt_name` framework field rides along as an extra attribute on
-// the system message — not part of the spec, but harmless and useful.
+// `prompt_name` rides on the system message as a non-spec framework attribute.
 const addPromptEvents = (span: Span, opts: EnrichLlmSpanOpts, filter: ContentFilter | null): void => {
   span.addEvent(EVENT_GEN_AI_SYSTEM_MESSAGE, {
     role: "system",
@@ -118,9 +97,7 @@ const addPromptEvents = (span: Span, opts: EnrichLlmSpanOpts, filter: ContentFil
   });
 };
 
-// Structured event: cost breakdown (framework-specific — not in GenAI spec).
-// `input_cost` stays the whole prompt side so existing consumers are
-// unaffected; the two cache components refine it.
+// Framework-specific. `input_cost` stays the whole prompt side; the cache components refine it.
 const addCostEvent = (span: Span, cost: CostBreakdown): void => {
   span.addEvent(EVENT_LLM_COST, {
     input_cost: cost.uncachedInput + cost.cacheWrite + cost.cacheRead,
@@ -131,10 +108,7 @@ const addCostEvent = (span: Span, cost: CostBreakdown): void => {
   });
 };
 
-// Thinking/reasoning — emit as a `gen_ai.assistant.message` event with a
-// `reasoning_content` body field. The OTel spec doesn't yet standardize the
-// reasoning field, so this is the framework's convention; consumers that
-// know GenAI semconv will still see the event and the role.
+// The spec does not standardize a reasoning field; `reasoning_content` is the framework's convention.
 const addThinkingEvent = (span: Span, thinking: string, filter: ContentFilter | null): void => {
   span.setAttribute(AI_LLM_HAS_THINKING, true);
   span.addEvent(EVENT_GEN_AI_ASSISTANT_MESSAGE, {
@@ -148,9 +122,7 @@ export const enrichLlmSpan = (opts: EnrichLlmSpanOpts): void => {
   const otelSpan = trace.getActiveSpan();
   if (!otelSpan) return;
 
-  // One cost implementation, shared with `computeCostUsd` — a second copy here
-  // would have kept charging cache reads at the full input rate while the other
-  // learned the multipliers, and no test would have caught the divergence.
+  // One cost implementation, shared with `computeCostUsd`.
   const cost = costBreakdownUsd(costRatesFor(opts.model), opts.usage, opts.cacheWriteTtl);
 
   setRequestAttributes(otelSpan, opts, cost.total);

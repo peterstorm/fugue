@@ -1,30 +1,18 @@
 /**
- * DecisionStore adapter (ADR-0060) — Redis (prod).
+ * DecisionStore adapter (ADR-0060), Redis. Tracks per `(runId, nodeId)` gate
+ * whether it is pending (so a resume-then-re-park loop notifies only once) and
+ * the human's decision (so a resume resolves the gate).
  *
- * Tracks, per `(runId, nodeId)` human gate: whether it is pending (so a
- * resume-then-re-park loop notifies only once) and the human's decision (so a
- * resume resolves the gate). `preparePending` uses atomic create-once `SET NX
- * EX`; first-writer decision resolution is atomic too.
+ * Key layout, tenant-prefixed (AD-4 / FR-013 / SC-001):
+ *   fugue:<tenant>:hitl:pending:<runId>␟<nodeId>   →  "notification-required:<marker>" | "notified:<marker>"
+ *   fugue:<tenant>:hitl:decision:<runId>␟<nodeId>  →  JSON HitlDecision (FR-028)
  *
- * Redis key layout (KEY_SEP between runId/nodeId — see below), tenant-prefixed
- * (AD-4 / FR-013 / SC-001):
- *   fugue:<tenant>:hitl:pending:<runId>␟<nodeId>   →  "notification-required:<marker>"
- *                                                       | "notified:<marker>"
- *   fugue:<tenant>:hitl:decision:<runId>␟<nodeId>  →  JSON HitlDecision (FR-028): the
- *                                                       action, its approver, channel,
- *                                                       decision time and (Teams) activity id
+ * The decision is one value written whole by one conditional create guarded
+ * on the pending marker (AD-9), so an accepted decision never lacks its approver.
  *
- * The decision is ONE value written whole by one conditional create (SET NX
- * guarded on the pending marker, in one optimistic transaction) (AD-9): an
- * accepted decision can never exist without its approver, and the
- * persisted-decision parser (`parseStoredDecision`) refuses any other shape as
- * corrupt.
- *
- * SECURITY INVARIANT (load-bearing for AD-4 / FR-013 / SC-001): the store is
- * constructed bound to ONE `TenantId`, so a single instance can only ever
- * read/write its own tenant's pending markers & decisions — under the per-tenant
- * Redis ACL (`~fugue:<tenant>:*`) it physically cannot name another tenant's
- * gates, making a flat cross-tenant decision key unrepresentable.
+ * Security (AD-4 / FR-013 / SC-001): the store is bound to one `TenantId`;
+ * under the per-tenant Redis ACL (`~fugue:<tenant>:*`) it cannot name another
+ * tenant's gates.
  */
 
 import { z } from "zod";
@@ -41,21 +29,10 @@ import { serializeLossless } from "./lossless-json.js";
 import { DecidedAtMsSchema, NodeIdSchema, approvalChannelShapes } from "./persisted-approval.js";
 
 /**
- * Shape validator for a persisted `HumanAction` (ADR-0060). The decision is read
- * back off the wire (Redis) and then drives the exhaustive transition match on
- * resume, so — exactly like the `tryRunId`/`tryNodeId` smart constructors on the
- * HTTP/bot read paths — it must be PARSED, not `as`-cast: a structurally-invalid
- * value (unknown `kind`, an `approve-with-edit` missing `newOutput`, a `reject`
- * missing `reason`) must be rejected here rather than resuming a run with a
- * corrupt decision. `targetNodeId` is refined through the same `tryNodeId` smart
- * constructor the ingress paths use, so a persisted reroute target outside
- * `ID_PATTERN` is rejected rather than flowing in as a branded `NodeId`.
- *
- * Strict, and with no `actor` (a `DecidedAction`): the decision names its
- * approver (FR-028), the one statement of who decided, and the action the run
- * resumes with takes its actor from that approver (`approverDisplayOf`). A
- * stored action naming an actor of its own is corrupt, so the two can never
- * disagree.
+ * A persisted `HumanAction`, parsed (it drives the exhaustive transition match
+ * on resume). Strict and with no `actor` (a `DecidedAction`): the decision's
+ * approver (FR-028) is the one statement of who decided, so a stored action
+ * naming its own actor is corrupt.
  */
 const HumanActionSchemaDefinition = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("approve") }),
@@ -72,12 +49,7 @@ type ExhaustiveHumanActionSchema = [MissingHumanActionKind] extends [never]
   : never;
 const HumanActionSchema: ExhaustiveHumanActionSchema = HumanActionSchemaDefinition;
 
-/**
- * The persisted decision (FR-028): one strict object per channel, so an HTTP
- * decision cannot name a Teams approver or carry an activity id, a Teams
- * decision cannot lack its activity id, and no decision lacks its approver or
- * its decision time.
- */
+/** The persisted decision (FR-028): one strict object per channel. */
 const StoredDecisionSchema: z.ZodType<HitlDecision> = z.discriminatedUnion("channel", [
   z.strictObject({ ...approvalChannelShapes.http, action: HumanActionSchema, decidedAtMs: DecidedAtMsSchema }),
   z.strictObject({ ...approvalChannelShapes.teams, action: HumanActionSchema, decidedAtMs: DecidedAtMsSchema }),
@@ -86,7 +58,6 @@ const StoredDecisionSchema: z.ZodType<HitlDecision> = z.discriminatedUnion("chan
 /** A stored decision that is not one whole `HitlDecision`: never delivered, never resumed on. */
 export type StoredDecisionCorrupt = { readonly kind: "stored-decision-corrupt"; readonly issues: readonly string[] };
 
-/** The persisted-decision parser: one whole `HitlDecision`, or corrupt (a bare action, a mismatched channel, no approver). */
 export const parseStoredDecision = (raw: unknown): Result<HitlDecision, StoredDecisionCorrupt> => {
   const parsed = StoredDecisionSchema.safeParse(raw);
   return parsed.success
@@ -103,30 +74,17 @@ const serializeDecision = (decision: HitlDecision): Result<string, HostError> =>
   });
 
 /**
- * Composite-key separator between `runId` and `nodeId`. The unit separator
- * (U+001F) is chosen deliberately: it is OUTSIDE the id alphabet
- * (`ID_PATTERN = /^[A-Za-z0-9_:-]{1,128}$/`) so the two-part key is injective — unlike
- * a `:` separator, which collides because `:` is a legal id character
- * (`(runId="a:b", nodeId="c")` and `(runId="a", nodeId="b:c")` would otherwise
- * map to the same key). Unlike a NUL byte (also outside the alphabet) it keeps
- * the source/keys git-text and grep-friendly rather than classifying the file
- * as binary.
+ * Composite-key separator: U+001F is outside the id alphabet (`:` is inside
+ * it), so the two-part key is injective; unlike NUL it keeps keys grep-friendly.
  */
 const KEY_SEP = "\x1f";
 
-// ── Redis Adapter (production) ───────────────────────────────────────────────
-
-// The prefixes are derived from the bound `TenantId`, so every key a store
-// instance emits is forced under `fugue:<tenant>:hitl:`. There is no code path
-// that builds a pending/decision key without a tenant.
 const pendingKey = (tenant: TenantId, runId: RunId, nodeId: NodeId): string => `fugue:${tenant}:hitl:pending:${runId}${KEY_SEP}${nodeId}`;
 const decisionKey = (tenant: TenantId, runId: RunId, nodeId: NodeId): string => `fugue:${tenant}:hitl:decision:${runId}${KEY_SEP}${nodeId}`;
 
 interface RedisDecisionStoreConfig {
   /** TTL applied to pending/decision keys, in seconds. Should exceed the run TTL. */
   readonly ttlSec: number;
-  /** Fresh marker token for notification-delivery CAS. Defaults to randomUUID. */
-  readonly newPendingMarker?: () => string;
 }
 
 const NOTIFICATION_REQUIRED_PREFIX = "notification-required:";
@@ -149,7 +107,6 @@ const parsePendingReview = (raw: string): Result<PendingReview, HostError> => {
   });
 };
 
-/** One tenant's gate keyspace: the Redis port, the bound tenant, and the TTL every write applies. */
 interface GateKeyspace {
   readonly redis: HitlRedisPort;
   readonly tenant: TenantId;
@@ -157,7 +114,6 @@ interface GateKeyspace {
   readonly logger: LogPort | undefined;
 }
 
-/** A corrupt stored decision: one diagnostic line, then the typed error (never a throw, never a delivery). */
 const corruptDecision = (
   { logger }: GateKeyspace,
   runId: RunId,
@@ -184,8 +140,6 @@ const readDecision = async (
   } catch (e) {
     return corruptDecision(keyspace, runId, nodeId, "hitl: corrupt decision in store (malformed or non-canonical serialization)", safeErrorMessage(e));
   }
-  // Parses as JSON but is not one whole HitlDecision (a bare action, a
-  // mismatched channel, no approver): never resume a run on it.
   const parsed = parseStoredDecision(raw);
   if (!parsed.ok) return corruptDecision(keyspace, runId, nodeId, "hitl: corrupt decision in store (invalid shape)", parsed.error.issues.join("; "));
   return ok(parsed.value);
@@ -194,13 +148,12 @@ const readDecision = async (
 /** Create the gate's pending marker once (`SET NX`), or read the one already there. */
 const preparePending = async (
   { redis, tenant, expiry }: GateKeyspace,
-  newPendingMarker: () => string,
   runId: RunId,
   nodeId: NodeId,
 ): Promise<Result<PendingReview, HostError>> => {
   const key = pendingKey(tenant, runId, nodeId);
   for (;;) {
-    const marker = newPendingMarker();
+    const marker = crypto.randomUUID();
     const created = await redis.setNx(key, notificationRequired(marker), expiry);
     if (!created.ok) return err(created.error);
     if (created.value) return ok({ kind: "notification-required", marker });
@@ -225,7 +178,7 @@ const markNotified = (
   return redis.setIfValue(key, notificationRequired(marker), key, notified(marker), expiry);
 };
 
-/** Publish the WHOLE decision, first writer wins, at a gate still pending (AD-9). */
+/** Publish the whole decision, first writer wins, at a gate still pending (AD-9). */
 const resolvePending = async (
   keyspace: GateKeyspace,
   runId: RunId,
@@ -234,10 +187,9 @@ const resolvePending = async (
 ): Promise<Result<ResolvePendingResult, HostError>> => {
   const encoded = serializeDecision(decision);
   if (!encoded.ok) return encoded;
-  // The guard check and first-writer publication of the WHOLE decision
-  // share one Redis optimistic transaction. A concurrent clear invalidates
-  // EXEC and retries, so a resolver cannot recreate a decision after its
-  // gate has closed.
+  // Guard check and first-writer publication share one optimistic transaction:
+  // a concurrent clear invalidates EXEC, so a resolver cannot recreate a
+  // decision after its gate has closed.
   const resolved = await keyspace.redis.setNxIfPresent(
     pendingKey(keyspace.tenant, runId, nodeId),
     decisionKey(keyspace.tenant, runId, nodeId),
@@ -274,9 +226,8 @@ export const createRedisDecisionStore = (
   logger?: LogPort,
 ): DecisionStorePort => {
   const keyspace: GateKeyspace = { redis, tenant, expiry: { expiresInSec: config.ttlSec }, logger };
-  const newPendingMarker = config.newPendingMarker ?? (() => crypto.randomUUID());
   return {
-    preparePending: (runId, nodeId) => preparePending(keyspace, newPendingMarker, runId, nodeId),
+    preparePending: (runId, nodeId) => preparePending(keyspace, runId, nodeId),
     markNotified: (runId, nodeId, marker) => markNotified(keyspace, runId, nodeId, marker),
     resolvePending: (runId, nodeId, decision) => resolvePending(keyspace, runId, nodeId, decision),
     getDecision: (runId, nodeId) => readDecision(keyspace, runId, nodeId),

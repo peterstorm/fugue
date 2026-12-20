@@ -1,34 +1,11 @@
-// CapabilityBroker — the per-invocation *authority* seam.
+// CapabilityBroker — the per-invocation authority seam (FR-201).
 //
-// This port sits in the same layer as `CapabilityHandle` (the BOOT-scoped
-// lifecycle wrapper). The two axes are deliberately separate:
-//
-//   - `CapabilityHandle` owns LIFECYCLE: `connect`/`close`/`healthCheck`,
-//     connection pools. These stay BOOT-scoped and are UNTOUCHED by the broker
-//     (FR-205). A pool is opened once at boot and shared across every run.
-//
-//   - `CapabilityBroker` owns AUTHORITY: given one node `Invocation` and the
-//     `requires` declaration, it resolves the scoped client set that invocation
-//     is allowed to use. Authority varies per node / run / identity; pools
-//     must not.
-//
-// The zero-regression path is to wire NO broker at all: `runDag` without a
-// `minting` option skips per-node minting entirely, so every DAG/embedder that
-// compiles and runs today continues to do so with no migration step (US3,
-// FR-202/203, SC-005). The framework also ships a PASS-THROUGH broker (see
-// `../shared/passthrough-broker.ts`) — an optional embedder convenience that
-// hands back its configured tagged bindings byte-identically.
-//
-// The host-side broker that mints narrowly-scoped tokens per invocation lives
-// in the host, NOT here (FR-206) — the port and the pass-through convenience
-// never reference any concrete identity provider (FR-204).
-//
-// @satisfies US3 — zero-regression per-invocation capability layer (the port +
-//   pass-through default add the authority axis without breaking any DAG/embedder)
-// @satisfies FR-201 — framework defines the `CapabilityBroker` port (Invocation +
-//   requires → scoped clients), occupying the same layer as `CapabilityHandle`
-// @satisfies FR-205 — only authority becomes invocation-scoped; connect/close/
-//   healthCheck (CapabilityHandle) are untouched, pools stay boot-scoped
+// `CapabilityHandle` owns lifecycle (connect/close/healthCheck, pools) and
+// stays boot-scoped (FR-205); the broker owns authority: given one node
+// `Invocation` and its `requires`, the scoped client set it may use. Wiring no
+// broker skips per-node minting entirely (US3, FR-202/203, SC-005); see also
+// `../shared/passthrough-broker.ts`. The minting broker lives in the host
+// (FR-206); nothing here names an identity provider (FR-204).
 
 import type { Result } from "./result.js";
 import type { FrameworkError } from "./errors.js";
@@ -41,11 +18,8 @@ import type {
 import type { RunId, DagId, NodeId } from "./ids.js";
 
 /**
- * Tagged dispatch bindings resolved for one invocation. These are not direct
- * context clients: dispatch must meter every `llm` binding and unwrap each
- * `client` before merging it into a node context. A key is present iff the
- * broker resolved that capability; the pass-through broker preserves its
- * configured binding map unchanged.
+ * Tagged dispatch bindings resolved for one invocation: dispatch meters every
+ * `llm` binding and unwraps each `client` before merging it into a context.
  */
 export type ScopedLlmCapability<T extends LlmClient = LlmClient> =
   HasNoExtraSymbolMembers<T> extends true
@@ -123,52 +97,22 @@ export const invocationFor = (
 });
 
 /**
- * The per-invocation authority seam.
- *
- * `mintFor` resolves the scoped client set an invocation is authorized to use,
- * given its `requires` declaration. It is `async` because real brokers reach a
- * token endpoint; the pass-through default resolves synchronously-wrapped (no
- * I/O, no token request — SC-008 is trivially satisfied: it mints nothing).
- *
- * Errors flow on the `Result` channel (`FrameworkError`), never thrown across
- * the boundary. The pass-through broker never produces an `Err`.
- *
- * @satisfies FR-209 — custom registry LLM capabilities are expressible on
- *   this seam as explicit `ScopedLlmCapability` bindings. Dispatch requires the
- *   run's host-owned meter before merge, so broker authority cannot create an
- *   unmetered provider path. Built-in keys (`llm`/`http`/…) remain static and
- *   are still rejected by validation/merge; only custom scoped LLMs use this
- *   path.
+ * The per-invocation authority seam. Errors flow on the `Result` channel,
+ * never thrown. Custom registry LLMs are metered before merge, so broker
+ * authority cannot create an unmetered provider path (FR-209); built-in keys
+ * stay static.
  */
 export type CapabilityBroker = {
-  /**
-   * Declared as a readonly function property rather than method shorthand:
-   * method shorthand is checked bivariantly even under `strictFunctionTypes`,
-   * and this port resolves per-invocation authority — an implementation that
-   * narrowed `inv` or `requires` must not type-check.
-   */
+  // A function property, not method shorthand, so parameters are checked contravariantly.
   readonly mintFor: (
     inv: Invocation,
     requires: readonly Capability[],
   ) => Promise<Result<ScopedCapabilityHandle, FrameworkError>>;
 
   /**
-   * Does this broker resolve `cap` per-invocation (minting it at node dispatch)
-   * rather than expecting it on the boot-scoped base context?
-   *
-   * Consulted by run-start capability validation (`validateCapabilities`): a
-   * capability the broker provides is NOT required to be present on the wired
-   * NodeContext — it is minted per node when the node actually runs, so the
-   * run-start check must not fail it as `missing-capability`. A capability the
-   * broker does NOT provide (e.g. the static `http` client, or `llm`) is
-   * still validated against the base context as before.
-   *
-   * Optional and defaulting to "provides nothing": the pass-through broker (and
-   * any broker that only hands back the static set) omits it, so every required
-   * capability is validated against the base context exactly as today — the
-   * zero-regression path is unchanged. A minting broker (the host's realm-backed
-   * broker) implements it to claim the `"<provider>:<operation>"` scope names it
-   * resolves at dispatch.
+   * Whether this broker mints `cap` at dispatch, so `validateCapabilities`
+   * does not require it on the base context. Absent means it provides nothing.
    */
+
   readonly provides?: (cap: Capability) => boolean;
 };

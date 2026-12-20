@@ -19,17 +19,13 @@ export interface FoundryRunSummaryObserverOpts {
   readonly ttlMs?: number;
   /** Sweep interval for dropping stale buffers. Default 5min. */
   readonly sweepIntervalMs?: number;
-  /** Injectable clock; defaults to `Date.now`. Used by tests for deterministic eviction. */
+  /** Injectable clock; defaults to `Date.now`. */
   readonly now?: () => number;
 }
 
-/** Per-run buffer entry — events plus its latest activity timestamp. */
 interface RunSummaryBuffer {
   events: ObserverEvent[];
-  /** Last wall-clock time this run produced an event; refreshed per event so
-   * the orphan sweep evicts INACTIVE buffers only — an active long-running
-   * run is never dropped mid-run, or its summary would be silently zeroed at
-   * a late run-end (SC-008). */
+  /** Refreshed per event, so the sweep never drops an active run and zeroes its summary (SC-008). */
   lastActivityAt: number;
 }
 
@@ -49,23 +45,11 @@ const requireDuration = (name: string, value: number, allowZero: boolean): numbe
 };
 
 /**
- * Emits the FULL FR-019 run summary (SC-008) on the domain-event channel.
- *
- * `AiFoundryObserver` maps a `run-end` to the BARE summary (duration and
- * status, all the event carries). Node, retry and cache-hit counts need the
- * run's earlier events, so:
- *
- *   - every other event is forwarded to the wrapped `AiFoundryObserver`
- *     (route-decision, node-pruned, node-latency and cache-hit metrics) AND
- *     recorded for the summary;
- *   - `run-end` is NOT forwarded: the summary computed from the recorded events
- *     is emitted instead, so each run has exactly one summary, the full one.
- *
- * Cost and tokens are span-only (`ai.llm.cost_usd`, `gen_ai.usage.*`): observer
- * events do not carry them, so this summary omits `totalCostUsd`.
- *
- * Standalone it is memory-safe: a run whose `run-end` never arrives is evicted
- * after `ttlMs` without activity, as `BufferedObserver` does.
+ * Emits the full FR-019 run summary (SC-008). Every other event is forwarded to
+ * the wrapped `AiFoundryObserver` and recorded; `run-end` is not forwarded — the
+ * summary computed from the recorded events replaces the bare one, so each run
+ * has exactly one summary. Cost and tokens are span-only, so `totalCostUsd` is
+ * omitted. A run whose `run-end` never arrives is evicted after `ttlMs` idle.
  */
 export class FoundryRunSummaryObserver implements Observer {
   private readonly inner: AiFoundryObserver;
@@ -100,9 +84,7 @@ export class FoundryRunSummaryObserver implements Observer {
 
   /**
    * Events left out of their run's summary because the clock was untrustworthy
-   * when that run's buffer would have been opened (an unstampable buffer could
-   * never be evicted). They are still forwarded per event; only that run's
-   * summary counts are understated.
+   * when the buffer would have opened. They are still forwarded per event.
    */
   get droppedEvents(): number {
     return this.droppedEventCount;
@@ -117,13 +99,7 @@ export class FoundryRunSummaryObserver implements Observer {
     this.close();
   }
 
-  /**
-   * Hostile-seam guard for the injected clock, parity with the framework
-   * BufferedObserver's readClock discipline (ADR-0080): a throwing clock must
-   * never escape as an uncaught timer exception, and a non-finite stamp must
-   * never silently disable eviction. Returns `null`, after a loud diagnostic,
-   * when the clock cannot be trusted this cycle.
-   */
+  /** Hostile-clock guard, as `BufferedObserver.readClock` (ADR-0080). */
   private readClock(): number | null {
     let nowMs: number;
     try {
@@ -145,12 +121,7 @@ export class FoundryRunSummaryObserver implements Observer {
     return nowMs;
   }
 
-  /** Drop run buffers whose LAST ACTIVITY exceeded `ttlMs` without a run-end.
-   * Eviction is inactivity-based (not open-time-based): a run that keeps
-   * emitting events is alive by definition and must not be evicted mid-run,
-   * or its summary would be silently zeroed at a late run-end (SC-008).
-   * Public so tests can drive eviction deterministically (BufferedObserver
-   * parity). */
+  /** Drop run buffers inactive for longer than `ttlMs` without a run-end. Public for deterministic tests. */
   evictStale(): void {
     const nowMs = this.readClock();
     if (nowMs === null) return;
@@ -172,12 +143,9 @@ export class FoundryRunSummaryObserver implements Observer {
       this.emitRunSummary(event);
       return;
     }
-    // An open buffer absorbs the event even when the clock misbehaves
-    // (BufferedObserver parity). The activity refresh is best-effort: a null
-    // stamp leaves lastActivityAt stale, and if the clock recovers before the
-    // next sweep, that sweep judges the run on the stale stamp and may evict a
-    // run that is still active (its summary then undercounts). Eviction is
-    // skipped only while the clock is still untrustworthy at sweep time.
+    // An open buffer absorbs the event even when the clock misbehaves. A null
+    // stamp leaves lastActivityAt stale: if the clock recovers before the next
+    // sweep, a still-active run may be evicted and its summary undercount.
     const existing = this.buffered.get(event.runId);
     const activity = this.readClock();
     if (existing !== undefined) {
@@ -209,10 +177,6 @@ export class FoundryRunSummaryObserver implements Observer {
     }
 
     const summary = computeRunSummary(events, runEnd);
-    // Cache-hit rule is the framework's single `isCacheHit` definition (exhaustive
-    // over the skip-reason union) so this count and the per-event cache-hit metric
-    // in `mapEventToFoundry` cannot drift. The `node-skipped` check narrows `e` so
-    // `isCacheHit` receives the right variant.
     const cacheHitCount = events.filter(
       (e) => e.type === "node-skipped" && isCacheHit(e),
     ).length;

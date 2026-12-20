@@ -1,13 +1,6 @@
-// Shared describe assembly — produces the stable LLM-facing DAG contract used
-// by both `fugue describe` (CLI) and `GET /dags/:id/manifest` (host). Keeping
-// the assembly in one place prevents the two surfaces from drifting.
-//
-// Deterministic assembly with a caller-provided diagnostic callback: takes a
-// branded `DagDef` plus context and returns either a `DescribedDag` or a
-// structured `FrameworkError` for registry/validator invariant violations
-// (unsortable topology, an `outputNodeId` naming an unknown node). Schema
-// serialization warnings invoke the caller-provided sink while leaving the
-// payload best-effort.
+// Shared describe assembly: the stable LLM-facing DAG contract used by both
+// `fugue describe` (CLI) and `GET /dags/:id/manifest` (host), kept in one place
+// so the two surfaces cannot drift.
 
 import { match } from "ts-pattern";
 import type { z } from "zod";
@@ -18,10 +11,6 @@ import { type Result, ok, err } from "../types/result.js";
 import { topoSort } from "../shared/topo.js";
 import { inventoryCapabilities, runtimeNodeInventory } from "../shared/runtime-node-inventory.js";
 import { zodToJsonSchema } from "../llm/zod-schema.js";
-
-// ---------------------------------------------------------------------------
-// Public describe shape
-// ---------------------------------------------------------------------------
 
 /**
  * Per-node describe payload. Stable JSON contract — adding a field is a minor
@@ -35,22 +24,13 @@ interface DescribedNodeBase {
 }
 
 /**
- * Map-node describe payload. The child DAG's nodes and edges are projected
- * into the payload so manifest consumers see the mapped structure — the child
- * is not a separately registered DAG, so this payload is the only surface
- * carrying its contract. `childDagId` stays as the execution-addressing
- * reference; the top-level `waves` array remains outer-only (child execution
- * schedules as its own DAG invocation).
+ * Map-node describe payload. The child DAG is not separately registered, so its
+ * nodes and edges are projected here; the top-level `waves` stay outer-only.
  */
 export interface DescribedMap {
   readonly widthFrom: string;
   readonly maxWidth: number;
-  /**
-   * Authored, defaulted fan scheduling (F1 PR-D, AD-8): the child-concurrency
-   * limit and per-child estimator the fan will run with, before any host cap.
-   * Projected so manifest consumers can reason about fan pacing; the
-   * effective (capped) value is runtime state, not definition data.
-   */
+  /** Authored, defaulted fan scheduling before any host cap (F1 PR-D, AD-8). */
   readonly scheduling: Readonly<{ readonly childConcurrency: number; readonly estimator: FanEstimator }>;
   readonly childDagId: string;
   readonly gather: Readonly<{ readonly kind: "collect"; readonly field: string }> | null;
@@ -68,11 +48,6 @@ export type DescribedNode =
       readonly mapping?: never;
     });
 
-/**
- * Per-edge describe payload — discriminated on `kind`. The conditional
- * variant carries the predicate's label and version so consumers can
- * reason about routing without parsing prose.
- */
 export type DescribedEdge =
   | { readonly from: string; readonly to: string; readonly kind: "unconditional" }
   | {
@@ -85,12 +60,8 @@ export type DescribedEdge =
   | { readonly from: string; readonly to: string; readonly kind: "default" };
 
 /**
- * Stable describe payload. Identical fields appear in `fugue describe` and
- * `GET /dags/:id/manifest`; the host wraps this with team metadata.
- *
- * Fields that are not present on the source DAG (no `inputSchema`, no
- * `outputNodeId`) come back as `null` rather than being omitted, so LLM
- * tooling never has to branch on "field present vs missing".
+ * Stable describe payload; the host wraps it with team metadata. Absent fields
+ * are `null`, never omitted, so LLM tooling need not branch on presence.
  */
 export interface DescribedDag {
   readonly id: string;
@@ -107,15 +78,7 @@ export interface DescribedDag {
   readonly capabilities: readonly string[];
 }
 
-// ---------------------------------------------------------------------------
-// Inputs
-// ---------------------------------------------------------------------------
-
-/**
- * Optional sink for non-fatal schema-serialization failures. The describe
- * payload still returns (with `null` in place of the bad schema), but the
- * caller can log/observe the failure instead of silently swallowing it.
- */
+/** Sink for non-fatal schema-serialization failures (the payload carries `null`). */
 export interface DescribeWarningSink {
   readonly onSchemaSerializationError: (
     where:
@@ -127,29 +90,15 @@ export interface DescribeWarningSink {
 
 export interface BuildDescribedDagInput {
   readonly dag: DagDef;
-  /** Caller-supplied input schema (typically from the DagRegistration). */
   readonly inputSchema?: unknown;
   readonly route: string;
   readonly description: string;
   readonly version: string;
-  /**
-   * Prompts the host loaded for this DAG. Describe unions these keys with
-   * node-introspected prompt names so omissions on either surface stay visible.
-   * The CLI omits this (no host context); the host passes `RegisteredDag.prompts`.
-   */
+  /** Prompts the host loaded; unioned with node-introspected names. The CLI omits it. */
   readonly loadedPrompts?: ReadonlyMap<string, string>;
-  /**
-   * Sink for non-fatal warnings (schema serialization failures). Required so
-   * a degraded schema is always observable somewhere — a no-sink call would
-   * make the `null` in place of the bad schema indistinguishable from an
-   * absent one. Fixtures that do not assert on warnings pass an inert sink.
-   */
+  /** Required so a degraded (`null`) schema is never indistinguishable from an absent one. */
   readonly warningSink: DescribeWarningSink;
 }
-
-// ---------------------------------------------------------------------------
-// Pure helpers
-// ---------------------------------------------------------------------------
 
 const isZodSchema = (value: unknown): value is z.ZodType<unknown> =>
   value !== null &&
@@ -167,12 +116,11 @@ const safeZodToJsonSchema = (
     }
     return zodToJsonSchema(schema);
   } catch (e) {
-    // Warning delivery is diagnostic-only. A broken sink cannot replace the
-    // schema failure or break describe's best-effort Result boundary.
+    // A broken sink must not break describe's best-effort Result boundary.
     try {
       onError(e);
     } catch {
-      // No secondary channel exists here; the null schema remains authoritative.
+      // No secondary channel; the null schema remains authoritative.
     }
     return null;
   }
@@ -203,11 +151,7 @@ const describeNode = (
             kind: node.mapping.authoredGather.kind,
             field: node.mapping.authoredGather.field,
           }),
-      // Projected so manifest consumers see the mapped structure: the child
-      // is not a separately registered DAG, so this payload is the only
-      // surface carrying its contract. The recursion is defensive — nested
-      // maps are rejected at map construction and validation, so nested-map
-      // describe is not a supported input path.
+      // Nested maps are rejected at validation; the recursion is defensive.
       childNodes: node.mapping.child.nodes.map(describeNode),
       childEdges: node.mapping.child.edges.map(describeEdge),
     },
@@ -235,12 +179,7 @@ const describeEdge = (e: DagDef["edges"][number]): DescribedEdge =>
     }))
     .exhaustive();
 
-/**
- * Type-narrowed accessor for the `promptName` field on LLM-kind nodes. The
- * `createLlmNode` / `createLlmWithToolsNode` factories surface their prompt
- * name as a typed field; this predicate makes the read safe without an
- * `as unknown` cast at the call site.
- */
+/** The `promptName` the LLM node factories surface, if any. */
 const readNodePromptName = (
   node: DagDef["nodes"][number],
 ): string | null => {
@@ -256,14 +195,10 @@ const collectPromptNames = (
   loadedPrompts: ReadonlyMap<string, string> | undefined,
 ): string[] => {
   const set = new Set<string>();
-  // Seed from the host-loaded prompt set when available, then augment it with
-  // node-introspected references below so omissions on either surface remain visible.
+  // Union host-loaded prompts with node references so omissions on either side stay visible.
   if (loadedPrompts) {
     for (const name of loadedPrompts.keys()) set.add(name);
   }
-  // Also walk nodes so the CLI (which has no host context) still surfaces
-  // promptName references, and so the host's manifest stays honest if the
-  // two surfaces drift.
   for (const node of nodes) {
     const name = readNodePromptName(node);
     if (name !== null) set.add(name);
@@ -282,21 +217,11 @@ const outputSchemaOf = (
     );
   });
 
-// ---------------------------------------------------------------------------
-// Builder
-// ---------------------------------------------------------------------------
-
 /**
- * Build a `DescribedDag` from a branded `DagDef`. Returns `Err` for two
- * registry/validator invariant violations that should never reach this code in
- * practice, but are surfaced as structured `FrameworkError`s instead of being
- * swallowed silently: an unsortable topology (like `topoSort` itself) and an
- * `outputNodeId` that names a node the DAG does not contain — degrading that
- * to a payload would emit an `outputNodeId` pointing at a nonexistent node.
- *
- * Non-fatal warnings (e.g. a Zod schema that `zodToJsonSchema` cannot render)
- * route through the caller-provided `warningSink`; the returned payload sets
- * the affected field to `null`.
+ * Build a `DescribedDag` from a branded `DagDef`. Returns `Err` for invariant
+ * violations validation should already exclude: an unsortable topology and an
+ * `outputNodeId` naming an unknown node. Unrenderable schemas go to
+ * `warningSink` and become `null`.
  */
 export const buildDescribedDag = (
   input: BuildDescribedDagInput,

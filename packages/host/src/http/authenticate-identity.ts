@@ -1,13 +1,7 @@
 /**
- * Inbound identity authentication (framework-agnostic).
- *
- * A LEAF auth primitive shared by the supervisor's raw `Bun.serve` listener
- * (`supervisor/supervisor.ts`) and the admin tenants handler
- * (`http/handlers/admin/tenants.ts`). It depends only on the domain auth model,
- * the framework-neutral resolution owners in `auth-resolution.ts`, and the
- * narrow ports — never on the Hono middleware, nor on the supervisor
- * orchestration module — so handlers no longer import "sideways/up" into the
- * supervisor factory just to reuse the auth path.
+ * Inbound identity authentication without a Hono context, for the
+ * supervisor's raw `Bun.serve` listener and the admin tenants handler. A leaf:
+ * it must not import the Hono middleware or the supervisor module.
  */
 
 import { match } from "ts-pattern";
@@ -22,33 +16,21 @@ import { unauthorizedMessageOf } from "../domain/jwt-validation.js";
 import type { RealmJwtDeps } from "../domain/jwt-validation.js";
 import type { TokenStorePort, LogPort } from "../ports.js";
 
-/**
- * Authenticate an inbound bearer token to an `AuthIdentity`, REUSING the exact
- * owners the Hono `middleware/auth.ts` middleware uses, from
- * `auth-resolution.ts` (constant-time admin compare, JWT-shape pre-filter, the
- * realm-JWT owner `authenticateRealmJwt` + `logRealmJwtFailure`, the team-token
- * owner `resolveTeamGrant`) — but without a Hono context, because the
- * supervisor's listener is a raw `Bun.serve` fetch handler. Same resolution
- * ORDER and same fail-closed semantics as the middleware:
- *   1. admin token (constant-time) → admin
- *   2. JWT-shaped + verifier configured → verify signature + validate claims → user
- *   3. team token (`fug_`) → hash → store lookup → team
- *   4. otherwise → unauthorized
- *
- * Returns `Result<AuthIdentity, HostError>` so the listener maps the error to a
- * status uniformly. An auth-infrastructure failure (JWKS/store outage) surfaces
- * as `redis-unavailable` (503) — the closest existing 503 host error — mirroring
- * the middleware's "auth-service-unavailable" branch, never a 401 that would
- * imply a bad credential.
- */
 export interface AuthDeps {
   readonly adminToken: string;
   readonly tokenStore: TokenStorePort;
   readonly realmJwt?: RealmJwtDeps;
   readonly logger?: LogPort;
-  /** UNIX-seconds clock for `exp` checks (testability); defaults to wall clock. */
+  /** UNIX-seconds clock for `exp` checks; defaults to wall clock. */
   readonly now?: () => number;
 }
+
+/**
+ * Same owners (`auth-resolution.ts`), resolution order and fail-closed
+ * semantics as `middleware/auth.ts`: admin (constant-time), then realm JWT,
+ * then team token, else unauthorized. An auth-infrastructure failure surfaces
+ * as `redis-unavailable` (503), never a 401 that would imply a bad credential.
+ */
 
 export const authenticateIdentity = async (
   deps: AuthDeps,
@@ -62,34 +44,22 @@ export const authenticateIdentity = async (
     return err({ kind: "unauthorized", reason: "empty bearer token" });
   }
 
-  // Path 1: admin token (constant-time, no I/O).
   if (constantTimeEqual(token, deps.adminToken)) {
     return ok({ kind: "admin" });
   }
 
-  // Path 2: fugue-platform OIDC JWT. Only when a verifier is wired AND the token
-  // is JWT-shaped and NOT `fug_`-shaped. FAIL CLOSED — never falls through to the
-  // team path on a verification/claim failure.
+  // Fail closed: a JWT failing verification never falls through to the team path.
   if (deps.realmJwt && !isTeamTokenShape(token) && isJwtShape(token)) {
     return authenticateRealmUser(deps, deps.realmJwt, token);
   }
 
-  // Path 3: team token — the store digests and looks it up. Not team-token
-  // shaped: refused without a lookup (ADR-0113: no stored token lacks the
-  // shape, because admin creation and bootstrap both mint or require it).
+  // Not team-token shaped: refused without a lookup (ADR-0113: every stored token has the shape).
   if (!isTeamTokenShape(token)) {
     return err({ kind: "unauthorized", reason: "invalid token" });
   }
   return resolveTeamToken(deps, token);
 };
 
-/**
- * Path 2: the realm JWT, authenticated by the owner both listeners share
- * (`authenticateRealmJwt`) and logged by `logRealmJwtFailure`. Verifier
- * infrastructure failure → redis-unavailable (503); a rejected signature →
- * unauthorized "invalid token"; failed claims → unauthorized with
- * `unauthorizedMessageOf`.
- */
 const authenticateRealmUser = async (
   deps: AuthDeps,
   realmJwt: RealmJwtDeps,
@@ -108,11 +78,7 @@ const authenticateRealmUser = async (
   );
 };
 
-/**
- * Path 3: the team token, resolved by the owner both listeners share
- * (`resolveTeamGrant`, which logs any store failure). Store unavailable →
- * redis-unavailable (503); no grant → unauthorized "invalid token".
- */
+/** `resolveTeamGrant` logs any store failure. */
 const resolveTeamToken = async (
   deps: AuthDeps,
   token: TeamTokenShaped,

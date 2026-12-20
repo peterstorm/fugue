@@ -1,31 +1,8 @@
 /**
- * The approval decisions (AD-9, FR-028, AS-043) — pure: no I/O, no clock.
- *
- * One gate takes one decision: ONE value, approver included, written whole by
- * one conditional create (SET NX guarded on the gate's pending marker, in one
- * optimistic transaction). This module decides everything about an attempt
- * that does not need the store:
- *
- *   authorizeApproval        — may this identity decide the run's gate? The
- *                              same `canAccessDag` predicate every DAG access
- *                              uses, for an HTTP caller and a Teams clicker.
- *   approvalAttemptOf        — a channel's request at a known run, authorized
- *                              against its owning team: a decide attempt or an
- *                              unauthorized one. The only issuer of the
- *                              `DecideAttempt` brand.
- *   unknownRunAttemptOf      — a channel's request at a run the store does not
- *                              know: an attempt at an unknown run, or an
- *                              unauthorized one (a click naming no approver).
- *   decisionOf              — the whole `HitlDecision` an authorized attempt
- *                              writes, stamped with its decision time.
- *   classifyDecisionAttempt  — what the one write came to (IN-20): accepted
- *                              iff it won; duplicate iff the stored decision is
- *                              the same click; not-pending otherwise.
- *   approvalRecordOf         — the `ApprovalRecord` a consumed decision becomes.
- *   approvalAuditOf          — the one hitl-decision audit payload per attempt.
- *
- * How an approver or acting principal reads is presentation, in
- * `approval-display.ts`.
+ * The approval decisions (AD-9, FR-028, AS-043) — pure: everything about an
+ * attempt that does not need the store: authorization, the decision value,
+ * outcome classification (IN-20), the approval record and the audit payload.
+ * Presentation is in `approval-display.ts`.
  */
 
 import { match } from "ts-pattern";
@@ -67,29 +44,17 @@ export const authorizeApproval = (identity: AuthIdentity | TeamsApprover, ownerT
 const teamsApproverRefOf = (clicker: TeamsClicker): TeamsApproverRef | UnknownApprover =>
   clicker.kind === "unknown" ? clicker : { kind: "teams-user", aadObjectId: clicker.aadObjectId };
 
-/**
- * The Teams approver a click names, or its refusal: a click naming no
- * approver is unauthorized wherever it lands, at a known run or an unknown one.
- */
+/** A click naming no approver is unauthorized wherever it lands, known run or not. */
 const teamsApproverOrRefused = (clicker: TeamsClicker, teamsActivityId: TeamsActivityId): Result<TeamsApproverRef, UnauthorizedAttempt> => {
   const approver = teamsApproverRefOf(clicker);
   return approver.kind === "unknown" ? err({ kind: "unauthorized", channel: "teams", approver, teamsActivityId }) : ok(approver);
 };
 
-/**
- * The approver a request names, whether or not it is authorized: what its
- * channel verified of the caller (an HTTP identity's approver, a Teams
- * clicker's object id), or no approver for a click that carried none.
- */
+/** The approver a request names, whether or not it is authorized. */
 export const requestApproverOf = (request: ApprovalRequest): ApproverRef | UnknownApprover =>
   request.channel === "http" ? httpApproverOf(request.identity) : teamsApproverRefOf(request.clicker);
 
-/**
- * A request at a known run, authorized against the team that owns it. An
- * identity `authorizeApproval` refuses, a Teams object id the approver-team
- * map holds no approver for, and a click naming no approver are unauthorized
- * attempts; every other request is a decide attempt.
- */
+/** A request at a known run, authorized against the team that owns it; an unmapped Teams object id is refused. */
 export const approvalAttemptOf = (request: ApprovalRequest, ownerTeam: Team): DecideAttempt | UnauthorizedAttempt => {
   const { gate } = request;
   if (request.channel === "http") {
@@ -107,12 +72,7 @@ export const approvalAttemptOf = (request: ApprovalRequest, ownerTeam: Team): De
     : { kind: "unauthorized", channel: "teams", approver, teamsActivityId };
 };
 
-/**
- * A request at a run the store does not know. A click naming no approver is
- * unauthorized, as at a known run; any other request is an `UnknownRunAttempt`:
- * there is no team to refuse it against and nothing pending for it to write,
- * and since nothing was authorized it is no `DecideAttempt`.
- */
+/** A request at a run the store does not know: nothing to refuse it against, nothing pending to write. */
 export const unknownRunAttemptOf = (request: ApprovalRequest): UnknownRunAttempt | UnauthorizedAttempt => {
   if (request.channel === "http") return { kind: "unknown-run", channel: "http", approver: httpApproverOf(request.identity) };
   const { teamsActivityId } = request;
@@ -120,17 +80,12 @@ export const unknownRunAttemptOf = (request: ApprovalRequest): UnknownRunAttempt
   return named.ok ? { kind: "unknown-run", channel: "teams", approver: named.value, teamsActivityId } : named.error;
 };
 
-/** The one issuer of the `DecideAttempt` brand: module-private, reached only from `approvalAttemptOf` above. */
+/** The one issuer of the `DecideAttempt` brand, reached only from `approvalAttemptOf`. */
 const decideAttempt = (attempt: DecideAttemptFields): DecideAttempt => attempt as DecideAttempt;
 
 /**
- * The action as a decide attempt carries it and its decision stores it: no
- * `actor` (`DecidedAction`). The decision names its approver, the one
- * statement of who decided; the action the run resumes with takes its actor
- * from that approver (`approverDisplayOf`). Applied once, where
- * `approvalAttemptOf` issues the attempt, so the decision an attempt writes
- * and the comparison of a retry against it (`isSameClick`) read the one
- * actor-free action.
+ * Applied once, where the attempt is issued, so the decision written and the
+ * retry comparison (`isSameClick`) read the one actor-free action.
  */
 const decidedActionOf = (action: HumanAction): DecidedAction => {
   const { actor: _actor, ...decided } = action;
@@ -139,31 +94,23 @@ const decidedActionOf = (action: HumanAction): DecidedAction => {
 
 // ── The decision value ───────────────────────────────────────────────────────
 
-/**
- * A channel whose Teams side names approver `A`: `ApprovalChannel` (a known
- * Teams user) or `RefusedChannel` (a known Teams user, or none).
- */
+/** `ApprovalChannel` or `RefusedChannel`, by the Teams approver `A`. */
 type ChannelNaming<A extends TeamsApproverRef | UnknownApprover> =
   | { readonly channel: "http"; readonly approver: HttpApproverRef }
   | { readonly channel: "teams"; readonly approver: A; readonly teamsActivityId: TeamsActivityId };
 
-/** The channel, approver and (Teams) activity id an attempt or decision carries, and nothing else. */
+/** The channel fields an attempt or decision carries, and nothing else. */
 const channelOf = <A extends TeamsApproverRef | UnknownApprover>(c: ChannelNaming<A>): ChannelNaming<A> =>
   c.channel === "teams"
     ? { channel: "teams", approver: c.approver, teamsActivityId: c.teamsActivityId }
     : { channel: "http", approver: c.approver };
 
-/**
- * The whole decision an authorized attempt writes (FR-028): its channel,
- * approver, action (actor-free since the attempt was issued) and decision time.
- */
 export const decisionOf = (attempt: DecideAttempt, decidedAtMs: EpochMs): HitlDecision => ({
   ...channelOf(attempt),
   action: attempt.action,
   decidedAtMs,
 });
 
-/** A consumed decision as the run record keeps it: who decided gate `nodeId`, which action kind, and when. */
 export const approvalRecordOf = (nodeId: NodeId, decision: HitlDecision): ApprovalRecord => ({
   ...channelOf(decision),
   nodeId,
@@ -174,10 +121,8 @@ export const approvalRecordOf = (nodeId: NodeId, decision: HitlDecision): Approv
 const isObject = (v: unknown): v is Readonly<Record<string, unknown>> => typeof v === "object" && v !== null;
 
 /**
- * Are two decision values the same value? Equal primitives, or containers of
- * one kind (array or object) with the same own keys holding the same values,
- * whatever their prototype or key order: a decision read back from the store
- * is rebuilt, never the object the attempt carried.
+ * Structural equality ignoring prototype and key order: a decision read back
+ * from the store is rebuilt, never the object the attempt carried.
  */
 const sameValue = (a: unknown, b: unknown): boolean => {
   if (!isObject(a) || !isObject(b)) return a === b;
@@ -186,22 +131,13 @@ const sameValue = (a: unknown, b: unknown): boolean => {
   return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && sameValue(a[k], b[k]));
 };
 
-/**
- * Is the stored decision this same click? A Teams click is identified by its
- * activity id (a redelivery carries the same one); an HTTP approval by its
- * approver and action, compared by value (both actor-free: the attempt's
- * action was normalized when it was issued). A decision stored from the other
- * channel never is.
- */
+/** A Teams click is identified by its activity id; an HTTP approval by its approver and action. */
 const isSameClick = (attempt: DecideAttempt, stored: HitlDecision): boolean =>
   attempt.channel === "teams"
     ? stored.channel === "teams" && stored.teamsActivityId === attempt.teamsActivityId
     : stored.channel === "http" && sameValue(stored.approver, attempt.approver) && sameValue(stored.action, attempt.action);
 
-/**
- * What an authorized attempt's one `resolvePending` write came to (IN-20).
- * `unauthorized` is never produced here: only a refused attempt is one.
- */
+/** What an authorized attempt's one `resolvePending` write came to (IN-20). */
 export const classifyDecisionAttempt = (
   attempt: DecideAttempt,
   resolved: ResolvePendingResult,
@@ -215,7 +151,6 @@ export const classifyDecisionAttempt = (
 
 // ── The audit record ─────────────────────────────────────────────────────────
 
-/** The run's initiator, when a user started it; an agent's run has none. */
 const initiatorOf = (authority: RunAuthority): Initiator | undefined =>
   match(authority)
     .returnType<Initiator | undefined>()
@@ -224,16 +159,7 @@ const initiatorOf = (authority: RunAuthority): Initiator | undefined =>
     .with({ kind: "user-app" }, { kind: "user-delegated" }, ({ initiator }) => initiator)
     .exhaustive();
 
-/**
- * What one attempt came to (IN-20), with what its audit record and answer
- * need: an accepted or duplicate attempt resolved a known run's gate. A
- * not-pending attempt is one of two exact cases: a decide attempt at a known
- * run with nothing pending to write (its gate named when one was), or an
- * attempt at an unknown run, which has no view and no gate. An unauthorized
- * attempt wrote nothing, and is likewise one of two: refused against a known
- * run's owning team, or (a click naming no approver) at an unknown run. `view`
- * is the run as the service viewed it, `undefined` exactly for an unknown run.
- */
+/** What one attempt came to (IN-20); `view` is `undefined` exactly for an unknown run. */
 export type AttemptResolution =
   | { readonly outcome: "accepted"; readonly attempt: DecideAttempt; readonly view: RunView; readonly nodeId: NodeId }
   | { readonly outcome: "duplicate"; readonly attempt: DecideAttempt; readonly view: RunView; readonly nodeId: NodeId }
@@ -242,27 +168,20 @@ export type AttemptResolution =
   | { readonly outcome: "unauthorized"; readonly attempt: UnauthorizedAttempt; readonly view: RunView }
   | { readonly outcome: "unauthorized"; readonly attempt: UnauthorizedAttempt; readonly view: undefined };
 
-/** The outcome part of a decided attempt's audit record: the gate it was decided at, and the acting principal on an accepted one only (AS-043). */
+/** The acting principal is audited on an accepted attempt only (AS-043). */
 type AuditedDecision =
   | { readonly outcome: "accepted"; readonly nodeId: NodeId; readonly executesAs: ActingPrincipal }
   | { readonly outcome: "duplicate"; readonly nodeId: NodeId }
   | { readonly outcome: "not-pending"; readonly nodeId?: NodeId };
 
-/**
- * One hitl-decision audit payload (FR-028), keyed on outcome and channel: a
- * decided attempt names a known approver tied to its channel, an unauthorized
- * one may name none; the Teams activity id rides the Teams channel only, and
- * the acting principal the accepted outcome only.
- */
+/** One hitl-decision audit payload (FR-028); only an unauthorized attempt may name no approver. */
 export type HitlDecisionAuditRecord = Readonly<{
   runId: RunId;
-  /** The run's initiator, when a user started a known run. */
   initiator?: Initiator;
   atMs: EpochMs;
 }> &
   ((ApprovalChannel & AuditedDecision) | (RefusedChannel & { readonly outcome: Extract<DecisionAttemptOutcome, "unauthorized"> }));
 
-/** The hitl-decision audit payload of one attempt: the acting principal only when it was accepted. */
 export const approvalAuditOf = (runId: RunId, atMs: EpochMs, resolution: AttemptResolution): HitlDecisionAuditRecord => {
   const initiator = resolution.view === undefined ? undefined : initiatorOf(resolution.view.record.authority);
   const run = { runId, ...(initiator !== undefined ? { initiator } : {}), atMs };

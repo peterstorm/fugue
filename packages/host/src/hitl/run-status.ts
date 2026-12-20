@@ -1,11 +1,7 @@
 /**
- * LC-2: the HITL run-status machine (a typed reducer).
- *
- * A run's lifecycle status, and the one function that decides every status
- * write: the lease-fenced settles a worker makes (`WorkerStatusUpdate`, never
- * `reauthorized`) and the re-authorization commit's unleased fenced mark (the
- * only writer of `reauthorized`) alike. The event is the requested update;
- * `queued` is create-only, so no update can name it.
+ * LC-2: the HITL run-status machine. `transitionRunStatus` decides every status
+ * write; `queued` is create-only, and only the re-authorization commit writes
+ * `reauthorized`.
  *
  *   | Update                   | From                                      |
  *   |--------------------------|-------------------------------------------|
@@ -29,21 +25,15 @@ import type { FrameworkError, NodeId, NonEmptyString, Result } from "@fuguejs/fr
 import type { AwaitingReauthorizationStatus } from "../domain/delegated-custody-contract.js";
 
 /**
- * A run's lifecycle status (an ADT: illegal combinations are unrepresentable).
+ * A run's lifecycle status.
  *
- *   - suspended: parked at a human gate; carries the gate so a status poll or
- *     Teams card can render the prompt. It deliberately does NOT carry the
+ *   - suspended: parked at a human gate. It deliberately does not carry the
  *     output under review: a generic status poll must not re-expose it (the
  *     output reaches a reviewer once, through the review notification).
- *   - awaiting-reauthorization: parked at `nodeId` because the delegated
- *     credential `capability` needs is unavailable for `reason`; only the
- *     run's initiator re-authorizing it moves it on. The arm IS the domain's
- *     `AwaitingReauthorizationStatus` (CT-3), not a copy of its shape, so
- *     `Exclude<RunStatus, AwaitingReauthorizationStatus>` (the run view's
- *     not-awaiting record) always removes exactly this arm.
- *   - reauthorized: custody was re-established; the next slice resumes at
- *     `nodeId`.
- *   - completed / failed: the settled result.
+ *   - awaiting-reauthorization: the domain's `AwaitingReauthorizationStatus`
+ *     (CT-3) itself, so `Exclude<RunStatus, AwaitingReauthorizationStatus>`
+ *     always removes exactly this arm; only the initiator re-authorizing moves it on.
+ *   - reauthorized: custody was re-established; the next slice resumes at `nodeId`.
  */
 export type RunStatus =
   | { readonly kind: "queued" }
@@ -58,22 +48,16 @@ export type RunStatus =
 export type RunStatusUpdate = Exclude<RunStatus, { readonly kind: "queued" }>;
 
 /**
- * An update a lease-holding worker may request (`RunStorePort.setStatus`):
- * every update but `reauthorized`. That status states custody was
- * re-established, which only the fenced re-authorization commit
- * (`RunStorePort.markReauthorized`) writes, record and custody together; a
- * worker naming it would bypass that commit, so its type cannot.
+ * An update a lease-holding worker may request (`RunStorePort.setStatus`).
+ * `reauthorized` is excluded: only the fenced re-authorization commit
+ * (`RunStorePort.markReauthorized`) writes it, record and custody together.
  */
 export type WorkerStatusUpdate = Exclude<RunStatusUpdate, { readonly kind: "reauthorized" }>;
 
 /** The two states no update leaves. */
 export type TerminalRunStatus = Extract<RunStatus, { readonly kind: "completed" | "failed" }>;
 
-/**
- * Why LC-2 refused a requested update. A terminal status is entered only from
- * its own kind (`ENTERED_FROM`), so a refused terminal rewrite names one kind:
- * the terminal status a different value of that same kind tried to replace.
- */
+/** Why LC-2 refused a requested update. A terminal status is entered only from its own kind, so a terminal rewrite names one kind. */
 export type RunStatusRefusal =
   | {
       readonly kind: "undeclared-transition";
@@ -95,11 +79,7 @@ const ENTERED_FROM: { readonly [K in RunStatusUpdate["kind"]]: readonly RunStatu
 export const isTerminalRunStatus = (status: RunStatus): status is TerminalRunStatus =>
   status.kind === "completed" || status.kind === "failed";
 
-/**
- * Decide a requested update against the current durable status: the update
- * itself when LC-2 declares the transition, else the typed refusal. A
- * terminal status accepts only its own byte-equal rewrite.
- */
+/** Decide a requested update against the current durable status. */
 export const transitionRunStatus = (
   current: RunStatus,
   next: RunStatusUpdate,

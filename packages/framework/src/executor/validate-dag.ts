@@ -1,6 +1,5 @@
-// Public executor-surface re-export of the pure DagDef parser.
-// The implementation lives in shared/ so dag-runtime retry derivation can
-// re-enter the same soundness gate without reversing the layer dependency.
+// Public re-export of the pure DagDef parser, which lives in shared/ so
+// dag-runtime can reuse it without reversing the layer dependency.
 export {
   recordFromNodeArray,
   validateDagShape,

@@ -1,11 +1,8 @@
 /**
  * The Dynamics org host (DYNAMICS_ORG_HOST): the grammar of the per-org
  * Dataverse host a `dynamics` capability's audience and Web API base are built
- * from (`https://<host>`, FR-042), and the only DynamicsOrgHost builder. Pure,
- * a leaf: config parses DYNAMICS_ORG_HOST through it at boot, and the contracts
- * (CT-2's CapabilityAuthorityDeps, CT-3's EstablishmentGate) carry the parsed
- * DynamicsOrgHost from there to the capability gate, which re-reads nothing
- * (#73).
+ * from (`https://<host>`, FR-042), and the only DynamicsOrgHost builder. Config
+ * parses DYNAMICS_ORG_HOST through it at boot.
  *
  * A host is a bare DNS host name (RFC 1123): dot-separated labels of letters,
  * digits and inner hyphens, 1–63 characters each, at most 253 in all. Nothing

@@ -1,12 +1,6 @@
 /**
- * @fuguejs/host — Binary entry point.
- *
- * Parses host config from environment, creates the host, boots it.
- * Catches config errors, logs them, and exits.
- *
- * This file has side effects (Redis connect, git clone, HTTP server start,
- * process-wide signal handlers, process.exit). It is NOT re-exported from the
- * library surface.
+ * @fuguejs/host — the single-tenant binary: parse config, connect Redis, boot
+ * the host and own the process. Side effects only; not part of the library.
  *
  * @satisfies NFR-020 — Host MUST log startup/shutdown lifecycle events
  */
@@ -30,8 +24,6 @@ import type { ObservabilityRuntime } from "./adapters/observability.js";
 import { bootOwningProcess } from "./lifecycle/signals.js";
 import type { LogPort } from "./ports.js";
 import type { RedisConnectivityBundle } from "./adapters/redis-connectivity.js";
-
-// ── Main ───────────────────────────────────────────────────────────────────
 
 const parseConfigOrExit = (logger: LogPort): HostConfig => {
   logger.info("Parsing host configuration from environment...");
@@ -65,19 +57,13 @@ const serveHost = async (
   logger: LogPort,
   observability: ObservabilityRuntime,
 ): Promise<void> => {
-  // Steps 1-5: the runtime every host presents to DAGs — built-in and
-  // gated optional capabilities, shared infrastructure, git adapter and module
-  // loader. Shared verbatim with `worker-main.ts` so the two topologies can
-  // never disagree about which capabilities a DAG may declare.
+  // Shared with `worker-main.ts` so both topologies offer DAGs the same capabilities.
   const { sharedInfra, git, loader } = await buildRuntimeDeps(config, redis.redis, logger, observability);
 
-  // Step 6: Wire the optional HITL queue. The shared helper keeps the feature
-  // gate, lazy BullMQ import, and ownership log identical in both entrypoints.
   const queueBackend = await createHitlQueueBackend(config, logger);
 
-  // Steps 7-8: create and boot the host; once booted, this binary owns the
-  // process — SIGTERM/SIGINT drain the host, then exit (FR-060); an uncaught
-  // exception or unhandled rejection exits 1.
+  // Once booted this binary owns the process: SIGTERM/SIGINT drain then exit
+  // (FR-060); an uncaught exception or unhandled rejection exits 1.
   const owned = await bootOwningProcess(
     () =>
       createHost({
@@ -111,11 +97,9 @@ const main = async () => {
   const logger = createJsonConsoleLogger();
   setFrameworkLogger(frameworkLoggerOver(logger));
 
-  // Step 1: Parse config from environment
   const config = parseConfigOrExit(logger);
   warnIfRedisUnauthenticated(logger, config.REDIS_URL);
 
-  // Step 2: Create Redis connectivity
   const redis = await connectRedisOrExit(config, logger);
 
   try {
@@ -126,7 +110,6 @@ const main = async () => {
   }
 };
 
-// Execute main — catch any unhandled error
 main().catch((e) => {
   console.error("Fatal error during host startup:", e);
   process.exit(1);

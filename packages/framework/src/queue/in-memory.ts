@@ -1,5 +1,5 @@
-// In-memory QueueBackend, adaptInMemoryJob, and MarkerStore
-// MUST NOT import bullmq, ioredis, or queue-bullmq/** (enforced by check-imports.ts)
+// In-memory QueueBackend, adaptInMemoryJob, and MarkerStore.
+// Must not import bullmq, ioredis or queue-bullmq/** (check-imports.ts).
 
 import type { JobLike, RecordedEvent } from "../state-machine/types.js";
 import type { JobSeed } from "../state-machine/job-seed.js";
@@ -19,10 +19,6 @@ import type {
   QueueOpts,
   WorkerOpts,
 } from "./types.js";
-
-// ---------------------------------------------------------------------------
-// Internal types
-// ---------------------------------------------------------------------------
 
 interface QueueEntry<S, C> {
   readonly id: string;
@@ -44,16 +40,7 @@ type ExhaustedHandler = (
   attempts: number,
 ) => Promise<void> | void;
 
-// ---------------------------------------------------------------------------
-// adaptInMemoryJob — constructs a JobLike from plain initial data
-// (wraps createInMemoryJob; does not duplicate event-log logic)
-// ---------------------------------------------------------------------------
-
-/**
- * Constructs an in-memory `JobLike` with an observable event log.
- * Delegates to `createInMemoryJob`; exists so queue-layer consumers do not
- * import from `state-machine/`.
- */
+/** An in-memory `JobLike` with an observable event log (`createInMemoryJob`). */
 export function adaptInMemoryJob<S, C>(
   initial: JobSeed<S, C>,
   opts?: InMemoryJobOptions,
@@ -61,20 +48,10 @@ export function adaptInMemoryJob<S, C>(
   return createInMemoryJob(initial, opts);
 }
 
-// ---------------------------------------------------------------------------
-// createInMemoryBackend — QueueBackend backed by Map-based queues
-// ---------------------------------------------------------------------------
-
 export interface InMemoryBackend extends QueueBackend {
-  /** Exposed for test introspection — map of queueName → ordered entries */
+  /** Test introspection: queueName → ordered entries. */
   readonly _events: ReadonlyMap<string, readonly QueueEntry<unknown, unknown>[]>;
-  /**
-   * Sanctioned accessor for the event-log of a job after `drain()` completes.
-   * Returns the persisted `InMemoryJob` (and therefore its recorded events) or
-   * `undefined` if no job with that id ran on the named queue. Used by
-   * `createInMemoryEventLogReader`; prefer that wrapper unless you genuinely
-   * need the raw `JobLike`.
-   */
+  /** The persisted job (and its events) after `drain()`; prefer `createInMemoryEventLogReader`. */
   getJob(queueName: string, jobId: string): InMemoryJob<unknown, unknown> | undefined;
 }
 
@@ -85,12 +62,9 @@ interface QueueDefaults {
 }
 
 /**
- * One `createWorker` call: the processor plus the handlers registered on ITS
- * handle. Handlers are owned by the registration, not keyed by queue name, so
- * they leave with it — `backend.close()`, `worker.close()` and a replacing
- * `createWorker` on the same name all release them, and a handler never fires
- * for a worker it was not registered on. The lists are live views: a handler
- * registered mid-drain counts from the next failure on.
+ * One `createWorker` call and the handlers registered on its handle, so they
+ * leave with it (close, or a replacing `createWorker`). The lists are live: a
+ * handler registered mid-drain counts from the next failure on.
  */
 interface WorkerRegistration {
   readonly process: (job: JobLike<unknown, unknown, unknown>) => Promise<void>;
@@ -102,9 +76,7 @@ interface WorkerRegistration {
 
 const jobKey = (queueName: string, jobId: string): string => `${queueName} ${jobId}`;
 
-// All mutable backend state lives in three tables, each reachable only through
-// its named operations. No caller holds a Map, a function is handed only the
-// tables it needs, and `clearBackendStore` is the one place that resets them.
+// All mutable backend state lives in three tables, reachable only through their operations.
 
 /** Queued entries and per-queue defaults, by queue name. */
 const createQueueTable = () => {
@@ -141,10 +113,7 @@ const createQueueTable = () => {
     takeNext(name: string): QueueEntry<unknown, unknown> | undefined {
       return queueOf(name).shift();
     },
-    /**
-     * A snapshot of every queue's entries at call time: a fresh Map of fresh
-     * arrays, so no caller holds (or can mutate through a cast) the live table.
-     */
+    /** A fresh snapshot, so no caller holds the live table. */
     entries(): ReadonlyMap<string, readonly QueueEntry<unknown, unknown>[]> {
       return new Map(Array.from(queues, ([name, entries]) => [name, [...entries]]));
     },
@@ -175,11 +144,7 @@ const createRegistrationTable = () => {
   };
 };
 
-/**
- * One `InMemoryJob` per (queueName, jobId), kept across retries to mirror the
- * Redis Streams contract where the per-job event log survives attempt
- * boundaries. Read via `getJob(...)` / `createInMemoryEventLogReader`.
- */
+/** One `InMemoryJob` per (queueName, jobId), kept across retries as the Redis event log is. */
 const createJobTable = () => {
   const jobsByKey = new Map<string, InMemoryJob<unknown, unknown>>();
   return {
@@ -188,8 +153,7 @@ const createJobTable = () => {
       const key = jobKey(name, entry.id);
       const existing = jobsByKey.get(key);
       if (existing !== undefined) return existing;
-      // An enqueue is a fresh run: its job starts at the genesis transition
-      // ordinal whatever else the enqueued envelope carries.
+      // An enqueue is a fresh run at genesis, whatever else the envelope carries.
       const created = createInMemoryJob({ state: entry.data.state, context: entry.data.context });
       jobsByKey.set(key, created);
       return created;
@@ -213,15 +177,7 @@ interface BackendStore {
   readonly jobs: JobTable;
 }
 
-/** Drop every queue, default, worker registration (handlers included) and job. */
-const clearBackendStore = (store: BackendStore): void => {
-  store.queues.clear();
-  store.registrations.clear();
-  store.jobs.clear();
-};
-
-// Route a failure to every onError handler so it is observable without
-// interrupting the drain loop; a handler that itself throws is logged.
+// A handler that itself throws is logged; the drain loop continues.
 const notifyErrorHandlers = (handlers: readonly ErrorHandler[], cause: unknown): void => {
   for (const eh of handlers) {
     try {
@@ -232,8 +188,7 @@ const notifyErrorHandlers = (handlers: readonly ErrorHandler[], cause: unknown):
   }
 };
 
-// One failed attempt: run the failed/exhausted handlers of the worker that
-// processed it (read at failure time, so handlers registered mid-drain count).
+// Handlers are read at failure time, so ones registered mid-drain count.
 const routeJobFailure = async (
   worker: WorkerRegistration,
   entryId: string,
@@ -246,10 +201,6 @@ const routeJobFailure = async (
     ? worker.exhaustedHandlers
     : worker.failedHandlers;
   if (handlers.length === 0) {
-    // No matching handler registered — surface to onError so the
-    // failure is at minimum observable, and emit a logger.error so
-    // the failure does not disappear in test harnesses that wired
-    // neither.
     fwLogger().error(
       `[InMemoryQueue] Job "${entryId}" failed (attempt ${attempt}/${max}, exhausted=${isExhausted}) with no handler:`,
       jobErr,
@@ -262,11 +213,7 @@ const routeJobFailure = async (
         ? (handler as ExhaustedHandler)(entryId, jobErr, attempt)
         : (handler as FailedHandler)(entryId, jobErr, attempt, max));
     } catch (handlerErr) {
-      // Handler itself threw — route to onError handlers so the
-      // exception is observable without interrupting the drain loop.
-      // When NO onError handler is registered either, log like the
-      // no-failed/exhausted-handler path above: a doubly-unhandled
-      // failure must not disappear in a harness that wired neither.
+      // A doubly-unhandled failure is logged, never lost.
       if (worker.errorHandlers.length === 0) {
         fwLogger().error(
           `[InMemoryQueue] ${isExhausted ? "onExhausted" : "onFailed"} handler for job "${entryId}" threw (attempt ${attempt}/${max}) with no onError handler:`,
@@ -278,8 +225,7 @@ const routeJobFailure = async (
   }
 };
 
-// Per-job max: enqueue-opts.attempts ?? queue.defaultAttempts ?? 1
-// (mirrors BullMQ semantics — max travels with the job).
+// The attempt budget travels with the job, as in BullMQ.
 const runEntry = async (
   jobs: JobTable,
   name: string,
@@ -294,11 +240,6 @@ const runEntry = async (
   while (attempt < max && !succeeded) {
     attempt++;
     try {
-      // Generic erasure boundary: enqueue is typed `<S, C>` but the
-      // worker is registered for an erased queue. Re-injecting the
-      // generics at dispatch would require threading S/C through the
-      // store's queues and registrations. The single-point erasure here
-      // is the load-bearing trade-off.
       await worker.process(job);
       succeeded = true;
     } catch (jobErr) {
@@ -316,11 +257,8 @@ const drainQueue = async ({ queues, registrations, jobs }: BackendStore, name: s
   }
   const defaults = queues.defaultsOf(name);
 
-  // Pool up to `concurrency` pullers; each takes from the front of the
-  // queue and re-pulls on completion. Aligns in-memory backend with
-  // BullMQ's `WorkerOpts.concurrency` semantics so concurrency bugs in
-  // node code surface in fast unit tests. One puller (concurrency 1) runs
-  // the entries strictly in FIFO order.
+  // `concurrency` pullers, as BullMQ's, so concurrency bugs surface in unit
+  // tests; one puller runs strictly FIFO.
   const puller = async (): Promise<void> => {
     for (let entry = queues.takeNext(name); entry !== undefined; entry = queues.takeNext(name)) {
       await runEntry(jobs, name, worker, defaults, entry);
@@ -342,8 +280,7 @@ const createQueueOn = <S, C>(store: BackendStore, name: string, opts?: QueueOpts
 
   return {
     async enqueue(id: string, data: { state: S; context: C }, opts?: EnqueueOpts): Promise<void> {
-      // An explicit jobId is a dedup key: a second enqueue under the same
-      // jobId while the first is still queued is silently ignored.
+      // An explicit jobId dedups against a still-queued entry.
       const dedupOnJobId = opts?.jobId !== undefined;
       store.queues.enqueue(
         name,
@@ -359,9 +296,7 @@ const createQueueOn = <S, C>(store: BackendStore, name: string, opts?: QueueOpts
 
     drain: () => drainQueue(store, name),
 
-    async close(): Promise<void> {
-      // no-op for in-memory
-    },
+    async close(): Promise<void> {},
   };
 };
 
@@ -374,7 +309,6 @@ const createWorkerOn = <S, C>(
   if (opts?.concurrency !== undefined && (!Number.isInteger(opts.concurrency) || opts.concurrency < 1)) {
     throw new RangeError(`concurrency must be a finite integer >= 1, got ${opts.concurrency}`);
   }
-  // The handle is the only writer of its registration's handler lists.
   const failedHandlers: FailedHandler[] = [];
   const exhaustedHandlers: ExhaustedHandler[] = [];
   const errorHandlers: ErrorHandler[] = [];
@@ -387,10 +321,7 @@ const createWorkerOn = <S, C>(
   };
   registrations.register(name, registration);
 
-  // A handler registered on a handle whose registration is no longer current
-  // (superseded by a later createWorker on the same name, or released by
-  // close()) could never fire. It stays inert — not stored, not thrown — but
-  // is reported, so a wiring mistake is not silent.
+  // A handler on a superseded or closed handle could never fire: warn, not store.
   const addHandler = <H>(handlers: H[], kind: "onFailed" | "onExhausted" | "onError", handler: H): void => {
     if (registrations.of(name) !== registration) {
       logFrameworkWithoutThrowing(
@@ -418,10 +349,7 @@ const createWorkerOn = <S, C>(
   };
 };
 
-/**
- * Creates an in-memory QueueBackend. All state lives in Maps.
- * `_events` exposes the raw enqueued entries per queue for test assertions.
- */
+/** An in-memory QueueBackend. */
 export function createInMemoryBackend(): InMemoryBackend {
   const store: BackendStore = {
     queues: createQueueTable(),
@@ -436,10 +364,11 @@ export function createInMemoryBackend(): InMemoryBackend {
       process: (job: JobLike<S, unknown, C>) => Promise<void>,
       opts?: WorkerOpts,
     ) => createWorkerOn<S, C>(store.registrations, name, process, opts),
-    // No connections to release — kept for shape parity with BullMQ. Drops
-    // every queue, job and worker registration (and with it, its handlers).
+    // Drops every queue, job and worker registration (handlers included).
     async close(): Promise<void> {
-      clearBackendStore(store);
+      store.queues.clear();
+      store.registrations.clear();
+      store.jobs.clear();
     },
     get _events(): ReadonlyMap<string, readonly QueueEntry<unknown, unknown>[]> {
       return store.queues.entries();
@@ -450,16 +379,7 @@ export function createInMemoryBackend(): InMemoryBackend {
   };
 }
 
-// ---------------------------------------------------------------------------
-// createInMemoryEventLogReader — symmetric counterpart to
-// `createRedisStreamReader`. Lets tests replay-to-timestamp without Redis.
-// ---------------------------------------------------------------------------
-
-/**
- * Read-side `EventLogReader` for an in-memory queue backend. Returns the
- * `RecordedEvent` envelopes appended to the persisted `InMemoryJob`. Unknown
- * `(queueName, jobId)` returns an empty array — same shape as Redis.
- */
+/** `EventLogReader` over an in-memory backend; an unknown job reads as empty, as in Redis. */
 export function createInMemoryEventLogReader(backend: InMemoryBackend): EventLogReader {
   return {
     async readEvents(queueName, jobId) {
@@ -477,7 +397,6 @@ export function createInMemoryEventLogReader(backend: InMemoryBackend): EventLog
         );
       }
       const events = backend.getJob(queueName, jobId)?.events ?? [];
-      // Half-open: [fromMs, toMs)
       return events.filter(
         (e: RecordedEvent<unknown>) => e.recordedAtMs >= fromMs && e.recordedAtMs < toMs,
       );
@@ -485,15 +404,7 @@ export function createInMemoryEventLogReader(backend: InMemoryBackend): EventLog
   };
 }
 
-// ---------------------------------------------------------------------------
-// createInMemoryMarkerStore — MarkerStore with TTL via setTimeout (Gap-4)
-// Compatible with vitest fake timers.
-// ---------------------------------------------------------------------------
-
-/**
- * In-memory MarkerStore. TTL expiry uses `setTimeout`/`clearTimeout` so it
- * is compatible with vi.useFakeTimers().
- */
+/** In-memory MarkerStore; TTL expiry uses `setTimeout`, so fake timers work. */
 export interface InMemoryMarkerStoreHandle extends MarkerStore, Disposable {
   /** Cancel all pending TTL timers. Call when discarding the store. */
   close(): void;
@@ -514,7 +425,6 @@ export function createInMemoryMarkerStore(): InMemoryMarkerStoreHandle {
           `ttlSeconds must be a finite positive number, got ${ttlSeconds}`,
         );
       }
-      // Clear any existing timer for this key first (re-set resets TTL)
       const existing = markers.get(key);
       if (existing !== undefined) clearTimeout(existing);
 

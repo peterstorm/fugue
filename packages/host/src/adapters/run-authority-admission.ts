@@ -1,24 +1,16 @@
 /**
- * Run-start admission, composed (CT-2): the two-pass admission the HTTP
- * boundary calls once per submission, and the re-authorization verifier that
- * shares its signing keys and pass 2 (AD-13, IN-15).
+ * Run-start admission (CT-2): the two-pass admission the HTTP boundary calls
+ * once per submission, and the re-authorization verifier that shares its
+ * signing keys and pass 2 (AD-13, IN-15).
  *
- * admitRunAuthority:
- *   1. The DAG's agent from AGENT_CLIENT_MAP through agentMappingOf, the one
- *      mapping builder the manifest also reads.
- *   2. admitRunStart (the functional core's one composition): pass 1 over the
- *      registered DAG's requirements, that mapping and the boot BrokeringNow
- *      (IN-21), a refusal answered in pass 1's total order with zero egress;
- *      only a verify-delegated step reaches the tenant's signing keys
- *      (verifyEntraUserToken through the injected EntraJwks), then pass 2.
- *      This shell supplies only the JWKS-backed verifier and the clock.
- *   3. The plan is paired with the run id, the DAG and its owning team into
- *      the AdmittedRun: this module is its only builder. Nothing is
- *      established here; establishment is the lifecycle bracket's.
+ * admitRunStart (the functional core) runs pass 1 over the DAG's requirements,
+ * its AGENT_CLIENT_MAP mapping and the boot BrokeringNow (IN-21) with zero
+ * egress; only a verify-delegated step reaches the tenant's signing keys, then
+ * pass 2. This module is AdmittedRun's only builder; nothing is established
+ * here.
  *
- * A signing-key outage (transport failure, timeout, a non-200 key set) is not
- * a verdict on the token: the call rejects with it, for the shell to answer as
- * an outage, never as a refusal of the user's token.
+ * A signing-key outage is not a verdict on the token: the call rejects, for
+ * the shell to answer as an outage, never as a refusal of the user's token.
  */
 
 import { ok } from "@fuguejs/framework";
@@ -43,24 +35,18 @@ import type {
 } from "../domain/run-authority-contract.js";
 import { verifyEntraUserToken } from "./entra-user-token-verifier.js";
 
-/** How long one admission waits for the tenant's signing keys before answering an outage. */
 const SIGNING_KEYS_TIMEOUT_MS = 5_000;
 
-/**
- * The one builder: the brand records that pass 1 (and pass 2, for a delegated
- * plan) admitted `plan` for this run. AdmittedRun is distributive over its
- * plan, so the one run built here is the arm its plan's kind names.
- */
+/** The one builder: the brand records that pass 1 (and pass 2, if delegated) admitted `plan` for this run. */
 const admittedRunOf = (run: AdmittedRunFields): AdmittedRun => run as AdmittedRun;
 
-/** The verify-delegated step's signature check through the tenant's signing keys, bounded by the timeout. */
 const signingKeyVerifier =
   (jwks: EntraJwks): PresentationVerifier =>
   (step) =>
     verifyEntraUserToken(step, jwks, AbortSignal.timeout(SIGNING_KEYS_TIMEOUT_MS));
 
 export type RunAuthorityAdmissionDeps = {
-  /** The boot BrokeringNow (brokeringOf), the very value the lifecycle's drift check reads (IN-21). */
+  /** The very value the lifecycle's drift check reads (IN-21). */
   readonly brokering: BrokeringNow;
   /** AGENT_CLIENT_MAP: a DAG with no own entry is agent-client-unmapped, never a default. */
   readonly agentClientMap: AgentClientMap;
@@ -79,7 +65,6 @@ export const createRunAuthorityAdmission =
   };
 
 export type ReauthorizationVerifierDeps = {
-  /** The boot legs: the delegation leg and directory the run-start expectation was built from. */
   readonly legs: AuthorityLegs;
   /** The same resolver admission reads, so both paths check one set of signing keys. */
   readonly jwks: EntraJwks;

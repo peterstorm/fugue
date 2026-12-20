@@ -1,10 +1,5 @@
-// Pure DAG transition function - no I/O, no side effects.
-// Covers retry logic, sequential HITL, approve/reject/reroute/abort via the
-// wave-resolution / retry-policy / human-resolution helpers.
-//
-// Uses ts-pattern for exhaustive matching on both DagPhase and DagEvent.
-// Adding a new DagPhase.kind or DagEvent.type without handling it here is a
-// compile error via `.exhaustive()`.
+// Pure DAG transition function (FR-021). `.exhaustive()` over phase × event makes
+// an unhandled new DagPhase.kind or DagEvent.type a compile error.
 
 import { match, P } from "ts-pattern";
 import type { DagPhase, DagEvent, DagMachineContextPersisted, HumanGatePayload } from "./types.js";
@@ -14,16 +9,15 @@ import { withPartialOutputs } from "./partial-outputs.js";
 import { handleHumanResponse } from "./human-resolution.js";
 import { EXECUTOR_NODE_ID } from "./types.js";
 import type { Confidence } from "../types/confidence.js";
+import type { FrameworkError } from "../types/errors.js";
 import type { NodeId } from "../types/ids.js";
 import type { Witness } from "../types/witness.js";
 
 type TransitionResult = { state: DagPhase; context: DagMachineContextPersisted };
 const stay = (phase: DagPhase, ctx: DagMachineContextPersisted): TransitionResult => ({ state: phase, context: ctx });
 
-// Project any gate-bearing phase onto another gate phase. Because `awaiting-human`,
-// `suspended`, and `retrying-hook` all carry the same `HumanGatePayload`, these
-// take that shared shape and copy exactly the five payload fields — dropping any
-// extra (e.g. `retrying-hook`'s retry bookkeeping) so the rebuilt phase is clean.
+// Rebuild a gate phase from the shared `HumanGatePayload`, dropping any extra
+// fields (e.g. `retrying-hook`'s retry bookkeeping).
 const asAwaitingHuman = (p: HumanGatePayload): Extract<DagPhase, { kind: "awaiting-human" }> => ({
   kind: "awaiting-human",
   nodeId: p.nodeId,
@@ -41,19 +35,14 @@ const asSuspended = (p: HumanGatePayload): Extract<DagPhase, { kind: "suspended"
   wave: p.wave,
 });
 
-/** The phases that execute a wave: the LC-3 rows they share are written once. */
+/** The phases that execute a wave (LC-3). */
 const WAVE_PHASES = ["running", "retrying", "parked"] as const;
 
-/** Merge new confidence values into the context's accumulated map. Pure. */
 const mergeConfidence = (
   ctx: DagMachineContextPersisted,
   values: ReadonlyMap<NodeId, Confidence | null> | undefined,
-): DagMachineContextPersisted => {
-  if (!values || values.size === 0) return ctx;
-  const merged = new Map(ctx.confidenceByNode);
-  for (const [k, v] of values) merged.set(k, v);
-  return { ...ctx, confidenceByNode: merged };
-};
+): DagMachineContextPersisted =>
+  !values || values.size === 0 ? ctx : { ...ctx, confidenceByNode: new Map([...ctx.confidenceByNode, ...values]) };
 
 /** Replace durable freshness projections when an executor event carries them. */
 const mergeFreshnessProgress = (
@@ -90,6 +79,23 @@ const executorCrash = (event: { error: string; retriable: boolean }, ctx: DagMac
   context: ctx,
 });
 
+const hookCrash = (gate: HumanGatePayload, error: FrameworkError, ctx: DagMachineContextPersisted): TransitionResult => {
+  const r = handleHookCrash(gate.nodeId, gate.output, gate.prompt, error, ctx, gate.pendingReviews, gate.wave);
+  return { state: r.state, context: r.context };
+};
+
+const humanResponded = (
+  gate: Extract<DagPhase, { kind: "awaiting-human" }>,
+  e: Extract<DagEvent, { type: "human-responded" }>,
+  ctx: DagMachineContextPersisted,
+): TransitionResult => {
+  const r = handleHumanResponse(gate, e.action, ctx, "rerouteActiveSet" in e ? e.rerouteActiveSet : undefined);
+  return { state: r.state, context: r.context };
+};
+
+/** The gate phases: `suspended` accepts the same events as `awaiting-human` on resume (ADR-0060). */
+const GATE_PHASES = ["awaiting-human", "suspended", "retrying-hook"] as const;
+
 const gateExecutorCrash = (
   gate: HumanGatePayload,
   event: Extract<DagEvent, { type: "executor-error" }>,
@@ -101,24 +107,10 @@ const gateExecutorCrash = (
     retriability: event.retriable ? "retriable" as const : "non-retriable" as const,
     message: event.error,
   };
-  const result = handleHookCrash(
-    gate.nodeId,
-    gate.output,
-    gate.prompt,
-    error,
-    ctx,
-    gate.pendingReviews,
-    gate.wave,
-  );
-  return { state: result.state, context: result.context };
+  return hookCrash(gate, error, ctx);
 };
 
-/**
- * Pure DAG state transition. No I/O - all branches produce the next (state, context) pair.
- *
- * FR-021: pure transition function, no side effects.
- * FR-026..FR-033: retry logic, sequential HITL, approve/reject/reroute/abort.
- */
+/** FR-021 pure transition; FR-026..FR-033 retry, sequential HITL, approve/reject/reroute/abort. */
 export const dagTransition = (
   phase: DagPhase,
   event: DagEvent,
@@ -130,7 +122,6 @@ export const dagTransition = (
       state: { kind: "failed" as const, error: { kind: "aborted" as const, reason: e.reason } },
       context: ctx,
     }))
-    .with([{ kind: P.union("succeeded", "failed") }, { type: "abort" }], ([p]) => stay(p, ctx))
 
     // ─── pending ────────────────────────────────────────────────────────
     .with([{ kind: "pending" }, { type: "start" }], () => ({
@@ -167,86 +158,28 @@ export const dagTransition = (
     )
     .with([{ kind: P.union(...WAVE_PHASES) }, P._], ([p]) => stay(p, ctx))
 
-    // ─── awaiting-human ─────────────────────────────────────────────────
-    .with([{ kind: "awaiting-human" }, { type: "human-responded" }], ([p, e]) => {
-      if (e.nodeId !== p.nodeId) return stay(p, ctx);
-      const rerouteActiveSet = "rerouteActiveSet" in e ? e.rerouteActiveSet : undefined;
-      const r = handleHumanResponse(p, e.action, ctx, rerouteActiveSet);
-      return { state: r.state, context: r.context };
-    })
-    .with([{ kind: "awaiting-human" }, { type: "node-failed" }], ([p, e]) => {
-      // FR-084: hook crash retry. Guard: ignore events for a different node.
-      if (e.nodeId !== p.nodeId) return stay(p, ctx);
-      const r = handleHookCrash(p.nodeId, p.output, p.prompt, e.error, ctx, p.pendingReviews, p.wave);
-      return { state: r.state, context: r.context };
-    })
+    // ─── gates (awaiting-human / suspended / retrying-hook) ─────────────
+    // Every gate event is guarded on the gate's node id.
+    .with([{ kind: "awaiting-human" }, { type: "human-responded" }], ([p, e]) =>
+      e.nodeId === p.nodeId ? humanResponded(p, e, ctx) : stay(p, ctx))
+    .with([{ kind: P.union("suspended", "retrying-hook") }, { type: "human-responded" }], ([p, e]) =>
+      e.nodeId === p.nodeId ? humanResponded(asAwaitingHuman(p), e, ctx) : stay(p, ctx))
+    // FR-084: hook crash retry.
+    .with([{ kind: P.union(...GATE_PHASES) }, { type: "node-failed" }], ([p, e]) =>
+      e.nodeId === p.nodeId ? hookCrash(p, e.error, ctx) : stay(p, ctx))
     .with(
-      [{ kind: "awaiting-human" }, { type: "executor-error" }],
+      [{ kind: P.union(...GATE_PHASES) }, { type: "executor-error" }],
       ([p, e]) => gateExecutorCrash(p, e, ctx),
     )
-    // ADR-0060: hook returned `pending` → park durably. Guard on node id.
-    .with([{ kind: "awaiting-human" }, { type: "human-suspend" }], ([p, e]) => {
-      if (e.nodeId !== p.nodeId) return stay(p, ctx);
-      return stay(asSuspended(p), ctx);
-    })
-    .with([{ kind: "awaiting-human" }, P._], ([p]) => stay(p, ctx))
+    // ADR-0060: the hook returned `pending` → park durably.
+    .with([{ kind: P.union("awaiting-human", "retrying-hook") }, { type: "human-suspend" }], ([p, e]) =>
+      stay(e.nodeId === p.nodeId ? asSuspended(p) : p, ctx))
+    // Resumed but still no decision: re-suspend unconditionally. The unchanged
+    // state is still a committed transition (the kernel keys events by ordinal).
+    .with([{ kind: "suspended" }, { type: "human-suspend" }], ([p]) => stay(p, ctx))
+    .with([{ kind: P.union(...GATE_PHASES) }, P._], ([p]) => stay(p, ctx))
 
-    // ─── suspended (ADR-0060) ───────────────────────────────────────────
-    // On resume the executor re-dispatches the hook, so `suspended` accepts the
-    // same events as `awaiting-human`: a decision resolves the gate, another
-    // `pending` re-parks, a hook crash retries. The payload is identical to
-    // `awaiting-human`, so each branch coerces to that shape and reuses the
-    // resolution/retry helpers.
-    .with([{ kind: "suspended" }, { type: "human-responded" }], ([p, e]) => {
-      if (e.nodeId !== p.nodeId) return stay(p, ctx);
-      const rerouteActiveSet = "rerouteActiveSet" in e ? e.rerouteActiveSet : undefined;
-      const r = handleHumanResponse(asAwaitingHuman(p), e.action, ctx, rerouteActiveSet);
-      return { state: r.state, context: r.context };
-    })
-    .with([{ kind: "suspended" }, { type: "human-suspend" }], ([p]) => {
-      // Resumed but still no decision — stay suspended at the same gate. The
-      // event nodeId is irrelevant here: a suspended run re-suspends
-      // unconditionally. The unchanged state is still a committed transition:
-      // the kernel keys its event by the run's transition ordinal.
-      return stay(p, ctx);
-    })
-    .with([{ kind: "suspended" }, { type: "node-failed" }], ([p, e]) => {
-      if (e.nodeId !== p.nodeId) return stay(p, ctx);
-      const r = handleHookCrash(p.nodeId, p.output, p.prompt, e.error, ctx, p.pendingReviews, p.wave);
-      return { state: r.state, context: r.context };
-    })
-    .with(
-      [{ kind: "suspended" }, { type: "executor-error" }],
-      ([p, e]) => gateExecutorCrash(p, e, ctx),
-    )
-    .with([{ kind: "suspended" }, P._], ([p]) => stay(p, ctx))
-
-    // ─── retrying-hook ──────────────────────────────────────────────────
-    .with([{ kind: "retrying-hook" }, { type: "human-responded" }], ([p, e]) => {
-      if (e.nodeId !== p.nodeId) return stay(p, ctx);
-      const rerouteActiveSet = "rerouteActiveSet" in e ? e.rerouteActiveSet : undefined;
-      const r = handleHumanResponse(asAwaitingHuman(p), e.action, ctx, rerouteActiveSet);
-      return { state: r.state, context: r.context };
-    })
-    .with([{ kind: "retrying-hook" }, { type: "node-failed" }], ([p, e]) => {
-      if (e.nodeId !== p.nodeId) return stay(p, ctx);
-      const r = handleHookCrash(p.nodeId, p.output, p.prompt, e.error, ctx, p.pendingReviews, p.wave);
-      return { state: r.state, context: r.context };
-    })
-    .with(
-      [{ kind: "retrying-hook" }, { type: "executor-error" }],
-      ([p, e]) => gateExecutorCrash(p, e, ctx),
-    )
-    // ADR-0060: a hook that previously crashed now returns `pending` on retry →
-    // park durably rather than continuing the in-process retry loop.
-    .with([{ kind: "retrying-hook" }, { type: "human-suspend" }], ([p, e]) => {
-      if (e.nodeId !== p.nodeId) return stay(p, ctx);
-      return stay(asSuspended(p), ctx);
-    })
-    .with([{ kind: "retrying-hook" }, P._], ([p]) => stay(p, ctx))
-
-    // ─── terminal states ────────────────────────────────────────────────
-    .with([{ kind: "succeeded" }, P._], ([p]) => stay(p, ctx))
-    .with([{ kind: "failed" }, P._], ([p]) => stay(p, ctx))
+    // ─── terminal states (abort included) ───────────────────────────────
+    .with([{ kind: P.union("succeeded", "failed") }, P._], ([p]) => stay(p, ctx))
 
     .exhaustive();

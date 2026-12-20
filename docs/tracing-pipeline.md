@@ -92,9 +92,9 @@ At export time the exporter wraps each `ReadableSpan` in a `Proxy` whose `attrib
 
 ### Declarative translator tables
 
-The MLflow translation logic in `mlflow-otlp-exporter.ts` is two tables:
+The MLflow translation logic in `mlflow-otlp-exporter.ts` is a set of attribute derivations plus one table:
 
-- `ATTR_MAP` — simple `from → to` attribute renames (e.g. `gen_ai.request.model → mlflow.llm.model`).
+- Attribute derivations such as `modelAttrs` (`gen_ai.request.model → mlflow.llm.model`, with its provider).
 - `EVENT_HANDLERS` — events whose payloads merge into MLflow's object-valued attributes (`gen_ai.system.message → mlflow.spanInputs.system_prompt`, etc.).
 
 Adding a new vendor adapter (Langfuse, Phoenix) is a copy-paste-and-edit operation on these tables — no framework changes required.
@@ -181,7 +181,7 @@ TailSamplingProcessor  ─── flush ──▶  normalizeExporter(config.expor
 
 `createAzureMonitorExporter` wraps the official `AzureMonitorTraceExporter` and forwards spans to an Application Insights resource — Foundry's Tracing tab reads from Application Insights. Unlike the MLflow exporter, this is a **pure pass-through**:
 
-- Foundry consumes the framework's vendor-neutral `gen_ai.*` semantic attributes and framework-owned `ai.*` enrichment (cost, node identity, DAG/run identity) **natively** — no translation, no per-node instrumentation changes (FR-008/FR-009). The exporter's `ATTR_MAP` is intentionally **empty**, so `translateSpanForFoundry` is the identity function and spans flow through unmodified. The table exists only as a documented seam for a hypothetical future Foundry-specific rename.
+- Foundry consumes the framework's vendor-neutral `gen_ai.*` semantic attributes and framework-owned `ai.*` enrichment (cost, node identity, DAG/run identity) **natively** — no translation, no per-node instrumentation changes (FR-008/FR-009). The exporter forwards spans unmodified.
 - It **does NOT re-filter content**. Content-capture / PII gating (FR-012) is applied **upstream** in `span-enrich.ts` via the configured `ContentFilter`; by the time a span reaches `export()`, redaction has already happened.
 - Failure contract is **log-but-propagate**: on an inner failure it warns via `fwLogger` then forwards the original `ExportResult` unchanged, so the OTel SDK's own retry/backoff still sees the true outcome.
 

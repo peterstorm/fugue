@@ -5,10 +5,8 @@ import type { DagMachineContextPersisted } from "./types.js";
 import type { NodeId } from "../types/ids.js";
 
 /**
- * Merge the outputs of siblings that completed in a failed or parked wave into
- * the context, so a retry or a resume does not re-run their side effects. A
- * sibling's output wins over an existing entry for the same node. Absent or
- * empty ⇒ the context is returned unchanged.
+ * Merge the outputs of siblings that completed in a failed or parked wave, so a
+ * retry or resume does not re-run their side effects. A sibling's output wins.
  */
 export const withPartialOutputs = (
   ctx: DagMachineContextPersisted,

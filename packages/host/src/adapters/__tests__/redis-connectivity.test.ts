@@ -1122,8 +1122,8 @@ describe("createRedisConnectivity — connection-error listener", () => {
     const r = await createRedisConnectivity("redis://localhost:6379", undefined, factory, logger);
     if (!isOk(r)) throw new Error("expected createRedisConnectivity to succeed");
 
-    // `emitError` throws when no listener is registered — the pre-fix
-    // behaviour — so this call NOT throwing is the assertion.
+    // The fake throws when no error listener is registered, so this call not
+    // throwing is the assertion.
     expect(() => fake.emitError(new Error("ECONNRESET"))).not.toThrow();
     expect(captured.length).toBe(1);
     expect(captured[0]).toContain("Redis client connection error");

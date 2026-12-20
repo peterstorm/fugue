@@ -2,10 +2,7 @@
 
 import { createHash } from "node:crypto";
 
-/**
- * Recursively sorts object keys and produces a canonical JSON string.
- * Arrays preserve order; numbers use canonical representation.
- */
+/** Canonical JSON: sorted object keys, ordered arrays, `-0` as `0`. */
 const canonicalize = (value: unknown): string => {
   if (value === null || value === undefined) return "null";
   if (typeof value === "boolean") return String(value);
@@ -21,9 +18,6 @@ const canonicalize = (value: unknown): string => {
   return String(value);
 };
 
-/**
- * Produces a stable sha256 hash (16 hex chars) for any value.
- * Semantically equal inputs (different key order) produce equal hashes.
- */
+/** A stable sha256 hash (16 hex chars), equal across key order. */
 export const stableHash = (value: unknown): string =>
   createHash("sha256").update(canonicalize(value)).digest("hex").slice(0, 16);

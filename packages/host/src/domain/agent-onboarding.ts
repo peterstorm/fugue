@@ -1,6 +1,6 @@
 /**
  * Agent onboarding (ADR-0109): the one admin step that makes Entra hold
- * exactly what the host's configuration delegates for an agent client. Pure.
+ * exactly what the host's configuration delegates for an agent client.
  *
  * `onboardingTargetsOf` reads each selected agent's target from the host's
  * own configuration (the directory through planEntraDirectory, the audience
@@ -330,7 +330,7 @@ export type ConsentId = Brand<string, "ConsentId">;
 
 const CONSENT_ID = /^[A-Za-z0-9_-]+$/;
 
-/** The one builder of ConsentId: a non-empty base64url string, so it is safe in a URL path. */
+/** A non-empty base64url string, so it is safe in a URL path. */
 export const parseConsentId = (raw: unknown): Result<ConsentId, "consent-id-invalid"> =>
   typeof raw === "string" && CONSENT_ID.test(raw) ? ok(raw as ConsentId) : err("consent-id-invalid");
 
@@ -498,8 +498,8 @@ const disableScopeChangeOf = (app: ObservedApplication, held: ExposedScope | und
 /**
  * `held` with exactly `clients` pre-authorized for `scopeId`: a client in
  * `clients` gains it, any other loses it (and an entry left with no scope is
- * dropped), every other scope's pre-authorizations as they are. Pure; the
- * adapter applies it to the collection it reads just before writing.
+ * dropped), every other scope's pre-authorizations as they are. The adapter
+ * applies it to the collection it reads just before writing.
  */
 export const preAuthorizedWith = (
   held: readonly PreAuthorization[],
@@ -519,7 +519,7 @@ export const preAuthorizedWith = (
 /**
  * `held` with each managed resource's delegated (Scope) entries exactly
  * `delegated`: its Role entries kept, a managed resource left with no entry
- * dropped, every other resource as it is. Pure; the adapter applies it to the
+ * dropped, every other resource as it is. The adapter applies it to the
  * collection it reads just before writing.
  */
 export const requiredAccessWith = (

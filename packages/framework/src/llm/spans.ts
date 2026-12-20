@@ -59,11 +59,8 @@ const setToolAttributes = (meta: ToolSpanMeta): void => {
 };
 
 /**
- * Wrap an LLM call in a span emitting GenAI semantic-convention attributes.
- *
- * Span name follows `<operation> <model>` (e.g., `chat claude-3-5-sonnet`); the
- * span type is `CHAT_MODEL` so downstream consumers can distinguish
- * model-call spans from generic CHAIN spans.
+ * Wrap an LLM call in a `CHAT_MODEL` span named `<operation> <model>`, with
+ * GenAI semantic-convention attributes.
  */
 export async function withLlmSpan<T>(
   tracer: Tracer | null | undefined,
@@ -80,9 +77,7 @@ export async function withLlmSpan<T>(
   });
 }
 
-/**
- * Wrap a tool dispatch in a span emitting GenAI semantic-convention attributes.
- */
+/** Wrap a tool dispatch in a `TOOL` span with GenAI semantic-convention attributes. */
 export async function withToolSpan<T>(
   tracer: Tracer | null | undefined,
   meta: ToolSpanMeta,
@@ -99,14 +94,9 @@ export async function withToolSpan<T>(
 }
 
 /**
- * Set token-usage attributes on the currently-active LLM span.
- *
- * Takes the whole `TokenUsage` rather than two counts so a provider adapter
- * cannot report raw tokens to a span while dropping the cache split. The two
- * cache attributes are emitted UNCONDITIONALLY, including as zeroes: a query
- * for "calls where caching did nothing" needs the attribute present to be
- * answerable, and an absent attribute is indistinguishable from an old
- * exporter.
+ * Set token-usage attributes on the active LLM span. The cache attributes are
+ * emitted even as zeroes: "calls where caching did nothing" needs them present,
+ * and an absent attribute is indistinguishable from an old exporter.
  */
 export const setLlmUsageAttributes = (usage: TokenUsage): void => {
   const span = trace.getActiveSpan();
@@ -172,12 +162,8 @@ export const stringifyOrTruncate = (value: unknown): string => {
 };
 
 /**
- * Set tool I/O attributes on the currently-active TOOL span.
- *
- * Attribute names follow OTel GenAI semconv: `gen_ai.tool.call.arguments` for
- * the tool input and `gen_ai.tool.call.result` for its output. Errors are
- * reported via the standard OTel `error.type` attribute and a span status of
- * ERROR, rather than the previous custom `gen_ai.tool.is_error` boolean.
+ * Set tool I/O attributes (`gen_ai.tool.call.arguments` / `.result`) on the
+ * active TOOL span; errors set `error.type` and an ERROR status.
  */
 export const setToolIoAttributes = (
   input: unknown,

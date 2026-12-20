@@ -1,18 +1,9 @@
-// ai-foundry-observer.ts — imperative shell over the pure foundry mapping.
+// ai-foundry-observer.ts — imperative shell over the pure foundry mapping. It
+// never throws: a misbehaving sink or mapping bug must not break a run.
 //
-// `AiFoundryObserver implements Observer`: on each event it calls the pure
-// `mapEventToFoundry` and forwards every emission to an injected
-// `FoundryTelemetrySink` port. It NEVER throws — a misbehaving sink (or any
-// mapping bug) must not break a run, so all work is wrapped and failures are
-// logged via `fwLogger` (matching the framework's fail-tolerant observer
-// contract; see observer/dispatch.ts).
-//
-// The observer is vendor-neutral: it depends only on the `FoundryTelemetrySink`
-// interface, NOT on `applicationinsights`. The Application Insights-backed sink
-// is composed at the app layer, which wraps a run-summary observer containing
-// this one in a `BufferedObserver` sharing the TracingHandle policy so that
-// discarded traces produce no orphaned domain events (FR-021 / SC-010). This
-// observer performs NO policy gating itself.
+// Vendor-neutral (depends only on the `FoundryTelemetrySink` port) and does no
+// policy gating: the app wraps it in a `BufferedObserver` sharing the tracing
+// policy, so discarded traces produce no orphaned domain events (FR-021, SC-010).
 
 import type { Observer } from "../types/observer.js";
 import type { ObserverEvent } from "../types/events.js";
@@ -20,17 +11,9 @@ import { fwLogger } from "../logger.js";
 import { mapEventToFoundry, type FoundryEmission, type FiniteNumber } from "./foundry-event-mapping.js";
 
 /**
- * Port for a Foundry / Application Insights telemetry client. The concrete
- * implementation (backed by `applicationinsights`) is supplied by the app at
- * composition time. `trackEvent`/`trackMetric` are fire-and-forget; `flush`
- * is async for graceful shutdown.
- *
- * Numeric channels are typed {@link FiniteNumber}, NOT bare `number`: the only
- * producer (`mapEventToFoundry` via `forwardEmission`) brands every value/
- * measurement through `asFinite`, so the "Application Insights rejects
- * NaN/Infinity" invariant is carried all the way to the ingestion call rather
- * than erased at this port. A future sink implementation gets the same
- * compile-time guarantee.
+ * Port for a Foundry / Application Insights telemetry client, supplied by the
+ * app. Numeric channels are {@link FiniteNumber} so the "rejects NaN/Infinity"
+ * invariant reaches the ingestion call.
  */
 export interface FoundryTelemetrySink {
   trackEvent(e: {
@@ -47,15 +30,8 @@ export interface FoundryTelemetrySink {
 }
 
 /**
- * Forward a single mapped {@link FoundryEmission} to the sink, dispatching on
- * its `kind` discriminant (event → `trackEvent`, metric → `trackMetric`) and
- * spreading the optional channels. This is the ONE place the discriminant is
- * turned into a sink call; both the per-event observer here and the app's
- * run-summary observer share it so the mapping cannot drift between the two.
- *
- * It deliberately does NOT catch: each caller wraps it in its own try/catch so
- * the swallow is logged with caller-specific context (see the fail-tolerant
- * observer contract). A thrown sink error propagates to that guard.
+ * Forward one emission to the sink: the single place an emission becomes a sink
+ * call. Does not catch, so each caller logs the swallow with its own context.
  */
 export const forwardEmission = (sink: FoundryTelemetrySink, emission: FoundryEmission): void => {
   if (emission.kind === "event") {
@@ -73,18 +49,12 @@ export const forwardEmission = (sink: FoundryTelemetrySink, emission: FoundryEmi
   }
 };
 
-/**
- * Domain-event observer that records DAG events to a Foundry telemetry sink
- * (FR-018/FR-019/FR-020). Pure mapping in `foundry-event-mapping.ts`; this
- * class is the thin I/O boundary.
- */
+/** Records DAG events to a Foundry telemetry sink (FR-018/FR-019/FR-020). */
 export class AiFoundryObserver implements Observer {
   constructor(private readonly sink: FoundryTelemetrySink) {}
 
   observe(event: ObserverEvent): void {
-    // Whole method is fail-tolerant: neither the mapping nor any sink call may
-    // escape and break the run. Each emission is forwarded independently so a
-    // single throwing call does not drop the rest.
+    // Each emission is forwarded independently, so one throwing call does not drop the rest.
     let emissions: readonly FoundryEmission[];
     try {
       emissions = mapEventToFoundry(event);

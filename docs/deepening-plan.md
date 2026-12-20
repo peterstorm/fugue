@@ -102,9 +102,9 @@ Understanding "how the DAG routes" requires parsing 448 lines that are 50% topol
    | `reroute.ts` | ./conditional.js | `packages/framework/src/dag-runtime/routing.ts` + `packages/framework/src/dag-runtime/topology.ts` |
    | `run-dag-stateful.ts` | (no direct import) | unchanged |
    | `executor.ts` | ./conditional.js | `packages/framework/src/dag-runtime/routing.ts` (for `Decision` type only) |
-   | `packages/framework/src/dag-runtime/index.ts` | ./conditional.js | `packages/framework/src/dag-runtime/topology.ts` + `packages/framework/src/dag-runtime/routing.ts` |
+   | the dag-runtime barrel (since deleted) | ./conditional.js | `packages/framework/src/dag-runtime/topology.ts` + `packages/framework/src/dag-runtime/routing.ts` |
 
-5. **Update barrel** (`packages/framework/src/dag-runtime/index.ts`):
+5. **Update barrel** (the dag-runtime barrel (since deleted)):
    ```ts
    export { decideRoute, evaluatePredicate, type Decision } from "./routing.js";
    export { expandActive, outgoingOf, seedInitialActiveSet, topoSort } from "./topology.js";
@@ -205,7 +205,7 @@ A bug in human-review emission must be fixed in two places. The `retrying` and `
 ## Step 3: Encapsulate wave pipeline internals
 
 **Risk:** Medium  
-**Blast radius:** `wave-execution.ts`, `freshness-emission.ts`, `route-emission.ts`, `packages/framework/src/dag-runtime/index.ts`  
+**Blast radius:** `wave-execution.ts`, `freshness-emission.ts`, `route-emission.ts`, the dag-runtime barrel (since deleted)  
 **Estimated effort:** 40 min
 
 ### Problem
@@ -251,7 +251,7 @@ A bug in human-review emission must be fixed in two places. The `retrying` and `
    emitRoutingDecisions(waveCtx: WaveContext, newOutputs: ReadonlyMap<NodeId, unknown>)
    ```
 
-4. **Remove from barrel:** `emitFreshnessWitnessEvents` and `emitRoutingDecisions` are not currently exported from `packages/framework/src/dag-runtime/index.ts` — verify this stays true. They're module-internal (reachable via direct path for tests).
+4. **Remove from barrel:** `emitFreshnessWitnessEvents` and `emitRoutingDecisions` are not currently exported from the dag-runtime barrel (since deleted) — verify this stays true. They're module-internal (reachable via direct path for tests).
 
 5. **Construct WaveContext** at the top of `executeWave` and thread through.
 

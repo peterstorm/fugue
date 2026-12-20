@@ -1,15 +1,10 @@
 /**
  * Bucketed confidence types for state-transition observability.
  *
- * The framework currency is a **semantic bucket with declared provenance**,
- * not a raw numeric probability. LLM-emitted numeric self-confidence is
- * well-documented to be miscalibrated (Tian et al., "Just Ask for Calibration",
- * NeurIPS 2023); the framework
- * never compares raw numbers directly. Predicates gate on bucket ordering;
- * dashboards segment calibration by source.
- *
- * Raw numeric values are preserved for forensics but never compared by the
- * framework.
+ * The currency is a semantic bucket with declared provenance, not a raw
+ * probability: LLM numeric self-confidence is miscalibrated (Tian et al.,
+ * NeurIPS 2023). Predicates gate on bucket ordering; raw values are kept for
+ * forensics only.
  *
  * @see docs/adr/0027-confidence-calibration-workflow.md
  */
@@ -69,18 +64,6 @@ export function confidence(
   return ({ bucket, source, ...(raw !== undefined ? { raw } : {}) }) as Confidence;
 }
 
-/**
- * @internal — Bypass ALL validation. ONLY for hot deserialization / replay
- * paths where the payload provenance is already trusted and profiling shows
- * the validation cost matters. Prefer `__brandConfidence` everywhere else: an
- * unchecked corrupt value (e.g. `source: "logprob"` with no `raw`) silently
- * violates the documented invariants and is impossible to trace later.
- */
-export const __brandConfidenceUnchecked = (c: {
-  bucket: ConfidenceBucket;
-  source: ConfidenceSource;
-  raw?: number | string;
-}): Confidence => c as Confidence;
 
 const CONFIDENCE_SOURCES: readonly ConfidenceSource[] = [
   "self-reported-bucket",
@@ -91,34 +74,7 @@ const CONFIDENCE_SOURCES: readonly ConfidenceSource[] = [
   "heuristic",
 ];
 
-/**
- * @internal — Brand a plain object as `Confidence` after validating its
- * discriminant fields. Use for deserialization / replay where the payload may
- * be corrupt (a stale checkpoint, a hand-edited file). Returns `Err` with a
- * human-readable reason rather than minting an invalid value.
- */
-export const __brandConfidence = (c: {
-  bucket: string;
-  source: string;
-  raw?: number | string;
-}): Result<Confidence, string> => {
-  if (!(c.bucket in CONFIDENCE_ORDER)) {
-    return err(`unknown confidence bucket '${c.bucket}'`);
-  }
-  if (!(CONFIDENCE_SOURCES as readonly string[]).includes(c.source)) {
-    return err(`unknown confidence source '${c.source}'`);
-  }
-  if (c.source === "logprob" && typeof c.raw !== "number") {
-    return err(`confidence source 'logprob' requires a numeric 'raw' value`);
-  }
-  return ok(c as Confidence);
-};
-
-/**
- * Public Result-returning constructor for parse boundaries where throwing is
- * undesirable. Validates bucket, source, and raw constraints. Mirrors the
- * pattern of `tryRunId`/`tryNodeId`/`tryDagId`.
- */
+/** Result-returning `confidence`, for parse boundaries. */
 export const tryConfidence = (
   bucket: string,
   source: string,
@@ -143,11 +99,7 @@ export const tryConfidence = (
   } as Confidence);
 };
 
-/**
- * Total ordering for predicate gating. Higher is more confident.
- * Framework short-circuits predicates when the upstream bucket is below
- * `minConfidence`.
- */
+/** Total ordering for predicate gating. Higher is more confident. */
 export const CONFIDENCE_ORDER: Readonly<Record<ConfidenceBucket, number>> = {
   high: 3,
   medium: 2,
@@ -155,10 +107,8 @@ export const CONFIDENCE_ORDER: Readonly<Record<ConfidenceBucket, number>> = {
   unknown: 0,
 };
 
-/**
- * Compare two confidence buckets. Returns true when `actual` meets or
- * exceeds `required`.
- */
+/** True when `actual` meets or exceeds `required`. */
+
 export const meetsConfidence = (
   actual: ConfidenceBucket,
   required: ConfidenceBucket,

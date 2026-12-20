@@ -1,45 +1,24 @@
 /**
- * Bun.spawn-backed `InitProcessPort` — the IMPERATIVE SHELL for the PID-1
- * thin-init (AD-2). The supervise POLICY (crash-loop budget) is the PURE
- * `decideSupervisorRestart` in thin-init.ts; this adapter only does OS I/O:
+ * Bun.spawn-backed `InitProcessPort` for the PID-1 thin-init (AD-2); the restart
+ * policy is the pure `decideSupervisorRestart`.
  *
- *   - spawnSupervisor — `Bun.spawn(["bun","run", <main-supervisor.ts>])`; the
- *     supervise loop awaits its exit, reconciled across BOTH waiters (below).
- *   - reapZombies     — `waitpid(-1, …, WNOHANG)` loop (via `bun:ffi` → libc) that
- *     reaps the per-tenant WORKERS re-parented to PID 1 when a supervisor exits.
- *     Bun does NOT reap re-parented orphans, so PID 1 must — otherwise the pod
- *     leaks zombies AND the supervisor's `process.kill(pid, 0)` liveness probe
- *     reads a dead worker as ALIVE (a zombie still answers signal 0), wedging the
- *     tenant.
- *   - onSigchld       — installs a SIGCHLD handler driving `reapZombies`, plus a
- *     low-frequency interval as a delivery-quirk safety net.
+ *   - spawnSupervisor: `Bun.spawn` the supervisor; its exit is reconciled across
+ *     both waiters (below).
+ *   - reapZombies: a `waitpid(-1, WNOHANG)` loop via `bun:ffi`. Bun does not reap
+ *     re-parented orphans, and a zombie answers signal 0, so an unreaped dead
+ *     worker would read as alive and wedge its tenant.
+ *   - onSigchld: a SIGCHLD handler plus a low-frequency safety-net interval.
  *
- * TWO WAITERS, ONE SUPERVISOR (the reaper/owner race):
- *   `waitpid(-1)` cannot exclude a pid, so the reaper ALSO collects the supervisor
- *   whenever it runs between the supervisor's exit and Bun's own per-pid wait. Bun's
- *   wait then fails with ECHILD and REJECTS `proc.exited` — it does NOT resolve it
- *   (reproduced ~1 in 60 runs of the PID-namespace harness under load; forced
- *   deterministically by
- *   `packages/host/src/__tests__/supervisor/lifecycle/init-owned-exit-harness.ts`).
- *   The adapter therefore keeps an `OwnedChildExits` record: every pid spawned
- *   through `Bun.spawn` is claimed, the reaper records the raw wait status of any
- *   claimed pid it collects, and the owner's rejected wait (ECHILD, or any other
- *   rejection when a status was recorded) is resolved from that record by the pure
- *   `resolveSupervisorExit` (supervisor-exit.ts). The reaper keeps reaping
- *   EVERY child, so the zombie-reaping guarantee is unchanged; the supervise loop
- *   always gets the real exit code and `spawnSupervisor().exited` never rejects.
+ * Two waiters: `waitpid(-1)` cannot exclude a pid, so the reaper sometimes
+ * collects the supervisor and Bun's `proc.exited` rejects with ECHILD
+ * (reproduced ~1 in 60 under load; forced by
+ * `__tests__/supervisor/lifecycle/init-owned-exit-harness.ts`). `OwnedChildExits`
+ * records the status of claimed pids the reaper collects and
+ * `resolveSupervisorExit` recovers it, so `exited` never rejects.
  *
- * VALIDATED on real PID-namespace semantics (glibc box + oven/bun alpine/musl):
- *   - `waitpid(-1, WNOHANG)` reaps re-parented orphan workers → zero zombies.
- *   - `dlopen("libc.so.6")` resolves on BOTH glibc and the alpine Bun image; the
- *     musl/darwin candidate list covers other images/arches/dev machines.
- *
- * WHY FFI, not tini/dumb-init: keeps thin-init a single self-contained Bun binary
- * (AD-2: "thin-init IS PID 1") with no extra image dependency; the reap is a dozen
- * lines and is unit + integration tested. A real init would also work as a fallback
- * if a future base image ever lacks an FFI-loadable libc — in which case
- * construction FAILS FAST (see `resolveReaper`) rather than running a silent
- * non-reaping PID 1.
+ * FFI rather than tini/dumb-init keeps thin-init one self-contained binary. A
+ * base image without an FFI-loadable libc fails fast in `resolveReaper` rather
+ * than run a silent non-reaping PID 1.
  */
 
 import { probeErrorCode, safeErrorMessage } from "@fuguejs/framework";
@@ -61,8 +40,6 @@ import {
   type SupervisorExit,
 } from "./supervisor-exit.js";
 
-// ── Pure: libc resolution candidates (testable without dlopen) ──────────────────
-
 /** Map a Node `process.arch` to the musl shared-object arch token. */
 export const muslArchName = (arch: string): string =>
   match(arch)
@@ -71,11 +48,8 @@ export const muslArchName = (arch: string): string =>
     .otherwise((other) => other);
 
 /**
- * PURE: the ordered list of libc shared objects to try for the `waitpid` symbol,
- * for a given `process.platform` / `process.arch`. `libc.so.6` (glibc) is first
- * because it resolves on Debian/Ubuntu AND the alpine Bun image; the musl names
- * cover bare-musl images, and the darwin names keep local `bun test` working on
- * macOS dev machines.
+ * `libc.so.6` first: it resolves on Debian/Ubuntu and the alpine Bun image. musl
+ * names cover bare-musl images; darwin names keep local `bun test` working.
  */
 export const libcCandidates = (platform: string, arch: string): readonly string[] => {
   if (platform === "darwin") {
@@ -85,15 +59,10 @@ export const libcCandidates = (platform: string, arch: string): readonly string[
   return ["libc.so.6", `libc.musl-${m}.so.1`, `/lib/libc.musl-${m}.so.1`, `/lib/ld-musl-${m}.so.1`, "libc.so"];
 };
 
-// ── Reaper (impure: bun:ffi → libc waitpid) ─────────────────────────────────────
-
-/** `waitpid` option: return immediately if no child has exited (non-blocking). */
 const WNOHANG = 1;
 
-/** A non-blocking zombie reaper: drains every currently-reapable child. */
 type ReapFn = () => void;
 
-/** Closed result of probing one libc candidate for a callable `waitpid`. */
 export type ReaperLoadResult =
   | { readonly kind: "loaded"; readonly reaper: ReapFn }
   | { readonly kind: "failed"; readonly diagnostic: string };
@@ -109,27 +78,13 @@ const nativeLoadDiagnostic = (error: unknown): string => {
 };
 
 /**
- * PURE drain loop for the reaper: invoke `reapOne` (one non-blocking `waitpid`)
- * until it reports nothing left to reap. `reapOne` returns the waitpid result:
- * r > 0 reaped a pid (keep draining a burst of coalesced exits); r === 0 children
- * exist but none have exited; r < 0 ECHILD / no children. Stops on r <= 0.
+ * Call `reapOne` (one non-blocking `waitpid`) until it returns <= 0 (nothing
+ * exited, or ECHILD); r > 0 drains a burst of coalesced exits.
  *
- * NEVER THROWS: a throw from the underlying FFI call is caught and ends THIS drain
- * cycle, signaling the fault through `onFault` exactly once (the wiring counts
- * consecutive faults and escalates a persistent broken seam to an error log —
- * see `createBunInitProcessAdapter`). The reaper runs inside a SIGCHLD handler
- * AND an unref'd safety-net interval — an uncaught throw there would escape into
- * PID 1 (worst case: a bad reap takes out PID 1 from a signal handler). On a
- * fault we stop the cycle; the next SIGCHLD / the interval retries.
- *
- * EINTR: a `waitpid(-1, WNOHANG)` that returns -1 on EINTR (extremely rare —
- * WNOHANG does not block, so the interrupt window is tiny) is indistinguishable
- * from ECHILD here and breaks early. That defers the rest of that burst's reaps
- * to the next cycle, bounded by the safety-net interval — never a persistent
- * zombie leak.
- *
- * Exported so the multi-reap drain + the throw-safety are unit-testable without a
- * real PID namespace.
+ * Never throws: it runs in a SIGCHLD handler, where a throw would take out PID 1.
+ * An FFI fault ends the cycle and fires `onFault` once; the next SIGCHLD or the
+ * interval retries. A rare EINTR reads as ECHILD and only defers the burst to the
+ * next cycle.
  */
 export const drainReap = (reapOne: () => number, onFault?: () => void): void => {
   for (;;) {
@@ -137,13 +92,6 @@ export const drainReap = (reapOne: () => number, onFault?: () => void): void => 
     try {
       r = reapOne();
     } catch {
-      // FFI call-time fault — stop this cycle; SIGCHLD / the interval retries.
-      // A transient fault is still invisible at the caller unless signaled:
-      // `onFault` fires exactly once per broken cycle so the wiring can count
-      // and escalate a PERSISTENTLY broken waitpid seam (a broken native seam
-      // fails identically every cycle — without a signal, PID 1 leaks zombies
-      // indefinitely with zero log line, defeating the "dead-worker-reads-as-alive"
-      // invariant this module's header warns about).
       onFault?.();
       break;
     }
@@ -153,18 +101,13 @@ export const drainReap = (reapOne: () => number, onFault?: () => void): void => 
 
 /** Observers of one reap cycle, wired by the adapter. */
 interface ReapHooks {
-  /** A `waitpid` FFI call threw; fires once per broken cycle (see `drainReap`). */
+  /** Fires once per broken cycle (see `drainReap`). */
   readonly onFault?: () => void;
-  /** `waitpid` collected `pid` with this raw wait status (feeds `OwnedChildExits`). */
+  /** Feeds `OwnedChildExits`. */
   readonly onReaped?: (pid: number, rawStatus: number) => void;
 }
 
-/**
- * Try to bind a reaper to libc's `waitpid` via ONE candidate shared object.
- * Failure retains a bounded one-line diagnostic so startup can explain why
- * every candidate was rejected. Injectable into `resolveReaper` so the pure
- * candidate-resolution loop and its fail-fast are unit-testable.
- */
+/** A failure keeps a bounded one-line diagnostic so startup can explain every rejection. */
 const loadWaitpidReaper = (candidate: string, hooks: ReapHooks = {}): ReaperLoadResult => {
   try {
     const lib = dlopen(candidate, {
@@ -173,14 +116,10 @@ const loadWaitpidReaper = (candidate: string, hooks: ReapHooks = {}): ReaperLoad
     if (typeof lib.symbols.waitpid !== "function") {
       return { kind: "failed", diagnostic: "loaded library did not expose a callable waitpid symbol" };
     }
-    // `status` MUST stay alive for the process lifetime (the kernel writes the
-    // child's exit status into it); `ptr(status)` is recomputed each call so the
-    // closure keeps `status` (and `lib`) referenced — never GC'd out from under a
-    // live native pointer.
+    // The kernel writes into `status`; the closure keeps it (and `lib`) referenced
+    // so it is never GC'd out from under a live native pointer.
     const status = new Int32Array(1);
-    // -1 = wait for ANY child (incl. re-parented orphans AND, when it wins the
-    // race, the Bun-owned supervisor — hence `onReaped`). Drained (and made
-    // throw-safe) by `drainReap`.
+    // -1: any child, including the Bun-owned supervisor when it wins the race.
     const reapOne = (): number => {
       const pid = lib.symbols.waitpid(-1, ptr(status), WNOHANG) as number;
       if (pid > 0) hooks.onReaped?.(pid, status[0] ?? 0);
@@ -193,11 +132,8 @@ const loadWaitpidReaper = (candidate: string, hooks: ReapHooks = {}): ReaperLoad
 };
 
 /**
- * Resolve a non-blocking zombie-reaper by trying each candidate libc until one
- * provides `waitpid`. FAILS FAST (throws) if none does — a PID 1 that cannot reap
- * is more dangerous than one that refuses to start (zombie leak +
- * dead-worker-reads-as-alive). `load` is injectable so tests can drive the loop to
- * exhaustion and assert the throw without an unloadable real libc.
+ * Throws if no candidate provides `waitpid`: a PID 1 that cannot reap is more
+ * dangerous than one that refuses to start.
  */
 export const resolveReaper = (
   candidates: readonly string[],
@@ -214,42 +150,24 @@ export const resolveReaper = (
   );
 };
 
-// ── Pod-shutdown worker broadcast (PID-1 only; injected OS seams) ────────────────
-
-/** OS seams for the worker-drain broadcast — injected so the PID-1-only path is testable. */
 interface WorkerBroadcastSeams {
-  /** This process's PID. The broadcast is a NO-OP unless this is 1 (genuine pod PID 1). */
   readonly selfPid: number;
-  /** Enumerate `/proc` entries (pid dir names). MAY throw (no `/proc` / EACCES). */
+  /** `/proc` entries; may throw. */
   readonly enumerate: () => readonly string[];
-  /** Send `sig` to `pid`. MAY throw (ESRCH gone / EPERM not permitted). */
+  /** May throw (ESRCH, EPERM). */
   readonly kill: (pid: number, sig: "SIGTERM" | "SIGINT") => void;
   readonly logger?: LogPort;
 }
 
 /**
- * POD SHUTDOWN: broadcast `sig` to every per-tenant WORKER in the pod's PID
- * namespace so they drain gracefully (multi-tenant spec FR-017) — the supervisor deliberately does
- * NOT propagate shutdown to workers (AD-2), so PID 1 must, else they are
- * hard-SIGKILLed by namespace teardown. GUARDED on `selfPid === 1`: only as the
- * pod's genuine PID 1 (its own PID namespace) is enumerating + signalling every
- * process safe; as a normal child (tests/dev) it would signal UNRELATED host
- * processes.
+ * Pod shutdown: signal every worker in the PID namespace so it drains
+ * (multi-tenant spec FR-017); the supervisor does not propagate shutdown (AD-2),
+ * so without this namespace teardown SIGKILLs them. Only when `selfPid === 1`:
+ * as an ordinary child it would signal unrelated host processes.
  *
- * FULLY OBSERVABLE (this is the single most load-bearing action PID 1 takes on
- * shutdown):
- *   - a `/proc` enumeration failure is LOGGED at `error`, not swallowed — without
- *     the broadcast the caller's grace-timer `exit(0)` SIGKILLs the workers
- *     mid-drain, so a dropped broadcast MUST be diagnosable.
- *   - a summary (`enumerated`/`signalled`) is logged so a systematic EPERM that
- *     signals ZERO workers is distinguishable from a clean broadcast. Each per-pid
- *     `kill` failure is swallowed (the pid is gone / not ours) but counted.
- *
- * Never throws: it runs while PID 1 terminates, so every log goes through
- * `logWithoutThrowing` (stderr when the logger itself fails).
- *
- * Exported with injected seams so this PID-1-only path is unit-testable without a
- * real PID namespace (production passes `readdirSync("/proc")` + `process.kill`).
+ * Fully observable, since a dropped broadcast means the grace-timer exit kills
+ * workers mid-drain: an enumeration failure is an error log, and the
+ * `enumerated`/`signalled` summary exposes a systematic EPERM. Never throws.
  */
 export const broadcastSignalToWorkers = (sig: "SIGTERM" | "SIGINT", seams: WorkerBroadcastSeams): void => {
   if (seams.selfPid !== 1) return; // only safe as the pod's genuine PID 1
@@ -277,8 +195,7 @@ export const broadcastSignalToWorkers = (sig: "SIGTERM" | "SIGINT", seams: Worke
       seams.kill(pid, sig);
       signalled++;
     } catch (error) {
-      // Best-effort broadcast continues, but retain pid + errno/message so a
-      // missed drain is attributable rather than visible only as a count gap.
+      // Keep pid + error so a missed drain is attributable, not just a count gap.
       failures.push({ pid, error: safeErrorMessage(error) });
     }
   }
@@ -295,34 +212,20 @@ export const broadcastSignalToWorkers = (sig: "SIGTERM" | "SIGINT", seams: Worke
   });
 };
 
-// ── Owned-child exits: reconcile the reaper/owner race (see header) ─────────────
-
-/** @internal Unique symbol for type-level branding: only `OwnedChildExits.claim` mints an `OwnedPid`. */
 declare const __ownedPidBrand: unique symbol;
 
-/**
- * A pid this adapter holds a granted claim on: the only key `release` accepts,
- * so a release can never name a pid that was not claimed through this record.
- */
+/** Minted only by `OwnedChildExits.claim`, so `release` cannot name an unclaimed pid. */
 export type OwnedPid = number & { readonly [__ownedPidBrand]: true };
 
-/**
- * What `claim` answered: the claim was granted (with its `OwnedPid` token), or
- * refused because `pid` is still claimed by an earlier owner whose wait has not
- * settled. A refusal leaves the earlier claim, and any status already recorded
- * for it, untouched.
- */
+/** A refusal (an earlier owner's wait has not settled) leaves the earlier claim untouched. */
 export type OwnedChildClaim =
   | { readonly kind: "claimed"; readonly pid: OwnedPid }
   | { readonly kind: "already-claimed"; readonly pid: number };
 
 /**
- * The exit statuses the PID-1 reaper collected on behalf of a pid this adapter
- * OWNS a `Bun.spawn` handle for. Only claimed pids are recorded, and each entry
- * leaves on `release`, so the record stays bounded by the live owned children
- * (re-parented workers the reaper collects are never stored). The lifecycle is
- * claim → (record) → release: `release` takes the token `claim` minted, and a
- * pid cannot be claimed again until that token is released.
+ * Statuses the reaper collected for pids this adapter owns a `Bun.spawn` handle
+ * for: claim → record → release. Only claimed pids are kept, so the record stays
+ * bounded by the live owned children.
  */
 export interface OwnedChildExits {
   /** The adapter now owns a Bun handle for `pid` (call synchronously after spawn); refused while `pid` is still claimed. */
@@ -333,12 +236,6 @@ export interface OwnedChildExits {
   readonly release: (owned: OwnedPid) => OwnedChildRelease;
 }
 
-/**
- * What a settle found for its supervisor's pid: no claim held (no pid, a refused
- * claim, or a token already released), claimed with no reap recorded (the
- * owner's own wait collected it, or nobody has), or reaped by the PID-1 reaper
- * with its decoded termination.
- */
 export type OwnedChildRelease =
   | { readonly kind: "not-claimed" }
   | { readonly kind: "pending" }
@@ -353,7 +250,6 @@ export const createOwnedChildExits = (): OwnedChildExits => {
     claim: (pid) => {
       if (owned.has(pid)) return { kind: "already-claimed", pid };
       owned.set(pid, PENDING);
-      // The one place an OwnedPid is minted: the claim was just granted.
       return { kind: "claimed", pid: pid as OwnedPid };
     },
     record: (pid, rawStatus) => {
@@ -367,11 +263,7 @@ export const createOwnedChildExits = (): OwnedChildExits => {
   };
 };
 
-/**
- * Observability for a supervisor exit the OWNER did not collect; the owner's own
- * exit is logged by the loop. Never throws: the settle it reports on must not
- * reject (see `settleSupervisorExit`).
- */
+/** Logs an exit the owner did not collect. Never throws. */
 const reportSupervisorExit = (exit: SupervisorExit, pid: number | undefined, released: OwnedChildRelease, logger?: LogPort): void =>
   match(exit)
     .with({ kind: "collected-by-owner" }, () => undefined)
@@ -395,14 +287,8 @@ const reportSupervisorExit = (exit: SupervisorExit, pid: number | undefined, rel
     .exhaustive();
 
 /**
- * Settle the supervisor's exit across BOTH waiters: await the owner's Bun handle,
- * classify a rejection (ECHILD = already reaped), and resolve it against the
- * reaper's record for the claimed pid via the pure `resolveSupervisorExit`.
- * `claim` is what `OwnedChildExits.claim` answered for the supervisor's pid
- * (undefined when it had none); only a granted claim is released. NEVER
- * rejects — a rejected `exited` escaping the supervise loop would exit PID 1
- * and SIGKILL every live worker. Exported so the reconciliation is
- * unit-testable without a real race.
+ * Settle the supervisor's exit across both waiters. Never rejects: a rejected
+ * `exited` escaping the supervise loop would exit PID 1 and kill every worker.
  */
 export const settleSupervisorExit = async (
   exited: Promise<number | null>,
@@ -423,68 +309,38 @@ export const settleSupervisorExit = async (
   return supervisorExitCode(exit);
 };
 
-// ── Adapter ─────────────────────────────────────────────────────────────────────
-
-/** What the adapter needs from a spawned supervisor: its pid + a promise of its exit code. */
 interface SpawnedSupervisorProcess {
   readonly pid?: number;
   readonly exited: Promise<number | null>;
 }
 
-/**
- * Spawn seam: start the supervisor process. Injected so the SYNCHRONOUS fork-failure
- * path (`Bun.spawn` throwing on EAGAIN/ENOMEM/EMFILE/ENOENT) is unit-testable without
- * a real resource-exhaustion fork. Production defaults to `Bun.spawn`.
- */
 type SpawnSupervisorFn = (
   command: readonly string[],
   options: { readonly env: Record<string, string>; readonly stdout: "inherit"; readonly stderr: "inherit" },
 ) => SpawnedSupervisorProcess;
 
 interface BunInitAdapterConfig {
-  /** Absolute path to the supervisor binary (`main-supervisor.ts`) to spawn. */
   readonly supervisorEntry: string;
-  /** Env handed to the spawned supervisor. Defaults to `process.env`. */
   readonly env?: Readonly<Record<string, string | undefined>>;
-  /** Safety-net reap interval (ms) backing SIGCHLD. Default 30_000. */
+  /** Safety-net reap interval backing SIGCHLD. Default 30_000. */
   readonly reapIntervalMs?: number;
-  /**
-   * Spawn seam (injected for tests; production defaults to `Bun.spawn`). Lets the
-   * fork-failure branch be exercised without a real resource-exhaustion fork.
-   */
   readonly spawn?: SpawnSupervisorFn;
-  /** Supervisor-signal seam; production delegates to `process.kill`. */
   readonly kill?: (pid: number, sig: "SIGTERM" | "SIGINT") => void;
 }
 
-/**
- * The concrete adapter the thin-init binary holds: the `InitProcessPort` the pure
- * `runThinInit` loop codes against, PLUS a `beginTermination` control seam the
- * binary's SIGTERM handler uses to forward shutdown to the current supervisor and
- * stop respawning (the loop is otherwise infinite).
- */
 interface BunInitProcessAdapter extends InitProcessPort {
   /**
-   * Pod shutdown: forward `sig` to the CURRENT supervisor child AND (when we are
-   * actually PID 1) to every per-tenant WORKER in the pod so they drain gracefully
-   * (multi-tenant spec FR-017) — the supervisor deliberately does NOT propagate shutdown to
-   * workers (AD-2), so without this they would be hard-SIGKILLed by namespace
-   * teardown. Latches a flag so the supervise loop PARKS instead of respawning;
-   * the binary then `process.exit`s after a bounded grace.
+   * Forward `sig` to the current supervisor and, as PID 1, to every worker. The
+   * supervise loop then parks instead of respawning; the binary exits after a
+   * bounded grace.
    */
   readonly beginTermination: (sig: "SIGTERM" | "SIGINT") => void;
 }
 
 /**
- * Escalation policy for FFI reap faults, separated from the adapter so it is
- * unit-testable without a real FFI fault. A broken `waitpid` seam fails
- * identically on every cycle, so the first fault logs at error level, then every
- * 10th consecutive fault (SIGCHLD bursts can fire the reaper many times per
- * second — unthrottled per-fault logging would be spam). A fault-free cycle
- * resets the counter, so a transient fault followed by healthy reaping never
- * leaves the counter elevated. A persistently broken reaper must not leak
- * zombies with ZERO signal (a dead worker reads as alive — the invariant this
- * module's header warns about).
+ * A broken `waitpid` fails every cycle and must not leak zombies silently, but
+ * SIGCHLD bursts fire many cycles a second: log the first fault, then every 10th
+ * consecutive one. A fault-free cycle resets the count.
  */
 export const createReapFaultEscalation = (
   logger?: LogPort,
@@ -497,7 +353,7 @@ export const createReapFaultEscalation = (
     onFault: (): void => {
       consecutiveFaults += 1;
       if (consecutiveFaults === 1 || consecutiveFaults % 10 === 0) {
-        // Runs in drainReap's catch inside the SIGCHLD handler: a throwing logger must not escape it.
+        // Runs inside the SIGCHLD handler: a throwing logger must not escape.
         logWithoutThrowing(
           logger,
           "error",
@@ -514,11 +370,20 @@ export const createReapFaultEscalation = (
   };
 };
 
-/**
- * Build the Bun.spawn-backed PID-1 adapter. Resolves the libc reaper eagerly so a
- * libc-resolution failure surfaces at startup (fail-fast), not on the first
- * orphaned worker.
- */
+/** With no logger the failure still reaches stderr: off PID 1 it is the only drain signal. */
+const reportSupervisorSignalFailure = (logger: LogPort | undefined, data: Record<string, unknown>): void => {
+  try {
+    if (logger !== undefined) {
+      logger.error("[thin-init] failed to signal supervisor during termination", data);
+    } else {
+      process.stderr.write(`[thin-init] failed to signal supervisor during termination: ${JSON.stringify(data)}\n`);
+    }
+  } catch {
+    // Shutdown progression remains authoritative if diagnostics fail.
+  }
+};
+
+/** Resolves the reaper eagerly so a libc failure surfaces at startup, not on the first orphan. */
 export const createBunInitProcessAdapter = (
   cfg: BunInitAdapterConfig,
   logger?: LogPort,
@@ -536,12 +401,26 @@ export const createBunInitProcessAdapter = (
 
   const buildEnv = (): Record<string, string> => cleanEnvRecord(cfg.env ?? process.env);
 
+  const signalSupervisor = (pid: number, sig: "SIGTERM" | "SIGINT"): void => {
+    try {
+      killSupervisor(pid, sig);
+    } catch (error) {
+      const code = probeErrorCode(error);
+      // Only ESRCH proves the child is already gone.
+      if (code.kind === "code" && code.code === "ESRCH") return;
+      reportSupervisorSignalFailure(logger, {
+        pid,
+        sig,
+        code: code.kind === "code" ? code.code : undefined,
+        error: safeErrorMessage(error),
+      });
+    }
+  };
+
   return {
     spawnSupervisor: () => {
       if (terminating) {
-        // Pod is shutting down — do NOT respawn. Park the loop on a promise that
-        // never resolves; the binary's grace-timeout `process.exit` ends it (and
-        // PID-namespace teardown SIGKILLs anything still running).
+        // Shutting down: park the loop; the binary's grace-timeout exit ends it.
         return { exited: new Promise<number | null>(() => {}) };
       }
       let proc: SpawnedSupervisorProcess;
@@ -554,19 +433,11 @@ export const createBunInitProcessAdapter = (
           stderr: "inherit",
         });
       } catch (e) {
-        // A SYNCHRONOUS fork failure (EAGAIN/ENOMEM under memory pressure, EMFILE on
-        // fd exhaustion, ENOENT if the entry vanished) is a supervisor NON-START, not
-        // a PID-1 crash. Hand the supervise loop a synthetic failed exit (-1, the
-        // signal/abnormal-exit convention) so `decideSupervisorRestart` applies the
-        // crash-loop budget + the pod's give-up/grace-drain path — exactly as it does
-        // for a supervisor that starts then crashes. Letting it THROW would escape the
-        // loop to `main().catch` → `process.exit(1)`, tearing down the PID namespace and
-        // SIGKILLing every live worker mid-flight with NO drain (AD-2/multi-tenant spec FR-019/FR-021
-        // violated) — the worst outcome at precisely the moment (memory pressure) a
-        // fork failure is most likely AND most likely to be transient/self-healing.
-        // Clear `currentPid` so a subsequent `beginTermination` never signals a stale
-        // pid. Logged at `error` (not swallowed): a non-start that burns restart budget
-        // must be diagnosable.
+        // A synchronous fork failure (EAGAIN/ENOMEM/EMFILE/ENOENT) is a non-start,
+        // charged to the crash-loop budget like a crash. Throwing would exit PID 1
+        // and kill every live worker without a drain (AD-2, multi-tenant spec
+        // FR-019/FR-021), under exactly the memory pressure where the failure is
+        // most likely transient.
         currentPid = undefined;
         logWithoutThrowing(logger, "error", "[thin-init] supervisor spawn failed; treating as a crash for the restart budget", {
           supervisorEntry: cfg.supervisorEntry,
@@ -574,20 +445,14 @@ export const createBunInitProcessAdapter = (
         });
         return { exited: Promise.resolve(ABNORMAL_SUPERVISOR_EXIT) };
       }
-      // The supervisor STARTED: from here nothing may throw. A throw between the
-      // claim and handing back `settleSupervisorExit` would strand the claim (a
-      // later supervisor reusing the pid is then refused, its exit unaccounted)
-      // and misread a running supervisor as a non-start; so the diagnostics
-      // below are subordinate and never throw.
+      // From here nothing may throw: a throw would strand the claim and misread a
+      // running supervisor as a non-start.
       const pid = typeof proc.pid === "number" ? proc.pid : undefined;
       currentPid = pid;
-      // Claim BEFORE yielding to the event loop: the SIGCHLD-driven reaper only
-      // runs from a later task, so it can never collect this pid unclaimed.
+      // Claim before yielding: the reaper runs only from a later task.
       const claim = pid === undefined ? undefined : ownedExits.claim(pid);
       if (claim?.kind === "already-claimed") {
-        // Unreachable while each supervisor's wait settles before the next spawn;
-        // if it ever happens, the earlier owner keeps its record and this exit
-        // settles unowned (an ECHILD then counts as an abnormal exit).
+        // Unreachable while each wait settles before the next spawn.
         logWithoutThrowing(logger, "error", "[thin-init] supervisor pid still claimed by an earlier owner; its exit cannot be recovered from the reap record", { pid });
       }
       logWithoutThrowing(logger, "info", "[thin-init] supervisor spawned", { pid });
@@ -599,10 +464,7 @@ export const createBunInitProcessAdapter = (
     onSigchld: (handler) => {
       const onChld = (): void => handler();
       process.on("SIGCHLD", onChld);
-      // SIGCHLD delivery to a JS runtime can be coalesced under bursts; a
-      // low-frequency timer guarantees re-parented orphans are reaped within the
-      // interval even if a SIGCHLD is dropped. `waitpid(-1, WNOHANG)` is a cheap
-      // no-op when nothing is reapable. `unref` so it never holds the loop open.
+      // SIGCHLD can be coalesced under bursts; the timer bounds a dropped one.
       const timer = setInterval(handler, cfg.reapIntervalMs ?? 30_000);
       if (typeof timer.unref === "function") timer.unref();
       return () => {
@@ -613,39 +475,9 @@ export const createBunInitProcessAdapter = (
 
     beginTermination: (sig) => {
       terminating = true;
-      // Signal the current supervisor explicitly. This is the ONLY drain signal it
-      // gets on the non-PID-1 dev/test path (the broadcast below is skipped there);
-      // when we ARE pid 1 the broadcast also re-signals it — benign, the
-      // supervisor's drain handler is idempotent.
-      if (currentPid !== undefined) {
-        try {
-          killSupervisor(currentPid, sig);
-        } catch (error) {
-          const code = probeErrorCode(error);
-          // Only ESRCH proves the child is already gone. EPERM/EINVAL/runtime
-          // faults mean the sole non-PID-1 drain signal was not delivered.
-          if (!(code.kind === "code" && code.code === "ESRCH")) {
-            const data = {
-              pid: currentPid,
-              sig,
-              code: code.kind === "code" ? code.code : undefined,
-              error: safeErrorMessage(error),
-            };
-            try {
-              if (logger !== undefined) {
-                logger.error("[thin-init] failed to signal supervisor during termination", data);
-              } else {
-                process.stderr.write(`[thin-init] failed to signal supervisor during termination: ${JSON.stringify(data)}\n`);
-              }
-            } catch {
-              // Shutdown progression remains authoritative if diagnostics fail.
-            }
-          }
-        }
-      }
-      // POD SHUTDOWN: broadcast to the per-tenant WORKERS so they drain too (PID-1
-      // only; a /proc-read failure and the signalled count are logged, never
-      // swallowed — a dropped broadcast means the grace-timer exit SIGKILLs them).
+      // The only drain signal off PID 1; as PID 1 the broadcast re-signals it,
+      // which the supervisor's idempotent drain handler tolerates.
+      if (currentPid !== undefined) signalSupervisor(currentPid, sig);
       broadcastSignalToWorkers(sig, {
         selfPid: process.pid,
         enumerate: () => readdirSync("/proc"),

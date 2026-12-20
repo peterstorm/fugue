@@ -1,57 +1,33 @@
-// run-mapped-fan — the durable map fan SHELL: a thin interpreter over the
-// LC-1 fan machine (F1 PR-D, ADR-0090; supersedes ADR-0086's sequential
-// "bounded v1" loop).
+// run-mapped-fan — the durable map fan shell: a thin interpreter over the fan
+// machine (ADR-0090). The machine (`fan/fan-machine.ts`) decides what starts,
+// projection, draining and the single outcome; this module does the I/O:
+//   1. resolve the width; load the checkpoint once and refuse the whole fan on
+//      any corrupt entry (FR-008);
+//   2. parse this epoch's refusal seed from that load (a reroute advances the
+//      epoch, so a prior epoch's seed is never read);
+//   3. seed run metadata on a fresh run; collect this epoch's saved completions
+//      as replays (FR-007);
+//   4. resolve `min(authored, host cap)`, warn on a clamp, emit `fan-start`, tag
+//      the span through the root-lent `tagSpan` (FR-033, FR-060; stays OTel-free);
+//   5. run ≤ C slots as a pool over `Promise.race` (never `Promise.all`). Abort
+//      is fed to the machine before each settle so a cancelled fan starts
+//      nothing more (FR-023);
+//   6. on `persist-seed`, save the seed before returning (a failed save fails
+//      closed and logs the error it displaces); on `finish`, reduce or fail.
 //
-// The machine (`fan/fan-machine.ts`) DECIDES: which index starts next, the
-// unprojected probe batch, projection before every later dispatch, the drain
-// on failure / refusal / abort, the refusal seed, and the single outcome
-// (index-ordered reduce, or one error by AD-6 precedence). This module only
-// does the I/O around those decisions, in this order:
-//   1. resolve the width; load the checkpoint ONCE and refuse the whole fan
-//      on any corrupt entry before anything starts (FR-008);
-//   2. read this epoch's refusal seed `fan-seed@<map>@0@<epoch>` from that
-//      same load and parse it (a schema failure refuses the fan, naming it;
-//      a reroute advances the epoch, so a prior epoch's seed is never read);
-//   3. seed run metadata on a fresh run; collect this epoch's saved
-//      completions `dag@<map>@<i>@<epoch>` as replays (FR-007);
-//   4. resolve effective concurrency `min(authored, host cap)`, warn once on a
-//      clamp, emit `fan-start`, tag the node span through the root-lent
-//      `tagSpan` sink (FR-033, FR-060) — this module stays OTel-free;
-//   5. interpret: execute every command, run ≤ C slot tasks as a bounded pool
-//      over `Promise.race` (never `Promise.all`), and feed each settle back
-//      with a fresh headroom snapshot. Abort is checked before the first start
-//      decision and after every settle, and is fed to the machine BEFORE the
-//      settle so a cancelled fan starts nothing more (FR-023);
-//   6. on `persist-seed`, save the seed before returning — a failed seed save
-//      returns its typed error (fail closed, like a child save) and logs the
-//      fan's own error it displaces, child failures included; on `finish`,
-//      reduce (only if the signal is still clear: today's final abort gate)
-//      or return the error.
+// A slot runs the child, parses it with `childOutputSchema` and saves it under
+// its index/epoch address, inside the AD-3 spend window (`budget.spent()` before
+// and after; an over-estimate under concurrency, exact at C = 1). A slot never
+// rejects. Children keep their own retry policy (FR-009); the fan adds none.
 //
-// A slot (`dispatchSlot`) is today's per-index body UNCHANGED — execute the
-// child, parse with `childOutputSchema`, save under the index/epoch address —
-// wrapped in the AD-3 spend window: `budget.spent()` before the child and
-// after its save; the delta is the child's spend sample (an over-estimate
-// under concurrency, exact at C = 1). Replayed indices spend nothing and
-// produce no sample. A slot never rejects: a thrown child becomes a
-// non-retriable `node-crash` for that index. Children keep their own node
-// retry policy inside the same epoch (FR-009); the fan adds no retry.
-//
-// Shell invariants:
-//   - INV-6: the fan never returns with a slot in flight. The machine reaches
-//     done only at in-flight = 0, the shell asserts it, and a defect fence
-//     drains every outstanding slot before turning any thrown error into a
-//     `node-crash`. Paid-for work is never orphaned (AD-10).
-//   - The shell mirrors the machine's in-flight set exactly: a slot starting
-//     twice, a settle for an index the machine has not started, a finish with
-//     slots outstanding, or a stall with nothing in flight is a contract
-//     violation surfaced as a non-retriable `node-crash` — never ignored.
-//   - At effective concurrency 1 the FR-004 trace — dispatch order,
-//     checkpoint load / setMeta / saveNode calls and their order, reducer
-//     input, and returned errors — is the sequential fan's (AD-13). The fan
-//     observer events are additive and outside that trace.
-//   - Budget is READ only, through the root-lent `FanRuntime` (FR-012). The
-//     host per-call meter remains the independent hard stop (FR-019).
+// Invariants:
+//   - INV-6: the fan never returns with a slot in flight; the defect fence
+//     drains every slot before reporting a crash (AD-10).
+//   - The pool mirrors the machine's in-flight set exactly; any mismatch is a
+//     non-retriable `node-crash`, never ignored.
+//   - At effective concurrency 1 the FR-004 trace (dispatch order, checkpoint
+//     calls, reducer input, errors) is the sequential fan's (AD-13).
+//   - Budget is read only (FR-012); the host per-call meter is the hard stop (FR-019).
 
 import { match } from "ts-pattern";
 import type { Remaining } from "../types/budget-capability.js";
@@ -161,9 +137,8 @@ export const runMappedFan = async (
   // A failed load never means an empty checkpoint: that would repeat effects.
   const loaded = await ctx.checkpointer.load(ctx.runId);
   if (!loaded.ok) return loaded;
-  // Refuse all corruption: an opaque digest cannot prove a dropped completion
-  // belongs to another map/epoch. Backend warning-and-drop is not a safe miss.
-  // A corrupt refusal SEED lands here too: the whole fan, 0 dispatches.
+  // Refuse all corruption (the seed's included): an opaque digest cannot prove a
+  // dropped completion belongs to another map/epoch.
   if (loaded.value !== null && loaded.value.corruptNodeAddresses.length > 0) {
     return err(frameworkError.checkpointCorrupt(ctx.runId,
       `mapped fan cannot safely replay a checkpoint with corrupt entries: ${JSON.stringify(loaded.value.corruptNodeAddresses)}`, id));
@@ -184,10 +159,6 @@ export const runMappedFan = async (
   return interpret(shell, announce(shell, mapping.scheduling, seed.value));
 };
 
-// ---------------------------------------------------------------------------
-// Before the first start: seed, replays, fan-start
-// ---------------------------------------------------------------------------
-
 /** This epoch's refusal seed, if one was persisted. Unparseable ⇒ fail closed, naming the fan. */
 const seedOf = (
   id: NodeId,
@@ -204,7 +175,7 @@ const seedOf = (
       `map '${id}' refusal seed for execution epoch ${epoch} is unreadable: ${parsed.error.message}`));
 };
 
-/** Saved completions of the CURRENT epoch, by index. Reads and writes share one epoch. */
+/** Saved completions of the current epoch, by index. Reads and writes share one epoch. */
 const replaysOf = (
   id: NodeId,
   stored: StoredNodes,
@@ -244,10 +215,6 @@ const announce = (shell: FanShell, scheduling: FanScheduling, seed: FanRefusalSe
     effective, estimator, seed,
   });
 };
-
-// ---------------------------------------------------------------------------
-// The interpreter
-// ---------------------------------------------------------------------------
 
 /** Await every outstanding slot. Slots never reject, so this always completes. */
 const drainPool = async (pool: SlotPool): Promise<void> => {
@@ -354,9 +321,8 @@ const persistSeed = async (shell: FanShell, seed: FanRefusalSeed, displaced: Fra
   const saved = await ctx.checkpointer.saveNode(ctx.runId,
     { nodeId: node.id, output: seed, completedAt: new Date(shell.now()) }, seedAddress(shell.epoch));
   if (saved.ok) return null;
-  // The write error replaces the fan's own outcome: the refusal AND every
-  // child failure drained with it (FR-025). Without this line the operator
-  // would see only a checkpoint failure, and the child failures nowhere.
+  // The write error replaces the fan's own outcome and every drained child
+  // failure (FR-025); log them so the operator still sees them.
   bestEffort("runMappedFan", "seed-save failure log", () => shell.fan.logger.error(
     `map fan "${node.id}": refusal seed save failed; returning the checkpoint write error in place of the ` +
     `fan's own error, which it displaces: ${formatFrameworkError(displaced)}`,
@@ -380,10 +346,6 @@ const reduce = (node: MapNodeDef, ordered: readonly unknown[]): FanResult => {
     return err(crash(node.id, "map reducer threw", cause));
   }
 };
-
-// ---------------------------------------------------------------------------
-// Slots
-// ---------------------------------------------------------------------------
 
 /** A saved completion of this epoch, re-adapted through the map schema exactly once. */
 const replaySlot = async (shell: FanShell, index: MapIndex): Promise<SlotOutcome> => {

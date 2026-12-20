@@ -1,44 +1,18 @@
 /**
- * Tenant domain — the first-class, hard-branded security principal the
- * supervisor resolves an authenticated identity to at the request boundary,
- * BEFORE any tenant work is dispatched (FR-002).
+ * Tenant domain — the hard-branded security principal the supervisor resolves
+ * an authenticated identity to at the request boundary, before any tenant work
+ * is dispatched (FR-002).
  *
- * `Tenant` EXTENDS the existing identity→team auth model (`domain/auth.ts`),
- * it does NOT replace it: an `AuthIdentity` (admin / team / user) is still the
- * thing that arrives at the boundary; `resolveTenant` maps that identity to the
- * registered `Tenant` it owns, and that branded principal scopes routing, the
- * `fugue:<tenant>:*` keyspace, and the per-tenant Redis ACL (ADR-0067).
- * Authorization (`canAccessDag`) continues to run unchanged. In the shipped
- * single-host slice, tenant isolation for DAG execution is STRUCTURAL: the
- * supervisor routes each caller to its OWN tenant's worker, and a worker serves
- * exactly one tenant's DAGs, so a cross-tenant DAG is unreachable by
- * construction rather than by a second per-request authz conjunct (FR-003, US3).
+ * `Tenant` extends the identity→team auth model (`domain/auth.ts`): an
+ * `AuthIdentity` arrives at the boundary and `resolveTenant` maps it to the
+ * registered `Tenant` it owns, which scopes routing, the `fugue:<tenant>:*`
+ * keyspace, and the per-tenant Redis ACL (ADR-0067). Tenant isolation for DAG
+ * execution is structural: each caller is routed to its own tenant's worker,
+ * and a worker serves exactly one tenant (FR-003, US3).
  *
- * All functions here are PURE — no I/O, no Redis, no clock. The registry is
- * passed in as an injected, read-only VIEW (`TenantRegistryView`) whose entries
- * are already-branded `Tenant` principals; resolution is a deterministic
- * lookup, so it is trivially unit-testable and fail-closed by construction.
- *
- * SECURITY — non-leakage (FR-040, FR-041, SC-012, US3):
- *   - An identity that maps to NO registered tenant resolves to a single
- *     `tenant-unknown` error. That error is INTENTIONALLY uniform: it carries
- *     no tenant id, no "did you mean", no count of tenants, nothing that
- *     distinguishes "this tenant does not exist" from "you are not authorized
- *     for it". The supervisor renders it as 404/401 so the existence or state
- *     of OTHER tenants can never be probed by a caller (FR-040).
- *   - `Tenant` is branded with a `unique symbol` (the established `RunId` /
- *     `SignatureVerifiedClaims` pattern), so "this object is a REGISTERED tenant principal"
- *     is unforgeable: a plain object cannot be passed where a routed `Tenant`
- *     principal is required. The SOLE producer is `markTenant`, and the trust
- *     seam where principals are MINTED is registry CONSTRUCTION — the shipped
- *     Redis registry adapter and focused test fakes call `markTenant`
- *     once per registered tenant when they build the `TenantRegistryView`.
- *     `resolveTenant` does NOT mint principals: it is a pure boundary LOOKUP that
- *     hands back an already-branded `Tenant` from that view (or fails closed).
- *     `markTenant` re-asserts the `TenantId` shape on every call, so even a
- *     registry adapter that bypassed the `tenantId` smart constructor with a cast
- *     cannot mint a principal whose id could widen its own `fugue:<tenant>:*`
- *     key/ACL namespace.
+ * Security — non-leakage (FR-040, FR-041, SC-012): an identity mapping to no
+ * registered tenant resolves to one uniform `tenant-unknown` error carrying no
+ * tenant id, so a caller cannot probe the existence of other tenants.
  */
 
 import { match } from "ts-pattern";
@@ -66,23 +40,11 @@ export {
 declare const __tenantBrand: unique symbol;
 declare const __secretsRefBrand: unique symbol;
 
-// TenantId and its only grammar constructor live in `tenant-id.ts`, a pure
-// value-object module that HostError parsing can consume without importing this
-// registration/principal module back into the error taxonomy.
-
 /**
- * The registered tenant security principal. Hard-branded so it cannot be
- * constructed by widening a plain object — only `markTenant` produces it, and
- * `markTenant` is called at registry CONSTRUCTION (the shipped Redis registry
- * adapter and focused test fakes), once per registered tenant. That makes "this object is a
- * tenant that was admitted to the registry under a shape-validated id" an
- * unforgeable, single-producer guarantee (FR-002, FR-003). `resolveTenant`
- * consumes these principals; it never mints them.
- *
- * `team` is the tenant's owning team — the same team string the existing
- * identity→team auth and `canAccessDag` already key on. Threading it on the
- * principal lets authz be scoped to THIS tenant's team without a second
- * registry lookup at the authz site.
+ * The registered tenant principal. Hard-branded: only `markTenant` produces it,
+ * at registry construction, once per registered tenant (FR-002, FR-003).
+ * `resolveTenant` consumes principals; it never mints them. `team` is the owning
+ * team `canAccessDag` keys on.
  */
 export type Tenant = {
   readonly id: TenantId;
@@ -90,77 +52,42 @@ export type Tenant = {
 } & { readonly [__tenantBrand]: void };
 
 /**
- * An OPAQUE reference to a tenant's secrets — NOT the secrets themselves
- * (AD-6, FR-005/FR-006, SC-002). The supervisor holds only this reference and
- * lacks the authority (token / fs read perm) to dereference it; the WORKER is
- * the only process that resolves it (via the `SecretsSource` port, a later
- * task). Branded so a `SecretsRef` can never be mistaken for — or coerced from
- * — a resolved secret value: the type system keeps "reference" and "secret"
- * disjoint, which is the structural half of FR-005's "supervisor never holds a
- * secret" guarantee.
+ * An opaque reference to a tenant's secrets, not the secrets themselves (AD-6,
+ * FR-005/FR-006, SC-002). Only the worker can dereference it; the brand keeps
+ * "reference" and "secret" disjoint, the structural half of "the supervisor
+ * never holds a secret".
  */
 export type SecretsRef = string & { readonly [__secretsRefBrand]: void };
 
 // ── Registry view (injected, read-only) ─────────────────────────────────────
 
 /**
- * The minimal, READ-ONLY projection of the shipped tenant registry that
- * resolution needs. `resolveTenant` depends only on this narrow view so it
- * stays a pure lookup and register/deregister/reconfigure, Redis persistence,
- * and pub/sub can evolve without touching the boundary parse.
+ * The read-only projection of the tenant registry that resolution needs.
+ * `tenantForTeam` returns `undefined` for an unknown team (fail-closed).
  *
- * `tenantForTeam(team)` returns the registered principal for that owning team,
- * or `undefined` for an unknown team — first-class ABSENCE, never a thrown error
- * or a fabricated principal (fail-closed). The principals it returns were minted
- * by `markTenant` at registry construction.
- *
- * SECURITY CONTRACT for implementations (Redis adapter + test fakes):
- *   - `tenantForTeam` MUST resolve against OWN properties only. If the registry
- *     is backed by a plain object keyed on team, it MUST guard every lookup with
- *     `Object.prototype.hasOwnProperty.call(...)` (mirroring `agentClientIdForDag`
- *     in `auth.ts`), so an inherited / prototype key — `__proto__`, `toString`,
- *     `constructor`, … — can NEVER resolve to a tenant. A team string is
- *     caller-influenced (it rides in on the auth identity); without this guard a
- *     crafted team like `toString` would map to a function-valued "tenant" and
- *     fail OPEN. Fail-closed (return `undefined`) on any non-own key.
- *   - Every returned `Tenant` MUST have been produced by `markTenant` (so its id
- *     is shape-validated and the brand is genuine); the view never fabricates or
- *     widens a principal.
+ * Contract for implementations:
+ *   - Resolve against own properties only (as `agentClientIdForDag` does): a
+ *     team string is caller-influenced, and a crafted team like `toString` must
+ *     never resolve via a prototype key.
+ *   - Every returned `Tenant` was produced by `markTenant`.
  */
 export interface TenantRegistryView {
-  /** Resolve an identity's owning team to its registered tenant, if any. */
   readonly tenantForTeam: (team: Team) => Tenant | undefined;
 }
 
 // ── Smart constructors ──────────────────────────────────────────────────────
 
 /**
- * @internal Brand a tenant principal. The single PRODUCER of `Tenant`, called at
- * registry construction — the shipped Redis registry adapter and focused test
- * fakes invoke it once per registered tenant while building the
- * `TenantRegistryView`. `resolveTenant` does NOT call it; it only LOOKS UP
- * already-branded principals. Calling it on an arbitrary pair is a deliberate
- * forgery of the brand — visible in review, never accidental (mirrors
- * `markSignatureVerified` / `markAuthenticatedUser`).
+ * @internal The single producer of `Tenant`, called at registry construction.
  *
- * INVARIANT (enforced, not just documented): re-asserts `TENANT_ID_REGEX` on the
- * id. A branded `TenantId` is supposed to have passed `tenantId`'s shape check,
- * so a value reaching here that FAILS the regex means a producer bypassed the
- * smart constructor with a cast — an INTERNAL invariant violation, not a user
- * error. We THROW (not `Result`) because, like every other post-brand violation
- * in the host (e.g. `host.ts` / `graph-capability.ts`), it is unrecoverable
- * programmer error, not a parse outcome. This closes the fail-open gate for the
- * registry: a malformed id can never become a branded principal that would
- * widen its own `fugue:<tenant>:*` key / `~fugue:<tenant>:*` ACL namespace.
+ * Re-asserts the `tenantId()` checks: a branded id failing them means a
+ * producer bypassed the smart constructor with a cast — an internal invariant
+ * violation, so it throws. A malformed id could otherwise widen its own
+ * `fugue:<tenant>:*` key / ACL namespace.
  */
 export const markTenant = (id: TenantId, team: Team): Tenant => {
   if (!TENANT_ID_REGEX.test(id) || isReservedTenantId(id)) {
-    // Thrown HostError — the error-handler middleware unwraps `internal-
-    // invariant-violated` to a generic 500 and logs detail server-side; the
-    // raw (forged) id is kept in `context` for the server log, never the client.
-    // Covers BOTH a regex-violating id (could carry `:`/glob) and a reserved
-    // control-plane namespace (would overlap the supervisor's keyspace) — the
-    // two classes `tenantId()` rejects.
+    // Rendered as a generic 500; the forged id stays in `context` for the server log.
     throw internalInvariantViolated(
       `markTenant called with an invalid TenantId (regex-violating or a reserved control-plane namespace) — a producer bypassed the tenantId() smart constructor with a cast`,
       { id, team },
@@ -170,22 +97,12 @@ export const markTenant = (id: TenantId, team: Team): Tenant => {
 };
 
 /**
- * @internal Brand an opaque secrets reference. Producer of `SecretsRef` — the
- * registry adapter calls it when reading a tenant config's stored
- * reference. Branding a plain string here does NOT grant the holder the
- * authority to dereference it; that authority lives in the worker's
- * `SecretsSource` (AD-6). Kept as a single named seam so every place a raw
- * reference becomes a `SecretsRef` is greppable.
+ * @internal Brand an opaque secrets reference. Branding does not grant authority
+ * to dereference it; that lives in the worker's `SecretsSource` (AD-6).
  *
- * INVARIANT (enforced, not just documented): the ref is NON-BLANK. Every tenant
- * worker requires a secrets reference (`FUGUE_SECRETS_REF`, "required iff worker
- * mode"), so a `SecretsRef` is supposed to have passed a non-empty parse at its
- * trust boundary (the admin register handler and `worker-main`). A blank value
- * reaching here means a producer bypassed that check — an INTERNAL invariant
- * violation (a registration defect that would otherwise surface only later as a
- * worker-side dereference failure), so we THROW, mirroring `markTenant`'s
- * post-brand regex guard. Callers that parse untrusted input must reject blank
- * BEFORE branding (→ `tenant-config-invalid` 400), never rely on this 500.
+ * Throws on a blank ref: boundaries parsing untrusted input must reject blank
+ * before branding (→ `tenant-config-invalid` 400), so a blank here is a
+ * producer defect.
  */
 export const markSecretsRef = (ref: string): SecretsRef => {
   if (ref.trim() === "") {
@@ -200,21 +117,10 @@ export const markSecretsRef = (ref: string): SecretsRef => {
 // ── Resolution (pure boundary parse) ────────────────────────────────────────
 
 /**
- * The owning team an inbound identity claims, for the purpose of tenant
- * resolution.
- *
- * - `admin` — the root-of-trust ADMIN_TOKEN. It is NOT bound to a single
- *   tenant: an admin identity is a SUPERVISOR/platform principal, not a routed
- *   tenant, so it has no owning team to resolve and `resolveTenant` returns
- *   `tenant-unknown` (an admin acts through the admin lifecycle API, not the
- *   tenant data plane — keeping the data-plane parse fail-closed for a non-
- *   tenant principal rather than silently routing root to some tenant).
- * - `team` — the team token's team IS the tenant's owning team.
- * - `user` — a fugue-platform OIDC user is not itself a single tenant's
- *   principal at resolution time (a user may belong to several teams); the user
- *   data plane resolves the tenant from the run's target, not from the identity
- *   alone, so it is out of scope for the identity→tenant boundary parse and
- *   resolves to `tenant-unknown` here (fail-closed; never cross-tenant).
+ * The owning team an identity claims for tenant resolution. `admin` is a
+ * platform principal acting through the admin API, not a routed tenant; a
+ * `user` may belong to several teams and is resolved from the run's target.
+ * Both resolve to no team (fail-closed; never cross-tenant).
  */
 const owningTeamForIdentity = (identity: AuthIdentity): Team | undefined =>
   match(identity)
@@ -224,26 +130,10 @@ const owningTeamForIdentity = (identity: AuthIdentity): Team | undefined =>
     .exhaustive();
 
 /**
- * Resolve an authenticated `AuthIdentity` to its registered `Tenant` principal
- * at the request boundary (FR-002, FR-003, US3) — the seam where an authenticated
- * identity is routed to the tenant it owns.
- *
- * PURE LOOKUP: maps the identity to its owning team, then returns the
- * already-branded `Tenant` the injected registry view holds for that team. It
- * does NOT mint principals (that happened at registry construction, via
- * `markTenant`) and does no I/O.
- *
- * FAIL-CLOSED + NON-LEAKING (FR-040, FR-041, SC-012):
- *   - An identity with no owning team (admin / user — see
- *     `owningTeamForIdentity`), or whose team maps to no registered tenant,
- *     resolves to a SINGLE uniform `tenant-unknown` error. The error is
- *     deliberately identical in both cases and carries no tenant id, so a
- *     caller cannot distinguish "no such tenant" from "not your tenant" and so
- *     cannot probe the existence or state of any other tenant (FR-040).
- *   - On success the returned principal is the unforgeable `Tenant` the registry
- *     branded for THIS caller's team — never another tenant's (US3). The
- *     registry view's own-property contract (above) guarantees a crafted team
- *     string cannot resolve via a prototype key.
+ * Resolve an identity to its registered `Tenant` (FR-002, FR-003, US3): a pure
+ * lookup of an already-branded principal. No owning team and an unregistered
+ * team yield the same `tenant-unknown`, so "no such tenant" and "not your
+ * tenant" are indistinguishable (FR-040).
  */
 export const resolveTenant = (
   identity: AuthIdentity,

@@ -1,25 +1,10 @@
-// createRedisMarkerStore — Redis-backed MarkerStore with TTL
-// ioredis is imported here and by the three named Redis adapter files
-// (see the check-imports.ts Enforces list)
+// createRedisMarkerStore — Redis-backed MarkerStore with TTL.
+// One of the files check-imports.ts allows to import ioredis.
 
 import type Redis from "ioredis";
 import type { MarkerStore } from "../queue/types.js";
 
-/**
- * Redis-backed MarkerStore using `SET key 1 EX ttlSeconds` for TTL-bounded markers.
- *
- * - `set`   → `SET key 1 EX ttlSeconds`  (re-set resets TTL)
- * - `exists` → `EXISTS key`
- * - `delete` → `DEL key`
- *
- * FR-043
- */
-/**
- * THE one Redis-failure rewrap for this store: name the operation and the key,
- * preserve the driver error as `cause`. Each method differs only in the label
- * and the call, so the message shape (and the `cause` chain a caller needs to
- * classify a connection drop) lives here rather than in three copies.
- */
+/** Rewrap a Redis failure with the operation and key, keeping the driver error as `cause`. */
 const redisOp = async <T>(op: string, key: string, call: () => Promise<T>): Promise<T> => {
   try {
     return await call();
@@ -31,11 +16,11 @@ const redisOp = async <T>(op: string, key: string, call: () => Promise<T>): Prom
   }
 };
 
+/** Redis-backed MarkerStore over `SET key 1 EX ttl` / `EXISTS key` / `DEL key` (FR-043). */
 export function createRedisMarkerStore(redis: Redis): MarkerStore {
   return {
     async set(key: string, ttlSeconds: number): Promise<void> {
-      // Argument validation is the CALLER's bug, not a Redis failure — it must
-      // stay outside `redisOp` so it is never rewrapped as one.
+      // A caller bug, kept outside `redisOp` so it is not rewrapped as a Redis failure.
       if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0) {
         throw new RangeError(
           `ttlSeconds must be a finite positive number, got ${ttlSeconds}`,

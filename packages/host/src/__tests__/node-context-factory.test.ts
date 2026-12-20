@@ -32,10 +32,9 @@ import {
   createNamespacedCache,
   createNamespacedCheckpointWriter,
   createNodeContextForDag,
-  buildCacheKey,
-  buildCheckpointKey,
   type CreateNodeContextOptions,
 } from "../adapters/node-context-factory.js";
+import { buildCacheKey, buildCheckpointKey } from "../domain/cache-keys.js";
 import { unbrokeredAccessOf } from "../domain/run-authority.js";
 import type { EntraObjectId, EntraPrincipal, EntraTenantId, RealmSubject, RunAuthority } from "../domain/run-authority-contract.js";
 // The wiring tests are authority-agnostic: the context hands whatever authority

@@ -1,25 +1,13 @@
-// AuthoredDag → code (deterministic-core convergence, Phase B2).
+// AuthoredDag → code. Pure string builders that emit a `dag.ts` plus one
+// prompt file per LLM node, with no LLM involvement: `fugue compose` only
+// edits the AuthoredDag JSON and this module is the deterministic half.
 //
-// Pure string builders: given a validated `AuthoredDag`, emit a `dag.ts`
-// (plus one prompt file per LLM node) using the SAME idioms as the golden
-// `fugue new` templates — shape helpers, factory pattern for the model seam,
-// bucketed confidence, fan-in schemas keyed by source-node id, `$input`
-// edges. ZERO LLM involvement: everything structural is derived from the
-// description. The LLM (via `fugue compose`) only ever edits the AuthoredDag
-// JSON; this module is the deterministic half of that loop.
+// Unlike the teaching templates in `new-templates.ts`, this generator emits
+// fail-closed bodies and prompts derived from `purpose`. Both share the idiom
+// surface: names come from `identifiers.ts`, llm-factory boilerplate from
+// `new-templates.ts`.
 //
-// RELATIONSHIP TO `new-templates.ts` (deliberate, not drift): the golden
-// templates are human-education scaffolds with realistic example bodies and
-// teaching comments; THIS module is the machine generator — fail-closed
-// unimplemented bodies, prompts derived from `purpose`, and the
-// regenerate-from-`dag.authored.json` workflow. Both stay compliant with the
-// same idioms because the idiom surface is single-sourced: every emitted NAME
-// comes from the `identifiers.ts` constructors (which also feed the
-// parse-time collision accounting), and the llm-factory boilerplate
-// (`llmFactoryPreamble` / `llmDagFactoryOpen` / `llmConfidenceReturn` /
-// `registration`) is imported from `new-templates.ts` verbatim.
-//
-// Node input schemas are DERIVED from the topology, not authored:
+// Node input schemas are derived from the topology, not authored:
 //   linear    — node i consumes node i-1's output (first consumes the input)
 //   fan-out/  — source consumes the input; branches consume the source;
 //   diamond     the join consumes a fan-in keyed by branch ids
@@ -71,56 +59,26 @@ import {
 } from "./identifiers.js";
 import { CONFIDENCE_FIELD } from "./vocabulary.js";
 
-/** The llm node variant — the only kind that owns a prompt. */
 type LlmNode = Extract<AuthoredNode, { kind: "llm" }>;
 
 // ---------------------------------------------------------------------------
 // Small pure helpers
 // ---------------------------------------------------------------------------
 
-// IDENT is single-sourced in `identifiers.ts` — the same rule the authoring
-// schema enforces on field names.
 const key = (name: string): string => (IDENT.test(name) ? name : JSON.stringify(name));
 
 /**
- * Every free-text interpolation into a `//` comment goes through here: any JS
- * line terminator (\r, \n, U+2028, U+2029 — `LINE_TERMINATORS`, single-sourced
- * in `identifiers.ts` with the schema's SINGLE_LINE) would otherwise break out
- * of the comment into code position. The authoring schema already rejects
- * multi-line purpose / description fields — this is the defense-in-depth at
- * the emission site, scrubbing with the SAME character class so the two
- * layers can never disagree on the set.
- *
- * A comment also lands BETWEEN the `@fugue-body` markers `structuralProjection`
- * collapses before hashing, so an injected literal `@fugue-body` token would
- * forge a marker region (fail-open structural tampering or a fail-closed hash
- * break). The schema already rejects the token in every free-text field — this
- * mirrors that as an emission-site scrub, neutering `@fugue-body` → `＠fugue-body`
- * (`FUGUE_BODY_MARKERS`, single-sourced in `identifiers.ts`) so the two layers
- * can never disagree on the sequence.
+ * Every free-text interpolation into a `//` comment goes through here: the
+ * emission-site defense-in-depth behind the schema, scrubbing line terminators
+ * and neutering the `@fugue-body` token (see `identifiers.ts`).
  */
 const comment = (text: string): string =>
   text.replace(LINE_TERMINATORS, " ").replace(FUGUE_BODY_MARKERS, "＠");
 
 /**
- * Every free-text interpolation into a PROMPT BODY goes through here: a
- * literal `{{field}}` in authored text would be replaceAll-substituted with
- * runtime input by the prompt renderer (`interpolatePrompt`) — silent
- * injection the gauntlet can never see (it never renders prompts). The
- * authoring schema already rejects `{{` in purpose / description / enum
- * values — this is the defense-in-depth at the emission site (mirrors
- * `comment()`), scrubbing with the SAME sequence (`TEMPLATE_OPENERS`,
- * single-sourced in `identifiers.ts`) so the two layers can never disagree.
- * The matcher is a lookahead on the FIRST brace of each `{{` pair, so the
- * replacement only inserts a space after it — idempotent over odd/overlapping
- * brace runs (`{{{text}}`, `{{{{`), where replacing the literal pair would
- * re-create a live `{{`.
- *
- * Prompt bodies do not sit inside the `@fugue-body` regions, but authored free
- * text (node purpose, enum values) reaches BOTH a prompt AND a `//` comment, so
- * this mirrors `comment()`'s `@fugue-body` scrub (`FUGUE_BODY_MARKERS`,
- * single-sourced in `identifiers.ts`) to keep the two emission surfaces
- * identically hardened behind the schema.
+ * Every free-text interpolation into a prompt body goes through here: scrubs
+ * `{{` openers (see `TEMPLATE_OPENERS`) and, since the same text also reaches
+ * comments, the `@fugue-body` token.
  */
 const promptText = (text: string): string =>
   text.replace(TEMPLATE_OPENERS, "{ ").replace(FUGUE_BODY_MARKERS, "＠");
@@ -142,7 +100,7 @@ function schemaExpr(spec: SchemaSpec, indent = ""): string {
   return `z.object({\n${fields}\n${indent}})`;
 }
 
-/** LLM node outputs always carry bucketed confidence (the framework idiom). */
+/** LLM node outputs always carry bucketed confidence. */
 const withConfidence = (spec: SchemaSpec): SchemaSpec =>
   spec.fields.some((f) => f.name === "confidence")
     ? spec
@@ -158,9 +116,8 @@ const BODY_NODE_KINDS: ReadonlySet<AuthoredNode["kind"]> = new Set([
 ]);
 
 /**
- * Executable-body factories share the stable framework namespace that body
- * authors use for Result helpers. Structural factory calls keep the namespace
- * live even after every human-owned body has been replaced.
+ * Executable-body factories go through the framework namespace, so the
+ * namespace import stays live after every body is replaced.
  */
 const nodeFactory = (kind: AuthoredNode["kind"]): string =>
   BODY_NODE_KINDS.has(kind)
@@ -176,21 +133,14 @@ const unimplementedBody = (node: AuthoredNode): string =>
 
 interface NodePlan {
   readonly node: AuthoredNode;
-  /** Schema const name for this node's output. */
   readonly outName: string;
-  /**
-   * Effective output spec (LLM nodes get confidence injected). `null` exactly
-   * for human-review nodes — their gate is a typed passthrough, so no schema
-   * const is emitted for them.
-   */
+  /** LLM nodes get confidence injected; `null` exactly for human-review (a typed passthrough). */
   readonly outSpec: SchemaSpec | null;
-  /** Expression for the node's input schema const; null for source nodes. */
+  /** Input schema expression, set by wiring; null for source nodes. */
   readonly inExpr: string | null;
-  /** Var identifier referenced in the structure call for non-LLM nodes. */
   readonly ref: string;
-  /** Factory binding for LLM nodes; null for every other node kind. */
+  /** Factory binding for LLM nodes; null for every other kind. */
   readonly llmFactory: string | null;
-  /** Whether emitting this node expression needs the DAG's selected model. */
   readonly needsModel: boolean;
 }
 
@@ -206,44 +156,34 @@ const purposeComment = (node: AuthoredNode): string => `// ${node.id} — ${comm
 // ---------------------------------------------------------------------------
 
 /**
- * Markers delimiting a HUMAN-OWNED placeholder body inside an otherwise
- * machine-generated declaration. Only `fetch` / `source` / `transform` nodes
- * emit them (llm `buildInput` is generated glue, human-review gates have no
- * body). `structuralProjection` collapses each marked region so the integrity
- * hash covers the machine-owned STRUCTURE (imports, schemas, ids, wiring,
- * registration) but NOT the body you are instructed to implement — resolving
- * the "DO NOT EDIT" ⇄ "implement the placeholders" contradiction.
+ * Markers delimiting a human-owned placeholder body (fetch / source /
+ * transform only) inside machine-generated code. `structuralProjection`
+ * collapses each region, so the integrity hash covers the structure but not
+ * the body the author is told to implement.
  *
- * CROSS-REPO COUPLING SURFACE — loom's `fugue-generated-integrity` engine rule
- * (loom/engine src/linter/programmatic/fugue-generated-integrity.ts) is a
- * consumer of, and depends byte-for-byte on, all four of:
- *   1. the banner line format `// @fugue-integrity sha256:<64-hex>` (lowercase
- *      hex, on its own line — stamped by `stampGenerated` below);
- *   2. the COMMENT-ONLY PRELUDE: every line above that banner line is blank or
- *      a `//` comment (the rule fails closed on real code above the banner,
- *      which would escape the hash);
+ * Cross-repo coupling: loom's `fugue-generated-integrity` engine rule
+ * (loom/engine src/linter/programmatic/fugue-generated-integrity.ts) depends
+ * byte-for-byte on all four of:
+ *   1. the banner line `// @fugue-integrity sha256:<64-hex>` (lowercase hex,
+ *      own line, stamped by `stampGenerated`);
+ *   2. a comment-only prelude: every line above the banner is blank or `//`
+ *      (the rule fails closed on code above it, which would escape the hash);
  *   3. these two marker strings, exactly;
- *   4. the collapse rule (`structuralProjection` below): sha256 over the
- *      projection of everything AFTER the banner line, utf-8, hex.
- * Neither repo imports the other — a drift in any of the four silently breaks
+ *   4. the collapse rule: sha256 over the projection of everything after the
+ *      banner line, utf-8, hex.
+ * Neither repo imports the other; drift in any of the four silently breaks
  * loom's wave-gate verification.
  */
-// Derived from the single-sourced `FUGUE_BODY_TOKEN` (`identifiers.ts`) so the
-// region delimiters, the schema-rejection matcher, and the emission-site scrub
-// all spell the token exactly once — `// @fugue-body-start` / `-end`, unchanged.
 export const FUGUE_BODY_START = `// ${FUGUE_BODY_TOKEN}-start`;
 export const FUGUE_BODY_END = `// ${FUGUE_BODY_TOKEN}-end`;
 
-/** Everything between a body-start and the next body-end (inclusive) collapses
- *  to one canonical marker: the region's COUNT and ORDER stay in the hash (a
- *  node body cannot be added/removed/reordered undetected) while its CONTENTS
- *  are free to implement. A body that carries the literal end marker fails
- *  CLOSED — the lazy match ends the region early, the body's tail lands in the
- *  projection, and the hash breaks (a false positive, not a bypass). The
- *  actual circumvention is fail-OPEN: deliberately wrapping hand-edited
- *  STRUCTURE in fake markers so it escapes the projection — that, like
- *  stripping the banner outright, is outside the accidental-edit threat model
- *  this rule targets. */
+/**
+ * Each body region collapses to one marker: region count and order stay in
+ * the hash, contents are free. A body carrying the literal end marker fails
+ * closed (the lazy match ends early and the tail is hashed). Wrapping edited
+ * structure in fake markers is fail-open, but outside the accidental-edit
+ * threat model this targets.
+ */
 export const structuralProjection = (body: string): string =>
   body.replace(
     new RegExp(`${FUGUE_BODY_START}[\\s\\S]*?${FUGUE_BODY_END}`, "g"),
@@ -251,11 +191,9 @@ export const structuralProjection = (body: string): string =>
   );
 
 /**
- * Stamp generated TypeScript using the complete cross-repository integrity
- * contract documented beside the markers and projection above. Pure and
- * deterministic: the same AuthoredDag reproduces the same structural hash.
- * Regeneration still replaces implemented body regions, so overwriting a
- * non-empty directory requires `--force`.
+ * Stamp generated code with the integrity contract above. Regeneration still
+ * replaces implemented bodies, so overwriting a non-empty directory needs
+ * `--force`.
  */
 export const stampGenerated = (body: string): string => {
   const hash = createHash("sha256").update(structuralProjection(body), "utf-8").digest("hex");
@@ -267,10 +205,8 @@ export const stampGenerated = (body: string): string => {
   );
 };
 
-// Every unimplemented body returns the same node-attributed typed refusal.
-// The body property (comment + callback) is wrapped in @fugue-body markers so
-// implementing it does not trip the integrity hash; ids and schemas stay
-// outside the markers and remain hashed.
+// Unimplemented bodies return a node-attributed typed refusal inside the body
+// markers; ids and schemas stay outside and remain hashed.
 
 const fetchNode = (p: NodePlan): string => `${purposeComment(p.node)}
 const ${p.ref} = ${nodeFactory("fetch")}({
@@ -377,9 +313,7 @@ const llmPrompt = (
   const jsonShape = outSpec.fields
     .map((f) =>
       f.type.kind === "enum"
-        ? // JSON.stringify (matching zodExpr) — a schema-legal enum value that
-          // contains a double quote must not garble the prompt's shape hint.
-          // promptText — a `{{` inside a value must not open a placeholder.
+        ? // JSON.stringify so a quote in a value cannot garble the shape hint.
           `"${f.name}": ${f.type.values.map((v) => promptText(JSON.stringify(v))).join(" | ")}`
         : `"${f.name}": ${f.type.kind}`,
     )
@@ -419,7 +353,7 @@ const nodeLlmCount = (node: AuthoredNode): number =>
     .otherwise(() => 0);
 
 // `<prompt-name>.txt` is one filesystem component. Authored identifiers are
-// ASCII, so string length is byte length for every logical prompt name here.
+// ASCII, so string length is byte length.
 const PROMPT_FILE_SUFFIX = ".txt";
 const FILESYSTEM_COMPONENT_MAX_LENGTH = 255;
 const PROMPT_NAME_MAX_LENGTH = FILESYSTEM_COMPONENT_MAX_LENGTH - PROMPT_FILE_SUFFIX.length;
@@ -474,7 +408,6 @@ const planChildNodes = (nodes: readonly AuthoredChildNode[]): Map<string, ChildN
     needsModel: node.kind === "llm",
   }] as const));
 
-/** Resolve one child plan or refuse the unknown-child map invariant. */
 const childPlanOf = (plans: Map<string, ChildNodePlan>, id: string): ChildNodePlan => {
   const found = plans.get(id);
   if (found === undefined) throw new Error(`authored map invariant: unknown child node '${id}'`);
@@ -491,12 +424,8 @@ const fanInConst = (name: string, upstream: readonly NodePlan[], extra?: readonl
 };
 
 /**
- * A human-review node's effective output schema is the reviewed (upstream)
- * schema — resolved during wiring and stored in `inExpr` (review gates are
- * typed passthroughs). A null `inExpr` here means a caller asked for the
- * gate's schema BEFORE wiring resolved it — an internal ordering bug, never
- * an authoring error, so it throws (matching the `plan()` invariant) instead
- * of silently emitting `z.never()` into the generated module.
+ * A human-review gate's output schema is its reviewed input (`inExpr`). A null
+ * `inExpr` is an internal ordering bug (asked before wiring), so it throws.
  */
 const effectiveOutName = (p: NodePlan): string => {
   if (p.node.kind !== "human-review") return p.outName;
@@ -509,41 +438,29 @@ const effectiveOutName = (p: NodePlan): string => {
 };
 
 /**
- * One parameterized structure-wiring emitter for both scopes: the root DAG
- * (buildAuthoredScaffold) and a mapped child (emitChildStructure). The
- * per-shape wiring contract — which upstream output each node consumes and how
- * fan-ins are keyed — exists here once; the two scopes are thin adapters that
- * differ only in the naming adapter (node-ref expression, fan-in const
- * naming), the root-input expression, join requiredness, and pedagogical
- * comment emission. A new Shape is implemented once, here.
+ * The per-shape wiring contract (which upstream output each node consumes and
+ * how fan-ins are keyed), shared by the root DAG and mapped children. The
+ * scopes differ only in the fields below.
  */
 interface StructureWiringScope {
-  /** The scope's emitted id: the DAG name (root) or the child DAG id (mapped child). */
+  /** The DAG name (root) or the child DAG id. */
   readonly scopeId: string;
-  /** Plan accessor — throws with the scope's own invariant message. */
   readonly plan: (id: string) => NodePlan;
-  /** Store the wired input expression on the scope's plan map. */
   readonly setInput: (id: string, expression: string) => void;
-  /** Node-ref-to-expression resolution (root: nodeExprRef; child: the LLM factory binding). */
   readonly nodeRefOf: (plan: NodePlan) => string;
-  /** Fan-in const naming (root: fanInConstName; child: childLocalName(fanInConstName)). */
   readonly fanInNameOf: (joinId: KebabIdent) => string;
-  /** The scope's root input expression: INPUT_SCHEMA_NAME (root) or the item-schema expression (child). */
+  /** INPUT_SCHEMA_NAME (root) or the item-schema expression (child). */
   readonly rootInput: string;
-  /** A mapped child fan-out requires a join; the root fan-out allows an optional join. */
+  /** A mapped child fan-out requires a join; the root's is optional. */
   readonly joinRequired: boolean;
-  /** Fan-in consts and their comments land here (root: extraDecls; child: local extras). */
   readonly pushDecl: (decl: string) => void;
-  /** Pedagogical fan-in comments (root emits; the mapped child emits none). */
   readonly fanInComments: (
     context: "fan-out-join" | "sources-join" | "sources-assemble",
   ) => readonly string[];
-  /** Router default-arm comment (root: " // REQUIRED"; mapped child: ""). */
   readonly routerDefaultSuffix: string;
 }
 
-/** Pedagogical fan-in comments, adapter-local: the root emitter's teaching
- *  comments for each fan-in const; the mapped-child emitter emits none. */
+/** The root scope's teaching comments per fan-in const. */
 const FAN_IN_COMMENTS: Readonly<
   Record<"fan-out-join" | "sources-join" | "sources-assemble", readonly string[]>
 > = {
@@ -617,13 +534,11 @@ const emitStructureWiring = (
     .exhaustive();
 };
 
-/** One node's emitted declaration plus the prompt files it owns (LLM nodes, maps). */
 type NodeEmission = Readonly<{
   declaration: string;
   prompts: readonly PromptFile[];
 }>;
 
-/** A node kind that owns no prompt. */
 const promptless = (declaration: string): NodeEmission => ({ declaration, prompts: [] });
 
 const indent = (value: string, spaces: number): string => {
@@ -668,7 +583,6 @@ const emitChildStructure = (
   return { expression, extras };
 };
 
-/** One mapped child node's declaration, and its prompt when it is an LLM child. */
 const emitChildNode = (
   dag: AuthoredDag,
   map: AuthoredMapNode,
@@ -694,10 +608,8 @@ const emitChildNode = (
     .exhaustive();
 
 /**
- * Authored fan scheduling (F1 PR-D, AD-8): emitted only when present, so
- * authors who declare nothing get a byte-identical generated module and the
- * definition-time defaults apply (FR-001, FR-046). The estimator is a
- * closed-union literal; JSON.stringify pins it as a string literal.
+ * Fan scheduling (AD-8) is emitted only when authored, so undeclared values
+ * leave the module byte-identical and the defaults apply (FR-001, FR-046).
  */
 const schedulingConfigLines = (node: AuthoredMapNode): readonly string[] => [
   ...(node.childConcurrency !== undefined ? [`    childConcurrency: ${node.childConcurrency},`] : []),
@@ -725,13 +637,8 @@ const emitMapNode = (
   ];
 
   const parameter = plan.needsModel ? `${CHILD_MODEL_NAME}: string` : "";
-  // The child's collected-output schema is single-sourced: the terminal's
-  // already-emitted `$child_<Pascal>Schema` const serves both config roles
-  // (its outSpec equals `childOutputSpec(node.child)` — both derive from the
-  // terminal via `withConfidence`/`childNodeOutputSpec`), so one schema
-  // instance is emitted instead of three, and the mapping identity check
-  // (`isAuthoredCollectGather` compares references) still binds to the exact
-  // identities the authored constructor captured.
+  // The terminal's emitted schema const serves both config roles: the mapping
+  // identity check (`isAuthoredCollectGather`) compares references.
   const terminalId = terminalRefs(node.child.structure)[0];
   if (terminalId === undefined) {
     throw new Error(`authored map invariant: child '${node.child.id}' has no terminal output`);
@@ -757,10 +664,7 @@ const emitMapNode = (
   return { declaration, prompts: childNodes.flatMap((emitted) => emitted.prompts) };
 };
 
-/**
- * Build the full `dag.ts` + prompt files from a validated AuthoredDag.
- * Deterministic and pure.
- */
+/** Build `dag.ts` and the prompt files from a parsed AuthoredDag. */
 export const buildAuthoredScaffold = (dag: AuthoredDag): AuthoredScaffold => {
   const { byId, llmCount } = planNodes(dag);
   const plan = (id: string): NodePlan => {
@@ -772,13 +676,9 @@ export const buildAuthoredScaffold = (dag: AuthoredDag): AuthoredScaffold => {
     byId.set(id, { ...plan(id), inExpr: expr });
   };
 
-  // One canonical iteration order for EVERY emitted section — parse already
-  // canonicalizes `dag.nodes` to this order, but deriving it here keeps the
-  // emitted bytes independent of the nodes array even for a value that
-  // bypassed the brand (tests) — schema consts, node decls, and prompts can
-  // never disagree.
-  const orderedIds = structureOrder(dag);
-  // Output schema consts (skip human-review — passthrough)
+  // One iteration order (structure = dependency order) for every section, so
+  // the bytes never depend on the `nodes` array order.
+  const orderedIds = structureRefs(dag.structure).map(([id]) => id);
   const schemaDecls = [
     schemaConst(INPUT_SCHEMA_NAME, dag.input),
     ...orderedIds.flatMap((id) => {
@@ -788,7 +688,6 @@ export const buildAuthoredScaffold = (dag: AuthoredDag): AuthoredScaffold => {
   ];
   // Wiring resolves every node's input before any node is declared.
   const wired = wireRootStructure(dag, plan, setInput);
-  // Node declarations (structure order = declaration order)
   const nodes = orderedIds.map((id) => emitRootNode(dag, llmCount, plan(id)));
 
   const dagTs = assembleDagModule(dag, llmCount > 0, {
@@ -800,12 +699,6 @@ export const buildAuthoredScaffold = (dag: AuthoredDag): AuthoredScaffold => {
   return { dagTs, prompts: nodes.flatMap((emitted) => emitted.prompts) };
 };
 
-/**
- * Wire inputs per shape + build the root structure expression. One
- * parameterized emitter for both scopes (root and mapped child) — the
- * per-shape wiring contract exists once; this adapter differs only in naming,
- * the root-input expression, optional join, and the pedagogical comments.
- */
 const wireRootStructure = (
   dag: AuthoredDag,
   plan: (id: string) => NodePlan,
@@ -829,7 +722,6 @@ const wireRootStructure = (
   return { structureExpr, extraDecls };
 };
 
-/** One root node's declaration, and the prompts it owns (an LLM node, or a map's LLM children). */
 const emitRootNode = (dag: AuthoredDag, llmCount: number, p: NodePlan): NodeEmission =>
   match(p.node)
     .returnType<NodeEmission>()
@@ -863,7 +755,6 @@ ${llmDagFactoryOpen(dag.name)}
   ${structureExpr.replace(/\n/g, "\n  ")};`
     : `const ${DAG_CONST_NAME} = ${structureExpr};`;
 
-/** The emitted sections of a generated `dag.ts`, each already in declaration order. */
 type ScaffoldSections = Readonly<{
   schemaDecls: readonly string[];
   extraDecls: readonly string[];
@@ -897,18 +788,7 @@ const assembleDagModule = (dag: AuthoredDag, hasLlm: boolean, sections: Scaffold
 // Wiring helpers
 // ---------------------------------------------------------------------------
 
-/**
- * Structure roles in dependency order, so declarations always precede use.
- * Derived from `structureRefs` (the schema's own structural walk) rather than
- * a hand-duplicated per-shape switch — one walk, one order.
- */
-const structureOrder = (dag: AuthoredDag): readonly string[] =>
-  structureRefs(dag.structure).map(([id]) => id);
-
-/**
- * Structure references invoke an LLM factory, invoke a map factory (with a
- * model when its child needs one), or use the plain const for ordinary nodes.
- */
+/** LLM and map nodes are referenced by calling their factory; others by const. */
 const nodeExprRef = (plan: NodePlan): string => {
   if (plan.node.kind === "llm") {
     if (plan.llmFactory === null) {
@@ -924,10 +804,7 @@ const nodeExprRef = (plan: NodePlan): string => {
   return plan.ref;
 };
 
-/**
- * Prompt inputs carry their encoding with their source field. Fan-in objects
- * and authored arrays use JSON; scalar direct fields preserve scalar coercion.
- */
+/** Fan-in objects and arrays are JSON-encoded; scalar fields stay scalar. */
 const llmPromptInputs = (
   graph: {
     readonly input: SchemaSpec;
@@ -950,13 +827,10 @@ const llmPromptInputs = (
     return direct(node.kind === "map" ? mapOutputSpec(node) : node.output);
   };
 
-  // Exhaustive: a newly-added Shape must fail compilation here until its
-  // input-field semantics are explicitly implemented.
   return match(graph.structure)
     .returnType<readonly LlmPromptInput[]>()
     .with({ shape: "linear" }, ({ order }) => {
-      // Human-review gates are typed passthroughs — walk back to the nearest
-      // predecessor that actually produces fields (mirrors effectiveOutName).
+      // Skip human-review passthroughs to the nearest field-producing predecessor.
       const producer = order
         .slice(0, Math.max(order.indexOf(p.node.id), 0))
         .findLast((id) => byId.get(id)?.kind !== "human-review");
@@ -977,9 +851,7 @@ const llmPromptInputs = (
     .exhaustive();
 };
 
-// Every import name comes from the `identifiers.ts` catalogue
-// (`FIXED_IMPORT_NAME` / `NODE_FACTORY_NAME` / `SHAPE_HELPER_NAME`), the same
-// sets `RESERVED_IDENTIFIERS` is built from — an import this function emits is
+// Every import name comes from the `identifiers.ts` catalogue, so it is
 // reserved at parse time by construction.
 const buildImports = (dag: AuthoredDag, hasLlm: boolean): string => {
   const hasDirectLlm = dag.nodes.some((node) => node.kind === "llm");
@@ -994,8 +866,6 @@ const buildImports = (dag: AuthoredDag, hasLlm: boolean): string => {
     ),
   ])];
 
-  // Executable-body factories and Result helpers share one namespace import.
-  // Its structural factory calls keep it live after all bodies are implemented.
   const hasGeneratedBody = kinds.some((kind) => BODY_NODE_KINDS.has(kind));
 
   const names = [

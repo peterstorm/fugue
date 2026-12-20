@@ -22,12 +22,9 @@ export const runtimeNodeInventory = (dag: Pick<DagDef, "nodes">): Readonly<{
 };
 
 /**
- * The sorted, deduplicated capability union of the bounded inventory's nodes —
- * outer and mapped-child requirements in one collection, the complete set the
- * runtime claims during execution (child requirements are hoisted onto the
- * map's per-invocation authority request). Derived here beside the inventory
- * it summarizes so a change to how the inventory is bounded cannot be
- * forgotten in describe.
+ * The sorted, deduplicated capability union of the bounded inventory (outer and
+ * mapped-child nodes): the complete set the runtime claims during execution.
+ * Lives beside the inventory so describe cannot drift from its bounds.
  */
 export const inventoryCapabilities = (dag: Pick<DagDef, "nodes">): string[] =>
   [...new Set(runtimeNodeInventory(dag).nodes.flatMap((node) => node.requires))].sort();

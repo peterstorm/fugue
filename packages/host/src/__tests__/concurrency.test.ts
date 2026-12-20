@@ -10,9 +10,6 @@ import {
   withDagLimit,
   forgetDagLimit,
   reconcileDagLimits,
-  hasCapacity,
-  globalUtilization,
-  dagUtilization,
   type ConcurrencyState,
   type AcquireToken,
 } from "../domain/concurrency.js";
@@ -216,36 +213,6 @@ describe("Concurrency Limiter", () => {
       const seeded = withDagLimit(initConcurrency(50, 10), DAG_A, 5);
       const forgotten = forgetDagLimit(seeded, DAG_A);
       expect(forgotten.global).toEqual(seeded.global);
-    });
-  });
-
-  describe("queries", () => {
-    test("globalUtilization returns correct fraction", () => {
-      const state = initConcurrency(4, 10);
-      const { state: after } = acquireN(state, DAG_A, 2);
-      expect(globalUtilization(after)).toBe(0.5);
-    });
-
-    test("dagUtilization returns 0 for unknown DAG", () => {
-      const state = initConcurrency();
-      expect(dagUtilization(state, DAG_C)).toBe(0);
-    });
-
-    test("hasCapacity returns true when available", () => {
-      const state = initConcurrency(50, 10);
-      expect(hasCapacity(state, DAG_A)).toBe(true);
-    });
-
-    test("hasCapacity returns false at global capacity", () => {
-      const state = initConcurrency(2, 10);
-      const { state: after } = acquireN(state, DAG_A, 2);
-      expect(hasCapacity(after, DAG_B)).toBe(false);
-    });
-
-    test("hasCapacity returns false at dag capacity", () => {
-      const state = initConcurrency(50, 2);
-      const { state: after } = acquireN(state, DAG_A, 2);
-      expect(hasCapacity(after, DAG_A)).toBe(false);
     });
   });
 

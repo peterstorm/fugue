@@ -1,33 +1,20 @@
 import { fwLogger } from "../logger.js";
 
-// Re-export types from their canonical home in `types/`.
 export type { JsonPatchOp, JsonPatch } from "../types/json-patch.js";
 import type { JsonPatchOp, JsonPatch } from "../types/json-patch.js";
 
 /**
- * Lightweight RFC 6902 JSON Patch diff computation.
- *
- * - Primitives and arrays: single `replace` at root (`/`).
- * - Objects: per-key `add` / `remove` / `replace` (one level deep).
- * - Nested object changes produce a `replace` for the changed key.
- *
- * Comparison is deep (via JSON serialization) so structurally identical
- * nested values produce no patch. Only the patch *granularity* is shallow —
- * a changed nested object emits a single `replace` for the containing key,
- * not recursive per-field operations.
- *
- * This is intentionally shallow-granularity — deep recursive diff is
- * overkill for human-edit forensics where the operator cares about *which
- * fields* changed, not character-level diffs within nested structures.
+ * Lightweight RFC 6902 diff: primitives and arrays get one root `replace`;
+ * objects get per-key `add`/`remove`/`replace`. Comparison is deep (JSON
+ * serialization) but granularity is one level — enough for human-edit forensics,
+ * which cares which fields changed.
  */
 export const computeJsonPatch = (
   original: unknown,
   replacement: unknown,
 ): JsonPatch => {
-  // Same value — no diff
   if (original === replacement) return [];
 
-  // Non-object or array — wholesale replace
   if (
     original === null ||
     replacement === null ||
@@ -55,7 +42,6 @@ export const computeJsonPatch = (
     } else if (!inOrig && inRepl) {
       ops.push({ op: "add", path, value: replRecord[key] });
     } else if (inOrig && inRepl) {
-      // Deep equality check via JSON serialization for nested values
       const origVal = origRecord[key];
       const replVal = replRecord[key];
       if (origVal !== replVal) {

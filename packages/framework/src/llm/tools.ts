@@ -1,6 +1,4 @@
-// Tool-name runtime helpers. The `ToolDef`, `ToolContext`, and `ToolName`
-// brand types live in `types/llm.ts` (which has no `llm/` dependency); this
-// module owns the runtime smart constructors that produce branded values.
+// Runtime smart constructors for the `ToolName` / `ToolDef` types in `types/llm.ts`.
 
 import type { ToolDef, ToolName } from "../types/llm.js";
 
@@ -14,21 +12,13 @@ export function assertValidToolName(name: string): asserts name is ToolName {
   }
 }
 
-/**
- * Smart constructor for `ToolName`. Validates `name` against the model-API
- * regex and brands the result so it can be assigned to a `ToolName`-typed
- * field. Throws on rejection — failures surface at definition time, not at
- * first dispatch.
- */
+/** Smart constructor for `ToolName`; throws at definition time on a name the model APIs reject. */
 export function toolName(name: string): ToolName {
   assertValidToolName(name);
   return name;
 }
 
-/**
- * Authoring shape for `tool()`. Accepts a raw `name: string` and brands it
- * in the smart constructor; everything else mirrors `ToolDef`.
- */
+/** Authoring shape for `tool()`: `ToolDef` with a raw `name: string`. */
 export interface ToolDefInput<I, O> extends Omit<ToolDef<I, O>, "name"> {
   readonly name: string;
 }
@@ -45,11 +35,8 @@ export function ensureToolNames(tools: readonly ToolDef<unknown, unknown>[]): vo
 }
 
 /**
- * Smart constructor for `ToolDef` — validates `name` at construction so
- * mistakes surface at definition time rather than the first dispatch. The
- * runtime `ensureToolNames` check at the LLM-loop boundary stays as
- * defense-in-depth (e.g., for tools assembled programmatically without
- * going through this constructor).
+ * Smart constructor for `ToolDef`. The `ensureToolNames` check at the loop
+ * boundary stays for tools assembled without this constructor.
  */
 export const tool = <I, O>(def: ToolDefInput<I, O>): ToolDef<I, O> => {
   const branded = toolName(def.name);

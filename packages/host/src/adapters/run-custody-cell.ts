@@ -1,37 +1,22 @@
 /**
- * The run's custody cell (CT-3, createRunCustodyCell): a stateless sequencer,
- * created only inside forRun, once per user-delegated run, over that run's
- * BoundAuthority.
+ * The run's custody cell (CT-3): a stateless sequencer, created in forRun once per
+ * user-delegated run. It performs the one effect each step names and hands its
+ * outcome to the pure decideRedeemStep (domain/delegated-custody.ts), which decides
+ * everything:
  *
- * A redeem starts with beginRedeem. The cell performs the ONE effect the step
- * names and hands its outcome to decideRedeemStep, until the decision finishes.
- * The cell decides nothing: the outcome table is the pure protocol's in
- * domain/delegated-custody.ts.
+ *   - read    the store's get under custodyBindingOf(bound); a failure is only
+ *             ever unreachable{custody-store}
+ *   - open    the cipher opens the record under the binding it was read under
+ *   - redeem  the realm mints the agent's assertion, then the agent identity
+ *             redeems the refresh credential at the gated audience (ADR-0106);
+ *             no app fallback (FR-010)
+ *   - revoke  the one write, guarded on the bytes read; skipped once aborted
  *
- *   - read    the store's get under custodyBindingOf(bound); a store failure is
- *             only ever unreachable{custody-store}
- *   - open    the cipher opens the held record under the binding it was read under
- *   - redeem  the realm mints the agent's assertion for the capability, then the
- *             agent identity redeems the opened refresh credential for the
- *             request's permissions at the gated audience (ADR-0106); no app
- *             fallback (FR-010)
- *   - revoke  the redeem's one write, guarded on the bytes read; skipped once
- *             the signal aborted
- *
- * Each effect is a module-level function of the Redemption in flight (the
- * cell's dependencies, the request and its signal) and the step it performs.
- * Plaintext credentials stay here, and each one goes only to the effect that
- * uses it: the open hands the refresh credential it opened to the redeem
- * performed next, as a parameter, and the redeem hands the access credential
- * it was granted to the grant that finishes the redeem. A redeem step without
- * an opened credential, or a grant without a redeemed one, therefore cannot be
- * written. decideRedeemStep returns exactly the successor CT-3's
- * RedeemSuccessorTable names for the outcome it is given, so each effect
- * handles that successor by its type: a single successor is followed directly,
- * a progress-or-fault one through `advance`, and a changed table entry fails to
- * compile here. No credential reaches a step, a log or a fault (FR-022).
- * Custody is written once (D1), so concurrent redeems need no serialization:
- * each reads the same record and presents the same refresh credential.
+ * Plaintext credentials pass only as parameters to the effect that uses them, so a
+ * redeem without an opened credential cannot be written. Each effect handles the
+ * successor RedeemSuccessorTable names by its type, so a changed table entry fails
+ * to compile here. No credential reaches a step, log or fault (FR-022). Custody is
+ * written once (D1), so concurrent redeems need no serialization.
  */
 
 import { err, ok, type Result } from "@fuguejs/framework";
@@ -54,10 +39,9 @@ import { federatedGrant } from "./federated-grant.js";
 
 type Redeemed = Result<AcquiredCredential, AcquisitionFault>;
 
-/** One redeem in flight: the cell's dependencies, the request it answers and the signal that bounds it. */
 type Redemption = { readonly deps: RunCustodyCellDeps; readonly request: DelegatedRedeem; readonly signal: AbortSignal };
 
-/** A store read that did not answer: the closed cause it becomes, never the store's own error text. */
+/** Never the store's own error text. */
 const STORE_UNREACHABLE: UnreachableCause = { kind: "network" };
 
 /** The custody diagnostics: run id, key id and error kind only. */
@@ -69,7 +53,6 @@ const logCustodyEvent =
       .with({ kind: "custody-revocation-write-failed" }, ({ kind, runId, error }) => logger.error(kind, { runId, error }))
       .exhaustive();
 
-/** Ends the redeem: emits the decision's custody log, then answers. */
 const finish = ({ deps }: Redemption, { log }: RedeemGranted | RedeemFaulted, answer: Redeemed): Redeemed => {
   log.forEach(logCustodyEvent(deps.logger));
   return answer;
@@ -77,11 +60,7 @@ const finish = ({ deps }: Redemption, { log }: RedeemGranted | RedeemFaulted, an
 
 const faulted = (redemption: Redemption, step: RedeemFaulted): Redeemed => finish(redemption, step, err(step.result.fault));
 
-/**
- * Follows a decision whose successor is either progress `P` or a fault: `next`
- * performs `P`, a fault ends the redeem. The successor's type is the table's
- * entry, so a changed entry fails to compile at the call.
- */
+/** Follows a progress-or-fault successor: `next` performs `P`, a fault ends the redeem. */
 const advance = async <P extends RedeemProgressKind>(
   redemption: Redemption,
   step: RedeemPerformStep<P> | RedeemFaulted,

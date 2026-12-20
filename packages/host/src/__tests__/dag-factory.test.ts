@@ -5,7 +5,6 @@ import { z } from "zod";
 import {
   extractTeam,
   loadResultToRegisteredDag,
-  loadResultsToSnapshots,
   DEFAULT_HOST_TIMEOUT_DEFAULTS,
   type HostTimeoutDefaults,
 } from "../domain/dag-factory.js";
@@ -184,18 +183,5 @@ describe("loadResultToRegisteredDag", () => {
     expect(reg.status).toEqual({ kind: "healthy" });
     expect(reg.team).toBe("payments");
     expect(reg.sha).toBe(SHA);
-  });
-});
-
-describe("loadResultsToSnapshots", () => {
-  test("maps load results to id/path/sha snapshots", () => {
-    const results = [
-      makeLoadResult("a", "/repo/dags/t/a/dag.ts"),
-      makeLoadResult("b", "/repo/dags/t/b/dag.ts"),
-    ];
-    expect(loadResultsToSnapshots(results, SHA)).toEqual([
-      { id: dagId("a"), path: "/repo/dags/t/a/dag.ts", sha: SHA },
-      { id: dagId("b"), path: "/repo/dags/t/b/dag.ts", sha: SHA },
-    ]);
   });
 });

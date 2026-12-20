@@ -1,12 +1,6 @@
-// Shared LLM client error policy.
-//
-// Both AnthropicLlmClient and OpenAILlmClient need identical logic for
-// distinguishing abort, rate-limit, timeout, and generic crash errors
-// (`classifyLlmError`). This module also owns the shared HTTP failure policy
-// (`httpFailureToError` / `TRANSIENT_HTTP_STATUSES`), pre-flight temperature
-// validation (`validateTemperature`), and error-body truncation
-// (`truncateErrorBody`). Centralised here so the clients only carry
-// provider-specific code.
+// Error policy shared by the Anthropic and OpenAI clients: exception
+// classification, the HTTP status policy, temperature pre-flight and
+// error-body truncation.
 
 import type { Result } from "../types/result.js";
 import type { FrameworkError, Retriability } from "../types/errors.js";
@@ -38,22 +32,30 @@ const isErrorValue = (value: unknown): value is Error => {
 export const isAbort = (e: unknown): boolean =>
   isErrorValue(e) && probeProperty(e, "name") === "AbortError";
 
-/** Safely truncate API error body to prevent data leakage through error propagation paths. */
+/** Truncate an API error body to prevent data leakage through error propagation paths. */
 export const truncateErrorBody = (body: string, maxLen = 200): string =>
   body.length > maxLen ? body.slice(0, maxLen) + "…[truncated]" : body;
+
+/**
+ * Schema/tool-spec construction is deterministic, so a throw from it is a
+ * non-retriable `validation` failure kept inside the Result boundary.
+ */
+export const schemaConstructionError = (e: unknown, nodeId: NodeId): Result<never, FrameworkError> =>
+  err({
+    kind: "validation",
+    nodeId,
+    message: `Schema construction failed: ${e instanceof Error ? e.message : String(e)}`,
+  });
 
 /** 429 / 408 / 409 — transient by RFC and retried by both providers' own SDKs. */
 const TRANSIENT_HTTP_STATUSES: ReadonlySet<number> = new Set([408, 409, 429]);
 
 /**
- * The ONE status→classification decision, single-sourced so the two HTTP-origin
- * failure paths — `httpFailureToError` (raw-HTTP responses) and the duck-typed
- * status arm of `classifyLlmError` (SDK-thrown errors) — can never diverge on
- * which statuses are transient vs non-retriable vs retriable. Message and stack
- * shaping stay at each call site (they differ: HTTP path has a body, SDK path
- * has an exception with a stack); only the policy lives here.
+ * The one status→classification decision, shared by `httpFailureToError`
+ * (raw HTTP) and the status arm of `classifyLlmError` (SDK-thrown errors) so
+ * they cannot diverge:
  * - 429 / 408 / 409 → `transient`;
- * - other 4xx → NON-retriable `node-crash` (deterministic client error);
+ * - other 4xx → non-retriable `node-crash` (deterministic client error);
  * - everything else (5xx, malformed-2xx) → retriable `node-crash`.
  */
 type HttpErrorClass =
@@ -62,33 +64,18 @@ type HttpErrorClass =
 
 const classifyHttpStatus = (status: number): HttpErrorClass => {
   if (TRANSIENT_HTTP_STATUSES.has(status)) return { kind: "transient" };
-  // Everything else is a node crash; only its retriability differs, so the
-  // 4xx/5xx split picks that field rather than a whole second result shape.
   const retriability = status >= 400 && status < 500 ? "non-retriable" : "retriable";
   return { kind: "node-crash", retriability };
 };
 
 /**
- * The ONE HTTP failure policy for non-OK responses on the raw-HTTP path
- * (today: the OpenAI client's `postResponses` arms; the Anthropic client
- * rides its SDK's thrown errors through `classifyLlmError`, whose duck-typed
- * status arm applies the same classification):
- * - 429, 408, 409 → `transient` (rate limit / request timeout / conflict —
- *   transient by RFC and retried by both providers' own SDKs);
- * - other 4xx → NON-retriable `node-crash` (a deterministic client error —
- *   retrying burns the budget without changing the outcome);
- * - everything else (5xx, and malformed-success bodies reported with their
- *   2xx status) → retriable `node-crash` (server-side, MAY be worth a retry).
- * Pure — `status`/`bodyText` in, typed error out; the message always carries
- * `HTTP <status>` plus the (truncated) body so the failure is debuggable
- * from the error alone, and EVERY arm carries the typed `httpStatus` (all
- * failures here are HTTP-origin by construction) so consumers can branch on
- * it without string-matching the message.
+ * The HTTP failure policy for non-OK responses on the raw-HTTP path (the
+ * OpenAI client). The message carries `HTTP <status>` plus the truncated body,
+ * and every arm carries the typed `httpStatus`.
  *
- * `detail`, when given, names what was wrong beyond the status — a 2xx body
- * that is JSON of the wrong shape says so, so it is never mistaken for a
- * non-JSON interstitial: `HTTP <status> (<detail>): <body>`. It never changes
- * the classification, which is the status's alone.
+ * `detail` names what was wrong beyond the status (a 2xx body that is JSON of
+ * the wrong shape, so it is never mistaken for a non-JSON interstitial). It
+ * never changes the classification.
  */
 export const httpFailureToError = (
   status: number,
@@ -104,14 +91,11 @@ export const httpFailureToError = (
 };
 
 /**
- * Pre-flight validation of `LlmRequest.temperature`. The documented range is
- * [0, 1] — the providers' common denominator (Anthropic caps sampling at 1.0;
- * OpenAI accepts up to 2, but this seam pins the portable range so a request
- * never means different things per provider). A non-finite or out-of-range
- * value is a deterministic caller error: reject at the seam as a typed
- * `validation` failure (non-retriable by kind) instead of an opaque provider
- * HTTP 400 — mirrors the OpenAI thinking+temperature conflict pre-flight.
- * Returns `null` when the request is valid.
+ * Pre-flight validation of `LlmRequest.temperature`. The range is [0, 1], the
+ * providers' common denominator (Anthropic caps at 1.0; OpenAI accepts up to
+ * 2), so a request never means different things per provider. A non-finite or
+ * out-of-range value is a typed `validation` failure instead of an opaque
+ * provider HTTP 400. Returns `null` when the request is valid.
  */
 export const validateTemperature = (
   temperature: number | undefined,
@@ -126,10 +110,7 @@ export const validateTemperature = (
       })
     : null;
 
-/**
- * Detect a timeout-induced error. Uses standard `Error.cause` (set to
- * `"timeout"` by `createTimeoutSignal` / `postResponses`).
- */
+/** Detect a timeout-induced error: `Error.cause === "timeout"`, set by `createTimeoutSignal` / `postResponses`. */
 export const isTimeoutError = (e: unknown): boolean =>
   isErrorValue(e) && probeProperty(e, "cause") === "timeout";
 
@@ -138,20 +119,15 @@ interface ClassifyOpts {
   readonly timedOut?: boolean;
   /** True when the caller's own signal was aborted (not our timeout). */
   readonly callerAborted?: boolean;
-  /** Timeout duration for the error message. */
   readonly timeoutMs?: number;
   /**
-   * Provider-specific abort predicate. When supplied, used in addition to
-   * the generic `isAbort` check. Needed because Anthropic's SDK throws
-   * `APIUserAbortError` (name: "APIUserAbortError", not "AbortError").
+   * Provider-specific abort predicate, checked in addition to `isAbort`:
+   * Anthropic's SDK throws `APIUserAbortError`, not "AbortError".
    */
   readonly isAbortOverride?: (e: unknown) => boolean;
 }
 
-/**
- * Classify an LLM client exception into the appropriate FrameworkError.
- * Handles: timeout-abort, caller-abort, rate-limit, and generic crash.
- */
+/** Classify an LLM client exception: timeout-abort, caller-abort, HTTP status, or generic crash. */
 export const classifyLlmError = (
   e: unknown,
   nodeId: NodeId,
@@ -164,7 +140,6 @@ export const classifyLlmError = (
     // Provider-specific diagnostics are advisory; generic classification remains authoritative.
   }
   const aborted = isAbort(e) || overrideAbort;
-  // Timeout-induced abort — retriable transient failure.
   if (aborted && opts?.timedOut && !opts?.callerAborted) {
     return err({
       kind: "transient",
@@ -172,31 +147,17 @@ export const classifyLlmError = (
       message: `request timed out${opts.timeoutMs ? ` after ${opts.timeoutMs}ms` : ""}`,
     });
   }
-  // Timeout detected via Error.cause (OpenAI path where postResponses throws).
+  // OpenAI path: postResponses rethrows a timeout tagged via Error.cause.
   if (isTimeoutError(e)) {
-    return err({
-      kind: "transient",
-      nodeId,
-      message: safeErrorMessage(e),
-    });
+    return err({ kind: "transient", nodeId, message: safeErrorMessage(e) });
   }
   if (aborted) {
     return err({ kind: "aborted", reason: "signal" });
   }
-  // Duck-typed HTTP status (SDK errors carry `.status`, e.g. Anthropic's
-  // RateLimitError/AuthenticationError/BadRequestError): the shared
-  // TRANSIENT_HTTP_STATUSES policy applies — 429 (rate limit), 408, and 409
-  // classify as `transient`, any other 4xx as a deterministic non-retriable
-  // client error, and everything else (5xx) as a retriable server-side crash —
-  // every arm carrying the typed `httpStatus`; the former dedicated 429
-  // predicate is fully subsumed by this shared status policy.
+  // SDK errors carry a duck-typed `.status`: same policy as httpFailureToError,
+  // but keeping the exception's own message (and stack on crash arms).
   const status = probeProperty(e, "status");
   if (typeof status === "number") {
-    // Same shared `classifyHttpStatus` policy as httpFailureToError — 429/408/409
-    // transient, other 4xx non-retriable, everything else (5xx, or an SDK oddity
-    // outside 4xx) a retriable server-side crash — every arm carrying the typed
-    // `httpStatus`. This path keeps the exception's own message and stack (the
-    // transient arm carries neither retriability nor stack, as before).
     const message = safeErrorMessage(e);
     const cls = classifyHttpStatus(status);
     return cls.kind === "transient"

@@ -1,16 +1,9 @@
 /**
- * Startup sequence — validates preconditions and performs initial sync.
+ * Startup preconditions: Redis PING, sync config, initial clone + DAG load.
+ * The full boot sequence is orchestrated in host.ts.
  *
- * This module handles:
- * 1. Validate Redis connectivity (PING) — return an error if unreachable (FR-006)
- * 2. Build sync config from HostConfig (local vs remote mode)
- * 3. Initial clone + load all DAGs into Registry
- *
- * The full host boot sequence (config parse, SharedInfra, HTTP server,
- * signal handlers, state transitions) is orchestrated in host.ts.
- *
- * @satisfies FR-006 — Host MUST refuse to start if Redis is unreachable
- * @satisfies NFR-020 — Host MUST log startup/shutdown lifecycle events
+ * @satisfies FR-006 — host refuses to start if Redis is unreachable
+ * @satisfies NFR-020 — host logs startup/shutdown lifecycle events
  */
 
 import { ok } from "@fuguejs/framework";
@@ -22,19 +15,12 @@ import type { GitPort, ModuleLoaderPort, RedisConnectivityPort } from "../ports.
 import { initialSync } from "../sync/sync-loop.js";
 import type { SyncConfig, SyncLogger } from "../sync/sync-loop.js";
 
-
-/**
- * The boot result — everything needed to wire the host together.
- */
 export interface BootResult {
   readonly registry: Registry;
   readonly sha: GitSha;
   readonly syncConfig: SyncConfig;
 }
 
-/**
- * Dependencies for the startup sequence — injected for testability.
- */
 export interface StartupDeps {
   readonly config: HostConfig;
   readonly redis: RedisConnectivityPort;
@@ -43,14 +29,7 @@ export interface StartupDeps {
   readonly logger: SyncLogger;
 }
 
-// ── Startup Sequence ───────────────────────────────────────────────────────
-
-/**
- * Validate Redis connectivity by sending PING.
- * Logs and returns the failed Result when unreachable; the caller owns startup refusal.
- *
- * @satisfies FR-006 — Host MUST refuse to start if Redis is unreachable
- */
+/** Logs and returns the failed PING Result; the caller owns startup refusal (FR-006). */
 export const validateRedis = async (
   redis: RedisConnectivityPort,
   logger: SyncLogger,
@@ -67,10 +46,6 @@ export const validateRedis = async (
   return ok(undefined);
 };
 
-/**
- * Build the SyncConfig from HostConfig.
- * Clock parameter enables deterministic testing of repo path generation.
- */
 export const buildSyncConfig = (config: HostConfig, clock: () => number = Date.now): SyncConfig => {
   const isLocalMode = config.DAGS_LOCAL_PATH !== undefined && config.DAGS_LOCAL_PATH !== "";
   const repoPath = isLocalMode
@@ -93,29 +68,18 @@ export const buildSyncConfig = (config: HostConfig, clock: () => number = Date.n
   };
 };
 
-/**
- * Execute the full startup sequence:
- * 1. Validate Redis
- * 2. Build sync config
- * 3. Initial clone + load DAGs
- *
- * Returns the BootResult needed for the host to wire together.
- *
- * @satisfies FR-006, NFR-020
- */
+/** @satisfies FR-006, NFR-020 */
 export const executeStartup = async (
   deps: StartupDeps,
 ): Promise<Result<BootResult, HostError>> => {
   const { config, redis, git, loader, logger } = deps;
 
-  // Step 1: Validate Redis connectivity
   logger.info("Starting host boot sequence...", { port: config.PORT });
   const redisResult = await validateRedis(redis, logger);
   if (!redisResult.ok) {
     return redisResult as Result<never, HostError>;
   }
 
-  // Step 2: Build sync config
   const syncConfig = buildSyncConfig(config);
   logger.info("Sync config resolved", {
     isLocalMode: syncConfig.isLocalMode,
@@ -123,7 +87,6 @@ export const executeStartup = async (
     pollIntervalMs: syncConfig.pollIntervalMs,
   });
 
-  // Step 3: Initial clone + load all DAGs
   logger.info("Performing initial sync...");
   const syncResult = await initialSync(git, loader, syncConfig, logger);
   if (!syncResult.ok) {

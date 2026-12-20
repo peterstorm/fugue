@@ -1,42 +1,16 @@
 /**
- * The host's tenant-namespaced `Checkpointer` — the READ side of the
- * checkpoint boundary (F1 PR-B).
+ * The host's tenant-namespaced `Checkpointer`, the read side of the checkpoint
+ * boundary (F1 PR-B): a map node requires it to resume a partial fan.
  *
- * WHY THIS EXISTS, given the framework already ships `RedisCheckpointer`.
- * A map node declares `requires: ["checkpointer"]` unconditionally, because a
- * partial fan is only resumable if something can READ back the per-index
- * entries it wrote (FR-F1-006/007). The host's existing
- * `createNamespacedCheckpointWriter` is write-only — nothing reads those keys —
- * so before this adapter every DAG containing a map node failed at the
- * capability gate on every host.
+ * Not the framework's `RedisCheckpointer`: its `chkpt:<runId>` keys have no
+ * tenant segment (AD-4 / SC-001 require `fugue:<tenant>:…`), a per-tenant
+ * worker's ACL (`~fugue:<tenant>:*`) denies them, and it needs EVAL, which
+ * `RedisPort` does not expose.
  *
- * The framework's own Redis backend cannot fill that hole here, for three
- * reasons that are all about this host rather than about that adapter:
- *
- *   1. Its keys are `chkpt:<runId>` and `chkpt:<runId>:meta` — GLOBAL, with no
- *      tenant segment. `domain/cache-keys.ts` states the host's load-bearing
- *      invariant (AD-4 / US2 / SC-001): every key the host emits is
- *      `fugue:<tenant>:…`. A global checkpoint namespace collides across
- *      tenants on a shared Redis, which is the exact isolation the whole key
- *      scheme exists to provide.
- *   2. A per-tenant worker authenticates as a credential scoped to exactly one
- *      key pattern, `~fugue:<tenant>:*` (`supervisor/secrets/redis-acl.ts`), so
- *      a `chkpt:*` write is DENIED by the ACL at runtime, not merely untidy.
- *   3. It needs EVAL/EVALSHA/`SCRIPT`, which `RedisPort` does not expose.
- *      Reaching them means handing this factory a raw ioredis client and
- *      discarding the port seam — the boundary where architecture.md says a
- *      port is mandatory, and the seam every test fake in this package depends
- *      on.
- *
- * So the storage is the host's, and every DECISION is the framework's. Gate
- * order, the persisted record grammar, the timestamp grammar, the composite
- * address, the hostile-options snapshot, the clock guard and the corrupt-entry
- * policy are all imported from the checkpoint core rather than re-encoded here.
- * That is deliberate and load-bearing: the two backends that DO live side by
- * side in the framework drifted anyway (round-23 atl-1 — Redis accepted any
- * `Date`-parseable timestamp where the file codec demanded canonical ISO), and
- * a backend in another package has strictly worse odds. This file owns bytes,
- * keys and I/O; it owns no verdicts.
+ * The storage is the host's; every decision (gate order, record and timestamp
+ * grammar, composite address, clock guard, corrupt-entry policy) is imported
+ * from the framework's checkpoint core, because side-by-side backends have
+ * already drifted once (round-23 atl-1).
  *
  * @satisfies FR-013 — Checkpoint keys prefixed tenant + DAG + run
  * @satisfies FR-041 — Per-DAG checkpoint TTL applied to both keys
@@ -80,35 +54,22 @@ import { buildCheckpointMetaKey, buildCheckpointNodesKey } from "../domain/cache
 import { logWithoutThrowing } from "../diagnostic-logging.js";
 
 /**
- * The `RedisPort` subset this adapter needs, with the two hash primitives
- * PROVEN present rather than assumed.
- *
- * `hGetAll`/`hSet` are optional on `RedisPort` so the supervisor's in-memory
- * ports stay valid without implementing them. An adapter that simply called
- * `redis.hSet!(…)` would turn a port that cannot do the job into a
- * `TypeError` at the first fan index — deep inside a run, after the capability
- * gate has already passed and told the operator everything was wired. Parsing
- * the port once, at construction, moves that verdict to boot: an incapable
- * port yields no checkpointer, no `checkpointer` capability, and the run is
- * refused BEFORE any node executes with a message naming the missing wiring.
+ * The `RedisPort` subset with the optional hash primitives proven present, so
+ * an incapable port yields no `checkpointer` capability and the gate refuses
+ * the run before any node executes, instead of a TypeError mid-fan.
  */
 export type CheckpointerRedisPort = Pick<RedisPort, "get" | "set"> & {
   readonly hGetAll: NonNullable<RedisPort["hGetAll"]>;
   readonly hSet: NonNullable<RedisPort["hSet"]>;
 };
 
-/**
- * Parse, don't validate: narrow a `RedisPort` to one that can back a
- * checkpointer, or `null` when it cannot. The returned value is the only thing
- * `createNamespacedCheckpointer` accepts, so the presence check cannot be
- * skipped at a call site.
- */
+/** Narrow a `RedisPort` to one that can back a checkpointer, or `null`. */
 export const asCheckpointerRedisPort = (redis: RedisPort): CheckpointerRedisPort | null =>
   redis.hGetAll === undefined || redis.hSet === undefined
     ? null
     : { get: redis.get, set: redis.set, hGetAll: redis.hGetAll, hSet: redis.hSet };
 
-/** The persisted metadata envelope — the grammar `parseRunMetaRecord` gates. */
+/** The grammar `parseRunMetaRecord` gates. */
 interface StoredMeta {
   readonly dagId: string;
   readonly startedAt: string;
@@ -119,23 +80,14 @@ interface StoredMeta {
   readonly frameworkVersion?: string;
 }
 
-/** The persisted node envelope — the grammar `parseNodeStateRecord` gates. */
+/** The grammar `parseNodeStateRecord` gates. */
 interface StoredNodeState {
   readonly nodeId: string;
   readonly output: unknown;
   readonly completedAt: string;
 }
 
-/**
- * Decode ONE stored node entry — pure, and total over hostile bytes.
- *
- * Separate from the load loop because it is the only part of that loop with no
- * I/O and no reporting in it: the loop then reads as "decode, else drop and
- * name", one level of abstraction throughout. The record grammar itself belongs
- * to the framework (`parseNodeStateRecord`), which also returns the record's
- * pass-through `output`: this backend stores the output itself, exactly as the
- * in-package Redis backend does, so the parsed record IS the node state.
- */
+/** Decode one stored node entry; total over hostile bytes. */
 const decodeNodeEntry = (raw: string): Result<NodeState, string> => {
   try {
     const stored: unknown = JSON.parse(raw);
@@ -147,23 +99,15 @@ const decodeNodeEntry = (raw: string): Result<NodeState, string> => {
 
 export interface NamespacedCheckpointerOpts {
   /**
-   * Injected clock, in epoch milliseconds. Untrusted like every other seam: a
-   * throwing or non-representable clock must become a typed error, never a raw
-   * rejection and never a silently voided expiry check (a `NaN` comparison is
-   * always `false`). Guarded by the framework's own
-   * `standardCheckpointClockRead`, so the failure precedence — version gates
-   * BEFORE any clock read — matches all three in-package backends.
+   * Epoch-ms clock, untrusted: read through `standardCheckpointClockRead`, so a
+   * throwing or NaN clock is a typed error, after the version gates.
    */
   readonly now?: () => number;
 }
 
 /**
- * Create a `Checkpointer` scoped to one tenant + DAG + run.
- *
- * `checkpointTtlSec` is the per-DAG override (FR-041); absent, both keys fall
- * back to the port's own FR-027 contract (`TTL_SECONDS`) rather than to no
- * expiry at all — an immortal checkpoint key is a retention defect, and the
- * framework backends all stamp a TTL unconditionally.
+ * A `Checkpointer` scoped to one tenant + DAG + run. Without a per-DAG TTL
+ * (FR-041) both keys take FR-027's `TTL_SECONDS`, never no expiry.
  */
 export const createNamespacedCheckpointer = (
   redis: CheckpointerRedisPort,
@@ -179,14 +123,8 @@ export const createNamespacedCheckpointer = (
   const metaKey = buildCheckpointMetaKey(tenant, dagId, runId);
   const nodesKey = buildCheckpointNodesKey(tenant, dagId, runId);
 
-  // The namespace is fixed at construction, exactly as it is for the sibling
-  // `createNamespacedCheckpointWriter`: tenant, DAG and run are known when the
-  // node context is built and cannot change under a node. The port still takes
-  // `runId` per call, so the two must be proven to agree rather than assumed —
-  // an adapter that ignored a mismatch would serve one run's entries to
-  // another, which is the failure the tenant prefix exists to make impossible.
-  // A mismatch is caller error, not corrupt data, so it settles as a typed
-  // `cache-error` rather than a checkpoint verdict.
+  // The port takes `runId` per call but the namespace is fixed: a mismatch
+  // would serve one run's entries to another. Caller error, so `cache-error`.
   const wrongRun = (
     operation: "load" | "saveNode" | "setMeta",
     asked: RunId,
@@ -201,16 +139,8 @@ export const createNamespacedCheckpointer = (
     standardCheckpointClockRead(operation, runId, now);
 
   /**
-   * Every driver call goes through here, and none may be awaited bare.
-   *
-   * `RedisPort` methods DECLARE `Promise<Result<…, HostError>>`, but a declared
-   * return type is not a runtime guarantee: the ioredis adapter converts what
-   * it knows about, and a driver that throws on invocation, rejects on a closed
-   * socket, or is a hostile fake still produces a raw rejection. This port's
-   * contract is `Promise<Result<_, FrameworkError>>` with no rejecting arm, so
-   * an unguarded `await` would let that rejection escape a `Checkpointer` —
-   * past the map node's `run`, which has the same contract. The sibling
-   * `createNamespacedCache` wraps its own driver calls for exactly this reason.
+   * Every driver call goes through here: a declared `Result` return is no
+   * runtime guarantee, and `Checkpointer` has no rejecting arm.
    */
   const driver = async <T>(
     operation: string,
@@ -236,9 +166,7 @@ export const createNamespacedCheckpointer = (
 
       const rawMeta = await driver("load:get-meta", () => redis.get(metaKey));
       if (!rawMeta.ok) return rawMeta;
-      // No metadata record means no checkpoint for this run — a FRESH run, not
-      // a failure. The map node reads exactly this to decide whether to seed a
-      // record before writing its first index.
+      // No metadata: a fresh run; the map node then seeds a record.
       if (rawMeta.value === null) return ok(null);
 
       let meta: RunMeta;
@@ -249,10 +177,6 @@ export const createNamespacedCheckpointer = (
         if (!parsed.ok) throw new Error(parsed.error);
         ({ meta, createdAt } = parsed.value);
       } catch (e) {
-        // Through the factory, like every other error site in this file. The
-        // literal it replaces was type-safe, but it was a second construction
-        // path for one kind — a field added to `checkpoint-corrupt` would have
-        // had one call site the compiler could not point at.
         return err(
           frameworkError.checkpointCorrupt(runId, `meta deserialize failed: ${safeErrorMessage(e)}`),
         );
@@ -261,9 +185,7 @@ export const createNamespacedCheckpointer = (
       const expectedFingerprint = snapshotExpectedDagFingerprint(loadOpts);
       if (!expectedFingerprint.ok) return expectedFingerprint;
 
-      // ADR-0017 / FR-026 / FR-027 — the framework's own gate decision, passed
-      // this adapter's guarded clock as a thunk so the version gates still
-      // evaluate before any clock read.
+      // ADR-0017 / FR-026 / FR-027; the clock thunk keeps version gates before any clock read.
       const gates = evaluateCheckpointLoadGates(
         {
           runId,
@@ -279,20 +201,14 @@ export const createNamespacedCheckpointer = (
       const rawNodes = await driver("load:hgetall-nodes", () => redis.hGetAll(nodesKey));
       if (!rawNodes.ok) return rawNodes;
 
-      // Per-entry decode: one corrupt row must not poison the rest. A node with
-      // no readable entry is simply re-executed, so the honest outcome is to
-      // drop the row and NAME it — a caller that cannot tell "never ran" from
-      // "ran but is unreadable" cannot reason about a partial fan at all.
+      // One corrupt row must not poison the rest: drop it and name it.
       const nodes: Record<string, NodeState> = {};
       const corruptNodeAddresses: CorruptCheckpointAddress[] = [];
       for (const [storedKey, raw] of Object.entries(rawNodes.value)) {
         const decoded = decodeNodeEntry(raw);
         if (!decoded.ok) {
-          // The framework's required drop-and-surface policy: a dropped entry
-          // counts as handled only once its warning was emitted, and a hostile
-          // logger becomes a typed load error rather than a raw rejection.
-          // `logWithoutThrowing` already guards this host's log port, so the
-          // failure arm is unreachable in production and present for parity.
+          // The framework's drop-and-surface policy. `logWithoutThrowing` makes
+          // the logger-failure arm unreachable here; kept for parity.
           const reported = reportCorruptCheckpointEntry({
             warning:
               `Dropping corrupt checkpoint entry runId=${runId} nodeKey=${storedKey}: ` +
@@ -305,11 +221,8 @@ export const createNamespacedCheckpointer = (
           corruptNodeAddresses.push({ kind: "node-key", nodeKey: storedKey });
           continue;
         }
-        // `__proto__` matches `ID_PATTERN` (`_` is in the charset), so it is a
-        // legal nodeId and therefore a legal canonical hash field. Plain
-        // bracket assignment would hit `Object.prototype`'s `__proto__` SETTER
-        // and re-parent this map instead of defining an own entry — the same
-        // reason every in-package backend uses `defineProperty` here.
+        // `__proto__` is a legal nodeId; bracket assignment would hit the
+        // prototype setter instead of defining an own entry.
         Object.defineProperty(nodes, storedKey, {
           value: decoded.value,
           enumerable: true,
@@ -318,8 +231,6 @@ export const createNamespacedCheckpointer = (
         });
       }
 
-      // Always present, empty on a clean load, so the drop-and-surface contract
-      // is visible to exhaustive consumers rather than inferred from absence.
       return ok({ meta, nodes, corruptNodeAddresses });
     },
 
@@ -330,11 +241,8 @@ export const createNamespacedCheckpointer = (
     ): Promise<Result<void, FrameworkError>> => {
       if (askedRunId !== runId) return wrongRun("saveNode", askedRunId);
 
-      // Serialization is guarded, not incidental: `NodeState.output` is
-      // `unknown`, so a cyclic object or a BigInt is type-legal and makes
-      // `JSON.stringify` throw, and an invalid `completedAt` makes
-      // `toISOString()` throw. Its own try, ahead of the address encoding, so a
-      // value that cannot be serialized issues NO driver call.
+      // `output` may be cyclic or a BigInt, and an invalid `completedAt` throws
+      // in toISOString(); an unserializable value issues no driver call.
       let payload: string;
       try {
         payload = JSON.stringify({
@@ -349,10 +257,8 @@ export const createNamespacedCheckpointer = (
         return err(frameworkError.cacheError("saveNode", safeErrorMessage(e)));
       }
 
-      // The port's explicit requirement: route the address through
-      // `encodeStoredNodeKey` so a malformed composite address fails
-      // `checkpoint-write-failed` WITHOUT issuing a write, rather than folding
-      // silently to the canonical key and overwriting a sibling index.
+      // A malformed composite address fails without a write instead of
+      // folding to the canonical key and overwriting a sibling index.
       const nodeKey = encodeStoredNodeKey(runId, state.nodeId, saveOpts);
       if (!nodeKey.ok) return nodeKey;
 
@@ -363,9 +269,6 @@ export const createNamespacedCheckpointer = (
     setMeta: async (askedRunId: RunId, meta: RunMeta): Promise<Result<void, FrameworkError>> => {
       if (askedRunId !== runId) return wrongRun("setMeta", askedRunId);
 
-      // The write clock, read through the same guard as the load clock: a
-      // throwing clock must not produce a record whose `createdAt` the expiry
-      // gate can never evaluate.
       const createdAt = readClock("setMeta");
       if (!createdAt.ok) return createdAt;
 
@@ -378,9 +281,7 @@ export const createNamespacedCheckpointer = (
           createdAt: new Date(createdAt.value).toISOString(),
           ...(meta.subject !== undefined ? { subject: meta.subject } : {}),
           ...(meta.dagFingerprint !== undefined ? { dagFingerprint: meta.dagFingerprint } : {}),
-          // ADR-0017: always stamp the writing framework's version so `load`
-          // can reject a resume that crosses a framework release. An explicit
-          // caller value wins, which is what lets a test construct a stale one.
+          // ADR-0017: stamp the writer's version so load rejects a cross-release resume.
           frameworkVersion: meta.frameworkVersion ?? FRAMEWORK_VERSION,
         } satisfies StoredMeta);
       } catch (e) {

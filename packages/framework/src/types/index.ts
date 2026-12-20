@@ -30,8 +30,6 @@ export { asFrameworkError, formatFrameworkError, isFrameworkError, isFrameworkEr
 export { frameworkError } from "./error-factories.js";
 
 // ── Token usage ───────────────────────────────────────────────────────────
-// One vocabulary for LLM token consumption, shared by the clients, the
-// tool-use loop, tracing, cost, and the host's per-run meter.
 export type { TokenUsage } from "./token-usage.js";
 export {
   NO_TOKENS,
@@ -45,10 +43,6 @@ export {
 } from "./token-usage.js";
 
 // ── Spend & budget ────────────────────────────────────────────────────────
-// What a run COSTS, and what limits it. Separate from `TokenUsage` because
-// prompt caching severed the link between token count and money: a cache read
-// bills at 0.1x and a write at 1.25-2.0x, so a token ceiling can no longer see
-// an order-of-magnitude difference in spend.
 export type {
   MicroUsd,
   PricedSpend,
@@ -90,11 +84,6 @@ export type { BudgetCapability, CeilingHeadroom, Remaining } from "./budget-capa
 export { remainingFor, snapshotSpend } from "./budget-capability.js";
 
 // ── Total error diagnostics ───────────────────────────────────────────────
-// Total (never-throwing) inspection helpers for values caught at an `unknown`
-// boundary — safe to run while handling an earlier failure. Exported for
-// first-party consumers (host adapters) that implement fail-closed errno
-// logic at I/O boundaries; `probeErrorCode` + `isMissingPathError` keep the
-// absence-vs-failure question one encoding.
 export {
   safeErrorMessage,
   safeErrorStack,
@@ -103,10 +92,6 @@ export {
 } from "./safe-error.js";
 
 // ── Own-data boundary parsing ─────────────────────────────────────────────
-// THE getter/proxy/prototype defence for values crossing an extension
-// boundary. Exported because the host's adapters parse the same untrusted
-// request/response objects the framework does and previously each carried
-// their own copy of the algorithm.
 export type { OwnDataFailure, OptionalOwnData } from "./own-data.js";
 export {
   isObjectLike,
@@ -162,9 +147,7 @@ export type {
   WitnessKind,
   WitnessValue,
 } from "./freshness.js";
-// `stampWitness` is intentionally NOT exported here — it is framework-internal
-// (only `dag-runtime/freshness-emission.ts` stamps). Authors return a
-// resource-free `witnessValue(...)`; the framework supplies the resource.
+// `stampWitness` is framework-internal; authors return a `witnessValue(...)`.
 export {
   freshnessExecutionEpoch,
   freshnessWriteIdentityOf,
@@ -259,17 +242,8 @@ export {
   resolveMappedItems,
 } from "./map-width.js";
 // ── Fan scheduling (F1 PR-D) ───────────────────────────────────────────────
-// The authoring + runtime vocabulary of bounded-concurrency fans: the two
-// concurrency brands and their constructors/parsers, the closed estimator
-// set, the authored `FanScheduling` record, the `FanRefusal` a projection
-// reports, and the failure-cause assembly a fan child failure carries.
-//
-// Deliberately NOT re-exported here (runtime persistence internals, consumed
-// through concrete imports inside `dag-runtime/`): `fanRefusal` and
-// `FanRefusalFacts` (the refusal constructor and its input), `FAN_REFUSAL_HINT`,
-// and the refusal-seed trio `FanRefusalSeed` / `FanRefusalSeedSchema` /
-// `FAN_SEED_NAMESPACE` (+ `FAN_SEED_VERSION`) — the seed's wire schema and
-// checkpoint address are persistence-layer details, not authoring surface.
+// The refusal constructor and the refusal-seed persistence types stay internal.
+
 export type {
   ChildConcurrency,
   FanConcurrencyCap,

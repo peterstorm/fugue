@@ -1,92 +1,45 @@
 /**
- * The `X-Fugue-Tenant` header contract — the SHARED, single source of truth for
- * how the supervisor (T7) STAMPS a routed tenant onto a reverse-proxied request
- * and how a worker (T6) MAY defensively VERIFY it.
+ * The `X-Fugue-Tenant` header contract: how the supervisor signs a routed
+ * tenant onto a proxied request and how a worker may verify it. Both sides
+ * import these functions so they cannot drift.
  *
- * ── Why this lives in one pure module ────────────────────────────────────────
- * The signer (supervisor, T7) and the verifier (worker, T6) MUST agree byte-for-
- * byte or every proxied request fails closed. Re-implementing HMAC on both sides
- * is how that drifts. So the canonical sign/verify pair lives here, in the
- * functional core: pure, deterministic, no I/O, no logging — trivially testable
- * and impossible to diverge because both sides import the SAME function.
- *
- * ── The contract (do not change without changing both sides) ──────────────────
- *   header name  : `X-Fugue-Tenant`
  *   header value : `<tenantId>.<hmacHex>`
- *   hmacHex      : hex( HMAC-SHA256( key = FUGUE_SUPERVISOR_HMAC_KEY,
- *                                    message = tenantId ) )
+ *   hmacHex      : hex( HMAC-SHA256( key = FUGUE_SUPERVISOR_HMAC_KEY, message = tenantId ) )
  *
- * ── Security posture (FR-007, defense-in-depth) ──────────────────────────────
- * The PRIMARY per-tenant boundary is socket isolation: each worker binds a
- * 0600 Unix-domain socket reachable only by the supervisor + worker (same uid),
- * so a request arriving on a worker's socket is, by construction, for that
- * worker's tenant. This header is a SECONDARY, defensive integrity check —
- * fail-CLOSED on mismatch, but OPTIONAL: when no HMAC key is configured the
- * worker relies on socket isolation alone (no verification performed).
- *
- * `verifyTenantHeader` returns a typed discriminated result rather than a bare
- * boolean so the worker can distinguish "absent" (no header) from "mismatch"
- * (present but wrong) and treat both as fail-closed without conflating them.
- * The comparison is CONSTANT-TIME (`timingSafeEqual`) so a mismatching signature
- * cannot be discovered byte-by-byte via timing.
+ * Security (FR-007, defense-in-depth): the primary per-tenant boundary is the
+ * worker's 0600 Unix socket. This header is a secondary check — fail-closed on
+ * mismatch, but optional: with no HMAC key configured the worker relies on
+ * socket isolation alone.
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { TenantId } from "./tenant.js";
 
-/** The canonical header NAME. Both signer and verifier use this exact string. */
 export const TENANT_HEADER_NAME = "X-Fugue-Tenant" as const;
 
-/**
- * Compute the hex HMAC-SHA256 of a tenant id under the internal supervisor key.
- * Pure given its inputs. The SOLE place the algorithm is defined.
- */
 const tenantHmacHex = (hmacKey: string, tenantId: TenantId): string =>
   createHmac("sha256", hmacKey).update(tenantId, "utf8").digest("hex");
 
 /**
- * SUPERVISOR side (T7): build the `X-Fugue-Tenant` header value for a routed
- * tenant. `<tenantId>.<hmacHex>`.
- *
- * `tenantId` is a branded `TenantId` (the type, not just the name): the
- * `<tenantId>.<hmacHex>` wire format is parsed by the FIRST `.` on the verify
- * side, which is unambiguous ONLY because `TENANT_ID_REGEX` forbids `.`. Taking
- * the brand makes that parse-safety invariant a requirement of the type rather
- * than a convention a caller could violate with a raw string.
+ * Supervisor side. Takes a branded `TenantId` because the verifier splits on the
+ * first `.`, which is unambiguous only because `TENANT_ID_REGEX` forbids `.`.
  */
 export const signTenantHeader = (hmacKey: string, tenantId: TenantId): string =>
   `${tenantId}.${tenantHmacHex(hmacKey, tenantId)}`;
 
-/**
- * The outcome of verifying a presented `X-Fugue-Tenant` header against the
- * worker's bound tenant. A discriminated union so the worker treats every
- * non-`ok` case as fail-closed without conflating the reasons.
- */
+/** Every non-`ok` case is fail-closed; the kinds keep the reasons apart. */
 export type TenantHeaderVerification =
   | { readonly kind: "ok" }
-  /** No header present. Fail-closed when verification is required. */
   | { readonly kind: "absent" }
-  /** Header malformed (no `.` separator / empty parts). */
+  /** No `.` separator, or an empty id or hmac. */
   | { readonly kind: "malformed" }
-  /** Header names a DIFFERENT tenant than the worker is bound to. */
   | { readonly kind: "tenant-mismatch" }
-  /** HMAC did not verify under the configured key. */
   | { readonly kind: "bad-signature" };
 
 /**
- * WORKER side (T6): verify a presented header value against the tenant this
- * worker is bound to, using the shared HMAC key. PURE and fail-closed:
- *
- *   - `headerValue === undefined`      → `absent`
- *   - no `.` / empty id or hmac        → `malformed`
- *   - id ≠ boundTenantId               → `tenant-mismatch`
- *   - HMAC mismatch (constant-time)    → `bad-signature`
- *   - otherwise                        → `ok`
- *
- * The constant-time compare guards the signature; the explicit tenant-id check
- * guarantees a validly-signed header for tenant A can never be accepted by
- * tenant B's worker (the signer signs the id, so a forged id would also fail the
- * HMAC — the explicit check is belt-and-suspenders + a precise reason).
+ * Worker side: verify a presented header against the worker's bound tenant. The
+ * explicit tenant-id check is belt-and-braces over the HMAC (which signs the id)
+ * and gives a precise reason.
  */
 export const verifyTenantHeader = (
   hmacKey: string,
@@ -100,13 +53,11 @@ export const verifyTenantHeader = (
 
   const presentedId = headerValue.slice(0, dot);
   const presentedHmac = headerValue.slice(dot + 1);
-  if (presentedId === "" || presentedHmac === "") return { kind: "malformed" };
 
   if (presentedId !== boundTenantId) return { kind: "tenant-mismatch" };
 
   const expectedHmac = tenantHmacHex(hmacKey, boundTenantId);
-  // Constant-time compare. Lengths must match for timingSafeEqual; a length
-  // mismatch is itself a failed signature.
+  // Constant-time compare; timingSafeEqual needs equal lengths.
   const a = Buffer.from(presentedHmac, "utf8");
   const b = Buffer.from(expectedHmac, "utf8");
   if (a.length !== b.length) return { kind: "bad-signature" };

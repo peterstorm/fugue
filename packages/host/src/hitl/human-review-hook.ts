@@ -1,28 +1,15 @@
 /**
- * The host's `onHumanReview` hook (ADR-0060) — the bridge between the framework
- * kernel's human gate and the durable decision/notification stores.
+ * The host's `onHumanReview` hook (ADR-0060): the bridge between the kernel's
+ * human gate and the durable decision/notification stores.
  *
- * On each (re)dispatch for a gate `(runId, nodeId)`:
- *   1. A decision already recorded  → RETURN it (the gate resolves). The hook
- *      does NOT clear it here — consumption is deferred to `makeOnDecisionConsumed`,
- *      which the kernel calls only AFTER the post-gate checkpoint is durable.
- *   2. No decision yet              → prepare durable pending/notification
- *      state; retry delivery while it is `notification-required`; atomically
- *      mark successful delivery `notified`; only then return `pending`.
+ * A recorded decision is returned but not cleared: consumption waits for
+ * `makeOnDecisionConsumed`, after the post-gate checkpoint is durable, so a
+ * crash in between re-reads the decision instead of losing the approval.
  *
- * Read/consume split (the durability fix): if the hook cleared the decision the
- * moment it read it, a worker crash AFTER the clear but BEFORE the kernel
- * persists the advanced state would lose the approval — the durable checkpoint
- * still says `suspended` while the decision is gone, so the resumed run re-parks
- * and a human must decide again. By only READING here and deferring the clear to
- * the post-commit callback, a crash in that window re-reads the same decision on
- * resume (effectively-once consumption).
- *
- * Fail-safe by construction: decision reads, pending-state writes, notification
- * delivery, and delivery-state commits all throw into the kernel's retriable
- * hook path. A missing/erroring decision is never read as approval, and the
- * hook never returns `pending` until the gate is durably actionable and its
- * notification has been delivered. Failed deliveries remain durably retriable.
+ * Fail-safe: every store or delivery failure throws into the kernel's
+ * retriable hook path, an erroring lookup is never read as approval, and
+ * `pending` is returned only once the gate is durably actionable and its
+ * notification delivered.
  */
 
 import { asNonEmptyString } from "@fuguejs/framework";
@@ -46,20 +33,14 @@ interface OnHumanReviewDeps {
   readonly runId: RunId;
   readonly dagId: DagId;
   readonly ownerTeam: Team;
-  /** The principal the gated step acts as, from the run's view: stated on every review notification (FR-028). */
+  /** Stated on every review notification (FR-028). */
   readonly executesAs: ActingPrincipal;
-  /** Where a decision the gate resolves with is handed to the job, which records it as the run's `ApprovalRecord`. */
+  /** The job records a delivered decision as the run's `ApprovalRecord`. */
   readonly delivered: Pick<DeliveredDecisions, "deliver">;
   readonly logger?: LogPort;
 }
 
-/**
- * Log a hook failure, then throw it. ONE encoding (round-38 cs-15) of the
- * idiom every failure arm in this module needs: the diagnostic goes to the
- * (possibly broken) logger WITHOUT being able to replace the throw, and the
- * thrown message stays the structured `hitl: <what> for <runId>/<nodeId>[: <detail>]`
- * the kernel's retry path reads.
- */
+/** Log a hook failure (a broken logger cannot replace the throw), then throw it into the kernel's retry path. */
 function logAndThrow(
   logger: LogPort | undefined,
   level: "warn" | "error",
@@ -67,10 +48,8 @@ function logAndThrow(
   throwMessage: string,
   context: { readonly runId: RunId; readonly nodeId: NodeId; readonly error?: string; readonly operation?: string },
 ): never {
-  // A function DECLARATION, not an arrow const: TypeScript only propagates a
-  // `never` return into control-flow narrowing for declarations and explicitly
-  // annotated consts, and every caller here relies on the code after the call
-  // being unreachable.
+  // A function declaration: TypeScript narrows on a `never` return only for
+  // declarations, and callers rely on the code after the call being unreachable.
   logWithoutThrowing(logger, level, logMessage, context);
   throw new Error(throwMessage);
 }
@@ -81,10 +60,7 @@ interface HumanReviewRequest {
   readonly prompt: string;
 }
 
-/**
- * Deliver the review notification, then atomically commit the delivery state.
- * Every failure throws into the kernel's retriable hook path (see `logAndThrow`).
- */
+/** Deliver the review notification, then atomically commit the delivery state. */
 const deliverAndCommitNotification = async (
   deps: OnHumanReviewDeps,
   req: HumanReviewRequest,
@@ -112,9 +88,6 @@ const deliverAndCommitNotification = async (
     executesAs,
   });
   if (!delivered.ok) {
-    // The cause field: a notification-failed error names the operation that
-    // failed (token fetch, activity POST, …) — the actionable half of the
-    // diagnostic; kind alone says only "delivery failed".
     const operation = delivered.error.kind === "notification-failed" ? delivered.error.operation : undefined;
     logAndThrow(
       logger,
@@ -138,20 +111,13 @@ const deliverAndCommitNotification = async (
   }
 };
 
-/**
- * Build the per-run `onHumanReview` hook the worker passes to
- * `runResumableDagJob`. Closes over the run's id + the decision/notifier stores.
- * READ-ONLY with respect to the decision store's recorded decision: it returns a
- * present decision without consuming it (see `makeOnDecisionConsumed`).
- */
+/** The per-run hook; it returns a recorded decision without consuming it. */
 export const makeOnHumanReview = (deps: OnHumanReviewDeps) =>
   async (req: HumanReviewRequest): Promise<HumanReviewOutcome> => {
     const { decisions, runId, delivered, logger } = deps;
 
     const decision = await decisions.getDecision(runId, req.nodeId);
     if (!decision.ok) {
-      // An errored lookup cannot establish either "approved" or "no decision".
-      // Throw so the kernel retries the hook without producing `suspended`.
       logAndThrow(
         logger,
         "warn",
@@ -161,18 +127,11 @@ export const makeOnHumanReview = (deps: OnHumanReviewDeps) =>
       );
     }
 
-    // 1. Decision already in? Resolve the gate with its action, the approver
-    //    as its actor, and hand the whole decision to the job, which records
-    //    it in the checkpoint write past the gate. Consumption (clear) is
-    //    deferred to onDecisionConsumed, fired post-checkpoint.
     if (decision.value !== null) {
       delivered.deliver(req.nodeId, decision.value);
       return { ...decision.value.action, actor: approverDisplayOf(decision.value.approver) };
     }
 
-    // 2. No decision yet → establish an actionable pending gate. Delivery state
-    // is durable: a failed notification remains `notification-required`, while
-    // a committed success deduplicates ordinary re-parks.
     const pending = await decisions.preparePending(runId, req.nodeId);
     if (!pending.ok) {
       logAndThrow(
@@ -196,15 +155,9 @@ interface OnDecisionConsumedDeps {
 }
 
 /**
- * Build the `onDecisionConsumed` callback the kernel invokes AFTER the post-gate
- * transition is durably checkpointed (ADR-0060). It clears the consumed decision
- * (and its pending marker) for `(runId, nodeId)`, completing effectively-once
- * consumption: the decision survives until the run has durably advanced past the
- * gate, so a crash mid-resume re-reads it rather than losing the approval.
- *
- * A clear failure fails the run closed. The post-gate state is already durable,
- * but a reroute may revisit the same `(runId,nodeId)` before TTL; continuing
- * would let that stale authorization auto-resolve a new gate instance.
+ * Clears a consumed decision once the post-gate checkpoint is durable (ADR-0060).
+ * A clear failure fails the run closed: a reroute may revisit the same gate
+ * before TTL, and a stale decision would auto-resolve the new gate instance.
  */
 export const makeOnDecisionConsumed = (deps: OnDecisionConsumedDeps) =>
   async (nodeId: NodeId): Promise<void> => {

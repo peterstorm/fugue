@@ -1,32 +1,11 @@
 /**
- * @fuguejs/framework/file — filesystem-backed durable-runtime subpath barrel
- *
- * Subpath contract (FR-042): consumed as `@fuguejs/framework/file`. The file
- * backend is a zero-dependency port of the durable-runtime surfaces — no new
- * package dependencies (FR-041) and no broker imports (FR-043, enforced by the
- * `check-imports.ts` boundary rule for scope `["file", "file.ts"]`).
- *
- * Everything under `src/file/` imports only `node:fs`, `node:crypto`, and
- * `node:path` among the node built-ins.
- *
- * Public durable surfaces exported here:
- *
- * - `createFileJob` / `resumeFileJob` and strict event-log readers;
- * - `createFileCheckpointer`, backed by per-run `meta.json` and
- *   digest-addressed node files with canonical/composite addresses;
- * - `createFileFreshnessIndex`, backed by one digest-addressed atomic
- *   latest-write singleton per resource, with deterministic Redis-compatible
- *   tie-breaking and lazy 24h TTL;
- * - `createFileSpendStore`, a locked whole-snapshot store keyed by run digest;
- * - the journal and record codecs used by hosts that need forensic reads —
- *   `parseStoredEventRecord` is the text entry point (the full raw-seam →
- *   strict-parser composition); `parseFileEventRecord` remains exported as
- *   the deserialized-input stage.
- *
- * Associated option and record types are exported beside their constructors.
- * Result-bearing ports return `Result<_, FrameworkError>`; throwing-only
- * factories, JobLike/Journal methods, codecs, and snapshot getters throw only
- * existing typed `FrameworkError` values with operation/path context (ADR-0080).
+ * @fuguejs/framework/file — filesystem-backed durable-runtime subpath (FR-042).
+ * Zero new package dependencies (FR-041) and no broker imports (FR-043, enforced
+ * by `check-imports.ts`); `src/file/` uses only `node:fs`, `node:crypto` and
+ * `node:path`. Result-bearing ports return `Result<_, FrameworkError>`; the
+ * throwing surfaces throw only typed `FrameworkError` values (ADR-0080).
+ * `parseStoredEventRecord` is the text entry point; `parseFileEventRecord` is
+ * the deserialized-input stage.
  */
 
 // Durable journal, strict event-log reader, and JobLike adapter.
@@ -49,8 +28,7 @@ export type {
 // Log-authoritative resume with the checkpoint agreement proof (ADR-0077).
 export { resumeFileJob } from "./file/resume.js";
 export type { ResumeFileJobArgs } from "./file/resume.js";
-// Strict codec for journal event records. The module also provides shared
-// safety helpers reused by checkpointer output validation.
+// Strict codec for journal event records.
 export {
   assertExactRoundTrip,
   assertLosslessEvent,
@@ -63,7 +41,6 @@ export type { FileEventRecord } from "./file/event-record.js";
 // Durable Checkpointer over per-run meta.json + nodes/<digest>.json.
 export { createFileCheckpointer } from "./file/checkpointer.js";
 export type { FileCheckpointerOptions } from "./file/checkpointer.js";
-// Canonical metadata-record node id re-exported by the checkpointer codec.
 export { META_RECORD_NODE_ID } from "./file/checkpointer-codec.js";
 // Durable FreshnessIndex with one digest-addressed atomic latest-write
 // singleton per resource and lazy TTL (ADR-0079).

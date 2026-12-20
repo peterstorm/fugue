@@ -1,23 +1,9 @@
 // runNodeShared — single implementation of per-node execution.
-// The only production caller is `dag-runtime/wave-execution.ts`; focused tests
-// invoke this seam directly to pin pre-span behavior.
-//
-// Behavioral options:
-//
-//   - `checkpoint` — when provided and contains `node.id`, the node skips
-//     execution, validates the cached value against `outputSchema`, emits
-//     `node-skipped`, and returns the cached value.
-//
-// Checkpoint write: after a successful run + output validation, the node calls
-// `ctx.checkpointWriter.write(runId, nodeId, output)` whenever a
-// `checkpointWriter` is wired on the context. A write failure emits
-// `node-error` with a `checkpoint-write-failed:` prefix and returns
-// `Err({ kind: "checkpoint-write-failed" })`. No writer wired → no write;
-// checkpointing is driven solely by the presence of the writer.
 //
 // Event shape follows the execution path: checkpoint hits emit `node-skipped`;
 // input assembly/validation can fail before `node-start`; dispatched execution
-// emits `node-start` followed by `node-end` or `node-error`.
+// emits `node-start` followed by `node-end` or `node-error`. After a successful
+// run, the output is written through `ctx.checkpointWriter` when one is wired.
 
 import type { Result } from "../types/result.js";
 import { ok, err } from "../types/result.js";
@@ -162,10 +148,6 @@ const parseBrokerResult = (
   }
 };
 
-// The getter/proxy defence itself is `types/own-data.ts` — shared with
-// `types/spend.ts`, `run-dag-stateful.ts`, and the host's request/pricing
-// boundaries. Only the wording stays local: the two callers here name different
-// things ("scoped binding", "Result.ok") and both wordings are observable.
 const ownDataValue = (
   value: object,
   key: PropertyKey,
@@ -194,50 +176,58 @@ const parseScopedBinding = (
     }
     if (kind.value !== "llm") return err("scoped binding clientKind is invalid");
 
-    const rawPricing = ownDataValue(value, "pricingModel");
-    if (!rawPricing.ok || rawPricing.value === null || typeof rawPricing.value !== "object") {
-      return err("LLM binding requires an own pricingModel data property");
-    }
-    const pricingKind = ownDataValue(rawPricing.value, "kind");
-    if (!pricingKind.ok) return err("LLM pricingModel requires an own kind data property");
-    let pricingModel: ScopedLlmCapability["pricingModel"];
-    if (pricingKind.value === "request") {
-      pricingModel = { kind: "request" };
-    } else if (pricingKind.value === "fixed") {
-      const model = ownDataValue(rawPricing.value, "model");
-      if (!model.ok) return err("fixed LLM pricingModel requires an own model data property");
-      const parsedModel = tryLlmModelId(model.value);
-      if (!parsedModel.ok) return err("fixed LLM pricingModel requires a non-empty model");
-      pricingModel = { kind: "fixed", model: parsedModel.value };
-    } else {
-      return err("LLM pricingModel is malformed");
-    }
-
+    const pricingModel = parsePricingModel(ownDataValue(value, "pricingModel"));
+    if (!pricingModel.ok) return pricingModel;
     const aliases = ownDataValue(value, "runScopedOperations");
     if (!aliases.ok) return err("LLM binding requires an own runScopedOperations map");
-    const snapshot = snapshotScopedCapabilities(aliases.value);
-    if (!snapshot.ok) return err(`LLM alias map is malformed: ${snapshot.error}`);
-    const runScopedOperations: Record<string, "sendStructured" | "sendWithTools"> =
-      Object.create(null);
-    for (const [alias, operation] of Object.entries(snapshot.value)) {
-      if (alias === "sendStructured" || alias === "sendWithTools") {
-        return err(`LLM alias '${alias}' cannot replace a standard operation`);
-      }
-      if (operation !== "sendStructured" && operation !== "sendWithTools") {
-        return err(`LLM alias '${alias}' names an unknown operation`);
-      }
-      runScopedOperations[alias] = operation;
-    }
+    const runScopedOperations = parseRunScopedOperations(aliases.value);
+    if (!runScopedOperations.ok) return runScopedOperations;
 
     return ok(Object.freeze({
       clientKind: "llm",
       client: client.value as ScopedLlmCapability["client"],
-      pricingModel,
-      runScopedOperations: Object.freeze(runScopedOperations),
+      pricingModel: pricingModel.value,
+      runScopedOperations: runScopedOperations.value,
     }));
   } catch (caught) {
     return err(`scoped binding could not be inspected safely: ${safeErrorMessage(caught)}`);
   }
+};
+
+const parsePricingModel = (
+  rawPricing: Result<unknown, string>,
+): Result<ScopedLlmCapability["pricingModel"], string> => {
+  if (!rawPricing.ok || rawPricing.value === null || typeof rawPricing.value !== "object") {
+    return err("LLM binding requires an own pricingModel data property");
+  }
+  const pricingKind = ownDataValue(rawPricing.value, "kind");
+  if (!pricingKind.ok) return err("LLM pricingModel requires an own kind data property");
+  if (pricingKind.value === "request") return ok({ kind: "request" });
+  if (pricingKind.value !== "fixed") return err("LLM pricingModel is malformed");
+  const model = ownDataValue(rawPricing.value, "model");
+  if (!model.ok) return err("fixed LLM pricingModel requires an own model data property");
+  const parsedModel = tryLlmModelId(model.value);
+  if (!parsedModel.ok) return err("fixed LLM pricingModel requires a non-empty model");
+  return ok({ kind: "fixed", model: parsedModel.value });
+};
+
+const parseRunScopedOperations = (
+  aliases: unknown,
+): Result<ScopedLlmCapability["runScopedOperations"], string> => {
+  const snapshot = snapshotScopedCapabilities(aliases);
+  if (!snapshot.ok) return err(`LLM alias map is malformed: ${snapshot.error}`);
+  const runScopedOperations: Record<string, "sendStructured" | "sendWithTools"> =
+    Object.create(null);
+  for (const [alias, operation] of Object.entries(snapshot.value)) {
+    if (alias === "sendStructured" || alias === "sendWithTools") {
+      return err(`LLM alias '${alias}' cannot replace a standard operation`);
+    }
+    if (operation !== "sendStructured" && operation !== "sendWithTools") {
+      return err(`LLM alias '${alias}' names an unknown operation`);
+    }
+    runScopedOperations[alias] = operation;
+  }
+  return ok(Object.freeze(runScopedOperations));
 };
 
 const meterScopedLlmCapabilities = (
@@ -273,45 +263,25 @@ const meterScopedLlmCapabilities = (
 
 interface RunNodeOpts {
   /**
-   * When provided and contains the node's id, the node skips execution.
-   * The cached value is validated against `outputSchema` before being
-   * returned (a deploy may have tightened the schema since the checkpoint
-   * was written).
+   * Listed nodes skip execution; the cached value is re-validated against
+   * `outputSchema` (a deploy may have tightened it since the checkpoint).
    */
   readonly checkpoint?: Map<string, unknown>;
-  /**
-   * Wall-clock source for observer-event `timestamp` fields and node duration
-   * measurement. Threaded through from `DagRunOpts.now` / `RunOptions.now`;
-   * defaults to `Date.now` when omitted. Tests pass a synthetic clock to make
-   * event ordering deterministic.
-   */
+  /** Clock for event timestamps and node duration; defaults to `Date.now`. */
   readonly now?: () => number;
   /**
-   * Per-invocation minting authority (broker + origin as one value — the
-   * half-wired broker-without-origin state is unrepresentable). When wired,
-   * the node's declared `requires` are resolved through `broker.mintFor` AT
-   * DISPATCH — after `node-start`, only when the node actually runs (a
-   * checkpoint-skipped node mints nothing) — and the minted narrowed handles
-   * are merged over the base context for THIS node only. A mint refusal fails
-   * the node fail-closed with the broker's error (no `run` is called).
-   * Omitted ⇒ no per-node minting: the node runs against the shared base
-   * context exactly as before.
+   * When wired, the node's `requires` are minted at dispatch — after
+   * `node-start`, only when the node actually runs — and merged over the base
+   * context for this node only. A refusal fails the node closed before `run`.
    */
   readonly minting?: MintingAuthority;
 }
 
 /**
- * Resolve the node context this invocation actually runs with.
- *
- * With no broker wired this is the identity on `ctx` — the zero-regression
- * static path. With one, the node's declared `requires` are minted into handles
- * scoped to THIS node, against an `Invocation` carrying the real `nodeId` so
- * every mint/refusal audits per-node rather than run-global. Minted handles are
- * merged OVER the base context: broker-resolvable scope names get their narrowed
- * handle, plain capabilities keep their static client.
- *
- * Every failure is fail-closed and emitted before `run` is ever reached; the
- * caller only has to propagate the Err.
+ * Resolve the node context this invocation runs with: identity on `ctx` with no
+ * broker; otherwise the node's `requires` minted against an `Invocation` carrying
+ * the real `nodeId` and merged over the base context. Every failure is emitted
+ * and fail-closed before `run`.
  */
 const resolveMintedNodeContext = async (args: {
   readonly ctx: NodeContext;
@@ -323,16 +293,14 @@ const resolveMintedNodeContext = async (args: {
 }): Promise<Result<NodeContext, FrameworkError>> => {
   const { ctx, node, nodeId, dagId, minting, emitNodeError } = args;
   if (!minting) return ok(ctx);
+  const refuse = (prefix: string, error: FrameworkError): Result<never, FrameworkError> => {
+    emitNodeError(`${prefix}: ${messageOf(error)}`, error);
+    return err(error);
+  };
 
-  // Derive the Invocation's origin from the authority (single construction
-  // site) so the node is always minted AS the origin the authority gates
-  // against — the half-consistent "origin Y on an authority-X mint" state
-  // is unrepresentable here.
   const inv = invocationFor(minting, { runId: ctx.runId, dagId, nodeId });
-  // Snapshot both sides of the broker claim before crossing the awaited
-  // extension seam. A broker must not be able to mutate the caller-owned
-  // requirements or change `provides()` answers and thereby rewrite the
-  // authority proof after minting has begun.
+  // Snapshot both sides of the broker claim before the awaited extension seam,
+  // so a broker cannot rewrite the requirements or `provides()` answers mid-mint.
   let requiredCapabilities: readonly Capability[];
   let brokerClaims: ReadonlySet<Capability>;
   try {
@@ -343,29 +311,17 @@ const resolveMintedNodeContext = async (args: {
       ),
     );
   } catch (caught) {
-    const violation = brokerContractViolation(
+    return refuse("capability minting refused", brokerContractViolation(
       nodeId,
       `requirements/claims snapshot threw: ${safeErrorMessage(caught)}`,
-    );
-    emitNodeError(`capability minting refused: ${messageOf(violation)}`, violation);
-    return err(violation);
+    ));
   }
-  // The port contract says errors flow on the Result channel, never thrown
-  // — but the broker is a public extension seam, so the contract is
-  // enforced here rather than assumed. An unfenced throw would not even reach
-  // the wave-level catch-all: this call sits inside the callback `node-span.ts`
-  // wraps, and that wrapper's own `fn()` catch intercepts first and hardcodes
-  // a RETRIABLE `node-crash` — re-firing the broker (token-endpoint egress) on
-  // every retry and losing the 403/503 taxonomy.
-  //
-  // Why this fence classifies NON-retriable while `node-span.ts`'s outer
-  // catch classifies a thrown `fn()` as RETRIABLE: the two catches sit at
-  // different altitudes and know different things. `node-span` wraps the
-  // whole node body, where a throw is an unclassified fault of unknown
-  // origin. Here the broker violated its Result-returning port contract;
-  // repeating the same invocation only repeats that deterministic
-  // violation and any egress before it. A real transient broker outage must
-  // be returned as typed `infra-unreachable`, which remains retriable.
+  // The broker is a public extension seam, so its Result-only contract is
+  // enforced, not assumed. Unfenced, a throw would hit `node-span.ts`'s catch,
+  // which classifies it retriable and re-fires the broker (token egress) on
+  // every retry. A thrown or malformed result is a deterministic contract
+  // violation, hence non-retriable; a transient outage must be returned as
+  // typed `infra-unreachable`.
   let minted: Result<CapabilityBagSnapshot, FrameworkError>;
   try {
     minted = parseBrokerResult(
@@ -378,69 +334,50 @@ const resolveMintedNodeContext = async (args: {
       `call/result inspection threw: ${safeErrorMessage(caught)}`,
     ));
   }
-  if (!minted.ok) {
-    emitNodeError(`capability minting refused: ${messageOf(minted.error)}`, minted.error);
-    return err(minted.error);
-  }
-  // Validate the broker's authority before either metering or merge. A
-  // returned key must be both declared by this node and claimed by the
-  // snapshotted `provides` view; otherwise the broker could inject authority
-  // the DAG never requested.
+  if (!minted.ok) return refuse("capability minting refused", minted.error);
+  // A returned key must be declared by this node and claimed by the snapshotted
+  // `provides` view, or the broker could inject authority the DAG never requested.
   const overdelivered = Object.keys(minted.value).filter(
     (key) =>
       !requiredCapabilities.includes(key as Capability) ||
       !brokerClaims.has(key as Capability),
   );
   if (overdelivered.length > 0) {
-    const overdeliveryError = brokerContractViolation(
+    return refuse("capability minting refused", brokerContractViolation(
       nodeId,
       `returned undeclared or unclaimed capabilities: ${overdelivered.sort().join(", ")}`,
-    );
-    emitNodeError(
-      `capability minting refused: ${messageOf(overdeliveryError)}`,
-      overdeliveryError,
-    );
-    return err(overdeliveryError);
+    ));
   }
 
-  // Validate delivery against the broker result itself, before the static
-  // base can participate in a merge. A base client must never satisfy a
-  // capability that `provides()` promised to mint for this invocation.
-  const undelivered = requiredCapabilities.filter(
+  // Check delivery before the merge: a static base client must never satisfy a
+  // capability `provides()` promised to mint.
+  const [firstUndelivered, ...restUndelivered] = requiredCapabilities.filter(
     (cap) =>
       brokerClaims.has(cap) &&
       (!Object.hasOwn(minted.value, cap) || minted.value[cap] == null),
   );
-  const [firstUndelivered, ...restUndelivered] = undelivered;
   if (firstUndelivered !== undefined) {
-    const missingErr: FrameworkError = {
+    return refuse("broker claimed but did not deliver capabilities", {
       kind: "missing-capability" as const,
       missing: [
         { nodeId, capability: firstUndelivered },
         ...restUndelivered.map((capability) => ({ nodeId, capability })),
       ],
-    };
-    emitNodeError(`broker claimed but did not deliver capabilities: ${messageOf(missingErr)}`, missingErr);
-    return err(missingErr);
+    });
   }
 
   const metered = meterScopedLlmCapabilities(minted.value, minting, nodeId);
-  if (!metered.ok) {
-    emitNodeError(`capability metering refused: ${messageOf(metered.error)}`, metered.error);
-    return err(metered.error);
-  }
+  if (!metered.ok) return refuse("capability metering refused", metered.error);
 
   const merged = mergeScopedCapabilities(ctx, metered.value);
   if (!merged.ok) {
-    const mergeError: FrameworkError = {
+    return refuse("capability merge refused", {
       kind: "validation",
       nodeId,
       message:
         `capability broker returned non-null reserved/built-in key ` +
         `'${merged.error.key}'; static built-in authority remains authoritative`,
-    };
-    emitNodeError(`capability merge refused: ${messageOf(mergeError)}`, mergeError);
-    return err(mergeError);
+    });
   }
   return ok(merged.value);
 };
@@ -459,28 +396,18 @@ export const runNodeShared = async (
   const stamp = (): Date => new Date(nowFn());
 
   /**
-   * THE one `node-error` emission for this node. `sideEffects` is a static
-   * property of the node, so it is carried on EVERY failure event; buffered
-   * post-mortems can identify a writer even when input validation failed.
+   * The one `node-error` emission for this node. `sideEffects` rides on every
+   * failure event so buffered post-mortems can identify a writer even when
+   * input validation failed.
    */
   const emitNodeError = (
     error: string,
     frameworkError: FrameworkError,
     extra?: { readonly stack?: string },
   ): void => {
-    // Fenced: `stamp()` runs `nowFn()` as an ARGUMENT, so a hostile clock throws
-    // before `emit`/`dispatchEvent` is entered. Three call sites below
-    // (checkpoint replay rejected, input assembly failed, input validation
-    // failed) run BEFORE `withTracedNodeSpan` is entered, so its try/catch
-    // cannot contain them: the throw would escape `runNodeShared` into
-    // `executeWave`'s per-node catch, which would classify this node's failure
-    // as a generic caught defect rather than the typed `Err` it actually is.
-    // The siblings are NOT at risk here — that catch returns a per-node result
-    // and `carriedOutputs` still carries their outputs (the wave-wide loss is
-    // the hazard guarded at `wave-execution.ts`'s outermost fence, where an
-    // escaping throw would reject `Promise.all` instead). The typed `Err`
-    // returned alongside each call is the authoritative outcome
-    // (`best-effort.ts`).
+    // Fenced: a hostile clock in `stamp()` throws before `emit` is entered, and
+    // three callers run before `withTracedNodeSpan`'s catch. The typed `Err`
+    // returned alongside each call is the authoritative outcome.
     bestEffort("runNodeShared", "node-error emission", () =>
       emit(ctx, {
         type: "node-error",
@@ -496,8 +423,7 @@ export const runNodeShared = async (
     );
   };
 
-  // Checkpoint resume hit — validate against the current output schema and
-  // return the cached value without entering a span.
+  // Checkpoint resume hit: re-validate and return the cached value without a span.
   if (opts.checkpoint?.has(nodeId)) {
     const cached = opts.checkpoint.get(nodeId);
     const validated = validateOutput(node.outputSchema, cached, nodeId);
@@ -505,8 +431,6 @@ export const runNodeShared = async (
       emitNodeError(`checkpoint replay rejected: ${messageOf(validated.error)}`, validated.error);
       return { result: validated, outcome: EMPTY_OUTCOME };
     }
-    // Also pre-span, also clock-in-argument: the replayed checkpoint value
-    // returned below is the authoritative outcome.
     bestEffort("runNodeShared", "node-skipped emission", () =>
       emit(ctx, {
         type: "node-skipped",
@@ -521,10 +445,9 @@ export const runNodeShared = async (
   }
 
   const nodeInputResult = buildNodeInput(outputs, incoming, nodeId);
+  // Pre-span failures still emit node-error, so a buffered observer does not
+  // see the node simply disappear.
   if (!nodeInputResult.ok) {
-    // Same reason as the input-validation branch below: a missing required
-    // source is checkpoint corruption or a framework ordering bug, and without
-    // an event a buffered observer sees the node simply disappear.
     emitNodeError(`input assembly failed: ${messageOf(nodeInputResult.error)}`, nodeInputResult.error);
     return { result: nodeInputResult, outcome: EMPTY_OUTCOME };
   }
@@ -532,9 +455,6 @@ export const runNodeShared = async (
 
   const inputResult = validateInput(node.inputSchema, nodeInput, nodeId);
   if (!inputResult.ok) {
-    // Emit node-error so buffered observers don't see the node simply disappear
-    // — without this, a node that fails input validation produces no event at
-    // all, making post-mortems on a buffered run impossible.
     emitNodeError(`input validation failed: ${messageOf(inputResult.error)}`, inputResult.error);
     return { result: inputResult, outcome: EMPTY_OUTCOME };
   }
@@ -543,9 +463,6 @@ export const runNodeShared = async (
     const nodeStart = nowFn();
     emit(ctx, { type: "node-start", runId: ctx.runId, dagId, nodeId, sideEffects: node.sideEffects, timestamp: stamp() });
 
-    // Per-invocation authority resolution (the per-node minting seam) — see
-    // `resolveMintedNodeContext`. With no broker wired this is the identity on
-    // `ctx`; with one, a refusal fails the node closed before `run` is called.
     const resolved = await resolveMintedNodeContext({
       ctx,
       node,
@@ -555,30 +472,21 @@ export const runNodeShared = async (
       emitNodeError,
     });
     if (!resolved.ok) return err(resolved.error);
-    let runCtx: NodeContext = resolved.value;
-
-    // Built-in nodes can emit sub-spans while executing. Bind those timestamps
-    // to the same runtime clock as node-start/node-end; do not reuse the
-    // node-visible ClockCapability, which is a separate domain-time seam.
-    runCtx = { ...runCtx, eventTimestamp: stamp };
+    // Sub-span timestamps share the runtime clock with node-start/node-end, not
+    // the node-visible ClockCapability (a separate domain-time seam).
+    const runCtx: NodeContext = { ...resolved.value, eventTimestamp: stamp };
 
     let runResult: Result<unknown, FrameworkError>;
     try {
-      // Capability erasure boundary: the node's `run` is typed against the
-      // narrow `TypedNodeContext<R>` derived from its `requires`, but the
-      // runtime carries the wide `BaseNodeContext`. Static/base capabilities
-      // were proved present at run start by `validateCapabilities`; broker-
-      // provided capabilities were proved by dispatch-time mint delivery and
-      // reserved-key merge validation. Together those checks make this cast
-      // sound — the runtime is the oracle for which fields are non-null.
+      // Capability erasure boundary: `run` is typed against the narrow
+      // `TypedNodeContext<R>`; the casts are sound because base capabilities
+      // were proved at run start and minted ones at dispatch.
       if (node.kind === "map") {
-        if (execution.scope.kind !== "root") {
-          runResult = err({ kind: "validation", nodeId, message: "nested mapped execution is unsupported" });
-        } else {
-          runResult = await runMappedFan(node, inputResult.value,
-            runCtx as TypedNodeContext<readonly ["checkpointer"]>,
-            execution.executionEpoch, execution.scope.executeMappedChild, execution.scope.fan, nowFn);
-        }
+        runResult = execution.scope.kind !== "root"
+          ? err({ kind: "validation", nodeId, message: "nested mapped execution is unsupported" })
+          : await runMappedFan(node, inputResult.value,
+              runCtx as TypedNodeContext<readonly ["checkpointer"]>,
+              execution.executionEpoch, execution.scope.executeMappedChild, execution.scope.fan, nowFn);
       } else {
         const runFn = node.run as (
           input: unknown,
@@ -596,10 +504,7 @@ export const runNodeShared = async (
 
     if (!runResult.ok) {
       const frameworkError = asNodeFrameworkError(runResult.error, nodeId);
-
-      const errorMsg = messageOf(frameworkError);
-
-      emitNodeError(errorMsg, frameworkError);
+      emitNodeError(messageOf(frameworkError), frameworkError);
       return err(frameworkError);
     }
 
@@ -626,6 +531,7 @@ export const runNodeShared = async (
       }
     }
 
+    // Duration is read before the timestamp: the clock-call order is observable.
     const duration = nowFn() - nodeStart;
     emit(ctx, {
       type: "node-end",

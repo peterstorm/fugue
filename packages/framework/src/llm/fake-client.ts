@@ -1,3 +1,4 @@
+import type { z } from "zod";
 import { ok, err } from "../types/result.js";
 import type { Result } from "../types/result.js";
 import type { FrameworkError } from "../types/errors.js";
@@ -28,40 +29,29 @@ import {
 /**
  * Scripted response source for `FakeLlmClient`.
  *
- * Map resolution order (documented here; pinned by the Map-lookup test):
- * `responses.has(req.model) ? responses.get(req.model) : responses.get(req.system)`
- * — the model key wins when OWNED by the Map, otherwise the system-prompt key
- * is the fallback. Ownership (`has`), not truthiness (`??`): a configured
- * `null` under the model key is a legal response — the function form can
- * express one (`(req) => null` round-trips to `ok({ output: null, … })`) — and
- * the Map form must not silently substitute the system-key fixture for it.
+ * Map resolution: `responses.has(req.model) ? responses.get(req.model) :
+ * responses.get(req.system)`. Ownership (`has`), not truthiness: a configured
+ * `null` under the model key is a legal response and must not fall back to
+ * the system-key fixture.
  *
- * The seam is SYNCHRONOUS: the payload type is `unknown`-wide, so an
- * accidentally-`async` function type-checks, and a returned Promise would
- * stringify to `"{}"` — silently resolving an empty response. Thenables are
- * therefore rejected with a typed node-crash at the seam (pinned in
- * `llm-fake-client.test.ts`); return the value directly instead.
+ * The seam is synchronous: an accidentally-`async` function type-checks, and
+ * a Promise would stringify to `"{}"`, so thenables are rejected with a typed
+ * node-crash.
  */
 export type FakeResponseProvider =
   | Map<string, unknown | FrameworkError>
   | ((req: LlmRequest<any>) => unknown | FrameworkError);
 
 /**
- * One scripted turn of `sendWithTools`. Either the model emits tool calls
- * (which the loop dispatches and feeds back), or it emits a final answer
- * which is parsed against `req.schema`.
+ * One scripted turn of `sendWithTools`: tool calls (dispatched and fed back)
+ * or a final answer parsed against `req.schema`.
  */
 export type FakeToolUseTurn = {
   readonly type: "tool_use";
   readonly calls: readonly ToolCall[];
   readonly tokensIn?: number;
   readonly tokensOut?: number;
-  /**
-   * Scripted provider-side cache split for this turn. Lets a DAG-level test
-   * exercise cache accounting — accumulation, cost weighting, the inert-policy
-   * warning — without reaching a provider. Both default to 0, so an existing
-   * script keeps reporting exactly what it did before.
-   */
+  /** Scripted provider-side cache split for this turn; both default to 0. */
   readonly cacheWriteTokens?: number;
   readonly cacheReadTokens?: number;
   readonly responseId?: string;
@@ -77,7 +67,6 @@ export type FakeFinalTurn = {
   readonly tokensOut?: number;
   /** See {@link FakeToolUseTurn.cacheWriteTokens}. */
   readonly cacheWriteTokens?: number;
-  /** See {@link FakeToolUseTurn.cacheReadTokens}. */
   readonly cacheReadTokens?: number;
   readonly thinking?: string;
   readonly responseId?: string;
@@ -100,49 +89,31 @@ export type FakeWithToolsScript =
     ) => FakeTurn);
 
 /**
- * Synchronous-seam guard: the provider/script return types are wide enough
- * that an accidentally-`async` function type-checks, and a thenable payload
- * must fail LOUDLY — `JSON.stringify(promise)` is `"{}"`, which would
- * silently resolve an empty (wrong) response. Total on hostile values: only
- * an object whose `then` read SUCCEEDS and is a function is thenable. A
- * throwing `then` getter or Proxy `get` trap makes the probe catch instead
- * of reject — the value is then not a thenable, and it flows into the
- * existing JSON-serialization guard, where the re-read of `then` throws and
- * becomes a typed node-crash (never a raw rejection across the LlmClient
- * port, FR-040 — parity with the real clients).
+ * Synchronous-seam guard, total on hostile values: only an object whose
+ * `then` read succeeds and is a function is thenable. A throwing `then`
+ * getter is not a thenable; that value fails at the JSON-serialization guard
+ * instead, as a typed node-crash (FR-040).
  */
 const isThenable = (value: unknown): boolean => {
   if (value === null || typeof value !== "object") return false;
   try {
     return typeof (value as { then?: unknown }).then === "function";
   } catch {
-    // A throwing `then` getter / Proxy `get` trap is not a thenable — the
-    // trap is swallowed here (NOT rejected raw) and the value fails at the
-    // JSON-serialization guard instead, where the re-read throws into the
-    // typed crash builder.
     return false;
   }
 };
 
 /**
- * Fabricated, grammar-valid node id for a node-crash whose request's own
- * `nodeId` read threw or was missing (hostile request object). Mirrors the
- * checkpoint-write-failed truthful-branding policy: a typed error always
- * carries a grammar-valid id and the message carries the true cause — never
- * a raw rejection (FR-040). The llm_ namespace keeps the placeholder out of
- * the real-node id space for metering attribution.
+ * Grammar-valid node id for a node-crash whose request's `nodeId` read threw
+ * or was missing. The llm_ namespace keeps it out of the real-node id space
+ * for metering attribution.
  */
 const UNKNOWN_NODE_ID: NodeId = __brandNodeId("llm_unknown_node");
 
 /**
- * Total read of one field of a possibly-hostile request/context object. The
- * read is the seam: a throwing getter or Proxy `get` trap — and a missing
- * field — become `fallback`, never a raw throw (FR-040). `req`/`ctx` arrive
- * across the LlmClient port from caller (or test-fixture) code and are
- * hostile until proven otherwise; every unguarded field read is a
- * raw-rejection hole, and the `crash` builders are the sharpest of them —
- * they run from catch blocks, where a second throw would replace the typed
- * rejection with a raw one.
+ * Total read of one field of a possibly-hostile request/context object: a
+ * throwing getter or Proxy trap, or a missing field, becomes `fallback`,
+ * never a raw throw across the LlmClient port (FR-040).
  */
 const readHostileField = <T,>(host: object, key: string, fallback: T): T => {
   try {
@@ -154,12 +125,8 @@ const readHostileField = <T,>(host: object, key: string, fallback: T): T => {
 };
 
 /**
- * Total per-turn abort probe: `signal` and `aborted` are each independently
- * hostile reads (a throwing getter on either must not reject raw, FR-040).
- * An unreadable or absent signal reads as NOT aborted — the probe is an
- * escape hatch for a live abort, and an unreadable state cannot claim one;
- * a broken fixture surfaces itself at the next guarded seam. Truthiness
- * matches the plain `signal?.aborted` semantics the port contract implies.
+ * Total per-turn abort probe over two independently hostile reads (`signal`,
+ * `aborted`). An unreadable or absent signal reads as not aborted.
  */
 const signalAborted = (host: object): boolean => {
   let signal: unknown;
@@ -184,21 +151,44 @@ interface FakeLlmClientOpts {
   readonly withToolsScript?: FakeWithToolsScript;
 }
 
+const isTurnArray = (script: FakeWithToolsScript): script is readonly FakeTurn[] => Array.isArray(script);
+
+type Crash = (message: string) => FrameworkError;
+
+const retriableCrashFor = (nodeId: NodeId): Crash => (message) => ({
+  kind: "node-crash",
+  retriability: "retriable",
+  nodeId,
+  message,
+});
 
 /**
- * Build the deterministic retriable node-crash constructor for one request.
- *
- * `sendStructured` and `sendWithTools` each guard caller-supplied (possibly
- * hostile) response providers and need the identical crash shape bound to the
- * same node id; they previously declared the identical closure twice.
+ * Validate a scripted payload against the declared schema (the contract of
+ * `O`; the `as O` cast is uncheckable across the `unknown` seam) and record it
+ * as `rawText`, the payload as emitted rather than the parsed output. A
+ * throwing getter, or cyclic/BigInt content an `unknown` schema arm accepts,
+ * becomes a typed node-crash (FR-040).
  */
-const retriableCrashFor = (nodeId: NodeId) => (message: string) =>
-  ({
-    kind: "node-crash",
-    retriability: "retriable",
-    nodeId,
-    message,
-  }) as const;
+const parseScripted = <O,>(
+  schema: z.ZodType<O>,
+  payload: () => unknown,
+  crash: Crash,
+  labels: { readonly threw: string; readonly serialize: string },
+): Result<{ readonly output: O; readonly rawText: string }, FrameworkError> => {
+  let output: O;
+  try {
+    const parsed = schema.safeParse(payload());
+    if (!parsed.success) return err(crash(`Schema validation failed: ${parsed.error.message}`));
+    output = parsed.data as O;
+  } catch (error) {
+    return err(crash(`FakeLlmClient: ${labels.threw}: ${safeErrorMessage(error)}`));
+  }
+  try {
+    return ok({ output, rawText: JSON.stringify(payload()) });
+  } catch (error) {
+    return err(crash(`FakeLlmClient: ${labels.serialize}: ${safeErrorMessage(error)}`));
+  }
+};
 
 export class FakeLlmClient implements LlmClient {
   private readonly responses: FakeResponseProvider;
@@ -215,21 +205,11 @@ export class FakeLlmClient implements LlmClient {
   async sendStructured<O>(
     req: LlmRequest<O>,
   ): Promise<Result<LlmResponse<O>, FrameworkError>> {
-    // FR-040 field reads of the hostile request: `nodeId` and `model` are
-    // snapshotted under the total read ONCE (the `crash` builder and the
-    // unguarded message sites below read the snapshots, never the request —
-    // the builder runs from catch blocks, where a second throw would replace
-    // the typed rejection with a raw one). `req.system` is read only inside
-    // the provider guard below, so it needs no snapshot.
+    // Hostile-request fields are snapshotted once: the crash builder runs from
+    // catch blocks, where a second throw would replace the typed rejection.
     const nodeId = readHostileField(req, "nodeId", UNKNOWN_NODE_ID);
     const model = readHostileField(req, "model", "");
-    // The shared retriable-crash builder, bound to this request's node id. The
-    // deliberate non-retriable iteration-limit exit in `sendWithTools` stays
-    // explicit rather than hiding in the builder.
     const crash = retriableCrashFor(nodeId);
-    // The response provider is caller code (and possibly a hostile Proxy): a
-    // throw must become a typed node-crash, never a raw rejection (FR-040 —
-    // the real clients keep every LLM seam inside the Result boundary).
     let raw: unknown;
     try {
       raw = this.responses instanceof Map
@@ -244,14 +224,9 @@ export class FakeLlmClient implements LlmClient {
     if (raw === undefined) {
       return err(crash(`FakeLlmClient: no response configured for model="${model}"`));
     }
-
     if (isFrameworkError(raw)) {
       return err(raw);
     }
-
-    // Synchronous seam: a thenable response (accidentally-`async` provider)
-    // would stringify to "{}" and silently resolve an empty response — reject
-    // it loudly with the typed crash instead.
     if (isThenable(raw)) {
       return err(
         crash(
@@ -260,98 +235,46 @@ export class FakeLlmClient implements LlmClient {
       );
     }
 
-    // The declared schema IS the contract of `O` (parity with the
-    // `sendWithTools` final-turn seam, where the check runs BEFORE
-    // serialization): a fixture violating it must fail here with a typed
-    // node-crash, not silently pass the `raw as O` cast — the cast is
-    // uncheckable across the `unknown` seam, so the fake validates exactly
-    // what the real clients' response contract would have enforced.
-    let output: O;
-    try {
-      const parsed = req.schema.safeParse(raw);
-      if (!parsed.success) {
-        return err(crash(`Schema validation failed: ${parsed.error.message}`));
-      }
-      output = parsed.data as O;
-    } catch (error) {
-      return err(crash(`FakeLlmClient: schema validation threw: ${safeErrorMessage(error)}`));
-    }
-
-    // `rawText` is the raw payload as the provider emitted it (provenance —
-    // not a serialization of the parsed output), exactly as the withTools
-    // final-turn seam records `finalTurn.content`.
-    let rawText: string;
-    try {
-      rawText = JSON.stringify(raw);
-    } catch (error) {
-      return err(crash(`FakeLlmClient: response is not JSON-serializable: ${safeErrorMessage(error)}`));
-    }
-
-    return ok({
-      output,
-      ...tokensOnly(100, 50),
-      rawText,
+    const parsed = parseScripted(req.schema, () => raw, crash, {
+      threw: "schema validation threw",
+      serialize: "response is not JSON-serializable",
     });
+    if (!parsed.ok) return parsed;
+    return ok({ output: parsed.value.output, ...tokensOnly(100, 50), rawText: parsed.value.rawText });
   }
 
   async sendWithTools<O>(
     req: SendWithToolsRequest<O>,
     ctx: NodeContext,
   ): Promise<Result<LlmResponse<O>, FrameworkError>> {
-    // FR-040 field reads of the hostile request: `nodeId` is snapshotted
-    // under the total read ONCE (the `crash` builder, the validation exit,
-    // and the iteration-limit exit all read the snapshot, never the request
-    // — the builder runs from catch blocks, where a second throw would
-    // replace the typed rejection with a raw one); `maxIterations` is
-    // snapshotted at the same seam (an unreadable limit keeps the default).
-    // Per-turn live reads (signal, toolChoice) stay per turn but go through
-    // total probes; `req.tools`/`req.schema`/`req.model` are read only inside
-    // guarded regions below and need no snapshot.
+    // Snapshotted once for the same reason as in `sendStructured`; an
+    // unreadable limit keeps the default.
     const nodeId = readHostileField(req, "nodeId", UNKNOWN_NODE_ID);
     const maxIterations = readHostileField(req, "maxIterations", undefined) ?? 10;
-    // The shared retriable-crash builder, bound to this request's node id. The
-    // deliberate non-retriable iteration-limit exit in `sendWithTools` stays
-    // explicit rather than hiding in the builder.
     const crash = retriableCrashFor(nodeId);
-    if (this.withToolsScript === undefined) {
+    const script = this.withToolsScript;
+    if (script === undefined) {
       return err(crash("FakeLlmClient: no withToolsScript configured"));
     }
 
     try {
       ensureToolNames(req.tools);
     } catch (e) {
-      return err({
-        kind: "validation",
-        nodeId,
-        message: safeErrorMessage(e),
-      });
+      return err({ kind: "validation", nodeId, message: safeErrorMessage(e) });
     }
 
     let accumulated: TokenUsage = NO_TOKENS;
     let lastThinking: string | undefined;
     let lastToolResults: readonly ToolDispatchResult[] = [];
-    const arrayScript = Array.isArray(this.withToolsScript)
-      ? (this.withToolsScript as readonly FakeTurn[])
-      : null;
 
     for (let turn = 0; turn < maxIterations; turn++) {
-      // Live per-turn probe through the total reads: a throwing `signal`
-      // getter on either side cannot reject raw (FR-040).
       if (signalAborted(req) || signalAborted(ctx)) {
         return err({ kind: "aborted", reason: "signal" });
       }
 
-      // The script is caller code: a throw must become a typed node-crash
-      // (the real clients map script/tool-dispatch failures into the typed
-      // node-crash machinery; the fake must not green-light raw rejections).
       let turnSpec: FakeTurn | undefined;
       try {
-        turnSpec = arrayScript
-          ? arrayScript[turn]
-          : (this.withToolsScript as Exclude<FakeWithToolsScript, readonly FakeTurn[]>)(
-              req,
-              { turn, toolResults: lastToolResults },
-            );
+        turnSpec = isTurnArray(script) ? script[turn] : script(req, { turn, toolResults: lastToolResults });
       } catch (error) {
         return err(
           crash(`FakeLlmClient: withToolsScript threw at turn ${turn}: ${safeErrorMessage(error)}`),
@@ -362,10 +285,8 @@ export class FakeLlmClient implements LlmClient {
         return err(crash(`FakeLlmClient: script ran out at turn ${turn}`));
       }
 
-      // Synchronous seam (parity with the `sendStructured` guard): an
-      // accidentally-`async` script function returns a Promise, which would
-      // fall through as a truthy turn with no `type`/`calls` and misattribute
-      // the failure deep in tool dispatch — reject it loudly instead.
+      // A Promise would fall through as a truthy turn with no `type` and
+      // misattribute the failure deep in tool dispatch.
       if (isThenable(turnSpec)) {
         return err(
           crash(
@@ -374,20 +295,12 @@ export class FakeLlmClient implements LlmClient {
         );
       }
 
-      // The returned turn is caller data: a value whose property reads throw
-      // (hostile getter / Proxy `get` trap) must fail here as a typed
-      // node-crash, not reject raw when the loop below reads its fields
-      // (FR-040 — the `sendStructured` twin's post-probe observations are
-      // total/guarded; this seam's field reads were the remaining raw hole).
+      // The returned turn is caller data: its field reads are guarded (FR-040).
       let turnType: FakeTurn["type"] | undefined;
       let turnThinking: string | undefined;
       let turnUsage: TokenUsage;
       try {
         turnType = turnSpec.type;
-        // `thinking` is final-turn-only on the union; read it through the
-        // shared optional shape — it is `undefined` on tool_use turns by
-        // construction, and this read is what keeps a hostile getter on the
-        // field inside the guarded block.
         turnThinking = (turnSpec as { thinking?: string }).thinking;
         turnUsage = {
           tokensIn: turnSpec.tokensIn ?? 10,
@@ -403,6 +316,7 @@ export class FakeLlmClient implements LlmClient {
         );
       }
 
+      const spec = turnSpec;
       try {
         await withLlmSpan(
           ctx.tracer ?? null,
@@ -410,75 +324,49 @@ export class FakeLlmClient implements LlmClient {
           async () => {
             accumulated = addUsage(accumulated, turnUsage);
             setLlmUsageAttributes(turnUsage);
-            if (
-              turnSpec.responseId ||
-              turnSpec.responseModel ||
-              turnSpec.finishReason
-            ) {
+            if (spec.responseId || spec.responseModel || spec.finishReason) {
               setLlmResponseAttributes({
-                model: turnSpec.responseModel,
-                id: turnSpec.responseId,
-                finishReasons: turnSpec.finishReason ? [turnSpec.finishReason] : undefined,
+                model: spec.responseModel,
+                id: spec.responseId,
+                finishReasons: spec.finishReason ? [spec.finishReason] : undefined,
               });
             }
           },
         );
       } catch (error) {
-        // A hostile tracer must not escape the Result boundary.
         return err(crash(`FakeLlmClient: span/tracer threw at turn ${turn}: ${safeErrorMessage(error)}`));
       }
 
       if (turnType === "final") {
-        // The snapshot proved the discriminant (`type === "final"`); recover
-        // the narrowed union arm for the payload reads below (every read
-        // stays inside the guarded FR-040 region).
-        const finalTurn = turnSpec as FakeFinalTurn;
+        const finalTurn = spec as FakeFinalTurn;
         if (turnThinking !== undefined) lastThinking = turnThinking;
-        // FR-040: the final payload is hostile until proven otherwise. A
-        // throwing getter during `safeParse`, or `JSON.stringify` on
-        // cyclic/BigInt content accepted by an `unknown`-typed schema arm,
-        // must become a typed node-crash — never a raw rejection across the
-        // LlmClient port (parity with the `sendStructured`-path guard).
-        try {
-          const parsed = req.schema.safeParse(finalTurn.content);
-          if (!parsed.success) {
-            return err(crash(`Schema validation failed: ${parsed.error.message}`));
-          }
-          let rawText: string;
-          try {
-            rawText = JSON.stringify(finalTurn.content);
-          } catch (error) {
-            return err(crash(`FakeLlmClient: final content is not JSON-serializable: ${safeErrorMessage(error)}`));
-          }
-          return ok({
-            output: parsed.data as O,
-            ...accumulated,
-            thinking: lastThinking,
-            rawText,
-          });
-        } catch (error) {
-          return err(crash(`FakeLlmClient: schema validation threw at final turn: ${safeErrorMessage(error)}`));
-        }
+        const parsed = parseScripted(req.schema, () => finalTurn.content, crash, {
+          threw: "schema validation threw at final turn",
+          serialize: "final content is not JSON-serializable",
+        });
+        if (!parsed.ok) return parsed;
+        return ok({
+          output: parsed.value.output,
+          ...accumulated,
+          thinking: lastThinking,
+          rawText: parsed.value.rawText,
+        });
       }
 
-      // tool_use turn — dispatch all calls in parallel.
-      // toolChoice = "none" disables tools entirely.
       if (readHostileField(req, "toolChoice", undefined) === "none") {
         return err(crash("FakeLlmClient: tool_use turn emitted while toolChoice='none'"));
       }
 
-      // The snapshot discriminant rules out `final`; recover the tool arm.
-      const toolTurn = turnSpec as FakeToolUseTurn;
       try {
         lastToolResults = await dispatchToolCallsWithSpans(
-          toolTurn.calls,
+          (spec as FakeToolUseTurn).calls,
           req.tools,
           ctx,
           { model: req.model },
         );
       } catch (error) {
-        // Tool EXECUTION failures are already per-call is_error results;
-        // anything that throws here (dispatch seam, tracer) stays typed.
+        // Tool execution failures are already per-call is_error results;
+        // anything thrown here (dispatch seam, tracer) stays typed.
         return err(crash(`FakeLlmClient: tool dispatch threw at turn ${turn}: ${safeErrorMessage(error)}`));
       }
     }

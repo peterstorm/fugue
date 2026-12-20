@@ -1,7 +1,4 @@
-// @fuguejs/framework/testing — stable subpath for test utilities.
-// FakeLlmClient is also reachable from the main barrel (via llm/index.ts)
-// for convenience; this subpath exists as the documented, stable import
-// path for test tooling.
+// @fuguejs/framework/testing — the documented, stable subpath for test utilities.
 
 export { FakeLlmClient } from "./llm/fake-client.js";
 export { createFakeHttpCapability, type FakeHttpRoute } from "./http/http-capability.js";
@@ -12,13 +9,11 @@ import type { MicroUsd, Spend } from "./types/spend.js";
 import { NO_SPEND } from "./types/spend.js";
 
 /**
- * `CeilingHeadroom`'s `unknown-usage` arm is a CORRELATED union: `TokensCeiling`
- * pairs with a plain `number` `observedAtLeast`, `UsdCeiling` with a branded
- * `MicroUsd`. TypeScript will not narrow `headroom` from a nested discriminant
- * (`headroom.ceiling.kind`), so this predicate is the narrowing that keeps the
- * two members apart. The USD and tokens branches below therefore read as
- * duplicates but are not interchangeable — collapsing them de-correlates
- * `ceiling` from `observedAtLeast` and fails the build.
+ * `CeilingHeadroom`'s `unknown-usage` arm is a correlated union (`TokensCeiling`
+ * with a plain `number` `observedAtLeast`, `UsdCeiling` with `MicroUsd`), and
+ * TypeScript will not narrow from the nested `ceiling.kind`. This predicate keeps
+ * them apart: the USD and tokens branches below look duplicated but collapsing
+ * them fails the build.
  */
 type UnknownUsdHeadroom = Extract<CeilingHeadroom, {
   readonly kind: "unknown-usage";

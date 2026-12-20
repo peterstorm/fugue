@@ -7,40 +7,17 @@ import { asNonEmptyString } from "../types/non-empty-string.js";
 import { createTransformNode } from "./transform.js";
 
 /**
- * Human-in-the-loop authoring helpers (ADR-0060).
- *
- * A node carrying a `humanReview` config is a GATE: when the run reaches it, the
- * DAG SUSPENDS after the node completes and awaits a human decision (approve /
- * reject / approve-with-edit / reroute) delivered by the host's HITL engine.
- * Setting the field is what routes the run to the durable state-machine path —
- * the host supplies `RunOptions.onHumanReview`; the DAG author only declares the
- * gate.
- *
- * `humanReview` is deliberately NOT a field on the per-kind factory configs
- * (`createTransformNode` etc.) — gating is an ASPECT you add to a node, not a
- * node kind. These two helpers are the front door:
- *   - `withHumanReview(node, { prompt })` — gate ANY node (a fetch, an LLM draft);
- *     the reviewer sees that node's output.
- *   - `createHumanReviewNode({ id, schema, prompt })` — the common "pause to
- *     review the previous step's output" gate (a typed passthrough).
+ * Human-in-the-loop authoring helpers (ADR-0060). A node carrying `humanReview`
+ * is a gate: the DAG suspends after it completes and awaits a human decision
+ * from the host's HITL engine. Gating is an aspect added to a node, not a node
+ * kind, so it is not a field on the per-kind factory configs.
  */
 
 /**
- * Attach a human-review gate to an existing node, preserving its input/output,
- * error, and capability types. Use when the gated node ALSO does work (e.g. an
- * LLM that drafts a message you want approved before it is sent) — the reviewer
- * reviews (and may edit, via `approve-with-edit`) that node's output.
- *
- * This is the single choke point for both helpers and the SOLE gateway that
- * parses a raw prompt string into the `NonEmptyString` the gate stores. Throws
- * at construction (parse-don't-validate) if `prompt` is empty or whitespace:
- * the prompt is the entire human-facing payload of the gate — what the reviewer
- * reads to decide — so a blank one is an illegal state the brand makes
- * unrepresentable downstream.
- *
- * Also throws if `node` is ALREADY gated: a node carries at most one review
- * gate. Re-gating would silently spread the new config over the old, dropping
- * the first prompt — another illegal state, not a last-write-wins overwrite.
+ * Gate any node (e.g. an LLM draft to approve before sending); the reviewer sees,
+ * and may edit, its output. The sole site that parses the prompt into the stored
+ * `NonEmptyString`: throws at construction on a blank prompt, or when the node is
+ * already gated (re-gating would silently drop the first prompt).
  */
 export const withHumanReview = <N extends DagDef["nodes"][number]>(
   node: N,
@@ -60,28 +37,14 @@ export const withHumanReview = <N extends DagDef["nodes"][number]>(
   return { ...node, humanReview: { prompt } };
 };
 
-/** Config for `createHumanReviewNode`. */
 export interface HumanReviewNodeConfig<T> {
   readonly id: string;
-  /**
-   * Schema of the value under review. It is BOTH the input and the output: the
-   * gate forwards its input unchanged, so the reviewer sees exactly the upstream
-   * node's output (and `approve-with-edit` replaces a value of this same shape).
-   */
+  /** Both input and output: the gate forwards the upstream output unchanged. */
   readonly schema: z.ZodType<T>;
-  /** Prompt shown to the reviewer. */
   readonly prompt: string;
 }
 
-/**
- * Create a passthrough human-review gate: a node that forwards its input
- * unchanged and SUSPENDS for a human decision. The reviewer reviews (and may
- * edit) the upstream node's output. Built on `createTransformNode` +
- * `withHumanReview`, so it inherits the same `requires: []`, pure-transform
- * profile.
- *
- * For gating a node that also performs work, use `withHumanReview` instead.
- */
+/** A passthrough gate that suspends to review the upstream node's output. */
 export const createHumanReviewNode = <T>(
   config: HumanReviewNodeConfig<T>,
 ): NodeDef<T, T, FrameworkError, readonly []> =>

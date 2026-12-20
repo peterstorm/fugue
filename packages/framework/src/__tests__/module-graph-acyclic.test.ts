@@ -39,7 +39,7 @@ const ALLOWED_CLUSTERS: readonly (readonly string[])[] = [
   // http-capability too, so this is one mutually-recursive cluster rather than
   // a misplaced type — and the registry is the declaration-merging seam five
   // adapter packages augment (ADR-0051).
-  ["types/node.ts", "types/errors.ts", "types/observer.ts", "types/events.ts", "types/http-capability.ts"],
+  ["types/node.ts", "types/errors.ts", "types/observer.ts", "types/events.ts", "types/http-capability.ts", "types/llm.ts"],
   // `vocabulary.ts` applies `satisfies FieldSpec` AT the definition site on
   // purpose, so a FieldSpec change is flagged there rather than at a distant
   // use. Its own comment argues for this.

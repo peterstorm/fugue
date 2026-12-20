@@ -1,39 +1,27 @@
-/**
- * DAG Factory — Pure builders converting loader output to registry types.
- *
- * These functions bridge between ModuleLoader's LoadResult and the
- * Registry's RegisteredDag type. Pure — no I/O, no side effects.
- */
+/** DAG Factory — pure builders converting ModuleLoader's LoadResult into the Registry's RegisteredDag. */
 
 import type { RegisteredDag } from "./registry.js";
 import { canonicalTeam } from "./auth.js";
 import type { LoadResult } from "../ports.js";
-import type { DagSnapshot } from "./dag-diff.js";
 import type { GitSha } from "@fuguejs/framework";
 import { resolveDefaults } from "./dag-registration.js";
 import { carryLlmBudget } from "./llm-budget.js";
 
-// ── Host-level timeout defaults (threaded from HostConfig) ─────────────────
-
 /**
- * Host-level defaults for DAG timeout, concurrency, and TTLs.
- * Threaded from HostConfig so that per-DAG overrides are clamped
- * against the host maximum and unset TTLs fall back to host defaults.
+ * Host-level defaults from HostConfig: per-DAG timeouts are clamped against the
+ * host maximum and unset values fall back to these.
  */
 export interface HostTimeoutDefaults {
   readonly defaultTimeoutMs: number;
   readonly maxTimeoutMs: number;
   readonly defaultMaxConcurrent: number;
-  /** Host default cache TTL (ms), applied when a DAG omits its own override. (FR-040) */
+  /** (FR-040) */
   readonly defaultCacheTtlMs: number;
-  /** Host default checkpoint TTL (ms), applied when a DAG omits its own override. (FR-040) */
+  /** (FR-040) */
   readonly defaultCheckpointTtlMs: number;
 }
 
-/**
- * Fallback defaults used when no HostConfig is available (e.g., tests).
- * Mirror the defaults in HostConfigSchema.
- */
+/** Fallback when no HostConfig is available (e.g. tests); mirrors HostConfigSchema's defaults. */
 export const DEFAULT_HOST_TIMEOUT_DEFAULTS: HostTimeoutDefaults = {
   defaultTimeoutMs: 60_000,
   maxTimeoutMs: 120_000,
@@ -43,32 +31,16 @@ export const DEFAULT_HOST_TIMEOUT_DEFAULTS: HostTimeoutDefaults = {
 };
 
 /**
- * Convert LoadResults to DagSnapshots for diff comparison.
- */
-export const loadResultsToSnapshots = (results: readonly LoadResult[], sha: GitSha): DagSnapshot[] =>
-  results.map((r) => ({
-    id: r.id,
-    path: r.modulePath,
-    sha,
-  }));
-
-/**
- * Extract team name from a module path following the `dags/{team}/.../{name}/dag.ts`
- * convention. The team is the FIRST folder under dags/; any intermediate
- * folders are intra-team grouping (e.g. dags/business-sales/leads/lead-scoring/dag.ts
- * → team `business-sales`). Returns "unknown" when the path does not follow it —
- * the caller (sync-callbacks) warns on "unknown", and team drives authorization
- * isolation, so a wrong-but-plausible team must NOT slip through.
- *
- * Uses the FIRST exact "dags" segment (the repo's dags root) rather than the last,
- * and requires at least the `{team}/{name}/{file}` tail, so a stray leaf segment
- * literally named "dags" cannot misattribute a team. Depth beyond that is fine —
- * only the first segment is read. A fugue.yaml `team` field overrides this.
+ * The team from a `dags/{team}/.../{name}/dag.ts` module path: the first folder
+ * under the first exact "dags" segment (intermediate folders are intra-team
+ * grouping). Requiring the `{team}/{name}/{file}` tail stops a stray leaf named
+ * "dags" from misattributing a team. Returns "unknown" otherwise: team drives
+ * authorization isolation, so a wrong-but-plausible team must not slip through.
+ * A fugue.yaml `team` field overrides this.
  */
 export const extractTeam = (modulePath: string): string => {
   const parts = modulePath.split("/");
   const dagsIdx = parts.indexOf("dags");
-  // Need at least dags/{team}/{name}/{file} — three or more segments after "dags".
   if (dagsIdx >= 0 && dagsIdx + 3 < parts.length) {
     const team = parts[dagsIdx + 1];
     if (team.length > 0) return team;
@@ -76,15 +48,7 @@ export const extractTeam = (modulePath: string): string => {
   return "unknown";
 };
 
-/**
- * Convert a LoadResult to a RegisteredDag for the registry.
- *
- * Resolves defaults, extracts team from path convention, and marks as healthy.
- * Host-level timeout defaults are applied:
- * - Per-DAG config.timeoutMs falls back to hostDefaults.defaultTimeoutMs
- * - Final timeout is clamped to hostDefaults.maxTimeoutMs
- * - Per-DAG config.maxConcurrent falls back to hostDefaults.defaultMaxConcurrent
- */
+/** A healthy RegisteredDag from a LoadResult, with host defaults applied and the timeout clamped to the host maximum. */
 export const loadResultToRegisteredDag = (
   result: LoadResult,
   sha: GitSha,
@@ -92,24 +56,18 @@ export const loadResultToRegisteredDag = (
   hostDefaults: HostTimeoutDefaults = DEFAULT_HOST_TIMEOUT_DEFAULTS,
 ): RegisteredDag => {
   const resolved = resolveDefaults(result.registration);
-  // A fugue.yaml `team` (threaded onto the LoadResult) overrides the path-derived
-  // team. This is the DAG-ownership team boundary: brand it a CANONICAL `Team`
-  // (trim + lowercase) so every downstream authz comparison (`canAccessDag`) is
-  // type-checked AND `===`-matches the registered, always-canonical team — a
-  // `fugue.yaml` `team: Foo` must not mismatch a tenant registered as foo.
+  // The DAG-ownership team boundary: canonicalised so `canAccessDag` `===`-matches
+  // the registered team — a fugue.yaml `team: Foo` must not mismatch tenant foo.
   const team = canonicalTeam(result.team && result.team.length > 0 ? result.team : extractTeam(result.modulePath));
   const regConfig = result.registration.config;
 
-  // Apply host-level defaults and clamp
   const effectiveTimeout = Math.min(
     regConfig?.timeoutMs ?? hostDefaults.defaultTimeoutMs,
     hostDefaults.maxTimeoutMs,
   );
   const effectiveConcurrency = regConfig?.maxConcurrent ?? hostDefaults.defaultMaxConcurrent;
 
-  // Per-DAG TTL overrides fall back to host defaults so cache/checkpoint entries
-  // always carry an expiry (FR-040/FR-041). Previously these were left undefined,
-  // meaning entries were written with NO expiry — a latent FR-040 violation.
+  // TTLs fall back to host defaults so every entry carries an expiry (FR-040/FR-041).
   const cacheTtlMs = regConfig?.cacheTtlMs ?? hostDefaults.defaultCacheTtlMs;
   const checkpointTtlMs = regConfig?.checkpointTtlMs ?? hostDefaults.defaultCheckpointTtlMs;
 
@@ -124,12 +82,9 @@ export const loadResultToRegisteredDag = (
       maxConcurrency: effectiveConcurrency,
       cacheTtlMs,
       checkpointTtlMs,
-      // Per-run LLM budget (FR-101) — preserved untouched (no host default);
-      // absent means no enforcement (FR-106).
+      // Per-run LLM budget (FR-101): no host default; absent means no enforcement (FR-106).
       ...carryLlmBudget(regConfig ?? {}),
-      // Per-DAG circuit-breaker override is only set when the DAG declares one;
-      // run-dag merges it over the host-level CIRCUIT_BREAKER_* config (a partial
-      // override — any field the DAG omits falls back to the host default).
+      // A partial override run-dag merges over the host CIRCUIT_BREAKER_* config.
       ...(regConfig?.circuitBreaker !== undefined
         ? { circuitBreaker: regConfig.circuitBreaker }
         : {}),

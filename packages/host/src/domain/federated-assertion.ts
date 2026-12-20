@@ -2,16 +2,12 @@
  * inspectFederatedAssertion — the realm assertion's grants, proven before any
  * Entra egress (AD-4, AS-003, FR-001).
  *
- * Pure: decode the minted assertion's payload and require `aud` ∋
- * api://AzureADTokenExchange, `scope` ∋ entra-exchange and `scope` ∋ the
- * capability. The assertion comes from our own token endpoint over TLS, so
- * this is a sanity check of what the realm granted, not a trust decision: the
- * signature is Entra's to verify. Refused naming every missing grant,
- * entra-exchange first; an absent exchange audience is the missing
- * entra-exchange grant, and an undecodable payload proves neither.
- *
- * The only FederatedAssertion builder. The accepted token is held as a
- * RedactedSecret and no refusal carries it (FR-022).
+ * Requires `aud` ∋ api://AzureADTokenExchange, `scope` ∋ entra-exchange and
+ * `scope` ∋ the capability. The assertion comes from our own token endpoint
+ * over TLS, so this is a sanity check, not a trust decision: the signature is
+ * Entra's to verify. An absent exchange audience is the missing entra-exchange
+ * grant; an undecodable payload proves neither. No refusal carries the token
+ * (FR-022).
  */
 
 import { err, ok } from "@fuguejs/framework";
@@ -20,9 +16,7 @@ import type { FederatedAssertion, FederationGrant, InspectFederatedAssertionFn }
 import { redactSecret } from "./redacted-secret.js";
 import type { AdmittedCapability } from "./run-authority-contract.js";
 
-/** The audience a federated assertion must carry for Entra's token exchange. */
 const ENTRA_EXCHANGE_AUDIENCE = "api://AzureADTokenExchange";
-/** The realm scope token of the Entra-exchange grant. */
 const ENTRA_EXCHANGE_SCOPE = "entra-exchange";
 
 // ── Payload decoding ─────────────────────────────────────────────────────────
@@ -63,7 +57,6 @@ const grantedOf = (jwt: string): { readonly audiences: readonly string[]; readon
 
 // ── Inspection ───────────────────────────────────────────────────────────────
 
-/** The one builder: the brand records that both grants and the exchange audience were proven for `capability`. */
 const federatedAssertionOf = (jwt: string, capability: AdmittedCapability): FederatedAssertion =>
   ({ token: redactSecret(jwt), capability }) as FederatedAssertion;
 

@@ -1,14 +1,6 @@
-// fugue visualize — render a DAG file as a Mermaid flowchart (deterministic-
-// core convergence, Phase B4).
-//
-// `describedToMermaid` is a PURE function `DescribedDag → string`; the CLI
-// wrapper reuses `runDescribe`, which imports the file via `importDagFile`
-// (running `defineDag`'s structural validation). It does NOT re-run the
-// `analyzeDag` schema checks `fugue lint` adds — a DAG with, say, a
-// fan-in-key-mismatch fails lint but still visualizes (drawing the
-// wrong-but-importable topology is often how the mistake is found). The JSON
-// result carries the Mermaid text; `--raw` in the bin prints only the
-// diagram for direct piping into docs.
+// fugue visualize — render a DAG file as a Mermaid flowchart. Wraps
+// `runDescribe` and deliberately skips lint's `analyzeDag` checks: drawing a
+// wrong-but-importable topology is often how the mistake is found.
 
 import { match } from "ts-pattern";
 import type { DescribedDag, DescribedEdge } from "../describe/index.js";
@@ -23,21 +15,12 @@ type VisualizeResult =
       readonly path: string;
       readonly format: "mermaid";
       readonly diagram: string;
-      /**
-       * `runDescribe`'s non-fatal schema-serialization warnings, carried
-       * through (the warnings-threading contract `DescribeResult` states:
-       * in-process consumers never have to scrape stderr). Always an array,
-       * empty when every schema serialized cleanly.
-       */
+      /** `runDescribe`'s non-fatal schema-serialization warnings. */
       readonly warnings: readonly string[];
     }
   | { readonly ok: false; readonly path: string; readonly errors: readonly LintError[] };
 
-// The reserved virtual edge source carrying the DAG request — imported from
-// `types/ids.ts` (the sentinel's single home) rather than re-declared here.
-
-// Mermaid node ids must avoid `:`/`$` and other specials — map ids to safe
-// tokens. Two properties the encoding must hold:
+// Mermaid node ids must avoid `:`/`$` and other specials. The encoding must be:
 //   1. INJECTIVE — node ids may contain `_`, `:` and `-` (ID_PATTERN), and
 //      distinct ids must map to distinct Mermaid tokens (`a:b` and a_b must
 //      never merge into one node). The escape scheme below (`_` doubles as
@@ -57,17 +40,14 @@ const escapeIdChar = (c: string): string =>
 const safeId = (id: string): string =>
   id === DAG_INPUT ? "dag_input" : `n_${id.replace(/[^A-Za-z0-9]/g, escapeIdChar)}`;
 
-// Labels sit inside Mermaid's double-quoted `["…"]` / `-->|"…"|` syntax: a `"`
-// would close the quote, and a JS line terminator (`LINE_TERMINATORS` — the
-// same single-sourced class the codegen comment scrub uses) would break the
-// one-line node/edge statement. Neutralize both.
+// Labels sit inside Mermaid's double-quoted syntax: a `"` would close the
+// quote and a line terminator would break the one-line statement.
 const escapeLabel = (s: string): string =>
   s.replace(/"/g, "&quot;").replace(LINE_TERMINATORS, " ");
 
 const edgeLine = (e: DescribedEdge): string => {
   const from = safeId(e.from);
   const to = safeId(e.to);
-  // `.exhaustive()` makes a new edge kind a compile error here.
   return match(e)
     .with({ kind: "unconditional" }, () => `    ${from} --> ${to}`)
     .with(

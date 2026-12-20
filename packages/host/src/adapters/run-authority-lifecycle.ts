@@ -2,26 +2,20 @@
  * The run-authority lifecycle (CT-3; AD-6, AD-12, AD-13): the one owner of a
  * run's authority from establishment to release.
  *
- *   - INV-4: it alone holds the custody store's `delete` and `establish`, and
- *     releases custody at every run ending: a settled or rejected sync body, a
- *     failed establishment or record persist, and every HITL ending through
- *     endRun. Release is unconditional and idempotent: a run that never held
- *     custody costs one delete, so no caller decides whether a run "had"
- *     custody. The cause is always releaseCauseOf of what the owner observed,
- *     never a caller's choice. A failed delete is logged at error (run id,
- *     cause, error kind) and answered `release-failed`; the ciphertext still
- *     expires at its TTL. Release never rejects.
+ *   - INV-4: it alone holds custody `delete` and `establish`, and releases
+ *     custody at every run ending. Release is unconditional and idempotent (a
+ *     run that never held custody costs one delete), its cause is
+ *     releaseCauseOf of what the owner observed, and it never rejects: a failed
+ *     delete is logged and answered `release-failed`; the ciphertext still
+ *     expires at its TTL.
  *   - INV-6: it alone calls `capabilityAuthority.forRun`, exactly once per
- *     brokered bracket (a sync run, a HITL slice) over that bracket's bound
- *     authority, never for an unbrokered run and never after a failed drift
- *     check. AuthorizedRun's constructor is module-private, so no other module
- *     can build a second handle.
+ *     brokered bracket, never for an unbrokered run or after a failed drift
+ *     check.
  *   - INV-7: it alone holds `reestablish`; reauthorize writes nothing and never
- *     releases. The fenced commit persists the Reestablished with the record.
+ *     releases.
  *
- * Every establishment fault is logged with the run id (IN-34): a custody
- * defect at error, the rest at warn. A fault names hops, keys and capabilities
- * only, never a credential.
+ * Every establishment fault is logged with the run id (IN-34); a fault names
+ * hops, keys and capabilities only, never a credential.
  */
 
 import { err, ok, type MintingAuthority, type Result, type RunId, type ScopedLlmMeter } from "@fuguejs/framework";
@@ -47,19 +41,13 @@ import type {
 } from "../domain/run-authority-contract.js";
 import { bindAdmission, checkAdmittedAuthority, type Unbranded } from "../domain/run-authority.js";
 
-/**
- * IN-18: the module's one brand cast. Its argument is checked arm by arm, so an
- * unbrokered authority carrying a minting handle, or a brokered one without
- * it, does not compile.
- */
+/** IN-18: the module's one brand cast; its argument is checked arm by arm. */
 const brandAuthorizedRun = (run: Unbranded<AuthorizedRun>): AuthorizedRun => run as AuthorizedRun;
 
 /**
- * AuthorizedRun's one constructor (INV-6): forRun exactly once iff the authority
- * is brokered. BoundAuthority is distributive over its authority, so matching
- * the authority's kind narrows the bound itself: forRun takes the very
- * BoundAuthority<BrokeredRunAuthority> the bracket held, with no cast and no
- * re-pairing of its run id.
+ * AuthorizedRun's one constructor (INV-6): forRun exactly once iff brokered.
+ * BoundAuthority is distributive, so matching the authority's kind narrows the
+ * bound itself, with no cast.
  */
 const authorizedRunOf = (capabilityAuthority: CapabilityAuthority, bound: BoundAuthority): AuthorizedRun =>
   match(bound)
@@ -70,7 +58,7 @@ const authorizedRunOf = (capabilityAuthority: CapabilityAuthority, bound: BoundA
     )
     .exhaustive();
 
-/** The framework minting authority a bracket's body dispatches under: its one handle and the run's meter; none unbrokered. */
+/** None for an unbrokered run. */
 export const mintingAuthorityOf = (run: AuthorizedRun, meterLlm: ScopedLlmMeter): MintingAuthority | undefined =>
   match(run)
     .returnType<MintingAuthority | undefined>()
@@ -78,10 +66,7 @@ export const mintingAuthorityOf = (run: AuthorizedRun, meterLlm: ScopedLlmMeter)
     .with({ kind: "unbrokered" }, () => undefined)
     .exhaustive();
 
-/**
- * IN-3: the one deadline point, for every authority kind: a delegated run's
- * deadline was fixed at establishment; any other runs to `now + window`.
- */
+/** IN-3: the one deadline point; a delegated run's deadline was fixed at establishment. */
 const bracketDeadlineOf = (authority: RunAuthority, window: DurationMs, now: EpochMs): EpochMs =>
   authority.kind === "user-delegated" ? authority.delegation.runDeadlineMs : addDuration(now, window);
 
@@ -93,7 +78,7 @@ const HITL_PERSIST_ABANDONED: RunBracketEnding = { kind: "abandoned", path: "hit
 
 type ReleaseDeps = Pick<RunAuthorityLifecycleDeps, "custody" | "logger">;
 
-/** INV-4: the one release. Unconditional; a failed delete is logged and answered, never thrown. */
+/** INV-4: the one release. */
 const release = async (deps: ReleaseDeps, runId: RunId, ending: RunBracketEnding): Promise<CustodyReleaseOutcome> => {
   const cause = releaseCauseOf(ending);
   const deleted = await deps.custody.delete(runId);

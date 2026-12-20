@@ -23,8 +23,6 @@ import {
   admitTenant,
   releaseTenant,
   forgetTenant,
-  canAdmit,
-  tenantCurrent,
   tenantConcurrencyLimit,
   type TenantConcurrencyState,
   type AdmitToken,
@@ -32,6 +30,9 @@ import {
 import { unsafeTestAdmitToken } from "../fixtures/admit-token.js";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
+
+const tenantCurrent = (state: TenantConcurrencyState, tenant: TenantId): number =>
+  state.perTenant.get(tenant)?.current ?? 0;
 
 const tid = (s: string): TenantId => {
   const r = tenantId(s);
@@ -163,23 +164,20 @@ describe("withTenantLimit lowering max below in-flight current (drain-down)", ()
     const blocked = admitTenant(state, t, 10);
     expect(isErr(blocked)).toBe(true);
     if (!blocked.ok) expect(blocked.error.kind).toBe("tenant-over-quota");
-    expect(canAdmit(state, t)).toBe(false);
 
     // Drain: releasing 1 leaves current=2, still over the lowered max → still gated.
     state = releaseTenant(state, tokens[0]!);
     expect(tenantCurrent(state, t)).toBe(2);
-    expect(canAdmit(state, t)).toBe(false);
     expect(admitTenant(state, t, 11).ok).toBe(false);
 
     // Release another → current=1, now AT max (1) → still gated (>=).
     state = releaseTenant(state, tokens[1]!);
     expect(tenantCurrent(state, t)).toBe(1);
-    expect(canAdmit(state, t)).toBe(false);
+    expect(admitTenant(state, t, 11).ok).toBe(false);
 
     // Release the last → current=0, under max → admits resume.
     state = releaseTenant(state, tokens[2]!);
     expect(tenantCurrent(state, t)).toBe(0);
-    expect(canAdmit(state, t)).toBe(true);
     const resumed = admitTenant(state, t, 12);
     expect(isOk(resumed)).toBe(true);
     if (resumed.ok) {
@@ -287,27 +285,6 @@ describe("forgetTenant", () => {
     state = forgetTenant(releaseTenant(s1, token), a);
     const { state: s2 } = admitOrThrow(state, a, 1);
     expect(tenantCurrent(s2, a)).toBe(1);
-  });
-});
-
-// ── canAdmit consistency ───────────────────────────────────────────────────────
-
-describe("canAdmit", () => {
-  test("predicts admitTenant success/failure for a tenant at various fills", () => {
-    fc.assert(
-      fc.property(fc.integer({ min: 1, max: 8 }), fc.integer({ min: 0, max: 8 }), (max, fills) => {
-        let state = initTenantConcurrency({ defaultTenantMax: max });
-        const t = tid("t");
-        const effective = Math.min(fills, max);
-        for (let i = 0; i < effective; i++) {
-          const r = admitTenant(state, t, i);
-          if (r.ok) state = r.value.state;
-        }
-        const predicted = canAdmit(state, t);
-        const actual = admitTenant(state, t, effective);
-        expect(predicted).toBe(actual.ok);
-      }),
-    );
   });
 });
 

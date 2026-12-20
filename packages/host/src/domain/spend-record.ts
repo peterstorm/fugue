@@ -1,11 +1,7 @@
 /**
- * Pure Redis Spend Record encoding.
- *
- * One Redis HASH is the aggregate: numeric axes use their established fields,
- * while unknown-usage and unpriced-model membership use reserved marker fields.
- * One HGETALL prevents split-key reads; strict parsing protects every present
- * field. Transactional append plus the monotone unknown marker preserves the
- * accounting state that admission relies on.
+ * Pure Redis Spend Record encoding. One HASH is the aggregate (numeric axes plus reserved
+ * marker fields for unknown usage and unpriced models), read by one HGETALL so reads never
+ * split; every present field is strictly parsed.
  */
 
 import type { Result, Spend } from "@fuguejs/framework";
@@ -47,11 +43,8 @@ export const recordOf = (spend: Spend): SpendRecord => ({
 });
 
 /**
- * Canonical collision-proof hash field for one unpriced model.
- *
- * JavaScript strings are UTF-16 code-unit sequences, not guaranteed Unicode
- * scalar-value sequences. Encoding each code unit as four lowercase hex digits
- * is therefore total and reversible even for empty strings and lone surrogates.
+ * Collision-proof hash field for one unpriced model: each UTF-16 code unit as four hex digits,
+ * total and reversible even for empty strings and lone surrogates.
  */
 export const unpricedModelHashField = (model: string): string => {
   let encoded = "";
@@ -86,12 +79,8 @@ const modelOfMarkerField = (field: string): string | undefined => {
 };
 
 /**
- * Strictly parse the complete Redis hash.
- *
- * Missing numeric axes mean zero; every PRESENT field and value is controlled
- * by this grammar. Unknown fields, malformed markers, and non-canonical,
- * negative, unsafe, or non-integer figures are typed failures rather than
- * values that could hydrate a cheaper-looking run.
+ * Strictly parse the complete hash. Missing numeric axes mean zero; any unknown field,
+ * malformed marker or non-canonical figure is a typed failure, never a cheaper-looking run.
  */
 export const spendOfHash = (
   hash: Readonly<Record<string, string>>,

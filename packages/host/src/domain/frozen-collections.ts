@@ -1,30 +1,21 @@
 /**
- * The domain's read-only collections: a value whose invariant was checked at
- * construction (a run's access, the custody keyring) holds its maps and sets
- * through one of these, so a holder that reached past `ReadonlyMap` or
- * `ReadonlySet` cannot change it through the collection's own methods.
- * `Object.freeze` alone does not do this: a frozen Map or Set still writes
- * through `set`/`add`, `delete` and `clear`. Pure. Two shapes, for two kinds
- * of value:
+ * The domain's read-only collections, for values whose invariant was checked at
+ * construction (a run's access, the custody keyring). `Object.freeze` alone does
+ * not do this: a frozen Map or Set still writes through `set`/`add`, `delete`
+ * and `clear`. Pure. Two shapes:
  *
- *   - frozenMapOf / frozenSetOf: a copy that is still a real Map or Set (a
- *     subclass), so reads, iteration, `instanceof` and deep equality are
- *     unchanged: a run's access is compared by value. Its own mutators refuse
- *     once it is built, and the copy cuts the builder's alias. The limit of
- *     staying a real Map or Set: its entries live in the engine's internal
- *     slots, which `Object.freeze` cannot protect and the intrinsics reach,
- *     so a deliberate `Map.prototype.set.call(frozen, k, v)` (or
- *     `Set.prototype.add.call`) still writes past the refusal. Nothing in the
- *     host calls a mutating intrinsic on a domain value; the guarantee is
- *     against every call through the value itself.
+ *   - frozenMapOf / frozenSetOf: a copy that is still a real Map or Set, so
+ *     reads, `instanceof` and deep equality are unchanged (a run's access is
+ *     compared by value). Its own mutators refuse once built. Limit: entries
+ *     live in engine-internal slots, so a deliberate
+ *     `Map.prototype.set.call(frozen, k, v)` still writes; nothing in the host
+ *     calls a mutating intrinsic on a domain value.
  *
- *   - copyingMapOf: a view that owns copies of its entries in a private
- *     field and answers a copy on every read, for values that cannot be
- *     frozen (a Uint8Array key). It is no Map, so no intrinsic reaches its
- *     entries and no read hands out its storage. The cost is deep equality:
- *     it exposes no entries as properties, so two views compare equal
- *     whatever they hold. Use it only for values nothing compares (the
- *     custody keyring's keys), never for a value compared by content.
+ *   - copyingMapOf: a view owning private copies and answering a copy on every
+ *     read, for values that cannot be frozen (a Uint8Array key). It is no Map,
+ *     so no intrinsic reaches its entries. It exposes no entries as properties,
+ *     so any two views deep-compare equal: use it only for values nothing
+ *     compares by content.
  */
 
 /** The copies whose mutators refuse: filled while constructing, sealed before the constructor returns. */
@@ -131,9 +122,5 @@ export const frozenMapOf = <K, V>(map: ReadonlyMap<K, V>): ReadonlyMap<K, V> => 
 /** A frozen copy of `set`: the same values in the same order, refusing every mutation through its own methods. */
 export const frozenSetOf = <T>(set: ReadonlySet<T>): ReadonlySet<T> => new FrozenSet(set);
 
-/**
- * A read-only view of `map` that owns `copy` of each value, in the same order,
- * and answers `copy` of a value on every read: for values that cannot be
- * frozen. Not deep-comparable by content (see the module header).
- */
+/** A read-only view of `map` owning and answering `copy` of each value. Not deep-comparable by content (see the module header). */
 export const copyingMapOf = <K, V>(map: ReadonlyMap<K, V>, copy: (value: V) => V): ReadonlyMap<K, V> => new CopyingMap(map, copy);

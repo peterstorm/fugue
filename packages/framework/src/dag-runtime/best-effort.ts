@@ -1,13 +1,6 @@
 // Subordinate-failure handling for the DAG runtime: logging and telemetry are
-// diagnostics ABOUT a run, never part of its outcome, so a broken logger or a
+// diagnostics about a run, never part of its outcome, so a broken logger or a
 // throwing exporter must never replace the primary node/run result.
-//
-// ONE encoding of that rule (round-38 cs-10). It was previously reimplemented
-// three times — `freshness-emission.ts`'s `warnWithoutThrowing`,
-// `node-span.ts`'s `bestEffortLog`/`bestEffortTelemetry`, and
-// `run-telemetry.ts`'s `bestEffortLog`/`bestEffortRootTelemetry` — where a
-// change to the rule (say, counting suppressed diagnostics) would have had to
-// be remembered in each.
 
 import { fwLogger } from "../logger.js";
 import { safeErrorMessage } from "../types/safe-error.js";

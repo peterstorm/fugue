@@ -1,17 +1,9 @@
 /**
  * The Entra user token's claim policy (AD-7, FR-008, AS-023, AS-040): pure.
  *
- * The claims arrive from verifyEntraUserToken's `signature-verified` answer, so
- * their signature has been checked against the tenant's keys and nothing else.
- * Every value is wire data and is parsed here; the VerifiedEntraClaims brand is
- * minted only once every check has held.
- *
- * The checks run in AD-7's fixed order, the first failure deciding the refusal:
- * malformed, version, issuer, tenant, audience, client, expired, not-yet-valid,
- * not-delegated, scope. A refusal names the failed check, never a claim value.
- *
- * issuerFor and jwksUriFor are the one derivation of a tenant's Entra v2.0
- * issuer and signing-key URL, shared by this validator and the verifier.
+ * The claims arrive with only their signature checked; every value is wire
+ * data parsed here. The checks run in AD-7's fixed order, the first failure
+ * deciding the refusal, which names the check, never a claim value.
  */
 
 import { err, ok } from "@fuguejs/framework";
@@ -32,12 +24,11 @@ const ENTRA_AUTHORITY = "https://login.microsoftonline.com";
 /** Only Entra's v2.0 tokens: their issuer is the one issuerFor derives. */
 const TOKEN_VERSION = "2.0";
 
-/** The clock skew tolerated on both `exp` and `nbf`. */
+/** Tolerated on both `exp` and `nbf`. */
 const CLOCK_SKEW = durationOfSeconds(60);
 
 export const issuerFor: IssuerForFn = (tenant) => `${ENTRA_AUTHORITY}/${tenant}/v2.0`;
 
-/** The tenant's published signing keys (Entra's v2.0 discovery keys endpoint). */
 export const jwksUriFor = (tenant: EntraTenantId): string => `${ENTRA_AUTHORITY}/${tenant}/discovery/v2.0/keys`;
 
 type ClaimSet = Readonly<Record<string, unknown>>;

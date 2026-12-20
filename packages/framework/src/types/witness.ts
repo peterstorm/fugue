@@ -1,25 +1,11 @@
 /**
  * Witness primitives — the branded resource identity and the witness values
- * built on it.
- *
- * These live in their own leaf because TWO modules need them: `freshness.ts`
- * (a witness conditions a write) and `side-effects.ts` (a node declares the
- * resource it touches). `ResourceName` says so itself — "branded resource
- * identifier shared between SideEffectProfile.resource and Witness.resource".
- * While they were declared inside `freshness.ts`, `side-effects.ts` had to
- * import from it, and `freshness.ts` imports event types that transitively
- * depend on side-effects — a three-module cycle held open by a primitive that
- * belongs beneath both of them.
- *
- * This module imports nothing at runtime (its only imports are type-only and
- * erased before emit).
+ * built on it. A leaf beneath both `freshness.ts` and `side-effects.ts`, which
+ * keeps them out of an import cycle.
  */
 
 import type { RunId, NodeId } from "./ids.js";
 
-// ---------------------------------------------------------------------------
-// FreshnessExecutionEpoch — durable identity of one logical execution suffix
-// ---------------------------------------------------------------------------
 
 declare const __freshnessExecutionEpochBrand: unique symbol;
 
@@ -52,10 +38,8 @@ export type WitnessKind =
   | "idempotency-key"  // request-scoped (Stripe, Plaid)
   | "custom";
 
-/** ONE encoding of the closed WitnessKind membership question. The smart
- *  constructors below enforce it at mint time, so a cast or plain-JS caller
- *  cannot mint an off-contract witness; the Redis adapter gates persisted
- *  bytes with the same predicate before they re-enter conflict decisions. */
+// Enforced at mint time and on persisted bytes, so a cast or plain-JS caller
+// cannot mint an off-contract witness.
 const WITNESS_KIND_ALLOW_LIST = {
   version: true,
   etag: true,
@@ -77,21 +61,12 @@ const assertWitnessKind = (kind: WitnessKind): void => {
   }
 };
 
-// ---------------------------------------------------------------------------
-// ResourceName — branded type shared by Witness and SideEffectProfile
-// ---------------------------------------------------------------------------
 
 declare const __resourceNameBrand: unique symbol;
 
 /**
- * Branded resource identifier shared between `SideEffectProfile.resource`
- * and `Witness.resource`. Ensures compile-time cross-referencing: a Witness
- * produced by `extractWitness` must name the same resource as the node's
- * `sideEffects.resource`.
- *
- * Resource names are non-empty strings. `system:entity[:id]` (for example
- * `"postgres:orders"` or `"stripe:charges:ch_123"`) is a naming convention,
- * not a constructor-enforced grammar.
+ * Branded resource identifier shared between `SideEffectProfile.resource` and
+ * `Witness.resource`. Non-empty; `system:entity[:id]` is a convention only.
  */
 export type ResourceName = string & { readonly [__resourceNameBrand]: void };
 
@@ -117,28 +92,11 @@ export type Witness = {
 } & { readonly [__witnessBrand]: void };
 
 /**
- * The resource-free part of a witness. Returned by the self-referential
- * extractors (`extractWitness` on reads, `extractNewWitness` on writes): those
- * always witness the node's *own* resource, so the author supplies only the
- * domain-specific `(kind, value)` and the framework stamps `sideEffects.resource`
- * at emission time (see `dag-runtime/freshness-emission.ts`). This makes a
- * resource mismatch between the profile and its witness unrepresentable.
- *
- * `extractConditionedOn` still returns a full `Witness` — a write may be
- * conditioned on a *different* resource it read upstream, so that resource is a
- * genuine free variable the author must name.
- *
- * `resource?: never` makes the mismatch a *compile-time* error, not merely a
- * runtime one: a full `Witness` (which carries `resource`) is not assignable to
- * a self-referential extractor slot, so an author cannot even name a resource
- * there.
- *
- * Deliberately *unbranded* (unlike `Witness`/`ResourceName`): a `WitnessValue`
- * has no swap hazard (its two fields are a `WitnessKind` enum and an opaque
- * `string`, not confusable), never crosses a serialization boundary or port,
- * and its sole invariant (non-empty value) is re-validated at the only place it
- * matters — `stampWitness`, which routes through `witness()`. Branding it would
- * add ceremony for no bug-prevention gain.
+ * The resource-free part of a witness, returned by the self-referential
+ * extractors (`extractWitness`, `extractNewWitness`); the framework stamps the
+ * node's own resource at emission, so a mismatch is unrepresentable.
+ * `extractConditionedOn` returns a full `Witness` because a write may be
+ * conditioned on a different resource. Unbranded: `stampWitness` re-validates.
  */
 export type WitnessValue = {
   readonly kind: WitnessKind;
@@ -148,13 +106,8 @@ export type WitnessValue = {
   readonly resource?: never;
 };
 
-/**
- * The ONE witness-construction invariant behind both smart constructors
- * (round-38 cs-6): a closed `WitnessKind` and a non-empty value. Throwing is
- * the constructor-invariant contract — the framework's single caller
- * (`freshness-emission.ts`) converts it to a typed `node-crash` at the wave
- * boundary.
- */
+// A closed kind and a non-empty value. `freshness-emission.ts` converts the
+// throw to a typed `node-crash`.
 const assertWitnessFields = (kind: WitnessKind, value: string): void => {
   assertWitnessKind(kind);
   if (!value) {
@@ -168,13 +121,7 @@ export const witnessValue = (kind: WitnessKind, value: string): WitnessValue => 
   return { kind, value };
 };
 
-/**
- * Smart constructor for a full `Witness`. Takes a branded `ResourceName`
- * (mint one with `resourceName(...)`), not a raw string — so the resource
- * cannot be silently swapped with `value` at the call site, and the
- * non-empty-resource invariant is enforced once, at the `ResourceName`
- * boundary. Validates non-empty value.
- */
+/** Smart constructor for a full `Witness`; the branded `ResourceName` cannot be swapped with `value`. */
 export const witness = (
   kind: WitnessKind,
   resource: ResourceName,
@@ -185,23 +132,17 @@ export const witness = (
 };
 
 /**
- * Stamp a `WitnessValue` with a resource to produce a full `Witness`.
+ * Stamp a `WitnessValue` with the node's own resource.
  *
- * @internal — framework-internal; the only caller is
- * `dag-runtime/freshness-emission.ts`, which stamps the node's own
- * `sideEffects.resource` at emission time. Not exported from the package barrel;
- * DAG authors never stamp (they return a resource-free `witnessValue(...)`).
+ * @internal — called only by `dag-runtime/freshness-emission.ts`.
  */
 export const stampWitness = (resource: ResourceName, wv: WitnessValue): Witness => {
-  // An author extractor whose body falls through to an implicit `return`
-  // (or returns a non-object) yields `undefined` here. Name the authoring
-  // mistake before the property access throws an opaque TypeError — the
-  // wave still fails closed, but with an actionable operator-facing message.
+  // Name the authoring mistake (an extractor that returned nothing) instead
+  // of an opaque TypeError.
   if (!wv || typeof wv !== "object") {
     throw new Error("witness extractor returned no WitnessValue (expected { kind, value })");
   }
-  // `resource` is stamped from the node's profile; any `resource` smuggled onto
-  // `wv` at runtime (the `?: never` field is compile-time only) is ignored.
+  // A `resource` smuggled onto `wv` at runtime is ignored.
   return witness(wv.kind, resource, wv.value);
 };
 
@@ -216,13 +157,8 @@ export const __brandWitness = (w: {
 }): Witness => w as Witness;
 
 /**
- * One successful write to a resource — the conflicting-write record carried
- * by freshness conflicts and violations, and the lookup result of freshness
- * index reads. ONE encoding (round-23 tda-1): `FreshnessConflict`
- * (`types/freshness.ts`) and `FreshnessViolationEvent` (`types/events.ts`)
- * previously re-declared this shape structurally; both now reference this
- * type, so the three copies cannot drift. Lives here, below both consumers,
- * to keep `types/freshness.ts` ↔ `types/events.ts` free of cycles.
+ * One successful write to a resource: the conflicting-write record of
+ * freshness conflicts and violations, and the freshness index lookup result.
  */
 export interface WriteEntry {
   readonly runId: RunId;
@@ -234,16 +170,9 @@ export interface WriteEntry {
 }
 
 /**
- * Project a `WriteEntry` out of any value that already carries the five
- * fields — a `write-attempted` event, a stored freshness singleton, or another
- * `WriteEntry`.
- *
- * ONE encoding of the projection (round-38 cs-8/cs-9): it was previously
- * re-inlined field-by-field at four sites across `freshness-check.ts` and
- * `freshness-emission.ts`, where a new field on `WriteEntry` would have had to
- * be remembered in each. Returns a fresh object deliberately — the result is
- * emitted on observer events, and aliasing an index's internal entry into an
- * event would let an observer's own handling reach back into index state.
+ * Project a `WriteEntry` out of any value carrying its fields. A fresh object,
+ * so an observer event never aliases an index's internal entry.
+
  */
 export const writeEntryOf = (source: WriteEntry): WriteEntry => ({
   runId: source.runId,

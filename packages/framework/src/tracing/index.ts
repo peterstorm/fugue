@@ -1,10 +1,5 @@
-// `tracing/` — OTel SDK setup, span helpers, semantic conventions, the
-// multi-backend fan-out exporter (CompositeSpanExporter, which delivers the
-// same spans to N trace backends with fault isolation), the MLflow exporter,
-// and the Azure AI Foundry (Application Insights) pass-through exporter. For
-// typed *domain* events (`run-start`, `node-end`, etc.)
-// see `observer/`. A consumer building a custom Observer should never have
-// to touch OTel SDK plumbing, and vice versa.
+// `tracing/` — OTel SDK setup, span helpers, semantic conventions and trace
+// exporters. Typed domain events live in `observer/`; neither needs the other.
 
 export { enrichLlmSpan } from "./span-enrich.js";
 export type { EnrichLlmSpanOpts } from "./span-enrich.js";
@@ -46,9 +41,7 @@ export { initTracing, normalizeExporter, otelResourceOf, tracingResourceAttribut
 // The OpenTelemetry adapter of the `Tracer` port (`ctx.tracer.withSpan`)
 export { otelTracer } from "./otel-tracer.js";
 
-// Re-export the OTel `SpanExporter` contract so consumers (e.g. the app
-// composition layer) can name the exporter type WITHOUT a direct
-// `@opentelemetry/*` dependency — the framework owns the OTel surface.
+// Consumers can name the exporter type without a direct `@opentelemetry/*` dependency.
 export type { SpanExporter } from "@opentelemetry/sdk-trace-base";
 
 // Multi-backend fan-out exporter (FR-002): deliver the same spans to N backends

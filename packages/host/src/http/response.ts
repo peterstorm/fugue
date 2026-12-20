@@ -1,18 +1,9 @@
-/**
- * Typed response builders for the Fugue host HTTP layer.
- *
- * All responses are JSON. Error responses follow the ErrorResponse shape
- * from the spec. Success responses wrap arbitrary DAG output.
- */
+/** JSON response builders for the host HTTP layer; errors follow the spec's ErrorResponse shape. */
 
 import type { Context } from "hono";
 import type { DescribedDag } from "@fuguejs/framework";
 import type { HostState } from "../domain/host-state.js";
 import { canServeRequests } from "../domain/host-state.js";
-
-// ---------------------------------------------------------------------------
-// Response Types
-// ---------------------------------------------------------------------------
 
 interface ErrorResponse {
   readonly ok: false;
@@ -46,16 +37,7 @@ interface DagListResponse {
   readonly count: number;
 }
 
-// ---------------------------------------------------------------------------
-// Manifest response — GET /dags/:id/manifest
-//
-// The per-DAG fields are imported verbatim from `@fuguejs/framework`'s
-// `DescribedDag` so the host's HTTP contract stays in lockstep with what
-// `fugue describe` emits. Host-specific deployment metadata (team, healthy,
-// sha, loadedAt) is appended on top of that shape.
-// ---------------------------------------------------------------------------
-
-
+/** GET /dags/:id/manifest: `fugue describe`'s `DescribedDag` plus host deployment metadata. */
 export interface DagManifestResponse extends DescribedDag {
   readonly team: string;
   readonly healthy: boolean;
@@ -74,13 +56,8 @@ interface ReadinessResponse {
   readonly phase: string;
 }
 
-// ---------------------------------------------------------------------------
-// Builders
-// ---------------------------------------------------------------------------
-
-/** Hono's StatusCode type is limited — this helper bypasses it safely for known HTTP codes. */
-type HttpStatus = 200 | 400 | 403 | 404 | 408 | 410 | 429 | 500 | 503;
-const jsonWithStatus = <T>(c: Context, body: T, status: HttpStatus | number): Response =>
+/** Hono's status-code type is narrower than the statuses the host answers with. */
+const jsonWithStatus = <T>(c: Context, body: T, status: number): Response =>
   c.json(body, status as 200);
 
 export const errorResponse = (
@@ -108,7 +85,7 @@ export const errorResponse = (
   return jsonWithStatus(c, body, status);
 };
 
-/** Return the canonical 503 response when the host lifecycle cannot serve. */
+/** `null` when the host lifecycle can serve. */
 export const hostUnavailableResponse = (c: Context, state: HostState): Response | null =>
   canServeRequests(state)
     ? null

@@ -1,25 +1,14 @@
 /**
  * The run record codec: the run metadata's stored encoding and its one parse,
- * shared by both run stores (run-store.ts's in-memory double and Redis
- * store). Pure: no store, clock or logger.
+ * shared by both run stores. Pure.
  *
- * It owns CT-1's RecordedRun brand, and so hitl's RunMetadata and RunRecord,
- * which carry it: the module-private parseRecordedMeta is the one cast to
- * RecordedRun (what the brand proves is RecordedRun's doc in
- * run-authority-contract.ts), reached only through the parses this module
- * exports. Every RecordedRun a run store holds is one of their values: a
- * store's read of its bytes (parseStoredMeta), a recoverable creation
- * intent's metadata (parseRunCreationIntent), and the readback that proves a
- * write's encoding (serializeRunMeta, serializeRunCreationIntent), which is how
- * the in-memory store's records are parsed values too.
+ * It owns CT-1's RecordedRun brand (and so RunMetadata and RunRecord): the
+ * module-private parseRecordedMeta is the one cast to RecordedRun, reached
+ * only through the parses this module exports, so every RecordedRun a store
+ * holds is a parsed value.
  *
- * Parse, don't validate, across the store boundary. The metadata read back
- * drives status projections and exhaustive matches on resume, so it is parsed
- * whole: a value that is JSON but structurally wrong (an unknown status or
- * authority kind, a missing field) is refused, never cast. Branded ids are
- * refined through the same smart constructors the HTTP and bot ingress use
- * (tryRunId, tryNodeId, tryDagId), so a stored node id outside the id alphabet
- * is refused here rather than flowing in as a NodeId its own pattern rejects. A
+ * Metadata read back drives exhaustive matches on resume, so it is parsed
+ * whole, branded ids through the same smart constructors the ingress uses. A
  * `failed` status parses the complete current FrameworkError shape: a missing
  * required field is refused, an additive one kept across rolling upgrades.
  */
@@ -50,13 +39,10 @@ import { tryRunTimestampMs, type RunMetadata, type RunMetadataFields, type RunTi
 import { serializeLossless } from "./lossless-json.js";
 import { brandedId, NodeIdSchema } from "./persisted-approval.js";
 
-// ── The metadata schema ──────────────────────────────────────────────────────
-
 /**
  * Which part of a stored authority refused (IN-30): a field or an invariant,
  * never a value. `parseRunAuthority` answers one `authority-corrupt` for every
- * rejection; this names where, so a delegation window breaking INV-8 (custody
- * expiry past the run deadline) reads apart from a malformed principal.
+ * rejection; this names where.
  */
 const corruptAuthorityPartOf = (raw: unknown): string => {
   if (!isJsonObject(raw)) return "authority: not an object";
@@ -67,11 +53,7 @@ const corruptAuthorityPartOf = (raw: unknown): string => {
   return "authority: kind, agent client, initiator, or an access kind the authority kind cannot hold";
 };
 
-/**
- * A run's stored authority, through its one parser (`parseRunAuthority`, IN-40):
- * every record no admission could build is refused, its issue naming the part
- * that failed and never a value (IN-30).
- */
+/** A run's stored authority, through its one parser (`parseRunAuthority`, IN-40). */
 const StoredAuthoritySchema: z.ZodType<RunAuthority> = z.unknown().transform((raw, context) => {
   const authority = parseRunAuthority(raw);
   if (authority.ok) return authority.value;
@@ -90,10 +72,8 @@ const parkedAt = { kind: z.literal("awaiting-reauthorization"), nodeId: NodeIdSc
 
 /**
  * A parked status, by reason: a refusal may carry its claims challenge, parsed
- * again on every read (`claimsChallengeSchema`, ADR-0111), so a stored value
- * the parser refuses makes the record corrupt, never a challenge presented; a
- * custody reason (the framework's one list of them, checked complete against
- * the cause) never carries one, so one stored with a `claims` key is corrupt.
+ * again on every read (ADR-0111); a custody reason never carries one, so one
+ * stored with a `claims` key is corrupt.
  */
 const AwaitingReauthorizationSchema = z.discriminatedUnion("reason", [
   z.object({ ...parkedAt, reason: z.literal("refused"), claims: claimsChallengeSchema.optional() }),
@@ -133,26 +113,17 @@ const RunMetaSchema = z.object({
   updatedAtMs: RunTimestampMsSchema,
 });
 
-/**
- * THE one minter of CT-1's RecordedRun brand (#73), and so of RunMetadata and
- * RunRecord: the run metadata schema's parse. Module-private: a store reaches
- * it only through this module's parses of its own encoding.
- */
+/** The one minter of CT-1's RecordedRun brand (#73). Module-private. */
 const parseRecordedMeta = (raw: unknown): Result<RunMetadata, string> => {
   const parsed = RunMetaSchema.safeParse(raw);
   return parsed.success ? ok(parsed.data as RecordedRun & typeof parsed.data) : err(parsed.error.message);
 };
 
-// ── Reading stored bytes ─────────────────────────────────────────────────────
-
-/** Why stored metadata bytes did not parse: the stage that refused and the parser's own message, never the bytes. */
+/** Why stored metadata bytes did not parse: the stage that refused and the parser's message, never the bytes. */
 export type StoredMetaFault =
-  /** Malformed or non-canonical serialization: not the encoding's JSON. */
   | { readonly kind: "unreadable"; readonly error: string }
-  /** JSON, but not run metadata: the schema refused it. */
   | { readonly kind: "invalid-shape"; readonly error: string };
 
-/** The run metadata key's bytes, parsed whole: anything malformed or of another shape is a fault naming the stage. */
 export const parseStoredMeta = (stored: string): Result<RunMetadata, StoredMetaFault> => {
   let raw: unknown;
   try {
@@ -164,7 +135,6 @@ export const parseStoredMeta = (stored: string): Result<RunMetadata, StoredMetaF
   return parsed.ok ? parsed : err({ kind: "invalid-shape", error: parsed.error });
 };
 
-/** A creation intent's frame: its metadata is left to parseRecordedMeta. */
 const RunCreationIntentFrameSchema = z.object({
   kind: z.enum(["run-creation-preparation", "run-creation-intent"]),
   metadata: z.unknown(),
@@ -174,7 +144,6 @@ const RunCreationIntentFrameSchema = z.object({
 /** A stored creation intent: a prepared create, or a recoverable intent carrying the run's metadata. */
 export type RunCreationIntent = Omit<z.output<typeof RunCreationIntentFrameSchema>, "metadata"> & { readonly metadata: RunMetadata };
 
-/** A stored creation intent, parsed: its frame, then its metadata through parseRecordedMeta. */
 export const parseRunCreationIntent = (raw: unknown): Result<RunCreationIntent, string> => {
   const frame = RunCreationIntentFrameSchema.safeParse(raw);
   if (!frame.success) return err(frame.error.message);
@@ -182,14 +151,11 @@ export const parseRunCreationIntent = (raw: unknown): Result<RunCreationIntent, 
   return metadata.ok ? ok({ ...frame.data, metadata: metadata.value }) : metadata;
 };
 
-// ── Writing: every encoding proved to read back ──────────────────────────────
-
-/** Run metadata as a store writes it: the authority in its stored form (`serializeRunAuthority`, IN-40). */
+/** Run metadata as a store writes it: the authority in its stored form (IN-40). */
 type StoredRunMeta = Omit<RunMetadataFields, "authority"> & { readonly authority: RunAuthorityWire };
 
 const storedMetaOf = (meta: RunMetadataFields): StoredRunMeta => ({ ...meta, authority: serializeRunAuthority(meta.authority) });
 
-/** What an encoding names in its diagnostics: the operation, the value's root and its subject. */
 export type EncodeSubject = { readonly operation: string; readonly root: string; readonly subject: string };
 
 /**
@@ -211,7 +177,6 @@ export const encodeReadable = <S, W>(
     : err({ kind: "internal-invariant-violated", message: `${subject.subject} does not read back as written`, context: {} });
 };
 
-/** Run metadata as stored, refused when parseRecordedMeta would not read it back exactly. */
 export const serializeRunMeta = (meta: RunMetadataFields): Result<string, HostError> =>
   encodeReadable(storedMetaOf(meta), meta, parseRecordedMeta, {
     operation: "serializeRunMeta",
@@ -219,7 +184,6 @@ export const serializeRunMeta = (meta: RunMetadataFields): Result<string, HostEr
     subject: "run metadata",
   });
 
-/** A creation intent of `kind` as stored, refused when parseRunCreationIntent would not read it back exactly. */
 export const serializeRunCreationIntent = (
   kind: RunCreationIntent["kind"],
   metadata: RunMetadataFields,

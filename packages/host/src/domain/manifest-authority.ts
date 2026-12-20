@@ -1,18 +1,11 @@
 /**
- * A DAG manifest's authority block: what a run-starting caller must know about
- * the run's authority, read from the same boot values run-start admission
- * reads (the `BrokeringNow` the run-authority wiring built over the boot
- * catalog, and `AGENT_CLIENT_MAP`). The block is admission's own description
- * of the run (`describeRunAuthority`, pass 1's decision order up to the
- * caller), shaped as JSON: its refusal, or each brokered requirement's grant
- * from the catalog owner (`grantOf`, INV-2): its mode and, for a delegated
- * capability, the exact permissions it requests (ADR-0106), which is what an
- * operator consents the agent for. When the run delegates, also
- * the leg's tenant and scope and the audience from `delegatedAudienceFor`
- * (INV-5). The delegated-token client allowlist is never published.
- *
- * Pure: the manifest handler (http/handlers/manifest.ts) owns the HTTP wiring
- * and calls in here.
+ * A DAG manifest's authority block: admission's own description of the run
+ * (`describeRunAuthority`), read from the same boot values run-start admission
+ * reads, shaped as JSON: its refusal, or each brokered requirement's grant
+ * (`grantOf`, INV-2), including a delegated capability's exact permissions
+ * (ADR-0106), which is what an operator consents the agent for. When the run
+ * delegates, also the leg's tenant, scope and audience (INV-5). The
+ * delegated-token client allowlist is never published.
  */
 
 import { match } from "ts-pattern";
@@ -42,17 +35,11 @@ import type {
 
 /** The boot values the authority block reads: the very ones run-start admission reads (IN-21). */
 export type ManifestPublication = {
-  /** The boot BrokeringNow (brokeringOf): the parsed catalog and the planned Entra leg. */
   readonly brokering: BrokeringNow;
   /** AGENT_CLIENT_MAP: the agent a DAG runs as, whose audience the INV-5 owner answers. */
   readonly agentClientMap: AgentClientMap;
 };
 
-/**
- * One brokered requirement, under the grant the catalog owner answers for its
- * scope (INV-2): `app`, or `delegated` with the permissions its credential is
- * requested for (ADR-0106).
- */
 export type PublishedCapability = { readonly nodeId: NodeId; readonly capability: string } & AuthorityGrant;
 
 /** The audience a delegated token must carry (INV-5), or the gap the owner named in its place. */
@@ -76,24 +63,14 @@ export type DelegatedHeaderRequirement =
   /** A delegated capability on a host whose delegation leg is dark: admission refuses delegation-unconfigured. */
   | { readonly kind: "delegation-unconfigured" };
 
-/**
- * The refusal admission decides before it reads the caller (`DescribedRefusal`),
- * as published: capability-unknown with its refused requirements under
- * `requirements`; agent-client-unmapped (the DAG is absent from
- * AGENT_CLIENT_MAP, so every run of it is refused, app-only or delegating) as
- * admission returns it.
- */
+/** The refusal admission decides before it reads the caller, as published (capability-unknown renames its list to `requirements`). */
 export type PublishedRefusal =
   | (Omit<Extract<DescribedRefusal, { readonly kind: "capability-unknown" }>, "capabilities"> & {
       readonly requirements: NonEmptyArray<RequirementRef>;
     })
   | Extract<DescribedRefusal, { readonly kind: "agent-client-unmapped" }>;
 
-/**
- * A DAG's authority block, tagged by the boot brokering it was read under. A
- * DAG admission refuses before it reads the caller publishes that refusal,
- * never a mode.
- */
+/** A DAG's authority block, tagged by the boot brokering. A DAG admission refuses publishes that refusal, never a mode. */
 export type ManifestAuthority =
   /** The host brokers no capability authority: every requirement passes through. */
   | (Pick<Extract<BrokeringNow, { readonly kind: "unbrokered" }>, "kind"> & {
@@ -113,7 +90,7 @@ const publishedCapabilityOf = ({ nodeId, scope }: CapabilityRequirement): Publis
   ...grantOf(scope),
 });
 
-/** The header a delegated token travels in, with the leg's tenant and scope (never its clients). */
+/** Never the leg's clients. */
 const requiredOver = (leg: DelegatingEntraLeg, audience: PublishedAudience): DelegatedHeaderRequirement => ({
   kind: "required",
   header: DELEGATED_AUTHORIZATION_HEADER,
@@ -135,16 +112,9 @@ const brokeredBlockOf = (run: RunAuthorityDescription): ManifestAuthority => ({
   delegatedHeader: run.kind === "app" ? REFUSED : requiredHeaderOf(run.delegation),
 });
 
-/** Admission's pre-caller refusal as the manifest publishes it. Pure. */
 export const publishedRefusalOf = (refusal: DescribedRefusal): PublishedRefusal =>
   refusal.kind === "capability-unknown" ? { kind: refusal.kind, requirements: refusal.capabilities } : refusal;
 
-/**
- * The authority block of a DAG's requirements under the boot publication:
- * admission's description of the run (`describeRunAuthority`), shaped as
- * JSON. The DAG's agent is agentMappingOf's read of AGENT_CLIENT_MAP.
- * Pure.
- */
 export const manifestAuthorityOf = (
   publication: ManifestPublication,
   dagId: DagId,

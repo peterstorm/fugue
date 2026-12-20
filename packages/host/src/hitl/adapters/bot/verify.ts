@@ -1,16 +1,11 @@
 /**
- * Production Bot Framework token verifier (ADR-0060). Verifies the inbound
- * `Authorization: Bearer <jwt>` on the bot endpoint against the Bot Framework
- * service's JWKS (keys fetched from its OpenID metadata, never hardcoded),
- * enforcing issuer + audience (= the bot's app id) and an explicit asymmetric
- * algorithm allowlist. Fails CLOSED: any structural problem, signature failure,
- * or claim mismatch is `invalid`; a JWKS/metadata fetch failure is `unavailable`
- * (→ 503, retriable) so a key-rotation window does not look like a forged token.
- *
- * `jose` is imported dynamically (like ioredis / the LLM SDKs) so it loads only
- * when the bot transport is configured. The handler is unit-tested against a
- * fake `VerifyBotToken`; `bearer` + `classifyJoseError` are pure and exported so
- * the security-critical parsing/classification is unit-tested directly.
+ * Production Bot Framework token verifier (ADR-0060): verifies the inbound
+ * bearer JWT against the Bot Framework JWKS (from its OpenID metadata),
+ * enforcing issuer, audience (the bot's app id) and an asymmetric algorithm
+ * allowlist. Fails closed: any token problem is `invalid`; a JWKS/metadata
+ * fetch failure is `unavailable` (503, retriable) so a key-rotation window does
+ * not look like a forged token. `jose` is imported dynamically so it loads only
+ * when the bot transport is configured.
  */
 
 import { lazyJwks } from "../../../adapters/lazy-jwks.js";
@@ -18,24 +13,15 @@ import { ok, err } from "@fuguejs/framework";
 import { z } from "zod";
 import type { BotAuthError, VerifyBotToken } from "./ports.js";
 
-/** Bot Framework token issuer (channel service tokens). */
 const BOT_ISSUER = "https://api.botframework.com";
-/** Bot Framework OpenID metadata (yields the jwks_uri). */
 const OPENID_CONFIG_URL = "https://login.botframework.com/v1/.well-known/openidconfiguration";
-/**
- * Bot Framework signs channel tokens with RS256. Pinning the allowlist makes the
- * asymmetric-only requirement load-bearing in code (defence-in-depth against an
- * HS256/`alg:none` confusion attack), rather than relying solely on the JWKS
- * resolver to never hand back a symmetric key.
- */
+/** Pinned: defence-in-depth against HS256/`alg:none` confusion, not relying on the JWKS resolver alone. */
 const BOT_TOKEN_ALGS = ["RS256"] as const;
-/** Tolerate normal clock skew between this host and the Bot Framework service. */
 const CLOCK_TOLERANCE = "60s";
 
-/** Wire shape of the OpenID metadata document: only `jwks_uri` is consumed. */
 const openIdMetadataSchema = z.object({ jwks_uri: z.string() });
 
-/** Extract the bearer token from an `Authorization` header. Pure; exported for tests. */
+/** Exported for tests. */
 export const bearer = (authHeader: string | undefined): string | null => {
   if (!authHeader) return null;
   const m = /^Bearer (.+)$/i.exec(authHeader.trim());
@@ -43,16 +29,10 @@ export const bearer = (authHeader: string | undefined): string | null => {
 };
 
 /**
- * Classify a `jose.jwtVerify` failure as an INFRA fault (`unavailable` → 503,
- * retriable) vs a genuine token problem (`invalid` → 401). This matters because
- * `createRemoteJWKSet` fetches the JWKS LAZILY — the network call happens inside
- * `jwtVerify`, so a JWKS timeout / network failure surfaces here, NOT in the
- * metadata fetch. Treating it as `invalid` would make a key-rotation/JWKS outage
- * look like a forged token (and return 401 instead of a retriable 503).
- *
- * Pure; exported for tests. Conservative: only clear infra signals (JWKS timeout,
- * fetch/network failure) map to `unavailable`; signature/claim/structural errors
- * (the default) remain `invalid` so verification still fails closed.
+ * `createRemoteJWKSet` fetches the JWKS lazily inside `jwtVerify`, so a JWKS
+ * outage surfaces here and must be `unavailable` (503), not `invalid` (401).
+ * Only clear infra signals map to `unavailable`; everything else fails closed.
+ * Exported for tests.
  */
 export const classifyJoseError = (e: unknown): BotAuthError["kind"] => {
   const code = (e as { code?: unknown })?.code;
@@ -66,14 +46,12 @@ export const classifyJoseError = (e: unknown): BotAuthError["kind"] => {
 };
 
 interface BotVerifyConfig {
-  /** The bot's Microsoft app id — the audience the inbound token must carry. */
+  /** The audience the inbound token must carry. */
   readonly appId: string;
 }
 
 export const createBotTokenVerifier = (config: BotVerifyConfig): VerifyBotToken => {
-  // Lazily-initialised remote JWKS set — single-flight, reset on failure so a
-  // transient metadata outage is retried rather than wedging the verifier (see
-  // `lazyJwks`). `jose` caches keys and refreshes on rotation internally.
+  // Single-flight, reset on failure (`lazyJwks`); `jose` refreshes keys on rotation.
   const getJwks = lazyJwks(async () => {
     const jose = await import("jose");
     const meta = await fetch(OPENID_CONFIG_URL);
@@ -81,10 +59,7 @@ export const createBotTokenVerifier = (config: BotVerifyConfig): VerifyBotToken 
     const raw: unknown = await meta.json();
     const metadata = openIdMetadataSchema.safeParse(raw);
     if (!metadata.success) throw new Error("openid metadata missing jwks_uri");
-    // Adapter, not a cast: jose's resolver narrows its inputs, so wrap it in the
-    // `JwksResolver` shape explicitly — if `jose`'s resolver drifts (stops being
-    // callable with a header+token pair, or stops returning a Promise), this
-    // line fails to compile instead of the drift hiding behind `as unknown as`.
+    // A wrapper, not `as unknown as`: if jose's resolver shape drifts, this fails to compile.
     const remoteJwks = jose.createRemoteJWKSet(new URL(metadata.data.jwks_uri));
     return (protectedHeader, token) => remoteJwks(protectedHeader as never, token as never);
   });
@@ -111,8 +86,6 @@ export const createBotTokenVerifier = (config: BotVerifyConfig): VerifyBotToken 
       return ok(undefined);
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
-      // A lazy JWKS fetch failure inside jwtVerify is infra (503), not a forged
-      // token (401). Everything else fails closed as `invalid`.
       return err({ kind: classifyJoseError(e), reason });
     }
   };

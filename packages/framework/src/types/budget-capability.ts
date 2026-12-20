@@ -28,12 +28,7 @@ export type CeilingHeadroom =
       /** Non-negative monetary headroom; never interchangeable with raw USD. */
       readonly amount: MicroUsd;
     }
-  /**
-   * A model in use has no price-table entry, so no honest headroom figure
-   * exists. Mirrors `Breach`'s `unpriced` member deliberately: headroom and
-   * breach must agree about when a number is unknowable, or a caller could read
-   * "available" from one and "unpriced" from the other for the same spend.
-   */
+  /** No honest headroom figure exists; mirrors `Breach`'s `unpriced` so the two agree. */
   | {
       readonly kind: "unpriced";
       readonly ceiling: UsdCeiling;
@@ -41,12 +36,8 @@ export type CeilingHeadroom =
       /** Headroom against the calls that WERE priced — a genuine lower bound. */
       readonly observedAtLeast: MicroUsd;
     }
-  /**
-   * The provider did not report trustworthy usage, so the consumed amount — and
-   * therefore the headroom — is a lower bound only. Same mirroring rationale as
-   * `unpriced` above; there is one member per ceiling unit because the bound is
-   * denominated in that unit.
-   */
+  /** Usage was untrustworthy, so the consumed amount is a lower bound (one member per unit). */
+
   | {
       readonly kind: "unknown-usage";
       readonly ceiling: TokensCeiling;

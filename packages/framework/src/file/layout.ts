@@ -1,46 +1,22 @@
 // On-disk layout contract for the file-backed durable runtime
 // (`@fuguejs/framework/file`).
 //
-// This module is the SINGLE SOURCE OF TRUTH for the names and constants of the
-// on-disk format: directory/file names, the journal schema version, and the
-// fail-closed boundary rules used before path construction
-// (FR-016/FR-029/NFR-010). Any raw identifier that becomes a path component
-// must pass `isBoundaryId` BEFORE `join`. Intentionally digest-addressed values,
-// such as freshness resources, instead pass through `keyDigest`; only the digest
-// is joined, and the raw value never becomes a path component.
+// The single source of truth for the on-disk format: names, the journal schema
+// version, and the boundary rules applied before path construction
+// (FR-016/FR-029/NFR-010). A raw identifier must pass `isBoundaryId` before
+// `join`; digest-addressed values (freshness resources) pass through
+// `keyDigest` and only the digest is joined.
 //
-// ADR-0076 digest-filename adaptation: record filenames carry the sha256 hex digest
-// of an identifier, never the identifier itself. A spec-valid 256-char
-// dedupKey (or a composite checkpoint nodeKey, `namespace@nodeId@index@attempt`
-// — up to 291 bytes in the true worst case: 128-char namespace AND 128-char
-// nodeId plus 16-digit safe-integer index/attempt fields)
-// would exceed NAME_MAX (255) in a literal `<key>.json` filename;
-// `<NNNNNN>-<64-hex>.json` is always 76 bytes for sequences under the
-// 6-digit lexicographic ceiling (see `eventFileName`). The digest is REQUIRED —
-// truncate-to-fit would silently conflate distinct keys sharing a prefix.
-// Event records are key-addressed by `sha256hex(dedupKey)` (deterministic
-// across retries, so the dedup decision — made "by filename" from the durable
-// listing — is itself durable) or, for keyless appends, content-addressed by
-// `sha256hex(`${sequence}|${toJson(event)}`)` so repeated keyless appends can
-// never collide and never dedup (parity with in-memory/Redis keyless
-// semantics). Every read verifies the filename digest against the parsed
-// content; a mismatch fails closed.
+// ADR-0076: filenames carry the sha256 digest of an identifier, never the
+// identifier. A 256-char dedupKey or a composite nodeKey (up to 291 bytes)
+// would exceed NAME_MAX, and truncating would conflate keys sharing a prefix.
+// Keyed records are addressed by `sha256hex(dedupKey)` (stable across retries,
+// so dedup by filename is durable); keyless ones by
+// `sha256hex(`${sequence}|${toJson(event)}`)`, so they never dedup. Every read
+// verifies the filename digest against the content. Keyed/keyless disjointness
+// and the dedupKey charset (FR-015) are enforced in `event-record.ts`.
 //
-// INV-1: this module imports only `node:crypto` among `node:*` modules (plus
-// framework core) — no broker/queue modules (enforced by `check-imports.ts`,
-// scope `file` + `file.ts`). Sibling `file/atomic.ts` legitimately imports
-// `node:fs`/`node:path` for its durability primitives.
-//
-// Dedup-key charset validation (FR-015, `^[A-Za-z0-9:_-]{1,256}$` at the
-// persistence boundary) lives in `event-record.ts` with the strict record
-// codec; this module only digests keys, and the digest path accepts the full
-// spec range without ever placing the raw key on disk.
-//
-// Keyed/keyless digest disjointness is load-bearing and spelled out in full
-// ONCE, at the enforcement point — `dedupKeyError` in `event-record.ts` (the
-// `|`-exclusion plus the `5|{"a":1}` collision example). This header points
-// there instead of re-enumerating, because copies drift: this module only
-// digests keys and never re-checks the charset.
+// INV-1: only `node:crypto` among `node:*` modules (`check-imports.ts`).
 
 import { createHash } from "node:crypto";
 import { ID_PATTERN } from "../types/ids.js";
@@ -48,10 +24,6 @@ import { isNonNegativeSafeInteger } from "../shared/composite-node-key.js";
 import { toJson } from "../state-machine/serialize.js";
 import { safeDiagnosticRender } from "../types/safe-error.js";
 import { fileOperationError } from "./boundary-error.js";
-
-// ---------------------------------------------------------------------------
-// On-disk names — the layout contract itself
-// ---------------------------------------------------------------------------
 
 /** Subdirectory holding the immutable event log (`NNNNNN-<sha256hex>.json`). */
 export const EVENTS_DIR = "events";
@@ -69,68 +41,38 @@ export const APPEND_LOCK = "append.lock";
 /** Schema version stamped on every journal record file (`event-record.ts`). */
 export const JOURNAL_SCHEMA_VERSION = 1;
 
-// ---------------------------------------------------------------------------
-// Boundary validation (FR-016/FR-029) and digest/filename mapping (ADR-0076)
-// ---------------------------------------------------------------------------
-
 /**
- * Fail-closed boundary validator for identifiers that will become path
- * components (runId, nodeId, namespace): must be a string matching
- * `ID_PATTERN` (`^[A-Za-z0-9_:-]{1,128}$`). The `typeof` check is load-bearing
- * — `RegExp.prototype.test` coerces non-strings, so `isBoundaryId(123)` would
- * otherwise return `true`. `@`/`|`/`.`/`/`/`\`/NUL/etc. are all rejected, so a
- * validated id can never address anything outside the caller-supplied
- * directory, and composite checkpoint keys (`namespace@nodeId@index@attempt`,
- * ADR-0075) can never collide with a canonical id by construction.
+ * Boundary validator for identifiers that become path components: a string
+ * matching `ID_PATTERN`. The `typeof` check is load-bearing (`RegExp.prototype.test`
+ * coerces, so `123` would pass). `@`, `.`, `/`, NUL… are rejected, so a valid
+ * id never escapes the directory and never collides with a composite key
+ * (ADR-0075).
  */
 export const isBoundaryId = (value: unknown): boolean =>
   typeof value === "string" && ID_PATTERN.test(value);
 
-/**
- * `isBoundaryId` as a TYPE GUARD. `layout.ts` owns the rule and the boolean
- * form serves path builders; the parsing modules (checkpointer-codec.ts,
- * freshness-index.ts) consume untrusted on-disk and job-side values, so the
- * same check has to NARROW — a validated id must come out of the guard as a
- * `string`, never as an `unknown` a later line re-asserts. One rule, two
- * views; the predicate delegates and never re-encodes the pattern.
- */
+/** `isBoundaryId` as a type guard, for the parsing modules. */
 export const isBoundaryIdString = (value: unknown): value is string =>
   isBoundaryId(value);
 
 /**
- * Plain-record predicate shared by the file-backend parsing modules
- * (checkpointer-codec.ts, freshness-index.ts): an object that is not an
- * array. Null-prototype records remain plain. One encoding — the parsing
- * modules import this instead of keeping private copies that can drift.
- *
- * DELIBERATE LENIENCY vs `isPlainObject` (checkpointer-codec.ts): class
- * instances (prototype ≠ `Object.prototype`/null) PASS here, so a
- * `plainRecord: true` codec snapshot field does NOT imply a prototype-clean
- * record — the call sites only need "object that is not an array", and
- * prototype-cleaning happens in the codec pipeline's own stages. Use
- * `isPlainObject` where a prototype-clean record is the contract (runtime
- * configuration objects).
+ * An object that is not an array. Deliberately lenient: class instances pass,
+ * unlike `isPlainObject` (checkpointer-codec.ts), which configuration objects
+ * use.
  */
 export const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * sha256 hex digest (64 lowercase hex chars) of a key — the identifier form
- * used in every on-disk filename (`<NNNNNN>-<digest>.json`, `nodes/<digest>.json`,
- * `<digest>.json` freshness files).
+ * sha256 hex digest of a key, the identifier form in every on-disk filename.
  *
- * Well-formed Unicode strings retain the original `sha256(UTF-8(key))`
- * mapping. JavaScript also admits ill-formed UTF-16 strings containing lone
- * surrogates; passing those strings directly to `Hash.update` would first
- * replace every lone surrogate with U+FFFD and conflate distinct resources.
- * Ill-formed strings therefore use an injective code-unit encoding:
+ * Well-formed strings hash as `sha256(UTF-8(key))`. `Hash.update` would turn
+ * a lone surrogate into U+FFFD and conflate distinct keys, so ill-formed
+ * strings use an injective encoding instead:
  *
  *   0xff || "FUGUE-UTF16-BE\0\x01" || UTF-16BE(code units)
  *
- * `0xff` cannot occur in any well-formed UTF-8 byte sequence, so this domain
- * cannot alias a well-formed UTF-8 preimage. Fixed-width big-endian code units
- * preserve every distinction in JavaScript's string domain, including the
- * exact surrogate value and position.
+ * `0xff` never occurs in well-formed UTF-8, so the two domains cannot alias.
  */
 const ILL_FORMED_UTF16_DOMAIN = Uint8Array.of(
   0xff,
@@ -163,44 +105,24 @@ export const keyDigest = (key: string): string => {
       .update(isWellFormedUtf16(key) ? key : encodeIllFormedUtf16(key))
       .digest("hex");
   } catch (error) {
-    // Deterministic fence: a failure here would be an engine-level hashing
-    // fault, not an input-domain rejection — ill-formed UTF-16 is routed to
-    // the injective encoding above BEFORE Hash.update, and update() on a
-    // string does not throw in Node. Re-running on the same key reproduces
-    // the fault identically, so it is pinned "permanent".
+    // Only an engine-level fault can reach here; it reproduces, so "permanent".
     throw fileOperationError("keyDigest", "digest input", error, "permanent");
   }
 };
 
-/** Zero-pad a sequence to exactly 6 digits (the ceiling guard in
- * `eventFileName` rejects any value past 999999, so padding beyond 6 digits
- * is unreachable). */
 const pad6 = (sequence: number): string => String(sequence).padStart(6, "0");
 
 /**
- * The 6-digit lexicographic sequence ceiling (999999) — the shared sequence
- * domain of the NAMING layer (`eventFileName`, `eventDigestOf`) and the
- * CODEC (`serializeFileEventRecord` throws and `parseFileEventRecord` errs
- * on any sequence past it, naming the rule). `"1000000-…"` would sort
- * before `"999999-…"` in a listing, silently breaking sorted-listing =
- * append order, so the ceiling is enforced everywhere a sequence becomes
- * durable — never truncated, never silently out-of-order (ADR-0076).
+ * The 6-digit sequence ceiling shared by the naming layer and the codec:
+ * `"1000000-…"` would sort before `"999999-…"` and break sorted-listing =
+ * append order (ADR-0076).
  */
 export const MAX_LEXICOGRAPHIC_SEQUENCE = 999_999;
 
 /**
- * THE single encoding of the journal's durable sequence-domain rule
- * (FR-009/ADR-0076): a non-negative safe integer at most
- * `MAX_LEXICOGRAPHIC_SEQUENCE` — the one rule shared by the codec
- * (`serializeFileEventRecord`, `parseJournalSequence`) and the naming/digest
- * layers (`eventFileName`, `eventDigestOf`), mirroring the sibling dedupKey
- * rule's one-encoding discipline (`dedupKeyError`). Returns `null` when valid,
- * otherwise WHICH clause fires plus the hostile-safe rendering of the value
- * (`safeDiagnosticRender` — a hostile non-integer must never be raw
- * interpolated: rendering can execute traps; a safe integer renders
- * identically to raw interpolation). Each consuming site composes its own
- * pinned message around this shared verdict — the tails intentionally name
- * the consuming layer.
+ * The journal's durable sequence-domain rule (FR-009/ADR-0076): `null` when
+ * valid, else which clause fired plus a hostile-safe rendering. Each consumer
+ * words its own message around the verdict.
  */
 export const sequenceDomainError = (value: unknown):
   | { readonly clause: "not-a-safe-integer"; readonly rendered: string }
@@ -216,19 +138,9 @@ export const sequenceDomainError = (value: unknown):
 };
 
 /**
- * Event-record filename for the journal: `${pad6(sequence)}-${digest}.json`.
- * The zero-padded sequence prefix makes lexicographic (sorted) listing equal
- * append order — but ONLY within the 6-digit ceiling: `"1000000-…"` would
- * sort before `"999999-…"`, silently breaking the invariant, so any sequence
- * past `MAX_LEXICOGRAPHIC_SEQUENCE` throws. The digest suffix carries the
- * ADR-0076 identity.
- *
- * Always 76 bytes for a 64-hex digest — within NAME_MAX (255) for every
- * spec-valid key — for every sequence under the 6-digit ceiling.
- *
- * Guards are programmer-error invariants (constructor-invariant throws per the
- * functional-core rules): a malformed sequence or digest would otherwise
- * silently corrupt the durable log's ordering/dedup keys.
+ * Event-record filename `${pad6(sequence)}-${digest}.json` (always 76 bytes):
+ * sorted listing equals append order within the 6-digit ceiling. Guards are
+ * constructor invariants.
  */
 const eventFileNameUnchecked = (sequence: number, digest: string): string => {
   const violation = sequenceDomainError(sequence);
@@ -251,27 +163,15 @@ export const eventFileName = (sequence: number, digest: string): string => {
   try {
     return eventFileNameUnchecked(sequence, digest);
   } catch (error) {
-    // Deterministic: an out-of-domain sequence/digest fails identically on
-    // every retry — never a transient environment condition.
     throw fileOperationError("eventFileName", "event filename", error, "permanent");
   }
 };
 
-/** The exact shape `eventFileName` emits — 6-digit zero-padded sequence,
- * `-`, 64-lowercase-hex digest, `.json` — as a capturing pattern so the
- * inverse parse below returns the components, not just a verdict. */
 const EVENT_FILE_NAME_PATTERN = /^(\d{6})-([0-9a-f]{64})\.json$/;
 
 /**
- * Parse a name claiming to be an event-record filename back into its
- * components — the single ENCODED INVERSE of the naming contract, shared by
- * the writer's listing gate (`journal.ts`) and the strict reader's sequence
- * check (`event-log.ts`): both consume this one parse instead of re-encoding
- * the 6-digit/hex shape as a private regex or padding helper that could
- * drift. `null` = a name no `eventFileName` call can have produced. The
- * 6-digit form structurally bounds the sequence at
- * `MAX_LEXICOGRAPHIC_SEQUENCE` (a 7-digit name fails the shape, so no
- * separate ceiling check is possible or needed).
+ * The inverse of `eventFileName`, shared by the writer's listing gate and the
+ * strict reader. `null` for a name `eventFileName` cannot have produced.
  */
 export const parseEventFileName = (
   name: string,
@@ -282,25 +182,9 @@ export const parseEventFileName = (
 };
 
 /**
- * Content digest of an event record, deciding its filename:
- * - keyed (`dedupKey !== ""`): `sha256hex(dedupKey)` — deterministic across
- *   crash-retry boundaries, so a re-derived append of the same key lands on
- *   the same filename and the durable listing dedups it as a no-op.
- * - keyless (`dedupKey === ""`): `sha256hex(`${sequence}|${toJson(event)}`)` —
- *   content-addressed, so repeated keyless appends never collide (parity with
- *   in-memory/Redis keyless semantics). `toJson` preserves Map/Set/Date, so
- *   the digest is stable for the same logical event.
- *
- * The keyed and keyless input domains are structurally DISJOINT: every
- * keyless seed contains `|` (between sequence and JSON), while `|` is
- * excluded from the FR-015 dedupKey charset (enforced by event-record.ts, not
- * here) — so no keyed key can equal a keyless seed, and the filename can
- * never ambiguously address two genuinely different records.
- *
- * The `sequence` guard mirrors `eventFileName`'s on the same domain (a
- * non-negative safe integer): a keyless seed out of that domain would be
- * un-nameable by `eventFileName` anyway, and accepting it would hash a
- * record the rest of the layout contract rejects.
+ * Content digest of an event record: `sha256hex(dedupKey)` when keyed (stable
+ * across retries), else `sha256hex(`${sequence}|${toJson(event)}`)`. The
+ * domains are disjoint because `|` is outside the FR-015 charset.
  */
 const eventDigestOfUnchecked = (record: {
   readonly dedupKey: string;
@@ -328,32 +212,14 @@ export const eventDigestOf = (record: {
   try {
     return eventDigestOfUnchecked(record);
   } catch (error) {
-    // Deterministic: an out-of-domain sequence fails identically on every
-    // retry — never a transient environment condition. Same domain guard and
-    // same "permanent" class as the sibling `eventFileName` wrapper (the
-    // inner throw is a plain `Error`, so `fileOperationError` cannot infer
-    // the class — it must be pinned here, or the rejection would be
-    // unclassified and retry-classified by `retriabilityOf`).
+    // The inner throw is a plain `Error`, so the class must be pinned here.
     throw fileOperationError("eventDigestOf", "event digest", error, "permanent");
   }
 };
 
-// ---------------------------------------------------------------------------
-// Option-shape gates
-// ---------------------------------------------------------------------------
-
 /**
- * The first own key of `ownKeys` that is not in `supported`, or `undefined` when
- * every key is supported.
- *
- * ONE encoding of the exact-key gate that four option parsers share
- * (`saveNode` opts, `load` opts, `createFileCheckpointer` opts, and the shared
- * factory-clock parser). All four are trust boundaries over CALLER-supplied
- * objects, and the `typeof key !== "string"` half is the load-bearing part: a
- * `Symbol` own key would pass a naive `has(key)` lookup against a `Set<string>`,
- * so an unsupported symbol-keyed option would be silently ignored instead of
- * rejected. Rejecting unknown keys is what makes a typo a loud error rather than
- * a silently-ignored setting.
+ * The first own key not in `supported`, or `undefined`. A symbol key is always
+ * unsupported, so a symbol-keyed option is rejected rather than ignored.
  */
 export const findUnsupportedKey = (
   ownKeys: readonly PropertyKey[],

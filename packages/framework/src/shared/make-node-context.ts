@@ -1,14 +1,7 @@
-// Ergonomic NodeContext constructor.
-//
-// `logger`, `tracer`, and `observer` are always-present non-null fields on
-// NodeContext; `makeNodeContext` accepts a partial init shape and fills the
-// missing always-present fields with no-op defaults. Capability fields stay
-// as the caller supplied them — the runtime validates them at run start.
-//
-// ADR-0051: Now supports extensible capabilities via the `capabilities` record.
-// Built-in capabilities can be passed either as top-level fields (backward
-// compat) or in the `capabilities` record. Custom capabilities are passed
-// exclusively via the `capabilities` record.
+// Ergonomic NodeContext constructor: fills `logger`/`tracer`/`observer` with
+// no-op defaults; capabilities stay as supplied and are validated at run start.
+// Built-in capabilities may be top-level fields or in the `capabilities` record;
+// custom ones only in the record (ADR-0051).
 
 import type { NodeContext, NodeContextInit } from "../types/node.js";
 import type { Result } from "../types/result.js";
@@ -17,15 +10,8 @@ import { BUILTIN_CAPABILITY_KEYS, RESERVED_NON_CAPABILITY_KEYS } from "../types/
 import { runId as brandRunId, dagId as brandDagId } from "../types/ids.js";
 import { consoleLogger, noopObserver, noopTracer } from "./defaults.js";
 
-// Brands are erased at runtime, so every raw or already-branded string is
-// revalidated at this boundary before it enters a NodeContext.
-
-// Names a custom capability may NOT use, because the runtime guarantees them as
-// named context fields: the built-in capability keys (handled explicitly in the
-// `base` object below) plus the always-present non-capability infrastructure
-// fields (`RESERVED_NON_CAPABILITY_KEYS`, the single source of truth shared with
-// `validateCapabilities`). A same-named augmented capability spread would clobber
-// framework-guaranteed infrastructure, so both groups are excluded below.
+// Names a custom capability may not use: a same-named spread would clobber a
+// framework-guaranteed context field (built-ins, infrastructure) or the prototype.
 const PROTOTYPE_META_KEYS = [
   "__proto__",
   "prototype",
@@ -64,6 +50,7 @@ export const makeNodeContext = (init: NodeContextInit): NodeContext => {
     ? init.capabilities ?? {}
     : {};
 
+  // Brands are erased at runtime, so ids are revalidated at this boundary.
   const base = contextWithOwnCapabilities({
     runId: brandRunId(init.runId),
     dagId: brandDagId(init.dagId),
@@ -82,13 +69,7 @@ export const makeNodeContext = (init: NodeContextInit): NodeContext => {
     ...(init.contentFilter !== undefined ? { contentFilter: init.contentFilter } : {}),
   } as NodeContext, []);
 
-  // Spread custom (non-built-in) capabilities onto the context object.
-  // Built-in capabilities are already handled above. We filter against the
-  // RESERVED set — built-in capability keys PLUS the always-present
-  // infrastructure fields. `Capability = keyof CapabilityRegistry` is open to
-  // consumer module augmentation, so a custom capability could collide with a
-  // reserved name (`tracer`, `logger`, `observer`, …); without this guard the
-  // own-property merge path would clobber framework-guaranteed infrastructure.
+  // Custom capabilities; augmentation could name one like a reserved field.
   const customEntries = Object.entries(caps).filter(
     ([k, v]) => !RESERVED_CONTEXT_KEYS.has(k) && v != null,
   );
@@ -98,36 +79,20 @@ export const makeNodeContext = (init: NodeContextInit): NodeContext => {
   return contextWithOwnCapabilities(base, customEntries);
 };
 
-/**
- * Merge authority-resolved per-node capability clients over a base NodeContext, producing a
- * NEW context the node's `run` is invoked with. Used by the runtime when a
- * minting `CapabilityBroker` is wired: the broker resolves a node's declared
- * scopes into narrowed handles at dispatch, and those handles are layered over
- * the boot-scoped static client set (`http`/`llm`/`cache`/…) the base context
- * already carries — broker-resolvable `"<provider>:<operation>"` names get their
- * minted handle, every plain capability keeps its static client.
- *
- * Minted handles take precedence on collision. A non-null reserved
- * infrastructure or built-in key is a typed failure: continuing with the static
- * client would hide authority divergence. `null`/absent minted entries are
- * dropped (a broker that resolved nothing leaves the base untouched), so an
- * empty mint result returns the base context by reference inside `Ok`.
- *
- * SEAM CONTRACT with `validateCapabilities`: everything `provides()` exempts
- * from run-start validation must survive this merge. Because the guard below
- * rejects BUILT-IN capability keys, `validateCapabilities` also REJECTS a
- * broker that claims `provides()` for one. If broker-minted built-ins ever land
- * (FR-209),
- * change this guard to filter only `RESERVED_NON_CAPABILITY_KEYS` in the same
- * commit that lifts that rejection. Custom broker-delivered LLM capabilities
- * are supported separately: run-node parses their explicit metadata and applies
- * the host-owned meter before this raw merge sees the decorated client.
- */
 export type CapabilityMergeError = {
   readonly kind: "reserved-capability";
   readonly key: string;
 };
 
+/**
+ * Layer broker-minted per-node handles over the base context's static clients,
+ * producing the context a node's `run` receives. A non-null reserved or built-in
+ * key is a typed failure (continuing on the static client would hide authority
+ * divergence); null entries are dropped, and an empty mint returns `base` itself.
+ *
+ * Seam contract with `validateCapabilities`, which rejects a broker claiming a
+ * built-in: if broker-minted built-ins land (FR-209), change both guards together.
+ */
 export const mergeScopedCapabilities = (
   base: NodeContext,
   scoped: Readonly<Record<string, unknown>>,

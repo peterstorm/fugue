@@ -51,7 +51,7 @@ The constants live in `packages/framework/src/tracing/semantic-conventions.ts` �
 
 The MLflow exporter's translation logic lives in two tables in `mlflow-otlp-exporter.ts`:
 
-- `ATTR_MAP` — simple attribute renames (`gen_ai.request.model → mlflow.llm.model`).
+- ATTR_MAP — simple attribute renames (`gen_ai.request.model → mlflow.llm.model`).
 - `EVENT_HANDLERS` — events whose payloads need to merge into MLflow's object-valued attributes (`gen_ai.system.message → mlflow.spanInputs.system_prompt`, etc.).
 
 Adding a new vendor adapter (Langfuse, Phoenix) means writing analogous tables, not threading vendor logic through the framework.

@@ -7,6 +7,7 @@ import type { Spend } from "../types/spend.js";
 import { costFloor, makeSpend, microUsd, unpricedModels } from "../types/spend.js";
 import type { RunId } from "../types/ids.js";
 import { fileCacheError } from "./boundary-error.js";
+import { isPlainRecord } from "./layout.js";
 
 interface FileSpendRecordV1 {
   readonly schemaVersion: 1;
@@ -22,9 +23,6 @@ type SpendStoreOperation = "spendStore:read" | "spendStore:add";
 
 const codecError = (operation: SpendStoreOperation, message: string): FrameworkError =>
   fileCacheError(operation, message, "permanent");
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const isFigure = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -42,7 +40,7 @@ const parseRecord = (
   expectedRunId: RunId,
   operation: SpendStoreOperation,
 ): Result<FileSpendRecordV1, FrameworkError> => {
-  if (!isRecord(value)) return err(codecError(operation, "spend record must be an object"));
+  if (!isPlainRecord(value)) return err(codecError(operation, "spend record must be an object"));
   const expectedKeys = [
     "calls",
     "micros",

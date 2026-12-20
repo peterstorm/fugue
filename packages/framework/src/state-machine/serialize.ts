@@ -1,6 +1,4 @@
-// Map/Set <-> JSON serialization helpers
-// Ensures state and context containing Map/Set instances round-trip
-// through JSON without information loss (required for checkpoint persistence).
+// Lossless JSON serialization for checkpoint state (Map/Set/Date/undefined).
 
 import type { Result } from "../types/result.js";
 import { err, ok, tryCatch } from "../types/result.js";
@@ -18,19 +16,10 @@ type SerializedUndefined = { __undefined__: true };
 const RESERVED_TAGS = [MAP_TAG, SET_TAG, DATE_TAG, UNDEFINED_TAG] as const;
 type ReservedTag = (typeof RESERVED_TAGS)[number];
 
-/**
- * ONE encoding of the reserved tag-key set, shared with the file FR-009
- * pre-scans (`event-record.ts`, `checkpointer-codec.ts`) so a change to the
- * serializer's tag behavior can never silently desync the pre-scan guards.
- * The const tuple above remains the single source for the tag values.
- */
+/** The reserved tag keys, shared with the file FR-009 pre-scans so they cannot desync. */
 export const RESERVED_TAG_KEYS: ReadonlySet<string> = new Set(RESERVED_TAGS);
 
-/**
- * ONE encoding of the prototype-pollution keys `serializeValue` filters out
- * of plain objects, shared with the file FR-009 pre-scans (which reject them
- * at the write boundary instead of persisting them missing).
- */
+/** Prototype-pollution keys `serializeValue` drops; the file pre-scans reject them instead. */
 export const POLLUTION_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
   "constructor",
@@ -38,36 +27,13 @@ export const POLLUTION_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Maximum nesting depth of a value tree — the shared depth ceiling of
- * every recursive walk in this grammar (`serializeValue`,
- * `deserializeValue`, `deepJsonEqual`, `validateSerializedValueGrammar`)
- * and of every file-layer write/read pre-scan that enforces it on
- * caller-owned values BEFORE the grammar is allowed to recurse: the
- * event write-boundary pre-scan (`assertLosslessEvent`,
- * `file/event-record.ts`), the checkpoint codec materializer and envelope
- * pre-scan (`materializeCanonicalOutput`, `serializeFileCheckpoint`,
- * `file/checkpointer-codec.ts`), and the resume-proof read gate
- * (`file/resume-proof.ts`). The ceiling is a grammar knob — the deepest
- * nesting this grammar's recursion has been verified safe at — and it
- * lives here, with the grammar it bounds, not in a consumer module.
- *
- * Depth counts property hops from the scan root: in a journal record the
- * record fields and the `event` value sit at depth 1, the event's children
- * at depth 2, …; in a checkpoint the `{schemaVersion, data}` envelope (or a
- * node output) is scanned at depth 1 (`initialDepth: 1`) and its children
- * sit at depth 2. A value
- * whose deepest chain exceeds the ceiling fails closed (FR-009): on the
- * READ side with a typed `err` naming the source and depth (the raw seam
- * rejects BEFORE `deserializeValue` could recurse past it), on the WRITE
- * side with the module's contextual typed boundary error naming the path
- * and depth. 512 is far below the engine's call-stack overflow threshold
- * (~20k–50k frames in V8/bun — the exact depths at which the unchecked
- * recursive walks previously overflowed), so every walk (and every
- * recursion it admits) completes on the stack, while legitimately nested
- * values (state snapshots, tool outputs — typically well under 50 levels)
- * clear it by an order of magnitude. Write and read boundaries count
- * identically within their domain, so a writer can never emit a record the
- * strict reader rejects on depth.
+ * Maximum nesting depth of a value tree: the ceiling of every walk in this
+ * grammar and of the file-layer pre-scans that enforce it before the grammar
+ * recurses. Depth counts container hops from the scan root (a checkpoint
+ * envelope is scanned at `initialDepth: 1`). Exceeding it fails closed
+ * (FR-009). 512 is far below the ~20k–50k-frame stack overflow in V8/bun and
+ * far above legitimate nesting. Write and read boundaries count identically,
+ * so a writer cannot emit a record the strict reader rejects on depth.
  */
 export const MAX_SAFE_RECORD_DEPTH = 512;
 
@@ -77,7 +43,7 @@ const isReservedTag = (key: string): key is ReservedTag =>
 /** A key that can be written as `.key` rather than `["key"]`. */
 const identifierLike = (key: string): boolean => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key);
 
-/** Diagnostic path renderer shared with `checkpointer-codec.ts` (ONE rule). */
+/** Diagnostic path renderer shared with `checkpointer-codec.ts`. */
 export const serializedPath = (parent: string, key: string | number): string => {
   if (typeof key === "number") return `${parent}[${key}]`;
   return identifierLike(key) ? `${parent}.${key}` : `${parent}[${JSON.stringify(key)}]`;
@@ -113,17 +79,10 @@ interface SerializedGrammarOptions {
 }
 
 /**
- * Validate a raw JSON value against the exact canonical grammar emitted by
- * `serializeValue`, before `deserializeValue` may reinterpret tagged objects
- * or erase pollution keys.
- *
- * The iterative validator rejects pollution keys at every depth; reserved-tag
- * objects with siblings or multiple tags; malformed Map tuples, Set payloads,
- * Date strings, and undefined markers; duplicate primitive Map keys / Set
- * values that deserialization would collapse; non-finite or negative-zero raw
- * numbers that the serializer never emits; and excessive nesting. Expected
- * failures are returned as `Result` strings so persistence adapters can map
- * them to their own typed corruption errors.
+ * Validate a raw JSON value against the exact canonical grammar `serializeValue`
+ * emits, before `deserializeValue` may reinterpret tags or erase pollution
+ * keys. Iterative; failures are strings for adapters to map to their own
+ * corruption errors.
  */
 export const validateSerializedValueGrammar = (
   value: unknown,
@@ -168,9 +127,7 @@ export const validateSerializedValueGrammar = (
     if (typeof frame.value !== "object") {
       return err(`${frame.path} has non-JSON type ${typeof frame.value}`);
     }
-    // Depth counts nested containers, matching serializeValue's recursive
-    // calls and the file codec's established boundary. Primitive leaves do
-    // not add another recursive frame.
+    // Only containers cost a hop, matching serializeValue's recursion.
     if (frame.depth > options.maxDepth) {
       return err(
         `${options.rootPath} nesting exceeds the safe depth ceiling ${options.maxDepth} at ${frame.path} (depth ${frame.depth})`,
@@ -296,24 +253,10 @@ export const validateSerializedValueGrammar = (
 };
 
 /**
- * Fail-closed depth backstop for the two RECURSIVE walks of this grammar.
- *
- * `deepJsonEqual` and `validateSerializedValueGrammar` are iterative and carry
- * their own ceiling; `serializeValue`/`deserializeValue` recurse, so the
- * ceiling `MAX_SAFE_RECORD_DEPTH` documents as belonging to "every recursive
- * walk in this grammar" has to live INSIDE them — not in whichever caller
- * remembered to pre-scan. The `file/*` layer does pre-scan (`assertLosslessEvent`,
- * the checkpoint codec, the resume-proof read gate); the `queue-bullmq/*` layer
- * hands Redis/BullMQ payloads straight to these walks, so without this backstop a
- * hostile ~20k-deep tenant payload escapes as a raw `RangeError` from a blown
- * call stack instead of a named, bounded failure.
- *
- * The backstop can never be TIGHTER than an existing pre-scan: every file-layer
- * pre-scan counts with `initialDepth` 0 or 1 against the same `maxDepth`, and
- * this walk roots at 0, so it admits at least everything they admit. Counting
- * matches `validateSerializedValueGrammar` exactly — a container costs a hop,
- * a primitive leaf does not — so a writer can never emit a value the strict
- * reader then rejects on depth.
+ * Fail-closed depth backstop inside the recursive walks: the `queue-bullmq/*`
+ * layer hands Redis payloads straight to them without a pre-scan, so a hostile
+ * deep payload would otherwise blow the stack. Rooted at 0, it is never tighter
+ * than a file-layer pre-scan.
  */
 const depthExceeded = (walk: string, depth: number): never => {
   throw new Error(
@@ -323,13 +266,8 @@ const depthExceeded = (walk: string, depth: number): never => {
 
 /**
  * Descend into a container: enforce the ceiling and return the child depth.
- *
- * The check and the increment are the SAME step — "a container costs a hop" —
- * so they are expressed once instead of as a guard line plus a `depth + 1` at
- * every recursive call. Deliberately NOT hoisted above the type dispatch:
- * primitive leaves do not cost a hop (matching `validateSerializedValueGrammar`
- * exactly, so a writer can never emit a value the strict reader rejects on
- * depth), and a guard before the dispatch would start charging them one.
+ * Called per container branch, not before the dispatch, so primitive leaves
+ * cost no hop (matching `validateSerializedValueGrammar`).
  */
 const descend = (walk: string, depth: number): number => {
   if (depth > MAX_SAFE_RECORD_DEPTH) depthExceeded(walk, depth);
@@ -386,25 +324,11 @@ const serializeAt = (value: unknown, depth: number): unknown => {
 export const serializeValue = (value: unknown): unknown => serializeAt(value, 0);
 
 /**
- * Structural equality over `serializeValue` canonical forms — the ONE shared
- * FR-009 losslessness verdict. `serializeValue` output is JSON-safe
- * (primitives, arrays, plain objects, `{__undefined__:true}` markers) EXCEPT
- * that NaN is preserved as itself, so equality must treat NaN as equal to NaN
- * (JSON would coerce it to `null` — exactly one of the silent mutations the
- * round-trip check exists to catch). -0 stays equal to 0 — the DOCUMENTED
- * accepted coercion (JSON normalizes the sign of zero; the comparison is
- * deliberately `===`, not `Object.is`, so `-0` never trips the gate).
- *
- * Shared by the event-record codec (`serializeFileEventRecord` round-trip
- * verdict) and the checkpoint codec (`serializeFileCheckpoint` bytes-⇔-
- * snapshot verdict): a single definition so the two FR-009 gates can never
- * drift apart.
- *
- * ITERATIVE (explicit pair queue) — total over arbitrary input at ANY depth:
- * a hostile unbounded-depth pair cannot overflow the call stack, matching the
- * iterative posture of the read-side pre-scans. Semantics are identical to
- * the historical recursive walk (structural equality over canonical
- * `serializeValue` forms, NaN-equals-NaN, `-0`-equals-`0`). */
+ * Structural equality over `serializeValue` canonical forms: the one FR-009
+ * losslessness verdict shared by the event-record and checkpoint codecs. NaN
+ * equals NaN (JSON would turn it into `null`, a mutation the check must catch);
+ * -0 equals 0 (the accepted JSON coercion). Iterative, so total at any depth.
+ */
 export const deepJsonEqual = (a: unknown, b: unknown): boolean => {
   if (a === b) return true;
   const pending: Array<readonly [unknown, unknown]> = [[a, b]];
@@ -468,7 +392,6 @@ const deserializeSet = (items: unknown[], next: number): Set<unknown> => {
   return set;
 };
 
-// Plain object — filter prototype pollution vectors
 const deserializePlainObject = (obj: Record<string, unknown>, next: number): Record<string, unknown> => {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
@@ -478,11 +401,9 @@ const deserializePlainObject = (obj: Record<string, unknown>, next: number): Rec
   return out;
 };
 
-// An object is a tagged Map/Set/Date/undefined when it carries a well-formed
-// serializer tag, else a plain object. The container costs the hop either way.
+// A tagged Map/Set/Date/undefined when it carries a well-formed tag, else a
+// plain object; a tag object costs a hop like any container.
 const deserializeObjectAt = (obj: Record<string, unknown>, depth: number): unknown => {
-  // Same counting as `validateSerializedValueGrammar`: the container costs
-  // the hop, and a tag object is a container like any other.
   const next = descend("deserializeValue", depth);
 
   if (UNDEFINED_TAG in obj && obj[UNDEFINED_TAG] === true) return undefined;
@@ -591,23 +512,17 @@ const streamingReplacer = () => {
 };
 
 /**
- * Serialize the supported, pre-scanned value domain to JSON storage bytes.
- * Outside that domain, `JSON.stringify` may throw or produce `undefined` at
- * runtime; persistence boundaries must apply their losslessness gate first.
- *
- * The bytes are exactly `JSON.stringify(serializeValue(value))`
- * (serialize-streaming-parity.test.ts is the oracle), but the grammar is
- * streamed through the replacer, so a large value is never held twice.
+ * Serialize the supported, pre-scanned value domain to JSON bytes, exactly
+ * `JSON.stringify(serializeValue(value))` (serialize-streaming-parity.test.ts),
+ * streamed so a large value is never held twice. Persistence boundaries apply
+ * their losslessness gate first.
  */
 export const toJson = (value: unknown): string => JSON.stringify(value, streamingReplacer());
 
 /**
- * Deserialize JSON emitted by `toJson` for the supported collision-free,
- * lossless value domain. Plain objects must not use the reserved serializer
- * tag keys (`__map__`, `__set__`, `__date__`, `__undefined__`): tag-shaped
- * objects are intentionally decoded as their Map/Set/Date/undefined values,
- * so `fromJson(toJson(value))` is not an identity for such ambiguous inputs.
- * Throws on malformed JSON or malformed tagged values.
+ * Deserialize JSON emitted by `toJson`. Plain objects using a reserved tag key
+ * decode as the tagged value, so the round-trip is not an identity for them.
+ * Throws on malformed JSON or tagged values.
  */
 export const fromJson = (json: string): unknown =>
   deserializeValue(JSON.parse(json));

@@ -6,7 +6,6 @@ import {
   AzureMonitorExporter,
   AzureMonitorExporterConfigError,
   createAzureMonitorExporter,
-  translateSpanForFoundry,
   type AzureMonitorInnerOpts,
 } from "./azure-monitor-exporter.js";
 import { setFrameworkLogger, __resetFrameworkLogger, type FrameworkLogger } from "../logger.js";
@@ -177,18 +176,6 @@ describe("real Azure exporter load path (no seam) — integration smoke", () => 
 });
 
 describe("pass-through translation leaves spans untouched", () => {
-  it("translateSpanForFoundry returns the SAME span reference", () => {
-    const span = fakeSpan("llm", {
-      "gen_ai.system": "anthropic",
-      "gen_ai.request.model": "claude-3",
-      "ai.llm.cost_usd": 0.0012,
-      "ai.node.id": "node-1",
-    });
-    const out = translateSpanForFoundry(span);
-    expect(out).toBe(span);
-    expect(out.attributes).toEqual(span.attributes);
-  });
-
   it("export forwards spans with attributes unchanged to the inner exporter", async () => {
     const inner = new FakeInner();
     const exp = createAzureMonitorExporter({ createInner: () => inner });

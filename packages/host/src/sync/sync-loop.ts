@@ -1,17 +1,7 @@
 /**
- * Sync Loop — Orchestrates periodic git sync and DAG registry updates.
- *
- * The sync loop:
- * 1. Waits for poll interval
- * 2. Pulls remote changes (remote mode only, after initial sync)
- * 3. Reads current SHA (rev-parse HEAD — now reflects remote state)
- * 4. Compares with last known SHA — short-circuits if unchanged
- * 5. Checks if lockfile changed → runs bun install
- * 6. Discovers and loads all DAGs
- * 7. Builds new immutable registry snapshot
- * 8. Returns SyncResult to caller (registry swap performed externally by host.ts)
- *
- * Error isolation: A single DAG import failure does NOT block others.
+ * Periodic git sync: pull (remote mode), read SHA, short-circuit if unchanged,
+ * `bun install` on lockfile change, load all DAGs into a frozen registry. The
+ * registry swap is performed by host.ts. One DAG's import failure never blocks others.
  *
  * @satisfies FR-001 — Poll git branch at configurable interval and detect new commits
  * @satisfies FR-005 — Run bun install if the lockfile (bun.lock / bun.lockb) changed between commits
@@ -32,87 +22,41 @@ import type { GitPort, ModuleLoaderPort, Clock, BulkLoadResult } from "../ports.
 import { loadResultToRegisteredDag } from "../domain/dag-factory.js";
 import type { HostTimeoutDefaults } from "../domain/dag-factory.js";
 
-// ── Types ──────────────────────────────────────────────────────────────────
-
-/**
- * The result of a single sync cycle — proper discriminated union.
- * Each variant carries exactly the fields relevant to its outcome.
- *
- * SHA semantics per variant:
- * - no-change: `currentSha` — the confirmed-unchanged SHA
- * - updated: `newSha` — the newly synced SHA
- * - error: `previousSha` — the last known-good SHA, or `null` if the failure happened
- *   before any successful sync
- * - skipped: `previousSha` — the last known SHA (or `null` if never synced)
- */
+/** `previousSha` is the last known-good SHA, `null` before any successful sync. */
 type SyncResult =
   | { readonly kind: "no-change"; readonly currentSha: GitSha }
   | { readonly kind: "updated"; readonly newSha: GitSha; readonly registry: Registry; readonly errors: readonly { readonly path: string; readonly error: HostError }[] }
   | { readonly kind: "error"; readonly previousSha: GitSha | null; readonly syncError: HostError }
   | { readonly kind: "skipped"; readonly previousSha: GitSha | null; readonly reason: "already-in-progress" };
 
-/**
- * Configuration for the sync loop.
- */
 export interface SyncConfig {
   readonly repoPath: string;
   readonly repoUrl: string;
   readonly branch: string;
   readonly pollIntervalMs: number;
   readonly isLocalMode: boolean;
-  /** Host-level timeout defaults for DAG factory. */
   readonly hostTimeoutDefaults?: HostTimeoutDefaults;
 }
 
-/**
- * Logger interface for sync operations.
- * Identical to LogPort — kept as a named alias for clarity at call sites.
- */
 export type SyncLogger = import("../ports.js").LogPort;
 
-/**
- * Callback invoked when a sync cycle begins (before pulling).
- */
 type OnSyncStarted = () => void;
 
-/**
- * Callback invoked when sync completes with a new registry.
- */
 type OnSyncComplete = (registry: Registry, sha: GitSha) => void;
 
-/**
- * Callback invoked when sync completes with no changes (SHA unchanged).
- */
 type OnSyncNoChange = (sha: GitSha) => void;
 
-/**
- * Callback invoked when sync fails.
- */
 type OnSyncError = (error: HostError) => void;
 
-/**
- * Handle returned from startSyncLoop to control the loop.
- */
 export interface SyncLoopHandle {
   readonly stop: () => void;
   readonly triggerSync: () => Promise<SyncResult>;
 }
 
-// ── Core Sync Logic (depends on ports) ─────────────────────────────────────
-
 /**
- * Load every DAG at `sha`, isolate per-DAG load failures, and freeze the result
- * into an immutable registry.
- *
- * ONE definition shared by `initialSync` and `executeSyncCycle`. Both perform the
- * same four steps — loadAll, warn per isolated failure, map to registered DAGs,
- * freeze — and both then log the same counts. Keeping two copies risked the
- * initial boot and the steady-state refresh disagreeing about what a "loaded"
- * registry is, which is precisely the drift that would show up as a DAG present
- * after boot but absent after the first sync (or the reverse).
- *
- * `label` distinguishes the two completion log lines ("Sync complete" vs
- * "Initial sync complete"), which operators grep for separately.
+ * Load every DAG at `sha`, isolating per-DAG failures, and freeze the registry.
+ * Shared by boot and steady-state sync so both agree on what "loaded" means.
+ * `label` keeps the two completion log lines distinct for operators.
  */
 const loadRegistryAt = async (
   sha: GitSha,
@@ -125,14 +69,11 @@ const loadRegistryAt = async (
   },
 ): Promise<{
   readonly registry: Registry;
-  /** The isolated per-DAG load failures, forwarded verbatim to the sync outcome. */
   readonly errors: BulkLoadResult["errors"];
 }> => {
   const { loader, config, clock, logger } = deps;
   const bulkResult = await loader.loadAll(config.repoPath, sha);
 
-  // Per-DAG load failures are ISOLATED: one broken DAG must not take the whole
-  // registry down, so each is warned and the rest still load.
   for (const loadError of bulkResult.errors) {
     logger.warn(`DAG load failed (isolated): ${loadError.path}`, { error: loadError.error });
   }
@@ -152,10 +93,7 @@ const loadRegistryAt = async (
   return { registry, errors: bulkResult.errors };
 };
 
-/**
- * Step 4 of a sync cycle: run `bun install` when the lockfile changed (skipped in
- * local mode and on first sync). An `err` is the install failure to surface.
- */
+/** Skipped in local mode and on first sync. */
 const installIfLockfileChanged = async (
   git: GitPort,
   config: SyncConfig,
@@ -164,31 +102,27 @@ const installIfLockfileChanged = async (
   logger: SyncLogger,
 ): Promise<Result<void, HostError>> => {
   if (config.isLocalMode || lastSha === null) return ok(undefined);
+  const install = async (failure: string): Promise<Result<void, HostError>> => {
+    const installResult = await git.install(config.repoPath);
+    if (!installResult.ok) logger.error(failure, { error: installResult.error });
+    return installResult;
+  };
   const lockResult = await git.hasLockfileChanged(config.repoPath, lastSha, currentSha);
   if (!lockResult.ok) {
-    // Fail-safe: when we can't determine if lockfile changed, run install defensively.
     // Skipping could cause "Cannot find module" errors for new dependencies.
     logger.warn("Failed to check lockfile changes — running bun install defensively", {
       error: lockResult.error,
       fromSha: lastSha,
       toSha: currentSha,
     });
-    const installResult = await git.install(config.repoPath);
-    if (!installResult.ok) logger.error("bun install failed (defensive)", { error: installResult.error });
-    return installResult;
+    return install("bun install failed (defensive)");
   }
   if (!lockResult.value) return ok(undefined);
   logger.info("lockfile changed, running bun install");
-  const installResult = await git.install(config.repoPath);
-  if (!installResult.ok) logger.error("bun install failed", { error: installResult.error });
-  return installResult;
+  return install("bun install failed");
 };
 
-/**
- * Steps 1–2 of a sync cycle: pull in remote mode after the initial sync (so
- * rev-parse reflects remote state), then read the current SHA. An `err` is the
- * failure to surface; the next interval retries.
- */
+/** Pull first in remote mode after the initial sync, so rev-parse reflects remote state. */
 const pullAndReadSha = async (
   git: GitPort,
   config: SyncConfig,
@@ -214,17 +148,7 @@ const pullAndReadSha = async (
   return shaResult;
 };
 
-/**
- * Execute a single sync cycle. This is the core logic without timer management.
- *
- * Steps:
- * 1. Pull changes in remote mode after the initial sync
- * 2. Get the current SHA
- * 3. Compare with the last SHA — skip if unchanged
- * 4. Check lockfile changes → bun install
- * 5. Discover + load all DAGs
- * 6. Build the new registry
- */
+/** One sync cycle, without timer management. */
 export const executeSyncCycle = async (
   git: GitPort,
   loader: ModuleLoaderPort,
@@ -239,18 +163,15 @@ export const executeSyncCycle = async (
   }
   const currentSha = current.value;
 
-  // Step 3: Skip if unchanged
   if (currentSha === lastSha) {
     return { kind: "no-change", currentSha };
   }
 
-  // Step 4: Check lockfile changes (skip in local mode and on first sync)
   const installed = await installIfLockfileChanged(git, config, lastSha, currentSha, logger);
   if (!installed.ok) {
     return { kind: "error", previousSha: lastSha, syncError: installed.error };
   }
 
-  // Steps 5 + 6: discover, load (isolating per-DAG failures) and freeze.
   const { registry, errors } = await loadRegistryAt(currentSha, "Sync complete", {
     loader,
     config,
@@ -266,8 +187,6 @@ export const executeSyncCycle = async (
   };
 };
 
-// ── Cycle Result Dispatch ──────────────────────────────────────────────────
-
 interface CycleResultCallbacks {
   readonly onComplete: OnSyncComplete;
   readonly onNoChange: OnSyncNoChange;
@@ -275,27 +194,20 @@ interface CycleResultCallbacks {
 }
 
 /**
- * Notify the callback matching a finished cycle and return the SHA the loop
- * should track next. Callbacks run BEFORE the SHA advances.
+ * Notify the matching callback and return the SHA to track next. Callbacks run
+ * before the SHA advances, so a throwing callback makes the next cycle retry.
  */
 const notifyCycleResult = (
   result: SyncResult,
   callbacks: CycleResultCallbacks,
   lastSha: GitSha | null,
 ): GitSha | null =>
-  // Exhaustive: a new SyncResult variant is a compile error here
-  // rather than a cycle that silently notifies no one.
   match(result)
     .with({ kind: "updated" }, (updated) => {
-      // Call onComplete BEFORE advancing SHA — if onComplete throws,
-      // SHA stays at lastSha so the next cycle will retry this commit.
       callbacks.onComplete(updated.registry, updated.newSha);
       return updated.newSha;
     })
     .with({ kind: "no-change" }, (unchanged) => {
-      // Transition syncing → ready (sync succeeded, nothing changed).
-      // Call onNoChange BEFORE advancing SHA — if onNoChange throws, the SHA
-      // stays so the next cycle re-runs the cycle.
       callbacks.onNoChange(unchanged.currentSha);
       return unchanged.currentSha;
     })
@@ -304,20 +216,13 @@ const notifyCycleResult = (
       return lastSha;
     })
     .with({ kind: "skipped" }, () => {
-      // Not reachable here: `skipped` is produced by doSync's re-entrancy
-      // guard, before executeSyncCycle runs. It shares the SyncResult
-      // type but not this path — the in-progress cycle owns the callbacks,
-      // so firing any of them again would double-report one sync. The
-      // if-chain this replaced omitted the case silently; stating it is the
-      // whole point of `.exhaustive()`.
+      // Unreachable: produced by doSync's re-entrancy guard; the in-progress
+      // cycle owns the callbacks, so firing one here would double-report.
       return lastSha;
     })
     .exhaustive();
 
-/**
- * Recover state machine from "syncing" on unexpected throw.
- * Without this, the host remains stuck in syncing phase permanently.
- */
+/** Without this, an unexpected throw leaves the host stuck in the syncing phase. */
 const recoverFromUnexpectedThrow = (
   e: unknown,
   onError: OnSyncError,
@@ -344,11 +249,6 @@ const recoverFromUnexpectedThrow = (
   };
 };
 
-// ── Timer-Based Sync Loop ──────────────────────────────────────────────────
-
-/**
- * Start the sync loop. Returns a handle to stop the loop or trigger manual sync.
- */
 export const startSyncLoop = (
   git: GitPort,
   loader: ModuleLoaderPort,
@@ -382,7 +282,6 @@ export const startSyncLoop = (
     }
   };
 
-  // Start the polling timer
   const timer = setInterval(() => {
     doSync().catch((e) => {
       logger.error("Unhandled error in sync loop", {
@@ -398,11 +297,6 @@ export const startSyncLoop = (
   };
 };
 
-/**
- * Perform a single initial sync (used at startup before starting the loop).
- * Clones the repo and installs its dependencies if not in local mode, then
- * loads all DAGs.
- */
 export const initialSync = async (
   git: GitPort,
   loader: ModuleLoaderPort,
@@ -410,7 +304,6 @@ export const initialSync = async (
   logger: SyncLogger,
   clock: Clock = Date.now,
 ): Promise<Result<{ registry: Registry; sha: GitSha }, HostError>> => {
-  // Clone if not local mode
   if (!config.isLocalMode) {
     const cloneResult = await git.clone(config.repoUrl, config.repoPath, {
       branch: config.branch,
@@ -420,10 +313,8 @@ export const initialSync = async (
       return cloneResult;
     }
 
-    // A fresh clone has no node_modules — install before the first dynamic
-    // import, or every dag.ts with a dependency fails to load (import-failed)
-    // and the host boots with 0 DAGs. Fail closed instead: a refused start
-    // names the real problem. (No-op when the repo has no package.json.)
+    // A fresh clone has no node_modules: without install every dag.ts with a
+    // dependency fails to import and the host boots with 0 DAGs. Fail closed.
     logger.info("Installing DAG repo dependencies (initial clone)...");
     const installResult = await git.install(config.repoPath);
     if (!installResult.ok) {
@@ -431,7 +322,6 @@ export const initialSync = async (
     }
   }
 
-  // Get initial SHA
   const shaResult = await git.currentSha(config.repoPath);
   if (!shaResult.ok) {
     return shaResult;

@@ -1,22 +1,8 @@
 /**
- * Built-in HTTP capability implementation using native `fetch`.
- *
- * Wraps the standard Fetch API with:
- * - Zod schema validation of response bodies
- * - Result-based error handling (no exceptions escape)
- * - Configurable base URL, default headers, and timeout
- * - FrameworkError mapping for network, timeout, caller-abort, and validation
- *   failures (timeout/network → `transient`; caller-abort → `aborted`; invalid
- *   JSON or schema mismatch → non-retriable `node-crash`)
- *
- * @example
- * ```ts
- * const httpHandle = createHttpCapability({
- *   baseUrl: "https://api.example.com",
- *   defaultHeaders: { "Authorization": `Bearer ${token}` },
- *   timeoutMs: 10_000,
- * });
- * ```
+ * Built-in HTTP capability over native `fetch`: Zod-validated response bodies,
+ * Result-based errors (no exceptions escape). Timeout/network → `transient`;
+ * caller-abort → `aborted`; invalid JSON or schema mismatch → non-retriable
+ * `node-crash`.
  */
 
 import type { z } from "zod";
@@ -28,10 +14,6 @@ import type { CapabilityHandle } from "../types/capability-handle.js";
 import { nodeId } from "../types/ids.js";
 import { frameworkError } from "../types/error-factories.js";
 
-// ---------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------
-
 export interface HttpCapabilityConfig {
   /** Base URL prepended to all relative paths. */
   readonly baseUrl?: string;
@@ -40,10 +22,6 @@ export interface HttpCapabilityConfig {
   /** Default timeout in ms (overridable per-call). */
   readonly timeoutMs?: number;
 }
-
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
 
 /** Sentinel node ID for HTTP capability errors (not tied to a specific DAG node). */
 const HTTP_NODE_ID = nodeId("http-capability");
@@ -55,9 +33,6 @@ const buildUrl = (baseUrl: string | undefined, url: string): string => {
   return `${base}${path}`;
 };
 
-// Route through the canonical `frameworkError.transient` factory so the
-// `httpStatus` spread logic lives in exactly one place; this helper just pins
-// the HTTP sentinel node id.
 const makeTransientError = (message: string, httpStatus?: number): FrameworkError =>
   frameworkError.transient(HTTP_NODE_ID, message, httpStatus);
 
@@ -87,7 +62,6 @@ async function executeRequest<T>(
     headers["Content-Type"] = (opts as HttpBodyRequestOpts<T>).contentType ?? "application/json";
   }
 
-  // Build abort controller for timeout
   let controller: AbortController | undefined;
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   let onExternalAbort: (() => void) | undefined;
@@ -97,19 +71,14 @@ async function executeRequest<T>(
     controller = new AbortController();
     const ctrl = controller;
 
-    // If the signal is already aborted, abort immediately
     if (signal?.aborted) {
       return err({ kind: "aborted", reason: `HTTP request aborted: ${method} ${fullUrl}` });
     }
 
     if (timeoutMs != null) {
-      // Abort with a sentinel `Error("timeout")`: the catch block below
-      // discriminates a timeout from a caller-abort by matching this reason
-      // (`error.message === "timeout"`). This couples the abort reason here to
-      // the string match there — keep them in sync. If a runtime does not
-      // forward the abort reason to the fetch rejection, the error surfaces as a
-      // generic `AbortError` and falls through to the `aborted` branch instead
-      // (a timeout reported as a caller-abort — acceptable degradation).
+      // The catch below tells a timeout from a caller-abort by this sentinel
+      // reason's message; keep them in sync. A runtime that does not forward
+      // the reason reports a timeout as `aborted` (acceptable degradation).
       timeoutId = setTimeout(() => ctrl.abort(new Error("timeout")), timeoutMs);
     }
     if (signal) {
@@ -135,9 +104,8 @@ async function executeRequest<T>(
       ));
     }
 
-    // Distinguish transport/parse failure from schema failure: a malformed
-    // body (truncated JSON, HTML gateway page) must not silently become
-    // `null` and vanish into a nullable schema.
+    // A malformed body (truncated JSON, HTML gateway page) must not become
+    // `null` and pass a nullable schema.
     let responseBody: unknown;
     try {
       responseBody = await response.json();
@@ -168,17 +136,11 @@ async function executeRequest<T>(
     }
     return err(makeTransientError(`HTTP request failed: ${String(error)}`));
   } finally {
-    // Release timer and external-signal listener on every path — without
-    // this, a long-lived shared parent signal accumulates listeners (and
-    // their captured controllers) across requests.
+    // Without this, a long-lived shared parent signal accumulates listeners.
     if (timeoutId != null) clearTimeout(timeoutId);
     if (signal && onExternalAbort) signal.removeEventListener("abort", onExternalAbort);
   }
 }
-
-// ---------------------------------------------------------------------------
-// Implementation
-// ---------------------------------------------------------------------------
 
 const createHttpClient = (config: HttpCapabilityConfig): HttpCapability => ({
   get: <T>(url: string, opts: HttpRequestOpts<T>) =>
@@ -197,28 +159,16 @@ const createHttpClient = (config: HttpCapabilityConfig): HttpCapability => ({
     executeRequest("DELETE", url, undefined, opts, config),
 });
 
-// ---------------------------------------------------------------------------
-// Public factory
-// ---------------------------------------------------------------------------
-
 /**
- * Create the built-in HTTP capability handle.
+ * Create the built-in HTTP capability handle (stateless: no connect/close).
  *
  * @example
  * ```ts
- * import { createHttpCapability } from "@fuguejs/framework";
- *
  * const http = createHttpCapability({
  *   baseUrl: "https://api.example.com",
  *   defaultHeaders: { Authorization: `Bearer ${token}` },
  *   timeoutMs: 10_000,
  * });
- *
- * // Pass to runtime or makeNodeContext — NodeContextInit.runId accepts a
- * // plain string or a branded RunId:
- * const runId = "r1";
- * const dagId = "d1";
- * const ctx = makeNodeContext({ runId, dagId, http: http.client });
  * ```
  */
 export const createHttpCapability = (
@@ -226,21 +176,11 @@ export const createHttpCapability = (
 ): CapabilityHandle<"http"> => ({
   name: "http",
   client: createHttpClient(config),
-  // HTTP capability is stateless (no connection pool) — no connect/close needed.
 });
 
 /**
- * Create a fake HTTP capability for testing. Accepts a response map that
- * matches URL patterns to canned responses. Route values are either the raw
- * response body, or a `FakeHttpRoute` (`{ status?, body, matchBody? }`) when you
- * need to simulate an error status or assert the request payload — a `status`
- * outside 2xx produces the same `transient` error (with `httpStatus` set) as the
- * real capability.
- *
- * To pin the request body a node sends (the real capability serialises it; this
- * fake otherwise ignores it), supply `matchBody`: if it returns `false` for the
- * request body, the route does not match and a transient error is returned — so
- * a wrong-payload bug fails the test instead of silently passing.
+ * A shaped route for `createFakeHttpCapability`. A `status` outside 2xx produces
+ * the same `transient` error (with `httpStatus`) as the real capability.
  *
  * @example
  * ```ts
@@ -259,20 +199,12 @@ export const createHttpCapability = (
 export interface FakeHttpRoute {
   readonly status?: number;
   readonly body: unknown;
-  /**
-   * Optional assertion on the request body the node sent. When present and it
-   * returns `false`, the route does not match (transient error) — lets a test
-   * catch a node that sends the wrong payload, which the body-agnostic fake
-   * would otherwise let pass.
-   */
+  /** Assertion on the request body; `false` fails the route with a transient error. */
   readonly matchBody?: (body: unknown) => boolean;
 }
 
+/** A fake HTTP capability for tests; route values are a raw body or a `FakeHttpRoute`. */
 export const createFakeHttpCapability = (
-  // A route value is either a raw response body or a shaped `FakeHttpRoute`
-  // (`{ status, body, matchBody? }`); the two are discriminated structurally at
-  // runtime in `matchRoute`. The type is `unknown` because `FakeHttpRoute |
-  // unknown` collapses to `unknown` and would convey no extra information.
   routes: Readonly<Record<string, unknown>>,
 ): CapabilityHandle<"http"> => {
   const client: HttpCapability = {
@@ -306,22 +238,13 @@ function matchRoute<T>(
 
   const isShapedRoute = typeof route === "object" && route !== null && "body" in route;
 
-  // Optional request-body assertion: a mismatch means this node sent the wrong
-  // payload — surface it loudly rather than returning the canned success.
   if (isShapedRoute) {
-    const matchBody = (route as FakeHttpRoute).matchBody;
+    const { matchBody, status, body } = route as FakeHttpRoute;
     if (matchBody && !matchBody(requestBody)) {
       return err(makeTransientError(`Fake route ${key}: request body did not match matchBody`));
     }
-  }
-
-  // Mirror the real capability: a non-2xx status becomes a transient error
-  // carrying `httpStatus`, so nodes branching on status are testable.
-  if (isShapedRoute) {
-    const status = (route as FakeHttpRoute).status;
     if (status != null && (status < 200 || status >= 300)) {
-      const bodyText = String((route as FakeHttpRoute).body ?? "");
-      return err(makeTransientError(`HTTP ${status}: ${bodyText.slice(0, 500)}`, status));
+      return err(makeTransientError(`HTTP ${status}: ${String(body ?? "").slice(0, 500)}`, status));
     }
   }
 

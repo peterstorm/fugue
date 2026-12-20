@@ -5,7 +5,6 @@ import { fwLogger } from "../logger.js";
 import { attemptDispatchEvent } from "./dispatch.js";
 import { match } from "ts-pattern";
 import { safeDiagnosticRender, safeErrorMessage } from "../types/safe-error.js";
-export { dispatchEvent } from "./dispatch.js";
 
 export type { RunSummary } from "./run-summary.js";
 import { retriesAmong, type RunSummary } from "./run-summary.js";
@@ -37,7 +36,7 @@ export function computeRunSummary(
       .with({ type: "freshness-violation" }, () => { freshnessViolationCount++; })
       .with({ type: "human-intervention" }, () => { humanInterventionCount++; })
       .with({ type: "route-decided" }, () => { routeDecisionCount++; })
-      .otherwise(() => { /* no-op for run-start, run-end, sub-span, node-pruned, witness-captured, write-attempted */ });
+      .otherwise(() => {});
   }
 
   return {
@@ -52,13 +51,9 @@ export function computeRunSummary(
   };
 }
 
-/** Per-run buffer entry — events plus its latest activity timestamp. */
 interface RunBuffer {
   events: ObserverEvent[];
-  /** Last wall-clock time this run produced an event; refreshed per event so
-   * the orphan sweep evicts INACTIVE buffers only — an active long-running
-   * run must never be dropped mid-run (its run summary would be silently
-   * zeroed at a late run-end). */
+  /** Refreshed per event, so the orphan sweep never drops an active long-running run mid-run. */
   lastActivityAt: number;
 }
 
@@ -67,12 +62,10 @@ interface BufferedObserverOpts {
   readonly ttlMs?: number;
   /** Sweep interval for dropping stale buffers. Default 5min. */
   readonly sweepIntervalMs?: number;
-  /** Injectable clock; defaults to `Date.now`. Used by tests for deterministic eviction. */
+  /** Injectable clock; defaults to `Date.now`. */
   readonly now?: () => number;
   /**
-   * Called when an event fails to replay to the inner observer. Receives the
-   * failed event and the error. Use this to wire a dead-letter sink (write to
-   * disk, push to a secondary queue) for events that would otherwise be lost.
+   * Dead-letter seam for an event that fails to replay to the inner observer.
    * When omitted, failures are logged at error level and the event is dropped.
    */
   readonly onReplayFailure?: (event: ObserverEvent, error: unknown) => void;
@@ -94,16 +87,10 @@ const bestEffortLog = (
 };
 
 /**
- * Buffered observer that accumulates per-run events and flushes them according
- * to a persistence policy (tail-based sampling). Implements `Observer` for event
- * ingestion and `Disposable` for resource cleanup.
- *
- * Lifecycle: construct → observe(event) → close() / [Symbol.dispose]()
- *
- * Events are buffered by runId. On `run-end`, the persistence policy decides
- * whether to flush the run's events to the downstream exporter. Runs inactive
- * for `ttlMs` are evicted to bound memory; `sweepIntervalMs` controls how often
- * that eviction check runs.
+ * Buffers events per run and, on `run-end`, lets the persistence policy decide
+ * whether to replay them to the inner observer (tail-based sampling). Runs
+ * inactive for `ttlMs` are evicted to bound memory. Call `close()` (or dispose)
+ * to stop the sweep.
  */
 export class BufferedObserver implements Observer, Disposable {
   private readonly buffers = new Map<string, RunBuffer>();
@@ -159,14 +146,10 @@ export class BufferedObserver implements Observer, Disposable {
   }
 
   /**
-   * Hostile-seam guard for the injected clock, parity with the file backend's
-   * readClock discipline (ADR-0080): a throwing clock must never escape as an
-   * uncaught timer exception, and a non-finite stamp must never silently
-   * disable eviction (a NaN cutoff makes timestamp comparisons permanently
-   * false — orphaned run buffers would never be dropped and no diagnostic
-   * would ever fire). Returns `null`, after a loud diagnostic, when the clock
-   * cannot be trusted this cycle; every caller skips rather than comparing
-   * against garbage.
+   * Hostile-clock guard (ADR-0080): a throwing clock must not escape as an
+   * uncaught timer exception, and a non-finite stamp (whose NaN cutoff would
+   * silently disable eviction) is refused. Returns `null` after a diagnostic;
+   * callers skip rather than compare against garbage.
    */
   private readClock(): number | null {
     let nowMs: number;
@@ -189,10 +172,7 @@ export class BufferedObserver implements Observer, Disposable {
     return nowMs;
   }
 
-  /** Drop run buffers whose LAST ACTIVITY exceeded `ttlMs` without a run-end.
-   * Inactivity-based (not open-time-based): a run that kept emitting events
-   * is alive and must not be evicted mid-run. Orphaned runs (no events since
-   * open) still evict exactly as before. */
+  /** Drop run buffers inactive for longer than `ttlMs` without a run-end. */
   evictStale(): void {
     const nowMs = this.readClock();
     if (nowMs === null) return;
@@ -214,11 +194,7 @@ export class BufferedObserver implements Observer, Disposable {
     if (!buf) {
       const createdAt = this.readClock();
       if (createdAt === null) {
-        // A run buffer cannot be opened without a trustworthy stamp, and an
-        // unstampable buffer could never be evicted — fail loud through the
-        // established accounting (counted + dead-letter-or-log, never both,
-        // never neither) rather than persisting a NaN/Infinity stamp that
-        // orphans this run for the observer's lifetime.
+        // An unstampable buffer could never be evicted: account the event as a failure instead.
         this.accountDispatchFailure(
           event,
           new Error("clock unavailable — cannot stamp run buffer; event dropped"),
@@ -229,22 +205,16 @@ export class BufferedObserver implements Observer, Disposable {
       buf = { events: [], lastActivityAt: createdAt };
       this.buffers.set(runId, buf);
     }
-    // An open buffer absorbs the event even when the clock misbehaves
-    // (hostile-clock parity): the activity refresh is best-effort — a null
-    // stamp leaves lastActivityAt stale, but the sweep is disabled that
-    // cycle anyway (readClock gate), so no active run is evicted on stale
-    // data while the clock is broken.
+    // An open buffer absorbs the event even when the clock misbehaves; a stale
+    // stamp is harmless because the sweep is disabled while the clock is broken.
     const activity = this.readClock();
     if (activity !== null) buf.lastActivityAt = activity;
     buf.events.push(event);
   }
 
   /**
-   * ONE accounting contract for a dispatch failure: count it in
-   * `dispatchErrors` AND route it through the dead-letter seam, or log it —
-   * never both, never neither. The replay loop and the run-end dispatch
-   * share this so a future divergence between the two catch sites cannot
-   * silently re-open the leak class those pins guard.
+   * The one accounting contract for a dispatch failure: count it, then route it
+   * through the dead-letter seam or log it — never both, never neither.
    */
   private accountDispatchFailure(event: ObserverEvent, error: unknown, label: string): void {
     this.dispatchErrorCount++;
@@ -274,8 +244,7 @@ export class BufferedObserver implements Observer, Disposable {
     }
   }
 
-  // Policy evaluation is programmer-provided — let bugs surface visibly.
-  // Fail-open: flush on policy error to avoid silent data loss.
+  // Fail-open: flush on a policy error to avoid silent data loss.
   private shouldFlushRun(summary: RunSummary): boolean {
     try {
       return this.policy.shouldFlush(summary);
@@ -304,12 +273,6 @@ export class BufferedObserver implements Observer, Disposable {
         `[BufferedObserver] ${replayFailures}/${events.length} events lost during replay for run ${e.runId}`,
       );
     }
-    // Guard the final run-end dispatch the same way as the replay loop —
-    // an unguarded throw here used to escape, skip buffer cleanup, and
-    // leak the run-id's events for the lifetime of the observer. The
-    // failure is accounted exactly like the replay loop's in production:
-    // counted in `dispatchErrors` and routed through `onReplayFailure` (the
-    // dead-letter seam), not logged-and-forgotten.
     const runEndDispatch = attemptDispatchEvent(this.inner, e);
     if (runEndDispatch.kind === "failed") {
       this.accountDispatchFailure(e, runEndDispatch.error, "run-end");
@@ -319,10 +282,7 @@ export class BufferedObserver implements Observer, Disposable {
   private handleRunEnd(e: RunEndEvent): void {
     const buf = this.buffers.get(e.runId);
     if (!buf) {
-      // An unmatched run-end means the inner observer is about to see a
-      // run-end with no preceding run-start. Surface this rather than
-      // silently emitting an orphan event — it usually indicates a buggy
-      // caller or a double-finalize race.
+      // Usually a buggy caller or a double-finalize race.
       bestEffortLog("warn", `[BufferedObserver] onRunEnd for unknown runId=${e.runId}`);
     }
     const events = buf?.events ?? [];
@@ -342,8 +302,7 @@ export class BufferedObserver implements Observer, Disposable {
         );
       }
     } finally {
-      // Always clear the buffer — orphaning it on a flush-time throw is what
-      // produced the leak in the first place.
+      // Always clear the buffer, even on a flush-time throw.
       this.buffers.delete(e.runId);
     }
   }

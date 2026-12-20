@@ -2,7 +2,7 @@ import { FE, witness, RN } from "./_freshness-helpers.js";
 import { afterEach, describe, expect, it } from "bun:test";
 import fc from "fast-check";
 import { RecordingObserver, createObserver } from "../observer/observer.js";
-import { dispatchEvent } from "../observer/buffered.js";
+import { dispatchEvent } from "../observer/dispatch.js";
 import type { ObserverEvent } from "../types/events.js";
 import type { RunId, NodeId, DagId } from "../types/ids.js";
 import { __resetFrameworkLogger, setFrameworkLogger } from "../logger.js";

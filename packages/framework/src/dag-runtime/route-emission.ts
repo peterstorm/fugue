@@ -1,9 +1,6 @@
-// route-emission — routing-decision computation + observer event emission.
-//
-// Extracted from executor.ts for clarity and testability. After all nodes
-// in a wave succeed, compute routing decisions for source nodes that have
-// conditional out-edges, emit route-decided and node-pruned observer events,
-// and return the decisions for inclusion in the wave-done DagEvent.
+// route-emission — after a wave succeeds, decide routes for nodes with
+// conditional out-edges, emit route-decided / node-pruned, and return the
+// decisions for the wave-done event.
 
 import type { FrameworkError } from "../types/errors.js";
 import type { NodeId } from "../types/ids.js";
@@ -17,24 +14,14 @@ import type { PostWaveContext } from "./post-wave-context.js";
 import { nodeErrorEmitter } from "./post-wave-context.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 
-/**
- * Result of the routing-decision phase. Contains the per-source-node
- * decisions for the wave-done event, and an optional early-failure event
- * when a predicate is malformed (short-circuits the wave).
- */
 interface RoutingPhaseResult {
-  /** Per-source-node routing decisions. Empty map when no conditional edges fired. */
   readonly decisions: ReadonlyMap<NodeId, Decision>;
-  /** Per-node extracted confidence values for persisting into the transition context. */
+  /** Extracted confidence values, persisted into the transition context. */
   readonly confidenceValues: ReadonlyMap<NodeId, Confidence | null>;
-  /** When a predicate is malformed or confidence extraction fails, short-circuit wave. */
+  /** A malformed predicate or failed extraction short-circuits the wave. */
   readonly earlyFailure?: Extract<DagEvent, { type: "node-failed" }>;
 }
 
-/**
- * Compute routing decisions for all wave nodes that have conditional out-edges.
- * Emits `route-decided` and `node-pruned` observer events for each routing decision.
- */
 export function emitRoutingDecisions(
   ctx: PostWaveContext,
   newOutputs: ReadonlyMap<NodeId, unknown>,
@@ -44,12 +31,11 @@ export function emitRoutingDecisions(
   const routingDecisions = new Map<NodeId, Decision>();
   const confidenceValues = new Map<NodeId, Confidence | null>();
 
-  /**
-   * THE one node-error emission (round-38 cs-2, replacing three near-copies;
-   * now shared with the freshness step via `nodeErrorEmitter`). Each site
-   * differs only in the node it blames, the typed error and the display text.
-   */
   const emitNodeError = nodeErrorEmitter(ctx);
+  const fail = (nodeId: NodeId, display: string, error: FrameworkError): RoutingPhaseResult => {
+    emitNodeError(nodeId, display, error);
+    return { decisions: routingDecisions, confidenceValues, earlyFailure: { type: "node-failed", nodeId, error } };
+  };
 
   for (const nodeId of waveNodeIds) {
     if (!newOutputs.has(nodeId)) continue;
@@ -58,60 +44,32 @@ export function emitRoutingDecisions(
 
     const output = newOutputs.get(nodeId);
 
-    // Runtime type-safety guard: validate output against the source node's
-    // outputSchema before passing it to predicates (which are typed as
-    // Predicate<unknown> at runtime due to heterogeneous DAGs). This catches
-    // wiring bugs where the wrong node's output reaches a predicate.
+    // Predicates are `Predicate<unknown>` at runtime: re-check the output against
+    // its schema so a wiring bug cannot hand a predicate the wrong shape.
     const nodeDef = nodeMap.get(nodeId);
     if (nodeDef) {
       const outputCheck = nodeDef.outputSchema.safeParse(output);
       if (!outputCheck.success) {
         const message = `output schema validation failed before predicate evaluation for node '${nodeId}': ${outputCheck.error.message}`;
-        const schemaErr: FrameworkError = { kind: "predicate-malformed", nodeId, message };
-        emitNodeError(nodeId, message, schemaErr);
-        return {
-          decisions: routingDecisions,
-          confidenceValues,
-          earlyFailure: { type: "node-failed", nodeId, error: schemaErr },
-        };
+        return fail(nodeId, message, { kind: "predicate-malformed", nodeId, message });
       }
     }
 
-    // Extract upstream confidence from the node definition
     let upstreamConfidence: Confidence | null = null;
     if (nodeDef && nodeDef.confidence.mode === "value") {
       try {
         upstreamConfidence = nodeDef.confidence.extract(newOutputs.get(nodeId));
       } catch (e) {
         const message = `confidence.extract failed for node '${nodeId}': ${safeErrorMessage(e)}`;
-        const crashErr: FrameworkError = { kind: "node-crash", nodeId, retriability: "non-retriable", message };
-        emitNodeError(nodeId, message, crashErr);
-        return {
-          decisions: routingDecisions,
-          confidenceValues,
-          earlyFailure: { type: "node-failed", nodeId, error: crashErr },
-        };
+        return fail(nodeId, message, { kind: "node-crash", nodeId, retriability: "non-retriable", message });
       }
     }
     confidenceValues.set(nodeId, upstreamConfidence);
 
     const decision = decideRoute(nodeId, newOutputs.get(nodeId), outgoing, upstreamConfidence);
     if (decision.kind === "predicate-malformed") {
-      const predErr: FrameworkError = {
-        kind: "predicate-malformed",
-        nodeId: decision.fromNodeId,
-        message: decision.message,
-      };
-      emitNodeError(nodeId, `predicate-malformed: ${decision.message}`, predErr);
-      return {
-        decisions: routingDecisions,
-        confidenceValues,
-        earlyFailure: {
-          type: "node-failed",
-          nodeId,
-          error: predErr,
-        },
-      };
+      return fail(nodeId, `predicate-malformed: ${decision.message}`,
+        { kind: "predicate-malformed", nodeId: decision.fromNodeId, message: decision.message });
     }
     routingDecisions.set(nodeId, decision);
     emit(nodeCtx, {

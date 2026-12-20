@@ -1,62 +1,32 @@
 /**
  * @fuguejs/oracle — Oracle capability adapter for Fugue.
  *
- * Provides a typed `OracleCapability` interface that nodes access via
- * `requires: ["oracle"]` and `ctx.oracle`. Wraps an `oracledb` thin-mode
- * connection pool with:
+ * Nodes declare `requires: ["oracle"]` and use `ctx.oracle`. Wraps an `oracledb`
+ * thin-mode pool (pure JS, no Instant Client, musl-safe; lazy-loaded via
+ * `createRequire` like `@fuguejs/pg` loads `pg`) with Zod row validation,
+ * Result-based errors and a `SELECT 1 FROM DUAL` health check.
  *
- * - Zod schema validation of query results
- * - Result-based error handling (no exceptions escape)
- * - Connection pool lifecycle management via CapabilityHandle
- * - Health check (SELECT 1 FROM DUAL) for degraded-state detection
- *
- * **Read-only.** The capability accepts only `SELECT`/`WITH` statement shapes
- * through `query`/`queryOne`/`queryRaw` (FR-032). Production database grants
- * remain the authoritative defense against side effects hidden in stored
- * functions or other database-owned code.
- *
- * The driver is loaded in **thin mode** (pure-JS Oracle Net over TCP — no
- * Instant Client, no native addon, musl/alpine-safe) and lazy-loaded via
- * `createRequire(import.meta.url)("oracledb")`, exactly as `@fuguejs/pg`
- * loads `pg`.
- *
- * ## Usage
+ * Read-only: `query`/`queryOne`/`queryRaw` accept only `SELECT`/`WITH` statement
+ * shapes (FR-032). Production database grants remain the authoritative defense
+ * against side effects hidden in stored functions.
  *
  * ```ts
- * import { createOracleAdapter } from "@fuguejs/oracle";
- *
  * const oracleHandle = createOracleAdapter({
  *   connectString: process.env.ORACLE_CONNECT_STRING!, // HOST:PORT/SERVICE
  *   user: process.env.ORACLE_USER!,
  *   password: process.env.ORACLE_PASSWORD!,
  *   poolMax: 8,
  * });
- *
- * // Register with the host:
  * const sharedInfra = { ..., capabilities: [oracleHandle] };
  *
  * // In a node (named binds — :name):
- * createFetchNode({
- *   id: "fetch-package",
- *   requires: ["oracle"] as const,
- *   fetch: async (input, ctx) => {
- *     return ctx.oracle.queryOne(
- *       PackageInfoRowSchema,
- *       "SELECT * FROM TABLE(GET_PACKAGE_INFO(:subId)) pkg",
- *       { subId: input.subId },
- *     );
- *   },
- * });
+ * fetch: async (input, ctx) =>
+ *   ctx.oracle.queryOne(PackageInfoRowSchema,
+ *     "SELECT * FROM TABLE(GET_PACKAGE_INFO(:subId)) pkg", { subId: input.subId }),
  * ```
  *
- * ## Module Augmentation
- *
- * This package augments `@fuguejs/framework`'s `CapabilityRegistry` to add the
- * `"oracle"` capability. After importing this package, `requires: ["oracle"]`
- * becomes valid and `ctx.oracle` is typed as `OracleCapability`.
- *
- * A distinct `"oracle"` key (not `"db"`) is used deliberately: `@fuguejs/pg`
- * already claims `"db"`, and two adapters cannot augment the same registry key.
+ * The capability key is `"oracle"`, not `"db"`: `@fuguejs/pg` already claims
+ * `"db"`, and two adapters cannot augment the same registry key.
  *
  * @satisfies ADR-0051 — Extensible capability registry
  */
@@ -66,26 +36,7 @@ import type { z } from "zod";
 import type { Result, FrameworkError, CapabilityHandle } from "@fuguejs/framework";
 import { ok, err, nodeId, safeErrorMessage } from "@fuguejs/framework";
 
-// ---------------------------------------------------------------------------
-// Capability Interface
-// ---------------------------------------------------------------------------
-
-/** Sentinel node ID for oracle capability errors */
 const ORACLE_NODE_ID = nodeId("oracle-capability");
-
-/**
- * The row-validation failure this adapter returns when a driver row does not
- * match the caller's schema.
- *
- * ONE constructor for all four sites (production + fake x query/queryOne). The
- * classification is the reason to share it: a schema mismatch is `non-retriable`
- * — the same query returns the same non-conforming row, so retrying only repeats
- * the round trip. A copy that omitted `retriability` would fall back to retriable
- * and turn a deterministic contract violation into a retry storm against the
- * database.
- */
-const rowValidationError = (label: string, detail: string): FrameworkError =>
-  oracleCrash(label + ": " + detail);
 
 declare const __oracleReadSqlBrand: unique symbol;
 export type OracleReadSql = string & { readonly [__oracleReadSqlBrand]: void };
@@ -117,11 +68,10 @@ const firstOracleStatementToken = (sql: string): string | undefined => {
 };
 
 /**
- * THE one non-retriable `node-crash` for this adapter. Every crash it reports is
- * deterministic — a malformed statement, a schema mismatch, an Oracle error that
- * is not in the transient set — so `retriability` is fixed here rather than
- * repeated at each site, where an omission would silently fall back to retriable
- * and turn a permanent failure into a retry storm against the database.
+ * The one `node-crash` for this adapter. Every crash it reports (malformed
+ * statement, schema mismatch, non-transient ORA error) is deterministic, so
+ * `retriability` is fixed here: an omission at a call site would fall back to
+ * retriable and turn a permanent failure into a retry storm against the database.
  */
 const oracleCrash = (message: string): FrameworkError => ({
   kind: "node-crash",
@@ -145,82 +95,48 @@ export const parseOracleReadSql = (sql: string): Result<OracleReadSql, Framework
 };
 
 /**
- * Oracle capability interface — what nodes see on `ctx.oracle`.
- *
- * All methods return `Result` — no exceptions escape. Query results are
- * validated against the provided Zod schema. Binds are **named** (`:name`)
- * and supplied as `Record<string, unknown>` — the one API divergence from
+ * What nodes see on `ctx.oracle`. Every method returns `Result`; nothing throws.
+ * Binds are named (`:name`) as a `Record` — the one API divergence from
  * `@fuguejs/pg`'s positional `$1` / `unknown[]`.
- *
- * Read-only: there is no public `execute`/write method, and all three query
- * methods reject SQL whose first statement token is not `SELECT` or `WITH`.
  */
 export interface OracleCapability {
-  /**
-   * Execute a query and validate all rows against the schema.
-   * Returns an empty array if no rows match. Binds `:name` placeholders.
-   */
+  /** All rows, each validated against the schema. */
   query<T>(schema: z.ZodType<T>, sql: string, binds?: Record<string, unknown>): Promise<Result<T[], FrameworkError>>;
 
-  /**
-   * Execute a query and return the first row, or `null` if no rows match.
-   * Validates that first row against the schema if present; additional rows are ignored.
-   * Binds `:name` placeholders.
-   */
+  /** The first row validated against the schema, or `null`; additional rows are ignored. */
   queryOne<T>(schema: z.ZodType<T>, sql: string, binds?: Record<string, unknown>): Promise<Result<T | null, FrameworkError>>;
 
   /**
-   * Escape hatch: execute a query and return raw rows as `unknown[]` with NO
-   * schema validation. This bypasses parse-don't-validate — every row must be
-   * narrowed manually before use. Reach for `query` with a Zod schema first;
-   * use this only for genuinely dynamic schemas or pass-through tooling.
+   * Escape hatch: raw rows with no schema validation — every row must be
+   * narrowed before use. Prefer `query`; use this only for genuinely dynamic
+   * schemas or pass-through tooling.
    */
   queryRaw(sql: string, binds?: Record<string, unknown>): Promise<Result<unknown[], FrameworkError>>;
 }
 
-// ---------------------------------------------------------------------------
-// Module Augmentation
-// ---------------------------------------------------------------------------
-
 declare module "@fuguejs/framework" {
   interface CapabilityRegistry {
-    /** Oracle database capability (SELECT/WITH statements only). Access via `ctx.oracle` in nodes. */
+    /** Oracle database capability (SELECT/WITH statements only). */
     oracle: OracleCapability;
   }
 }
 
-// ---------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------
-
-/**
- * Configuration for the Oracle adapter. Credentials come from env config
- * only — never hardcoded (FR-040) and never logged (FR-041).
- */
+/** Credentials come from env config only — never hardcoded (FR-040) and never logged (FR-041). */
 interface OracleAdapterConfig {
   /** Easy-connect string: `HOST:PORT/SERVICE`. */
   readonly connectString: string;
-  /** Oracle schema/user. */
   readonly user: string;
-  /** Oracle password. Never logged nor included in any error message. */
+  /** Never logged nor included in any error message. */
   readonly password: string;
-  /** Minimum number of connections kept open in the pool. Default: 0. */
+  /** Default: 0. */
   readonly poolMin?: number;
-  /** Maximum number of connections in the pool. Default: 4. */
+  /** Default: 4. */
   readonly poolMax?: number;
 }
 
-// ---------------------------------------------------------------------------
-// Implementation
-// ---------------------------------------------------------------------------
-
 /**
- * ORA- codes treated as transient (retriable) connection-class failures:
- * - ORA-03113 end-of-file on communication channel
- * - ORA-03114 not connected to ORACLE
- * - ORA-12541 no listener
- * - ORA-12170 connect timeout
- * - ORA-12514 listener does not currently know of service
+ * Connection-class ORA codes treated as transient (retriable): end-of-file on
+ * channel, not connected, no listener, connect timeout, unknown service.
  */
 const TRANSIENT_ORA_CODES: ReadonlySet<string> = new Set([
   "ORA-03113",
@@ -230,14 +146,9 @@ const TRANSIENT_ORA_CODES: ReadonlySet<string> = new Set([
   "ORA-12514",
 ]);
 
-/** Match every `ORA-NNNNN` code in a driver error message. Oracle stacks codes. */
 const ORA_CODE_GLOBAL = /ORA-\d{5}/g;
 
-/**
- * Read the structured numeric `errorNum` an `oracledb` error carries (e.g.
- * `12541`) and render it as a canonical `ORA-NNNNN` token. Returns undefined
- * when the field is absent or not a usable integer.
- */
+/** Render the driver's structured numeric `errorNum` (e.g. `12541`) as `ORA-NNNNN`. */
 const oraCodeFromErrorNum = (error: unknown): string | undefined => {
   if (error == null || typeof error !== "object") return undefined;
   try {
@@ -253,36 +164,24 @@ const oraCodeFromErrorNum = (error: unknown): string | undefined => {
 
 /**
  * Strip anything that could be a credential from a string before it is surfaced
- * or logged. Handles BOTH credential shapes Oracle connect strings / driver
- * errors carry (FR-041, NFR-020, SC-008):
+ * or logged (FR-041, NFR-020, SC-008):
  *
- *  1. easy-connect / DSN user/password@host fragments → `***@host`. The
- *     password MAY itself contain `@` (e.g. u/p@ss@host), so the credential
- *     run is consumed GREEDILY up to the LAST `@` of the whitespace-delimited
- *     token — the `@` that precedes the host. A non-greedy match would stop at
- *     the first `@` inside the password and leak the remainder (the bug this
- *     replaces). Over-redacting toward the host boundary is the safe direction.
- *  2. `password=` / `pwd=` / `user=` / `uid=` key-value pairs (TNS/JDBC
- *     long-form descriptors, e.g. `(DESCRIPTION=...(PASSWORD=secret)...)`) →
- *     `key=***`. Case-insensitive; bounded by `;`, `,`, whitespace, or `)`.
+ *  1. easy-connect / DSN user/password@host → `***@host`. The password may
+ *     itself contain `@`, so the match is greedy to the last `@` of the token;
+ *     a non-greedy match would leak the rest of the password. Over-redacting
+ *     toward the host is the safe direction.
+ *  2. `password=` / `pwd=` / `user=` / `uid=` pairs (TNS/JDBC descriptors) →
+ *     `key=***`, case-insensitive, bounded by `;`, `,`, whitespace or `)`.
  *
- * Idempotent: `***@` and `key=***` are stable under re-application. Pure: no I/O.
- *
- * Exported so the HOST's `connectStringHost` (which surfaces the non-secret
- * host:port/service of a connect string at boot) can delegate to the SAME tested
- * stripper rather than re-implementing a weaker leading-`@` strip.
+ * Idempotent. Exported so the host's `connectStringHost` delegates to this
+ * stripper rather than re-implementing a weaker one.
  */
 export const stripCredentials = (message: string): string =>
   message
-    // easy-connect / DSN style: user/password@... → ***@... (greedy to last @).
     .replace(/\b[\w.$-]+\/[^\s]*@/g, "***@")
-    // bare user@host form (no `/password`): user@host:port/svc → ***@host:port/svc.
-    // The lookahead requires a host-like token followed by `:` (port) or `/`
-    // (service) so this only fires on a connect-string `userinfo@host`, not on
-    // ordinary prose. `***@` is left intact (`*` ∉ [\w.$-]), so this stays
-    // idempotent and composes with the easy-connect rule above.
+    // Bare `user@host:port/svc`: the lookahead requires `:` or `/` after the
+    // host so ordinary prose is untouched; `***@` stays stable (`*` ∉ [\w.$-]).
     .replace(/\b[\w.$-]+@(?=[\w.$-]+[:/])/g, "***@")
-    // key=value password fields (password=, pwd=, user=, uid=).
     .replace(/\b(password|pwd|user|uid)\s*=\s*[^;,\s)]+/gi, "$1=***");
 
 const oracleDiagnostic = (error: unknown): string =>
@@ -298,20 +197,15 @@ const warnOracleWithoutThrowing = (context: string, error: unknown): void => {
 };
 
 /**
- * Map an `oracledb` error to a `FrameworkError`. Connection-class ORA- codes
- * (ORA-03113/03114/12541/12170/12514) are `transient` (retriable);
- * everything else (syntax, missing table, etc.) is a non-retriable
- * `node-crash`. Credentials are stripped from every message. Exported for
- * testing — this classification drives retry behavior.
+ * Connection-class ORA codes map to `transient`; everything else is a
+ * non-retriable `node-crash`. Credentials are stripped from every message.
+ * Exported for testing — this classification drives retry behavior.
  */
 export const mapOracleError = (error: unknown, sql: string): FrameworkError => {
   const message = stripCredentials(safeErrorMessage(error));
 
-  // Prefer the driver's structured numeric `errorNum` when present (it is the
-  // unambiguous code), then fall back to scanning the message. Oracle commonly
-  // STACKS several ORA codes in one message (a generic ORA-06512 / ORA-00604
-  // wrapping a transient ORA-12541), so match ALL codes — classify transient
-  // if ANY of them is connection-class, regardless of position.
+  // Oracle stacks codes (a generic ORA-06512 wrapping a transient ORA-12541),
+  // so classify transient if any code, structured or in the message, is.
   const structuredCode = oraCodeFromErrorNum(error);
   const messageCodes = message.match(ORA_CODE_GLOBAL) ?? [];
   const allCodes = structuredCode != null ? [structuredCode, ...messageCodes] : messageCodes;
@@ -324,12 +218,7 @@ export const mapOracleError = (error: unknown, sql: string): FrameworkError => {
   return oracleCrash(`Oracle error: ${message} [sql: ${stripCredentials(sql).slice(0, 100)}]`);
 };
 
-/**
- * The slice of a pooled `oracledb` connection (or the pool itself) that the
- * capability client actually uses. Tests inject a fake; production passes a
- * thin shim over `pool.getConnection()` → `conn.execute()` → `conn.close()`
- * (structurally compatible).
- */
+/** The slice of a pooled `oracledb` connection the capability client uses. */
 export interface OracleQueryable {
   execute(
     sql: string,
@@ -338,10 +227,6 @@ export interface OracleQueryable {
   ): Promise<{ rows?: unknown[] }>;
 }
 
-/**
- * Parse one row against the caller's schema; a mismatch is the adapter's
- * non-retriable row-validation failure.
- */
 const parseRow = <T,>(
   schema: z.ZodType<T>,
   row: unknown,
@@ -350,16 +235,10 @@ const parseRow = <T,>(
   const parsed = schema.safeParse(row);
   return parsed.success
     ? ok(parsed.data)
-    : err(rowValidationError(label, parsed.error.message));
+    : err(oracleCrash(label + ": " + parsed.error.message));
 };
 
-/**
- * Validate every row against the caller's schema, failing on the FIRST bad row.
- *
- * ONE encoding (round-38 cs-24) of the row-validation loop the real client and
- * the fake each carried; they differ only in the label their validation failure
- * names, so a schema-rejection reads the same shape from either.
- */
+/** Validate every row, failing on the first bad one. */
 const validateRows = <T,>(
   schema: z.ZodType<T>,
   rows: readonly unknown[],
@@ -374,7 +253,6 @@ const validateRows = <T,>(
   return ok(validated);
 };
 
-/** `validateRows` for the at-most-one-row shape: no rows reads as `ok(null)`. */
 const validateFirstRow = <T,>(
   schema: z.ZodType<T>,
   rows: readonly unknown[],
@@ -383,21 +261,12 @@ const validateFirstRow = <T,>(
   rows.length === 0 ? ok(null) : parseRow(schema, rows[0], label);
 
 /**
- * Build an `OracleCapability` over an injected queryable seam. Exported for
- * testing — `createOracleAdapter` is the production entry point that owns pool
- * construction and lifecycle.
- *
- * `outFormat` is supplied per execute by the seam itself (the adapter sets
- * `OUT_FORMAT_OBJECT`); the client passes binds through verbatim.
+ * Build an `OracleCapability` over an injected queryable. Exported for testing;
+ * `createOracleAdapter` is the production entry point.
  */
 export const createOracleClient = (queryable: OracleQueryable): OracleCapability => {
-  /**
-   * Parse the statement as a READ, execute it, and project its rows — mapping
-   * ANY thrown driver error onto the typed `mapOracleError` failure. ONE
-   * encoding of the parse-SQL / execute / catch shape all three methods need;
-   * an arm that skipped the read-only parse would let a write statement through
-   * a read-only capability.
-   */
+  // Every method goes through the read-only parse: a method that skipped it
+  // would let a write statement through a read-only capability.
   const run = async <T,>(
     sql: string,
     binds: Record<string, unknown> | undefined,
@@ -425,38 +294,21 @@ export const createOracleClient = (queryable: OracleQueryable): OracleCapability
   };
 };
 
-// ---------------------------------------------------------------------------
-// Adapter Factory
-// ---------------------------------------------------------------------------
-
-/** Health checks are bounded by this timeout so a hung pool reports unhealthy. */
 const HEALTH_CHECK_TIMEOUT_MS = 5_000;
 
 /**
- * Session fix-up SQL run ONCE per freshly-created pooled connection (via the
- * pool's `sessionCallback`). It pins the session's numeric formatting so the
- * driver renders NUMBER columns to strings with a PERIOD decimal separator,
- * INDEPENDENT of the database's default locale.
+ * Run once per new pooled connection to pin a period decimal separator for
+ * NUMBER→string conversion, independent of the database's default locale.
  *
- * Why this exists: the prod OISTERTS database defaults to a Danish locale
+ * The prod OISTERTS database defaults to a Danish locale
  * (`NLS_NUMERIC_CHARACTERS = ',.'`), so price columns (e.g. `GET_PACKAGE_INFO`'s
- * `PACK_FEE_PRICE`) came back as `"74,25"` — a COMMA decimal that a canonical
- * period-decimal parser rejects, collapsing real figures to "unknown" even when
- * the value is genuinely present. Prices are NUMBERs; the separator is a pure
- * locale artifact, so the deterministic fix belongs HERE at the adapter seam
- * (every Oracle-number-as-string consumer benefits) rather than baked into one
- * caller's parser. The two-char value is decimal + group; the group char is
- * irrelevant for implicit NUMBER→string conversion (no group separators are
- * emitted without an explicit format model), so only the leading period matters.
+ * `PACK_FEE_PRICE`) came back as `"74,25"` and a period-decimal parser rejected them. The separator is a locale artifact, so
+ * the fix belongs at the adapter seam rather than in one caller's parser. Only
+ * the leading (decimal) char matters; implicit conversion emits no group separators.
  */
 export const ORACLE_SESSION_NLS_SQL = "ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '. '";
 
-/**
- * Minimal structural view of the parts of the `oracledb` module the adapter
- * touches. Kept here (rather than importing the SDK types into core
- * signatures) so the lazy `require` call has a precise shape without leaking
- * the vendor surface.
- */
+/** Structural view of the `oracledb` module, so the vendor types stay out of signatures. */
 interface OracleDbModule {
   readonly OUT_FORMAT_OBJECT: number;
   createPool(config: {
@@ -465,11 +317,8 @@ interface OracleDbModule {
     readonly password: string;
     readonly poolMin: number;
     readonly poolMax: number;
-    // Node-callback-form session fix-up: oracledb invokes it on each
-    // newly-created physical connection and waits for `callbackFn()` before
-    // handing the connection out. The CALLBACK form is mandatory here — the
-    // promise/async form HANGS under oracledb thin mode (getConnection never
-    // resolves). See `ORACLE_SESSION_NLS_SQL`.
+    // Must be the node-callback form: the promise form hangs under thin mode
+    // (getConnection never resolves).
     readonly sessionCallback?: (
       connection: OracleConnection,
       requestedTag: string,
@@ -492,19 +341,11 @@ interface OraclePool {
   close(drainTimeSeconds: number): Promise<void>;
 }
 
-/** Pool lifecycle seam: lazily created, reset on a failed open, closed with zero drain. */
 interface OraclePoolLifecycle {
   readonly getPool: () => Promise<OraclePool>;
   readonly closePool: () => Promise<void>;
 }
 
-/**
- * Pin numeric locale once per physical connection so NUMBER→string prices use
- * a period decimal regardless of the DB's default locale (see
- * ORACLE_SESSION_NLS_SQL). Amortized across every query on the connection
- * rather than paid per getConnection(). MUST be the node-callback form — the
- * async/promise form hangs in thin mode.
- */
 const applySessionNls = (
   connection: OracleConnection,
   _requestedTag: string,
@@ -516,11 +357,7 @@ const applySessionNls = (
     .catch((e: unknown) => callbackFn(e));
 };
 
-/**
- * The pool is created eagerly (returns a Promise); we acquire connections
- * per query. Construction is deferred behind a lazily-awaited promise so the
- * handle is synchronous to build (mirrors pg's synchronous `new Pool`).
- */
+/** The pool is created lazily so the handle is synchronous to build. */
 const createPoolLifecycle = (oracledb: OracleDbModule, config: OracleAdapterConfig): OraclePoolLifecycle => {
   const poolMin = config.poolMin ?? 0;
   const poolMax = config.poolMax ?? 4;
@@ -538,13 +375,9 @@ const createPoolLifecycle = (oracledb: OracleDbModule, config: OracleAdapterConf
           sessionCallback: applySessionNls,
         })
         .catch((e) => {
-          // Reset so a transient createPool failure (DNS blip, listener not yet
-          // up, ORA-12541 during a rolling DB restart) can be retried on the
-          // next call rather than wedging the capability with a permanently
-          // cached rejection. Mirrors realm-jwt-verifier's jwksPromise reset and
-          // honours mapOracleError's transient/retriable classification. Also
-          // makes `close()` a clean no-op after a failed open (poolPromise is
-          // undefined again rather than a rejected promise it would re-await).
+          // Reset so a transient createPool failure (listener not yet up during a
+          // rolling restart) is retried on the next call instead of caching the
+          // rejection; also makes `close()` a no-op after a failed open.
           poolPromise = undefined;
           throw e;
         });
@@ -562,13 +395,9 @@ const createPoolLifecycle = (oracledb: OracleDbModule, config: OracleAdapterConf
 };
 
 /**
- * Release ONE pooled connection: try to close it, and warn-without-throwing on
- * failure. ONE definition for every release site — a release failure must
- * never mask the outcome the caller is about to return (a completed query
- * returning Err would read as a retriable failure and a write DML re-run
- * becomes a double-execution hazard), and it must never erase the evidence
- * that the pool is leaking either (a repeated release fault can exhaust the
- * pool), so the caller's message names the context it preserves.
+ * Release a pooled connection, warning instead of throwing: a release failure
+ * must never mask the outcome the caller returns, but its evidence must survive
+ * (a repeated release fault can exhaust the pool).
  */
 const releaseQuietly = async (conn: OracleConnection, message: string): Promise<void> => {
   try {
@@ -578,17 +407,7 @@ const releaseQuietly = async (conn: OracleConnection, message: string): Promise<
   }
 };
 
-/**
- * Production queryable: acquire a pooled connection, execute with
- * OUT_FORMAT_OBJECT, always release the connection. A release failure must
- * never mask a SUCCEEDED statement (mirror the connect() path below): a
- * completed query returning Err would read as a retriable failure and a
- * write DML re-run becomes a double-execution hazard — the exact class the
- * rest of the system works to prevent. The close failure is reported
- * alongside the primary outcome (credential-stripped warn), never instead
- * of it. A failing execute still releases, but the statement error stays
- * primary.
- */
+/** Acquire a pooled connection, execute with OUT_FORMAT_OBJECT, always release. */
 const createPooledQueryable = (oracledb: OracleDbModule, getPool: () => Promise<OraclePool>): OracleQueryable => ({
   execute: async (sql, binds, opts) => {
     const pool = await getPool();
@@ -600,9 +419,6 @@ const createPooledQueryable = (oracledb: OracleDbModule, getPool: () => Promise<
       await releaseQuietly(conn, "query succeeded but connection release failed");
       return result;
     } catch (e) {
-      // Preserve the statement error as the caller-visible outcome, but do
-      // not erase evidence that the pooled connection also failed to
-      // release (a repeated release fault can exhaust the pool).
       await releaseQuietly(conn, "query failed and connection release also failed; preserving statement error");
       throw e;
     }
@@ -610,16 +426,11 @@ const createPooledQueryable = (oracledb: OracleDbModule, getPool: () => Promise<
 });
 
 /**
- * Validate connectivity through the pool. ANY failure here — pool
- * creation (createPool DSN parse), getConnection (ORA-12154/ORA-01017),
- * or the SELECT 1 — must surface CREDENTIAL-STRIPPED: oracledb connect-time
- * errors routinely echo the supplied connectString/DSN, and this error
- * propagates to the boot log and the abort HostError (createHost
- * connectAll). Mirror healthCheckWithTimeout: re-throw with the message run
- * through stripCredentials (FR-041 / NFR-020 / SC-008). The connection, when
- * one was acquired, is released afterwards as a separate step, not in a
- * finally: a release failure is warned when a validation failure already
- * exists (that failure is the one thrown), and otherwise thrown itself.
+ * Validate connectivity through the pool. Any failure is re-thrown
+ * credential-stripped: oracledb connect-time errors routinely echo the DSN, and
+ * this error reaches the boot log and the abort HostError (FR-041 / NFR-020 /
+ * SC-008). A release failure is warned when a validation failure already exists
+ * (that one is thrown), and otherwise thrown itself.
  */
 const validateConnectivity = async (
   oracledb: OracleDbModule,
@@ -653,33 +464,15 @@ const validateConnectivity = async (
 };
 
 /**
- * Create an Oracle capability handle.
- *
- * The handle manages the connection pool lifecycle:
- * - `connect()`: validates connectivity with `SELECT 1 FROM DUAL`
- * - `close()`: closes the pool immediately (`pool.close(0)`, zero drain window)
- * - `healthCheck()`: runs `SELECT 1 FROM DUAL`, racing a 5s timeout
- *
- * The driver is loaded lazily via `createRequire` in **thin mode** (the
- * `oracledb` 7.x default). Each query acquires and releases a pooled
- * connection, amortizing connection cost so a single lookup stays within the
- * p95 budget (NFR-001 / SC-004).
- *
- * @example
- * ```ts
- * const oracle = createOracleAdapter({
- *   connectString: process.env.ORACLE_CONNECT_STRING!,
- *   user: process.env.ORACLE_USER!,
- *   password: process.env.ORACLE_PASSWORD!,
- *   poolMax: 8,
- * });
- * const sharedInfra = { ..., capabilities: [oracle] };
- * ```
+ * Create an Oracle capability handle: `connect()` validates with
+ * `SELECT 1 FROM DUAL`, `close()` closes the pool with zero drain, and
+ * `healthCheck()` races the probe against a 5s timeout. Each query acquires
+ * and releases a pooled connection so a single lookup stays within the p95
+ * budget (NFR-001 / SC-004).
  */
 export const createOracleAdapter = (config: OracleAdapterConfig): CapabilityHandle<"oracle"> => {
-  // `createRequire` keeps the lazy-CJS load working under both Bun and plain
-  // Node ESM (a bare `require` is undefined in Node ESM module scope). Thin
-  // mode is the oracledb 7.x default — no Instant Client / native addon.
+  // `createRequire` keeps the lazy CJS load working under Bun and plain Node
+  // ESM, where a bare `require` is undefined.
   const requireModule = createRequire(import.meta.url);
   const oracledb = requireModule("oracledb") as OracleDbModule;
 
@@ -696,31 +489,20 @@ export const createOracleAdapter = (config: OracleAdapterConfig): CapabilityHand
 };
 
 /**
- * Race `SELECT 1 FROM DUAL` against a timeout. A pool that hangs (e.g.
- * exhausted connections, dead network) reports unhealthy instead of stalling
- * the caller. Exported for testing.
+ * Race `SELECT 1 FROM DUAL` against a timeout, so a hung pool reports unhealthy
+ * instead of stalling the caller. Exported for testing.
  */
 export const healthCheckWithTimeout = async (
   queryable: OracleQueryable,
   timeoutMs: number,
 ): Promise<Result<void, string>> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // Set ONLY by the timer callback, so it is true exactly when the timeout won
-  // the race. The late-failure warning below is gated on it — an execute that
-  // simply rejects fast never timed out, and reporting it as a "late probe
-  // failure after timeout" would be a false claim on top of the real error the
-  // `catch` already returns. Mirrors `@fuguejs/pg`'s twin.
+  // Set only by the timer, so the late-failure warning fires only when the
+  // timeout actually won; a fast rejection is already returned by the catch.
   let timedOut = false;
-  // Hold the execute promise so that, if the timeout wins the race, we can
-  // still attach a catch to the (now losing) in-flight execute. Without this a
-  // later rejection — a hung connection eventually erroring, or the production
-  // seam's `conn.close()` throwing in `finally` — becomes a process-level
-  // unhandledRejection AFTER we already returned Err(timeout). Swallow it with
-  // intent: the timeout result has already been decided — but do not let the
-  // late cause VANISH: log it (credential-stripped, like the rest of this
-  // file) so the operator can see WHY the probe exceeded the budget (ORA-03113
-  // / ORA-03135, pool exhaustion, …) instead of guessing. Diagnostics must
-  // never throw: a failing log must not replace the decided verdict.
+  // A catch on the losing execute keeps a late rejection from becoming an
+  // unhandledRejection after Err(timeout) was returned, and logs its cause
+  // (credential-stripped) so the operator can see why the probe was slow.
   const executePromise = queryable.execute("SELECT 1 FROM DUAL", {});
   executePromise.catch((lateError: unknown) => {
     if (timedOut) {
@@ -745,63 +527,39 @@ export const healthCheckWithTimeout = async (
   }
 };
 
-// ---------------------------------------------------------------------------
-// Fake for Testing
-// ---------------------------------------------------------------------------
-
-/**
- * In-memory fake OracleCapability for unit testing nodes that use
- * `ctx.oracle`.
- *
- * Accepts a response map that returns canned results for SQL. Matching is
- * **exact by default**: a route keyed on a full SQL string matches only that
- * exact SQL the real adapter would run. This keeps a test from passing against
- * a query the production pool would never execute.
- *
- * Prefix matching is **opt-in** per route via `{ rows, prefix: true }`: only
- * routes explicitly flagged participate in the longest-`startsWith` fallback,
- * and only when no exact key matched. Reach for it when you deliberately want a
- * broad match (e.g. a query whose binds are interpolated into the SQL string);
- * keep flagged keys specific enough that one can't accidentally swallow another's
- * query. Binds are not inspected, so this fake cannot catch a wrong-`:name`
- * binding bug regardless of match mode.
- *
- * @example
- * ```ts
- * const fakeOracle = createFakeOracleCapability({
- *   // exact match (default) — matches this SQL and nothing else
- *   "SELECT * FROM packages": [{ optionKey: "X", standardPrice: "199", discountPrice: "99" }],
- *   // opt-in prefix match — matches any SQL starting with this string
- *   "SELECT * FROM TABLE(GET_PACKAGE_INFO": { prefix: true, rows: [{ optionKey: "Y", standardPrice: "1", discountPrice: "1" }] },
- * });
- * ```
- */
 interface FakeOracleRoute {
   readonly rows?: unknown[];
   /**
-   * When `true`, this route matches any SQL that `startsWith` its key (longest
-   * flagged prefix wins), used only after an exact-key match fails. Default
-   * `false`/absent → exact-SQL match only. Opt-in to avoid silently swallowing
-   * an unrelated query whose text happens to share a prefix.
+   * Match any SQL that `startsWith` the key (longest flagged prefix wins), only
+   * after an exact-key match fails. Opt-in so an unrelated query sharing a
+   * prefix is not silently swallowed.
    */
   readonly prefix?: boolean;
 }
 
+/**
+ * In-memory fake for unit-testing nodes that use `ctx.oracle`. Routes match the
+ * exact SQL by default, so a test cannot pass against a query production would
+ * never run; `{ rows, prefix: true }` opts a route into prefix matching. Binds
+ * are not inspected.
+ *
+ * ```ts
+ * createFakeOracleCapability({
+ *   "SELECT * FROM packages": [{ optionKey: "X" }],
+ *   "SELECT * FROM TABLE(GET_PACKAGE_INFO": { prefix: true, rows: [{ optionKey: "Y" }] },
+ * });
+ * ```
+ */
 export const createFakeOracleCapability = (
   routes: Readonly<Record<string, unknown[] | FakeOracleRoute>>,
 ): CapabilityHandle<"oracle"> => {
   const matchRoute = (sql: string): FakeOracleRoute | null => {
-    // Exact match always wins. Guard with hasOwnProperty so a SQL string equal to
-    // a prototype key ("constructor"/"toString"/…) can't resolve an inherited
-    // function as a phantom route (consistent with the own-property guards used
-    // elsewhere, e.g. host.ts assignedScopes).
+    // Own-property guard: SQL equal to "constructor"/"toString" must not
+    // resolve an inherited function as a phantom route.
     if (Object.prototype.hasOwnProperty.call(routes, sql)) {
       const direct = routes[sql];
       return Array.isArray(direct) ? { rows: direct } : direct;
     }
-    // Longest-prefix fallback, restricted to routes that opted in with
-    // `prefix: true`. An array-shorthand or a route without the flag never
-    // participates, so it can only ever match its exact key.
     let bestMatch: FakeOracleRoute | null = null;
     let bestLength = 0;
     for (const [pattern, value] of Object.entries(routes)) {
@@ -814,30 +572,24 @@ export const createFakeOracleCapability = (
     return bestMatch;
   };
 
+  const run = async <T,>(
+    sql: string,
+    project: (rows: unknown[]) => Result<T, FrameworkError>,
+  ): Promise<Result<T, FrameworkError>> => {
+    const readSql = parseOracleReadSql(sql);
+    if (!readSql.ok) return readSql;
+    return project(matchRoute(readSql.value)?.rows ?? []);
+  };
+
   const client: OracleCapability = {
-    query: async <T,>(schema: z.ZodType<T>, sql: string, _binds?: Record<string, unknown>): Promise<Result<T[], FrameworkError>> => {
-      const readSql = parseOracleReadSql(sql);
-      if (!readSql.ok) return readSql;
-      const route = matchRoute(readSql.value);
-      if (!route || !route.rows) {
-        return ok([] as T[]);
-      }
-      return validateRows(schema, route.rows, "Fake row validation");
-    },
+    query: <T,>(schema: z.ZodType<T>, sql: string, _binds?: Record<string, unknown>): Promise<Result<T[], FrameworkError>> =>
+      run(sql, (rows) => validateRows(schema, rows, "Fake row validation")),
 
-    queryOne: async <T,>(schema: z.ZodType<T>, sql: string, _binds?: Record<string, unknown>): Promise<Result<T | null, FrameworkError>> => {
-      const readSql = parseOracleReadSql(sql);
-      if (!readSql.ok) return readSql;
-      const route = matchRoute(readSql.value);
-      return validateFirstRow(schema, route?.rows ?? [], "Fake row validation");
-    },
+    queryOne: <T,>(schema: z.ZodType<T>, sql: string, _binds?: Record<string, unknown>): Promise<Result<T | null, FrameworkError>> =>
+      run(sql, (rows) => validateFirstRow(schema, rows, "Fake row validation")),
 
-    queryRaw: async (sql: string, _binds?: Record<string, unknown>): Promise<Result<unknown[], FrameworkError>> => {
-      const readSql = parseOracleReadSql(sql);
-      if (!readSql.ok) return readSql;
-      const route = matchRoute(readSql.value);
-      return ok(route?.rows ?? []);
-    },
+    queryRaw: (sql: string, _binds?: Record<string, unknown>): Promise<Result<unknown[], FrameworkError>> =>
+      run(sql, (rows) => ok(rows)),
   };
 
   return { name: "oracle", client };

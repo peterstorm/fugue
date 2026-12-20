@@ -1,16 +1,8 @@
 /**
- * Eval-judge node — framework-level LLM quality evaluation.
- *
- * Evaluates the DAG's final output using a cheap LLM call.
- * When the judge scores below threshold, the trace is marked ERROR
- * and persisted via the existing tail-sampling policy.
- *
- * The eval-judge node:
- * - Runs AFTER the output node (executor handles scheduling)
- * - Automatically receives { input: dagInput, output: outputNodeResult }
- * - Uses ctx.judgeLlm ?? ctx.llm for the LLM call
- * - Returns an EvalJudgeResult always (never throws across the node seam)
- * - Fails quality gating closed when the judge LLM is unavailable or invalid
+ * Eval-judge node: scores the DAG's final output with a cheap LLM call
+ * (`ctx.judgeLlm ?? ctx.llm`). Always returns an EvalJudgeResult, never throws
+ * across the node seam, and fails quality gating closed when the judge LLM is
+ * unavailable or its answer invalid.
  */
 import { z } from "zod";
 import type { NodeContext } from "../types/node.js";
@@ -23,7 +15,6 @@ import { dispatchEvent } from "../observer/dispatch.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 import { logFrameworkWithoutThrowing } from "../logger.js";
 
-// Re-export types from their canonical home in `types/`.
 export type { EvalJudgeResult, EvalJudgeNodeDef, EvalJudgeNodeConfig, EvalJudgeRubric } from "../types/eval-judge.js";
 export { judgePassed, judgeCrashed } from "../types/eval-judge.js";
 import type {
@@ -33,8 +24,7 @@ import type {
   EvalJudgeRubric,
 } from "../types/eval-judge.js";
 
-
-/** Internal schema for LLM structured output parsing. */
+/** Schema for the judge LLM's structured output. */
 export const EvalJudgeResponseSchema = z.object({
   score: z.number().min(0).max(1),
   criteria_scores: z.array(z.object({ name: z.string(), score: z.number().min(0).max(1) })),
@@ -44,8 +34,6 @@ export const EvalJudgeResponseSchema = z.object({
 
 export type EvalJudgeResponse = z.infer<typeof EvalJudgeResponseSchema>;
 
-
-/** Default threshold if not specified. */
 const DEFAULT_THRESHOLD = 0.8;
 
 /** Parse the authoring value before a judge definition can enter a DAG. */
@@ -57,18 +45,11 @@ const parseEvalJudgeThreshold = (threshold: number | undefined): number => {
   return resolved;
 };
 
-/** Default model for eval-judge (GPT-4o-mini). */
 const DEFAULT_JUDGE_MODEL = "gpt-4o-mini";
 
 /**
- * Judge diagnostics are secondary to the promised total result seam — but they
- * must not VANISH.
- *
- * A throwing `ctx.logger` is a caller-supplied hazard (a hostile or misconfigured
- * sink), and swallowing it outright would erase the only record that the judge
- * degraded. Fall back to the framework logger, which is a different sink and
- * itself total: the breadcrumb survives unless both sinks fail, and the caller
- * still receives the already-decided `EvalJudgeResult` either way.
+ * Diagnostics must neither throw nor vanish: a throwing `ctx.logger` falls back
+ * to the framework logger, a different and total sink.
  */
 const warnWithoutThrowing = (ctx: NodeContext, message: string): void => {
   try {
@@ -107,10 +88,7 @@ const emitJudgeSkipped = (ctx: NodeContext, judgeId: string, reason: string): vo
   }
 };
 
-/**
- * Construct an explicit `skipped-llm-failure` result. The DAG output remains
- * available, but `judgePassed` treats this as failed quality evidence.
- */
+/** A `skipped-llm-failure` result; `judgePassed` treats it as failed quality evidence. */
 export const llmFailureResult = (reason: string): EvalJudgeResult => ({
   outcome: "skipped-llm-failure",
   score: null,
@@ -119,10 +97,7 @@ export const llmFailureResult = (reason: string): EvalJudgeResult => ({
   reason: `[eval-judge skipped: ${reason}]`,
 });
 
-/**
- * Construct a fail-closed `crash` result for callers that choose to convert an
- * unexpected evaluator exception into an observable terminal judge outcome.
- */
+/** A fail-closed `crash` result for an unexpected evaluator exception. */
 export const crashResult = (reason: string): EvalJudgeResult => ({
   outcome: "crash",
   score: null,
@@ -185,9 +160,7 @@ const declaredFailureSet = (
   return ok(failureSet);
 };
 
-/**
- * Convert raw LLM response to EvalJudgeResult, applying threshold.
- */
+/** Convert a raw judge response to an EvalJudgeResult, applying the threshold. */
 export const toEvalJudgeResult = (response: EvalJudgeResponse, threshold: number, criteria: readonly string[]): EvalJudgeResult => {
   const configured = configuredCriteriaSet(criteria);
   if (!configured.ok) return llmFailureResult(configured.error);
@@ -232,7 +205,6 @@ interface JudgeSettings {
   readonly model: string | undefined;
 }
 
-// Enrich the active span with LLM details (guard against span errors).
 const enrichJudgeSpan = (
   ctx: NodeContext,
   llm: LlmClient,
@@ -246,7 +218,7 @@ const enrichJudgeSpan = (
       model,
       system: JUDGE_SYSTEM_FRAME,
       user: userMessage,
-      // `LlmResponse` extends `TokenUsage`, so the response IS the usage.
+      // `LlmResponse` extends `TokenUsage`.
       usage: response,
       thinking: response.thinking,
       contentFilter: ctx.contentFilter,
@@ -294,7 +266,7 @@ const evaluateWithJudge = async (
 
   enrichJudgeSpan(ctx, llm, id, model, userMessage, result.value);
 
-  // Validate response shape (defense-in-depth: some LlmClient impls skip schema validation)
+  // Defense in depth: some LlmClient impls skip schema validation.
   const parsed = EvalJudgeResponseSchema.safeParse(result.value.output);
   if (!parsed.success) {
     const msg = `Invalid judge response: ${parsed.error.message}`;
@@ -305,9 +277,7 @@ const evaluateWithJudge = async (
   return toEvalJudgeResult(parsed.data, threshold, criteria);
 };
 
-// The judge's total `run` seam: resolve the LLM client (judgeLlm > llm >
-// explicit unavailable outcome), evaluate, and fold any escaping exception
-// into the `crash` outcome.
+// The judge's total `run` seam: an escaping exception becomes the `crash` outcome.
 const runJudge = async (
   judge: JudgeSettings,
   dagInput: unknown,
@@ -324,16 +294,9 @@ const runJudge = async (
   try {
     return await evaluateWithJudge(llm, judge, dagInput, dagOutput, ctx);
   } catch (e) {
-    // A THROW here is not an LLM failure. The LLM's own failure mode is a
-    // `!result.ok` Result, handled above; anything that escapes as an
-    // exception came from orchestrator-side work — rubric resolution,
-    // message assembly on a non-serializable DAG output, a schema/encoder
-    // bug — or from an `LlmClient` breaking its Result contract. That is
-    // exactly what the `crash` outcome documents ("judge `run` threw past
-    // its outcome boundary"), and folding it into `skipped-llm-failure`
-    // merged "the model was flaky" with "we have a bug" into one bucket,
-    // making the `judgesCrashed` operational signal unreachable from inside
-    // a judge's own `run`. Both outcomes still fail closed for gating.
+    // A throw is not an LLM failure (that is a `!result.ok` Result): it is an
+    // orchestrator-side bug or a client breaking its contract, so it is a
+    // `crash`, keeping `judgesCrashed` distinct from a flaky model.
     const msg = `Unexpected error: ${safeErrorMessage(e)}`;
     warnWithoutThrowing(ctx, `[eval-judge:${judge.id}] ${msg}`);
     emitJudgeSkipped(ctx, judge.id, msg);
@@ -342,9 +305,7 @@ const runJudge = async (
 };
 
 /**
- * Create an eval-judge node.
- *
- * Usage:
+ * Create an eval-judge node:
  * ```typescript
  * createEvalJudgeNode({
  *   id: "quality-check",

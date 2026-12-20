@@ -2,37 +2,20 @@
  * @fuguejs/fs — local-filesystem adapter for the generic `DocumentSource`
  * capability (`@fuguejs/document-source`).
  *
- * Reads files from a mounted directory for nodes that declare
- * `requires: ["documents"]` and use `ctx.documents`. This is the adapter with
- * no external unknowns (no auth, no network): wire a DAG end-to-end against a
- * local `.xlsx` for dev/test, then swap in `@fuguejs/ms-graph` by configuration
- * with no node changes.
+ * Reads files from a mounted directory for `ctx.documents`. No auth, no
+ * network: wire a DAG end-to-end against a local `.xlsx`, then swap in
+ * `@fuguejs/ms-graph` by configuration with no node changes. Handles only the
+ * `localPath` `FileRef` variant; any other fails closed (ADR-0052).
  *
- * Handles the `localPath` `FileRef` variant only; any other variant fails
- * closed (the runtime half of the ref↔adapter contract, ADR-0052).
- *
- * ## Security — paths are confined to `rootDir`
- *
- * Every `localPath` is resolved against the configured `rootDir` and rejected
- * (non-retriable) if it escapes that root (`../` traversal or an outside
- * absolute path). Absolute paths already inside the root remain confined and
- * are accepted. This is the local equivalent of SharePoint's `Sites.Selected`. Note:
- * confinement is lexical — for untrusted input over symlinked roots, mount the
- * volume read-only and/or disallow symlink-following at the mount.
- *
- * ## Usage
+ * Security: every `localPath` is resolved against `rootDir` and rejected
+ * (non-retriable) if it escapes it — the local equivalent of SharePoint's
+ * `Sites.Selected`. Confinement is lexical: for untrusted input over symlinked
+ * roots, mount the volume read-only and/or disallow symlink-following.
  *
  * ```ts
- * import { createFsAdapter } from "@fuguejs/fs";
- * import { localPathRef } from "@fuguejs/document-source";
- *
- * const docs = createFsAdapter({ rootDir: "/data/reports" });   // a mounted volume
- *
- * createFetchNode({
- *   id: "fetch-sheet",
- *   requires: ["documents"] as const,
- *   fetch: (input, ctx) => ctx.documents.getContent(localPathRef(`${input.period}.xlsx`)),
- * });
+ * const docs = createFsAdapter({ rootDir: "/data/reports" });
+ * // in a node:
+ * fetch: (input, ctx) => ctx.documents.getContent(localPathRef(`${input.period}.xlsx`)),
  * ```
  *
  * @satisfies ADR-0052 — Document-source capability (filesystem adapter)
@@ -56,32 +39,19 @@ export {
 } from "@fuguejs/document-source";
 export type { FileRef, FileMeta, ReadOpts, DocumentSource, FakeDocRoute, IsoUtcTimestamp } from "@fuguejs/document-source";
 
-// ---------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------
-
-/** Minimal slice of `node:fs/promises` the adapter uses. Tests inject a fake. */
+/** The slice of `node:fs/promises` the adapter uses. */
 export interface FsLike {
   /** Read a file. `opts.signal` aborts an in-flight read (`node:fs` honors it). */
   readFile(path: string, opts?: { signal?: AbortSignal }): Promise<Uint8Array>;
   stat(path: string): Promise<{ size: number; mtimeMs: number }>;
 }
 
-/** Configuration for the filesystem adapter. */
 interface FsAdapterConfig {
-  /**
-   * Root directory all `localPath` references resolve against. Reads are
-   * confined to this tree; references that escape it are rejected. Point this
-   * at your mounted volume (e.g. a PVC mount path).
-   */
+  /** All `localPath` references resolve against, and are confined to, this tree (e.g. a PVC mount). */
   readonly rootDir: string;
-  /** Injected filesystem, for testing. Defaults to `node:fs/promises`. */
+  /** Defaults to `node:fs/promises`. */
   readonly fsImpl?: FsLike;
 }
-
-// ---------------------------------------------------------------------------
-// Internals
-// ---------------------------------------------------------------------------
 
 const FS_NODE_ID = nodeId("fs-capability");
 
@@ -103,7 +73,6 @@ const abortedErr = (path: string): FrameworkError => ({
   reason: `fs read aborted by caller signal: ${path}`,
 });
 
-/** True when an error is an abort (caller signal) rather than a real fs fault. */
 const isAbort = (e: unknown): boolean =>
   e instanceof Error && (e.name === "AbortError" || e.name === "TimeoutError");
 
@@ -115,16 +84,12 @@ const MIME_BY_EXT: Readonly<Record<string, string>> = {
 };
 
 /**
- * Map a `node:fs` error to a `FrameworkError`. Missing file / permission /
- * is-a-directory are non-retriable; transient I/O errors (EIO, EBUSY, EAGAIN)
- * are retriable. Exported for testing.
+ * Missing file / permission / is-a-directory are non-retriable; anything else
+ * (EIO, EBUSY, EAGAIN, …) is transient. Exported for testing.
  */
 export const mapFsError = (e: unknown, path: string): FrameworkError => {
-  // Total code probe from the framework: a hostile thrown value (revoked
-  // proxy, throwing getter) can never throw across this
-  // boundary. `probeErrorCode` reports string codes — identical to the
-  // previous `"code" in e` read for `node:fs` errors, strictly more total
-  // otherwise.
+  // Total probe: a hostile thrown value (revoked proxy, throwing getter)
+  // cannot throw across this boundary.
   const probe = probeErrorCode(e);
   const code = probe.kind === "code" ? probe.code : "";
   if (code === "ENOENT") return crashErr(`file not found: ${path}`);
@@ -134,9 +99,8 @@ export const mapFsError = (e: unknown, path: string): FrameworkError => {
 };
 
 /**
- * Resolve a relative path against `rootDir`, confined to that tree. Rejects
- * `../` traversal, absolute paths that escape, and the root itself. Exported
- * for testing.
+ * Resolve a path against `rootDir`, confined to that tree. Rejects `../`
+ * traversal, absolute paths that escape, and the root itself. Exported for testing.
  */
 export const resolveWithinRoot = (
   rootDir: string,
@@ -159,16 +123,11 @@ const defaultFs: FsLike = {
   },
 };
 
-// ---------------------------------------------------------------------------
-// Adapter Factory
-// ---------------------------------------------------------------------------
-
 type ResolvedLocalPath = Readonly<{
   absolutePath: string;
   authoredPath: string;
 }>;
 
-/** Resolve and narrow a localPath ref (or fail closed). */
 const resolveLocalPath = (root: string, ref: FileRef): Result<ResolvedLocalPath, FrameworkError> =>
   match(ref)
     .with({ kind: "localPath" }, (localRef) => {
@@ -179,7 +138,6 @@ const resolveLocalPath = (root: string, ref: FileRef): Result<ResolvedLocalPath,
     })
     .otherwise((foreignRef) => err(unsupportedRefError("fs", foreignRef)));
 
-/** Pure mapping of a `stat` result to the port's `FileMeta`. */
 const toFileMeta = (
   stat: { size: number; mtimeMs: number },
   resolved: ResolvedLocalPath,
@@ -206,9 +164,8 @@ const readContent = async (
   const { absolutePath } = resolved.value;
   if (opts?.signal?.aborted) return err(abortedErr(absolutePath));
   try {
-    // `node:fs` honors `signal`, so a mid-read abort rejects with an
-    // AbortError that we map to the `aborted` error kind (not a transient
-    // fs fault) — keeping abort semantics consistent with the ms-graph adapter.
+    // A mid-read abort maps to `aborted`, not a transient fs fault, matching
+    // the ms-graph adapter.
     return ok(await fs.readFile(absolutePath, { signal: opts?.signal }));
   } catch (e) {
     if (isAbort(e) || opts?.signal?.aborted) return err(abortedErr(absolutePath));
@@ -225,8 +182,7 @@ const readMetadata = async (
   const resolved = resolveLocalPath(root, ref);
   if (!resolved.ok) return resolved;
   const { absolutePath } = resolved.value;
-  // `node:fs.stat` takes no signal, so abort can only be honored up front
-  // (a stat is a single near-instant syscall, not a streamable read).
+  // `stat` takes no signal, so abort is honored only up front.
   if (opts?.signal?.aborted) return err(abortedErr(absolutePath));
   try {
     return ok(toFileMeta(await fs.stat(absolutePath), resolved.value));
@@ -236,13 +192,8 @@ const readMetadata = async (
 };
 
 /**
- * Create a filesystem `DocumentSource` capability handle rooted at
- * `config.rootDir`.
- *
- * Lifecycle:
- * - `connect()`: stats `rootDir` to validate the mount exists at boot.
- * - `close()`: no-op.
- * - `healthCheck()`: re-stats `rootDir`.
+ * A filesystem `DocumentSource` handle rooted at `config.rootDir`. `connect()`
+ * and `healthCheck()` stat `rootDir`; `close()` is a no-op.
  */
 export const createFsAdapter = (config: FsAdapterConfig): CapabilityHandle<"documents"> => {
   const fs = config.fsImpl ?? defaultFs;
@@ -265,9 +216,7 @@ export const createFsAdapter = (config: FsAdapterConfig): CapabilityHandle<"docu
       }
     },
 
-    close: async () => {
-      // Nothing to drain.
-    },
+    close: async () => {},
 
     healthCheck: async (): Promise<Result<void, string>> => {
       try {

@@ -1,20 +1,7 @@
-// JobSeed — what a JobLike adapter's first checkpoint is built from.
-//
-// A run starts in one of two ways, and the seed says which:
-//
-//   - FRESH: `{ state, context }`. Nothing has been committed, so the run
-//     starts at the genesis transition ordinal. A fresh seed carries no
-//     ordinal at all; the type forbids one.
-//   - RESUMED: `{ resumed: checkpoint }`. The run continues a durable job, so
-//     it continues from that checkpoint's own ordinal, which is required.
-//
-// Keeping the two apart is what stops a resumed run from silently restarting
-// at genesis: an ordinal that is merely optional lets a caller drop it and
-// re-derive dedup keys an earlier slice already logged. Passing a whole
-// `KernelCheckpoint` where a fresh seed is expected is a compile error.
-//
-// Pure: no I/O. Shared by the file and in-memory adapters so both seed by the
-// one rule.
+// JobSeed — what a JobLike adapter's first checkpoint is built from: a fresh
+// `{ state, context }` at genesis, or `{ resumed: checkpoint }` with its
+// required ordinal. Keeping them apart stops a resumed run from silently
+// restarting at genesis and re-deriving dedup keys an earlier slice logged.
 
 import { type Result, ok, err } from "../types/result.js";
 import {
@@ -53,11 +40,9 @@ const isResumedSeed = <S, C>(seed: JobSeed<S, C>): seed is ResumedJobSeed<S, C> 
   Object.hasOwn(seed, RESUMED_FIELD);
 
 /**
- * Parse a seed into the checkpoint the job starts from. The seed is typed, but
- * an untyped caller can still hand in anything, so the shape is checked here:
- * a fresh seed that carries an own `transitions` field is refused (it would
- * otherwise reset a resumed ordinal to genesis), and a resumed checkpoint's
- * ordinal must parse (absent is refused, never defaulted).
+ * Parse a seed into the starting checkpoint; untyped callers can pass anything.
+ * A fresh seed with an own `transitions` is refused, and a resumed ordinal must
+ * parse (absent is refused, never defaulted).
  */
 export const parseJobSeed = <S, C>(seed: JobSeed<S, C>): Result<KernelCheckpoint<S, C>, string> => {
   if (!isPlainObject(seed)) {

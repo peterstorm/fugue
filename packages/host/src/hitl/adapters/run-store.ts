@@ -1,14 +1,8 @@
 /**
- * RunStore adapters (ADR-0060) — in-memory (tests/dev) and Redis (production).
- *
- * The run store is the DURABLE source of truth for a HITL run: its metadata
- * (dag, input, authority, status, timestamps) and the serialized `{state,
- * context}` checkpoint. The queue backend is only a wake-up trigger, so a run
- * survives queue retention and resumes from here.
- *
- * Both stores encode and read run metadata through one pure codec,
- * run-record-codec.ts, the one minter of CT-1's RecordedRun (and so of
- * RunRecord and RunMetadata); this file holds no cast to any of the three.
+ * RunStore adapters (ADR-0060), in-memory (tests/dev) and Redis. The run store
+ * is the durable source of truth for a HITL run; the queue is only a wake-up
+ * trigger. Both stores encode and read metadata through run-record-codec.ts,
+ * the one minter of CT-1's RecordedRun.
  *
  * Redis key layout (checkpoint split from metadata so per-transition checkpoint
  * writes never race the status writes), tenant-prefixed (AD-4 / FR-013 / SC-001):
@@ -21,12 +15,9 @@
  *   fugue:<tenant>:hitl:lock:<runId>  →  queue-worker lease-fence token
  *   fugue:<tenant>:hitl:exec:<runId>  →  TTL-bound execution-generation token
  *
- * SECURITY INVARIANT (load-bearing for AD-4 / FR-013 / SC-001):
- *   The Redis store is constructed bound to ONE `TenantId`, so a single store
- *   instance can only ever read/write its own tenant's run & checkpoint keys.
- *   Under the per-tenant Redis ACL (`~fugue:<tenant>:*`) a store holding tenant
- *   A's id physically cannot name tenant B's run/checkpoint/index/lease keys —
- *   making a flat, cross-tenant HITL key unrepresentable.
+ * Security (AD-4 / FR-013 / SC-001): the Redis store is bound to one
+ * `TenantId`; under the per-tenant Redis ACL (`~fugue:<tenant>:*`) it cannot
+ * name another tenant's keys.
  */
 
 import { isJsonObject } from "../json-object.js";
@@ -84,12 +75,6 @@ import { delegatedBoundOf } from "../../domain/run-authority.js";
 import { describeRunStatusRefusal, isTerminalRunStatus, transitionRunStatus } from "../run-status.js";
 import type { RunStatusRefusal, WorkerStatusUpdate } from "../run-status.js";
 
-// ── Approvals as persisted (AD-9, FR-028) ────────────────────────────────────
-//
-// The run's approvals in the checkpoint envelope, through the approver,
-// channel and decision-time parsers every persisted approval value goes
-// through (`persisted-approval.ts`, shared with the decision store).
-
 /** Every `HumanAction` kind, keyed by itself: the mapped type makes the list exhaustive. */
 const HUMAN_ACTION_KINDS: { readonly [K in HumanAction["kind"]]: K } = {
   approve: "approve",
@@ -111,7 +96,6 @@ const CheckpointEnvelopeSchema: z.ZodType<CheckpointEnvelope> = z.strictObject({
   approvals: z.array(ApprovalRecordSchema).readonly(),
 });
 
-/** A run's checkpoint before any slice wrote one: its creation intent's checkpoint, with no decision consumed yet. */
 const envelopeOfCreation = (checkpoint: string): CheckpointEnvelope => ({ checkpoint, approvals: [] });
 
 const parseCheckpointEnvelope = (raw: unknown): Result<CheckpointEnvelope, string> => {
@@ -126,7 +110,6 @@ const serializeCheckpointEnvelope = (envelope: CheckpointEnvelope): Result<strin
     subject: "checkpoint envelope",
   });
 
-/** LC-2 refused a status write: an invariant breach of the caller, nothing written. */
 const lifecycleUpdateRefused = (runId: RunId, refusal: RunStatusRefusal): Result<never, HostError> =>
   err({
     kind: "internal-invariant-violated",
@@ -134,11 +117,9 @@ const lifecycleUpdateRefused = (runId: RunId, refusal: RunStatusRefusal): Result
     context: {},
   });
 
-/** A create for a run id that is already published: nothing written. */
 const runAlreadyExists = (runId: RunId): Result<never, HostError> =>
   err({ kind: "internal-invariant-violated", message: `run '${runId}' already exists`, context: {} });
 
-/** A record's metadata: the record without its checkpoint and approvals. */
 const metadataOf = ({ checkpoint: _checkpoint, approvals: _approvals, ...metadata }: RunRecord): RunMetadata => metadata;
 
 const leaseLost = (lease: RunLease): Result<never, HostError> =>
@@ -191,21 +172,11 @@ const readExecutionToken = (source: () => string): Result<string, HostError> => 
   }
 };
 
-// ── Active-run index (ADR-0074) ──────────────────────────────────────────────
-//
-// A terminal run (LC-2's `isTerminalRunStatus`) has left the active set; a
-// non-terminal run still occupies a slot.
-
 /**
- * Whether a PERSISTED run-meta JSON string carries a terminal status. Defensive
- * and TOTAL: a parse failure yields `{ kind: "corrupt" }` with the parse error
- * so the caller can log a trail while STILL treating the corrupt member as
- * live (it stays counted, exactly as before) — fixing the terminal-index leak
- * must NOT introduce a new "one corrupt record blocks the whole gate" failure
- * mode, and the corruption must not vanish without a trace (house style:
- * `readMeta` and the prune failures below both log). Used only by the
- * active-index self-heal to spot a terminal run whose settle-time `sRem`
- * never landed.
+ * Whether persisted run metadata carries a terminal status, for the
+ * active-index self-heal (ADR-0074). Total: a corrupt record is reported so
+ * the caller logs it and still counts it as live, so one corrupt record never
+ * blocks the whole gate.
  */
 type PersistedStatusVerdict =
   | { readonly kind: "terminal" }
@@ -218,20 +189,14 @@ const parsePersistedStatus = (raw: string): PersistedStatusVerdict => {
   return isTerminalRunStatus(parsed.value.status) ? { kind: "terminal" } : { kind: "live" };
 };
 
-/**
- * THE one issuer of a `RecordVersion` (CT-3: built only by the run store's
- * getRunVersioned): the run, its record key and the exact bytes a store read
- * under it. Each store's getRunVersioned calls it with the bytes it read, so
- * no version names bytes no read returned.
- */
+/** The one issuer of a `RecordVersion` (CT-3): always called with the bytes a store just read. */
 const recordVersionOf = (runId: RunId, key: string, raw: string): RecordVersion =>
   ({ runId, key, raw }) as RecordVersion;
 
-// ── In-Memory Adapter (tests/dev) ───────────────────────────────────────────
-
-/** In-memory counterpart of Redis lease-token ownership. Acquiring a successor
- * replaces the prior token, so a still-live stale lease is fenced identically
- * to production. Queue fakes and the run-store fake share this authority. */
+/**
+ * In-memory counterpart of Redis lease-token ownership: acquiring a successor
+ * replaces the prior token, so a stale lease is fenced as in production.
+ */
 export interface InMemoryRunLeaseAuthority {
   acquire(runId: RunId, ownerToken?: string, signal?: AbortSignal): RunLease;
   owns(lease: RunLease): boolean;
@@ -254,27 +219,18 @@ export const createInMemoryRunLeaseAuthority = (
   };
 };
 
-/**
- * A re-established custody the in-memory store committed with its record: the
- * at-rest bytes the Redis commit writes under the run's custody key, and the
- * whole-second TTL it sets.
- */
+/** A custody the in-memory store committed: the at-rest bytes and TTL the Redis commit would write. */
 export type InMemoryCommittedCustody = { readonly value: string; readonly expiresInSec: number };
 
 /**
- * The record TTL the in-memory store plans a re-authorization against (its
- * records never expire): the host's default `HITL_RUN_TTL_SEC`, so a custody
- * the Redis store would refuse as outliving its record is refused here too.
+ * The record TTL the in-memory store plans a re-authorization against: the
+ * host's default `HITL_RUN_TTL_SEC`, so it refuses what the Redis store would.
  */
 const IN_MEMORY_RECORD_TTL_SEC = 604_800;
 
 /**
- * In-memory run store. No Redis required. Exposes `_runs` for assertions.
- * Semantics match the Redis adapter (create is single-shot; checkpoint/status
- * are independent updates; an `active` index mirrors the non-terminal runs;
- * markReauthorized commits the planned record and its custody in one step,
- * guarded on the bytes read). Exposes `_custody`, by run id, for what a
- * re-authorization committed: the in-memory counterpart of the custody key.
+ * In-memory run store with the Redis adapter's semantics. Exposes `_runs`,
+ * `_active` and `_custody` (what a re-authorization committed) for assertions.
  */
 export const createInMemoryRunStore = (
   leases: Pick<InMemoryRunLeaseAuthority, "owns">,
@@ -286,7 +242,6 @@ export const createInMemoryRunStore = (
 } => {
   const state: InMemoryRunStoreState = {
     runs: new Map<string, RunRecord>(),
-    // Mirrors the Redis active-run index SET (ADR-0074): run ids of non-terminal runs.
     active: new Set<string>(),
     custody: new Map<string, InMemoryCommittedCustody>(),
     leases,
@@ -308,8 +263,8 @@ export const createInMemoryRunStore = (
       if (!encoded.ok) return encoded;
       const metadata = readStoredMeta(record.runId, encoded.value.meta, undefined);
       if (!metadata.ok) return metadata;
-      runs.set(record.runId, { ...metadata.value, checkpoint: record.checkpoint, approvals: [] }); // a fresh run has consumed no decision
-      active.add(record.runId); // a fresh run is non-terminal — join the index
+      runs.set(record.runId, { ...metadata.value, checkpoint: record.checkpoint, approvals: [] });
+      active.add(record.runId);
       return ok({ kind: "created" });
     },
     async get(runId) {
@@ -335,15 +290,9 @@ export const createInMemoryRunStore = (
 
 const inMemoryKey = (runId: RunId): string => `memory:hitl:run:${runId}`;
 
-/** The bytes the in-memory store reads a record's metadata as: the Redis store's encoding. */
 const inMemoryBytesOf = (record: RunRecord): Result<string, HostError> => serializeRunMeta(metadataOf(record));
 
-/**
- * `record` with its metadata replaced by `fields` as the Redis store would
- * write and then read them: encoded (refused when it would not read back),
- * then parsed by readStoredMeta. Every in-memory metadata write after
- * create goes through it, so the record held is always a parse's value.
- */
+/** `record` with its metadata replaced by `fields`, encoded and parsed back, so every held record is a parse's value. */
 const withStoredMetadata = (record: RunRecord, fields: RunMetadataFields): Result<RunRecord, HostError> => {
   const encoded = serializeRunMeta(fields);
   if (!encoded.ok) return encoded;
@@ -351,7 +300,6 @@ const withStoredMetadata = (record: RunRecord, fields: RunMetadataFields): Resul
   return metadata.ok ? ok({ ...record, ...metadata.value }) : metadata;
 };
 
-/** The run's metadata with the serialized bytes it was read as (absent: undefined). */
 const readInMemoryRunVersioned = (
   { runs }: InMemoryRunStoreState,
   runId: RunId,
@@ -363,13 +311,8 @@ const readInMemoryRunVersioned = (
 };
 
 /**
- * markReauthorized in memory: the Redis store's plan (planMarkReauthorized,
- * at one clock read), then its commit in one synchronous step, so nothing
- * interleaves between guard and writes: the record must still read as the
- * version's bytes (else not-current, nothing written), then the planned
- * metadata, encoded and parsed back (withStoredMetadata), replaces the
- * record's (its checkpoint and approvals kept) and the re-established custody
- * is committed with the TTL the Redis commit sets.
+ * markReauthorized in memory: the Redis store's plan, then its commit in one
+ * synchronous step guarded on the version's bytes, so nothing interleaves.
  */
 const markInMemoryReauthorized = async (
   { runs, custody, now }: InMemoryRunStoreState,
@@ -402,7 +345,6 @@ const markInMemoryReauthorized = async (
   return ok("marked");
 };
 
-/** Everything one in-memory run store holds and reads. */
 interface InMemoryRunStoreState {
   readonly runs: Map<string, RunRecord>;
   readonly active: Set<string>;
@@ -486,38 +428,30 @@ const setInMemoryStatus = async (
   return ok(undefined);
 };
 
-// ── Redis Adapter (production) ───────────────────────────────────────────────
-
-// The prefixes are derived from the bound `TenantId`, so every key a store
-// instance emits is forced under `fugue:<tenant>:hitl:`. There is no code path
-// that builds a run/checkpoint key without a tenant.
 const runKey = (tenant: TenantId, runId: RunId): string => `fugue:${tenant}:hitl:run:${runId}`;
 const ckptKey = (tenant: TenantId, runId: RunId): string => `fugue:${tenant}:hitl:ckpt:${runId}`;
 const leaseKey = (tenant: TenantId, runId: RunId): string => `fugue:${tenant}:hitl:lock:${runId}`;
 const executionKey = (tenant: TenantId, runId: RunId): string => `fugue:${tenant}:hitl:exec:${runId}`;
 /**
- * The per-tenant active-run index SET (ADR-0074). Holds the run ids of all
- * non-terminal runs. Read via `sMembers` (NOT `scan`, which the per-tenant ACL
- * denies — ADR-0067) to count outstanding runs for the `maxQueuedRuns` gate. ONE
- * key under `~fugue:<tenant>:*`, so the ACL scopes it like every other run key.
+ * The active-run index SET (ADR-0074): non-terminal run ids, read via
+ * `sMembers` (the per-tenant ACL denies `scan`, ADR-0067) for the
+ * `maxQueuedRuns` gate.
  */
 const activeKey = (tenant: TenantId): string => `fugue:${tenant}:hitl:active`;
 
 interface RedisRunStoreConfig {
-  /** TTL applied to run keys on every write, in seconds. Bounds storage growth. */
+  /** TTL applied to run keys on every write, in seconds. */
   readonly ttlSec: number;
-  /** Wall-clock source (injected for tests). Defaults to `Date.now`. */
   readonly now?: () => number;
-  /** Fresh unguessable execution-generation token. */
   readonly newExecutionToken?: () => string;
 }
 
 interface EncodedRunCreation {
-  /** The metadata record (the publication point). */
+  /** The publication point. */
   readonly meta: string;
-  /** Complete creation record prepared BEFORE metadata publication. */
+  /** Complete creation record prepared before metadata publication. */
   readonly preparation: string;
-  /** The recoverable-intent form of the preparation, preserved when publication is uncertain. */
+  /** The recoverable form of the preparation, preserved when publication is uncertain. */
   readonly intent: string;
 }
 
@@ -553,11 +487,6 @@ const corruptStored = (runId: RunId, what: string): Result<never, HostError> =>
 const isCreationIntent = (decoded: unknown): boolean =>
   isJsonObject(decoded) && (decoded.kind === "run-creation-preparation" || decoded.kind === "run-creation-intent");
 
-/**
- * The checkpoint key's value, parsed: the adapter-owned creation intent a run
- * starts with (no decision consumed yet), or the checkpoint envelope every
- * slice writes, its approvals parsed whole. Anything else is corrupt.
- */
 const decodeStoredCheckpoint = (
   runId: RunId,
   raw: string,
@@ -593,7 +522,6 @@ const decodeStoredCheckpoint = (
     : ok({ kind: "prepared-create", envelope });
 };
 
-/** What every Redis run-store operation runs against: one tenant's keys, one lease verifier. */
 interface RedisRunStoreDeps {
   readonly redis: HitlRedisPort;
   readonly tenant: TenantId;
@@ -783,13 +711,12 @@ const readMeta = async (
   return readStoredMeta(runId, res.value, logger);
 };
 
-/** What the log says of each stage the codec's parseStoredMeta refuses at. */
 const STORED_META_FAULT_LOG: { readonly [K in StoredMetaFault["kind"]]: string } = {
   unreadable: "hitl: corrupt run metadata in store (malformed or non-canonical serialization)",
   "invalid-shape": "hitl: corrupt run metadata in store (invalid shape)",
 };
 
-/** The run metadata key's bytes, through the codec's parseStoredMeta: anything it refuses is corrupt, logged once. */
+/** Anything parseStoredMeta refuses is corrupt, logged once. */
 const readStoredMeta = (runId: RunId, stored: string, logger: LogPort | undefined): Result<RunMetadata, HostError> => {
   const parsed = parseStoredMeta(stored);
   if (parsed.ok) return parsed;
@@ -878,13 +805,9 @@ const inspectUnpublishedMember = async (
   rawId: string,
   runId: RunId,
 ): Promise<Result<ActiveMember, HostError>> => {
-  // A valid creation intent is a complete, accepted recovery source for an
-  // ambiguously acknowledged metadata publication. Every other checkpoint-only
-  // remnant (a prepared create, a checkpoint envelope, or bytes that decode as
-  // neither, which the decode logs as corrupt) is non-runnable and counted
-  // conservatively: one corrupt remnant never fails the whole index scan. A
-  // well-formed remnant is warned of here, naming its kind, so a slot it holds
-  // against `maxQueuedRuns` reads apart from a leaked entry.
+  // A creation intent is an accepted recovery source for an ambiguously
+  // acknowledged publication. Every other remnant is non-runnable and counted
+  // conservatively; one corrupt remnant never fails the whole scan.
   const checkpoint = await deps.redis.get(ckptKey(deps.tenant, runId));
   if (!checkpoint.ok) return err(checkpoint.error);
   if (checkpoint.value !== null) {
@@ -919,16 +842,15 @@ const createRedisRun = async (
   const encoded = encodeRunCreation(record);
   if (!encoded.ok) return encoded;
   const { preparation, meta } = encoded.value;
-  // Reject an already-published/torn legacy record before touching its
-  // checkpoint. SET NX on the checkpoint remains the concurrent authority.
+  // Reject an already-published record before touching its checkpoint; SET NX
+  // on the checkpoint remains the concurrent authority.
   const existing = await redis.get(runKey(tenant, record.runId));
   if (!existing.ok) return err(existing.error);
   if (existing.value !== null) {
     return runAlreadyExists(record.runId);
   }
-  // Prepare a COMPLETE creation intent before metadata publication. If the
-  // metadata acknowledgement is ambiguous, this confirmed record lets both
-  // direct execution and active-index reconciliation recover the run.
+  // Prepare a complete creation intent before metadata publication, so an
+  // ambiguous acknowledgement stays recoverable.
   const ckpt = await redis.setNx(ckptKey(tenant, record.runId), preparation, expiry);
   if (!ckpt.ok) return err(ckpt.error);
   if (!ckpt.value) {
@@ -959,8 +881,7 @@ const getRedisRun = async (
   const ckptRes = await deps.redis.get(ckptKey(deps.tenant, runId));
   if (!ckptRes.ok) return err(ckptRes.error);
   if (ckptRes.value === null) {
-    // Metadata without a checkpoint is a torn/expired record — surface it
-    // rather than resuming from a missing state.
+    // A torn or expired record: surface it rather than resume from nothing.
     return err({ kind: "internal-invariant-violated", message: `run '${runId}' has metadata but no checkpoint`, context: {} });
   }
   const decoded = decodeStoredCheckpoint(runId, ckptRes.value, deps.logger);
@@ -1034,8 +955,7 @@ const setRedisStatus = async (
   const written = await writeMeta(deps, lease, { ...metaRes.value, status: transition.value, updatedAtMs: updatedAtMs.value });
   if (!written.ok) return written;
   if (isTerminalRunStatus(transition.value)) {
-    // Settled → leave the active-run index (ADR-0074). Idempotent (SREM of an
-    // absent member is a no-op), so a re-settle never drifts the count.
+    // Leave the active-run index (ADR-0074); SREM is idempotent.
     const idx = await deps.redis.sRem(activeKey(deps.tenant), lease.runId);
     if (!idx.ok) return err(idx.error);
   }
@@ -1081,22 +1001,15 @@ const markRedisReauthorized = async (
   return ok(committed.value === "committed" ? "marked" : "not-current");
 };
 
-/**
- * A planned mark: what to commit (the encoded record, and the metadata it
- * encodes), or the answer reached with nothing to write.
- */
 type PlannedMark =
   | { readonly kind: "commit"; readonly record: ReauthorizedRecord; readonly metadata: RunMetadata }
   | { readonly kind: "answered"; readonly answer: Exclude<ReauthorizationMark, "marked"> };
 
 /**
- * The re-authorized record to commit in place of `version` (pure): the record
- * as read, now `reauthorized` at the node it parked at, stamped `updatedAtMs`,
- * under the re-established authority, its encoding proved to read back. A
- * version read not awaiting re-authorization is not-current; a closed window
- * is window-closed; planReauthorizedRecord's other refusals (a changed run
- * deadline, INV-8, a held of another run, a custody that would
- * outlive the record) are defects. Both stores commit what this plans.
+ * The re-authorized record to commit in place of `version` (pure), its
+ * encoding proved to read back. Not awaiting re-authorization is not-current,
+ * a closed window is window-closed, any other refusal is a defect. Both stores
+ * commit what this plans.
  */
 const planMarkReauthorized = (
   version: RecordVersion,
@@ -1128,11 +1041,7 @@ const planMarkReauthorized = (
   return answer.ok ? ok({ kind: "answered", answer: answer.value }) : answer;
 };
 
-/**
- * A commit that wrote nothing, as the run store answers it: a closed window is
- * window-closed (the run stays awaiting); a failed store is its error; every
- * other case is a defect, failed closed.
- */
+/** A commit that wrote nothing: a closed window is window-closed, a failed store its error, anything else a defect. */
 const commitFaultAnswer = (runId: RunId, fault: ReauthorizedRecordRefusal | ReauthorizationCommitFault): Result<"window-closed", HostError> =>
   match(fault)
     .with({ kind: "window-closed" }, (): Result<"window-closed", HostError> => ok("window-closed"))

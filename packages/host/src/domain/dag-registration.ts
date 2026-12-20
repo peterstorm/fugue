@@ -1,14 +1,8 @@
 /**
- * DagRegistration — the contract type that DAG authors export from dag.ts.
- *
- * Wraps a validated DagDef with:
- * - inputSchema: Zod schema validating HTTP payloads before execution
- * - route: optional custom route override (defaults to `/dags/${dag.id}/run`)
- * - config: optional per-DAG runtime config (timeout, concurrency)
- * - meta: optional description and version
- *
- * The host dynamically imports DAG modules and validates the export shape
- * at runtime using DagRegistrationSchema before registering.
+ * DagRegistration — the contract DAG authors export from dag.ts: a DagDef plus
+ * its input schema, optional route (default `/dags/${dag.id}/run`), config and
+ * meta. The host validates each dynamically imported export with
+ * DagRegistrationSchema before registering it.
  */
 
 import type { DagDef } from "@fuguejs/framework";
@@ -21,37 +15,25 @@ import type { FugueYaml } from "./config.js";
 import type { LlmBudgetDeclaration } from "./llm-budget.js";
 import { LlmBudgetDeclarationSchema, carryLlmBudget } from "./llm-budget.js";
 
-// ---------------------------------------------------------------------------
-// Config defaults — FR-013: sensible defaults when omitted
-// ---------------------------------------------------------------------------
-
 /**
- * Per-DAG registration default when a DAG module omits config.timeoutMs (and no
- * fugue.yaml override is present).
- *
- * The host-level defaults DO constrain the effective timeout: loadResultToRegisteredDag
- * (dag-factory.ts) falls an omitted per-DAG timeout back to HostConfig.DEFAULT_DAG_TIMEOUT_MS
- * (60s) and clamps the final value to HostConfig.MAX_DAG_TIMEOUT_MS (120s).
+ * Registration defaults (FR-013). The effective timeout is decided in
+ * dag-factory, which falls an omitted per-DAG timeout back to the host default
+ * and clamps it to the host maximum.
  */
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const DEFAULT_MAX_CONCURRENT = 10;
 
-// ---------------------------------------------------------------------------
-// DagRegistration interface — FR-010, FR-011, FR-012
-// ---------------------------------------------------------------------------
-
+// FR-010, FR-011, FR-012
 export interface DagRegistrationConfig extends LlmBudgetDeclaration {
   readonly timeoutMs?: number;
   readonly maxConcurrent?: number;
-  /** Per-DAG cache TTL override (ms). Falls back to host DEFAULT_CACHE_TTL_MS. (FR-041) */
+  /** Falls back to host DEFAULT_CACHE_TTL_MS. (FR-041) */
   readonly cacheTtlMs?: number;
-  /** Per-DAG checkpoint TTL override (ms). Falls back to host DEFAULT_CHECKPOINT_TTL_MS. (FR-041) */
+  /** Falls back to host DEFAULT_CHECKPOINT_TTL_MS. (FR-041) */
   readonly checkpointTtlMs?: number;
   /**
-   * Per-DAG circuit-breaker override. Each subfield falls back INDEPENDENTLY to the host
-   * config when omitted: `failureThreshold` → CIRCUIT_BREAKER_THRESHOLD, `resetTimeoutMs`
-   * → the 30s half-open cooldown default. `windowMs` is host-only (not overridable per-DAG).
-   * Merged in run-dag.ts. fugue.yaml cannot set this — it lives only in the dag.ts config.
+   * Each subfield falls back independently to the host config (merged in
+   * run-dag.ts); `windowMs` is host-only. fugue.yaml cannot set this.
    */
   readonly circuitBreaker?: {
     readonly failureThreshold?: number;
@@ -72,10 +54,6 @@ export interface DagRegistration {
   readonly meta?: DagRegistrationMeta;
 }
 
-// ---------------------------------------------------------------------------
-// Resolved registration — all optionals filled with defaults
-// ---------------------------------------------------------------------------
-
 export interface ResolvedDagRegistration {
   readonly dag: DagDef;
   readonly inputSchema: z.ZodType<unknown>;
@@ -83,13 +61,7 @@ export interface ResolvedDagRegistration {
   readonly config: LlmBudgetDeclaration & {
     readonly timeoutMs: number;
     readonly maxConcurrent: number;
-    /**
-     * Per-DAG TTL/circuit overrides are PRESERVED here exactly as the DAG (or a merged
-     * fugue.yaml) declared them — they are deliberately NOT host-defaulted at this layer.
-     * The host-level cache/checkpoint TTL fallback is applied later in dag-factory, which
-     * has access to HostConfig. Carrying them through keeps `resolveDefaults` from silently
-     * dropping fields a downstream caller would expect on a "resolved" registration.
-     */
+    /** Carried as declared: dag-factory applies the host TTL fallback, having HostConfig. */
     readonly cacheTtlMs?: number;
     readonly checkpointTtlMs?: number;
     readonly circuitBreaker?: {
@@ -104,12 +76,9 @@ export interface ResolvedDagRegistration {
 }
 
 /**
- * Merge a sibling fugue.yaml over a dag.ts DagRegistration. PURE — no I/O.
- *
- * Precedence: fugue.yaml (the deployment/ops layer) WINS over the dag.ts `config` for every
- * field it specifies; omitted fields are left untouched. `team`/`owner`/`env` are not part of
- * DagRegistration (the loader threads them separately). `circuitBreaker` is intentionally
- * not mergeable from fugue.yaml — it lives only in the dag.ts config.
+ * Merge a sibling fugue.yaml over a dag.ts DagRegistration: every field the
+ * yaml (the ops layer) specifies wins. `team`/`owner`/`env` are threaded by the
+ * loader separately; `circuitBreaker` is not mergeable from fugue.yaml.
  */
 export const applyFugueYaml = (registration: DagRegistration, yaml: FugueYaml): DagRegistration => {
   const config: DagRegistrationConfig = {
@@ -127,18 +96,13 @@ export const applyFugueYaml = (registration: DagRegistration, yaml: FugueYaml): 
   };
 };
 
-/**
- * Pure fail-closed env policy: which of the `required` env var names are absent or empty in
- * `env`. Empty result means all present. The loader builds the HostError from the returned names.
- */
+/** Fail-closed env policy: the `required` names absent or empty in `env`. */
 export const missingEnvVars = (
   required: readonly string[],
   env: Record<string, string | undefined>,
 ): string[] => required.filter((name) => env[name] === undefined || env[name] === "");
 
-/**
- * Apply sensible defaults to all optional fields (FR-013).
- */
+/** Fill the optional fields with defaults (FR-013). */
 export const resolveDefaults = (reg: DagRegistration): ResolvedDagRegistration => ({
   dag: reg.dag,
   inputSchema: reg.inputSchema,
@@ -146,7 +110,6 @@ export const resolveDefaults = (reg: DagRegistration): ResolvedDagRegistration =
   config: {
     timeoutMs: reg.config?.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     maxConcurrent: reg.config?.maxConcurrent ?? DEFAULT_MAX_CONCURRENT,
-    // Preserved untouched — host-level TTL defaulting happens in dag-factory.
     ...(reg.config?.cacheTtlMs !== undefined ? { cacheTtlMs: reg.config.cacheTtlMs } : {}),
     ...(reg.config?.checkpointTtlMs !== undefined ? { checkpointTtlMs: reg.config.checkpointTtlMs } : {}),
     ...carryLlmBudget(reg.config ?? {}),
@@ -158,23 +121,12 @@ export const resolveDefaults = (reg: DagRegistration): ResolvedDagRegistration =
   },
 });
 
-// ---------------------------------------------------------------------------
-// Zod runtime schema — validates dynamically imported module exports
-// ---------------------------------------------------------------------------
-
 /**
- * Runtime validation schema for DagRegistration.
- *
- * Uses z.custom for DagDef and inputSchema because:
- * - DagDef is branded and validated at construction time by defineDag()
- * - inputSchema is any Zod schema instance (has .parse method)
- *
- * We check structural shape (id, nodes, edges present) without requiring
- * the brand — the brand is a TS compile-time artifact. The `dag.id` value is
- * additionally refined against DAG_ID_REGEX (via tryDagId) so that the
- * `as DagRegistration` cast in validateDagRegistration is an EARNED brand, not a
- * manufactured one — a colon-bearing id (Redis namespace escape) is rejected here
- * rather than slipping through the public /contract export.
+ * Runtime schema for a dynamically imported DagRegistration. DagDef and
+ * inputSchema are checked structurally (the DagDef brand is compile-time only),
+ * and `dag.id` is refined through tryDagId so the `as DagRegistration` cast in
+ * validateDagRegistration is earned: a colon-bearing id (Redis namespace
+ * escape) is rejected here.
  */
 export const DagRegistrationSchema = z
   .object({
@@ -221,7 +173,6 @@ export const DagRegistrationSchema = z
       .optional(),
   })
   .superRefine((reg, ctx) => {
-    // Enforce the DagId invariant so the brand asserted downstream is honest.
     const id = (reg.dag as { id?: unknown }).id;
     if (typeof id === "string") {
       const parsed = tryDagId(id);
@@ -231,46 +182,32 @@ export const DagRegistrationSchema = z
     }
   });
 
-// ---------------------------------------------------------------------------
-// Validate helper — returns Result<DagRegistration, HostError>
-// ---------------------------------------------------------------------------
-
-/**
- * Validate an unknown value as a DagRegistration.
- * Used by the module loader after dynamic import to ensure the export
- * conforms to the contract before registering.
- */
+/** Validate a module loader's dynamically imported export against the contract. */
 export const validateDagRegistration = (
   value: unknown,
 ): Result<DagRegistration, HostError> => {
   const result = DagRegistrationSchema.safeParse(value);
   if (!result.success) {
-    const id = extractDagId(value);
+    const reason = result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
     return err({
       kind: "dag-validation-failed",
-      dagId: id,
-      reason: result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "),
-      message: `DagRegistration validation failed: ${result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
+      dagId: extractDagId(value),
+      reason,
+      message: `DagRegistration validation failed: ${reason}`,
     });
   }
   return ok(result.data as DagRegistration);
 };
 
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
-
+/** The export's `dag.id` when it is a valid DagId, else `unknown`. */
 const extractDagId = (value: unknown): DagId => {
   if (value != null && typeof value === "object" && "dag" in value) {
     const dag = (value as Record<string, unknown>).dag;
     if (dag != null && typeof dag === "object" && "id" in dag) {
       const id = (dag as Record<string, unknown>).id;
       if (typeof id === "string") {
-        try {
-          return makeDagId(id);
-        } catch {
-          // id doesn't pass DagId validation — use fallback
-        }
+        const parsed = tryDagId(id);
+        if (parsed.ok) return parsed.value;
       }
     }
   }

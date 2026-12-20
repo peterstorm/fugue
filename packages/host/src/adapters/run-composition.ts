@@ -1,26 +1,13 @@
 /**
- * Run composition: the per-run factories the host wires into its two run
- * paths, the synchronous route (`createRunContextFactory`, `createDagExecutor`)
- * and the durable HITL engine (`composeHitlRunService`), all over the one
- * run-authority wiring host.ts composes (`composeRunAuthorityWiring`).
+ * The per-run factories for the host's two run paths, the synchronous route
+ * and the durable HITL engine, kept out of host.ts so they compose without
+ * booting a host (host.ts imports them, never the reverse).
  *
- * They live outside host.ts so the composition can be built without booting a
- * host. This module imports no boot code: host.ts imports these factories,
- * never the reverse.
- *
- * INV-6 sibling: neither executor builds a minting handle. The run-authority
- * lifecycle (`run-authority-lifecycle.ts`) builds one per bracket and hands it
- * over inside the bracket's `AuthorizedRun`; `createDagExecutor` mints through
- * `mintingAuthorityOf` that run, and the HITL executor does the same per slice
- * inside `withRecordedAuthority`. An unbrokered run (no realm configured, so
- * nothing is brokered) carries no handle: the kernel is given no minting
- * authority and every node runs on its static clients.
- *
- * INV-4 sibling: the HITL service establishes each record, re-establishes a
- * parked run's custody and ends each run through the same lifecycle
- * (`establishForRecord`, `reauthorize`, `endRun`); nothing here releases
- * custody. It is also handed the wiring's re-authorization verifier and its
- * delegated audience (INV-5: the wiring's `delegatedAudienceFor` answer).
+ * INV-6: neither executor builds a minting handle; the run-authority lifecycle
+ * builds one per bracket inside its `AuthorizedRun`. An unbrokered run carries
+ * none, so every node runs on its static clients.
+ * INV-4: custody is established, re-established and ended only through the
+ * lifecycle; nothing here releases it.
  */
 
 import { runDag } from "@fuguejs/framework";
@@ -60,9 +47,8 @@ import { requireHitlRedisPort } from "./redis-connectivity.js";
 import { mintingAuthorityOf } from "./run-authority-lifecycle.js";
 
 /**
- * The route's `createContext` dependency. Structurally the HTTP route's own
- * `RunDagDeps["createContext"]`, spelled here because adapters never import
- * the HTTP shell; host.ts assigns it to that field, so a drift fails to compile.
+ * Structurally `RunDagDeps["createContext"]`, spelled here because adapters
+ * never import the HTTP shell; host.ts assigns it there, so drift fails to compile.
  */
 type CreateRunContext = (
   registered: RegisteredDag,
@@ -81,13 +67,8 @@ type ExecuteDag = <I, O>(
 ) => Promise<Result<O, FrameworkError>>;
 
 /**
- * Kernel options for a synchronous (non-HITL) HTTP run. The operator fan cap is
- * a REQUIRED argument, so `executeDag` cannot start a run without it: the
- * host-wide `FAN_CHILD_CONCURRENCY_MAX` ceiling (FR-030) applies to sync runs
- * exactly as it does to resumable ones, and is never a per-run input (FR-034).
- * `minting` is passed through unchanged (`undefined` for an unbrokered run).
- *
- * Pure and exported so the cap-reaches-the-kernel wiring is asserted directly.
+ * The operator fan cap is required, so a sync run cannot start without the
+ * host-wide ceiling (FR-030); it is never a per-run input (FR-034).
  */
 export const syncRunOptions = (
   operatorFanCap: FanConcurrencyCap,
@@ -97,23 +78,12 @@ export const syncRunOptions = (
   fanConcurrencyCap: operatorFanCap,
 });
 
-/**
- * Build the per-run NodeContext factory over the routed tenant (FR-013): every
- * Redis key the context produces is under `fugue:<routedTenant>:`. The run's
- * authority is handed through by identity; the factory derives no origin from
- * it (the lifecycle's handle carries `originOf` that same authority, CT-4).
- * Context building reads no host config.
- */
+/** Every Redis key the context produces is under `fugue:<routedTenant>:` (FR-013). */
 export const createRunContextFactory = (sharedInfra: SharedInfra, routedTenant: TenantId): CreateRunContext =>
   (registered: RegisteredDag, rid: RunId, signal: AbortSignal, authority: RunAuthority): Promise<NodeContextForDag> =>
     createNodeContextForDag(sharedInfra, registered, rid, signal, authority, { routedTenant });
 
-/**
- * Build the synchronous DAG executor: the kernel mints each node's declared
- * scopes PER NODE at dispatch through `mintingAuthorityOf` the bracket's run,
- * the lifecycle's one handle with the run's LLM meter. An unbrokered run
- * yields no minting authority, so the kernel mints nothing.
- */
+/** The kernel mints each node's declared scopes per node at dispatch through the bracket's handle. */
 export const createDagExecutor = (config: HostConfig): ExecuteDag =>
   async <I, O>(
     dag: DagDef,
@@ -123,41 +93,22 @@ export const createDagExecutor = (config: HostConfig): ExecuteDag =>
     meterMintedLlm: ScopedLlmMeter,
   ): Promise<Result<O, FrameworkError>> =>
     runDag<I, O>(dag, input, ctx, syncRunOptions(
-      // FR-030 / FR-032: the operator fan cap, branded by the host config
-      // parse (its only mint site) — the same value every resumable slice gets.
+      // FR-030 / FR-032: the same value every resumable slice gets.
       config.FAN_CHILD_CONCURRENCY_MAX,
       mintingAuthorityOf(run, meterMintedLlm),
     ));
 
-/**
- * The inputs the HITL composition reads. The queue backend is
- * `composeHitlRunService`'s own required argument, and diagnostics go to
- * `sharedInfra.logger`, so neither is held here.
- */
 export interface HitlWiringArgs {
   readonly config: HostConfig;
   readonly sharedInfra: SharedInfra;
   readonly routedTenant: TenantId;
-  /**
-   * The run-authority wiring's continuity view: its lifecycle (the HITL
-   * service's and executor's one owner of each run's authority), the
-   * re-authorization verifier and the delegated audience a parked run names.
-   */
   readonly runAuthority: Pick<RunContinuityWiring, "lifecycle" | "verifyReauthorization" | "delegatedAudience">;
   readonly getHostState: () => HostState;
-  /**
-   * The identity audit channel the service's hitl-decision records go to, one
-   * per approval attempt (FR-028). Defaults to `sharedInfra.logger`: the host's
-   * identity audit records are structured lines on its log channel.
-   */
+  /** Where hitl-decision records go, one per approval attempt (FR-028); defaults to `sharedInfra.logger`. */
   readonly audit?: LogPort;
 }
 
-/**
- * Compose the HITL run executor over the host's DAG registry. FR-013 / SC-001
- * tenancy: it is bound to the `routedTenant`. `getHostState` is read at RUN time
- * so the executor always resolves DAGs against the current registry.
- */
+/** `getHostState` is read at run time so DAGs resolve against the current registry. */
 const createHitlExecutor = (args: HitlWiringArgs): RunExecutorPort => {
   const { config, sharedInfra, routedTenant, runAuthority, getHostState } = args;
   return createRunExecutor({
@@ -170,27 +121,20 @@ const createHitlExecutor = (args: HitlWiringArgs): RunExecutorPort => {
     agentClientMap: config.AGENT_CLIENT_MAP,
     tenant: routedTenant,
     runRetentionTtlSec: config.HITL_RUN_TTL_SEC,
-    // FR-030: the operator ceiling on map-fan child concurrency, branded by
-    // the config parse; the executor applies it to every resumable slice.
+    // FR-030
     fanConcurrencyCap: config.FAN_CHILD_CONCURRENCY_MAX,
     logger: sharedInfra.logger,
   });
 };
 
-/**
- * Compose the HITL stores, executor, queue and service. Every HITL store is
- * bound to the `routedTenant` (FR-013 / SC-001) so every `fugue:<tenant>:hitl:*`
- * key stays under that tenant's Redis ACL.
- */
+/** Every HITL store is bound to `routedTenant` (FR-013 / SC-001), so its keys stay under that tenant's Redis ACL. */
 export const composeHitlRunService = (
   args: HitlWiringArgs,
   queueBackend: QueueBackend,
   notifier: HumanReviewNotifierPort,
 ): { readonly service: HitlRunService; readonly runQueue: ReturnType<typeof createRunQueue> } => {
   const { config, sharedInfra, routedTenant, runAuthority } = args;
-  // Parse the generic Redis adapter once at composition. Every HITL adapter
-  // below receives a required transaction capability; incomplete wiring fails
-  // before a queue worker can acquire or execute any run.
+  // Incomplete wiring fails here, before a queue worker can acquire any run.
   const hitlRedis = requireHitlRedisPort(sharedInfra.redis);
   const leaseAuthority = createRunLeaseAuthority();
   const runStore = createRedisRunStore(
@@ -206,8 +150,6 @@ export const composeHitlRunService = (
     backend: queueBackend,
     redis: hitlRedis,
     leaseIssuer: leaseAuthority.issuer,
-    // FR-013 / SC-001: scope the single-flight lock key to the `routedTenant`
-    // (`fugue:<tenant>:hitl:lock:*`).
     tenant: routedTenant,
     lockTtlSec: config.HITL_LOCK_TTL_SEC,
     logger: sharedInfra.logger,
@@ -220,12 +162,8 @@ export const composeHitlRunService = (
     executor,
     clock: Date.now,
     runAuthority,
-    // The establishment window of a durable run is its record's retention.
     runTtl: durationOfSeconds(config.HITL_RUN_TTL_SEC),
-    // ADR-0074: gate per-tenant outstanding HITL runs at `startRun`. `tenant` is
-    // the worker's resolved id (names its OWN over-quota error); `maxQueuedRuns`
-    // arrives via the spawn env from the tenant registry config. Unset → unlimited
-    // (single-tenant `main.ts` path, or a worker spawned before the field is set).
+    // ADR-0074: per-tenant outstanding-run quota at `startRun`; unset is unlimited.
     tenant: routedTenant,
     ...(config.FUGUE_MAX_QUEUED_RUNS !== undefined ? { maxQueuedRuns: config.FUGUE_MAX_QUEUED_RUNS } : {}),
     logger: sharedInfra.logger,

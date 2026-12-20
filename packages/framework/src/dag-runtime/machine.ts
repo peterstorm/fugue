@@ -1,5 +1,4 @@
-// compileDagToMachine — compiles a DagDef into a state-machine Machine.
-// Produces a Machine<DagPhase, DagEvent, DagMachineContext> consumable by runStateMachine.
+// compileDagToMachine — compiles a DagDef into a Machine consumable by runStateMachine.
 
 import type { Machine } from "../state-machine/types.js";
 import type { DagDef } from "../types/dag.js";
@@ -12,57 +11,32 @@ import { dagTransition } from "./transition.js";
 import { topoSort } from "../shared/topo.js";
 import { DEFAULT_JITTER_RATIO } from "../shared/jitter.js";
 import { computeIncomingByNode, computeOutgoingByNode, computeUnconditionalAdj, seedInitialActiveSet } from "./topology.js";
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { freshnessExecutionEpoch } from "../types/witness.js";
 
-// ---------------------------------------------------------------------------
-// stateProgress — maps DagPhase to a 0–100 progress value
-// ---------------------------------------------------------------------------
-
+/** 0–100 progress: the wave phases, the review phase, terminal. */
 const stateProgress = (phase: DagPhase): number =>
   match(phase)
     .with({ kind: "pending" }, () => 0)
-    .with({ kind: "running" }, () => 10)
-    .with({ kind: "retrying" }, () => 10)
-    // parked halts mid-wave; a resume re-runs that wave (AD-13).
-    .with({ kind: "parked" }, () => 10)
-    // retrying-hook / awaiting-human / suspended are all the review phase.
-    // suspended is the durably-parked human gate (ADR-0060).
-    .with({ kind: "retrying-hook" }, () => 50)
-    .with({ kind: "awaiting-human" }, () => 50)
-    .with({ kind: "suspended" }, () => 50)
-    .with({ kind: "succeeded" }, () => 100)
-    .with({ kind: "failed" }, () => 100)
+    .with({ kind: P.union("running", "retrying", "parked") }, () => 10)
+    .with({ kind: P.union("retrying-hook", "awaiting-human", "suspended") }, () => 50)
+    .with({ kind: P.union("succeeded", "failed") }, () => 100)
     .exhaustive();
-
-// ---------------------------------------------------------------------------
-// isTerminal / isFailed
-// ---------------------------------------------------------------------------
 
 const isTerminal = (phase: DagPhase): boolean =>
   phase.kind === "succeeded" || phase.kind === "failed";
 
-// retrying-hook is not failed (it's a transient retry state)
 const isFailed = (phase: DagPhase): boolean => phase.kind === "failed";
 
-// ADR-0060: `suspended` is a durable HALT — non-terminal, non-failed. The kernel
-// checkpoints it then breaks the run loop so the worker is freed while the run
-// is parked at a human gate awaiting an out-of-band decision. AD-13: `parked`
-// halts the same way, awaiting the caller's out-of-band remedy for the failure
-// its park predicate classified.
+// Durable halts, non-terminal and non-failed: the kernel checkpoints and frees
+// the worker until an out-of-band decision (`suspended`, ADR-0060) or remedy
+// (`parked`, AD-13) arrives.
 const isHalted = (phase: DagPhase): boolean => phase.kind === "suspended" || phase.kind === "parked";
 
-// Retry detection for trace-outcome reporting. The DAG machine signals a retry
-// by transitioning *into* a retrying variant (`running → retrying` or
-// `awaiting-human → retrying-hook`); the trace consumer sees `outcome: "retry"`
-// on that transition. The subsequent transition back to `running` is just the
-// wave re-execution and reports as `success`.
+// Trace outcome "retry" marks the transition into a retrying variant; the later
+// transition back to `running` reports as `success`.
 const isRetryTransition = (_prev: DagPhase, next: DagPhase): boolean =>
   next.kind === "retrying" || next.kind === "retrying-hook";
-
-// ---------------------------------------------------------------------------
-// compileDagToMachine
-// ---------------------------------------------------------------------------
 
 export interface CompiledDagMachine {
   readonly machine: Machine<DagPhase, DagEvent, DagMachineContext>;
@@ -71,9 +45,8 @@ export interface CompiledDagMachine {
 }
 
 /**
- * Compile a DagDef into a Machine — eagerly sorts waves so the executor doesn't re-sort.
- * Soundness: structural validation is delegated to `defineDag`'s brand; only topological
- * failure (cycle detection) can fail here.
+ * Compile a DagDef into a Machine, sorting waves eagerly. Structural validation
+ * is `defineDag`'s brand; only cycle detection can fail here.
  */
 export const compileDagToMachine = (
   dag: DagDef,
@@ -82,18 +55,15 @@ export const compileDagToMachine = (
   const sortResult = topoSort(dag);
   if (!sortResult.ok) return sortResult;
 
-  const waves: readonly (readonly NodeId[])[] = sortResult.value;
   return ok({
     machine: dagMachine,
-    initialContext: initialContextOf(dag, waves, initialInput),
+    initialContext: initialContextOf(dag, sortResult.value, initialInput),
     initialState: { kind: "pending" },
   });
 };
 
-// dagTransition operates on DagMachineContextPersisted (no closures).
-// DagMachineContext structurally satisfies it. The returned context is
-// DagMachineContextPersisted; spread with the live fields to reconstruct
-// the full DagMachineContext.
+// dagTransition returns the closure-free persisted context; spread it over the
+// live fields to reconstruct the full DagMachineContext.
 const transition: Machine<DagPhase, DagEvent, DagMachineContext>["transition"] = (state, event, ctx) => {
   const result = dagTransition(state, event, ctx);
   return {
@@ -102,10 +72,7 @@ const transition: Machine<DagPhase, DagEvent, DagMachineContext>["transition"] =
   };
 };
 
-// DagPhase key derivation — uses discriminant fields only to avoid
-// serializing large `output: unknown` payloads on every transition.
-// ts-pattern `.exhaustive()` guarantees a compile error if a new
-// DagPhase variant is added without handling it here.
+// Discriminant fields only, so large `output` payloads are never serialized per transition.
 const stateKey = (phase: DagPhase): string =>
   match(phase)
     .with({ kind: "pending" }, () => "pending")
@@ -151,10 +118,8 @@ const initialContextOf = (
 ): DagMachineContext => ({
   dag,
   waves,
-  // Seed the validated DAG input under the reserved `$input` key (C0). A
-  // `{ from: DAG_INPUT, to: n }` edge then resolves the request via the
-  // ordinary outputs-map lookup in `buildNodeInput` — no node receives the
-  // input implicitly. `initialInput` is retained for persistence/replay.
+  // The DAG input under the reserved `$input` key (C0): a `$input` edge resolves
+  // it by ordinary outputs lookup. `initialInput` is retained for persistence/replay.
   outputs: new Map<NodeId, unknown>([[DAG_INPUT, initialInput]]),
   retries: new Map(),
   initialInput,
@@ -164,7 +129,6 @@ const initialContextOf = (
   unconditionalAdj: computeUnconditionalAdj(dag),
   nodeById: new Map(dag.nodes.map((n) => [n.id, n])),
   retryConfigs: retryConfigsOf(dag),
-  // Plain-data fields for the pure transition layer (no closures)
   outputNodeId: dag.outputNodeId,
   defaultRetryLimit: dag.defaultRetryLimit,
   retryLimits: dag.retryLimits,

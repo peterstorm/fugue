@@ -2,19 +2,13 @@ import type { NodeContext } from "../types/node.js";
 import type { ToolDef, ToolContext } from "../types/llm.js";
 import { nodeId } from "../types/ids.js";
 import { withToolSpan, setToolIoAttributes } from "./spans.js";
-import { dispatchEvent } from "../observer/buffered.js";
+import { dispatchEvent } from "../observer/dispatch.js";
 
 /**
- * The dispatcher receives a wide `NodeContext` from the LLM client (cycle
- * break at the client → NodeContext boundary), but tools are typed against
- * `ToolContext` (= `TypedNodeContext<["llm"]>`). Cast at this single seam.
- *
- * Contract: callers (LLM-with-tools nodes) MUST have `llm` in their
- * `requires` so `ctx.llm` is non-null. The cast `ctx as ToolContext` is
- * unsound on its own — a node missing `requires: ["llm"]` would produce a
- * `ToolContext` whose `ctx.llm` is actually `null`. Guard here so the
- * authoring error surfaces with a clear message at the dispatch seam rather
- * than as an opaque `null.method()` crash deep inside a tool.
+ * Tools are typed against `ToolContext` (`TypedNodeContext<["llm"]>`) but the
+ * client hands over a wide `NodeContext`; the cast is sound only when the node
+ * declares `requires: ["llm"]`, so a null `ctx.llm` fails here with a clear
+ * message instead of as a `null.method()` crash deep inside a tool.
  */
 const asToolContext = (ctx: NodeContext): ToolContext => {
   if (!ctx.llm) {
@@ -67,10 +61,8 @@ export async function dispatchToolCall(
     return errResult(call, `invalid_input: ${inputParse.error.message}`);
   }
 
-  // Narrow to ToolContext up-front, outside the try/catch: a null `ctx.llm`
-  // is an authoring error (the node is missing `requires: ["llm"]`), not a
-  // recoverable per-tool failure. It must propagate, not be swallowed into an
-  // is_error result the model would then try to "recover" from.
+  // Outside the try: a null `ctx.llm` is an authoring error that must
+  // propagate, not an is_error result the model would try to recover from.
   const toolCtx = asToolContext(ctx);
 
   try {
@@ -86,10 +78,9 @@ export async function dispatchToolCall(
       isError: false,
     };
   } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
     ctx.logger.warn(`[tool-dispatch] Tool '${call.name}' threw: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
-    // Emit observer event so tool failures appear in telemetry.
-    // Use dispatchEvent (error-isolating wrapper) so an observer failure
-    // does not replace the original tool error.
+    // dispatchEvent isolates observer failures from the original tool error.
     dispatchEvent(ctx.observer, {
       type: "sub-span",
       runId: ctx.runId,
@@ -102,17 +93,14 @@ export async function dispatchToolCall(
       attributes: {
         "tool.error": true,
         "tool.name": call.name,
-        "tool.error_message": e instanceof Error ? e.message : String(e),
+        "tool.error_message": message,
       },
     });
-    return errResult(call, e instanceof Error ? e.message : String(e));
+    return errResult(call, message);
   }
 }
 
-/**
- * Dispatch a batch of tool calls in parallel under per-call TOOL spans.
- * Each span is annotated with GenAI semconv attributes plus tool I/O.
- */
+/** Dispatch a batch of tool calls in parallel, each under a TOOL span carrying its I/O. */
 export async function dispatchToolCallsWithSpans(
   calls: readonly ToolCall[],
   tools: readonly ToolDef<any, any>[],

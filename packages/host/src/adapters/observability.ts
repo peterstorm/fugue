@@ -1,23 +1,13 @@
 /**
- * The observability shell: builds what an {@link ObservabilityPlan} describes
- * and hands the host the three things a run needs — the `Tracer`, the
- * domain-event `Observer` and the span `ContentFilter` — plus one shutdown that
- * drains everything.
+ * Builds what an {@link ObservabilityPlan} describes: the `Tracer`, the
+ * domain-event `Observer`, the span `ContentFilter`, and one draining shutdown.
+ * Each target (MLflow over OTLP, Foundry over Application Insights) gets an
+ * exporter; spans fan out to all. Foundry's domain events share the trace
+ * tail-sampler's policy instance, so a discarded trace leaves no events behind.
  *
- * - Every planned target gets its exporter: MLflow (OTLP) and/or Azure AI
- *   Foundry (Application Insights). With both, the framework fans every span
- *   out to each, so MLflow keeps working beside Foundry.
- * - Foundry also gets the domain-event layer: the run-summary observer over an
- *   Application Insights sink, inside a `BufferedObserver` sharing the trace
- *   tail-sampler's policy, so a discarded trace leaves no events behind.
- * - One policy instance decides for both: errors and retries are always kept,
- *   the rest by `ratio(sampleRatio)`, a per-run decision both sides agree on.
- *
- * Observability never stops the host. A target whose exporter (or sink) cannot
- * be built is dropped with an error log, and the rest keep exporting; if none
- * remains, or the pipeline cannot start, the host runs untraced and says so.
- * Configuration mistakes are not handled here: the config parse refuses them
- * at boot (`observabilityIssues`).
+ * Observability never stops the host: an unbuildable target is dropped with an
+ * error log; with none left, or a failed pipeline start, the host runs untraced.
+ * Configuration mistakes are refused at boot (`observabilityIssues`), not here.
  */
 
 import { DefaultAzureCredential, type TokenCredential } from "@azure/identity";
@@ -53,26 +43,17 @@ import { createAppInsightsSink, type AppInsightsConnection } from "./app-insight
 
 type MlflowTarget = Extract<TraceTarget, { kind: "mlflow" }>;
 
-/**
- * The messages that say tracing came on and that a drain step failed. The
- * observability smoke (`examples/observability-smoke/run.sh`) reads both from
- * the host's log, so they are a contract, pinned by this module's tests.
- */
+/** A log contract: `examples/observability-smoke/run.sh` greps for both. */
 export const TRACING_ON_MESSAGE = "Tracing on";
 export const SHUTDOWN_STEP_FAILED_PREFIX = "Observability shutdown:";
 
-/** What the host wires into every run, and how to drain it. */
 export type ObservabilityRuntime = Readonly<{
   tracer: Tracer;
   observer: Observer;
   contentFilter: ContentFilter | null;
   /** The backends actually exporting — fewer than planned when one could not be built; `[]` when untraced. */
   backends: readonly TraceBackend[];
-  /**
-   * Flush and stop spans, then domain events. Never rejects; each failure is
-   * logged. Runs once: a second call (an entrypoint's error path after its
-   * shutdown hook already drained) awaits the first.
-   */
+  /** Spans, then domain events. Never rejects; runs once, later calls await the first. */
   shutdown: () => Promise<void>;
 }>;
 
@@ -131,9 +112,8 @@ const buildTarget = (
     return match(target)
       .with({ kind: "mlflow" }, (t): BuiltTarget => ({ backend: "mlflow", exporter: seams.mlflowExporter(t) }))
       .with({ kind: "foundry" }, (t): BuiltTarget => {
-        // Exporter and sink together or neither: a Foundry leg without its
-        // events (or events without spans) would be half a backend. One
-        // credential serves both, so the leg holds one Entra token cache.
+        // Exporter and sink together or neither. One credential serves both,
+        // so the leg holds one Entra token cache.
         const connection: AppInsightsConnection =
           t.auth === "entra-id"
             ? { auth: "entra-id", connectionString: t.connectionString, credential: seams.credential() }
@@ -160,16 +140,10 @@ const step = async (logger: LogPort, what: string, effect: () => void | Promise<
   }
 };
 
-/** The domain-event layer: the observer every run reports to, and how to drain it. */
 type EventLayer = Readonly<{ observer: Observer; drain: (logger: LogPort) => Promise<void> }>;
 
 const NO_EVENTS: EventLayer = { observer: noopObserver, drain: async () => {} };
 
-/**
- * Foundry's event layer: the run-summary observer over `sink`, inside a
- * `BufferedObserver` sharing the span tail-sampler's `policy`, so a discarded
- * trace leaves no events behind.
- */
 const foundryEvents = (sink: FoundryTelemetrySink, policy: PersistencePolicy): EventLayer => {
   const summaries = new FoundryRunSummaryObserver(sink);
   const buffered = new BufferedObserver(summaries, policy);
@@ -197,10 +171,7 @@ const once = (effect: () => Promise<void>): (() => Promise<void>) => {
   return () => (running ??= effect());
 };
 
-/**
- * Start what `plan` describes. `resource` names this process on every span
- * (`service.name`, and e.g. the tenant a worker serves).
- */
+/** `resource` names this process on every span (`service.name`, e.g. the tenant a worker serves). */
 export const startObservability = async (
   plan: ObservabilityPlan,
   resource: TracingResource,

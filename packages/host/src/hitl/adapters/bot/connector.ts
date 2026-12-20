@@ -1,13 +1,8 @@
 /**
- * Production BotConnector (ADR-0060) — posts a proactive activity to the Bot
- * Framework connector service over `fetch`, authenticating with an app-only
- * token (client_credentials against the Bot Framework login). The token is
- * cached until shortly before expiry.
- *
- * This is the production wiring (direct `fetch`, no injected transport); the
- * notifier + handler logic is tested against the `BotConnectorPort` with fakes.
- * SC: the app password is the only credential and is read from config, never
- * logged.
+ * Production BotConnector (ADR-0060): posts a proactive activity to the Bot
+ * Framework connector service over `fetch` with an app-only client_credentials
+ * token, cached until shortly before expiry. The app password is read from
+ * config and never logged.
  */
 
 import { ok, err, safeErrorMessage } from "@fuguejs/framework";
@@ -28,18 +23,16 @@ interface BotConnectorConfig {
   readonly tokenUrl?: string;
   /** OAuth scope for the connector token. Default `https://api.botframework.com/.default`. */
   readonly scope?: string;
-  /** Wall-clock source (injected for tests). Defaults to `Date.now`. */
+  /** Defaults to `Date.now`. */
   readonly now?: () => number;
 }
 
 const DEFAULT_TOKEN_URL = "https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token";
 const DEFAULT_SCOPE = "https://api.botframework.com/.default";
 
-/** Wire shape of a successful `client_credentials` token response. */
 const tokenResponseSchema = z.object({
   access_token: z.string(),
-  // Positive integer: a negative or zero `expires_in` would mint a past-dated
-  // (permanently stale) grant and a non-integer/Infinity a never-expiring one.
+  // A non-positive value would mint a permanently stale grant; a non-integer/Infinity a never-expiring one.
   expires_in: z.number().int().positive(),
 });
 
@@ -47,7 +40,6 @@ type TokenResponse = z.infer<typeof tokenResponseSchema>;
 
 type TokenGrant = { readonly token: string; readonly expiresAtMs: number };
 
-/** Resolved connector settings the token fetch needs. */
 type TokenRequest = {
   readonly tokenUrl: string;
   readonly scope: string;
@@ -56,12 +48,8 @@ type TokenRequest = {
 };
 
 /**
- * PURE: turn a parsed token response into a cache entry. Refresh 60s early to
- * avoid edge-of-expiry failures, but never skew past the token's own lifetime:
- * a token with `expires_in < 60` (or 0) would otherwise yield an `expiresAtMs`
- * in the past, marking the cache stale on write and forcing a fresh fetch on
- * every call. Cap the early-refresh at half the lifetime so short-lived tokens
- * stay cached for a bounded window.
+ * Refresh 60s early, capped at half the lifetime: a token with `expires_in < 60`
+ * would otherwise be stale on write and refetched on every call.
  */
 const grantFrom = (response: TokenResponse, nowMs: number): TokenGrant => {
   const skewSeconds = Math.min(60, response.expires_in / 2);
@@ -73,7 +61,6 @@ const grantFrom = (response: TokenResponse, nowMs: number): TokenGrant => {
 
 const notificationFailed = (operation: string): HostError => ({ kind: "notification-failed", operation });
 
-/** Shell: POST the client_credentials grant; the body is wire data and is parsed, never cast. */
 const fetchTokenResponse = async (request: TokenRequest): Promise<Result<TokenResponse, HostError>> => {
   const body = new URLSearchParams({
     grant_type: "client_credentials",
@@ -94,10 +81,8 @@ const fetchTokenResponse = async (request: TokenRequest): Promise<Result<TokenRe
   if (!res.ok) return err(notificationFailed(`bot token endpoint HTTP ${res.status}`));
   let raw: unknown;
   try {
-    // A 200 with a malformed/truncated body (proxy error page, reset
-    // mid-stream) rejects here; classify it as `notification-failed` like the
-    // other token-fetch failures rather than letting it escape as an
-    // `onHumanReview` hook crash (which would burn the hook retry budget).
+    // A malformed 200 body is `notification-failed`, not an `onHumanReview` hook
+    // crash (which would burn the hook retry budget).
     raw = await res.json();
   } catch (e) {
     return err(notificationFailed(`bot token response not valid JSON: ${safeErrorMessage(e)}`));
@@ -108,7 +93,6 @@ const fetchTokenResponse = async (request: TokenRequest): Promise<Result<TokenRe
     : err(notificationFailed("bot token response missing access_token/expires_in"));
 };
 
-/** Shell: POST one activity to the conversation with the bearer token attached. */
 const postActivity = async (
   ref: ConversationReference,
   activity: unknown,
@@ -124,8 +108,6 @@ const postActivity = async (
       body: JSON.stringify(activity),
     });
   } catch (e) {
-    // Same guarded log the non-2xx arm emits: a transport rejection is the same
-    // class of send failure and must reach the log with the same shape.
     logger?.error?.("hitl/bot: proactive send failed", {
       conversationId: ref.conversationId,
       error: safeErrorMessage(e),
@@ -160,9 +142,7 @@ export const createBotConnector = (config: BotConnectorConfig, logger?: LogPort)
 
   return {
     async sendToConversation(ref: ConversationReference, activity): Promise<Result<void, HostError>> {
-      // Defence-in-depth: never attach the app-only bearer token to a request
-      // for an untrusted host, even if a bad serviceUrl somehow reached the
-      // store (the inbound capture path also allowlists it).
+      // Defence-in-depth: the inbound capture path also allowlists the serviceUrl.
       if (!isTrustedBotServiceUrl(ref.serviceUrl)) {
         logger?.error?.("hitl/bot: refusing proactive send to untrusted serviceUrl", { serviceUrl: ref.serviceUrl });
         return err(notificationFailed(`bot send: untrusted serviceUrl '${ref.serviceUrl}'`));

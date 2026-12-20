@@ -1,16 +1,5 @@
 // runDagStateful — orchestrates the DAG executor with the state-machine runner.
-// Stateful DAG lifecycle, input/output validation, retry with backoff.
-//
-// This file is intentionally orchestration-only. It composes helpers from
-// sibling modules; add new behaviour to the matching helper, not here.
-//
-// Internal decomposition:
-//   prepareDagRun     — pre-flight: retry merge, telemetry, capability check
-//   resolveJob        — job handle: caller-supplied or fresh in-memory
-//   handleTerminalState — match terminal state: judges, suspended (HITL) and
-//                         parked (via the entry's PauseResolution), error,
-//                         invariant violation
-//   handleKernelError — catch block: abort vs terminal-failed
+// Orchestration-only: add new behaviour to the matching sibling helper, not here.
 
 import { match } from "ts-pattern";
 import { trace, type Span } from "@opentelemetry/api";
@@ -55,23 +44,9 @@ import { DEFAULT_FAN_CONCURRENCY_CAP, type FanConcurrencyCap } from "../types/fa
 import { hasExactOwnKeys, ownDescriptors } from "../types/own-data.js";
 import { parkVerdict, type ParkOn } from "./park-verdict.js";
 
-// ---------------------------------------------------------------------------
-// DagRunOpts — caller-supplied options for runDagStateful
-// ---------------------------------------------------------------------------
-
-/**
- * The caller's park predicate (AD-13, ADR 0096), declared beside its one total
- * consultation, `parkVerdict`. The executor consults it on a wave's
- * non-retriable failures only, and parks the run only when it holds for EVERY
- * failed node of the wave; the parked terminal re-applies it to narrow the
- * persisted error to `P`.
- */
 export type { ParkOn } from "./park-verdict.js";
 
-/**
- * A run parked at `nodeId` on a failure the caller's `parkOn` classified. The
- * error is the guard's narrowed `P`, so the caller reads it without re-testing.
- */
+/** A run parked at `nodeId` on a failure the caller's `parkOn` classified, narrowed to `P`. */
 export type ParkedOutcome<P extends FrameworkError> = {
   readonly kind: "parked";
   readonly nodeId: NodeId;
@@ -88,38 +63,25 @@ export type SuspendedOutcome = {
 
 /**
  * A durable pause: suspended at a human gate (ADR-0060) or parked on a
- * caller-classified failure (AD-13). Only an entry that can pause surfaces
- * one; any other entry fails the run closed instead (`failOnPause`).
+ * caller-classified failure (AD-13). Only an entry that can pause surfaces one;
+ * any other entry fails the run closed instead (`failOnPause`).
  */
 export type PausedOutcome<P extends FrameworkError = FrameworkError> =
   | SuspendedOutcome
   | ParkedOutcome<P>;
 
-/**
- * What an entry that cannot pause receives: a run that pauses has already been
- * failed closed by `failOnPause`, so only `completed` is representable.
- */
 export type CompletedOutcome<O> = { readonly kind: "completed"; readonly output: O };
 
-/**
- * Outcome of a stateful run (ADR-0060). A run that reaches `succeeded` is
- * `completed` with its output; a run parked at a human gate (`suspended`) is
- * surfaced as `suspended` so a durable worker can ack-and-park rather than
- * treating the pause as success or failure; a run parked on a caller-classified
- * failure (AD-13) is `parked`, with the guard-narrowed error. A `failed` run is
- * the `err` channel of the enclosing `Result`, not a variant here.
- */
+/** Outcome of a stateful run (ADR-0060). A `failed` run is the `err` channel of the enclosing `Result`. */
 export type StatefulOutcome<O, P extends FrameworkError = FrameworkError> =
   | CompletedOutcome<O>
   | PausedOutcome<P>;
 
 /** Result of background judge finalization, surfaced via `onBackground`. */
 export interface BackgroundResult {
-  /** True when all judges returned `passed: true`. */
   readonly judgesPassed: boolean;
-  /** True when any judge crashed (threw unexpectedly). */
+  /** True when any judge threw unexpectedly. */
   readonly judgesCrashed: boolean;
-  /** Full run meta including eval-judge results and guardrail state. */
   readonly meta: DagRunMeta;
 }
 
@@ -128,108 +90,64 @@ export interface DagRunOpts<P extends FrameworkError = FrameworkError>
   /**
    * The park seam (AD-13, ADR 0096). When a wave's failures are all
    * non-retriable and this guard holds for every one of them, the run parks at
-   * the first in wave order (`parked`, a durable halt) instead of failing; a
-   * resume re-runs only the parked node(s) and unfinished siblings. One
-   * non-parkable failure fails the wave as before, with the first non-parkable
-   * error. Omitted ⇒ nothing parks (the zero-regression path).
+   * the first in wave order instead of failing; a resume re-runs only the parked
+   * node(s) and unfinished siblings. Omitted ⇒ nothing parks.
    */
   readonly parkOn?: ParkOn<P>;
-  /** Provide a durable job backend (BullMQ, etc.). Falls back to in-memory when omitted.
-   * Typed against `DagMachineContextPersisted` — the serialization-safe subset.
-   * The runtime re-injects live DAG-derived fields (closures, schemas) on read.
+  /**
+   * Durable job backend; in-memory when omitted. Typed against the
+   * serialization-safe context — live DAG-derived fields are re-injected on read.
    */
   readonly jobLike?: JobLike<DagPhase, unknown, DagMachineContextPersisted>;
-  /**
-   * Human-review hook. Called when the DAG enters `awaiting-human`.
-   * The resolved action is delivered to the machine as `human-responded`.
-   */
+  /** Called when the DAG enters `awaiting-human`; the outcome is delivered as `human-responded`. */
   readonly onHumanReview?: (req: {
     nodeId: NodeId;
     output: unknown;
     prompt: NonEmptyString;
   }) => Promise<HumanReviewOutcome>;
   /**
-   * ADR-0060: effectively-once decision consumption. Called with the gate's
-   * `nodeId` AFTER the post-gate transition (the one driven by the consumed
-   * `human-responded` decision) is durably checkpointed. The host wires this to
-   * clear the decision from its store, so a worker crash BEFORE the checkpoint
-   * re-reads the decision on resume instead of losing the approval. Implemented
-   * via the kernel's `onCommitted` hook, filtered to `human-responded` events.
+   * ADR-0060 effectively-once decision consumption: called with the gate's
+   * `nodeId` only after the post-gate transition is durably checkpointed, so a
+   * crash before the checkpoint re-reads the decision on resume.
    */
   readonly onDecisionConsumed?: (nodeId: NodeId) => void | Promise<void>;
-  /**
-   * Per-node retry limits passed at call time — merged with (and takes precedence over)
-   * DagDef.retryLimits. Allows callers to override retry budgets without mutating the DAG.
-   */
+  /** Per-node retry limits, taking precedence over `DagDef.retryLimits`. */
   readonly retryLimits?: Readonly<Record<string, number>>;
-  /**
-   * When supplied, eval-judges run in the background after the run resolves
-   * `ok`. The hook receives a promise that resolves with a typed result
-   * indicating whether judges passed, crashed, or failed quality gates.
-   * When omitted, judges still run before resolution.
-   */
+  /** When supplied, eval-judges run in the background after the run resolves `ok`; otherwise before. */
   readonly onBackground?: (p: Promise<BackgroundResult>) => void;
   /**
-   * Checkpoint replay for crash-resume scenarios. When provided, nodes whose
-   * ids appear in this Map are skipped on first encounter: their cached
-   * output is validated against the node's current `outputSchema` and a
-   * `node-skipped` observer event is emitted. On validation failure the
-   * runtime emits `node-error` and aborts the run with `Err({kind: "validation"})`,
-   * matching `resumeRun(...)` semantics.
+   * Crash-resume replay: listed nodes are skipped on first encounter after their
+   * cached output re-validates against the current `outputSchema`; a failed
+   * re-validation aborts the run with a `validation` error.
    */
   readonly resumeCheckpoint?: Map<string, unknown>;
-  /**
-   * RNG seam for retry-backoff jitter. Defaults to `Math.random`; tests pass
-   * a seeded deterministic source.
-   */
+  /** RNG for retry-backoff jitter; defaults to `Math.random`. */
   readonly random?: () => number;
   /**
-   * FreshnessIndex port for witness tracking. Root preparation selects one
-   * resource for the whole Run, including mapped children. Child freshness
+   * One index for the whole run, including mapped children. Child freshness
    * extractors are unsupported until witnesses can represent mapped addresses.
    */
   readonly freshnessIndex?: FreshnessIndex;
   /**
-   * Per-invocation minting authority (broker + origin as one value). When
-   * wired, each node's declared `requires` are resolved through
-   * `broker.mintFor` at dispatch and the minted narrowed handles are merged
-   * over the validated context for that node only. Run-start validation treats
-   * `broker.provides()` capabilities as satisfied (they are minted per node,
-   * not present on the base context) — pairing the broker with `origin` in one
-   * type guarantees the dispatch-time mint that exemption relies on can
-   * actually happen. Omitted ⇒ no per-node minting; the shared context is used
-   * unchanged.
+   * Per-invocation minting authority. Each node's `requires` are minted through
+   * the broker at dispatch, and run-start validation treats `broker.provides()`
+   * capabilities as satisfied; pairing broker with origin guarantees that mint can happen.
    */
   readonly minting?: MintingAuthority;
   /**
-   * Host-wide operator ceiling on any map fan's child concurrency (FR-030,
-   * AD-8). Effective fan concurrency is `min(authored childConcurrency, cap)`;
-   * a clamp warns once per fan start and is observed on the `fan-start` event
-   * (FR-033). Operator configuration, never a per-run or per-tenant API
-   * (FR-034): the host's config parse brands `FAN_CHILD_CONCURRENCY_MAX`
-   * (its only mint site) and threads it through `runResumableDagJob`; no
-   * other caller sets it. The value arrives already branded — that parse
-   * rejects a non-positive-integer setting at startup, so one never reaches a
-   * run (FR-032).
-   * Omitted ⇒ `DEFAULT_FAN_CONCURRENCY_CAP` (8). `runDagStatefulOutcome`
-   * folds it into the root `FanRuntime` (AD-7), which `runNodeShared` hands to
-   * every root-level map fan.
+   * Host-wide operator ceiling on map-fan child concurrency (FR-030, AD-8):
+   * effective concurrency is `min(authored, cap)`. Operator configuration only
+   * (FR-034), branded by the host's config parse (FR-032). Omitted ⇒
+   * `DEFAULT_FAN_CONCURRENCY_CAP`.
    */
   readonly fanConcurrencyCap?: FanConcurrencyCap;
 }
-
-// ---------------------------------------------------------------------------
-// prepareDagRun — pre-flight: merge retry limits, emit run-start, validate capabilities
-// ---------------------------------------------------------------------------
 
 const snapshotOrigin = (
   origin: unknown,
   nodeId: NodeId,
 ): Result<InvocationOrigin, FrameworkError> => {
   const invalid = originInvalid(nodeId);
-
-  // Descriptor walk and key-set check are `types/own-data.ts`; only the
-  // diagnostic wording ("minting authority origin invalid …") stays local.
   const read = ownDescriptors(origin);
   if (!read.ok) {
     return invalid(
@@ -249,7 +167,7 @@ const snapshotOrigin = (
 
 type OriginInvalid = (message: string) => Result<never, FrameworkError>;
 
-/** THE validation error of the run-authority snapshot step, optionally prefixed. */
+/** The validation error of the run-authority snapshot step, optionally prefixed. */
 const snapshotInvalid = (nodeId: NodeId, prefix = ""): OriginInvalid => (message) => err({
   kind: "validation",
   nodeId,
@@ -351,10 +269,8 @@ const readAuthorityBoundary = (
 ): Result<AuthorityBoundary | undefined, FrameworkError> => {
   const invalid = snapshotInvalid(snapshotNodeId);
   try {
-    // Read the complete authority graph exactly once inside one parse fence.
-    // Accessors on opts, authority, broker, origin, or any origin field all
-    // become the same typed validation failure instead of escaping after
-    // run-start and leaving telemetry unbalanced.
+    // Read the authority graph exactly once inside one fence: a throwing accessor
+    // becomes a typed validation failure instead of escaping after run-start.
     const authority = opts?.minting;
     if (authority === undefined) return ok(undefined);
     const source = authority.broker;
@@ -407,10 +323,8 @@ const observeProvided = (
   return ok(provided);
 };
 
-// `node.requires` is a frozen array for any DAG built by `defineDag*`, but
-// `runDag` accepts a `DagDef` value — a hand-assembled one can carry a
-// hostile iterable. Fence the spread too, not just `provides()`: an unfenced
-// throw here escapes runDag's Result contract as an uncaught exception.
+// A hand-assembled `DagDef` can carry a hostile `requires` iterable; an unfenced
+// spread would escape runDag's Result contract as an uncaught exception.
 const requiredOf = (node: DagDef["nodes"][number]): Result<readonly Capability[], FrameworkError> => {
   try {
     return ok([...node.requires]);
@@ -447,15 +361,8 @@ const prepareDagRun = (
   nodeCtx: NodeContext,
   opts?: Pick<DagRunOpts, "retryLimits" | "now" | "minting">,
 ): Result<PreparedRun & { readonly mappedChildren: ReadonlyMap<NodeId, DagDef> }, FrameworkError> => {
-  // Run-start comes FIRST — before the retry merge, not just before compile —
-  // so every pre-flight failure produces a balanced run-start/run-end pair.
-  // `beginRunTelemetry` reads `dag`, never `effectiveDag`, so nothing here
-  // depends on the merge having succeeded. An invalid `opts.retryLimits`
-  // (unknown node key, negative or fractional count) used to return before this
-  // line, which meant a misconfigured retry override emitted NO observer events
-  // at all: no run-start, no run-end, no error — invisible to monitoring, and
-  // the one pre-flight failure that broke the invariant its two siblings below
-  // already honour.
+  // Run-start comes first, before the retry merge, so every pre-flight failure
+  // (including an invalid `opts.retryLimits`) produces a balanced run-start/run-end pair.
   const { emitRunEnd } = beginRunTelemetry(nodeCtx, dag, { now: opts?.now });
   const preflight = preflightDagRun(dag, nodeCtx, opts);
   if (!preflight.ok) {
@@ -484,19 +391,14 @@ const preflightDagRun = (
   if (!derivedDag.ok) return derivedDag;
   const effectiveDag = derivedDag.value;
 
-  // Snapshot the broker's answers once per distinct required capability, then
-  // use that same immutable facade for validation and every dispatch. Authority
-  // cannot drift between the proof that waived static validation and delivery.
-  // Bounded, run-owned inventory. Child requirements are validated early, but
-  // never hoisted into the map's own mint request.
+  // One immutable broker snapshot serves validation and every dispatch, so
+  // authority cannot drift between the proof that waived static validation and
+  // delivery. Child requirements are validated early, never hoisted into the
+  // map's own mint request.
   const inventory = runtimeNodeInventory(effectiveDag);
   const mintingSnapshot = snapshotMintingAuthority(inventory, opts);
   if (!mintingSnapshot.ok) return err(mintingSnapshot.error);
 
-  // Capability validation. On success, hands back a phantom-branded token.
-  // A minting broker's snapshotted `provides()` capabilities are resolved at
-  // dispatch, so the run-start check treats them as satisfied rather than
-  // demanding them on the boot-scoped base context.
   const minting = mintingSnapshot.value;
   const capCheck = validateCapabilities(inventory, nodeCtx, minting?.broker);
   if (!capCheck.ok) return err(capCheck.error);
@@ -508,10 +410,6 @@ const preflightDagRun = (
     ...(minting !== undefined ? { minting } : {}),
   });
 };
-
-// ---------------------------------------------------------------------------
-// resolveJob — resolve the durable job handle (caller-supplied or in-memory)
-// ---------------------------------------------------------------------------
 
 const resolveJob = (
   compiled: CompiledDagMachine,
@@ -533,10 +431,6 @@ const resolveJob = (
   );
 };
 
-// ---------------------------------------------------------------------------
-// handleTerminalState — match on terminal phase: success→judges, failure→error
-// ---------------------------------------------------------------------------
-
 interface TerminalDeps<P extends FrameworkError> {
   readonly rootSpan: Span;
   readonly dag: DagDef;
@@ -549,17 +443,10 @@ interface TerminalDeps<P extends FrameworkError> {
 
 /**
  * The one way this module fails a run: close the root span as an error, emit the
- * matching run-end, and return the typed error. Every failure exit routes here
- * so a new one cannot forget the span close or the run-end and leave telemetry
- * unbalanced (a run-start with no run-end).
- *
- * Both cleanup steps are fenced INDEPENDENTLY, for the same reason
- * `runFinalizeInBackground` fences its own: they are diagnostics, and this is
- * the function every failure exit depends on. `emitRunEnd` reads the
- * caller-supplied clock unguarded, so an unfenced call here would let a hostile
- * clock throw out of the very path whose job is to fail closed — turning a typed
- * `Err` back into an escaping exception. A failure to close the span must also
- * not prevent the run-end, and neither may replace the returned error.
+ * matching run-end, and return the typed error, so no exit leaves telemetry
+ * unbalanced. Both cleanup steps are fenced independently: `emitRunEnd` reads
+ * the caller's clock unguarded, and neither a hostile clock nor a failed span
+ * close may prevent the other step or replace the returned error.
  */
 const failClosed = (
   rootSpan: Span,
@@ -580,11 +467,9 @@ interface RunTelemetryClose {
 }
 
 /**
- * How an entry resolves a run that paused: suspended at a human gate
- * (ADR-0060), or parked on a caller-classified failure (AD-13) once the
- * caller's guard has been re-applied. The entry picks the resolution; the
- * kernel applies it at the `suspended` and `parked` terminals, so the policy
- * for what a pause means to a caller lives here and nowhere else.
+ * How an entry resolves a run that paused (suspended at a human gate, or parked
+ * once the caller's guard is re-applied). The entry picks it; the kernel applies
+ * it at the `suspended` and `parked` terminals.
  */
 type PauseResolution<P extends FrameworkError, T> = (
   paused: PausedOutcome<P>,
@@ -592,10 +477,8 @@ type PauseResolution<P extends FrameworkError, T> = (
 ) => Result<T, FrameworkError>;
 
 /**
- * A resumable entry: the pause is surfaced. The root span closes cleanly (the
- * run is paused, not finished) and run-end is NOT emitted: the run has not
- * ended, and the matching run-end fires on the resume that reaches a terminal.
- * The job keeps the `suspended`/`parked` checkpoint the resume starts from.
+ * A resumable entry surfaces the pause. The root span closes cleanly and run-end
+ * is not emitted: it fires on the resume that reaches a terminal.
  */
 const pauseOnPause = <P extends FrameworkError>(
   paused: PausedOutcome<P>,
@@ -606,21 +489,15 @@ const pauseOnPause = <P extends FrameworkError>(
 };
 
 /**
- * The error an entry that cannot pause fails a run suspended at a human gate
- * with. A suspend carries no failure of its own (a park does: its error), so
- * the entry names why it cannot pause.
+ * The error an entry that cannot pause fails a suspended run with. A suspend
+ * carries no failure of its own (a park does), so the entry names why.
  */
 export type SuspendedError = (suspended: SuspendedOutcome) => FrameworkError;
 
 /**
- * An entry that cannot pause (the synchronous `runDag` / `runDagStateful`, a
- * mapped child, a resumable worker with no durable job): the pause is the
- * run's error — the parked failure, or `suspendedError` for a suspend — and
- * the run is closed exactly as a failed run is, root span as an error and
- * run-end with error status, so observers see a balanced run-start/run-end.
- * A durable `jobLike`, if one was supplied, still holds the
- * `suspended`/`parked` checkpoint; a later run over that same job resumes
- * from it.
+ * An entry that cannot pause: the pause is the run's error (the parked failure,
+ * or `suspendedError`) and the run closes exactly as a failed run. A supplied
+ * durable `jobLike` still holds the checkpoint a later run can resume from.
  */
 const failOnPause =
   (suspendedError: SuspendedError): PauseResolution<FrameworkError, never> =>
@@ -652,10 +529,8 @@ const handleTerminalState = <O, P extends FrameworkError, T>(
 
       if (deps.opts?.onBackground) {
         const background = runFinalizeInBackground(finalize, deps.rootSpan, deps.emitRunEnd);
-        // Observe the guarded promise before handing it to caller code. The
-        // finalizer is designed to resolve every outcome, but this rejection
-        // observer keeps a future regression from becoming unhandled when the
-        // hook itself throws and discards its argument.
+        // Observe the promise before handing it to caller code, so a rejection
+        // stays handled even when the hook throws and discards its argument.
         void background.catch((error) => {
           bestEffortLog(
             "error",
@@ -671,14 +546,8 @@ const handleTerminalState = <O, P extends FrameworkError, T>(
           );
         }
       } else {
-        // Fenced for the same reason the `onBackground` branch above is: a
-        // throwing eval judge — or a hostile clock inside finalize's own
-        // `emitRunEnd("ok")` — must not escape as a rejection. Failing closed
-        // here keeps run telemetry balanced on this path: a run-start that
-        // reaches finalize always gets a run-end, instead of leaving the root
-        // span open. (The one deliberate exception is a pause a resumable entry
-        // surfaces, `suspended` or `parked`, which skips `emitRunEnd` precisely
-        // because the run has not ended — it resumes under the same run id.)
+        // A throwing judge, or a hostile clock inside finalize's `emitRunEnd`,
+        // must not escape as a rejection: fail closed so the run-end still fires.
         try {
           await finalize();
         } catch (cause) {
@@ -692,24 +561,12 @@ const handleTerminalState = <O, P extends FrameworkError, T>(
       }
       return ok({ kind: "completed", output: s.output as O });
     })
-    .with({ kind: "failed" }, async (s) => {
-      return failClosed(deps.rootSpan, deps.emitRunEnd, s.error);
-    })
-    // ADR-0060: the run suspended at a human gate. The entry's `resolvePaused`
-    // decides what the suspend means: a pause a durable worker acks while it
-    // waits for an out-of-band decision (`pauseOnPause`), or the run's error
-    // for an entry that cannot pause (`failOnPause`).
+    .with({ kind: "failed" }, async (s) => failClosed(deps.rootSpan, deps.emitRunEnd, s.error))
     .with({ kind: "suspended" }, async (s) =>
       resolvePaused({ kind: "suspended", nodeId: s.nodeId, prompt: s.prompt, output: s.output }, deps))
-    // AD-13: the run parked on a caller-classified failure. The caller's guard
-    // is re-applied here through `parkVerdict` — the same total consultation
-    // the wave made — and this is the one narrowing of the persisted error to
-    // its `P`. A guard that no longer holds (an inconsistent predicate) cannot
-    // produce a parked outcome: it is an invariant violation attributed to the
-    // parked node. A guard that throws fails the run with the same
-    // non-retriable `node-crash` the wave would have made of it, never an
-    // escaping throw. Otherwise the entry's `resolvePaused` decides what the
-    // park means, as it does for a suspend.
+    // AD-13: re-apply the caller's guard through `parkVerdict` — the one narrowing
+    // of the persisted error to `P`. A guard that no longer holds is an invariant
+    // violation at the parked node; a throwing guard is the wave's `node-crash`.
     .with({ kind: "parked" }, async (s) =>
       match(parkVerdict(deps.opts?.parkOn, s.nodeId, s.error))
         .returnType<Result<CompletedOutcome<O> | T, FrameworkError>>()
@@ -719,19 +576,12 @@ const handleTerminalState = <O, P extends FrameworkError, T>(
           unexpectedNonTerminal(deps.rootSpan, deps.emitRunEnd, s.kind, s.nodeId))
         .with({ kind: "guard-threw" }, ({ crash }) => failClosed(deps.rootSpan, deps.emitRunEnd, crash))
         .exhaustive())
-    // Phases that carry no node identity: the violation is the executor's.
+    // Non-terminal phases: attribute the violation to the node a phase names, else the executor.
     .with(
       { kind: "pending" },
       { kind: "running" },
-      async (s) => unexpectedNonTerminal(
-        deps.rootSpan,
-        deps.emitRunEnd,
-        s.kind,
-        EXECUTOR_NODE_ID,
-      ),
+      async (s) => unexpectedNonTerminal(deps.rootSpan, deps.emitRunEnd, s.kind, EXECUTOR_NODE_ID),
     )
-    // Phases that name the node they are parked on: attribute the violation
-    // there, so the diagnostic points at the node instead of the executor.
     .with(
       { kind: "retrying" },
       { kind: "awaiting-human" },
@@ -740,30 +590,20 @@ const handleTerminalState = <O, P extends FrameworkError, T>(
     )
     .exhaustive();
 
-// ---------------------------------------------------------------------------
-// handleKernelError — catch block: abort vs terminal-failed
-// ---------------------------------------------------------------------------
+const isObjectLike = (value: unknown): value is object =>
+  (typeof value === "object" && value !== null) || typeof value === "function";
 
 /** Parse the kernel's attached terminal state without trusting any property access. */
 const frameworkErrorFromKernelCause = (error: unknown): FrameworkError | undefined => {
-  if (!((typeof error === "object" && error !== null) || typeof error === "function")) {
-    return undefined;
-  }
-
+  if (!isObjectLike(error)) return undefined;
   try {
     const cause = Reflect.get(error, "cause");
-    if (!((typeof cause === "object" && cause !== null) || typeof cause === "function")) {
-      return undefined;
-    }
+    if (!isObjectLike(cause)) return undefined;
     const state = Reflect.get(cause, "state");
-    if (!((typeof state === "object" && state !== null) || typeof state === "function")) {
-      return undefined;
-    }
+    if (!isObjectLike(state)) return undefined;
     if (Reflect.get(state, "kind") !== "failed") return undefined;
-    // Recover the CANONICAL error, not the attached source: this value crossed
-    // an unknown-exception boundary and may carry a pre-prompt-caching `usage`
-    // record, which `isFrameworkError` deliberately declines to narrow. Dropping
-    // it here would discard the kind/retriability the run's failure depends on.
+    // Recover the canonical error: this value crossed an unknown-exception
+    // boundary and may carry a legacy `usage` record `isFrameworkError` declines.
     return asFrameworkError(Reflect.get(state, "error"));
   } catch {
     return undefined;
@@ -776,12 +616,9 @@ const handleKernelError = (
   emitRunEnd: (status: "ok" | "error") => void,
 ): Result<never, FrameworkError> => {
   if (isBeforeExecuteAbortError(e)) {
-    const error: FrameworkError = { kind: "aborted", reason: "beforeExecute hook returned false" };
-    return failClosed(rootSpan, emitRunEnd, error);
+    return failClosed(rootSpan, emitRunEnd, { kind: "aborted", reason: "beforeExecute hook returned false" });
   }
-
   // Terminal-failed: the kernel attaches { state, context } to Error.cause.
-  // The attachment crosses a throwing boundary, so parse it rather than cast it.
   const error: FrameworkError = frameworkErrorFromKernelCause(e) ?? {
     kind: "node-crash",
     nodeId: EXECUTOR_NODE_ID,
@@ -791,31 +628,11 @@ const handleKernelError = (
   return failClosed(rootSpan, emitRunEnd, error);
 };
 
-// ---------------------------------------------------------------------------
-// runDagStateful — the orchestrator pipeline
-// ---------------------------------------------------------------------------
-
 /**
- * Run a DAG through the state-machine kernel, using a durable `JobLike` for
- * checkpointing. Falls back to an in-memory `JobLike` when `opts.jobLike` is
- * not supplied.
- *
- * Returns `ok(StatefulOutcome<O, P>)` — `{ kind: "completed"; output }` when the
- * DAG reaches `succeeded`, `{ kind: "suspended"; nodeId; prompt; output }`
- * when it halts at a human gate (ADR-0060), or `{ kind: "parked"; nodeId; error }`
- * when it halts on a failure `opts.parkOn` classified (AD-13) — and
- * `err(error)` when the machine ends in a `failed` terminal state. A suspend
- * and a park are pauses here (`pauseOnPause`), under a caller-supplied durable
- * job or the in-memory fallback alike. Entries that cannot pause use
- * `runDagStatefulUnpaused` instead.
- *
- * Pipeline:
- *   1. prepareDagRun — merge retries, emit run-start, validate capabilities
- *   2. startRunSpan  — OTel root span
- *   3. compile       — topo sort, build initial context
- *   4. resolveJob    — caller-supplied or in-memory JobLike
- *   5. execute       — build executor, run state machine kernel
- *   6. terminal      — handle completed/suspended/parked/failed/unexpected
+ * Run a DAG through the state-machine kernel, checkpointing to `opts.jobLike`
+ * (in-memory when omitted). A suspend (ADR-0060) or park (AD-13) is surfaced as
+ * a pause; a `failed` terminal is the `err`. Entries that cannot pause use
+ * `runDagStatefulUnpaused`.
  */
 export const runDagStatefulOutcome = <I, O, P extends FrameworkError = FrameworkError>(
   dag: DagDef,
@@ -826,12 +643,8 @@ export const runDagStatefulOutcome = <I, O, P extends FrameworkError = Framework
   runDagStatefulResolving<I, O, P, PausedOutcome<P>>(dag, input, nodeCtx, opts, pauseOnPause);
 
 /**
- * The kernel entry for callers that cannot pause: the synchronous `runDag` and
- * `runDagStateful`, and a resumable worker with no durable job to resume from.
- * A run that suspends or parks is failed closed by `failOnPause` — the parked
- * error, or the caller's `suspendedError`, is the `err`, and the run's
- * telemetry is closed as a failed run's — so only `completed` is in the
- * outcome type.
+ * The kernel entry for callers that cannot pause (`runDag`, `runDagStateful`, a
+ * resumable worker with no durable job): a pause is failed closed by `failOnPause`.
  */
 export const runDagStatefulUnpaused = <I, O, P extends FrameworkError = FrameworkError>(
   dag: DagDef,
@@ -860,8 +673,8 @@ const runDagStatefulResolving = async <I, O, P extends FrameworkError, T>(
   const prepared = prepareDagRun(dag, nodeCtx, opts);
   if (!prepared.ok) return prepared;
   const { validatedCtx, minting, mappedChildren } = prepared.value;
-  // Share sources/resources, not root ownership. A child never sees the root
-  // job, resume outputs, gate/trace hooks, retry overrides or background hook.
+  // Children share resources, not root ownership: no root job, resume outputs,
+  // gate/trace hooks, retry overrides or background hook.
   const resources = Object.freeze({
     now: opts?.now ?? Date.now,
     random: opts?.random ?? Math.random,
@@ -871,19 +684,12 @@ const runDagStatefulResolving = async <I, O, P extends FrameworkError, T>(
     const child = mappedChildren.get(scope.mapNodeId);
     if (child === undefined) return err({ kind: "validation", nodeId: scope.mapNodeId,
       message: "mapped child was not included in root preparation" });
-    // Project structural identity while retaining every original run resource,
-    // including augmented capabilities and host-owned cache/prompt/meter closures.
-    // This is the BASE context, never the parent's scoped minted overlay.
+    // The base context (never the parent's minted overlay), with the child's identity.
     const childCtx = Object.freeze({ ...validatedCtx, dagId: child.id,
       eventTimestamp: () => new Date(resources.now()) });
-    // A child gets no root options, so no park predicate: it never parks
-    // itself. It cannot pause either way, so it resolves a pause as a
-    // synchronous run does. A child failing for a cause the ROOT's `parkOn`
-    // holds (a re-authorization requirement, say) therefore reaches the map
-    // node as an ordinary error; the root guard classifies it at the wave and
-    // parks the root THERE, at the map node (ADR-0096 amendment, #77). On
-    // resume the acknowledged children of the same execution epoch replay, so
-    // only unacknowledged indices re-run.
+    // A child has no park predicate and cannot pause. A failure the root's
+    // `parkOn` holds reaches the map node as an ordinary error and parks the
+    // root there (ADR-0096 amendment); on resume only unacknowledged indices re-run.
     const outcome = await runPreparedDag<unknown, unknown, FrameworkError, never>({
       effectiveDag: child, validatedCtx: childCtx, minting,
       // Only the root owns the shared run-ID observer buffer, including errors.
@@ -891,11 +697,9 @@ const runDagStatefulResolving = async <I, O, P extends FrameworkError, T>(
     }, childInput, { kind: "mapped-child", scope }, resources, failOnPause(mappedChildSuspended(scope.mapNodeId)));
     return outcome.ok ? ok(outcome.value.output) : outcome;
   };
-  // Root-owned fan resources (AD-7): built ONCE, from the root-validated base
-  // context — the run-wide read-only budget and the run logger — and the
-  // operator cap. Children never receive it: nested fans are refused (D2).
-  // `tagSpan` binds the fan's telemetry sink to the active OTel span here,
-  // in the shell, so the fan interpreter itself stays OTel-free (SC-006).
+  // Root-owned fan resources (AD-7), built once; children never receive them
+  // (nested fans are refused). `tagSpan` binds OTel here so the fan interpreter
+  // stays OTel-free (SC-006).
   const fan: FanRuntime = Object.freeze({
     budget: validatedCtx.budget,
     cap: opts?.fanConcurrencyCap ?? DEFAULT_FAN_CONCURRENCY_CAP,
@@ -908,7 +712,7 @@ const runDagStatefulResolving = async <I, O, P extends FrameworkError, T>(
     { kind: "root", executeMappedChild, fan, rootOptions: opts ?? {} }, resources, resolvePaused);
 };
 
-/** The sole kernel body for root and mapped-child executions. */
+/** The sole kernel body for root and mapped-child executions, inside the run's root span. */
 const runPreparedDag = async <I, O, P extends FrameworkError, T>(
   prepared: PreparedRun,
   input: I,
@@ -916,11 +720,9 @@ const runPreparedDag = async <I, O, P extends FrameworkError, T>(
   resources: RunResources,
   resolvePaused: PauseResolution<P, T>,
 ): Promise<Result<CompletedOutcome<O> | T, FrameworkError>> =>
-  // 2. OTel root span wraps compilation + execution
   startRunSpan(prepared.effectiveDag, prepared.validatedCtx, (rootSpan) =>
     executePreparedDag<I, O, P, T>(prepared, input, executionScope, resources, rootSpan, resolvePaused));
 
-/** Steps 3–6 of the pipeline, inside the run's root span. */
 const executePreparedDag = async <I, O, P extends FrameworkError, T>(
   prepared: PreparedRun,
   input: I,
@@ -931,20 +733,12 @@ const executePreparedDag = async <I, O, P extends FrameworkError, T>(
 ): Promise<Result<CompletedOutcome<O> | T, FrameworkError>> => {
   const { effectiveDag: dag, validatedCtx: nodeCtx, emitRunEnd, minting } = prepared;
   const opts = executionScope.kind === "root" ? executionScope.rootOptions : undefined;
-  // 3. Compile
   const compiled = compileDagToMachine(dag, input);
-  if (!compiled.ok) {
-    return failClosed(rootSpan, emitRunEnd, compiled.error);
-  }
-
-  // 4. Resolve job
+  if (!compiled.ok) return failClosed(rootSpan, emitRunEnd, compiled.error);
   const jobResult = resolveJob(compiled.value, dag, nodeCtx, opts);
-  if (!jobResult.ok) {
-    return failClosed(rootSpan, emitRunEnd, jobResult.error);
-  }
+  if (!jobResult.ok) return failClosed(rootSpan, emitRunEnd, jobResult.error);
   const job = jobResult.value;
 
-  // 5. Build executor + run kernel
   let meta: DagRunMeta = createDagRunMeta();
   const recordOutcomes = (outcomes: readonly NodeSpanOutcome[]): void => {
     meta = foldOutcomes(meta, outcomes);
@@ -964,12 +758,7 @@ const executePreparedDag = async <I, O, P extends FrameworkError, T>(
 
   try {
     const { state, context } = await runStateMachine(job, compiled.value.machine, executor, runOpts);
-
-    // 6. Handle terminal state.
-    // `return await`, not a bare `return`: a bare return hands the pending
-    // promise to the caller and the `catch` below — the one that routes every
-    // kernel failure through `handleKernelError` — never observes a rejection
-    // that settles after this frame returns.
+    // `return await` so the catch below observes a rejection that settles later.
     return await handleTerminalState<O, P, T>(state, context, {
       rootSpan, dag, input, nodeCtx, meta, emitRunEnd, opts,
     }, resolvePaused);
@@ -998,9 +787,7 @@ const kernelRunOpts = <P extends FrameworkError>(
     now: resources.now,
     computeDedupKey: sha256DedupKey,
     logger: fwLogger(),
-    // ADR-0060: translate the generic post-commit hook into the DAG-semantic
-    // "a decision was consumed" signal. `human-responded` is the only event
-    // produced by consuming a decision; its `nodeId` is the resolved gate.
+    // ADR-0060: `human-responded` is the only event produced by consuming a decision.
     ...(onDecisionConsumed !== undefined
       ? {
           onCommitted: async ({ event }: { event: DagEvent }): Promise<void> => {
@@ -1013,18 +800,10 @@ const kernelRunOpts = <P extends FrameworkError>(
   };
 };
 
-// ---------------------------------------------------------------------------
-// runDagStateful — back-compat flat Result<O> entry point (ADR-0021)
-// ---------------------------------------------------------------------------
-
 /**
- * Back-compat kernel entry returning the flat `Result<O>` (ADR-0021). Unwraps a
- * `completed` outcome to its output. A flat `Result` cannot pause, so it runs
- * through `runDagStatefulUnpaused`: a suspend (ADR-0060) is an invariant `err`
- * (callers that want durable suspend must use `runDagStatefulOutcome` /
- * `runResumableDagJob`), a park (AD-13) is the parked error, and either way the
- * run's telemetry is closed as failed. Existing non-HITL (and
- * block-until-decided) callers are unaffected: they never produce `suspended`.
+ * Kernel entry returning the flat `Result<O>` (ADR-0021). It cannot pause: a
+ * suspend is an `err` (use `runDagStatefulOutcome` / `runResumableDagJob` for
+ * suspendable runs) and a park is the parked error.
  */
 export const runDagStateful = async <I, O>(
   dag: DagDef,
@@ -1041,23 +820,17 @@ export const runDagStateful = async <I, O>(
   return outcome.ok ? ok(outcome.value.output) : outcome;
 };
 
-// ---------------------------------------------------------------------------
-// unexpectedNonTerminal — invariant violation: runStateMachine returned without a terminal state
-// ---------------------------------------------------------------------------
-
+/** Invariant violation: the kernel returned without a terminal state. */
 const unexpectedNonTerminal = (
   rootSpan: Span,
   emitRunEnd: (status: "ok" | "error") => void,
   kind: string,
   nodeId: NodeId,
-): Result<never, FrameworkError> => {
-  const message = `runDagStateful: unexpected non-terminal state ${kind}`;
-  const error: FrameworkError = {
+): Result<never, FrameworkError> =>
+  failClosed(rootSpan, emitRunEnd, {
     kind: "node-crash",
     nodeId,
     retriability: "retriable",
-    message,
-  };
-  return failClosed(rootSpan, emitRunEnd, error);
-};
+    message: `runDagStateful: unexpected non-terminal state ${kind}`,
+  });
 

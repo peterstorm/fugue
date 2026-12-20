@@ -1,10 +1,6 @@
 /**
- * The per-run rollup shared by the buffering observer and the persistence
- * policy that decides whether to keep it.
- *
- * It sits in a leaf because both modules need it and each was importing the
- * other: `policy.ts` needed the summary it judges, `buffered.ts` needed the
- * policy that judges it. Neither could be read without the other.
+ * The per-run rollup judged by the persistence policy. A leaf module, so
+ * `policy.ts` and `buffered.ts` need not import each other.
  */
 export interface RunSummary {
   readonly runId: string;
@@ -19,12 +15,7 @@ export interface RunSummary {
    */
   readonly nodeCount: number;
   readonly retryCount: number;
-  /**
-   * Sum of LLM cost from OTel spans. Present only when computed by
-   * `TailSamplingProcessor` (which reads `ai.llm.cost_usd` from span
-   * attributes). `undefined` in the `BufferedObserver` path because
-   * observer events don't carry cost data.
-   */
+  /** Sum of span LLM cost; set only by `TailSamplingProcessor` (events carry no cost). */
   readonly totalCostUsd?: number;
   readonly freshnessViolationCount: number;
   readonly humanInterventionCount: number;
@@ -32,11 +23,9 @@ export interface RunSummary {
 }
 
 /**
- * A run's retries: every attempt of a node beyond its first. The one
- * definition both summary builders use — `computeRunSummary` feeds it each
- * `node-start`'s node id, the `TailSamplingProcessor` each `node:<id>` span's
- * (one span per attempt) — so the shared policy's `hadRetry()` reaches the same
- * answer for a run's events and its spans.
+ * A run's retries: every attempt of a node beyond its first. Shared by both
+ * summary builders (event `node-start`s, `node:<id>` spans), so `hadRetry()`
+ * agrees for a run's events and spans.
  */
 export const retriesAmong = (attemptedNodeIds: Iterable<string>): number => {
   const attempts = new Map<string, number>();

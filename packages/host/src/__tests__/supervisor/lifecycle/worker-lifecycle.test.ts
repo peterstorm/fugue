@@ -1,7 +1,7 @@
 /**
  * Tests for the PURE worker lifecycle ADT (worker-lifecycle.ts).
  *
- * Covers: legal transition paths (spawn, drain, crash→restart), illegal-
+ * Covers: legal transition paths (spawn, drain, crash), illegal-
  * transition REJECTION (every from→to that is not allowed returns an error),
  * idle-evict respecting eager-pin and the TTL gate, and property tests asserting
  * transition TOTALITY (no transition ever throws, only returns ok/err).
@@ -22,10 +22,8 @@ import {
   beginDrain,
   drainComplete,
   crash,
-  restart,
   canServe,
   occupiesSlot,
-  udsPathOf,
   type WorkerState,
 } from "../../../supervisor/lifecycle/worker-lifecycle.js";
 
@@ -55,7 +53,6 @@ describe("worker-lifecycle: lazy spawn → live", () => {
       expect(live.startedAt).toBe(1100);
     }
     expect(canServe(live)).toBe(true);
-    expect(udsPathOf(live)).toBe("/run/fugue/acme.sock");
   });
 
   test("adoptLive constructs a live worker directly (re-adoption, SC-006)", () => {
@@ -84,7 +81,6 @@ describe("worker-lifecycle: lazy spawn → live", () => {
     }
     expect(canServe(draining)).toBe(false); // NOT served new traffic
     expect(occupiesSlot(draining)).toBe(true); // still counts against the live cap
-    expect(udsPathOf(draining)).toBe("/run/fugue/acme.sock");
     // The drain can still complete from a re-adopted draining state (no new spawn).
     const evicted = unwrap(drainComplete(draining, 600));
     expect(evicted.phase).toBe("evicted");
@@ -106,16 +102,13 @@ describe("worker-lifecycle: drain path (FR-017)", () => {
   });
 });
 
-describe("worker-lifecycle: crash → restart (AD-8, FR-015)", () => {
-  test("live → crashed → spawning", () => {
+describe("worker-lifecycle: crash (AD-8, FR-015)", () => {
+  test("live → crashed", () => {
     const live = unwrap(workerLive(requestWorker(T, false, 0), 7, "/s", 10));
     const crashed = unwrap(crash(live, 137, 50)); // 137 = OOM-ish
     expect(crashed.phase).toBe("crashed");
     if (crashed.phase === "crashed") expect(crashed.exitCode).toBe(137);
     expect(occupiesSlot(crashed)).toBe(false);
-
-    const respawning = unwrap(restart(crashed, 60));
-    expect(respawning.phase).toBe("spawning");
   });
 
   test("a draining worker can still crash", () => {
@@ -195,21 +188,14 @@ describe("worker-lifecycle: illegal transitions are rejected (not thrown)", () =
     expect(crash(evicted, 1, 5).ok).toBe(false);
   });
 
-  test("restart only from crashed", () => {
-    expect(restart(spawning, 5).ok).toBe(false);
-    expect(restart(live, 5).ok).toBe(false);
-    expect(restart(draining, 5).ok).toBe(false);
-    expect(restart(evicted, 5).ok).toBe(false);
-  });
-
   test("rejection carries tenant + from/to + message", () => {
-    const r = restart(live, 5);
+    const r = drainComplete(live, 5);
     expect(r.ok).toBe(false);
     if (!r.ok) {
       expect(r.error.kind).toBe("invalid-worker-transition");
       expect(r.error.tenant).toBe(T);
       expect(r.error.from).toBe("live");
-      expect(r.error.to).toBe("spawning");
+      expect(r.error.to).toBe("evicted");
       expect(r.error.message).toContain("acme");
     }
   });
@@ -249,7 +235,6 @@ describe("worker-lifecycle: property — transitions are total (never throw)", (
           beginDrain(state, now),
           drainComplete(state, now),
           crash(state, 0, now),
-          restart(state, now),
         ];
         for (const r of results) {
           expect(typeof r.ok).toBe("boolean");

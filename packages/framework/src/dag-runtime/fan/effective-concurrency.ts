@@ -1,10 +1,5 @@
 // effective-concurrency — how many of a fan's children may be in flight
-// (FR-002, FR-033): the authored limit, clamped to the host maximum.
-//
-// `clamped` is what the shell turns into the once-per-fan-start warning and
-// the `fan-start` event naming the authored and effective values.
-//
-// Functional core: pure, no I/O.
+// (FR-002, FR-033): the authored limit, clamped to the host maximum. Pure.
 
 import {
   childConcurrency,
@@ -24,8 +19,7 @@ export const effectiveConcurrency = (
   cap: FanConcurrencyCap,
 ): EffectiveConcurrency =>
   Object.freeze({
-    // Both operands are positive safe integers, so the smart constructor
-    // cannot throw here; it mints the brand without a cast (INV-3).
+    // Both operands are positive safe integers, so this cannot throw (INV-3).
     effective: childConcurrency(Math.min(authored, cap)),
     clamped: authored > cap,
   });

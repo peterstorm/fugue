@@ -1,23 +1,10 @@
 // JobLike persistence adapter for DagMachineContext.
 //
-// `DagMachineContext` extends `DagMachineContextPersisted` with four
-// closure/derived fields that cannot survive JSON serialization:
-//   - `dag`: contains `run` closures and Zod schemas
-//   - `incomingByNode`: derived from `dag.edges`
-//   - `outgoingByNode`: contains Predicate functions on conditional edges
-//   - `nodeById`: contains `run` closures and Zod schemas
-//
-// `wrapDagJobLike` accepts the inner `JobLike` typed against the persisted
-// shape and returns a wrapped `JobLike` typed against the full runtime shape.
-// On `updateData`, closure fields are stripped (type-safe via `DagMachineContextPersisted`).
-// On `get data()`, they are re-injected from the live DAG.
-//
-// On top of the strip/re-inject behaviour, the wrapper stamps the live DAG's
-// `dagFingerprint` onto the persisted context. On resume, the wrapper's
-// `verifyDagFingerprint()` compares the persisted fingerprint against the
-// live one and returns `checkpoint-version-mismatch` when they diverge — a
-// redeploy that rewired edges or renamed nodes is no longer undefined
-// behaviour (pass-4 plan §4.6).
+// The runtime context carries closure/derived fields (`dag`, `incomingByNode`,
+// `outgoingByNode`, `nodeById`) that cannot survive JSON serialization.
+// `wrapDagJobLike` strips them on write and re-injects them from the live DAG on
+// read, and stamps the DAG fingerprint so a resume against a redeployed topology
+// fails with `checkpoint-version-mismatch` (pass-4 plan §4.6).
 
 import type { JobLike, KernelCheckpoint } from "../state-machine/types.js";
 import type {
@@ -42,22 +29,17 @@ import { asNonEmptyString } from "../types/non-empty-string.js";
 import type { NonEmptyString } from "../types/non-empty-string.js";
 
 /**
- * The persisted shape plus an optional fingerprint stamp. This is the type
- * that actually lives in the durable backend (BullMQ job data, Redis, etc.).
- *
- * `__dagFingerprint` is stamped by `persistDagContext` and compared on resume
- * by `verifyDagFingerprint`. It remains optional only for caller-owned fresh or
- * legacy in-memory snapshots; durable seed writers must use `persistDagContext`.
+ * The shape that lives in the durable backend. `__dagFingerprint` is optional
+ * only for caller-owned fresh or legacy in-memory snapshots; durable seed
+ * writers must use `persistDagContext`.
  */
 export type PersistedDagContext = DagMachineContextPersisted & {
   readonly __dagFingerprint?: string;
 };
 
 /**
- * Wrapped `JobLike` plus an out-of-band fingerprint verifier. The verifier
- * is invoked once at run start (before `runStateMachine` reads `job.data`)
- * so a topology-drift mismatch is surfaced as a structured error rather than
- * propagated to the runner as a corrupt context.
+ * Wrapped `JobLike` plus a fingerprint verifier, invoked once at run start
+ * (before the runner reads `job.data`) so topology drift is a structured error.
  */
 export interface WrappedDagJobLike {
   readonly job: JobLike<DagPhase, unknown, DagMachineContext>;
@@ -73,8 +55,20 @@ type RetryConfig = {
 const isRecord = (value: unknown): value is UnknownRecord =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const hasOwn = (value: UnknownRecord, key: string): boolean =>
-  Object.prototype.hasOwnProperty.call(value, key);
+const parseArray = <T>(
+  value: unknown,
+  path: string,
+  parseItem: (raw: unknown, itemPath: string) => Result<T, string>,
+): Result<readonly T[], string> => {
+  if (!Array.isArray(value)) return err(`${path} must be an array`);
+  const parsed: T[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const item = parseItem(value[index], `${path}[${index}]`);
+    if (!item.ok) return item;
+    parsed.push(item.value);
+  }
+  return ok(parsed);
+};
 
 const parseNodeIdValue = (
   value: unknown,
@@ -87,19 +81,8 @@ const parseNodeIdValue = (
   return parsed.ok ? parsed : err(`${path}: ${parsed.error}`);
 };
 
-const parseNodeIdArray = (
-  value: unknown,
-  path: string,
-): Result<readonly NodeId[], string> => {
-  if (!Array.isArray(value)) return err(`${path} must be an array`);
-  const parsed: NodeId[] = [];
-  for (let index = 0; index < value.length; index += 1) {
-    const node = parseNodeIdValue(value[index], `${path}[${index}]`);
-    if (!node.ok) return node;
-    parsed.push(node.value);
-  }
-  return ok(parsed);
-};
+const parseNodeIdArray = (value: unknown, path: string): Result<readonly NodeId[], string> =>
+  parseArray(value, path, (raw, itemPath) => parseNodeIdValue(raw, itemPath));
 
 const parseNodeIdSet = (
   value: unknown,
@@ -220,37 +203,26 @@ const parsePriorWitnesses = (value: unknown): Result<ReadonlyMap<string, Witness
   return ok(parsed);
 };
 
-const parseWaves = (value: unknown): Result<readonly (readonly NodeId[])[], string> => {
-  if (!Array.isArray(value)) return err("context.waves must be an array");
-  const waves: Array<readonly NodeId[]> = [];
-  for (let index = 0; index < value.length; index += 1) {
-    const wave = parseNodeIdArray(value[index], `context.waves[${index}]`);
-    if (!wave.ok) return wave;
-    waves.push(wave.value);
+const parseWaves = (value: unknown): Result<readonly (readonly NodeId[])[], string> =>
+  parseArray(value, "context.waves", parseNodeIdArray);
+
+const parseEdge = (raw: unknown, path: string): Result<PersistedEdgeDef, string> => {
+  if (!isRecord(raw)) return err(`${path} must be a record`);
+  const from = parseNodeIdValue(raw.from, `${path}.from`, true);
+  if (!from.ok) return from;
+  const to = parseNodeIdValue(raw.to, `${path}.to`);
+  if (!to.ok) return to;
+  if (raw.kind !== "unconditional" && raw.kind !== "conditional" && raw.kind !== "default") {
+    return err(`${path}.kind is invalid`);
   }
-  return ok(waves);
+  if (from.value === DAG_INPUT && raw.kind !== "unconditional") {
+    return err(`${path} may use DAG_INPUT only for an unconditional edge`);
+  }
+  return ok({ from: from.value, to: to.value, kind: raw.kind });
 };
 
-const parseEdges = (value: unknown): Result<readonly PersistedEdgeDef[], string> => {
-  if (!Array.isArray(value)) return err("context.edges must be an array");
-  const edges: PersistedEdgeDef[] = [];
-  for (let index = 0; index < value.length; index += 1) {
-    const raw = value[index];
-    if (!isRecord(raw)) return err(`context.edges[${index}] must be a record`);
-    const from = parseNodeIdValue(raw.from, `context.edges[${index}].from`, true);
-    if (!from.ok) return from;
-    const to = parseNodeIdValue(raw.to, `context.edges[${index}].to`);
-    if (!to.ok) return to;
-    if (raw.kind !== "unconditional" && raw.kind !== "conditional" && raw.kind !== "default") {
-      return err(`context.edges[${index}].kind is invalid`);
-    }
-    if (from.value === DAG_INPUT && raw.kind !== "unconditional") {
-      return err(`context.edges[${index}] may use DAG_INPUT only for an unconditional edge`);
-    }
-    edges.push({ from: from.value, to: to.value, kind: raw.kind });
-  }
-  return ok(edges);
-};
+const parseEdges = (value: unknown): Result<readonly PersistedEdgeDef[], string> =>
+  parseArray(value, "context.edges", parseEdge);
 
 const parseRetryLimits = (value: unknown): Result<Readonly<Record<string, number>> | undefined, string> => {
   if (value === undefined) return ok(undefined);
@@ -394,14 +366,10 @@ const parseDagFingerprint = (value: UnknownRecord): Result<string | undefined, s
   return ok(fingerprint);
 };
 
-/**
- * Parse durable DAG context bytes into the complete closure-free context ADT.
- * Every required field is earned here before a persistence adapter can expose
- * the value as `DagMachineContextPersisted`.
- */
+/** Parse durable DAG context bytes into the complete closure-free context. */
 export const parsePersistedDagContext = (value: unknown): Result<PersistedDagContext, string> => {
   if (!isRecord(value)) return err("context must be a record");
-  const missing = REQUIRED_CONTEXT_FIELDS.find((field) => !hasOwn(value, field));
+  const missing = REQUIRED_CONTEXT_FIELDS.find((field) => !Object.hasOwn(value, field));
   if (missing !== undefined) return err(`context is missing required field '${missing}'`);
 
   const topology = parseTopologyFields(value);
@@ -425,11 +393,7 @@ export const parsePersistedDagContext = (value: unknown): Result<PersistedDagCon
   });
 };
 
-/**
- * Extract the plain-data fields from a full `DagMachineContext`. The return
- * type is `DagMachineContextPersisted` — no cast required because the
- * interface relationship is structural (DagMachineContext extends it).
- */
+/** Extract the plain-data fields from a full `DagMachineContext`. */
 export const stripNonPersistable = (
   ctx: DagMachineContext,
 ): DagMachineContextPersisted => ({
@@ -453,10 +417,8 @@ export const stripNonPersistable = (
 });
 
 /**
- * Project a live DAG context into its complete durable representation. The DAG
- * which produced the context supplies the fingerprint in the same pure step, so
- * an initial seed and later transition checkpoints cannot disagree about
- * topology binding.
+ * Project a live DAG context into its durable representation, fingerprinted in
+ * the same pure step so a seed and later checkpoints cannot disagree on topology.
  */
 export const persistDagContext = (
   ctx: DagMachineContext,
@@ -468,14 +430,8 @@ export const persistDagContext = (
 
 /**
  * Wrap a caller-supplied `JobLike` (typed against the persisted shape) so the
- * runner sees a fully-formed `DagMachineContext`. The wrapper:
- *
- *   - `get data()`: re-injects `dag`, `incomingByNode`, `outgoingByNode`,
- *     `nodeById` from the live DAG onto the persisted fields.
- *   - `updateData()`: strips closure fields and stamps `__dagFingerprint`.
- *
- * The inner `JobLike` is typed `DagMachineContextPersisted` — the actual
- * shape that survives serialization. No double-casts.
+ * runner sees a full `DagMachineContext`: reads re-inject the live DAG-derived
+ * fields, writes strip them and stamp `__dagFingerprint`.
  */
 export const wrapDagJobLike = (
   inner: JobLike<DagPhase, unknown, DagMachineContextPersisted>,
@@ -488,16 +444,14 @@ export const wrapDagJobLike = (
   const nodeById = new Map(dag.nodes.map((n) => [n.id, n]));
   const expectedFingerprint = dagFingerprint(dag);
 
-  // Cached result of `get data()` — invalidated on `updateData`.
+  // Invalidated on `updateData`.
   let cachedData: KernelCheckpoint<DagPhase, DagMachineContext> | null = null;
 
   const job: JobLike<DagPhase, unknown, DagMachineContext> = {
     get data(): KernelCheckpoint<DagPhase, DagMachineContext> {
       if (cachedData !== null) return cachedData;
       const raw = inner.data;
-      // Re-inject the live DAG-derived fields. The persisted raw.context
-      // is `DagMachineContextPersisted` — missing closures; live values win.
-      // The transition ordinal passes through untouched.
+      // Live DAG-derived values win over the persisted context.
       const restored = {
         state: raw.state,
         transitions: raw.transitions,
@@ -515,11 +469,10 @@ export const wrapDagJobLike = (
       return restored;
     },
     async updateData(d: KernelCheckpoint<DagPhase, DagMachineContext>): Promise<void> {
-      cachedData = null; // invalidate cache
-      const persistable = persistDagContext(d.context, dag);
+      cachedData = null;
       await inner.updateData({
         state: d.state,
-        context: persistable,
+        context: persistDagContext(d.context, dag),
         transitions: d.transitions,
       });
     },
@@ -533,9 +486,8 @@ export const wrapDagJobLike = (
     verifyDagFingerprint(): Result<void, FrameworkError> {
       const rawContext = inner.data.context as PersistedDagContext;
       const actual = rawContext.__dagFingerprint;
-      // Absent fingerprint = first write on a fresh job — accept and let
-      // `updateData` stamp the current value on the next checkpoint. Only a
-      // stamped *and* divergent value is a mismatch.
+      // Absent = a fresh job; the next checkpoint stamps it. Only a stamped and
+      // divergent value is a mismatch.
       if (actual !== undefined && actual !== expectedFingerprint) {
         return err({
           kind: "checkpoint-version-mismatch",

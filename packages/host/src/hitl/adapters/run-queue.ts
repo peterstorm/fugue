@@ -1,15 +1,9 @@
 /**
- * RunQueue adapter (ADR-0060) — the wake-up trigger over the framework's
- * backend-agnostic `QueueBackend` (BullMQ in production, in-memory in tests).
- *
- * The queue carries only the durable run id plus tenant context, never run state —
- * the durable state lives in the `RunStorePort`. Each enqueue creates a fresh queue
- * job (no `jobId` dedup),
- * so a re-enqueue to RESUME a parked run always works even after the prior job
- * completed. Concurrency safety (a double-approval enqueuing the same run twice)
- * is enforced by a single-flight Redis lock around `processRun`, so a run is
- * not executed concurrently while its owner keeps the Redis lease alive (which
- * prevents double-running side-effecting nodes).
+ * RunQueue adapter (ADR-0060): the wake-up trigger over the framework's
+ * `QueueBackend`. The queue carries only the run id and tenant, never run
+ * state. Each enqueue is a fresh job (no `jobId` dedup), so a resume
+ * re-enqueue always works; a single-flight Redis lease around `processRun`
+ * keeps a double-approval from running side-effecting nodes twice.
  */
 
 import { match } from "ts-pattern";
@@ -22,19 +16,16 @@ import type { TenantId } from "../../domain/tenant.js";
 import type { HitlRedisPort, LogPort } from "../../ports.js";
 import type { RunLease, RunLeaseIssuer, RunQueuePort } from "../ports.js";
 import { logWithoutThrowing } from "../../diagnostic-logging.js";
+import { isJsonObject } from "../json-object.js";
 
-/** Trigger envelope binds the wakeup to its tenant as well as its durable run id. */
 type RunTrigger = { readonly state: RunId; readonly context: { readonly tenant: TenantId } };
-
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Parse durable queue data before it can name a lock key or issue a lease. */
 export const parseRunTrigger = (
   value: unknown,
   expectedTenant: TenantId,
 ): Result<RunTrigger, HostError> => {
-  if (!isRecord(value) || !isRecord(value.context)) {
+  if (!isJsonObject(value) || !isJsonObject(value.context)) {
     return err(internalInvariantViolated("invalid HITL queue trigger envelope", {}));
   }
   if (typeof value.state !== "string") {
@@ -71,53 +62,31 @@ export const parseRunTrigger = (
 interface RunQueueDeps {
   readonly backend: QueueBackend;
   readonly redis: HitlRedisPort;
-  /** Lease issuance half of the composition-owned authority. */
   readonly leaseIssuer: RunLeaseIssuer;
   /**
-   * The tenant this queue's single-flight locks are scoped to (AD-4 / FR-013 /
-   * SC-001). The lock key is forced under `fugue:<tenant>:hitl:lock:`, so under
-   * the per-tenant Redis ACL (`~fugue:<tenant>:*`) a queue for tenant A can never
-   * name (or contend on) tenant B's run locks. Required, non-optional: a lock key
-   * cannot be built without a tenant.
+   * Lock keys are forced under `fugue:<tenant>:hitl:lock:`, so under the
+   * per-tenant Redis ACL a queue cannot name another tenant's run locks
+   * (AD-4 / FR-013 / SC-001).
    */
   readonly tenant: TenantId;
-  /** Queue name (default is tenant-qualified). */
   readonly queueName?: string;
   /**
-   * Single-flight lock TTL (seconds). Bounds how long a crashed worker's lock
-   * blocks a run before another worker can pick it up. Should exceed the longest
-   * expected execution slice (a resume-to-next-gate run), not the human wait.
+   * Bounds how long a crashed worker's lock blocks a run. Should exceed the
+   * longest execution slice (resume to next gate), not the human wait.
    */
   readonly lockTtlSec: number;
-  /**
-   * Delay (ms) before a wakeup that lost the single-flight lock is re-enqueued.
-   * A held lock means another worker is mid-slice for the same run; we defer
-   * rather than drop the wakeup (which would strand a decided run). The delay
-   * avoids a hot re-enqueue loop while the slice runs. Default 1000ms.
-   */
+  /** Delay before a wakeup that lost the lock is re-enqueued (avoids a hot loop). Default 1000ms. */
   readonly lockContentionDelayMs?: number;
-  /**
-   * Max queue attempts per wakeup job (the outer crash-fallback loop). A worker
-   * that throws on a transient infra failure is retried up to this many times
-   * before the job is exhausted/dead-lettered, instead of silently acked.
-   * Default 5.
-   */
+  /** Queue attempts per wakeup job before it is dead-lettered. Default 5. */
   readonly maxAttempts?: number;
-  /** Fresh ownership token per acquired lease. Defaults to `crypto.randomUUID`. */
   readonly newLockToken?: () => string;
   readonly logger?: LogPort;
 }
 
 interface RunQueueHandle {
   readonly queue: RunQueuePort;
-  /**
-   * Start the worker. The processor is `HitlRunService.processRun`. Returns the
-   * framework `WorkerHandle` for lifecycle/shutdown wiring.
-   */
-  startWorker(
-    processRun: (lease: RunLease) => Promise<Result<void, HostError>>,
-    opts?: { concurrency?: number },
-  ): WorkerHandle;
+  /** Start the worker; the processor is `HitlRunService.processRun`. */
+  startWorker(processRun: ProcessRunFn, opts?: { concurrency?: number }): WorkerHandle;
 }
 
 const lockKey = (tenant: TenantId, runId: RunId): string => `fugue:${tenant}:hitl:lock:${runId}`;
@@ -134,7 +103,6 @@ type ProcessRunFn = (lease: RunLease) => Promise<Result<void, HostError>>;
 type LeaseFailure = HostError | "ownership-lost";
 type Enqueue = (runId: RunId, opts?: { delayMs?: number }) => Promise<Result<void, HostError>>;
 
-/** The resolved collaborators one queue's wakeup processing runs against. */
 interface WakeupContext {
   readonly redis: HitlRedisPort;
   readonly leaseIssuer: RunLeaseIssuer;
@@ -155,8 +123,7 @@ const createEnqueue = (
 ): Enqueue =>
   async (runId, opts) => {
     try {
-      // No `jobId` → a fresh job every time → resume re-enqueue is never
-      // rejected as a duplicate.
+      // No `jobId`: a resume re-enqueue is never rejected as a duplicate.
       await handle.enqueue(
         runId,
         { state: runId, context: { tenant } } satisfies RunTrigger,
@@ -168,11 +135,6 @@ const createEnqueue = (
     }
   };
 
-/**
- * How a wakeup's single-flight lock claim ended: this worker `acquired` the
- * run's lease (and holds `lockToken`), or another worker holds it and the
- * wakeup was `deferred` (re-enqueued) — nothing to process here.
- */
 type RunLockClaim =
   | { readonly kind: "acquired"; readonly lockToken: string }
   | { readonly kind: "deferred" };
@@ -188,18 +150,13 @@ const acquireRunLockOrDefer = async (ctx: WakeupContext, runId: RunId): Promise<
   const lockToken = ctx.newLockToken();
   const acquired = await ctx.redis.setNx(lockKey(ctx.tenant, runId), lockToken, { expiresInSec: ctx.lockTtlSec });
   if (!acquired.ok) {
-    // The lock store is unavailable — throw so the queue retries this
-    // wakeup rather than silently acking and dropping it.
+    // Throw so the queue retries this wakeup rather than acking and dropping it.
     throw new Error(`hitl: lock acquire failed for ${runId}: ${acquired.error.kind}`, { cause: acquired.error });
   }
   if (acquired.value) return { kind: "acquired", lockToken };
 
-  // Another worker holds the lock (mid-slice for this run). Do NOT drop
-  // this wakeup — the decision that triggered it is durable in Redis but
-  // the holding worker may have already read "no decision" and parked,
-  // so re-enqueue (deferred) to guarantee the decision is acted on once
-  // the lock frees. A bare drop here is the lost-wakeup that strands a
-  // decided run.
+  // Another worker holds the lock and may already have read "no decision"
+  // and parked: dropping this wakeup would strand a decided run, so defer it.
   logWithoutThrowing(ctx.logger, "warn", "hitl: run already in flight — deferring wakeup", { runId });
   const requeued = await ctx.enqueue(runId, { delayMs: ctx.contentionDelayMs });
   if (!requeued.ok) {
@@ -210,7 +167,6 @@ const acquireRunLockOrDefer = async (ctx: WakeupContext, runId: RunId): Promise<
 
 interface LeaseRenewal {
   readonly lease: RunLease;
-  /** Wait for every queued renewal to settle. */
   readonly drain: () => Promise<void>;
   readonly failure: () => LeaseFailure | undefined;
   readonly stop: () => void;
@@ -265,15 +221,9 @@ const releaseRunLock = async (ctx: WakeupContext, runId: RunId, lockToken: strin
       error: released.error.kind,
     });
   } else if (!released.value) {
-    // `ok` only says the compare-and-delete RAN; `false` says it did not
-    // MATCH — this worker no longer owned the lease. That means the TTL
-    // elapsed (a stalled event loop past `lockTtlSec`) and a successor
-    // claimed the run while we still believed we held it. Correctness is
-    // protected elsewhere by lease-fenced writes in run-store.ts, so this
-    // is not a failure to act on — but every other stale-lease path in
-    // this file logs, and without this line a lost lease is byte-for-byte
-    // indistinguishable from a clean release in the log, removing the one
-    // trail an operator has when investigating duplicated node side effects.
+    // The TTL elapsed and a successor claimed the run. Lease-fenced writes in
+    // run-store.ts keep this correct; the log line is the operator's trail
+    // when investigating duplicated node side effects.
     logWithoutThrowing(ctx.logger, "warn", "hitl: lock lease was lost to a successor before release", {
       runId,
     });
@@ -296,10 +246,8 @@ const processRunUnderLock = async (
       throw new Error(`hitl: lock renewal failed for ${runId}: ${leaseFailureDetail(renewalFailure)}`);
     }
     if (!result.ok) {
-      // A host-infra failure BEFORE the run settled (e.g. a transient
-      // run-store read). Throw so the queue retries; the `finally` below
-      // releases the lock first. (A run that settled `failed` returns
-      // `ok` from processRun — it is durably recorded, not retried.)
+      // A host-infra failure before the run settled: throw so the queue
+      // retries. (A run that settled `failed` returns `ok`.)
       logWithoutThrowing(ctx.logger, "error", "hitl: processRun returned error — retrying", {
         runId,
         error: result.error.kind,
@@ -328,7 +276,6 @@ const processWakeup = async (
   const claim = await acquireRunLockOrDefer(ctx, runId);
   await match(claim)
     .with({ kind: "acquired" }, ({ lockToken }) => processRunUnderLock(ctx, runId, lockToken, processRun))
-    // Another worker holds the lease; the wakeup is re-enqueued, nothing to run here.
     .with({ kind: "deferred" }, () => undefined)
     .exhaustive();
 };
@@ -336,8 +283,6 @@ const processWakeup = async (
 export const createRunQueue = (deps: RunQueueDeps): RunQueueHandle => {
   const { backend, tenant, lockTtlSec, logger } = deps;
   const name = hitlQueueName(tenant, deps.queueName);
-  // `defaultAttempts` makes a worker that THROWS on a transient infra failure
-  // actually retried (the outer crash-fallback loop) instead of acked once.
   const handle = backend.createQueue<RunId, { readonly tenant: TenantId }>(name, {
     defaultAttempts: deps.maxAttempts ?? 5,
   });

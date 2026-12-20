@@ -1,20 +1,9 @@
-// defineRouter — classifier-driven conditional routing with a *required*
-// default branch. The required `default` field is the type-level safety
-// belt: `defineRouter` cannot produce a DAG that violates else-totality,
-// because the constructor mandates the fallback edge.
+// defineRouter — classifier-driven conditional routing; the required
+// `default` branch makes else-totality impossible to violate.
 //
 //             ┌─ when caseA ─→ to[caseA]
 //   classifier ─ when caseB ─→ to[caseB]
 //             └─ default     ─→ default
-//
-// Each case accepts two mutually-exclusive shapes:
-//   - { when: (out) => boolean, to } — ergonomic; helper synthesizes a
-//     `Predicate<unknown>` using the case key as the label and version 1.
-//   - { whenPredicate: Predicate<T>, to } — full control over label,
-//     version, and `minConfidence`. Use this when the routing logic
-//     changes meaningfully and you need a fingerprint bump.
-//
-// Sugar over `defineDagFromArray`. Same module-load validation, same brand.
 
 import type { DagDef, Predicate } from "../types/dag.js";
 import type { EvalJudgeNodeDef } from "../nodes/eval-judge.js";
@@ -23,11 +12,9 @@ import { nodeId } from "../types/ids.js";
 import { dagInputEdgeFor } from "./dag-input-edge.js";
 
 /**
- * One case in a router. Provides either the ergonomic `when` callback (which
- * the helper wraps as `Predicate<unknown>` with the case key as label and
- * `version: 1`), or the full `whenPredicate` for callers that need explicit
- * control over label, version, or `minConfidence`. The `?: never` fences
- * enforce mutual exclusion at the type level.
+ * One router case: an ergonomic `when` (wrapped as a predicate labelled by the
+ * case key, version 1), or a full `whenPredicate` for explicit label, version
+ * or `minConfidence`.
  */
 export type RouterCase =
   | {
@@ -43,15 +30,10 @@ export type RouterCase =
 
 export interface RouterDagConfig {
   readonly id: string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- variance leak intentional
   readonly classifier: DagDef["nodes"][number];
   readonly cases: Readonly<Record<string, RouterCase>>;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- variance leak intentional
   readonly default: DagDef["nodes"][number];
-  /**
-   * Explicit output node. If omitted, the runtime uses the last-active-node
-   * fallback — the node that produced output last in the executed waves.
-   */
+  /** Explicit output node; omitted, the runtime uses the last active node. */
   readonly outputNodeId?: string;
   readonly evalJudges?: readonly EvalJudgeNodeDef[];
   readonly defaultRetryLimit?: number;
@@ -70,7 +52,6 @@ const isFullPredicateCase = (
   return wp !== undefined && wp !== null && typeof wp === "object";
 };
 
-// Conditional edge: classifier → the case's target, guarded by its predicate.
 const caseToConditionalEdge = (
   dagId: string,
   classifierId: string,
@@ -84,9 +65,7 @@ const caseToConditionalEdge = (
   } else if (isFullPredicateCase(c)) {
     predicate = c.whenPredicate;
   } else {
-    // The `?: never` mutual-exclusion guard makes this unreachable at the
-    // type level, but cast-based escape hatches could still land a case
-    // with neither field set. Refuse to silently emit a malformed edge.
+    // Unreachable by type; a cast could still land a case with neither field.
     throw new DagDefinitionError(dagId, {
       kind: "validation",
       nodeId: nodeId(classifierId),
@@ -135,9 +114,6 @@ const caseToConditionalEdge = (
 export const defineRouter = (config: RouterDagConfig): DagDef => {
   const caseEntries = Object.entries(config.cases);
   if (caseEntries.length === 0) {
-    // Surface as a structured DagDefinitionError so the CLI / lint surface
-    // categorizes this as `kind: "dag-definition-error"` rather than a
-    // generic `import-failed` prose throw.
     throw new DagDefinitionError(config.id, {
       kind: "validation",
       nodeId: nodeId(config.classifier.id as string),
@@ -148,12 +124,10 @@ export const defineRouter = (config: RouterDagConfig): DagDef => {
   const classifierId = config.classifier.id as string;
   const defaultId = config.default.id as string;
 
-  // Conditional edges: classifier → each case's target with its predicate.
   const conditionalEdges = caseEntries.map(([caseKey, c]) =>
     caseToConditionalEdge(config.id, classifierId, caseKey, c),
   );
 
-  // The required else-totality edge.
   const defaultEdge = {
     from: classifierId,
     to: defaultId,
@@ -166,8 +140,6 @@ export const defineRouter = (config: RouterDagConfig): DagDef => {
   return defineDagFromArray({
     id: config.id,
     nodes,
-    // The classifier is the entry: feed it the request via a `$input` edge
-    // unless it is a source node (consumes nothing).
     edges: [...dagInputEdgeFor(config.classifier), ...conditionalEdges, defaultEdge],
     outputNodeId: config.outputNodeId,
     evalJudges: config.evalJudges,

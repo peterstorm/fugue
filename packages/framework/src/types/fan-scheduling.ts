@@ -1,42 +1,12 @@
-// fan-scheduling — the vocabulary of a concurrent `map` fan (F1 PR-D).
+// fan-scheduling — the vocabulary of a concurrent `map` fan: the concurrency
+// brands (INV-3: minted only here), authored scheduling defaults (AD-8, AD-5),
+// the `FanRefusal` record (AD-6), and the persisted refusal seed (AD-9, AD-11).
+// Pure; no I/O.
 //
-// BINDING CONTRACT. This module is the types layer four later tasks build on:
-//   - INV-3: the ONLY mint site of the `ChildConcurrency` and
-//     `FanConcurrencyCap` brands. Every value of either type in the codebase
-//     was produced by `childConcurrency` / `fanConcurrencyCap` or their Result
-//     parsers — never by a cast.
-//   - FR-001 / FR-032 / FR-046 (AD-8, AD-5): the parse layer for AUTHORED
-//     scheduling. `parseFanScheduling` is the single place defaults are
-//     acquired (`childConcurrency` 1, `largest-seen`); an invalid authored
-//     field is rejected with a `validation` error naming the node, the field
-//     and the offending value.
-//   - FR-030: `DEFAULT_FAN_CONCURRENCY_CAP` = 8, the host-wide maximum.
-//     The `min(authored, cap)` effective value itself is T5's
-//     `effectiveConcurrency`, not this module.
-//   - FR-014 / FR-021 / FR-022 / FR-025 (AD-6): the `FanRefusal` record a
-//     projection refusal reports — axis and ceiling correlated by
-//     construction, the redeploy hint, the lower-bound flag, and `completed`
-//     counting drain completions — plus the three-arm `FanFailureCauses`
-//     whose fourth combination ("one failure, no refusal") is unwritable:
-//     that case returns the bare primary error, preserving C=1 identity.
-//   - FR-026 / AD-9 / AD-11: the persisted refusal seed — a version 1 wire
-//     schema stored under the `fan-seed` checkpoint namespace, purely
-//     additive (no framework-version bump; the fingerprint exclusion is
-//     declared where the fingerprint is computed, not here).
-//
-// Functional core: pure values, smart constructors and one persisted schema.
-// No I/O.
-//
-// It is deliberately a LEAF with respect to `errors.ts`: `errors.ts` (the
-// `fan-budget-refused` / `fan-child-failed` kinds) and `events.ts` (the fan
-// observer events) both embed `FanRefusal`, so an edge from here back to
-// `errors.ts` would close an import cycle (`module-graph-acyclic.test.ts`).
-// That is why:
-//   - the parsers return `FanSchedulingRejection`, the precise `validation`
-//     arm they can produce — a structural subtype of `FrameworkError`, so
-//     every caller holding a `Result<_, FrameworkError>` accepts it unchanged;
-//   - `IndexedError` / `FanFailureCauses` are parameterised by the failure
-//     type, which `errors.ts` instantiates with `FrameworkError`.
+// A leaf with respect to `errors.ts`, which embeds `FanRefusal`: an edge back
+// would close an import cycle. So the parsers return `FanSchedulingRejection`
+// (a structural subtype of `FrameworkError`), and `IndexedError` /
+// `FanFailureCauses` are generic over the failure type.
 
 import { match } from "ts-pattern";
 import { z } from "zod";
@@ -47,9 +17,6 @@ import { err, ok, type Result } from "./result.js";
 import { safeDiagnosticRender } from "./safe-error.js";
 import { microUsd, type MicroUsd } from "./spend.js";
 
-// ---------------------------------------------------------------------------
-// Concurrency brands (AD-8)
-// ---------------------------------------------------------------------------
 
 declare const __childConcurrencyBrand: unique symbol;
 declare const __fanConcurrencyCapBrand: unique symbol;
@@ -70,22 +37,14 @@ export type ChildConcurrency = number & { readonly [__childConcurrencyBrand]: vo
  */
 export type FanConcurrencyCap = number & { readonly [__fanConcurrencyCapBrand]: void };
 
-/**
- * The single positivity rule both brands share. `typeof` first, as in
- * `asMaxWidth`: the guard must reject before any comparison coerces a forged
- * value (`"3"`, a hostile `valueOf`).
- */
+// `typeof` first: reject before any comparison coerces a forged value.
 const isPositiveSafeInteger = (raw: unknown): raw is number =>
   typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0;
 
 const positiveSafeIntegerExpected = (raw: unknown): string =>
   `expected a positive safe integer, got ${safeDiagnosticRender(raw)}`;
 
-/**
- * Throwing gateway to {@link ChildConcurrency} — for definition-time sites,
- * where a bad literal is a programmer error caught at module load (the
- * `maxWidth` precedent).
- */
+/** Throwing gateway to {@link ChildConcurrency}, for definition-time literals. */
 export const childConcurrency = (raw: number): ChildConcurrency => {
   if (!isPositiveSafeInteger(raw)) {
     throw new Error(`childConcurrency: ${positiveSafeIntegerExpected(raw)}`);
@@ -93,11 +52,7 @@ export const childConcurrency = (raw: number): ChildConcurrency => {
   return raw as ChildConcurrency;
 };
 
-/**
- * Throwing gateway to {@link FanConcurrencyCap}. Host configuration validates
- * its setting at startup (FR-032) before reaching this, so a rejection here is
- * a programmer error.
- */
+/** Throwing gateway to {@link FanConcurrencyCap}; host configuration validates first (FR-032). */
 export const fanConcurrencyCap = (raw: number): FanConcurrencyCap => {
   if (!isPositiveSafeInteger(raw)) {
     throw new Error(`fanConcurrencyCap: ${positiveSafeIntegerExpected(raw)}`);
@@ -108,9 +63,6 @@ export const fanConcurrencyCap = (raw: number): FanConcurrencyCap => {
 /** The host maximum fan concurrency when the operator sets none (FR-030). */
 export const DEFAULT_FAN_CONCURRENCY_CAP: FanConcurrencyCap = fanConcurrencyCap(8);
 
-// ---------------------------------------------------------------------------
-// Estimators (AD-5)
-// ---------------------------------------------------------------------------
 
 /** The closed set of per-child cost estimators an author may choose (FR-046). */
 export const FAN_ESTIMATORS = ["largest-seen", "p50", "p90", "p95"] as const;
@@ -124,9 +76,6 @@ export type FanEstimator = (typeof FAN_ESTIMATORS)[number];
 const isFanEstimator = (raw: unknown): raw is FanEstimator =>
   typeof raw === "string" && (FAN_ESTIMATORS as readonly string[]).includes(raw);
 
-// ---------------------------------------------------------------------------
-// Authored scheduling (AD-8)
-// ---------------------------------------------------------------------------
 
 /** The authored, defaulted scheduling of one map node, stored on `mapping.scheduling`. */
 export type FanScheduling = Readonly<{
@@ -137,11 +86,7 @@ export type FanScheduling = Readonly<{
 /** The authored scheduling field a rejection names. */
 export type FanSchedulingField = keyof FanScheduling;
 
-/**
- * Why authored scheduling was refused: the `validation` arm of
- * `FrameworkError`, narrowed to what these parsers can actually produce. It
- * names the offending node, field and value (FR-032).
- */
+/** The `validation` arm of `FrameworkError` these parsers produce (FR-032). */
 export type FanSchedulingRejection = Readonly<{
   kind: "validation";
   nodeId: NodeId;
@@ -182,20 +127,13 @@ export const parseFanEstimator = (
         `expected one of ${FAN_ESTIMATORS.join(", ")}, got ${safeDiagnosticRender(raw)}`,
       ));
 
-/** Defaults for an author who declares nothing: sequential, largest-seen. */
 const DEFAULT_CHILD_CONCURRENCY: ChildConcurrency = childConcurrency(1);
 const DEFAULT_FAN_ESTIMATOR: FanEstimator = "largest-seen";
 
 /**
- * THE single place authored scheduling acquires its defaults (FR-001, FR-046):
- * an absent field takes its default (`childConcurrency` 1, `largest-seen`), a
- * present one must parse, and an invalid present one is rejected naming the
- * node, the field and the offending value. The `mapping.scheduling` consumer
- * rule in `dag.ts` and T6's `snapshotMapping` freeze both route through here —
- * no other site may hand-write the defaults. The result is frozen, ready to
- * be stored on `mapping.scheduling`; unrelated extra fields on the authored
- * object are ignored (strictness for authored JSON lives in the AuthoredDag
- * schema, not in this parser).
+ * The single place authored scheduling acquires its defaults (FR-001, FR-046):
+ * `childConcurrency` 1, `largest-seen`. A present field must parse; extra
+ * fields are ignored. Frozen.
  */
 export const parseFanScheduling = (
   nodeId: NodeId,
@@ -212,9 +150,6 @@ export const parseFanScheduling = (
   return ok(Object.freeze({ childConcurrency: concurrency.value, estimator: estimator.value }));
 };
 
-// ---------------------------------------------------------------------------
-// Spend samples and refusals (AD-3, AD-6)
-// ---------------------------------------------------------------------------
 
 /**
  * One child's measured spend on every budget axis. `lowerBound` is true when
@@ -231,11 +166,7 @@ export type SpendSample = Readonly<{
 export const FAN_REFUSAL_HINT =
   "continuing requires a larger budget: redeploy the DAG with a larger budget ceiling, then resume the run";
 
-/**
- * The breached axis paired with the ceiling OF that axis. Distributing over
- * `CeilingKind` makes a refusal whose `axis` disagrees with its `ceiling.kind`
- * unrepresentable.
- */
+/** The breached axis paired with the ceiling of that axis. */
 type BreachedCeiling = {
   readonly [K in CeilingKind]: Readonly<{ axis: K; ceiling: Extract<Ceiling, { readonly kind: K }> }>;
 }[CeilingKind];
@@ -265,10 +196,7 @@ export type FanRefusal = BreachedCeiling & Omit<FanRefusalFacts, "ceiling"> & Re
   scopePath: readonly [];
 }>;
 
-/**
- * THE constructor for a {@link FanRefusal}: derives `axis` from the ceiling,
- * attaches {@link FAN_REFUSAL_HINT}, pins `scopePath` to `[]`, and freezes.
- */
+/** The constructor for a {@link FanRefusal}. */
 export const fanRefusal = (facts: FanRefusalFacts): FanRefusal => {
   const { ceiling, ...rest } = facts;
   const breached = match(ceiling)
@@ -297,33 +225,20 @@ export type FanFailureCauses<Failure> =
       refusal: FanRefusal;
     }>;
 
-// ---------------------------------------------------------------------------
-// Refusal seed (AD-9, AD-11) — persisted
-// ---------------------------------------------------------------------------
-
-/**
- * The seed's wire format version. Bumped only when the shape changes
- * incompatibly; a reader that meets any other version fails closed (the
- * schema's literal pin rejects it).
- */
+/** The seed's wire format version; a reader meeting any other fails closed. */
 export const FAN_SEED_VERSION = 1;
 
 /**
- * The checkpoint namespace of a fan's refusal seed (AD-9): stored through the
- * existing checkpoint port as `fan-seed@<map>@0@<epoch>`, riding the composite
- * addressing grammar (ADR-0075/0085) with no codec or backend change. Disjoint
- * from the `dag` namespace, so a seed can never be mistaken for a saved child.
+ * The checkpoint namespace of a fan's refusal seed (AD-9), stored as
+ * `fan-seed@<map>@0@<epoch>` (ADR-0075/0085); disjoint from the `dag` namespace.
  */
 export const FAN_SEED_NAMESPACE = "fan-seed";
 
 /**
  * What a refused fan persists for its current execution epoch (FR-026) so a
- * resume can decide deterministically whether to refuse again (AD-11).
- * Additive persistence only: no `FRAMEWORK_VERSION` bump, no new `NodeState`
- * field, and the structure-only fingerprint never sees it (FR-051).
- * `estimate` is authoritative; `samples` is the advisory history (including
- * drain completions and any prior seeded samples) a resumed estimator
- * restarts from.
+ * resume can decide deterministically whether to refuse again (AD-11). The
+ * fingerprint never sees it (FR-051). `estimate` is authoritative; `samples`
+ * is the advisory history a resumed estimator restarts from.
  */
 export type FanRefusalSeed = Readonly<{
   version: 1;
@@ -368,15 +283,11 @@ const refusalSchema = z.discriminatedUnion("axis", [
 ]);
 
 /**
- * The wire schema of a {@link FanRefusalSeed} (`FAN_SEED_VERSION`). Strict
- * throughout: an unknown field means a writer this reader does not understand,
- * so it fails closed rather than being silently dropped. Beyond shape it
- * enforces the seed's two correlations — at most one ceiling per axis, and
- * the refusal's ceiling is one of `ceilings` — and deliberately enforces
- * NOTHING between the authored `estimator` and the refusal's
- * `estimatorApplied`: a percentile estimator legally falls back to
- * `largest-seen` below 5 settled children (FR-046), so the two may differ in
- * any valid persisted seed.
+ * The wire schema of a {@link FanRefusalSeed}. Strict, so an unknown writer
+ * fails closed. Enforces at most one ceiling per axis and that the refusal's
+ * ceiling is one of `ceilings`; `estimator` and `estimatorApplied` may differ
+ * (a percentile falls back below 5 children, FR-046).
+
  */
 export const FanRefusalSeedSchema: z.ZodType<FanRefusalSeed> = z
   .strictObject({

@@ -1,15 +1,8 @@
 /**
- * Capability tracing — automatic OTel span wrapping for capability method calls.
- *
- * Wraps a capability client's methods in traced spans that capture:
- * - Capability name and method name as span attributes
- * - Duration (via span timing)
- * - Error status on Result.Err or thrown exceptions
- * - Custom attributes from an optional extractor function
- *
- * This is opt-in: callers wrap their CapabilityHandle with `withTracedCapability`
- * before registering it. The framework does NOT auto-wrap — the caller controls
- * which capabilities get trace instrumentation.
+ * Capability tracing — opt-in OTel span wrapping for capability method calls:
+ * capability and method name, duration, error status on `Result` Err or a
+ * throw, and caller-extracted attributes. Callers wrap a handle with
+ * `withTracedCapability`; the framework never auto-wraps.
  *
  * @satisfies ADR-0051 Phase 4 — Automatic OTel span wrapping at capability boundary
  */
@@ -21,25 +14,11 @@ import type { Capability } from "../types/node.js";
 import { fwLogger } from "../logger.js";
 import { safeErrorMessage } from "../types/safe-error.js";
 
-// ---------------------------------------------------------------------------
-// Semantic conventions for capability spans
-// ---------------------------------------------------------------------------
-
 const FUGUE_CAPABILITY_NAME = "fugue.capability.name";
 const FUGUE_CAPABILITY_METHOD = "fugue.capability.method";
 const FUGUE_CAPABILITY_ERROR_KIND = "fugue.capability.error_kind";
 
-// ---------------------------------------------------------------------------
-// Options
-// ---------------------------------------------------------------------------
-
-/**
- * Options for capability tracing.
- */
-/**
- * Diagnostics are secondary to the modeled capability outcome. A broken logger
- * must never replace the real result or the real error.
- */
+/** A broken logger must never replace the real capability result or error. */
 const bestEffortLog = (message: string): void => {
   try {
     fwLogger().debug(message);
@@ -49,15 +28,10 @@ const bestEffortLog = (message: string): void => {
 };
 
 /**
- * Run a span mutation for its side effect only. A `Span` implementation may
- * throw from `setAttribute`/`setStatus`/`recordException`/`end` (a double-end
- * guard, a span processor that throws synchronously from `onEnd`, a test
- * tracer). Telemetry is NOT part of the capability contract, so such a failure
- * is logged and discarded — it must never turn a successful call into a
- * rejection, nor replace a real capability error with a telemetry one.
- *
- * Mirrors `dag-runtime/node-span.ts`'s `bestEffortTelemetry`: the same
- * isolation invariant, applied at the capability boundary.
+ * Run a span mutation for its side effect only. Telemetry is not part of the
+ * capability contract, so a throwing `Span` (double-end guard, throwing span
+ * processor) is logged and discarded — the same invariant as
+ * `dag-runtime/node-span.ts`'s `bestEffortTelemetry`.
  */
 const bestEffortTelemetry = (operation: string, effect: () => void): void => {
   try {
@@ -69,21 +43,27 @@ const bestEffortTelemetry = (operation: string, effect: () => void): void => {
   }
 };
 
-/** Tag an `{ ok: false }` Result onto the span. Shared by the async and sync paths. */
-const tagErrResult = (span: Span, value: unknown): void => {
-  if (!isErrResult(value)) return;
-  const errKind = (value as { error: { kind?: string } }).error?.kind ?? "unknown";
-  bestEffortTelemetry("err-result span tagging", () => {
-    span.setAttribute(FUGUE_CAPABILITY_ERROR_KIND, errKind);
-    span.setStatus({ code: SpanStatusCode.ERROR, message: errKind });
-  });
+/** Structural: a `{ ok: false }` Result. */
+const isErrResult = (value: unknown): boolean =>
+  typeof value === "object" &&
+  value !== null &&
+  "ok" in value &&
+  (value as { ok: unknown }).ok === false;
+
+/** End the span for a returned value, tagging an `{ ok: false }` Result as an error. */
+const finishSpan = <T>(span: Span, value: T): T => {
+  if (isErrResult(value)) {
+    const errKind = (value as { error: { kind?: string } }).error?.kind ?? "unknown";
+    bestEffortTelemetry("err-result span tagging", () => {
+      span.setAttribute(FUGUE_CAPABILITY_ERROR_KIND, errKind);
+      span.setStatus({ code: SpanStatusCode.ERROR, message: errKind });
+    });
+  }
+  bestEffortTelemetry("span.end", () => span.end());
+  return value;
 };
 
-/**
- * End the span for a thrown capability error and rethrow THE ORIGINAL error.
- * Every span call is best-effort: a telemetry fault here must not mask the real
- * cause the caller needs to see.
- */
+/** End the span for a thrown capability error and rethrow the original error. */
 const finalizeThrownSpan = (span: Span, error: unknown): never => {
   const message = safeErrorMessage(error);
   bestEffortTelemetry("thrown-error span status", () => {
@@ -95,36 +75,20 @@ const finalizeThrownSpan = (span: Span, error: unknown): never => {
 };
 
 export interface TracedCapabilityOpts {
-  /**
-   * OTel tracer name used for span creation.
-   * Defaults to "fugue.capability".
-   */
+  /** OTel tracer name used for span creation. Defaults to "fugue.capability". */
   readonly tracerName?: string;
 
-  /**
-   * Explicit OTel tracer. When provided, `tracerName` is ignored and spans
-   * are created on this tracer instead of the global registry — useful for
-   * tests (in-memory exporters) and multi-provider setups.
-   */
+  /** Explicit OTel tracer; when provided, `tracerName` is ignored (tests, multi-provider setups). */
   readonly tracer?: OtelTracer;
 
-  /**
-   * Optional function to extract extra span attributes from method arguments.
-   * Called before each method invocation.
-   */
+  /** Extracts extra span attributes from method arguments, before each invocation. */
   readonly extractAttributes?: (
     method: string,
     args: unknown[],
   ) => Record<string, string | number | boolean>;
 }
 
-// ---------------------------------------------------------------------------
-// Core wrapper
-// ---------------------------------------------------------------------------
-
-// Attach the caller's extra span attributes. Best-effort — extraction must not
-// crash the actual call, but a buggy extractor leaves a trace of the failure on
-// the span so it is diagnosable.
+// A buggy extractor must not crash the call, but leaves a diagnosable event on the span.
 const addCustomAttributes = (
   span: Span,
   extractAttributes: NonNullable<TracedCapabilityOpts["extractAttributes"]>,
@@ -147,8 +111,6 @@ const addCustomAttributes = (
   }
 };
 
-// Invoke the capability method inside its span and finish the span when it
-// settles. A thrown error (sync or async) finalizes through `finalizeThrownSpan`.
 const invokeInSpan = (
   span: Span,
   target: object,
@@ -157,34 +119,18 @@ const invokeInSpan = (
 ): unknown => {
   try {
     const result = method.apply(target, args);
-
-    // If the result is a Promise, await it and check for Result errors
     if (result && typeof result === "object" && "then" in result) {
       return (result as Promise<unknown>).then(
-        (resolved) => {
-          // The capability already succeeded here. Every span call below
-          // is best-effort so a throwing tracer can never reject this
-          // promise and discard `resolved`.
-          tagErrResult(span, resolved);
-          bestEffortTelemetry("span.end", () => span.end());
-          return resolved;
-        },
+        (resolved) => finishSpan(span, resolved),
         (error) => finalizeThrownSpan(span, error),
       );
     }
-
-    // Synchronous return (unlikely for capabilities but handle
-    // gracefully) — a sync `Result` Err still errors the span.
-    tagErrResult(span, result);
-    bestEffortTelemetry("span.end", () => span.end());
-    return result;
+    return finishSpan(span, result);
   } catch (error) {
     return finalizeThrownSpan(span, error);
   }
 };
 
-// One traced capability method: `{capabilityName}.{methodName}` span, base and
-// custom attributes, then the invocation.
 const tracedMethod = (
   otelTracer: OtelTracer,
   capName: string,
@@ -206,29 +152,17 @@ const tracedMethod = (
     });
 
 /**
- * Wrap a capability client's methods in OTel spans.
+ * Wrap a capability client's function-valued properties in
+ * `{capabilityName}.{methodName}` spans. A returned (or resolved) `{ ok: false }`
+ * Result marks the span errored with its error kind; any other failure
+ * convention traces as OK.
  *
- * Every function-valued property is wrapped; non-function properties pass
- * through unchanged. Promise returns are awaited for `Result`-error tagging;
- * synchronous returns end the span immediately (with the same `Result`
- * inspection).
- *
- * Each wrapped call creates a span named `{capabilityName}.{methodName}`.
- * If the returned value is a `Result` with `ok: false`, the span is marked
- * as errored with the error kind as an attribute. Failure detection is
- * structural (`{ ok: false }`) — capability methods that signal failure by
- * any other convention trace as OK; return the framework `Result` shape to
- * get error tagging.
- *
- * Contract: wrapped methods are invoked with `this` bound to the *unwrapped*
- * client. Closure-based clients (every built-in adapter) are unaffected;
- * class-based clients whose methods call siblings via `this` will bypass
- * tracing for those inner calls.
+ * Contract: wrapped methods run with `this` bound to the unwrapped client, so a
+ * class-based client calling siblings via `this` bypasses tracing for those calls.
  *
  * @example
  * ```ts
- * const pgHandle = createPgAdapter({ connectionString: "..." });
- * const tracedPg = withTracedCapability(pgHandle);
+ * const tracedPg = withTracedCapability(createPgAdapter({ connectionString: "..." }));
  * // tracedPg.client.query() now creates a "db.query" span
  * ```
  */
@@ -253,16 +187,3 @@ export const withTracedCapability = <K extends Capability>(
     client: tracedClient,
   };
 };
-
-// ---------------------------------------------------------------------------
-// Utility
-// ---------------------------------------------------------------------------
-
-/**
- * Check if a value looks like a Result with ok: false.
- */
-const isErrResult = (value: unknown): boolean =>
-  typeof value === "object" &&
-  value !== null &&
-  "ok" in value &&
-  (value as { ok: unknown }).ok === false;

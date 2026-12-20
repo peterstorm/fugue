@@ -1,19 +1,12 @@
 /**
- * The fallback model's EntraAgentAuthority (AD-3, AS-012): one ordinary Entra
- * app registration per agent client, each trusting the realm through one
- * federated credential.
+ * The fallback model's EntraAgentAuthority (AD-3, AS-012): one Entra app
+ * registration per agent client, trusting the realm through one federated credential.
  *
- * Every grant is one request to the tenant's token endpoint as the agent's own
- * app, authenticating with the agent's realm assertion as its jwt-bearer
- * client_assertion: client_credentials to `<resource>/.default` (acquireApp),
- * on-behalf-of the user with offline_access (establishDelegation), whose token
- * is issued to that same app, or the refresh (redeemDelegation), each delegated
- * grant for exactly its request's permissions (ADR-0106). No blueprint,
- * no fmi_path, no T1, and no client secret or certificate (FR-012); the bodies
- * and every fault are entra-token-endpoint.ts's.
- *
- * The tenant comes from the app-registration directory this adapter is built
- * over; the identity ref names only the agent's app the credential is issued to.
+ * Every grant is one token-endpoint request as the agent's app, with the realm
+ * assertion as jwt-bearer client_assertion: client_credentials (acquireApp),
+ * on-behalf-of with offline_access (establishDelegation) or refresh
+ * (redeemDelegation), each delegated grant for exactly its request's permissions
+ * (ADR-0106). No blueprint, fmi_path, T1, client secret or certificate (FR-012).
  */
 
 import type {
@@ -36,7 +29,6 @@ export type AppRegistrationAuthorityDeps = {
 };
 
 export const createAppRegistrationAuthority = ({ directory, endpoint }: AppRegistrationAuthorityDeps): EntraAgentAuthority => {
-  /** The agent's own app, authenticating with its realm assertion. */
   const asAgentApp = (identity: EntraIdentityRef, assertion: FederatedAssertion): EntraClient => ({
     tenant: directory.tenant,
     clientId: identity.identity,

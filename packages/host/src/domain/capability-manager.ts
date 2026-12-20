@@ -1,14 +1,9 @@
 /**
  * Capability Manager — lifecycle of CapabilityHandle instances.
  *
- * Mixed module, split into two clearly-marked sections:
- * - PURE: `topoSortHandles` — orders handles by their `dependsOn` declarations
- *   (`dependencyOrderOf`) and rejects malformed handle sets. No I/O;
- *   fixture-testable.
- * - EFFECTFUL: `connectAll` / `closeAll` / `checkHealth` — drive the handles'
- *   async lifecycle hooks. These are imperative-shell orchestration; the host's
- *   boot/shutdown calls them. They live here for cohesion with the topo-sort
- *   they consume, not because they are pure.
+ * Mixed module: `topoSortHandles` is pure; `connectAll` / `closeAll` / `checkHealth` are
+ * shell orchestration driving the handles' async hooks, kept here for cohesion with the
+ * topo-sort they consume.
  *
  * @satisfies ADR-0051 — Extensible capability registry lifecycle management
  */
@@ -25,21 +20,11 @@ import type {
 import type { HostError } from "./host-error.js";
 import { logWithoutThrowingTo } from "./diagnostic-logging.js";
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-/**
- * Health status of a single capability.
- */
 export type CapabilityHealth =
   | { readonly status: "healthy"; readonly name: string }
   | { readonly status: "unhealthy"; readonly name: string; readonly reason: string }
   | { readonly status: "no-check"; readonly name: string };
 
-/**
- * Aggregated health of all capabilities.
- */
 export interface CapabilityHealthReport {
   readonly overall: "healthy" | "degraded";
   readonly capabilities: readonly CapabilityHealth[];
@@ -49,16 +34,12 @@ export interface CapabilityHealthReport {
 // Topological Sort (pure)
 // ---------------------------------------------------------------------------
 
-/** Boot handles keyed by capability name: one handle per name, each with a client. */
 type HandleIndex = ReadonlyMap<Capability, CapabilityHandle>;
 
 /**
- * Index handles by capability name, refusing a duplicate name (last-writer-wins
- * would silently drop one) and a null client (a malformed adapter must fail
- * loudly at boot, not surface later as a phantom `missing-capability` at run
- * time). Keyed by `Capability`, not `string`: `CapabilityHandle.name` is
- * already narrowed to the closed capability vocabulary, and widening it here
- * would let a lookup with an arbitrary string typecheck.
+ * Index handles by capability name, refusing a duplicate name (last-writer-wins would drop
+ * one) and a null client (a malformed adapter must fail at boot, not surface later as a
+ * phantom `missing-capability`).
  */
 const indexHandles = (handles: readonly CapabilityHandle[]): Result<HandleIndex, HostError> => {
   const byName = new Map<Capability, CapabilityHandle>();
@@ -70,10 +51,7 @@ const indexHandles = (handles: readonly CapabilityHandle[]): Result<HandleIndex,
         context: { capability: handle.name },
       });
     }
-    // The type says `client` is non-null, but a malformed JS adapter can
-    // still hand us a null — catch it here (the boot choke point) so the
-    // diagnostic names the broken handle instead of a run-time
-    // `missing-capability` that reads as a wiring gap.
+    // The type says non-null, but a malformed JS adapter can still hand us one.
     if (handle.client == null) {
       return err({
         kind: "internal-invariant-violated",
@@ -87,11 +65,8 @@ const indexHandles = (handles: readonly CapabilityHandle[]): Result<HandleIndex,
 };
 
 /**
- * The connect order of indexed handles: every `dependsOn` entry before its
- * dependent, index order otherwise. Err when a `dependsOn` entry names no
- * indexed handle (the declared dependency contract would be silently
- * unsatisfied) or a dependency cycle closes. The traversal stays in the closed
- * `Capability` vocabulary, so nothing here widens back to `string`.
+ * Connect order: every `dependsOn` entry before its dependent, index order otherwise. Err
+ * when a dependency names no indexed handle or a cycle closes.
  */
 const dependencyOrderOf = (byName: HandleIndex): Result<readonly CapabilityHandle[], HostError> => {
   const visited = new Set<Capability>();
@@ -134,15 +109,7 @@ const dependencyOrderOf = (byName: HandleIndex): Result<readonly CapabilityHandl
   return ok(sorted);
 };
 
-/**
- * Topologically sort capability handles by their `dependsOn` declarations.
- * Returns handles in connect order (dependencies first).
- *
- * Returns Err when the handle set violates an invariant: two handles claim
- * the same capability name or a handle's `client` is null/undefined
- * (`indexHandles`), a `dependsOn` entry names a capability with no registered
- * handle or a dependency cycle is detected (`dependencyOrderOf`).
- */
+/** Handles in connect order (dependencies first), or Err on a duplicate, null client, missing dependency or cycle. */
 export const topoSortHandles = (
   handles: readonly CapabilityHandle[],
 ): Result<readonly CapabilityHandle[], HostError> => {
@@ -154,20 +121,14 @@ export const topoSortHandles = (
 // Connect / Close (effectful — called by the imperative shell)
 // ---------------------------------------------------------------------------
 
-/** A single capability that failed to close during lifecycle cleanup. */
 interface CloseFailure {
   readonly name: string;
   readonly error: string;
 }
 
-/**
- * A connect failure paired with the handles that successfully connected
- * before it — the caller MUST close that prefix to avoid leaking pools and
- * sockets on an aborted boot.
- */
 interface ConnectFailure {
   readonly error: HostError;
-  /** Handles whose `connect()` completed before the failure, in connect order. */
+  /** Handles connected before the failure, in order; the caller must close them to avoid leaking pools and sockets. */
   readonly connected: readonly CapabilityHandle[];
   /** Cleanup failures already observed on the handle whose connect failed. */
   readonly cleanupFailures: readonly CloseFailure[];
@@ -186,11 +147,7 @@ type LifecycleDiagnosticFallback = (diagnostic: string) => unknown;
 const writeLifecycleFallback: LifecycleDiagnosticFallback = (diagnostic) =>
   process.stderr.write(diagnostic);
 
-/**
- * Lifecycle diagnostics are secondary and must not alter control flow — THE
- * encoding of that rule is `logWithoutThrowingTo`; this only adapts the optional
- * `data` this module carries to its required parameter.
- */
+/** Lifecycle diagnostics must not alter control flow. */
 const logLifecycleWithoutThrowing = (
   logger: LifecycleLogger,
   level: "info" | "warn" | "error",
@@ -200,12 +157,9 @@ const logLifecycleWithoutThrowing = (
 ): void => logWithoutThrowingTo(logger, level, message, data ?? {}, writeFallback);
 
 /**
- * Close, best-effort, the handle whose connect failed. Its adapter may have
- * constructed resources at factory time (e.g. a pg Pool opens sockets before
- * connect() runs), and the caller only closes the *connected prefix*, which
- * excludes this handle, so an aborted boot would otherwise orphan them. A close
- * failure stays subordinate to the connect error but is returned as cleanup
- * evidence instead of existing only in logs.
+ * Close, best-effort, the handle whose connect failed: its adapter may have opened resources at
+ * factory time (a pg Pool), and the caller closes only the connected prefix. A close failure is
+ * returned as cleanup evidence, subordinate to the connect error.
  */
 const closeAfterFailedConnect = async (
   handle: CapabilityHandle,
@@ -261,11 +215,7 @@ const connectHandle = async (
   }
 };
 
-/**
- * Connect all capability handles in topological order.
- * Stops on first failure; the Err carries the connected prefix so the
- * caller can close it (a crash-loop boot must not leak connections).
- */
+/** Connect in topological order; stops on first failure, the Err carrying the connected prefix. */
 export const connectAll = async (
   handles: readonly CapabilityHandle[],
   logger: ConnectLogger,
@@ -281,10 +231,8 @@ export const connectAll = async (
 };
 
 /**
- * Close all capability handles in reverse order (dependencies close last).
- * Best-effort — continues on failure, logs errors. Returns the failures so
- * the caller can report a non-clean shutdown instead of silently swallowing
- * a pool that refused to drain.
+ * Close in reverse order (dependencies last), best-effort. Returns the failures so the caller
+ * can report a non-clean shutdown.
  */
 export const closeAll = async (
   handles: readonly CapabilityHandle[],
@@ -292,7 +240,6 @@ export const closeAll = async (
   writeFallback: LifecycleDiagnosticFallback = writeLifecycleFallback,
 ): Promise<readonly CloseFailure[]> => {
   const failures: CloseFailure[] = [];
-  // Close in reverse order (dependents close before dependencies)
   const reversed = [...handles].reverse();
   for (const handle of reversed) {
     if (!handle.close) continue;
@@ -326,12 +273,7 @@ export const closeAll = async (
 // Health Check (effectful aggregation)
 // ---------------------------------------------------------------------------
 
-/**
- * Run health checks on all capabilities that declare one.
- * Returns aggregated report. Best-effort — never throws.
- *
- * Consumed by the operator-driven `GET /admin/capabilities/health` route.
- */
+/** Run every declared health check and aggregate. Never throws. */
 export const checkHealth = async (
   handles: readonly CapabilityHandle[],
 ): Promise<CapabilityHealthReport> => {
@@ -369,41 +311,6 @@ export const checkHealth = async (
 // Utility: extract client map from handles
 // ---------------------------------------------------------------------------
 
-/*
- * Extract a capabilities record from a set of handles.
- *
- * This record is the BOOT-SCOPED static client set: it is passed directly to
- * `makeNodeContext({ capabilities })` as the base context for every run (see
- * `adapters/node-context-factory.ts`). For a brokered run, `createDagExecutor`
- * hands `runDag` the minting broker of the run's lifecycle bracket
- * (`mintingAuthorityOf` in `adapters/run-authority-lifecycle.ts`, over the
- * capability authority): the framework mints each node's declared
- * `"<provider>:<operation>"` scopes AT DISPATCH and merges the resulting
- * narrowed handles OVER this set; plain capabilities (`http`/`db`/`llm`/…)
- * keep their static client. An unbrokered run wires no broker and mints
- * nothing, so this static set is what every one of its nodes receives (SC-005).
- *
- * TRUST BOUNDARY — this is the single BOOT-TIME point where the per-handle
- * `name ↔ client` correlation (carried by `CapabilityHandle<K>` at
- * construction, erased when widened to `readonly CapabilityHandle[]`) is
- * restored via the cast below. The correlation-cast invariant is exactly two
- * points (ADR-0053, amending ADR-0051's single-point rule): this boot-time
- * cast, plus the structurally identical PER-INVOCATION cast where the
- * capability authority assembles its `ScopedCapabilityHandle` (`record as
- * ScopedCapabilityHandle` in `adapters/capability-authority.ts`
- * `handleRecordOf`). Adapter
- * authors are trusted to wire `CapabilityHandle<K>.name` to a
- * `CapabilityRegistry[K]` client; nothing downstream re-verifies the client's
- * shape (validation checks presence, not structure). Do not introduce a third
- * correlation point.
- *
- * Duplicate names cannot reach this function through the host boot path:
- * `topoSortHandles` rejects them (and null clients) before `connectAll`
- * runs. The duplicate guard below is defence-in-depth: if that invariant is
- * ever violated by a future caller, it fails loudly here rather than silently
- * dropping a handle (last-writer-wins) and surfacing later as a phantom
- * `missing-capability`.
- */
 /** Run-scoped transformations applied while extracting boot capability clients. */
 export type CapabilityClientDecorators = {
   readonly llm?: (
@@ -440,9 +347,16 @@ export const runScopedLlmFacade = (
 };
 
 /**
- * Restore the validated handle-name/client correlation into a capability map.
- * This is the boot-time trust boundary described above; duplicate names fail
- * loudly and LLM handles are transformed into run-scoped metered facades.
+ * The boot-scoped static client set every run's node context starts from; a brokered run's
+ * minted scope handles are merged over it at dispatch (SC-005).
+ *
+ * Trust boundary: the cast restores the per-handle `name ↔ client` correlation erased by
+ * widening to `CapabilityHandle[]`. ADR-0053 allows exactly two such correlation casts: this
+ * one and `handleRecordOf` in `adapters/capability-authority.ts`. Do not add a third. Adapter
+ * authors are trusted to pair names with matching clients; nothing re-verifies the shape.
+ *
+ * `topoSortHandles` already rejects duplicates at boot; the guard here is defence in depth.
+ * LLM handles become run-scoped metered facades.
  */
 export const extractClients = (
   handles: readonly CapabilityHandle[],
@@ -456,10 +370,8 @@ export const extractClients = (
           `topoSortHandles should have rejected this at boot. This is a wiring bug.`,
       );
     }
-    // This remains inside the existing name↔client correlation trust boundary.
-    // Standard LLMs receive the narrow metered surface directly. Augmented
-    // aliases are declarative data interpreted here; adapter code never gets a
-    // run-scoped composition callback in which it could retain the boot client.
+    // Aliases are declarative data interpreted here, so adapter code never gets a run-scoped
+    // callback in which it could retain the boot client.
     if (handle.clientKind === "llm" && decorators.llm !== undefined) {
       const metered = decorators.llm(
         handle.name,

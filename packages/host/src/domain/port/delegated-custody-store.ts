@@ -1,26 +1,10 @@
 /**
- * The DelegatedCustodyStore port's shared half. The port type itself is CT-3's
- * (`DelegatedCustodyStore` in delegated-custody-contract.ts, declared once
- * there); this module is what every implementation of it shares, so the Redis
- * store and the in-memory test fake cannot drift apart (D2):
- *
- *   - the key: `fugue:<tenant>:authority:custody:<runId>`, under the tenant's
- *     keyspace, so tenant purge reclaims it;
- *   - the record at rest: `{kind: "held", sealed: {kid, iv, ciphertext}}` or
- *     `{kind: "revoked", reason: "refused"}`. Ciphertext only: no plaintext
- *     and no binding field is stored, the binding being the seal's AAD and the
- *     key's source (FR-017, FR-022);
- *   - the read: stored bytes parsed back to a CustodyRead. The one builder of
- *     CustodyVersion and HeldRead, which every store's get calls, pairing the
- *     bytes read with the binding they were read under (IN-17);
- *   - the two writes, as the store primitives take them: establishment (SET NX
- *     with a whole-second TTL) and revocation (set-if-value on the bytes read,
- *     with a whole-millisecond TTL that ends at or before the binding's expiry);
- *   - the re-authorization commit's decision (decideReauthorizationCommit): the
- *     record and the custody in one write guarded on the record bytes read, or
- *     the refusal that writes nothing.
- *
- * Pure: no I/O, no clock. Each store performs the write atomically itself.
+ * What every DelegatedCustodyStore implementation shares, so the Redis store
+ * and the in-memory fake cannot drift apart (D2): the key (under the tenant's
+ * keyspace, so tenant purge reclaims it), the record at rest, the read, the two
+ * writes and the re-authorization commit's decision. Ciphertext only at rest:
+ * the binding is the seal's AAD and the key's source (FR-017, FR-022). Each
+ * store performs the write atomically itself.
  */
 
 import { err, ok, type Result, type RunId } from "@fuguejs/framework";
@@ -45,7 +29,6 @@ import type { RedisGuardedWrite, RedisValueGuard } from "../../ports.js";
 
 export const custodyKeyOf = (tenant: TenantId, runId: RunId): string => `fugue:${tenant}:authority:custody:${runId}`;
 
-/** The at-rest bytes of a custody successor: the sealed credential's fields alone, or the revoked marker. */
 export const encodeCustody = (successor: CustodySuccessor): string =>
   match(successor)
     .with({ kind: "held" }, ({ sealed: { credential } }) =>
@@ -74,10 +57,9 @@ const parseJson = (text: string): unknown => {
 };
 
 /**
- * The record under binding.runId as a store read it: no bytes → absent (a
- * missing key, or one past its TTL); a held record carries the exact bytes
- * read as its version, never a re-encoding. Bytes of any other shape are a
- * defect named by run id alone.
+ * The one builder of CustodyVersion and HeldRead (IN-17). A held record carries
+ * the exact bytes read as its version, never a re-encoding; bytes of any other
+ * shape are a defect named by run id alone.
  */
 export const readCustody = (binding: CustodyBinding, raw: string | undefined): Result<CustodyRead, HostError> => {
   if (raw === undefined) return ok({ kind: "absent" });
@@ -94,13 +76,12 @@ export const readCustody = (binding: CustodyBinding, raw: string | undefined): R
     .exhaustive();
 };
 
-/** Establishment's SET NX: the sealed bytes under the binding's run key, for custodyTtlSecOf whole seconds. */
+/** Establishment's SET NX. */
 export type CustodyEstablishment = { readonly key: string; readonly value: string; readonly expiresInSec: number };
 
 /**
- * What `put(held, nowMs)` writes. Under one second to the binding expiry is a
- * defect, not a write: transitionCustody's guard already refused it at the
- * establishment instant, which is the instant put is given.
+ * Under one second to the binding expiry is a defect: transitionCustody's guard
+ * already refused it at the same instant.
  */
 export const establishmentOf = (tenant: TenantId, held: HeldFor, nowMs: EpochMs): Result<CustodyEstablishment, HostError> => {
   const { binding } = held.sealed;
@@ -110,10 +91,10 @@ export const establishmentOf = (tenant: TenantId, held: HeldFor, nowMs: EpochMs)
     : ok({ key: custodyKeyOf(tenant, binding.runId), value: encodeCustody(held), expiresInSec });
 };
 
-/** The revoked marker's TTL: a whole number of milliseconds, at least 1, as Redis's PX takes it. Built only by revocationOf. */
+/** Whole milliseconds ≥ 1, as Redis's PX takes it. */
 type RevocationTtlMs = Brand<number, "RevocationTtlMs">;
 
-/** Revocation's set-if-value: the revoked marker in place of exactly the bytes read, expiring by the binding's expiry. */
+/** The revoked marker in place of exactly the bytes read, expiring by the binding's expiry. */
 export type CustodyRevocation = {
   readonly key: string;
   readonly expected: string;
@@ -122,16 +103,12 @@ export type CustodyRevocation = {
 };
 
 /**
- * What `revoke(read, nowMs)` writes, key and expiry from the read's own
- * binding. The one revoke expiry rule every store shares: the time left to the
- * binding expiry, floored to whole milliseconds (an expiry may fall between
- * them, a JWT NumericDate's), so the marker never outlives the binding. Under
- * one whole millisecond left is not-current, nothing written: the record read
- * has expired by then or is in its last millisecond (its whole-second TTL never
- * outlives the binding), and a redeem reads not-current as it reads revoked.
- * A remainder that is not a finite whole number of at least 1 (a NaN or an
- * infinity forged past epochMsOf) fails closed the same way: no marker that
- * never expires, no TTL Redis would refuse.
+ * Key and expiry from the read's own binding: the time left to the binding
+ * expiry, floored to whole milliseconds (an expiry may fall between them), so
+ * the marker never outlives the binding. Under one millisecond left is
+ * not-current, nothing written: the record has expired by then, and a redeem
+ * reads not-current as it reads revoked. A non-finite remainder fails closed
+ * the same way: no marker that never expires, no TTL Redis would refuse.
  */
 export const revocationOf = (tenant: TenantId, read: HeldRead, nowMs: EpochMs): Result<CustodyRevocation, "not-current"> => {
   const expiresInMs = Math.floor(read.binding.expiresAtMs - nowMs);
@@ -145,34 +122,25 @@ export const revocationOf = (tenant: TenantId, read: HeldRead, nowMs: EpochMs): 
     : err("not-current");
 };
 
-/** The re-authorization commit's one guarded write, as setAllIfValues takes it: the record bytes read, then the record and the custody. */
+/** The commit's one guarded write, as setAllIfValues takes it. */
 export type ReauthorizationCommitWrite = {
   readonly guards: readonly [RedisValueGuard, ...RedisValueGuard[]];
   readonly writes: readonly [RedisGuardedWrite, ...RedisGuardedWrite[]];
 };
 
-/** Why the commit writes nothing before asking the store anything: every ReauthorizationCommitFault but store-failed. */
+/** Why the commit writes nothing before asking the store anything. */
 export type ReauthorizationCommitRefusal = Exclude<ReauthorizationCommitFault, { readonly kind: "store-failed" }>;
 
-/**
- * What the commit's decision reads of a Reestablished: the re-established
- * authority's run id and its guard-checked custody, nothing else. Derived from
- * CT-3's Reestablished, so a Reestablished is one as it stands and the commit
- * hands its proof over unchanged.
- */
+/** What the commit's decision reads of a Reestablished; a Reestablished is one as it stands. */
 export type ReestablishedCustody = {
   readonly bound: Pick<Reestablished["bound"], "runId">;
   readonly held: Reestablished["held"];
 };
 
 /**
- * What the re-authorization commit (createReauthorizationCommit) writes, or
- * why it writes nothing. A held or a bound of another run than the record's
- * is run-mismatch; under one second of custody left at `nowMs` is
- * window-closed (IN-13); custody outliving the record is
- * custody-outlives-record. Otherwise the one write: guarded on the record
- * bytes read (never a re-encoding), the re-authorized record at its TTL, then
- * the re-established custody at custodyTtlSecOf(binding expiry, nowMs).
+ * The one write is guarded on the record bytes read (never a re-encoding): the
+ * re-authorized record at its TTL, then the custody. Under one second of
+ * custody left is window-closed (IN-13).
  */
 export const decideReauthorizationCommit = (
   tenant: TenantId,

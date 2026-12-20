@@ -1,4 +1,4 @@
-// W5.4 — Exponential-backoff growth curve for `rescheduleTaskWithBackoff`.
+// W5.4 — Exponential-backoff growth curve for `backOffAfterFailure`.
 //
 // The scheduler's failure-handling re-arm doubles the delay on every
 // consecutive failure and clamps at `BACKOFF_CAP_MS`. Pass-3 fixed a related
@@ -42,7 +42,7 @@ describe("computeBackoffMs", () => {
   });
 
   it("clamps to 1 for non-positive failure counts (defensive against caller bugs)", () => {
-    // The production caller `rescheduleTaskWithBackoff` only ever passes
+    // The production caller `backOffAfterFailure` only ever passes
     // `(consecutiveFailures.get(id) ?? 0) + 1`, which is >= 1. Lock the
     // clamp so a future caller bug feeding 0 / -1 cannot collapse the
     // backoff to 0ms and turn the scheduler into a tight retry loop.

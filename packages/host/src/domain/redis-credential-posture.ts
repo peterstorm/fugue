@@ -1,13 +1,9 @@
 /**
  * How the host reaches its Redis, read from `REDIS_URL` alone (#69).
  *
- * Redis holds the host's whole state: run records, team-token hashes and their
- * grants, the sealed delegated custody, the queues. A Redis that answers without
- * credentials on a network address hands all of it, and `CONFIG SET`, to anyone
- * who can reach the port. The deployment guide's Security Checklist therefore
- * requires authentication. This module reads, purely, whether the host's own
- * connection string honours that, so the process that owns the URL can say so
- * at boot.
+ * Redis holds the host's whole state, so the deployment guide's Security
+ * Checklist requires authentication. This reads whether the host's own
+ * connection string honours that, so boot can warn.
  *
  * What the URL can prove is narrow, and the posture claims only that:
  *   - a password means the host presents one. The URL cannot show whether the
@@ -30,15 +26,12 @@
  * check reports that one, so this module stays silent.
  */
 
-/** What `REDIS_URL` says about how the host reaches Redis. */
 export type RedisCredentialPosture =
-  /** The host presents a password. */
   | { readonly kind: "credentialed" }
   /** No password, but only the machine itself can reach the server. */
   | { readonly kind: "local" }
   /** No password on a network address: the Security Checklist's forbidden case. */
   | { readonly kind: "unauthenticated-remote"; readonly host: string }
-  /** Not a connection string the URL parser accepts. */
   | { readonly kind: "unreadable" };
 
 const REDIS_SCHEMES: ReadonlySet<string> = new Set(["redis:", "rediss:"]);
@@ -76,7 +69,6 @@ const presentedPassword = (raw: string, url: URL): string => {
   return authority.includes("@") ? url.password : (url.searchParams.get("password") ?? "");
 };
 
-/** Read the posture of a `REDIS_URL`. */
 export const redisCredentialPosture = (redisUrl: string): RedisCredentialPosture => {
   if (/^\d+$/.test(redisUrl) || redisUrl.startsWith("/")) return { kind: "local" };
   const raw = withScheme(redisUrl);

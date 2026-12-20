@@ -4,7 +4,7 @@ import Redis from "ioredis";
 import { RedisCache } from "../cache/redis-cache.js";
 import { InMemoryCache } from "../cache/cache.js";
 import type { Cache } from "../cache/cache.js";
-import { stableHash } from "../cache/hash.js";
+import { stableHash } from "../shared/hash.js";
 
 // --- Shared test suite for any Cache ---
 

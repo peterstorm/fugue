@@ -12,7 +12,7 @@ export interface TransformNodeConfig<I, O> {
   readonly transform: (input: I) => Result<O, FrameworkError>;
 }
 
-/** Create a pure transformation node with no side effects. Maps input → output without I/O. */
+/** A pure transformation node: no side effects, no I/O. */
 export const createTransformNode = <I, O>(
   config: TransformNodeConfig<I, O>,
 ): NodeDef<I, O, FrameworkError, readonly []> & { readonly id: NodeId } => ({

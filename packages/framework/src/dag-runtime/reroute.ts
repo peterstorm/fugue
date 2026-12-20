@@ -1,11 +1,6 @@
-// reroute.ts — pure helpers for human-review reroute active-set computation.
-//
-// Pure functions (no I/O) that precompute the active-node set after a reroute
-// action, so the pure transition layer never needs to evaluate predicates.
-//
-// Fail-closed: an invalid reroute target or a malformed predicate produces a
-// discriminated error instead of silently falling back to the current active
-// set. The executor maps the error to a `node-failed` event.
+// Pure precomputation of the active-node set after a human-review reroute, so
+// the transition layer never evaluates predicates. Fail-closed: an invalid
+// target or a malformed predicate is an error, never a fallback to the current set.
 
 import type { DagMachineContext, DagEvent, HumanAction } from "./types.js";
 import type { NodeId } from "../types/ids.js";
@@ -28,8 +23,6 @@ const computeRerouteActiveSet = (
   targetNodeId: NodeId,
   machineCtx: DagMachineContext,
 ): RerouteResult => {
-  // `findIndex` returns -1 or a valid index by contract, so "not found" is the
-  // ONLY reachable rejection here — an upper-bound disjunct could never fire.
   const targetWave = machineCtx.waves.findIndex((w) => w.includes(targetNodeId));
   if (targetWave === -1) {
     return { kind: "invalid-target", targetNodeId };
@@ -52,36 +45,19 @@ const computeRerouteActiveSet = (
       if (!outgoing.some(isConditionalEdge)) continue;
       const upstreamConfidence = machineCtx.confidenceByNode.get(nodeId) ?? null;
       const decision = decideRoute(nodeId, survivingOutputs.get(nodeId), outgoing, upstreamConfidence);
-      if (decision.kind === "predicate-malformed") {
-        return {
-          kind: "predicate-malformed",
-          nodeId,
-          message: decision.message,
-        };
-      }
+      if (decision.kind === "predicate-malformed") return { kind: "predicate-malformed", nodeId, message: decision.message };
       reseededActive = expandActive(machineCtx.unconditionalAdj, reseededActive, decision.chosenTargets);
     }
   }
   return { kind: "ok", activeSet: reseededActive };
 };
 
-/**
- * A `DagEvent` before reroute enrichment. The hook caller cannot produce a
- * fully-formed reroute `human-responded` event — `rerouteActiveSet` is computed
- * here by `enrichHumanRespondedEvent`, not by the hook caller. So the
- * pre-enrichment `human-responded` carries the raw `HumanAction` without the
- * (otherwise mandatory) `rerouteActiveSet`.
- */
+/** A `DagEvent` before `enrichHumanRespondedEvent` attaches the mandatory `rerouteActiveSet`. */
 export type UnenrichedDagEvent =
   | Exclude<DagEvent, { type: "human-responded" }>
   | { readonly type: "human-responded"; readonly nodeId: NodeId; readonly action: HumanAction };
 
-/**
- * Enrich a human-responded event with `rerouteActiveSet` for reroute actions.
- * Returns the original event with the set attached, or a `FrameworkError` if
- * the active-set computation fails. Called by the executor after receiving a
- * successful human-responded event.
- */
+/** Attach `rerouteActiveSet` to a reroute `human-responded` event, or fail with a `FrameworkError`. */
 export const enrichHumanRespondedEvent = (
   event: UnenrichedDagEvent,
   machineCtx: DagMachineContext,
@@ -102,34 +78,15 @@ export const enrichHumanRespondedEvent = (
   if (result.kind === "ok") {
     return {
       kind: "ok",
-      event: {
-        type: "human-responded",
-        nodeId: event.nodeId,
-        action: rerouteAction,
-        rerouteActiveSet: result.activeSet,
-      },
+      event: { type: "human-responded", nodeId: event.nodeId, action: rerouteAction, rerouteActiveSet: result.activeSet },
     };
   }
-  if (result.kind === "invalid-target") {
-    return {
-      kind: "err",
-      nodeId: event.nodeId,
-      error: {
-        kind: "node-crash",
-        nodeId: event.nodeId,
-        retriability: "non-retriable",
-        message: `reroute target '${result.targetNodeId}' not found in DAG waves`,
-      },
-    };
-  }
+  const [crashNodeId, message] = result.kind === "invalid-target"
+    ? [event.nodeId, `reroute target '${result.targetNodeId}' not found in DAG waves`]
+    : [result.nodeId, `reroute active-set computation hit malformed predicate on node '${result.nodeId}': ${result.message}`];
   return {
     kind: "err",
     nodeId: event.nodeId,
-    error: {
-      kind: "node-crash",
-      nodeId: result.nodeId,
-      retriability: "non-retriable",
-      message: `reroute active-set computation hit malformed predicate on node '${result.nodeId}': ${result.message}`,
-    },
+    error: { kind: "node-crash", nodeId: crashNodeId, retriability: "non-retriable", message },
   };
 };

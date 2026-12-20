@@ -51,7 +51,6 @@ const peelWaves = (
   const waves: NodeId[][] = [];
   let remaining = nodeIds.size;
 
-  // Seed first wave with zero in-degree nodes
   let currentWave = [...nodeIds].filter((id) => inDegree.get(id) === 0);
 
   while (currentWave.length > 0) {
@@ -79,10 +78,7 @@ const peelWaves = (
   return ok(waves);
 };
 
-/**
- * Kahn's algorithm topological sort.
- * Returns waves of node IDs that can execute in parallel.
- */
+/** Kahn's algorithm: waves of node ids that can execute in parallel. */
 export const topoSort = (dag: DagDef): Result<NodeId[][], FrameworkError> => {
   const nodeIds = new Set(dag.nodes.map((n) => n.id));
   const graph = buildGraph(dag, nodeIds);

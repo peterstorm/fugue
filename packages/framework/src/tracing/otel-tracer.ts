@@ -1,21 +1,12 @@
 /**
  * The OpenTelemetry adapter of the {@link Tracer} port: `ctx.tracer.withSpan`
- * opens a real span on the framework tracer ({@link fwTracer}), active for the
- * duration of `fn`, so spans opened inside it (LLM calls, capability calls,
- * host audit records) nest under it in the run's trace.
+ * opens a span on {@link fwTracer}, active for the duration of `fn`, so spans
+ * opened inside it nest under it. A thrown error marks the span ERROR and the
+ * original error is rethrown; success leaves the status unset.
  *
- * The span carries `ai.span.type` = the caller's span type. A thrown error is
- * recorded on the span and the span marked ERROR; the ORIGINAL error is
- * rethrown. Success leaves the status unset, per OTel convention.
- *
- * Telemetry never changes the outcome: when the tracer cannot open or activate
- * a span, `fn` runs without one, and `fn` runs exactly once on every path.
- * Every span call after `fn` returns is best-effort, so a faulty tracer cannot
- * turn a success into a failure or mask the real error.
- *
- * Running untraced is a lost span, so it is a warning — once per cause, then
- * debug, so a broken tracer on a hot path cannot flood the log. Failures to
- * end a span or record an exception stay at debug.
+ * Telemetry never changes the outcome: when a span cannot be opened or
+ * activated, `fn` runs untraced, exactly once on every path. A lost span warns
+ * once per cause, then logs at debug, so a broken tracer cannot flood the log.
  */
 import { context, trace, SpanStatusCode, type Span } from "@opentelemetry/api";
 import type { Tracer } from "../types/tracer.js";

@@ -6,17 +6,16 @@
 // observer events, saves the seed — and feeds back `slot-settled` events with
 // a fresh headroom snapshot. The machine sees only data.
 //
-// Phases (INV-1: these literals live in THIS file only):
+// Phases (INV-1: these literals live in this file only):
 //   fan-dispatching ─ work runs out ─────────────▶ fan-done{reduce}
 //   fan-dispatching ─ failure / refusal / abort ─▶ fan-draining{cause} ─▶ fan-done{fail}
 // `fan-done` is absorbing: every event there returns the same state and no
 // commands. Draining entered with zero slots in flight goes straight to done.
 //
 // Rules this module decides, once:
-//   - Indices START in strictly ascending order through one cursor; a
-//     replayed index is `replay`ed, never dispatched. A replay occupies a slot
-//     like a dispatch, so at C = 1 the command order is today's sequential
-//     loop exactly (FR-004).
+//   - Indices start in strictly ascending order through one cursor; a replayed
+//     index is `replay`ed, never dispatched, and occupies a slot like a
+//     dispatch, so at C = 1 the command order is the sequential loop's (FR-004).
 //   - Slots in flight ≤ effective concurrency, always (FR-003).
 //   - Unseeded: the first min(C, unreplayed) dispatches are the unprojected
 //     probe batch (FR-010, AS-009). Every later dispatch is preceded by a
@@ -24,13 +23,11 @@
 //     axis; a breach refuses and drains (FR-011, AS-010).
 //   - Seeded (AD-11): ceilings not raised and work left ⇒ sticky refusal at
 //     start with 0 dispatches (FR-017, AS-014); raised ⇒ no probe, the
-//     estimator restarts from the seeded samples, and EVERY dispatch is
+//     estimator restarts from the seeded samples, and every dispatch is
 //     projected (AS-056). No work left ⇒ reduce normally.
 //   - `remainingChildren` = width − saved children (AD-4). Replayed indices
-//     are saved from the start (they cost nothing in this run), so the
-//     projection and the refusal's `completed` / `remaining` count only the
-//     children still owed spend; a replay that fails to parse returns to the
-//     remainder.
+//     count as saved from the start; a replay that fails to parse returns to
+//     the remainder.
 //   - A terminal failure, a refusal or an abort stops starts; in-flight slots
 //     drain and their outcomes are kept (FR-020). The drain cause accumulates
 //     failures, the refusal and the abort flag, so a mixed drain loses nothing
@@ -62,10 +59,6 @@ import { finishError } from "./error-order.js";
 import { estimate, type Estimate } from "./estimator.js";
 import { project, type AxisCheck } from "./projection.js";
 import { ceilingsOfRemaining, ceilingsRaised } from "./seed.js";
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
 
 type Failure = IndexedError<FrameworkError>;
 
@@ -153,10 +146,6 @@ export type FanState = Readonly<{
 
 type FanStep = Readonly<{ state: FanState; commands: readonly FanCommand[] }>;
 
-// ---------------------------------------------------------------------------
-// Construction and guards
-// ---------------------------------------------------------------------------
-
 const DISPATCHING: FanPhase = Object.freeze({ phase: "fan-dispatching" });
 
 const replayedInRange = (c: FanConfig): number =>
@@ -184,10 +173,6 @@ export const isFanDone = (s: FanState): boolean => s.phase.phase === "fan-done";
 const stay = (state: FanState): FanStep => Object.freeze({ state, commands: Object.freeze([]) });
 const stepOf = (state: FanState, commands: readonly FanCommand[]): FanStep =>
   Object.freeze({ state: Object.freeze(state), commands: Object.freeze([...commands]) });
-
-// ---------------------------------------------------------------------------
-// Transition
-// ---------------------------------------------------------------------------
 
 /** LC-1: the one transition function. */
 export const fanStep = (s: FanState, e: FanEvent): FanStep =>
@@ -255,10 +240,6 @@ const record = (s: FanState, index: number, outcome: SlotOutcome): FanState => {
     }))
     .exhaustive();
 };
-
-// ---------------------------------------------------------------------------
-// Admission
-// ---------------------------------------------------------------------------
 
 const startSlot = (s: FanState, i: number, probe: number): FanState =>
   ({ ...s, cursor: i + 1, inFlight: new Set(s.inFlight).add(i), probe });
@@ -348,10 +329,6 @@ const stickyRefusal = (s: FanState, seed: FanRefusalSeed, admission: Remaining):
   });
 };
 
-// ---------------------------------------------------------------------------
-// Termination
-// ---------------------------------------------------------------------------
-
 /** Enter (or stay in) the drain; with nothing in flight the fan finishes now. */
 const drain = (s: FanState, cause: DrainCause, acc: readonly FanCommand[]): FanStep => {
   const draining: FanState = { ...s, phase: Object.freeze({ phase: "fan-draining", cause: Object.freeze(cause) }) };
@@ -372,9 +349,8 @@ const finishDrain = (s: FanState, cause: DrainCause, acc: readonly FanCommand[])
   const decision = cause.refusal;
   const refusal = decision === null ? null : refreshed(decision.refusal, s);
   const error = finishError(s.config.nodeId, cause.failures, refusal, cause.aborted)
-    // Unreachable by construction: a drain is only ever entered with a cause.
-    // Fail closed with a typed, non-retriable error rather than reducing a
-    // partial fan (FR-016).
+    // Unreachable: a drain is only entered with a cause. Fail closed rather than
+    // reduce a partial fan (FR-016).
     ?? frameworkError.nodeCrash(s.config.nodeId, "fan drained without a cause", { retriability: "non-retriable" });
   const finish: FanFinish = Object.freeze({ kind: "fail", error });
   if (decision === null || refusal === null) return done(s, finish, acc);

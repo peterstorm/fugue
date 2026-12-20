@@ -1,16 +1,6 @@
-// tool-use-loop.ts — provider-agnostic tool-use loop.
-//
-// Deep module: callers supply a ToolLoopProvider (wire-format adapter) and
-// configuration. The loop owns:
-// - Iteration limit enforcement
-// - Total deadline enforcement
-// - Abort signal propagation
-// - Token accumulation across turns
-// - Tool call dispatch (via dispatchToolCallsWithSpans)
-// - Final-answer JSON parsing and schema validation
-//
-// Adding a new LLM provider requires implementing ToolLoopProvider (~50-80 LOC)
-// rather than reimplementing the full loop (~120 LOC of control flow).
+// Provider-agnostic tool-use loop. Providers implement ToolLoopProvider (the
+// wire format); the loop owns iteration limit, deadline, abort, token
+// accumulation, tool dispatch and final-answer parsing.
 
 import type { z } from "zod";
 import type { Result } from "../types/result.js";
@@ -31,45 +21,26 @@ import {
   type ToolDispatchResult,
 } from "./tool-dispatch.js";
 
-// ---------------------------------------------------------------------------
-// ToolLoopProvider — the seam each provider adapter implements
-// ---------------------------------------------------------------------------
-
 /**
- * Result of one LLM turn, normalized across providers.
- *
- * Extends `TokenUsage`, so a turn reports its provider-side cache split as
- * well as its raw counts. That is what lets the loop fold turns with
- * `addUsage` (FR-PC-007) and stops a provider adapter from quietly dropping a
- * cache figure it received.
+ * Result of one LLM turn, normalized across providers. Extends `TokenUsage`
+ * so turns fold with `addUsage`, cache split included (FR-PC-007).
  */
 interface TurnResult extends TokenUsage {
   /** Tool calls requested by the model. Empty array = final answer turn. */
   readonly toolCalls: readonly ToolCall[];
   /** Text content from the model (present on final-answer turns). */
   readonly textContent: string | undefined;
-  /** Extended thinking content (if model supports it). */
   readonly thinking?: string;
 }
 
-/**
- * Provider-specific adapter for the tool-use loop. Each provider implements
- * this to translate between its SDK wire format and the normalized loop types.
- */
+/** Provider-specific adapter between its SDK wire format and the loop types. */
 export interface ToolLoopProvider {
-  /**
-   * Execute one LLM turn. The provider handles SDK call, timeout, abort
-   * detection, and span creation. Returns a normalized TurnResult or an error.
-   */
+  /** Execute one LLM turn: SDK call, timeout, abort detection and span. */
   call(turn: number): Promise<Result<TurnResult, FrameworkError>>;
-  /**
-   * Append tool dispatch results to the conversation for the next turn.
-   * Called after tools are dispatched, before the next `call()`.
-   */
+  /** Append tool dispatch results to the conversation before the next `call()`. */
   appendToolResults(results: readonly ToolDispatchResult[]): void;
 }
 
-/** Configuration for the tool-use loop. */
 interface ToolUseLoopConfig<O> {
   readonly nodeId: NodeId;
   readonly model: string;
@@ -82,29 +53,16 @@ interface ToolUseLoopConfig<O> {
   readonly now?: () => number;
 }
 
-// ---------------------------------------------------------------------------
-// toolUseLoop — the deep module
-// ---------------------------------------------------------------------------
-
 const stripCodeFences = (text: string): string =>
   text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```\s*$/i, "").trim();
 
 /**
- * Attach the loop's accumulated cross-turn token totals onto a usage-carrying
- * `FrameworkError`, so a mid-loop failure still attributes the tokens burned by
- * already-completed turns (FR-001). Errors that do not carry a `usage` field
- * (e.g. `validation`) cannot hold the totals — rather than DROP them silently
- * (a budget under-count), the accumulated figure is emitted as
- * a structured `llm.usage-unattributed` warning so the burned tokens remain
- * observable even though they can't ride the typed error channel. The warning
- * carries the `nodeId`/`runId`/`dagId` correlation triple so the burned tokens
- * stay JOINABLE to the run that burned them — without the ids, the figure is a
- * number nobody can reconcile against a run's budget.
- *
- * When the underlying error already carries its own `usage` (the provider
- * reported partial tokens for the in-flight turn that just failed — these have
- * NOT yet been added to `prior`), the two are summed. Otherwise
- * the accumulated totals stand alone.
+ * Attach the loop's accumulated cross-turn usage to a terminal error, so a
+ * mid-loop failure still attributes tokens burned by completed turns (FR-001).
+ * The error's own `usage` (the in-flight turn, not yet in `prior`) is added.
+ * A kind with no `usage` field cannot carry the totals, so they are emitted as
+ * an `llm.usage-unattributed` warning with the nodeId/runId/dagId triple that
+ * keeps them joinable to the run.
  */
 const withAccumulatedUsage = (
   e: FrameworkError,
@@ -112,11 +70,7 @@ const withAccumulatedUsage = (
   corr: { readonly nodeId: NodeId; readonly runId: RunId; readonly dagId: DagId },
 ): FrameworkError => {
   const own = usageOfError(e);
-  // `usageOfError` returning a value is exactly the set of variants that carry
-  // a `usage` field — guard so we never stamp usage onto a variant without one.
   if (e.kind !== "node-crash" && e.kind !== "transient" && e.kind !== "aborted") {
-    // This error kind has nowhere to carry usage. If real tokens were burned
-    // before it, surface them so a budget reconciler isn't silently under-counted.
     if (totalTokens(prior) > 0) {
       logFrameworkWithoutThrowing("warn", "llm.usage-unattributed", {
         errorKind: e.kind,
@@ -131,33 +85,21 @@ const withAccumulatedUsage = (
     }
     return e;
   }
-  // Nothing accumulated and the error carries no own usage: leave `usage`
-  // ABSENT. The errors.ts contract is "absent means the failure consumed no
-  // attributable tokens" — stamping `{0, 0}` here would make that state
-  // representable two ways.
+  // Absent means no attributable tokens (errors.ts); never stamp `{0, 0}`.
   if (own === undefined && totalTokens(prior) === 0) return e;
   const usage: PartialTokenUsage = addUsage(prior, own ?? NO_TOKENS);
   return { ...e, usage };
 };
 
 /**
- * Run the tool-use loop until the model emits a final answer matching `schema`,
- * or a terminal condition (iteration limit, deadline, abort) is reached.
- *
- * The loop:
- * 1. Checks deadline and abort signal
- * 2. Calls the provider for one turn
- * 3. Accumulates tokens
- * 4. If no tool calls → parse final answer, validate schema, return
- * 5. If tool calls → dispatch via `dispatchToolCallsWithSpans`, append results, continue
- * 6. If max iterations exhausted → return non-retriable error
+ * Run the tool-use loop until the model emits a final answer matching
+ * `schema`, or the iteration limit, deadline or abort ends it.
  */
 export const toolUseLoop = async <O>(
   provider: ToolLoopProvider,
   config: ToolUseLoopConfig<O>,
   ctx: NodeContext,
 ): Promise<Result<LlmResponse<O>, FrameworkError>> => {
-  // Validate tool names upfront
   try {
     ensureToolNames(config.tools);
   } catch (e) {
@@ -168,30 +110,16 @@ export const toolUseLoop = async <O>(
     });
   }
 
-  // One folded value rather than a pair of counters: `addUsage` carries the
-  // cache split across turns for free, so a long loop's cache reads land in the
-  // same place its raw counts do (FR-PC-007).
   let accumulated: TokenUsage = NO_TOKENS;
   let lastThinking: string | undefined;
   const nowFn = config.now ?? Date.now;
   const deadline = config.deadlineMs ? nowFn() + config.deadlineMs : Infinity;
-  // Correlation triple for usage attribution: stamped onto every error and onto
-  // the `llm.usage-unattributed` warning, so burned tokens are joinable to a run.
   const corr = { nodeId: config.nodeId, runId: ctx.runId, dagId: ctx.dagId } as const;
-  /**
-   * Every terminal error the loop produces carries the same two things: the
-   * cross-turn usage accumulated so far, and the correlation triple. Wrapping
-   * once means the seven exit paths below differ only in WHAT went wrong —
-   * and a future change to the wrapping contract is one edit, not seven.
-   *
-   * `accumulated` is read at call time, so each site still attributes exactly
-   * the tokens burned when it fires.
-   */
+  // Every terminal error carries the usage accumulated when it fires.
   const fail = (error: FrameworkError): Result<never, FrameworkError> =>
     err(withAccumulatedUsage(error, accumulated, corr));
 
   for (let turn = 0; turn < config.maxIterations; turn++) {
-    // Deadline check
     if (nowFn() >= deadline) {
       return fail({
         kind: "transient",
@@ -199,16 +127,12 @@ export const toolUseLoop = async <O>(
         message: `Total deadline of ${config.deadlineMs}ms exceeded after ${turn} turns`,
       });
     }
-    // Abort check
     if (config.signal?.aborted || ctx.signal?.aborted) {
       return fail({ kind: "aborted", reason: "signal" });
     }
 
-    // Call provider for one turn
     const turnResult = await provider.call(turn);
     if (!turnResult.ok) {
-      // The provider's error is for the in-flight turn — its own `usage` (if
-      // any) covers that turn, and we add the prior-turn totals on top.
       return fail(turnResult.error);
     }
 
@@ -216,7 +140,6 @@ export const toolUseLoop = async <O>(
     accumulated = addUsage(accumulated, t);
     if (t.thinking) lastThinking = t.thinking;
 
-    // No tool calls = final answer
     if (t.toolCalls.length === 0) {
       if (t.textContent === undefined) {
         return fail({
@@ -229,12 +152,9 @@ export const toolUseLoop = async <O>(
       return parseFinalAnswer(t.textContent, config, accumulated, lastThinking);
     }
 
-    // Dispatch tools and feed results back to provider. Fenced: a throw here
-    // (e.g. `asToolContext` rejecting a node that omitted `requires: ["llm"]`)
-    // is an authoring error — deterministic, so non-retriable — and the tokens
-    // burned producing these tool calls must still ride the typed error channel
-    // (FR-001); an escaping throw would surface as a usage-less retriable
-    // node-crash upstream.
+    // A throw here (e.g. `asToolContext` rejecting a node without
+    // `requires: ["llm"]`) is an authoring error: non-retriable, and the tokens
+    // burned so far must still ride the typed error (FR-001).
     let results: Awaited<ReturnType<typeof dispatchToolCallsWithSpans>>;
     try {
       results = await dispatchToolCallsWithSpans(t.toolCalls, config.tools, ctx, { model: config.model });
@@ -258,8 +178,6 @@ export const toolUseLoop = async <O>(
     }
   }
 
-  // Iteration limit exhausted — non-retriable. Tokens burned across every turn
-  // of the (now-exhausted) loop must still be attributed (FR-001).
   return fail({
     kind: "node-crash",
     nodeId: config.nodeId,
@@ -267,10 +185,6 @@ export const toolUseLoop = async <O>(
     retriability: "non-retriable",
   });
 };
-
-// ---------------------------------------------------------------------------
-// parseFinalAnswer — shared JSON parse + schema validation
-// ---------------------------------------------------------------------------
 
 const parseFinalAnswer = <O>(
   text: string,
@@ -289,8 +203,6 @@ const parseFinalAnswer = <O>(
       retriability: "retriable",
       nodeId: config.nodeId,
       message: `Not valid JSON (${msg}): ${text.slice(0, 200)}`,
-      // The whole loop's tokens were consumed to produce this final (unparseable)
-      // turn — attribute them even though parsing failed (FR-001).
       usage,
     });
   }
