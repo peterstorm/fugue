@@ -139,6 +139,22 @@ describe("executeSyncCycle", () => {
     expect(result.syncError.kind).toBe("bun-install-failed");
   });
 
+  it("returns error when install fails after a lockfile change, logging the non-defensive failure", async () => {
+    const errors: string[] = [];
+    const logger: SyncLogger = { ...noopLogger, error: (msg) => { errors.push(msg); } };
+    const git = fakeGit({
+      currentSha: async () => ok(sha2),
+      hasLockfileChanged: async () => ok(true),
+      install: async () => err({ kind: "bun-install-failed", message: "install failed" } as HostError),
+    });
+    const result = await executeSyncCycle(git, fakeLoader(), config, sha1, logger);
+    expect(result.kind).toBe("error");
+    if (result.kind !== "error") return;
+    expect(result.previousSha).toBe(sha1);
+    expect(result.syncError.kind).toBe("bun-install-failed");
+    expect(errors).toContain("bun install failed");
+  });
+
   it("isolates DAG load errors from successful loads", async () => {
     const loader = fakeLoader({
       loadAll: async () => ({

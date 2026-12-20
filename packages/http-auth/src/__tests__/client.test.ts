@@ -645,6 +645,22 @@ describe("createFakeAuthedHttpCapability", () => {
     }
   });
 
+  it("a canned payload that fails the schema → non-retriable node-crash", async () => {
+    const fakeWithBadPayload = createFakeAuthedHttpCapability({
+      "GET /bad": { id: 1 },
+      "GET /bad-shaped": shapedRoute({ body: { id: 1 } }),
+    });
+    for (const path of ["/bad", "/bad-shaped"]) {
+      const result = await fakeWithBadPayload.client.get(path, { schema: PayloadSchema });
+      expect(isErr(result)).toBe(true);
+      if (result.ok) continue;
+      expect(result.error.kind).toBe("node-crash");
+      if (result.error.kind !== "node-crash") continue;
+      expect(result.error.retriability).toBe("non-retriable");
+      expect(result.error.message).toContain("Fake route response validation failed");
+    }
+  });
+
   it.each(["/flaky", "/rate-limited", "/timed-out"])(
     "a retriable production status route (%s) → transient",
     async (path) => {
