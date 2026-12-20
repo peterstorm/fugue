@@ -1,10 +1,11 @@
-import { describe, it, expect, beforeEach } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
 import { TailSamplingProcessor } from "../observer/tail-sampling-processor.js";
 import { alwaysOn, errorOnly } from "../observer/policy.js";
 import { AI_LLM_COST_USD, AI_RUN_ID } from "../tracing/semantic-conventions.js";
 import type { RunSummary } from "../observer/buffered.js";
 import type { PersistencePolicy } from "../observer/policy.js";
+import { __resetFrameworkLogger, setFrameworkLogger } from "../logger.js";
 
 // --- Helpers ---
 
@@ -237,5 +238,34 @@ describe("TailSamplingProcessor", () => {
 
     proc.onEnd(fakeSpan({ traceId: "t7", spanId: "r2" }));
     expect(exported.length).toBe(2);
+  });
+
+  describe("with a host logger that throws", () => {
+    const explode = (): never => { throw new Error("logger down"); };
+    beforeEach(() => setFrameworkLogger({ debug: explode, info: explode, warn: explode, error: explode }));
+    afterEach(() => __resetFrameworkLogger());
+
+    it("an orphaned trace is still evicted and span.end() never sees the logger's throw", () => {
+      let clock = 0;
+      const proc = new TailSamplingProcessor(createCollector().exporter, alwaysOn(), { now: () => clock });
+      proc.onEnd(fakeSpan({ traceId: "orphan", spanId: "c1", parentSpanId: "never-ends" }));
+
+      clock = 10 * 60 * 1000;
+      expect(() => proc.onEnd(fakeSpan({ traceId: "later", spanId: "c2", parentSpanId: "r2" }))).not.toThrow();
+      expect(proc.evicted).toBe(1);
+    });
+
+    it("a failed export is counted and the flush still settles", async () => {
+      const failing: SpanExporter = {
+        export: (_spans, cb) => cb({ code: 1, error: new Error("collector down") }),
+        shutdown: () => Promise.resolve(),
+      };
+      const proc = new TailSamplingProcessor(failing, alwaysOn());
+      proc.onEnd(fakeSpan({ traceId: "t8", spanId: "r1" }));
+
+      await proc.forceFlush();
+      await Bun.sleep(0);
+      expect(proc.exportFailed).toBe(1);
+    });
   });
 });

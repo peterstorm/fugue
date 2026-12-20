@@ -8,7 +8,7 @@ import type { ReadableSpan, Span, SpanProcessor, SpanExporter } from "@opentelem
 import type { PersistencePolicy } from "./policy.js";
 import { retriesAmong, type RunSummary } from "./run-summary.js";
 import { AI_LLM_COST_USD, AI_RUN_ID, nodeIdOfSpanName } from "../tracing/semantic-conventions.js";
-import { fwLogger } from "../logger.js";
+import { logFrameworkWithoutThrowing } from "../logger.js";
 
 /** Maximum age (ms) for a trace buffer before it's evicted as orphaned. */
 const BUFFER_TTL_MS = 5 * 60 * 1000; // 5 minutes
@@ -90,7 +90,7 @@ export class TailSamplingProcessor implements SpanProcessor {
     const now = this.now();
     for (const [traceId, buffer] of this.buffers) {
       if (now - buffer.createdAt > BUFFER_TTL_MS) {
-        fwLogger().warn(`[TailSamplingProcessor] Evicting orphaned trace buffer ${traceId} (age: ${now - buffer.createdAt}ms, spans: ${buffer.spans.length})`);
+        logFrameworkWithoutThrowing("warn", `[TailSamplingProcessor] Evicting orphaned trace buffer ${traceId} (age: ${now - buffer.createdAt}ms, spans: ${buffer.spans.length})`);
         this.buffers.delete(traceId);
         this.evicted++;
       }
@@ -101,7 +101,7 @@ export class TailSamplingProcessor implements SpanProcessor {
       const entries = [...this.buffers.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt);
       const toEvict = entries.slice(0, this.buffers.size - MAX_BUFFERED_TRACES);
       for (const [traceId] of toEvict) {
-        fwLogger().warn(`[TailSamplingProcessor] Evicting trace buffer ${traceId} (max size exceeded)`);
+        logFrameworkWithoutThrowing("warn", `[TailSamplingProcessor] Evicting trace buffer ${traceId} (max size exceeded)`);
         this.buffers.delete(traceId);
         this.evicted++;
       }
@@ -113,7 +113,7 @@ export class TailSamplingProcessor implements SpanProcessor {
     // immediately and counted exactly once.
     const logged = exportAsync(this.exporter, spans).catch((err) => {
       this.exportFailed++;
-      fwLogger().error(`[TailSamplingProcessor] Export failed for trace ${traceId}:`, err);
+      logFrameworkWithoutThrowing("error", `[TailSamplingProcessor] Export failed for trace ${traceId}:`, err);
     });
     this.pendingExports.add(logged);
     logged.finally(() => this.pendingExports.delete(logged));
@@ -185,7 +185,7 @@ export class TailSamplingProcessor implements SpanProcessor {
         await this.exporter.forceFlush();
       } catch (err) {
         this.exportFailed++;
-        fwLogger().error("[TailSamplingProcessor] exporter.forceFlush rejected during flush:", err);
+        logFrameworkWithoutThrowing("error", "[TailSamplingProcessor] exporter.forceFlush rejected during flush:", err);
       }
     }
   }
