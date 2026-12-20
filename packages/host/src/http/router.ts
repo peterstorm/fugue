@@ -10,6 +10,7 @@
 
 import { Hono } from "hono";
 import type { HostState } from "../domain/host-state.js";
+import { servingRegistry } from "../domain/host-state.js";
 import { createErrorHandler } from "./middleware/error-handler.js";
 import { createAuthMiddleware } from "./middleware/auth.js";
 import { noStoreMiddleware } from "./middleware/no-store.js";
@@ -27,7 +28,7 @@ import type { CapabilityHealthHandlerDeps } from "./handlers/admin/capabilities.
 import type { LogPort } from "../ports.js";
 import type { AgentClientMap } from "../domain/auth.js";
 import type { BrokeringNow } from "../domain/run-authority-contract.js";
-import { errorResponse, hostUnavailableResponse } from "./response.js";
+import { errorResponse, requireServingRegistry } from "./response.js";
 import type { HostEnv } from "./env.js";
 
 export interface RouterDeps extends RunDagDeps, AuthMiddlewareDeps {
@@ -94,8 +95,7 @@ const registerDagRoutes = (app: Router, deps: RouterDeps): void => {
 
 /** The DAG id owning the request path's custom route ("" when none). */
 const routeOf = (c: { get: (k: "hostState") => HostState; req: { path: string } }): string => {
-  const state = c.get("hostState");
-  const registry = "registry" in state ? state.registry : undefined;
+  const registry = servingRegistry(c.get("hostState"));
   if (!registry) return "";
   for (const dag of registry.dags.values()) {
     if (dag.route === c.req.path) return dag.id;
@@ -111,9 +111,8 @@ const routeOf = (c: { get: (k: "hostState") => HostState; req: { path: string } 
 const registerCustomRouteFallback = (app: Router, deps: RouterDeps): void => {
   const runDagByRouteHandler = createRunDagHandler(deps, routeOf);
   app.post("*", async (c) => {
-    const state = c.get("hostState");
-    const unavailable = hostUnavailableResponse(c, state);
-    if (unavailable) return unavailable;
+    const serving = requireServingRegistry(c, c.get("hostState"));
+    if (!serving.ok) return serving.response;
     if (routeOf(c) === "") {
       return errorResponse(c, 404, "not-found", `No DAG is registered at route '${c.req.path}'`);
     }

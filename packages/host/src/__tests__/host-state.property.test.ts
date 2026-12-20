@@ -15,7 +15,7 @@ import { freeze } from "../domain/registry.js";
 import {
   booting, bootComplete, syncStarted, syncCompleted, syncFailed,
   beginDrain, drainComplete, redisDied, redisRecovered,
-  getRegistry, canServeRequests,
+  getRegistry, canServeRequests, servingRegistry,
 } from "../domain/host-state.js";
 import type { HostState } from "../domain/host-state.js";
 import type { Registry } from "../domain/registry.js";
@@ -118,6 +118,24 @@ describe("HostState property tests", () => {
           for (const action of actions) {
             state = applyAction(state, action, now++);
             expect(canServeRequests(state)).toBe(isServingPhase(state));
+          }
+        },
+      ),
+      { numRuns: 1000 },
+    );
+  });
+
+  it("INVARIANT: servingRegistry is the registry exactly when the host can serve", () => {
+    fc.assert(
+      fc.property(
+        fc.array(actionArb, { minLength: 1, maxLength: 30 }),
+        (actions) => {
+          let state: HostState = booting(0);
+          let now = 1;
+
+          for (const action of actions) {
+            state = applyAction(state, action, now++);
+            expect(servingRegistry(state)).toBe(isServingPhase(state) ? getRegistry(state) : undefined);
           }
         },
       ),
