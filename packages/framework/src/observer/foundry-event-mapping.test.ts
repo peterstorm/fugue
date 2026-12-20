@@ -360,6 +360,34 @@ describe("mapRunSummaryToFoundry (FR-019 full summary)", () => {
     const event = findEvent(out, FOUNDRY_EVENT_RUN_SUMMARY)!;
     expect(event.measurements as Record<string, number>).toEqual({ durationMs: 100, nodeCount: 1, retryCount: 0 });
   });
+
+  it("present non-finite cost/tokens drops only those metrics, with a warning each", () => {
+    const warnings: string[] = [];
+    setFrameworkLogger({ debug() {}, info() {}, warn(msg: string) { warnings.push(msg); }, error() {} });
+    try {
+      const summary: RunSummary = {
+        runId: "run-1",
+        status: "ok",
+        totalDuration: 250,
+        nodeCount: 2,
+        retryCount: 0,
+        totalCostUsd: Number.NaN,
+        freshnessViolationCount: 0,
+        humanInterventionCount: 0,
+        routeDecisionCount: 0,
+      };
+      const out = mapRunSummaryToFoundry(summary, runEnd, { totalTokens: Number.POSITIVE_INFINITY });
+
+      expect(out.map((e) => e.name)).toEqual([FOUNDRY_EVENT_RUN_SUMMARY, FOUNDRY_METRIC_RUN_LATENCY]);
+      expect(findMetric(out, FOUNDRY_METRIC_RUN_LATENCY)!.value as number).toBe(250);
+      const metricDrops = warnings.filter((w) => w.startsWith("[foundry] dropping non-finite metric"));
+      expect(metricDrops).toHaveLength(2);
+      expect(metricDrops.some((w) => w.includes(FOUNDRY_METRIC_RUN_COST))).toBe(true);
+      expect(metricDrops.some((w) => w.includes(FOUNDRY_METRIC_RUN_TOKENS))).toBe(true);
+    } finally {
+      __resetFrameworkLogger();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
